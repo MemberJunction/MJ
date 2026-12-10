@@ -6,7 +6,7 @@
  */
 
 import { IMetadataProvider, LogError, Metadata, RunView, UserInfo, WellKnownUserSource } from '@memberjunction/core';
-import { EscapeSQLString, SafeJSONParse, type FieldRuleSet } from '@memberjunction/global';
+import { EscapeSQLString, SafeJSONParse, UUIDsEqual, type FieldRuleSet } from '@memberjunction/global';
 import { MJRecordProcessEntity } from '@memberjunction/core-entities';
 import {
     ArraySource,
@@ -65,6 +65,12 @@ export type RecordProcessSpendCeilingScope =
  * `MJ: AI Agent Runs` (`ParentRunID IS NULL`) in the current UTC day. It only tracks work types
  * that produce `MJ: AI Agent Runs` (such as `WorkType = 'Agent'` or an `Action` that invokes
  * tracked agent runs); work types that do not create agent runs will observe `$0.00` spend.
+ *
+ * **Primary-scope attribution (`WorkType = 'Agent'`):** A `primary-scope` ceiling on an `Agent`
+ * process requires a matching `Configuration.runtime.scope` so created agent runs carry the same
+ * `PrimaryScopeEntityID` and `PrimaryScopeRecordID` (mismatched or missing `runtime.scope` is
+ * rejected fail-closed at parse time). Per-record `InputMapping` overrides of
+ * `PrimaryScopeEntityName` or `PrimaryScopeRecordID` cannot be statically detected at parse time.
  *
  * **Batch-boundary enforcement:** The ceiling is checked before batch 1 (`OnBeforeBatch`) and
  * after each batch (`OnAfterBatch`). Because checks run between batches rather than mid-batch, a
@@ -285,11 +291,29 @@ export class RecordProcessExecutor {
         if (cfg.rateLimit !== undefined) {
             out.RateLimit = this.parseRateLimitConfig(rp, cfg.rateLimit);
         }
+        let parsedScope:
+            | { EntityID: string; EntityName: string; RecordID: string; DefaultAgentData: Record<string, unknown> }
+            | undefined;
         if (cfg.scope !== undefined) {
-            out.DefaultAgentData = this.parseDefaultScopeConfig(rp, provider, cfg.scope);
+            parsedScope = this.parseDefaultScopeConfig(rp, provider, cfg.scope);
+            out.DefaultAgentData = parsedScope.DefaultAgentData;
         }
         if (cfg.spendCeiling !== undefined) {
             out.SpendCeiling = this.parseSpendCeilingConfig(rp, provider, cfg.spendCeiling);
+            if (rp.WorkType === 'Agent' && out.SpendCeiling.Scope.Kind === 'primary-scope') {
+                if (!parsedScope) {
+                    throw new Error(
+                        `Record Process '${rp.Name}': Configuration.runtime.spendCeiling with scope.kind 'primary-scope' requires a matching Configuration.runtime.scope on WorkType='Agent'`,
+                    );
+                }
+                const sameEntity = UUIDsEqual(parsedScope.EntityID, out.SpendCeiling.Scope.EntityID);
+                const sameRecord = UUIDsEqual(parsedScope.RecordID, out.SpendCeiling.Scope.RecordID);
+                if (!sameEntity || !sameRecord) {
+                    throw new Error(
+                        `Record Process '${rp.Name}': Configuration.runtime.spendCeiling (primary-scope) must match Configuration.runtime.scope on WorkType='Agent'`,
+                    );
+                }
+            }
         }
 
         return out;
@@ -344,7 +368,7 @@ export class RecordProcessExecutor {
         rp: MJRecordProcessEntity,
         provider: IMetadataProvider,
         raw: unknown,
-    ): Record<string, unknown> {
+    ): { EntityID: string; EntityName: string; RecordID: string; DefaultAgentData: Record<string, unknown> } {
         if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
             throw new Error(`Record Process '${rp.Name}': Configuration.runtime.scope must be an object`);
         }
@@ -355,8 +379,13 @@ export class RecordProcessExecutor {
             throw new Error(`Record Process '${rp.Name}': Configuration.runtime.scope requires a non-empty recordId`);
         }
         return {
-            PrimaryScopeEntityName: entity.Name,
-            PrimaryScopeRecordID: recordId,
+            EntityID: entity.ID,
+            EntityName: entity.Name,
+            RecordID: recordId,
+            DefaultAgentData: {
+                PrimaryScopeEntityName: entity.Name,
+                PrimaryScopeRecordID: recordId,
+            },
         };
     }
 

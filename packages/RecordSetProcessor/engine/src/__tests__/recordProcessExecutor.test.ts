@@ -238,59 +238,73 @@ describe('RecordProcessExecutor runtime configuration (spendCeiling, rateLimit, 
         vi.useRealTimers();
     });
 
-    it('pauses before batch 1 when UTC-day spend already meets ceiling using uncapped DB-side SUM aggregate under System user', async () => {
-        vi.useFakeTimers();
-        vi.setSystemTime(new Date('2026-12-09T18:30:00.000Z'));
-        restoreWellKnown = registerSystemUserSource(SYSTEM_USER);
+    it('pauses before batch 1 when UTC-day spend already meets ceiling using uncapped DB-side SUM aggregate under System user (independent of local timezone)', async () => {
+        const prevTz = process.env.TZ;
+        process.env.TZ = 'America/Los_Angeles';
+        try {
+            vi.useFakeTimers();
+            // 2026-12-09T02:30:00Z is Dec 8 18:30 in America/Los_Angeles (UTC-8), so local midnight != UTC midnight.
+            vi.setSystemTime(new Date('2026-12-09T02:30:00.000Z'));
+            expect(new Date().getDate()).toBe(8);
+            expect(new Date().getUTCDate()).toBe(9);
+            restoreWellKnown = registerSystemUserSource(SYSTEM_USER);
 
-        const processor = new CountingProcessor();
-        RecordProcessorRegistry.Instance.Register('CustomSpendTest', () => processor);
+            const processor = new CountingProcessor();
+            RecordProcessorRegistry.Instance.Register('CustomSpendTest', () => processor);
 
-        const observedCalls: Array<{ params: RunViewParams; user?: UserInfo }> = [];
-        // Simulates runs created by a different user that are only visible when queried as SYSTEM_USER.
-        // Also returns string numeric value (PostgreSQL NUMERIC SUM shape) to prove cross-dialect parsing.
-        const provider = makeFakeProvider(async (params, user) => {
-            observedCalls.push({ params, user });
-            if (user?.ID !== SYSTEM_USER.ID) {
-                return makeSpendAggregateResult(null);
-            }
-            return makeSpendAggregateResult('10.25');
-        });
+            const observedCalls: Array<{ params: RunViewParams; user?: UserInfo }> = [];
+            // Simulates runs created by a different user that are only visible when queried as SYSTEM_USER.
+            // Also returns string numeric value (PostgreSQL NUMERIC SUM shape) to prove cross-dialect parsing.
+            const provider = makeFakeProvider(async (params, user) => {
+                observedCalls.push({ params, user });
+                if (user?.ID !== SYSTEM_USER.ID) {
+                    return makeSpendAggregateResult(null);
+                }
+                return makeSpendAggregateResult('10.25');
+            });
 
-        const rp = makeRecordProcess({
-            Configuration: JSON.stringify({
-                runtime: {
-                    spendCeiling: {
-                        maxUsdPerDay: 10,
-                        window: 'utc-day',
-                        scope: { kind: 'primary-scope', entityName: 'Workspaces', recordId: SCOPE_RECORD_ID },
+            const rp = makeRecordProcess({
+                Configuration: JSON.stringify({
+                    runtime: {
+                        spendCeiling: {
+                            maxUsdPerDay: 10,
+                            window: 'utc-day',
+                            scope: { kind: 'primary-scope', entityName: 'Workspaces', recordId: SCOPE_RECORD_ID },
+                        },
                     },
-                },
-            }),
-        });
+                }),
+            });
 
-        const result = await new RecordProcessExecutor().Run(rp, {
-            ContextUser: CALLER_USER,
-            Provider: provider,
-            Tracker: new NoOpTracker(),
-            Scope: { Kind: 'records', RecordIDs: ['r1', 'r2', 'r3'] },
-        });
+            const result = await new RecordProcessExecutor().Run(rp, {
+                ContextUser: CALLER_USER,
+                Provider: provider,
+                Tracker: new NoOpTracker(),
+                Scope: { Kind: 'records', RecordIDs: ['r1', 'r2', 'r3'] },
+            });
 
-        expect(result.Status).toBe('Paused');
-        expect(result.Processed).toBe(0);
-        expect(result.ErrorMessage).toContain('Daily spend ceiling reached ($10.25 / $10.00 UTC day)');
-        expect(processor.ProcessedIDs).toEqual([]);
-        expect(observedCalls).toHaveLength(1);
-        expect(observedCalls[0].user?.ID).toBe(SYSTEM_USER.ID);
-        expect(observedCalls[0].params.EntityName).toBe('MJ: AI Agent Runs');
-        expect(observedCalls[0].params.ResultType).toBe('count_only');
-        expect(observedCalls[0].params.Aggregates).toEqual([
-            { expression: 'SUM(TotalCostRollup)', alias: 'TotalUsd' },
-        ]);
-        expect(observedCalls[0].params.ExtraFilter).toContain('ParentRunID IS NULL');
-        expect(observedCalls[0].params.ExtraFilter).toContain("StartedAt >= '2026-12-09T00:00:00.000Z'");
-        expect(observedCalls[0].params.ExtraFilter).toContain(`PrimaryScopeEntityID = '${SCOPE_ENTITY_ID}'`);
-        expect(observedCalls[0].params.ExtraFilter).toContain(`PrimaryScopeRecordID = '${SCOPE_RECORD_ID}'`);
+            expect(result.Status).toBe('Paused');
+            expect(result.Processed).toBe(0);
+            expect(result.ErrorMessage).toContain('Daily spend ceiling reached ($10.25 / $10.00 UTC day)');
+            expect(processor.ProcessedIDs).toEqual([]);
+            expect(observedCalls).toHaveLength(1);
+            expect(observedCalls[0].user?.ID).toBe(SYSTEM_USER.ID);
+            expect(observedCalls[0].params.EntityName).toBe('MJ: AI Agent Runs');
+            expect(observedCalls[0].params.ResultType).toBe('count_only');
+            expect(observedCalls[0].params.Aggregates).toEqual([
+                { expression: 'SUM(TotalCostRollup)', alias: 'TotalUsd' },
+            ]);
+            expect(observedCalls[0].params.ExtraFilter).toContain('ParentRunID IS NULL');
+            expect(observedCalls[0].params.ExtraFilter).toContain("StartedAt >= '2026-12-09T00:00:00.000Z'");
+            expect(observedCalls[0].params.ExtraFilter).not.toContain('2026-12-08');
+            expect(observedCalls[0].params.ExtraFilter).toContain(`PrimaryScopeEntityID = '${SCOPE_ENTITY_ID}'`);
+            expect(observedCalls[0].params.ExtraFilter).toContain(`PrimaryScopeRecordID = '${SCOPE_RECORD_ID}'`);
+        } finally {
+            if (prevTz === undefined) {
+                delete process.env.TZ;
+            } else {
+                process.env.TZ = prevTz;
+            }
+        }
     });
 
     it('enforces exact >= boundary ($10.00 pauses, $9.99 and null=$0.00 continue) and filters agent scope by AgentID', async () => {
@@ -561,6 +575,42 @@ describe('RecordProcessExecutor runtime configuration (spendCeiling, rateLimit, 
         await expect(
             runWithConfig(JSON.stringify({ runtime: { scope: { entityId: '00000000-0000-0000-0000-000000000000', recordId: 'r1' } } })),
         ).rejects.toThrow(/not found in metadata/);
+
+        // WorkType='Agent' with primary-scope spendCeiling requires a matching Configuration.runtime.scope
+        const runAgentWithConfig = (cfg: string) =>
+            executor.Run(makeRecordProcess({ WorkType: 'Agent', AgentID: AGENT_ID, Configuration: cfg }), {
+                ContextUser: CALLER_USER,
+                Provider: provider,
+                Tracker: new NoOpTracker(),
+                Scope: { Kind: 'records', RecordIDs: ['r1'] },
+            });
+        await expect(
+            runAgentWithConfig(
+                JSON.stringify({
+                    runtime: {
+                        spendCeiling: {
+                            maxUsdPerDay: 10,
+                            window: 'utc-day',
+                            scope: { kind: 'primary-scope', entityName: 'Workspaces', recordId: SCOPE_RECORD_ID },
+                        },
+                    },
+                }),
+            ),
+        ).rejects.toThrow(/requires a matching Configuration\.runtime\.scope/i);
+        await expect(
+            runAgentWithConfig(
+                JSON.stringify({
+                    runtime: {
+                        scope: { entityName: 'Workspaces', recordId: '88888888-8888-4888-8888-888888888888' },
+                        spendCeiling: {
+                            maxUsdPerDay: 10,
+                            window: 'utc-day',
+                            scope: { kind: 'primary-scope', entityName: 'Workspaces', recordId: SCOPE_RECORD_ID },
+                        },
+                    },
+                }),
+            ),
+        ).rejects.toThrow(/must match Configuration\.runtime\.scope/i);
     });
 
     it('leaves sibling work-type Configuration keys (including top-level scope/rateLimit or non-JSON payloads) untouched when runtime is absent', async () => {
@@ -699,6 +749,7 @@ describe('RecordProcessExecutor runtime configuration (spendCeiling, rateLimit, 
 
         const provider = makeFakeProvider(async () => makeSpendAggregateResult(0));
         const helper = new AgentRunScopeAndAudienceHelper();
+        restoreWellKnown = registerSystemUserSource(SYSTEM_USER);
 
         for (const scopeCfg of [
             { entityId: SCOPE_ENTITY_ID, recordId: SCOPE_RECORD_ID },
@@ -708,7 +759,16 @@ describe('RecordProcessExecutor runtime configuration (spendCeiling, rateLimit, 
             const rp = makeRecordProcess({
                 WorkType: 'Agent',
                 AgentID: AGENT_ID,
-                Configuration: JSON.stringify({ runtime: { scope: scopeCfg } }),
+                Configuration: JSON.stringify({
+                    runtime: {
+                        scope: scopeCfg,
+                        spendCeiling: {
+                            maxUsdPerDay: 10,
+                            window: 'utc-day',
+                            scope: { kind: 'primary-scope', entityName: 'Workspaces', recordId: SCOPE_RECORD_ID.toUpperCase() },
+                        },
+                    },
+                }),
             });
 
             const res = await new RecordProcessExecutor().Run(rp, {
