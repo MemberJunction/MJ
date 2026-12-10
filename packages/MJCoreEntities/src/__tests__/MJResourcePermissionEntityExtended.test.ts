@@ -5,7 +5,17 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-const { UUID_OWNER, UUID_CALLER, UUID_GRANTEE, UUID_RESOURCE_TYPE, UUID_RESOURCE, mocks, fakeProvider } = vi.hoisted(() => {
+const {
+    UUID_OWNER,
+    UUID_CALLER,
+    UUID_GRANTEE,
+    UUID_RESOURCE_TYPE,
+    UUID_OTHER_RESOURCE_TYPE,
+    UUID_RESOURCE,
+    UUID_OTHER_RESOURCE,
+    mocks,
+    fakeProvider,
+} = vi.hoisted(() => {
     const owner = '10000000-0000-4000-8000-000000000001';
     /** Resource record returned by the fake provider: its owner is always `owner`. */
     const resourceRecord = {
@@ -20,7 +30,9 @@ const { UUID_OWNER, UUID_CALLER, UUID_GRANTEE, UUID_RESOURCE_TYPE, UUID_RESOURCE
         UUID_CALLER: '10000000-0000-4000-8000-000000000002',
         UUID_GRANTEE: '10000000-0000-4000-8000-000000000003',
         UUID_RESOURCE_TYPE: '20000000-0000-4000-8000-000000000001',
+        UUID_OTHER_RESOURCE_TYPE: '20000000-0000-4000-8000-000000000002',
         UUID_RESOURCE: '30000000-0000-4000-8000-000000000001',
+        UUID_OTHER_RESOURCE: '30000000-0000-4000-8000-000000000002',
         mocks: {
             superSave: vi.fn(),
             superDelete: vi.fn(),
@@ -123,7 +135,10 @@ vi.mock('../generated/entity_subclasses', () => {
 vi.mock('../custom/ResourcePermissions/ResourcePermissionEngine', () => {
     const engine = {
         Config: async (): Promise<void> => undefined,
-        ResourceTypes: [{ ID: UUID_RESOURCE_TYPE, Name: 'Projects', Entity: 'MJ: Projects' }],
+        ResourceTypes: [
+            { ID: UUID_RESOURCE_TYPE, Name: 'Projects', Entity: 'MJ: Projects' },
+            { ID: UUID_OTHER_RESOURCE_TYPE, Name: 'Lists', Entity: 'MJ: Lists' },
+        ],
         GetResourceTypeInfoFields: () => ({
             NameFieldName: 'Name',
             OwnerIDFieldName: 'OwnerUserID',
@@ -283,6 +298,26 @@ describe('MJResourcePermissionEntityExtended update and delete authorization', (
 
         expect(deleted).toBe(true);
         expect(mocks.superDelete).toHaveBeenCalledTimes(1);
+    });
+
+    it('refuses a resource owner moving a saved grant to another resource record', async () => {
+        const entity = storedGrant(UUID_GRANTEE, 'Approved', resourceOwner);
+        entity.ResourceRecordID = UUID_OTHER_RESOURCE;
+
+        const saved = await entity.Save();
+
+        expect(saved).toBe(false);
+        expect(mocks.superSave).not.toHaveBeenCalled();
+    });
+
+    it('refuses a resource owner moving a saved grant to another resource type', async () => {
+        const entity = storedGrant(UUID_GRANTEE, 'Approved', resourceOwner);
+        entity.ResourceTypeID = UUID_OTHER_RESOURCE_TYPE;
+
+        const saved = await entity.Save();
+
+        expect(saved).toBe(false);
+        expect(mocks.superSave).not.toHaveBeenCalled();
     });
 
     it('exempts an Owner-type user from grant update and delete restrictions', async () => {

@@ -17,7 +17,10 @@ vi.mock('@memberjunction/core', () => {
       return runViewMock(params);
     }
   }
-  return { RunView };
+  return {
+    RunView,
+    Metadata: { Provider: { ConfigData: { MJCoreSchemaName: '__mj' } } },
+  };
 });
 
 vi.mock('@memberjunction/actions', () => ({
@@ -43,6 +46,7 @@ vi.mock('../custom/crud/create-record.action', () => ({
 
 import { CreateUserAction } from '../custom/user-management/create-user.action';
 import { CreateEmployeeAction } from '../custom/user-management/create-employee.action';
+import { CheckUserPermissionAction } from '../custom/user-management/check-user-permission.action';
 
 const VALID_UUID = '11111111-2222-3333-4444-555555555555';
 const MARKER = "' OR '1'='1";
@@ -133,6 +137,37 @@ describe('user management action filter values', () => {
       );
 
       expect(filters()).toContain("Email='o''reilly@example.com'");
+    });
+  });
+
+  describe('CheckUserPermissionAction', () => {
+    it('refuses a non-UUID UserID before calling RunView', async () => {
+      const action = new CheckUserPermissionAction();
+      const result = await action.InternalRunAction(
+        makeParams([
+          ['PermissionType', 'Authorization'],
+          ['PermissionName', 'Run Report'],
+          ['UserID', NOT_A_UUID],
+        ]) as never,
+      );
+
+      expect(result).toMatchObject({ Success: false, ResultCode: 'INVALID_PARAMETER' });
+      expect(runViewMock).not.toHaveBeenCalled();
+    });
+
+    it('escapes single quotes in PermissionName when checking authorization roles', async () => {
+      const action = new CheckUserPermissionAction();
+      await action.InternalRunAction(
+        makeParams([
+          ['PermissionType', 'Authorization'],
+          ['PermissionName', "Admin's Access"],
+          ['UserID', VALID_UUID],
+        ]) as never,
+      );
+
+      expect(runViewMock).toHaveBeenCalledTimes(1);
+      expect(filters()[0]).toContain(`UserID='${VALID_UUID}'`);
+      expect(filters()[0]).toContain("Name='Admin''s Access'");
     });
   });
 });

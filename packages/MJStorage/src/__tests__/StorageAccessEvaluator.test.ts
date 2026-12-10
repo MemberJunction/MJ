@@ -110,6 +110,7 @@ function runFakeFilesView(
 
 function makeProvider(db: FakeDb, calls: ViewCall[]): IMetadataProvider {
     const provider = {
+        EntityByName: () => undefined,
         RunView: vi.fn(async (params: RunViewParams, user?: UserInfo) => {
             calls.push({ Params: params, User: user });
             return runFakeView(db, params, user);

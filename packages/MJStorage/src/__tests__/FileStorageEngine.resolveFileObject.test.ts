@@ -90,6 +90,7 @@ function answer(params: RunViewParams, user: UserInfo | undefined): RunViewResul
 }
 
 const provider = {
+    EntityByName: () => undefined,
     RunView: vi.fn(async (p: RunViewParams, u?: UserInfo) => answer(p, u)),
     RunViews: vi.fn(async (ps: RunViewParams[], u?: UserInfo) => ps.map(p => answer(p, u))),
     GetEntityObject: vi.fn(),

@@ -136,6 +136,7 @@ import { DEFAULT_SERVER_CONFIG, LoadConfig, configInfo } from '../config.js';
 import {
   EMAIL_VERIFICATION_AUTH_ERROR_PREFIX,
   EvaluateExternalEmailVerification,
+  EvaluateRequiredExternalEmailVerification,
   INVITE_ONLY_AUTH_ERROR_PREFIX,
   IsInviteOnlyMode,
   IsVerifiedEmailRequired,
@@ -478,6 +479,24 @@ describe('MJ-5 Invite-Only External User Config (userHandling)', () => {
         expect(missing.Reason.startsWith(EMAIL_VERIFICATION_AUTH_ERROR_PREFIX)).toBe(true);
         expect(missing.Reason).not.toContain('Invite-only');
       }
+    });
+
+    it('EvaluateRequiredExternalEmailVerification is a no-op when neither inviteOnly nor requireVerifiedEmail is enabled', () => {
+      const relaxed = { inviteOnly: false, requireVerifiedEmail: false };
+      expect(
+        EvaluateRequiredExternalEmailVerification({
+          Payload: { iss: 'https://auth0.test/', sub: '1', email_verified: false },
+          UserHandling: relaxed,
+        }),
+      ).toEqual({ Allowed: true });
+
+      const enforced = EvaluateRequiredExternalEmailVerification({
+        Payload: { iss: 'https://auth0.test/', sub: '1' },
+        UserHandling: { inviteOnly: false, requireVerifiedEmail: true },
+        ProviderName: 'auth0',
+        Issuer: 'https://auth0.test/',
+      });
+      expect(enforced.Allowed).toBe(false);
     });
   });
 

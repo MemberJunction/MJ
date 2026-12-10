@@ -2,12 +2,34 @@ import { CompositeKey } from './compositeKey';
 import { EntityInfo, EntityPermissionType } from './entityInfo';
 import { IMetadataProvider, RunViewResult } from './interfaces';
 import { UserInfo } from './securityInfo';
-import { GetDataHooks, IsPostRunViewProtectedEntity, PostRunViewHook } from './dataHooks';
+import { GetDataHooks, GetEntitySingleRecordReadChecker, IsPostRunViewProtectedEntity, PostRunViewHook } from './dataHooks';
 import { RunView, RunViewParams } from '../views/runView';
 import type { BaseEntity } from './baseEntity';
 
 /** Largest number of record keys put into one read of the target entity. */
 const KEYS_PER_READ = 200;
+
+/**
+ * Entities gated directly by server ACL checks or restricted to System-only access;
+ * always treated as row-restricted even when declarative RLS metadata is absent.
+ */
+const HARDCODED_ROW_RESTRICTED_ENTITIES_LOWER: ReadonlySet<string> = new Set<string>([
+    'mj: artifacts',
+    'mj: artifact versions',
+    'mj: artifact version attributes',
+    'mj: artifact permissions',
+    'mj: artifact working states',
+    'mj: artifact guest share links',
+    'mj: collections',
+    'mj: collection permissions',
+    'mj: collection artifacts',
+    'mj: user connected account tokens',
+]);
+
+/** True when `entityName` is row-restricted by hardcoded server ACL checks regardless of declarative RLS metadata. */
+export function IsHardcodedRowRestrictedEntity(entityName: string): boolean {
+    return HARDCODED_ROW_RESTRICTED_ENTITIES_LOWER.has(entityName.trim().toLowerCase());
+}
 
 /**
  * Parses a stored polymorphic `RecordID` (the prefixed `Field|Value` form or a bare value for a
@@ -36,14 +58,25 @@ export function RecordKeyText(entity: EntityInfo, key: CompositeKey): string {
 }
 
 /**
- * True when `user` reads every row of `entity`: the user can read the entity, no row filter
- * (role or API key) applies to the user's reads, and the entity's reads are not guarded by
- * server read hooks.
+ * True when `user` reads every row of `entity` and every IS-A ancestor in its parent chain:
+ * the user can read each entity, no row filter (role or API key) applies to the user's reads,
+ * and reads are not guarded by server `PostRunView` hooks, single-record read checkers, or
+ * hardcoded row-restricted entity gates.
  */
 export function UserReadsEveryRecord(entity: EntityInfo, user: UserInfo): boolean {
-    return entity.GetUserPermisions(user).CanRead
-        && entity.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Read, '').length === 0
-        && !IsPostRunViewProtectedEntity(entity.Name);
+    const chain = [entity, ...(entity.ParentChain ?? [])];
+    for (const e of chain) {
+        if (
+            !e.GetUserPermisions(user).CanRead
+            || e.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Read, '').length > 0
+            || IsPostRunViewProtectedEntity(e.Name)
+            || GetEntitySingleRecordReadChecker(e.Name) !== null
+            || IsHardcodedRowRestrictedEntity(e.Name)
+        ) {
+            return false;
+        }
+    }
+    return true;
 }
 
 /**
@@ -128,7 +161,29 @@ export async function RecordPassesReadHooks(
     user: UserInfo | undefined,
     provider?: IMetadataProvider
 ): Promise<boolean> {
-    return (await RowsPassingReadHooks(entityName, [row], user, provider)).length === 1;
+    const surviving = await RowsPassingReadHooks(entityName, [row], user, provider);
+    if (surviving.length !== 1) {
+        return false;
+    }
+    const candidate = surviving[0];
+    if (!candidate || typeof candidate !== 'object') {
+        return false;
+    }
+    const entity = provider?.EntityByName(entityName);
+    if (entity && entity.PrimaryKeys.length > 0) {
+        return RecordKeyText(entity, CompositeKey.FromEntityRecord(entity, candidate))
+            === RecordKeyText(entity, CompositeKey.FromEntityRecord(entity, row));
+    }
+    if (candidate === row) {
+        return true;
+    }
+    if ('ID' in row && row.ID !== null && row.ID !== undefined) {
+        return 'ID' in candidate
+            && candidate.ID !== null
+            && candidate.ID !== undefined
+            && String(candidate.ID).trim().toLowerCase() === String(row.ID).trim().toLowerCase();
+    }
+    return false;
 }
 
 /**

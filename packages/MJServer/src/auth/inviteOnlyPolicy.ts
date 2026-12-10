@@ -10,7 +10,7 @@ export const EMAIL_VERIFICATION_AUTH_ERROR_PREFIX = 'Sign-in refused:';
 /** Input to {@link EvaluateExternalEmailVerification}. */
 export interface ExternalEmailVerificationInput {
   /** Verified JWT payload from the identity provider. */
-  Payload: JwtPayload;
+  Payload: JwtPayload | Record<string, unknown>;
   /** Active `userHandling` configuration block. */
   UserHandling: Partial<UserHandlingInfo> | undefined;
   /** Registered MJ auth provider name (e.g. `'azure'`, `'auth0'`), if known. */
@@ -96,8 +96,8 @@ export function NormalizeEmailVerifiedClaim(value: unknown): boolean | undefined
  * Returns `false` if either claim normalizes to `false`, `true` if either normalizes to `true`,
  * and `undefined` when both are omitted.
  */
-export function ReadTokenEmailVerifiedStatus(payload: JwtPayload): boolean | undefined {
-  const emailVerified = NormalizeEmailVerifiedClaim(payload.email_verified);
+export function ReadTokenEmailVerifiedStatus(payload: JwtPayload | Record<string, unknown>): boolean | undefined {
+  const emailVerified = NormalizeEmailVerifiedClaim(payload['email_verified']);
   const entraVerified = NormalizeEmailVerifiedClaim(payload['xms_edov']);
   if (emailVerified === false || entraVerified === false) {
     return false;
@@ -153,6 +153,20 @@ export function EvaluateExternalEmailVerification(input: ExternalEmailVerificati
     Allowed: false,
     Reason: `${prefix} external identity provider token is missing a verified email claim (email_verified: true).`,
   };
+}
+
+/**
+ * Evaluates external email verification only when `userHandling` requires it
+ * (`requireVerifiedEmail: true` or `inviteOnly: true`). Returns `{ Allowed: true }`
+ * when neither global policy flag is enabled.
+ */
+export function EvaluateRequiredExternalEmailVerification(
+  input: ExternalEmailVerificationInput,
+): ExternalEmailVerificationResult {
+  if (!IsVerifiedEmailRequired(input.UserHandling)) {
+    return { Allowed: true };
+  }
+  return EvaluateExternalEmailVerification(input);
 }
 
 function isOptionalVerifiedProvider(

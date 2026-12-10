@@ -81,6 +81,14 @@ function GraphEdgesEntity(): EntityInfo {
     ]);
 }
 
+/** `Entities`: target entity for polymorphic sibling entity-ID foreign keys. */
+function EntitiesEntity(): EntityInfo {
+    return entityInit(ENTITIES_ID, 'Entities', [
+        { Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true },
+        { Name: 'Name' },
+    ]);
+}
+
 class FakeTransactionGroup {
     public Variables: unknown[] = [];
     public AddTransaction(): void { /* enrolment is not under test here */ }
@@ -226,6 +234,26 @@ describe('ExecuteTransactionGroup: transaction variables from a network caller',
             Values: values,
         };
         await expectRefused([newProject(), edge], [define(0, 'ID'), use(1, 'SourceRecordID')], "a Use must write a foreign key field that relates to 'Projects'");
+    });
+
+    it('refuses a Use on a polymorphic foreign key when another Use variable overwrites its sibling EntityIDFieldName', async () => {
+        const entityItem: ItemSpec = {
+            Entity: new FakeEntity(EntitiesEntity()),
+            Operation: TransactionOperationType.Create,
+            Values: { Name: 'NewEntity' },
+        };
+        const edge: ItemSpec = {
+            Entity: new FakeEntity(GraphEdgesEntity()),
+            Operation: TransactionOperationType.Create,
+            Values: { SourceEntityID: PROJECTS_ID, TargetEntityID: TASKS_ID, TargetRecordID: 't-1' },
+        };
+        const variables: TransactionVariableInputType[] = [
+            define(0, 'ID'),
+            { Name: 'entityVar', ItemIndex: 1, FieldName: 'ID', Type: TransactionVariableType.Define },
+            { Name: 'entityVar', ItemIndex: 2, FieldName: 'SourceEntityID', Type: TransactionVariableType.Use },
+            use(2, 'SourceRecordID'),
+        ];
+        await expectRefused([newProject(), entityItem, edge], variables, "a Use must write a foreign key field that relates to 'Projects'");
     });
 
     it('registers each variable with the entity field name, whatever case and spaces the caller sent', async () => {

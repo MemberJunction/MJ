@@ -331,7 +331,7 @@ export class ValidationService {
           entity: entityInfo.Name,
           file: filePath,
           message: `Unknown top-level property "${key}" in record.${didYouMean}`,
-          suggestion: `Allowed top-level properties are: ${knownTopLevelKeys.join(', ')}. A key that starts with "_" is a comment, except keys that start with "__mj_".`,
+          suggestion: `Allowed top-level properties are: ${knownTopLevelKeys.join(', ')}. A key that starts with "_" is a comment, except keys that start with "__mj_" or prototype keys.`,
         });
       }
     }
@@ -2020,9 +2020,13 @@ export class ValidationService {
     }
   }
 
-  /** True for a record key that starts with `_` and is not in the reserved `__mj_` namespace. */
+  /** True for a record key that starts with `_` and is not a reserved `__mj_` or prototype key. */
   private isCommentKey(key: string): boolean {
-    return key.startsWith('_') && !key.startsWith('__mj_');
+    const lower = key.toLowerCase();
+    if (lower === '__proto__' || lower === 'prototype' || lower === 'constructor') {
+      return false;
+    }
+    return key.startsWith('_') && !lower.startsWith('__mj_');
   }
 
   /**

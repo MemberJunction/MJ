@@ -557,8 +557,8 @@ export class StorageAccessEvaluator extends BaseSingleton<StorageAccessEvaluator
         if (IsPostRunViewProtectedEntity('MJ: Files')) {
             return true;
         }
-        const filesEntity = typeof provider.EntityByName === 'function' ? provider.EntityByName('MJ: Files') : undefined;
-        if (!filesEntity || typeof filesEntity.GetEffectiveRowFilterWhereClause !== 'function') {
+        const filesEntity = provider?.EntityByName('MJ: Files');
+        if (!filesEntity) {
             return false;
         }
         return filesEntity.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Read, '').length > 0;

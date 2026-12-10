@@ -38,7 +38,7 @@
   {
     "_comments": [
       "Agent runs save their media as the run's user, so the UI role keeps create and update.",
-      "The same filter limits the UI role's reads and updates to media of the caller's own agent runs."
+      "The same filter limits the UI role's reads, creates, and updates to media of the caller's own agent runs."
     ],
     "fields": {
       "EntityID": "@lookup:MJ: Entities.Name=MJ: AI Agent Run Medias",
@@ -49,6 +49,7 @@
       "CanUpdate": true,
       "CanDelete": false,
       "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own AI Agent Run Medias",
+      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own AI Agent Run Medias",
       "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own AI Agent Run Medias"
     },
     "primaryKey": {

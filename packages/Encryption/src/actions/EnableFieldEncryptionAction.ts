@@ -40,7 +40,8 @@
  */
 
 import { ENCRYPTED_SENTINEL, ENCRYPTION_MARKER, RegisterClass } from '@memberjunction/global';
-import { IMetadataProvider, LogError, LogStatus, Metadata, RunView, UserInfo } from '@memberjunction/core';
+import { IMetadataProvider, LogError, LogStatus, Metadata, RunView, UserInfo, WellKnownUserSource } from '@memberjunction/core';
+import type { MJRecordChangeEntity } from '@memberjunction/core-entities';
 import { ActionResultSimple, RunActionParams, ActionParam } from '@memberjunction/actions-base';
 import { EncryptionEngine } from '../EncryptionEngine';
 import { EnableFieldEncryptionParams, EnableFieldEncryptionResult } from '../interfaces';
@@ -295,14 +296,28 @@ export class EnableFieldEncryptionAction {
             }
 
             // Step 5: Scrub pre-existing plaintext values for this field from MJ: Record Changes
-            await this.scrubRecordChangesForField(
+            const scrubUser = await this.resolveRecordChangesScrubUser(provider, contextUser);
+            const scrubResult = await this.scrubRecordChangesForField(
                 rv,
                 entityInfo.ID,
                 fieldName,
                 fieldInfo.CodeName,
                 batchSize,
-                contextUser
+                scrubUser
             );
+
+            if (scrubResult.queryFailed || scrubResult.failedCount > 0) {
+                const error = scrubResult.queryFailed
+                    ? `Failed to query MJ: Record Changes while scrubbing ${entityName}.${fieldName} (scrubbed ${scrubResult.scrubbedCount}, failed ${scrubResult.failedCount}).`
+                    : `Failed to scrub ${scrubResult.failedCount} MJ: Record Changes row(s) for ${entityName}.${fieldName} (scrubbed ${scrubResult.scrubbedCount}).`;
+                LogError(error);
+                return {
+                    success: false,
+                    recordsEncrypted,
+                    recordsSkipped,
+                    error
+                };
+            }
 
             // Also count records that were already encrypted (query separately)
             const alreadyEncryptedResult = await rv.RunView({
@@ -343,6 +358,24 @@ export class EnableFieldEncryptionAction {
     }
 
     /**
+     * Resolves the system user for privileged Record Changes scrubbing, falling back to `contextUser`
+     * when no system user is registered in the current process.
+     */
+    private async resolveRecordChangesScrubUser(
+        provider: IMetadataProvider | undefined,
+        contextUser: UserInfo | undefined
+    ): Promise<UserInfo | undefined> {
+        const lookupProvider = provider ?? Metadata.Provider;
+        if (lookupProvider) {
+            const systemUser = await WellKnownUserSource.Instance.GetSystemUser(lookupProvider);
+            if (systemUser) {
+                return systemUser;
+            }
+        }
+        return contextUser;
+    }
+
+    /**
      * Scans existing MJ: Record Changes rows for `entityId` in batches and replaces non-sentinel
      * plaintext values of the newly encrypted field with {@link ENCRYPTED_SENTINEL}.
      */
@@ -353,7 +386,7 @@ export class EnableFieldEncryptionAction {
         codeName: string | undefined,
         batchSize: number,
         contextUser?: UserInfo
-    ): Promise<number> {
+    ): Promise<{ scrubbedCount: number; failedCount: number; queryFailed: boolean }> {
         const fieldNamesLower = new Set<string>([fieldName.trim().toLowerCase()]);
         if (codeName && codeName.trim().length > 0) {
             fieldNamesLower.add(codeName.trim().toLowerCase());
@@ -363,9 +396,11 @@ export class EnableFieldEncryptionAction {
         let startRow = 0;
         let hasMore = true;
         let scrubbedCount = 0;
+        let failedCount = 0;
+        let queryFailed = false;
 
         while (hasMore) {
-            const rcResult = await rv.RunView({
+            const rcResult = await rv.RunView<MJRecordChangeEntity>({
                 EntityName: 'MJ: Record Changes',
                 ExtraFilter: `EntityID = '${escapedEntityId}'`,
                 OrderBy: 'ID',
@@ -376,6 +411,7 @@ export class EnableFieldEncryptionAction {
             }, contextUser);
 
             if (!rcResult.Success) {
+                queryFailed = true;
                 LogError(`Failed to query MJ: Record Changes for EntityID ${entityId} while scrubbing ${fieldName}`);
                 break;
             }
@@ -387,21 +423,21 @@ export class EnableFieldEncryptionAction {
             }
 
             for (const rc of rows) {
-                const { changesModified, scrubbedChanges } = this.scrubChangesJSON(rc.Get('ChangesJSON'), fieldNamesLower);
-                const { fullRecordModified, scrubbedFullRecord } = this.scrubFullRecordJSON(rc.Get('FullRecordJSON'), fieldNamesLower);
+                const { changesModified, scrubbedChanges } = this.scrubChangesJSON(rc.ChangesJSON, fieldNamesLower);
+                const { fullRecordModified, scrubbedFullRecord } = this.scrubFullRecordJSON(rc.FullRecordJSON, fieldNamesLower);
 
                 if (!changesModified && !fullRecordModified) {
                     continue;
                 }
 
                 if (changesModified && scrubbedChanges !== undefined) {
-                    rc.Set('ChangesJSON', JSON.stringify(scrubbedChanges));
+                    rc.ChangesJSON = JSON.stringify(scrubbedChanges);
                     const rebuiltDescription = this.buildChangesDescription(scrubbedChanges);
-                    rc.Set('ChangesDescription', rebuiltDescription || ENCRYPTED_SENTINEL);
+                    rc.ChangesDescription = rebuiltDescription || ENCRYPTED_SENTINEL;
                 }
 
                 if (fullRecordModified && scrubbedFullRecord !== undefined) {
-                    rc.Set('FullRecordJSON', JSON.stringify(scrubbedFullRecord));
+                    rc.FullRecordJSON = JSON.stringify(scrubbedFullRecord);
                 }
 
                 try {
@@ -409,9 +445,11 @@ export class EnableFieldEncryptionAction {
                     if (saved) {
                         scrubbedCount++;
                     } else {
+                        failedCount++;
                         LogError(`Failed to save scrubbed Record Change row for EntityID ${entityId} (${fieldName})`);
                     }
                 } catch (rcError) {
+                    failedCount++;
                     const msg = rcError instanceof Error ? rcError.message : String(rcError);
                     LogError(`Error saving scrubbed Record Change row for EntityID ${entityId} (${fieldName}): ${msg}`);
                 }
@@ -423,7 +461,7 @@ export class EnableFieldEncryptionAction {
         if (scrubbedCount > 0) {
             LogStatus(`Scrubbed ${scrubbedCount} MJ: Record Changes row(s) for ${fieldName}`);
         }
-        return scrubbedCount;
+        return { scrubbedCount, failedCount, queryFailed };
     }
 
     private scrubChangesJSON(

@@ -1,4 +1,4 @@
-import { ENCRYPTED_SENTINEL } from "@memberjunction/global";
+import { ENCRYPTED_SENTINEL, ENCRYPTION_MARKER } from "@memberjunction/global";
 import { EntityInfo } from "./entityInfo";
 import { UserInfo } from "./securityInfo";
 
@@ -119,7 +119,13 @@ export function ProjectRecordChangePayloadJSON(raw: unknown, deniedLowercase: Se
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set<string>();
 
 function needsEncryptedMask(value: unknown): boolean {
-    return value !== null && value !== undefined && value !== '' && value !== ENCRYPTED_SENTINEL;
+    if (value === null || value === undefined || value === '' || value === ENCRYPTED_SENTINEL) {
+        return false;
+    }
+    if (typeof value === 'string' && value.startsWith(ENCRYPTION_MARKER)) {
+        return false;
+    }
+    return true;
 }
 
 function isSafeStaticChangeDescription(value: unknown): boolean {

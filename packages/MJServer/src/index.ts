@@ -39,7 +39,15 @@ import { RealtimeProxyServer } from './realtimeProxy/RealtimeProxyServer.js';
 import { ArtifactCollaborationServer, RedisTicketReplayStore, RedisYjsRoomRelay } from './collaboration/index.js';
 import buildApolloServer from './apolloServer/index.js';
 import { CreateGraphQLRoute, CreateTerminalJsonErrorHandler } from './httpErrorResponses.js';
-import { configInfo, configFilePath, dbDatabase, dbHost, dbPort, dbUsername, graphqlPort, graphqlRootPath, mj_core_schema, websiteRunFromPackage, RESTApiOptions, userEmailMap } from './config.js';
+import { configInfo, configFilePath, dbDatabase, dbHost, dbPort, dbUsername, graphqlPort, graphqlRootPath, mj_core_schema, websiteRunFromPackage, RESTApiOptions, userEmailMap, type UserHandlingInfo } from './config.js';
+import {
+  EvaluateExternalEmailVerification,
+  EvaluateRequiredExternalEmailVerification,
+  IsInviteOnlyMode,
+  IsVerifiedEmailRequired,
+  type ExternalEmailVerificationInput,
+  type ExternalEmailVerificationResult,
+} from './auth/inviteOnlyPolicy.js';
 import { DescribeUserEmailMap } from './auth/loginEmailResolution.js';
 import { TranslateBracketsToPG } from './postgresqlCompat.js';
 import { BuildPostgreSQLConnectionConfig, DescribeReadOnlyLoginOverreach, PostgreSQLReadOnlyPool, ResolvePostgreSQLEndpoint, ResolvePostgreSQLReadOnlyCredentials, ToPGPoolConfig, WarnIfPostgreSQLConnectionBudgetExceeded, ResolvePostgreSQLReadOnlyEndpoints } from './postgresqlPoolSettings.js';
@@ -238,6 +246,42 @@ export {
 export * from './auth/APIKeyScopeAuth.js';
 export * from './auth/actingContextResolver.js';
 export { ScreenTokenEmailClaims, IssuerRequiresVerifiedEmail, type TokenEmailScreenResult } from './auth/tokenEmailScreen.js';
+export {
+    EvaluateExternalEmailVerification,
+    EvaluateRequiredExternalEmailVerification,
+    IsInviteOnlyMode,
+    IsVerifiedEmailRequired,
+    type ExternalEmailVerificationInput,
+    type ExternalEmailVerificationResult,
+};
+
+/** Input to {@link EvaluateServerExternalEmailVerification}. */
+export interface ServerExternalEmailVerificationInput {
+    /** Verified JWT payload from the identity provider. */
+    Payload: jwt.JwtPayload | Record<string, unknown>;
+    /** Registered MJ auth provider name (e.g. `'azure'`, `'auth0'`), if known. */
+    ProviderName?: string;
+    /** Token issuer (`iss` claim). */
+    Issuer?: string;
+    /** Optional `userHandling` override; defaults to `configInfo.userHandling`. */
+    UserHandling?: Partial<UserHandlingInfo>;
+}
+
+/**
+ * Evaluates the server's global verified-email / invite-only gate for an external JWT.
+ * Defaults `UserHandling` to `configInfo.userHandling` and returns `{ Allowed: true }`
+ * when neither `requireVerifiedEmail` nor `inviteOnly` is active.
+ */
+export function EvaluateServerExternalEmailVerification(
+    params: ServerExternalEmailVerificationInput
+): ExternalEmailVerificationResult {
+    return EvaluateRequiredExternalEmailVerification({
+        Payload: params.Payload,
+        UserHandling: params.UserHandling ?? configInfo.userHandling,
+        ProviderName: params.ProviderName,
+        Issuer: params.Issuer,
+    });
+}
 export * from './auth/impersonationGuard.js';
 export * from './userImpersonationConfigUnits.js';
 // The context-user ladder (#4209). Public because `auth/exampleNewUserSubClass.ts` — the template

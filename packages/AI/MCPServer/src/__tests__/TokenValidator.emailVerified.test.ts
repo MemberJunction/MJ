@@ -12,20 +12,43 @@ import jwt, { type JwtHeader, type JwtPayload, type SigningKeyCallback } from 'j
 import { generateKeyPairSync } from 'node:crypto';
 import type * as http from 'http';
 
-const { keyHolder, mockVerifyUserRecord } = vi.hoisted(() => ({
+const { keyHolder, mockVerifyUserRecord, mockConfigInfo } = vi.hoisted(() => ({
   keyHolder: { publicKey: '' },
   mockVerifyUserRecord: vi.fn(),
+  mockConfigInfo: {
+    userHandling: {
+      inviteOnly: false,
+      requireVerifiedEmail: false,
+      verifiedEmailOptionalProviders: [] as string[],
+    },
+  },
 }));
 
 vi.mock('@memberjunction/server', async () => {
   const screen = await import('../../../../MJServer/src/auth/tokenEmailScreen.js');
+  const policy = await import('../../../../MJServer/src/auth/inviteOnlyPolicy.js');
   const { AuthProviderFactory } = await import('@memberjunction/auth-providers');
   return {
+    configInfo: mockConfigInfo,
     getSigningKeys: () => (_header: JwtHeader, cb: SigningKeyCallback) => cb(null, keyHolder.publicKey),
     extractUserInfoFromPayload: (payload: JwtPayload) => AuthProviderFactory.Instance.getByIssuer(payload.iss ?? '')!.extractUserInfo(payload),
     verifyUserRecord: mockVerifyUserRecord,
     ScreenTokenEmailClaims: screen.ScreenTokenEmailClaims,
     IssuerRequiresVerifiedEmail: screen.IssuerRequiresVerifiedEmail,
+    EvaluateExternalEmailVerification: policy.EvaluateExternalEmailVerification,
+    IsVerifiedEmailRequired: policy.IsVerifiedEmailRequired,
+    EvaluateServerExternalEmailVerification: (params: {
+      Payload: JwtPayload;
+      ProviderName?: string;
+      Issuer?: string;
+      UserHandling?: Partial<typeof mockConfigInfo.userHandling>;
+    }) =>
+      policy.EvaluateRequiredExternalEmailVerification({
+        Payload: params.Payload,
+        UserHandling: params.UserHandling ?? mockConfigInfo.userHandling,
+        ProviderName: params.ProviderName,
+        Issuer: params.Issuer,
+      }),
   };
 });
 
@@ -99,6 +122,11 @@ describe('MCP bearer token email verification', () => {
   beforeEach(() => {
     mockVerifyUserRecord.mockReset();
     mockVerifyUserRecord.mockResolvedValue({ ID: 'OWNER-ID', Email: OWNER_EMAIL, IsActive: true });
+    mockConfigInfo.userHandling = {
+      inviteOnly: false,
+      requireVerifiedEmail: false,
+      verifiedEmailOptionalProviders: [],
+    };
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -161,6 +189,57 @@ describe('MCP bearer token email verification', () => {
 
     it('accepts an Entra-style token with valid email and xms_edov: true', async () => {
       const result = await AuthenticateRequest(bearerRequest(signToken({ email: OWNER_EMAIL, xms_edov: true })), gateConfig);
+      expect(result.authenticated).toBe(true);
+      expect(mockVerifyUserRecord).toHaveBeenCalledWith(OWNER_EMAIL, 'Owner', 'User', undefined, undefined, true);
+    });
+  });
+
+  describe('with global userHandling.requireVerifiedEmail enabled (per-provider flag off)', () => {
+    beforeEach(() => {
+      registerProvider(false);
+      mockConfigInfo.userHandling.requireVerifiedEmail = true;
+    });
+
+    it('refuses a token that lacks email_verified and looks up no user', async () => {
+      await expectRefused(signToken({ email: OWNER_EMAIL }), 'missing a verified email claim');
+    });
+
+    it('refuses a token with email_verified: false and looks up no user', async () => {
+      await expectRefused(signToken({ email: OWNER_EMAIL, email_verified: false }), 'unverified email claim');
+    });
+
+    it('accepts a token with email_verified: true', async () => {
+      const result = await AuthenticateRequest(bearerRequest(signToken({ email: OWNER_EMAIL, email_verified: true })), gateConfig);
+      expect(result.authenticated).toBe(true);
+      expect(mockVerifyUserRecord).toHaveBeenCalledWith(OWNER_EMAIL, 'Owner', 'User', undefined, undefined, true);
+    });
+
+    it('accepts an Entra-style token with xms_edov: true', async () => {
+      const result = await AuthenticateRequest(bearerRequest(signToken({ email: OWNER_EMAIL, xms_edov: true })), gateConfig);
+      expect(result.authenticated).toBe(true);
+      expect(mockVerifyUserRecord).toHaveBeenCalledWith(OWNER_EMAIL, 'Owner', 'User', undefined, undefined, true);
+    });
+
+    it('allows a token without email_verified when the provider is listed in verifiedEmailOptionalProviders', async () => {
+      mockConfigInfo.userHandling.verifiedEmailOptionalProviders = ['test-idp'];
+      const result = await AuthenticateRequest(bearerRequest(signToken({ email: OWNER_EMAIL })), gateConfig);
+      expect(result.authenticated).toBe(true);
+      expect(mockVerifyUserRecord).toHaveBeenCalledWith(OWNER_EMAIL, 'Owner', 'User', undefined, undefined, true);
+    });
+  });
+
+  describe('with global userHandling.inviteOnly enabled (per-provider flag off)', () => {
+    beforeEach(() => {
+      registerProvider(false);
+      mockConfigInfo.userHandling.inviteOnly = true;
+    });
+
+    it('refuses a token that lacks email_verified and looks up no user', async () => {
+      await expectRefused(signToken({ email: OWNER_EMAIL }), 'Invite-only sign-in refused');
+    });
+
+    it('accepts a token with email_verified: true', async () => {
+      const result = await AuthenticateRequest(bearerRequest(signToken({ email: OWNER_EMAIL, email_verified: true })), gateConfig);
       expect(result.authenticated).toBe(true);
       expect(mockVerifyUserRecord).toHaveBeenCalledWith(OWNER_EMAIL, 'Owner', 'User', undefined, undefined, true);
     });

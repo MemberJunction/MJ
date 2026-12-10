@@ -164,6 +164,11 @@ type ScreenTokenEmailClaimsFn = (
   requireVerifiedEmail: boolean
 ) => { Claims: { email?: string; preferredUsername?: string } | null; Reason?: string };
 type IssuerRequiresVerifiedEmailFn = (issuer: string | undefined) => boolean;
+type EvaluateServerExternalEmailVerificationFn = (params: {
+  Payload: JwtPayload | Record<string, unknown>;
+  ProviderName?: string;
+  Issuer?: string;
+}) => { readonly Allowed: true } | { readonly Allowed: false; readonly Reason: string };
 
 // Dynamic imports to avoid initialization order issues with dotenv
 let getSigningKeys: GetSigningKeysFn;
@@ -171,6 +176,7 @@ let extractUserInfoFromPayload: ExtractUserInfoFn;
 let verifyUserRecord: VerifyUserRecordFn;
 let screenTokenEmailClaims: ScreenTokenEmailClaimsFn;
 let issuerRequiresVerifiedEmail: IssuerRequiresVerifiedEmailFn;
+let evaluateServerExternalEmailVerification: EvaluateServerExternalEmailVerificationFn;
 
 let mjServerImported = false;
 
@@ -201,6 +207,8 @@ async function ensureMJServerImported(): Promise<void> {
   verifyUserRecord = authModule.verifyUserRecord as VerifyUserRecordFn;
   screenTokenEmailClaims = authModule.ScreenTokenEmailClaims as ScreenTokenEmailClaimsFn;
   issuerRequiresVerifiedEmail = authModule.IssuerRequiresVerifiedEmail as IssuerRequiresVerifiedEmailFn;
+  evaluateServerExternalEmailVerification =
+    authModule.EvaluateServerExternalEmailVerification as EvaluateServerExternalEmailVerificationFn;
   mjServerImported = true;
 }
 
@@ -387,7 +395,7 @@ export async function ValidateBearerToken(token: string): Promise<OAuthValidatio
   // use a different format than what the provider is configured with
   const factory = AuthProviderFactory.Instance;
   const issuerVariants = getAzureAdIssuerVariants(issuer);
-  let allProviders: Array<{ issuer: string; audience: string }> = [];
+  let allProviders: Array<{ name?: string; issuer: string; audience: string }> = [];
 
   for (const variant of issuerVariants) {
     allProviders = factory.getAllByIssuer(variant);
@@ -449,7 +457,18 @@ export async function ValidateBearerToken(token: string): Promise<OAuthValidatio
     return createError('invalid_token', error instanceof Error ? error.message : 'Token validation failed');
   }
 
-  // 5. Extract user info from claims, keeping only an email address the provider accepts as verified
+  // 5. Enforce global verified-email / invite-only policy before user lookup
+  const globalEmailVerification = evaluateServerExternalEmailVerification({
+    Payload: verifiedPayload,
+    ProviderName: provider.name,
+    Issuer: typeof verifiedPayload.iss === 'string' ? verifiedPayload.iss : provider.issuer,
+  });
+  if (globalEmailVerification.Allowed === false) {
+    console.warn(`[TokenValidator] Token refused: ${globalEmailVerification.Reason}`);
+    return createError('invalid_token', 'Email address not verified');
+  }
+
+  // 6. Extract user info from claims, keeping only an email address the provider accepts as verified
   const userInfo = extractUserInfoFromPayload(verifiedPayload);
   const screened = screenTokenEmailClaims(verifiedPayload, userInfo, issuerRequiresVerifiedEmail(provider.issuer));
   if (!screened.Claims) {

@@ -111,6 +111,7 @@ function answerView(params: RunViewParams, user: UserInfo | undefined): RunViewR
 }
 
 const fakeProvider = {
+    EntityByName: () => undefined,
     RunView: vi.fn(async (params: RunViewParams, user?: UserInfo) => answerView(params, user)),
     RunViews: vi.fn(async (params: RunViewParams[], user?: UserInfo) => params.map(p => answerView(p, user))),
 };

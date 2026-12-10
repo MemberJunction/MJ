@@ -63,7 +63,7 @@ import {
     type TaskSecurityEnvelope,
 } from '@memberjunction/ai-core-plus';
 import { AssertRunViewNotTruncated, BaseEntity, type BaseEntityEvent, DatabaseProviderBase, IMetadataProvider, IRunQueryProvider, IsTaskGraphIsolationLevel, LimitsConfigResolver, LogError, LogStatus, LogWarning, type MJLimitsOverride, RunView, ServerOperationScopeManager, type TaskGraphIsolationLevel, UserInfo, ValidateDecisionReadResult } from '@memberjunction/core';
-import { EscapeSQLString, GroupByUUID, IShutdownable, IndexByUUID, IsValidUUID, MJEventType, MJGlobal, ShutdownRegistry, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, GroupByUUID, IShutdownable, IndexByUUID, IsValidUUID, MJEventType, MJGlobal, NormalizeUUID, ShutdownRegistry, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { createHash } from 'node:crypto';
 import { Subject, takeUntil } from 'rxjs';
 import { MJTaskEntity, MJTaskDependencyEntity, MJAIAgentRunEntity, MJAIAgentRequestEntity, MJAIAgentRunStepEntity } from '@memberjunction/core-entities';
@@ -577,6 +577,16 @@ export type ClaimedTaskCandidate = {
      */
     upstreamOf?: UpstreamTaintLookup;
 };
+
+/**
+ * Per-task-execution cache of action run authorization results, scoped to the lifetime of the
+ * task's `ActionRunAuthorizer`. Deduplicates authorization reads across loop iterations while
+ * letting every later task dispatch re-check live authorizations.
+ */
+const actionRefusalsByAuthorizer = new WeakMap<
+    ActionRunAuthorizer,
+    Map<string, Promise<Awaited<ReturnType<ActionRunAuthorizer['Refusal']>>>>
+>();
 
 export class TaskGraphDispatcher implements IShutdownable {
     private readonly config: TaskGraphDispatcherConfig;
@@ -4936,13 +4946,35 @@ export class TaskGraphDispatcher implements IShutdownable {
      * failed result and runs nothing. Every action step, loop body and loop step runs through here.
      */
     private async runAuthorizedAction(params: TaskActionRunParams, authorizer: ActionRunAuthorizer): Promise<TaskActionRunResult> {
-        const refusal = await authorizer.Refusal([params.ActionID]);
+        const refusal = await this.checkAuthorizedAction(authorizer, params.ActionID);
         if (refusal) {
             const message = `Action ${refusal.ActionID} was not run: ${refusal.Reason}`;
             LogError(`[TaskGraphDispatcher] Task ${params.TaskID}: ${message}`);
             return { Success: false, ErrorMessage: message };
         }
         return this.actionRunner!.RunActionForTask(params);
+    }
+
+    /** Resolves and memoizes the authorization refusal for `actionID` within a single `authorizer` instance. */
+    private checkAuthorizedAction(
+        authorizer: ActionRunAuthorizer,
+        actionID: string,
+    ): Promise<Awaited<ReturnType<ActionRunAuthorizer['Refusal']>>> {
+        let byAction = actionRefusalsByAuthorizer.get(authorizer);
+        if (!byAction) {
+            byAction = new Map();
+            actionRefusalsByAuthorizer.set(authorizer, byAction);
+        }
+        const key = IsValidUUID(actionID) ? NormalizeUUID(actionID) : actionID;
+        let pending = byAction.get(key);
+        if (!pending) {
+            pending = authorizer.Refusal([actionID]).catch((err: unknown) => {
+                byAction.delete(key);
+                throw err;
+            });
+            byAction.set(key, pending);
+        }
+        return pending;
     }
 
     /**

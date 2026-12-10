@@ -3,7 +3,7 @@
 "@memberjunction/actions-base": minor
 "@memberjunction/communication-types": minor
 "@memberjunction/core-entities-server": minor
-"@memberjunction/encryption": patch
+"@memberjunction/encryption": minor
 "@memberjunction/server": minor
 "@memberjunction/ai-agent-harness": minor
 "@memberjunction/generic-database-provider": minor

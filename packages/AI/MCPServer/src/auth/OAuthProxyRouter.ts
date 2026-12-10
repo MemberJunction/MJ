@@ -901,14 +901,29 @@ async function screenUpstreamEmail(
   decoded: UpstreamIdentityClaims,
   config: OAuthProxyConfig
 ): Promise<{ email?: string; error?: string }> {
-  const { ScreenTokenEmailClaims, IssuerRequiresVerifiedEmail } = await LoadMJServerModule();
+  const {
+    EvaluateServerExternalEmailVerification,
+    ScreenTokenEmailClaims,
+    IssuerRequiresVerifiedEmail,
+  } = await LoadMJServerModule();
+  const configuredProvider = config.upstream.providerName
+    ? AuthProviderFactory.Instance.GetByName(config.upstream.providerName)
+    : undefined;
+  const matchedProvider =
+    configuredProvider ?? (decoded.iss ? AuthProviderFactory.Instance.getByIssuer(decoded.iss) : undefined);
+  const globalEmailVerification = EvaluateServerExternalEmailVerification({
+    Payload: decoded,
+    ProviderName: matchedProvider?.name ?? config.upstream.providerName,
+    Issuer: decoded.iss ?? matchedProvider?.issuer,
+  });
+  if (globalEmailVerification.Allowed === false) {
+    console.warn(`OAuth Proxy: Token refused: ${globalEmailVerification.Reason}`);
+    return { error: 'The email address of this account is not verified' };
+  }
   const claims = {
     email: decoded.email,
     preferredUsername: decoded.preferred_username ?? decoded.unique_name ?? decoded.upn,
   };
-  const configuredProvider = config.upstream.providerName
-    ? AuthProviderFactory.Instance.GetByName(config.upstream.providerName)
-    : undefined;
   const requireVerifiedEmail =
     IssuerRequiresVerifiedEmail(configuredProvider?.issuer) || IssuerRequiresVerifiedEmail(decoded.iss);
   const screened = ScreenTokenEmailClaims(decoded, claims, requireVerifiedEmail);

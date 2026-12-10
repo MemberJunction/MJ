@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { ENCRYPTED_SENTINEL } from '@memberjunction/global';
+import { ENCRYPTED_SENTINEL, ENCRYPTION_MARKER } from '@memberjunction/global';
 import { EntityInfo, FieldPermissionAccess } from '../generic/entityInfo';
 import { UserInfo, UserRoleInfo } from '../generic/securityInfo';
 import { ProviderBase } from '../generic/providerBase';
@@ -311,6 +311,58 @@ describe('RecordChangeFieldSecurityProjector read-time encrypted field masking',
         expect(projected).toBe(rows);
         expect(projected[0]).toBe(row);
         expect(projected[0].ChangesDescription).toBe(`AccessToken changed from ${ENCRYPTED_SENTINEL} to ${ENCRYPTED_SENTINEL}`);
+    });
+
+    it('preserves already-encrypted ciphertext in delete snapshots untouched while still masking plaintext values', () => {
+        const provider = new CountingProvider([integrationsEntity(false), recordChangesEntity()]);
+        const projector = new RecordChangeFieldSecurityProjector(provider, makeUser());
+        const ciphertext = `${ENCRYPTION_MARKER}key-1$AES-256-GCM$ivdata$cipherdata$tagdata`;
+
+        const deleteSnapshotRow = Object.freeze({
+            ID: 'rc-del-1',
+            EntityID: INTEGRATIONS_ENTITY_ID,
+            Type: 'Delete',
+            ChangesJSON: '',
+            ChangesDescription: 'Record Deleted',
+            FullRecordJSON: JSON.stringify({
+                ID: 'int-1',
+                Name: 'Alpha',
+                AccessToken: ciphertext,
+            }),
+        });
+
+        const deleteOnlyBatch = [deleteSnapshotRow];
+        const projectedDeleteOnly = projector.ProjectRows(deleteOnlyBatch);
+        expect(projectedDeleteOnly).toBe(deleteOnlyBatch);
+        expect(projectedDeleteOnly[0]).toBe(deleteSnapshotRow);
+        expect(JSON.parse(projectedDeleteOnly[0].FullRecordJSON as string).AccessToken).toBe(ciphertext);
+        expect(projector.ProjectRow(deleteSnapshotRow)).toBe(deleteSnapshotRow);
+
+        const plaintextRow = {
+            ID: 'rc-upd-1',
+            EntityID: INTEGRATIONS_ENTITY_ID,
+            Type: 'Update',
+            ChangesJSON: JSON.stringify({
+                AccessToken: { field: 'AccessToken', oldValue: 'plain-old', newValue: 'plain-new' },
+            }),
+            ChangesDescription: 'AccessToken changed from plain-old to plain-new',
+            FullRecordJSON: JSON.stringify({
+                ID: 'int-2',
+                Name: 'Beta',
+                AccessToken: 'plain-new',
+            }),
+        };
+
+        const [projectedDelete, projectedPlain] = projector.ProjectRows([deleteSnapshotRow, plaintextRow]);
+        expect(projectedDelete).toBe(deleteSnapshotRow);
+        expect(JSON.parse(projectedDelete.FullRecordJSON as string).AccessToken).toBe(ciphertext);
+        expect(JSON.parse(projectedPlain.ChangesJSON as string).AccessToken).toEqual({
+            field: 'AccessToken',
+            oldValue: ENCRYPTED_SENTINEL,
+            newValue: ENCRYPTED_SENTINEL,
+        });
+        expect(JSON.parse(projectedPlain.FullRecordJSON as string).AccessToken).toBe(ENCRYPTED_SENTINEL);
+        expect('ChangesDescription' in projectedPlain).toBe(false);
     });
 
     it('keeps ChangesDescription when only a non-encrypted field changed and leaves non-encrypted entities untouched', () => {

@@ -1,10 +1,14 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ENCRYPTED_SENTINEL, ENCRYPTION_MARKER } from '@memberjunction/global';
 
-const { mockRunViewFn, mockMetadataEntities } = vi.hoisted(() => ({
+const { mockRunViewFn, mockMetadataEntities, mockGetSystemUserFn, mockMetadataProvider } = vi.hoisted(() => ({
     mockRunViewFn: vi.fn(),
     mockMetadataEntities: {
         current: [] as Array<{ ID: string; Name: string; PrimaryKeys: Array<{ Name: string }> }>,
+    },
+    mockGetSystemUserFn: vi.fn(),
+    mockMetadataProvider: {
+        current: { ProviderType: 'Database' } as Record<string, unknown> | undefined,
     },
 }));
 
@@ -20,6 +24,9 @@ vi.mock('@memberjunction/core', () => ({
     LogError: vi.fn(),
     LogStatus: vi.fn(),
     Metadata: class {
+        public static get Provider() {
+            return mockMetadataProvider.current;
+        }
         get Entities() {
             return mockMetadataEntities.current;
         }
@@ -31,6 +38,11 @@ vi.mock('@memberjunction/core', () => ({
         public RunView = mockRunViewFn;
     },
     UserInfo: class {},
+    WellKnownUserSource: {
+        Instance: {
+            GetSystemUser: mockGetSystemUserFn,
+        },
+    },
 }));
 
 vi.mock('@memberjunction/actions-base', () => ({
@@ -52,14 +64,24 @@ vi.mock('../EncryptionEngine', () => ({
 
 import { EnableFieldEncryptionAction } from '../actions/EnableFieldEncryptionAction';
 
-type MockRecord = {
+type MockEntityRecord = {
     data: Record<string, unknown>;
     Get(field: string): unknown;
     Set(field: string, value: unknown): void;
     Save: ReturnType<typeof vi.fn>;
 };
 
-function makeMockRecord(initial: Record<string, unknown>): MockRecord {
+type MockRecordChangeEntity = {
+    ID: string;
+    EntityID: string;
+    Type: string;
+    ChangesJSON: string;
+    ChangesDescription: string;
+    FullRecordJSON: string;
+    Save: ReturnType<typeof vi.fn>;
+};
+
+function makeMockRecord(initial: Record<string, unknown>): MockEntityRecord {
     const data = { ...initial };
     return {
         data,
@@ -73,9 +95,25 @@ function makeMockRecord(initial: Record<string, unknown>): MockRecord {
     };
 }
 
+function makeMockRecordChange(initial: {
+    ID: string;
+    EntityID: string;
+    Type: string;
+    ChangesJSON: string;
+    ChangesDescription: string;
+    FullRecordJSON: string;
+}): MockRecordChangeEntity {
+    return {
+        ...initial,
+        Save: vi.fn().mockResolvedValue(true),
+    };
+}
+
 const ENTITY_ID = 'E2000000-0000-0000-0000-000000000001';
 const FIELD_ID = 'F2000000-0000-0000-0000-000000000001';
 const SAMPLE_CIPHERTEXT = `${ENCRYPTION_MARKER}key-1$AES-256-GCM$ivdata$cipherdata$tagdata`;
+const SYSTEM_USER = { ID: '00000000-0000-0000-0000-000000000001', Name: 'System' };
+const CALLER_USER = { ID: '00000000-0000-0000-0000-000000000002', Name: 'Admin' };
 
 describe('EnableFieldEncryptionAction Record Changes scrubbing', () => {
     let action: EnableFieldEncryptionAction;
@@ -83,6 +121,8 @@ describe('EnableFieldEncryptionAction Record Changes scrubbing', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         action = new EnableFieldEncryptionAction();
+        mockGetSystemUserFn.mockResolvedValue(SYSTEM_USER);
+        mockMetadataProvider.current = { ProviderType: 'Database' };
         mockMetadataEntities.current = [
             {
                 ID: ENTITY_ID,
@@ -92,10 +132,10 @@ describe('EnableFieldEncryptionAction Record Changes scrubbing', () => {
         ];
     });
 
-    it('scrubs pre-existing plaintext values from MJ: Record Changes rows and leaves clean rows unsaved', async () => {
+    it('scrubs pre-existing plaintext values from MJ: Record Changes rows using typed properties and system user, leaving clean rows unsaved', async () => {
         const entityRecord = makeMockRecord({ ID: 'int-1', AccessToken: 'plain-record-val' });
 
-        const rcPlainUpdate = makeMockRecord({
+        const rcPlainUpdate = makeMockRecordChange({
             ID: 'rc-1',
             EntityID: ENTITY_ID,
             Type: 'Update',
@@ -111,7 +151,7 @@ describe('EnableFieldEncryptionAction Record Changes scrubbing', () => {
             }),
         });
 
-        const rcPlainCreate = makeMockRecord({
+        const rcPlainCreate = makeMockRecordChange({
             ID: 'rc-2',
             EntityID: ENTITY_ID,
             Type: 'Create',
@@ -124,7 +164,7 @@ describe('EnableFieldEncryptionAction Record Changes scrubbing', () => {
             }),
         });
 
-        const rcAlreadyScrubbed = makeMockRecord({
+        const rcAlreadyScrubbed = makeMockRecordChange({
             ID: 'rc-3',
             EntityID: ENTITY_ID,
             Type: 'Update',
@@ -139,7 +179,7 @@ describe('EnableFieldEncryptionAction Record Changes scrubbing', () => {
             }),
         });
 
-        const rcDeleteCiphertext = makeMockRecord({
+        const rcDeleteCiphertext = makeMockRecordChange({
             ID: 'rc-4',
             EntityID: ENTITY_ID,
             Type: 'Delete',
@@ -152,7 +192,7 @@ describe('EnableFieldEncryptionAction Record Changes scrubbing', () => {
             }),
         });
 
-        const rcUnrelatedNull = makeMockRecord({
+        const rcUnrelatedNull = makeMockRecordChange({
             ID: 'rc-5',
             EntityID: ENTITY_ID,
             Type: 'Update',
@@ -168,7 +208,8 @@ describe('EnableFieldEncryptionAction Record Changes scrubbing', () => {
         });
 
         let entityBatchCalls = 0;
-        mockRunViewFn.mockImplementation(async (params: { EntityName: string; ExtraFilter?: string; ResultType?: string }) => {
+        let recordChangesContextUser: unknown = undefined;
+        mockRunViewFn.mockImplementation(async (params: { EntityName: string; ExtraFilter?: string; ResultType?: string }, contextUser?: unknown) => {
             if (params.EntityName === 'MJ: Entity Fields') {
                 return {
                     Success: true,
@@ -194,6 +235,7 @@ describe('EnableFieldEncryptionAction Record Changes scrubbing', () => {
                 return { Success: true, Results: [] };
             }
             if (params.EntityName === 'MJ: Record Changes') {
+                recordChangesContextUser = contextUser;
                 return {
                     Success: true,
                     Results: [
@@ -213,40 +255,41 @@ describe('EnableFieldEncryptionAction Record Changes scrubbing', () => {
                 { Name: 'EntityFieldID', Value: FIELD_ID },
                 { Name: 'BatchSize', Value: 50 },
             ],
-            ContextUser: undefined,
+            ContextUser: CALLER_USER,
         } as Record<string, unknown> as Parameters<typeof action.Run>[0]);
 
         expect(result.Success).toBe(true);
         expect(entityRecord.Save).toHaveBeenCalledTimes(1);
+        expect(recordChangesContextUser).toBe(SYSTEM_USER);
 
         // Pre-existing Update row was scrubbed and saved
         expect(rcPlainUpdate.Save).toHaveBeenCalledTimes(1);
-        const scrubbedChanges = JSON.parse(rcPlainUpdate.data.ChangesJSON as string);
+        const scrubbedChanges = JSON.parse(rcPlainUpdate.ChangesJSON);
         expect(scrubbedChanges.Name).toEqual({ field: 'Name', oldValue: 'Alpha', newValue: 'Beta' });
         expect(scrubbedChanges.AccessToken).toEqual({
             field: 'AccessToken',
             oldValue: ENCRYPTED_SENTINEL,
             newValue: ENCRYPTED_SENTINEL,
         });
-        expect(JSON.parse(rcPlainUpdate.data.FullRecordJSON as string).AccessToken).toBe(ENCRYPTED_SENTINEL);
-        expect(String(rcPlainUpdate.data.ChangesDescription)).not.toContain('old-plain-token');
-        expect(String(rcPlainUpdate.data.ChangesDescription)).not.toContain('new-plain-token');
-        expect(String(rcPlainUpdate.data.ChangesDescription)).toContain(ENCRYPTED_SENTINEL);
+        expect(JSON.parse(rcPlainUpdate.FullRecordJSON).AccessToken).toBe(ENCRYPTED_SENTINEL);
+        expect(rcPlainUpdate.ChangesDescription).not.toContain('old-plain-token');
+        expect(rcPlainUpdate.ChangesDescription).not.toContain('new-plain-token');
+        expect(rcPlainUpdate.ChangesDescription).toContain(ENCRYPTED_SENTINEL);
 
         // Pre-existing Create row had FullRecordJSON scrubbed while preserving ChangesDescription
         expect(rcPlainCreate.Save).toHaveBeenCalledTimes(1);
-        expect(JSON.parse(rcPlainCreate.data.FullRecordJSON as string).AccessToken).toBe(ENCRYPTED_SENTINEL);
-        expect(rcPlainCreate.data.ChangesDescription).toBe('Record Created');
+        expect(JSON.parse(rcPlainCreate.FullRecordJSON).AccessToken).toBe(ENCRYPTED_SENTINEL);
+        expect(rcPlainCreate.ChangesDescription).toBe('Record Created');
 
         // Already-scrubbed, ciphertext Delete, and unrelated null rows were not unnecessarily saved
         expect(rcAlreadyScrubbed.Save).not.toHaveBeenCalled();
         expect(rcDeleteCiphertext.Save).not.toHaveBeenCalled();
-        expect(JSON.parse(rcDeleteCiphertext.data.FullRecordJSON as string).AccessToken).toBe(SAMPLE_CIPHERTEXT);
+        expect(JSON.parse(rcDeleteCiphertext.FullRecordJSON).AccessToken).toBe(SAMPLE_CIPHERTEXT);
         expect(rcUnrelatedNull.Save).not.toHaveBeenCalled();
     });
 
     it('paginates through multiple batches of MJ: Record Changes rows', async () => {
-        const rcBatch1Row1 = makeMockRecord({
+        const rcBatch1Row1 = makeMockRecordChange({
             ID: 'rc-p1-1',
             EntityID: ENTITY_ID,
             Type: 'Create',
@@ -254,7 +297,7 @@ describe('EnableFieldEncryptionAction Record Changes scrubbing', () => {
             ChangesDescription: 'Record Created',
             FullRecordJSON: JSON.stringify({ ID: 'int-1', AccessToken: 'batch1-plain-1' }),
         });
-        const rcBatch1Row2 = makeMockRecord({
+        const rcBatch1Row2 = makeMockRecordChange({
             ID: 'rc-p1-2',
             EntityID: ENTITY_ID,
             Type: 'Create',
@@ -262,7 +305,7 @@ describe('EnableFieldEncryptionAction Record Changes scrubbing', () => {
             ChangesDescription: 'Record Created',
             FullRecordJSON: JSON.stringify({ ID: 'int-2', AccessToken: 'batch1-plain-2' }),
         });
-        const rcBatch2Row1 = makeMockRecord({
+        const rcBatch2Row1 = makeMockRecordChange({
             ID: 'rc-p2-1',
             EntityID: ENTITY_ID,
             Type: 'Create',
@@ -317,6 +360,100 @@ describe('EnableFieldEncryptionAction Record Changes scrubbing', () => {
         expect(rcBatch1Row1.Save).toHaveBeenCalledTimes(1);
         expect(rcBatch1Row2.Save).toHaveBeenCalledTimes(1);
         expect(rcBatch2Row1.Save).toHaveBeenCalledTimes(1);
-        expect(JSON.parse(rcBatch2Row1.data.FullRecordJSON as string).AccessToken).toBe(ENCRYPTED_SENTINEL);
+        expect(JSON.parse(rcBatch2Row1.FullRecordJSON).AccessToken).toBe(ENCRYPTED_SENTINEL);
+    });
+
+    it('falls back to ContextUser when no system user is registered', async () => {
+        mockGetSystemUserFn.mockResolvedValue(null);
+        let recordChangesContextUser: unknown = undefined;
+        mockRunViewFn.mockImplementation(async (params: { EntityName: string }, contextUser?: unknown) => {
+            if (params.EntityName === 'MJ: Entity Fields') {
+                return {
+                    Success: true,
+                    Results: [{ ID: FIELD_ID, Entity: 'Integrations', Name: 'AccessToken', Encrypt: true, EncryptionKeyID: 'key-1' }],
+                };
+            }
+            if (params.EntityName === 'MJ: Record Changes') {
+                recordChangesContextUser = contextUser;
+                return { Success: true, Results: [] };
+            }
+            return { Success: true, Results: [] };
+        });
+
+        const result = await action.Run({
+            Params: [{ Name: 'EntityFieldID', Value: FIELD_ID }],
+            ContextUser: CALLER_USER,
+        } as Record<string, unknown> as Parameters<typeof action.Run>[0]);
+
+        expect(result.Success).toBe(true);
+        expect(recordChangesContextUser).toBe(CALLER_USER);
+    });
+
+    it('returns Success: false with error details when scrubbing a Record Change row fails to save', async () => {
+        const rcFailingSave = makeMockRecordChange({
+            ID: 'rc-fail-1',
+            EntityID: ENTITY_ID,
+            Type: 'Create',
+            ChangesJSON: '',
+            ChangesDescription: 'Record Created',
+            FullRecordJSON: JSON.stringify({ ID: 'int-1', AccessToken: 'plain-secret' }),
+        });
+        rcFailingSave.Save.mockResolvedValue(false);
+
+        const rcThrowingSave = makeMockRecordChange({
+            ID: 'rc-fail-2',
+            EntityID: ENTITY_ID,
+            Type: 'Create',
+            ChangesJSON: '',
+            ChangesDescription: 'Record Created',
+            FullRecordJSON: JSON.stringify({ ID: 'int-2', AccessToken: 'plain-secret-2' }),
+        });
+        rcThrowingSave.Save.mockRejectedValue(new Error('Permission refused'));
+
+        mockRunViewFn.mockImplementation(async (params: { EntityName: string }) => {
+            if (params.EntityName === 'MJ: Entity Fields') {
+                return {
+                    Success: true,
+                    Results: [{ ID: FIELD_ID, Entity: 'Integrations', Name: 'AccessToken', Encrypt: true, EncryptionKeyID: 'key-1' }],
+                };
+            }
+            if (params.EntityName === 'MJ: Record Changes') {
+                return { Success: true, Results: [rcFailingSave, rcThrowingSave] };
+            }
+            return { Success: true, Results: [] };
+        });
+
+        const result = await action.Run({
+            Params: [{ Name: 'EntityFieldID', Value: FIELD_ID }],
+            ContextUser: CALLER_USER,
+        } as Record<string, unknown> as Parameters<typeof action.Run>[0]);
+
+        expect(result.Success).toBe(false);
+        expect(result.ResultCode).toBe('ENCRYPTION_FAILED');
+        expect(result.Message).toMatch(/2.*Record Changes/i);
+    });
+
+    it('returns Success: false when querying MJ: Record Changes fails during scrubbing', async () => {
+        mockRunViewFn.mockImplementation(async (params: { EntityName: string }) => {
+            if (params.EntityName === 'MJ: Entity Fields') {
+                return {
+                    Success: true,
+                    Results: [{ ID: FIELD_ID, Entity: 'Integrations', Name: 'AccessToken', Encrypt: true, EncryptionKeyID: 'key-1' }],
+                };
+            }
+            if (params.EntityName === 'MJ: Record Changes') {
+                return { Success: false, Results: [], ErrorMessage: 'Database unavailable' };
+            }
+            return { Success: true, Results: [] };
+        });
+
+        const result = await action.Run({
+            Params: [{ Name: 'EntityFieldID', Value: FIELD_ID }],
+            ContextUser: CALLER_USER,
+        } as Record<string, unknown> as Parameters<typeof action.Run>[0]);
+
+        expect(result.Success).toBe(false);
+        expect(result.ResultCode).toBe('ENCRYPTION_FAILED');
+        expect(result.Message).toMatch(/MJ: Record Changes/i);
     });
 });

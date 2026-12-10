@@ -3,7 +3,7 @@
  * bound to the agent run or the durable entity-action binding that submitted the graph.
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { RunView, type IMetadataProvider, type RunViewParams, type UserInfo } from '@memberjunction/core';
+import { AuthorizationRoleType, RunView, type IMetadataProvider, type RunViewParams, type UserInfo } from '@memberjunction/core';
 import { AIAgentPermissionHelper } from '@memberjunction/ai-engine-base';
 import type { MJTaskEntity } from '@memberjunction/core-entities';
 import { TaskGraphDispatcher } from '../TaskGraphDispatcher';
@@ -17,9 +17,11 @@ const ENTITY_ACTION = '55555555-5555-4555-8555-555555555555';
 const PARENT = '77777777-7777-4777-8777-777777777777';
 const SUB_AGENT = '88888888-8888-4888-8888-888888888888';
 const SUB_AGENT_RUN = '99999999-9999-4999-8999-999999999999';
+const ROLE = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const GRANTED_AUTH = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 
 const DISPATCHER_USER = { ID: '00000000-0000-4000-8000-000000000001', Name: 'Dispatcher', Type: 'Owner' } as unknown as UserInfo;
-const REGULAR_USER = { ID: '66666666-6666-4666-8666-666666666666', Name: 'Regular User', Type: 'User', IsActive: true, UserRoles: [] } as unknown as UserInfo;
+const REGULAR_USER = { ID: '66666666-6666-4666-8666-666666666666', Name: 'Regular User', Type: 'User', IsActive: true, UserRoles: [{ RoleID: ROLE }] } as unknown as UserInfo;
 
 type Outcome = { Success: boolean; ErrorMessage?: string };
 type RunTaskBody = (task: MJTaskEntity, provider: IMetadataProvider, input: unknown, deps: Map<string, unknown>) => Promise<Outcome>;
@@ -30,8 +32,10 @@ const AGENT_RUNS = [
     { ID: SUB_AGENT_RUN, AgentID: SUB_AGENT, UserID: REGULAR_USER.ID, ParentRunID: AGENT_RUN },
 ];
 
-/** Answers every read the dispatcher makes; no action has `MJ: Action Authorizations` rows. */
-function stubReads(): ReturnType<typeof vi.fn> {
+/** Answers every read the dispatcher makes; `actionAuths` supplies `MJ: Action Authorizations` rows. */
+function stubReads(
+    actionAuths: () => Array<{ ActionID: string; AuthorizationID: string }> = () => [],
+): ReturnType<typeof vi.fn> {
     const answer = async (params: RunViewParams) => {
         const mentioned = (id: string) => (params.ExtraFilter ?? '').toLowerCase().includes(id.toLowerCase());
         switch (params.EntityName) {
@@ -40,6 +44,8 @@ function stubReads(): ReturnType<typeof vi.fn> {
                     Success: true,
                     Results: [BOUND, UNBOUND].map((ID) => ({ ID, Name: ID === BOUND ? 'Bound' : 'Unbound', Type: 'Custom', DriverClass: null })),
                 };
+            case 'MJ: Action Authorizations':
+                return { Success: true, Results: actionAuths().filter((r) => mentioned(r.ActionID)) };
             case 'MJ: AI Agent Runs':
                 return { Success: true, Results: AGENT_RUNS.filter((r) => mentioned(r.ID)) };
             case 'MJ: AI Agent Actions':
@@ -59,7 +65,11 @@ function stubReads(): ReturnType<typeof vi.fn> {
 /** A provider whose `MJ: Tasks` parent row holds `metadata` and `agentRunID`. */
 function providerWithParent(metadata: Record<string, unknown>, agentRunID: string | null = null): IMetadataProvider {
     const parent = { ID: PARENT, Load: vi.fn().mockResolvedValue(true), InputPayload: JSON.stringify(metadata), AgentRunID: agentRunID, SecurityEnvelope: null };
-    return { Authorizations: [], AuthorizationRoles: [], GetEntityObject: vi.fn().mockResolvedValue(parent) } as unknown as IMetadataProvider;
+    return {
+        Authorizations: [{ ID: GRANTED_AUTH, Name: 'Run Bound', IsActive: true, ParentID: null }],
+        AuthorizationRoles: [{ AuthorizationID: GRANTED_AUTH, RoleID: ROLE, AuthorizationType: () => AuthorizationRoleType.Allow }],
+        GetEntityObject: vi.fn().mockResolvedValue(parent),
+    } as unknown as IMetadataProvider;
 }
 
 /** A dispatcher whose own user is `contextUser`, and whose user cache resolves the graph's submitter to `REGULAR_USER`. */
@@ -86,8 +96,14 @@ function actionTask(actionID: string): MJTaskEntity {
     return { ID: `T-${actionID.slice(0, 4)}`, Name: 'Step', ParentID: PARENT, ActionID: actionID, ConfigurationObject: null, SecurityEnvelope: null } as unknown as MJTaskEntity;
 }
 
-function loopTask(config: Record<string, unknown>): MJTaskEntity {
-    return { ID: 'T-loop', Name: 'Loop', ParentID: PARENT, ActionID: UNBOUND, StepType: 'ForEach', ConfigurationObject: config, SecurityEnvelope: null } as unknown as MJTaskEntity;
+function loopTask(config: Record<string, unknown>, actionID: string = UNBOUND): MJTaskEntity {
+    return { ID: 'T-loop', Name: 'Loop', ParentID: PARENT, ActionID: actionID, StepType: 'ForEach', ConfigurationObject: config, SecurityEnvelope: null } as unknown as MJTaskEntity;
+}
+
+function actionAuthorizationReads(runViews: ReturnType<typeof vi.fn>): number {
+    return runViews.mock.calls.filter((call) =>
+        (call[0] as RunViewParams[]).some((p) => p.EntityName === 'MJ: Action Authorizations'),
+    ).length;
 }
 
 const submittedBy = (extra: Record<string, unknown> = {}) => ({ continuation: 'none', reinvokeDepth: 0, submittedByUserID: REGULAR_USER.ID, ...extra });
@@ -188,5 +204,76 @@ describe('TaskGraphDispatcher action authorization', () => {
         expect(unbound.ErrorMessage).toContain(UNBOUND);
         expect(runner.RunActionForTask).toHaveBeenCalledTimes(1);
         expect(runner.RunActionForTask.mock.calls[0][0].ActionID).toBe(BOUND);
+    });
+
+    it('reads action authorizations once across all iterations of a sequential loop', async () => {
+        const runViews = stubReads(() => [{ ActionID: BOUND, AuthorizationID: GRANTED_AUTH }]);
+        const runner = actionRunner();
+
+        const result = await dispatcher(runner, DISPATCHER_USER)(
+            loopTask({ forEach: { collectionPath: 'payload.items', action: { name: 'Bound', params: {} } } }, BOUND),
+            providerWithParent(submittedBy()),
+            { items: [1, 2, 3, 4] },
+            new Map(),
+        );
+
+        expect(result.Success).toBe(true);
+        expect(runner.RunActionForTask).toHaveBeenCalledTimes(4);
+        expect(actionAuthorizationReads(runViews)).toBe(1);
+    });
+
+    it('reads action authorizations once across concurrent iterations of a parallel loop', async () => {
+        const runViews = stubReads(() => [{ ActionID: BOUND, AuthorizationID: GRANTED_AUTH }]);
+        const runner = actionRunner();
+
+        const result = await dispatcher(runner, DISPATCHER_USER)(
+            loopTask({ forEach: { collectionPath: 'payload.items', executionMode: 'parallel', action: { name: 'Bound', params: {} } } }, BOUND),
+            providerWithParent(submittedBy()),
+            { items: [1, 2, 3, 4] },
+            new Map(),
+        );
+
+        expect(result.Success).toBe(true);
+        expect(runner.RunActionForTask).toHaveBeenCalledTimes(4);
+        expect(actionAuthorizationReads(runViews)).toBe(1);
+    });
+
+    it('reads action authorizations once per distinct step action across iterations of a multi-step loop', async () => {
+        const runViews = stubReads(() => [{ ActionID: BOUND, AuthorizationID: GRANTED_AUTH }]);
+        const runner = actionRunner();
+
+        const result = await dispatcher(runner, DISPATCHER_USER)(
+            loopTask(
+                {
+                    stepActionIds: { Bound: BOUND },
+                    forEach: { collectionPath: 'payload.items', steps: [{ id: 'first', name: 'Bound', params: {} }] },
+                },
+                BOUND,
+            ),
+            providerWithParent(submittedBy()),
+            { items: [1, 2, 3] },
+            new Map(),
+        );
+
+        expect(result.Success).toBe(true);
+        expect(runner.RunActionForTask).toHaveBeenCalledTimes(3);
+        expect(actionAuthorizationReads(runViews)).toBe(1);
+    });
+
+    it('re-checks action authorizations on a later task dispatch so revocation takes effect immediately', async () => {
+        let granted = true;
+        const runViews = stubReads(() => (granted ? [{ ActionID: BOUND, AuthorizationID: GRANTED_AUTH }] : []));
+        const runner = actionRunner();
+        const run = dispatcher(runner, DISPATCHER_USER);
+        const provider = providerWithParent(submittedBy());
+
+        const first = await run(actionTask(BOUND), provider, {}, new Map());
+        granted = false;
+        const second = await run(actionTask(BOUND), provider, {}, new Map());
+
+        expect(first.Success).toBe(true);
+        expect(second.Success).toBe(false);
+        expect(runner.RunActionForTask).toHaveBeenCalledTimes(1);
+        expect(actionAuthorizationReads(runViews)).toBe(2);
     });
 });

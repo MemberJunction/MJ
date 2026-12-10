@@ -1,7 +1,7 @@
 ---
-"@memberjunction/core-entities": patch
-"@memberjunction/core-entities-server": patch
-"@memberjunction/server": patch
+"@memberjunction/core-entities": minor
+"@memberjunction/core-entities-server": minor
+"@memberjunction/server": minor
 ---
 
 Tighter owner checks for User Routines and Resource Permissions.

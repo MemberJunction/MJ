@@ -1,12 +1,12 @@
 ---
-"@memberjunction/server": patch
-"@memberjunction/telephony-adapters": patch
-"@memberjunction/ai-mcp-client": patch
-"@memberjunction/ai-mcp-server": patch
-"@memberjunction/ai-assemblyai": patch
-"@memberjunction/core-actions": patch
-"@memberjunction/doc-utils": patch
-"@memberjunction/messaging-adapters": patch
+"@memberjunction/server": minor
+"@memberjunction/telephony-adapters": minor
+"@memberjunction/ai-mcp-client": minor
+"@memberjunction/ai-mcp-server": minor
+"@memberjunction/ai-assemblyai": minor
+"@memberjunction/core-actions": minor
+"@memberjunction/doc-utils": minor
+"@memberjunction/messaging-adapters": minor
 ---
 
 Raise the minimum versions of `body-parser` (2.4.0, and 1.20.9 for the copy that Express 4 uses), `ws` (8.23.0), `express-rate-limit` (8.2.2) and `@modelcontextprotocol/sdk` (1.32.2). The root `pnpm.overrides` keeps older copies out of the workspace lock file.
