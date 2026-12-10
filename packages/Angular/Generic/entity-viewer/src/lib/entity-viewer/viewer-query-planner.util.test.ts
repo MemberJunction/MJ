@@ -46,7 +46,7 @@ describe('viewer-query-planner.util', () => {
   it('emits columnar WireFormat, narrows Grid Fields via GetRequiredFields, and preserves PK & __mj_UpdatedAt', () => {
     const entity = makeSinglePkEntity();
     const state = CreateViewerQueryCursorState();
-    const gridRenderer: Partial<IViewRenderer<unknown>> = {
+    const gridRenderer: Partial<IViewRenderer> = {
       GetRequiredFields: () => ['ID', 'FullName', '__mj_UpdatedAt'],
     };
 

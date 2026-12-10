@@ -1,12 +1,44 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CommonModule } from '@angular/common';
 import { ComponentFixture } from '@angular/core/testing';
-import { EntityInfo, IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { BaseEntity, BaseEntityResult, EntityInfo, IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { MjKanbanModule } from '@memberjunction/ng-kanban';
 import { MJButtonDirective, MJEmptyStateComponent } from '@memberjunction/ng-ui-components';
-import { Capture, Query, QueryAll, RenderComponentFixture } from '@memberjunction/ng-test-utils';
+import { Capture, CreateFakeProvider, Query, QueryAll, RenderComponentFixture } from '@memberjunction/ng-test-utils';
+import type { ViewingRecord } from '@memberjunction/viewing-core';
 import { KanbanViewPropSheetComponent, KanbanViewConfig } from './kanban-view-prop-sheet.component';
 import { KanbanViewRendererComponent } from './kanban-view-renderer.component';
+
+class FakeTaskEntity extends BaseEntity {
+  public readonly LoadFromDataSpy = vi.fn().mockImplementation(async (data: ViewingRecord) => {
+    this.Hydrate(data);
+    return true;
+  });
+  public readonly SaveSpy: ReturnType<typeof vi.fn<() => Promise<boolean>>>;
+  private readonly latestResultMessage: string;
+
+  constructor(entity: EntityInfo, saveResult = true, latestResultMessage = '') {
+    super(entity);
+    this.SaveSpy = vi.fn<() => Promise<boolean>>().mockResolvedValue(saveResult);
+    this.latestResultMessage = latestResultMessage;
+  }
+
+  public override async LoadFromData(data: ViewingRecord): Promise<boolean> {
+    return this.LoadFromDataSpy(data);
+  }
+
+  public override CheckPermissions(): boolean {
+    return true;
+  }
+
+  public override async Save(): Promise<boolean> {
+    return this.SaveSpy();
+  }
+
+  public override get LatestResult(): BaseEntityResult {
+    return new BaseEntityResult(false, this.latestResultMessage, 'update');
+  }
+}
 
 function buildTaskEntity(options: { canUpdateEntity?: boolean; statusReadable?: boolean; statusEditable?: boolean } = {}): EntityInfo {
   const canUpdateEntity = options.canUpdateEntity ?? true;
@@ -65,7 +97,7 @@ function buildTaskEntity(options: { canUpdateEntity?: boolean; statusReadable?: 
 }
 
 function makeFakeUser(): UserInfo {
-  return { ID: 'user-1', Name: 'Test Lead', Email: 'lead@example.com' } as UserInfo;
+  return new UserInfo(undefined, { ID: 'user-1', Name: 'Test Lead', Email: 'lead@example.com' });
 }
 
 const SAMPLE_RECORDS = [
@@ -111,32 +143,24 @@ describe('KanbanViewRendererComponent (DOM)', () => {
     card.click();
     card.dispatchEvent(new MouseEvent('dblclick'));
     expect(selected).toHaveLength(1);
-    expect((selected[0] as Record<string, unknown>)['Name']).toBe('Draft PRD');
+    expect((selected[0] as ViewingRecord)['Name']).toBe('Draft PRD');
     expect(opened).toHaveLength(1);
-    expect((opened[0] as Record<string, unknown>)['Name']).toBe('Draft PRD');
+    expect((opened[0] as ViewingRecord)['Name']).toBe('Draft PRD');
   });
 
   it('persists FLS-permitted drag moves via provider entity save', async () => {
-    const saveMock = vi.fn().mockResolvedValue(true);
-    const loadFromDataMock = vi.fn().mockResolvedValue(true);
-    const statusFieldWrapper = { Value: 'Backlog' as unknown };
-    const entityStub = {
-      LoadFromData: loadFromDataMock,
-      CheckPermissions: vi.fn().mockReturnValue(true),
-      GetFieldByName: vi.fn().mockImplementation((name: string) =>
-        name.toLowerCase() === 'status' ? statusFieldWrapper : null
-      ),
-      Save: saveMock,
-      GetAll: () => ({ ID: 't1', Name: 'Draft PRD', Status: statusFieldWrapper.Value }),
+    const taskEntity = buildTaskEntity({ canUpdateEntity: true, statusEditable: true });
+    const fakeTask = new FakeTaskEntity(taskEntity, true);
+    const fakeProvider = CreateFakeProvider({ entities: [taskEntity] });
+    (fakeProvider as { CurrentUser: UserInfo }).CurrentUser = makeFakeUser();
+    fakeProvider.GetEntityObject = async <T extends BaseEntity>(): Promise<T> => {
+      const entityObj: BaseEntity = fakeTask;
+      return entityObj as T;
     };
-    const fakeProvider = {
-      CurrentUser: makeFakeUser(),
-      GetEntityObject: vi.fn().mockResolvedValue(entityStub),
-    } as unknown as IMetadataProvider;
 
     const fixture = renderKanban(
       { groupByField: 'Status', titleField: 'Name' },
-      buildTaskEntity({ canUpdateEntity: true, statusEditable: true }),
+      taskEntity,
       SAMPLE_RECORDS.map((r) => ({ ...r })),
       fakeProvider
     );
@@ -149,35 +173,28 @@ describe('KanbanViewRendererComponent (DOM)', () => {
     });
     fixture.detectChanges();
 
-    expect(loadFromDataMock).toHaveBeenCalledTimes(1);
-    expect(statusFieldWrapper.Value).toBe('Done');
-    expect(saveMock).toHaveBeenCalledTimes(1);
+    expect(fakeTask.LoadFromDataSpy).toHaveBeenCalledTimes(1);
+    expect(fakeTask.Fields.find((f) => f.Name === 'Status')?.Value).toBe('Done');
+    expect(fakeTask.SaveSpy).toHaveBeenCalledTimes(1);
     expect(fixture.componentInstance.ErrorBanner).toBeNull();
     const doneCol = fixture.componentInstance.Projection.Columns.find((c) => c.Key === 'Done');
     expect(doneCol?.Count).toBe(2);
   });
 
   it('rolls back card move and displays alert when FLS or save denies mutation', async () => {
-    const saveMock = vi.fn().mockResolvedValue(false);
-    const statusFieldWrapper = { Value: 'Backlog' as unknown };
-    const entityStub = {
-      LoadFromData: vi.fn().mockResolvedValue(true),
-      CheckPermissions: vi.fn().mockReturnValue(true),
-      GetFieldByName: vi.fn().mockImplementation((name: string) =>
-        name.toLowerCase() === 'status' ? statusFieldWrapper : null
-      ),
-      Save: saveMock,
-      LatestResult: { CompleteMessage: 'Field Status is read-only by FLS policy' },
+    const taskEntity = buildTaskEntity({ canUpdateEntity: true, statusEditable: true });
+    const fakeTask = new FakeTaskEntity(taskEntity, false, 'Field Status is read-only by FLS policy');
+    const fakeProvider = CreateFakeProvider({ entities: [taskEntity] });
+    (fakeProvider as { CurrentUser: UserInfo }).CurrentUser = makeFakeUser();
+    fakeProvider.GetEntityObject = async <T extends BaseEntity>(): Promise<T> => {
+      const entityObj: BaseEntity = fakeTask;
+      return entityObj as T;
     };
-    const fakeProvider = {
-      CurrentUser: makeFakeUser(),
-      GetEntityObject: vi.fn().mockResolvedValue(entityStub),
-    } as unknown as IMetadataProvider;
 
     const records = SAMPLE_RECORDS.map((r) => ({ ...r }));
     const fixture = renderKanban(
       { groupByField: 'Status', titleField: 'Name' },
-      buildTaskEntity({ canUpdateEntity: true, statusEditable: true }),
+      taskEntity,
       records,
       fakeProvider
     );
@@ -200,15 +217,15 @@ describe('KanbanViewRendererComponent (DOM)', () => {
 
   it('marks board read-only and blocks drag before persistence when FLS denies Status updates', async () => {
     const getEntityMock = vi.fn();
-    const fakeProvider = {
-      CurrentUser: makeFakeUser(),
-      GetEntityObject: getEntityMock,
-    } as unknown as IMetadataProvider;
+    const taskEntity = buildTaskEntity({ canUpdateEntity: true, statusEditable: false });
+    const fakeProvider = CreateFakeProvider({ entities: [taskEntity] });
+    (fakeProvider as { CurrentUser: UserInfo }).CurrentUser = makeFakeUser();
+    fakeProvider.GetEntityObject = getEntityMock;
 
     const records = SAMPLE_RECORDS.map((r) => ({ ...r }));
     const fixture = renderKanban(
       { groupByField: 'Status', titleField: 'Name' },
-      buildTaskEntity({ canUpdateEntity: true, statusEditable: false }),
+      taskEntity,
       records,
       fakeProvider
     );

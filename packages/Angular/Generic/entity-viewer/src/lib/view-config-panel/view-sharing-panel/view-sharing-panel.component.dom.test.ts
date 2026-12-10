@@ -2,14 +2,15 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { CommonModule } from '@angular/common';
 import { Component, Input } from '@angular/core';
 import { ComponentFixture } from '@angular/core/testing';
-import { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { BaseEntity, EntityInfo, IMetadataProvider, UserInfo } from '@memberjunction/core';
 import {
   MJResourcePermissionEntity,
+  MJResourceTypeEntity,
   MJUserViewEntityExtended,
   ResourcePermissionEngine,
 } from '@memberjunction/core-entities';
 import { MJButtonDirective } from '@memberjunction/ng-ui-components';
-import { Capture, Query, RenderComponentFixture, StubLoadingComponent } from '@memberjunction/ng-test-utils';
+import { Capture, CreateFakeProvider, Query, RenderComponentFixture, StubLoadingComponent } from '@memberjunction/ng-test-utils';
 import {
   StagedViewPermissionGrant,
   ViewSharingPanelComponent,
@@ -32,6 +33,37 @@ class ResourcePermissionsStubComponent {
   public SavePermissions = vi.fn().mockResolvedValue(true);
 }
 
+const RESOURCE_PERM_ENTITY = new EntityInfo({
+  ID: 'E-RP-1',
+  Name: 'MJ: Resource Permissions',
+  BaseTable: 'ResourcePermission',
+  BaseView: 'vwResourcePermissions',
+  Fields: [
+    { ID: 'rp-id', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true },
+    { ID: 'rp-rtid', Name: 'ResourceTypeID', Type: 'uniqueidentifier', AllowUpdateAPI: true },
+    { ID: 'rp-rrid', Name: 'ResourceRecordID', Type: 'nvarchar', AllowUpdateAPI: true },
+    { ID: 'rp-type', Name: 'Type', Type: 'nvarchar', AllowUpdateAPI: true },
+    { ID: 'rp-roleid', Name: 'RoleID', Type: 'uniqueidentifier', AllowUpdateAPI: true },
+    { ID: 'rp-userid', Name: 'UserID', Type: 'uniqueidentifier', AllowUpdateAPI: true },
+    { ID: 'rp-level', Name: 'PermissionLevel', Type: 'nvarchar', AllowUpdateAPI: true },
+    { ID: 'rp-status', Name: 'Status', Type: 'nvarchar', AllowUpdateAPI: true },
+  ],
+});
+
+class FakeResourcePermissionEntity extends MJResourcePermissionEntity {
+  private readonly onSave: (entity: MJResourcePermissionEntity) => void;
+
+  constructor(onSave: (entity: MJResourcePermissionEntity) => void) {
+    super(RESOURCE_PERM_ENTITY);
+    this.onSave = onSave;
+  }
+
+  public override async Save(): Promise<boolean> {
+    this.onSave(this);
+    return true;
+  }
+}
+
 function makeFakeViewEntity(id: string | null): MJUserViewEntityExtended | null {
   if (!id) {
     return null;
@@ -44,32 +76,30 @@ function makeFakeViewEntity(id: string | null): MJUserViewEntityExtended | null 
 }
 
 function setupEngineMock(approvedPermissions: MJResourcePermissionEntity[] = []) {
-  const refreshMock = vi.fn().mockResolvedValue(undefined);
-  const engineStub = {
-    Config: vi.fn().mockResolvedValue(undefined),
-    RefreshAllItems: refreshMock,
-    ResourceTypes: [{ ID: 'rt-user-views', Name: 'User Views' }],
-    Permissions: approvedPermissions,
-  } as unknown as ResourcePermissionEngine;
-
-  vi.spyOn(ResourcePermissionEngine, 'GetProviderInstance').mockReturnValue(engineStub);
-  return { engineStub, refreshMock };
+  const engine = ResourcePermissionEngine.Instance;
+  vi.spyOn(engine, 'Config').mockResolvedValue(undefined);
+  const refreshMock = vi.spyOn(engine, 'RefreshAllItems').mockResolvedValue(undefined);
+  vi.spyOn(engine, 'ResourceTypes', 'get').mockReturnValue([
+    { ID: 'rt-user-views', Name: 'User Views' } as MJResourceTypeEntity,
+  ]);
+  vi.spyOn(engine, 'Permissions', 'get').mockReturnValue(approvedPermissions);
+  vi.spyOn(ResourcePermissionEngine, 'GetProviderInstance').mockReturnValue(engine);
+  return { engineStub: engine, refreshMock };
 }
 
-function makeProvider(savedEntities: Array<Record<string, unknown>> = []): IMetadataProvider {
-  return {
-    CurrentUser: { ID: 'user-owner', Name: 'Owner' } as UserInfo,
-    Roles: [{ ID: 'role-ui', Name: 'UI' }],
-    GetEntityObject: vi.fn().mockImplementation(async () => {
-      const entityRecord: Record<string, unknown> = {
-        Save: vi.fn().mockImplementation(async () => {
-          savedEntities.push(entityRecord);
-          return true;
-        }),
-      };
-      return entityRecord;
-    }),
-  } as unknown as IMetadataProvider;
+function makeProvider(savedEntities: MJResourcePermissionEntity[] = []): IMetadataProvider {
+  const provider = CreateFakeProvider({
+    roles: [{ ID: 'role-ui', Name: 'UI' }],
+  });
+  (provider as { CurrentUser: UserInfo }).CurrentUser = new UserInfo(undefined, {
+    ID: 'user-owner',
+    Name: 'Owner',
+  });
+  provider.GetEntityObject = async <T extends BaseEntity>(): Promise<T> => {
+    const entity: BaseEntity = new FakeResourcePermissionEntity((saved) => savedEntities.push(saved));
+    return entity as T;
+  };
+  return provider;
 }
 
 function renderSharingPanel(
@@ -117,7 +147,7 @@ describe('ViewSharingPanelComponent (DOM)', () => {
   });
 
   it('persists staged grants via ApplyStagedGrants once a view receives its ID', async () => {
-    const savedGrants: Array<Record<string, unknown>> = [];
+    const savedGrants: MJResourcePermissionEntity[] = [];
     const provider = makeProvider(savedGrants);
     setupEngineMock([]);
 
@@ -128,10 +158,10 @@ describe('ViewSharingPanelComponent (DOM)', () => {
 
     expect(ok).toBe(true);
     expect(savedGrants).toHaveLength(1);
-    expect(savedGrants[0]['ResourceTypeID']).toBe('rt-user-views');
-    expect(savedGrants[0]['ResourceRecordID']).toBe('view-123');
-    expect(savedGrants[0]['RoleID']).toBe('role-ui');
-    expect(savedGrants[0]['Status']).toBe('Approved');
+    expect(savedGrants[0].ResourceTypeID).toBe('rt-user-views');
+    expect(savedGrants[0].ResourceRecordID).toBe('view-123');
+    expect(savedGrants[0].RoleID).toBe('role-ui');
+    expect(savedGrants[0].Status).toBe('Approved');
     expect(fixture.componentInstance.StagedGrants).toHaveLength(0);
   });
 
