@@ -264,11 +264,29 @@ export async function AssertCallerMaySaveShare(
 }
 
 /**
+ * Server-side gate for DELETING a share row. Same contract as
+ * {@link AssertCallerMaySaveShare}: `denialReason` returns null to allow.
+ */
+export async function AssertCallerMayDeleteShare(
+    entity: BaseEntity,
+    denialReason: (user: UserInfo) => Promise<string | null>
+): Promise<boolean> {
+    const provider = entity.ProviderToUse as unknown as IMetadataProvider;
+    if (provider?.ProviderType !== 'Database') return true;
+    const user = entity.ContextCurrentUser;
+    if (!user) return true;
+
+    const reason = await denialReason(user);
+    if (reason === null) return true;
+    return failSave(entity, user, reason, 'delete');
+}
+
+/**
  * Fail-the-save helper: marks `LatestResult` so the UI sees the reason, logs
  * server-side. Always returns `false` so callers can `return failSave(...)`.
  */
-function failSave(entity: BaseEntity, user: UserInfo, reason: string, action: 'create' | 'update' = 'create'): false {
-    const verb = action === 'create' ? 'creating' : 'updating';
+function failSave(entity: BaseEntity, user: UserInfo, reason: string, action: 'create' | 'update' | 'delete' = 'create'): false {
+    const verb = action === 'create' ? 'creating' : action === 'delete' ? 'deleting' : 'updating';
     LogError(`${entity.constructor.name}: user ${user.ID} (${user.Email ?? user.Name ?? 'unknown'}) blocked from ${verb} share — ${reason}`);
     const latest = entity.LatestResult as unknown as { Success: boolean; Message?: string } | undefined;
     if (latest) {
