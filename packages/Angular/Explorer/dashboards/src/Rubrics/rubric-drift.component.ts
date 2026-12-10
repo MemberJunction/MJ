@@ -90,6 +90,7 @@ export class RubricDriftResourceComponent extends BaseResourceComponent implemen
             this.Threshold = prefs.Threshold;
         }
         this.applyQueryParams(this.GetQueryParams());
+        this.registerAgentClientTools();
         await this.Reload();
         this.NotifyLoadComplete();
     }
@@ -124,12 +125,48 @@ export class RubricDriftResourceComponent extends BaseResourceComponent implemen
     }
 
     private publishAgentContext(): void {
+        if (!this.navigationService?.SetAgentContext) {
+            return;
+        }
         this.navigationService.SetAgentContext(this, {
             Threshold: this.Threshold,
             CurrentCount: this.Current.length,
             PreviousCount: this.Previous.length,
             LoadError: this.LoadError,
         });
+    }
+
+    private registerAgentClientTools(): void {
+        if (!this.navigationService?.SetAgentClientTools) {
+            return;
+        }
+        this.navigationService.SetAgentClientTools(this, [
+            {
+                Name: 'reload_rubric_drift',
+                Description: 'Reload rubric criterion period means and drift alerts.',
+                ParameterSchema: { type: 'object', properties: {} },
+                Handler: async () => {
+                    await this.Reload();
+                    return { Success: !this.LoadError, Data: { Threshold: this.Threshold, CurrentCount: this.Current.length } };
+                },
+            },
+            {
+                Name: 'set_rubric_drift_threshold',
+                Description: 'Update the alert drop threshold (between 0.01 and 1.0) for rubric drift comparisons.',
+                ParameterSchema: {
+                    type: 'object',
+                    properties: {
+                        threshold: { type: 'number', description: 'Drop threshold between 0.01 and 1.0' },
+                    },
+                    required: ['threshold'],
+                },
+                Handler: async (args: Record<string, unknown>) => {
+                    const value = Number(args['threshold']);
+                    this.SetThreshold(value);
+                    return { Success: this.Threshold === value, Data: { Threshold: this.Threshold } };
+                },
+            },
+        ]);
     }
 
     public async Reload(): Promise<void> {

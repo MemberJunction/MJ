@@ -220,6 +220,8 @@ export class CredentialsListResourceComponent extends BaseResourceComponent impl
         super.ngOnInit();
         this.loadPreferences();
         this.applyQueryParams(this.GetQueryParams());
+        this.registerAgentClientTools();
+        this.publishAgentContext();
         this.loadData();
     }
 
@@ -323,12 +325,71 @@ export class CredentialsListResourceComponent extends BaseResourceComponent impl
             MJNotificationService.Instance.CreateSimpleNotification('Error loading credentials', 'error', 3000);
         } finally {
             this.isLoading = false;
+            this.publishAgentContext();
             this.NotifyLoadComplete();
             this.cdr.markForCheck();
 
             // Handle navigation params from Data.Configuration (passed via NavigationService)
             this.handleNavigationConfig();
         }
+    }
+
+    private publishAgentContext(): void {
+        if (!this.navigationService?.SetAgentContext) {
+            return;
+        }
+        this.navigationService.SetAgentContext(this, {
+            ApplicationName: 'Credentials',
+            Surface: 'Credentials List',
+            CredentialCount: this.Credentials.length,
+            FilteredCount: this.FilteredCredentials?.length ?? 0,
+            TypeCount: this.Types.length,
+            TypeFilter: this.SelectedTypeFilter || null,
+            StatusFilter: this.SelectedStatusFilter || null,
+            ViewMode: this.ViewMode,
+            IsLoading: this.isLoading,
+        });
+    }
+
+    private registerAgentClientTools(): void {
+        if (!this.navigationService?.SetAgentClientTools) {
+            return;
+        }
+        this.navigationService.SetAgentClientTools(this, [
+            {
+                Name: 'refresh_credentials_list',
+                Description: 'Reload credential directory counts and apply active filters (metadata-only).',
+                ParameterSchema: { type: 'object', properties: {} },
+                Handler: async () => {
+                    await this.loadData();
+                    return { Success: true, Data: { CredentialCount: this.Credentials.length } };
+                },
+            },
+            {
+                Name: 'filter_credentials_list',
+                Description: 'Filter displayed credentials by status and view mode (metadata-only).',
+                ParameterSchema: {
+                    type: 'object',
+                    properties: {
+                        statusFilter: { type: 'string', enum: ['', 'active', 'inactive', 'expiring', 'expired'] },
+                    },
+                },
+                Handler: async (args: Record<string, unknown>) => {
+                    const status = args['statusFilter'];
+                    if (
+                        status === '' ||
+                        status === 'active' ||
+                        status === 'inactive' ||
+                        status === 'expired' ||
+                        status === 'expiring'
+                    ) {
+                        this.OnStatusFilterChange(status);
+                    }
+                    this.publishAgentContext();
+                    return { Success: true, Data: { StatusFilter: this.SelectedStatusFilter || null } };
+                },
+            },
+        ]);
     }
 
     // === Navigation Handling ===

@@ -173,7 +173,61 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
 
   override ngOnInit(): void {
     super.ngOnInit();
+    this.registerAgentClientTools();
+    this.publishAgentContext();
     void this.initialize();
+  }
+
+  private publishAgentContext(): void {
+    if (!this.navigationService?.SetAgentContext) {
+      return;
+    }
+    this.navigationService.SetAgentContext(this, {
+      ApplicationName: 'Meet',
+      Surface: 'Meetings',
+      Phase: this.Phase,
+      ActiveMeetingID: this.ActiveMeeting?.ID ?? null,
+      ActiveMeetingTitle: this.ActiveMeeting?.Title ?? null,
+      ActiveMeetingStatus: this.ActiveMeeting?.Status ?? null,
+      LiveRoomName: this.LiveRoomName || null,
+      IsHostOrCoHost: this.IsHostOrCoHost,
+    });
+  }
+
+  private registerAgentClientTools(): void {
+    if (!this.navigationService?.SetAgentClientTools) {
+      return;
+    }
+    this.navigationService.SetAgentClientTools(this, [
+      {
+        Name: 'open_schedule_meeting',
+        Description: 'Open the Schedule Meeting form in the Meetings hub.',
+        ParameterSchema: { type: 'object', properties: {} },
+        Handler: async () => {
+          this.EditingMeeting = null;
+          this.Phase = 'schedule';
+          this.UpdateQueryParams?.({ phase: 'schedule', meetingId: null });
+          this.publishAgentContext();
+          this.cdr.markForCheck();
+          return { Success: true, Data: { Phase: this.Phase } };
+        },
+      },
+      {
+        Name: 'return_to_meetings_list',
+        Description: 'Exit the current schedule/lobby phase and return to the Meetings list.',
+        ParameterSchema: { type: 'object', properties: {} },
+        Handler: async () => {
+          if (this.Phase === 'schedule') {
+            this.OnScheduleCancelled();
+          } else if (this.Phase === 'lobby') {
+            this.OnLobbyCancelled();
+          }
+          this.publishAgentContext();
+          this.cdr.markForCheck();
+          return { Success: true, Data: { Phase: this.Phase } };
+        },
+      },
+    ]);
   }
 
   private async initialize(): Promise<void> {
@@ -185,6 +239,7 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
     } else if (qp['phase'] === 'schedule') {
       this.Phase = 'schedule';
     }
+    this.publishAgentContext();
     this.NotifyLoadComplete();
   }
 
@@ -252,6 +307,7 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
     this.ActiveMeeting = meeting;
     this.Phase = 'lobby';
     this.UpdateQueryParams?.({ meetingId: meeting.ID, phase: null });
+    this.publishAgentContext();
   }
 
   public async OnJoinConfirmed(prefs: { startWithAudio: boolean; startWithVideo: boolean }): Promise<void> {
@@ -303,6 +359,7 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
     this.ActiveMeeting = null;
     this.Phase = 'list';
     this.UpdateQueryParams?.({ meetingId: null, phase: null });
+    this.publishAgentContext();
   }
 
   /**
@@ -321,6 +378,7 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
     this.ActiveMeeting = null;
     this.Phase = 'list';
     this.UpdateQueryParams?.({ meetingId: null, phase: null });
+    this.publishAgentContext();
   }
 
   async GetResourceDisplayName(_data: ResourceData): Promise<string> {

@@ -105,6 +105,8 @@ export class CredentialsCategoriesResourceComponent extends BaseResourceComponen
         super.ngOnInit();
         this.loadPreferences();
         this.applyQueryParams(this.GetQueryParams());
+        this.registerAgentClientTools();
+        this.publishAgentContext();
         this.loadData();
     }
 
@@ -218,9 +220,43 @@ export class CredentialsCategoriesResourceComponent extends BaseResourceComponen
             MJNotificationService.Instance.CreateSimpleNotification('Error loading categories', 'error', 3000);
         } finally {
             this.isLoading = false;
+            this.publishAgentContext();
             this.NotifyLoadComplete();
             this.cdr.markForCheck();
         }
+    }
+
+    private publishAgentContext(): void {
+        if (!this.navigationService?.SetAgentContext) {
+            return;
+        }
+        this.navigationService.SetAgentContext(this, {
+            ApplicationName: 'Credentials',
+            Surface: 'Credential Categories',
+            CategoryCount: this.Categories.length,
+            TypeCount: this.Types.length,
+            SelectedCategoryID: this.SelectedNode?.category?.ID ?? null,
+            SelectedCategoryName: this.SelectedNode?.category?.Name ?? null,
+            DetailWidth: this.DetailWidth,
+            IsLoading: this.isLoading,
+        });
+    }
+
+    private registerAgentClientTools(): void {
+        if (!this.navigationService?.SetAgentClientTools) {
+            return;
+        }
+        this.navigationService.SetAgentClientTools(this, [
+            {
+                Name: 'refresh_credential_categories',
+                Description: 'Reload the credential categories tree (metadata-only).',
+                ParameterSchema: { type: 'object', properties: {} },
+                Handler: async () => {
+                    await this.loadData();
+                    return { Success: true, Data: { CategoryCount: this.Categories.length } };
+                },
+            },
+        ]);
     }
 
     private buildTree(): void {

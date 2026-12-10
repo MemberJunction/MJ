@@ -255,6 +255,8 @@ export class UserViewResource extends BaseResourceComponent {
 
     public override ngOnInit(): void {
         super.ngOnInit();
+        this.registerAgentClientTools();
+        this.publishAgentContext();
 
         // Refresh when rows of this view's entity change: a local save/delete, or a server-side
         // write announced as remote-invalidate (a clone, or another server). Debounced, so a burst
@@ -305,6 +307,57 @@ export class UserViewResource extends BaseResourceComponent {
 
     override get Data(): ResourceData {
         return super.Data;
+    }
+
+    private publishAgentContext(): void {
+        if (!this.navigationService?.SetAgentContext) {
+            return;
+        }
+        this.navigationService.SetAgentContext(this, {
+            ApplicationName: 'Data Explorer',
+            Surface: 'User View',
+            EntityName: this.EntityInfo?.Name ?? this.Data?.Configuration?.Entity ?? null,
+            ViewID: this.ViewEntity?.ID ?? null,
+            ViewName: this.ViewEntity?.Name ?? null,
+            AlternateBaseView: this.AlternateBaseView,
+            IsDynamic: !this.ViewEntity,
+            IsPinnedToHome: this.IsPinnedToHome,
+            IsLoading: this.isLoading,
+        });
+    }
+
+    private registerAgentClientTools(): void {
+        if (!this.navigationService?.SetAgentClientTools) {
+            return;
+        }
+        this.navigationService.SetAgentClientTools(this, [
+            {
+                Name: 'refresh_user_view',
+                Description: 'Reload the active User View or dynamic entity view.',
+                ParameterSchema: { type: 'object', properties: {} },
+                Handler: async () => {
+                    await this.loadView();
+                    this.publishAgentContext();
+                    return {
+                        Success: !this.errorMessage,
+                        Message: this.errorMessage ?? `Refreshed ${this.ViewEntity?.Name ?? this.EntityInfo?.Name ?? 'view'}.`,
+                    };
+                },
+            },
+            {
+                Name: 'pin_user_view_to_home',
+                Description: 'Pin the currently open saved User View to the Home dashboard.',
+                ParameterSchema: { type: 'object', properties: {} },
+                Handler: async () => {
+                    await this.PinToHome();
+                    this.publishAgentContext();
+                    return {
+                        Success: !!this.ViewEntity,
+                        Data: { Pinned: this.IsPinnedToHome, ViewID: this.ViewEntity?.ID ?? null },
+                    };
+                },
+            },
+        ]);
     }
 
     /**
@@ -488,6 +541,7 @@ export class UserViewResource extends BaseResourceComponent {
     /** Synchronizes the header title/description when the user switches views inside `<mj-view-workspace>`. */
     public OnWorkspaceViewSelected(view: MJUserViewEntityExtended | null): void {
       this.ViewEntity = view;
+      this.publishAgentContext();
       this.cdr.detectChanges();
     }
 
@@ -497,6 +551,7 @@ export class UserViewResource extends BaseResourceComponent {
     public OnDataLoaded(): void {
         this.NotifyLoadComplete();
         this.refreshFallbackExportVisibility();
+        this.publishAgentContext();
     }
 
     /** @deprecated Use {@link OnDataLoaded}. */

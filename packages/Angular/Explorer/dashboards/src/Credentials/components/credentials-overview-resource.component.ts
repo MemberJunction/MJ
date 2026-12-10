@@ -199,6 +199,8 @@ export class CredentialsOverviewResourceComponent extends BaseResourceComponent 
                 CategoryFilter: qp['category'] || prefs.CategoryFilter,
             });
         }
+        this.registerAgentClientTools();
+        this.publishAgentContext();
         this.loadData();
     }
 
@@ -333,9 +335,46 @@ export class CredentialsOverviewResourceComponent extends BaseResourceComponent 
             console.error('Error loading credentials overview:', error);
         } finally {
             this.isLoading = false;
+            this.publishAgentContext();
             this.NotifyLoadComplete();
             this.cdr.markForCheck();
         }
+    }
+
+    private publishAgentContext(): void {
+        if (!this.navigationService?.SetAgentContext) {
+            return;
+        }
+        this.navigationService.SetAgentContext(this, {
+            ApplicationName: 'Credentials',
+            Surface: 'Overview',
+            TotalCredentials: this.TotalCredentials,
+            ActiveCredentials: this.ActiveCredentials,
+            ExpiredCredentials: this.ExpiredCredentials,
+            CategoryCount: this.CategoryStats.length,
+            TypeCount: this.TypeStats.length,
+            IsLoading: this.isLoading,
+        });
+    }
+
+    private registerAgentClientTools(): void {
+        if (!this.navigationService?.SetAgentClientTools) {
+            return;
+        }
+        this.navigationService.SetAgentClientTools(this, [
+            {
+                Name: 'refresh_credentials_overview',
+                Description: 'Reload aggregate credential counts and category statistics (metadata-only, never exposes secrets).',
+                ParameterSchema: { type: 'object', properties: {} },
+                Handler: async () => {
+                    await this.loadData();
+                    return {
+                        Success: true,
+                        Data: { TotalCredentials: this.TotalCredentials, ActiveCredentials: this.ActiveCredentials },
+                    };
+                },
+            },
+        ]);
     }
 
     private processCredentialStats(): void {

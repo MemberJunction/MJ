@@ -1080,6 +1080,7 @@ export class LiveKitRoomResource extends BaseResourceComponent implements OnInit
     } else if (phase === 'landing' || 'phase' in params) {
       this.BackToLanding();
     }
+    this.publishAgentContext();
     this.cdr.markForCheck();
   }
 
@@ -1567,9 +1568,56 @@ export class LiveKitRoomResource extends BaseResourceComponent implements OnInit
   }
 
   ngAfterViewInit(): void {
+    this.registerAgentClientTools();
+    this.publishAgentContext();
     // Clear the shell loading screen even if resolution is slow — the picker/room/message shows its own
     // state, so the loader must not hang on direct URL navigation.
     this.NotifyLoadComplete();
+  }
+
+  private publishAgentContext(): void {
+    if (!this.navigationService?.SetAgentContext) {
+      return;
+    }
+    this.navigationService.SetAgentContext(this, {
+      ApplicationName: 'Meet',
+      Surface: 'Live Room',
+      Phase: this.Phase,
+      RoomMode: this.RoomMode,
+      JoinRoomName: this.JoinRoomName || null,
+      TargetAgentID: this.TargetAgentId,
+      TargetAgentName: this.TargetAgentName,
+      TurnMode: this.SelectedTurnMode,
+    });
+  }
+
+  private registerAgentClientTools(): void {
+    if (!this.navigationService?.SetAgentClientTools) {
+      return;
+    }
+    this.navigationService.SetAgentClientTools(this, [
+      {
+        Name: 'open_live_room_phase',
+        Description: 'Switch Live Room view phase (landing, picking, existing, history).',
+        ParameterSchema: {
+          type: 'object',
+          properties: {
+            phase: { type: 'string', enum: ['landing', 'picking', 'existing', 'history'] },
+          },
+          required: ['phase'],
+        },
+        Handler: async (args: Record<string, unknown>) => {
+          const next = String(args['phase'] ?? '');
+          if (next === 'picking') this.StartNewRoom();
+          else if (next === 'existing') this.OpenExisting();
+          else if (next === 'history') this.OpenHistory();
+          else this.BackToLanding();
+          this.publishAgentContext();
+          this.cdr.markForCheck();
+          return { Success: true, Data: { Phase: this.Phase } };
+        },
+      },
+    ]);
   }
 
   override ngOnDestroy(): void {

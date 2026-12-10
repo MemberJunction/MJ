@@ -254,6 +254,8 @@ export class CredentialsAuditResourceComponent extends BaseResourceComponent imp
         super.ngOnInit();
         this.loadPreferences();
         this.applyQueryParams(this.GetQueryParams());
+        this.registerAgentClientTools();
+        this.publishAgentContext();
         this.loadData();
     }
 
@@ -312,9 +314,55 @@ export class CredentialsAuditResourceComponent extends BaseResourceComponent imp
             console.error('Error loading audit logs:', error);
         } finally {
             this.isLoading = false;
+            this.publishAgentContext();
             this.NotifyLoadComplete();
             this.cdr.markForCheck();
         }
+    }
+
+    private publishAgentContext(): void {
+        if (!this.navigationService?.SetAgentContext) {
+            return;
+        }
+        this.navigationService.SetAgentContext(this, {
+            ApplicationName: 'Credentials',
+            Surface: 'Audit Log',
+            DateRange: this.DateRange,
+            SelectedStatus: this.SelectedStatus || null,
+            SelectedOperation: this.SelectedOperation || null,
+            ViewMode: this.ViewMode,
+            AuditCount: this.AuditLogs.length,
+            IsLoading: this.isLoading,
+        });
+    }
+
+    private registerAgentClientTools(): void {
+        if (!this.navigationService?.SetAgentClientTools) {
+            return;
+        }
+        this.navigationService.SetAgentClientTools(this, [
+            {
+                Name: 'filter_credential_audit_log',
+                Description: 'Filter credential audit log entries by date range or status (metadata-only).',
+                ParameterSchema: {
+                    type: 'object',
+                    properties: {
+                        dateRange: { type: 'string', enum: ['1', '7', '30', '90'] },
+                        status: { type: 'string' },
+                    },
+                },
+                Handler: async (args: Record<string, unknown>) => {
+                    if (typeof args['dateRange'] === 'string') {
+                        this.OnDateRangeChange(args['dateRange']);
+                    }
+                    if (typeof args['status'] === 'string') {
+                        this.OnStatusFilterChange(args['status']);
+                    }
+                    this.publishAgentContext();
+                    return { Success: true, Data: { DateRange: this.DateRange, AuditCount: this.AuditLogs.length } };
+                },
+            },
+        ]);
     }
 
     private parseAllDetails(): void {

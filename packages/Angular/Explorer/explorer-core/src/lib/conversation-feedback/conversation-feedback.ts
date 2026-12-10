@@ -24,6 +24,34 @@ export interface FeedbackRow {
 export type RatingBand = 'all' | 'high' | 'mid' | 'low';
 export type DateRange = 'all' | '1d' | '7d' | '30d' | '90d';
 
+interface RawFeedbackRow {
+  RatingID?: string;
+  Rating?: number;
+  Comments?: string | null;
+  RatedAt?: string;
+  RaterName?: string | null;
+  RaterEmail?: string | null;
+  ConversationDetailID?: string;
+  ConversationID?: string | null;
+  ConversationName?: string | null;
+  MessageText?: string | null;
+  MessageRole?: string | null;
+  AgentID?: string | null;
+  AgentName?: string | null;
+}
+
+interface RawFeedbackStatsRow {
+  Total?: number;
+  AvgRating?: number;
+  PositiveCount?: number;
+  NegativeCount?: number;
+}
+
+interface NavItemWithDriver {
+  Label: string;
+  DriverClass?: string;
+}
+
 @Component({
   standalone: false,
   selector: 'mj-conversation-feedback',
@@ -63,7 +91,7 @@ export class ConversationFeedbackResource extends BaseResourceComponent implemen
   set statsLoading(value) {
     this.StatsLoading = value;
   }
-  error: string | null = null;
+  Error: string | null = null;
 
   RatingBand: RatingBand = 'all';
 
@@ -117,7 +145,7 @@ export class ConversationFeedbackResource extends BaseResourceComponent implemen
     this.TotalRowCount = value;
   }
 
-  pageSize: number = 10;
+  PageSize: number = 10;
   CurrentPage: number = 1;
 
   /** @deprecated Use {@link CurrentPage}. */
@@ -174,10 +202,83 @@ export class ConversationFeedbackResource extends BaseResourceComponent implemen
     super.ngOnInit();
     this.restorePreferences();
     this.applyQueryParams(this.GetQueryParams());
+    this.registerAgentClientTools();
     this.IsInitializing = false;
     this.cdr.detectChanges();
     await this.applyFilters();
+    this.publishAgentContext();
     this.NotifyLoadComplete();
+  }
+
+  private publishAgentContext(): void {
+    if (!this.navigationService?.SetAgentContext) {
+      return;
+    }
+    this.navigationService.SetAgentContext(this, {
+      ApplicationName: 'AI',
+      Surface: 'Agent Feedback',
+      RatingBand: this.RatingBand,
+      DateRange: this.DateRange,
+      SearchTerm: this.SearchTerm,
+      CurrentPage: this.CurrentPage,
+      PageSize: this.PageSize,
+      TotalRowCount: this.TotalRowCount,
+      Stats: this.Stats,
+      SelectedRatingID: this.SelectedRow?.RatingID ?? null,
+      Error: this.Error,
+    });
+  }
+
+  private registerAgentClientTools(): void {
+    if (!this.navigationService?.SetAgentClientTools) {
+      return;
+    }
+    this.navigationService.SetAgentClientTools(this, [
+      {
+        Name: 'filter_agent_feedback',
+        Description: 'Filter AI message feedback by rating band, date range, or search text.',
+        ParameterSchema: {
+          type: 'object',
+          properties: {
+            ratingBand: { type: 'string', enum: ['all', 'high', 'mid', 'low'] },
+            dateRange: { type: 'string', enum: ['all', '1d', '7d', '30d', '90d'] },
+            searchText: { type: 'string' },
+          },
+        },
+        Handler: async (args: Record<string, unknown>) => {
+          const band = args['ratingBand'];
+          if (band === 'all' || band === 'high' || band === 'mid' || band === 'low') {
+            this.RatingBand = band;
+          }
+          const range = args['dateRange'];
+          if (range === 'all' || range === '1d' || range === '7d' || range === '30d' || range === '90d') {
+            this.DateRange = range;
+          }
+          if (typeof args['searchText'] === 'string') {
+            this.SearchTerm = args['searchText'];
+          }
+          this.CurrentPage = 1;
+          this.persistPreferencesAndUrl();
+          await this.applyFilters();
+          return {
+            Success: !this.Error,
+            Data: { TotalRowCount: this.TotalRowCount, Stats: this.Stats },
+          };
+        },
+      },
+      {
+        Name: 'open_feedback_conversation',
+        Description: 'Open the source conversation for the currently selected feedback row.',
+        ParameterSchema: { type: 'object', properties: {} },
+        Handler: async () => {
+          if (!this.SelectedRow?.ConversationID) {
+            return { Success: false, Message: 'No feedback row with a linked conversation is selected.' };
+          }
+          await this.OpenConversation();
+          return { Success: true, Data: { ConversationID: this.SelectedRow.ConversationID } };
+        },
+      },
+    ]);
   }
 
   override ngOnDestroy(): void {
@@ -206,7 +307,7 @@ export class ConversationFeedbackResource extends BaseResourceComponent implemen
       this.DateRange = prefs.DateRange;
     }
     if (typeof prefs.PageSize === 'number' && this.PageSizeOptions.includes(prefs.PageSize)) {
-      this.pageSize = prefs.PageSize;
+      this.PageSize = prefs.PageSize;
     }
   }
 
@@ -232,7 +333,7 @@ export class ConversationFeedbackResource extends BaseResourceComponent implemen
     WriteUserJsonSettingDebounced(ConversationFeedbackResource.PREFS_KEY, {
       RatingBand: this.RatingBand,
       DateRange: this.DateRange,
-      PageSize: this.pageSize,
+      PageSize: this.PageSize,
     });
     this.UpdateQueryParams({
       band: this.RatingBand !== 'all' ? this.RatingBand : null,
@@ -311,8 +412,8 @@ export class ConversationFeedbackResource extends BaseResourceComponent implemen
 
   OnPageSizeChange(size: number): void {
     const next = Number(size);
-    if (!next || next === this.pageSize) return;
-    this.pageSize = next;
+    if (!next || next === this.PageSize) return;
+    this.PageSize = next;
     this.CurrentPage = 1;
     this.persistPreferencesAndUrl();
     void this.loadRows();
@@ -325,6 +426,7 @@ export class ConversationFeedbackResource extends BaseResourceComponent implemen
 
   OpenDrawer(row: FeedbackRow): void {
     this.SelectedRow = row;
+    this.publishAgentContext();
     this.cdr.detectChanges();
   }
 
@@ -335,6 +437,7 @@ export class ConversationFeedbackResource extends BaseResourceComponent implemen
 
   CloseDrawer(): void {
     this.SelectedRow = null;
+    this.publishAgentContext();
     this.cdr.detectChanges();
   }
 
@@ -355,8 +458,8 @@ export class ConversationFeedbackResource extends BaseResourceComponent implemen
 
     if (!appId) {
       for (const app of this.appManager.GetAllApps()) {
-        const navItems = await app.GetNavItems();
-        const match = navItems.find(n => (n as any).DriverClass === 'ChatConversationsResource');
+        const navItems = (await app.GetNavItems()) as NavItemWithDriver[];
+        const match = navItems.find(n => n.DriverClass === 'ChatConversationsResource');
         if (match) {
           appId = app.ID;
           navItemLabel = match.Label;
@@ -366,7 +469,8 @@ export class ConversationFeedbackResource extends BaseResourceComponent implemen
     }
 
     if (!appId) {
-      this.error = 'Could not find a Chat application to open this conversation in.';
+      this.Error = 'Could not find a Chat application to open this conversation in.';
+      this.publishAgentContext();
       this.cdr.detectChanges();
       return;
     }
@@ -410,7 +514,7 @@ export class ConversationFeedbackResource extends BaseResourceComponent implemen
   /** 1-based index of the first row on the current page (0 when empty). */
   get RangeStart(): number {
     if (this.TotalRowCount === 0) return 0;
-    return (this.CurrentPage - 1) * this.pageSize + 1;
+    return (this.CurrentPage - 1) * this.PageSize + 1;
   }
 
   /** @deprecated Use {@link RangeStart}. */
@@ -420,7 +524,7 @@ export class ConversationFeedbackResource extends BaseResourceComponent implemen
 
   /** 1-based index of the last row on the current page (clamped to total). */
   get RangeEnd(): number {
-    return Math.min(this.CurrentPage * this.pageSize, this.TotalRowCount);
+    return Math.min(this.CurrentPage * this.PageSize, this.TotalRowCount);
   }
 
   /** @deprecated Use {@link RangeEnd}. */
@@ -436,7 +540,7 @@ export class ConversationFeedbackResource extends BaseResourceComponent implemen
    */
   get IsSinglePage(): boolean {
     if (this.TotalRowCount <= 0) return false;
-    return Math.ceil(this.TotalRowCount / this.pageSize) <= 1;
+    return Math.ceil(this.TotalRowCount / this.PageSize) <= 1;
   }
 
   /** @deprecated Use {@link IsSinglePage}. */
@@ -450,6 +554,7 @@ export class ConversationFeedbackResource extends BaseResourceComponent implemen
    */
   private async applyFilters(): Promise<void> {
     await Promise.all([this.loadRows(), this.loadStats()]);
+    this.publishAgentContext();
   }
 
   /**
@@ -458,7 +563,7 @@ export class ConversationFeedbackResource extends BaseResourceComponent implemen
    */
   private async loadRows(): Promise<void> {
     this.Loading = true;
-    this.error = null;
+    this.Error = null;
     this.cdr.detectChanges();
 
     try {
@@ -467,25 +572,26 @@ export class ConversationFeedbackResource extends BaseResourceComponent implemen
         QueryName: 'ListConversationDetailFeedback',
         CategoryPath: '/MJ/Conversations',
         Parameters: this.buildQueryParameters(),
-        StartRow: (this.CurrentPage - 1) * this.pageSize,
-        MaxRows: this.pageSize
+        StartRow: (this.CurrentPage - 1) * this.PageSize,
+        MaxRows: this.PageSize
       });
 
       if (!result.Success) {
-        this.error = result.ErrorMessage || 'Failed to load feedback';
+        this.Error = result.ErrorMessage || 'Failed to load feedback';
         this.Rows = [];
         this.TotalRowCount = 0;
         return;
       }
 
-      this.Rows = (result.Results ?? []).map((r: any) => this.mapRow(r));
+      this.Rows = (result.Results ?? []).map((r) => this.mapRow(r as RawFeedbackRow));
       this.TotalRowCount = result.TotalRowCount ?? this.Rows.length;
-    } catch (e: any) {
-      this.error = e?.message || 'Failed to load feedback';
+    } catch (e: unknown) {
+      this.Error = e instanceof Error ? e.message : 'Failed to load feedback';
       this.Rows = [];
       this.TotalRowCount = 0;
     } finally {
       this.Loading = false;
+      this.publishAgentContext();
       this.cdr.detectChanges();
     }
   }
@@ -507,7 +613,7 @@ export class ConversationFeedbackResource extends BaseResourceComponent implemen
         Parameters: this.buildQueryParameters()
       });
 
-      const row = (result.Results?.[0] as any) || {};
+      const row: RawFeedbackStatsRow = (result.Results?.[0] as RawFeedbackStatsRow | undefined) ?? {};
       const total = Number(row.Total ?? 0);
       const avg = Number(row.AvgRating ?? 0);
       const pos = Number(row.PositiveCount ?? 0);
@@ -525,6 +631,7 @@ export class ConversationFeedbackResource extends BaseResourceComponent implemen
       console.warn('[Feedback] stats query failed', e);
     } finally {
       this.StatsLoading = false;
+      this.publishAgentContext();
       this.cdr.detectChanges();
     }
   }
@@ -574,19 +681,19 @@ export class ConversationFeedbackResource extends BaseResourceComponent implemen
     return cutoff.toISOString();
   }
 
-  private mapRow(r: any): FeedbackRow {
+  private mapRow(r: RawFeedbackRow): FeedbackRow {
     const message: string | null = r.MessageText ?? null;
     const snippet = message
       ? (message.length > 160 ? message.slice(0, 160) + '…' : message)
       : null;
     return {
-      RatingID: r.RatingID,
-      Rating: r.Rating,
+      RatingID: r.RatingID ?? '',
+      Rating: r.Rating ?? 0,
       Comments: r.Comments ?? null,
       CreatedAt: r.RatedAt ?? '',
       RaterName: r.RaterName ?? null,
       RaterEmail: r.RaterEmail ?? null,
-      ConversationDetailID: r.ConversationDetailID,
+      ConversationDetailID: r.ConversationDetailID ?? '',
       ConversationID: r.ConversationID ?? null,
       ConversationName: r.ConversationName ?? null,
       MessageText: message,

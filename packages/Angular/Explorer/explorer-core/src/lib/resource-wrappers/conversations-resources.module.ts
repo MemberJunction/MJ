@@ -10,6 +10,9 @@ import {
   MJAlertComponent,
   MJButtonDirective,
   MJEmptyStateComponent,
+  MJPageBodyComponent,
+  MJPageHeaderComponent,
+  MJPageLayoutComponent,
 } from '@memberjunction/ng-ui-components';
 
 import { ChatConversationsResource } from './chat-conversations-resource.component';
@@ -50,6 +53,9 @@ import { DashboardCopilotChatHostComponent } from './dashboard-copilot-chat-host
     MJAlertComponent,
     MJButtonDirective,
     MJEmptyStateComponent,
+    MJPageBodyComponent,
+    MJPageHeaderComponent,
+    MJPageLayoutComponent,
   ],
   exports: [
     ChatConversationsResource,

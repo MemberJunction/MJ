@@ -309,9 +309,49 @@ export class CredentialsTypesResourceComponent extends BaseResourceComponent imp
             MJNotificationService.Instance.CreateSimpleNotification('Error loading credential types', 'error', 3000);
         } finally {
             this.isLoading = false;
+            this.registerAgentClientTools();
+            this.publishAgentContext();
             this.NotifyLoadComplete();
             this.cdr.markForCheck();
         }
+    }
+
+    private publishAgentContext(): void {
+        if (!this.navigationService?.SetAgentContext) {
+            return;
+        }
+        this.navigationService.SetAgentContext(this, {
+            ApplicationName: 'Credentials',
+            Surface: 'Credential Types',
+            CategoryFilter: this.SelectedCategoryFilter || null,
+            SearchText: this.SearchText,
+            Categories: this.Categories.slice(0, 25),
+            TypeCount: this.Types.length,
+            IsLoading: this.isLoading,
+        });
+    }
+
+    private registerAgentClientTools(): void {
+        if (!this.navigationService?.SetAgentClientTools) {
+            return;
+        }
+        this.navigationService.SetAgentClientTools(this, [
+            {
+                Name: 'filter_credential_types',
+                Description: 'Filter credential types by category name.',
+                ParameterSchema: {
+                    type: 'object',
+                    properties: { category: { type: 'string' } },
+                },
+                Handler: async (args: Record<string, unknown>) => {
+                    if (typeof args['category'] === 'string') {
+                        this.OnCategoryFilterChange(args['category']);
+                    }
+                    this.publishAgentContext();
+                    return { Success: true, Data: { CategoryFilter: this.SelectedCategoryFilter || null } };
+                },
+            },
+        ]);
     }
 
     private handleNavigationConfig(): void {

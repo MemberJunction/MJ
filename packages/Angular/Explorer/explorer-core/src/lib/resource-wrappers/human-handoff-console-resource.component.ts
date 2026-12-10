@@ -78,8 +78,39 @@ export class HumanHandoffConsoleResource extends BaseResourceComponent implement
       this.JoinRoomName = room;
       this.Phase = 'live';
     }
+    this.registerAgentClientTools();
+    this.publishAgentContext();
     // Nothing to resolve before first paint: the offers widget loads its own list and shows its own loading state.
     this.NotifyLoadComplete();
+  }
+
+  private publishAgentContext(): void {
+    if (!this.navigationService?.SetAgentContext) {
+      return;
+    }
+    this.navigationService.SetAgentContext(this, {
+      ApplicationName: 'Meet',
+      Surface: 'Conversation Console',
+      Phase: this.Phase,
+      JoinRoomName: this.JoinRoomName || null,
+    });
+  }
+
+  private registerAgentClientTools(): void {
+    if (!this.navigationService?.SetAgentClientTools) {
+      return;
+    }
+    this.navigationService.SetAgentClientTools(this, [
+      {
+        Name: 'leave_handoff_room',
+        Description: 'Disconnect from the active handoff conversation room and return to incoming offers.',
+        ParameterSchema: { type: 'object', properties: {} },
+        Handler: async () => {
+          this.OnRoomLeft();
+          return { Success: true, Data: { Phase: this.Phase } };
+        },
+      },
+    ]);
   }
 
   protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
@@ -101,6 +132,7 @@ export class HumanHandoffConsoleResource extends BaseResourceComponent implement
     this.JoinRoomName = event.RoomName;
     this.Phase = 'live';
     this.UpdateQueryParams({ room: this.JoinRoomName });
+    this.publishAgentContext();
   }
 
   /** The person left the call: back to the list. */
@@ -108,6 +140,7 @@ export class HumanHandoffConsoleResource extends BaseResourceComponent implement
     this.Phase = 'offers';
     this.JoinRoomName = '';
     this.UpdateQueryParams({ room: null });
+    this.publishAgentContext();
   }
 
   async GetResourceDisplayName(_data: ResourceData): Promise<string> {
