@@ -2,4 +2,4 @@
 "@memberjunction/server": patch
 ---
 
-Security fix in dashboard sharing (backport of #7537).
+Security fix in artifact, collection and dashboard sharing (backport of #6671).
