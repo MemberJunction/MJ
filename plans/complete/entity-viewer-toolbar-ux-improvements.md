@@ -2,7 +2,7 @@
 
 **Status:** Proposed
 **Created:** January 25, 2025
-**Related:** [view-system-enhancements-2nd-pass.md](../view-system-enhancements-2nd-pass.md)
+**Related:** [view-system-enhancements-2nd-pass.md](data-explorer-user-views/view-system-enhancements-2nd-pass.md)
 
 ## Executive Summary
 

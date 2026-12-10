@@ -102,3 +102,5 @@ if (check.editable) {
 - Structured filters (`CompositeFilterDescriptor` / `CompositeFilter`) are passed as objects on `RunViewParams.Filter` without JSON serialization.
 - Views declaring server-evaluated `Properties`, `CustomWhereClause`, or `SmartFilterEnabled` retain `ViewID` / `ViewEntity` alongside host `Properties`.
 - User layout preferences persist exclusively through `UserInfoEngine.Instance`.
+
+For the full end-to-end architecture across L0, Angular, `ComponentSpec`, and AI agent integration, see [`guides/USER_VIEWS_AND_DATA_EXPLORER_GUIDE.md`](../../../guides/USER_VIEWS_AND_DATA_EXPLORER_GUIDE.md).
