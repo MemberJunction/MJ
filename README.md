@@ -572,7 +572,7 @@ Reusable Angular components and services shared across MemberJunction applicatio
 | [file-storage](./packages/Angular/Generic/file-storage/README.md) | `@memberjunction/ng-file-storage` | Components for managing files and related operations |
 | [export-service](./packages/Angular/Generic/export-service/README.md) | `@memberjunction/ng-export-service` | Export service and dialog for exporting data to Excel, CSV, and JSON |
 | [list-management](./packages/Angular/Generic/list-management/README.md) | `@memberjunction/ng-list-management` | Components for managing entity list membership with responsive UI |
-| [react](./packages/Angular/Generic/react/README.md) | `@memberjunction/ng-react` | Angular components for hosting React components in MemberJunction applications |
+| [react](./packages/Angular/Generic/react/README.md) | `@memberjunction/ng-react` | Angular components for hosting React components with in-realm and opaque-origin sandboxed FLS data/view bridges |
 | [user-avatar](./packages/Angular/Generic/user-avatar/README.md) | `@memberjunction/ng-user-avatar` | User Avatar Service -- manages user avatar synchronization from auth providers and avatar operations |
 | [versions](./packages/Angular/Generic/versions/README.md) | `@memberjunction/ng-versions` | Version History Components -- label creation, detail viewing, and slide panel |
 
@@ -619,11 +619,12 @@ Secure credential management (1 package).
 
 ### [React](./packages/React/README.md)
 
-React component infrastructure for the MemberJunction platform (4 packages).
+React component infrastructure for the MemberJunction platform (3 packages).
 
 | Package | npm | Description |
 |---------|-----|-------------|
-| [runtime](./packages/React/runtime/README.md) | `@memberjunction/react-runtime` | Platform-agnostic component runtime with Babel compilation, registry, and error boundaries |
+| [runtime](./packages/React/runtime/README.md) | `@memberjunction/react-runtime` | Platform-agnostic component runtime with Babel compilation (`jsx`, `tsx`, and pure-TS `ts` utility parts), `utilities.views`, registry, and error boundaries |
+| [linter](./packages/React/linter/README.md) | `@memberjunction/react-linter` | Static AST rules, `.d.ts` contract synthesis, and strict TypeScript checking for JSX, TSX, and TS utility parts |
 | [test-harness](./packages/React/test-harness/README.md) | `@memberjunction/react-test-harness` | Playwright-based test harness for validating React components |
 
 ### [Scheduling](./packages/Scheduling/README.md)
@@ -717,7 +718,7 @@ Packages at the top level of the `packages/` directory, not part of a multi-pack
 | [DocUtils](./packages/DocUtils/README.md) | `@memberjunction/doc-utils` | Dynamic retrieval and caching of MJ object model documentation |
 | [Encryption](./packages/Encryption/README.md) | `@memberjunction/encryption` | Field-level AES-256-GCM/CBC encryption with pluggable key sources |
 | [ExternalChangeDetection](./packages/ExternalChangeDetection/README.md) | `@memberjunction/external-change-detection` | Detection of entity changes made by external systems |
-| [InteractiveComponents](./packages/InteractiveComponents/README.md) | `@memberjunction/interactive-component-types` | Type specifications for MJ interactive UI components |
+| [InteractiveComponents](./packages/InteractiveComponents/README.md) | `@memberjunction/interactive-component-types` | Type specifications for MJ interactive UI components (`jsx`, `tsx`, and pure-TS `ts` utility parts, `utilities.views`, and data requirements) |
 | [MetadataSync](./packages/MetadataSync/README.md) | `@memberjunction/metadata-sync` | Metadata synchronization CLI tool |
 | [MJExportEngine](./packages/MJExportEngine/README.md) | `@memberjunction/export-engine` | Export engine for Excel, CSV, and JSON with sampling and formatting |
 | [MJQueue](./packages/MJQueue/README.md) | `@memberjunction/queue` | Server-side queue management |
