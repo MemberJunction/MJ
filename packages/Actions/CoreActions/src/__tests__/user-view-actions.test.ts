@@ -854,7 +854,7 @@ describe('Query Builder MJ: User Views CoreActions', () => {
     });
 
     it('validates declarative metadata files, explicit UUIDs, Query Builder wiring, and prompt decision matrix', () => {
-        const repoRoot = path.resolve(process.cwd(), '../../..');
+        const repoRoot = path.resolve(__dirname, '../../../../..');
         const actionsPath = path.join(repoRoot, 'metadata/actions/.user-views-actions.json');
         const agentPath = path.join(repoRoot, 'metadata/agents/.query-builder-agent.json');
         const sysPromptPath = path.join(repoRoot, 'metadata/prompts/templates/query-builder/system-prompt.md');
