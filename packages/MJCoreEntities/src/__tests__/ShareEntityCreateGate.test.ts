@@ -1,8 +1,17 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
+const UUID_OWNER = '10000000-0000-4000-8000-000000000001';
+const UUID_CALLER = '10000000-0000-4000-8000-000000000002';
+const UUID_GRANTEE = '10000000-0000-4000-8000-000000000003';
+const UUID_OTHER = '10000000-0000-4000-8000-000000000004';
+const UUID_COLL = '20000000-0000-4000-8000-000000000001';
+const UUID_OTHER_COLL = '20000000-0000-4000-8000-000000000002';
+const UUID_ART = '30000000-0000-4000-8000-000000000001';
+const UUID_OTHER_ART = '30000000-0000-4000-8000-000000000002';
+
 /**
- * Regression tests for the share-create gate on the Collection / Artifact
- * permission entities (PR #3266):
+ * Regression tests for the share-save gate on the Collection / Artifact
+ * permission entities (PR #3266, extended for updates):
  *
  *  1. The gate's RunViews MUST run against the entity's own provider with the
  *     caller passed as contextUser — the server's global provider has no
@@ -92,6 +101,18 @@ vi.mock('../generated/entity_subclasses', () => {
         get LatestResult(): unknown {
             return this._resultHistory.length > 0 ? this._resultHistory[this._resultHistory.length - 1] : null;
         }
+        OldValues: Record<string, unknown> = {};
+        GetFieldByName(name: string): { OldValue: unknown; Value: unknown } | null {
+            const cur = (this as unknown as Record<string, unknown>)[name];
+            if (cur === undefined && !(name in this.OldValues)) return null;
+            return { OldValue: name in this.OldValues ? this.OldValues[name] : cur, Value: cur };
+        }
+        get ActiveUser(): { ID: string } | null {
+            return this.ContextCurrentUser;
+        }
+        CheckPermissions(_type: string, _throwError: boolean): boolean {
+            return false; // role-level permission denied; only the share relaxation can allow
+        }
         async Save(options?: unknown): Promise<boolean> {
             return mocks.superSave(options) as Promise<boolean>;
         }
@@ -118,16 +139,23 @@ interface MutableShareEntity {
     ContextCurrentUser: { ID: string; Email?: string; Name?: string } | null;
     ProviderToUse: { ProviderType: string };
     IsSaved: boolean;
+    CanRead: boolean;
+    CanEdit: boolean;
+    CanDelete: boolean;
+    CanShare: boolean;
+    OldValues: Record<string, unknown>;
+    CheckPermissions(type: string, throwError: boolean): boolean;
     Save(options?: unknown): Promise<boolean>;
     readonly LatestResult: { Success: boolean; Message: string; CompleteMessage: string } | null;
     readonly ResultHistory: unknown[];
 }
 
 function ownerRow(ownerId: string): { Success: boolean; Results: Array<{ ID: string; OwnerID: string }> } {
-    return { Success: true, Results: [{ ID: 'COLL-1', OwnerID: ownerId }] };
+    return { Success: true, Results: [{ ID: UUID_COLL, OwnerID: ownerId }] };
 }
 
-function grantRows(rows: Array<{ ID: string }>): { Success: boolean; Results: Array<{ ID: string }> } {
+type GrantRow = { ID: string; CanRead?: boolean; CanEdit?: boolean; CanDelete?: boolean; CanShare?: boolean };
+function grantRows(rows: GrantRow[]): { Success: boolean; Results: GrantRow[] } {
     return { Success: true, Results: rows };
 }
 
@@ -158,15 +186,15 @@ describe('MJCollectionPermissionEntityExtended — share-create gate', () => {
 
     function makeEntity(): MutableShareEntity {
         const entity = bare(MJCollectionPermissionEntityExtended) as unknown as MutableShareEntity;
-        entity.CollectionID = 'COLL-1';
-        entity.UserID = 'GRANTEE-1';
-        entity.SharedByUserID = 'USER-1';
-        entity.ContextCurrentUser = { ID: 'USER-1', Email: 'owner@test.com' };
+        entity.CollectionID = UUID_COLL;
+        entity.UserID = UUID_GRANTEE;
+        entity.SharedByUserID = UUID_OWNER;
+        entity.ContextCurrentUser = { ID: UUID_OWNER, Email: 'owner@test.com' };
         return entity;
     }
 
     it('allows the collection owner to create a share', async () => {
-        mocks.runViews.mockResolvedValue([ownerRow('USER-1'), grantRows([])]);
+        mocks.runViews.mockResolvedValue([ownerRow(UUID_OWNER), grantRows([])]);
         const entity = makeEntity();
 
         await expect(entity.Save()).resolves.toBe(true);
@@ -174,7 +202,7 @@ describe('MJCollectionPermissionEntityExtended — share-create gate', () => {
     });
 
     it('runs the gate queries against the entity provider with the caller as contextUser', async () => {
-        mocks.runViews.mockResolvedValue([ownerRow('USER-1'), grantRows([])]);
+        mocks.runViews.mockResolvedValue([ownerRow(UUID_OWNER), grantRows([])]);
         const entity = makeEntity();
 
         await entity.Save();
@@ -184,12 +212,12 @@ describe('MJCollectionPermissionEntityExtended — share-create gate', () => {
         expect(mocks.fromProvider).toHaveBeenCalledWith(entity.ProviderToUse);
         expect(mocks.runViews).toHaveBeenCalledWith(
             expect.any(Array),
-            expect.objectContaining({ ID: 'USER-1' })
+            expect.objectContaining({ ID: UUID_OWNER })
         );
     });
 
     it('blocks a non-owner without a Share grant and records the reason on LatestResult', async () => {
-        mocks.runViews.mockResolvedValue([ownerRow('USER-2'), grantRows([])]);
+        mocks.runViews.mockResolvedValue([ownerRow(UUID_OTHER), grantRows([])]);
         const entity = makeEntity();
 
         await expect(entity.Save()).resolves.toBe(false);
@@ -203,7 +231,7 @@ describe('MJCollectionPermissionEntityExtended — share-create gate', () => {
     });
 
     it('allows a non-owner who holds an existing CanShare grant', async () => {
-        mocks.runViews.mockResolvedValue([ownerRow('USER-2'), grantRows([{ ID: 'GRANT-1' }])]);
+        mocks.runViews.mockResolvedValue([ownerRow(UUID_OTHER), grantRows([{ ID: 'GRANT-1', CanRead: true, CanShare: true }])]);
         const entity = makeEntity();
 
         await expect(entity.Save()).resolves.toBe(true);
@@ -221,13 +249,14 @@ describe('MJCollectionPermissionEntityExtended — share-create gate', () => {
         expect(entity.LatestResult?.CompleteMessage).toContain('Only the collection owner');
     });
 
-    it('skips the gate for updates to already-saved rows', async () => {
+    it('runs the gate for updates to already-saved rows too', async () => {
+        mocks.runViews.mockResolvedValue([ownerRow(UUID_OTHER), grantRows([])]);
         const entity = makeEntity();
         entity.IsSaved = true;
 
-        await expect(entity.Save()).resolves.toBe(true);
-        expect(mocks.runViews).not.toHaveBeenCalled();
-        expect(mocks.superSave).toHaveBeenCalledTimes(1);
+        await expect(entity.Save()).resolves.toBe(false);
+        expect(mocks.runViews).toHaveBeenCalledTimes(1);
+        expect(mocks.superSave).not.toHaveBeenCalled();
     });
 
     it('skips the gate on non-Database (client-side) providers', async () => {
@@ -243,22 +272,22 @@ describe('MJArtifactPermissionEntityExtended — share-create gate', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         mocks.superSave.mockResolvedValue(true);
-        mocks.runView.mockResolvedValue({ Success: true, Results: [{ ID: 'ART-1', Name: 'Test Artifact' }] });
+        mocks.runView.mockResolvedValue({ Success: true, Results: [{ ID: UUID_ART, Name: 'Test Artifact' }] });
         mocks.createShareNotification.mockResolvedValue(undefined);
     });
 
     function makeEntity(): MutableShareEntity {
         const entity = bare(MJArtifactPermissionEntityExtended) as unknown as MutableShareEntity;
-        entity.ArtifactID = 'ART-1';
-        entity.UserID = 'GRANTEE-1';
-        entity.SharedByUserID = 'USER-1';
-        entity.ContextCurrentUser = { ID: 'USER-1', Email: 'owner@test.com' };
+        entity.ArtifactID = UUID_ART;
+        entity.UserID = UUID_GRANTEE;
+        entity.SharedByUserID = UUID_OWNER;
+        entity.ContextCurrentUser = { ID: UUID_OWNER, Email: 'owner@test.com' };
         return entity;
     }
 
     it('allows the artifact owner to create a share, passing the caller as contextUser', async () => {
         mocks.runViews.mockResolvedValue([
-            { Success: true, Results: [{ ID: 'ART-1', UserID: 'USER-1' }] },
+            { Success: true, Results: [{ ID: UUID_ART, UserID: UUID_OWNER }] },
             grantRows([]),
         ]);
         const entity = makeEntity();
@@ -267,13 +296,13 @@ describe('MJArtifactPermissionEntityExtended — share-create gate', () => {
         expect(mocks.fromProvider).toHaveBeenCalledWith(entity.ProviderToUse);
         expect(mocks.runViews).toHaveBeenCalledWith(
             expect.any(Array),
-            expect.objectContaining({ ID: 'USER-1' })
+            expect.objectContaining({ ID: UUID_OWNER })
         );
     });
 
     it('blocks a non-owner without a Share grant and records the reason', async () => {
         mocks.runViews.mockResolvedValue([
-            { Success: true, Results: [{ ID: 'ART-1', UserID: 'USER-2' }] },
+            { Success: true, Results: [{ ID: UUID_ART, UserID: UUID_OTHER }] },
             grantRows([]),
         ]);
         const entity = makeEntity();
@@ -282,5 +311,125 @@ describe('MJArtifactPermissionEntityExtended — share-create gate', () => {
         expect(mocks.superSave).not.toHaveBeenCalled();
         expect(entity.LatestResult).not.toBeNull();
         expect(entity.LatestResult!.CompleteMessage).toContain('Only the artifact owner');
+    });
+});
+
+describe('share permission entities — update and grant checks', () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+        mocks.superSave.mockResolvedValue(true);
+        mocks.runView.mockResolvedValue({ Success: true, Results: [] });
+        mocks.createShareNotification.mockResolvedValue(undefined);
+    });
+
+    function makeArtifactShare(callerId: string): MutableShareEntity {
+        const entity = bare(MJArtifactPermissionEntityExtended) as unknown as MutableShareEntity;
+        entity.ArtifactID = UUID_ART;
+        entity.UserID = UUID_GRANTEE;
+        entity.SharedByUserID = callerId;
+        entity.ContextCurrentUser = { ID: callerId, Email: 'caller@test.com' };
+        return entity;
+    }
+
+    function makeCollectionShare(callerId: string): MutableShareEntity {
+        const entity = bare(MJCollectionPermissionEntityExtended) as unknown as MutableShareEntity;
+        entity.CollectionID = UUID_COLL;
+        entity.UserID = UUID_GRANTEE;
+        entity.SharedByUserID = callerId;
+        entity.ContextCurrentUser = { ID: callerId, Email: 'caller@test.com' };
+        return entity;
+    }
+
+    /** A stored row granted by UUID_OTHER, loaded by `callerId`, who then edits it. */
+    function storedRow(entity: MutableShareEntity, resourceField: 'ArtifactID' | 'CollectionID', resourceId: string): MutableShareEntity {
+        entity.IsSaved = true;
+        entity.OldValues = { [resourceField]: resourceId, UserID: UUID_GRANTEE, SharedByUserID: UUID_OTHER };
+        entity.SharedByUserID = UUID_OTHER;
+        return entity;
+    }
+
+    it('CheckPermissions judges Update/Delete on the stored grantor, not the edited one', () => {
+        for (const [entity, field, id] of [
+            [makeArtifactShare(UUID_CALLER), 'ArtifactID', UUID_ART],
+            [makeCollectionShare(UUID_CALLER), 'CollectionID', UUID_COLL],
+        ] as const) {
+            storedRow(entity, field, id);
+            entity.SharedByUserID = UUID_CALLER;
+            expect(entity.CheckPermissions('Update', false)).toBe(false);
+            expect(entity.CheckPermissions('Delete', false)).toBe(false);
+
+            entity.OldValues.SharedByUserID = UUID_CALLER;
+            expect(entity.CheckPermissions('Update', false)).toBe(true);
+        }
+    });
+
+    it('blocks an update that rewrites the grantor, target user, or resource', async () => {
+        mocks.runViews.mockResolvedValue([ownerRow(UUID_CALLER), grantRows([])]);
+        const edits: Array<[keyof MutableShareEntity, string]> = [
+            ['SharedByUserID', UUID_CALLER],
+            ['UserID', UUID_CALLER],
+            ['ArtifactID', UUID_OTHER_ART],
+        ];
+        for (const [field, value] of edits) {
+            const entity = storedRow(makeArtifactShare(UUID_CALLER), 'ArtifactID', UUID_ART);
+            (entity as unknown as Record<string, unknown>)[field] = value;
+            await expect(entity.Save()).resolves.toBe(false);
+            expect(entity.LatestResult?.CompleteMessage).toContain(`Cannot reassign ${field}`);
+        }
+        const coll = storedRow(makeCollectionShare(UUID_CALLER), 'CollectionID', UUID_COLL);
+        coll.CollectionID = UUID_OTHER_COLL;
+        await expect(coll.Save()).resolves.toBe(false);
+        expect(coll.LatestResult?.CompleteMessage).toContain('Cannot reassign CollectionID');
+        expect(mocks.superSave).not.toHaveBeenCalled();
+    });
+
+    it('blocks an update by a caller with no Share right on the resource', async () => {
+        mocks.runViews.mockResolvedValue([ownerRow(UUID_OWNER), grantRows([{ ID: 'G', CanRead: true, CanEdit: true }])]);
+        const entity = storedRow(makeCollectionShare(UUID_CALLER), 'CollectionID', UUID_COLL);
+        entity.CanEdit = true;
+
+        await expect(entity.Save()).resolves.toBe(false);
+        expect(mocks.superSave).not.toHaveBeenCalled();
+    });
+
+    it('caps a new or updated grant at the caller own rights', async () => {
+        mocks.runViews.mockResolvedValue([ownerRow(UUID_OWNER), grantRows([{ ID: 'G', CanRead: true, CanShare: true }])]);
+
+        const create = makeArtifactShare(UUID_CALLER);
+        create.CanEdit = true;
+        await expect(create.Save()).resolves.toBe(false);
+        expect(create.LatestResult?.CompleteMessage).toContain('exceed your own permissions');
+
+        const update = storedRow(makeCollectionShare(UUID_CALLER), 'CollectionID', UUID_COLL);
+        update.OldValues.SharedByUserID = UUID_CALLER;
+        update.SharedByUserID = UUID_CALLER;
+        update.CanDelete = true;
+        await expect(update.Save()).resolves.toBe(false);
+
+        const within = makeArtifactShare(UUID_CALLER);
+        within.CanShare = true;
+        await expect(within.Save()).resolves.toBe(true);
+        expect(mocks.superSave).toHaveBeenCalledTimes(1);
+    });
+
+    it('requires a new share grantor to be the caller, defaulting it when blank', async () => {
+        mocks.runViews.mockResolvedValue([ownerRow(UUID_CALLER), grantRows([])]);
+        const spoofed = makeCollectionShare(UUID_CALLER);
+        spoofed.SharedByUserID = UUID_OTHER;
+        await expect(spoofed.Save()).resolves.toBe(false);
+        expect(spoofed.LatestResult?.CompleteMessage).toContain('SharedByUserID must match');
+
+        const blank = makeCollectionShare(UUID_CALLER);
+        blank.SharedByUserID = null;
+        await expect(blank.Save()).resolves.toBe(true);
+        expect(blank.SharedByUserID).toBe(UUID_CALLER);
+    });
+
+    it('rejects non-UUID IDs before building any lookup filter', async () => {
+        const entity = makeArtifactShare(UUID_CALLER);
+        entity.ArtifactID = "x' OR 1=1 --";
+        await expect(entity.Save()).resolves.toBe(false);
+        expect(mocks.runViews).not.toHaveBeenCalled();
+        expect(entity.LatestResult?.CompleteMessage).toContain('must be valid UUIDs');
     });
 });

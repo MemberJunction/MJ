@@ -1,12 +1,17 @@
-import { BaseEntity, EntityPermissionType, EntitySaveOptions, IMetadataProvider, RunView } from '@memberjunction/core';
+import { BaseEntity, EntityPermissionType, EntitySaveOptions, IMetadataProvider, RunView, UserInfo } from '@memberjunction/core';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 
 import { MJCollectionPermissionEntity } from '../../generated/entity_subclasses';
 import {
-    assertCallerMayCreateShare,
+    AssertCallerMaySaveShare,
     buildActionsSummary,
     checkShareManagePermission,
+    CheckShareRowShape,
     dispatchShareNotificationAfterSave,
+    GetStoredShareFieldString,
+    IsWithinShareRights,
+    OWNER_SHARE_RIGHTS,
+    ShareRights,
 } from './BaseShareEntityExtended';
 
 /**
@@ -23,19 +28,16 @@ export class MJCollectionPermissionEntityExtended extends MJCollectionPermission
     override CheckPermissions(type: EntityPermissionType, throwError: boolean): boolean {
         if (type === EntityPermissionType.Update || type === EntityPermissionType.Delete) {
             const user = this.ActiveUser;
-            if (user && checkShareManagePermission(user, this.SharedByUserID)) return true;
+            // Use the stored grantor: the current value is whatever the caller just set.
+            const storedGrantorId = GetStoredShareFieldString(this, 'SharedByUserID');
+            if (user && checkShareManagePermission(user, storedGrantorId)) return true;
         }
         return super.CheckPermissions(type, throwError);
     }
 
     override async Save(options?: EntitySaveOptions): Promise<boolean> {
         const isNewShare = !this.IsSaved;
-        const allowed = await assertCallerMayCreateShare(
-            this,
-            isNewShare,
-            () => this.callerMayShareCollection(),
-            'Only the collection owner or someone with Share permission on this collection can create a new share.'
-        );
+        const allowed = await AssertCallerMaySaveShare(this, isNewShare, (user) => this.shareSaveDenialReason(user, isNewShare));
         if (!allowed) return false;
 
         const saved = await super.Save(options);
@@ -66,13 +68,31 @@ export class MJCollectionPermissionEntityExtended extends MJCollectionPermission
     }
 
     /**
-     * Authorization for CREATING a new CollectionPermission row. Caller must
-     * be the collection owner or hold an existing Share-capable grant. Same
-     * two-query pattern as {@link MJArtifactPermissionEntityExtended.callerMayShareArtifact}.
+     * Authorization for creating or updating a CollectionPermission row. Returns the
+     * denial reason, or null to allow. The caller must be the collection owner or hold
+     * a Share-capable grant, and may not grant more than they hold themselves.
      */
-    private async callerMayShareCollection(): Promise<boolean> {
-        const user = this.ContextCurrentUser;
-        if (!user) return false;
+    private async shareSaveDenialReason(user: UserInfo, isNewShare: boolean): Promise<string | null> {
+        const shapeError = CheckShareRowShape(this, user, isNewShare, 'CollectionID', this.CollectionID);
+        if (shapeError) return shapeError;
+
+        const rights = await this.callerCollectionRights(user);
+        if (!rights?.CanShare) {
+            return isNewShare
+                ? 'Only the collection owner or someone with Share permission on this collection can create a new share.'
+                : 'Only the collection owner or someone with Share permission on this collection can update this share.';
+        }
+        if (!IsWithinShareRights(this, rights)) {
+            return 'Cannot grant collection permissions that exceed your own permissions on this collection.';
+        }
+        return null;
+    }
+
+    /**
+     * The caller's own rights on this collection: full rights for the owner, else the
+     * flags of their direct grant row, else null. IDs are UUID-checked by the caller.
+     */
+    private async callerCollectionRights(user: UserInfo): Promise<ShareRights | null> {
         // Must use this entity's provider and pass the caller as contextUser — the
         // server's global provider has no CurrentUser, so an unscoped RunView fails there.
         const rv = RunView.FromMetadataProvider(this.ProviderToUse as unknown as IMetadataProvider);
@@ -86,8 +106,8 @@ export class MJCollectionPermissionEntityExtended extends MJCollectionPermission
             },
             {
                 EntityName: 'MJ: Collection Permissions',
-                ExtraFilter: `CollectionID='${this.CollectionID}' AND UserID='${user.ID}' AND CanShare=1`,
-                Fields: ['ID'],
+                ExtraFilter: `CollectionID='${this.CollectionID}' AND UserID='${user.ID}'`,
+                Fields: ['ID', 'CanRead', 'CanEdit', 'CanDelete', 'CanShare'],
                 MaxRows: 1,
                 ResultType: 'simple',
             },
@@ -95,8 +115,10 @@ export class MJCollectionPermissionEntityExtended extends MJCollectionPermission
         const ownerId = ownerResult.Success
             ? (ownerResult.Results?.[0] as { OwnerID?: string | null } | undefined)?.OwnerID
             : undefined;
-        if (ownerId && UUIDsEqual(ownerId, user.ID)) return true;
-        return grantResult.Success && (grantResult.Results?.length ?? 0) > 0;
+        if (ownerId && UUIDsEqual(ownerId, user.ID)) return OWNER_SHARE_RIGHTS;
+        const grant = grantResult.Success ? (grantResult.Results?.[0] as Partial<ShareRights> | undefined) : undefined;
+        if (!grant) return null;
+        return { CanRead: !!grant.CanRead, CanEdit: !!grant.CanEdit, CanDelete: !!grant.CanDelete, CanShare: !!grant.CanShare };
     }
 }
 

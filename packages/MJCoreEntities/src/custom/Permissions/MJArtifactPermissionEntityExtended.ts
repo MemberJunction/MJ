@@ -1,12 +1,17 @@
-import { BaseEntity, EntityPermissionType, EntitySaveOptions, IMetadataProvider, RunView } from '@memberjunction/core';
+import { BaseEntity, EntityPermissionType, EntitySaveOptions, IMetadataProvider, RunView, UserInfo } from '@memberjunction/core';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 
 import { MJArtifactPermissionEntity } from '../../generated/entity_subclasses';
 import {
-    assertCallerMayCreateShare,
+    AssertCallerMaySaveShare,
     buildActionsSummary,
     checkShareManagePermission,
+    CheckShareRowShape,
     dispatchShareNotificationAfterSave,
+    GetStoredShareFieldString,
+    IsWithinShareRights,
+    OWNER_SHARE_RIGHTS,
+    ShareRights,
 } from './BaseShareEntityExtended';
 
 /**
@@ -18,19 +23,16 @@ export class MJArtifactPermissionEntityExtended extends MJArtifactPermissionEnti
     override CheckPermissions(type: EntityPermissionType, throwError: boolean): boolean {
         if (type === EntityPermissionType.Update || type === EntityPermissionType.Delete) {
             const user = this.ActiveUser;
-            if (user && checkShareManagePermission(user, this.SharedByUserID)) return true;
+            // Use the stored grantor: the current value is whatever the caller just set.
+            const storedGrantorId = GetStoredShareFieldString(this, 'SharedByUserID');
+            if (user && checkShareManagePermission(user, storedGrantorId)) return true;
         }
         return super.CheckPermissions(type, throwError);
     }
 
     override async Save(options?: EntitySaveOptions): Promise<boolean> {
         const isNewShare = !this.IsSaved;
-        const allowed = await assertCallerMayCreateShare(
-            this,
-            isNewShare,
-            () => this.callerMayShareArtifact(),
-            'Only the artifact owner or someone with Share permission on this artifact can create a new share.'
-        );
+        const allowed = await AssertCallerMaySaveShare(this, isNewShare, (user) => this.shareSaveDenialReason(user, isNewShare));
         if (!allowed) return false;
 
         const saved = await super.Save(options);
@@ -65,19 +67,35 @@ export class MJArtifactPermissionEntityExtended extends MJArtifactPermissionEnti
     }
 
     /**
-     * Authorization for CREATING a new ArtifactPermission row.
-     * Same pattern as MJDashboardPermissionEntityExtended.callerMayShareDashboard
-     * but without an in-memory engine — we fetch the artifact and the caller's
-     * existing grant row directly.
+     * Authorization for creating or updating an ArtifactPermission row. Returns the
+     * denial reason, or null to allow. The caller must be the artifact owner or hold
+     * a Share-capable grant, and may not grant more than they hold themselves.
      */
-    private async callerMayShareArtifact(): Promise<boolean> {
-        const user = this.ContextCurrentUser;
-        if (!user) return false;
+    private async shareSaveDenialReason(user: UserInfo, isNewShare: boolean): Promise<string | null> {
+        const shapeError = CheckShareRowShape(this, user, isNewShare, 'ArtifactID', this.ArtifactID);
+        if (shapeError) return shapeError;
+
+        const rights = await this.callerArtifactRights(user);
+        if (!rights?.CanShare) {
+            return isNewShare
+                ? 'Only the artifact owner or someone with Share permission on this artifact can create a new share.'
+                : 'Only the artifact owner or someone with Share permission on this artifact can update this share.';
+        }
+        if (!IsWithinShareRights(this, rights)) {
+            return 'Cannot grant artifact permissions that exceed your own permissions on this artifact.';
+        }
+        return null;
+    }
+
+    /**
+     * The caller's own rights on this artifact: full rights for the owner, else the
+     * flags of their direct grant row, else null. IDs are UUID-checked by the caller.
+     */
+    private async callerArtifactRights(user: UserInfo): Promise<ShareRights | null> {
         // Must use this entity's provider and pass the caller as contextUser — the
         // server's global provider has no CurrentUser, so an unscoped RunView fails there.
         const rv = RunView.FromMetadataProvider(this.ProviderToUse as unknown as IMetadataProvider);
-        // One round-trip: fetch the artifact's owner AND any existing Share-capable
-        // permission row for this caller on this artifact.
+        // One round-trip: fetch the artifact's owner AND the caller's grant row on this artifact.
         const [ownerResult, grantResult] = await rv.RunViews([
             {
                 EntityName: 'MJ: Artifacts',
@@ -88,8 +106,8 @@ export class MJArtifactPermissionEntityExtended extends MJArtifactPermissionEnti
             },
             {
                 EntityName: 'MJ: Artifact Permissions',
-                ExtraFilter: `ArtifactID='${this.ArtifactID}' AND UserID='${user.ID}' AND CanShare=1`,
-                Fields: ['ID'],
+                ExtraFilter: `ArtifactID='${this.ArtifactID}' AND UserID='${user.ID}'`,
+                Fields: ['ID', 'CanRead', 'CanEdit', 'CanDelete', 'CanShare'],
                 MaxRows: 1,
                 ResultType: 'simple',
             },
@@ -97,8 +115,10 @@ export class MJArtifactPermissionEntityExtended extends MJArtifactPermissionEnti
         const ownerId = ownerResult.Success
             ? (ownerResult.Results?.[0] as { UserID?: string } | undefined)?.UserID
             : undefined;
-        if (ownerId && UUIDsEqual(ownerId, user.ID)) return true;
-        return grantResult.Success && (grantResult.Results?.length ?? 0) > 0;
+        if (ownerId && UUIDsEqual(ownerId, user.ID)) return OWNER_SHARE_RIGHTS;
+        const grant = grantResult.Success ? (grantResult.Results?.[0] as Partial<ShareRights> | undefined) : undefined;
+        if (!grant) return null;
+        return { CanRead: !!grant.CanRead, CanEdit: !!grant.CanEdit, CanDelete: !!grant.CanDelete, CanShare: !!grant.CanShare };
     }
 
     private async fetchArtifactName(): Promise<string | null> {
