@@ -135,7 +135,10 @@ type LoadSeam = { loadArtifact: (targetVersionNumber?: number) => Promise<void> 
 type ReloadSeam = { loadCollectionAssociations: () => Promise<void>; loadLinksData: () => Promise<void> };
 
 interface ProviderOptions {
-  /** Every version of the artifact, when the scoped list holds fewer. Defaults to the listed rows. */
+  /**
+   * Every version of the artifact, when fewer are on the scope's path. Defaults to the listed rows.
+   * Each version not listed is linked from a message off the path.
+   */
   EveryVersion?: VersionRow[];
   /** Fails a whole batch, as the API's clause screen does, when one filter in it reads the Artifact Versions base view. */
   ScreenBaseViewReads?: boolean;
@@ -149,11 +152,17 @@ function versionRows(numbers: number[]): VersionRow[] {
     .map((n) => ({ ID: `ver-${n}`, ArtifactID: 'a1', VersionNumber: n, Name: null, Content: '{}', __mj_CreatedAt: new Date('2026-10-01') }));
 }
 
+/** The one message on {@link SCOPE}'s path, and one off it. */
+const ON_PATH_DETAIL_ID = 'detail-1';
+const OFF_PATH_DETAIL_ID = 'detail-off';
+
 /**
- * A provider whose RunViews returns `rows` for the MJ: Artifact Versions list (and `EveryVersion`
- * for its ID-only read), `links` for MJ: Conversation Detail Artifacts and nothing else, and records
- * every batch and every single RunView. GetEntityObject hands back load-only stubs for the artifact
- * and its versions; any other record fails to load.
+ * A provider whose RunViews returns `EveryVersion` (default `rows`) for MJ: Artifact Versions, the
+ * one on-path message for MJ: Conversation Details, `links` for MJ: Conversation Detail Artifacts
+ * and nothing else. A single RunView of MJ: Conversation Detail Artifacts also returns an off-path
+ * link for each version not in `rows`. Records every batch and every single RunView.
+ * GetEntityObject hands back load-only stubs for the artifact and its versions; any other record
+ * fails to load.
  */
 function versionsProvider(
   rows: VersionRow[],
@@ -167,7 +176,10 @@ function versionsProvider(
   const refused = (): RunViewResult =>
     ({ Success: false, Results: [], RowCount: 0, TotalRowCount: 0, ErrorMessage: "Invalid ExtraFilter: entity 'MJ: Artifact Versions' is row-level-security filtered for you" }) as unknown as RunViewResult;
   const readsVersionsBaseView = (p: RunViewParams) => /vwArtifactVersions/i.test(String(p.ExtraFilter ?? ''));
-  const isIdOnlyRead = (p: RunViewParams) => p.Fields?.length === 1 && p.Fields[0] === 'ID';
+  const everyVersion = options.EveryVersion ?? rows;
+  const offPathLinks: LinkRow[] = everyVersion
+    .filter((v) => !rows.some((r) => r.ID === v.ID))
+    .map((v) => ({ ID: `cda-${v.ID}`, ConversationDetailID: OFF_PATH_DETAIL_ID, ArtifactVersionID: v.ID, Direction: 'Output' }));
   const fake = {
     CurrentUser: { ID: 'test-user-id' },
     Entities: [],
@@ -175,7 +187,10 @@ function versionsProvider(
     EntityByName: () => undefined,
     RunView: async (p: RunViewParams) => {
       singles.push(p);
-      return options.ScreenBaseViewReads && readsVersionsBaseView(p) ? refused() : toResult([]);
+      if (options.ScreenBaseViewReads && readsVersionsBaseView(p)) {
+        return refused();
+      }
+      return toResult(p.EntityName === 'MJ: Conversation Detail Artifacts' ? [...links, ...offPathLinks] : []);
     },
     RunViews: async (list: RunViewParams[]) => {
       batches.push(list);
@@ -187,7 +202,10 @@ function versionsProvider(
       }
       return list.map((p) => {
         if (p.EntityName === 'MJ: Artifact Versions') {
-          return toResult(isIdOnlyRead(p) ? options.EveryVersion ?? rows : rows);
+          return toResult(everyVersion);
+        }
+        if (p.EntityName === 'MJ: Conversation Details') {
+          return toResult([{ ID: ON_PATH_DETAIL_ID }]);
         }
         return toResult(p.EntityName === 'MJ: Conversation Detail Artifacts' ? links : []);
       });
@@ -235,10 +253,12 @@ function dropdownLabels(f: ReturnType<typeof renderComponentFixture<ArtifactView
 }
 
 describe('ArtifactViewerPanelComponent — versions in a conversation scope', () => {
-  it('reads the version list with ArtifactVersionScopeFilter when a scope is set', async () => {
-    const { Batches } = await renderLoaded([1, 2, 4], { Scope: SCOPE, viewContext: 'conversation' });
-    expect(Batches[0][0].EntityName).toBe('MJ: Artifact Versions');
-    expect(Batches[0][0].ExtraFilter).toBe(ConversationEngine.ArtifactVersionScopeFilter(SCOPE, 'a1'));
+  it('reads every version and the IDs of the messages on the path, with no subquery, when a scope is set', async () => {
+    const { Batches, Singles } = await renderLoaded([1, 2, 4], { Scope: SCOPE, viewContext: 'conversation' });
+    expect(Batches[0].map((p) => p.EntityName)).toEqual(['MJ: Artifact Versions', 'MJ: Conversation Details']);
+    expect(Batches[0][0].ExtraFilter).toBe("ArtifactID='a1'");
+    expect(Batches[0][1]).toEqual(ConversationEngine.BuildScopedDetailIdsQuery(SCOPE));
+    expect([...Batches.flat(), ...Singles].map((p) => String(p.ExtraFilter)).filter((filter) => /\bSELECT\b/i.test(filter))).toEqual([]);
   });
 
   it('reads every version of the artifact without a scope', async () => {
@@ -247,10 +267,8 @@ describe('ArtifactViewerPanelComponent — versions in a conversation scope', ()
   });
 
   it('reads the collection and link rows of every version of the artifact, not only those on the path', async () => {
-    const { Batches } = await renderLoaded([1, 2, 4], { Scope: SCOPE, viewContext: 'conversation' }, undefined, [], { EveryVersion: versionRows([1, 2, 3, 4]) });
-    expect(Batches[0].map((p) => p.EntityName)).toEqual(['MJ: Artifact Versions', 'MJ: Artifact Versions']);
-    expect(Batches[0][1].ExtraFilter).toBe("ArtifactID='a1'");
-    expect(Batches[0][1].Fields).toEqual(['ID']);
+    const { f, Batches } = await renderLoaded([1, 2, 4], { Scope: SCOPE, viewContext: 'conversation' }, undefined, [], { EveryVersion: versionRows([1, 2, 3, 4]) });
+    expect(f.componentInstance.AllVersions.map((v) => v.VersionNumber)).toEqual([4, 2, 1]);
     expect(Batches[1].map((p) => p.EntityName)).toEqual(['MJ: Collection Artifacts', 'MJ: Conversation Detail Artifacts']);
     expect(Batches[1][0].ExtraFilter).toBe("ArtifactVersionID IN ('ver-4','ver-3','ver-2','ver-1')");
     expect(Batches[1][1].ExtraFilter).toBe("ArtifactVersionID IN ('ver-4','ver-3','ver-2','ver-1')");
@@ -306,8 +324,7 @@ describe('ArtifactViewerPanelComponent — versions in a conversation scope', ()
   it('shows a version whose only link from the path is an Input link, without a notice or error', async () => {
     // An attachment's version is linked to its message with Direction='Input' only; the scoped read returns it.
     const inputLink: LinkRow = { ID: 'cda-1', ConversationDetailID: 'detail-1', ArtifactVersionID: 'ver-1', Direction: 'Input' };
-    const { f, Batches } = await renderLoaded([1], { Scope: SCOPE, viewContext: 'conversation' }, 1, [inputLink]);
-    expect(Batches[0][0].ExtraFilter).toBe(ConversationEngine.ArtifactVersionScopeFilter(SCOPE, 'a1'));
+    const { f } = await renderLoaded([1], { Scope: SCOPE, viewContext: 'conversation' }, 1, [inputLink]);
     expect(f.componentInstance.error).toBeNull();
     expect(f.componentInstance.ScopeNotice).toBeNull();
     expect(f.componentInstance.SelectedVersionNumber).toBe(1);
@@ -316,8 +333,8 @@ describe('ArtifactViewerPanelComponent — versions in a conversation scope', ()
     expect(queryAll(f, 'mj-empty-state').map((el) => el.getAttribute('title'))).not.toContain("Couldn't load artifact");
   });
 
-  it('reports that no version is on the current path when the scoped read is empty', async () => {
-    const { f } = await renderLoaded([], { Scope: SCOPE, viewContext: 'conversation' }, 3);
+  it('reports that no version is on the current path when every version is linked only from off the path', async () => {
+    const { f } = await renderLoaded([], { Scope: SCOPE, viewContext: 'conversation' }, 3, [], { EveryVersion: versionRows([3]) });
     expect(f.componentInstance.error).toBe('No version of this artifact is on the current path.');
     expect(queryAll(f, 'mj-empty-state').map((el) => el.getAttribute('title'))).toContain("Couldn't load artifact");
   });

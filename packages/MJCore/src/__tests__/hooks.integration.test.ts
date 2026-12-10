@@ -243,6 +243,27 @@ describe('Hook Integration Tests', () => {
             const calledParams = (spy.mock.calls[0][0] as RunViewParams[])[0];
             expect(calledParams.ExtraFilter).toBe('Injected=1');
         });
+
+        it('passes a hook\'s replacement params to InternalRunView and PostRunView on the server path', async () => {
+            vi.spyOn(provider, 'TrustLocalCacheCompletely', 'get').mockReturnValue(true);
+            const internalRunViewSpy = vi.spyOn(provider as never, 'InternalRunView')
+                .mockResolvedValue(makeRunViewResult([{ ID: '1' }]));
+
+            let postSawParams: RunViewParams | undefined;
+            const preHook: PreRunViewHook = async (params) => ({ ...params, ExtraFilter: 'Scoped=1' });
+            const postHook: PostRunViewHook = (params, result) => {
+                postSawParams = params;
+                return result;
+            };
+            RegisterDataHook('PreRunView', preHook);
+            RegisterDataHook('PostRunView', postHook);
+
+            await provider.RunView({ EntityName: 'Customers' });
+
+            const internalParams = internalRunViewSpy.mock.calls[0][0] as RunViewParams;
+            expect(internalParams.ExtraFilter).toBe('Scoped=1');
+            expect(postSawParams).toBe(internalParams);
+        });
     });
 
     // ===================================================================

@@ -24,7 +24,7 @@ import { Metadata } from "./metadata";
 import { RunView, RunViewParams, IsMaterializedDataSource } from "../views/runView";
 import { DatabasePlatform, PlatformSQL, IsPlatformSQL } from "./platformSQL";
 import { Observable, Subscription } from "rxjs";
-import { GetDataHooks, PreRunViewHook, PostRunViewHook } from "./dataHooks";
+import { GetDataHooks, IsPostRunViewProtectedEntity, PreRunViewHook, PostRunViewHook } from "./dataHooks";
 import { TransformSimpleObjectToEntityObject } from "./util";
 import { LoadRelatedRecordsBatched } from "./relatedRecordBatchLoader";
 import { ContextToken, GetLocalTimeZone } from "./contextTokens";
@@ -1488,6 +1488,8 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             // BypassCache skips this entirely — used by maintenance actions that need
             // to see the true DB state after direct SQL inserts.
             const preResult = await this.PreRunView(params, contextUser);
+            // PreRunView hooks may return a replacement params object; the rest of the run uses it.
+            params = preResult.effectiveParams ?? params;
 
             if (preResult.cachedResult) {
                 // Cache hit — transform and return directly
@@ -3181,6 +3183,8 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
          * projection eligible to populate the Fields-agnostic cache slot in PostRunView.
          */
         populateCache?: boolean;
+        /** The params after PreRunView hooks, which may return a replacement object. */
+        effectiveParams?: RunViewParams;
     };
 
     /**
@@ -3976,6 +3980,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             // PostRunView to project cache-miss DB results back to the caller's shape
             callerRequestedFields: callerRequestedFieldsForPost,
             populateCache: willPopulateCache,
+            effectiveParams: params,
         };
     }
 
@@ -5171,6 +5176,10 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         // (Base-view materializations reuse the SOURCE entity and are handled by the DataSource:'Materialized'
         // bypass in runViewCacheEligible; this covers the query-materialization Live-read path.)
         if (entity.VirtualEntity && entity.BaseView && entity.BaseView.toLowerCase().startsWith('materialized_vw')) return false;
+
+        // A PostRunView-protected entity's per-caller filtering depends on other tables whose
+        // changes never touch this entity's rows, so its results are never served from cache.
+        if (IsPostRunViewProtectedEntity(entity.Name)) return false;
 
         return entity.TrustServerCacheCompletely !== false;
     }
