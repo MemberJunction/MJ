@@ -148,8 +148,8 @@
       "ID": "D75ABC84-6BDB-41B9-94C7-2FE748482193"
     },
     "sync": {
-      "lastModified": "2026-02-12T19:47:36.264Z",
-      "checksum": "6ca8c92343f2d8387c6a44fb8739c7d9abe624d769645b3db650ce73fa142783"
+      "lastModified": "2026-12-10T03:03:26.763Z",
+      "checksum": "bfbad04a4cc4d60f601e35b809643b59b5f1eeade031143e77b423567477efe6"
     }
   },
   {
@@ -574,6 +574,20 @@
     "sync": {
       "lastModified": "2026-10-20T23:18:41.644Z",
       "checksum": "8af16cd50f884295160f292aef0ae90c7c97d714ff061c65ff31aafb52f7481c"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Amazon",
+      "Description": "Amazon (AWS) develops the open-weight Ergo model family; Ergo-1.0 launched 2026-12-01 under the Amazon Ergo Open-Weights License, with weights on Hugging Face. Amazon serves Ergo through Amazon Bedrock, which MJ reaches through the separate 'Amazon Bedrock' vendor and the BedrockLLM driver. This vendor row records Model Developer attribution only.",
+      "CredentialTypeID": "@lookup:MJ: Credential Types.Name=AWS IAM"
+    },
+    "primaryKey": {
+      "ID": "EEFED1B5-CC0F-435C-9F5B-80EE851EB652"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:03:26.906Z",
+      "checksum": "c81439acd254e56a2e45d47f77775c373586055b5132e59e2b0e4b9ad61b6f35"
     }
   }
 ]

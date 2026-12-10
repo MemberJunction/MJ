@@ -74,8 +74,12 @@ mj-tab-container:focus,
 }
 
 /* Hide shell container while loading - allows tab container to render and load
-   first resource in background while shell loading indicator is visible */
-.shell-container.hidden {
+   first resource in background while shell loading indicator is visible.
+   visibility (not display) on purpose: the tab container must keep its layout box, because the
+   records Golden Layout will not initialize in a 0-size container. The class name is namespaced
+   so a host app's global utility class (e.g. `.hidden { display: none !important; }`) can never
+   match it and collapse the shell to 0x0 while it loads (MJ issue 7515). */
+.shell-container.shell-container--loading {
   visibility: hidden;
   position: absolute;
   pointer-events: none;

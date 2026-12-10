@@ -3,6 +3,7 @@
 This guide is the authoritative reference for **platform administrators, security architects, and operators** governing MemberJunction AI Agents. It covers security and sandbox boundaries, prototype inheritance (`BaseAgentID`), the 3-table `IAgentConfiguration` cascade, the `v6.x` → `v7.0` legacy column deprecation roadmap, sliding liveness watchdogs, `undici` long-running HTTP transport tuning, semantic stuck-run detection, and `MJ: AI Agent Step Types` administration.
 
 > **Canonical Agent Documentation Suite**
+> - **Designing & Authoring Agents:** [Building AI Agents Guide](BUILDING_AI_AGENTS_GUIDE.md)
 > - **Administrators & Operators:** [Agent Administrator Guide](AGENT_ADMINISTRATOR_GUIDE.md) *(this guide)*
 > - **Developers & Extension Authors:** [Agent Builder & Extension Guide](AGENT_BUILDER_EXTENSION_GUIDE.md)
 > - **Everyday Users & Personal Instances:** [Agent End-User Guide](AGENT_END_USER_GUIDE.md)

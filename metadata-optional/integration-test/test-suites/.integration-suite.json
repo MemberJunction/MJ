@@ -3077,6 +3077,17 @@
           "primaryKey": {
             "ID": "A3294544-EDA2-49EF-B436-CC8693CFF229"
           }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT236 - Messaging Adapters Security and Routing",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "9EEB89B9-60A5-44CE-9CED-BE4011AE7A0A"
+          }
         }
       ]
     },

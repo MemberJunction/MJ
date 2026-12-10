@@ -349,6 +349,9 @@ export class AgentNativeToolsAndPrefixCacheHelper {
         if (skip) {
             return { Content: `Not saved: ${skip.Told}.`, IsError: true };
         }
+        if (ctx.RunInsertQueued && ctx.TreePersistence && ctx.AgentRun?.ID) {
+            await ctx.TreePersistence.WaitForRunInsert(ctx.AgentRun.ID);
+        }
         const result = await ctx.MemoryWriteManager.ExecuteWrite(write, promptHelper.MemoryWriteOptions(ctx, params));
         const failed =
             result.disposition === 'error' ||
