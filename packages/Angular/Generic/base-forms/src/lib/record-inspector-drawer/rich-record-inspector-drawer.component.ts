@@ -1,5 +1,5 @@
 import {
-  ChangeDetectionStrategy,
+  ChangeDetectionStrategy as CD,
   ChangeDetectorRef,
   Component,
   DoCheck,
@@ -24,7 +24,7 @@ import {
   RECORD_DRAWER_DRIVER_KEY,
 } from '@memberjunction/ng-entity-viewer';
 import { BuildCompositeKey, BuildPkString } from '@memberjunction/viewing-core';
-import { FormRecordCommentsCoordinatorService } from '../comments/form-record-comments-coordinator.service';
+import { FormRecordCommentsCoordinatorService as CommentSvc } from '../comments/form-record-comments-coordinator.service';
 import type { FormContext } from '../types/form-types';
 import type { FormNavigationEvent } from '../types/navigation-events';
 
@@ -49,14 +49,10 @@ export const INSPECTOR_MAX_SUMMARY_FIELDS = 12;
  * Quick Edit saves and accepted Field Suggestions back to the host grid via `RecordMutated`.
  */
 @RegisterClass(BaseRecordDrawerDriver, RECORD_DRAWER_DRIVER_KEY)
-@Component({
-  standalone: false, selector: 'mj-rich-record-inspector-drawer',
-  templateUrl: './rich-record-inspector-drawer.component.html', styleUrls: ['./rich-record-inspector-drawer.component.css'],
-  changeDetection: ChangeDetectionStrategy.OnPush, providers: [FormRecordCommentsCoordinatorService],
-})
+@Component({standalone:false,selector:'mj-rich-record-inspector-drawer',templateUrl:'./drawer.html',styleUrl:'./drawer.css',changeDetection:CD.OnPush,providers:[CommentSvc]})
 export class RichRecordInspectorDrawerComponent extends BaseRecordDrawerDriver implements OnChanges, DoCheck, OnDestroy {
   private readonly cdr = inject(ChangeDetectorRef);
-  public readonly CommentsCoordinator = inject(FormRecordCommentsCoordinatorService, { optional: true });
+  public readonly CommentsCoordinator = inject(CommentSvc, { optional: true });
 
   private _lastEntityId: string | null = null;
   private _lastRecordPk: string = '';
