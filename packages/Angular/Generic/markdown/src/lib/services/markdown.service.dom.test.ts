@@ -175,6 +175,37 @@ describe('MarkdownService (DOM)', () => {
       expect(result).toBe(false);
       expect(loads).toBe(0);
     });
+
+    it('configures strict mode without HTML labels and sanitizes the SVG before inserting it', async () => {
+      let capturedConfig: Record<string, unknown> | undefined;
+      const fakeMermaid: Partial<Mermaid> = {
+        initialize: (cfg) => {
+          capturedConfig = cfg as Record<string, unknown>;
+        },
+        render: async () => ({
+          svg:
+            '<svg onload="alert(1)"><script>alert(2)</script><a href="javascript:alert(3)"><text>OK</text></a>' +
+            '<foreignObject><div xmlns="http://www.w3.org/1999/xhtml"><img src="x" onerror="alert(4)"></div></foreignObject></svg>',
+          diagramType: 'flowchart',
+        }),
+      };
+      stubLoader(async () => fakeMermaid as Mermaid);
+      const container = containerWith('<pre><code class="language-mermaid">graph TD; A-->B;</code></pre>');
+
+      const result = await service.renderMermaid(container);
+
+      expect(result).toBe(true);
+      expect(capturedConfig?.['securityLevel']).toBe('strict');
+      expect(capturedConfig?.['htmlLabels']).toBe(false);
+      expect(capturedConfig?.['flowchart']).toEqual({ htmlLabels: false });
+      const renderedHtml = container.innerHTML;
+      expect(renderedHtml).not.toContain('<script');
+      expect(renderedHtml).not.toContain('onload');
+      expect(renderedHtml).not.toContain('onerror');
+      expect(renderedHtml).not.toContain('javascript:');
+      expect(container.querySelector('foreignObject')).toBeNull();
+      expect(renderedHtml).toContain('OK');
+    });
   });
 
   describe('parse sanitizes unless scripts are explicitly enabled', () => {
