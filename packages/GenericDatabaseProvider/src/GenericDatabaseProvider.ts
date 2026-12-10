@@ -72,7 +72,7 @@ import {
     QueryInfo,
 } from '@memberjunction/core';
 
-import { IsValidUUID, MJGlobal, SQLExpressionValidator, UUIDsEqual } from '@memberjunction/global';
+import { IsValidUUID, MJGlobal, NormalizeUUID, SQLExpressionValidator, UUIDsEqual } from '@memberjunction/global';
 import { QueryPagingEngine } from './queryPagingEngine.js';
 // QueryParameterProcessor is now called internally by RenderPipeline
 import { v4 as uuidv4 } from 'uuid';
@@ -3125,7 +3125,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     continue;
                 }
 
-                const runCheck = query.UserCanRun(user);
+                const runCheck = GenericDatabaseProvider.userCanRunQuery(query, user);
                 if (!runCheck.canRun) {
                     const deniedMsg = runCheck.deniedEntities.length > 0
                         ? ` Denied entities: ${runCheck.deniedEntities.join(', ')}.`
@@ -3226,7 +3226,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
             return {
                 resolvable: true,
-                authorized: !user || query.UserCanRun(user).canRun,
+                authorized: !user || GenericDatabaseProvider.userCanRunQuery(query, user).canRun,
                 categoryPath: query.CategoryPath,
                 queryName: query.Name
             };
@@ -3278,6 +3278,41 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         return undefined;
     }
 
+    private static readonly RESTRICTED_MAGIC_LINK_ARTIFACT_QUERY_IDS = new Set<string>([
+        '34d2d4d2-c727-4366-996f-3aaf87fc103e', // GetArtifactVersionsByID
+        '8f84dfb4-c38e-4b8d-80e7-9ccf30039e77', // GetConversationComplete
+        'ee272535-9d1d-4e4b-8613-1332cb564501', // GetConversationArtifactsMap
+        'a1b2c3d4-e5f6-4789-abcd-123456789abc', // GetConversationArtifactsForAgent
+    ]);
+
+    private static isMagicLinkRestrictedArtifactQuery(query: MJQueryEntityExtended, user: UserInfo | undefined): boolean {
+        if (!user || (!user.IsMagicLinkAnonymous && !user.MagicLinkScope)) {
+            return false;
+        }
+        if (query.ID && GenericDatabaseProvider.RESTRICTED_MAGIC_LINK_ARTIFACT_QUERY_IDS.has(NormalizeUUID(query.ID))) {
+            return true;
+        }
+        const normalized = (query.Name ?? '').trim().toLowerCase();
+        return (
+            normalized === 'getartifactversionsbyid' ||
+            normalized === 'getconversationcomplete' ||
+            normalized === 'getconversationartifactsmap' ||
+            normalized === 'getconversationartifactsforagent'
+        );
+    }
+
+    /**
+     * {@link MJQueryEntityExtended.UserCanRun}, refusing magic-link principals the built-in
+     * artifact/conversation queries first. Every saved-query gate (execution, cache serve,
+     * cache-checked batch) authorizes through here.
+     */
+    private static userCanRunQuery(query: MJQueryEntityExtended, user: UserInfo): { canRun: boolean; deniedEntities: string[] } {
+        if (GenericDatabaseProvider.isMagicLinkRestrictedArtifactQuery(query, user)) {
+            return { canRun: false, deniedEntities: ['MJ: Artifacts', 'MJ: Conversations'] };
+        }
+        return query.UserCanRun(user);
+    }
+
     /**
      * Validates that a query can be executed by the given user. Checks both permissions
      * and approval status. Permission failures throw an error. Non-approved status
@@ -3291,7 +3326,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     protected ValidateQueryForExecution(query: MJQueryEntityExtended, contextUser?: UserInfo): void {
         const user = contextUser || this.CurrentUser;
         if (user) {
-            const result = query.UserCanRun(user);
+            const result = GenericDatabaseProvider.userCanRunQuery(query, user);
             if (!result.canRun) {
                 const deniedMsg = result.deniedEntities.length > 0
                     ? ` Denied entities: ${result.deniedEntities.join(', ')}.`
