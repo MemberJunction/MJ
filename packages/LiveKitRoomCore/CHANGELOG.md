@@ -1,5 +1,20 @@
 # @memberjunction/livekit-room-core
 
+## 6.3.0-edge.4
+
+### Patch Changes
+
+- 0107be8: Meet / LiveKit fixes (#7091): every room recording names its storage sink, built from the meeting-recording MJStorage account (object key from that account's driver, new `FileStorageBase.GetStorageKey`), so recording works on LiveKit Cloud; with `MJ_MEETING_RECORDING_STORAGE_PROVIDER` unset, recordings still go to the egress server's own storage as before. `StartMeeting` checks the LiveKit config before it writes, and on a meeting that is already Live it only rejoins. Explorer's Meetings screen starts the meeting when the host joins and ends it on "End meeting for everyone" (a failed end still stops the agents and is shown). The meeting agent picker offers every active agent, searchable.
+- Updated dependencies [23f0b1d]
+- Updated dependencies [0a2afc0]
+- Updated dependencies [a6ae336]
+- Updated dependencies [8c7acb8]
+- Updated dependencies [590017c]
+- Updated dependencies [9745fa2]
+  - @memberjunction/ai@6.3.0-edge.4
+  - @memberjunction/ai-realtime-client@6.3.0-edge.4
+  - @memberjunction/global@6.3.0-edge.4
+
 ## 6.3.0-edge.3
 
 ### Patch Changes
