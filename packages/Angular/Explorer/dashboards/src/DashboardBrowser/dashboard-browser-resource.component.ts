@@ -2,7 +2,7 @@ import { Component, OnInit, AfterViewInit, OnDestroy, ChangeDetectorRef, ChangeD
 import { auditTime, filter, skip, takeUntil } from 'rxjs/operators';
 import { LogError } from '@memberjunction/core';
 import { CountByUUID, GroupByUUID, IndexByUUID, RegisterClass , UUIDsEqual } from '@memberjunction/global';
-import { BaseResourceComponent, DashboardFavoritesService } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, DashboardFavoritesService, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { RecentAccessService } from '@memberjunction/ng-shared-generic';
 import { ApplicationManager } from '@memberjunction/ng-base-application';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
@@ -253,6 +253,7 @@ export class DashboardBrowserResourceComponent extends BaseResourceComponent imp
     private newDashboardCategoryId: string | null = null;
 
     private static readonly RAIL_COLLAPSED_SETTING = 'mj.dashboards.browseRailCollapsed';
+    private static readonly PREFS_SETTING = 'mj.dashboardBrowser.prefs.v1';
 
     // True once the top-level categories have been expanded on first load.
     private railExpansionInitialized = false;
@@ -308,6 +309,7 @@ export class DashboardBrowserResourceComponent extends BaseResourceComponent imp
     }
 
     ngOnDestroy(): void {
+        void FlushPendingUserJsonSetting(DashboardBrowserResourceComponent.PREFS_SETTING);
         super.ngOnDestroy();
     }
 
@@ -1499,16 +1501,29 @@ export class DashboardBrowserResourceComponent extends BaseResourceComponent imp
     // ========================================
 
     private loadViewPreference(): void {
-        // TODO: Load from User Settings entity
-        const stored = localStorage.getItem('dashboard-browser-view-mode');
-        if (stored === 'cards' || stored === 'list') {
-            this.ViewMode = stored;
+        const prefs = ReadUserJsonSetting<{ ViewMode?: DashboardBrowserViewMode }>(
+            DashboardBrowserResourceComponent.PREFS_SETTING,
+            {},
+            (raw: unknown) => {
+                if (raw && typeof raw === 'object') {
+                    const candidate = (raw as Record<string, unknown>)['ViewMode'];
+                    if (candidate === 'cards' || candidate === 'list') {
+                        return { ViewMode: candidate };
+                    }
+                }
+                return {};
+            }
+        );
+        if (prefs.ViewMode) {
+            this.ViewMode = prefs.ViewMode;
         }
         this.RailCollapsed = UserInfoEngine.Instance.GetSetting(DashboardBrowserResourceComponent.RAIL_COLLAPSED_SETTING) === 'true';
     }
 
     private saveViewPreference(mode: DashboardBrowserViewMode): void {
-        // TODO: Save to User Settings entity
-        localStorage.setItem('dashboard-browser-view-mode', mode);
+        WriteUserJsonSettingDebounced<{ ViewMode: DashboardBrowserViewMode }>(
+            DashboardBrowserResourceComponent.PREFS_SETTING,
+            { ViewMode: mode }
+        );
     }
 }

@@ -954,7 +954,7 @@ export class ClusterVisualizationResourceComponent extends BaseResourceComponent
     }
 
     /**
-     * Auto-save the current session to localStorage so it can be restored
+     * Auto-save the current session via UserInfoEngine so it can be restored
      * when the user navigates away and comes back.
      */
     private saveLastSession(): void {
@@ -967,20 +967,23 @@ export class ClusterVisualizationResourceComponent extends BaseResourceComponent
                 Title: this.VisualizationTitle,
                 Viewport: this.ScatterPlot?.GetViewportTransform() ?? null,
             };
-            localStorage.setItem(buildEnvScopedKey(LAST_SESSION_BASE_KEY), JSON.stringify(session));
+            UserInfoEngine.Instance.SetSettingDebounced(
+                buildEnvScopedKey(LAST_SESSION_BASE_KEY),
+                JSON.stringify(session)
+            );
         } catch {
-            // localStorage quota exceeded or not available — non-critical
+            // UserInfoEngine not initialized yet — non-critical
         }
     }
 
     /**
-     * Restore the last session from localStorage if no saved visualization is active.
+     * Restore the last session from UserInfoEngine if no saved visualization is active.
      * This handles the "navigate away and come back" case.
      */
     private restoreLastSession(): void {
         if (this.Result || this.ActiveSavedId) return; // Already showing something
         try {
-            const raw = localStorage.getItem(buildEnvScopedKey(LAST_SESSION_BASE_KEY));
+            const raw = UserInfoEngine.Instance.GetSetting(buildEnvScopedKey(LAST_SESSION_BASE_KEY));
             if (!raw) return;
             const session = JSON.parse(raw) as {
                 Result: ClusterVisualizationResult;
@@ -1004,7 +1007,7 @@ export class ClusterVisualizationResourceComponent extends BaseResourceComponent
                 }, 50);
             }
         } catch {
-            localStorage.removeItem(buildEnvScopedKey(LAST_SESSION_BASE_KEY));
+            void UserInfoEngine.Instance.SetSetting(buildEnvScopedKey(LAST_SESSION_BASE_KEY), '');
         }
     }
 
