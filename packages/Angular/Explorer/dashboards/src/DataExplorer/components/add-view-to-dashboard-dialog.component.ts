@@ -43,122 +43,32 @@ import {
     MJButtonDirective,
     MJEmptyStateComponent,
   ],
-  template: `
-    <mj-dialog
-      Title="Add View to Dashboard"
-      [Visible]="Visible"
-      Width="460px"
-      (Close)="OnCancel()">
-      <div class="add-to-dash-body" data-testid="add-view-to-dashboard-dialog">
-        @if (ViewEntity && Entity) {
-          <div class="add-to-dash-preview">
-            <i class="fa-solid fa-layer-group" aria-hidden="true"></i>
-            <span>
-              Adding <strong>{{ ViewEntity.Name }}</strong> ({{ Entity.DisplayNameOrName }})
-            </span>
-          </div>
-        }
-
-        @if (IsLoading) {
-          <div class="add-to-dash-loading">
-            <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
-            <span>Loading dashboards...</span>
-          </div>
-        } @else if (Dashboards.length === 0) {
-          <mj-empty-state
-            Size="compact"
-            Icon="fa-solid fa-gauge"
-            Title="No accessible dashboards found"
-            Message="Create or obtain access to a dashboard first." />
-        } @else {
-          <label class="add-to-dash-field">
-            <span>Target Dashboard</span>
-            <select
-              class="mj-input"
-              data-testid="add-to-dashboard-select"
-              [(ngModel)]="SelectedDashboardId">
-              @for (dash of Dashboards; track dash.ID) {
-                <option [value]="dash.ID">{{ dash.Name }}</option>
-              }
-            </select>
-          </label>
-        }
-      </div>
-
-      <mj-dialog-actions>
-        <button
-          mjButton
-          type="button"
-          Variant="outline"
-          (click)="OnCancel()">
-          Cancel
-        </button>
-        <button
-          mjButton
-          type="button"
-          Variant="primary"
-          data-testid="confirm-add-to-dashboard-btn"
-          [disabled]="IsSaving || !SelectedDashboardId || !ViewEntity || !Entity"
-          (click)="OnConfirm()">
-          @if (IsSaving) {
-            <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
-          } @else {
-            <i class="fa-solid fa-plus" aria-hidden="true"></i>
-          }
-          <span>{{ IsSaving ? 'Adding...' : 'Add to Dashboard' }}</span>
-        </button>
-      </mj-dialog-actions>
-    </mj-dialog>
-  `,
-  styles: [`
-    .add-to-dash-body {
-      display: flex;
-      flex-direction: column;
-      gap: 14px;
-      padding: 4px 0;
-    }
-    .add-to-dash-preview {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      padding: 10px 12px;
-      border-radius: 8px;
-      background: var(--mj-bg-surface-sunken);
-      color: var(--mj-text-secondary);
-      font-size: 13px;
-    }
-    .add-to-dash-field {
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-      font-size: 13px;
-      font-weight: 500;
-      color: var(--mj-text-primary);
-    }
-    .add-to-dash-loading {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      padding: 12px;
-      color: var(--mj-text-secondary);
-      font-size: 13px;
-    }
-  `],
+  templateUrl: './add-view-to-dashboard-dialog.component.html',
+  styleUrls: ['./add-view-to-dashboard-dialog.component.css'],
 })
 export class AddViewToDashboardDialogComponent extends BaseAngularComponent implements OnChanges {
   private readonly cdr = inject(ChangeDetectorRef);
 
+  /** Controls dialog visibility; triggers loading accessible dashboards when toggled to `true`. */
   @Input() Visible = false;
+  /** Saved User View record to add as a `'View'` dashboard part. */
   @Input() ViewEntity: MJUserViewEntityExtended | null = null;
+  /** Entity metadata for the saved view being added. */
   @Input() Entity: EntityInfo | null = null;
 
+  /** Emitted when the dialog closes (`true` when added to a dashboard, `false` when canceled). */
   @Output() Closed = new EventEmitter<boolean>();
 
+  /** Accessible dashboards loaded for the current user. */
   public Dashboards: MJDashboardEntity[] = [];
+  /** Identifier of the currently selected destination dashboard. */
   public SelectedDashboardId = '';
+  /** Whether accessible dashboards are currently loading. */
   public IsLoading = false;
+  /** Whether the selected dashboard update is currently saving. */
   public IsSaving = false;
 
+  /** Loads accessible dashboards whenever {@link Visible} transitions to `true`. */
   async ngOnChanges(changes: SimpleChanges): Promise<void> {
     if (changes['Visible'] && this.Visible) {
       await this.loadDashboards();
