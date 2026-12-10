@@ -25,6 +25,7 @@ import { FormatUserFacingPauseMessage } from './helpers/limits/PauseMessageForma
 import { ResolveConversationAgentPreset, AgentPresetSource } from '@memberjunction/ai-engine-base';
 import { PlanArtifactTarget, IsKnownArtifactBehavior, ArtifactTargetPlan } from './artifact-target-plan';
 import { CheckExistingOutputLinksOnConversationPath, SerializeCanonicalJson } from './artifact-reuse-path';
+import { PersistArtifactWithVersionResilient, RecordArtifactFailureOnDetail, SaveEntityWithTransientRetry } from './artifact-save-retry';
 import { GetArtifactLiveContentReaderHook } from './artifact-presence-locator';
 import { CreateAgentInstance } from './agent-instance';
 import { HostAllowedAgentIDs } from './decision-discovery';
@@ -526,6 +527,8 @@ export class AgentRunner {
          * payload artifact even when the run's whole point was the file.
          */
         artifactInfo?: CreatedArtifactInfo;
+        /** Populated when payload artifact persistence failed permanently after retries. */
+        artifactCreationError?: string;
     }> {
         const md = params.provider || this._provider;
         const contextUser = params.contextUser;
@@ -860,7 +863,8 @@ export class AgentRunner {
             const suppressArtifacts = agentResult.artifactDirective?.behavior === 'suppress';
 
             // Step 6: Process artifacts if requested and agent succeeded.
-            const processArtifacts = async () => {
+            let artifactCreationError: string | undefined;
+            const processArtifacts = async (captureFailure: boolean = true) => {
                 const shouldCreateArtifacts = options.createArtifacts !== false; // Default true
                 if (shouldCreateArtifacts && agentResult.success && agentResult.payload) {
                     return this.ProcessAgentArtifacts(
@@ -868,7 +872,8 @@ export class AgentRunner {
                         agentResponseDetailId!,
                         options.sourceArtifactId,
                         contextUser,
-                        md
+                        md,
+                        captureFailure ? (errMsg: string) => { artifactCreationError = errMsg; } : undefined
                     );
                 }
                 return undefined;
@@ -960,8 +965,20 @@ export class AgentRunner {
                         junction.ConversationDetailID = agentResponseDetailId;
                         junction.ArtifactVersionID = versionId;
                         junction.Direction = 'Output';
-                        if (await junction.Save()) {
+                        try {
+                            await SaveEntityWithTransientRetry(junction, 'Failed to link touched workspace artifact', {
+                                OperationLabel: `link touched artifact ${touched.ArtifactID} version ${versionId} to conversation detail ${agentResponseDetailId}`,
+                            });
                             linkedVersionIds.add(versionId.toLowerCase());
+                        } catch (linkError) {
+                            const msg = linkError instanceof Error ? linkError.message : String(linkError);
+                            LogError(
+                                `Failed to link touched artifact ${touched.ArtifactID} (version=${versionId}, ` +
+                                `conversationId=${conversationId}, conversationDetailId=${agentResponseDetailId}, ` +
+                                `agentRunId=${agentResult.agentRun?.ID ?? 'none'}): ${msg}`,
+                                undefined,
+                                linkError
+                            );
                         }
                     }
                     linked.push({
@@ -1079,7 +1096,15 @@ export class AgentRunner {
             );
             let payloadArtifact: CreatedArtifactInfo | undefined;
             if (!deferSystemOnlyPayloadArtifact) {
-                payloadArtifact = await processArtifacts();
+                payloadArtifact = await processArtifacts(true);
+                if (artifactCreationError && agentResponseDetail && !agentResponseDetail.Error) {
+                    await RecordArtifactFailureOnDetail(
+                        agentResponseDetail,
+                        artifactCreationError,
+                        conversationId,
+                        agentResult.agentRun?.ID
+                    );
+                }
             }
             const fileArtifacts = await processFileArtifacts();
             const touchedArtifacts = await processTouchedArtifacts();
@@ -1089,7 +1114,7 @@ export class AgentRunner {
                 // Persist internal 'System Only' payload artifacts asynchronously AFTER all
                 // user-visible artifact/media transactions have finished so they never interleave
                 // on the DB connection and never block the user-facing completion event.
-                void processArtifacts().catch((artifactError) => {
+                void processArtifacts(false).catch((artifactError) => {
                     const msg = artifactError instanceof Error ? artifactError.message : String(artifactError);
                     LogError(`Deferred System Only payload artifact persistence failed for agent run ${agentResult.agentRun?.ID}: ${msg}`, undefined, artifactError);
                 });
@@ -1103,7 +1128,8 @@ export class AgentRunner {
                 conversationId,
                 userMessageDetailId,
                 agentResponseDetailId,
-                artifactInfo
+                artifactInfo,
+                ...(artifactCreationError ? { artifactCreationError } : {})
             };
 
         } catch (error) {
@@ -1723,9 +1749,9 @@ export class AgentRunner {
         junction.ArtifactVersionID = versionId;
         junction.Direction = 'Output';
 
-        if (!(await junction.Save())) {
-            throw new Error('Failed to create artifact-message association');
-        }
+        await SaveEntityWithTransientRetry(junction, 'Failed to create artifact-message association', {
+            OperationLabel: `link artifact ${artifactId} version ${versionId} to conversation detail ${conversationDetailId}`,
+        });
 
         LogStatus(`Linked artifact to conversation detail ${conversationDetailId}`);
 
@@ -1947,7 +1973,8 @@ export class AgentRunner {
         conversationDetailId: string | undefined,
         sourceArtifactId: string | undefined,
         contextUser: UserInfo,
-        provider?: IMetadataProvider
+        provider?: IMetadataProvider,
+        onArtifactError?: (errorMessage: string) => void
     ): Promise<{ artifactId: string; versionId: string; versionNumber: number } | undefined> {
         const payload = agentResult.payload;
         const agentRun = agentResult.agentRun;
@@ -2253,9 +2280,9 @@ export class AgentRunner {
                 version.Comments = forkCommentNote;
             }
 
-            if (!(await version.Save())) {
-                throw new Error('Failed to save artifact version');
-            }
+            await SaveEntityWithTransientRetry(version, 'Failed to save artifact version', {
+                OperationLabel: `save artifact version ${newVersionNumber} for artifact ${artifactId}`,
+            });
 
             LogStatus(`Created artifact version ${newVersionNumber} (${version.ID})`);
 
@@ -2307,11 +2334,22 @@ export class AgentRunner {
             if (!conversationDetailId) {
                 return { artifactId, versionId: version.ID, versionNumber: newVersionNumber };
             }
-            return this.LinkArtifactToConversationDetail(
+            return await this.LinkArtifactToConversationDetail(
                 version.ID, conversationDetailId, artifactId, newVersionNumber, contextUser, md
             );
         } catch (error) {
-            LogError(`Failed to process agent artifacts: ${(error as Error).message}`);
+            const errorMessage = error instanceof Error ? error.message : String(error);
+            const conversationId = agentRun?.ConversationID ?? undefined;
+            const agentRunId = agentRun?.ID ?? undefined;
+            LogError(
+                `Failed to process agent artifacts (conversationId=${conversationId ?? 'none'}, ` +
+                `conversationDetailId=${conversationDetailId ?? 'none'}, ` +
+                `agentRunId=${agentRunId ?? 'none'}, ` +
+                `agent=${agent?.Name ?? 'unknown'}): ${errorMessage}`,
+                undefined,
+                error
+            );
+            onArtifactError?.(errorMessage);
             return undefined;
         }
     }
@@ -2838,12 +2876,9 @@ export class AgentRunner {
             artifact.Comments = comments;
         }
 
-        if (!(await artifact.Save())) {
-            // Surface WHY. A bare message here sent every cause — a validation failure on a
-            // model-supplied name, a permission denial, a transient DB fault — to the same
-            // indistinguishable log line.
-            throw new Error(`Failed to save artifact: ${artifact.LatestResult?.Message || 'no error message reported'}`);
-        }
+        await SaveEntityWithTransientRetry(artifact, 'Failed to save artifact', {
+            OperationLabel: `save artifact header ("${artifact.Name}")`,
+        });
         return artifact;
     }
 
@@ -3395,71 +3430,23 @@ export class AgentRunner {
             );
         }
 
-        // Use direct provider transaction (BeginTransaction/CommitTransaction) instead of
-        // TransactionGroup. This ensures saves execute immediately within the SQL transaction,
-        // so server-side entity hooks (e.g. ArtifactVersion.ExtractAndSaveAttributes) can
-        // Load() parent records that were saved earlier in the same transaction.
-        const dbProvider = provider instanceof DatabaseProviderBase ? provider : undefined;
-        const useTransaction = dbProvider != null && dbProvider.ProviderType === ProviderType.Database;
-
-        if (useTransaction && dbProvider) {
-            await dbProvider.BeginTransaction();
-        }
-
-        try {
-            // Create the artifact header
-            const artifact = await provider.GetEntityObject<MJArtifactEntity>('MJ: Artifacts', contextUser);
-            artifact.Name = fileName;
-            artifact.TypeID = artifactTypeId;
-            artifact.UserID = contextUser.ID;
-            artifact.Visibility = visibility ?? 'Always';
-            if (!(await artifact.Save())) {
-                throw new Error(`Failed to save artifact for ${label}: ${fileName}`);
-            }
-
-            // Create the artifact version — shared fields first, then caller-specific fields
-            const version = await provider.GetEntityObject<MJArtifactVersionEntity>('MJ: Artifact Versions', contextUser);
-            version.ArtifactID = artifact.ID;
-            version.VersionNumber = 1;
-            version.MimeType = mimeType;
-            version.FileName = fileName;
-            version.UserID = contextUser.ID;
-            if (sizeBytes !== undefined) {
-                version.ContentSizeBytes = sizeBytes;
-            }
-            setVersionFields(version);
-            if (!(await version.Save())) {
-                throw new Error(`Failed to save artifact version for ${label}: ${fileName}`);
-            }
-
-            // Link the artifact version to the conversation detail
-            const junction = await provider.GetEntityObject<MJConversationDetailArtifactEntity>(
-                'MJ: Conversation Detail Artifacts',
-                contextUser
-            );
-            junction.ConversationDetailID = conversationDetailId;
-            junction.ArtifactVersionID = version.ID;
-            junction.Direction = 'Output';
-            if (!(await junction.Save())) {
-                throw new Error(`Failed to link ${label} artifact to conversation detail: ${conversationDetailId}`);
-            }
-
-            if (useTransaction) {
-                await dbProvider.CommitTransaction();
-            }
-
-            LogStatus(`Created ${label} artifact: ${fileName} (${mimeType}) → artifact ${artifact.ID}, version ${version.ID}`);
-            return { artifactId: artifact.ID, versionId: version.ID, versionNumber: version.VersionNumber };
-        } catch (error) {
-            if (useTransaction) {
-                try {
-                    await dbProvider.RollbackTransaction();
-                } catch (rollbackError) {
-                    LogError(`Failed to rollback ${label} artifact transaction: ${rollbackError}`);
-                }
-            }
-            throw error;
-        }
+        const persisted = await PersistArtifactWithVersionResilient({
+            ArtifactTypeId: artifactTypeId,
+            MimeType: mimeType,
+            FileName: fileName,
+            SizeBytes: sizeBytes,
+            ConversationDetailId: conversationDetailId,
+            ContextUser: contextUser,
+            Provider: provider,
+            SetVersionFields: setVersionFields,
+            Visibility: visibility,
+            Label: label,
+        });
+        return {
+            artifactId: persisted.ArtifactId,
+            versionId: persisted.VersionId,
+            versionNumber: persisted.VersionNumber,
+        };
     }
 
     /**
