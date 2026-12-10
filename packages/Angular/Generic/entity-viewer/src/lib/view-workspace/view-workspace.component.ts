@@ -178,6 +178,17 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
   set Entity(value: EntityInfo | null) {
     const previous = this._entity;
     this._entity = value;
+    if (value && this.CurrentViewEntity && UUIDsEqual(this.CurrentViewEntity.EntityID, value.ID)) {
+      // SelectedView was bound before Entity (or alongside it) for the same entity — preserve it
+      // and re-parse its GridState now that Entity metadata is available.
+      this.SelectedViewId = this.CurrentViewEntity.ID ?? null;
+      this.CurrentGridState = this.parseViewGridState(this.CurrentViewEntity);
+      if (this._initialized) {
+        this.resetDraftState();
+        this.cdr.markForCheck();
+      }
+      return;
+    }
     if (this._initialized && value && (!previous || !UUIDsEqual(value.ID, previous.ID))) {
       this.resetForEntityChange();
     }
@@ -232,10 +243,20 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     return this.CurrentViewEntity;
   }
   set SelectedView(value: MJUserViewEntityExtended | null) {
+    const previous = this.CurrentViewEntity;
+    const sameIdentity =
+      previous === value &&
+      (value ? UUIDsEqual(this.SelectedViewId, value.ID) : this.SelectedViewId === null);
+    if (sameIdentity && this._initialized) {
+      return;
+    }
+
     this.CurrentViewEntity = value;
+    this.SelectedViewId = value?.ID ?? null;
     this.CurrentGridState = value ? this.parseViewGridState(value) : this.loadUserDefaultGridState();
     this.ViewModified = false;
     this.resetDraftState();
+    this.cdr.markForCheck();
   }
 
   // ----- Host-driven passthrough inputs (forwarded to the inner entity-viewer) -----
@@ -1015,8 +1036,13 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     this.loadedLayoutPrefs = prefs;
     this.Density = prefs.density;
     this.DetailWidth = prefs.detailWidth;
-    if (this._entity && !this.CurrentViewEntity) {
-      this.CurrentGridState = this.loadUserDefaultGridState();
+    if (this._entity) {
+      if (this.CurrentViewEntity && UUIDsEqual(this.CurrentViewEntity.EntityID, this._entity.ID)) {
+        this.SelectedViewId = this.CurrentViewEntity.ID ?? null;
+        this.CurrentGridState = this.parseViewGridState(this.CurrentViewEntity);
+      } else if (!this.CurrentViewEntity) {
+        this.CurrentGridState = this.loadUserDefaultGridState();
+      }
     }
   }
 

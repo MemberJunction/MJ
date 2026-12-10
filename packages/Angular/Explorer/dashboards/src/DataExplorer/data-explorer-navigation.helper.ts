@@ -199,6 +199,7 @@ export interface DataExplorerUrlStateHost {
   Entities: EntityInfo[];
   State: DataExplorerState;
   StateService: ExplorerStateService;
+  Provider?: IMetadataProvider | null;
   SelectedEntity: EntityInfo | null;
   SelectedRecord: Record<string, unknown> | null;
   DetailPanelEntity: EntityInfo | null;
@@ -208,17 +209,72 @@ export interface DataExplorerUrlStateHost {
   DebouncedFilterText: string;
   LoadedRecords: Record<string, unknown>[];
   PendingRecordSelection: string | null;
+  /** Optional monotonic counter incremented on every user view/entity switch or URL apply to abort stale async restores. */
+  UrlApplyGeneration?: number;
+  NextUrlApplyGeneration?(): number;
   ResetRecordCounts(): void;
   WasDeletedInSession(entity: EntityInfo | null, recordKey: string): boolean;
   PushCurrentStateToUrl(): void;
   DetectChanges(): void;
 }
 
-/** Navigates the explorer host directly to a deep-linked entity, smart filter, and pending record key. */
-export function ApplyDeepLinkToDashboard(
+/**
+ * Resolves a saved view by `viewId` for `entity` across three tiers:
+ * 1. Cached `UserViewEngine` (`Config(false)`) accessible views for `entity`,
+ * 2. Force-refreshed `UserViewEngine` (`Config(true)`) so freshly saved/shared views restore on immediate reload,
+ * 3. Direct `MJ: User Views` load via `host.Provider` (verifying entity match and `UserCanView !== false`).
+ */
+export async function ResolveViewForUrl(
+  host: DataExplorerUrlStateHost,
+  viewId: string,
+  entity: EntityInfo
+): Promise<MJUserViewEntityExtended | null> {
+  try {
+    await UserViewEngine.Instance.Config(false);
+    const cachedViews = UserViewEngine.Instance.GetAccessibleViewsForEntity(entity.ID);
+    const cachedMatch = cachedViews.find((v) => UUIDsEqual(v.ID, viewId)) || null;
+    if (cachedMatch) {
+      return cachedMatch;
+    }
+
+    await UserViewEngine.Instance.Config(true);
+    const refreshedViews = UserViewEngine.Instance.GetAccessibleViewsForEntity(entity.ID);
+    const refreshedMatch = refreshedViews.find((v) => UUIDsEqual(v.ID, viewId)) || null;
+    if (refreshedMatch) {
+      return refreshedMatch;
+    }
+  } catch (error) {
+    console.warn('[DataExplorer] ResolveViewForUrl: UserViewEngine lookup failed, attempting direct load:', error);
+  }
+
+  if (host.Provider) {
+    try {
+      const directView = await host.Provider.GetEntityObject<MJUserViewEntityExtended>(
+        'MJ: User Views',
+        host.Provider.CurrentUser
+      );
+      const loaded = await directView.Load(viewId);
+      if (loaded && UUIDsEqual(directView.EntityID, entity.ID) && directView.UserCanView !== false) {
+        return directView;
+      }
+    } catch (error) {
+      console.warn('[DataExplorer] ResolveViewForUrl: direct view load failed:', error);
+    }
+  }
+
+  return null;
+}
+
+/** Returns true when a newer user switch or URL navigation has superseded `expectedGeneration`. */
+function isGenerationStale(host: DataExplorerUrlStateHost, expectedGeneration: number | undefined): boolean {
+  return expectedGeneration !== undefined && host.UrlApplyGeneration !== expectedGeneration;
+}
+
+/** Navigates the explorer host directly to a deep-linked entity, saved view, smart filter, and pending record key. */
+export async function ApplyDeepLinkToDashboard(
   host: DataExplorerUrlStateHost,
   deepLink: DataExplorerDeepLink
-): void {
+): Promise<void> {
   if (!deepLink.entity) {
     return;
   }
@@ -228,10 +284,33 @@ export function ApplyDeepLinkToDashboard(
     return;
   }
 
+  const generation = host.NextUrlApplyGeneration?.();
   host.ResetRecordCounts();
-  host.SelectedEntity = entity;
-  host.SelectedAlternateBaseView = deepLink.abv || null;
+  host.SelectedAlternateBaseView = deepLink.viewId ? null : (deepLink.abv || null);
   host.StateService.selectEntity(entity.Name);
+
+  if (deepLink.viewId) {
+    // Preserve viewId in ExplorerState before awaiting so URL sync never strips it while loading.
+    host.StateService.selectView(deepLink.viewId);
+    const resolvedView = await ResolveViewForUrl(host, deepLink.viewId, entity);
+    if (isGenerationStale(host, generation)) {
+      return;
+    }
+    host.SelectedViewEntity = resolvedView;
+    host.SelectedEntity = entity;
+    if (resolvedView) {
+      host.StateService.selectView(resolvedView.ID);
+      if (resolvedView.SmartFilterEnabled && resolvedView.SmartFilterPrompt) {
+        host.StateService.setSmartFilterPrompt(resolvedView.SmartFilterPrompt);
+      }
+    } else {
+      console.warn('[DataExplorer] ApplyDeepLinkToDashboard: view NOT FOUND, falling back to default. viewId=', deepLink.viewId);
+      host.StateService.selectView(null);
+    }
+  } else {
+    host.SelectedViewEntity = null;
+    host.SelectedEntity = entity;
+  }
 
   if (deepLink.filter) {
     host.StateService.setSmartFilterPrompt(deepLink.filter);
@@ -239,21 +318,26 @@ export function ApplyDeepLinkToDashboard(
   if (deepLink.record) {
     host.PendingRecordSelection = deepLink.record;
   }
+  host.DetectChanges();
 }
 
 /** Restores a saved view for `entity` from URL `viewId` after warming `UserViewEngine`. */
 export async function RestoreViewForUrl(
   host: DataExplorerUrlStateHost,
   viewId: string,
-  entity: EntityInfo
+  entity: EntityInfo,
+  expectedGeneration?: number
 ): Promise<void> {
-  await UserViewEngine.Instance.Config(false);
-  const accessibleViews = UserViewEngine.Instance.GetAccessibleViewsForEntity(entity.ID);
-  const view = accessibleViews.find((v) => UUIDsEqual(v.ID, viewId)) || null;
+  // Preserve viewId immediately so any synchronous URL write during async resolution does not strip it.
+  host.StateService.selectView(viewId);
+  const view = await ResolveViewForUrl(host, viewId, entity);
+  if (isGenerationStale(host, expectedGeneration)) {
+    return;
+  }
 
   if (view) {
     host.SelectedViewEntity = view;
-    host.StateService.selectView(viewId);
+    host.StateService.selectView(view.ID);
     if (view.SmartFilterEnabled && view.SmartFilterPrompt) {
       host.StateService.setSmartFilterPrompt(view.SmartFilterPrompt);
     }
@@ -271,8 +355,11 @@ export async function ApplyUrlStateToDashboard(
   host: DataExplorerUrlStateHost,
   urlState: DataExplorerDeepLink
 ): Promise<void> {
+  const generation = host.NextUrlApplyGeneration?.();
+
   if (!urlState.entity) {
     host.SelectedEntity = null;
+    host.SelectedViewEntity = null;
     host.SelectedRecord = null;
     host.DetailPanelEntity = null;
     host.StateService.selectEntity(null);
@@ -290,21 +377,55 @@ export async function ApplyUrlStateToDashboard(
   const entityChanged = host.SelectedEntity?.Name !== entity.Name;
   const previousAbv = host.SelectedAlternateBaseView;
   host.SelectedAlternateBaseView = urlState.viewId ? null : (urlState.abv || null);
-
-  if (entityChanged) {
-    host.ResetRecordCounts();
-    host.SelectedEntity = entity;
-    host.StateService.selectEntity(entity.Name);
-  }
-
   const viewChanged = entityChanged || !IsSameSelectedViewId(host.SelectedViewEntity?.ID, urlState.viewId);
-  if (viewChanged) {
-    if (urlState.viewId) {
-      await RestoreViewForUrl(host, urlState.viewId, entity);
+
+  if (entityChanged && urlState.viewId) {
+    // Cold reload / direct entity+view navigation: preserve entity + viewId in ExplorerState and
+    // resolve the saved view BEFORE mounting <mj-view-workspace> (assigning SelectedEntity), so the
+    // workspace mounts once with both Entity & SelectedView and never flashes Default or strips viewId.
+    host.ResetRecordCounts();
+    host.StateService.selectEntity(entity.Name);
+    host.StateService.selectView(urlState.viewId);
+
+    const view = await ResolveViewForUrl(host, urlState.viewId, entity);
+    if (isGenerationStale(host, generation)) {
+      return;
+    }
+
+    host.SelectedViewEntity = view;
+    host.SelectedEntity = entity;
+    if (view) {
+      host.StateService.selectView(view.ID);
+      if (view.SmartFilterEnabled && view.SmartFilterPrompt) {
+        host.StateService.setSmartFilterPrompt(view.SmartFilterPrompt);
+      }
     } else {
-      host.SelectedViewEntity = null;
+      console.warn('[DataExplorer] restoreViewFromUrl: view NOT FOUND, falling back to default. viewId=', urlState.viewId);
       host.StateService.selectView(null);
     }
+  } else {
+    if (entityChanged) {
+      host.ResetRecordCounts();
+      host.SelectedViewEntity = null;
+      host.SelectedEntity = entity;
+      host.StateService.selectEntity(entity.Name);
+    }
+
+    if (viewChanged) {
+      if (urlState.viewId) {
+        await RestoreViewForUrl(host, urlState.viewId, entity, generation);
+        if (isGenerationStale(host, generation)) {
+          return;
+        }
+      } else {
+        host.SelectedViewEntity = null;
+        host.StateService.selectView(null);
+      }
+    }
+  }
+
+  if (isGenerationStale(host, generation)) {
+    return;
   }
 
   if (!entityChanged && previousAbv !== host.SelectedAlternateBaseView) {

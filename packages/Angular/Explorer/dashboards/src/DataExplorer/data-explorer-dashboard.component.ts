@@ -63,6 +63,7 @@ import {
   DataExplorerUrlStateHost,
   FilterExplorerEntities,
   FormatEntityIconClass,
+  IsSameSelectedViewId,
   LoadApplicationEntityIDs,
   MatchesExplorerRecordKey,
   ResolveRecordDisplayName,
@@ -775,7 +776,9 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
   }
 
   private goToEntityBrowser(): void {
+    this.urlApplyGeneration++;
     this.SelectedEntity = null;
+    this.SelectedViewEntity = null;
     this.SelectedRecord = null;
     this.DetailPanelEntity = null;
     this.SelectedAlternateBaseView = null;
@@ -950,6 +953,7 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
    * Handle entity selection from navigation panel or home screen
    */
   public OnEntitySelected(entity: EntityInfo): void {
+    this.urlApplyGeneration++;
     this.resetRecordCounts();
     // Clear the previous entity's view — it belongs to the old entity and its sort/filter
     // state would leak into the new entity's query (e.g., ORDER BY FirstName on Groups).
@@ -1008,6 +1012,16 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
    * Grid-state application is owned by the workspace.
    */
   public OnWorkspaceViewSelected(view: MJUserViewEntityExtended | null): void {
+    const sameSelection =
+      this.SelectedViewEntity === view &&
+      IsSameSelectedViewId(this.SelectedViewEntity?.ID, view?.ID) &&
+      IsSameSelectedViewId(this.State.selectedViewId ?? undefined, view?.ID);
+    if (sameSelection) {
+      return;
+    }
+
+    // Cancel any in-flight async URL view restore so it cannot clobber this user selection.
+    this.urlApplyGeneration++;
     this.SelectedViewEntity = view;
     if (view) {
       this.SelectedAlternateBaseView = null;
@@ -1431,9 +1445,10 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
   // ========================================
 
   private async applyDeepLink(deepLink: DataExplorerDeepLink): Promise<void> {
-    ApplyDeepLinkToDashboard(this.getUrlStateHost(), deepLink);
+    await ApplyDeepLinkToDashboard(this.getUrlStateHost(), deepLink);
   }
 
+  private urlApplyGeneration = 0;
   private pendingRecordSelection: string | null = null;
   private deletedRecordKeys = new Set<string>();
   private gridRefreshOnDelete$ = new Subject<void>();
@@ -1510,7 +1525,9 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
     if (deepLink) {
       await this.applyUrlState(deepLink);
     } else {
+      this.urlApplyGeneration++;
       this.SelectedEntity = null;
+      this.SelectedViewEntity = null;
       this.SelectedRecord = null;
       this.DetailPanelEntity = null;
       this.StateService.selectEntity(null);
@@ -1539,6 +1556,7 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
       get Entities() { return self.Entities; },
       get State() { return self.State; },
       StateService: self.StateService,
+      get Provider() { return self.ProviderToUse; },
       get SelectedEntity() { return self.SelectedEntity; },
       set SelectedEntity(value) { self.SelectedEntity = value; },
       get SelectedRecord() { return self.SelectedRecord; },
@@ -1556,6 +1574,8 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
       get LoadedRecords() { return self.loadedRecords; },
       get PendingRecordSelection() { return self.pendingRecordSelection; },
       set PendingRecordSelection(value) { self.pendingRecordSelection = value; },
+      get UrlApplyGeneration() { return self.urlApplyGeneration; },
+      NextUrlApplyGeneration: () => ++self.urlApplyGeneration,
       ResetRecordCounts: () => self.resetRecordCounts(),
       WasDeletedInSession: (entity, key) => self.wasDeletedInSession(entity, key),
       PushCurrentStateToUrl: () => self.pushCurrentStateToUrl(),

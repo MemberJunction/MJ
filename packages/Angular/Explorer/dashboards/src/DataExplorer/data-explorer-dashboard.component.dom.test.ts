@@ -142,6 +142,16 @@ interface ExplorerOptions {
   state?: Partial<DataExplorerState>;
   /** The explorer's entity filter input. */
   entityFilter?: DataExplorerFilter;
+  /** Initial URL query params (as forwarded by DataExplorerResource on browser reload). */
+  initialQueryParams?: Record<string, string>;
+  /** Saved views returned by UserViewEngine.Instance. */
+  savedViews?: MJUserViewEntityExtended[];
+  /** Optional custom UserViewEngine mock override (e.g. deferred Config() for race testing). */
+  viewEngine?: {
+    Config: ReturnType<typeof vi.fn>;
+    GetAccessibleViewsForEntity: ReturnType<typeof vi.fn>;
+    GetViewById?: ReturnType<typeof vi.fn>;
+  };
   /** Holds the entity load until the test calls FinishLoad() on the explorer state. */
   holdLoad?: boolean;
 }
@@ -172,13 +182,22 @@ function stubUserSettings({ saved = {}, unreadable = false }: UserSettingsOption
   return engine;
 }
 
-/** Replaces UserViewEngine.Instance with an engine that has no saved views. */
-function stubSavedViews(): void {
-  const engine = {
-    GetAccessibleViewsForEntity: (_entityId: string): MJUserViewEntityExtended[] => [],
-    GetViewById: (_viewId: string): MJUserViewEntityExtended | undefined => undefined,
+/** Replaces UserViewEngine.Instance with an engine returning `savedViews` (or a custom stub). */
+function stubSavedViews(
+  savedViews: MJUserViewEntityExtended[] = [],
+  customEngine?: ExplorerOptions['viewEngine']
+) {
+  const engine = customEngine ?? {
+    Config: vi.fn(async (_forceRefresh?: boolean) => undefined),
+    GetAccessibleViewsForEntity: vi.fn((entityId: string): MJUserViewEntityExtended[] =>
+      savedViews.filter((v) => v.EntityID?.toLowerCase() === entityId.toLowerCase())
+    ),
+    GetViewById: vi.fn((viewId: string): MJUserViewEntityExtended | undefined =>
+      savedViews.find((v) => v.ID.toLowerCase() === viewId.toLowerCase())
+    ),
   };
   vi.spyOn(UserViewEngine, 'Instance', 'get').mockReturnValue(engine as unknown as UserViewEngine);
+  return engine;
 }
 
 /**
@@ -201,7 +220,18 @@ function fakeExplorerState(overrides: Partial<DataExplorerState>, holdLoad: bool
     FavoriteRecords: of([]),
     setContext: vi.fn((_filter: DataExplorerFilter | null) => load),
     toggleNavigationPanel: vi.fn(() => state$.next({ ...state$.value, navigationPanelCollapsed: !state$.value.navigationPanelCollapsed })),
-    selectView: vi.fn(),
+    selectEntity: vi.fn((entityName: string | null) =>
+      state$.next({ ...state$.value, selectedEntityName: entityName, selectedViewId: null })
+    ),
+    selectView: vi.fn((viewId: string | null) =>
+      state$.next({ ...state$.value, selectedViewId: viewId })
+    ),
+    setSmartFilterPrompt: vi.fn((prompt: string) =>
+      state$.next({ ...state$.value, smartFilterPrompt: prompt })
+    ),
+    closeDetailPanel: vi.fn(() =>
+      state$.next({ ...state$.value, detailPanelOpen: false, selectedRecordId: null })
+    ),
     toggleQuickAccessPanel: () => state$.next({ ...state$.value, quickAccessPanelOpen: !state$.value.quickAccessPanelOpen }),
     FinishLoad: () => finishLoad(),
   };
@@ -248,11 +278,20 @@ describe('DataExplorerDashboardComponent: Dashboards moved banner (DOM)', () => 
   });
 
   /** Renders the Data tab of Data Explorer and waits for its load to finish. */
-  async function renderExplorer({ settings: settingsOptions = {}, entities = [], state = {}, entityFilter, holdLoad = false }: ExplorerOptions = {}) {
+  async function renderExplorer({
+    settings: settingsOptions = {},
+    entities = [],
+    state = {},
+    entityFilter,
+    initialQueryParams,
+    savedViews,
+    viewEngine,
+    holdLoad = false,
+  }: ExplorerOptions = {}) {
     // The component reads the entity and application catalogs of the global provider.
     Object.assign(installProvider({ entities }), { Applications: [] as ApplicationInfo[] });
     const settings = stubUserSettings(settingsOptions);
-    stubSavedViews();
+    const views = stubSavedViews(savedViews, viewEngine);
     const notifications = stubNotifications();
     const navigation = fakeNavigation();
     const explorerState = fakeExplorerState(state, holdLoad);
@@ -285,11 +324,15 @@ describe('DataExplorerDashboardComponent: Dashboards moved banner (DOM)', () => 
         { provide: NavigationService, useValue: navigation },
         { provide: ApplicationManager, useValue: appManager },
       ],
-      inputs: { ParentTabId: TAB_ID, entityFilter: entityFilter ?? null },
+      inputs: {
+        ParentTabId: TAB_ID,
+        entityFilter: entityFilter ?? null,
+        InitialQueryParams: initialQueryParams ?? {},
+      },
     });
     await settle();
     fixture.detectChanges();
-    return { fixture, settings, notifications, navigation, appManager, explorerState };
+    return { fixture, settings, views, notifications, navigation, appManager, explorerState };
   }
 
   it('shows the banner between the header and the body when the user has not dismissed it', async () => {
@@ -442,5 +485,131 @@ describe('DataExplorerDashboardComponent: Dashboards moved banner (DOM)', () => 
       expect.stringContaining('"navWidth":360')
     );
     expect(setItemSpy).not.toHaveBeenCalled();
+  });
+
+  it('cold-loads ?entity=MJ: AI Models&viewId=... with the exact saved view and never strips viewId from URL', async () => {
+    const aiModels = {
+      ...ACCOUNTS,
+      ID: 'FD238F34-2837-EF11-86D4-6045BDEE16E6',
+      Name: 'MJ: AI Models',
+      DisplayNameOrName: 'AI Models',
+    } as unknown as EntityInfo;
+
+    const abcView = {
+      ID: 'E77F5566-979A-408F-AEA0-3B888A03560C',
+      EntityID: aiModels.ID,
+      Name: 'abc',
+      SmartFilterEnabled: true,
+      SmartFilterPrompt: 'exclude rerank',
+      UserCanView: true,
+    } as unknown as MJUserViewEntityExtended;
+
+    // Simulate a freshly saved view that is absent on the first cached Config(false) read
+    // and only appears after the Config(true) refresh fallback.
+    let refreshed = false;
+    const customViewEngine = {
+      Config: vi.fn(async (forceRefresh?: boolean) => {
+        if (forceRefresh) {
+          refreshed = true;
+        }
+      }),
+      GetAccessibleViewsForEntity: vi.fn(() => (refreshed ? [abcView] : [])),
+    };
+
+    const { fixture, navigation, views } = await renderExplorer({
+      entities: [aiModels],
+      initialQueryParams: {
+        entity: 'MJ: AI Models',
+        viewId: 'e77f5566-979a-408f-aea0-3b888a03560c', // lowercase to verify UUID-normalized matching
+      },
+      viewEngine: customViewEngine,
+    });
+
+    expect(views.Config).toHaveBeenCalledWith(false);
+    expect(views.Config).toHaveBeenCalledWith(true);
+    expect(fixture.componentInstance.SelectedEntity?.Name).toBe('MJ: AI Models');
+    expect(fixture.componentInstance.SelectedViewEntity).toBe(abcView);
+    expect(fixture.componentInstance.State.selectedViewId).toBe(abcView.ID);
+
+    // Every UpdateTabQueryParams call must preserve viewId (never clobber it to null).
+    const pushedCalls = navigation.UpdateTabQueryParams.mock.calls;
+    expect(pushedCalls.length).toBeGreaterThan(0);
+    const lastParams = pushedCalls[pushedCalls.length - 1][1] as Record<string, string | null>;
+    expect(lastParams['entity']).toBe('MJ: AI Models');
+    expect(lastParams['viewId']).toBe(abcView.ID);
+  });
+
+  it('handles rapid abc <-> Default switching cleanly with single handler fire and cancels stale async URL restores', async () => {
+    const aiModels = {
+      ...ACCOUNTS,
+      ID: 'FD238F34-2837-EF11-86D4-6045BDEE16E6',
+      Name: 'MJ: AI Models',
+      DisplayNameOrName: 'AI Models',
+    } as unknown as EntityInfo;
+
+    const abcView = {
+      ID: 'E77F5566-979A-408F-AEA0-3B888A03560C',
+      EntityID: aiModels.ID,
+      Name: 'abc',
+      SmartFilterEnabled: false,
+      SmartFilterPrompt: '',
+      UserCanView: true,
+    } as unknown as MJUserViewEntityExtended;
+
+    let releaseDelayedConfig: (() => void) | null = null;
+    let delayNextConfig = false;
+    const customViewEngine = {
+      Config: vi.fn(async () => {
+        if (delayNextConfig) {
+          delayNextConfig = false;
+          await new Promise<void>((resolve) => {
+            releaseDelayedConfig = resolve;
+          });
+        }
+      }),
+      GetAccessibleViewsForEntity: vi.fn(() => [abcView]),
+    };
+
+    const { fixture, explorerState } = await renderExplorer({
+      entities: [aiModels],
+      initialQueryParams: {
+        entity: 'MJ: AI Models',
+        viewId: abcView.ID,
+      },
+      viewEngine: customViewEngine,
+    });
+
+    const onSelectSpy = vi.spyOn(fixture.componentInstance, 'OnWorkspaceViewSelected');
+    const workspaceDebug = fixture.debugElement.query((el) => el.name === 'mj-view-workspace');
+    const workspaceStub = workspaceDebug.componentInstance as ViewWorkspaceStub;
+
+    // Emitting BOTH SelectedViewChange and ViewSelected (as ViewWorkspaceComponent does) must invoke
+    // OnWorkspaceViewSelected only ONCE (duplicate (ViewSelected) template binding is removed).
+    workspaceStub.SelectedViewChange.emit(null);
+    workspaceStub.ViewSelected.emit(null);
+    fixture.detectChanges();
+
+    expect(onSelectSpy).toHaveBeenCalledTimes(1);
+    expect(fixture.componentInstance.SelectedViewEntity).toBeNull();
+    expect(fixture.componentInstance.State.selectedViewId).toBeNull();
+
+    // Now start a slow async URL restore back to `abc`, then immediately switch back to Default
+    // before the async restore finishes — the stale restore must abort instead of overwriting Default.
+    delayNextConfig = true;
+    const staleRestore = fixture.componentInstance.HandleQueryParamsChanged(
+      { entity: 'MJ: AI Models', viewId: abcView.ID },
+      'popstate'
+    );
+    await Promise.resolve();
+
+    // User clicks Default while staleRestore is awaiting UserViewEngine.Config
+    explorerState.selectView.mockClear();
+    fixture.componentInstance.OnWorkspaceViewSelected(null);
+    releaseDelayedConfig?.();
+    await staleRestore;
+    await settle();
+
+    expect(fixture.componentInstance.SelectedViewEntity).toBeNull();
+    expect(fixture.componentInstance.State.selectedViewId).toBeNull();
   });
 });

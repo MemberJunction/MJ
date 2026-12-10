@@ -471,7 +471,12 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
   set ViewEntity(value: MJUserViewEntityExtended | null) {
     const previousViewId = this._viewEntity?.ID ?? null;
     const nextViewId = value?.ID ?? null;
-    const viewChanged = this._initialized && previousViewId !== nextViewId;
+    const sameView =
+      previousViewId !== null && nextViewId !== null
+        ? UUIDsEqual(previousViewId, nextViewId)
+        : previousViewId === nextViewId;
+    const viewChanged = this._initialized && !sameView;
+    const referenceChanged = this._viewEntity !== value;
     this._viewEntity = value;
 
     // A changed view (including default↔saved and saved↔different) is a new data context: throw out
@@ -483,7 +488,12 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
 
     // Re-resolve available view types + the initial view type/config from the new view record
     // (self-contained: the viewer reads ViewTypeID + DisplayState.viewTypeConfigs off the record).
-    this.refreshAvailableViewTypes();
+    // When the view changed (e.g. saved Chart view <-> Default Grid view), force re-selection so
+    // the new view's ViewTypeID (or Default view's type) takes effect instead of staying stuck on
+    // the previous view's active type.
+    if (viewChanged || !this._initialized) {
+      this.refreshAvailableViewTypes(viewChanged);
+    }
 
     // If the cache was thrown out but refreshAvailableViewTypes didn't re-select (active type still
     // valid), re-create the active view type fresh for the new view.
@@ -496,11 +506,11 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
       }
     }
 
-    if (this._initialized) {
+    if (this._initialized && (viewChanged || referenceChanged)) {
       this.pushDynamicRendererInputs();
     }
 
-    if (this._initialized && this._entity && !this._records) {
+    if (this._initialized && this._entity && !this._records && (viewChanged || referenceChanged)) {
       // Apply view's sort state if available, then defer the reload.
       // Deferring ensures all sibling input bindings (gridState, etc.) are
       // updated before we fire the RunView — prevents duplicate loads.
@@ -1172,18 +1182,16 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
    */
   private deferReload(): void {
     if (this._reloadDeferred) {
-      return; // already queued or in-flight
+      return; // already queued for this microtask
     }
     this._reloadDeferred = true;
     Promise.resolve().then(async () => {
-      try {
-        if (this._initialized && this._entity && !this._records) {
-          await this.LoadData();
-        }
-      } finally {
-        // Clear only after loadData fully completes (including the async RunView).
-        // This prevents any re-entry via deferReload() during the entire load cycle.
-        this._reloadDeferred = false;
+      // Clear BEFORE awaiting LoadData() so any view switch that arrives while the network
+      // RunView is in flight can still enqueue into LoadData()'s _loadSequence / _pendingReload
+      // machinery instead of being silently dropped.
+      this._reloadDeferred = false;
+      if (this._initialized && this._entity && !this._records) {
+        await this.LoadData();
       }
     });
   }
@@ -1257,6 +1265,10 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
    * view has no sort defined (prevents stale sort from a previous view).
    */
   private applySortStateFromView(view: MJUserViewEntityExtended | null): void {
+    // Always clear any programmatic SortState (e.g. from Just Ask ApplySort on the previous view)
+    // so it never leaks into EffectiveSortState when switching to Default or another view.
+    this._sortState = null;
+
     if (!view) {
       this.InternalSortState = null;
       return;
@@ -1965,7 +1977,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
    * available view type is a dynamic-mounted plug-in. Reconciles the active selection when the
    * previously-active type is no longer available (e.g. the entity changed).
    */
-  private refreshAvailableViewTypes(): void {
+  private refreshAvailableViewTypes(forceReselect: boolean = false): void {
     const entity = this.EffectiveEntity;
     if (!entity) {
       this.AvailableViewTypes = [];
@@ -2000,12 +2012,12 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     this.ViewTypesFromRegistry = options.length > 0;
 
     // Keep the active key valid: if the previously-active type is no longer available
-    // (entity changed), select — in priority order — the resolved initial ViewTypeID
-    // (explicit input → loaded view record → per-user default-view setting), then the first
-    // available type.
-    if (options.length > 0 && !options.some(o => o.key === this.ActiveViewTypeKey)) {
+    // (entity changed) or the view context changed (`forceReselect`), select — in priority order —
+    // the resolved initial ViewTypeID (explicit input → loaded view record → per-user default-view
+    // setting), then the first available type.
+    if (options.length > 0 && (forceReselect || !options.some(o => o.key === this.ActiveViewTypeKey))) {
       const desiredId = this.resolveInitialViewTypeId();
-      const desired = desiredId ? options.find(o => o.viewTypeId === desiredId) : undefined;
+      const desired = desiredId ? options.find(o => UUIDsEqual(o.viewTypeId, desiredId)) : undefined;
       const fallback = desired ?? options[0];
       this.applyViewTypeSelection(fallback, false);
     }
@@ -2344,8 +2356,10 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     if (this.viewTypeConfigById.size > 0) {
       return;
     }
-    const fromRecord = this._viewEntity?.DisplayStateObject?.viewTypeConfigs;
-    const source = fromRecord ?? this.readDefaultViewSetting()?.viewTypeConfigs ?? [];
+    const rawSource = this._viewEntity
+      ? this._viewEntity.DisplayStateObject?.viewTypeConfigs
+      : this.readDefaultViewSetting()?.viewTypeConfigs;
+    const source = Array.isArray(rawSource) ? rawSource : [];
     for (const entry of source) {
       if (entry?.viewTypeId) {
         this.viewTypeConfigById.set(entry.viewTypeId, entry.config ?? {});

@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { Component } from '@angular/core';
 import { EntityInfo } from '@memberjunction/core';
 import { UserInfoEngine } from '@memberjunction/core-entities';
+import type { MJUserViewEntityExtended } from '@memberjunction/core-entities';
 import { MJGlobal } from '@memberjunction/global';
 import { createFakeProvider, renderComponentFixture, query, queryAll, capture } from '@memberjunction/ng-test-utils';
 import { EntityViewerModule } from '../../module';
@@ -489,5 +490,88 @@ describe('ViewWorkspaceComponent (DOM)', () => {
     const savedDefault = JSON.parse(savedDefaultJson!);
     expect(savedDefault.sortSettings).toEqual([{ field: '__mj_UpdatedAt', dir: 'desc' }]);
     expect(savedDefault.columnSettings.find((c: { Name: string }) => c.Name === 'Description')?.hidden).toBe(false);
+  });
+
+  it('syncs SelectedViewId on cold URL load, preserves matching view when Entity arrives, and handles rapid saved<->Default switching cleanly', () => {
+    const f = renderComponentFixture(ViewWorkspaceComponent, {
+      imports: [EntityViewerModule],
+      inputs: { Provider: createFakeProvider() },
+    });
+    const comp = f.componentInstance as ViewWorkspaceComponent;
+    const entity = makeEntity();
+
+    const savedView = {
+      ID: 'E77F5566-979A-408F-AEA0-3B888A03560C',
+      EntityID: entity.ID,
+      Name: 'abc',
+      Description: '',
+      IsShared: false,
+      IsDefault: false,
+      UserCanEdit: true,
+      UserCanView: true,
+      WhereClause: "LOWER(Name) NOT LIKE '%rerank%'",
+      SmartFilterEnabled: true,
+      SmartFilterPrompt: 'exclude rerank',
+      SmartFilterWhereClause: "LOWER(Name) NOT LIKE '%rerank%'",
+      CustomWhereClause: false,
+      FilterState: null,
+      GridState: JSON.stringify({
+        columnSettings: [
+          { ID: 'c1', Name: 'Name', hidden: false, orderIndex: 0 },
+          { ID: 'c2', Name: 'Description', hidden: false, orderIndex: 1 },
+        ],
+        sortSettings: [{ field: 'Name', dir: 'desc' }],
+      }),
+      GridStateObject: {
+        columnSettings: [
+          { ID: 'c1', Name: 'Name', hidden: false, orderIndex: 0 },
+          { ID: 'c2', Name: 'Description', hidden: false, orderIndex: 1 },
+        ],
+        sortSettings: [{ field: 'Name', dir: 'desc' }],
+      },
+      SortState: JSON.stringify([{ field: 'Name', direction: 'desc' }]),
+      SortStateObject: [{ field: 'Name', direction: 'desc' }],
+      ViewTypeID: null,
+      DisplayState: null,
+      DisplayStateObject: {},
+    } as unknown as MJUserViewEntityExtended;
+
+    // 1. Cold load where SelectedView is bound alongside/before Entity
+    comp.SelectedView = savedView;
+    comp.Entity = entity;
+    f.detectChanges(false);
+
+    expect(comp.SelectedViewId).toBe(savedView.ID);
+    expect(comp.CurrentViewEntity).toBe(savedView);
+    expect(comp.CurrentGridState?.sortSettings).toEqual([{ field: 'Name', dir: 'desc' }]);
+
+    // 2. Host echoing the same SelectedView reference back must be a no-op (must not wipe draft state)
+    comp.OnAiFilterPreviewGenerated({
+      Prompt: 'add Status',
+      WhereClause: '',
+      HasWhereClauseChange: false,
+      AddColumns: ['Status'],
+      UserExplanation: 'Added Status column.',
+    });
+    expect(comp.ViewModified).toBe(true);
+    comp.SelectedView = savedView;
+    expect(comp.ViewModified).toBe(true);
+    expect(comp.SelectedViewId).toBe(savedView.ID);
+
+    // 3. Rapid switching: savedView -> Default (null) -> savedView
+    const emitted: Array<MJUserViewEntityExtended | null> = [];
+    comp.SelectedViewChange.subscribe((v) => emitted.push(v));
+
+    comp.OnViewSelected({ ViewID: null, View: null });
+    expect(comp.SelectedViewId).toBeNull();
+    expect(comp.CurrentViewEntity).toBeNull();
+    expect(comp.ViewModified).toBe(false);
+    expect(comp.DraftSmartFilterPreview).toBeNull();
+
+    comp.OnViewSelected({ ViewID: savedView.ID, View: savedView });
+    expect(comp.SelectedViewId).toBe(savedView.ID);
+    expect(comp.CurrentViewEntity).toBe(savedView);
+    expect(comp.CurrentGridState?.sortSettings).toEqual([{ field: 'Name', dir: 'desc' }]);
+    expect(emitted).toEqual([null, savedView]);
   });
 });

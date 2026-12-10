@@ -171,8 +171,8 @@ export class ViewSelectorComponent extends BaseAngularComponent implements OnCha
       }
     }
 
-    if (changes['SelectedViewID'] && this.SelectedViewID) {
-      // If we have a selected view ID and it's in our lists, update selectedView
+    if (changes['SelectedViewID']) {
+      // Update selectedView (including clearing back to Default when SelectedViewID becomes null)
       this.updateSelectedViewFromId();
     }
   }
@@ -322,24 +322,28 @@ export class ViewSelectorComponent extends BaseAngularComponent implements OnCha
   private updateSelectedViewFromId(): void {
     if (!this.SelectedViewID) {
       this.SelectedView = null;
+      this.cdr.markForCheck();
       return;
     }
 
-    // Search in both lists
-    const myView = this.MyViews.find(v => v.id === this.SelectedViewID);
+    // Search in both lists using case-insensitive UUID comparison
+    const myView = this.MyViews.find(v => UUIDsEqual(v.id, this.SelectedViewID));
     if (myView) {
       this.SelectedView = myView.entity;
+      this.cdr.markForCheck();
       return;
     }
 
-    const sharedView = this.SharedViews.find(v => v.id === this.SelectedViewID);
+    const sharedView = this.SharedViews.find(v => UUIDsEqual(v.id, this.SelectedViewID));
     if (sharedView) {
       this.SelectedView = sharedView.entity;
+      this.cdr.markForCheck();
       return;
     }
 
     // View not in lists yet - it might need to be loaded
     this.SelectedView = null;
+    this.cdr.markForCheck();
   }
 
   /**
