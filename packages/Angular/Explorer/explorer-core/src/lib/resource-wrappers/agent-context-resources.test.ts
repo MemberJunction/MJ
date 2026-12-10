@@ -61,8 +61,8 @@ vi.mock('@memberjunction/core-entities', async (importOriginal) => {
 
 vi.mock('@memberjunction/ng-shared', () => ({
   BaseResourceComponent: class {
-    public Data: Record<string, unknown> | null = null;
-    public ProviderToUse: Record<string, unknown> = {
+    public Data: object | null = null;
+    public ProviderToUse: { CurrentUser: { ID: string; Name: string }; Entities: object[] } = {
       CurrentUser: { ID: 'user-1', Name: 'Test User' },
       Entities: [],
     };
@@ -87,7 +87,7 @@ vi.mock('@memberjunction/ng-shared', () => ({
   NavigationService: class {},
   HomeAppPinService: class {},
   SafeDetectChanges: vi.fn(),
-  ReadUserJsonSetting: vi.fn((_key: string, defaultValue?: unknown) => defaultValue ?? {}),
+  ReadUserJsonSetting: vi.fn((_key: string, defaultValue?: object) => defaultValue ?? {}),
   WriteUserJsonSetting: vi.fn(),
   WriteUserJsonSettingDebounced: vi.fn(),
   FlushPendingUserJsonSetting: vi.fn(),
@@ -161,8 +161,26 @@ vi.mock('@memberjunction/ai-engine-base', () => ({
 
 vi.mock('@memberjunction/ng-conversation-offers', () => ({}));
 
-import type { ClientToolDefinition } from '@memberjunction/ng-shared';
+import type { AgentContextUpdate } from '@memberjunction/ng-shared';
 import { ResourceData } from '@memberjunction/core-entities';
+
+interface TestToolResult {
+  Success: boolean;
+  Data?: Record<string, string | number | boolean | null | object>;
+  Message?: string;
+}
+
+interface ClientToolDefinition {
+  Name: string;
+  Description: string;
+  ParameterSchema: Record<string, string | number | boolean | null | object>;
+  Handler: (params: Record<string, string | number | boolean | null | object>) => Promise<TestToolResult>;
+}
+
+type AgentContextRecord = Record<string, string | number | boolean | null | object | undefined>;
+type SharedClientTool = NonNullable<AgentContextUpdate['AgentClientTools']>[number];
+const _verifySharedToolNameKey: keyof SharedClientTool = 'Name';
+void _verifySharedToolNameKey;
 import { ConversationFeedbackResource } from '../conversation-feedback/conversation-feedback';
 import { FileBrowserResource } from './file-browser-resource.component';
 import { HumanHandoffConsoleResource } from './human-handoff-console-resource.component';
@@ -186,12 +204,12 @@ function latestToolsFor(instance: object): ClientToolDefinition[] {
   return calls[calls.length - 1][1] as ClientToolDefinition[];
 }
 
-function latestContextFor(instance: object): Record<string, unknown> {
+function latestContextFor(instance: object): AgentContextRecord {
   const calls = mocks.setAgentContext.mock.calls.filter(([comp]) => comp === instance);
   if (calls.length === 0) {
     throw new Error('Expected SetAgentContext to have been called for component instance');
   }
-  return calls[calls.length - 1][1] as Record<string, unknown>;
+  return calls[calls.length - 1][1] as AgentContextRecord;
 }
 
 describe('Explorer Agent Context & Client Tools across Resource Wrappers', () => {
