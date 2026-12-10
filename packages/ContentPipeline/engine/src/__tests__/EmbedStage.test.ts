@@ -49,7 +49,7 @@ function chunk(key: string, text: string | null, status?: string): WorkingRecord
 function internals(stage: EmbedStage) {
     return stage as unknown as {
         vectorIdFor(r: WorkingRecord, item: unknown): string;
-        textFor(r: WorkingRecord): string;
+        FormatEmbedText(r: WorkingRecord, itemTitle?: string | null): string;
         BuildVectorMetadata(r: WorkingRecord, route: unknown, tags: string[], context: StageContext): Record<string, unknown>;
         operationFor(r: WorkingRecord): string;
     };
@@ -125,7 +125,7 @@ describe('what Embed writes to the store', () => {
     it('puts the decorator ahead of the text, so a chunk still reads in context', () => {
         const record = chunk('c1', 'the body');
         record.Propose('Decorator', 'From: Quarterly Report', 5, 'Segment');
-        expect(internals(new EmbedStage()).textFor(record)).toBe('From: Quarterly Report\n\nthe body');
+        expect(internals(new EmbedStage()).FormatEmbedText(record)).toBe('From: Quarterly Report\n\nthe body');
     });
 
     it('prepends SegmentTitle and falls back to Transcript when a media chunk has empty Text', async () => {
@@ -136,7 +136,7 @@ describe('what Embed writes to the store', () => {
         record.SetExtension('Pipeline', 'transcript', 'Host: Here is the configuration panel.');
 
         expect((await new EmbedStage().Run(record, contextWith())).Status).toBe('Complete');
-        expect(internals(new EmbedStage()).textFor(record)).toBe(
+        expect(internals(new EmbedStage()).FormatEmbedText(record)).toBe(
             'Source: Demo Video\n\nChapter 2\nHost: Here is the configuration panel.',
         );
     });
@@ -306,12 +306,13 @@ describe('multimodal EmbedStage hooks and mixed-batch routing', () => {
 
         expect(results.every((r) => r.Outcome.Status === 'Complete')).toBe(true);
         expect(runEmbeddingSpy).toHaveBeenCalledTimes(2);
-        expect(runEmbeddingSpy.mock.calls[0][0].Texts).toEqual(['Quarterly membership policy summary.']);
+        // W3: owning item title ('Media Item') is prepended once when not already in decorator/segmentTitle/body
+        expect(runEmbeddingSpy.mock.calls[0][0].Texts).toEqual(['Media Item\nQuarterly membership policy summary.']);
         const sentContents = runEmbeddingSpy.mock.calls[1][0].Contents as EmbeddingContent[];
         expect(sentContents).toHaveLength(2);
-        // Video chunk fuses text + video_url; textless image chunk sends pure image_url block
+        // Video chunk fuses text (with owning item title) + video_url; textless image chunk sends pure image_url block
         expect(sentContents[0]).toEqual([
-            { type: 'text', content: 'Walkthrough of the renewal dashboard' },
+            { type: 'text', content: 'Media Item\nWalkthrough of the renewal dashboard' },
             { type: 'video_url', content: 'AAAA', mimeType: 'video/mp4' },
         ]);
         expect(sentContents[1]).toEqual([
@@ -656,5 +657,194 @@ describe('multimodal EmbedStage hooks and mixed-batch routing', () => {
         expect(results[0].Outcome.Status).toBe('Failed');
         expect(results[0].Outcome.Message).toContain('exceeds maximum inline media size');
         expect(runEmbeddingSpy).not.toHaveBeenCalled();
+    });
+
+    it('W3: deduplicates whole-phrase titles without suppressing short titles inside unrelated words', async () => {
+        const chunkWithDecor = chunk('c-decor', 'Body paragraph.');
+        chunkWithDecor.Propose('Decorator', 'Annual Report 2025 | Finance', 8, 'Extract');
+        const chunkWithSegTitle = chunk('c-seg', 'Body paragraph.');
+        chunkWithSegTitle.SetExtension('Pipeline', 'segmentTitle', 'Annual Report 2025 — Section 1');
+        const shortTitleChunk = chunk('c-short', 'Model details.');
+        shortTitleChunk.Propose('Decorator', 'Email Digest', 8, 'Extract');
+
+        const runEmbeddingSpy = vi.spyOn(AIEmbeddingRunner.prototype, 'RunEmbedding').mockResolvedValue({
+            Success: true,
+            Vectors: [[0.1, 0.2], [0.3, 0.4]],
+            PromptRunID: null,
+            TokensUsed: 10,
+            Cost: 0,
+            ErrorMessage: null,
+            ExecutionTimeMs: 1,
+            ModelID: 'M1',
+        });
+        vi.spyOn(contentAutotagging, 'UpsertVectorRecords').mockResolvedValue({ success: true } as never);
+
+        const stage = new EmbedStage();
+        const route: VectorRoute = {
+            GroupKey: 'M1::idx',
+            Directives: undefined,
+            Item: {
+                ID: 'I-TITLE',
+                ContentSourceID: 'S1',
+                ContentSourceTypeID: 'T1',
+                ContentTypeID: 'CT1',
+                Name: 'Annual Report 2025',
+                Description: null,
+                URL: 'https://example.test/report',
+                GetAll: () => ({ ID: 'I-TITLE', Name: 'Annual Report 2025' }),
+            } as never,
+            Infrastructure: {
+                embeddingModelID: 'M1',
+                dimensions: 2,
+                indexName: 'idx',
+                vectorDB: { IsReadOnly: false } as never,
+                providerConfig: {} as never,
+            } as never,
+        };
+        const ctx = { ...contextWith(), Provider: { EntityByName: () => undefined } as never };
+        const embedAndStore = (
+            stage as unknown as {
+                embedAndStore(
+                    group: Array<{ Record: WorkingRecord; Route: VectorRoute }>,
+                    tags: ReadonlyMap<string, string[]>,
+                    context: StageContext,
+                ): Promise<Array<{ Key: string; Outcome: { Status: string } }>>;
+            }
+        ).embedAndStore.bind(stage);
+
+        await embedAndStore(
+            [
+                { Record: chunkWithDecor, Route: route },
+                { Record: chunkWithSegTitle, Route: route },
+            ],
+            new Map(),
+            ctx,
+        );
+
+        expect(runEmbeddingSpy.mock.calls[0][0].Texts).toEqual([
+            'Annual Report 2025 | Finance\n\nBody paragraph.',
+            'Annual Report 2025 — Section 1\nBody paragraph.',
+        ]);
+
+        // Short title "AI" must NOT be suppressed just because Decorator contains "Email"
+        const formatted = (
+            stage as unknown as { FormatEmbedText(rec: WorkingRecord, itemTitle?: string | null): string }
+        ).FormatEmbedText(shortTitleChunk, 'AI');
+        expect(formatted).toBe('Email Digest\n\nAI\nModel details.');
+    });
+
+    it('W1: slices timed video chunks from a single temp file, clamps inline cap to 20 MiB, cleans up temp files, and falls back to text on text-only models', async () => {
+        const videoChunk1 = chunk('vid-1', 'Opening minute');
+        videoChunk1.Propose('Modality', 'video', 8, 'Segment');
+        videoChunk1.SetExtension('Pipeline', 'contentItemID', 'ITEM-VID');
+        videoChunk1.SetExtension('Pipeline', 'startMs', 0);
+        videoChunk1.SetExtension('Pipeline', 'endMs', 60_000);
+
+        const videoChunk2 = chunk('vid-2', 'Second minute');
+        videoChunk2.Propose('Modality', 'video', 8, 'Segment');
+        videoChunk2.SetExtension('Pipeline', 'contentItemID', 'ITEM-VID');
+        videoChunk2.SetExtension('Pipeline', 'startMs', 60_000);
+        videoChunk2.SetExtension('Pipeline', 'endMs', 120_000);
+
+        let cleanedUp = 0;
+        const sliceCalls: Array<{ FilePath: string; StartMs: number; EndMs: number; MaxBytes: number }> = [];
+        let allowVideo = true;
+
+        class TestClipEmbedStage extends EmbedStage {
+            protected override async ResolveModelCapabilities() {
+                return {
+                    SupportedMimeTypes: allowVideo ? ['video/mp4', 'audio/mpeg'] : [],
+                    MaxFileSize: 100 * 1024 * 1024, // 100 MiB driver metadata with HasFileAPI: false -> must clamp to 20 MiB
+                    MaxFilesPerRequest: 1,
+                    HasFileAPI: false,
+                    MaxVideoDurationSeconds: 120,
+                };
+            }
+            protected override async DownloadMediaTempFile() {
+                return {
+                    FilePath: '/tmp/fake-demo.mp4',
+                    MimeType: 'video/mp4',
+                    FileName: 'demo.mp4',
+                    Cleanup: async () => {
+                        cleanedUp++;
+                    },
+                };
+            }
+            protected override async SliceMediaFile(filePath: string, startMs: number, endMs: number, _mimeType: string, maxBytes: number) {
+                sliceCalls.push({ FilePath: filePath, StartMs: startMs, EndMs: endMs, MaxBytes: maxBytes });
+                return { Bytes: new Uint8Array([9, 8, 7]), MimeType: 'video/mp4' };
+            }
+        }
+
+        const route: VectorRoute = {
+            GroupKey: 'M1::idx',
+            Directives: undefined,
+            Item: {
+                ID: 'ITEM-VID',
+                FileID: 'FILE-VID-1',
+                ContentSourceID: 'S1',
+                ContentSourceTypeID: 'T1',
+                ContentTypeID: 'CT1',
+                Name: 'Product Demo',
+                Description: null,
+                URL: 'https://example.test/demo.mp4',
+                GetAll: () => ({ ID: 'ITEM-VID', Name: 'Product Demo' }),
+            } as never,
+            Infrastructure: {
+                embeddingModelID: 'M1',
+                dimensions: 2,
+                indexName: 'idx',
+                vectorDB: { IsReadOnly: false } as never,
+                providerConfig: {} as never,
+            } as never,
+        };
+        const ctx = { ...contextWith(), Provider: { EntityByName: () => undefined } as never };
+
+        const runEmbeddingSpy = vi.spyOn(AIEmbeddingRunner.prototype, 'RunEmbedding').mockImplementation(async (params) => ({
+            Success: true,
+            Vectors: (params.Texts ?? params.Contents ?? []).map(() => [0.5, 0.5]),
+            PromptRunID: null,
+            TokensUsed: 10,
+            Cost: 0,
+            ErrorMessage: null,
+            ExecutionTimeMs: 1,
+            ModelID: 'M1',
+        }));
+        vi.spyOn(contentAutotagging, 'UpsertVectorRecords').mockResolvedValue({ success: true } as never);
+        vi.spyOn(contentAutotagging, 'LoadContentItemTags').mockResolvedValue(new Map());
+
+        const stage = new TestClipEmbedStage();
+        vi.spyOn(stage as unknown as { RouteRecords: () => Promise<Map<string, VectorRoute>> }, 'RouteRecords').mockResolvedValue(
+            new Map([
+                [videoChunk1.Identity.Key, route],
+                [videoChunk2.Identity.Key, route],
+            ]),
+        );
+
+        // Case 1: multimodal model -> slices both clips from on-disk path with 20 MiB inline clamp
+        const multimodalOutcomes = await stage.Finalize([videoChunk1, videoChunk2], ctx);
+        expect(multimodalOutcomes.every((o) => o.Outcome.Status === 'Complete')).toBe(true);
+        expect(sliceCalls).toEqual([
+            { FilePath: '/tmp/fake-demo.mp4', StartMs: 0, EndMs: 60_000, MaxBytes: 20 * 1024 * 1024 },
+            { FilePath: '/tmp/fake-demo.mp4', StartMs: 60_000, EndMs: 120_000, MaxBytes: 20 * 1024 * 1024 },
+        ]);
+        expect(runEmbeddingSpy.mock.calls[0][0].Contents).toHaveLength(2);
+
+        // Case 2: text-only model -> falls back cleanly to Texts even for explicit embedContent blocks
+        allowVideo = false;
+        runEmbeddingSpy.mockClear();
+        const explicitVideoChunk = chunk('vid-explicit', 'Explicit video transcript');
+        explicitVideoChunk.Propose('Modality', 'video', 8, 'Segment');
+        explicitVideoChunk.SetExtension('Pipeline', 'embedContent', [
+            { type: 'video_url', content: 'AAAA', mimeType: 'video/mp4' },
+        ]);
+        vi.spyOn(stage as unknown as { RouteRecords: () => Promise<Map<string, VectorRoute>> }, 'RouteRecords').mockResolvedValue(
+            new Map([[explicitVideoChunk.Identity.Key, route]]),
+        );
+        const fallbackOutcomes = await stage.Finalize([explicitVideoChunk], ctx);
+        expect(fallbackOutcomes[0].Outcome.Status).toBe('Complete');
+        expect(runEmbeddingSpy.mock.calls[0][0].Texts).toEqual(['Product Demo\nExplicit video transcript']);
+        expect(runEmbeddingSpy.mock.calls[0][0].Contents).toBeUndefined();
+        expect(cleanedUp).toBe(0); // subclass overrode DownloadMediaTempFile without populating _tempFileCache
     });
 });

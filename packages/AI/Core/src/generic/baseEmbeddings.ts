@@ -48,7 +48,7 @@ export abstract class BaseEmbeddings extends BaseModel {
      * null = text-only (the default). Multimodal providers override this.
      * Mirrors BaseLLM.GetFileCapabilities().
      */
-    public GetFileCapabilities(): FileCapabilities | null {
+    public GetFileCapabilities(_modelName?: string): FileCapabilities | null {
         return null;
     }
 
@@ -56,11 +56,11 @@ export abstract class BaseEmbeddings extends BaseModel {
      * Throws if `content` contains a media block whose mime type the model can't embed.
      * Text-only content always passes. Called by multimodal providers at the top of EmbedContent.
      */
-    protected ValidateContentSupported(content: ChatMessageContent): void {
+    protected ValidateContentSupported(content: ChatMessageContent, modelName?: string): void {
         if (typeof content === 'string') {
             return;
         }
-        const caps = this.GetFileCapabilities();
+        const caps = this.GetFileCapabilities(modelName);
         for (const block of content) {
             if (block.type === 'text') {
                 continue;
@@ -418,7 +418,7 @@ export abstract class BaseEmbeddings extends BaseModel {
         // Base (text-only) behavior: reject unsupported media via ValidateContentSupported — caps are
         // null here, so any non-text block throws — then flatten text blocks and delegate to EmbedText.
         ThrowIfAborted(params.CancellationToken, this.constructor.name);
-        this.ValidateContentSupported(params.content);
+        this.ValidateContentSupported(params.content, params.model);
         const content = params.content;
         const text = typeof content === 'string' ? content : content.map((block: ChatMessageContentBlock) => block.content).join('\n');
         return this.EmbedText({ ...params, text });

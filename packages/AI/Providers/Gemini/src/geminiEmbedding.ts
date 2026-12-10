@@ -68,7 +68,12 @@ export class GeminiEmbedding extends BaseEmbeddings {
         return 250;
     }
 
-    public override GetFileCapabilities(): FileCapabilities | null {
+    public override GetFileCapabilities(modelName?: string): FileCapabilities | null {
+        // Only gemini-embedding-2* models support multimodal inputs; older text-only Gemini models
+        // (e.g. gemini-embedding-001, text-embedding-004) return null so callers fall back to text.
+        if (typeof modelName === 'string' && modelName.trim().length > 0 && !/gemini-embedding-2/i.test(modelName)) {
+            return null;
+        }
         // Per Google's gemini-embedding-2 model spec (GA 2026-04-22):
         //   images: png/jpeg/webp/bmp/heic/heif/avif (max 6 per request)
         //   video:  mpeg/mp4 (1 per request)   audio: mp3/wav (1 per request)   pdf (1 file, 6 pages)
@@ -93,6 +98,8 @@ export class GeminiEmbedding extends BaseEmbeddings {
             MaxFileSize: 100 * 1024 * 1024, // Google docs state no hard per-file limit; generous cap
             MaxFilesPerRequest: 6,
             HasFileAPI: false,
+            MaxVideoDurationSeconds: 120, // Gemini Embedding 2 hard limit per video clip (120 seconds)
+            MaxAudioDurationSeconds: 80, // Gemini Embedding 2 hard limit per audio clip (80 seconds)
         };
     }
 
@@ -255,7 +262,7 @@ export class GeminiEmbedding extends BaseEmbeddings {
     public override async EmbedContent(params: EmbedContentParams): Promise<EmbedContentResult> {
         const model = params.model || DEFAULT_MODEL;
         try {
-            this.ValidateContentSupported(params.content);
+            this.ValidateContentSupported(params.content, model);
             const parts = GeminiLLM.MapMJContentToGeminiParts(params.content);
             const contents: Content[] = [{ parts }];
             const response = await this._gemini.models.embedContent({

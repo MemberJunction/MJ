@@ -130,6 +130,8 @@ export class RecordSetProcessor extends BaseSingleton<RecordSetProcessor> {
             status = 'Failed';
             errorMessage = e instanceof Error ? e.message : String(e);
             LogError(`RecordSetProcessor: run failed: ${errorMessage}`);
+        } finally {
+            await this.safeCloseSource(source);
         }
 
         const attempted = this.attemptedOf(counts, tally);
@@ -253,24 +255,24 @@ export class RecordSetProcessor extends BaseSingleton<RecordSetProcessor> {
         let cursor = ctx.getCursor();
         let read = 0;
         while (batches.length < waveSize) {
-            const batch = await source.NextBatch(cursor, batchSize, options.ContextUser, ctx.provider);
+            // S0: Never ask a claiming source (e.g. Work Queue) for more records than MaxRecords permits.
+            let requestSize = batchSize;
+            if (options.MaxRecords != null) {
+                const remaining = options.MaxRecords - counts.Processed - read;
+                if (remaining <= 0) {
+                    return { Batches: batches, NextCursor: cursor, Exhausted: true };
+                }
+                requestSize = Math.min(batchSize, remaining);
+            }
+            const batch = await source.NextBatch(cursor, requestSize, options.ContextUser, ctx.provider);
             if (batch.TotalRowCount != null && ctx.getTotal() == null) {
                 ctx.setTotal(batch.TotalRowCount);
             }
             if (batch.Records.length === 0) {
                 return { Batches: batches, NextCursor: cursor, Exhausted: true };
             }
-            // Honor a hard record cap by trimming the batch.
-            let records = batch.Records;
-            if (options.MaxRecords != null) {
-                const remaining = options.MaxRecords - counts.Processed - read;
-                if (remaining <= 0) {
-                    return { Batches: batches, NextCursor: cursor, Exhausted: true };
-                }
-                if (records.length > remaining) {
-                    records = records.slice(0, remaining);
-                }
-            }
+            // Defensively trim if a custom source ignored requestSize.
+            const records = batch.Records.length > requestSize ? batch.Records.slice(0, requestSize) : batch.Records;
             batches.push(records);
             read += records.length;
             cursor = batch.NextCursor;
@@ -383,6 +385,7 @@ export class RecordSetProcessor extends BaseSingleton<RecordSetProcessor> {
                 if (result.DurationMs == null) {
                     result = { ...result, DurationMs: perRecordDuration };
                 }
+                result = this.attachSourceMeta(record, result);
                 counts.Processed++;
                 if (result.Status === 'Succeeded') {
                     counts.Success++;
@@ -409,14 +412,15 @@ export class RecordSetProcessor extends BaseSingleton<RecordSetProcessor> {
         }
 
         const worker = async (record: RecordRef): Promise<void> => {
-            if (options.Signal?.aborted) {
+            const perRecordContext = this.buildRecordContext(recordContext, record);
+            if (perRecordContext.Signal?.aborted) {
                 return; // not started, not counted: the record is still ready for the next run
             }
             const decision = watermarkDecisions?.get(record.RecordID);
             const started = Date.now();
             let result: RecordResult;
             try {
-                result = await options.Processor.ProcessRecord(record, recordContext);
+                result = await options.Processor.ProcessRecord(record, perRecordContext);
             } catch (e) {
                 result = { Status: 'Failed', ErrorMessage: e instanceof Error ? e.message : String(e) };
             }
@@ -426,6 +430,7 @@ export class RecordSetProcessor extends BaseSingleton<RecordSetProcessor> {
             if (result.DurationMs == null) {
                 result.DurationMs = Date.now() - started;
             }
+            result = this.attachSourceMeta(record, result);
             counts.Processed++;
             if (result.Status === 'Succeeded') {
                 counts.Success++;
@@ -542,6 +547,50 @@ export class RecordSetProcessor extends BaseSingleton<RecordSetProcessor> {
         } catch (e) {
             LogError(`RecordSetProcessor: OnAfterBatch hook threw (continuing): ${e instanceof Error ? e.message : String(e)}`);
             return null;
+        }
+    }
+
+    /** Merge per-record source controls (signal, attempt, delivery ID, progress) into the base context. */
+    private buildRecordContext(base: RecordProcessorContext, record: RecordRef): RecordProcessorContext {
+        if (!record.Signal && record.Attempt == null && record.MaxAttempts == null && !record.DeliveryID && !record.ReportProgress) {
+            return base;
+        }
+        const signal = base.Signal && record.Signal
+            ? AbortSignal.any([base.Signal, record.Signal])
+            : (record.Signal ?? base.Signal);
+        return {
+            ...base,
+            Signal: signal,
+            Attempt: record.Attempt,
+            MaxAttempts: record.MaxAttempts,
+            DeliveryID: record.DeliveryID,
+            ReportProgress: record.ReportProgress,
+        };
+    }
+
+    /** Copy source-supplied DeliveryID / Attempt onto the result when the processor did not set them. */
+    private attachSourceMeta(record: RecordRef, result: RecordResult): RecordResult {
+        const needsDelivery = record.DeliveryID && !result.DeliveryID;
+        const needsAttempt = record.Attempt != null && (result.AttemptCount == null || result.AttemptCount < record.Attempt);
+        if (!needsDelivery && !needsAttempt) {
+            return result;
+        }
+        return {
+            ...result,
+            ...(needsDelivery ? { DeliveryID: record.DeliveryID } : {}),
+            ...(needsAttempt ? { AttemptCount: record.Attempt } : {}),
+        };
+    }
+
+    /** Release claiming-source resources (heartbeat timers, consumers) without masking run errors. */
+    private async safeCloseSource(source: RecordSetProcessOptions['Source']): Promise<void> {
+        if (typeof source.Close !== 'function') {
+            return;
+        }
+        try {
+            await source.Close();
+        } catch (e) {
+            LogError(`RecordSetProcessor: source.Close() failed: ${e instanceof Error ? e.message : String(e)}`);
         }
     }
 

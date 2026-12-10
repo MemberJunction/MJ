@@ -18,12 +18,16 @@
  */
 
 import { createHash } from 'node:crypto';
+import { createWriteStream } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { lookup as dnsLookup } from 'node:dns/promises';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import type { LookupFunction } from 'node:net';
 import { isIP } from 'node:net';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import { CompositeKey, IMetadataProvider, LogStatus, UserInfo } from '@memberjunction/core';
 import { MJFileEntity } from '@memberjunction/core-entities';
 import { NormalizeUUID, UUIDMap } from '@memberjunction/global';
@@ -368,6 +372,15 @@ export function ToEmbeddingContentBlocks(mediaBlocks: readonly GraphExtractionMe
     return blocks;
 }
 
+/** Handle for an `MJ: Files` object streamed to a temporary file on disk (avoids buffering large videos in RAM). */
+export interface DownloadedTempMediaFile {
+    readonly FilePath: string;
+    readonly MimeType: string;
+    readonly FileName?: string;
+    /** Removes the temporary directory holding `FilePath`. Always invoke in `finally`. */
+    Cleanup(): Promise<void>;
+}
+
 /**
  * Per-item / per-batch media loader resolving binary attachments from in-memory extensions or
  * persisted `MJ: Files` rows via `FileStorageEngine` with `FileID` memoization, metadata-first +
@@ -496,6 +509,59 @@ export class ContentMediaLoader {
             ...(options.StartMs != null ? { StartMs: options.StartMs } : {}),
             ...(options.EndMs != null ? { EndMs: options.EndMs } : {}),
             ...(options.PageNumber != null ? { PageNumber: options.PageNumber } : {}),
+        };
+    }
+
+    /**
+     * Streams a persisted `MJ: Files` row to a temporary file on disk without applying the 20 MiB inline
+     * embedding cap, so long source audio/video files can be probed and sliced across multiple chunks
+     * without buffering hundreds of megabytes in Node RAM. Call `Cleanup()` in a `finally` block.
+     */
+    public async DownloadFileToTempFile(
+        fileID: string,
+        provider: IMetadataProvider,
+        contextUser: UserInfo,
+    ): Promise<DownloadedTempMediaFile> {
+        const file = await provider.GetEntityObject<MJFileEntity>('MJ: Files', contextUser);
+        if (!(await file.InnerLoad(CompositeKey.FromID(fileID)))) { // first-pk-ok: MJ core entity, single-column ID
+            throw new ContentMediaLoadError(`MJ: Files record '${fileID}' no longer exists`, 'FILE_NOT_FOUND');
+        }
+        const resolved = await FileStorageEngine.Instance.ResolveFileObject(file, contextUser, 'Read', provider);
+        if (!resolved) {
+            throw new ContentMediaLoadError(
+                `No storage account is configured for provider '${file.ProviderID}', so file '${fileID}' cannot be read`,
+                'STORAGE_UNAVAILABLE',
+            );
+        }
+        const fileName = file.Name || path.posix.basename(resolved.ObjectKey);
+        const mimeType = InferMediaMimeType(file.ContentType, file.Name, resolved.ObjectKey);
+        if (!mimeType) {
+            throw new ContentMediaLoadError(
+                `MJ: Files record '${fileID}' ('${file.Name}') has no recognizable media MIME type`,
+                'UNSUPPORTED_MIME',
+            );
+        }
+        const ext = path.posix.extname(fileName.replaceAll('\\', '/')).toLowerCase() || '.bin';
+        const dir = await mkdtemp(path.join(tmpdir(), 'mj-media-'));
+        const filePath = path.join(dir, `source${ext}`);
+        try {
+            if (resolved.Driver.SupportsStreaming === true && typeof resolved.Driver.GetObjectStream === 'function') {
+                const streamRes = await resolved.Driver.GetObjectStream({ fullPath: resolved.ObjectKey });
+                await pipeline(streamRes.Stream, createWriteStream(filePath));
+            } else {
+                const rawBytes = await resolved.Driver.GetObject({ fullPath: resolved.ObjectKey });
+                const bytes = rawBytes instanceof Uint8Array ? rawBytes : new Uint8Array(rawBytes);
+                await writeFile(filePath, bytes);
+            }
+        } catch (err) {
+            await rm(dir, { recursive: true, force: true });
+            throw err;
+        }
+        return {
+            FilePath: filePath,
+            MimeType: mimeType,
+            ...(fileName ? { FileName: fileName } : {}),
+            Cleanup: () => rm(dir, { recursive: true, force: true }),
         };
     }
 

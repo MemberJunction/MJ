@@ -41,6 +41,7 @@
     "@memberjunction/core-entities": "6.3.0-edge.3",
     "@memberjunction/credentials": "6.3.0-edge.3",
     "@memberjunction/global": "6.3.0-edge.3",
+    "@memberjunction/record-set-processor-base": "6.3.0-edge.3",
     "@memberjunction/sql-dialect": "6.3.0-edge.3",
     "@memberjunction/work-queue-aws": "6.3.0-edge.3",
     "@memberjunction/work-queue-azure": "6.3.0-edge.3",
