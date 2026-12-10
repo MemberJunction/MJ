@@ -33,6 +33,14 @@ vi.mock('@memberjunction/storage', () => ({
             Config: vi.fn(async () => undefined),
             GetAccountsByProviderID: getAccountsByProviderID,
             GetDriver: getDriver,
+            // The storage gate (account + tracked-file checks) is covered in FileResolver.storageAccess.test.ts;
+            // here it resolves the provider's first account the way the real engine does when access is granted.
+            ResolveFileObject: vi.fn(async (file: { ProviderID: string; ProviderKey: string | null; Name: string }) => {
+                const accounts = getAccountsByProviderID(file.ProviderID) as Array<{ ID: string }>;
+                if (accounts.length === 0) return null;
+                const driver = await getDriver(accounts[0].ID);
+                return { Account: accounts[0], Driver: driver, ObjectKey: file.ProviderKey || file.Name };
+            }),
         },
     },
 }));

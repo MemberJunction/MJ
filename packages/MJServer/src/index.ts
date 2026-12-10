@@ -203,6 +203,7 @@ import type { RequestHandler, ErrorRequestHandler } from 'express';
 import type { ApolloServerPlugin } from '@apollo/server';
 import type { GraphQLSchema } from 'graphql';
 import { BaseServerMiddleware } from './middleware/BaseServerMiddleware.js';
+import { StorageAccessEvaluator } from '@memberjunction/storage';
 
 export type MJServerOptions = {
   onBeforeServe?: () => void | Promise<void>;
@@ -247,6 +248,8 @@ export const serve = async (resolverPaths: Array<string>, app: Application = cre
   // LogStatusEx({ verboseOnly: true }) lines (cache, scheduling, integration, MCP, …) honor the
   // configured level instead of defaulting to hidden. Without this, "verbose-only" is "always hidden".
   SetVerboseLogging(startupLog.IsAtLeast('verbose'));
+  // File storage access checks read permission rows as the MJ system user; without this source they deny all access.
+  StorageAccessEvaluator.SetSystemUserSource(() => UserCache.Instance.GetSystemUser());
   // Transient boot spinner (standard level + TTY only); cleared by PrintSummary.
   startupLog.StartBoot();
   const lap = (label: string, since: number) => startupLog.EndPhase(label, since);
