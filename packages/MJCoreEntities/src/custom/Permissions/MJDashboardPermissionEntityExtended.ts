@@ -28,18 +28,16 @@ const NO_RIGHTS: DashboardRights = { CanRead: false, CanEdit: false, CanDelete: 
 const OWNER_RIGHTS: DashboardRights = { CanRead: true, CanEdit: true, CanDelete: true, CanShare: true };
 
 /**
- * Extended Dashboard Permission entity. Adds two behaviors on top of the
- * generated base:
+ * Extended Dashboard Permission entity. Same share checks as
+ * {@link MJArtifactPermissionEntityExtended}:
  *
- *  1. **CheckPermissions override** — grantor and dashboard owner can always
- *     Update/Delete their own grant. Without this, UI/Developer users can't
- *     revoke their own shares because neither role has `CanDelete` on
- *     `MJ: Dashboard Permissions`. The owner fallback also covers the
- *     `SharedByUserID IS NULL` legacy case.
- *
- *  2. **Save override** — notifies the grantee via the shared `CreateShareNotification`
- *     pipeline so `NotificationEngine` honors their in-app / email / SMS
- *     preferences uniformly.
+ *  1. **CheckPermissions override**: the stored grantor and the dashboard owner can
+ *     Update/Delete a grant, and a grantee can Delete (leave) their own share. Roles
+ *     without `CanDelete` on `MJ: Dashboard Permissions` rely on this.
+ *  2. **Save override**: on create and update, the caller needs Share rights on the
+ *     dashboard, cannot re-point DashboardID/UserID/SharedByUserID, and cannot grant
+ *     more than they hold. Notifies the grantee after a new share.
+ *  3. **Delete override**: a grantee may leave; otherwise the caller needs Share rights.
  */
 @RegisterClass(BaseEntity, 'MJ: Dashboard Permissions')
 export class MJDashboardPermissionEntityExtended extends MJDashboardPermissionEntity {
@@ -49,6 +47,12 @@ export class MJDashboardPermissionEntityExtended extends MJDashboardPermissionEn
             const storedGrantorId = GetStoredShareFieldString(this, 'SharedByUserID');
             if (user && CheckShareManagePermission(user, storedGrantorId, (userId) => this.isDashboardOwner(userId))) {
                 return true;
+            }
+            if (type === EntityPermissionType.Delete && user) {
+                const storedTargetUserId = GetStoredShareFieldString(this, 'UserID');
+                if (storedTargetUserId && IsValidUUID(storedTargetUserId) && UUIDsEqual(storedTargetUserId, user.ID)) {
+                    return true;
+                }
             }
         }
         return super.CheckPermissions(type, throwError);

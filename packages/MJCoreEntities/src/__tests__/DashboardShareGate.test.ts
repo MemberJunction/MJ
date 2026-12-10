@@ -208,6 +208,19 @@ describe('MJDashboardPermissionEntityExtended — share authorization', () => {
         expect(s.CheckPermissions(EntityPermissionType.Delete, false)).toBe(false);
     });
 
+    it('CheckPermissions lets a grantee delete (not update) their own share, keyed on the stored UserID', () => {
+        const own = makeShare(UUID_GRANTEE, true);
+        own.OldValues = { DashboardID: UUID_DASH, UserID: UUID_GRANTEE, SharedByUserID: UUID_OWNER };
+        expect(own.CheckPermissions(EntityPermissionType.Delete, false)).toBe(true);
+        expect(own.CheckPermissions(EntityPermissionType.Update, false)).toBe(false);
+
+        const tampered = makeShare(UUID_OTHER, true);
+        tampered.OldValues = { DashboardID: UUID_DASH, UserID: UUID_GRANTEE, SharedByUserID: UUID_OWNER };
+        tampered.UserID = UUID_OTHER;
+        expect(tampered.CheckPermissions(EntityPermissionType.Delete, false)).toBe(false);
+        expect(tampered.CheckPermissions(EntityPermissionType.Update, false)).toBe(false);
+    });
+
     it('lets a grantee leave, lets a Share holder revoke, and blocks anyone else', async () => {
         const leave = makeShare(UUID_GRANTEE, true);
         leave.OldValues = { DashboardID: UUID_DASH, UserID: UUID_GRANTEE, SharedByUserID: UUID_OWNER };
