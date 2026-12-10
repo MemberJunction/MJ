@@ -310,6 +310,23 @@ describe('Training pipeline MJ-side gap fixes', () => {
         });
         expect(itemLevelEmbedded.EmbeddingStatus).toBe('Complete');
         expect(itemLevelEmbedded.TaggingStatus).toBe('Complete');
+
+        // Case D: SQL Server fresh insert defaults (TaggingStatus='Pending', EmbeddingStatus='Pending', SegmentationStatus=null) -> sets SegmentationStatus='Pending'
+        const sqlDefaultNewItem = await runExtractCommit({
+            ID: 'item-1',
+            Checksum: null,
+            ExtractionStatus: 'Pending',
+            TaggingStatus: 'Pending',
+            SegmentationStatus: null,
+            EmbeddingStatus: 'Pending',
+            RetryCount: 0,
+            RetryAfter: null,
+            FieldConfidence: null,
+            Text: null,
+        });
+        expect(sqlDefaultNewItem.SegmentationStatus).toBe('Pending');
+        expect(sqlDefaultNewItem.TaggingStatus).toBe('Pending');
+        expect(sqlDefaultNewItem.EmbeddingStatus).toBe('Pending');
     });
 
     it('ProcessBatch forwards per-record Attempt/MaxAttempts, Signal, and ReportProgress through finalizeBatch', async () => {

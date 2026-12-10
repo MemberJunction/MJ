@@ -428,7 +428,13 @@ export class WorkingRecordCommitter {
             const downstreamFields = GetStatusFields(record.Entity).slice(GetStatusFields(record.Entity).indexOf(statusField) + 1);
             const noDownstreamRunYet =
                 downstreamFields.length > 0 &&
-                downstreamFields.every((f) => !this.hasField(entityObject, f) || this.readColumn(entityObject, f) == null);
+                downstreamFields.every((f) => {
+                    if (!this.hasField(entityObject, f)) {
+                        return true;
+                    }
+                    const value = this.readColumn(entityObject, f);
+                    return value == null || value === 'Pending';
+                });
             if (request === 'Reprocess' || (storedChecksum === null && noDownstreamRunYet)) {
                 written.push(...this.resetDownstream(record, entityObject, statusField));
                 return request === 'Reprocess';

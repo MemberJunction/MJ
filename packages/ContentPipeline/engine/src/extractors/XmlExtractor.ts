@@ -11,7 +11,6 @@
  */
 
 import * as cheerio from 'cheerio';
-import type { AnyNode, Element } from 'domhandler';
 import { RegisterClass } from '@memberjunction/global';
 import { CharsetOfContentType, KnownCharset } from '@memberjunction/network-utils';
 import {
@@ -33,6 +32,9 @@ const MAX_XML_TITLE_CHARS = 250; // Matches nvarchar(250) column limit on MJ: Co
 const XML_PROLOG_PRESCAN_BYTES = 512; // XML declaration appears at byte 0; 512 bytes covers BOM + attributes
 /** Maximum author names rendered inline in the bibliographic decorator before truncating with `et al.`. */
 const MAX_DECORATOR_AUTHORS = 4; // Keeps citation decorators concise in chunk prefixes
+
+/** DOM node type returned by Cheerio's XML parser (derived from `cheerio` without a direct `domhandler` import). */
+export type XmlNode = ReturnType<cheerio.CheerioAPI>[number];
 
 /** Parsed bibliographic metadata shared by JATS, BITS, and custom XML dialects. */
 export interface XmlDocumentMetadata {
@@ -79,7 +81,7 @@ export class XmlExtractor extends BaseContentExtractor {
             return { Blocks: [] };
         }
 
-        const rootName = localTagName(root[0] as Element);
+        const rootName = localTagName(root[0]);
         const extracted = this.ExtractDocument($, root, rootName, request);
         return this.BuildExtractResult(extracted, request);
     }
@@ -91,7 +93,7 @@ export class XmlExtractor extends BaseContentExtractor {
      */
     protected ExtractDocument(
         $: cheerio.CheerioAPI,
-        root: cheerio.Cheerio<AnyNode>,
+        root: cheerio.Cheerio<XmlNode>,
         rootName: string,
         _request: ExtractRequest,
     ): ExtractedXmlDocument {
@@ -107,7 +109,7 @@ export class XmlExtractor extends BaseContentExtractor {
     /** Renders a single element inside a JATS/BITS structured container. Protected for subclass overrides. */
     protected RenderStructuredElement(
         $: cheerio.CheerioAPI,
-        node: AnyNode,
+        node: XmlNode,
         tag: string,
         headingLevel: number,
     ): string {
@@ -138,9 +140,9 @@ export class XmlExtractor extends BaseContentExtractor {
         const template = nonEmptyOption(request.Options, 'LinkTemplate') ?? nonEmptyOption(request.Options, 'link-template');
         if (template) {
             const replaced = template
-                .replace(/\{doi\}/gi, meta.Doi ?? '')
-                .replace(/\{pmid\}/gi, meta.Pmid ?? '')
-                .replace(/\{id\}/gi, meta.Id ?? meta.Doi ?? '');
+                .replace(/\{doi\}/gi, () => meta.Doi ?? '')
+                .replace(/\{pmid\}/gi, () => meta.Pmid ?? '')
+                .replace(/\{id\}/gi, () => meta.Id ?? meta.Doi ?? '');
             if (!/\{(?:doi|pmid|id)\}/i.test(replaced) && !replaced.endsWith('/')) {
                 return replaced;
             }
@@ -210,13 +212,13 @@ export class XmlExtractor extends BaseContentExtractor {
     }
 
     /** Renders a JATS/BITS container (`abstract`, `body`, `sec`, `boxed-text`) in strict DOM child order. */
-    protected renderStructuredContainer($: cheerio.CheerioAPI, node: AnyNode, headingLevel: number): string {
+    protected renderStructuredContainer($: cheerio.CheerioAPI, node: XmlNode, headingLevel: number): string {
         const blocks: string[] = [];
         $(node).contents().each((_, child) => {
             if (child.type !== 'tag') {
                 return;
             }
-            const tag = localTagName(child as Element);
+            const tag = localTagName(child);
             const rendered = this.RenderStructuredElement($, child, tag, headingLevel);
             if (rendered) {
                 blocks.push(rendered);
@@ -225,7 +227,7 @@ export class XmlExtractor extends BaseContentExtractor {
         return blocks.join('\n\n');
     }
 
-    private extractJats($: cheerio.CheerioAPI, root: cheerio.Cheerio<AnyNode>): ExtractedXmlDocument {
+    private extractJats($: cheerio.CheerioAPI, root: cheerio.Cheerio<XmlNode>): ExtractedXmlDocument {
         const front = root.children('front').first();
         const articleMeta = front.find('article-meta').first();
         const journalMeta = front.find('journal-meta').first();
@@ -286,9 +288,9 @@ export class XmlExtractor extends BaseContentExtractor {
         return { Text: sections.join('\n\n'), Meta: meta };
     }
 
-    private extractBits($: cheerio.CheerioAPI, root: cheerio.Cheerio<AnyNode>): ExtractedXmlDocument {
+    private extractBits($: cheerio.CheerioAPI, root: cheerio.Cheerio<XmlNode>): ExtractedXmlDocument {
         const bookMeta = root.find('book-meta').first();
-        const part = localTagName(root[0] as Element) === 'book-part' ? root : root.find('book-part').first();
+        const part = localTagName(root[0]) === 'book-part' ? root : root.find('book-part').first();
         const partMeta = part.children('book-part-meta').first();
 
         const mainTitle = cleanInlineText(partMeta.find('title-group > title').first().text());
@@ -334,8 +336,11 @@ export function DecodeXmlCharset(content: Uint8Array, contentType?: string): str
         return fromHeader;
     }
     const head = new TextDecoder('latin1').decode(content.subarray(0, XML_PROLOG_PRESCAN_BYTES));
-    const match = /<\?xml[^>]*\bencoding\s*=\s*["']([^"']+)["']/i.exec(head);
-    const fromProlog = match ? KnownCharset(match[1]) : null;
+    const prologStart = head.indexOf('<?xml');
+    const prologEnd = prologStart >= 0 ? head.indexOf('?>', prologStart + 5) : -1;
+    const prolog = prologStart >= 0 && prologEnd > prologStart ? head.slice(prologStart + 5, prologEnd) : '';
+    const match = /\bencoding\s*=\s*(?:"([^"]{1,64})"|'([^']{1,64})')/i.exec(prolog);
+    const fromProlog = match ? KnownCharset(match[1] ?? match[2]) : null;
     return fromProlog ?? 'utf-8';
 }
 
@@ -343,44 +348,173 @@ function decodeXmlBytes(content: Uint8Array, contentType?: string): string {
     return new TextDecoder(DecodeXmlCharset(content, contentType), { fatal: false }).decode(content);
 }
 
-/** Escapes bare `&` outside CDATA blocks and valid XML entity references so parsers do not drop text. */
+/** Escapes bare `&` outside CDATA blocks and valid XML entity references in linear time. */
 function sanitizeBareAmpersands(xml: string): string {
-    return xml
-        .split(/(<!\[CDATA\[[\s\S]*?\]\]>)/g)
-        .map((segment, index) =>
-            index % 2 === 1
-                ? segment
-                : segment.replace(/&(?!(?:[a-zA-Z][a-zA-Z0-9._-]*|#\d+|#x[0-9a-fA-F]+);)/g, '&amp;'),
-        )
-        .join('');
+    const out: string[] = [];
+    let cursor = 0;
+    while (cursor < xml.length) {
+        const start = xml.indexOf('<![CDATA[', cursor);
+        if (start < 0) {
+            out.push(escapeBareAmpersandsInSegment(xml.slice(cursor)));
+            break;
+        }
+        if (start > cursor) {
+            out.push(escapeBareAmpersandsInSegment(xml.slice(cursor, start)));
+        }
+        const end = xml.indexOf(']]>', start + 9);
+        if (end < 0) {
+            out.push(xml.slice(start));
+            break;
+        }
+        out.push(xml.slice(start, end + 3));
+        cursor = end + 3;
+    }
+    return out.join('');
+}
+
+function escapeBareAmpersandsInSegment(segment: string): string {
+    return segment.replace(/&(?!(?:[a-zA-Z][a-zA-Z0-9._-]*|#\d+|#x[0-9a-fA-F]+);)/g, '&amp;');
 }
 
 /** Rejects truncated XML documents whose root element is not closed at the end of the document. */
 function assertCompleteRootTag(xml: string, url: string): void {
-    const stripped = xml
-        .replace(/^\uFEFF/, '')
-        .replace(/<!\[CDATA\[[\s\S]*?\]\]>/g, '')
-        .replace(/<\?[\s\S]*?\?>/g, '')
-        .replace(/<!--[\s\S]*?-->/g, '')
-        .replace(/<!DOCTYPE[\s\S]*?(?:\[[\s\S]*?\]\s*)?>/gi, '')
-        .trim();
-    const openMatch = /^<([A-Za-z_][\w.:-]*)(?=[\s/>])/.exec(stripped);
-    if (!openMatch) {
+    const start = skipLeadingXmlProlog(xml);
+    if (start >= xml.length || xml[start] !== '<') {
         return;
     }
-    const rootTag = openMatch[1];
-    // Self-closing root element is complete.
-    if (/^<[A-Za-z_][\w.:-]*(?:\s[^>]*)?\/>\s*$/.test(stripped)) {
+    const nameEnd = scanXmlTagNameEnd(xml, start + 1);
+    if (nameEnd <= start + 1) {
         return;
     }
-    const escapedRoot = rootTag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    if (!new RegExp(`</${escapedRoot}\\s*>$`).test(stripped)) {
+    const rootTag = xml.slice(start + 1, nameEnd);
+    const afterName = xml[nameEnd];
+    if (afterName !== '>' && afterName !== '/' && !isXmlWhitespace(afterName)) {
+        return;
+    }
+    const openTagClose = findOpenTagClose(xml, nameEnd);
+    if (openTagClose < 0) {
+        throw new FatalStageError(`XML document '${url}' appears truncated: unclosed opening tag '<${rootTag}>'`);
+    }
+    const end = skipTrailingXmlMisc(xml);
+    // Self-closing root element (e.g. `<root .../>`) with only trailing whitespace/comments/PIs.
+    if (xml[openTagClose - 1] === '/' && openTagClose + 1 === end) {
+        return;
+    }
+    if (!endsWithClosingTag(xml, end, rootTag)) {
         throw new FatalStageError(`XML document '${url}' appears truncated: missing closing tag '</${rootTag}>'`);
     }
 }
 
+function skipLeadingXmlProlog(xml: string): number {
+    let i = xml.startsWith('\uFEFF') ? 1 : 0;
+    while (i < xml.length) {
+        while (i < xml.length && isXmlWhitespace(xml[i])) {
+            i++;
+        }
+        if (xml.startsWith('<?', i)) {
+            const close = xml.indexOf('?>', i + 2);
+            if (close < 0) return xml.length;
+            i = close + 2;
+        } else if (xml.startsWith('<!--', i)) {
+            const close = xml.indexOf('-->', i + 4);
+            if (close < 0) return xml.length;
+            i = close + 3;
+        } else if (xml.slice(i, i + 9).toUpperCase() === '<!DOCTYPE') {
+            i = skipDoctypeDeclaration(xml, i + 9);
+        } else {
+            break;
+        }
+    }
+    return i;
+}
+
+function skipDoctypeDeclaration(xml: string, start: number): number {
+    let i = start;
+    let inSubset = false;
+    let quote = '';
+    while (i < xml.length) {
+        const ch = xml[i];
+        if (quote) {
+            if (ch === quote) quote = '';
+        } else if (ch === '"' || ch === "'") {
+            quote = ch;
+        } else if (ch === '[') {
+            inSubset = true;
+        } else if (ch === ']') {
+            inSubset = false;
+        } else if (ch === '>' && !inSubset) {
+            return i + 1;
+        }
+        i++;
+    }
+    return xml.length;
+}
+
+function skipTrailingXmlMisc(xml: string): number {
+    let end = xml.length;
+    while (end > 0) {
+        while (end > 0 && isXmlWhitespace(xml[end - 1])) {
+            end--;
+        }
+        if (end >= 3 && xml.slice(end - 3, end) === '-->') {
+            const open = xml.lastIndexOf('<!--', end - 4);
+            if (open < 0) break;
+            end = open;
+        } else if (end >= 2 && xml.slice(end - 2, end) === '?>') {
+            const open = xml.lastIndexOf('<?', end - 3);
+            if (open < 0) break;
+            end = open;
+        } else {
+            break;
+        }
+    }
+    return end;
+}
+
+function findOpenTagClose(xml: string, start: number): number {
+    let quote = '';
+    for (let i = start; i < xml.length; i++) {
+        const ch = xml[i];
+        if (quote) {
+            if (ch === quote) quote = '';
+        } else if (ch === '"' || ch === "'") {
+            quote = ch;
+        } else if (ch === '>') {
+            return i;
+        }
+    }
+    return -1;
+}
+
+function scanXmlTagNameEnd(xml: string, start: number): number {
+    if (start >= xml.length || !/[A-Za-z_]/.test(xml[start])) {
+        return start;
+    }
+    let i = start + 1;
+    while (i < xml.length && /[\w.:-]/.test(xml[i])) {
+        i++;
+    }
+    return i;
+}
+
+function endsWithClosingTag(xml: string, end: number, rootTag: string): boolean {
+    if (end < rootTag.length + 3 || xml[end - 1] !== '>') {
+        return false;
+    }
+    let cursor = end - 1;
+    while (cursor > 0 && isXmlWhitespace(xml[cursor - 1])) {
+        cursor--;
+    }
+    const prefix = `</${rootTag}`;
+    return cursor >= prefix.length && xml.slice(cursor - prefix.length, cursor) === prefix;
+}
+
+function isXmlWhitespace(ch: string | undefined): boolean {
+    return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r';
+}
+
 /** Generic fallback for non-JATS/BITS XML: preserves reading order (including mixed content) and `<title>`. */
-function extractGenericXml($: cheerio.CheerioAPI, root: cheerio.Cheerio<AnyNode>): ExtractedXmlDocument {
+function extractGenericXml($: cheerio.CheerioAPI, root: cheerio.Cheerio<XmlNode>): ExtractedXmlDocument {
     const title = cleanInlineText(root.find('title').first().text()) || undefined;
     const paragraphs: string[] = [];
     collectGenericBlocks($, root[0], paragraphs);
@@ -388,7 +522,7 @@ function extractGenericXml($: cheerio.CheerioAPI, root: cheerio.Cheerio<AnyNode>
     return { Text: text, Meta: { Title: title, Authors: [] } };
 }
 
-function collectGenericBlocks($: cheerio.CheerioAPI, node: AnyNode, out: string[]): void {
+function collectGenericBlocks($: cheerio.CheerioAPI, node: XmlNode, out: string[]): void {
     const contents = $(node).contents();
     const hasChildTags = contents.toArray().some((c) => c.type === 'tag');
     if (!hasChildTags) {
@@ -417,7 +551,7 @@ function collectGenericBlocks($: cheerio.CheerioAPI, node: AnyNode, out: string[
         if (child.type !== 'tag') {
             return;
         }
-        const tag = localTagName(child as Element);
+        const tag = localTagName(child);
         if (tag === 'p' || tag === 'title' || tag === 'heading' || tag === 'item') {
             const text = cleanInlineText($(child).text());
             if (text) {
@@ -429,7 +563,7 @@ function collectGenericBlocks($: cheerio.CheerioAPI, node: AnyNode, out: string[
     });
 }
 
-function renderList($: cheerio.CheerioAPI, node: AnyNode): string {
+function renderList($: cheerio.CheerioAPI, node: XmlNode): string {
     const items = $(node)
         .children('list-item')
         .map((_, item) => {
@@ -441,7 +575,7 @@ function renderList($: cheerio.CheerioAPI, node: AnyNode): string {
     return items.join('\n');
 }
 
-function renderTableWrap($: cheerio.CheerioAPI, node: AnyNode): string {
+function renderTableWrap($: cheerio.CheerioAPI, node: XmlNode): string {
     const parts: string[] = [];
     const label = cleanInlineText($(node).children('label').first().text());
     const caption = cleanInlineText($(node).children('caption').first().text());
@@ -466,13 +600,13 @@ function renderTableWrap($: cheerio.CheerioAPI, node: AnyNode): string {
     return parts.join('\n');
 }
 
-function renderFigure($: cheerio.CheerioAPI, node: AnyNode): string {
+function renderFigure($: cheerio.CheerioAPI, node: XmlNode): string {
     const label = cleanInlineText($(node).children('label').first().text());
     const caption = cleanInlineText($(node).children('caption').first().text());
     return [label, caption].filter(Boolean).join(': ');
 }
 
-function extractJatsDate($: cheerio.CheerioAPI, scope: cheerio.Cheerio<AnyNode>): Date | undefined {
+function extractJatsDate($: cheerio.CheerioAPI, scope: cheerio.Cheerio<XmlNode>): Date | undefined {
     const candidates = [
         scope.children('pub-date[pub-type="epub"]').first(),
         scope.children('pub-date[date-type="pub"]').first(),
@@ -497,7 +631,7 @@ function extractJatsDate($: cheerio.CheerioAPI, scope: cheerio.Cheerio<AnyNode>)
     return undefined;
 }
 
-function extractAuthors($: cheerio.CheerioAPI, scope: cheerio.Cheerio<AnyNode>): string[] {
+function extractAuthors($: cheerio.CheerioAPI, scope: cheerio.Cheerio<XmlNode>): string[] {
     const authors: string[] = [];
     scope.find('contrib[contrib-type="author"]').each((_, el) => {
         const surname = cleanInlineText($(el).find('name > surname').first().text());
@@ -523,8 +657,8 @@ function nonEmptyOption(options: Readonly<Record<string, unknown>> | undefined, 
     return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined;
 }
 
-function localTagName(element: Element): string {
-    const name = (element.name ?? '').toLowerCase();
+function localTagName(element: XmlNode | { name?: string } | undefined): string {
+    const name = (element && 'name' in element && typeof element.name === 'string' ? element.name : '').toLowerCase();
     const colon = name.indexOf(':');
     return colon >= 0 ? name.slice(colon + 1) : name;
 }

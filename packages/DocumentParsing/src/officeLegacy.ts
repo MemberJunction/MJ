@@ -329,11 +329,39 @@ function readDocPieceTable(clx: Buffer, wordDoc: Buffer, ccpText: number): strin
     return parts.join('');
 }
 
+/**
+ * Strips binary Word field codes (`\x13` begin, `\x14` separator, `\x15` end) in linear time,
+ * preserving only visible field-result text between `\x14` and `\x15` (including nested fields).
+ */
+function stripWordFieldCodes(raw: string): string {
+    if (!raw.includes('\x13')) {
+        return raw;
+    }
+    const out: string[] = [];
+    // Stack of booleans: true = past \x14 (visible result), false = hidden field instruction
+    const fieldStates: boolean[] = [];
+    for (let i = 0; i < raw.length; i++) {
+        const ch = raw[i];
+        if (ch === '\x13') {
+            fieldStates.push(false);
+        } else if (ch === '\x14') {
+            if (fieldStates.length > 0) {
+                fieldStates[fieldStates.length - 1] = true;
+            }
+        } else if (ch === '\x15') {
+            if (fieldStates.length > 0) {
+                fieldStates.pop();
+            }
+        } else if (fieldStates.every(Boolean)) {
+            out.push(ch);
+        }
+    }
+    return out.join('');
+}
+
 function cleanWordText(raw: string): string {
     // Strip Word field codes (\x13 ... \x14 visible \x15) and non-printable Word control markers.
-    return raw
-        .replace(/\x13[^\x14\x15]*\x14([^\x15]*)\x15/g, '$1')
-        .replace(/\x13[^\x15]*\x15/g, '')
+    return stripWordFieldCodes(raw)
         .replace(/\r/g, '\n')
         .replace(/\x07/g, '\t')
         .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, '')
