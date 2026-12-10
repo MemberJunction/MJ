@@ -6814,6 +6814,20 @@ export class RecordDependency {
 }
 
 /**
+ * Field overrides targeting a specific IS-A subtype entity during a record merge.
+ */
+export class RecordMergeSubtypeFieldMap {
+    /**
+     * The name of the IS-A subtype entity whose fields are being overridden
+     */
+    EntityName: string
+    /**
+     * Field name/value overrides to apply to the surviving record's row in this subtype
+     */
+    FieldMap: {FieldName: string, Value: unknown}[]
+}
+
+/**
  * Information about a merge request including the entity, the surviving record and the records to merge into the surviving record. Additionally, there is an optional field map that can be used to override field values in the surviving record to values specified.
  */
 export class RecordMergeRequest {
@@ -6833,6 +6847,12 @@ export class RecordMergeRequest {
      * If you want to keep the values in the fields of the surviving record as they are, leave this blank. If you want to override the values in the surviving record with other values, specify the values you would like for each field in this array of objects. Each object has two properties, FieldName and Value. The FieldName is the name of the field to set and the Value is the value to set in it.
      */
     FieldMap?: {FieldName: string, Value: any}[]
+    /**
+     * Optional per-subtype field overrides for IS-A hierarchies. When merging records that have
+     * active IS-A subtype rows (either colliding subtypes or transferred subtypes), overrides here
+     * are applied to the surviving record's row in each named subtype entity.
+     */
+    SubtypeFieldMaps?: RecordMergeSubtypeFieldMap[]
 }
 
 /**
