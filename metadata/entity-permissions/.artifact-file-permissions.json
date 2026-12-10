@@ -15,6 +15,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Artifacts&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:17.381Z",
+      "checksum": "60ceda8ae603d9d543c87c34a336af95e574a09d2acc6f79ce2fda1367316ce2"
     }
   },
   {
@@ -57,6 +61,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Artifacts&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:17.404Z",
+      "checksum": "f911882e7e53c5fadba08be59c2fe14a959338d6976ad54140719fb8fda829ef"
     }
   },
   {
@@ -75,6 +83,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Collections&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:17.424Z",
+      "checksum": "24d1b79bd0ab227b90b1ad9ceaf65d09563232417b0db9c17b811e11f801ea7b"
     }
   },
   {
@@ -117,6 +129,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Collections&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:17.445Z",
+      "checksum": "cf00815f39fa83703ec74f02172d173167a33e207e6fb10ff4c46e0f0876660c"
     }
   },
   {
@@ -134,6 +150,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Artifact Versions&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:17.474Z",
+      "checksum": "4e176040249c869c5e2137b218ca4b63911b987d7884c4faed109ea0e3bed3f8"
     }
   },
   {
@@ -176,6 +196,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Artifact Versions&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:17.498Z",
+      "checksum": "09d66ddcd4a0e5acf45a21ab69af88b56bf191c07db0973cfb0e8e7f1e5b8428"
     }
   },
   {
@@ -193,6 +217,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Artifact Version Attributes&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:17.522Z",
+      "checksum": "f3a035e3a405815ba54fefb140875ccb3143d385e1eefe734c5891bdd17ea3f7"
     }
   },
   {
@@ -235,6 +263,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Artifact Version Attributes&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:17.544Z",
+      "checksum": "43c18ea6bb09e291146984ba5d95f4afc794ddb69b956e5e4d8afcdabc0b17d2"
     }
   },
   {
@@ -253,6 +285,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Artifact Permissions&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:17.566Z",
+      "checksum": "e06e7d7bb2aacc87b88d5625a7e208df4b554c580f05c45af48fc9fa6b899a79"
     }
   },
   {
@@ -295,6 +331,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Artifact Permissions&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:17.587Z",
+      "checksum": "0409862f901d9e70ddc8949f6cf9f1e0d96f7e18d5b82f20d880ded67e180bf3"
     }
   },
   {
@@ -313,6 +353,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Collection Permissions&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:17.610Z",
+      "checksum": "6d349a7386ede8af0a62fdb1ece4d9fcbc1f5a5abac3de13334988a7c25b1d55"
     }
   },
   {
@@ -355,6 +399,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Collection Permissions&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:17.631Z",
+      "checksum": "f0e812615c23baf0d4849fbf57a8d9ffc21d157144b1f1a25c233abba7f184bf"
     }
   },
   {
@@ -373,6 +421,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Collection Artifacts&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:17.653Z",
+      "checksum": "374cf33e631c1abaab3e24b58e55cfe5bc935a21575bfd85f83212ed7d6d7a8d"
     }
   },
   {
@@ -415,6 +467,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Collection Artifacts&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:17.674Z",
+      "checksum": "2ead1adf7e70563161c206e3b41161150b4e52c912046fe2a87f55deb73ccacb"
     }
   },
   {
@@ -430,6 +486,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Files&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:17.691Z",
+      "checksum": "84350fc986fd27ebcd650f5fbe59d79f53a14c6ed7f77676d927b69df29937b9"
     }
   },
   {
@@ -472,6 +532,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Files&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:17.712Z",
+      "checksum": "0f8dd5b3ce8aaa19b5e465b553cd80d60f4ac2a58d372474cc534755e3d5be5a"
     }
   },
   {
@@ -487,6 +551,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: File Entity Record Links&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:17.723Z",
+      "checksum": "7c3e795789249d7485c54634d8d6650d2e06f1a58c62f01a29e32c8879bcc324"
     }
   },
   {
@@ -529,6 +597,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: File Entity Record Links&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:17.746Z",
+      "checksum": "1e4cdadd7c1fa06720f7502a0eab82a3a286c12accb3a02fca918103b7e25d6b"
     }
   },
   {
@@ -544,6 +616,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Record Artifacts&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:17.760Z",
+      "checksum": "8084f31f2a637eb15995b682a946a5b04c99c001ff79adb780f6f6a0e1f47231"
     }
   },
   {
@@ -586,6 +662,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Record Artifacts&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:17.788Z",
+      "checksum": "b9ae55c1814a2a4861a9fbf55a8573a3a55bb2fedb1ad08819a4611d9e3a972c"
     }
   }
 ]

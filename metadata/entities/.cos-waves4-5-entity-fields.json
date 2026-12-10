@@ -19,6 +19,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent User Policies&Name=EmailChannelMode"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:58.449Z",
+            "checksum": "a1b436616c8a789b945863277033e93079e90b630f4fd907e778c9b74dd0e62b"
           }
         },
         {
@@ -30,6 +34,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent User Policies&Name=PhoneChannelMode"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:58.460Z",
+            "checksum": "f722e612cf9ad786dbd5097632078744354c3c33a64f27ab7f47180d5e460d65"
           }
         },
         {
@@ -41,6 +49,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent User Policies&Name=MessagingChannelMode"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:58.471Z",
+            "checksum": "d4547fc6577c7af54c1cea277ce953662f3e5df74f004f3b7fb7d54f0ab9f68d"
           }
         },
         {
@@ -52,6 +64,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent User Policies&Name=CalendarChannelMode"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:58.482Z",
+            "checksum": "6a5e8864182398e2eca152307e16cabb93d35b7968fa274e3152b06e3d58326f"
           }
         },
         {
@@ -62,6 +78,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent User Policies&Name=AutoApplyAllowedChangeTypes"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:58.493Z",
+            "checksum": "a031d40665f995ffdd2acfd722389bd3920df0602408a7bf1cb4f4e1d1ceb6cd"
           }
         }
       ]
@@ -87,6 +107,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent User Policy Communication Channels&Name=SettingsJSON"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:58.511Z",
+            "checksum": "1ed25510b775a07557b4abff2075429d5e2543efb4f1be76f7206222c43b84b8"
           }
         }
       ]
@@ -112,6 +136,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Conversation Details&Name=SourceTypeID"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:58.535Z",
+            "checksum": "89e211243175789575f7c413fdf95738a9ea249354e9af002f20300162b3cc23"
           }
         },
         {
@@ -121,6 +149,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Conversation Details&Name=SourceEntityID"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:58.546Z",
+            "checksum": "89e211243175789575f7c413fdf95738a9ea249354e9af002f20300162b3cc23"
           }
         },
         {
@@ -130,6 +162,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Conversation Details&Name=SourceRecordID"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:58.555Z",
+            "checksum": "89e211243175789575f7c413fdf95738a9ea249354e9af002f20300162b3cc23"
           }
         }
       ]
@@ -160,6 +196,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Communication Endpoint Principals&Name=VerificationCodeHash"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:58.582Z",
+            "checksum": "8785e5d8b6e853bae4293fcb3d147e11865cd2c2398a383ae908f35d173ab2e0"
           }
         }
       ]
@@ -190,6 +230,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Communication Subscriptions&Name=ClientStateHash"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:58.594Z",
+            "checksum": "8785e5d8b6e853bae4293fcb3d147e11865cd2c2398a383ae908f35d173ab2e0"
           }
         },
         {
@@ -200,6 +244,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Communication Subscriptions&Name=Configuration"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:58.604Z",
+            "checksum": "e5efb841dde3bc9842015409a72ff792d1be22a50388c6379be7596aaef23a8a"
           }
         }
       ]

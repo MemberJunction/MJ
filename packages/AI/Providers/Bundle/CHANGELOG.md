@@ -1,5 +1,53 @@
 # @memberjunction/ai-provider-bundle
 
+## 6.3.0-edge.4
+
+### Patch Changes
+
+- Updated dependencies [23f0b1d]
+- Updated dependencies [0a2afc0]
+- Updated dependencies [191bae5]
+- Updated dependencies [a116cdc]
+- Updated dependencies [1bcdb52]
+- Updated dependencies [68eebaa]
+- Updated dependencies [a6ae336]
+- Updated dependencies [8c7acb8]
+- Updated dependencies [de0e568]
+- Updated dependencies [590017c]
+- Updated dependencies [10e23d3]
+  - @memberjunction/ai-llamacpp@6.3.0-edge.4
+  - @memberjunction/ai-openai@6.3.0-edge.4
+  - @memberjunction/ai-gemini@6.3.0-edge.4
+  - @memberjunction/ai-groq@6.3.0-edge.4
+  - @memberjunction/ai-openrouter@6.3.0-edge.4
+  - @memberjunction/ai-lmstudio@6.3.0-edge.4
+  - @memberjunction/ai-mistral@6.3.0-edge.4
+  - @memberjunction/ai-vertex@6.3.0-edge.4
+  - @memberjunction/ai-xai@6.3.0-edge.4
+  - @memberjunction/ai-recommendations-rex@6.3.0-edge.4
+  - @memberjunction/ai-vectors-pinecone@6.3.0-edge.4
+  - @memberjunction/ai-anthropic@6.3.0-edge.4
+  - @memberjunction/ai-assemblyai@6.3.0-edge.4
+  - @memberjunction/ai-azure@6.3.0-edge.4
+  - @memberjunction/ai-bedrock@6.3.0-edge.4
+  - @memberjunction/ai-betty-bot@6.3.0-edge.4
+  - @memberjunction/ai-blackforestlabs@6.3.0-edge.4
+  - @memberjunction/ai-cerebras@6.3.0-edge.4
+  - @memberjunction/ai-cloudflare@6.3.0-edge.4
+  - @memberjunction/ai-cohere@6.3.0-edge.4
+  - @memberjunction/ai-deepinfra@6.3.0-edge.4
+  - @memberjunction/ai-elevenlabs@6.3.0-edge.4
+  - @memberjunction/ai-fireworks@6.3.0-edge.4
+  - @memberjunction/ai-heygen@6.3.0-edge.4
+  - @memberjunction/ai-inception@6.3.0-edge.4
+  - @memberjunction/ai-inworld@6.3.0-edge.4
+  - @memberjunction/ai-local-embeddings@6.3.0-edge.4
+  - @memberjunction/ai-minimax@6.3.0-edge.4
+  - @memberjunction/ai-ollama@6.3.0-edge.4
+  - @memberjunction/ai-siliconflow@6.3.0-edge.4
+  - @memberjunction/ai-systemone@6.3.0-edge.4
+  - @memberjunction/ai-zhipu@6.3.0-edge.4
+
 ## 6.3.0-edge.3
 
 ### Patch Changes
