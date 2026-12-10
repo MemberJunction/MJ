@@ -10,6 +10,7 @@ import { takeUntil } from 'rxjs/operators';
 import { ArtifactTypePluginViewerComponent } from './artifact-type-plugin-viewer.component';
 import { ArtifactViewerTab, NavigationRequest } from './base-artifact-viewer.component';
 import { ArtifactIconService } from '../services/artifact-icon.service';
+import { PrintHtmlInSandboxedIframe } from '../utils/html-sandbox.util';
 import { RecentAccessService } from '@memberjunction/ng-shared-generic';
 
 @Component({
@@ -810,38 +811,14 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
       }
     }
 
-    // Fallback: create a temporary print window with displayHtml or displayMarkdown
+    // Fallback: isolate extracted HTML or Markdown inside a sandboxed print iframe
+    // (never allow-same-origin) without document.write()
     const content = this.displayHtml || this.displayMarkdown;
     if (content) {
-      const printWindow = window.open('', '_blank');
-      if (printWindow) {
-        if (this.displayHtml) {
-          printWindow.document.write(content);
-        } else if (this.displayMarkdown) {
-          // Wrap markdown in basic HTML for printing
-          printWindow.document.write(`
-            <!DOCTYPE html>
-            <html>
-            <head>
-              <title>Print</title>
-              <style>
-                body { font-family: sans-serif; padding: 20px; }
-                pre { background: #f5f5f5; padding: 10px; border-radius: 4px; }
-              </style>
-            </head>
-            <body>
-              <pre>${content}</pre>
-            </body>
-            </html>
-          `);
-        }
-        printWindow.document.close();
-        printWindow.focus();
-        setTimeout(() => {
-          printWindow.print();
-          printWindow.close();
-        }, 250);
-      }
+      PrintHtmlInSandboxedIframe(content, {
+        Title: this.artifact?.Name || 'Print',
+        AlreadyPlainText: !this.displayHtml,
+      });
     }
   }
 

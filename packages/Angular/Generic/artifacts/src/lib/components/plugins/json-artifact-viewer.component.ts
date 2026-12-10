@@ -6,6 +6,7 @@ import { BaseArtifactViewerPluginComponent } from '../base-artifact-viewer.compo
 import { DataSnapshot, RunView } from '@memberjunction/core';
 import { MJArtifactVersionAttributeEntity } from '@memberjunction/core-entities';
 import { createJsonSnapshot } from '../../snapshot-helpers';
+import { OpenHtmlInSandboxedWindow, PrintHtmlInSandboxedIframe } from '../../utils/html-sandbox.util';
 
 /**
  * Viewer component for JSON artifacts.
@@ -385,29 +386,13 @@ export class JsonArtifactViewerComponent extends BaseArtifactViewerPluginCompone
 
   openInNewWindow(): void {
     if (this.displayHtml) {
-      const newWindow = window.open('', '_blank');
-      if (newWindow) {
-        newWindow.document.write(this.displayHtml);
-        newWindow.document.close();
-      }
+      OpenHtmlInSandboxedWindow(this.displayHtml, this.getDisplayTitle() || 'Artifact Preview');
     }
   }
 
   printHtml(): void {
-    if (this.htmlFrame) {
-      try {
-        const iframe = this.htmlFrame.nativeElement;
-        const iframeWindow = iframe.contentWindow;
-        if (iframeWindow) {
-          iframeWindow.focus();
-          iframeWindow.print();
-        }
-      } catch {
-        // The sandboxed frame is cross-origin, so scripting into it can throw a
-        // SecurityError in some browsers. Fall back to printing the host page,
-        // which includes the rendered iframe content.
-        window.print();
-      }
+    if (this.displayHtml) {
+      PrintHtmlInSandboxedIframe(this.displayHtml, { Title: this.getDisplayTitle() || 'Print' });
     }
   }
 
