@@ -39,16 +39,35 @@ describe('design tokens: WS6b surface ramp, control heights, radius roles, and a
     expect(rootVars.get('--mj-radius-pill')).toBe('var(--mj-radius-full)');
   });
 
-  it('declares the 3-step control-height scale (32 / 40 / 52px) in :root and 44px for sm/md on coarse pointers', () => {
+  it('declares the control-height scale (xs=28 / sm=32 / md=40 / lg=52px) in :root and 44px for xs/sm/md on coarse pointers', () => {
+    expect(rootVars.get('--mj-control-height-xs')).toBe('28px');
     expect(rootVars.get('--mj-control-height-sm')).toBe('32px');
     expect(rootVars.get('--mj-control-height-md')).toBe('40px');
     expect(rootVars.get('--mj-control-height-lg')).toBe('52px');
 
     const coarseBlock = tailBlock.slice(0, tailBlock.indexOf('.mj-surface-sunken'));
     const coarseVars = extractVars(coarseBlock);
+    expect(coarseVars.get('--mj-control-height-xs')).toBe('44px');
     expect(coarseVars.get('--mj-control-height-sm')).toBe('44px');
     expect(coarseVars.get('--mj-control-height-md')).toBe('44px');
     expect(coarseVars.has('--mj-control-height-lg')).toBe(false);
+  });
+
+  it('declares the icon size scale (xs..xl) and semantic tone aliases in :root', () => {
+    expect(rootVars.get('--mj-icon-size-xs')).toBe('12px');
+    expect(rootVars.get('--mj-icon-size-sm')).toBe('16px');
+    expect(rootVars.get('--mj-icon-size-md')).toBe('20px');
+    expect(rootVars.get('--mj-icon-size-lg')).toBe('24px');
+    expect(rootVars.get('--mj-icon-size-xl')).toBe('32px');
+
+    expect(rootVars.get('--mj-tone-neutral-bg')).toBe('var(--mj-bg-surface-sunken)');
+    expect(rootVars.get('--mj-tone-neutral-text')).toBe('var(--mj-text-secondary)');
+    expect(rootVars.get('--mj-tone-neutral-border')).toBe('var(--mj-border-default)');
+    for (const tone of ['success', 'warning', 'error', 'info'] as const) {
+      expect(rootVars.get(`--mj-tone-${tone}-bg`)).toBe(`var(--mj-status-${tone}-bg)`);
+      expect(rootVars.get(`--mj-tone-${tone}-text`)).toBe(`var(--mj-status-${tone}-text)`);
+      expect(rootVars.get(`--mj-tone-${tone}-border`)).toBe(`var(--mj-status-${tone}-border)`);
+    }
   });
 
   it('declares ambient layer off by default in :root', () => {
