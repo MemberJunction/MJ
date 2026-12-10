@@ -20,11 +20,18 @@ import {
     InboundCommsProcessor,
     type CommsInboundWorkPayload,
 } from '@memberjunction/communication-engine';
+import {
+    DefaultUserDelegatedOAuthTokenResolver,
+    InspectDelegatedAccountScopes,
+    ResolveRequiredScopesForOperation,
+} from '@memberjunction/core-actions';
 import { CredentialEngine } from '@memberjunction/credentials';
 import type { MJCredentialEntity } from '@memberjunction/core-entities';
 import { RunView } from '@memberjunction/core';
 import { NormalizeSendGridWebhookEvents } from '@memberjunction/communication-sendgrid';
 import type {
+    DelegatedSenderTokenRequest,
+    DelegatedSenderTokenResult,
     MessagePayload,
     NormalizedActivityEvent,
     ProviderCredentialsBase,
@@ -112,6 +119,25 @@ function toWorkJson(value: object): WorkJson {
     return Object.fromEntries(Object.entries(value)) as WorkJson;
 }
 
+function resolveEffectiveDelegatedSendScopes(
+    providerName: string,
+    callerScopes?: readonly string[],
+): string[] {
+    const providerSendScopes = ResolveRequiredScopesForOperation(providerName, 'MailSend');
+    const seen = new Set<string>();
+    const merged: string[] = [];
+    for (const raw of [...providerSendScopes, ...(callerScopes ?? [])]) {
+        const trimmed = raw.trim();
+        if (!trimmed) continue;
+        const key = trimmed.toLowerCase();
+        if (!seen.has(key)) {
+            seen.add(key);
+            merged.push(trimmed);
+        }
+    }
+    return merged;
+}
+
 /**
  * Configures `CommunicationEngine` and `TemplatedCommunicationService` to publish
  * async chunks/batches onto `WorkQueueEngine` and use unified tracking URL/HMAC settings.
@@ -143,10 +169,64 @@ export function ConfigureCommsV2WorkQueue(
         }
         : undefined;
 
+    const delegatedTokenResolver = new DefaultUserDelegatedOAuthTokenResolver();
+    const resolveDelegatedToken = async (
+        request: DelegatedSenderTokenRequest,
+    ): Promise<DelegatedSenderTokenResult> => {
+        const targetUser = UserCache.Instance.UserByID(request.UserID);
+        if (!targetUser || targetUser.IsActive === false) {
+            return { Status: 'denied', Reason: 'target_user_not_found_or_inactive' };
+        }
+        const effectiveScopes = resolveEffectiveDelegatedSendScopes(
+            request.ProviderName,
+            request.RequiredScopes,
+        );
+        const decision = await delegatedTokenResolver.ResolveTokenDecisionForCommunicationProvider(
+            request.ProviderName,
+            targetUser,
+            request.Provider,
+            {
+                AgentId: request.AgentID,
+                RequiredScopes: effectiveScopes.length > 0 ? effectiveScopes : undefined,
+                RequireExplicitBinding: request.RequireExplicitBinding,
+            },
+        );
+        if (decision.Status === 'resolved') {
+            if (
+                effectiveScopes.length > 0 &&
+                decision.Token.GrantedScopes &&
+                decision.Token.GrantedScopes.length > 0
+            ) {
+                const scopeInspection = InspectDelegatedAccountScopes(
+                    decision.Token.GrantedScopes,
+                    effectiveScopes,
+                );
+                if (!scopeInspection.HasAllRequired) {
+                    return {
+                        Status: 'denied',
+                        Reason: `missing_required_scopes: ${scopeInspection.MissingScopes.join(', ')}`,
+                    };
+                }
+            }
+            return {
+                Status: 'resolved',
+                AccessToken: decision.Token.AccessToken,
+                ExternalEmail: decision.Token.ExternalEmail,
+                DisplayName: targetUser.Name || null,
+                ConnectedAccountID: decision.Token.ConnectedAccountID,
+            };
+        }
+        if (decision.Status === 'no_account') {
+            return { Status: 'no_account', Reason: 'no_connected_account' };
+        }
+        return { Status: 'denied', Reason: decision.Reason };
+    };
+
     CommunicationEngine.Instance.ConfigureV2Dispatch({
         BaseTrackingURL: baseTrackingUrl,
         TrackingHMACSecret: resolvedSecret,
         EnqueueWork: enqueueWork,
+        ResolveDelegatedToken: resolveDelegatedToken,
     });
     CommunicationEngine.Instance.StartScheduledDeferralSweep();
 
@@ -221,6 +301,9 @@ export class CommsDispatchWorkHandler extends BaseWorkHandler<CommsDispatchWorkP
             dispatchUser = resolvedUser;
         }
         const envelope = ReviveSendingEnvelope(payload.Envelope);
+        if (envelope.DelegatedSender) {
+            return Outcome.DeadLetter("Asynchronous 'comms.dispatch' work items do not support DelegatedSender envelopes");
+        }
         const result = await CommunicationEngine.Instance.Send(
             {
                 CommunicationRunID: payload.CommunicationRunID,
@@ -253,10 +336,14 @@ export class CommsRenderWorkHandler extends BaseWorkHandler<WireRenderBatchPaylo
         if (!payload?.Envelope || !Array.isArray(payload.Recipients)) {
             return Outcome.DeadLetter('Invalid comms.render payload: missing Envelope or Recipients');
         }
+        const envelope = ReviveSendingEnvelope(payload.Envelope);
+        if (envelope.DelegatedSender) {
+            return Outcome.DeadLetter("Asynchronous 'comms.render' work items do not support DelegatedSender envelopes");
+        }
         await CommunicationEngine.Instance.Config(false, this.ContextUser, this.Provider);
         const normalizedPayload: RenderBatchPayload = {
             CommunicationRunID: payload.CommunicationRunID,
-            Envelope: ReviveSendingEnvelope(payload.Envelope),
+            Envelope: envelope,
             EntityID: payload.EntityID,
             Templates: payload.Templates,
             AutoAppendComplianceFooter: payload.AutoAppendComplianceFooter,

@@ -120,6 +120,9 @@ const SharedFieldMapper = new FieldMapper();
  * immutability, server-only lifecycle columns, and `Outcome` state transitions on `Dirty` and stored
  * `OldValue` in `MJCommentEntityServer` and `MJFieldSuggestionEntityServer`, so the baseline must
  * always come from the stored row rather than client-supplied `OldValues___`.
+ *
+ * `mj: files`: its server entity guards the storage location fields of an existing row with a rule that decides on
+ * `Dirty`, so the baseline must be the stored row.
  */
 const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: record changes',
@@ -142,6 +145,7 @@ const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: artifact version attributes',
   'mj: collections',
   'mj: collection permissions',
+  'mj: dashboard permissions',
   'mj: collection artifacts',
   'mj: artifact working states',
   'mj: artifact guest share links',
@@ -150,6 +154,7 @@ const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: communication logs',
   'mj: communication endpoint principals',
   'mj: metadata overrides',
+  'mj: files',
 ]);
 
 interface ActiveEntitySessionListener {
