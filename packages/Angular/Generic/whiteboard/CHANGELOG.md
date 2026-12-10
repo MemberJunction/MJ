@@ -1,5 +1,18 @@
 # @memberjunction/ng-whiteboard
 
+## 6.3.0-edge.4
+
+### Patch Changes
+
+- Updated dependencies [480934f]
+- Updated dependencies [d0fb2e8]
+- Updated dependencies [6c35549]
+- Updated dependencies [a337cd9]
+  - @memberjunction/ng-ui-components@6.3.0-edge.4
+  - @memberjunction/ng-markdown@6.3.0-edge.4
+  - @memberjunction/ng-code-editor@6.3.0-edge.4
+  - @memberjunction/global@6.3.0-edge.4
+
 ## 6.3.0-edge.3
 
 ### Patch Changes
