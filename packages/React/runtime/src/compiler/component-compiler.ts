@@ -870,40 +870,61 @@ export class ComponentCompiler {
     loadedLibraries: Map<string, RuntimeValue>,
     options: CompileOptions
   ): (context: RuntimeContext, styles?: ComponentStyles, components?: Record<string, RuntimeValue>) => ComponentObject {
-    const libraryNames = (options.libraries || [])
-      .map((lib) => lib.globalVariable)
-      .filter((g): g is string => typeof g === 'string' && g.length > 0 && !this.CORE_LIBRARIES.has(g));
+    const validIdentifierPattern = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+    const reservedParamNames = new Set(['module', 'exports', 'libraries', 'components', 'console']);
+    const libraryNames = Array.from(
+      new Set(
+        (options.libraries || [])
+          .map((lib) => lib.globalVariable)
+          .filter(
+            (g): g is string =>
+              typeof g === 'string' &&
+              validIdentifierPattern.test(g) &&
+              !this.CORE_LIBRARIES.has(g) &&
+              !reservedParamNames.has(g)
+          )
+      )
+    );
+    const libraryNameSet = new Set(libraryNames);
     const depNames = Array.from(
-      new Set((options.dependencies || []).map((dep) => dep.name).filter((name) => name && name !== componentName))
+      new Set(
+        (options.dependencies || [])
+          .map((dep) => dep.name)
+          .filter(
+            (name): name is string =>
+              typeof name === 'string' &&
+              validIdentifierPattern.test(name) &&
+              name !== componentName &&
+              !reservedParamNames.has(name) &&
+              !libraryNameSet.has(name)
+          )
+      )
     );
 
-    const libBindings = libraryNames
-      .map((g) => `const ${g} = libraries['${g}'];`)
-      .join('\n');
-    const depBindings = depNames
-      .map((name) => `const ${name} = components['${name}'];`)
-      .join('\n');
-
+    // Pass validated library and dependency names as formal parameters instead of interpolating
+    // them into the compiled code string, preventing code injection via metadata names.
     const moduleRunner = new Function(
+      'module',
+      'exports',
       'libraries',
       'components',
       'console',
-      `const module = { exports: {} };
-       const exports = module.exports;
-       ${libBindings}
-       ${depBindings}
-       ${transpiledCode}
-       return { exports: module.exports, namedFallback: typeof ${componentName} !== 'undefined' ? ${componentName} : undefined };`
+      ...libraryNames,
+      ...depNames,
+      transpiledCode
     );
 
     return (context: RuntimeContext, _styles: ComponentStyles = {} as ComponentStyles, components: Record<string, RuntimeValue> = {}) => {
       const mergedLibraries = this.mergeContextLibraries(context?.libraries, loadedLibraries, options);
-      const outcome = moduleRunner(mergedLibraries, components || {}, console) as {
-        exports: Record<string, RuntimeValue> | ((...args: never[]) => RuntimeValue);
-        namedFallback?: (...args: never[]) => RuntimeValue;
+      const safeComponents = components || {};
+      const moduleEnvelope: { exports: Record<string, RuntimeValue> | ((...args: never[]) => RuntimeValue) } = {
+        exports: {},
       };
+      const libArgs = libraryNames.map((g) => mergedLibraries[g]);
+      const depArgs = depNames.map((name) => safeComponents[name]);
+      moduleRunner(moduleEnvelope, moduleEnvelope.exports, mergedLibraries, safeComponents, console, ...libArgs, ...depArgs);
 
-      const rawExports = outcome.exports;
+      const rawExports = moduleEnvelope.exports;
       interface UtilityExportsEnvelope {
         component?: Function;
         [exportName: string]: RuntimeValue;
@@ -923,18 +944,7 @@ export class ComponentCompiler {
             }
           }
         }
-        if (Object.keys(cleanExports).length === 0 && typeof outcome.namedFallback === 'function') {
-          const fallbackResult = outcome.namedFallback();
-          if (typeof fallbackResult === 'function') {
-            resolvedValue = { default: fallbackResult };
-          } else if (fallbackResult && typeof fallbackResult === 'object') {
-            resolvedValue = fallbackResult as UtilityExportsEnvelope;
-          } else {
-            resolvedValue = cleanExports;
-          }
-        } else {
-          resolvedValue = cleanExports;
-        }
+        resolvedValue = cleanExports;
       }
 
       Object.defineProperty(resolvedValue, UTILITY_MODULE_MARKER, {
