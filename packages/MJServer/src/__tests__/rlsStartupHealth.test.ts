@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { RLSEnforcementHealthReport } from '@memberjunction/generic-database-provider';
-import { AssertRLSEnforcementStartupHealth } from '../rlsStartupHealth.js';
+import { AssertRLSEnforcementStartupHealth, type RLSEnforcementHealthReport } from '@memberjunction/generic-database-provider';
 import { ExtendConnectionPoolWithQuery, RegisterPoolQueryExecutor } from '../util.js';
 import type sql from 'mssql';
 

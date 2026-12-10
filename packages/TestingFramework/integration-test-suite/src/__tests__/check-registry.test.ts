@@ -240,7 +240,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['server-cache', ServerCacheChecks, 35],
         ['cache-immutability', CacheImmutabilityChecks, 15], // F1-F15 freeze-on-write runtime contract (IT81); F13/F14 cover review findings C1/C2, F15 covers M3 (dataset key collision)
         ['client-cache', ClientCacheChecks, 26],
-        ['runquery-cache', RunQueryCacheChecks, 21], // Q11 (B46 category collision) + Q12 (B45 hit-vs-miss permission parity) added 2026-07-20; Q13–Q21 (query definition changes) added 2026-10-14
+        ['runquery-cache', RunQueryCacheChecks, 22], // Q11 (B46 category collision) + Q12 (B45 hit-vs-miss permission parity) added 2026-07-20; Q13–Q21 (query definition changes) added 2026-10-14; Q22 (#7528 cross-user RunQuery cache isolation)
         // RLS1–RLS14 (rls-isolation.checks.ts) + KF1–KF6 (keyrowfilter.checks.ts, API-key row filters)
         // + RF1–RF3 (rolerowfilter.checks.ts, role filter edits) share one bundle
         ['rls-isolation', [...RlsIsolationChecks, ...KeyRowFilterChecks, ...RoleRowFilterChecks], 22],
@@ -756,7 +756,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'rls-transaction-perf-guards': 6,
         'role-elevation': 6,
         'rubrics': 15,
-        'runquery-cache': 21,
+        'runquery-cache': 22,
         'runquery-catalog': 6,
         'runquery-features': 17,
         'runquery-params': 10,

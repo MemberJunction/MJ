@@ -45,7 +45,7 @@ import { TranslateBracketsToPG } from './postgresqlCompat.js';
 import { BuildPostgreSQLConnectionConfig, DescribeReadOnlyLoginOverreach, PostgreSQLReadOnlyPool, ResolvePostgreSQLEndpoint, ResolvePostgreSQLReadOnlyCredentials, ToPGPoolConfig, WarnIfPostgreSQLConnectionBudgetExceeded, ResolvePostgreSQLReadOnlyEndpoints } from './postgresqlPoolSettings.js';
 import { default as jwt } from 'jsonwebtoken';
 import { contextFunction, CreateReadOnlyProvider, CreateUnifiedAuthMiddleware, getUserPayload } from './context.js';
-import { AssertRLSEnforcementStartupHealth, type RLSStartupPolicyCheckConfig } from './rlsStartupHealth.js';
+import { AssertRLSEnforcementStartupHealth } from '@memberjunction/generic-database-provider';
 import { UserPayload } from './types.js';
 import {
   CreateCompressionAndEtagMiddleware,
@@ -3173,4 +3173,3 @@ export {
   SerializeRowsColumnar,
   COLUMNAR_OMITTED_SENTINEL,
 };
-export { AssertRLSEnforcementStartupHealth, type RLSStartupPolicyCheckConfig };

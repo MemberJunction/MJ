@@ -157,6 +157,20 @@ export async function CheckCLILoginRLSExemption(
 }
 
 /**
+ * Returns true when a database host targets Azure SQL (`database.windows.net` or a subdomain),
+ * rejecting untrusted substring matches like `evil.database.windows.net.attacker.com`.
+ */
+export function IsAzureSqlHost(host: string | undefined): boolean {
+  if (!host) {
+    return false;
+  }
+  const trimmed = host.trim().toLowerCase().replace(/^\[/, '');
+  // Strip optional `:port` or trailing `]` / `.` without matching substrings beyond the host label.
+  const withoutPort = trimmed.replace(/\]?(?::\d+)?$/, '').replace(/\.$/, '');
+  return withoutPort === 'database.windows.net' || withoutPort.endsWith('.database.windows.net');
+}
+
+/**
  * Validates the `dbUsername` / `dbPassword` credentials that `mj sync push`
  * (`@memberjunction/metadata-sync`) actually connects with (#7509).
  */
@@ -175,7 +189,7 @@ export async function CheckSyncPushLoginRLSExemption(
       DbDatabase: syncConfig.dbDatabase,
       User: syncConfig.dbUsername,
       Password: syncConfig.dbPassword,
-      DbEncrypt: ParseMetadataSyncBooleanFlag(syncConfig.dbEncrypt, true) || Boolean(syncConfig.dbHost?.includes('.database.windows.net')),
+      DbEncrypt: ParseMetadataSyncBooleanFlag(syncConfig.dbEncrypt, true) || IsAzureSqlHost(syncConfig.dbHost),
       DbTrustServerCertificate: ParseMetadataSyncBooleanFlag(syncConfig.dbTrustServerCertificate, false),
       CoreSchema: syncConfig.mjCoreSchema,
     },

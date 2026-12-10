@@ -54,6 +54,7 @@ import {
     ResourcePermissionEngine,
 } from '@memberjunction/core-entities';
 import {
+    AssertRLSEnforcementStartupHealth,
     BuildRLSFilterCatalogFromMetadata,
     ClassifyRLSFilterRecord,
     ClientClauseScreen,
@@ -2114,6 +2115,82 @@ export async function CheckPS6SystemRoleAndCallerSqlHardening(ctx: IntegrationCh
         } finally {
             byp.RLSEnforcementRolloutConfig = prevBypConfig;
             byp.EnableRLSSessionStamping = prevBypStamp;
+        }
+
+        // #7528 §2 (Jordan addition): active policies + mode='off' MUST be fatal regardless of strictStartupCheck=false
+        const prevSvcConfig = svc.RLSEnforcementRolloutConfig;
+        const prevSvcStamp = svc.EnableRLSSessionStamping;
+        try {
+            svc.ConfigureRLSEnforcementRollout({ Mode: 'off', AllowBootstrapEntities: false });
+            const offReport = await svc.VerifyRLSEnforcementRuntimeHealth('mj_rls_bypass');
+            Assert(offReport.ActivePolicyCount > 0, `PS6 (#7528 §2): expected active DB RLS policies, got ${offReport.ActivePolicyCount}`);
+            AssertEqual(offReport.Status, 'misconfigured', `PS6 (#7528 §2): expected misconfigured when active policies exist with mode='off', got ${offReport.Status}`);
+            let offRefusal: unknown = null;
+            try {
+                AssertRLSEnforcementStartupHealth(offReport, {
+                    Mode: 'off',
+                    EnableRLSSessionStamping: false,
+                    StrictStartupCheck: false,
+                    BypassRoleName: 'mj_rls_bypass',
+                });
+            } catch (err) {
+                offRefusal = err;
+            }
+            Assert(
+                offRefusal instanceof Error && offRefusal.message.includes('mj rls reconcile --mode off'),
+                `PS6 (#7528 §2): mode='off' with active DB policies must fatally refuse startup even when strictStartupCheck=false; got ${offRefusal instanceof Error ? offRefusal.message : String(offRefusal)}`
+            );
+        } finally {
+            svc.RLSEnforcementRolloutConfig = prevSvcConfig;
+            svc.EnableRLSSessionStamping = prevSvcStamp;
+            // Restore clean verified state on svc before subsequent PS6/PS7 checks
+            await svc.VerifyRLSEnforcementRuntimeHealth('mj_rls_bypass');
+        }
+
+        // #7528 §2 (SQL Server db_owner / sysadmin & PG SUPERUSER): elevated DDL/ownership login detection
+        const prevAdminConfig = f.AdminProvider.RLSEnforcementRolloutConfig;
+        const prevAdminStamp = f.AdminProvider.EnableRLSSessionStamping;
+        try {
+            f.AdminProvider.ConfigureRLSEnforcementRollout({ Mode: 'sensitive', AllowBootstrapEntities: false });
+            const adminHealth = await f.AdminProvider.VerifyRLSEnforcementRuntimeHealth('mj_rls_bypass');
+            AssertEqual(
+                adminHealth.HasElevatedDDLPrivilege,
+                true,
+                `PS6 (#7528 §2): admin connection '${adminHealth.LoginName}' must be flagged with HasElevatedDDLPrivilege=true`
+            );
+            let strictErr: unknown = null;
+            try {
+                AssertRLSEnforcementStartupHealth(adminHealth, {
+                    Mode: 'sensitive',
+                    EnableRLSSessionStamping: true,
+                    StrictStartupCheck: true,
+                    BypassRoleName: 'mj_rls_bypass',
+                });
+            } catch (err) {
+                strictErr = err;
+            }
+            Assert(
+                strictErr instanceof Error,
+                'PS6 (#7528 §2): AssertRLSEnforcementStartupHealth must refuse elevated DDL login when StrictStartupCheck=true'
+            );
+            const capturedWarnings: string[] = [];
+            AssertRLSEnforcementStartupHealth(
+                adminHealth,
+                {
+                    Mode: 'sensitive',
+                    EnableRLSSessionStamping: true,
+                    StrictStartupCheck: false,
+                    BypassRoleName: 'mj_rls_bypass',
+                },
+                msg => capturedWarnings.push(msg)
+            );
+            Assert(
+                capturedWarnings.some(w => w.includes('CRITICAL WARNING')),
+                `PS6 (#7528 §2): expected CRITICAL WARNING when StrictStartupCheck=false for elevated DDL login, got: ${JSON.stringify(capturedWarnings)}`
+            );
+        } finally {
+            f.AdminProvider.RLSEnforcementRolloutConfig = prevAdminConfig;
+            f.AdminProvider.EnableRLSSessionStamping = prevAdminStamp;
         }
 
         // W3: Ordinary MagicLinkScope and APIKeyActingContext MUST NOT open Support & Compliance filters

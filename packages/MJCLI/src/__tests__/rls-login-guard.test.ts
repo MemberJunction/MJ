@@ -51,6 +51,7 @@ vi.mock('../lib/shared-cache.js', () => ({
 import {
   CheckCLILoginRLSExemption,
   CheckSyncPushLoginRLSExemption,
+  IsAzureSqlHost,
   ParseMetadataSyncBooleanFlag,
   RLSLoginExemptionError,
 } from '../lib/rls-login-guard.js';
@@ -178,7 +179,16 @@ describe('rls-login-guard (#7509)', () => {
     expect(mockSuperExecute).not.toHaveBeenCalled();
   });
 
-  it('SyncPush proceeds when dbUsername holds mj_rls_bypass even if codeGenLogin is unset', async () => {
+  it('IsAzureSqlHost uses exact hostname suffix matching instead of substring search', () => {
+    expect(IsAzureSqlHost('myserver.database.windows.net')).toBe(true);
+    expect(IsAzureSqlHost('MYSERVER.DATABASE.WINDOWS.NET:1433')).toBe(true);
+    expect(IsAzureSqlHost('database.windows.net')).toBe(true);
+    expect(IsAzureSqlHost('evil.database.windows.net.attacker.com')).toBe(false);
+    expect(IsAzureSqlHost('not-database.windows.net.local')).toBe(false);
+    expect(IsAzureSqlHost(undefined)).toBe(false);
+  });
+
+  it('SyncPush runs against a database without bypass only when dbUsername holds bypass role', async () => {
     mockLoadMJConfig.mockReturnValue({
       dbPlatform: 'postgresql',
       dbHost: 'localhost',

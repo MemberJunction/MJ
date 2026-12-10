@@ -14,7 +14,7 @@
  * always run when the runquery-cache bundle is selected. Static RunView/RunQuery
  * imports replace the original in-function `await import(...)` (MJ rule: no dynamic import).
  */
-import { RunView, RunQuery, Metadata, UserInfo } from '@memberjunction/core';
+import { RunView, RunQuery, Metadata, UserInfo, LocalCacheManager } from '@memberjunction/core';
 import type { IRunQueryProvider, RunQueryResult, DatabaseProviderBase } from '@memberjunction/core';
 import { QueryEngine } from '@memberjunction/core-entities';
 import type { MJQueryCategoryEntity, MJQueryEntity, MJQueryEntityEntity, MJQueryParameterEntity, MJQuerySQLEntity, MJUserSettingEntity } from '@memberjunction/core-entities';
@@ -871,6 +871,62 @@ export const RunQueryCacheChecks: NamedCheck[] = [
 
             const response = await provider.RunQueriesWithCacheCheck!([{ params: { QueryID: ValidatedQuery.ID }, cacheStatus: stamp }], ctx.User);
             AssertEqual(response.results[0]?.status, 'current', 'without a definition hash, unchanged data must still validate as current');
+        }
+    },
+    {
+        Id: 'runquery-cache.Q22',
+        Name: 'Q22: BREAK ATTEMPT (#7528 §8) — distinct users with different RLS identities must never share a CacheLocal RunQuery slot',
+        Fn: async (ctx): Promise<void> => {
+            const { TtlQuery } = requireFixtures(ctx);
+            const rq = new RunQuery();
+            const user1 = ctx.User;
+            const user2Id = '22222222-2222-4222-8222-222222222222';
+            const user2 = new UserInfo(ctx.Provider, {
+                ID: user2Id,
+                Name: 'Q22 Second Authorized User',
+                Email: 'q22-second@integration.test',
+                Type: user1.Type,
+                IsActive: true,
+                UserRoles: (user1.UserRoles ?? []).map(r => ({
+                    UserID: user2Id,
+                    RoleID: r.RoleID,
+                    Role: r.Role,
+                })),
+            });
+
+            const queryParams = { QueryID: TtlQuery.ID, CacheLocal: true, Parameters: { scope: 'q22-cross-user-rls' } };
+            const fp1 = LocalCacheManager.Instance.GenerateRunQueryFingerprint(
+                TtlQuery.ID,
+                TtlQuery.Name,
+                queryParams.Parameters,
+                undefined,
+                undefined,
+                user1.ID
+            );
+            const fp2 = LocalCacheManager.Instance.GenerateRunQueryFingerprint(
+                TtlQuery.ID,
+                TtlQuery.Name,
+                queryParams.Parameters,
+                undefined,
+                undefined,
+                user2.ID
+            );
+            Assert(fp1 !== fp2, 'Q22: RunQuery cache fingerprints for User 1 and User 2 must never collide');
+
+            // Warm as User 1 and confirm repeat hit for User 1.
+            const warm1 = await rq.RunQuery({ ...queryParams }, user1);
+            Assert(warm1.Success, `Q22 warm1 failed: ${warm1.ErrorMessage}`);
+            await Sleep(100);
+            const hit1 = await rq.RunQuery({ ...queryParams }, user1);
+            Assert(hit1.Success && hit1.CacheHit === true, 'Q22 precondition: User 1 must hit its own warmed slot');
+
+            // User 2 executes the identical query/params — MUST miss (cannot inherit User 1's cached rows).
+            const first2 = await rq.RunQuery({ ...queryParams }, user2);
+            Assert(first2.Success, `Q22 first2 failed: ${first2.ErrorMessage}`);
+            Assert(first2.CacheHit !== true, 'SECURITY (#7528 §8): User 2 served User 1 cached RunQuery slot!');
+            await Sleep(100);
+            const hit2 = await rq.RunQuery({ ...queryParams }, user2);
+            Assert(hit2.Success && hit2.CacheHit === true, 'Q22: User 2 must hit its own distinct slot on repeat');
         }
     }
 ];
