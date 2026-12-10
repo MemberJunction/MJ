@@ -1,0 +1,1 @@
+Interactive TSX filter chip bar that translates MemberJunction composite, related-entity, and list filter AST nodes into removable pills using `utilities.views.BuildFilterPills` and `utilities.views.RemoveFilterPill`.

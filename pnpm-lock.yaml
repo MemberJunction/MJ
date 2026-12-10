@@ -9506,6 +9506,9 @@ importers:
       '@memberjunction/react-runtime':
         specifier: 6.3.0-edge.3
         version: link:../../../React/runtime
+      '@memberjunction/viewing-core':
+        specifier: 6.3.0-edge.3
+        version: link:../../../UI/viewing-core
       '@types/react':
         specifier: 19.2.13
         version: 19.2.13
@@ -15546,6 +15549,9 @@ importers:
       '@memberjunction/interactive-component-types':
         specifier: 6.3.0-edge.3
         version: link:../../InteractiveComponents
+      '@memberjunction/viewing-core':
+        specifier: 6.3.0-edge.3
+        version: link:../../UI/viewing-core
       rxjs:
         specifier: ^7.8.2
         version: 7.8.2

@@ -57,6 +57,7 @@ interface ResolvedDependencyContract {
   Code?: string;
   PropsInterfaceName: string;
   HasDeclaredContract: boolean;
+  TypeDefinitions?: ComponentSpec['typeDefinitions'];
   Properties: readonly ComponentProperty[];
   Events: readonly ComponentEvent[];
 }
@@ -730,6 +731,7 @@ function buildDependencyContracts(
       Code: effectiveSpec.code ?? dep.code,
       PropsInterfaceName: propsInterfaceName,
       HasDeclaredContract: hasDeclaredContract,
+      TypeDefinitions: effectiveSpec.typeDefinitions ?? dep.typeDefinitions,
       Properties: props,
       Events: events,
     });
@@ -744,7 +746,7 @@ type MJJsonArray = ReadonlyArray<MJJsonValue>;
 type MJJsonObject = { readonly [key: string]: MJJsonValue };
 type MJJsonValue = MJJsonPrimitive | MJJsonObject | MJJsonArray;
 type MJRunViewCellValue = MJJsonValue | Date | undefined;
-type MJComponentCallbackFn = { bivarianceHack(...args: MJJsonValue[]): MJJsonValue | void }['bivarianceHack'];
+type MJComponentCallbackFn = { bivarianceHack(...args: MJRunViewCellValue[]): MJRunViewCellValue | MJReactNode | Promise<MJRunViewCellValue | object> | void }['bivarianceHack'];
 type MJChildPropValue = MJJsonValue | Date | MJReactNode | MJComponentCallbackFn | undefined;
 
 // React's own types (@types/react, loaded by the checker) provide JSX, intrinsic elements,
@@ -915,6 +917,25 @@ interface MJOpenUserViewOptions {
   viewName?: string;
   entityName?: string;
   openInNewTab?: boolean;
+}
+
+interface MJComponentEntityInfo {
+  readonly Name: string;
+  readonly DisplayName?: string;
+  readonly Description?: string;
+  readonly Fields: ReadonlyArray<{
+    readonly Name: string;
+    readonly DisplayName?: string;
+    readonly Type: string;
+    readonly TSType?: string;
+    readonly AllowsNull: boolean;
+    readonly IsPrimaryKey?: boolean;
+    readonly IsNameField?: boolean;
+    readonly DefaultInView?: boolean;
+    readonly Sequence?: number;
+    readonly ValueListType?: string;
+    readonly EntityFieldValues?: ReadonlyArray<{ readonly Value: string; readonly Code?: string; readonly Sequence?: number }>;
+  }>;
 }
 
 interface MJComponentCallbacks {
@@ -1430,7 +1451,11 @@ interface MJComponentViewingUtilities {
   }>;
   BuildFilterPills: (
     filter: Record<string, MJJsonValue> | null | undefined,
-    options?: Record<string, MJJsonValue>,
+    options?: {
+      EntityInfo?: MJComponentEntityInfo | Record<string, MJJsonValue> | null;
+      AllowedFields?: ReadonlyArray<string>;
+      DeniedFields?: ReadonlyArray<string>;
+    },
   ) => Array<{ Id: string; Kind: string; Label: string; Field?: string; Operator?: string; Value?: MJRunViewCellValue; Logic?: string; Quantifier?: string; ListId?: string; RelatedEntity?: string; Path: number[]; Removable: boolean }>;
   RemoveFilterPill: (
     filter: Record<string, MJJsonValue> | null | undefined,
@@ -1439,15 +1464,15 @@ interface MJComponentViewingUtilities {
   GroupForKanban: (
     records: ReadonlyArray<Record<string, MJRunViewCellValue>>,
     config: { GroupByField: string; ColumnOrder?: readonly string[]; IncludeUnassignedColumn?: boolean; UnassignedLabel?: string; WipLimits?: Readonly<Record<string, number>>; SortByField?: string; SortDirection?: 'asc' | 'desc' },
-    entityInfo?: Record<string, MJJsonValue> | null,
+    entityInfo?: MJComponentEntityInfo | Record<string, MJJsonValue> | null,
   ) => { GroupByField: string; Columns: Array<{ Key: string; Label: string; Records: Array<Record<string, MJRunViewCellValue>>; Count: number; WipLimit?: number; IsOverWipLimit: boolean; IsUnassigned: boolean }>; TotalRecords: number; RestrictedByFls: boolean };
-  ResolveKanbanFields: (entityInfo: Record<string, MJJsonValue> | null | undefined) => Array<{ Name: string; DisplayName: string; TSType: string; Sequence: number }>;
+  ResolveKanbanFields: (entityInfo: MJComponentEntityInfo | Record<string, MJJsonValue> | null | undefined) => Array<{ Name: string; DisplayName: string; TSType: string; Sequence: number }>;
   AggregateForPivot: (
     records: ReadonlyArray<Record<string, MJRunViewCellValue>>,
     config: { RowFields: readonly string[]; ColumnFields: readonly string[]; Values: ReadonlyArray<{ Field: string; Op: 'sum' | 'avg' | 'count' | 'count_distinct' | 'min' | 'max'; Label?: string }>; BlankLabel?: string },
-    entityInfo?: Record<string, MJJsonValue> | null,
+    entityInfo?: MJComponentEntityInfo | Record<string, MJJsonValue> | null,
   ) => { RowFields: string[]; ColumnFields: string[]; MetricLabels: string[]; ColumnKeys: string[]; ColumnHeaders: string[][]; Rows: Array<{ Key: string; RowLabels: string[]; Cells: Record<string, Record<string, number | null>>; RowTotals: Record<string, number | null> }>; ColumnTotals: Record<string, Record<string, number | null>>; GrandTotals: Record<string, number | null>; TotalInputRecords: number; OmittedFlsFields: string[] };
-  GenerateCardTemplate: (entityInfo: Record<string, MJJsonValue> | null | undefined) => { titleFields: string[]; subtitleField: string | null; descriptionField: string | null; displayFields: Array<{ name: string; type: 'number' | 'boolean' | 'text' | 'date'; label: string }>; thumbnailFields: string[]; badgeField: string | null } | null;
+  GenerateCardTemplate: (entityInfo: MJComponentEntityInfo | Record<string, MJJsonValue> | null | undefined) => { titleFields: string[]; subtitleField: string | null; descriptionField: string | null; displayFields: Array<{ name: string; type: 'number' | 'boolean' | 'text' | 'date'; label: string }>; thumbnailFields: string[]; badgeField: string | null } | null;
   FormatFieldValue: (
     value: MJRunViewCellValue,
     field: { Name: string; DisplayName?: string; Type?: string; TSType?: string } | null | undefined,
@@ -1456,24 +1481,7 @@ interface MJComponentViewingUtilities {
 }
 
 interface MJComponentMetadata {
-  readonly Entities: ReadonlyArray<{
-    readonly Name: string;
-    readonly DisplayName?: string;
-    readonly Description?: string;
-    readonly Fields: ReadonlyArray<{
-      readonly Name: string;
-      readonly DisplayName?: string;
-      readonly Type: string;
-      readonly TSType?: string;
-      readonly AllowsNull: boolean;
-      readonly IsPrimaryKey?: boolean;
-      readonly IsNameField?: boolean;
-      readonly DefaultInView?: boolean;
-      readonly Sequence?: number;
-      readonly ValueListType?: string;
-      readonly EntityFieldValues?: ReadonlyArray<{ readonly Value: string; readonly Code?: string; readonly Sequence?: number }>;
-    }>;
-  }>;
+  readonly Entities: ReadonlyArray<MJComponentEntityInfo>;
 ${buildGetEntityObjectMembers(entities).join('\n')}
 }
 
@@ -1635,6 +1643,14 @@ function emitDependencyDeclarations(
       continue;
     }
 
+    const depTypeDefs = dep.TypeDefinitions ? emitTypeDefinitions(dep.TypeDefinitions, usedNames) : null;
+    if (depTypeDefs && depTypeDefs.declarations.trim().length > 0) {
+      blocks.push(depTypeDefs.declarations);
+    }
+    const depTypeDefNameMap = depTypeDefs
+      ? new Map<string, string>([...typeDefNameMap.entries(), ...depTypeDefs.nameMap.entries()])
+      : typeDefNameMap;
+
     const lines: string[] = [`interface ${dep.PropsInterfaceName} {`];
     const seenKeys = new Set<string>();
 
@@ -1643,7 +1659,7 @@ function emitDependencyDeclarations(
       seenKeys.add(prop.name);
       const tsType = Array.isArray(prop.possibleValues) && prop.possibleValues.length > 0
         ? prop.possibleValues.map((v) => `'${escapeStringLiteral(v)}'`).join(' | ')
-        : translatePropertyTypeToTs(prop.type, typeDefNameMap);
+        : translatePropertyTypeToTs(prop.type, depTypeDefNameMap);
       const opt = prop.required ? '' : '?';
       lines.push(`  ${normalizePropertyKey(prop.name)}${opt}: ${tsType};`);
     }
@@ -1653,7 +1669,7 @@ function emitDependencyDeclarations(
       const handlerName = eventToHandlerName(event.name);
       if (seenKeys.has(handlerName)) continue;
       seenKeys.add(handlerName);
-      lines.push(`  ${normalizePropertyKey(handlerName)}?: ${buildEventSignature(event.parameters, typeDefNameMap)};`);
+      lines.push(`  ${normalizePropertyKey(handlerName)}?: ${buildEventSignature(event.parameters, depTypeDefNameMap)};`);
     }
 
     for (const [stdName, stdType] of [
@@ -1661,7 +1677,7 @@ function emitDependencyDeclarations(
       ['utilities', 'MJComponentUtilities'],
       ['callbacks', 'MJComponentCallbacks'],
       ['primitives', 'UIPrimitiveRegistry'],
-      ['components', 'Readonly<Record<string, MJComponentType<Record<string, MJChildPropValue>>>>'],
+      ['components', 'Readonly<Record<string, object>>'],
       ['savedUserSettings', 'Record<string, MJJsonValue>'],
       ['onSaveUserSettings', '(settings: Record<string, MJJsonValue>) => void'],
     ] as const) {
@@ -1840,6 +1856,7 @@ export function GenerateComponentSpecDeclarations(
     'MJUntypedLibrary',
     'MJOpenAxis',
     'MJOpenUserViewOptions',
+    'MJComponentEntityInfo',
     'MJComponentViewingUtilities',
     'UIPrimitiveRegistry',
     'SurfaceProps',

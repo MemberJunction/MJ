@@ -2221,5 +2221,110 @@
       "lastModified": "2026-06-16T01:17:22.724Z",
       "checksum": "5585b54d4a17d37dd5f2ac309a5f1d7b36a3bc7920942eebe7086f8ea9e8d7c1"
     }
+  },
+  {
+    "fields": {
+      "Name": "ViewingQueryHelpers",
+      "Namespace": "Generic/Viewing",
+      "Title": "Viewing Query Helpers",
+      "Type": "Utility",
+      "Version": "1.0.0",
+      "VersionSequence": 1,
+      "Status": "Published",
+      "Specification": "@file:spec/generic/viewing-query-helpers.spec.json"
+    },
+    "primaryKey": {
+      "ID": "2CC39074-E617-4799-9867-93BD270B2336"
+    }
+  },
+  {
+    "fields": {
+      "Name": "ViewingFilterHelpers",
+      "Namespace": "Generic/Viewing",
+      "Title": "Viewing Filter Helpers",
+      "Type": "Utility",
+      "Version": "1.0.0",
+      "VersionSequence": 1,
+      "Status": "Published",
+      "Specification": "@file:spec/generic/viewing-filter-helpers.spec.json"
+    },
+    "primaryKey": {
+      "ID": "A1098B2F-5F50-4D1B-848C-BCB7CC45B205"
+    }
+  },
+  {
+    "fields": {
+      "Name": "FilterPillBar",
+      "Namespace": "Generic/Viewing",
+      "Title": "Filter Pill Bar",
+      "Type": "Navigation",
+      "Version": "1.0.0",
+      "VersionSequence": 1,
+      "Status": "Published",
+      "Specification": "@file:spec/generic/filter-pill-bar.spec.json"
+    },
+    "primaryKey": {
+      "ID": "17655E8C-3B58-474A-B852-3E4510201FB2"
+    }
+  },
+  {
+    "fields": {
+      "Name": "RecordCardGrid",
+      "Namespace": "Generic/Viewing",
+      "Title": "Record Card Grid",
+      "Type": "Report",
+      "Version": "1.0.0",
+      "VersionSequence": 1,
+      "Status": "Published",
+      "Specification": "@file:spec/generic/record-card-grid.spec.json"
+    },
+    "primaryKey": {
+      "ID": "95F40346-3C66-4CAC-B5C7-C5A1AA5EB800"
+    }
+  },
+  {
+    "fields": {
+      "Name": "KanbanBoard",
+      "Namespace": "Generic/Viewing",
+      "Title": "Kanban Board",
+      "Type": "Report",
+      "Version": "1.0.0",
+      "VersionSequence": 1,
+      "Status": "Published",
+      "Specification": "@file:spec/generic/kanban-board.spec.json"
+    },
+    "primaryKey": {
+      "ID": "439E33CB-79CD-4B70-8518-F3637E23A07E"
+    }
+  },
+  {
+    "fields": {
+      "Name": "PivotMatrix",
+      "Namespace": "Generic/Viewing",
+      "Title": "Pivot Matrix",
+      "Type": "Report",
+      "Version": "1.0.0",
+      "VersionSequence": 1,
+      "Status": "Published",
+      "Specification": "@file:spec/generic/pivot-matrix.spec.json"
+    },
+    "primaryKey": {
+      "ID": "736E1520-C3A8-4574-A0D4-A5C6619F56B5"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UserViewViewer",
+      "Namespace": "Generic/Viewing",
+      "Title": "User View Viewer",
+      "Type": "Report",
+      "Version": "1.0.0",
+      "VersionSequence": 1,
+      "Status": "Published",
+      "Specification": "@file:spec/generic/user-view-viewer.spec.json"
+    },
+    "primaryKey": {
+      "ID": "90F38EC4-C33C-44FC-BC38-336AE0FFDF17"
+    }
   }
 ]

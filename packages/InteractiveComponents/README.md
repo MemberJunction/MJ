@@ -564,7 +564,7 @@ Provides one framework-free contract for Web (`SwUpdate`), Mobile (`expo-updates
 ### Migration Guidance
 
 - **Legacy JSX ComponentSpecs**: No changes required. Keep omitting `language`, `erasableSyntaxOnly`, and `operations`; hosts resolve `language` to `'jsx'` and `operations` to `[]` automatically.
-- **New TSX Widgets**: Set `componentRole: 'widget'`, `language: 'tsx'`, `erasableSyntaxOnly: true`, declare every required `BaseRemotableOperation` under `dataRequirements.operations`, and persist settings exclusively through `onSaveUserSettings` (`UserInfoEngine`).
+- **New TSX Widgets & Pure-TS Utilities**: Set `language: 'tsx'` (or `language: 'ts'` and `type: 'utility'` for non-UI shared helper modules) with `erasableSyntaxOnly: true`, declare permitted operations under `dataRequirements.operations` and permitted views/entities under `dataRequirements.views` (`ComponentViewDataRequirement`, default-deny), use `utilities.views` (`SimpleViewingUtilities`) and `callbacks.OpenUserView` (`OpenUserViewOptions`) for saved-view execution and navigation, and persist settings exclusively through `onSaveUserSettings` (`UserInfoEngine`).
 - **Platform Update Shells**: Implement `UpdateHostAdapter` with singleflight `checkForUpdates()` coalescing and throttled `downloadProgress` subscriber notifications (`DEFAULT_PROGRESS_EMIT_THROTTLE_MS = 250`).
 
 For the full Wave S0 specification, see [.mj/specs/one-contract-s0-types/README.md](../../.mj/specs/one-contract-s0-types/README.md).
