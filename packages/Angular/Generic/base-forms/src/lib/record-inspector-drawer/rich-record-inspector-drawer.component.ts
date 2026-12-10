@@ -35,7 +35,7 @@ export type RecordInspectorTab = 'summary' | 'comments' | 'history' | 'tags';
 export const INSPECTOR_MAX_SUMMARY_FIELDS = 12;
 
 /**
- * Rich, zero-cycle L2 tabbed record inspector drawer registered for
+ * Rich, zero-cycle tabbed record inspector drawer registered for
  * `BaseRecordDrawerDriver` (`RECORD_DRAWER_DRIVER_KEY`).
  *
  * Hydrates records cleanly via `BaseEntity.InnerLoad(BuildCompositeKey(...))`,
@@ -50,12 +50,9 @@ export const INSPECTOR_MAX_SUMMARY_FIELDS = 12;
  */
 @RegisterClass(BaseRecordDrawerDriver, RECORD_DRAWER_DRIVER_KEY)
 @Component({
-  standalone: false,
-  selector: 'mj-rich-record-inspector-drawer',
-  templateUrl: './rich-record-inspector-drawer.component.html',
-  styleUrls: ['./rich-record-inspector-drawer.component.css'],
-  changeDetection: ChangeDetectionStrategy.OnPush,
-  providers: [FormRecordCommentsCoordinatorService],
+  standalone: false, selector: 'mj-rich-record-inspector-drawer',
+  templateUrl: './rich-record-inspector-drawer.component.html', styleUrls: ['./rich-record-inspector-drawer.component.css'],
+  changeDetection: ChangeDetectionStrategy.OnPush, providers: [FormRecordCommentsCoordinatorService],
 })
 export class RichRecordInspectorDrawerComponent extends BaseRecordDrawerDriver implements OnChanges, DoCheck, OnDestroy {
   private readonly cdr = inject(ChangeDetectorRef);
