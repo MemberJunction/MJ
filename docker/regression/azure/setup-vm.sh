@@ -73,13 +73,13 @@ install_base_packages() {
     udevadm settle --timeout=30 || true
 }
 
-# Prints the device of the data disk at LUN 0. Waits up to two minutes for the link.
-data_disk() {
+# Prints the Azure link of the data disk at LUN 0. Waits up to two minutes for the link.
+data_disk_link() {
     local link
     for _ in $(seq 1 60); do
         for link in /dev/disk/azure/data/by-lun/0 /dev/disk/azure/scsi1/lun0; do
             if [ -e "$link" ]; then
-                readlink -f "$link"
+                echo "$link"
                 return 0
             fi
         done
@@ -90,28 +90,28 @@ data_disk() {
     return 1
 }
 
+# Mounts the data disk at /data. The fstab line names the disk by its Azure LUN link: udev does
+# not always make the by-uuid link of an NVMe data disk, and then a mount by UUID fails at boot.
 mount_data_disk() {
-    local dev uuid fs_type
+    local link dev fs_type
+    link="$(data_disk_link)"
+    dev="$(readlink -f "$link")"
     if mountpoint -q "$DATA"; then
-        dev="$(findmnt -n -o SOURCE "$DATA")"
-        step "$DATA is mounted from $dev"
+        step "$DATA is mounted from $(findmnt -n -o SOURCE "$DATA")"
     else
-        dev="$(data_disk)"
-        step "Data disk: $dev"
+        step "Data disk: $link ($dev)"
         if ! blkid -p "$dev" > /dev/null 2>&1; then
             step "Formatting $dev as ext4"
             mkfs.ext4 -q -L "$DATA_LABEL" "$dev"
         fi
         fs_type="$(blkid -s TYPE -o value "$dev" || true)"
         [ "$fs_type" = ext4 ] || { echo "ERROR: $dev holds '${fs_type:-no file system}', not ext4. It is not formatted again." >&2; exit 1; }
-        uuid="$(blkid -s UUID -o value "$dev")"
         mkdir -p "$DATA"
-        if ! grep -q "^UUID=$uuid " /etc/fstab; then
-            echo "UUID=$uuid $DATA ext4 defaults,nofail,x-systemd.device-timeout=60s 0 2" >> /etc/fstab
-        fi
-        systemctl daemon-reload
-        mount "$DATA"
     fi
+    { grep -v -E "^[^#[:space:]]+[[:space:]]+$DATA[[:space:]]" /etc/fstab || true
+      echo "$link $DATA ext4 defaults,nofail,x-systemd.device-timeout=60s 0 2"; } | write_if_changed /etc/fstab || true
+    systemctl daemon-reload
+    mountpoint -q "$DATA" || mount "$DATA"
     # Grows the file system after the disk was made larger. Does nothing otherwise.
     resize2fs "$dev" > /dev/null 2>&1 || true
     mountpoint -q "$DATA" || { echo "ERROR: $DATA is not mounted" >&2; exit 1; }
@@ -132,6 +132,13 @@ EOF
     write_if_changed /etc/systemd/system/docker.service.d/10-data-disk.conf <<EOF && changed=true
 [Unit]
 RequiresMountsFor=$DATA
+EOF
+    # With the overlay option redirect_dir on (the Ubuntu default), Docker uses the naive diff for
+    # overlay2. The build cache cleanup then reads each cached file tree into memory, and dockerd
+    # runs out of memory. With redirect_dir off, Docker uses the native diff.
+    write_if_changed /etc/systemd/system/docker.service.d/20-overlay-native-diff.conf <<'EOF' && changed=true
+[Service]
+ExecStartPre=/bin/sh -c 'modprobe overlay && echo N > /sys/module/overlay/parameters/redirect_dir'
 EOF
     systemctl daemon-reload
 
@@ -156,6 +163,8 @@ EOF
     step "Docker $(docker version --format '{{.Server.Version}}'), root $root, storage driver $driver"
     [ "$root" = "$DATA/docker" ] || { echo "ERROR: the Docker data root is $root, not $DATA/docker" >&2; exit 1; }
     [ "$driver" = overlay2 ] || { echo "ERROR: Docker uses the storage driver $driver; images would not be on the data disk" >&2; exit 1; }
+    docker info --format '{{json .DriverStatus}}' | grep -q '"Native Overlay Diff","true"' \
+        || { echo "ERROR: Docker does not use the native overlay diff; its build cache cleanup can run out of memory" >&2; exit 1; }
 }
 
 install_node() {

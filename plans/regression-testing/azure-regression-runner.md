@@ -73,7 +73,8 @@ All resources are in one resource group, made from one Bicep file, `docker/regre
 
 One script, `docker/regression/azure/setup-vm.sh`, runs through cloud-init when the VM is made. It does not register a runner; each run brings its own.
 
-- Mounts the data disk at `/data` and sets the Docker `data-root` to `/data/docker`.
+- Mounts the data disk at `/data` by its Azure LUN link and sets the Docker `data-root` to `/data/docker`.
+- Turns off the overlay option `redirect_dir` before Docker starts, so Docker uses the native overlay diff. With the naive diff, the build cache cleanup reads each cached file tree into memory and Docker runs out of memory.
 - Installs Docker Engine with the compose plugin, Node.js 24, git and jq.
 - Makes the user `runner`, in the `docker` group, and unpacks the GitHub Actions runner in `/opt/actions-runner`, owned by that user.
 - Clones `MemberJunction/MJ` to `/data/repo`, owned by `runner`. This permanent clone is the repository of each run, and the target worktrees in `/data/targets` belong to it.
