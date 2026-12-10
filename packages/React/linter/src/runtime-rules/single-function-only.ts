@@ -28,7 +28,63 @@ export class SingleFunctionOnlyRule extends BaseLintRule {
     const codeLang = componentSpec && typeof componentSpec === 'object'
       ? Reflect.get(componentSpec, 'codeLanguage')
       : undefined;
-    const isTsx = (IsComponentLanguage(codeLang) ? codeLang : ResolveComponentLanguage(componentSpec)) === 'tsx';
+    const effectiveLang = IsComponentLanguage(codeLang) ? codeLang : ResolveComponentLanguage(componentSpec);
+    const isTsx = effectiveLang === 'tsx';
+    const isTs = effectiveLang === 'ts';
+
+    // Pure-TS utility modules allow multiple exported or helper functions, const helpers,
+    // interfaces, and type aliases while disallowing bare runtime expressions and directives.
+    if (isTs) {
+      if (ast.program.directives && ast.program.directives.length > 0) {
+        violations.push(
+          CreateViolation(
+            'single-function-only',
+            'high',
+            null,
+            'Utility module should not have directives like "use strict".',
+            ''
+          )
+        );
+      }
+
+      if (ast.program.body.length === 0) {
+        violations.push(
+          CreateViolation(
+            'single-function-only',
+            'critical',
+            null,
+            `Utility module "${componentName}" must contain at least one type, constant, or function declaration.`,
+            `export function buildHelper(...) { ... }`
+          )
+        );
+        return violations;
+      }
+
+      for (const stmt of ast.program.body) {
+        const unwrapped = t.isExportNamedDeclaration(stmt) && stmt.declaration ? stmt.declaration : stmt;
+        const isAllowedTsStmt =
+          t.isTSInterfaceDeclaration(unwrapped) ||
+          t.isTSTypeAliasDeclaration(unwrapped) ||
+          t.isFunctionDeclaration(unwrapped) ||
+          t.isVariableDeclaration(unwrapped) ||
+          (t.isExportNamedDeclaration(stmt) && !stmt.declaration && !stmt.source) ||
+          t.isExportDefaultDeclaration(stmt);
+
+        if (!isAllowedTsStmt) {
+          violations.push(
+            CreateViolation(
+              'single-function-only',
+              'critical',
+              stmt,
+              `Pure-TS utility module "${componentName}" only permits declarations and exports at top level.`,
+              ''
+            )
+          );
+        }
+      }
+
+      return violations;
+    }
 
     // In TSX mode, top-level erasable type declarations (`interface`, `type`) emit zero runtime code
     // and are allowed alongside the single component function declaration.

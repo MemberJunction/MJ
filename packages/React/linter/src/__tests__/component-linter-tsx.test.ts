@@ -270,4 +270,48 @@ describe('ComponentLinter — TSX Mode & JSX Legacy Parity', () => {
     expect(analyzeSpy).toHaveBeenCalled();
     expect(jsxResult.violations.some((v) => v.rule === 'data-result-validation')).toBe(true);
   });
+
+  it('lints pure-TS utility modules (language: "ts", type: "utility") permitting named exports and enforcing erasableSyntaxOnly and security', async () => {
+    const validUtilityCode = `
+      export interface FilterPillSummary {
+        TotalCount: number;
+        SummaryText: string;
+      }
+
+      export const DEFAULT_PILL_LIMIT = 10;
+
+      export function buildPillSummary(labels: readonly string[]): FilterPillSummary {
+        return {
+          TotalCount: labels.length,
+          SummaryText: labels.slice(0, DEFAULT_PILL_LIMIT).join(', '),
+        };
+      }
+    `;
+
+    const utilitySpec = makeSpec('ts', {
+      name: 'ViewingFilterHelpers',
+      type: 'utility',
+      code: validUtilityCode,
+    });
+    const okResult = await ComponentLinter.LintComponent(validUtilityCode, 'ViewingFilterHelpers', utilitySpec, false);
+    expect(okResult.success).toBe(true);
+    expect(okResult.tsxContractHash).toBeDefined();
+
+    // Disallows runtime enum under erasableSyntaxOnly: true and blocks import statements
+    const forbiddenUtilityCode = `
+      import fs from 'node:fs';
+      export enum BadKind { A = 1 }
+      export function readKind(): number {
+        return Boolean(fs) ? BadKind.A : 0;
+      }
+    `;
+    const forbiddenSpec = makeSpec('ts', {
+      name: 'ViewingFilterHelpers',
+      type: 'utility',
+      code: forbiddenUtilityCode,
+    });
+    const failResult = await ComponentLinter.LintComponent(forbiddenUtilityCode, 'ViewingFilterHelpers', forbiddenSpec, false);
+    expect(failResult.success).toBe(false);
+    expect(failResult.violations.some((v) => v.rule === 'no-import-statements')).toBe(true);
+  });
 });
