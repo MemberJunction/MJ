@@ -1,0 +1,36 @@
+<mj-dialog
+  [Visible]="Visible"
+  [Title]="Title"
+  Size="lg"
+  (Close)="OnCancel()">
+  <div class="filter-builder-dialog-body">
+    <mj-filter-builder
+      [fields]="ResolvedFields"
+      [filter]="PendingFilter"
+      [showSummary]="true"
+      (filterChange)="OnPendingFilterChange($event)"
+      (apply)="OnApply($event)">
+    </mj-filter-builder>
+  </div>
+  <mj-dialog-actions>
+    <button
+      mjButton
+      variant="primary"
+      size="sm"
+      type="button"
+      data-filter-dialog-action="apply"
+      (click)="OnApply()">
+      <i class="fa-solid fa-check" aria-hidden="true"></i>
+      <span>Apply Filters</span>
+    </button>
+    <button
+      mjButton
+      variant="flat"
+      size="sm"
+      type="button"
+      data-filter-dialog-action="cancel"
+      (click)="OnCancel()">
+      Cancel
+    </button>
+  </mj-dialog-actions>
+</mj-dialog>

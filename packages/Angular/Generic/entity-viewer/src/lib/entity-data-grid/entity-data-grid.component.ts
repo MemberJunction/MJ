@@ -2963,11 +2963,14 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
 
       const rv = RunView.FromMetadataProvider(this.ProviderToUse);
 
-      // Build the ExtraFilter from params or view entity
+      // Build the ExtraFilter from params or view entity; do not fall back to stale WhereClause
+      // when params explicitly carry a dynamic Filter override or drop ViewID.
+      const hasDraftFilter = Boolean(this._params?.Filter);
+      const hasDynamicParams = this._params != null && !this._params.ViewID;
       let extraFilter: string | undefined;
       if (this._params?.ExtraFilter) {
         extraFilter = typeof this._params.ExtraFilter === 'string' ? this._params.ExtraFilter : this._params.ExtraFilter.default;
-      } else if (this._viewEntity?.WhereClause) {
+      } else if (!hasDraftFilter && !hasDynamicParams && this._viewEntity?.WhereClause) {
         extraFilter = this._viewEntity.WhereClause;
       }
 
@@ -2979,12 +2982,13 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
 
       const aggregateParams = ViewerQueryPlanner.BuildAggregateParams({
         EntityInfo: this._entityInfo,
-        ViewEntity: this._params?.ViewEntity as MJUserViewEntityExtended | undefined ?? this._viewEntity,
+        ViewEntity: (this._params?.ViewEntity as MJUserViewEntityExtended | undefined) ?? this._viewEntity,
         Properties: this._params?.Properties,
         AlternateBaseView: alternateBaseView,
         Filter: this._params?.Filter,
         ExtraFilter: extraFilter,
         UserSearchString: this._params?.UserSearchString ?? (this._filterText || undefined),
+        HasDraftChanges: hasDraftFilter || hasDynamicParams,
         Aggregates: aggregateExpressions,
       });
       if (this._params?.ViewID && !aggregateParams.ViewID) {

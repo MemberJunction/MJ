@@ -58,6 +58,9 @@ export * from './lib/view-selector/view-selector.component';
 
 // View Workspace (composite: browse an entity's data across saved views)
 export * from './lib/view-workspace/view-workspace.component';
+export * from './lib/view-workspace/filter-builder-dialog/filter-builder-dialog.component';
+export * from './lib/view-workspace/filter-pill-bar/filter-pill-bar.component';
+export * from './lib/view-workspace/ai-filter-bar/ai-filter-bar.component';
 
 // View Type Switcher (reusable dropdown for switching the active view type)
 export * from './lib/view-type-switcher/view-type-switcher.component';

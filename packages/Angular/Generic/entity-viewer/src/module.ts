@@ -10,7 +10,7 @@ import { ListManagementModule } from '@memberjunction/ng-list-management';
 import { MapViewModule } from '@memberjunction/ng-map-view';
 import { RecordChangesModule } from '@memberjunction/ng-record-changes';
 import { RecordMergeModule } from '@memberjunction/ng-record-merge';
-import { MjSlidePanelComponent, MJSplitPaneComponent, MJButtonDirective, MJAccordionModule, MJEmptyStateComponent, MJAlertComponent, MJDialogComponent, MJViewToggleComponent } from '@memberjunction/ng-ui-components';
+import { MjSlidePanelComponent, MJSplitPaneComponent, MJButtonDirective, MJAccordionModule, MJEmptyStateComponent, MJAlertComponent, MJDialogComponent, MJDialogActionsComponent, MJViewToggleComponent } from '@memberjunction/ng-ui-components';
 import { GridContextMenuComponent } from './lib/entity-data-grid/grid-context-menu/grid-context-menu.component';
 import { MjGridFkCellEditorComponent } from './lib/entity-data-grid/grid-fk-cell-editor/grid-fk-cell-editor.component';
 import { GridBulkActionBarComponent } from './lib/entity-data-grid/grid-bulk-action-bar/grid-bulk-action-bar.component';
@@ -36,6 +36,9 @@ import { RecycleBinComponent } from './lib/recycle-bin/recycle-bin.component';
 import { RecycleBinChipComponent } from './lib/recycle-bin/recycle-bin-chip.component';
 import { ViewSelectorComponent } from './lib/view-selector/view-selector.component';
 import { ViewWorkspaceComponent } from './lib/view-workspace/view-workspace.component';
+import { FilterBuilderDialogComponent } from './lib/view-workspace/filter-builder-dialog/filter-builder-dialog.component';
+import { FilterPillBarComponent } from './lib/view-workspace/filter-pill-bar/filter-pill-bar.component';
+import { AiFilterBarComponent } from './lib/view-workspace/ai-filter-bar/ai-filter-bar.component';
 import { ViewTypeSwitcherComponent } from './lib/view-type-switcher/view-type-switcher.component';
 import { CardsViewRendererComponent } from './lib/view-types/renderers/cards-view-renderer.component';
 import { GridViewRendererComponent } from './lib/view-types/renderers/grid-view-renderer.component';
@@ -96,6 +99,9 @@ LoadEntityActionUX();
     RecycleBinChipComponent,
     ViewSelectorComponent,
     ViewWorkspaceComponent,
+    FilterBuilderDialogComponent,
+    FilterPillBarComponent,
+    AiFilterBarComponent,
     ViewTypeSwitcherComponent,
     CardsViewRendererComponent,
     GridViewRendererComponent,
@@ -123,6 +129,7 @@ LoadEntityActionUX();
     GridBulkActionBarComponent,
     GridBulkEditDialogComponent,
     MJDialogComponent,
+    MJDialogActionsComponent,
     MJButtonDirective,
     MJAccordionModule,
     MJEmptyStateComponent,
@@ -154,6 +161,9 @@ LoadEntityActionUX();
     RecycleBinComponent,
     ViewSelectorComponent,
     ViewWorkspaceComponent,
+    FilterBuilderDialogComponent,
+    FilterPillBarComponent,
+    AiFilterBarComponent,
     ViewTypeSwitcherComponent
   ]
 })

@@ -1,0 +1,125 @@
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { EntityInfo, RunView, type CompositeFilterDescriptor } from '@memberjunction/core';
+import { renderComponentFixture, createFakeProvider, query, queryAll, click, capture } from '@memberjunction/ng-test-utils';
+import type { ExtendedCompositeFilterDescriptor } from '@memberjunction/viewing-core';
+import { EntityViewerModule } from '../../../module';
+import { FilterPillBarComponent } from './filter-pill-bar.component';
+
+const LIST_ID = '12345678-1111-2222-3333-444455556666';
+
+function makeEntity(): EntityInfo {
+  return new EntityInfo({
+    ID: 'E1111111-1111-1111-1111-111111111111',
+    Name: 'Contacts',
+    DisplayName: 'Contacts',
+    Fields: [
+      { ID: 'f1', Name: 'Status', DisplayName: 'Status', Type: 'nvarchar' },
+      { ID: 'f2', Name: 'Country', DisplayName: 'Country', Type: 'nvarchar' },
+    ],
+  });
+}
+
+describe('FilterPillBarComponent (DOM)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('renders pills for simple + PR #7481 list nodes, resolves list names via RunView, and emits FilterChange when removed', async () => {
+    const runViewMock = vi.fn().mockResolvedValue({
+      Success: true,
+      Results: [{ ID: LIST_ID, Name: 'Enterprise Champions' }],
+    });
+    vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+      RunView: runViewMock,
+    } as unknown as RunView);
+
+    const filter: ExtendedCompositeFilterDescriptor = {
+      logic: 'and',
+      filters: [
+        { field: 'Status', operator: 'eq', value: 'Active' },
+        { list: { listId: LIST_ID }, quantifier: 'any' },
+      ],
+    };
+
+    const fixture = renderComponentFixture(FilterPillBarComponent, {
+      imports: [EntityViewerModule],
+      inputs: {
+        Provider: createFakeProvider(),
+        Entity: makeEntity(),
+        FilterState: filter,
+      },
+    });
+    const component = fixture.componentInstance;
+
+    await Promise.resolve();
+    await Promise.resolve();
+    fixture.detectChanges();
+
+    const pills = queryAll(fixture, '.filter-pill');
+    expect(pills).toHaveLength(2);
+    expect(pills[0].textContent).toContain('Status');
+    expect(pills[1].textContent).toContain('Enterprise Champions');
+    expect(runViewMock).toHaveBeenCalledTimes(1);
+
+    const changes = capture<CompositeFilterDescriptor | ExtendedCompositeFilterDescriptor | null>(
+      component.FilterChange
+    );
+    const removeButtons = queryAll(fixture, '.filter-pill-remove');
+    (removeButtons[0] as HTMLButtonElement).click();
+    fixture.detectChanges();
+
+    expect(changes).toHaveLength(1);
+    expect(changes[0]?.filters).toHaveLength(1);
+  });
+
+  it('gates Save button on HasSavedView && UserCanEdit while exposing Save as New and Discard when dirty', () => {
+    const fixture = renderComponentFixture(FilterPillBarComponent, {
+      imports: [EntityViewerModule],
+      inputs: {
+        Provider: createFakeProvider(),
+        Entity: makeEntity(),
+        FilterState: { logic: 'and', filters: [{ field: 'Status', operator: 'eq', value: 'Active' }] },
+        HasDraftChanges: true,
+        HasSavedView: true,
+        UserCanEdit: false,
+      },
+    });
+    const component = fixture.componentInstance;
+
+    expect(query(fixture, '[data-draft-action="save"]')).toBeNull();
+    expect(query(fixture, '[data-draft-action="save-as-new"]')).not.toBeNull();
+    expect(query(fixture, '[data-draft-action="discard"]')).not.toBeNull();
+
+    const saveAsNewClicks = capture<void>(component.SaveAsNewView);
+    const discardClicks = capture<void>(component.DiscardChanges);
+    click(fixture, '[data-draft-action="save-as-new"]');
+    click(fixture, '[data-draft-action="discard"]');
+    expect(saveAsNewClicks).toHaveLength(1);
+    expect(discardClicks).toHaveLength(1);
+
+    fixture.componentRef.setInput('UserCanEdit', true);
+    fixture.detectChanges();
+    const saveBtn = query(fixture, '[data-draft-action="save"]');
+    expect(saveBtn).not.toBeNull();
+
+    const saveClicks = capture<void>(component.SaveView);
+    click(fixture, '[data-draft-action="save"]');
+    expect(saveClicks).toHaveLength(1);
+  });
+
+  it('renders AI Smart Filter and locked Custom SQL chips when enabled', () => {
+    const fixture = renderComponentFixture(FilterPillBarComponent, {
+      imports: [EntityViewerModule],
+      inputs: {
+        Provider: createFakeProvider(),
+        Entity: makeEntity(),
+        SmartFilterEnabled: true,
+        SmartFilterPrompt: 'Active accounts in EMEA',
+        CustomWhereClause: true,
+      },
+    });
+
+    expect(query(fixture, '[data-pill-kind="ai-smart-filter"]')?.textContent).toContain('Active accounts in EMEA');
+    expect(query(fixture, '[data-pill-kind="custom-sql"]')?.textContent).toContain('Custom SQL');
+  });
+});
