@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { BuildPGStartupOptions, PGConnectionManager } from '../pgConnectionManager.js';
+import { PG_DATE_OID } from '../pgTypeParsers.js';
 
 // Mock the pg module
 vi.mock('pg', () => {
@@ -165,6 +166,26 @@ describe('PGConnectionManager', () => {
             const types = lastConfig?.types as { getTypeParser: (oid: number, format?: string) => (v: string) => unknown };
             expect(types.getTypeParser(1700, 'text')('0.0091')).toBe(0.0091);
             expect(types.getTypeParser(20, 'text')('16972')).toBe(16972);
+        });
+
+        // The `pg` mock in this file has no `types`, so the DATE parser has no pg parser to
+        // fall back to. A plain date still parses; anything else is null, not a TypeError.
+        it('should configure a DATE parser on the pool that works when pg has no types registry', async () => {
+            await manager.Initialize({
+                Host: 'localhost',
+                Database: 'testdb',
+                User: 'user',
+                Password: 'pass',
+            });
+
+            const lastConfig = (pg.Pool as unknown as { lastConfig?: Record<string, unknown> }).lastConfig;
+            const types = lastConfig?.types as { getTypeParser: (oid: number, format?: string) => (v: string) => unknown };
+            const parseDate = types.getTypeParser(PG_DATE_OID, 'text');
+            const parsed = parseDate('2026-11-20');
+            expect(parsed).toBeInstanceOf(Date);
+            expect((parsed as Date).toISOString()).toBe('2026-11-20T00:00:00.000Z');
+            expect(parseDate('infinity')).toBeNull();
+            expect(parseDate('not-a-date')).toBeNull();
         });
 
         // An idle pooled socket that the network resets used to kill the whole process:
