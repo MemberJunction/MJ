@@ -2,8 +2,11 @@ import {
   Component,
   ChangeDetectionStrategy,
   ChangeDetectorRef,
+  EventEmitter,
+  Input,
   OnInit,
   OnDestroy,
+  Output,
   inject,
 } from '@angular/core';
 import { CompositeKey, RunView } from '@memberjunction/core';
@@ -14,6 +17,7 @@ import {
   MJArchiveConfigurationEntityEntity,
   MJArchiveConfigurationEntityType,
   MJArchiveConfigurationEntityEntityType,
+  UserInfoEngine,
 } from '@memberjunction/core-entities';
 
 type ArchiveStatus = MJArchiveConfigurationEntityType['Status'];
@@ -66,7 +70,19 @@ export interface StorageAccountOption {
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class ArchiveConfigAdminComponent extends BaseAngularComponent implements OnInit, OnDestroy {
+  private static readonly PREFS_SETTING = 'mj.archiving.config.prefs.v1';
+  private static readonly DEFAULT_LIST_WIDTH_PX = 360;
+
   private cdr = inject(ChangeDetectorRef);
+
+  /** Optional externally requested configuration ID (e.g. from URL query params). */
+  @Input() SelectedConfigId: string | null = null;
+  /** Emitted when the user selects a configuration in the list. */
+  @Output() SelectedConfigIdChange = new EventEmitter<string | null>();
+
+  /** Resizable left list panel width in pixels. */
+  public ListPanelWidth = ArchiveConfigAdminComponent.DEFAULT_LIST_WIDTH_PX;
+  private preferredConfigId: string | null = null;
 
   /** All configurations */
   Configs: ArchiveConfig[] = [];
@@ -104,7 +120,24 @@ export class ArchiveConfigAdminComponent extends BaseAngularComponent implements
   private destroyed = false;
 
   ngOnInit(): void {
+    this.loadPreferences();
     this.loadAllData();
+  }
+
+  /** Persists the split-pane left list panel width on drag/keyboard resize. */
+  public OnListPanelResizeEnd(width: number): void {
+    this.ListPanelWidth = Math.min(560, Math.max(260, Math.round(width)));
+    this.savePreferences();
+    this.cdr.markForCheck();
+  }
+
+  /** Selects a configuration matching the given ID if loaded. */
+  public async SelectConfigById(configId: string | null): Promise<void> {
+    if (!configId) return;
+    const match = this.Configs.find((c) => UUIDsEqual(c.ID, configId));
+    if (match && !UUIDsEqual(this.SelectedConfig?.ID, match.ID)) {
+      await this.SelectConfig(match);
+    }
   }
 
   ngOnDestroy(): void {
@@ -114,6 +147,9 @@ export class ArchiveConfigAdminComponent extends BaseAngularComponent implements
   /** Select a configuration and load its entities */
   async SelectConfig(config: ArchiveConfig): Promise<void> {
     this.SelectedConfig = { ...config };
+    this.preferredConfigId = config.ID;
+    this.savePreferences();
+    this.SelectedConfigIdChange.emit(config.ID);
     this.clearStatus();
     await this.loadConfigEntities(config.ID);
   }
@@ -257,13 +293,49 @@ export class ArchiveConfigAdminComponent extends BaseAngularComponent implements
       this.StorageAccounts = this.mapStorageAccounts(storageResult);
 
       if (this.Configs.length > 0) {
-        await this.SelectConfig(this.Configs[0]);
+        const requestedId = this.SelectedConfigId || this.preferredConfigId;
+        const target = requestedId
+          ? this.Configs.find((c) => UUIDsEqual(c.ID, requestedId)) ?? this.Configs[0]
+          : this.Configs[0];
+        await this.SelectConfig(target);
       }
     } catch {
       this.setStatus('Failed to load configurations.', 'error');
     } finally {
       this.IsLoading = false;
       this.markForCheckIfAlive();
+    }
+  }
+
+  private loadPreferences(): void {
+    try {
+      const raw = UserInfoEngine.Instance.GetSetting(ArchiveConfigAdminComponent.PREFS_SETTING);
+      if (!raw) return;
+      const parsed: unknown = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') return;
+      const obj = parsed as Record<string, unknown>;
+      if (typeof obj['ListPanelWidth'] === 'number' && Number.isFinite(obj['ListPanelWidth'])) {
+        this.ListPanelWidth = Math.min(560, Math.max(260, Math.round(obj['ListPanelWidth'])));
+      }
+      if (typeof obj['SelectedConfigId'] === 'string' && obj['SelectedConfigId'].length > 0) {
+        this.preferredConfigId = obj['SelectedConfigId'];
+      }
+    } catch {
+      // Ignore malformed stored preferences
+    }
+  }
+
+  private savePreferences(): void {
+    try {
+      UserInfoEngine.Instance.SetSettingDebounced(
+        ArchiveConfigAdminComponent.PREFS_SETTING,
+        JSON.stringify({
+          ListPanelWidth: this.ListPanelWidth,
+          SelectedConfigId: this.preferredConfigId,
+        }),
+      );
+    } catch {
+      // Ignore in test environments without initialized user context
     }
   }
 

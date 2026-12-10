@@ -7,7 +7,7 @@ import {
     MJWorkSurfaceTypeEntity,
 } from '@memberjunction/core-entities';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
-import { BaseResourceComponent } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import type { FilterFieldConfig, TabConfig } from '@memberjunction/ng-ui-components';
 import type {
     ConnectWizardOAuthSubmitEvent,
@@ -89,6 +89,8 @@ export interface PendingWorkSurfaceDisable {
     changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class ConnectedAccountsResourceComponent extends BaseResourceComponent implements OnInit, OnDestroy {
+    private static readonly PREFS_SETTING = 'mj.connectedAccounts.prefs.v1';
+
     private readonly cdr = inject(ChangeDetectorRef);
     private cleanupOAuthPopup: (() => void) | null = null;
 
@@ -228,6 +230,7 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
 
     public async ngOnInit(): Promise<void> {
         super.ngOnInit();
+        this.loadPreferences();
         this.applyQueryParams(this.GetQueryParams());
         this.rebuildAdminFilterFields();
         this.registerAgentTools();
@@ -243,6 +246,7 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
     }
 
     public override ngOnDestroy(): void {
+        void FlushPendingUserJsonSetting(ConnectedAccountsResourceComponent.PREFS_SETTING);
         this.cleanupOAuthPopupListener();
         super.ngOnDestroy();
     }
@@ -931,10 +935,56 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
     }
 
     private applyFilterStateChange(): void {
+        this.savePreferences();
         this.syncQueryParams();
         this.recomputeViewModels();
         this.publishAgentContext();
         this.cdr.markForCheck();
+    }
+
+    private loadPreferences(): void {
+        const prefs = ReadUserJsonSetting<{
+            ActiveTab?: ConnectedAccountsTab;
+            MyStatusFilter?: MyAccountsStatusFilter;
+            AdminCategoryFilter?: string;
+            AdminStatusFilter?: AdminConnectorsStatusFilter;
+        }>(ConnectedAccountsResourceComponent.PREFS_SETTING, {}, (raw: unknown) => {
+            if (!raw || typeof raw !== 'object') return {};
+            const obj = raw as Record<string, unknown>;
+            const out: {
+                ActiveTab?: ConnectedAccountsTab;
+                MyStatusFilter?: MyAccountsStatusFilter;
+                AdminCategoryFilter?: string;
+                AdminStatusFilter?: AdminConnectorsStatusFilter;
+            } = {};
+            if (obj['ActiveTab'] === 'accounts' || (obj['ActiveTab'] === 'admin' && this.CanManageOrgConnectors)) {
+                out.ActiveTab = obj['ActiveTab'];
+            }
+            if (obj['MyStatusFilter'] === 'all' || obj['MyStatusFilter'] === 'active' || obj['MyStatusFilter'] === 'attention') {
+                out.MyStatusFilter = obj['MyStatusFilter'];
+            }
+            if (typeof obj['AdminCategoryFilter'] === 'string' && obj['AdminCategoryFilter'].length > 0) {
+                out.AdminCategoryFilter = obj['AdminCategoryFilter'];
+            }
+            if (obj['AdminStatusFilter'] === 'all' || obj['AdminStatusFilter'] === 'ready' || obj['AdminStatusFilter'] === 'needs-setup' || obj['AdminStatusFilter'] === 'disabled') {
+                out.AdminStatusFilter = obj['AdminStatusFilter'];
+            }
+            return out;
+        });
+        if (prefs.ActiveTab) this.ActiveTab = prefs.ActiveTab;
+        if (prefs.MyStatusFilter) this.MyStatusFilter = prefs.MyStatusFilter;
+        if (prefs.AdminCategoryFilter) this.AdminCategoryFilter = prefs.AdminCategoryFilter;
+        if (prefs.AdminStatusFilter) this.AdminStatusFilter = prefs.AdminStatusFilter;
+        this.AdminFilterValues = { category: this.AdminCategoryFilter, status: this.AdminStatusFilter };
+    }
+
+    private savePreferences(): void {
+        WriteUserJsonSettingDebounced(ConnectedAccountsResourceComponent.PREFS_SETTING, {
+            ActiveTab: this.ActiveTab,
+            MyStatusFilter: this.MyStatusFilter,
+            AdminCategoryFilter: this.AdminCategoryFilter,
+            AdminStatusFilter: this.AdminStatusFilter,
+        });
     }
 
     private rebuildAdminFilterFields(): void {

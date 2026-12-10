@@ -1,9 +1,9 @@
-import { Component, OnInit, ChangeDetectorRef } from '@angular/core';
+import { Component, OnInit, OnDestroy, ChangeDetectorRef } from '@angular/core';
 import { LogError, LogStatus, CompositeKey } from '@memberjunction/core';
 import { MJAIConfigurationEntity, MJAIConfigurationParamEntity, ResourceData } from '@memberjunction/core-entities';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { RegisterClass , UUIDsEqual } from '@memberjunction/global';
-import { BaseResourceComponent, NavigationService } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, FlushPendingUserJsonSetting, NavigationService, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
 import { FilterFieldConfig } from '@memberjunction/ng-ui-components';
 
@@ -30,7 +30,8 @@ interface ConfigurationWithParams extends MJAIConfigurationEntity {
   templateUrl: './system-configuration.component.html',
   styleUrls: ['./system-configuration.component.css']
 })
-export class SystemConfigurationComponent extends BaseResourceComponent implements OnInit {
+export class SystemConfigurationComponent extends BaseResourceComponent implements OnInit, OnDestroy {
+  private static readonly PREFS_KEY = 'mj.ai.systemConfiguration.prefs.v1';
 
   public isLoading = false;
   public error: string | null = null;
@@ -195,7 +196,76 @@ export class SystemConfigurationComponent extends BaseResourceComponent implemen
 
   ngOnInit(): void {
     super.ngOnInit();
+    this.restorePreferences();
+    this.applyQueryParams(this.GetQueryParams());
     this.loadData();
+  }
+
+  override ngOnDestroy(): void {
+    FlushPendingUserJsonSetting(SystemConfigurationComponent.PREFS_KEY);
+    super.ngOnDestroy();
+  }
+
+  protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+    this.applyQueryParams(params);
+    this.applyFilters();
+  }
+
+  private restorePreferences(): void {
+    const prefs = ReadUserJsonSetting<{
+      ViewMode?: 'grid' | 'list';
+      FilterPanelVisible?: boolean;
+      SearchTerm?: string;
+      Status?: string;
+      IsDefault?: string;
+    }>(SystemConfigurationComponent.PREFS_KEY, {});
+    if (prefs.ViewMode === 'grid' || prefs.ViewMode === 'list') {
+      this.ViewMode = prefs.ViewMode;
+    }
+    if (typeof prefs.FilterPanelVisible === 'boolean') {
+      this.FilterPanelVisible = prefs.FilterPanelVisible;
+    }
+    if (typeof prefs.SearchTerm === 'string') {
+      this.CurrentFilters.searchTerm = prefs.SearchTerm;
+    }
+    if (typeof prefs.Status === 'string' && prefs.Status) {
+      this.CurrentFilters.status = prefs.Status;
+    }
+    if (typeof prefs.IsDefault === 'string' && prefs.IsDefault) {
+      this.CurrentFilters.isDefault = prefs.IsDefault;
+    }
+  }
+
+  private applyQueryParams(params: Record<string, string>): void {
+    const view = params['view'];
+    if (view === 'grid' || view === 'list') {
+      this.ViewMode = view;
+    }
+    if (typeof params['q'] === 'string') {
+      this.CurrentFilters = { ...this.CurrentFilters, searchTerm: params['q'] };
+    }
+    if (typeof params['status'] === 'string' && params['status']) {
+      this.CurrentFilters = { ...this.CurrentFilters, status: params['status'] };
+    }
+    if (typeof params['default'] === 'string' && params['default']) {
+      this.CurrentFilters = { ...this.CurrentFilters, isDefault: params['default'] };
+    }
+  }
+
+  private persistPreferencesAndUrl(): void {
+    WriteUserJsonSettingDebounced(SystemConfigurationComponent.PREFS_KEY, {
+      ViewMode: this.ViewMode,
+      FilterPanelVisible: this.FilterPanelVisible,
+      SearchTerm: this.CurrentFilters.searchTerm,
+      Status: this.CurrentFilters.status,
+      IsDefault: this.CurrentFilters.isDefault,
+    });
+    this.UpdateQueryParams({
+      view: this.ViewMode !== 'grid' ? this.ViewMode : null,
+      q: this.CurrentFilters.searchTerm.trim() ? this.CurrentFilters.searchTerm : null,
+      status: this.CurrentFilters.status !== 'all' ? this.CurrentFilters.status : null,
+      default: this.CurrentFilters.isDefault !== 'all' ? this.CurrentFilters.isDefault : null,
+    });
   }
 
   public async loadData(): Promise<void> {
@@ -251,6 +321,7 @@ export class SystemConfigurationComponent extends BaseResourceComponent implemen
 
   public ToggleFilterPanel(): void {
     this.FilterPanelVisible = !this.FilterPanelVisible;
+    this.persistPreferencesAndUrl();
   }
 
   /** @deprecated Use {@link ToggleFilterPanel}. */
@@ -260,6 +331,7 @@ export class SystemConfigurationComponent extends BaseResourceComponent implemen
 
   public SetViewMode(mode: 'grid' | 'list'): void {
     this.ViewMode = mode;
+    this.persistPreferencesAndUrl();
   }
 
   /** @deprecated Use {@link SetViewMode}. */
@@ -278,6 +350,7 @@ export class SystemConfigurationComponent extends BaseResourceComponent implemen
 
   public OnFiltersChange(filters: SystemConfigFilter): void {
     this.CurrentFilters = { ...filters };
+    this.persistPreferencesAndUrl();
     this.applyFilters();
   }
 
@@ -296,6 +369,7 @@ export class SystemConfigurationComponent extends BaseResourceComponent implemen
       status: 'all',
       isDefault: 'all'
     };
+    this.persistPreferencesAndUrl();
     this.applyFilters();
   }
 
@@ -318,6 +392,7 @@ export class SystemConfigurationComponent extends BaseResourceComponent implemen
   /** Reset only the popover filters — leave searchTerm (toolbar) untouched. */
   public ResetPopoverFilters(): void {
     this.CurrentFilters = { ...this.CurrentFilters, status: 'all', isDefault: 'all' };
+    this.persistPreferencesAndUrl();
     this.applyFilters();
   }
 
@@ -389,6 +464,7 @@ export class SystemConfigurationComponent extends BaseResourceComponent implemen
       status:    (values['status']    as string) ?? 'all',
       isDefault: (values['isDefault'] as string) ?? 'all',
     };
+    this.persistPreferencesAndUrl();
     this.applyFilters();
   }
 
@@ -400,6 +476,7 @@ export class SystemConfigurationComponent extends BaseResourceComponent implemen
   /** Update searchTerm from the toolbar search input. */
   public OnSearchTermChange(value: string): void {
     this.CurrentFilters = { ...this.CurrentFilters, searchTerm: value ?? '' };
+    this.persistPreferencesAndUrl();
     this.applyFilters();
   }
 

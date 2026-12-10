@@ -1,6 +1,6 @@
-import { ChangeDetectorRef, Component, OnInit, AfterViewInit, inject } from '@angular/core';
+import { ChangeDetectorRef, Component, OnInit, OnDestroy, AfterViewInit, inject } from '@angular/core';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
-import { BaseResourceComponent } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { FilterFieldConfig } from '@memberjunction/ng-ui-components';
 import { ResourceData } from '@memberjunction/core-entities';
 import type { MJCompanyIntegrationRunEntity } from '@memberjunction/core-entities';
@@ -52,7 +52,11 @@ interface IntegrationOption {
   templateUrl: './activity.component.html',
   styleUrls: ['./activity.component.css']
 })
-export class ActivityComponent extends BaseResourceComponent implements OnInit, AfterViewInit {
+export class ActivityComponent extends BaseResourceComponent implements OnInit, OnDestroy, AfterViewInit {
+  private static readonly PREFS_SETTING = 'mj.integrations.activity.prefs.v1';
+
+  public DetailPanelWidth = 400;
+  private pendingRunParam: string | null = null;
 
   // Data
   AllRuns: IntegrationRunRow[] = [];
@@ -93,9 +97,34 @@ export class ActivityComponent extends BaseResourceComponent implements OnInit, 
 
   async ngOnInit(): Promise<void> {
     super.ngOnInit();
+    this.loadPreferences();
+    this.applyQueryParams(this.GetQueryParams());
     this.dataService.Provider = this.ProviderToUse;
     await this.LoadData();
+    if (this.pendingRunParam) {
+      await this.SelectRun(this.pendingRunParam);
+    }
     this.NotifyLoadComplete();
+  }
+
+  ngOnDestroy(): void {
+    void FlushPendingUserJsonSetting(ActivityComponent.PREFS_SETTING);
+    super.ngOnDestroy();
+  }
+
+  protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+    this.applyQueryParams(params);
+    this.ApplyFilters();
+    if (this.pendingRunParam && !UUIDsEqual(this.SelectedRunID, this.pendingRunParam)) {
+      void this.SelectRun(this.pendingRunParam);
+    }
+    this.cdr.detectChanges();
+  }
+
+  OnDetailResizeEnd(width: number): void {
+    this.DetailPanelWidth = Math.min(640, Math.max(280, Math.round(width)));
+    this.savePreferences();
+    this.cdr.markForCheck();
   }
 
   // ── Data Loading ──────────────────────────────────────────
@@ -122,7 +151,7 @@ export class ActivityComponent extends BaseResourceComponent implements OnInit, 
   }
 
   private async loadAllRuns(provider: IRunViewProvider | null): Promise<IntegrationRunRow[]> {
-    const rv = new RunView(provider ?? null);
+    const rv = provider ? new RunView(provider) : RunView.FromMetadataProvider(this.ProviderToUse);
     const result = await rv.RunView<IntegrationRunRow>({
       EntityName: 'MJ: Company Integration Runs',
       ExtraFilter: '',
@@ -169,7 +198,7 @@ export class ActivityComponent extends BaseResourceComponent implements OnInit, 
     if (entityMaps.length === 0) return [];
 
     const entityMapIDs = entityMaps.map(m => `'${m.ID}'`).join(',');
-    const rv = new RunView(this.RunViewToUse ?? null);
+    const rv = this.RunViewToUse ? new RunView(this.RunViewToUse) : RunView.FromMetadataProvider(this.ProviderToUse);
     const result = await rv.RunView<WatermarkRow>({
       EntityName: 'MJ: Company Integration Sync Watermarks',
       ExtraFilter: `EntityMapID IN (${entityMapIDs})`,
@@ -201,6 +230,8 @@ export class ActivityComponent extends BaseResourceComponent implements OnInit, 
     filtered = this.filterByDate(filtered);
     filtered = this.filterBySearch(filtered);
     this.FilteredRuns = filtered;
+    this.savePreferences();
+    this.syncQueryParams();
     this.emitAgentContext();
   }
 
@@ -585,13 +616,16 @@ export class ActivityComponent extends BaseResourceComponent implements OnInit, 
   async SelectRun(runID: string): Promise<void> {
     if (UUIDsEqual(this.SelectedRunID, runID)) {
       this.SelectedRunID = null;
+      this.pendingRunParam = null;
       this.SelectedRunDetails = [];
       this.WatermarkData = [];
+      this.syncQueryParams();
       this.emitAgentContext();
       return;
     }
     this.SelectedRunID = runID;
-    this.ActiveDetailTab = 'entities';
+    this.pendingRunParam = runID;
+    this.syncQueryParams();
     this.IsLoadingDetail = true;
     this.cdr.detectChanges();
     this.emitAgentContext();
@@ -647,6 +681,95 @@ export class ActivityComponent extends BaseResourceComponent implements OnInit, 
 
   SetDetailTab(tab: 'entities' | 'watermarks'): void {
     this.ActiveDetailTab = tab;
+    this.savePreferences();
+    this.syncQueryParams();
+  }
+
+  private loadPreferences(): void {
+    const prefs = ReadUserJsonSetting<{
+      StatusFilter?: StatusFilterType;
+      IntegrationFilter?: string | null;
+      DateFilter?: DateFilterType;
+      DetailPanelWidth?: number;
+      ActiveDetailTab?: 'entities' | 'watermarks';
+    }>(
+      ActivityComponent.PREFS_SETTING,
+      {},
+      (raw: unknown) => {
+        if (!raw || typeof raw !== 'object') return {};
+        const obj = raw as Record<string, unknown>;
+        const out: {
+          StatusFilter?: StatusFilterType;
+          IntegrationFilter?: string | null;
+          DateFilter?: DateFilterType;
+          DetailPanelWidth?: number;
+          ActiveDetailTab?: 'entities' | 'watermarks';
+        } = {};
+        if (typeof obj['StatusFilter'] === 'string' && this.StatusOptions.includes(obj['StatusFilter'] as StatusFilterType)) {
+          out.StatusFilter = obj['StatusFilter'] as StatusFilterType;
+        }
+        if (typeof obj['IntegrationFilter'] === 'string' || obj['IntegrationFilter'] === null) {
+          out.IntegrationFilter = (obj['IntegrationFilter'] as string | null) ?? null;
+        }
+        if (obj['DateFilter'] === 'today' || obj['DateFilter'] === '7d' || obj['DateFilter'] === '30d' || obj['DateFilter'] === 'all') {
+          out.DateFilter = obj['DateFilter'];
+        }
+        if (typeof obj['DetailPanelWidth'] === 'number' && Number.isFinite(obj['DetailPanelWidth'])) {
+          out.DetailPanelWidth = Math.min(640, Math.max(280, Math.round(obj['DetailPanelWidth'])));
+        }
+        if (obj['ActiveDetailTab'] === 'entities' || obj['ActiveDetailTab'] === 'watermarks') {
+          out.ActiveDetailTab = obj['ActiveDetailTab'];
+        }
+        return out;
+      },
+    );
+    if (prefs.StatusFilter) this.StatusFilter = prefs.StatusFilter;
+    if (prefs.IntegrationFilter !== undefined) this.IntegrationFilter = prefs.IntegrationFilter;
+    if (prefs.DateFilter) this.DateFilter = prefs.DateFilter;
+    if (prefs.DetailPanelWidth) this.DetailPanelWidth = prefs.DetailPanelWidth;
+    if (prefs.ActiveDetailTab) this.ActiveDetailTab = prefs.ActiveDetailTab;
+  }
+
+  private savePreferences(): void {
+    WriteUserJsonSettingDebounced(ActivityComponent.PREFS_SETTING, {
+      StatusFilter: this.StatusFilter,
+      IntegrationFilter: this.IntegrationFilter,
+      DateFilter: this.DateFilter,
+      DetailPanelWidth: this.DetailPanelWidth,
+      ActiveDetailTab: this.ActiveDetailTab,
+    });
+  }
+
+  private applyQueryParams(params: Record<string, string>): void {
+    if ('status' in params && this.StatusOptions.includes(params['status'] as StatusFilterType)) {
+      this.StatusFilter = params['status'] as StatusFilterType;
+    }
+    if ('integration' in params) {
+      this.IntegrationFilter = params['integration'] || null;
+    }
+    if (params['dateRange'] === 'today' || params['dateRange'] === '7d' || params['dateRange'] === '30d' || params['dateRange'] === 'all') {
+      this.DateFilter = params['dateRange'];
+    }
+    if ('q' in params) {
+      this.SearchQuery = params['q'] ?? '';
+    }
+    if ('run' in params) {
+      this.pendingRunParam = params['run'] || null;
+    }
+    if (params['detailTab'] === 'entities' || params['detailTab'] === 'watermarks') {
+      this.ActiveDetailTab = params['detailTab'];
+    }
+  }
+
+  private syncQueryParams(): void {
+    this.UpdateQueryParams({
+      status: this.StatusFilter === 'All' ? null : this.StatusFilter,
+      integration: this.IntegrationFilter,
+      dateRange: this.DateFilter === '7d' ? null : this.DateFilter,
+      q: this.SearchQuery.trim() ? this.SearchQuery : null,
+      run: this.SelectedRunID,
+      detailTab: this.ActiveDetailTab === 'entities' ? null : this.ActiveDetailTab,
+    });
   }
 
   private findRunByID(runID: string | null): IntegrationRunRow | null {

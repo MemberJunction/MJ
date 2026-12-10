@@ -1,7 +1,7 @@
 import { Component, OnInit, OnDestroy, ChangeDetectorRef, ChangeDetectionStrategy } from '@angular/core';
 import { ResourceData, MJAuditLogEntity } from '@memberjunction/core-entities';
 import { RegisterClass } from '@memberjunction/global';
-import { BaseResourceComponent } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { RunView } from '@memberjunction/core';
 import { FilterFieldConfig, ViewToggleOption } from '@memberjunction/ng-ui-components';
 // The Credential Access AuditLogType ID from metadata
@@ -37,6 +37,8 @@ interface TimelineGroup {
     changeDetection: ChangeDetectionStrategy.OnPush
 })
 export class CredentialsAuditResourceComponent extends BaseResourceComponent implements OnInit, OnDestroy {
+    private static readonly PREFS_SETTING = 'mj.credentials.audit.prefs.v1';
+
     public isLoading = true;
     public AuditLogs: AuditLogWithDetails[] = [];
 
@@ -250,12 +252,25 @@ export class CredentialsAuditResourceComponent extends BaseResourceComponent imp
 
     ngOnInit(): void {
         super.ngOnInit();
+        this.loadPreferences();
+        this.applyQueryParams(this.GetQueryParams());
         this.loadData();
     }
 
     ngOnDestroy(): void {
+        void FlushPendingUserJsonSetting(CredentialsAuditResourceComponent.PREFS_SETTING);
         super.ngOnDestroy();
         // Cleanup if needed
+    }
+
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        const prevRange = this.DateRange;
+        this.applyQueryParams(params);
+        if (this.DateRange !== prevRange) {
+            this.loadData();
+        } else {
+            this.ApplyFilters();
+        }
     }
 
     async GetResourceDisplayName(data: ResourceData): Promise<string> {
@@ -389,6 +404,8 @@ export class CredentialsAuditResourceComponent extends BaseResourceComponent imp
 
     public SetViewMode(mode: 'table' | 'timeline'): void {
         this.ViewMode = mode;
+        this.savePreferences();
+        this.syncQueryParams();
         this.cdr.markForCheck();
     }
 
@@ -414,6 +431,8 @@ export class CredentialsAuditResourceComponent extends BaseResourceComponent imp
     }
 
     public ApplyFilters(): void {
+        this.savePreferences();
+        this.syncQueryParams();
         let filtered = [...this.AuditLogs];
 
         if (this.SelectedStatus) {
@@ -719,5 +738,69 @@ export class CredentialsAuditResourceComponent extends BaseResourceComponent imp
     /** @deprecated Use {@link ExportToCSV}. */
     public exportToCSV(): void {
       return this.ExportToCSV();
+    }
+
+    private loadPreferences(): void {
+        const prefs = ReadUserJsonSetting<{
+            SelectedStatus?: string;
+            SelectedOperation?: string;
+            DateRange?: string;
+            ViewMode?: 'table' | 'timeline';
+        }>(
+            CredentialsAuditResourceComponent.PREFS_SETTING,
+            {},
+            (raw: unknown) => {
+                if (!raw || typeof raw !== 'object') return {};
+                const obj = raw as Record<string, unknown>;
+                const out: {
+                    SelectedStatus?: string;
+                    SelectedOperation?: string;
+                    DateRange?: string;
+                    ViewMode?: 'table' | 'timeline';
+                } = {};
+                if (typeof obj['SelectedStatus'] === 'string') out.SelectedStatus = obj['SelectedStatus'];
+                if (typeof obj['SelectedOperation'] === 'string') out.SelectedOperation = obj['SelectedOperation'];
+                if (obj['DateRange'] === '1' || obj['DateRange'] === '7' || obj['DateRange'] === '30' || obj['DateRange'] === '90') {
+                    out.DateRange = obj['DateRange'];
+                }
+                if (obj['ViewMode'] === 'table' || obj['ViewMode'] === 'timeline') out.ViewMode = obj['ViewMode'];
+                return out;
+            },
+        );
+        if (prefs.SelectedStatus !== undefined) this.SelectedStatus = prefs.SelectedStatus;
+        if (prefs.SelectedOperation !== undefined) this.SelectedOperation = prefs.SelectedOperation;
+        if (prefs.DateRange) this.DateRange = prefs.DateRange;
+        if (prefs.ViewMode) this.ViewMode = prefs.ViewMode;
+    }
+
+    private savePreferences(): void {
+        WriteUserJsonSettingDebounced(CredentialsAuditResourceComponent.PREFS_SETTING, {
+            SelectedStatus: this.SelectedStatus,
+            SelectedOperation: this.SelectedOperation,
+            DateRange: this.DateRange,
+            ViewMode: this.ViewMode,
+        });
+    }
+
+    private applyQueryParams(params: Record<string, string>): void {
+        if ('q' in params) this.SearchText = params['q'] ?? '';
+        if ('status' in params) this.SelectedStatus = params['status'] ?? '';
+        if ('op' in params) this.SelectedOperation = params['op'] ?? '';
+        if (params['days'] === '1' || params['days'] === '7' || params['days'] === '30' || params['days'] === '90') {
+            this.DateRange = params['days'];
+        }
+        if (params['view'] === 'table' || params['view'] === 'timeline') {
+            this.ViewMode = params['view'];
+        }
+    }
+
+    private syncQueryParams(): void {
+        this.UpdateQueryParams({
+            q: this.SearchText.trim() ? this.SearchText : null,
+            status: this.SelectedStatus || null,
+            op: this.SelectedOperation || null,
+            days: this.DateRange === '7' ? null : this.DateRange,
+            view: this.ViewMode === 'timeline' ? null : this.ViewMode,
+        });
     }
 }

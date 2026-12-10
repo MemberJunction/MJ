@@ -178,47 +178,80 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
 
   private async initialize(): Promise<void> {
     const config = this.Data?.Configuration as { MeetingID?: string } | undefined;
-    const initialMeetingId = config?.MeetingID || this.Data?.ResourceRecordID;
+    const qp = typeof this.GetQueryParams === 'function' ? this.GetQueryParams() : {};
+    const initialMeetingId = config?.MeetingID || this.Data?.ResourceRecordID || qp['meetingId'];
     if (initialMeetingId) {
-      try {
-        const client = new GraphQLMeetingClient(this.ProviderToUse || GraphQLDataProvider.Instance);
-        const meeting = await client.GetMeeting(initialMeetingId);
-        if (meeting) {
-          this.ActiveMeeting = meeting;
-          this.Phase = 'lobby';
-        }
-      } catch (err) {
-        console.warn('MeetingsResource: unable to resolve initial meeting deep-link', err);
-      }
+      await this.loadMeetingById(initialMeetingId);
+    } else if (qp['phase'] === 'schedule') {
+      this.Phase = 'schedule';
     }
     this.NotifyLoadComplete();
+  }
+
+  protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+    const meetingId = params['meetingId']?.trim();
+    if (meetingId) {
+      if (!UUIDsEqual(this.ActiveMeeting?.ID ?? '', meetingId)) {
+        void this.loadMeetingById(meetingId);
+      }
+      return;
+    }
+    if (params['phase'] === 'schedule') {
+      this.EditingMeeting = null;
+      this.Phase = 'schedule';
+      this.cdr.markForCheck();
+    } else if ('phase' in params || 'meetingId' in params) {
+      this.ActiveMeeting = null;
+      this.EditingMeeting = null;
+      this.Phase = 'list';
+      this.cdr.markForCheck();
+    }
+  }
+
+  private async loadMeetingById(meetingId: string): Promise<void> {
+    try {
+      const client = new GraphQLMeetingClient(this.ProviderToUse || GraphQLDataProvider.Instance);
+      const meeting = await client.GetMeeting(meetingId);
+      if (meeting) {
+        this.ActiveMeeting = meeting;
+        this.Phase = 'lobby';
+        this.cdr.markForCheck();
+      }
+    } catch (err) {
+      console.warn('MeetingsResource: unable to resolve meeting deep-link', err);
+    }
   }
 
   public OnScheduleRequested(): void {
     this.EditingMeeting = null;
     this.Phase = 'schedule';
+    this.UpdateQueryParams?.({ phase: 'schedule', meetingId: null });
   }
 
   public OnEditMeetingRequested(meeting: MeetingInfo): void {
     this.EditingMeeting = meeting;
     this.Phase = 'schedule';
+    this.UpdateQueryParams?.({ phase: 'schedule', meetingId: meeting.ID });
   }
 
   public OnMeetingSaved(meeting: MeetingInfo): void {
     this.ActiveMeeting = meeting;
     this.EditingMeeting = null;
     this.Phase = 'lobby';
+    this.UpdateQueryParams?.({ meetingId: meeting.ID, phase: null });
   }
 
   public OnScheduleCancelled(): void {
     this.EditingMeeting = null;
     this.Phase = 'list';
+    this.UpdateQueryParams?.({ phase: null, meetingId: null });
   }
 
   public OnJoinMeetingFromList(meeting: MeetingInfo): void {
     this.EndError = null;
     this.ActiveMeeting = meeting;
     this.Phase = 'lobby';
+    this.UpdateQueryParams?.({ meetingId: meeting.ID, phase: null });
   }
 
   public async OnJoinConfirmed(prefs: { startWithAudio: boolean; startWithVideo: boolean }): Promise<void> {
@@ -269,6 +302,7 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
     this.StartError = null;
     this.ActiveMeeting = null;
     this.Phase = 'list';
+    this.UpdateQueryParams?.({ meetingId: null, phase: null });
   }
 
   /**
@@ -286,6 +320,7 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
     this.LiveRoomName = '';
     this.ActiveMeeting = null;
     this.Phase = 'list';
+    this.UpdateQueryParams?.({ meetingId: null, phase: null });
   }
 
   async GetResourceDisplayName(_data: ResourceData): Promise<string> {

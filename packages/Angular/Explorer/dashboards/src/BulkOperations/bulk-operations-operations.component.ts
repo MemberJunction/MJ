@@ -1,6 +1,6 @@
 import { AfterViewInit, Component, OnDestroy, OnInit, ViewChild, inject } from '@angular/core';
 import { RegisterClass } from '@memberjunction/global';
-import { BaseResourceComponent, NavigationService } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, FlushPendingUserJsonSetting, NavigationService, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { ResourceData } from '@memberjunction/core-entities';
 import { RecordProcessStudioComponent } from '@memberjunction/ng-record-process-studio';
 import { AgentToolResult, ValidateStringParam } from '../shared/agent-tool-validation';
@@ -34,18 +34,62 @@ import { BuildStudioAgentContext, ResolveRowByIDOrName } from './bulk-operations
 @Component({
     standalone: false,
     selector: 'mj-bulk-operations-operations',
-    template: `<div class="bo-host"><mj-record-process-studio #studio [Provider]="ProviderToUse"></mj-record-process-studio></div>`,
+    template: `<div class="bo-host"><mj-record-process-studio #studio [Provider]="ProviderToUse" [SelectedProcessID]="SelectedProcessID" (SearchChange)="OnSearchChanged($event)" (EditingIDChange)="OnEditingIDChanged($event)"></mj-record-process-studio></div>`,
     styles: [`.bo-host{padding:20px;height:100%;overflow:auto;box-sizing:border-box}`],
 })
 export class BulkOperationsOperationsComponent extends BaseResourceComponent implements OnInit, AfterViewInit, OnDestroy {
+    private static readonly PREFS_SETTING = 'mj.bulkOperations.ops.prefs.v1';
+
     /** Reference to the hosted generic studio — the source of truth for context + the target of every tool. */
     @ViewChild('studio') private studio?: RecordProcessStudioComponent;
 
     protected override navigationService = inject(NavigationService);
+    public SelectedProcessID: string | null = null;
+    private savedSearch = '';
 
     override async ngOnInit(): Promise<void> {
         super.ngOnInit();
+        const prefs = ReadUserJsonSetting<{ Search?: string }>(
+            BulkOperationsOperationsComponent.PREFS_SETTING,
+            {},
+            (raw: unknown) => {
+                if (!raw || typeof raw !== 'object') return {};
+                const q = (raw as Record<string, unknown>)['Search'];
+                return typeof q === 'string' ? { Search: q } : {};
+            },
+        );
+        this.savedSearch = prefs.Search ?? '';
+        const params = this.GetQueryParams();
+        if (params['process']) {
+            this.SelectedProcessID = params['process'];
+        }
+        if ('q' in params) {
+            this.savedSearch = params['q'] ?? '';
+        }
         this.NotifyLoadComplete();
+    }
+
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        const nextProcess = params['process'] || null;
+        if (nextProcess !== this.SelectedProcessID) {
+            this.SelectedProcessID = nextProcess;
+            this.studio?.OpenById(nextProcess);
+        }
+        if ('q' in params) {
+            this.studio?.ApplySearch(params['q'] ?? '');
+        }
+    }
+
+    public OnSearchChanged(query: string): void {
+        WriteUserJsonSettingDebounced(BulkOperationsOperationsComponent.PREFS_SETTING, { Search: query });
+        this.UpdateQueryParams({ q: query.trim() ? query : null });
+        this.publishAgentContext();
+    }
+
+    public OnEditingIDChanged(processId: string | null): void {
+        this.SelectedProcessID = processId;
+        this.UpdateQueryParams({ process: processId });
+        this.publishAgentContext();
     }
 
     /**
@@ -56,11 +100,15 @@ export class BulkOperationsOperationsComponent extends BaseResourceComponent imp
      * publish one tick so an in-flight `ngOnInit` reload that has already resolved is reflected.
      */
     ngAfterViewInit(): void {
+        if (this.savedSearch && this.studio && !this.studio.Search) {
+            this.studio.ApplySearch(this.savedSearch);
+        }
         this.registerAgentTools();
         queueMicrotask(() => this.publishAgentContext());
     }
 
     override ngOnDestroy(): void {
+        void FlushPendingUserJsonSetting(BulkOperationsOperationsComponent.PREFS_SETTING);
         super.ngOnDestroy();
     }
 

@@ -1,6 +1,6 @@
 import { AfterViewInit, ChangeDetectorRef, Component, OnDestroy, OnInit, inject } from '@angular/core';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
-import { BaseResourceComponent } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { RunView } from '@memberjunction/core';
 import { MJConversationDetailEntity, ResourceData } from '@memberjunction/core-entities';
 import { MediaTranscriptCue } from '@memberjunction/ng-media-player';
@@ -61,6 +61,13 @@ interface RecordedSession {
   styleUrls: ['./realtime-recordings-dashboard.component.css']
 })
 export class RealtimeRecordingsDashboardComponent extends BaseResourceComponent implements OnInit, OnDestroy, AfterViewInit {
+  private static readonly PREFS_SETTING = 'mj.realtimeRecordings.prefs.v1';
+  private static readonly DEFAULT_LIST_WIDTH_PX = 360;
+
+  /** Resizable master list width in pixels (persisted via UserInfoEngine). */
+  public ListWidth = RealtimeRecordingsDashboardComponent.DEFAULT_LIST_WIDTH_PX;
+  private pendingSessionParam: string | null = null;
+
   /** All recorded sessions (master list), newest first. */
   public Sessions: RecordedSession[] = [];
   /** Active client-side text filter applied to the list (empty when none). */
@@ -97,6 +104,8 @@ export class RealtimeRecordingsDashboardComponent extends BaseResourceComponent 
 
   override async ngOnInit(): Promise<void> {
     super.ngOnInit();
+    this.loadPreferences();
+    this.applyQueryParams(this.GetQueryParams());
     await this.LoadData();
     this.NotifyLoadComplete();
   }
@@ -112,7 +121,28 @@ export class RealtimeRecordingsDashboardComponent extends BaseResourceComponent 
   }
 
   override ngOnDestroy(): void {
+    void FlushPendingUserJsonSetting(RealtimeRecordingsDashboardComponent.PREFS_SETTING);
     super.ngOnDestroy();
+  }
+
+  protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+    this.applyQueryParams(params);
+    if (this.pendingSessionParam && this.Sessions.length > 0) {
+      const target = this.Sessions.find((s) => UUIDsEqual(s.ID, this.pendingSessionParam!));
+      if (target) {
+        void this.SelectSession(target);
+      }
+    } else if ('session' in params && !params['session'] && this.SelectedSession) {
+      this.DeselectSession();
+    }
+    this.publishAgentContext();
+    this.cdr.detectChanges();
+  }
+
+  public OnListResizeEnd(width: number): void {
+    this.ListWidth = Math.min(560, Math.max(260, Math.round(width)));
+    this.savePreferences();
+    this.cdr.markForCheck();
   }
 
   /** Loads the master list of recorded sessions. */
@@ -137,6 +167,12 @@ export class RealtimeRecordingsDashboardComponent extends BaseResourceComponent 
       }
 
       this.Sessions = (result.Results ?? []).map(row => this.toRecordedSession(row));
+      if (this.pendingSessionParam && !this.SelectedSession) {
+        const match = this.Sessions.find((s) => UUIDsEqual(s.ID, this.pendingSessionParam!));
+        if (match) {
+          void this.SelectSession(match);
+        }
+      }
     } catch (err) {
       this.ErrorMessage = err instanceof Error ? err.message : String(err);
       this.Sessions = [];
@@ -153,6 +189,9 @@ export class RealtimeRecordingsDashboardComponent extends BaseResourceComponent 
       return;
     }
     this.SelectedSession = session;
+    this.pendingSessionParam = session.ID;
+    this.savePreferences();
+    this.syncQueryParams();
     this.SelectedTurns = [];
     this.SelectedCues = [];
     this.DetailErrorMessage = null;
@@ -249,6 +288,9 @@ export class RealtimeRecordingsDashboardComponent extends BaseResourceComponent 
       return;
     }
     this.SelectedSession = null;
+    this.pendingSessionParam = null;
+    this.savePreferences();
+    this.syncQueryParams();
     this.SelectedTurns = [];
     this.SelectedCues = [];
     this.DetailErrorMessage = null;
@@ -398,6 +440,8 @@ export class RealtimeRecordingsDashboardComponent extends BaseResourceComponent 
       return validation.result;
     }
     this.SearchQuery = validation.value;
+    this.savePreferences();
+    this.syncQueryParams();
     this.publishAgentContext();
     this.cdr.detectChanges();
     const matches = this.VisibleSessions;
@@ -434,6 +478,8 @@ export class RealtimeRecordingsDashboardComponent extends BaseResourceComponent 
     }
     this.SortField = rawField;
     this.SortDirection = direction;
+    this.savePreferences();
+    this.syncQueryParams();
     this.publishAgentContext();
     this.cdr.detectChanges();
     return { Success: true, Data: { SortField: this.SortField, SortDirection: this.SortDirection } };
@@ -547,6 +593,74 @@ export class RealtimeRecordingsDashboardComponent extends BaseResourceComponent 
       return `${hours}:${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
     }
     return `${minutes}:${seconds.toString().padStart(2, '0')}`;
+  }
+
+  /** Loads saved layout/filter preferences from UserInfoEngine. */
+  private loadPreferences(): void {
+    const prefs = ReadUserJsonSetting<{
+      ListWidth?: number;
+      SortField?: SessionSortField;
+      SortDirection?: SessionSortDirection;
+    }>(
+      RealtimeRecordingsDashboardComponent.PREFS_SETTING,
+      {},
+      (raw: unknown) => {
+        if (!raw || typeof raw !== 'object') return {};
+        const obj = raw as Record<string, unknown>;
+        const out: {
+          ListWidth?: number;
+          SortField?: SessionSortField;
+          SortDirection?: SessionSortDirection;
+        } = {};
+        if (typeof obj['ListWidth'] === 'number' && Number.isFinite(obj['ListWidth'])) {
+          out.ListWidth = Math.min(560, Math.max(260, Math.round(obj['ListWidth'])));
+        }
+        if (IsValidSessionSortField(obj['SortField'])) {
+          out.SortField = obj['SortField'];
+        }
+        if (IsValidSessionSortDirection(obj['SortDirection'])) {
+          out.SortDirection = obj['SortDirection'];
+        }
+        return out;
+      },
+    );
+    if (prefs.ListWidth) this.ListWidth = prefs.ListWidth;
+    if (prefs.SortField) this.SortField = prefs.SortField;
+    if (prefs.SortDirection) this.SortDirection = prefs.SortDirection;
+  }
+
+  private savePreferences(): void {
+    WriteUserJsonSettingDebounced(RealtimeRecordingsDashboardComponent.PREFS_SETTING, {
+      ListWidth: this.ListWidth,
+      SortField: this.SortField,
+      SortDirection: this.SortDirection,
+    });
+  }
+
+  private applyQueryParams(params: Record<string, string>): void {
+    if (params['session']) {
+      this.pendingSessionParam = params['session'];
+    } else if ('session' in params) {
+      this.pendingSessionParam = null;
+    }
+    if ('q' in params) {
+      this.SearchQuery = params['q'] ?? '';
+    }
+    if (IsValidSessionSortField(params['sort'])) {
+      this.SortField = params['sort'];
+    }
+    if (IsValidSessionSortDirection(params['dir'])) {
+      this.SortDirection = params['dir'];
+    }
+  }
+
+  private syncQueryParams(): void {
+    this.UpdateQueryParams({
+      session: this.SelectedSession?.ID ?? null,
+      q: this.SearchQuery.trim() ? this.SearchQuery : null,
+      sort: this.SortField === 'date' ? null : this.SortField,
+      dir: this.SortDirection === 'desc' ? null : this.SortDirection,
+    });
   }
 
   /** Coerces a `simple` row's date-ish value (string | Date | null) to a Date or null. */

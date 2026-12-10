@@ -96,7 +96,26 @@ export class VersionHistoryDiffResourceComponent extends BaseResourceComponent i
     ngOnInit(): void {
         super.ngOnInit();
         this.loadUserPreferences();
+        this.applyQueryParams(this.GetQueryParams());
         this.LoadLabels();
+    }
+
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        this.applyQueryParams(params);
+        this.cdr.markForCheck();
+    }
+
+    private applyQueryParams(params: Record<string, string>): void {
+        const mode = params['mode'];
+        if (mode === 'label-to-label' || mode === 'label-to-current') {
+            this.DiffMode = mode;
+        }
+        if (params['from']) {
+            this.FromLabelId = params['from'];
+        }
+        if (params['to']) {
+            this.ToLabelId = params['to'];
+        }
     }
 
     ngOnDestroy(): void {
@@ -143,6 +162,7 @@ export class VersionHistoryDiffResourceComponent extends BaseResourceComponent i
         this.DiffMode = mode;
         this.HasDiffResult = false;
         this.EntityGroups = [];
+        this.UpdateQueryParams({ mode: mode !== 'label-to-current' ? mode : null });
         this.cdr.markForCheck();
         this.persistPreferences();
     }

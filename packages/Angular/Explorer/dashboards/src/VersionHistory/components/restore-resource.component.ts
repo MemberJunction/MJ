@@ -57,7 +57,19 @@ export class VersionHistoryRestoreResourceComponent extends BaseResourceComponen
     ngOnInit(): void {
         super.ngOnInit();
         this.loadUserPreferences();
+        this.applyQueryParams(this.GetQueryParams());
         this.LoadData();
+    }
+
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        this.applyQueryParams(params);
+        this.ApplyFilters();
+    }
+
+    private applyQueryParams(params: Record<string, string>): void {
+        if (typeof params['status'] === 'string') {
+            this.StatusFilter = params['status'];
+        }
     }
 
     ngOnDestroy(): void {
@@ -274,6 +286,7 @@ export class VersionHistoryRestoreResourceComponent extends BaseResourceComponen
 
     public OnStatusFilterChange(status: string): void {
         this.StatusFilter = this.StatusFilter === status ? '' : status;
+        this.UpdateQueryParams({ status: this.StatusFilter || null });
         this.ApplyFilters();
         this.persistPreferences();
     }

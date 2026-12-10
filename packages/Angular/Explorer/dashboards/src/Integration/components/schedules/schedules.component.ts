@@ -1,7 +1,7 @@
 import { ChangeDetectorRef, Component, OnInit, OnDestroy, AfterViewInit, inject } from '@angular/core';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { CompositeKey, Metadata, RunView } from '@memberjunction/core';
-import { BaseResourceComponent } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { ResourceData, MJCompanyIntegrationEntity, MJScheduledJobEntity } from '@memberjunction/core-entities';
 import { IntegrationDataService, ResolveIntegrationIcon } from '../../services/integration-data.service';
 import {
@@ -71,6 +71,9 @@ interface CronPreset {
   styleUrls: ['./schedules.component.css']
 })
 export class SchedulesComponent extends BaseResourceComponent implements OnInit, OnDestroy, AfterViewInit {
+  private static readonly PREFS_SETTING = 'mj.integrations.schedules.prefs.v1';
+
+  public FilterIntegrationId: string | null = null;
 
   // ---------------------------------------------------------------------------
   // Public state
@@ -124,6 +127,17 @@ export class SchedulesComponent extends BaseResourceComponent implements OnInit,
 
   async ngOnInit(): Promise<void> {
     super.ngOnInit();
+    const prefs = ReadUserJsonSetting<{ FilterIntegrationId?: string | null }>(
+      SchedulesComponent.PREFS_SETTING,
+      {},
+      (raw: unknown) => {
+        if (!raw || typeof raw !== 'object') return {};
+        const v = (raw as Record<string, unknown>)['FilterIntegrationId'];
+        return typeof v === 'string' && v.length > 0 ? { FilterIntegrationId: v } : {};
+      },
+    );
+    const params = this.GetQueryParams();
+    this.FilterIntegrationId = params['integration'] || prefs.FilterIntegrationId || null;
     this.dataService.Provider = this.ProviderToUse;
     this.buildTimelineHours();
     await this.LoadData();
@@ -133,10 +147,20 @@ export class SchedulesComponent extends BaseResourceComponent implements OnInit,
   }
 
   ngOnDestroy(): void {
+    void FlushPendingUserJsonSetting(SchedulesComponent.PREFS_SETTING);
     super.ngOnDestroy();
     if (this.refreshTimer) {
       clearInterval(this.refreshTimer);
       this.refreshTimer = null;
+    }
+  }
+
+  protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+    const nextIntegration = params['integration'] || null;
+    if (nextIntegration !== this.FilterIntegrationId) {
+      this.FilterIntegrationId = nextIntegration;
+      WriteUserJsonSettingDebounced(SchedulesComponent.PREFS_SETTING, { FilterIntegrationId: nextIntegration });
+      this.cdr.markForCheck();
     }
   }
 

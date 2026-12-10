@@ -5,7 +5,9 @@ import {
   ChangeDetectorRef,
   ChangeDetectionStrategy,
   ViewContainerRef,
-  Input
+  Input,
+  Output,
+  EventEmitter
 } from '@angular/core';
 import { ViewToggleOption, MJLeftNavItem, MJLeftNavSection, FilterFieldConfig } from '@memberjunction/ng-ui-components';
 import { Subject, BehaviorSubject, combineLatest } from 'rxjs';
@@ -1287,6 +1289,23 @@ export class TestingExplorerComponent extends BaseAngularComponent implements On
 
   /** When true, the inner bespoke .toolbar is hidden — the parent shell owns the chrome. */
   @Input() HideToolbar = false;
+  @Input() set InitialState(value: Record<string, unknown> | null) {
+    if (!value) return;
+    if (typeof value['searchTerm'] === 'string') {
+      this._searchTerm$.next(value['searchTerm']);
+    }
+    if (value['viewMode'] === 'card' || value['viewMode'] === 'list') {
+      this._viewMode$.next(value['viewMode']);
+    }
+    if (value['displayMode'] === 'all' || value['displayMode'] === 'suites' || value['displayMode'] === 'tests') {
+      this._displayMode$.next(value['displayMode']);
+    }
+    if (value['sidebarType'] === 'all' || value['sidebarType'] === 'suite' || value['sidebarType'] === 'testType' || value['sidebarType'] === 'standalone') {
+      const id = typeof value['sidebarId'] === 'string' ? value['sidebarId'] : null;
+      this._selectedSidebar$.next({ Type: value['sidebarType'], ID: id });
+    }
+  }
+  @Output() StateChange = new EventEmitter<Record<string, unknown>>();
 
   private destroy$ = new Subject<void>();
 
@@ -2077,6 +2096,13 @@ export class TestingExplorerComponent extends BaseAngularComponent implements On
       this.ViewMode = viewMode;
       this.applyFilters();
       this.settingsPersistSubject.next();
+      this.StateChange.emit({
+        searchTerm,
+        viewMode,
+        displayMode,
+        sidebarType: selectedSidebar.Type,
+        sidebarId: selectedSidebar.ID,
+      });
       this.cdr.markForCheck();
     });
   }

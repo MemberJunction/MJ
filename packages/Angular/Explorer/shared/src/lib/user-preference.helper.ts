@@ -47,6 +47,18 @@ export function ReadUserJsonSetting<T>(
   }
 }
 
+function canPersistUserSettings(): boolean {
+  try {
+    const engine = UserInfoEngine.Instance;
+    if (engine.SetSetting !== UserInfoEngine.prototype.SetSetting) {
+      return true;
+    }
+    return Boolean(engine.ProviderToUse?.CurrentUser?.ID);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Immediately persists a JSON-encoded user preference via {@link UserInfoEngine.Instance}.
  *
@@ -55,6 +67,9 @@ export function ReadUserJsonSetting<T>(
  */
 export async function WriteUserJsonSetting<T>(key: string, value: T): Promise<boolean> {
   CancelPendingUserJsonSetting(key);
+  if (!canPersistUserSettings()) {
+    return false;
+  }
   return UserInfoEngine.Instance.SetSetting(key, JSON.stringify(value));
 }
 
@@ -69,6 +84,9 @@ export function WriteUserJsonSettingDebounced<T>(
   value: T,
   delayMs: number = DEFAULT_USER_PREF_DEBOUNCE_MS
 ): void {
+  if (!canPersistUserSettings()) {
+    return;
+  }
   const serializedValue = JSON.stringify(value);
   const existing = pendingWrites.get(key);
   if (existing) {
@@ -77,6 +95,9 @@ export function WriteUserJsonSettingDebounced<T>(
 
   const timer = setTimeout(() => {
     pendingWrites.delete(key);
+    if (!canPersistUserSettings()) {
+      return;
+    }
     void UserInfoEngine.Instance.SetSetting(key, serializedValue).catch((err: unknown) => {
       console.warn(`Failed to save user setting '${key}':`, err);
     });
@@ -100,7 +121,9 @@ export async function FlushPendingUserJsonSetting(key?: string): Promise<void> {
     }
     clearTimeout(entry.timer);
     pendingWrites.delete(k);
-    writes.push(UserInfoEngine.Instance.SetSetting(k, entry.serializedValue));
+    if (canPersistUserSettings()) {
+      writes.push(UserInfoEngine.Instance.SetSetting(k, entry.serializedValue));
+    }
   }
 
   await Promise.all(writes);

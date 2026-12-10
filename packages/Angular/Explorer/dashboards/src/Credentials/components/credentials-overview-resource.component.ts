@@ -2,7 +2,7 @@ import { Component, OnInit, OnDestroy, ChangeDetectorRef, ChangeDetectionStrateg
 import { Subject } from 'rxjs';
 import { ResourceData, MJCredentialEntity, MJCredentialTypeEntity, MJCredentialCategoryEntity, MJAuditLogEntity } from '@memberjunction/core-entities';
 import { RegisterClass , UUIDsEqual } from '@memberjunction/global';
-import { BaseResourceComponent, NavigationService } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, FlushPendingUserJsonSetting, NavigationService, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { RunView, Metadata, CompositeKey } from '@memberjunction/core';
 interface CategoryStat {
     category: string;
@@ -48,6 +48,8 @@ interface UsageTrendPoint {
     changeDetection: ChangeDetectionStrategy.OnPush
 })
 export class CredentialsOverviewResourceComponent extends BaseResourceComponent implements OnInit, OnDestroy {
+    private static readonly PREFS_SETTING = 'mj.credentials.overview.prefs.v1';
+
     public isLoading = true;
 
     // Summary stats
@@ -184,13 +186,36 @@ export class CredentialsOverviewResourceComponent extends BaseResourceComponent 
 
     ngOnInit(): void {
         super.ngOnInit();
+        const prefs = ReadUserJsonSetting<{ CategoryFilter?: string }>(
+            CredentialsOverviewResourceComponent.PREFS_SETTING,
+            {},
+            (raw: unknown) => (raw && typeof raw === 'object' && typeof (raw as Record<string, unknown>)['CategoryFilter'] === 'string')
+                ? { CategoryFilter: String((raw as Record<string, unknown>)['CategoryFilter']) }
+                : {},
+        );
+        const qp = this.GetQueryParams();
+        if (qp['category'] || prefs.CategoryFilter) {
+            WriteUserJsonSettingDebounced(CredentialsOverviewResourceComponent.PREFS_SETTING, {
+                CategoryFilter: qp['category'] || prefs.CategoryFilter,
+            });
+        }
         this.loadData();
     }
 
     ngOnDestroy(): void {
+        void FlushPendingUserJsonSetting(CredentialsOverviewResourceComponent.PREFS_SETTING);
         super.ngOnDestroy();
         this.destroy$.next();
         this.destroy$.complete();
+    }
+
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        if ('category' in params) {
+            WriteUserJsonSettingDebounced(CredentialsOverviewResourceComponent.PREFS_SETTING, {
+                CategoryFilter: params['category'] || '',
+            });
+            this.cdr.markForCheck();
+        }
     }
 
     async GetResourceDisplayName(data: ResourceData): Promise<string> {

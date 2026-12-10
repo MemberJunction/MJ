@@ -2,6 +2,7 @@ import {
   ChangeDetectionStrategy,
   ChangeDetectorRef,
   Component,
+  OnDestroy,
   OnInit,
   inject,
 } from '@angular/core';
@@ -14,7 +15,7 @@ import {
 } from '@memberjunction/core-entities';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { FormatVideoTime, FormatVideoTimeRange } from '@memberjunction/ng-artifacts';
-import { BaseResourceComponent } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { FilterFieldConfig } from '@memberjunction/ng-ui-components';
 import { ArchetypeEditorMode } from '../components/vs-archetype-editor.component';
 import {
@@ -94,8 +95,10 @@ export interface ArchetypeCategoryChipItem {
 })
 export class VideoStudioArchetypesResourceComponent
   extends BaseResourceComponent
-  implements OnInit
+  implements OnInit, OnDestroy
 {
+  private static readonly PREFS_SETTING = 'mj.videoStudio.archetypes.prefs.v1';
+
   public IsLoading = false;
   public LoadError: string | null = null;
 
@@ -168,8 +171,20 @@ export class VideoStudioArchetypesResourceComponent
 
   async ngOnInit(): Promise<void> {
     super.ngOnInit();
+    this.loadPreferences();
+    this.applyQueryParams(this.GetQueryParams());
     await this.LoadArchetypes(false);
     this.NotifyLoadComplete();
+  }
+
+  override ngOnDestroy(): void {
+    void FlushPendingUserJsonSetting(VideoStudioArchetypesResourceComponent.PREFS_SETTING);
+    super.ngOnDestroy();
+  }
+
+  protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+    this.applyQueryParams(params);
+    this.applyFiltersAndSync(false);
   }
 
   public async GetResourceDisplayName(_data: ResourceData): Promise<string> {
@@ -242,7 +257,7 @@ export class VideoStudioArchetypesResourceComponent
       await engine.Config(forceRefresh, undefined, this.ProviderToUse);
       const archetypes = engine.Archetypes;
       this.AllArchetypes = archetypes.map((arch) => this.mapArchetypeToCard(arch));
-      this.applyFiltersAndSync();
+      this.applyFiltersAndSync(false);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       LogError(msg);
@@ -473,15 +488,73 @@ export class VideoStudioArchetypesResourceComponent
     };
   }
 
-  private applyFiltersAndSync(): void {
+  private applyFiltersAndSync(syncUrl = true): void {
     this.rebuildCategoryChips();
     this.FilteredArchetypes = FilterArchetypeCards(
       this.AllArchetypes,
       this.currentFilterState(),
     );
     this.CategoryGroups = GroupArchetypesByCategory(this.FilteredArchetypes);
+    if (syncUrl) {
+      WriteUserJsonSettingDebounced(VideoStudioArchetypesResourceComponent.PREFS_SETTING, {
+        Category: this.CategoryFilter,
+        Scope: this.ScopeFilter,
+      });
+      if (this.getTabId()) {
+        this.UpdateQueryParams({
+          q: this.SearchText.trim() ? this.SearchText : null,
+          category: this.CategoryFilter === 'all' ? null : this.CategoryFilter,
+          scope: this.ScopeFilter === 'all' ? null : this.ScopeFilter,
+        });
+      }
+    }
     this.syncAgentContext();
     this.cdr.markForCheck();
+  }
+
+  private loadPreferences(): void {
+    const prefs = ReadUserJsonSetting<{ Category?: ArchetypeCategoryFilter; Scope?: ArchetypeScopeFilter }>(
+      VideoStudioArchetypesResourceComponent.PREFS_SETTING,
+      {},
+      (raw: unknown) => {
+        if (!raw || typeof raw !== 'object') return {};
+        const obj = raw as Record<string, unknown>;
+        const out: { Category?: ArchetypeCategoryFilter; Scope?: ArchetypeScopeFilter } = {};
+        if (typeof obj['Category'] === 'string' && (obj['Category'] === 'all' || (ARCHETYPE_CATEGORIES as readonly string[]).includes(obj['Category']))) {
+          out.Category = obj['Category'] as ArchetypeCategoryFilter;
+        }
+        if (obj['Scope'] === 'all' || obj['Scope'] === 'shipped' || obj['Scope'] === 'company') {
+          out.Scope = obj['Scope'];
+        }
+        return out;
+      },
+    );
+    if (prefs.Category) {
+      this.CategoryFilter = prefs.Category;
+      this.FilterValues['category'] = prefs.Category;
+    }
+    if (prefs.Scope) {
+      this.ScopeFilter = prefs.Scope;
+      this.FilterValues['scope'] = prefs.Scope;
+    }
+  }
+
+  private applyQueryParams(params: Record<string, string>): void {
+    if ('q' in params) {
+      this.SearchText = params['q'] ?? '';
+    }
+    if ('category' in params) {
+      const c = params['category'];
+      this.CategoryFilter = c && (ARCHETYPE_CATEGORIES as readonly string[]).includes(c)
+        ? (c as ArchetypeCategoryFilter)
+        : 'all';
+      this.FilterValues['category'] = this.CategoryFilter;
+    }
+    if ('scope' in params) {
+      const s = params['scope'];
+      this.ScopeFilter = (s === 'shipped' || s === 'company') ? s : 'all';
+      this.FilterValues['scope'] = this.ScopeFilter;
+    }
   }
 
   private buildArchetypesContext(): Record<string, unknown> {

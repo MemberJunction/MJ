@@ -1,7 +1,7 @@
 import { Component, OnInit, OnDestroy, ChangeDetectorRef, ChangeDetectionStrategy, ViewChild } from '@angular/core';
 import { ResourceData, MJCredentialTypeEntity, MJCredentialEntity } from '@memberjunction/core-entities';
 import { RegisterClass , UUIDsEqual } from '@memberjunction/global';
-import { BaseResourceComponent, NavigationService } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, FlushPendingUserJsonSetting, NavigationService, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { RunView, Metadata } from '@memberjunction/core';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { CredentialTypeEditPanelComponent } from '@memberjunction/ng-credentials';
@@ -30,6 +30,11 @@ interface TypeWithStats extends MJCredentialTypeEntity {
     changeDetection: ChangeDetectionStrategy.OnPush
 })
 export class CredentialsTypesResourceComponent extends BaseResourceComponent implements OnInit, OnDestroy {
+    private static readonly PREFS_SETTING = 'mj.credentials.types.prefs.v1';
+
+    public ListWidth = 420;
+    private pendingTypeParam: string | null = null;
+
     public isLoading = true;
     public Types: TypeWithStats[] = [];
 
@@ -179,12 +184,32 @@ export class CredentialsTypesResourceComponent extends BaseResourceComponent imp
 
     ngOnInit(): void {
         super.ngOnInit();
+        this.loadPreferences();
+        this.applyQueryParams(this.GetQueryParams());
         this.loadData();
     }
 
     ngOnDestroy(): void {
+        void FlushPendingUserJsonSetting(CredentialsTypesResourceComponent.PREFS_SETTING);
         super.ngOnDestroy();
         // Cleanup if needed
+    }
+
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        this.applyQueryParams(params);
+        this.applyFilters();
+        if (this.pendingTypeParam) {
+            const match = this.Types.find((t) => UUIDsEqual(t.ID, this.pendingTypeParam!));
+            if (match) {
+                this.SelectType(match);
+            }
+        }
+    }
+
+    public OnListResizeEnd(width: number): void {
+        this.ListWidth = Math.min(640, Math.max(300, Math.round(width)));
+        this.savePreferences();
+        this.cdr.markForCheck();
     }
 
     async GetResourceDisplayName(data: ResourceData): Promise<string> {
@@ -523,6 +548,13 @@ export class CredentialsTypesResourceComponent extends BaseResourceComponent imp
         }
 
         this.FilteredTypes = filtered;
+        if (this.pendingTypeParam && !this.SelectedType) {
+            const match = this.Types.find((t) => UUIDsEqual(t.ID, this.pendingTypeParam!));
+            if (match) {
+                this.SelectedType = match;
+                this.parseFieldSchema(match.FieldSchema);
+            }
+        }
         this.cdr.markForCheck();
     }
 
@@ -530,6 +562,9 @@ export class CredentialsTypesResourceComponent extends BaseResourceComponent imp
 
     public SelectType(type: TypeWithStats): void {
         this.SelectedType = type;
+        this.pendingTypeParam = type.ID;
+        this.savePreferences();
+        this.syncQueryParams();
         this.parseFieldSchema(type.FieldSchema);
         this.cdr.markForCheck();
     }
@@ -541,8 +576,52 @@ export class CredentialsTypesResourceComponent extends BaseResourceComponent imp
 
     public CloseDetail(): void {
         this.SelectedType = null;
+        this.pendingTypeParam = null;
         this.SchemaProperties = [];
+        this.syncQueryParams();
         this.cdr.markForCheck();
+    }
+
+    private loadPreferences(): void {
+        const prefs = ReadUserJsonSetting<{ ListWidth?: number; SelectedCategoryFilter?: string }>(
+            CredentialsTypesResourceComponent.PREFS_SETTING,
+            {},
+            (raw: unknown) => {
+                if (!raw || typeof raw !== 'object') return {};
+                const obj = raw as Record<string, unknown>;
+                const out: { ListWidth?: number; SelectedCategoryFilter?: string } = {};
+                if (typeof obj['ListWidth'] === 'number' && Number.isFinite(obj['ListWidth'])) {
+                    out.ListWidth = Math.min(640, Math.max(300, Math.round(obj['ListWidth'])));
+                }
+                if (typeof obj['SelectedCategoryFilter'] === 'string') {
+                    out.SelectedCategoryFilter = obj['SelectedCategoryFilter'];
+                }
+                return out;
+            },
+        );
+        if (prefs.ListWidth) this.ListWidth = prefs.ListWidth;
+        if (prefs.SelectedCategoryFilter !== undefined) this.SelectedCategoryFilter = prefs.SelectedCategoryFilter;
+    }
+
+    private savePreferences(): void {
+        WriteUserJsonSettingDebounced(CredentialsTypesResourceComponent.PREFS_SETTING, {
+            ListWidth: this.ListWidth,
+            SelectedCategoryFilter: this.SelectedCategoryFilter,
+        });
+    }
+
+    private applyQueryParams(params: Record<string, string>): void {
+        if ('q' in params) this.SearchText = params['q'] ?? '';
+        if ('category' in params) this.SelectedCategoryFilter = params['category'] ?? '';
+        if ('typeId' in params) this.pendingTypeParam = params['typeId'] || null;
+    }
+
+    private syncQueryParams(): void {
+        this.UpdateQueryParams({
+            q: this.SearchText.trim() ? this.SearchText : null,
+            category: this.SelectedCategoryFilter || null,
+            typeId: this.SelectedType?.ID ?? null,
+        });
     }
 
     /** @deprecated Use {@link CloseDetail}. */

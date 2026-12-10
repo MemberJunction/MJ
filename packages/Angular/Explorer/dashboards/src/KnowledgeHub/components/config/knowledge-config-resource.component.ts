@@ -269,10 +269,40 @@ export class KnowledgeConfigResourceComponent extends BaseResourceComponent impl
     ];
 
     ngAfterViewInit(): void {
+        this.applyQueryParams(this.GetQueryParams());
         this.loadConfiguration();
         this.emitAgentContext();
         this.registerAgentTools();
         this.NotifyLoadComplete();
+    }
+
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        const section = params['section'];
+        if (section && this.Sections.some(s => UUIDsEqual(s.ID, section)) && section !== this.ActiveSection) {
+            this.SelectSection(section);
+        }
+        const scope = params['scope'];
+        if (scope && scope !== this.ActiveScopeID) {
+            this.SelectScope(scope);
+        }
+        const scopeTab = params['scopeTab'] as typeof this.ActiveScopeTab | undefined;
+        if (scopeTab && scopeTab !== this.ActiveScopeTab) {
+            this.SelectScopeTab(scopeTab);
+        }
+    }
+
+    private applyQueryParams(params: Record<string, string>): void {
+        const section = params['section'];
+        if (section && this.Sections.some(s => UUIDsEqual(s.ID, section))) {
+            this.ActiveSection = section;
+        }
+        if (params['scope']) {
+            this.ActiveScopeID = params['scope'];
+        }
+        const scopeTab = params['scopeTab'] as typeof this.ActiveScopeTab | undefined;
+        if (scopeTab && ['definition', 'providers', 'indexes', 'entities', 'storage', 'permissions'].includes(scopeTab)) {
+            this.ActiveScopeTab = scopeTab;
+        }
     }
 
     // ================================================================
@@ -526,6 +556,10 @@ export class KnowledgeConfigResourceComponent extends BaseResourceComponent impl
 
     public SelectSection(sectionId: string): void {
         this.ActiveSection = sectionId;
+        this.UpdateQueryParams({
+            section: sectionId !== 'pipeline' ? sectionId : null,
+            scope: sectionId === 'search-scopes' ? (this.ActiveScopeID ?? null) : null,
+        });
         if (sectionId === 'search-scopes' && this.SearchScopes.length === 0) {
             void this.LoadSearchScopes();
         }
@@ -838,12 +872,14 @@ export class KnowledgeConfigResourceComponent extends BaseResourceComponent impl
     public SelectScope(scopeID: string): void {
         this.ActiveScopeID = scopeID;
         this.ActiveScopeTab = 'definition';
+        this.UpdateQueryParams({ section: this.ActiveSection !== 'pipeline' ? this.ActiveSection : null, scope: scopeID || null, scopeTab: null });
         this.emitAgentContext();
         this.cdr.detectChanges();
     }
 
     public SelectScopeTab(tab: 'definition' | 'providers' | 'indexes' | 'entities' | 'storage' | 'permissions'): void {
         this.ActiveScopeTab = tab;
+        this.UpdateQueryParams({ scopeTab: tab !== 'definition' ? tab : null });
         this.emitAgentContext();
         this.cdr.detectChanges();
     }

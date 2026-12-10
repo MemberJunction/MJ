@@ -146,6 +146,7 @@ export class VersionHistoryLabelsResourceComponent extends BaseResourceComponent
     public ResetFilters(): void {
         if (this.ScopeFilter) this.OnScopeFilterChange('');
         if (this.StatusFilter) this.OnStatusFilterChange('');
+        this.syncQueryParams();
     }
 
     /** @deprecated Use {@link ResetFilters}. */
@@ -160,7 +161,39 @@ export class VersionHistoryLabelsResourceComponent extends BaseResourceComponent
     ngOnInit(): void {
         super.ngOnInit();
         this.loadUserPreferences();
+        this.applyQueryParams(this.GetQueryParams());
         this.LoadData();
+    }
+
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        this.applyQueryParams(params);
+        this.applyFilters();
+        this.cdr.markForCheck();
+    }
+
+    private applyQueryParams(params: Record<string, string>): void {
+        const view = params['view'];
+        if (view === 'card' || view === 'list') {
+            this.ViewMode = view;
+        }
+        if (typeof params['scope'] === 'string') {
+            this.ScopeFilter = params['scope'];
+        }
+        if (typeof params['status'] === 'string') {
+            this.StatusFilter = params['status'];
+        }
+        if (typeof params['q'] === 'string') {
+            this.SearchText = params['q'];
+        }
+    }
+
+    private syncQueryParams(): void {
+        this.UpdateQueryParams({
+            view: this.ViewMode !== 'card' ? this.ViewMode : null,
+            scope: this.ScopeFilter || null,
+            status: this.StatusFilter || null,
+            q: this.SearchText.trim() ? this.SearchText : null,
+        });
     }
 
     ngOnDestroy(): void {
@@ -430,6 +463,7 @@ export class VersionHistoryLabelsResourceComponent extends BaseResourceComponent
     public ToggleViewMode(): void {
         this.ViewMode = this.ViewMode === 'card' ? 'list' : 'card';
         this.persistPreferences();
+        this.syncQueryParams();
         this.cdr.markForCheck();
     }
 
@@ -437,6 +471,7 @@ export class VersionHistoryLabelsResourceComponent extends BaseResourceComponent
         if (this.ViewMode !== mode) {
             this.ViewMode = mode;
             this.persistPreferences();
+            this.syncQueryParams();
             this.cdr.markForCheck();
         }
     }

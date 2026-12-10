@@ -1,5 +1,5 @@
 import { AfterViewInit, ChangeDetectionStrategy, ChangeDetectorRef, Component, OnDestroy } from '@angular/core';
-import { BaseDashboard, SharedService } from '@memberjunction/ng-shared';
+import { BaseDashboard, FlushPendingUserJsonSetting, ReadUserJsonSetting, SharedService, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { CompositeKey } from '@memberjunction/core';
 import { ResourceData, WorkQueueSubscriptionStatsRow } from '@memberjunction/core-entities';
@@ -57,6 +57,8 @@ const AUTO_REFRESH_MS = 15_000;
 })
 @RegisterClass(BaseDashboard, 'WorkQueueDashboard')
 export class WorkQueueDashboardComponent extends BaseDashboard implements AfterViewInit, OnDestroy {
+    private static readonly PREFS_SETTING = 'mj.workQueue.prefs.v1';
+
     public IsLoading = false;
     public LoadError: string | null = null;
     public ActiveTab: WorkQueueTab = 'overview';
@@ -103,6 +105,7 @@ export class WorkQueueDashboardComponent extends BaseDashboard implements AfterV
     }
 
     public override ngOnDestroy(): void {
+        void FlushPendingUserJsonSetting(WorkQueueDashboardComponent.PREFS_SETTING);
         super.ngOnDestroy();
         this.stopAutoRefresh();
         this.stateChangeSubject.complete();
@@ -334,8 +337,23 @@ export class WorkQueueDashboardComponent extends BaseDashboard implements AfterV
     }
 
     private applyUserState(): void {
-        const state = this.Config?.userState as Partial<WorkQueueDashboardState> | undefined;
-        if (!state) return;
+        const storedPrefs = ReadUserJsonSetting<Partial<WorkQueueDashboardState>>(
+            WorkQueueDashboardComponent.PREFS_SETTING,
+            {},
+            (raw: unknown) => {
+                if (!raw || typeof raw !== 'object') return {};
+                const obj = raw as Record<string, unknown>;
+                const out: Partial<WorkQueueDashboardState> = {};
+                if (IsValidWorkQueueTab(obj['activeTab'])) out.activeTab = obj['activeTab'];
+                if (typeof obj['subscription'] === 'string' || obj['subscription'] === null) out.subscription = obj['subscription'] as string | null;
+                if (obj['condition'] === null || IsValidPartitionCondition(obj['condition'])) out.condition = obj['condition'] as WorkQueuePartitionCondition | null;
+                return out;
+            },
+        );
+        const state: Partial<WorkQueueDashboardState> = {
+            ...storedPrefs,
+            ...((this.Config?.userState as Partial<WorkQueueDashboardState> | undefined) ?? {}),
+        };
         // Deep-link params win over remembered state; only fill what the URL did not set.
         const params = this.GetQueryParams();
         if (!params['section'] && IsValidWorkQueueTab(state.activeTab)) this.ActiveTab = state.activeTab;
@@ -344,7 +362,13 @@ export class WorkQueueDashboardComponent extends BaseDashboard implements AfterV
     }
 
     private emitStateChange(): void {
-        this.stateChangeSubject.next({ activeTab: this.ActiveTab, subscription: this.SelectedSubscription, condition: this.PartitionCondition });
+        const state: WorkQueueDashboardState = {
+            activeTab: this.ActiveTab,
+            subscription: this.SelectedSubscription,
+            condition: this.PartitionCondition,
+        };
+        WriteUserJsonSettingDebounced(WorkQueueDashboardComponent.PREFS_SETTING, state);
+        this.stateChangeSubject.next(state);
     }
 
     // ------------------------------------------------------------------ agent surface

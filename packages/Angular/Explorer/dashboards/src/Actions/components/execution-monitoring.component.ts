@@ -2,7 +2,7 @@ import { Component, OnInit, OnDestroy, ChangeDetectorRef } from '@angular/core';
 import { CompositeKey, RunView, LogError } from '@memberjunction/core';
 import { MJActionExecutionLogEntity, MJActionEntity, ResourceData } from '@memberjunction/core-entities';
 import { RegisterClass , UUIDsEqual } from '@memberjunction/global';
-import { BaseResourceComponent, NavigationService } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, FlushPendingUserJsonSetting, NavigationService, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { FilterFieldConfig } from '@memberjunction/ng-ui-components';
 import { Subject, BehaviorSubject, combineLatest } from 'rxjs';
 import { debounceTime, takeUntil, distinctUntilChanged } from 'rxjs/operators';
@@ -241,6 +241,9 @@ export class ActionExecutionMonitoringComponent extends BaseResourceComponent im
    */
   private lastRegisteredToolMode: MonitorToolMode | null = null;
 
+  private static readonly PREFS_KEY = 'mj.actions.executionMonitoring.prefs.v1';
+  private _hydrated = false;
+
   protected override destroy$ = new Subject<void>();
 
   constructor(private cdr: ChangeDetectorRef) {
@@ -249,15 +252,78 @@ export class ActionExecutionMonitoringComponent extends BaseResourceComponent im
 
   ngOnInit(): void {
     super.ngOnInit();
+    this.restorePreferences();
+    this.applyQueryParams(this.GetQueryParams());
+    this._hydrated = true;
     this.setupFilters();
     this.syncAgentToolsForMode();
     this.loadData();
   }
 
   ngOnDestroy(): void {
+    FlushPendingUserJsonSetting(ActionExecutionMonitoringComponent.PREFS_KEY);
     super.ngOnDestroy();
     this.destroy$.next();
     this.destroy$.complete();
+  }
+
+  protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+    this.applyQueryParams(params);
+  }
+
+  private restorePreferences(): void {
+    const prefs = ReadUserJsonSetting<{ TimeRange?: string; Result?: string; Action?: string; Search?: string }>(
+      ActionExecutionMonitoringComponent.PREFS_KEY,
+      {}
+    );
+    if (prefs.TimeRange && this.timeRangeValues.includes(prefs.TimeRange as typeof this.timeRangeValues[number])) {
+      this.SelectedTimeRange$.next(prefs.TimeRange);
+    }
+    if (prefs.Result && this.resultFilterValues.includes(prefs.Result as typeof this.resultFilterValues[number])) {
+      this.SelectedResult$.next(prefs.Result);
+    }
+    if (typeof prefs.Action === 'string' && prefs.Action) {
+      this.SelectedAction$.next(prefs.Action);
+    }
+    if (typeof prefs.Search === 'string') {
+      this.SearchTerm$.next(prefs.Search);
+    }
+  }
+
+  private applyQueryParams(params: Record<string, string>): void {
+    const timeRange = params['timeRange'];
+    if (timeRange && this.timeRangeValues.includes(timeRange as typeof this.timeRangeValues[number])) {
+      this.SelectedTimeRange$.next(timeRange);
+    }
+    const result = params['result'];
+    if (result && this.resultFilterValues.includes(result as typeof this.resultFilterValues[number])) {
+      this.SelectedResult$.next(result);
+    }
+    if (typeof params['action'] === 'string' && params['action']) {
+      this.SelectedAction$.next(params['action']);
+    }
+    if (typeof params['q'] === 'string') {
+      this.SearchTerm$.next(params['q']);
+    }
+  }
+
+  private persistPreferencesAndUrl(): void {
+    const timeRange = this.SelectedTimeRange$.value;
+    const result = this.SelectedResult$.value;
+    const action = this.SelectedAction$.value;
+    const search = this.SearchTerm$.value;
+    WriteUserJsonSettingDebounced(ActionExecutionMonitoringComponent.PREFS_KEY, {
+      TimeRange: timeRange,
+      Result: result,
+      Action: action,
+      Search: search
+    });
+    this.UpdateQueryParams({
+      timeRange: timeRange !== '7days' ? timeRange : null,
+      result: result !== 'all' ? result : null,
+      action: action !== 'all' ? action : null,
+      q: search.trim() ? search : null
+    });
   }
 
   private setupFilters(): void {
@@ -269,6 +335,9 @@ export class ActionExecutionMonitoringComponent extends BaseResourceComponent im
     ]).pipe(
       takeUntil(this.destroy$)
     ).subscribe(() => {
+      if (this._hydrated) {
+        this.persistPreferencesAndUrl();
+      }
       this.applyFilters();
       this.syncAgentToolsForMode();
       this.publishAgentContext();

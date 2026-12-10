@@ -1,6 +1,6 @@
 import { Component, OnInit, OnDestroy, ChangeDetectorRef } from '@angular/core';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
-import { BaseResourceComponent } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import {
   ResourceData,
   MJCommunicationProviderEntity,
@@ -309,6 +309,8 @@ interface AudienceSummary {
   `],
 })
 export class CommunicationsNewMessageResource extends BaseResourceComponent implements OnInit, OnDestroy {
+  private static readonly PREFS_SETTING = 'mj.communication.newMessage.prefs.v1';
+
   // BaseResourceComponent already exposes a protected `destroy$` Subject.
   // Don't re-declare it here — the import is kept only for the rxjs type.
   // (See base class comment.)
@@ -456,12 +458,43 @@ export class CommunicationsNewMessageResource extends BaseResourceComponent impl
 
   override async ngOnInit(): Promise<void> {
     super.ngOnInit();
+    const prefs = ReadUserJsonSetting<{ SelectedProviderID?: string | null }>(
+      CommunicationsNewMessageResource.PREFS_SETTING,
+      {},
+      (raw: unknown) => {
+        if (!raw || typeof raw !== 'object') return {};
+        const v = (raw as Record<string, unknown>)['SelectedProviderID'];
+        return typeof v === 'string' && v.length > 0 ? { SelectedProviderID: v } : {};
+      },
+    );
+    const params = this.GetQueryParams();
+    this.applyQueryParams(params, prefs.SelectedProviderID ?? null);
     await this.loadChannelMetadata();
     this.NotifyLoadComplete();
   }
 
   override ngOnDestroy(): void {
+    void FlushPendingUserJsonSetting(CommunicationsNewMessageResource.PREFS_SETTING);
     super.ngOnDestroy();
+  }
+
+  protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+    this.applyQueryParams(params, null);
+    this.cdr.detectChanges();
+  }
+
+  private applyQueryParams(params: Record<string, string>, fallbackProviderId: string | null): void {
+    if ('providerId' in params) {
+      this.SelectedProviderID = params['providerId'] || null;
+    } else if (!this.SelectedProviderID && fallbackProviderId) {
+      this.SelectedProviderID = fallbackProviderId;
+    }
+    if ('messageTypeId' in params) {
+      this.SelectedMessageTypeID = params['messageTypeId'] || null;
+    }
+    if ('subject' in params) {
+      this.Subject = params['subject'] ?? '';
+    }
   }
 
   public get FilteredMessageTypes(): MJCommunicationProviderMessageTypeEntity[] {
@@ -517,6 +550,13 @@ export class CommunicationsNewMessageResource extends BaseResourceComponent impl
 
   public OnProviderChange(): void {
     this.SelectedMessageTypeID = null;
+    WriteUserJsonSettingDebounced(CommunicationsNewMessageResource.PREFS_SETTING, {
+      SelectedProviderID: this.SelectedProviderID,
+    });
+    this.UpdateQueryParams({
+      providerId: this.SelectedProviderID,
+      messageTypeId: null,
+    });
   }
 
   /** @deprecated Use {@link OnProviderChange}. */

@@ -1,6 +1,6 @@
 import { Component, ViewChild, inject } from '@angular/core';
 import { RegisterClass } from '@memberjunction/global';
-import { BaseResourceComponent, NavigationService } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, FlushPendingUserJsonSetting, NavigationService, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { ApplicationManager } from '@memberjunction/ng-base-application';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { ResourceData, UserRoutineEngine } from '@memberjunction/core-entities';
@@ -39,6 +39,8 @@ import { BuildUserRoutinesAgentContext, ResolveRoutineByIDOrName, RoutineSummary
     styleUrls: ['./user-routines-resource.component.css'],
 })
 export class UserRoutinesResourceComponent extends BaseResourceComponent {
+    private static readonly PREFS_SETTING = 'mj.routines.prefs.v1';
+
     protected override navigationService = inject(NavigationService);
     private appManager = inject(ApplicationManager);
 
@@ -73,14 +75,36 @@ export class UserRoutinesResourceComponent extends BaseResourceComponent {
 
     override async ngOnInit(): Promise<void> {
         super.ngOnInit();
-        // 1) Initial query-param read (deep links)
+        const prefs = ReadUserJsonSetting<{ StatusFilter?: RoutineStatusFilter }>(
+            UserRoutinesResourceComponent.PREFS_SETTING,
+            {},
+            (raw: unknown) => {
+                if (!raw || typeof raw !== 'object') return {};
+                const s = (raw as Record<string, unknown>)['StatusFilter'];
+                return (s === 'all' || s === 'Active' || s === 'Paused' || s === 'Disabled') ? { StatusFilter: s } : {};
+            },
+        );
+        if (prefs.StatusFilter) {
+            this.StatusFilter = prefs.StatusFilter;
+            this.FilterValues = { status: prefs.StatusFilter };
+        }
+        // 1) Initial query-param read (deep links override saved preference)
         const params = this.GetQueryParams();
         if (params['routine']) {
             this.SelectedRoutineID = params['routine'];
         }
+        if (params['status'] === 'all' || params['status'] === 'Active' || params['status'] === 'Paused' || params['status'] === 'Disabled') {
+            this.StatusFilter = params['status'];
+            this.FilterValues = { status: params['status'] };
+        }
         this.registerAgentTools();
         this.publishAgentContext();
         this.NotifyLoadComplete();
+    }
+
+    override ngOnDestroy(): void {
+        void FlushPendingUserJsonSetting(UserRoutinesResourceComponent.PREFS_SETTING);
+        super.ngOnDestroy();
     }
 
     override async GetResourceDisplayName(_data: ResourceData): Promise<string> {
@@ -96,6 +120,11 @@ export class UserRoutinesResourceComponent extends BaseResourceComponent {
         const routineId = params['routine'] || null;
         if (routineId !== this.SelectedRoutineID) {
             this.SelectedRoutineID = routineId;
+        }
+        const status = params['status'];
+        if (status === 'all' || status === 'Active' || status === 'Paused' || status === 'Disabled') {
+            this.StatusFilter = status;
+            this.FilterValues = { status };
         }
     }
 
@@ -154,6 +183,8 @@ export class UserRoutinesResourceComponent extends BaseResourceComponent {
         this.FilterValues = values;
         const status = values['status'];
         this.StatusFilter = (status === 'Active' || status === 'Paused' || status === 'Disabled') ? status : 'all';
+        WriteUserJsonSettingDebounced(UserRoutinesResourceComponent.PREFS_SETTING, { StatusFilter: this.StatusFilter });
+        this.UpdateQueryParams({ status: this.StatusFilter === 'all' ? null : this.StatusFilter });
         this.publishAgentContext();
     }
 

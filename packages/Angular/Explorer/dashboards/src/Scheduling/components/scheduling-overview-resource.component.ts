@@ -11,12 +11,31 @@ import { BaseResourceComponent } from '@memberjunction/ng-shared';
 @Component({
   standalone: false,
   selector: 'mj-scheduling-dashboard-resource',
-  template: `<app-scheduling-overview></app-scheduling-overview>`
+  template: `<app-scheduling-overview [InitialState]="InitialChildState" (StateChange)="OnChildStateChange($event)"></app-scheduling-overview>`
 })
 export class SchedulingOverviewResourceComponent extends BaseResourceComponent implements OnInit {
+  public InitialChildState: Record<string, unknown> = {};
+
   ngOnInit(): void {
     super.ngOnInit();
+    const params = this.GetQueryParams();
+    if ('autoRefresh' in params) {
+      this.InitialChildState = { autoRefreshEnabled: params['autoRefresh'] !== 'false' };
+    }
     this.NotifyLoadComplete();
+  }
+
+  protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+    if ('autoRefresh' in params) {
+      this.InitialChildState = { autoRefreshEnabled: params['autoRefresh'] !== 'false' };
+    }
+  }
+
+  public OnChildStateChange(state: Record<string, unknown>): void {
+    const autoRefresh = state['autoRefreshEnabled'];
+    this.UpdateQueryParams({
+      autoRefresh: autoRefresh === false ? 'false' : null,
+    });
   }
 
   async GetResourceDisplayName(data: ResourceData): Promise<string> {

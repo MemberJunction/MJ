@@ -1,6 +1,6 @@
-import { Component, OnInit, ChangeDetectorRef, HostListener, inject } from '@angular/core';
+import { Component, OnInit, OnDestroy, ChangeDetectorRef, HostListener, inject } from '@angular/core';
 import { RegisterClass } from '@memberjunction/global';
-import { BaseResourceComponent } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { RunQuery } from '@memberjunction/core';
 import { ApplicationManager } from '@memberjunction/ng-base-application';
 
@@ -31,7 +31,8 @@ export type DateRange = 'all' | '1d' | '7d' | '30d' | '90d';
   styleUrls: ['./conversation-feedback.css']
 })
 @RegisterClass(BaseResourceComponent, 'ConversationFeedbackResource')
-export class ConversationFeedbackResource extends BaseResourceComponent implements OnInit {
+export class ConversationFeedbackResource extends BaseResourceComponent implements OnInit, OnDestroy {
+  private static readonly PREFS_KEY = 'mj.feedback.prefs.v1';
   IsInitializing = true;
 
   /** @deprecated Use {@link IsInitializing}. */
@@ -170,10 +171,75 @@ export class ConversationFeedbackResource extends BaseResourceComponent implemen
   }
 
   override async ngOnInit(): Promise<void> {
+    super.ngOnInit();
+    this.restorePreferences();
+    this.applyQueryParams(this.GetQueryParams());
     this.IsInitializing = false;
     this.cdr.detectChanges();
     await this.applyFilters();
     this.NotifyLoadComplete();
+  }
+
+  override ngOnDestroy(): void {
+    if (this.searchDebounceTimer) {
+      clearTimeout(this.searchDebounceTimer);
+      this.searchDebounceTimer = null;
+    }
+    FlushPendingUserJsonSetting(ConversationFeedbackResource.PREFS_KEY);
+    super.ngOnDestroy();
+  }
+
+  protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+    this.applyQueryParams(params);
+    void this.applyFilters();
+  }
+
+  private restorePreferences(): void {
+    const prefs = ReadUserJsonSetting<{ RatingBand?: RatingBand; DateRange?: DateRange; PageSize?: number }>(
+      ConversationFeedbackResource.PREFS_KEY,
+      {}
+    );
+    if (prefs.RatingBand === 'all' || prefs.RatingBand === 'high' || prefs.RatingBand === 'mid' || prefs.RatingBand === 'low') {
+      this.RatingBand = prefs.RatingBand;
+    }
+    if (prefs.DateRange === 'all' || prefs.DateRange === '1d' || prefs.DateRange === '7d' || prefs.DateRange === '30d' || prefs.DateRange === '90d') {
+      this.DateRange = prefs.DateRange;
+    }
+    if (typeof prefs.PageSize === 'number' && this.PageSizeOptions.includes(prefs.PageSize)) {
+      this.pageSize = prefs.PageSize;
+    }
+  }
+
+  private applyQueryParams(params: Record<string, string>): void {
+    const band = params['band'] as RatingBand | undefined;
+    if (band === 'all' || band === 'high' || band === 'mid' || band === 'low') {
+      this.RatingBand = band;
+    }
+    const range = params['range'] as DateRange | undefined;
+    if (range === 'all' || range === '1d' || range === '7d' || range === '30d' || range === '90d') {
+      this.DateRange = range;
+    }
+    if (typeof params['q'] === 'string') {
+      this.SearchTerm = params['q'];
+    }
+    const pageNum = Number(params['page']);
+    if (Number.isInteger(pageNum) && pageNum >= 1) {
+      this.CurrentPage = pageNum;
+    }
+  }
+
+  private persistPreferencesAndUrl(): void {
+    WriteUserJsonSettingDebounced(ConversationFeedbackResource.PREFS_KEY, {
+      RatingBand: this.RatingBand,
+      DateRange: this.DateRange,
+      PageSize: this.pageSize,
+    });
+    this.UpdateQueryParams({
+      band: this.RatingBand !== 'all' ? this.RatingBand : null,
+      range: this.DateRange !== '7d' ? this.DateRange : null,
+      q: this.SearchTerm.trim() ? this.SearchTerm : null,
+      page: this.CurrentPage > 1 ? String(this.CurrentPage) : null,
+    });
   }
 
   /** Manual refresh from the page header — same path as a filter change. */
@@ -190,6 +256,7 @@ export class ConversationFeedbackResource extends BaseResourceComponent implemen
     if (this.RatingBand === band) return;
     this.RatingBand = band;
     this.CurrentPage = 1;
+    this.persistPreferencesAndUrl();
     void this.applyFilters();
   }
 
@@ -202,6 +269,7 @@ export class ConversationFeedbackResource extends BaseResourceComponent implemen
     if (this.DateRange === range) return;
     this.DateRange = range;
     this.CurrentPage = 1;
+    this.persistPreferencesAndUrl();
     void this.applyFilters();
   }
 
@@ -219,6 +287,7 @@ export class ConversationFeedbackResource extends BaseResourceComponent implemen
     if (this.searchDebounceTimer) clearTimeout(this.searchDebounceTimer);
     this.searchDebounceTimer = setTimeout(() => {
       this.CurrentPage = 1;
+      this.persistPreferencesAndUrl();
       void this.applyFilters();
     }, 250);
   }
@@ -231,6 +300,7 @@ export class ConversationFeedbackResource extends BaseResourceComponent implemen
   OnPageChange(event: { PageNumber: number; PageSize: number; StartRow: number }): void {
     if (event.PageNumber === this.CurrentPage) return;
     this.CurrentPage = event.PageNumber;
+    this.persistPreferencesAndUrl();
     void this.loadRows();
   }
 
@@ -244,6 +314,7 @@ export class ConversationFeedbackResource extends BaseResourceComponent implemen
     if (!next || next === this.pageSize) return;
     this.pageSize = next;
     this.CurrentPage = 1;
+    this.persistPreferencesAndUrl();
     void this.loadRows();
   }
 

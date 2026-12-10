@@ -2,7 +2,7 @@ import { AfterViewInit, ChangeDetectorRef, Component, OnDestroy, OnInit } from '
 import { NormalizedPermission, PermissionConstrainedError } from '@memberjunction/core';
 import { MJPermissionDomainEntity, PermissionEngine, ResourceData } from '@memberjunction/core-entities';
 import { RegisterClass } from '@memberjunction/global';
-import { BaseResourceComponent } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 
 import { ValidateStringParam } from '../shared/agent-tool-validation';
 import {
@@ -25,6 +25,8 @@ import {
     styleUrls: ['./permissions-resource.component.css'],
 })
 export class PermissionsResourceAccessResourceComponent extends BaseResourceComponent implements OnInit, AfterViewInit, OnDestroy {
+    private static readonly PREFS_SETTING = 'mj.permissions.resourceAccess.prefs.v1';
+
     Domains: MJPermissionDomainEntity[] = [];
     SelectedDomainName: string | null = null;
     /** Auto-populated whenever the selected domain changes. Empty = adapter doesn't enumerate its types. */
@@ -65,8 +67,35 @@ export class PermissionsResourceAccessResourceComponent extends BaseResourceComp
             }
         }
         if (this.Domains.length > 0) {
-            this.SelectedDomainName = this.Domains[0].Name;
+            const prefs = ReadUserJsonSetting<{ Domain?: string; ResourceType?: string }>(
+                PermissionsResourceAccessResourceComponent.PREFS_SETTING,
+                {},
+                (raw: unknown) => {
+                    if (!raw || typeof raw !== 'object') return {};
+                    const obj = raw as Record<string, unknown>;
+                    return {
+                        ...(typeof obj['Domain'] === 'string' ? { Domain: obj['Domain'] } : {}),
+                        ...(typeof obj['ResourceType'] === 'string' ? { ResourceType: obj['ResourceType'] } : {}),
+                    };
+                },
+            );
+            const params = this.GetQueryParams();
+            const candidateDomain = params['domain'] || prefs.Domain;
+            this.SelectedDomainName = (candidateDomain && this.Domains.some((d) => d.Name === candidateDomain))
+                ? candidateDomain
+                : this.Domains[0].Name;
             this.loadResourceTypesForDomain(this.SelectedDomainName);
+            if (params['resourceType']) {
+                this.ResourceTypeInput = params['resourceType'];
+            } else if (prefs.ResourceType) {
+                this.ResourceTypeInput = prefs.ResourceType;
+            }
+            if (params['resourceId']) {
+                this.ResourceIdInput = params['resourceId'];
+            }
+            if (this.SelectedDomainName && this.ResourceTypeInput.trim() && this.ResourceIdInput.trim()) {
+                void this.OnLookupResource();
+            }
         }
         this.NotifyLoadComplete();
     }
@@ -77,7 +106,26 @@ export class PermissionsResourceAccessResourceComponent extends BaseResourceComp
     }
 
     override ngOnDestroy(): void {
+        void FlushPendingUserJsonSetting(PermissionsResourceAccessResourceComponent.PREFS_SETTING);
         super.ngOnDestroy();
+    }
+
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        if (params['domain'] && this.Domains.some((d) => d.Name === params['domain'])) {
+            this.SelectedDomainName = params['domain'];
+            this.loadResourceTypesForDomain(this.SelectedDomainName);
+        }
+        if ('resourceType' in params) {
+            this.ResourceTypeInput = params['resourceType'] ?? '';
+        }
+        if ('resourceId' in params) {
+            this.ResourceIdInput = params['resourceId'] ?? '';
+        }
+        if (this.SelectedDomainName && this.ResourceTypeInput.trim() && this.ResourceIdInput.trim()) {
+            void this.OnLookupResource();
+        }
+        this.publishAgentContext();
+        this.cdr.markForCheck();
     }
 
     // ================================================================
@@ -280,6 +328,15 @@ export class PermissionsResourceAccessResourceComponent extends BaseResourceComp
         this.IsLoading = true;
         this.ResourceAccessRows = [];
         this.LastQueryLabel = null;
+        WriteUserJsonSettingDebounced(PermissionsResourceAccessResourceComponent.PREFS_SETTING, {
+            Domain: this.SelectedDomainName,
+            ResourceType: this.ResourceTypeInput.trim(),
+        });
+        this.UpdateQueryParams({
+            domain: this.SelectedDomainName,
+            resourceType: this.ResourceTypeInput.trim(),
+            resourceId: this.ResourceIdInput.trim(),
+        });
         this.cdr.detectChanges();
 
         try {

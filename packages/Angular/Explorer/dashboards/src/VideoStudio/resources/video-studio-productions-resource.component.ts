@@ -28,7 +28,7 @@ import {
   type VideoBadgeVariant,
 } from '@memberjunction/ng-artifacts';
 import { ArtifactPermissionService } from '@memberjunction/ng-conversations';
-import { BaseResourceComponent } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { FilterFieldConfig } from '@memberjunction/ng-ui-components';
 import { VideoCaptionMode, VideoProductionStatus } from '@memberjunction/video-studio-core';
 import { VSCopilotPanelComponent } from '../components/vs-copilot-panel.component';
@@ -108,6 +108,8 @@ export class VideoStudioProductionsResourceComponent
   extends BaseResourceComponent
   implements OnInit, OnDestroy
 {
+  private static readonly PREFS_SETTING = 'mj.videoStudio.productions.prefs.v1';
+
   public IsLoading = false;
   public LoadError: string | null = null;
 
@@ -170,6 +172,7 @@ export class VideoStudioProductionsResourceComponent
 
   async ngOnInit(): Promise<void> {
     super.ngOnInit();
+    this.loadPreferences();
     this.slideInStateSub = this.SlideInState.State$.subscribe(() => {
       this.CopilotAppContext = this.buildCopilotAppContext();
       this.cdr.markForCheck();
@@ -179,6 +182,7 @@ export class VideoStudioProductionsResourceComponent
   }
 
   override ngOnDestroy(): void {
+    void FlushPendingUserJsonSetting(VideoStudioProductionsResourceComponent.PREFS_SETTING);
     this.slideInStateSub?.unsubscribe();
     this.slideInStateSub = null;
     super.ngOnDestroy();
@@ -1394,8 +1398,52 @@ export class VideoStudioProductionsResourceComponent
       this.AllProductions,
       this.currentFilterState(),
     );
+    WriteUserJsonSettingDebounced(VideoStudioProductionsResourceComponent.PREFS_SETTING, {
+      ArchetypeFilter: this.ArchetypeFilter,
+      StatusFilter: this.StatusFilter,
+      BrandKitFilter: this.BrandKitFilter,
+      CompanyFilter: this.CompanyFilter,
+    });
     this.syncAgentContext();
     this.cdr.markForCheck();
+  }
+
+  private loadPreferences(): void {
+    const prefs = ReadUserJsonSetting<{
+      ArchetypeFilter?: string;
+      StatusFilter?: string;
+      BrandKitFilter?: string;
+      CompanyFilter?: string;
+    }>(
+      VideoStudioProductionsResourceComponent.PREFS_SETTING,
+      {},
+      (raw: unknown) => {
+        if (!raw || typeof raw !== 'object') return {};
+        const obj = raw as Record<string, unknown>;
+        return {
+          ...(typeof obj['ArchetypeFilter'] === 'string' ? { ArchetypeFilter: obj['ArchetypeFilter'] } : {}),
+          ...(typeof obj['StatusFilter'] === 'string' ? { StatusFilter: obj['StatusFilter'] } : {}),
+          ...(typeof obj['BrandKitFilter'] === 'string' ? { BrandKitFilter: obj['BrandKitFilter'] } : {}),
+          ...(typeof obj['CompanyFilter'] === 'string' ? { CompanyFilter: obj['CompanyFilter'] } : {}),
+        };
+      },
+    );
+    if (prefs.ArchetypeFilter) {
+      this.ArchetypeFilter = prefs.ArchetypeFilter;
+      this.FilterValues['archetype'] = prefs.ArchetypeFilter;
+    }
+    if (prefs.StatusFilter) {
+      this.StatusFilter = prefs.StatusFilter;
+      this.FilterValues['status'] = prefs.StatusFilter;
+    }
+    if (prefs.BrandKitFilter) {
+      this.BrandKitFilter = prefs.BrandKitFilter;
+      this.FilterValues['brandKitId'] = prefs.BrandKitFilter;
+    }
+    if (prefs.CompanyFilter) {
+      this.CompanyFilter = prefs.CompanyFilter;
+      this.FilterValues['companyId'] = prefs.CompanyFilter;
+    }
   }
 
   private buildProductionsContext(): Record<string, unknown> {

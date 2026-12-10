@@ -2,7 +2,7 @@ import { AfterViewInit, ChangeDetectorRef, Component, OnDestroy, OnInit } from '
 import { PermissionAuditEntry } from '@memberjunction/core';
 import { MJPermissionDomainEntity, PermissionEngine, ResourceData } from '@memberjunction/core-entities';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
-import { BaseResourceComponent } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 
 import { PermissionsUserOption, LoadPermissionsUsers, ParseAuditFilterParams } from './permissions-shared';
 import {
@@ -25,6 +25,8 @@ import { ValidateStringParam } from '../shared/agent-tool-validation';
     styleUrls: ['./permissions-resource.component.css'],
 })
 export class PermissionsAuditLogResourceComponent extends BaseResourceComponent implements OnInit, AfterViewInit, OnDestroy {
+    private static readonly PREFS_SETTING = 'mj.permissions.auditLog.prefs.v1';
+
     Domains: MJPermissionDomainEntity[] = [];
     Users: PermissionsUserOption[] = [];
 
@@ -52,10 +54,28 @@ export class PermissionsAuditLogResourceComponent extends BaseResourceComponent 
     override async ngOnInit(): Promise<void> {
         super.ngOnInit();
         this.Domains = PermissionEngine.Instance.Domains;
+        const prefs = ReadUserJsonSetting<{ DomainFilter?: string; UserFilter?: string }>(
+            PermissionsAuditLogResourceComponent.PREFS_SETTING,
+            {},
+            (raw: unknown) => {
+                if (!raw || typeof raw !== 'object') return {};
+                const obj = raw as Record<string, unknown>;
+                return {
+                    ...(typeof obj['DomainFilter'] === 'string' ? { DomainFilter: obj['DomainFilter'] } : {}),
+                    ...(typeof obj['UserFilter'] === 'string' ? { UserFilter: obj['UserFilter'] } : {}),
+                };
+            },
+        );
+        if (prefs.DomainFilter) this.DomainFilter = prefs.DomainFilter;
+        if (prefs.UserFilter) this.UserFilter = prefs.UserFilter;
+        this.applyQueryParams(this.GetQueryParams());
         try {
             this.Users = await LoadPermissionsUsers();
         } catch (e) {
             this.ErrorMessage = `Error loading users: ${e instanceof Error ? e.message : String(e)}`;
+        }
+        if (this.DomainFilter || this.UserFilter || this.StartDate || this.EndDate) {
+            void this.OnRunQuery();
         }
         this.NotifyLoadComplete();
     }
@@ -66,7 +86,22 @@ export class PermissionsAuditLogResourceComponent extends BaseResourceComponent 
     }
 
     override ngOnDestroy(): void {
+        void FlushPendingUserJsonSetting(PermissionsAuditLogResourceComponent.PREFS_SETTING);
         super.ngOnDestroy();
+    }
+
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        this.applyQueryParams(params);
+        void this.OnRunQuery();
+        this.publishAgentContext();
+        this.cdr.markForCheck();
+    }
+
+    private applyQueryParams(params: Record<string, string>): void {
+        if ('domain' in params) this.DomainFilter = params['domain'] ?? '';
+        if ('userId' in params) this.UserFilter = params['userId'] ?? '';
+        if ('startDate' in params) this.StartDate = params['startDate'] ?? '';
+        if ('endDate' in params) this.EndDate = params['endDate'] ?? '';
     }
 
     // ================================================================
@@ -270,6 +305,16 @@ export class PermissionsAuditLogResourceComponent extends BaseResourceComponent 
         this.ErrorMessage = null;
         this.IsLoading = true;
         this.Entries = [];
+        WriteUserJsonSettingDebounced(PermissionsAuditLogResourceComponent.PREFS_SETTING, {
+            DomainFilter: this.DomainFilter,
+            UserFilter: this.UserFilter,
+        });
+        this.UpdateQueryParams({
+            domain: this.DomainFilter || null,
+            userId: this.UserFilter || null,
+            startDate: this.StartDate || null,
+            endDate: this.EndDate || null,
+        });
         this.cdr.detectChanges();
 
         try {

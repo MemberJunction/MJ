@@ -2,6 +2,7 @@ import {
   ChangeDetectionStrategy,
   ChangeDetectorRef,
   Component,
+  OnDestroy,
   OnInit,
   inject,
 } from '@angular/core';
@@ -19,7 +20,7 @@ import {
 } from '@memberjunction/graphql-dataprovider';
 import { GetVideoStatusBadgeVariant, type VideoBadgeVariant } from '@memberjunction/ng-artifacts';
 import { DeleteBrandKitWithAssets } from '@memberjunction/ng-brand-kits';
-import { BaseResourceComponent } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { FilterFieldConfig, MJConfirmService } from '@memberjunction/ng-ui-components';
 import {
   BRAND_KIT_STATUS_FILTERS,
@@ -53,8 +54,10 @@ export type BrandKitCardItem = BrandKitCardSnapshot;
 })
 export class VideoStudioBrandKitsResourceComponent
   extends BaseResourceComponent
-  implements OnInit
+  implements OnInit, OnDestroy
 {
+  private static readonly PREFS_SETTING = 'mj.videoStudio.brandKits.prefs.v1';
+
   public IsLoading = false;
   public LoadError: string | null = null;
   public DeleteError: string | null = null;
@@ -99,8 +102,20 @@ export class VideoStudioBrandKitsResourceComponent
 
   async ngOnInit(): Promise<void> {
     super.ngOnInit();
+    this.loadPreferences();
+    this.applyQueryParams(this.GetQueryParams());
     await this.LoadBrandKits(false);
     this.NotifyLoadComplete();
+  }
+
+  override ngOnDestroy(): void {
+    void FlushPendingUserJsonSetting(VideoStudioBrandKitsResourceComponent.PREFS_SETTING);
+    super.ngOnDestroy();
+  }
+
+  protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+    this.applyQueryParams(params);
+    this.applyFiltersAndSync(false);
   }
 
   public async GetResourceDisplayName(_data: ResourceData): Promise<string> {
@@ -153,7 +168,7 @@ export class VideoStudioBrandKitsResourceComponent
       }
       this.AllBrandKits = kits.map((kit) => this.mapKitToCard(kit, engine));
       this.rebuildFilterFieldOptions();
-      this.applyFiltersAndSync();
+      this.applyFiltersAndSync(false);
       await this.mintLogoUrls(this.AllBrandKits);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -323,7 +338,7 @@ export class VideoStudioBrandKitsResourceComponent
             this.FilterValues['companyId'] =
               this.CompanyFilter === 'all' ? null : this.CompanyFilter;
           }
-          this.applyFiltersAndSync();
+          this.applyFiltersAndSync(false);
           return { Success: true };
         },
       },
@@ -448,13 +463,70 @@ export class VideoStudioBrandKitsResourceComponent
     };
   }
 
-  private applyFiltersAndSync(): void {
+  private applyFiltersAndSync(syncUrl = true): void {
     this.FilteredBrandKits = FilterBrandKitCards(
       this.AllBrandKits,
       this.currentFilterState(),
     );
+    if (syncUrl) {
+      WriteUserJsonSettingDebounced(VideoStudioBrandKitsResourceComponent.PREFS_SETTING, {
+        Status: this.StatusFilter,
+        CompanyID: this.CompanyFilter,
+      });
+      if (this.getTabId()) {
+        this.UpdateQueryParams({
+          q: this.SearchText.trim() ? this.SearchText : null,
+          status: this.StatusFilter === 'all' ? null : this.StatusFilter,
+          company: this.CompanyFilter === 'all' ? null : this.CompanyFilter,
+        });
+      }
+    }
     this.syncAgentContext();
     this.cdr.markForCheck();
+  }
+
+  private loadPreferences(): void {
+    const prefs = ReadUserJsonSetting<{ Status?: BrandKitStatusFilter; CompanyID?: string }>(
+      VideoStudioBrandKitsResourceComponent.PREFS_SETTING,
+      {},
+      (raw: unknown) => {
+        if (!raw || typeof raw !== 'object') return {};
+        const obj = raw as Record<string, unknown>;
+        const out: { Status?: BrandKitStatusFilter; CompanyID?: string } = {};
+        if (typeof obj['Status'] === 'string' && (BRAND_KIT_STATUS_FILTERS as readonly string[]).includes(obj['Status'])) {
+          out.Status = obj['Status'] as BrandKitStatusFilter;
+        }
+        if (typeof obj['CompanyID'] === 'string' && obj['CompanyID'].length > 0) {
+          out.CompanyID = obj['CompanyID'];
+        }
+        return out;
+      },
+    );
+    if (prefs.Status) {
+      this.StatusFilter = prefs.Status;
+      this.FilterValues['status'] = prefs.Status === 'all' ? null : prefs.Status;
+    }
+    if (prefs.CompanyID) {
+      this.CompanyFilter = prefs.CompanyID;
+      this.FilterValues['companyId'] = prefs.CompanyID === 'all' ? null : prefs.CompanyID;
+    }
+  }
+
+  private applyQueryParams(params: Record<string, string>): void {
+    if ('q' in params) {
+      this.SearchText = params['q'] ?? '';
+    }
+    if ('status' in params) {
+      const s = params['status'];
+      this.StatusFilter = (BRAND_KIT_STATUS_FILTERS as readonly string[]).includes(s)
+        ? (s as BrandKitStatusFilter)
+        : 'all';
+      this.FilterValues['status'] = this.StatusFilter === 'all' ? null : this.StatusFilter;
+    }
+    if ('company' in params) {
+      this.CompanyFilter = params['company']?.trim() || 'all';
+      this.FilterValues['companyId'] = this.CompanyFilter === 'all' ? null : this.CompanyFilter;
+    }
   }
 
   private buildBrandKitsContext(): Record<string, unknown> {

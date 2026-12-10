@@ -1,7 +1,7 @@
 import { Component, OnInit, OnDestroy, ChangeDetectorRef } from '@angular/core';
 import { ResourceData, MJCommunicationLogEntity } from '@memberjunction/core-entities';
 import { RegisterClass } from '@memberjunction/global';
-import { BaseResourceComponent } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { RunView } from '@memberjunction/core';
 import { FilterFieldConfig } from '@memberjunction/ng-ui-components';
 @RegisterClass(BaseResourceComponent, 'CommunicationLogsResource')
@@ -192,6 +192,8 @@ import { FilterFieldConfig } from '@memberjunction/ng-ui-components';
   `]
 })
 export class CommunicationLogsResourceComponent extends BaseResourceComponent implements OnInit, OnDestroy {
+    private static readonly PREFS_SETTING = 'mj.communication.logs.prefs.v1';
+
     public Logs: MJCommunicationLogEntity[] = [];
 
     /** @deprecated Use {@link Logs}. */
@@ -236,12 +238,34 @@ export class CommunicationLogsResourceComponent extends BaseResourceComponent im
 
     async ngOnInit(): Promise<void> {
         super.ngOnInit();
+        const prefs = ReadUserJsonSetting<{ StatusFilter?: string }>(
+            CommunicationLogsResourceComponent.PREFS_SETTING,
+            {},
+            (raw: unknown) => {
+                if (!raw || typeof raw !== 'object') return {};
+                const s = (raw as Record<string, unknown>)['StatusFilter'];
+                return typeof s === 'string' ? { StatusFilter: s } : {};
+            },
+        );
+        if (prefs.StatusFilter !== undefined) {
+            this.StatusFilter = prefs.StatusFilter;
+        }
+        const params = this.GetQueryParams();
+        if ('status' in params) this.StatusFilter = params['status'] ?? '';
+        if ('q' in params) this.searchTerm = (params['q'] ?? '').toLowerCase();
         await this.loadData();
         this.NotifyLoadComplete();
     }
 
     ngOnDestroy(): void {
+        void FlushPendingUserJsonSetting(CommunicationLogsResourceComponent.PREFS_SETTING);
         super.ngOnDestroy();
+    }
+
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        if ('status' in params) this.StatusFilter = params['status'] ?? '';
+        if ('q' in params) this.searchTerm = (params['q'] ?? '').toLowerCase();
+        this.applyFilter();
     }
 
     public async loadData(): Promise<void> {
@@ -401,6 +425,13 @@ export class CommunicationLogsResourceComponent extends BaseResourceComponent im
     }
 
     private applyFilter(): void {
+        WriteUserJsonSettingDebounced(CommunicationLogsResourceComponent.PREFS_SETTING, {
+            StatusFilter: this.StatusFilter,
+        });
+        this.UpdateQueryParams({
+            status: this.StatusFilter || null,
+            q: this.searchTerm || null,
+        });
         let filtered = this.Logs;
 
         if (this.StatusFilter) {

@@ -1,8 +1,8 @@
-import { ChangeDetectionStrategy, ChangeDetectorRef, Component, AfterViewInit, inject } from '@angular/core';
+import { ChangeDetectionStrategy, ChangeDetectorRef, Component, AfterViewInit, OnDestroy, inject } from '@angular/core';
 import { ColDef, GridOptions, RowClickedEvent } from 'ag-grid-community';
 import { CompositeKey, RunView } from '@memberjunction/core';
 import { RegisterClass } from '@memberjunction/global';
-import { BaseDashboard } from '@memberjunction/ng-shared';
+import { BaseDashboard, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { CatalogGridTheme } from './catalog-grid';
 
 type Row = Record<string, unknown>;
@@ -23,7 +23,9 @@ export interface ScaleCatalogRow {
     styleUrls: ['./rubrics-catalog.css'],
     changeDetection: ChangeDetectionStrategy.OnPush,
 })
-export class RubricScalesDashboardComponent extends BaseDashboard implements AfterViewInit {
+export class RubricScalesDashboardComponent extends BaseDashboard implements AfterViewInit, OnDestroy {
+    private static readonly PREFS_SETTING = 'mj.rubrics.scales.prefs.v1';
+
     public Loading = true;
     public LoadError = '';
     public Search = '';
@@ -37,7 +39,35 @@ export class RubricScalesDashboardComponent extends BaseDashboard implements Aft
     ];
     private readonly changeDetector = inject(ChangeDetectorRef);
 
-    protected initDashboard(): void {}
+    protected initDashboard(): void {
+        const prefs = ReadUserJsonSetting<{ Search?: string }>(
+            RubricScalesDashboardComponent.PREFS_SETTING,
+            {},
+            (raw: unknown) => (raw && typeof raw === 'object' && typeof (raw as Record<string, unknown>)['Search'] === 'string')
+                ? { Search: String((raw as Record<string, unknown>)['Search']) }
+                : {},
+        );
+        if (prefs.Search) {
+            this.Search = prefs.Search;
+        }
+        const params = this.GetQueryParams();
+        if ('q' in params) {
+            this.Search = params['q'] ?? '';
+        }
+    }
+
+    public override ngOnDestroy(): void {
+        void FlushPendingUserJsonSetting(RubricScalesDashboardComponent.PREFS_SETTING);
+        super.ngOnDestroy();
+    }
+
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        if ('q' in params && params['q'] !== this.Search) {
+            this.Search = params['q'] ?? '';
+            this.publishAgent();
+            this.changeDetector.markForCheck();
+        }
+    }
 
     public override async GetResourceDisplayName(): Promise<string> {
         return 'Scales';
@@ -90,6 +120,8 @@ export class RubricScalesDashboardComponent extends BaseDashboard implements Aft
 
     public OnSearch(value: string): void {
         this.Search = value;
+        WriteUserJsonSettingDebounced(RubricScalesDashboardComponent.PREFS_SETTING, { Search: value });
+        this.UpdateQueryParams({ q: value.trim() ? value : null });
         this.publishAgent();
         this.changeDetector.markForCheck();
     }

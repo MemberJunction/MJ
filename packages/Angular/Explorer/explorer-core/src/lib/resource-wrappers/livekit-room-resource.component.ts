@@ -1061,9 +1061,32 @@ export class LiveKitRoomResource extends BaseResourceComponent implements OnInit
    * case — it bootstraps at startup) so the first render is settled (avoids NG0100 from an async branch
    * flip under the app's frequent change-detection); a cold engine takes the async path and flushes.
    */
+  protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+    const invitedRoom = params['room']?.trim();
+    if (invitedRoom) {
+      this.RoomMode = 'join';
+      this.JoinRoomName = invitedRoom;
+      this.Phase = 'live';
+      this.cdr.markForCheck();
+      return;
+    }
+    const phase = params['phase'];
+    if (phase === 'picking') {
+      this.StartNewRoom();
+    } else if (phase === 'existing') {
+      this.OpenExisting();
+    } else if (phase === 'history') {
+      this.OpenHistory();
+    } else if (phase === 'landing' || 'phase' in params) {
+      this.BackToLanding();
+    }
+    this.cdr.markForCheck();
+  }
+
   private resolve(): void {
     // Invite link (?room=…): join that existing room directly — no agent resolution / picker needed.
-    const invitedRoom = this.GetQueryParams()?.['room']?.trim();
+    const qp = this.GetQueryParams();
+    const invitedRoom = qp?.['room']?.trim();
     if (invitedRoom) {
       this.RoomMode = 'join';
       this.JoinRoomName = invitedRoom;
@@ -1127,8 +1150,17 @@ export class LiveKitRoomResource extends BaseResourceComponent implements OnInit
     const initialFallbackId = this.Agents[0]?.ID ?? null;
     this.SelectedTargetId = initialFallbackId;
     void this.applyUserDefaultTarget(initialFallbackId);
-    // Land on the Meet home (start new / join existing / history) rather than jumping straight into the picker.
-    this.Phase = 'landing';
+    // Land on the Meet home (start new / join existing / history) unless ?phase= picks a subview.
+    const initialPhase = this.GetQueryParams()?.['phase'];
+    if (initialPhase === 'picking') {
+      this.Phase = 'picking';
+    } else if (initialPhase === 'existing') {
+      this.OpenExisting();
+    } else if (initialPhase === 'history') {
+      this.OpenHistory();
+    } else {
+      this.Phase = 'landing';
+    }
     this.NotifyLoadComplete();
   }
 
@@ -1163,6 +1195,7 @@ export class LiveKitRoomResource extends BaseResourceComponent implements OnInit
     this.RoomMode = 'agent';
     this.JoinRoomName = null;
     this.Phase = 'landing';
+    this.UpdateQueryParams({ phase: null, room: null });
     this.cdr.detectChanges();
   }
 
@@ -1184,6 +1217,7 @@ export class LiveKitRoomResource extends BaseResourceComponent implements OnInit
   /** Go to the "start a new room" picker. */
   public StartNewRoom(): void {
     this.Phase = 'picking';
+    this.UpdateQueryParams({ phase: 'picking', room: null });
   }
 
   /** @deprecated Use {@link StartNewRoom}. */
@@ -1194,6 +1228,7 @@ export class LiveKitRoomResource extends BaseResourceComponent implements OnInit
   /** Open the "join existing room" view and load the active rooms. */
   public OpenExisting(): void {
     this.Phase = 'existing';
+    this.UpdateQueryParams({ phase: 'existing', room: null });
     void this.loadActiveRooms();
   }
 
@@ -1206,6 +1241,7 @@ export class LiveKitRoomResource extends BaseResourceComponent implements OnInit
   public OpenHistory(): void {
     this.Phase = 'history';
     this.OpenHistoryRoom = null;
+    this.UpdateQueryParams({ phase: 'history', room: null });
     void this.loadHistory();
   }
 
@@ -1217,6 +1253,7 @@ export class LiveKitRoomResource extends BaseResourceComponent implements OnInit
   /** Back to the Meet home. */
   public BackToLanding(): void {
     this.Phase = 'landing';
+    this.UpdateQueryParams({ phase: null, room: null });
   }
 
   /** @deprecated Use {@link BackToLanding}. */
@@ -1233,6 +1270,7 @@ export class LiveKitRoomResource extends BaseResourceComponent implements OnInit
     this.RoomMode = 'join';
     this.JoinRoomName = name;
     this.Phase = 'live';
+    this.UpdateQueryParams({ room: name, phase: null });
   }
 
   /** @deprecated Use {@link JoinExistingRoom}. */

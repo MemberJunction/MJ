@@ -14,7 +14,7 @@ import { Component, ChangeDetectorRef, OnDestroy, AfterViewInit, inject, ViewChi
 import { Subject } from 'rxjs';
 import { CompositeKey, Metadata, EntityFieldInfo } from '@memberjunction/core';
 import { ResourceData, UserInfoEngine, MJUserSettingEntity, KnowledgeHubMetadataEngine } from '@memberjunction/core-entities';
-import { RegisterClass, UUIDMap } from '@memberjunction/global';
+import { RegisterClass, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import { BaseResourceComponent, NavigationService, ActivityService } from '@memberjunction/ng-shared';
 import { GraphQLDataProvider, GraphQLAIClient } from '@memberjunction/graphql-dataprovider';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
@@ -148,11 +148,25 @@ export class ClusterVisualizationResourceComponent extends BaseResourceComponent
     // Lifecycle
     // ================================================================
 
+    private pendingSavedIdParam: string | null = null;
+
     async ngAfterViewInit(): Promise<void> {
         await this.loadEntityOptions();
         this.loadSavedVisualizations();
         this.restoreLastSession();
-        if (!this.Result && !this.ActiveSavedId && this.SavedVisualizations.length > 0) {
+        if (!this.Embedded) {
+            const savedParam = this.GetQueryParams()['saved']?.trim();
+            if (savedParam) {
+                this.pendingSavedIdParam = savedParam;
+            }
+        }
+        const matchedParam = this.pendingSavedIdParam
+            ? this.SavedVisualizations.find(s => UUIDsEqual(s.Id, this.pendingSavedIdParam!))
+            : undefined;
+        if (matchedParam) {
+            this.pendingSavedIdParam = null;
+            await this.OnSelectSaved(matchedParam);
+        } else if (!this.Result && !this.ActiveSavedId && this.SavedVisualizations.length > 0) {
             this.OnSelectSaved(this.SavedVisualizations[0]);
         }
         // When embedded in the Visualize host, the host owns agent context +
@@ -161,6 +175,17 @@ export class ClusterVisualizationResourceComponent extends BaseResourceComponent
             this.emitAgentContext();
             this.registerAgentTools();
             this.NotifyLoadComplete();
+        }
+    }
+
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        if (this.Embedded) return;
+        const savedId = params['saved']?.trim();
+        if (savedId && !UUIDsEqual(this.ActiveSavedId ?? '', savedId)) {
+            const match = this.SavedVisualizations.find(s => UUIDsEqual(s.Id, savedId));
+            if (match) {
+                void this.OnSelectSaved(match);
+            }
         }
     }
 
@@ -521,6 +546,9 @@ export class ClusterVisualizationResourceComponent extends BaseResourceComponent
         this.ScatterPlot?.CloseDetailPanel();
         this.ActiveSavedId = saved.Id;
         this.VisualizationTitle = saved.Name;
+        if (!this.Embedded) {
+            this.UpdateQueryParams({ saved: saved.Id });
+        }
 
         // Reconstruct config
         const config: ClusterConfig = {

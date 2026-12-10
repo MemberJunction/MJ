@@ -2,7 +2,7 @@ import { Component, OnInit, OnDestroy, ChangeDetectorRef, ChangeDetectionStrateg
 import { Subject } from 'rxjs';
 import { ResourceData, MJCredentialEntity, MJCredentialTypeEntity } from '@memberjunction/core-entities';
 import { IndexByUUID, RegisterClass , UUIDsEqual } from '@memberjunction/global';
-import { BaseResourceComponent } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { RunView, Metadata } from '@memberjunction/core';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { CredentialEditPanelComponent } from '@memberjunction/ng-credentials';
@@ -19,6 +19,8 @@ type StatusFilter = '' | 'active' | 'inactive' | 'expired' | 'expiring';
     changeDetection: ChangeDetectionStrategy.OnPush
 })
 export class CredentialsListResourceComponent extends BaseResourceComponent implements OnInit, OnDestroy {
+    private static readonly PREFS_SETTING = 'mj.credentials.list.prefs.v1';
+
     public isLoading = true;
     public Credentials: MJCredentialEntity[] = [];
 
@@ -216,13 +218,21 @@ export class CredentialsListResourceComponent extends BaseResourceComponent impl
 
     ngOnInit(): void {
         super.ngOnInit();
+        this.loadPreferences();
+        this.applyQueryParams(this.GetQueryParams());
         this.loadData();
     }
 
     ngOnDestroy(): void {
+        void FlushPendingUserJsonSetting(CredentialsListResourceComponent.PREFS_SETTING);
         super.ngOnDestroy();
         this.destroy$.next();
         this.destroy$.complete();
+    }
+
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        this.applyQueryParams(params);
+        this.applyFilters();
     }
 
     async GetResourceDisplayName(data: ResourceData): Promise<string> {
@@ -693,6 +703,18 @@ export class CredentialsListResourceComponent extends BaseResourceComponent impl
     }
 
     private applyFilters(): void {
+        WriteUserJsonSettingDebounced(CredentialsListResourceComponent.PREFS_SETTING, {
+            ViewMode: this.ViewMode,
+            SelectedTypeFilter: this.SelectedTypeFilter,
+            SelectedStatusFilter: this.SelectedStatusFilter,
+            ShowActiveOnly: this.ShowActiveOnly,
+        });
+        this.UpdateQueryParams({
+            q: this.SearchText.trim() ? this.SearchText : null,
+            typeId: this.SelectedTypeFilter || null,
+            status: this.SelectedStatusFilter || null,
+            view: this.ViewMode === 'grid' ? null : this.ViewMode,
+        });
         let filtered = [...this.Credentials];
         const now = new Date();
         const thirtyDaysFromNow = new Date();
@@ -741,7 +763,62 @@ export class CredentialsListResourceComponent extends BaseResourceComponent impl
 
     public SetViewMode(mode: ViewMode): void {
         this.ViewMode = mode;
+        WriteUserJsonSettingDebounced(CredentialsListResourceComponent.PREFS_SETTING, {
+            ViewMode: this.ViewMode,
+            SelectedTypeFilter: this.SelectedTypeFilter,
+            SelectedStatusFilter: this.SelectedStatusFilter,
+            ShowActiveOnly: this.ShowActiveOnly,
+        });
+        this.UpdateQueryParams({ view: this.ViewMode === 'grid' ? null : this.ViewMode });
         this.cdr.markForCheck();
+    }
+
+    private loadPreferences(): void {
+        const prefs = ReadUserJsonSetting<{
+            ViewMode?: ViewMode;
+            SelectedTypeFilter?: string;
+            SelectedStatusFilter?: StatusFilter;
+            ShowActiveOnly?: boolean;
+        }>(
+            CredentialsListResourceComponent.PREFS_SETTING,
+            {},
+            (raw: unknown) => {
+                if (!raw || typeof raw !== 'object') return {};
+                const obj = raw as Record<string, unknown>;
+                const out: {
+                    ViewMode?: ViewMode;
+                    SelectedTypeFilter?: string;
+                    SelectedStatusFilter?: StatusFilter;
+                    ShowActiveOnly?: boolean;
+                } = {};
+                if (obj['ViewMode'] === 'grid' || obj['ViewMode'] === 'list') out.ViewMode = obj['ViewMode'];
+                if (typeof obj['SelectedTypeFilter'] === 'string') out.SelectedTypeFilter = obj['SelectedTypeFilter'];
+                if (obj['SelectedStatusFilter'] === '' || obj['SelectedStatusFilter'] === 'active' || obj['SelectedStatusFilter'] === 'inactive' || obj['SelectedStatusFilter'] === 'expired' || obj['SelectedStatusFilter'] === 'expiring') {
+                    out.SelectedStatusFilter = obj['SelectedStatusFilter'];
+                }
+                if (typeof obj['ShowActiveOnly'] === 'boolean') out.ShowActiveOnly = obj['ShowActiveOnly'];
+                return out;
+            },
+        );
+        if (prefs.ViewMode) this.ViewMode = prefs.ViewMode;
+        if (prefs.SelectedTypeFilter !== undefined) this.SelectedTypeFilter = prefs.SelectedTypeFilter;
+        if (prefs.SelectedStatusFilter !== undefined) this.SelectedStatusFilter = prefs.SelectedStatusFilter;
+        if (prefs.ShowActiveOnly !== undefined) this.ShowActiveOnly = prefs.ShowActiveOnly;
+    }
+
+    private applyQueryParams(params: Record<string, string>): void {
+        if ('q' in params) this.SearchText = params['q'] ?? '';
+        const typeParam = params['typeId'] ?? (this.Data?.Configuration?.['typeId'] as string | undefined);
+        if (typeParam !== undefined && ('typeId' in params || this.Data?.Configuration?.['typeId'])) {
+            this.SelectedTypeFilter = typeParam || '';
+        }
+        if ('status' in params) {
+            const s = params['status'];
+            this.SelectedStatusFilter = (s === 'active' || s === 'inactive' || s === 'expired' || s === 'expiring') ? s : '';
+        }
+        if (params['view'] === 'grid' || params['view'] === 'list') {
+            this.ViewMode = params['view'];
+        }
     }
 
     /** @deprecated Use {@link SetViewMode}. */

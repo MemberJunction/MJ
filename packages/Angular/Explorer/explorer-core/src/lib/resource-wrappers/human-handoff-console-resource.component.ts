@@ -73,8 +73,24 @@ export class HumanHandoffConsoleResource extends BaseResourceComponent implement
 
   override ngOnInit(): void {
     super.ngOnInit();
+    const room = this.GetQueryParams()['room']?.trim();
+    if (room) {
+      this.JoinRoomName = room;
+      this.Phase = 'live';
+    }
     // Nothing to resolve before first paint: the offers widget loads its own list and shows its own loading state.
     this.NotifyLoadComplete();
+  }
+
+  protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+    const room = params['room']?.trim();
+    if (room) {
+      this.JoinRoomName = room;
+      this.Phase = 'live';
+    } else if ('room' in params && !params['room'] && this.Phase === 'live') {
+      this.Phase = 'offers';
+      this.JoinRoomName = '';
+    }
   }
 
   /** The person accepted an offer: join its room. */
@@ -84,12 +100,14 @@ export class HumanHandoffConsoleResource extends BaseResourceComponent implement
     }
     this.JoinRoomName = event.RoomName;
     this.Phase = 'live';
+    this.UpdateQueryParams({ room: this.JoinRoomName });
   }
 
   /** The person left the call: back to the list. */
   public OnRoomLeft(): void {
     this.Phase = 'offers';
     this.JoinRoomName = '';
+    this.UpdateQueryParams({ room: null });
   }
 
   async GetResourceDisplayName(_data: ResourceData): Promise<string> {

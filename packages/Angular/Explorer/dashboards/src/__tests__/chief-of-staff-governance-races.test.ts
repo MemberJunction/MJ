@@ -327,10 +327,12 @@ describe('ChiefOfStaffGovernanceComponent — generation token, agent mismatch g
         const channelsInternal = channelsRaw as {
             cdr: { markForCheck: () => void };
             publishAgentContext: () => void;
+            UpdateQueryParams: (params: Record<string, string | null>) => void;
             LoadMessagesForChannel: (id: string) => Promise<void>;
         };
         channelsInternal.cdr = { markForCheck: vi.fn() };
         channelsInternal.publishAgentContext = vi.fn();
+        channelsInternal.UpdateQueryParams = vi.fn();
         channelsInternal.LoadMessagesForChannel = vi.fn(async () => undefined);
         channelsComp.MobileShowingDetail = false;
 
