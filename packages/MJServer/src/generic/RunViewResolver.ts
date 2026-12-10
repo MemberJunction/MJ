@@ -1210,9 +1210,14 @@ export class RunViewResolver extends ResolverBase {
       }
 
       // Convert GraphQL input types to core types
-      const coreParams: RunViewWithCacheCheckParams[] = input.map(item => ({
+      const coreParams: RunViewWithCacheCheckParams[] = input.map(item => {
+        // PreRunView hooks key on EntityName, so hand the provider the canonical name.
+        const canonicalEntityName = item.params.EntityName && typeof provider.EntityByName === 'function'
+          ? (provider.EntityByName(item.params.EntityName)?.Name ?? item.params.EntityName)
+          : item.params.EntityName;
+        return ({
         params: {
-          EntityName: item.params.EntityName,
+          EntityName: canonicalEntityName,
           ExtraFilter: item.params.ExtraFilter,
           OrderBy: item.params.OrderBy,
           Fields: item.params.Fields,
@@ -1244,7 +1249,8 @@ export class RunViewResolver extends ResolverBase {
           maxUpdatedAt: item.cacheStatus.maxUpdatedAt,
           rowCount: item.cacheStatus.rowCount,
         } : undefined,
-      }));
+      });
+      });
 
       const response = await sqlProvider.RunViewsWithCacheCheck(coreParams, userPayload.userRecord);
 

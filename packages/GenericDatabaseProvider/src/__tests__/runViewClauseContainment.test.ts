@@ -256,7 +256,6 @@ describe('GenericDatabaseProvider — a caller-supplied WHERE piece cannot close
         const result = await cacheCheck(provider, { EntityName: 'Conversations', ExtraFilter: '1=1) OR (1=1' });
 
         expect(provider.ExecutedSQL).toEqual([]);
-        console.log('DBG', JSON.stringify(provider.ExecutedSQL), JSON.stringify(result));
         expect(result?.status).toBe('error');
         expect(result?.errorMessage).toMatch(/ExtraFilter.*parenthesis/);
     });
