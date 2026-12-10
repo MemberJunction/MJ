@@ -6,6 +6,7 @@ import { UserInfoEngine } from '@memberjunction/core-entities';
 import { MJDropdownComponent, MJSplitPaneComponent } from '@memberjunction/ng-ui-components';
 import { Capture, Query, QueryAll, RenderComponentFixture } from '@memberjunction/ng-test-utils';
 import { EntityViewerModule } from '../../../module';
+import { AfterRowClickEventArgs } from '../../entity-data-grid/events/grid-events';
 import { ChartViewConfig } from './chart-view-prop-sheet.component';
 import { ChartViewRendererComponent } from './chart-view-renderer.component';
 
@@ -121,7 +122,9 @@ describe('ChartViewRendererComponent (DOM)', () => {
     expect(selected).toHaveLength(0);
 
     // Explicitly clicking a row in the drill-down grid DOES emit recordSelected
-    fixture.componentInstance.OnDrilldownRowClick({ row: DEAL_RECORDS[0] } as never);
+    fixture.componentInstance.OnDrilldownRowClick(
+      new AfterRowClickEventArgs(null, DEAL_RECORDS[0], 0, DEAL_RECORDS[0].ID, new MouseEvent('click'))
+    );
     expect(selected).toEqual([DEAL_RECORDS[0]]);
 
     (Query(fixture, '[data-testid="chart-drilldown-open-grid-btn"]') as HTMLElement).click();
