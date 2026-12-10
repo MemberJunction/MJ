@@ -1,5 +1,9 @@
 <div class="data-explorer-container">
-  @if (!IsAtHomeLevel) {
+  @if (IsBootstrapping) {
+    <div class="dx-bootstrap-loading" data-testid="dx-bootstrap-loading" role="status" aria-live="polite">
+      <mj-loading [text]="BootstrapLoadingText" size="medium"></mj-loading>
+    </div>
+  } @else if (!IsAtHomeLevel) {
     <mj-split-pane
       Direction="horizontal"
       PrimaryPane="first"

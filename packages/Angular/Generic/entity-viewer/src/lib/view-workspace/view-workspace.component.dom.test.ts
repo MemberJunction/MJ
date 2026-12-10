@@ -957,4 +957,85 @@ describe('ViewWorkspaceComponent (DOM)', () => {
     expect(reloadedChart?.config['activeDrilldownTabId']).toBeNull();
     expect(reloadedChart?.config['drilldownSplitSize']).toBe(45);
   });
+
+  it('clears legacy drilldownCategory ("x.ai") without drilldownTabs array on saved-view Save and preserves 0 tabs', async () => {
+    const CHART_VIEW_TYPE_ID = 'c0000001-0000-4000-8000-000000000009';
+    const entity = makeEntity();
+    const provider = createFakeProvider();
+    const legacySavedView = {
+      ID: 'E77F5566-979A-408F-AEA0-3B888A03560C',
+      EntityID: entity.ID,
+      Name: 'abc',
+      Description: '',
+      IsShared: false,
+      IsDefault: false,
+      UserCanEdit: true,
+      UserCanView: true,
+      WhereClause: '',
+      SmartFilterEnabled: false,
+      SmartFilterPrompt: '',
+      SmartFilterWhereClause: '',
+      CustomWhereClause: false,
+      FilterState: null,
+      GridState: null,
+      GridStateObject: null,
+      SortState: null,
+      SortStateObject: [],
+      ViewTypeID: CHART_VIEW_TYPE_ID,
+      DisplayState: null,
+      DisplayStateObject: {
+        defaultMode: 'grid' as const,
+        viewTypeConfigs: [
+          {
+            viewTypeId: CHART_VIEW_TYPE_ID,
+            config: {
+              groupByField: 'Status',
+              categoryField: 'Status',
+              drilldownCategory: 'x.ai',
+              chartType: 'pie',
+            },
+          },
+        ],
+      },
+      Save: vi.fn(async () => true),
+    } as unknown as MJUserViewEntityExtended;
+
+    const f = renderComponentFixture(ViewWorkspaceComponent, {
+      imports: [EntityViewerModule],
+      inputs: {
+        Entity: entity,
+        Provider: provider,
+        AutoSaveView: true,
+        SelectedView: legacySavedView,
+      },
+    });
+    const comp = f.componentInstance as ViewWorkspaceComponent;
+    const viewer = comp['entityViewerRef']!;
+
+    // Closing the migrated legacy x.ai tab emits drilldownCategory: null + drilldownTabs: []
+    viewer['onDynamicConfigChanged'](CHART_VIEW_TYPE_ID, {
+      groupByField: 'Status',
+      categoryField: 'Status',
+      drilldownCategory: null,
+      drilldownTabs: [],
+      activeDrilldownTabId: null,
+      drilldownSplitSize: 40,
+      chartType: 'pie',
+    });
+    f.detectChanges(false);
+
+    expect(comp.ViewModified).toBe(true);
+    expect(comp.HasAnyDraftChanges).toBe(true);
+
+    // Save persists cleared legacy drilldownCategory + empty drilldownTabs into DisplayStateObject
+    await comp.OnQuickSaveFromPillBar();
+    expect(legacySavedView.Save).toHaveBeenCalledTimes(1);
+    const savedCfg = legacySavedView.DisplayStateObject?.viewTypeConfigs?.find(
+      (c) => c.viewTypeId.toLowerCase() === CHART_VIEW_TYPE_ID.toLowerCase()
+    )?.config;
+    expect(savedCfg?.['drilldownCategory']).toBeNull();
+    expect(savedCfg?.['drilldownTabs']).toEqual([]);
+    expect(savedCfg?.['activeDrilldownTabId']).toBeNull();
+    expect(savedCfg?.['chartType']).toBe('pie');
+  });
 });

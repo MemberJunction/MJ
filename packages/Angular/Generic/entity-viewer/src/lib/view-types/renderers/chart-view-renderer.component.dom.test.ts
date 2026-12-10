@@ -442,4 +442,47 @@ describe('ChartViewRendererComponent (DOM)', () => {
     expect(savedFixture.componentInstance.DrilldownTabs).toHaveLength(0);
     expect(Query(savedFixture, 'mj-split-pane')).toBeNull();
   });
+
+  it('closes a legacy string drilldown setting ("x.ai") on Default view and immediately overwrites it with empty drilldownTabs so reload stays at 0 tabs', () => {
+    const entity = buildDealsEntity();
+    const settingKey = `mj.view.drilldown.chart.${entity.ID}`;
+    let storedValue: string | undefined = 'Qualified'; // legacy raw string format (like "x.ai")
+    vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockImplementation((key: string) =>
+      key === settingKey ? storedValue : undefined
+    );
+    const setSettingSpy = vi.spyOn(UserInfoEngine.Instance, 'SetSetting').mockImplementation(
+      async (key: string, value: string) => {
+        if (key === settingKey) {
+          storedValue = value;
+        }
+        return true;
+      }
+    );
+
+    const fixture = renderChart(
+      { chartType: 'pie', categoryField: 'Stage', valueField: 'Amount', op: 'sum' },
+      entity
+    );
+    const comp = fixture.componentInstance;
+    const changes = Capture(comp.configChanged);
+
+    // Migrated legacy string "Qualified" opened 1 tab
+    expect(comp.DrilldownTabs).toHaveLength(1);
+    expect(comp.DrilldownTabs[0].label).toBe('Stage: Qualified');
+
+    // Close the final tab -> immediately persists empty JSON payload & emits drilldownCategory: null + drilldownTabs: []
+    (Query(fixture, '[data-testid="drilldown-tab-close"]') as HTMLElement).click();
+    fixture.detectChanges();
+
+    expect(comp.DrilldownTabs).toHaveLength(0);
+    expect(setSettingSpy).toHaveBeenCalledWith(settingKey, expect.stringContaining('"drilldownTabs":[]'));
+    const parsedStored = JSON.parse(storedValue!) as { drilldownTabs: unknown[]; activeDrilldownTabId: string | null };
+    expect(parsedStored.drilldownTabs).toEqual([]);
+    expect(parsedStored.activeDrilldownTabId).toBeNull();
+
+    const emitted = changes[changes.length - 1] as ChartViewConfig;
+    expect(emitted.drilldownCategory).toBeNull();
+    expect(emitted.drilldownTabs).toEqual([]);
+    expect(emitted.activeDrilldownTabId).toBeNull();
+  });
 });

@@ -6,6 +6,15 @@
   overflow: hidden;
 }
 
+.dx-bootstrap-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  background: var(--mj-bg-surface-card);
+}
+
 .navigation-panel {
   width: 100%;
   height: 100%;

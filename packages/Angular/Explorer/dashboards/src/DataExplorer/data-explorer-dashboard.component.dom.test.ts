@@ -359,15 +359,17 @@ describe('DataExplorerDashboardComponent: Dashboards moved banner (DOM)', () => 
     // The panel was open on the last visit, so it opens again once the entities load.
     const { fixture, explorerState } = await renderExplorer({ state: { quickAccessPanelOpen: true }, holdLoad: true });
 
+    // While bootstrapping, show only the clean centered loading state (never flash Home header/banner/cards).
+    expect(Query(fixture, '[data-testid="dx-bootstrap-loading"]')).not.toBeNull();
     expect(Query(fixture, 'mj-loading')).not.toBeNull();
     expect(Query(fixture, '.quick-access-panel')).toBeNull();
-    expect(Query(fixture, '.dx-moved-banner')).not.toBeNull();
-    expect(HasClass(fixture, '.dx-moved-banner', 'panel-open')).toBe(false);
+    expect(Query(fixture, '.home-view-concept-d')).toBeNull();
 
     explorerState.FinishLoad();
     await settle();
     fixture.detectChanges();
 
+    expect(Query(fixture, '[data-testid="dx-bootstrap-loading"]')).toBeNull();
     expect(Query(fixture, '.quick-access-panel.open')).not.toBeNull();
     expect(HasClass(fixture, '.dx-moved-banner', 'panel-open')).toBe(true);
 
@@ -611,5 +613,62 @@ describe('DataExplorerDashboardComponent: Dashboards moved banner (DOM)', () => 
 
     expect(fixture.componentInstance.SelectedViewEntity).toBeNull();
     expect(fixture.componentInstance.State.selectedViewId).toBeNull();
+  });
+
+  it('never flashes the Home screen while cold-loading a deep-linked ?entity=...&viewId=... URL', async () => {
+    const aiModels = {
+      ...ACCOUNTS,
+      ID: 'FD238F34-2837-EF11-86D4-6045BDEE16E6',
+      Name: 'MJ: AI Models',
+      DisplayNameOrName: 'AI Models',
+    } as unknown as EntityInfo;
+
+    const abcView = {
+      ID: 'E77F5566-979A-408F-AEA0-3B888A03560C',
+      EntityID: aiModels.ID,
+      Name: 'abc',
+      SmartFilterEnabled: false,
+      SmartFilterPrompt: '',
+      UserCanView: true,
+    } as unknown as MJUserViewEntityExtended;
+
+    let releaseViewConfig: (() => void) | null = null;
+    const customViewEngine = {
+      Config: vi.fn(async () => {
+        await new Promise<void>((resolve) => {
+          releaseViewConfig = resolve;
+        });
+      }),
+      GetAccessibleViewsForEntity: vi.fn(() => [abcView]),
+    };
+
+    const { fixture } = await renderExplorer({
+      entities: [aiModels],
+      initialQueryParams: {
+        entity: 'MJ: AI Models',
+        viewId: abcView.ID,
+      },
+      viewEngine: customViewEngine,
+    });
+
+    // While ResolveViewForUrl is still awaiting UserViewEngine.Config:
+    // ONLY the clean bootstrap loader is shown — ZERO Home screen cards or premature workspace flash.
+    expect(fixture.componentInstance.IsBootstrapping).toBe(true);
+    expect(fixture.componentInstance.BootstrapLoadingText).toBe('Loading view...');
+    expect(Query(fixture, '[data-testid="dx-bootstrap-loading"]')).not.toBeNull();
+    expect(Query(fixture, '.home-view-concept-d')).toBeNull();
+    expect(Query(fixture, 'mj-view-workspace')).toBeNull();
+
+    // Release UserViewEngine -> bootstrap completes and mounts mj-view-workspace directly with abcView
+    releaseViewConfig?.();
+    await settle();
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance.IsBootstrapping).toBe(false);
+    expect(Query(fixture, '[data-testid="dx-bootstrap-loading"]')).toBeNull();
+    expect(Query(fixture, '.home-view-concept-d')).toBeNull();
+    expect(Query(fixture, 'mj-view-workspace')).not.toBeNull();
+    expect(fixture.componentInstance.SelectedEntity?.Name).toBe('MJ: AI Models');
+    expect(fixture.componentInstance.SelectedViewEntity).toBe(abcView);
   });
 });

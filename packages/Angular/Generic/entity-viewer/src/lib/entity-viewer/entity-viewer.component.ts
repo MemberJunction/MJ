@@ -231,10 +231,14 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
       this.clearDynamicRendererCache();
     }
 
-    // Recompute available view types for the new entity from the registry (if loaded). This also
-    // re-seeds the per-view-type config from the NEW entity's saved view / default-view setting
-    // (now that the stale map was cleared above). Falls back silently when the registry has no data.
-    this.refreshAvailableViewTypes();
+    // Before ngOnInit completes all sibling inputs ([ViewEntity], [ViewTypeID]) may still be binding:
+    // only seed configs now and defer view-type selection to ensureViewTypesLoaded() in ngOnInit so
+    // we never mount/flash a fallback Grid before a Chart/Pivot/Kanban ViewEntity binds.
+    if (this._initialized) {
+      this.refreshAvailableViewTypes();
+    } else {
+      this.seedViewTypeConfigsIfEmpty();
+    }
 
     if (this._initialized) {
 
@@ -515,15 +519,19 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
 
     // Re-resolve available view types + the initial view type/config from the new view record
     // (self-contained: the viewer reads ViewTypeID + DisplayState.viewTypeConfigs off the record).
-    // Force re-selection whenever identityChanged (including cold-load [Entity] -> [ViewEntity])
-    // so the new view's ViewTypeID & config always win over any earlier default-view seed.
-    if (identityChanged || !this._initialized) {
-      this.refreshAvailableViewTypes(identityChanged);
+    // Before ngOnInit, seed configs immediately so GetActiveViewTypeConfigs() is fresh while
+    // deferring actual renderer mount to ensureViewTypesLoaded() (prevents Grid -> Chart flash).
+    if (this._initialized) {
+      if (identityChanged) {
+        this.refreshAvailableViewTypes(true);
+      }
+    } else {
+      this.seedViewTypeConfigsIfEmpty();
     }
 
-    // If the cache was thrown out but refreshAvailableViewTypes didn't re-select (active type still
+    // If the cache was thrown out at runtime but refreshAvailableViewTypes didn't re-select (active type still
     // valid), re-create the active view type fresh for the new view.
-    if (identityChanged && !this.dynamicRendererRef) {
+    if (this._initialized && identityChanged && !this.dynamicRendererRef) {
       const activeOption = this.AvailableViewTypes.find(o => o.key === this.ActiveViewTypeKey) ?? this.AvailableViewTypes[0];
       if (activeOption) {
         this.ActiveViewTypeKey = activeOption.key;
@@ -765,6 +773,14 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
 
   /** Whether the registry (ViewTypeEngine) successfully sourced the available view types. */
   public ViewTypesFromRegistry: boolean = false;
+
+  /**
+   * True while the initial `ViewTypeEngine` + `UserInfoEngine` resolution is still in flight.
+   * Set synchronously in `ngOnInit()` before `ensureViewTypesLoaded()` so frame 1 keeps the
+   * dynamic renderer host hidden behind the loading state and never flashes Grid before a
+   * saved Chart/Kanban/Pivot view mounts.
+   */
+  public IsResolvingViewType: boolean = false;
 
   /**
    * The currently-active view type's stable key (descriptor Name). Null until the registry resolves.
@@ -1186,8 +1202,9 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     this._initialized = true;
 
     // Load the view-type registry and source the available-modes list from it.
-    // Fire-and-forget: until it resolves (or if it fails), the template uses the
-    // hardcoded fallback switcher, so behavior is unchanged on un-seeded systems.
+    // Set IsResolvingViewType synchronously before the first template check so frame 1 shows
+    // the loading state instead of flashing a fallback Grid before Chart/Kanban/Pivot resolves.
+    this.IsResolvingViewType = true;
     void this.ensureViewTypesLoaded();
 
     // If viewEntity was set before initialization, extract its sort state now.
@@ -1231,7 +1248,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     // (host undefined) and never created the renderer — leaving a stale ActiveDynamicOption with no
     // mounted ref (symptom: "171 records" header but an empty grid, pushInputs SKIPPED ref=null). Now
     // that the host exists, mount the active renderer if it hasn't been.
-    if (this.ActiveDynamicOption && !this.dynamicRendererRef && this.dynamicViewHost) {
+    if (this.ActiveDynamicOption && !this.dynamicRendererRef && this.dynamicViewHost && !this.IsResolvingViewType) {
       this.selectDynamicRenderer(this.ActiveDynamicOption);
     }
 
@@ -1988,6 +2005,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
    * switcher empty until the registry is available.
    */
   private async ensureViewTypesLoaded(): Promise<void> {
+    this.IsResolvingViewType = true;
     try {
       const provider = this.ProviderToUse;
       await Promise.all([
@@ -1996,10 +2014,18 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
       ]);
       // Let plug-in descriptors (e.g. Cluster) preload availability data before predicates run.
       await ViewTypeEngine.Instance.EnsureAvailabilityData(provider ?? undefined);
+      this.IsResolvingViewType = false;
       this.refreshAvailableViewTypes(true);
     } catch {
       // Engine unavailable / not seeded — leave the switcher empty.
       this.ViewTypesFromRegistry = false;
+      this.IsResolvingViewType = false;
+      this.cdr.markForCheck();
+    } finally {
+      if (this.IsResolvingViewType) {
+        this.IsResolvingViewType = false;
+        this.cdr.markForCheck();
+      }
     }
   }
 
@@ -2161,7 +2187,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
    * (used when saving per-user default view settings without a named `MJ: User Views` record).
    */
   public SaveDefaultViewTypeSettings(): void {
-    this.saveDefaultViewSetting();
+    this.saveDefaultViewSetting(true);
   }
 
   /**
@@ -2215,7 +2241,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     }
 
     if (updatedDefaultConfigs && this.AutoSaveView && this.persistenceTarget() === 'user-settings') {
-      this.saveDefaultViewSetting();
+      this.saveDefaultViewSetting(true);
     }
   }
 

@@ -903,7 +903,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
   public OnAfterViewTypeChange(): void {
     if (this.CurrentViewEntity && this.CurrentViewEntity.UserCanEdit !== false) {
       this.ViewModified = true;
-      this.cdr.markForCheck();
+      this.cdr.detectChanges();
     }
   }
 
@@ -919,7 +919,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     }
     if (this.CurrentViewEntity && this.CurrentViewEntity.UserCanEdit !== false) {
       this.ViewModified = true;
-      this.cdr.markForCheck();
+      this.cdr.detectChanges();
     }
   }
 

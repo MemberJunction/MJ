@@ -72,6 +72,13 @@ export class ViewSelectorComponent extends BaseAngularComponent implements OnCha
   @Input() SelectedViewID: string | null = null;
 
   /**
+   * Optional pre-resolved view entity matching {@link SelectedViewID}. When supplied by the host
+   * (e.g. `ViewWorkspaceComponent`), the selector immediately renders the view's name on frame 1
+   * without flashing `(Default)` while categories/view lists finish loading.
+   */
+  @Input() SelectedViewEntity: MJUserViewEntityExtended | null = null;
+
+  /**
    * Currently active Alternate Base View name when on the default view (null = standard BaseView)
    */
   @Input() SelectedAlternateBaseView: string | null = null;
@@ -171,7 +178,7 @@ export class ViewSelectorComponent extends BaseAngularComponent implements OnCha
       }
     }
 
-    if (changes['SelectedViewID']) {
+    if (changes['SelectedViewID'] || changes['SelectedViewEntity']) {
       // Update selectedView (including clearing back to Default when SelectedViewID becomes null)
       this.updateSelectedViewFromId();
     }
@@ -341,6 +348,14 @@ export class ViewSelectorComponent extends BaseAngularComponent implements OnCha
       return;
     }
 
+    // Use the host-supplied view entity immediately if it matches SelectedViewID so the toolbar
+    // never flashes "(Default)" while LoadViews / loadCategories finishes.
+    if (this.SelectedViewEntity && UUIDsEqual(this.SelectedViewEntity.ID, this.SelectedViewID)) {
+      this.SelectedView = this.SelectedViewEntity;
+      this.cdr.markForCheck();
+      return;
+    }
+
     // View not in lists yet - it might need to be loaded
     this.SelectedView = null;
     this.cdr.markForCheck();
@@ -352,6 +367,9 @@ export class ViewSelectorComponent extends BaseAngularComponent implements OnCha
   get DisplayName(): string {
     if (this.SelectedView) {
       return this.SelectedView.Name;
+    }
+    if (this.SelectedViewID && this.SelectedViewEntity && UUIDsEqual(this.SelectedViewEntity.ID, this.SelectedViewID)) {
+      return this.SelectedViewEntity.Name;
     }
     if (this.SelectedAlternateBaseView && this.Entity) {
       const abv = this.Entity.GetAlternateBaseView(this.SelectedAlternateBaseView);

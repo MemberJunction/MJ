@@ -225,6 +225,14 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
 
   public Breadcrumbs: BreadcrumbItem[] = [];
   public IsLoadingEntities: boolean = true;
+  /**
+   * True while initial metadata, user settings, entity list, and deep-link URL state (`?entity=&viewId=`)
+   * are still resolving in `ngOnInit`. Prevents flashing the Home entity browser before a deep-linked
+   * view mounts.
+   */
+  public IsBootstrapping: boolean = true;
+  /** Centered loading text displayed while {@link IsBootstrapping} is true. */
+  public BootstrapLoadingText: string = 'Loading Data Explorer...';
   public RecentRecords: RecentRecordAccess[] = [];
   private recentTimeRefreshTimer: ReturnType<typeof setInterval> | null = null;
   /** Set in ngOnDestroy so async setup in ngOnInit cannot start timers after tab teardown. */
@@ -467,6 +475,21 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
     super.ngOnInit();
     // Wired before the async setup below, so a delete during a slow load isn't missed.
     this.listenForRecordDeletes();
+
+    // Determine loading copy synchronously before the first await so deep-link reloads show "Loading view..."
+    const initialWrapperParams = this.InitialQueryParams && Object.keys(this.InitialQueryParams).length > 0
+      ? this.InitialQueryParams
+      : null;
+    const initialOwnParams = this.GetQueryParams();
+    const initialRawParams = initialWrapperParams || (Object.keys(initialOwnParams).length > 0 ? initialOwnParams : {});
+    if (initialRawParams['viewId'] || this.DeepLink?.viewId) {
+      this.BootstrapLoadingText = 'Loading view...';
+    } else if (initialRawParams['entity'] || this.DeepLink?.entity) {
+      this.BootstrapLoadingText = 'Loading data...';
+    } else {
+      this.BootstrapLoadingText = 'Loading Data Explorer...';
+    }
+
     try {
     // Ensure UserInfoEngine is configured before we try to access user settings
     // This prevents race conditions where we try to load default view settings
@@ -627,6 +650,10 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
       // Never let a setup failure hang the app loading screen — log it and still signal completion.
       console.error('[DataExplorer] ngOnInit setup failed (signaling load complete anyway):', err);
     } finally {
+      this.IsBootstrapping = false;
+      if (!this.isDestroyed) {
+        this.cdr.detectChanges();
+      }
       // ALWAYS notify load complete — the loading screen waits on this; a thrown/awaited error before
       // it would otherwise hang the screen forever on a direct-URL (deep-link) refresh.
       this.NotifyLoadComplete();
