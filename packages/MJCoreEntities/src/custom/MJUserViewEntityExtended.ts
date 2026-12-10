@@ -1,5 +1,5 @@
 import { MJGlobal, RegisterClass, UUIDsEqual } from "@memberjunction/global";
-import { Metadata, BaseEntity, BaseInfo, EntityInfo, EntityFieldInfo, RunView, UserInfo, EntitySaveOptions, LogError, EntityFieldTSType, EntityPermissionType, BaseEntityResult, IMetadataProvider, ParseFilterField, ExtractAlternateBaseViewFromDisplayState, ValidationResult, ValidationErrorInfo, ValidationErrorType, ValidateUserViewProperties, CompositeFilterSQLCompiler, type CompositeFilterDescriptor, type FilterDescriptor } from "@memberjunction/core";
+import { Metadata, BaseEntity, BaseInfo, EntityInfo, EntityFieldInfo, RunView, UserInfo, EntitySaveOptions, LogError, EntityFieldTSType, EntityPermissionType, BaseEntityResult, IMetadataProvider, ParseFilterField, ExtractAlternateBaseViewFromDisplayState, ValidationResult, ValidationErrorInfo, ValidationErrorType, ValidateUserViewProperties, CompositeFilterSQLCompiler, RequiresRuntimeFilterCompilation, type CompositeFilterDescriptor, type FilterDescriptor, type FilterNode as CoreFilterNode } from "@memberjunction/core";
 import {
     MJUserViewEntity,
     MJUserViewEntity_IColumnFormat as ColumnFormat,
@@ -20,6 +20,13 @@ import {
 } from "../generated/entity_subclasses";
 import { ResourcePermissionEngine } from "./ResourcePermissions/ResourcePermissionEngine";
 
+
+/**
+ * Fail-closed placeholder stored in `MJ: User Views.WhereClause` for views whose `FilterState`
+ * requires runtime parameterized compilation (`RequiresRuntimeFilterCompilation`). Ensures any
+ * legacy caller reading `WhereClause` directly matches zero rows instead of all rows.
+ */
+export const RUNTIME_COMPILED_VIEW_WHERE_CLAUSE = '1 = 0';
 
 @RegisterClass(BaseEntity, 'MJ: User Views')
 export class MJUserViewEntityExtended extends MJUserViewEntity  {
@@ -770,10 +777,12 @@ export class MJUserViewEntityExtended extends MJUserViewEntity  {
     ): string {
         if (!FilterState) return '';
         const parsed = (typeof FilterState === 'string' ? JSON.parse(FilterState) : FilterState) as
-            | CompositeFilterDescriptor
-            | FilterDescriptor
+            | CoreFilterNode
             | null;
         if (!parsed) return '';
+        if (RequiresRuntimeFilterCompilation(parsed)) {
+            return RUNTIME_COMPILED_VIEW_WHERE_CLAUSE;
+        }
         return CompositeFilterSQLCompiler.CompileLiteral(parsed, entityInfo, {
             allowSourcePrefix: true,
             coerceNullBooleanToFalse: true,
