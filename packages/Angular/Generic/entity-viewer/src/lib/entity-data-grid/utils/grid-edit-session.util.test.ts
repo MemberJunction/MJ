@@ -19,7 +19,7 @@ import {
   MAX_BULK_EDIT_RECORDS,
   ReloadLatestEntityRow,
   SaveInlineCellEdit,
-} from './grid-edit-session.util';
+} from '@memberjunction/viewing-core';
 
 function makeField(overrides: Partial<EntityFieldInfo>): EntityFieldInfo {
   return {

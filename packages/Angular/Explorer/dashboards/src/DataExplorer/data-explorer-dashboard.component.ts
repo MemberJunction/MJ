@@ -29,13 +29,15 @@ import {
   NavigateToRelatedEvent,
   ViewWorkspaceComponent,
   ViewRelatedRecordNavigation,
+} from '@memberjunction/ng-entity-viewer';
+import {
   DATA_EXPLORER_LAYOUT_PREFS_KEY,
   DEFAULT_DATA_EXPLORER_LAYOUT_PREFS,
   DataExplorerLayoutPrefsV1,
   NormalizeDataExplorerLayoutPrefs,
   buildCompositeKey,
-  buildPkString
-} from '@memberjunction/ng-entity-viewer';
+  buildPkString,
+} from '@memberjunction/viewing-core';
 import { ExplorerStateService } from './services/explorer-state.service';
 import { DataExplorerState, DataExplorerFilter, BreadcrumbItem, DataExplorerDeepLink, RecentRecordAccess, FavoriteRecord, AppEntityGroup } from './models/explorer-state.interface';
 import { OpenRecordEvent, SelectRecordEvent } from './components/navigation-panel/navigation-panel.component';

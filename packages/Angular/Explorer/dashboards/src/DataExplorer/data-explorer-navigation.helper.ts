@@ -1,7 +1,7 @@
 import { CompositeKey, EntityInfo, IMetadataProvider, RunView } from '@memberjunction/core';
 import { MJApplicationEntityEntity, MJUserViewEntityExtended, UserViewEngine } from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
-import { buildCompositeKey, buildPkString } from '@memberjunction/ng-entity-viewer';
+import { buildCompositeKey, buildPkString } from '@memberjunction/viewing-core';
 import { DataExplorerDeepLink, DataExplorerFilter, DataExplorerState } from './models/explorer-state.interface';
 import { ExplorerStateService } from './services/explorer-state.service';
 

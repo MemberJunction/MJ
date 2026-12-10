@@ -1,7 +1,7 @@
 import { Component, Input, Output, EventEmitter, ViewEncapsulation } from '@angular/core';
 import { EntityFieldInfo, EntityInfo } from '@memberjunction/core';
 import { IViewPropSheet } from '../view-type.contracts';
-import { CalendarMode, CalendarViewConfig, GetCalendarDateFields, ResolveCalendarFields } from './calendar-placement';
+import { CalendarMode, CalendarViewConfig, GetCalendarDateFields, ResolveCalendarFields } from '@memberjunction/viewing-core';
 
 /**
  * CalendarViewPropSheetComponent

@@ -44,6 +44,7 @@
     "@memberjunction/ng-base-types": "6.3.0-edge.3",
     "@memberjunction/ng-code-editor": "6.3.0-edge.3",
     "@memberjunction/ng-entity-viewer": "6.3.0-edge.3",
+    "@memberjunction/viewing-core": "6.3.0-edge.3",
     "@memberjunction/ng-file-storage": "6.3.0-edge.3",
     "@memberjunction/ng-html-editor": "6.3.0-edge.3",
     "@memberjunction/ng-list-management": "6.3.0-edge.3",

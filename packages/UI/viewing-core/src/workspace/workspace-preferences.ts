@@ -1,4 +1,5 @@
 import { UserInfoEngine } from '@memberjunction/core-entities';
+import type { ViewingFieldValue } from '../types/view-metadata.types.js';
 
 /** User setting key for Data Explorer & View Workspace layout and density preferences. */
 export const DATA_EXPLORER_LAYOUT_PREFS_KEY = 'mj.dataExplorer.layout.v1';
@@ -7,33 +8,30 @@ export const DATA_EXPLORER_LAYOUT_PREFS_KEY = 'mj.dataExplorer.layout.v1';
 export type GridDensityMode = 'compact' | 'comfortable' | 'spacious';
 
 /** Default left navigation panel width (px) balancing hierarchy readability with grid width. */
-export const DEFAULT_NAV_PANEL_WIDTH = 280;
+export const DEFAULT_NAV_PANEL_WIDTH = 280; // UX layout: balanced default left panel width
 
 /** Minimum allowed navigation panel width (px) before entity names truncate excessively. */
-export const MIN_NAV_PANEL_WIDTH = 180;
+export const MIN_NAV_PANEL_WIDTH = 180; // UX layout: minimum readable entity navigation rail width
 
 /** Maximum allowed navigation panel width (px) so the main workspace remains usable. */
-export const MAX_NAV_PANEL_WIDTH = 480;
+export const MAX_NAV_PANEL_WIDTH = 480; // UX layout: prevents nav panel from crowding main workspace
 
 /** Default right record detail drawer width (px) for legible field labels and values. */
-export const DEFAULT_DETAIL_DRAWER_WIDTH = 420;
+export const DEFAULT_DETAIL_DRAWER_WIDTH = 420; // UX layout: comfortable field label/value column width
 
 /** Minimum allowed detail drawer width (px) to prevent cramped single-column stacking. */
-export const MIN_DETAIL_DRAWER_WIDTH = 280;
+export const MIN_DETAIL_DRAWER_WIDTH = 280; // UX layout: minimum legible detail drawer width
 
 /** Maximum allowed detail drawer width (px) to keep the grid context visible. */
-export const MAX_DETAIL_DRAWER_WIDTH = 720;
+export const MAX_DETAIL_DRAWER_WIDTH = 720; // UX layout: caps detail drawer so grid retains context
 
 /** Default debounce delay (ms) for coalescing split-pane drag updates before UserInfoEngine write. */
-export const LAYOUT_PREF_SAVE_DEBOUNCE_MS = 400;
+export const LAYOUT_PREF_SAVE_DEBOUNCE_MS = 400; // UX tuning: coalesces continuous split-pane drag writes
 
 /** Mapping from grid density mode to row height in pixels for AG Grid rows. */
 export const GRID_DENSITY_ROW_HEIGHT: Record<GridDensityMode, number> = {
-  // Compact 28px density fits roughly 35% more tabular rows on standard desktop viewports.
   compact: 28,
-  // Comfortable 40px density matches MJ Explorer's balanced touch/click grid default.
   comfortable: 40,
-  // Spacious 52px density improves readability for wrap-heavy or multi-line enterprise tables.
   spacious: 52,
 };
 
@@ -42,11 +40,11 @@ export const GRID_DENSITY_ROW_HEIGHT: Record<GridDensityMode, number> = {
  * under `'mj.dataExplorer.layout.v1'`.
  */
 export interface DataExplorerLayoutPrefsV1 {
-  version: 1;
-  navWidth: number;
-  navCollapsed: boolean;
-  detailWidth: number;
-  density: GridDensityMode;
+  version: 1; // case-violation-ok-legacy-back-compat: persisted JSON preference schema v1
+  navWidth: number; // case-violation-ok-legacy-back-compat: persisted JSON preference schema v1
+  navCollapsed: boolean; // case-violation-ok-legacy-back-compat: persisted JSON preference schema v1
+  detailWidth: number; // case-violation-ok-legacy-back-compat: persisted JSON preference schema v1
+  density: GridDensityMode; // case-violation-ok-legacy-back-compat: persisted JSON preference schema v1
 }
 
 /** Baseline defaults used when no persisted user layout setting exists yet. */
@@ -63,26 +61,26 @@ const VALID_DENSITIES: readonly GridDensityMode[] = ['compact', 'comfortable', '
 let layoutSaveTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingSerializedPrefs: string | null = null;
 
-function clampNumber(value: unknown, fallback: number, min: number, max: number): number {
+function clampNumber(value: ViewingFieldValue, fallback: number, min: number, max: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
     return fallback;
   }
   return Math.min(max, Math.max(min, Math.round(value)));
 }
 
-function isGridDensityMode(value: unknown): value is GridDensityMode {
+function isGridDensityMode(value: ViewingFieldValue): value is GridDensityMode {
   return typeof value === 'string' && VALID_DENSITIES.includes(value as GridDensityMode);
 }
 
 /**
  * Normalizes untrusted JSON into bounded `DataExplorerLayoutPrefsV1` bounds.
  */
-export function NormalizeDataExplorerLayoutPrefs(raw: unknown): DataExplorerLayoutPrefsV1 {
+export function NormalizeDataExplorerLayoutPrefs(raw: ViewingFieldValue): DataExplorerLayoutPrefsV1 {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
     return { ...DEFAULT_DATA_EXPLORER_LAYOUT_PREFS };
   }
 
-  const record = raw as Partial<Record<keyof DataExplorerLayoutPrefsV1, unknown>>;
+  const record = raw as Partial<Record<keyof DataExplorerLayoutPrefsV1, ViewingFieldValue>>;
   return {
     version: 1,
     navWidth: clampNumber(
@@ -143,7 +141,7 @@ export function WriteDataExplorerLayoutPrefsDebounced(
     layoutSaveTimer = null;
     pendingSerializedPrefs = null;
     if (payload !== null) {
-      void UserInfoEngine.Instance.SetSetting(DATA_EXPLORER_LAYOUT_PREFS_KEY, payload).catch((err: unknown) => {
+      void UserInfoEngine.Instance.SetSetting(DATA_EXPLORER_LAYOUT_PREFS_KEY, payload).catch((err: ViewingFieldValue) => {
         console.warn('Failed to persist Data Explorer layout preferences:', err);
       });
     }

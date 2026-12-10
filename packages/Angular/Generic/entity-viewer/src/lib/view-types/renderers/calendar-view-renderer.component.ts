@@ -25,7 +25,7 @@ import {
   ResolveCalendarFields,
   ShiftAnchor,
   StartOfDay,
-} from './calendar-placement';
+} from '@memberjunction/viewing-core';
 
 /**
  * CalendarViewRendererComponent

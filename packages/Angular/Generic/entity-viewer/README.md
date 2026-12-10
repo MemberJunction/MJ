@@ -6,6 +6,8 @@ Angular components for viewing MemberJunction entity data in multiple formats --
 
 The `@memberjunction/ng-entity-viewer` package provides a suite of data presentation components built on AG Grid. The primary component, `EntityDataGridComponent`, offers infinite scroll, configurable toolbars with custom buttons, server-side sorting, grid state persistence, and a rich event system where "before" events can be canceled. The `EntityViewerComponent` wraps the grid alongside card and timeline views with a view-mode toggle.
 
+Framework-agnostic viewing logic—including query planning (`ViewerQueryPlanner`), structured filter pill formatting (`FilterPillAdapter`), inline and bulk edit session helpers (`GridEditSessionCore`), workspace draft state and persisted layout preferences (`WorkspaceDraftState`, `DataExplorerLayoutPrefsV1`), field formatting (`FieldFormatterCore`), column layout helpers (`ColumnLayoutCore`), view-type metadata resolution (`ViewTypeRegistryCore`), and multi-view record projections (`KanbanGroupingEngine`, `PivotAggregatorEngine`, `ChartSeriesEngine`, `CalendarPlacement`)—lives in the L0 runtime package [`@memberjunction/viewing-core`](../../../UI/viewing-core/README.md). Consumers import those L0 primitives directly from `@memberjunction/viewing-core`.
+
 ```mermaid
 flowchart TD
     subgraph Composite["EntityViewerComponent"]
@@ -508,6 +510,7 @@ import {
 | `@memberjunction/core` | Core framework |
 | `@memberjunction/core-entities` | Entity type definitions |
 | `@memberjunction/global` | Global utilities |
+| `@memberjunction/viewing-core` | Framework-agnostic L0 runtime (query planning, filter pills, edit sessions, projections, formatting) |
 | `@memberjunction/export-engine` | Data export engine |
 | `@memberjunction/ng-shared-generic` | Shared generic components |
 | `@memberjunction/ng-timeline` | Timeline view component |

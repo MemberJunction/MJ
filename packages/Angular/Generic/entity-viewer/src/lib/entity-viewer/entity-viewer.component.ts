@@ -6,7 +6,7 @@ import { EntityInfo, EntityFieldInfo, RunView, RunViewParams, LogError, ViewProp
 import { ExportColumn } from '@memberjunction/export-engine';
 import { UUIDsEqual } from '@memberjunction/global';
 import { MJUserViewEntityExtended, UserInfoEngine } from '@memberjunction/core-entities';
-import { BuildCompositeKey, BuildPkString } from '../utils/record.util';
+import { BuildCompositeKey, BuildPkString } from '@memberjunction/viewing-core';
 import { PageChangeEvent } from '@memberjunction/ng-pagination';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import {

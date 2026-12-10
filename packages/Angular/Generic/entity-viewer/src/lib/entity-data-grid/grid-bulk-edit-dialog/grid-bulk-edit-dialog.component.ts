@@ -20,7 +20,7 @@ import {
   ExecuteBulkFieldEdit,
   GridMutationProvider,
   MAX_BULK_EDIT_RECORDS,
-} from '../utils/grid-edit-session.util';
+} from '@memberjunction/viewing-core';
 
 /** Editable field descriptor presented inside {@link GridBulkEditDialogComponent}. */
 export interface BulkEditableFieldOption {
