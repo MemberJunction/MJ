@@ -142,6 +142,7 @@ import type { DatabasePlatform } from '@memberjunction/sql-dialect';
 import { EscapeSQLString, IsByteArray, IsValidUUID, TryBase64ToBytes, UUIDsEqual } from '@memberjunction/global';
 import { SQLServerDialect, SQLDialect } from '@memberjunction/sql-dialect';
 import { RewriteEffectivePrincipalsViewToMSTVF, SQLSERVER_MSTVF_NAME, SQLSERVER_SESSION_USER_ID_EXPR } from './rlsEnforcementDriver.js';
+import { ExecuteWithDeadlockRetry } from './deadlockRetry';
 
 interface SQLServerRLSMstvfCapability {
   readonly canBypassOrOwner: boolean;
@@ -317,92 +318,154 @@ export async function QueryWithTimeout<T>(request: CancellableRequest<T>, sqlTex
 }
 
 /**
+ * Runs a single SQL request attempt against `connectionSource` (creating a fresh `sql.Request`,
+ * applying RLS session stamping if enabled, and optionally logging the SQL statement).
+ */
+async function executeSingleSqlAttempt(
+  connectionSource: sql.ConnectionPool | sql.Transaction,
+  query: string,
+  parameters: any,
+  context: SQLExecutionContext,
+  options: InternalSQLOptions | undefined,
+  isTransaction: boolean,
+  shouldLogStatement: boolean
+): Promise<sql.IResult<any>> {
+  // Check if the pool is connected before attempting to execute
+  if (connectionSource === context.pool && !context.pool.connected) {
+    const errorMessage = 'Connection pool is closed. Cannot execute SQL query.';
+    const error = new Error(errorMessage);
+    (error as Error & { code?: string }).code = 'POOL_CLOSED';
+    throw error;
+  }
+
+  const { request, processedQuery } = buildRequest(connectionSource, query, parameters);
+  let finalQuery = processedQuery;
+  if (context.PrepareSameBatchRLSStamp) {
+    const prepared = context.PrepareSameBatchRLSStamp(processedQuery, options?.contextUser, options, isTransaction);
+    if (prepared.Stamped) {
+      BindSQLServerSessionStampParameters(request, prepared.Parameters);
+      finalQuery = prepared.SQL;
+    }
+  } else if (context.EnableRLSSessionStamping) {
+    const skipMode = GetInternalRLSSessionStampSkipMode(options);
+    finalQuery = skipMode !== null
+      ? ApplySQLServerSessionStampForSkipMode(request, processedQuery, skipMode)
+      : ApplySQLServerSessionStamp(
+          request,
+          processedQuery,
+          context.ResolveRLSSessionStamp
+            ? context.ResolveRLSSessionStamp(options?.contextUser, options?.description)
+            : EMPTY_RLS_SESSION_STAMP
+        );
+  }
+  const queryPromise = options?.timeoutMs
+    ? QueryWithTimeout<SQLCoreResult>(request, finalQuery, options.timeoutMs)
+    : request.query(finalQuery);
+
+  if (shouldLogStatement && options && !options.ignoreLogging && context.logSqlStatement) {
+    const literalSQL = options.literalSQL;
+    const [result] = await Promise.all([
+      queryPromise,
+      context.logSqlStatement(
+        literalSQL ?? query,
+        literalSQL ? undefined : parameters,
+        options.description,
+        options.ignoreLogging,
+        options.isMutation,
+        options.simpleSQLFallback,
+        options.contextUser
+      )
+    ]);
+    return result;
+  }
+
+  return queryPromise;
+}
+
+/**
+ * Executes a SQL statement with transient retry policies for auto-commit queries ONLY:
+ * - Stale/dropped pool connections retry once immediately so the pool can hand out a fresh connection.
+ * - SQL Server deadlocks (`Error 1205`) retry with bounded exponential backoff + jitter.
+ *
+ * Explicit transactions (`isTransaction === true`) NEVER retry here: SQL Server rolls back the entire
+ * transaction on deadlock 1205 or drops connection state on stale errors, so retrying a single inner
+ * statement would violate transaction atomicity.
+ */
+async function executeSqlWithTransientRetries(
+  connectionSource: sql.ConnectionPool | sql.Transaction,
+  query: string,
+  parameters: any,
+  context: SQLExecutionContext,
+  options: InternalSQLOptions | undefined,
+  isTransaction: boolean
+): Promise<sql.IResult<any>> {
+  if (isTransaction) {
+    return executeSingleSqlAttempt(connectionSource, query, parameters, context, options, true, true);
+  }
+
+  let hasLoggedStatement = false;
+  return ExecuteWithDeadlockRetry(
+    async () => {
+      let retriedStaleConnection = false;
+      while (true) {
+        const shouldLog = !hasLoggedStatement;
+        hasLoggedStatement = true;
+        try {
+          return await executeSingleSqlAttempt(connectionSource, query, parameters, context, options, false, shouldLog);
+        } catch (error: unknown) {
+          if (!retriedStaleConnection && isStaleConnectionError(error as { message?: string; code?: string })) {
+            retriedStaleConnection = true;
+            const msg = error instanceof Error ? error.message : String(error);
+            console.warn(
+              `[SQLServerDataProvider] Stale connection detected, retrying query once. ` +
+              `Original error: ${msg}`
+            );
+            continue;
+          }
+          throw error;
+        }
+      }
+    },
+    { OperationLabel: options?.description }
+  );
+}
+
+/**
  * Core SQL execution function - handles the actual database query execution.
  * This is outside the class to allow both static and instance methods to use it
  * without creating circular dependencies or forcing everything to be static.
  *
- * Includes automatic retry logic for stale connection errors: when Azure drops
- * idle TCP connections, the pool may hand out dead connections that fail on first
- * use. For non-transactional queries, we retry once so the pool can evict the
- * dead connection and provide a fresh one.
+ * Includes automatic retry logic for auto-commit (non-transactional) queries:
+ * - Stale connection errors (Azure idle TCP drops): retries once immediately.
+ * - SQL Server deadlocks (Error 1205): bounded exponential backoff with jitter.
+ * Explicit transactions are never retried internally so transaction atomicity is preserved.
  */
 async function executeSQLCore(
   query: string,
   parameters: any,
   context: SQLExecutionContext,
-  options?: InternalSQLOptions,
-  isRetry = false
+  options?: InternalSQLOptions
 ): Promise<sql.IResult<any>> {
   // Determine which connection source to use
-  let connectionSource: sql.ConnectionPool | sql.Transaction;
   const isTransaction = !!context.transaction;
-
-  if (isTransaction) {
-    // Use the transaction if provided
-    // Note: We no longer test the transaction validity here because:
-    // 1. It could cause race conditions with concurrent queries
-    // 2. If the transaction is invalid, we'll get a proper error when trying to use it
-    // 3. We should never silently fall back to the pool when a transaction is expected
-    connectionSource = context.transaction!;
-  } else {
-    connectionSource = context.pool;
-  }
-
-  // Check if the pool is connected before attempting to execute
-  if (connectionSource === context.pool && !context.pool.connected) {
-    const errorMessage = 'Connection pool is closed. Cannot execute SQL query.';
-    const error = new Error(errorMessage);
-    (error as any).code = 'POOL_CLOSED';
-    throw error;
-  }
+  // Use the transaction if provided (never fall back to pool when a transaction is expected)
+  const connectionSource: sql.ConnectionPool | sql.Transaction = isTransaction
+    ? context.transaction!
+    : context.pool;
 
   const startTs = Date.now();
   const startHr = typeof performance !== 'undefined' && performance.now ? performance.now() : startTs;
   const diagCtx = options?.diagnosticContext ?? GetDiagnosticContext();
 
   try {
-    const { request, processedQuery } = buildRequest(connectionSource, query, parameters);
-    let finalQuery = processedQuery;
-    if (context.PrepareSameBatchRLSStamp) {
-      const prepared = context.PrepareSameBatchRLSStamp(processedQuery, options?.contextUser, options, isTransaction);
-      if (prepared.Stamped) {
-        BindSQLServerSessionStampParameters(request, prepared.Parameters);
-        finalQuery = prepared.SQL;
-      }
-    } else if (context.EnableRLSSessionStamping) {
-      const skipMode = GetInternalRLSSessionStampSkipMode(options);
-      finalQuery = skipMode !== null
-        ? ApplySQLServerSessionStampForSkipMode(request, processedQuery, skipMode)
-        : ApplySQLServerSessionStamp(
-            request,
-            processedQuery,
-            context.ResolveRLSSessionStamp
-              ? context.ResolveRLSSessionStamp(options?.contextUser, options?.description)
-              : EMPTY_RLS_SESSION_STAMP
-          );
-    }
-    const queryPromise = options?.timeoutMs
-      ? QueryWithTimeout<SQLCoreResult>(request, finalQuery, options.timeoutMs)
-      : request.query(finalQuery);
-
-    let result: sql.IResult<any>;
-    if (options && !options.ignoreLogging && context.logSqlStatement) {
-      const literalSQL = options.literalSQL;
-      [result] = await Promise.all([
-        queryPromise,
-        context.logSqlStatement(
-          literalSQL ?? query,
-          literalSQL ? undefined : parameters,
-          options.description,
-          options.ignoreLogging,
-          options.isMutation,
-          options.simpleSQLFallback,
-          options.contextUser
-        )
-      ]);
-    } else {
-      result = await queryPromise;
-    }
+    const result = await executeSqlWithTransientRetries(
+      connectionSource,
+      query,
+      parameters,
+      context,
+      options,
+      isTransaction
+    );
 
     if (!options?.ignoreLogging && GenericDatabaseProvider.HasSqlObservers()) {
       const endHr = typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
@@ -430,17 +493,6 @@ async function executeSQLCore(
 
     return result;
   } catch (error: any) {
-    // Retry once for stale connection errors on non-transactional queries.
-    // Transactions cannot be retried because the connection state is already
-    // corrupted and the caller must handle rollback/retry at a higher level.
-    if (!isRetry && !isTransaction && isStaleConnectionError(error)) {
-      console.warn(
-        `[SQLServerDataProvider] Stale connection detected, retrying query once. ` +
-        `Original error: ${error.message}`
-      );
-      return executeSQLCore(query, parameters, context, options, true);
-    }
-
     if (!options?.ignoreLogging && GenericDatabaseProvider.HasSqlObservers()) {
       const endHr = typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
       const durationMs = Math.round((endHr - startHr) * 100) / 100;
