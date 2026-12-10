@@ -1,4 +1,4 @@
-import { Component, Input, Output, EventEmitter, OnInit } from '@angular/core';
+import { ChangeDetectionStrategy, ChangeDetectorRef, Component, Input, Output, EventEmitter, OnInit, inject } from '@angular/core';
 import { RunView, BaseEntity, CompositeKey } from '@memberjunction/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { MJTaggedItemEntity, KnowledgeHubMetadataEngine } from '@memberjunction/core-entities';
@@ -40,10 +40,33 @@ export interface RelatedRecord {
     standalone: false,
     selector: 'mj-record-tags',
     templateUrl: './record-tags.component.html',
-    styleUrls: ['./record-tags.component.css']
+    styleUrls: ['./record-tags.component.css'],
+    changeDetection: ChangeDetectionStrategy.OnPush
 })
 export class RecordTagsComponent extends BaseAngularComponent implements OnInit {
-    @Input() Record!: BaseEntity;
+    private readonly cdr = inject(ChangeDetectorRef, { optional: true });
+    private _record!: BaseEntity;
+    private _initialized = false;
+
+    @Input()
+    get Record(): BaseEntity {
+        return this._record;
+    }
+    set Record(value: BaseEntity) {
+        const prevKey = this._record?.PrimaryKey?.ToConcatenatedString?.();
+        this._record = value;
+        const nextKey = value?.PrimaryKey?.ToConcatenatedString?.();
+        if (this._initialized && value && prevKey !== nextKey) {
+            this.TaggedItems = [];
+            this.CloudItems = [];
+            this.RelatedRecords = [];
+            void this.LoadTags();
+        }
+    }
+
+    /** When true, renders tag body inline without wrapping in an outer `<mj-slide-panel>`. */
+    @Input() Embedded = false;
+
     @Output() PanelClosed = new EventEmitter<void>();
     /** Whether to show the "Open Record" button on related record rows. Default true. */
     @Input() ShowOpenRecordButton = true;
@@ -87,7 +110,14 @@ export class RecordTagsComponent extends BaseAngularComponent implements OnInit 
     public ShowRelated = true;
 
     async ngOnInit(): Promise<void> {
-        await this.LoadTags();
+        this._initialized = true;
+        if (this.Record) {
+            queueMicrotask(() => {
+                if (this.Record) {
+                    void this.LoadTags();
+                }
+            });
+        }
     }
 
     public async LoadTags(): Promise<void> {
@@ -109,6 +139,7 @@ export class RecordTagsComponent extends BaseAngularComponent implements OnInit 
         }
         this.IsLoading = false;
         this.TagCountChanged.emit(this.TaggedItems.length);
+        this.cdr?.markForCheck();
 
         // Check if entity has vectors available
         this.HasVectors = this.checkEntityHasVectors();
@@ -151,6 +182,7 @@ export class RecordTagsComponent extends BaseAngularComponent implements OnInit 
         await this.resolveRelatedRecordNames();
 
         this.IsLoadingRelated = false;
+        this.cdr?.markForCheck();
     }
 
     /**
@@ -340,6 +372,7 @@ export class RecordTagsComponent extends BaseAngularComponent implements OnInit 
             return [];
         }
         this.IsLoadingRelated = false;
+        this.cdr?.markForCheck();
     }
 
     /**
