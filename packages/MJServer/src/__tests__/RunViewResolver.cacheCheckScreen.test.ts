@@ -162,3 +162,32 @@ describe('RunViewsWithCacheCheck — API-key scope', () => {
         expect(calls).toHaveLength(1);
     });
 });
+
+describe('RunViewsWithCacheCheck — entity name', () => {
+    it('hands the provider the canonical entity name when the request differs only in case or spacing', async () => {
+        const { provider, calls } = fakeProvider();
+        const entities = (provider as unknown as { Entities: EntityInfo[] }).Entities;
+        (provider as unknown as { EntityByName: (n: string) => EntityInfo | undefined }).EntityByName = (name: string) =>
+            entities.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase());
+
+        const result = await new RunViewResolver().RunViewsWithCacheCheck(
+            cacheCheckInput({ EntityName: '  mj: users ', ExtraFilter: `Name = 'x'` }),
+            context(provider),
+        );
+
+        expect(result.success).toBe(true);
+        expect(calls).toHaveLength(1);
+        expect(calls[0][0].params.EntityName).toBe('MJ: Users');
+    });
+
+    it('passes an unknown entity name through unchanged, for the provider to refuse', async () => {
+        const { provider, calls } = fakeProvider();
+
+        await new RunViewResolver().RunViewsWithCacheCheck(
+            cacheCheckInput({ EntityName: 'No Such Entity', ExtraFilter: `Name = 'x'` }),
+            context(provider),
+        );
+
+        expect(calls[0][0].params.EntityName).toBe('No Such Entity');
+    });
+});
