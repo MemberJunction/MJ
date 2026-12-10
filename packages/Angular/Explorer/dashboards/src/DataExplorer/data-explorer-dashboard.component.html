@@ -144,6 +144,31 @@
             (FilterTextChanged)="OnFilterTextChanged($event)"
             (DataLoaded)="OnDataLoaded($event)"
             (FilteredCountChanged)="OnFilteredCountChanged($event)">
+            @if (SelectedViewEntity?.ID && SelectedEntity) {
+              <div workspaceActions class="dx-workspace-actions">
+                <button
+                  mjButton
+                  type="button"
+                  Variant="outline"
+                  Size="sm"
+                  data-testid="dx-pin-view-home-btn"
+                  [disabled]="IsSelectedViewPinnedToHome"
+                  (click)="PinSelectedViewToHome()">
+                  <i [class]="IsSelectedViewPinnedToHome ? 'fa-solid fa-thumbtack' : 'fa-solid fa-house'" aria-hidden="true"></i>
+                  <span>{{ IsSelectedViewPinnedToHome ? 'Pinned' : 'Pin to Home' }}</span>
+                </button>
+                <button
+                  mjButton
+                  type="button"
+                  Variant="outline"
+                  Size="sm"
+                  data-testid="dx-add-view-dashboard-btn"
+                  (click)="OpenAddViewToDashboardDialog()">
+                  <i class="fa-solid fa-gauge-high" aria-hidden="true"></i>
+                  <span>Add to Dashboard</span>
+                </button>
+              </div>
+            }
           </mj-view-workspace>
         </div>
       </div>
@@ -429,5 +454,15 @@
       }
     </div>
   </div>
+  }
+
+  @if (ShowAddToDashboardDialog && SelectedViewEntity?.ID && SelectedEntity) {
+    <mj-add-view-to-dashboard-dialog
+      [Provider]="Provider"
+      [Visible]="ShowAddToDashboardDialog"
+      [ViewEntity]="SelectedViewEntity"
+      [Entity]="SelectedEntity"
+      (Closed)="OnAddViewToDashboardClosed()">
+    </mj-add-view-to-dashboard-dialog>
   }
 </div>

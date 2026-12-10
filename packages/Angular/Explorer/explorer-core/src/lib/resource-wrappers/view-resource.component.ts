@@ -1,5 +1,5 @@
 import { Component, ViewChild, ElementRef, ChangeDetectorRef, OnInit, inject } from '@angular/core';
-import { BaseResourceComponent, NavigationService, SafeDetectChanges } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, NavigationService, HomeAppPinService, SafeDetectChanges } from '@memberjunction/ng-shared';
 import { ResourceData, MJUserViewEntityExtended, ViewInfo, UserViewEngine } from '@memberjunction/core-entities';
 import { RegisterClass, MJGlobal, MJEventType , UUIDsEqual } from '@memberjunction/global';
 import { CompositeKey, Metadata, EntityInfo, BaseEntity, BaseEntityEvent, LogError } from '@memberjunction/core';
@@ -18,6 +18,7 @@ import { ExportService } from '@memberjunction/ng-export-service';
 import { ExportColumn } from '@memberjunction/export-engine';
 import { GraphQLDataProvider, GraphQLListsClient } from '@memberjunction/graphql-dataprovider';
 import type { SaveViewAsListResult } from '@memberjunction/ng-list-management';
+import { IsUserViewPinnedToHome, PinUserViewToHome } from '@memberjunction/ng-dashboards/data-explorer-dashboards.module';
 import { ShouldOfferStandardFormCreate } from './standard-form-create';
 import { debounceTime, filter, takeUntil } from 'rxjs/operators';
 /**
@@ -242,6 +243,8 @@ export class UserViewResource extends BaseResourceComponent {
 
     private dataLoaded = false;
     private formResolver = inject(FormResolverService);
+    private readonly homePins = inject(HomeAppPinService, { optional: true });
+    public ShowAddToDashboardDialog = false;
     private get metadata() { return this.ProviderToUse; }
     constructor(
         private cdr: ChangeDetectorRef,
@@ -767,5 +770,41 @@ export class UserViewResource extends BaseResourceComponent {
                 DisplayDuration: duration
             }
         });
+    }
+
+    /** True when the active saved User View is currently pinned to Home. */
+    public get IsPinnedToHome(): boolean {
+        return IsUserViewPinnedToHome(this.homePins, this.ViewEntity, this.EntityInfo);
+    }
+
+    /** Pins the open saved User View to the Explorer Home dashboard (`viewId` configuration). */
+    public async PinToHome(): Promise<void> {
+        if (!this.ViewEntity || !this.EntityInfo) {
+            return;
+        }
+        const outcome = await PinUserViewToHome(this.homePins, this.ViewEntity, this.EntityInfo);
+        if (outcome === 'pinned') {
+            this.showNotification(`Pinned "${this.ViewEntity.Name}" to Home`, 'success', 2500);
+        } else if (outcome === 'already-pinned') {
+            this.showNotification(`"${this.ViewEntity.Name}" is already pinned to Home`, 'info', 2500);
+        } else {
+            this.showNotification('Could not pin this view to Home.', 'warning', 3000);
+        }
+        SafeDetectChanges(this.cdr);
+    }
+
+    /** Opens the Add-to-Dashboard modal picker for the open saved view. */
+    public OpenAddToDashboardDialog(): void {
+        if (!this.ViewEntity?.ID || !this.EntityInfo) {
+            return;
+        }
+        this.ShowAddToDashboardDialog = true;
+        SafeDetectChanges(this.cdr);
+    }
+
+    /** Closes the Add-to-Dashboard modal picker. */
+    public OnAddViewToDashboardClosed(): void {
+        this.ShowAddToDashboardDialog = false;
+        SafeDetectChanges(this.cdr);
     }
 }

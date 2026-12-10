@@ -4,8 +4,9 @@ import { Subject } from 'rxjs';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { EntityInfo } from '@memberjunction/core';
 import { MJUserViewEntityExtended } from '@memberjunction/core-entities';
-import { NavigationService } from '@memberjunction/ng-shared';
+import { HomeAppPinService, NavigationService } from '@memberjunction/ng-shared';
 import { FormResolverService } from '@memberjunction/ng-base-forms';
+import { AddViewToDashboardDialogComponent } from '@memberjunction/ng-dashboards/data-explorer-dashboards.module';
 import { ExportService } from '@memberjunction/ng-export-service';
 import { MJButtonDirective } from '@memberjunction/ng-ui-components';
 import { createFakeProvider, renderComponentFixture, query, queryAll, StubLoadingComponent } from '@memberjunction/ng-test-utils';
@@ -95,6 +96,7 @@ function renderViewResource(
       StubLoadingComponent,
       ViewWorkspaceStubComponent,
       SaveAsListDialogStubComponent,
+      AddViewToDashboardDialogComponent,
     ],
     declarations: [UserViewResource],
     providers: [
@@ -175,5 +177,61 @@ describe('UserViewResource (DOM)', () => {
     comp.OnDataLoaded();
     expect(comp.LoadComplete).toBe(true);
     expect(notifySpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('pins the open saved view to Home with exact viewId shape and opens Add-to-Dashboard dialog', async () => {
+    const homePinsStub = {
+      LoadPins: vi.fn().mockResolvedValue(undefined),
+      AddPin: vi.fn().mockReturnValue(true),
+      IsPinned: vi.fn().mockReturnValue(false),
+    };
+    const f = renderComponentFixture(UserViewResource, {
+      imports: [
+        CommonModule,
+        MJButtonDirective,
+        StubLoadingComponent,
+        ViewWorkspaceStubComponent,
+        SaveAsListDialogStubComponent,
+        AddViewToDashboardDialogComponent,
+      ],
+      declarations: [UserViewResource],
+      providers: [
+        { provide: NavigationService, useValue: createNavStub() },
+        { provide: ExportService, useValue: { exportToExcel: vi.fn() } },
+        { provide: FormResolverService, useValue: { hasCustomForm: vi.fn(() => false) } },
+        { provide: HomeAppPinService, useValue: homePinsStub },
+      ],
+      setup: (comp) => {
+        comp.Provider = createFakeProvider();
+        comp.EntityInfo = makeEntity();
+        comp.ViewEntity = { ID: 'view-123', Name: 'Active Contacts' } as MJUserViewEntityExtended;
+        comp.isLoading = false;
+      },
+    });
+
+    const pinBtn = query(f, '[data-testid="view-resource-pin-home-btn"]') as HTMLButtonElement;
+    expect(pinBtn).not.toBeNull();
+    pinBtn.click();
+    await Promise.resolve();
+
+    expect(homePinsStub.LoadPins).toHaveBeenCalledTimes(1);
+    expect(homePinsStub.AddPin).toHaveBeenCalledWith(
+      expect.objectContaining({
+        DisplayName: 'Active Contacts',
+        ResourceType: 'User Views',
+        Configuration: {
+          Entity: 'Contacts',
+          viewId: 'view-123',
+          recordId: 'view-123',
+          resourceType: 'User Views',
+        },
+      })
+    );
+
+    const addBtn = query(f, '[data-testid="view-resource-add-dashboard-btn"]') as HTMLButtonElement;
+    expect(addBtn).not.toBeNull();
+    addBtn.click();
+    f.detectChanges();
+    expect(f.componentInstance.ShowAddToDashboardDialog).toBe(true);
   });
 });
