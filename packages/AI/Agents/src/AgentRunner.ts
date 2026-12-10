@@ -766,10 +766,10 @@ export class AgentRunner {
                 // context consumers read it from the data bag.
                 conversationId,
                 data: { ...params.data, conversationId, ...turnProvenance.dataFields },
-                // Always set — an EMPTY array records "this conversation was scanned and has none",
-                // which is what stops RunAgent's hydrateConversationArtifacts from scanning again.
-                // (BaseAgent tests `inputArtifacts?.length`, so [] and undefined behave identically there.)
+                // Always set — [] records "scanned and found none" so hydrateConversationArtifacts skips
+                // re-scanning (BaseAgent checks `inputArtifacts?.length`, so [] and undefined behave identically).
                 inputArtifacts,
+                ...(isNewConversation ? { isNewConversation: true } : {}),
                 conversationDetailId: agentResponseDetailId,
                 ...(runBranchId !== undefined ? { ConversationBranchID: runBranchId } : {}),
                 onProgress: wrappedOnProgress

@@ -306,7 +306,16 @@ export class AgentSkillsHelper extends BaseAgentSkillsHelper {
 
     public override async LoadConversationSkillIDs(_ctx: AgentRunContext, params: ExecuteAgentParams): Promise<string[]> {
         const conversationId = params.conversationId;
-        if (!conversationId || !params.contextUser) return [];
+        if (!conversationId || params.isNewConversation || !params.contextUser) return [];
+        const cachedSkills = AIEngine.Instance.Skills;
+        if (
+            AIEngine.Instance.Loaded &&
+            Array.isArray(cachedSkills) &&
+            cachedSkills.length > 0 &&
+            !cachedSkills.some((s) => s.Status === 'Active' && s.ActivationScope === 'Conversation')
+        ) {
+            return [];
+        }
         try {
             const rv = new RunView();
             const result = await rv.RunView<{ SkillID: string }>(
