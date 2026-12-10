@@ -1047,7 +1047,25 @@ describe('ConfigureCommsV2WorkQueue', () => {
     expect(missing).toEqual({ Status: 'denied', Reason: 'target_user_not_found_or_inactive' });
     expect(resolveSpy).not.toHaveBeenCalled();
 
-    // Active user -> resolves through DefaultUserDelegatedOAuthTokenResolver
+    // Inactive target user -> denied without invoking OAuth resolver
+    const inactiveUser = MakeUser({
+      ID: 'user-inactive',
+      Name: 'Inactive User',
+      Email: 'inactive@example.com',
+      Type: 'User           ',
+      IsActive: false,
+    });
+    state.cachedUsers.push(inactiveUser);
+    const inactive = await dispatchCfg.ResolveDelegatedToken!({
+      ProviderName: 'Microsoft Graph',
+      UserID: inactiveUser.ID,
+      RequireExplicitBinding: false,
+      ContextUser: SYSTEM_USER,
+    });
+    expect(inactive).toEqual({ Status: 'denied', Reason: 'target_user_not_found_or_inactive' });
+    expect(resolveSpy).not.toHaveBeenCalled();
+
+    // Active user -> resolves through DefaultUserDelegatedOAuthTokenResolver (provider send scope merged automatically)
     const resolved = await dispatchCfg.ResolveDelegatedToken!({
       ProviderName: 'Microsoft Graph',
       UserID: REQUESTING_USER.ID,
@@ -1085,5 +1103,170 @@ describe('ConfigureCommsV2WorkQueue', () => {
     expect(denied).toEqual({ Status: 'denied', Reason: 'explicit_binding_required' });
 
     resolveSpy.mockRestore();
+  });
+
+  it('enforces Mail.Send scope against Token.GrantedScopes through the real DefaultUserDelegatedOAuthTokenResolver (including self-send with no AgentID)', async () => {
+    const { WellKnownUserSource } = await import('@memberjunction/core');
+    const sysSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(SYSTEM_USER);
+    ConfigureCommsV2WorkQueue('https://api.example.com/comms', 'hmac-secret');
+    const dispatchCfg = state.dispatchConfig[state.dispatchConfig.length - 1] as {
+      ResolveDelegatedToken?: DelegatedSenderTokenResolver;
+    };
+
+    const acctTypeId = 'aaaaaaaa-1111-4111-8111-111111111111';
+    let grantedScopes = 'Mail.Read';
+    const fakeProvider = {
+      Entities: [],
+      RunView: vi.fn(async (params: { EntityName: string }) => {
+        if (params.EntityName === 'MJ: Users') {
+          return { Success: true, Results: [SYSTEM_USER], RowCount: 1, TotalRowCount: 1, ExecutionTime: 1, ErrorMessage: '' };
+        }
+        if (params.EntityName === 'MJ: User Connected Account Types') {
+          return {
+            Success: true,
+            Results: [
+              {
+                ID: acctTypeId,
+                Name: 'Microsoft 365',
+                Code: 'microsoft365',
+                Status: 'Active',
+                IsEnabledForOrg: true,
+              },
+            ],
+            RowCount: 1,
+            TotalRowCount: 1,
+            ExecutionTime: 1,
+            ErrorMessage: '',
+          };
+        }
+        if (params.EntityName === 'MJ: User Connected Accounts') {
+          return {
+            Success: true,
+            Results: [
+              {
+                ID: 'acct-real-1',
+                UserID: REQUESTING_USER.ID,
+                TypeID: acctTypeId,
+                Status: 'Connected',
+                ExternalEmail: 'rae@example.com',
+                TenantID: 'tenant-1',
+                GrantedScopes: grantedScopes,
+                ExpiresAt: new Date(Date.now() + 3_600_000),
+              },
+            ],
+            RowCount: 1,
+            TotalRowCount: 1,
+            ExecutionTime: 1,
+            ErrorMessage: '',
+          };
+        }
+        if (params.EntityName === 'MJ: User Connected Account Tokens') {
+          return {
+            Success: true,
+            Results: [
+              {
+                ID: 'tok-row-1',
+                UserConnectedAccountID: 'acct-real-1',
+                EncryptedTokenJSON: JSON.stringify({
+                  access_token: 'real-delegated-tok',
+                  scope: grantedScopes,
+                }),
+              },
+            ],
+            RowCount: 1,
+            TotalRowCount: 1,
+            ExecutionTime: 1,
+            ErrorMessage: '',
+          };
+        }
+        if (params.EntityName === 'MJ: Communication Providers') {
+          return {
+            Success: true,
+            Results: [
+              {
+                ID: 'prov-msgraph',
+                Name: 'Microsoft Graph',
+                Status: 'Active',
+                AllowUserDelegatedOAuth: true,
+                EnterpriseScopeMode: 'Any',
+                AllowedOAuthTenantIDs: 'tenant-1',
+              },
+            ],
+            RowCount: 1,
+            TotalRowCount: 1,
+            ExecutionTime: 1,
+            ErrorMessage: '',
+          };
+        }
+        return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 1, ErrorMessage: '' };
+      }),
+    } as unknown as IMetadataProvider;
+
+    try {
+      // 1. Account granted only Mail.Read (self-send, no AgentID, no caller RequiredScopes) -> denied with missing Mail.Send
+      const missingSendScope = await dispatchCfg.ResolveDelegatedToken!({
+        ProviderName: 'Microsoft Graph',
+        UserID: REQUESTING_USER.ID,
+        RequireExplicitBinding: false,
+        ContextUser: REQUESTING_USER,
+        Provider: fakeProvider,
+      });
+      expect(missingSendScope).toEqual({
+        Status: 'denied',
+        Reason: 'missing_required_scopes: Mail.Send',
+      });
+
+      // 2. Account granted Mail.Read + Mail.Send -> resolved with real token
+      grantedScopes = 'Mail.Read Mail.Send';
+      const hasSendScope = await dispatchCfg.ResolveDelegatedToken!({
+        ProviderName: 'Microsoft Graph',
+        UserID: REQUESTING_USER.ID,
+        RequireExplicitBinding: false,
+        ContextUser: REQUESTING_USER,
+        Provider: fakeProvider,
+      });
+      expect(hasSendScope).toEqual({
+        Status: 'resolved',
+        AccessToken: 'real-delegated-tok',
+        ExternalEmail: 'rae@example.com',
+        DisplayName: 'Rae',
+        ConnectedAccountID: 'acct-real-1',
+      });
+    } finally {
+      sysSpy.mockRestore();
+    }
+  });
+
+  it('dead-letters comms.dispatch and comms.render work items whose envelope carries DelegatedSender', async () => {
+    const delegatedEnvelope: SendingEnvelope = {
+      ...ENVELOPE,
+      DelegatedSender: { UserID: REQUESTING_USER.ID },
+    };
+
+    const dispatchHandler = bind(new CommsDispatchWorkHandler());
+    const dispatchOutcome = await dispatchHandler.Handle(
+      deliver<CommsDispatchWorkPayload & WorkJson>('comms.dispatch', {
+        ...DISPATCH_PAYLOAD,
+        Envelope: delegatedEnvelope,
+      }),
+      makeContext(),
+    );
+    expect(dispatchOutcome).toMatchObject({ Kind: 'DeadLetter' });
+    expect((dispatchOutcome as { Reason?: string }).Reason).toContain('DelegatedSender');
+    expect(state.sendCalls).toHaveLength(0);
+
+    const renderHandler = bind(new CommsRenderWorkHandler());
+    const renderOutcome = await renderHandler.Handle(
+      deliver('comms.render', {
+        CommunicationRunID: 'run-42',
+        Envelope: delegatedEnvelope,
+        Templates: { BodyTemplateID: 'tpl-1' },
+        AutoAppendComplianceFooter: false,
+        Recipients: [],
+      }),
+    );
+    expect(renderOutcome).toMatchObject({ Kind: 'DeadLetter' });
+    expect((renderOutcome as { Reason?: string }).Reason).toContain('DelegatedSender');
+    expect(state.renderCalls).toHaveLength(0);
   });
 });

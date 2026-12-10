@@ -519,8 +519,8 @@ describe('V2SendService DelegatedSender', () => {
 
     orgCredSpy.mockClear();
     const sweepRes = await service.ProcessDueScheduledLogs(
-      () => provider.AsProvider(),
       users.SystemUser,
+      () => provider.AsProvider(),
     );
     expect(sweepRes.Sent).toBe(0);
     expect(sweepRes.Failed).toBe(1);
@@ -587,5 +587,133 @@ describe('V2SendService DelegatedSender', () => {
     const log = db.Rows(ENTITY.Logs)[0];
     expect(JSON.parse(String(log.CorrelationData))).toEqual({ legitimate: 'yes' });
     expect(JSON.parse(String(log.ComplianceDecision))).not.toHaveProperty('DelegatedSender');
+  });
+
+  it('refuses a delegated send attempting to re-claim an existing non-delegated log (DelegatedLogMismatch)', async () => {
+    setup();
+    const ep = SeedEndpoint(db, 'mismatch@example.org');
+    const run = db.Seed(ENTITY.Runs, { UserID: users.CallerUser.ID, Status: 'In-Progress', Direction: 'Sending', StartedAt: new Date() });
+    db.Seed(ENTITY.Logs, {
+      CommunicationRunID: run.ID,
+      CommunicationProviderID: IDS.Provider,
+      CommunicationProviderMessageTypeID: IDS.ProviderMessageType,
+      CommunicationSenderID: IDS.Sender,
+      CommunicationEndpointID: ep.ID,
+      RecipientAddress: 'mismatch@example.org',
+      Direction: 'Sending',
+      Status: 'Failed',
+      ComplianceDecision: JSON.stringify({ Decision: 'Allowed' }),
+    } as FakeRow);
+
+    service.Configure({
+      ResolveDelegatedToken: async () => ({
+        Status: 'resolved',
+        AccessToken: 'tok-mismatch',
+        ExternalEmail: 'alice@example.org',
+        ConnectedAccountID: CONNECTED_ACCOUNT_ID,
+      }),
+    });
+
+    const res = await service.Send(
+      {
+        CommunicationRunID: String(run.ID),
+        Envelope: baseEnvelope({
+          DeliveryGuarantee: 'At Least Once',
+          DelegatedSender: { UserID: users.CallerUser.ID },
+        }),
+        Payload: PAYLOAD,
+        Recipients: [to('mismatch@example.org')],
+      },
+      users.CallerUser,
+      () => provider.AsProvider(),
+    );
+
+    expect(res.Outcomes?.[0]).toMatchObject({
+      Status: 'Failed',
+      Reason: 'DelegatedLogMismatch',
+    });
+    expect(provider.Attempts).toHaveLength(0);
+  });
+
+  it('refuses invalid UUIDs, empty access token, and supports case-insensitive UUID self-send comparison', async () => {
+    setup();
+    SeedEndpoint(db, 'uuid-check@example.org');
+
+    // 1. Invalid UserID UUID -> refused
+    service.Configure({
+      ResolveDelegatedToken: async () => ({
+        Status: 'resolved',
+        AccessToken: 'tok-ok',
+        ExternalEmail: 'alice@example.org',
+        ConnectedAccountID: CONNECTED_ACCOUNT_ID,
+      }),
+    });
+    const badUser = await service.Send(
+      {
+        Envelope: baseEnvelope({ DelegatedSender: { UserID: 'not-a-uuid' } }),
+        Payload: PAYLOAD,
+        Recipients: [to('uuid-check@example.org')],
+      },
+      users.CallerUser,
+      () => provider.AsProvider(),
+    );
+    expect(badUser.Success).toBe(false);
+    expect(badUser.ErrorMessage).toContain('valid UUID');
+
+    // 2. Invalid AgentID UUID -> refused
+    const badAgent = await service.Send(
+      {
+        Envelope: baseEnvelope({ DelegatedSender: { UserID: OTHER_USER_ID, AgentID: 'bad-agent-id' } }),
+        Payload: PAYLOAD,
+        Recipients: [to('uuid-check@example.org')],
+      },
+      users.SystemUser,
+      () => provider.AsProvider(),
+    );
+    expect(badAgent.Success).toBe(false);
+    expect(badAgent.ErrorMessage).toContain('valid UUID');
+
+    // 3. Empty/whitespace AccessToken from resolver -> refused fail-closed
+    service.Configure({
+      ResolveDelegatedToken: async () => ({
+        Status: 'resolved',
+        AccessToken: '   ',
+        ExternalEmail: 'alice@example.org',
+        ConnectedAccountID: CONNECTED_ACCOUNT_ID,
+      }),
+    });
+    const emptyTok = await service.Send(
+      {
+        Envelope: baseEnvelope({ DelegatedSender: { UserID: users.CallerUser.ID } }),
+        Payload: PAYLOAD,
+        Recipients: [to('uuid-check@example.org')],
+      },
+      users.CallerUser,
+      () => provider.AsProvider(),
+    );
+    expect(emptyTok.Success).toBe(false);
+    expect(emptyTok.ErrorMessage).toContain('empty access token');
+    expect(provider.Attempts).toHaveLength(0);
+
+    // 4. Case-insensitive UUID self-send (UPPERCASE vs lowercase) -> allowed
+    service.Configure({
+      ResolveDelegatedToken: async () => ({
+        Status: 'resolved',
+        AccessToken: 'tok-case-ok',
+        ExternalEmail: 'alice@example.org',
+        ConnectedAccountID: CONNECTED_ACCOUNT_ID,
+      }),
+    });
+    const upperSelf = await service.Send(
+      {
+        Envelope: baseEnvelope({ DelegatedSender: { UserID: users.CallerUser.ID.toUpperCase() } }),
+        Payload: PAYLOAD,
+        Recipients: [to('uuid-check@example.org')],
+      },
+      users.CallerUser,
+      () => provider.AsProvider(),
+    );
+    expect(upperSelf.Success).toBe(true);
+    expect(provider.Attempts).toHaveLength(1);
   });
 });
