@@ -1331,7 +1331,7 @@ export class RunViewResolver extends ResolverBase {
       const coreParams: RunViewWithCacheCheckParams[] = input.map(item => ({
         params: {
           // The metadata name, so hooks keyed on an entity name see the one they expect.
-          EntityName: (item.params.EntityName && provider.EntityByName(item.params.EntityName)?.Name) || item.params.EntityName,
+          EntityName: (item.params.EntityName && provider.EntityByName?.(item.params.EntityName)?.Name) || item.params.EntityName,
           ExtraFilter: item.params.ExtraFilter,
           OrderBy: item.params.OrderBy,
           Fields: item.params.Fields,
