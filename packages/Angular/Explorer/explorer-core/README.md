@@ -65,7 +65,7 @@ graph TD
 - **Route Guards**: `AuthGuardService` for authentication, `EntitiesGuard` for entity route validation
 - **System Validation**: Startup validation services with visual banner for configuration issues
 - **OAuth Module**: OAuth callback handling for external service integrations
-- **Single-entity views**: `SingleRecordComponent`, `SingleDashboardComponent`, `SingleQueryComponent`, `SingleListDetailComponent`, `SingleSearchResultComponent`
+- **Single-entity views**: `SingleRecordComponent`, `SingleDashboardComponent`, `SingleQueryComponent`, `SingleListDetailComponent`, `SingleSearchResultComponent`, and `UserViewResource` (`mj-userview-resource` with `<mj-view-workspace>`, Pin-to-Home, and Add-to-Dashboard support)
 - **Dashboard management**: Add/edit/delete dashboard items, preferences dialog
 - **User profile**: Profile viewing and notification components
 
