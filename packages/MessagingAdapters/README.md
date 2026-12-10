@@ -134,6 +134,9 @@ LoadMessagingAdapters();
 |---------|------|---------|-------------|
 | `DefaultAgentName` | `string` | (required) | Default MJ AI Agent name |
 | `ContextUserEmail` | `string` | (required) | Fallback service account email |
+| `AllowFallbackUser` | `boolean` | `false` | Allow unmapped senders to fall back to `ContextUserEmail` (opt-in; fail-closed by default) |
+| `AllowedAgentIDs` | `string[]` | — | Optional allow-list of MJ AI Agent IDs this bot may route to (intersected with per-user RBAC) |
+| `ConversationIdleTimeoutMs` | `number` | `7200000` | Sliding inactivity timeout (ms) for rolling thread-map entries (2h default; `0` disables). Mapped users route to their durable per-(user, agent) home conversation after rollover or restart unless `/new` is used |
 | `BotToken` | `string` | (required for Slack) | Slack Bot OAuth Token (`xoxb-...`) |
 | `SigningSecret` | `string` | — | Slack signing secret for webhook verification |
 | `AppToken` | `string` | — | Slack App-Level Token for Socket Mode (`xapp-...`) |
@@ -146,7 +149,8 @@ LoadMessagingAdapters();
 | `SlashCommands` | `Record<string, string>` | — | Slash command → agent name mapping (Slack only) |
 | `MicrosoftAppId` | `string` | — | Azure Bot Service App ID (Teams only) |
 | `MicrosoftAppPassword` | `string` | — | Azure Bot Service App Password (Teams only) |
-| `MicrosoftAppTenantId` | `string` | — | Azure AD Tenant ID for Single Tenant (Teams only) |
+| `MicrosoftAppTenantId` | `string` | — | Entra ID (Azure AD) Tenant ID — required for Teams sender resolution on all app types (or set `AllowedTenantIDs`) |
+| `AllowedTenantIDs` | `string[]` | — | Additional trusted Entra tenant IDs for multi-tenant Teams deployments (Teams only) |
 | `MicrosoftAppType` | `string` | auto | `'SingleTenant'`, `'MultiTenant'`, or `'UserAssignedMsi'` |
 
 ## Exported Utilities
@@ -221,7 +225,7 @@ Test suites cover every module:
 
 ## Known Limitations
 
-- **Teams thread history**: Requires Microsoft Graph API with `ChannelMessage.Read.All` permission, not yet implemented. Teams conversations are currently single-turn.
+- **Teams thread history**: Teams multi-turn history is persisted in `MJ: Conversation Details` (no Microsoft Graph `ChannelMessage.Read.All` permission needed). Messages posted by other channel members outside the bot's turns are not included in context, and the thread-to-conversation map resets on server restart (mapped users' home conversations survive restarts).
 - **Full response store**: The "View Full" button in Slack stores content in memory with a 30-minute TTL. Content is lost on server restart.
 - **Conversation references**: Teams conversation references for proactive messaging are stored in memory (lost on restart).
 - **Max delegation hops**: Agent delegation chains limited to 3 hops.
