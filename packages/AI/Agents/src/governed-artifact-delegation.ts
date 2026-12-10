@@ -119,11 +119,13 @@ export async function ResolveCreateArtifactDelegation(
   }
   if (linkToRecord) {
     const recordArtifactsEntity = params.provider.EntityByName('MJ: Record Artifacts');
-    if (
-      recordArtifactsEntity &&
-      typeof recordArtifactsEntity.GetUserPermisions === 'function' &&
-      !recordArtifactsEntity.GetUserPermisions(params.contextUser).CanCreate
-    ) {
+    if (!recordArtifactsEntity) {
+      return {
+        Allowed: false,
+        ErrorMessage: "Entity 'MJ: Record Artifacts' was not found in metadata.",
+      };
+    }
+    if (!recordArtifactsEntity.GetUserPermisions(params.contextUser).CanCreate) {
       return {
         Allowed: false,
         ErrorMessage: "Permission denied: user lacks Create access to 'MJ: Record Artifacts'.",
