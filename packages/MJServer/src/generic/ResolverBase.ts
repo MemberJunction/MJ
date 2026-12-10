@@ -132,6 +132,9 @@ const SharedFieldMapper = new FieldMapper();
  *
  * `mj: user routines` is refused a save by anyone but an Owner-type user unless both the stored and the new
  * `UserID` are the caller, a rule that reads the stored owner, so the baseline must be the stored row.
+ *
+ * `mj: files`: its server entity guards the storage location fields of an existing row with a rule that decides on
+ * `Dirty`, so the baseline must be the stored row.
  */
 const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: record changes',
@@ -154,6 +157,7 @@ const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: artifact version attributes',
   'mj: collections',
   'mj: collection permissions',
+  'mj: dashboard permissions',
   'mj: collection artifacts',
   'mj: artifact working states',
   'mj: artifact guest share links',
@@ -164,6 +168,7 @@ const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: metadata overrides',
   'mj: resource permissions',
   'mj: user routines',
+  'mj: files',
 ]);
 
 interface ActiveEntitySessionListener {
