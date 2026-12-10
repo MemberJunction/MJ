@@ -143,30 +143,24 @@ describe('IS-A child lookups see soft-deleted subtype rows (#6805 PR 1)', () => 
         expect(findMany).toHaveBeenCalledWith(parentInfo, 'pk-1', USER, { includeDeleted: true });
     });
 
-    it('P3 (merge refusal): DatabaseProviderBase.MergeRecords sees soft-deleted subtype rows and refuses merge', async () => {
-        const { parentInfo } = makeEntities();
-        const findOne = vi.fn(async (_ei, _pk, _u, opts?: { includeDeleted?: boolean }) =>
-            opts?.includeDeleted ? { ChildEntityName: 'Sales Contacts' } : null
+    it('P3 (merge discovery): DatabaseProviderBase.discoverActiveISASubtypes sees soft-deleted subtype rows via includeDeleted: true', async () => {
+        const { parentInfo, childA } = makeEntities();
+        const findMany = vi.fn(async (_ei, _pk, _u, opts?: { includeDeleted?: boolean }) =>
+            opts?.includeDeleted ? [{ ChildEntityName: 'Sales Contacts' }] : []
         );
 
         const fakeProvider = Object.create(DatabaseProviderBase.prototype) as DatabaseProviderBase & {
             EntityByName: (name: string) => EntityInfo | undefined;
-            FindISAChildEntity: typeof findOne;
+            FindISAChildEntities: typeof findMany;
+            discoverActiveISASubtypes: (root: EntityInfo, pk: string, user?: UserInfo) => Promise<EntityInfo[]>;
         };
-        fakeProvider.EntityByName = (name: string) => (name === 'People' ? parentInfo : undefined);
-        fakeProvider.FindISAChildEntity = findOne;
+        fakeProvider.EntityByName = (name: string) =>
+            name === 'People' ? parentInfo : name === 'Sales Contacts' ? childA : undefined;
+        fakeProvider.FindISAChildEntities = findMany;
 
-        await expect(
-            fakeProvider.MergeRecords(
-                {
-                    EntityName: 'People',
-                    SurvivingRecordCompositeKey: CompositeKey.FromID('pk-survivor'),
-                    RecordsToMerge: [CompositeKey.FromID('pk-loser')],
-                },
-                USER
-            )
-        ).rejects.toThrow(/has a Sales Contacts subtype row; merging records another entity extends is not supported yet/);
-        expect(findOne).toHaveBeenCalledWith(parentInfo, 'pk-survivor', USER, { includeDeleted: true });
+        const subtypes = await fakeProvider.discoverActiveISASubtypes(parentInfo, 'pk-survivor', USER);
+        expect(findMany).toHaveBeenCalledWith(parentInfo, 'pk-survivor', USER, { includeDeleted: true });
+        expect(subtypes.map(s => s.Name)).toEqual(['Sales Contacts']);
     });
 
     it('P4 (regression): discoverChildEntityName (normal Load) does NOT pass includeDeleted: true', async () => {

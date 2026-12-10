@@ -607,7 +607,7 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
-            "TestID": "@lookup:MJ: Tests.Name=IT212 - IS-A Soft-Delete Groundwork",
+            "TestID": "@lookup:MJ: Tests.Name=IT237 - IS-A Soft-Delete Groundwork",
             "Sequence": 49,
             "Status": "Active"
           },
