@@ -8,7 +8,7 @@
  * permission rows are read with the elevated identity and the decision is made for the caller.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { UserInfo } from '@memberjunction/core';
+import { SetSystemUserLookup, UserInfo } from '@memberjunction/core';
 import type { IMetadataProvider, RunViewParams, RunViewResult } from '@memberjunction/core';
 import {
     StorageAccessEvaluator,
@@ -419,10 +419,12 @@ describe('StorageAccessEvaluator system user source (set by the host at startup)
 
     afterEach(() => {
         StorageAccessEvaluator.SetSystemUserSource(null);
+        SetSystemUserLookup(null);
     });
 
     it('with no source set there is no system user, and even an account with no rows is refused', async () => {
         StorageAccessEvaluator.SetSystemUserSource(null);
+        SetSystemUserLookup(null);
         expect(await StorageAccessEvaluator.GetSystemUser(provider)).toBeNull();
         expect(await evaluator.UserCanAccessAccount(ACCOUNT_A, bob, 'Read', provider)).toBe(false);
     });
@@ -433,6 +435,22 @@ describe('StorageAccessEvaluator system user source (set by the host at startup)
         expect(await StorageAccessEvaluator.GetSystemUser(provider)).toBe(systemUser);
         expect(source).toHaveBeenCalledWith(provider);
         expect(await evaluator.UserCanAccessAccount(ACCOUNT_A, bob, 'Read', provider)).toBe(true);
+    });
+
+    it('with no source set, uses the system user lookup a server data provider registered', async () => {
+        const lookup = vi.fn(() => systemUser);
+        SetSystemUserLookup(lookup);
+        expect(await StorageAccessEvaluator.GetSystemUser(provider)).toBe(systemUser);
+        expect(lookup).toHaveBeenCalledWith(provider);
+        expect(await evaluator.UserCanAccessAccount(ACCOUNT_A, bob, 'Read', provider)).toBe(true);
+    });
+
+    it('a source the host sets wins over the registered lookup', async () => {
+        const lookup = vi.fn(() => undefined);
+        SetSystemUserLookup(lookup);
+        StorageAccessEvaluator.SetSystemUserSource(() => systemUser);
+        expect(await StorageAccessEvaluator.GetSystemUser(provider)).toBe(systemUser);
+        expect(lookup).not.toHaveBeenCalled();
     });
 
     it('a source that has no user, or throws, denies', async () => {

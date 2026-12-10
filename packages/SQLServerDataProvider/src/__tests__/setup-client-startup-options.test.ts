@@ -6,7 +6,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach, MockInstance } from 'vitest';
 import sql from 'mssql';
-import { StartupManager, StartupOptions, UserInfo } from '@memberjunction/core';
+import { GetSystemUserLookup, SetSystemUserLookup, StartupManager, StartupOptions, UserInfo } from '@memberjunction/core';
 import { setupSQLServerClient } from '../config';
 import { SQLServerDataProvider } from '../SQLServerDataProvider';
 import { SQLServerProviderConfigData } from '../types';
@@ -35,6 +35,17 @@ describe('setupSQLServerClient startup-options threading', () => {
 
     afterEach(() => {
         vi.restoreAllMocks();
+        SetSystemUserLookup(null);
+    });
+
+    it('registers the user cache as the system user lookup for packages that cannot reach this provider', async () => {
+        SetSystemUserLookup(null);
+
+        await setupSQLServerClient(makeConfig());
+
+        const lookup = GetSystemUserLookup();
+        expect(lookup).not.toBeNull();
+        expect(await lookup!()).toBe(fakeUser);
     });
 
     it('forwards provided startup options to StartupManager.Startup()', async () => {

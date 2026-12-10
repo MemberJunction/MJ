@@ -26,7 +26,7 @@
  *
  * @module @memberjunction/storage
  */
-import { IMetadataProvider, LogError, Metadata, RunView, RunViewResult, UserInfo } from '@memberjunction/core';
+import { GetSystemUserLookup, IMetadataProvider, LogError, Metadata, RunView, RunViewResult, UserInfo } from '@memberjunction/core';
 import { BaseSingleton, EscapeSQLString, IsValidUUID, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import type { MJFileEntity, MJFileStorageAccountEntity, MJFileStorageAccountPermissionEntity } from '@memberjunction/core-entities';
 import { DEFAULT_OBJECT_KEY_NORMALIZER, IsSafeStorageObjectKey, StorageObjectKeyNormalizer, StorageObjectKeyOf } from './generic/ObjectKeys';
@@ -129,21 +129,22 @@ export class StorageAccessEvaluator extends BaseSingleton<StorageAccessEvaluator
     }
 
     /**
-     * Sets where the MJ system user comes from. MJServer calls this at startup with its user cache. A process that never
-     * sets it gets no storage access (fail closed). Pass `null` to clear it.
+     * Sets where the MJ system user comes from. MJServer calls this at startup with its user cache. Without it, the lookup
+     * a server data provider registers at setup (`SetSystemUserLookup` in `@memberjunction/core`) is used; a process with
+     * neither gets no storage access (fail closed). Pass `null` to clear it.
      */
     public static SetSystemUserSource(source: StorageSystemUserSource | null): void {
         StorageAccessEvaluator._systemUserSource = source;
     }
 
     /**
-     * The MJ system user for `provider`'s connection, from the source set with {@link SetSystemUserSource}; `null` when no
-     * source is set, the source has no user, or it throws (logged).
+     * The MJ system user for `provider`'s connection, from the source set with {@link SetSystemUserSource}, else the
+     * provider-registered lookup; `null` when neither is set, the source has no user, or it throws (logged).
      */
     public static async GetSystemUser(provider: IMetadataProvider): Promise<UserInfo | null> {
-        const source = StorageAccessEvaluator._systemUserSource;
+        const source = StorageAccessEvaluator._systemUserSource ?? GetSystemUserLookup();
         if (!source) {
-            LogError('StorageAccessEvaluator: no system user source is set (StorageAccessEvaluator.SetSystemUserSource)');
+            LogError('StorageAccessEvaluator: no system user source is set (StorageAccessEvaluator.SetSystemUserSource, or a server data provider setup)');
             return null;
         }
         try {

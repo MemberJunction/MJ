@@ -1,4 +1,4 @@
-import { LogError, LogStatus, SetProvider, StartupManager, StartupOptions } from "@memberjunction/core";
+import { LogError, LogStatus, SetProvider, SetSystemUserLookup, StartupManager, StartupOptions } from "@memberjunction/core";
 import { SQLServerDataProvider } from "./SQLServerDataProvider";
 import { SQLServerProviderConfigData } from "./types";
 import sql from 'mssql';
@@ -29,6 +29,8 @@ export async function setupSQLServerClient(config: SQLServerProviderConfigData, 
             // now setup the user cache
             // CheckRefreshIntervalSeconds is in SECONDS; UserCache.Refresh expects MILLISECONDS -> convert.
             await UserCache.Instance.Refresh(pool, config.CheckRefreshIntervalSeconds * 1000);
+            // Lets packages that cannot depend on this provider (storage access checks) find the system user in any host.
+            SetSystemUserLookup(() => UserCache.Instance.GetSystemUser());
 
             if (config.CheckRefreshIntervalSeconds && config.CheckRefreshIntervalSeconds > 0) {
                 // Start a timer to check for refreshes

@@ -56,6 +56,8 @@ import { Subscription } from 'rxjs';
 // `mj: artifact permissions`, `mj: collection permissions` and `mj: dashboard permissions`: their save and
 // permission checks decide from the stored grantor and target columns, so those must come from the database,
 // not the client.
+// `mj: files`: its server entity refuses a change to `ProviderID` or `ProviderKey` on an existing row, a rule that
+// decides on `Dirty`, so the baseline must be the stored row even where a host turns record-change tracking off.
 const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: data context items',
   'mj: conversations',
@@ -63,6 +65,7 @@ const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: artifact permissions',
   'mj: collection permissions',
   'mj: dashboard permissions',
+  'mj: files',
 ]);
 
 export class ResolverBase {
