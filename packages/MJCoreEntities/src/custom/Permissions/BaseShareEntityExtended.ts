@@ -1,5 +1,5 @@
 import { BaseEntity, BaseEntityResult, EntityPermissionType, EntitySaveOptions, IMetadataProvider, LogError, UserInfo } from '@memberjunction/core';
-import { UUIDsEqual } from '@memberjunction/global';
+import { GetGlobalObjectStore, UUIDsEqual } from '@memberjunction/global';
 
 import { CreateShareNotification, ShareNotificationInput } from './shareNotification';
 
@@ -159,11 +159,173 @@ export function assertCallerMayCreateShare(
 }
 
 /**
+ * Returns the stored (`OldValue`) string for a field when updating or deleting an
+ * existing share row, falling back to the current value on unsaved entities. Use
+ * this for any authorization decision about who granted a row or whom it targets:
+ * the current value is caller-editable until the save runs.
+ */
+export function GetStoredShareFieldString(entity: BaseEntity, fieldName: string): string | null {
+    if (typeof entity.GetFieldByName !== 'function') return null;
+    const field = entity.GetFieldByName(fieldName);
+    if (!field) return null;
+    const raw = entity.IsSaved && field.OldValue !== undefined ? field.OldValue : field.Value;
+    if (raw === null || raw === undefined) return null;
+    const trimmed = String(raw).trim();
+    return trimmed.length > 0 ? trimmed : null;
+}
+
+/**
+ * On an already-saved share row, returns the name of the first field in
+ * `fieldNames` whose current value differs from its stored value, or `null` when
+ * none changed. Used to pin a share's target and grantor columns on update.
+ */
+export function HasImmutableShareFieldChanged(entity: BaseEntity, fieldNames: string[]): string | null {
+    if (!entity.IsSaved || typeof entity.GetFieldByName !== 'function') return null;
+    for (const fieldName of fieldNames) {
+        const field = entity.GetFieldByName(fieldName);
+        if (!field || field.OldValue === undefined) continue;
+        const oldStr = field.OldValue === null ? '' : String(field.OldValue).trim();
+        const newStr = field.Value === undefined || field.Value === null ? '' : String(field.Value).trim();
+        if (oldStr.length === 0 && newStr.length === 0) continue;
+        if (oldStr.length === 0 || newStr.length === 0 || !UUIDsEqual(oldStr, newStr)) return fieldName;
+    }
+    return null;
+}
+
+/** The four share flags, as held by a caller or requested on a share row. */
+export interface ShareRights {
+    CanRead: boolean;
+    CanEdit: boolean;
+    CanDelete: boolean;
+    CanShare: boolean;
+}
+
+export const NO_SHARE_RIGHTS: Readonly<ShareRights> = { CanRead: false, CanEdit: false, CanDelete: false, CanShare: false };
+export const ALL_SHARE_RIGHTS: Readonly<ShareRights> = { CanRead: true, CanEdit: true, CanDelete: true, CanShare: true };
+
+/** OR of the flags across a caller's grant rows (empty or missing rows give no rights). */
+export function UnionShareRights(rows: ReadonlyArray<Partial<ShareRights>> | null | undefined): ShareRights {
+    const out: ShareRights = { ...NO_SHARE_RIGHTS };
+    for (const row of rows ?? []) {
+        out.CanRead = out.CanRead || !!row.CanRead;
+        out.CanEdit = out.CanEdit || !!row.CanEdit;
+        out.CanDelete = out.CanDelete || !!row.CanDelete;
+        out.CanShare = out.CanShare || !!row.CanShare;
+    }
+    return out;
+}
+
+/** True when every flag `requested` sets is also held in `held` (a grant can't exceed the grantor). */
+export function ShareRightsWithinCeiling(requested: Partial<ShareRights>, held: ShareRights): boolean {
+    return (!requested.CanRead || held.CanRead) &&
+        (!requested.CanEdit || held.CanEdit) &&
+        (!requested.CanDelete || held.CanDelete) &&
+        (!requested.CanShare || held.CanShare);
+}
+
+const EXPLICIT_FAILURE_SET_KEY = '___MJ_SHARE_EXPLICIT_FAILURE_ENTITIES___';
+
+/**
+ * Entities whose authorization callback already recorded a specific denial reason via
+ * {@link FailShareSave}; the gate then skips writing its generic reason on top of it.
+ * Kept in the global object store so duplicated module copies share one set.
+ */
+function getExplicitFailureRecordedSet(): WeakSet<BaseEntity> {
+    const store = GetGlobalObjectStore();
+    if (!store) return new WeakSet<BaseEntity>();
+    const existing = store[EXPLICIT_FAILURE_SET_KEY];
+    if (existing instanceof WeakSet) return existing as WeakSet<BaseEntity>;
+    const created = new WeakSet<BaseEntity>();
+    store[EXPLICIT_FAILURE_SET_KEY] = created;
+    return created;
+}
+
+/**
+ * Server-side gate for CREATING or UPDATING a share row. Same short-circuits as
+ * {@link assertCallerMayCreateShare} (non-Database provider, no ContextCurrentUser),
+ * but runs on updates too. On denial it records the reason on `LatestResult`,
+ * unless `authorized()` already recorded a more specific one via {@link FailShareSave}.
+ */
+export function AssertCallerMaySaveShare(
+    entity: BaseEntity,
+    isNewShare: boolean,
+    authorized: () => boolean | Promise<boolean>,
+    reason: string = 'Only the resource owner or someone with Share permission can save this share.'
+): Promise<boolean> | boolean {
+    const provider = entity.ProviderToUse as unknown as IMetadataProvider;
+    if (provider?.ProviderType !== 'Database') return true;
+    const user = entity.ContextCurrentUser;
+    if (!user) return true;
+
+    const recorded = getExplicitFailureRecordedSet();
+    recorded.delete(entity);
+    const action: 'create' | 'update' = isNewShare ? 'create' : 'update';
+    const finish = (ok: boolean): boolean => {
+        if (ok) return true;
+        if (recorded.has(entity)) {
+            recorded.delete(entity);
+            return false;
+        }
+        return failSave(entity, user, reason, action);
+    };
+    const result = authorized();
+    return result instanceof Promise ? result.then(finish) : finish(result);
+}
+
+/**
+ * Server-side gate for DELETING (revoking) an existing share row. Same short-circuits
+ * and failure recording as {@link AssertCallerMaySaveShare}.
+ */
+export function AssertCallerMayDeleteShare(
+    entity: BaseEntity,
+    authorized: () => boolean | Promise<boolean>,
+    reason: string = 'Only the resource owner or someone with Share permission can revoke this share.'
+): Promise<boolean> | boolean {
+    const provider = entity.ProviderToUse as unknown as IMetadataProvider;
+    if (provider?.ProviderType !== 'Database') return true;
+    const user = entity.ContextCurrentUser;
+    if (!user) return true;
+
+    const recorded = getExplicitFailureRecordedSet();
+    recorded.delete(entity);
+    const finish = (ok: boolean): boolean => {
+        if (ok) return true;
+        if (recorded.has(entity)) {
+            recorded.delete(entity);
+            return false;
+        }
+        return failSave(entity, user, reason, 'delete');
+    };
+    const result = authorized();
+    return result instanceof Promise ? result.then(finish) : finish(result);
+}
+
+/**
+ * Records a failed save with a specific denial reason, and marks it so
+ * {@link AssertCallerMaySaveShare} does not overwrite the reason.
+ */
+export function FailShareSave(
+    entity: BaseEntity,
+    user: UserInfo,
+    reason: string,
+    action: 'create' | 'update' | 'delete' = 'create'
+): false {
+    getExplicitFailureRecordedSet().add(entity);
+    return failSave(entity, user, reason, action);
+}
+
+/**
  * Fail-the-save helper: marks `LatestResult` so the UI sees the reason, logs
  * server-side. Always returns `false` so callers can `return failSave(...)`.
  */
-function failSave(entity: BaseEntity, user: UserInfo, reason: string): false {
-    LogError(`${entity.constructor.name}: user ${user.ID} (${user.Email ?? user.Name ?? 'unknown'}) blocked from creating share — ${reason}`);
+function failSave(
+    entity: BaseEntity,
+    user: UserInfo,
+    reason: string,
+    action: 'create' | 'update' | 'delete' = 'create'
+): false {
+    const verb = action === 'create' ? 'creating' : action === 'delete' ? 'deleting' : 'updating';
+    LogError(`${entity.constructor.name}: user ${user.ID} (${user.Email ?? user.Name ?? 'unknown'}) blocked from ${verb} share — ${reason}`);
     const latest = entity.LatestResult as unknown as { Success: boolean; Message?: string } | undefined;
     if (latest) {
         latest.Success = false;
@@ -171,7 +333,7 @@ function failSave(entity: BaseEntity, user: UserInfo, reason: string): false {
     } else {
         // The gate fires before super.Save(), so a new entity has no result history yet
         // (LatestResult is null) — push one so the reason reaches callers/resolvers.
-        entity.ResultHistory.push(new BaseEntityResult(false, reason, 'create'));
+        entity.ResultHistory.push(new BaseEntityResult(false, reason, action));
     }
     return false;
 }
