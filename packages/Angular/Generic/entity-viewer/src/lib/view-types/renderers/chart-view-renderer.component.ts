@@ -552,7 +552,6 @@ export class ChartViewRendererComponent
     } else {
       this.openOrFocusCategoryTab(point.Series);
     }
-    this.recordSelected.emit(point.Record);
   }
 
   /** Clicking a row in the drill-down grid opens it in the Record Inspector Drawer. */
@@ -717,11 +716,6 @@ export class ChartViewRendererComponent
     this.ActiveDrilldownTabId = result.ActiveTabId;
     this.rehydrateDrilldownTabs();
     this.commitDrilldownConfigChange();
-
-    const active = this.activeHydratedTab;
-    if (active && active.Records.length > 0) {
-      this.recordSelected.emit(active.Records[0]);
-    }
     this.Cdr.markForCheck();
   }
 

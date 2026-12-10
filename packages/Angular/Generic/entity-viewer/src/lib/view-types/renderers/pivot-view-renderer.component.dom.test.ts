@@ -93,7 +93,12 @@ describe('PivotViewRendererComponent (DOM)', () => {
 
     expect(Query(fixture, '[data-testid="pivot-drilldown-panel"]')).not.toBeNull();
     expect(Query(fixture, '[data-testid="pivot-drilldown-panel"] mj-entity-data-grid')).not.toBeNull();
-    expect(selected.length).toBeGreaterThan(0);
+    // Clicking a Pivot cell opens the drill-down tab ONLY — never auto-opens the Record Inspector drawer
+    expect(selected).toHaveLength(0);
+
+    // Explicitly clicking a row in the drill-down grid DOES emit recordSelected
+    fixture.componentInstance.OnDrilldownRowClick({ row: ORDER_RECORDS[0] } as never);
+    expect(selected).toEqual([ORDER_RECORDS[0]]);
 
     (Query(fixture, '[data-testid="pivot-drilldown-open-grid-btn"]') as HTMLElement).click();
     expect(openGrid).toHaveLength(1);

@@ -28,9 +28,12 @@ export class FilterBuilderDialogComponent extends BaseAngularComponent implement
   @Input() Fields: FilterFieldInfo[] = [];
   @Input() Filter: CompositeFilterDescriptor | null = null;
   @Input() Title: string = 'Edit Filters';
+  @Input() SmartFilterEnabled: boolean = false;
+  @Input() SmartFilterPrompt: string = '';
 
   @Output() Close = new EventEmitter<void>();
   @Output() Apply = new EventEmitter<CompositeFilterDescriptor>();
+  @Output() ClearSmartFilter = new EventEmitter<void>();
 
   public PendingFilter: CompositeFilterDescriptor = CreateEmptyFilter();
   public ResolvedFields: FilterFieldInfo[] = [];
@@ -55,6 +58,10 @@ export class FilterBuilderDialogComponent extends BaseAngularComponent implement
 
   public OnCancel(): void {
     this.Close.emit();
+  }
+
+  public OnClearSmartFilter(): void {
+    this.ClearSmartFilter.emit();
   }
 
   private resolveFilterFields(): FilterFieldInfo[] {

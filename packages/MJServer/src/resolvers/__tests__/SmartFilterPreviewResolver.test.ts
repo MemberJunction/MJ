@@ -610,4 +610,51 @@ describe('SmartFilterPreviewResolver', () => {
             )
         ).toThrow(/Unsupported view type 'Scatter3D'/);
     });
+
+    it('forwards CurrentSmartFilterPrompt into prompt template context and returns cumulative filter-only SmartFilterPrompt only when WhereClause is present', async () => {
+        const { entities } = makeEntityCatalog();
+        const provider = makeProvider(entities);
+        const hr = makeUser(HR_ROLE_ID, 'hr@example.com');
+        const userPayload = makeUserPayload(hr);
+
+        const refineResolver = new TestableSmartFilterPreviewResolver({
+            WhereClause: "(FullName LIKE '%Alice%') AND (Notes LIKE '%2026%')",
+            SmartFilterPrompt: 'Employees named Alice with 2026 notes',
+            UserExplanation: 'Refined filter to employees named Alice with 2026 notes.',
+        });
+
+        const refined = await refineResolver.PreviewSmartFilterInternal(
+            'Employees',
+            'notes from 2026',
+            undefined,
+            userPayload,
+            provider,
+            {
+                CurrentWhereClause: "FullName LIKE '%Alice%'",
+                CurrentSmartFilterPrompt: 'Employees named Alice',
+            }
+        );
+
+        expect(refined.Success).toBe(true);
+        expect(refined.HasWhereClauseChange).toBe(true);
+        expect(refined.SmartFilterPrompt).toBe('Employees named Alice with 2026 notes');
+        expect(refineResolver.LastTempView?.CapturedTemplateData?.currentSmartFilterPrompt).toBe('Employees named Alice');
+
+        // Non-filter mutation must omit SmartFilterPrompt even if raw payload included one
+        const layoutOnlyResolver = new TestableSmartFilterPreviewResolver({
+            WhereClause: null,
+            SmartFilterPrompt: 'should be stripped',
+            AddColumns: ['Notes'],
+            UserExplanation: 'Added Notes column.',
+        });
+        const layoutRes = await layoutOnlyResolver.PreviewSmartFilterInternal(
+            'Employees',
+            'add Notes column',
+            undefined,
+            userPayload,
+            provider
+        );
+        expect(layoutRes.HasWhereClauseChange).toBe(false);
+        expect(layoutRes.SmartFilterPrompt).toBeUndefined();
+    });
 });

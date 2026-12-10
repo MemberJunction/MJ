@@ -17,9 +17,10 @@ describe('AiFilterBarComponent (DOM)', () => {
   it('calls ProviderToUse.PreviewSmartFilter on submit and emits PreviewGenerated without saving', async () => {
     const previewSpy = vi.fn().mockResolvedValue({
       Success: true,
-      WhereClause: "Stage = 'Closed Won'",
+      WhereClause: "(Amount > 1000) AND (Stage = 'Closed Won')",
       HasWhereClauseChange: true,
-      UserExplanation: 'Filters to closed-won opportunities.',
+      SmartFilterPrompt: 'Closed won deals over $1,000',
+      UserExplanation: 'Refined to closed-won opportunities over $1,000.',
     });
     const fakeProvider: IMetadataProvider & { PreviewSmartFilter: ReturnType<typeof vi.fn> } = Object.assign(
       createFakeProvider(),
@@ -36,6 +37,7 @@ describe('AiFilterBarComponent (DOM)', () => {
         CurrentOrderBy: 'Name ASC',
         CurrentViewType: 'Grid',
         CurrentWhereClause: 'Amount > 1000',
+        CurrentSmartFilterPrompt: 'Deals over $1,000',
       },
     });
     const component = fixture.componentInstance;
@@ -53,15 +55,19 @@ describe('AiFilterBarComponent (DOM)', () => {
       CurrentOrderBy: 'Name ASC',
       CurrentViewType: 'Grid',
       CurrentWhereClause: 'Amount > 1000',
+      CurrentSmartFilterPrompt: 'Deals over $1,000',
     });
     expect(emitted).toEqual([
       {
         Prompt: 'closed won deals',
-        WhereClause: "Stage = 'Closed Won'",
+        WhereClause: "(Amount > 1000) AND (Stage = 'Closed Won')",
         HasWhereClauseChange: true,
-        UserExplanation: 'Filters to closed-won opportunities.',
+        SmartFilterPrompt: 'Closed won deals over $1,000',
+        UserExplanation: 'Refined to closed-won opportunities over $1,000.',
       },
     ]);
+    // Input clears after a successful Just Ask turn for conversational refinement
+    expect(component.PromptText).toBe('');
   });
 
   it('displays server error banner cleanly when PreviewSmartFilter returns Success=false', async () => {

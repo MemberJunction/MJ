@@ -122,5 +122,6 @@ describe('FilterPillBarComponent (DOM)', () => {
 
     expect(query(fixture, '[data-pill-kind="ai-smart-filter"]')?.textContent).toContain('Active accounts in EMEA');
     expect(query(fixture, '[data-pill-kind="custom-sql"]')?.textContent).toContain('Custom SQL');
+    expect(query(fixture, '[data-filter-action="open-builder"]')?.textContent).toContain('Filter Rules');
   });
 });

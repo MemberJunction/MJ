@@ -4,6 +4,30 @@
   Size="lg"
   (Close)="OnCancel()">
   <div class="filter-builder-dialog-body">
+    @if (SmartFilterEnabled) {
+      <div class="filter-builder-ai-banner" role="status" data-filter-dialog-ai-banner="true">
+        <div class="filter-builder-ai-banner-content">
+          <i class="fa-solid fa-wand-magic-sparkles filter-builder-ai-banner-icon" aria-hidden="true"></i>
+          <div class="filter-builder-ai-banner-text">
+            <div class="filter-builder-ai-banner-title">
+              Active AI Filter: "{{ SmartFilterPrompt || 'Smart Filter Active' }}"
+            </div>
+            <div class="filter-builder-ai-banner-note">
+              Visual rules built here will replace the AI filter when applied.
+            </div>
+          </div>
+        </div>
+        <button
+          mjButton
+          variant="outline"
+          size="sm"
+          type="button"
+          data-filter-dialog-action="clear-ai-filter"
+          (click)="OnClearSmartFilter()">
+          Clear AI Filter
+        </button>
+      </div>
+    }
     <mj-filter-builder
       [fields]="ResolvedFields"
       [filter]="PendingFilter"

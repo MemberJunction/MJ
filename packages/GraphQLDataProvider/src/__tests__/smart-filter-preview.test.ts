@@ -31,6 +31,7 @@ describe('GraphQLDataProvider PreviewSmartFilter wire behavior', () => {
                 Success: true,
                 WhereClause: "Status = 'Active'",
                 HasWhereClauseChange: true,
+                SmartFilterPrompt: 'Active employees',
                 ClearFilter: false,
                 UserExplanation: 'Filters to active records and adds Description.',
                 AddColumns: ['Description'],
@@ -50,12 +51,14 @@ describe('GraphQLDataProvider PreviewSmartFilter wire behavior', () => {
             CurrentOrderBy: 'Name ASC',
             CurrentViewType: 'Grid',
             CurrentWhereClause: 'IsActive = 1',
+            CurrentSmartFilterPrompt: 'Currently active',
         });
 
         expect(result).toEqual({
             Success: true,
             WhereClause: "Status = 'Active'",
             HasWhereClauseChange: true,
+            SmartFilterPrompt: 'Active employees',
             UserExplanation: 'Filters to active records and adds Description.',
             AddColumns: ['Description'],
             RemoveColumns: ['ID'],
@@ -68,6 +71,7 @@ describe('GraphQLDataProvider PreviewSmartFilter wire behavior', () => {
         expect(req.document).toContain('PreviewSmartFilter');
         expect(req.document).toContain('WhereClause');
         expect(req.document).toContain('HasWhereClauseChange');
+        expect(req.document).toContain('SmartFilterPrompt');
         expect(req.document).toContain('AddColumns');
         expect(req.document).toContain('RemoveColumns');
         expect(req.document).toContain('ClearFilter');
@@ -80,6 +84,7 @@ describe('GraphQLDataProvider PreviewSmartFilter wire behavior', () => {
             currentOrderBy: 'Name ASC',
             currentViewType: 'Grid',
             currentWhereClause: 'IsActive = 1',
+            currentSmartFilterPrompt: 'Currently active',
         });
     });
 
@@ -102,6 +107,7 @@ describe('GraphQLDataProvider PreviewSmartFilter wire behavior', () => {
             currentOrderBy: null,
             currentViewType: null,
             currentWhereClause: null,
+            currentSmartFilterPrompt: null,
         });
     });
 

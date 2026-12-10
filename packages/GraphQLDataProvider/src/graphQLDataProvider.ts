@@ -198,6 +198,7 @@ export interface SmartFilterPreviewParams {
     CurrentOrderBy?: string;
     CurrentViewType?: string;
     CurrentWhereClause?: string;
+    CurrentSmartFilterPrompt?: string;
 }
 
 /** Result returned by {@link GraphQLDataProvider.PreviewSmartFilter}. */
@@ -205,6 +206,7 @@ export interface SmartFilterPreviewResult {
     Success: boolean;
     WhereClause: string;
     HasWhereClauseChange?: boolean;
+    SmartFilterPrompt?: string;
     ClearFilter?: boolean;
     UserExplanation: string;
     ErrorMessage?: string;
@@ -2581,7 +2583,8 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
             $currentColumns: [String!],
             $currentOrderBy: String,
             $currentViewType: String,
-            $currentWhereClause: String
+            $currentWhereClause: String,
+            $currentSmartFilterPrompt: String
         ) {
             PreviewSmartFilter(
                 entityName: $entityName,
@@ -2590,11 +2593,13 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                 currentColumns: $currentColumns,
                 currentOrderBy: $currentOrderBy,
                 currentViewType: $currentViewType,
-                currentWhereClause: $currentWhereClause
+                currentWhereClause: $currentWhereClause,
+                currentSmartFilterPrompt: $currentSmartFilterPrompt
             ) {
                 Success
                 WhereClause
                 HasWhereClauseChange
+                SmartFilterPrompt
                 ClearFilter
                 UserExplanation
                 ErrorMessage
@@ -2620,6 +2625,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                 currentOrderBy: params.CurrentOrderBy?.trim() || null,
                 currentViewType: params.CurrentViewType?.trim() || null,
                 currentWhereClause: params.CurrentWhereClause?.trim() || null,
+                currentSmartFilterPrompt: params.CurrentSmartFilterPrompt?.trim() || null,
             }) as { PreviewSmartFilter?: SmartFilterPreviewResult } | null;
 
             const result = data?.PreviewSmartFilter;
@@ -2635,6 +2641,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                 Success: Boolean(result.Success),
                 WhereClause: result.WhereClause ?? '',
                 ...(typeof result.HasWhereClauseChange === 'boolean' ? { HasWhereClauseChange: result.HasWhereClauseChange } : {}),
+                ...(result.SmartFilterPrompt ? { SmartFilterPrompt: result.SmartFilterPrompt } : {}),
                 ...(result.ClearFilter === true ? { ClearFilter: true } : {}),
                 UserExplanation: result.UserExplanation ?? '',
                 ...(result.ErrorMessage ? { ErrorMessage: result.ErrorMessage } : {}),

@@ -34,6 +34,7 @@ export interface AiFilterPreviewGeneratedEvent {
   Prompt: string;
   WhereClause: string;
   HasWhereClauseChange?: boolean;
+  SmartFilterPrompt?: string;
   ClearFilter?: boolean;
   UserExplanation: string;
   OrderBy?: string;
@@ -54,10 +55,12 @@ interface SmartFilterPreviewCapableProvider {
     CurrentOrderBy?: string;
     CurrentViewType?: string;
     CurrentWhereClause?: string;
+    CurrentSmartFilterPrompt?: string;
   }): Promise<{
     Success: boolean;
     WhereClause: string;
     HasWhereClauseChange?: boolean;
+    SmartFilterPrompt?: string;
     ClearFilter?: boolean;
     UserExplanation: string;
     ErrorMessage?: string;
@@ -103,6 +106,7 @@ export class AiFilterBarComponent extends BaseAngularComponent implements OnChan
   @Input() CurrentOrderBy: string | null = null;
   @Input() CurrentViewType: string | null = null;
   @Input() CurrentWhereClause: string | null = null;
+  @Input() CurrentSmartFilterPrompt: string | null = null;
 
   @Output() PreviewGenerated = new EventEmitter<AiFilterPreviewGeneratedEvent>();
   @Output() PreviewCleared = new EventEmitter<void>();
@@ -170,10 +174,8 @@ export class AiFilterBarComponent extends BaseAngularComponent implements OnChan
   }
 
   public ngOnChanges(changes: SimpleChanges): void {
-    if (changes['ActivePrompt'] && !this.IsGenerating) {
-      this.PromptText = this.ActivePrompt || '';
-    }
     if (changes['Entity']) {
+      this.PromptText = '';
       this.ErrorMessage = null;
       this.HistoryOpen = false;
       this.ActivePopoverIndex = -1;
@@ -313,6 +315,7 @@ export class AiFilterBarComponent extends BaseAngularComponent implements OnChan
         ...(this.CurrentOrderBy?.trim() ? { CurrentOrderBy: this.CurrentOrderBy.trim() } : {}),
         ...(this.CurrentViewType?.trim() ? { CurrentViewType: this.CurrentViewType.trim() } : {}),
         ...(this.CurrentWhereClause?.trim() ? { CurrentWhereClause: this.CurrentWhereClause.trim() } : {}),
+        ...(this.CurrentSmartFilterPrompt?.trim() ? { CurrentSmartFilterPrompt: this.CurrentSmartFilterPrompt.trim() } : {}),
       });
 
       if (!response.Success) {
@@ -321,11 +324,15 @@ export class AiFilterBarComponent extends BaseAngularComponent implements OnChan
       }
 
       this.recordPromptInHistory(trimmedPrompt);
+      // Clear input after a successful turn so follow-up conversational refinements start clean;
+      // the active combined filter remains clearly displayed in the AI pill and explanation badge.
+      this.PromptText = '';
 
       this.PreviewGenerated.emit({
         Prompt: trimmedPrompt,
         WhereClause: response.WhereClause ?? '',
         ...(typeof response.HasWhereClauseChange === 'boolean' ? { HasWhereClauseChange: response.HasWhereClauseChange } : {}),
+        ...(response.SmartFilterPrompt?.trim() ? { SmartFilterPrompt: response.SmartFilterPrompt.trim() } : {}),
         ...(response.ClearFilter === true ? { ClearFilter: true } : {}),
         UserExplanation: response.UserExplanation ?? '',
         ...(response.OrderBy ? { OrderBy: response.OrderBy } : {}),

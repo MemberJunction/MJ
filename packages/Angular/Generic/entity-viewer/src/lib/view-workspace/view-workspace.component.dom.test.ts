@@ -666,4 +666,147 @@ describe('ViewWorkspaceComponent (DOM)', () => {
     expect(chartAfterFilter?.['activeDrilldownTabId']).toBeNull();
     expect(chartAfterFilter?.['drilldownSplitSize']).toBe(56);
   });
+
+  it('restores saved chartType=pie on cold reload even when ViewTypeID casing differs and default UserInfoEngine has a Grid config', () => {
+    const CHART_VIEW_TYPE_ID = '22222222-2222-4222-8222-222222222222';
+    const entity = makeEntity();
+    const provider = createFakeProvider();
+
+    settingsStore.set(
+      `mj.entityViewer.${entity.ID.toLowerCase()}.view`,
+      JSON.stringify({
+        viewTypeId: '11111111-1111-4111-8111-111111111111',
+        viewTypeConfigs: [{ viewTypeId: '11111111-1111-4111-8111-111111111111', config: {} }],
+      })
+    );
+    const reloadedPieView = {
+      ID: 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA',
+      EntityID: entity.ID,
+      Name: 'Pie Chart View',
+      Description: '',
+      IsShared: false,
+      IsDefault: false,
+      UserCanEdit: true,
+      UserCanView: true,
+      WhereClause: '',
+      SmartFilterEnabled: false,
+      SmartFilterPrompt: '',
+      SmartFilterWhereClause: '',
+      CustomWhereClause: false,
+      FilterState: null,
+      GridState: null,
+      GridStateObject: null,
+      SortState: null,
+      SortStateObject: [],
+      ViewTypeID: CHART_VIEW_TYPE_ID.toUpperCase(),
+      DisplayState: null,
+      DisplayStateObject: {
+        defaultMode: 'grid' as const,
+        viewTypeConfigs: [
+          {
+            viewTypeId: CHART_VIEW_TYPE_ID.toUpperCase(),
+            config: { chartType: 'pie', categoryField: 'Status' },
+          },
+        ],
+      },
+    } as unknown as MJUserViewEntityExtended;
+
+    const f2 = renderComponentFixture(ViewWorkspaceComponent, {
+      imports: [EntityViewerModule],
+      inputs: {
+        Entity: entity,
+        Provider: provider,
+        AutoSaveView: true,
+        SelectedView: reloadedPieView,
+      },
+    });
+    const viewer2 = (f2.componentInstance as ViewWorkspaceComponent)['entityViewerRef']!;
+    const restoredConfigs = viewer2.GetActiveViewTypeConfigs();
+    const restoredChart = restoredConfigs.find(
+      (c) => c.viewTypeId.toLowerCase() === CHART_VIEW_TYPE_ID.toLowerCase()
+    );
+    expect(restoredChart?.config['chartType']).toBe('pie');
+    expect(restoredChart?.config['categoryField']).toBe('Status');
+  });
+
+  it('uses cumulative filter-only SmartFilterPrompt across multi-turn Just Ask refinement, preserves it across non-filter edits, and saves it cleanly', async () => {
+    const entity = makeEntity();
+    const provider = createFakeProvider();
+    const savedView = {
+      ID: 'BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB',
+      EntityID: entity.ID,
+      Name: 'Cumulative Filter View',
+      Description: '',
+      IsShared: false,
+      IsDefault: false,
+      UserCanEdit: true,
+      UserCanView: true,
+      WhereClause: '',
+      SmartFilterEnabled: false,
+      SmartFilterPrompt: '',
+      SmartFilterWhereClause: '',
+      CustomWhereClause: false,
+      FilterState: null,
+      GridState: null,
+      GridStateObject: null,
+      SortState: null,
+      SortStateObject: [],
+      ViewTypeID: null,
+      DisplayState: null,
+      DisplayStateObject: {},
+      Save: vi.fn(async () => true),
+    } as unknown as MJUserViewEntityExtended;
+
+    const f = renderComponentFixture(ViewWorkspaceComponent, {
+      imports: [EntityViewerModule],
+      inputs: {
+        Entity: entity,
+        Provider: provider,
+        AutoSaveView: true,
+        SelectedView: savedView,
+      },
+    });
+    const comp = f.componentInstance as ViewWorkspaceComponent;
+
+    // Turn 1: Filter + layout mutation -> SmartFilterPrompt strips layout words
+    comp.OnAiFilterPreviewGenerated({
+      Prompt: 'active contacts sorted newest first',
+      WhereClause: "Status = 'Active'",
+      HasWhereClauseChange: true,
+      SmartFilterPrompt: 'Active contacts',
+      OrderBy: '__mj_UpdatedAt DESC',
+      UserExplanation: 'Filtered to Active contacts and sorted newest first.',
+    });
+    f.detectChanges(false);
+    expect(comp.EffectiveSmartFilterPrompt).toBe('Active contacts');
+
+    // Turn 2: Contextual refinement -> cumulative filter-only SmartFilterPrompt
+    comp.OnAiFilterPreviewGenerated({
+      Prompt: 'created in 2026',
+      WhereClause: "(Status = 'Active') AND (YEAR(__mj_UpdatedAt) = 2026)",
+      HasWhereClauseChange: true,
+      SmartFilterPrompt: 'Active contacts updated in 2026',
+      UserExplanation: 'Refined to Active contacts updated in 2026.',
+    });
+    f.detectChanges(false);
+    expect(comp.EffectiveSmartFilterPrompt).toBe('Active contacts updated in 2026');
+
+    // Turn 3: Non-filter mutation ("add Description column") preserves cumulative SmartFilterPrompt
+    comp.OnAiFilterPreviewGenerated({
+      Prompt: 'add Description column',
+      WhereClause: '',
+      HasWhereClauseChange: false,
+      AddColumns: ['Description'],
+      UserExplanation: 'Added Description column.',
+    });
+    f.detectChanges(false);
+    expect(comp.EffectiveSmartFilterPrompt).toBe('Active contacts updated in 2026');
+
+    // Quick Save persists the clean cumulative filter-only SmartFilterPrompt
+    await comp.OnQuickSaveFromPillBar();
+    expect(savedView.Save).toHaveBeenCalledTimes(1);
+    expect(savedView.SmartFilterEnabled).toBe(true);
+    expect(savedView.SmartFilterPrompt).toBe('Active contacts updated in 2026');
+    expect(savedView.SmartFilterWhereClause).toBe("(Status = 'Active') AND (YEAR(__mj_UpdatedAt) = 2026)");
+  });
 });

@@ -117,7 +117,12 @@ describe('ChartViewRendererComponent (DOM)', () => {
     expect(Query(fixture, '[data-testid="chart-drilldown-panel"]')).not.toBeNull();
     expect(Query(fixture, '[data-testid="chart-drilldown-panel"] mj-entity-data-grid')).not.toBeNull();
     expect(fixture.componentInstance.DrilldownRecords).toHaveLength(2);
-    expect(selected).toHaveLength(1);
+    // Drilling down MUST NOT auto-open the Record Inspector drawer (0 recordSelected emissions)
+    expect(selected).toHaveLength(0);
+
+    // Explicitly clicking a row in the drill-down grid DOES emit recordSelected
+    fixture.componentInstance.OnDrilldownRowClick({ row: DEAL_RECORDS[0] } as never);
+    expect(selected).toEqual([DEAL_RECORDS[0]]);
 
     (Query(fixture, '[data-testid="chart-drilldown-open-grid-btn"]') as HTMLElement).click();
     expect(openGrid).toHaveLength(1);
@@ -262,5 +267,17 @@ describe('ChartViewRendererComponent (DOM)', () => {
     expect(comp.ActiveDrilldownTabId).toBeNull();
     expect(comp.DrilldownSplitSize).toBe(55);
     expect(Query(fixture, 'mj-split-pane')).toBeNull();
+  });
+
+  it('renders pie chart (<mj-donut-chart> with InnerRadiusRatio=0) when restored with config.chartType = pie', () => {
+    const fixture = renderChart({
+      chartType: 'pie',
+      categoryField: 'Stage',
+      valueField: 'Amount',
+      op: 'sum',
+    });
+    expect(fixture.componentInstance.EffectiveChartType).toBe('pie');
+    expect(Query(fixture, 'mj-donut-chart')).not.toBeNull();
+    expect(Query(fixture, 'mj-bar-chart')).toBeNull();
   });
 });

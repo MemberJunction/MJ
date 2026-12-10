@@ -1703,7 +1703,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
 
   public get EffectiveSmartFilterPrompt(): string {
     if (this.DraftSmartFilterPreview) {
-      return this.DraftSmartFilterPreview.Prompt;
+      return this.DraftSmartFilterPreview.SmartFilterPrompt?.trim() || this.DraftSmartFilterPreview.Prompt;
     }
     if (this.SupersededCustomOrSmartFilter) {
       return '';
@@ -2767,7 +2767,9 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     const smartFilterEnabled = staged?.SmartFilterEnabled
       ?? (this.DraftSmartFilterPreview ? true : (this.SupersededCustomOrSmartFilter ? false : (this.CurrentViewEntity?.SmartFilterEnabled ?? false)));
     const smartFilterPrompt = staged?.SmartFilterPrompt
-      ?? (this.DraftSmartFilterPreview ? this.DraftSmartFilterPreview.Prompt : (this.SupersededCustomOrSmartFilter ? '' : (this.CurrentViewEntity?.SmartFilterPrompt ?? '')));
+      ?? (this.DraftSmartFilterPreview
+        ? (this.DraftSmartFilterPreview.SmartFilterPrompt?.trim() || this.DraftSmartFilterPreview.Prompt)
+        : (this.SupersededCustomOrSmartFilter ? '' : (this.CurrentViewEntity?.SmartFilterPrompt ?? '')));
     const smartFilterWhereClause = staged?.SmartFilterWhereClause
       ?? (this.DraftSmartFilterPreview ? this.DraftSmartFilterPreview.WhereClause : (this.SupersededCustomOrSmartFilter ? '' : undefined));
     const smartFilterExplanation = staged?.SmartFilterExplanation

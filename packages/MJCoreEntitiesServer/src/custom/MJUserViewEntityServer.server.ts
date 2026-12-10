@@ -38,6 +38,7 @@ export interface JustAskCurrentViewState {
     CurrentOrderBy?: string;
     CurrentViewType?: string;
     CurrentWhereClause?: string;
+    CurrentSmartFilterPrompt?: string;
 }
 
 /**
@@ -46,6 +47,7 @@ export interface JustAskCurrentViewState {
  */
 export interface JustAskGeneratedViewMutation {
     WhereClause?: string | null;
+    SmartFilterPrompt?: string | null;
     ClearFilter?: boolean;
     OrderBy?: string | null;
     Columns?: string[] | null;
@@ -61,6 +63,7 @@ export interface JustAskGeneratedViewMutation {
  */
 interface JustAskLLMResponse {
     whereClause?: string | null;
+    smartFilterPrompt?: string | null;
     clearFilter?: boolean | null;
     orderBy?: string | null;
     orderByClause?: string | null;
@@ -101,6 +104,7 @@ interface SmartFilterTemplateData extends Record<string, unknown> {
     currentColumns?: string;
     currentOrderBy?: string;
     currentWhereClause?: string;
+    currentSmartFilterPrompt?: string;
 }
 
 @RegisterClass(BaseEntity, 'MJ: User Views')
@@ -512,6 +516,7 @@ export class MJUserViewEntityServer extends MJUserViewEntityExtended  {
 
             return {
                 WhereClause: llmResponse.whereClause ?? null,
+                SmartFilterPrompt: typeof llmResponse.smartFilterPrompt === 'string' ? llmResponse.smartFilterPrompt : null,
                 ClearFilter: llmResponse.clearFilter === true,
                 OrderBy: orderBy,
                 Columns: Array.isArray(llmResponse.columns) ? llmResponse.columns : null,
@@ -680,6 +685,9 @@ export class MJUserViewEntityServer extends MJUserViewEntityExtended  {
         }
         if (currentViewState.CurrentWhereClause?.trim()) {
             templateData.currentWhereClause = currentViewState.CurrentWhereClause.trim();
+        }
+        if (currentViewState.CurrentSmartFilterPrompt?.trim()) {
+            templateData.currentSmartFilterPrompt = currentViewState.CurrentSmartFilterPrompt.trim();
         }
     }
 

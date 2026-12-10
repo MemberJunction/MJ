@@ -129,6 +129,7 @@
     [CurrentOrderBy]="CurrentJustAskOrderBy"
     [CurrentViewType]="CurrentJustAskViewType"
     [CurrentWhereClause]="CurrentJustAskWhereClause"
+    [CurrentSmartFilterPrompt]="EffectiveSmartFilterPrompt"
     (GeneratingChange)="OnJustAskGeneratingChanged($event)"
     (PreviewGenerated)="OnAiFilterPreviewGenerated($event)"
     (PreviewCleared)="OnAiFilterPreviewCleared()">
@@ -250,6 +251,9 @@
     [Entity]="Entity"
     [Fields]="filterDialogFields"
     [Filter]="filterDialogState"
+    [SmartFilterEnabled]="EffectiveSmartFilterEnabled"
+    [SmartFilterPrompt]="EffectiveSmartFilterPrompt"
+    (ClearSmartFilter)="OnClearCustomOrSmartFilter()"
     (Apply)="onFilterApplied($event)"
     (Close)="onCloseFilterDialog()">
   </mj-filter-builder-dialog>

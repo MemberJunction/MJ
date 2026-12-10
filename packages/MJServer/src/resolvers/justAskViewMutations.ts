@@ -21,6 +21,7 @@ export type JustAskViewTypeName = (typeof VALID_JUST_ASK_VIEW_TYPES)[number];
  */
 export interface RawJustAskViewMutation {
     WhereClause?: string | null;
+    SmartFilterPrompt?: string | null;
     ClearFilter?: boolean | null;
     OrderBy?: string | null;
     Columns?: string[] | null;
@@ -39,6 +40,7 @@ export interface RawJustAskViewMutation {
 export interface ValidatedJustAskViewMutation {
     WhereClause: string;
     HasWhereClauseChange: boolean;
+    SmartFilterPrompt?: string;
     ClearFilter: boolean;
     OrderBy?: string;
     Columns?: string[];
@@ -217,6 +219,7 @@ export function ValidateJustAskViewMutationResult(
     const whereClause = normalizeWhereClause(raw.WhereClause);
     const clearFilter = whereClause.length === 0 && raw.ClearFilter === true;
     const hasWhereClauseChange = whereClause.length > 0 || clearFilter;
+    const smartFilterPrompt = whereClause.length > 0 ? raw.SmartFilterPrompt?.trim() || undefined : undefined;
 
     const orderBy = validateOrderByClause(raw.OrderBy, entityInfo, deniedLower);
     const columns = validateFieldList(raw.Columns, 'Columns', entityInfo, deniedLower);
@@ -231,6 +234,7 @@ export function ValidateJustAskViewMutationResult(
     return {
         WhereClause: whereClause,
         HasWhereClauseChange: hasWhereClauseChange,
+        ...(smartFilterPrompt ? { SmartFilterPrompt: smartFilterPrompt } : {}),
         ClearFilter: clearFilter,
         ...(orderBy ? { OrderBy: orderBy } : {}),
         ...(columns ? { Columns: columns } : {}),

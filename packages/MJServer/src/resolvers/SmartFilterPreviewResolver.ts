@@ -38,6 +38,9 @@ export class SmartFilterPreviewResult {
     @Field(() => Boolean)
     HasWhereClauseChange: boolean;
 
+    @Field(() => String, { nullable: true })
+    SmartFilterPrompt?: string;
+
     @Field(() => Boolean, { nullable: true })
     ClearFilter?: boolean;
 
@@ -99,16 +102,18 @@ export class SmartFilterPreviewResolver extends ResolverBase {
         @Arg('currentOrderBy', () => String, { nullable: true }) currentOrderBy: string | null | undefined,
         @Arg('currentViewType', () => String, { nullable: true }) currentViewType: string | null | undefined,
         @Arg('currentWhereClause', () => String, { nullable: true }) currentWhereClause: string | null | undefined,
+        @Arg('currentSmartFilterPrompt', () => String, { nullable: true }) currentSmartFilterPrompt: string | null | undefined,
         @Ctx() { userPayload, providers }: AppContext
     ): Promise<SmartFilterPreviewResult> {
         const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
         const currentViewState: JustAskCurrentViewState | undefined =
-            currentColumns || currentOrderBy || currentViewType || currentWhereClause
+            currentColumns || currentOrderBy || currentViewType || currentWhereClause || currentSmartFilterPrompt
                 ? {
                     ...(currentColumns ? { CurrentColumns: currentColumns } : {}),
                     ...(currentOrderBy ? { CurrentOrderBy: currentOrderBy } : {}),
                     ...(currentViewType ? { CurrentViewType: currentViewType } : {}),
                     ...(currentWhereClause ? { CurrentWhereClause: currentWhereClause } : {}),
+                    ...(currentSmartFilterPrompt ? { CurrentSmartFilterPrompt: currentSmartFilterPrompt } : {}),
                 }
                 : undefined;
 
@@ -203,6 +208,7 @@ export class SmartFilterPreviewResolver extends ResolverBase {
             Success: true,
             WhereClause: validated.WhereClause,
             HasWhereClauseChange: validated.HasWhereClauseChange,
+            ...(validated.SmartFilterPrompt ? { SmartFilterPrompt: validated.SmartFilterPrompt } : {}),
             ...(validated.ClearFilter ? { ClearFilter: true } : {}),
             UserExplanation: validated.UserExplanation,
             ...(validated.OrderBy ? { OrderBy: validated.OrderBy } : {}),

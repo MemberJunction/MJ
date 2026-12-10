@@ -6,10 +6,11 @@
         variant="outline"
         size="sm"
         type="button"
+        title="Open visual filter rules builder"
         data-filter-action="open-builder"
         (click)="OnOpenFilterBuilder()">
         <i class="fa-solid fa-plus" aria-hidden="true"></i>
-        <span>Filter</span>
+        <span>{{ SmartFilterEnabled ? 'Filter Rules' : 'Filter' }}</span>
       </button>
 
       @if (SmartFilterEnabled) {

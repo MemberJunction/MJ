@@ -821,11 +821,6 @@ export class PivotViewRendererComponent
     this.ActiveDrilldownTabId = result.ActiveTabId;
     this.rehydrateDrilldownTabs();
     this.commitDrilldownConfigChange();
-
-    const active = this.activeHydratedTab;
-    if (active && active.Records.length > 0) {
-      this.recordSelected.emit(active.Records[0]);
-    }
     this.Cdr.markForCheck();
   }
 
