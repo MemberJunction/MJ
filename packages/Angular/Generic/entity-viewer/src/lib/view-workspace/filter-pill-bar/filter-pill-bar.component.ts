@@ -10,7 +10,7 @@ import {
   inject,
 } from '@angular/core';
 import { EntityInfo, RunView, type CompositeFilterDescriptor } from '@memberjunction/core';
-import { IsValidUUID, NormalizeUUID } from '@memberjunction/global';
+import { EscapeSQLString, IsValidUUID, NormalizeUUID } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import {
   CollectListFilterIds,
@@ -163,7 +163,7 @@ export class FilterPillBarComponent extends BaseAngularComponent implements OnCh
 
     try {
       const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-      const inClause = missingIds.map((id) => `'${id.replace(/'/g, "''")}'`).join(', ');
+      const inClause = missingIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
       const result = await rv.RunView<ListRowSummary>({
         EntityName: 'MJ: Lists',
         Fields: ['ID', 'Name'],
