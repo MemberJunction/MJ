@@ -998,6 +998,8 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             // BypassCache skips this entirely — used by maintenance actions that need
             // to see the true DB state after direct SQL inserts.
             const preResult = await this.PreRunView(params, contextUser);
+            // PreRunView hooks may return a replacement params object; the rest of the run uses it.
+            params = preResult.effectiveParams ?? params;
 
             if (preResult.cachedResult) {
                 // Cache hit — transform and return directly
@@ -2443,6 +2445,8 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
          * to project cache-miss DB results back down to the requested shape.
          */
         callerRequestedFields?: string[] | null;
+        /** The params after PreRunView hooks, which may return a replacement object. */
+        effectiveParams?: RunViewParams;
     };
 
     /**
@@ -3015,7 +3019,8 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             fingerprint,
             // Only non-null when params.Fields was actually widened above — tells
             // PostRunView to project cache-miss DB results back to the caller's shape
-            callerRequestedFields: (entity && willCache) ? callerRequestedFields : null
+            callerRequestedFields: (entity && willCache) ? callerRequestedFields : null,
+            effectiveParams: params,
         };
     }
 
