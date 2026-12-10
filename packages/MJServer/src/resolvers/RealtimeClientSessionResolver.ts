@@ -39,6 +39,7 @@ import {
     MJArtifactVersionEntity,
     MJConversationDetailArtifactEntity,
     MJConversationDetailEntity,
+    MJConversationEntity,
 } from '@memberjunction/core-entities';
 import { AIEngine } from '@memberjunction/aiengine';
 import { AIAgentPermissionHelper, AIEngineBase } from '@memberjunction/ai-engine-base';
@@ -60,7 +61,7 @@ import {
 import { AgentExecutionProgressCallback, MJAIAgentEntityExtended, AppContextSnapshot } from '@memberjunction/ai-core-plus';
 import { RealtimeToolDefinition } from '@memberjunction/ai';
 import { ResolverBase } from '../generic/ResolverBase.js';
-import { AuthorizeLoadedSession } from '../realtimeSessions/sessionAccess.js';
+import { AuthorizeLoadedSession, AuthorizeSessionAccess } from '../realtimeSessions/sessionAccess.js';
 import { PUSH_STATUS_UPDATES_TOPIC } from '../generic/PushStatusResolver.js';
 import { GetReadWriteProvider } from '../util.js';
 import { SessionManager } from '../agentSessions/index.js';
@@ -138,6 +139,44 @@ const MAX_PRIOR_TRANSCRIPT_TURNS = 30;
 const MAX_PRIOR_TRANSCRIPT_CHARS = 8_000;
 /** Maximum prior-session chain legs walked when hydrating a resumed session's transcript. */
 const MAX_PRIOR_TRANSCRIPT_LEGS = 5;
+/** Largest consolidated recording accepted, in bytes. */
+const MAX_RECORDING_UPLOAD_BYTES = 100 * 1024 * 1024;
+/** Largest crash-recovery recording shard accepted, in bytes. */
+const MAX_RECORDING_SEGMENT_BYTES = 10 * 1024 * 1024;
+/** Highest crash-recovery shard index accepted. */
+const MAX_RECORDING_SEGMENT_INDEX = 10_000;
+/** MIME types (without parameters) a realtime recording may be stored as. */
+const ALLOWED_RECORDING_MIME_TYPES = new Set<string>([
+    'audio/webm',
+    'audio/ogg',
+    'audio/mp4',
+    'audio/mpeg',
+    'audio/mp3',
+    'audio/wav',
+    'audio/x-wav',
+    'audio/wave',
+    'audio/pcm',
+    'audio/l16',
+    'audio/aac',
+    'audio/flac',
+    'video/webm',
+    'video/mp4',
+]);
+
+/** Returns the trimmed MIME type when its base type is an allowed recording type, else null. */
+function normalizeAndValidateRecordingMimeType(rawMimeType: string): string | null {
+    const trimmed = rawMimeType.trim();
+    if (!trimmed) {
+        return null;
+    }
+    const baseMime = trimmed.split(';')[0]?.trim().toLowerCase() ?? '';
+    return ALLOWED_RECORDING_MIME_TYPES.has(baseMime) ? trimmed : null;
+}
+
+/** Base64 length that can hold `maxBytes`, with headroom for padding and line breaks. */
+function maxBase64CharsFor(maxBytes: number): number {
+    return Math.ceil((maxBytes * 4) / 3) + Math.ceil(maxBytes * 0.05) + 16;
+}
 
 /**
  * Shape persisted in `AIAgentSession.Config_` for a client-direct voice session. The server writes
@@ -449,11 +488,12 @@ export class RealtimeClientSessionResolver extends ResolverBase {
                 );
             }
         }
+        const verifiedConversationId = await this.assertConversationOwnershipForStart(conversationId, contextUser, provider);
         const session = await this.sessionManager.CreateSession(
             {
                 agentID: coAgentID,
                 userID: contextUser.ID,
-                conversationID: conversationId,
+                conversationID: verifiedConversationId,
                 lastSessionID: lastSessionId,
                 config: JSON.stringify(config),
             },
@@ -722,6 +762,16 @@ export class RealtimeClientSessionResolver extends ResolverBase {
         if (consent !== true) {
             return { Success: false, ErrorMessage: 'Recording consent was not granted.' };
         }
+        if (!session.RecordingStartedAt) {
+            return { Success: false, ErrorMessage: 'Recording has not been started for this session.' };
+        }
+        const validatedMimeType = normalizeAndValidateRecordingMimeType(mimeType);
+        if (!validatedMimeType) {
+            return { Success: false, ErrorMessage: `Unsupported recording MIME type '${mimeType}'.` };
+        }
+        if (audioBase64.length > maxBase64CharsFor(MAX_RECORDING_UPLOAD_BYTES)) {
+            return { Success: false, ErrorMessage: `Recording payload exceeds maximum allowed size (${MAX_RECORDING_UPLOAD_BYTES} bytes).` };
+        }
 
         // SCOPED-ANONYMOUS ELEVATION (issue #3371): past the ownership + consent gates, the store is
         // server-side plumbing over entities (MJ: AI Agents read, MJ: Files, the file-session link)
@@ -743,12 +793,15 @@ export class RealtimeClientSessionResolver extends ResolverBase {
             if (buffer.length === 0) {
                 return { Success: false, ErrorMessage: 'The uploaded recording was empty.' };
             }
+            if (buffer.length > MAX_RECORDING_UPLOAD_BYTES) {
+                return { Success: false, ErrorMessage: `Recording size (${buffer.length} bytes) exceeds maximum allowed (${MAX_RECORDING_UPLOAD_BYTES} bytes).` };
+            }
 
             const fileID = await storeRealtimeRecording({
                 Audio: buffer,
-                MimeType: mimeType,
+                MimeType: validatedMimeType,
                 Media: 'Audio',
-                StartedAt: session.RecordingStartedAt ?? new Date(),
+                StartedAt: session.RecordingStartedAt,
                 StorageAccountID: accountID,
                 SessionID: agentSessionId,
                 ContextUser: runUser,
@@ -799,6 +852,23 @@ export class RealtimeClientSessionResolver extends ResolverBase {
         try {
             const { contextUser, provider } = this.requireUserAndProvider(ctx.userPayload, ctx.providers);
             const session = await this.loadOwnedSession(agentSessionId, contextUser, provider);
+            if (!session.RecordingStartedAt) {
+                LogStatus(`RealtimeClientSessionResolver.UploadRealtimeRecordingSegment: shard ${segmentIndex} for session ${agentSessionId} refused — recording has not started`);
+                return false;
+            }
+            if (!Number.isInteger(segmentIndex) || segmentIndex < 0 || segmentIndex > MAX_RECORDING_SEGMENT_INDEX) {
+                LogStatus(`RealtimeClientSessionResolver.UploadRealtimeRecordingSegment: shard ${segmentIndex} for session ${agentSessionId} refused — invalid segmentIndex`);
+                return false;
+            }
+            const validatedMimeType = normalizeAndValidateRecordingMimeType(mimeType);
+            if (!validatedMimeType) {
+                LogStatus(`RealtimeClientSessionResolver.UploadRealtimeRecordingSegment: shard ${segmentIndex} for session ${agentSessionId} refused — unsupported MIME type '${mimeType}'`);
+                return false;
+            }
+            if (audioBase64.length > maxBase64CharsFor(MAX_RECORDING_SEGMENT_BYTES)) {
+                LogStatus(`RealtimeClientSessionResolver.UploadRealtimeRecordingSegment: shard ${segmentIndex} for session ${agentSessionId} refused — payload exceeds byte cap`);
+                return false;
+            }
             // Scoped-anonymous elevation (issue #3371) — same rationale as UploadRealtimeRecording.
             const runUser = ResolveScopedAnonymousRunUser(contextUser);
             const agent = await provider.GetEntityObject<MJAIAgentEntity>('MJ: AI Agents', runUser);
@@ -810,14 +880,14 @@ export class RealtimeClientSessionResolver extends ResolverBase {
                 return false;
             }
             const buffer = Buffer.from(audioBase64, 'base64');
-            if (buffer.length === 0) {
+            if (buffer.length === 0 || buffer.length > MAX_RECORDING_SEGMENT_BYTES) {
                 return false;
             }
             return await writeRealtimeRecordingSegment({
                 SessionID: agentSessionId,
                 SegmentIndex: segmentIndex,
                 Audio: buffer,
-                MimeType: mimeType,
+                MimeType: validatedMimeType,
                 StorageAccountID: accountID,
                 ContextUser: runUser,
             });
@@ -1951,6 +2021,39 @@ export class RealtimeClientSessionResolver extends ResolverBase {
      * Strictly best-effort: every failure path logs and returns `undefined` — hydration NEVER
      * blocks a session start.
      */
+    /**
+     * Verifies that a client-supplied `conversationId` is readable by and owned by `contextUser` before a
+     * new session is bound to it. Returns the trimmed id, or `undefined` when none was supplied (a fresh
+     * conversation is then created). Throws when the conversation cannot be read or is not the caller's.
+     */
+    private async assertConversationOwnershipForStart(
+        conversationId: string | undefined,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<string | undefined> {
+        const trimmed = conversationId?.trim();
+        if (!trimmed) {
+            return undefined;
+        }
+        const conversation = await provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', contextUser);
+        const loaded = await conversation.Load(trimmed);
+        if (!loaded) {
+            throw new Error('Not authorized to start a session on this conversation.');
+        }
+        const access = AuthorizeSessionAccess(
+            {
+                SessionUserID: conversation.UserID ?? '',
+                ConversationExternalID: conversation.ExternalID ?? null,
+                ConversationReadable: true,
+            },
+            contextUser,
+        );
+        if (!access.Allowed) {
+            throw new Error('Access denied: you do not have access to the requested conversation');
+        }
+        return trimmed;
+    }
+
     private async loadPriorTranscript(
         lastSessionId: string | undefined,
         contextUser: UserInfo,

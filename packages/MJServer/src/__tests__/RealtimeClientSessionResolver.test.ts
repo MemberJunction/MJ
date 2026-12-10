@@ -3010,7 +3010,7 @@ describe('RealtimeClientSessionResolver — scoped-anonymous elevation (issue #3
 
     /** Provider routing the session (ownership) and the co-agent (recording storage resolution). */
     function makeRecordingProvider(): unknown {
-        const session = makeSessionEntity({ UserID: 'anon-1' });
+        const session = makeSessionEntity({ UserID: 'anon-1', RecordingStartedAt: new Date('2026-01-01T00:00:00Z') });
         const agent = makeSessionEntity({ ID: 'co-agent-1' });
         return {
             GetEntityObject: vi.fn(async (name: string) => (name === 'MJ: AI Agents' ? agent : session)),
@@ -3059,7 +3059,7 @@ describe('RealtimeClientSessionResolver — scoped-anonymous elevation (issue #3
     it('recording writes stay entirely on the caller for a normal authenticated user', async () => {
         currentProvider = makeRecordingProvider();
         // A named caller owning the session (the recording provider stamps UserID 'anon-1', so re-stamp).
-        const session = makeSessionEntity({ UserID: 'user-1' });
+        const session = makeSessionEntity({ UserID: 'user-1', RecordingStartedAt: new Date('2026-01-01T00:00:00Z') });
         const agent = makeSessionEntity({ ID: 'co-agent-1' });
         currentProvider = {
             GetEntityObject: vi.fn(async (name: string) => (name === 'MJ: AI Agents' ? agent : session)),
@@ -3167,5 +3167,114 @@ describe('RealtimeClientSessionResolver — colleague authorization (allowedAgen
         expect(input.AllowedAgents).toBeUndefined();
         expect(hasPermissionMock).toHaveBeenCalledTimes(1);
         expect((hasPermissionMock.mock.calls[0] as unknown[])[0]).toBe('target-1');
+    });
+});
+
+describe('RealtimeClientSessionResolver — recording upload limits', () => {
+    const AUDIO_B64 = Buffer.from('abc').toString('base64');
+
+    /** A named caller's owned session whose recording was started (with consent) at session start. */
+    function makeOwnedRecordingProvider(overrides: Partial<FakeSession> = {}): unknown {
+        const session = makeSessionEntity({ UserID: 'user-1', RecordingStartedAt: new Date('2026-01-01T00:00:00Z'), ...overrides });
+        const agent = makeSessionEntity({ ID: 'co-agent-1' });
+        return { GetEntityObject: vi.fn(async (name: string) => (name === 'MJ: AI Agents' ? agent : session)) };
+    }
+
+    it('accepts an allowed audio MIME type, with or without parameters', async () => {
+        currentProvider = makeOwnedRecordingProvider();
+        const resolver = makeResolver();
+
+        const result = await resolver.UploadRealtimeRecording('session-1', AUDIO_B64, 'audio/webm;codecs=opus', makeCtx(), 1000, true);
+        const ok = await resolver.UploadRealtimeRecordingSegment('session-1', 3, AUDIO_B64, 'audio/webm', makeCtx());
+
+        expect(result.Success).toBe(true);
+        expect(ok).toBe(true);
+    });
+
+    it('refuses a recording whose MIME type is not an audio/video recording type', async () => {
+        currentProvider = makeOwnedRecordingProvider();
+        const resolver = makeResolver();
+
+        const result = await resolver.UploadRealtimeRecording('session-1', AUDIO_B64, 'text/html', makeCtx(), 1000, true);
+
+        expect(result.Success).toBe(false);
+        expect(storeRecordingMock).not.toHaveBeenCalled();
+    });
+
+    it('refuses a recording larger than the upload cap', async () => {
+        currentProvider = makeOwnedRecordingProvider();
+        const resolver = makeResolver();
+        const oversized = 'A'.repeat(Math.ceil((100 * 1024 * 1024 * 4) / 3) + 6 * 1024 * 1024);
+
+        const result = await resolver.UploadRealtimeRecording('session-1', oversized, 'audio/wav', makeCtx(), 1000, true);
+
+        expect(result.Success).toBe(false);
+        expect(storeRecordingMock).not.toHaveBeenCalled();
+    });
+
+    it('refuses a recording for a session whose recording was never started', async () => {
+        currentProvider = makeOwnedRecordingProvider({ RecordingStartedAt: null });
+        const resolver = makeResolver();
+
+        const result = await resolver.UploadRealtimeRecording('session-1', AUDIO_B64, 'audio/wav', makeCtx(), 1000, true);
+        const ok = await resolver.UploadRealtimeRecordingSegment('session-1', 0, AUDIO_B64, 'audio/wav', makeCtx());
+
+        expect(result.Success).toBe(false);
+        expect(ok).toBe(false);
+        expect(storeRecordingMock).not.toHaveBeenCalled();
+        expect(writeSegmentMock).not.toHaveBeenCalled();
+    });
+
+    it('refuses a segment with an out-of-range index, a disallowed MIME type, or an oversized payload', async () => {
+        currentProvider = makeOwnedRecordingProvider();
+        const resolver = makeResolver();
+        const oversizedSegment = 'A'.repeat(Math.ceil((10 * 1024 * 1024 * 4) / 3) + 1024 * 1024);
+
+        expect(await resolver.UploadRealtimeRecordingSegment('session-1', -1, AUDIO_B64, 'audio/wav', makeCtx())).toBe(false);
+        expect(await resolver.UploadRealtimeRecordingSegment('session-1', 10_001, AUDIO_B64, 'audio/wav', makeCtx())).toBe(false);
+        expect(await resolver.UploadRealtimeRecordingSegment('session-1', 0, AUDIO_B64, 'application/x-msdownload', makeCtx())).toBe(false);
+        expect(await resolver.UploadRealtimeRecordingSegment('session-1', 0, oversizedSegment, 'audio/wav', makeCtx())).toBe(false);
+        expect(writeSegmentMock).not.toHaveBeenCalled();
+    });
+});
+
+describe('RealtimeClientSessionResolver.StartRealtimeClientSession — supplied conversation', () => {
+    function happyPrepare(): void {
+        createSessionMock.mockResolvedValue(makeSessionEntity({ ID: 'session-9', ConversationID: 'conv-9' }));
+        prepareClientSessionMock.mockResolvedValue({
+            Success: true,
+            ClientConfig: { Provider: 'openai', Model: 'm', EphemeralToken: 't', ExpiresAt: '2026-01-01T00:00:00Z', SessionConfig: {} },
+        });
+    }
+
+    it('refuses to bind a session to a conversation the caller does not own', async () => {
+        happyPrepare();
+        const othersConversation = makeSessionEntity({ ID: 'conv-9', UserID: 'someone-else', ExternalID: null });
+        currentProvider = makeProvider((name) => (name === 'MJ: Conversations' ? othersConversation : makeSessionEntity()));
+        const resolver = makeResolver();
+
+        await expect(resolver.StartRealtimeClientSession('target-1', makeCtx(), 'conv-9')).rejects.toThrow(/access|authorized/i);
+        expect(createSessionMock).not.toHaveBeenCalled();
+    });
+
+    it('refuses to bind a session to a conversation the caller cannot read', async () => {
+        happyPrepare();
+        const unreadable = makeSessionEntity({ Load: vi.fn(async () => false) });
+        currentProvider = makeProvider((name) => (name === 'MJ: Conversations' ? unreadable : makeSessionEntity()));
+        const resolver = makeResolver();
+
+        await expect(resolver.StartRealtimeClientSession('target-1', makeCtx(), 'conv-9')).rejects.toThrow(/authorized/i);
+        expect(createSessionMock).not.toHaveBeenCalled();
+    });
+
+    it('binds a session to the caller\'s own conversation', async () => {
+        happyPrepare();
+        const own = makeSessionEntity({ ID: 'conv-9', UserID: 'user-1', ExternalID: null });
+        currentProvider = makeProvider((name) => (name === 'MJ: Conversations' ? own : makeSessionEntity()));
+        const resolver = makeResolver();
+
+        await resolver.StartRealtimeClientSession('target-1', makeCtx(), 'conv-9');
+
+        expect((createSessionMock.mock.calls[0][0] as { conversationID?: string }).conversationID).toBe('conv-9');
     });
 });
