@@ -25,12 +25,19 @@ describe('GraphQLDataProvider PreviewSmartFilter wire behavior', () => {
         ResetGraphQLProviderSingleton();
     });
 
-    it('sends PreviewSmartFilter query with entityName, prompt, and trimmed alternateBaseView and returns parsed payload', async () => {
+    it('sends PreviewSmartFilter query with entityName, prompt, alternateBaseView, and current view state and returns parsed payload', async () => {
         GraphQLWire.EnqueueResponse({
             PreviewSmartFilter: {
                 Success: true,
                 WhereClause: "Status = 'Active'",
-                UserExplanation: 'Filters to active records.',
+                HasWhereClauseChange: true,
+                ClearFilter: false,
+                UserExplanation: 'Filters to active records and adds Description.',
+                AddColumns: ['Description'],
+                RemoveColumns: ['ID'],
+                OrderBy: '__mj_UpdatedAt DESC',
+                ViewTypeName: 'Chart',
+                GroupByField: 'Status',
                 ErrorMessage: null,
             },
         });
@@ -39,26 +46,44 @@ describe('GraphQLDataProvider PreviewSmartFilter wire behavior', () => {
             EntityName: '  Employees  ',
             Prompt: '  active employees  ',
             AlternateBaseView: '  Active Directory Scope  ',
+            CurrentColumns: ['ID', 'Name'],
+            CurrentOrderBy: 'Name ASC',
+            CurrentViewType: 'Grid',
+            CurrentWhereClause: 'IsActive = 1',
         });
 
         expect(result).toEqual({
             Success: true,
             WhereClause: "Status = 'Active'",
-            UserExplanation: 'Filters to active records.',
+            HasWhereClauseChange: true,
+            UserExplanation: 'Filters to active records and adds Description.',
+            AddColumns: ['Description'],
+            RemoveColumns: ['ID'],
+            OrderBy: '__mj_UpdatedAt DESC',
+            ViewTypeName: 'Chart',
+            GroupByField: 'Status',
         });
 
         const req = GraphQLWire.LastRequest;
         expect(req.document).toContain('PreviewSmartFilter');
         expect(req.document).toContain('WhereClause');
+        expect(req.document).toContain('HasWhereClauseChange');
+        expect(req.document).toContain('AddColumns');
+        expect(req.document).toContain('RemoveColumns');
+        expect(req.document).toContain('ClearFilter');
         expect(req.document).toContain('UserExplanation');
         expect(req.variables).toEqual({
             entityName: 'Employees',
             prompt: 'active employees',
             alternateBaseView: 'Active Directory Scope',
+            currentColumns: ['ID', 'Name'],
+            currentOrderBy: 'Name ASC',
+            currentViewType: 'Grid',
+            currentWhereClause: 'IsActive = 1',
         });
     });
 
-    it('sends null alternateBaseView when omitted and preserves empty response errors', async () => {
+    it('sends null optional parameters when omitted and preserves empty response errors', async () => {
         GraphQLWire.EnqueueResponse({});
 
         const result = await provider.PreviewSmartFilter({
@@ -73,6 +98,10 @@ describe('GraphQLDataProvider PreviewSmartFilter wire behavior', () => {
             entityName: 'Employees',
             prompt: 'hired this year',
             alternateBaseView: null,
+            currentColumns: null,
+            currentOrderBy: null,
+            currentViewType: null,
+            currentWhereClause: null,
         });
     });
 

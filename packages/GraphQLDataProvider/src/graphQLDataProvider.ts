@@ -194,16 +194,24 @@ export interface SmartFilterPreviewParams {
     EntityName: string;
     Prompt: string;
     AlternateBaseView?: string;
+    CurrentColumns?: string[];
+    CurrentOrderBy?: string;
+    CurrentViewType?: string;
+    CurrentWhereClause?: string;
 }
 
 /** Result returned by {@link GraphQLDataProvider.PreviewSmartFilter}. */
 export interface SmartFilterPreviewResult {
     Success: boolean;
     WhereClause: string;
+    HasWhereClauseChange?: boolean;
+    ClearFilter?: boolean;
     UserExplanation: string;
     ErrorMessage?: string;
     OrderBy?: string;
     Columns?: string[];
+    AddColumns?: string[];
+    RemoveColumns?: string[];
     ViewTypeName?: string;
     GroupByField?: string;
 }
@@ -2569,29 +2577,49 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
         const query = gql`query PreviewSmartFilterQuery(
             $entityName: String!,
             $prompt: String!,
-            $alternateBaseView: String
+            $alternateBaseView: String,
+            $currentColumns: [String!],
+            $currentOrderBy: String,
+            $currentViewType: String,
+            $currentWhereClause: String
         ) {
             PreviewSmartFilter(
                 entityName: $entityName,
                 prompt: $prompt,
-                alternateBaseView: $alternateBaseView
+                alternateBaseView: $alternateBaseView,
+                currentColumns: $currentColumns,
+                currentOrderBy: $currentOrderBy,
+                currentViewType: $currentViewType,
+                currentWhereClause: $currentWhereClause
             ) {
                 Success
                 WhereClause
+                HasWhereClauseChange
+                ClearFilter
                 UserExplanation
                 ErrorMessage
                 OrderBy
                 Columns
+                AddColumns
+                RemoveColumns
                 ViewTypeName
                 GroupByField
             }
         }`;
+
+        const cleanedColumns = Array.isArray(params.CurrentColumns)
+            ? params.CurrentColumns.map((c) => c.trim()).filter((c) => c.length > 0)
+            : [];
 
         try {
             const data = await this.ExecuteGQL(query, {
                 entityName,
                 prompt,
                 alternateBaseView: params.AlternateBaseView?.trim() || null,
+                currentColumns: cleanedColumns.length > 0 ? cleanedColumns : null,
+                currentOrderBy: params.CurrentOrderBy?.trim() || null,
+                currentViewType: params.CurrentViewType?.trim() || null,
+                currentWhereClause: params.CurrentWhereClause?.trim() || null,
             }) as { PreviewSmartFilter?: SmartFilterPreviewResult } | null;
 
             const result = data?.PreviewSmartFilter;
@@ -2606,10 +2634,14 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
             return {
                 Success: Boolean(result.Success),
                 WhereClause: result.WhereClause ?? '',
+                ...(typeof result.HasWhereClauseChange === 'boolean' ? { HasWhereClauseChange: result.HasWhereClauseChange } : {}),
+                ...(result.ClearFilter === true ? { ClearFilter: true } : {}),
                 UserExplanation: result.UserExplanation ?? '',
                 ...(result.ErrorMessage ? { ErrorMessage: result.ErrorMessage } : {}),
                 ...(result.OrderBy ? { OrderBy: result.OrderBy } : {}),
                 ...(Array.isArray(result.Columns) && result.Columns.length > 0 ? { Columns: result.Columns } : {}),
+                ...(Array.isArray(result.AddColumns) && result.AddColumns.length > 0 ? { AddColumns: result.AddColumns } : {}),
+                ...(Array.isArray(result.RemoveColumns) && result.RemoveColumns.length > 0 ? { RemoveColumns: result.RemoveColumns } : {}),
                 ...(result.ViewTypeName ? { ViewTypeName: result.ViewTypeName } : {}),
                 ...(result.GroupByField ? { GroupByField: result.GroupByField } : {}),
             };

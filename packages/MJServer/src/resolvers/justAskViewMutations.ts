@@ -1,51 +1,60 @@
 import { EntityFieldInfo, EntityInfo, UserInfo } from '@memberjunction/core';
 
 /**
- * Structured view mutations extracted from a natural-language "Just Ask" prompt.
- * Every referenced entity field is validated against the caller's field-level security (FLS)
- * read permissions before being returned.
+ * Canonical Data Explorer view types supported by Just Ask view mutations.
  */
-export interface JustAskViewMutationPlan {
+export const VALID_JUST_ASK_VIEW_TYPES = [
+    'Grid',
+    'Cards',
+    'Kanban',
+    'Chart',
+    'Pivot',
+    'Calendar',
+    'Timeline',
+    'Map',
+] as const;
+
+export type JustAskViewTypeName = (typeof VALID_JUST_ASK_VIEW_TYPES)[number];
+
+/**
+ * Raw structured view mutation output returned by the LLM before deterministic validation.
+ */
+export interface RawJustAskViewMutation {
+    WhereClause?: string | null;
+    ClearFilter?: boolean | null;
+    OrderBy?: string | null;
+    Columns?: string[] | null;
+    AddColumns?: string[] | null;
+    RemoveColumns?: string[] | null;
+    ViewTypeName?: string | null;
+    GroupByField?: string | null;
+    UserExplanation?: string | null;
+}
+
+/**
+ * Deterministically validated and FLS-screened view mutation output safe to return to the client.
+ * Every referenced field has been verified to exist on the target entity and to be readable
+ * by the authenticated caller under Field-Level Security (FLS).
+ */
+export interface ValidatedJustAskViewMutation {
+    WhereClause: string;
+    HasWhereClauseChange: boolean;
+    ClearFilter: boolean;
     OrderBy?: string;
     Columns?: string[];
-    ViewTypeName?: string;
+    AddColumns?: string[];
+    RemoveColumns?: string[];
+    ViewTypeName?: JustAskViewTypeName;
     GroupByField?: string;
-    /** Whether the prompt also contains a filtering condition that requires SQL WHERE generation. */
-    HasFilterIntent: boolean;
-    /** Prompt text remaining after stripping pure layout/sort/column directives (when filtering is still needed). */
-    FilterPrompt: string;
-    /** Human-readable explanation of the non-filter view mutations extracted from the prompt. */
-    MutationSummary: string;
+    UserExplanation: string;
 }
 
-interface ViewTypePattern {
-    readonly ViewTypeName: string;
-    readonly Pattern: RegExp;
-}
+const VALID_VIEW_TYPE_MAP = new Map<string, JustAskViewTypeName>(
+    VALID_JUST_ASK_VIEW_TYPES.map((name) => [name.toLowerCase(), name])
+);
 
-const VIEW_TYPE_PATTERNS: readonly ViewTypePattern[] = [
-    { ViewTypeName: 'Kanban', Pattern: /\b(?:kanban(?:\s+board|\s+view)?|board\s+view)\b/i },
-    { ViewTypeName: 'Pivot', Pattern: /\b(?:pivot(?:\s+table|\s+view)?|crosstab|cross-tab)\b/i },
-    { ViewTypeName: 'Chart', Pattern: /\b(?:(?:bar|pie|line|donut|area|column)\s+chart|chart(?:\s+view)?|graph(?:\s+view)?)\b/i },
-    { ViewTypeName: 'Calendar', Pattern: /\bcalendar(?:\s+view)?\b/i },
-    { ViewTypeName: 'Timeline', Pattern: /\btimeline(?:\s+view)?\b/i },
-    { ViewTypeName: 'Cards', Pattern: /\b(?:cards?(?:\s+view)?|tiles?(?:\s+view)?)\b/i },
-    { ViewTypeName: 'Grid', Pattern: /\b(?:grid(?:\s+view)?|table(?:\s+view)?)\b/i },
-];
-
-const PURE_FILLER_TOKENS = new Set<string>([
-    'a', 'an', 'all', 'and', 'as', 'back', 'by', 'change', 'display', 'everything', 'for',
-    'from', 'group', 'grouped', 'grouping', 'in', 'into', 'items', 'just', 'list', 'me',
-    'mode', 'my', 'of', 'on', 'or', 'please', 'records', 'rows', 'see', 'set', 'show',
-    'switch', 'the', 'then', 'this', 'to', 'turn', 'update', 'use', 'using', 'view', 'with',
-]);
-
-/** Minimum number of valid entity fields required to treat a generic `with A, B` tail as a column list. */
-const MIN_IMPLICIT_COLUMN_MATCHES = 2;
-
-function normalizeFieldLookupKey(raw: string): string {
-    return raw.trim().toLowerCase().replace(/[^a-z0-9]/g, '');
-}
+const ORDER_BY_SEGMENT_PATTERN =
+    /^(?:\[([A-Za-z_][A-Za-z0-9_]*)\]|"([A-Za-z_][A-Za-z0-9_]*)"|([A-Za-z_][A-Za-z0-9_]*))(?:\s+(ASC|DESC))?$/i;
 
 function buildDeniedFieldSet(entityInfo: EntityInfo, user: UserInfo): Set<string> {
     const denied = typeof entityInfo.GetDeniedReadFields === 'function'
@@ -53,255 +62,182 @@ function buildDeniedFieldSet(entityInfo: EntityInfo, user: UserInfo): Set<string
         : new Set<string>();
     const lower = new Set<string>();
     for (const name of denied) {
-        lower.add(name.toLowerCase());
+        lower.add(name.trim().toLowerCase());
     }
     return lower;
 }
 
-function findEntityField(entityInfo: EntityInfo, candidate: string): EntityFieldInfo | null {
-    const trimmed = candidate.trim().replace(/^["'`[\]]+|["'`[\]]+$/g, '');
-    if (!trimmed) {
-        return null;
+function stripIdentifierQuotes(raw: string): string {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+        return trimmed.slice(1, -1).trim();
     }
-    const lower = trimmed.toLowerCase();
-    const compact = normalizeFieldLookupKey(trimmed);
-
-    for (const field of entityInfo.Fields) {
-        if (field.Name.toLowerCase() === lower || (field.DisplayName && field.DisplayName.toLowerCase() === lower)) {
-            return field;
-        }
+    if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
+        return trimmed.slice(1, -1).trim();
     }
-    if (compact.length >= 2) {
-        for (const field of entityInfo.Fields) {
-            if (
-                normalizeFieldLookupKey(field.Name) === compact ||
-                (field.DisplayName && normalizeFieldLookupKey(field.DisplayName) === compact)
-            ) {
-                return field;
-            }
-        }
+    if (trimmed.startsWith('`') && trimmed.endsWith('`')) {
+        return trimmed.slice(1, -1).trim();
     }
-    return null;
+    return trimmed;
 }
 
-function assertFieldReadable(field: EntityFieldInfo, entityInfo: EntityInfo, deniedLower: Set<string>): void {
-    if (deniedLower.has(field.Name.toLowerCase())) {
+function resolveReadableField(
+    candidate: string,
+    contextLabel: string,
+    entityInfo: EntityInfo,
+    deniedLower: Set<string>
+): EntityFieldInfo {
+    const cleaned = stripIdentifierQuotes(candidate);
+    if (!cleaned) {
+        throw new Error(`Empty field reference in ${contextLabel} on entity '${entityInfo.Name}'.`);
+    }
+    const lower = cleaned.toLowerCase();
+    const matched =
+        entityInfo.Fields.find((f) => f.Name.toLowerCase() === lower) ??
+        entityInfo.Fields.find((f) => f.DisplayName && f.DisplayName.toLowerCase() === lower);
+
+    if (!matched) {
         throw new Error(
-            `Field-level security denied access to field '${field.Name}' on entity '${entityInfo.Name}'.`
+            `Unknown field '${cleaned}' in ${contextLabel} on entity '${entityInfo.Name}'.`
         );
     }
+    if (deniedLower.has(matched.Name.toLowerCase())) {
+        throw new Error(
+            `Field-level security denied access to field '${matched.Name}' on entity '${entityInfo.Name}'.`
+        );
+    }
+    return matched;
 }
 
-function resolveRecencyField(entityInfo: EntityInfo, deniedLower: Set<string>): EntityFieldInfo | null {
-    const preferred = ['__mj_UpdatedAt', '__mj_CreatedAt', 'UpdatedAt', 'CreatedAt'];
-    for (const name of preferred) {
-        const match = entityInfo.Fields.find((f) => f.Name.toLowerCase() === name.toLowerCase());
-        if (match && !deniedLower.has(match.Name.toLowerCase())) {
-            return match;
+function validateOrderByClause(
+    rawOrderBy: string | null | undefined,
+    entityInfo: EntityInfo,
+    deniedLower: Set<string>
+): string | undefined {
+    const trimmed = rawOrderBy?.trim();
+    if (!trimmed) {
+        return undefined;
+    }
+
+    const segments = trimmed.split(',');
+    const normalizedSegments: string[] = [];
+
+    for (const segment of segments) {
+        const cleanedSegment = segment.trim();
+        if (!cleanedSegment) {
+            throw new Error(`Invalid OrderBy clause '${trimmed}': empty sort segment.`);
+        }
+        const match = ORDER_BY_SEGMENT_PATTERN.exec(cleanedSegment);
+        if (!match) {
+            throw new Error(
+                `Invalid OrderBy clause '${trimmed}': only '<FieldName> [ASC|DESC]' clauses are permitted.`
+            );
+        }
+        const fieldToken = match[1] ?? match[2] ?? match[3];
+        const direction = match[4]?.toUpperCase() === 'DESC' ? 'DESC' : 'ASC';
+        const resolved = resolveReadableField(fieldToken, 'OrderBy', entityInfo, deniedLower);
+        normalizedSegments.push(`${resolved.Name} ${direction}`);
+    }
+
+    return normalizedSegments.length > 0 ? normalizedSegments.join(', ') : undefined;
+}
+
+function validateFieldList(
+    rawFields: string[] | null | undefined,
+    contextLabel: string,
+    entityInfo: EntityInfo,
+    deniedLower: Set<string>
+): string[] | undefined {
+    if (rawFields === undefined || rawFields === null) {
+        return undefined;
+    }
+    if (!Array.isArray(rawFields)) {
+        throw new Error(`Invalid ${contextLabel}: expected an array of field names.`);
+    }
+
+    const seen = new Set<string>();
+    const normalized: string[] = [];
+
+    for (const rawItem of rawFields) {
+        if (typeof rawItem !== 'string') {
+            throw new Error(`Invalid ${contextLabel}: field names must be strings.`);
+        }
+        const trimmed = rawItem.trim();
+        if (!trimmed) {
+            continue;
+        }
+        const resolved = resolveReadableField(trimmed, contextLabel, entityInfo, deniedLower);
+        const key = resolved.Name.toLowerCase();
+        if (!seen.has(key)) {
+            seen.add(key);
+            normalized.push(resolved.Name);
         }
     }
-    const anyDate = entityInfo.Fields.find(
-        (f) => f.TSType === 'Date' && !deniedLower.has(f.Name.toLowerCase())
-    );
-    return anyDate ?? null;
+
+    return normalized.length > 0 ? normalized : undefined;
 }
 
-function resolveNameField(entityInfo: EntityInfo, deniedLower: Set<string>): EntityFieldInfo | null {
-    const nameField = entityInfo.NameField;
-    if (nameField && !deniedLower.has(nameField.Name.toLowerCase())) {
-        return nameField;
+function validateViewTypeName(rawViewType: string | null | undefined): JustAskViewTypeName | undefined {
+    const trimmed = rawViewType?.trim();
+    if (!trimmed) {
+        return undefined;
     }
-    const fallback = entityInfo.Fields.find(
-        (f) => f.TSType === 'string' && !f.IsPrimaryKey && !deniedLower.has(f.Name.toLowerCase())
-    );
-    return fallback ?? null;
+    const canonical = VALID_VIEW_TYPE_MAP.get(trimmed.toLowerCase());
+    if (!canonical) {
+        throw new Error(
+            `Unsupported view type '${trimmed}'. Supported view types: ${VALID_JUST_ASK_VIEW_TYPES.join(', ')}.`
+        );
+    }
+    return canonical;
+}
+
+function normalizeWhereClause(rawWhere: string | null | undefined): string {
+    const trimmed = rawWhere?.trim() ?? '';
+    if (!trimmed) {
+        return '';
+    }
+    return trimmed.toLowerCase().startsWith('where ')
+        ? trimmed.substring(6).trim()
+        : trimmed;
 }
 
 /**
- * Extracts deterministic view-level mutations (view type, group-by field, sort order, and visible columns)
- * from a natural-language "Just Ask" prompt while strictly enforcing Field-Level Security (FLS).
+ * Deterministically validates and normalizes an LLM-generated Just Ask view mutation payload
+ * against the target entity's metadata and the authenticated caller's Field-Level Security (FLS)
+ * read permissions. Fails closed on any unknown field, FLS-denied field, invalid sort syntax,
+ * or unsupported view type.
  */
-export function ParseJustAskViewMutations(
-    prompt: string,
+export function ValidateJustAskViewMutationResult(
+    raw: RawJustAskViewMutation,
     entityInfo: EntityInfo,
     user: UserInfo
-): JustAskViewMutationPlan {
+): ValidatedJustAskViewMutation {
     const deniedLower = buildDeniedFieldSet(entityInfo, user);
-    let working = prompt.trim();
-    const summaryParts: string[] = [];
 
-    let viewTypeName: string | undefined;
-    let groupByField: string | undefined;
-    let orderBy: string | undefined;
-    let columns: string[] | undefined;
+    const whereClause = normalizeWhereClause(raw.WhereClause);
+    const clearFilter = whereClause.length === 0 && raw.ClearFilter === true;
+    const hasWhereClauseChange = whereClause.length > 0 || clearFilter;
 
-    // 1. Detect view type directive (Kanban, Chart, Pivot, Cards, Calendar, Timeline, Grid)
-    for (const entry of VIEW_TYPE_PATTERNS) {
-        if (entry.Pattern.test(working)) {
-            viewTypeName = entry.ViewTypeName;
-            working = working.replace(entry.Pattern, ' ');
-            break;
-        }
-    }
-
-    // 2. Detect explicit column list (`with columns A, B, C` / `columns: A, B` / `with A, B, and C`)
-    const explicitColumnsMatch = working.match(
-        /\b(?:(?:show|display|include|only)\s+)?(?:with\s+)?columns?\s*(?:of|:)?\s+([a-z0-9_ ,\s&-]+?)(?=\s+\b(?:sort(?:ed)?|order(?:ed)?|group(?:ed)?|where|filter(?:ed)?|as\s+a|in\s+a)\b|$)/i
-    );
-    if (explicitColumnsMatch) {
-        const rawList = explicitColumnsMatch[1];
-        const tokens = rawList
-            .split(/,|\band\b/i)
-            .map((t) => t.trim())
-            .filter((t) => t.length > 0);
-        const resolvedFields: EntityFieldInfo[] = [];
-        for (const token of tokens) {
-            const matched = findEntityField(entityInfo, token);
-            if (matched) {
-                assertFieldReadable(matched, entityInfo, deniedLower);
-                if (!resolvedFields.some((f) => f.Name === matched.Name)) {
-                    resolvedFields.push(matched);
-                }
-            }
-        }
-        if (resolvedFields.length > 0) {
-            columns = resolvedFields.map((f) => f.Name);
-            working = working.replace(explicitColumnsMatch[0], ' ');
-        }
-    } else {
-        // Implicit `with Name, Status, Type` tail when >=2 comma-separated tokens match real fields
-        const implicitColumnsMatch = working.match(
-            /\bwith\s+([a-z0-9_ ]+(?:,\s*[a-z0-9_ ]+)+(?:\s*(?:,|and)\s*[a-z0-9_ ]+)?)(?=\s+\b(?:sort(?:ed)?|order(?:ed)?|group(?:ed)?|where)\b|$)/i
-        );
-        if (implicitColumnsMatch) {
-            const tokens = implicitColumnsMatch[1]
-                .split(/,|\band\b/i)
-                .map((t) => t.trim())
-                .filter((t) => t.length > 0);
-            const resolvedFields: EntityFieldInfo[] = [];
-            for (const token of tokens) {
-                const matched = findEntityField(entityInfo, token);
-                if (matched) {
-                    assertFieldReadable(matched, entityInfo, deniedLower);
-                    if (!resolvedFields.some((f) => f.Name === matched.Name)) {
-                        resolvedFields.push(matched);
-                    }
-                }
-            }
-            if (resolvedFields.length >= MIN_IMPLICIT_COLUMN_MATCHES && resolvedFields.length === tokens.length) {
-                columns = resolvedFields.map((f) => f.Name);
-                working = working.replace(implicitColumnsMatch[0], ' ');
-            }
-        }
-    }
-
-    // 3. Detect sorting (`sorted by newest`, `order by Name desc`, `alphabetical`)
-    working = working.replace(/\s+/g, ' ').trim();
-    const sortMatch = working.match(
-        /\b(?:sort(?:ed)?|order(?:ed)?)\s+by\s+([a-z0-9_ ]+?)(?:\s+(asc(?:ending)?|desc(?:ending)?))?(?=\s+\b(?:with|columns?|group(?:ed)?|where|as|in)\b|,|\s*$)/i
-    );
-    if (sortMatch) {
-        let rawSortTarget = sortMatch[1].trim();
-        let rawDirection = sortMatch[2]?.toLowerCase() ?? '';
-        // Handle trailing direction token captured inside target when lookahead matched end-of-string
-        if (!rawDirection) {
-            const trailingDir = rawSortTarget.match(/^(.+?)\s+(asc(?:ending)?|desc(?:ending)?)$/i);
-            if (trailingDir) {
-                rawSortTarget = trailingDir[1].trim();
-                rawDirection = trailingDir[2].toLowerCase();
-            }
-        }
-        const explicitDir = rawDirection.startsWith('desc') ? 'DESC' : rawDirection.startsWith('asc') ? 'ASC' : null;
-        const lowerTarget = rawSortTarget.toLowerCase();
-
-        if (/\b(?:newest|latest|most\s+recent|recent)\b/.test(lowerTarget)) {
-            const recencyField = resolveRecencyField(entityInfo, deniedLower);
-            if (recencyField) {
-                orderBy = `${recencyField.Name} ${explicitDir ?? 'DESC'}`;
-                working = working.replace(sortMatch[0], ' ');
-            }
-        } else if (/\b(?:oldest|earliest)\b/.test(lowerTarget)) {
-            const recencyField = resolveRecencyField(entityInfo, deniedLower);
-            if (recencyField) {
-                orderBy = `${recencyField.Name} ${explicitDir ?? 'ASC'}`;
-                working = working.replace(sortMatch[0], ' ');
-            }
-        } else if (/\b(?:alphabetical|a\s*-\s*z|a\s+to\s+z)\b/.test(lowerTarget)) {
-            const nameField = resolveNameField(entityInfo, deniedLower);
-            if (nameField) {
-                orderBy = `${nameField.Name} ${explicitDir ?? 'ASC'}`;
-                working = working.replace(sortMatch[0], ' ');
-            }
-        } else {
-            const sortField = findEntityField(entityInfo, rawSortTarget);
-            if (sortField) {
-                assertFieldReadable(sortField, entityInfo, deniedLower);
-                orderBy = `${sortField.Name} ${explicitDir ?? 'ASC'}`;
-                working = working.replace(sortMatch[0], ' ');
-            }
-        }
-    } else if (/\b(?:newest\s+first|most\s+recent\s+first)\b/i.test(working)) {
-        const recencyField = resolveRecencyField(entityInfo, deniedLower);
-        if (recencyField) {
-            orderBy = `${recencyField.Name} DESC`;
-            working = working.replace(/\b(?:newest\s+first|most\s+recent\s+first)\b/i, ' ');
-        }
-    } else if (/\boldest\s+first\b/i.test(working)) {
-        const recencyField = resolveRecencyField(entityInfo, deniedLower);
-        if (recencyField) {
-            orderBy = `${recencyField.Name} ASC`;
-            working = working.replace(/\boldest\s+first\b/i, ' ');
-        }
-    }
-
-    // 4. Detect grouping (`grouped by Status`, `group by Category`, or `by Status` when viewType is Kanban/Chart/Pivot)
-    const groupPattern = viewTypeName && ['Kanban', 'Chart', 'Pivot'].includes(viewTypeName)
-        ? /\b(?:group(?:ed)?\s+)?by\s+([a-z0-9_ ]+?)(?=\s+\b(?:with|columns?|sort(?:ed)?|order(?:ed)?|where|filter(?:ed)?|and)\b|,|$)/i
-        : /\bgroup(?:ed)?\s+by\s+([a-z0-9_ ]+?)(?=\s+\b(?:with|columns?|sort(?:ed)?|order(?:ed)?|where|filter(?:ed)?|and)\b|,|$)/i;
-    const groupMatch = working.match(groupPattern);
-    if (groupMatch) {
-        const candidateField = findEntityField(entityInfo, groupMatch[1].trim());
-        if (candidateField) {
-            assertFieldReadable(candidateField, entityInfo, deniedLower);
-            groupByField = candidateField.Name;
-            working = working.replace(groupMatch[0], ' ');
-        }
-    }
-
-    // Build human-readable summary of extracted mutations
-    if (viewTypeName) {
-        summaryParts.push(`Switched view to ${viewTypeName}`);
-    }
-    if (groupByField) {
-        summaryParts.push(`grouped by ${groupByField}`);
-    }
-    if (orderBy) {
-        summaryParts.push(`sorted by ${orderBy}`);
-    }
-    if (columns && columns.length > 0) {
-        summaryParts.push(`showing columns ${columns.join(', ')}`);
-    }
-
-    // Determine if any meaningful filter intent remains in the prompt
-    const residualWords = working
-        .replace(/[^a-z0-9_<>!=.'"-]+/gi, ' ')
-        .trim()
-        .split(/\s+/)
-        .filter((w) => w.length > 0 && !PURE_FILLER_TOKENS.has(w.toLowerCase()));
-
-    const hasAnyMutation = Boolean(viewTypeName || groupByField || orderBy || (columns && columns.length > 0));
-    const hasFilterIntent = !hasAnyMutation || residualWords.length > 0;
-    const filterPrompt = hasFilterIntent
-        ? (residualWords.length > 0 && hasAnyMutation ? working.replace(/\s+/g, ' ').trim() : prompt.trim())
-        : '';
+    const orderBy = validateOrderByClause(raw.OrderBy, entityInfo, deniedLower);
+    const columns = validateFieldList(raw.Columns, 'Columns', entityInfo, deniedLower);
+    const addColumns = validateFieldList(raw.AddColumns, 'AddColumns', entityInfo, deniedLower);
+    const removeColumns = validateFieldList(raw.RemoveColumns, 'RemoveColumns', entityInfo, deniedLower);
+    const viewTypeName = validateViewTypeName(raw.ViewTypeName);
+    const groupByField = raw.GroupByField?.trim()
+        ? resolveReadableField(raw.GroupByField, 'GroupByField', entityInfo, deniedLower).Name
+        : undefined;
+    const userExplanation = raw.UserExplanation?.trim() ?? '';
 
     return {
+        WhereClause: whereClause,
+        HasWhereClauseChange: hasWhereClauseChange,
+        ClearFilter: clearFilter,
         ...(orderBy ? { OrderBy: orderBy } : {}),
         ...(columns ? { Columns: columns } : {}),
+        ...(addColumns ? { AddColumns: addColumns } : {}),
+        ...(removeColumns ? { RemoveColumns: removeColumns } : {}),
         ...(viewTypeName ? { ViewTypeName: viewTypeName } : {}),
         ...(groupByField ? { GroupByField: groupByField } : {}),
-        HasFilterIntent: hasFilterIntent,
-        FilterPrompt: filterPrompt,
-        MutationSummary: summaryParts.length > 0 ? `${summaryParts.join('; ')}.` : '',
+        UserExplanation: userExplanation,
     };
 }

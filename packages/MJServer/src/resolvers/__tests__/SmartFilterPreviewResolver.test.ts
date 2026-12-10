@@ -10,9 +10,14 @@ import {
     type RunQueryResult,
     type SaveSQLResult,
 } from '@memberjunction/core';
-import { MJUserViewEntityServer } from '@memberjunction/core-entities-server';
+import {
+    MJUserViewEntityServer,
+    type JustAskCurrentViewState,
+    type JustAskGeneratedViewMutation,
+} from '@memberjunction/core-entities-server';
 import { PostgreSQLDialect, SQLServerDialect, type SQLDialect } from '@memberjunction/sql-dialect';
 import type { UserPayload } from '../../types.js';
+import { ValidateJustAskViewMutationResult } from '../justAskViewMutations.js';
 
 vi.mock('../../config.js', () => ({
     configInfo: {
@@ -234,12 +239,15 @@ function makeProvider(
 
 class TestablePreviewUserView extends MJUserViewEntityServer {
     public CapturedTemplateData: ReturnType<MJUserViewEntityServer['BuildTemplateData']> | null = null;
+    public CapturedPrompt: string | null = null;
+    public CapturedCurrentViewState: JustAskCurrentViewState | undefined = undefined;
+    public GenerateCallCount = 0;
     public SaveMock = vi.fn().mockRejectedValue(new Error('Preview must never call Save()'));
 
     constructor(
         entity: EntityInfo,
         provider: DatabaseProviderBase,
-        private readonly generatedResponse: { whereClause: string; userExplanation: string }
+        private readonly generatedResponse: JustAskGeneratedViewMutation
     ) {
         super(entity, provider);
     }
@@ -248,11 +256,18 @@ class TestablePreviewUserView extends MJUserViewEntityServer {
         return this.SaveMock();
     }
 
-    public override async GenerateSmartFilterWhereClause(
-        _prompt: string,
-        entityInfo: EntityInfo
-    ): Promise<{ whereClause: string; userExplanation: string }> {
-        this.CapturedTemplateData = this.BuildTemplateData(entityInfo);
+    public override async GenerateJustAskViewMutation(
+        prompt: string,
+        entityInfo: EntityInfo,
+        currentViewState?: JustAskCurrentViewState
+    ): Promise<JustAskGeneratedViewMutation> {
+        this.GenerateCallCount += 1;
+        this.CapturedPrompt = prompt;
+        this.CapturedCurrentViewState = currentViewState;
+        this.CapturedTemplateData = this.BuildTemplateData(entityInfo, {
+            AllowViewMutations: true,
+            CurrentViewState: currentViewState,
+        });
         return this.generatedResponse;
     }
 }
@@ -260,7 +275,7 @@ class TestablePreviewUserView extends MJUserViewEntityServer {
 class TestableSmartFilterPreviewResolver extends SmartFilterPreviewResolver {
     public LastTempView: TestablePreviewUserView | null = null;
 
-    constructor(private readonly generatedResponse: { whereClause: string; userExplanation: string }) {
+    constructor(private readonly generatedResponse: JustAskGeneratedViewMutation) {
         super();
     }
 
@@ -289,8 +304,8 @@ describe('SmartFilterPreviewResolver', () => {
         const { entities } = makeEntityCatalog();
         const provider = makeProvider(entities);
         const resolver = new TestableSmartFilterPreviewResolver({
-            whereClause: "FullName = 'Alice'",
-            userExplanation: 'Matches Alice',
+            WhereClause: "FullName = 'Alice'",
+            UserExplanation: 'Matches Alice',
         });
 
         await expect(
@@ -306,8 +321,8 @@ describe('SmartFilterPreviewResolver', () => {
         const userPayload = makeUserPayload(intern);
 
         const resolver = new TestableSmartFilterPreviewResolver({
-            whereClause: "FullName = 'Alice'",
-            userExplanation: 'Matches Alice',
+            WhereClause: "FullName = 'Alice'",
+            UserExplanation: 'Matches Alice',
         });
 
         await expect(
@@ -322,8 +337,8 @@ describe('SmartFilterPreviewResolver', () => {
         const userPayload = makeUserPayload(intern);
 
         const resolver = new TestableSmartFilterPreviewResolver({
-            whereClause: 'NetAmount > 0',
-            userExplanation: 'Positive payroll runs',
+            WhereClause: 'NetAmount > 0',
+            UserExplanation: 'Positive payroll runs',
         });
 
         await expect(
@@ -338,8 +353,8 @@ describe('SmartFilterPreviewResolver', () => {
         const userPayload = makeUserPayload(intern);
 
         const resolver = new TestableSmartFilterPreviewResolver({
-            whereClause: "FullName = 'Alice'",
-            userExplanation: 'Matches Alice',
+            WhereClause: "FullName = 'Alice'",
+            UserExplanation: 'Matches Alice',
         });
 
         await expect(
@@ -354,8 +369,8 @@ describe('SmartFilterPreviewResolver', () => {
         const userPayload = makeUserPayload(intern);
 
         const resolver = new TestableSmartFilterPreviewResolver({
-            whereClause: "FullName LIKE '%Alice%'",
-            userExplanation: 'Filters active employees whose full name contains Alice.',
+            WhereClause: "FullName LIKE '%Alice%'",
+            UserExplanation: 'Filters active employees whose full name contains Alice.',
         });
 
         const result = await resolver.PreviewSmartFilterInternal(
@@ -363,20 +378,28 @@ describe('SmartFilterPreviewResolver', () => {
             'Employees named Alice',
             'Active Employees',
             userPayload,
-            provider
+            provider,
+            {
+                CurrentColumns: ['FullName', 'Salary', 'Notes'],
+                CurrentViewType: 'Grid',
+            }
         );
 
         expect(result).toEqual({
             Success: true,
             WhereClause: "FullName LIKE '%Alice%'",
+            HasWhereClauseChange: true,
             UserExplanation: 'Filters active employees whose full name contains Alice.',
         });
         expect(resolver.LastTempView).not.toBeNull();
+        expect(resolver.LastTempView?.GenerateCallCount).toBe(1);
         expect(resolver.LastTempView?.SaveMock).not.toHaveBeenCalled();
         expect(resolver.LastTempView?.AlternateBaseView).toBe('Active Employees');
         expect(resolver.LastTempView?.CapturedTemplateData?.baseView).toBe('vwEmployees_Active');
+        expect(resolver.LastTempView?.CapturedTemplateData?.allowViewMutations).toBe(true);
         expect(resolver.LastTempView?.CapturedTemplateData?.fieldsDescription).toContain('FullName');
         expect(resolver.LastTempView?.CapturedTemplateData?.fieldsDescription).not.toContain('Salary');
+        expect(resolver.LastTempView?.CapturedTemplateData?.currentColumns).toBe('FullName, Notes');
         expect(resolver.LastTempView?.CapturedTemplateData?.relatedViewsDescription).not.toContain('vwPayrollRuns');
     });
 
@@ -387,8 +410,8 @@ describe('SmartFilterPreviewResolver', () => {
         const userPayload = makeUserPayload(intern);
 
         const resolver = new TestableSmartFilterPreviewResolver({
-            whereClause: "Notes LIKE '%Salary discussion%'",
-            userExplanation: 'Employees with Salary discussion in Notes',
+            WhereClause: "Notes LIKE '%Salary discussion%'",
+            UserExplanation: 'Employees with Salary discussion in Notes',
         });
 
         const result = await resolver.PreviewSmartFilterInternal(
@@ -400,6 +423,7 @@ describe('SmartFilterPreviewResolver', () => {
         );
 
         expect(result.Success).toBe(true);
+        expect(result.HasWhereClauseChange).toBe(true);
         expect(result.WhereClause).toBe("Notes LIKE '%Salary discussion%'");
     });
 
@@ -410,8 +434,8 @@ describe('SmartFilterPreviewResolver', () => {
         const userPayload = makeUserPayload(intern);
 
         const resolver = new TestableSmartFilterPreviewResolver({
-            whereClause: 'Salary > 100000',
-            userExplanation: 'High salary employees',
+            WhereClause: 'Salary > 100000',
+            UserExplanation: 'High salary employees',
         });
 
         await expect(
@@ -419,8 +443,8 @@ describe('SmartFilterPreviewResolver', () => {
         ).rejects.toThrow();
 
         const qualifiedResolver = new TestableSmartFilterPreviewResolver({
-            whereClause: 'vwEmployees.Salary > 100000',
-            userExplanation: 'Qualified high salary employees',
+            WhereClause: 'vwEmployees.Salary > 100000',
+            UserExplanation: 'Qualified high salary employees',
         });
 
         await expect(
@@ -437,24 +461,24 @@ describe('SmartFilterPreviewResolver', () => {
             const provider = makeProvider(entities, dialect);
 
             const stackedResolver = new TestableSmartFilterPreviewResolver({
-                whereClause: "FullName = 'A'; DROP TABLE hr.Employee",
-                userExplanation: 'Malicious',
+                WhereClause: "FullName = 'A'; DROP TABLE hr.Employee",
+                UserExplanation: 'Malicious',
             });
             await expect(
                 stackedResolver.PreviewSmartFilterInternal('Employees', 'Malicious', undefined, userPayload, provider)
             ).rejects.toThrow();
 
             const baseTableResolver = new TestableSmartFilterPreviewResolver({
-                whereClause: 'ID IN (SELECT ID FROM hr.Employee)',
-                userExplanation: 'Base table escape',
+                WhereClause: 'ID IN (SELECT ID FROM hr.Employee)',
+                UserExplanation: 'Base table escape',
             });
             await expect(
                 baseTableResolver.PreviewSmartFilterInternal('Employees', 'Base table', undefined, userPayload, provider)
             ).rejects.toThrow();
 
             const commentResolver = new TestableSmartFilterPreviewResolver({
-                whereClause: "FullName = 'Alice' /* hidden */",
-                userExplanation: 'Comment injection',
+                WhereClause: "FullName = 'Alice' /* hidden */",
+                UserExplanation: 'Comment injection',
             });
             await expect(
                 commentResolver.PreviewSmartFilterInternal('Employees', 'Comments', undefined, userPayload, provider)
@@ -462,60 +486,128 @@ describe('SmartFilterPreviewResolver', () => {
         }
     });
 
-    it('parses Just Ask view mutations (view type, group-by, sort, columns) and enforces FLS on every referenced field', async () => {
+    it('routes all Just Ask view mutations (addColumns, removeColumns, clearFilter, orderBy, viewType, groupByField) through the LLM and validates FLS deterministically', async () => {
         const { entities } = makeEntityCatalog();
         const provider = makeProvider(entities, new SQLServerDialect());
         const intern = makeUser(INTERN_ROLE_ID, 'intern@example.com');
         const hr = makeUser(HR_ROLE_ID, 'hr@example.com');
 
-        // Pure view-mutation request resolves deterministically without needing an LLM WHERE clause
-        const resolver = new TestableSmartFilterPreviewResolver({
-            whereClause: '',
-            userExplanation: '',
+        // Additive column mutation without WHERE change preserves existing filters (HasWhereClauseChange = false)
+        const addColResolver = new TestableSmartFilterPreviewResolver({
+            WhereClause: null,
+            ClearFilter: false,
+            AddColumns: ['notes'],
+            RemoveColumns: ['id'],
+            OrderBy: '[fullname] desc',
+            ViewTypeName: 'chart',
+            GroupByField: 'fullname',
+            UserExplanation: 'Added Notes, hid ID, sorted by FullName descending, and switched to Chart grouped by FullName.',
         });
-        const internRes = await resolver.PreviewSmartFilterInternal(
+
+        const internRes = await addColResolver.PreviewSmartFilterInternal(
             'Employees',
-            'group as a kanban by FullName sorted by FullName desc with columns FullName, Notes',
+            'add Notes, hide ID, sort by FullName desc, chart grouped by FullName',
+            undefined,
+            makeUserPayload(intern),
+            provider,
+            { CurrentColumns: ['ID', 'FullName'], CurrentViewType: 'Grid' }
+        );
+        expect(addColResolver.LastTempView?.GenerateCallCount).toBe(1);
+        expect(internRes).toEqual({
+            Success: true,
+            WhereClause: '',
+            HasWhereClauseChange: false,
+            AddColumns: ['Notes'],
+            RemoveColumns: ['ID'],
+            OrderBy: 'FullName DESC',
+            ViewTypeName: 'Chart',
+            GroupByField: 'FullName',
+            UserExplanation: 'Added Notes, hid ID, sorted by FullName descending, and switched to Chart grouped by FullName.',
+        });
+
+        // ClearFilter sets HasWhereClauseChange = true and ClearFilter = true
+        const clearResolver = new TestableSmartFilterPreviewResolver({
+            WhereClause: null,
+            ClearFilter: true,
+            UserExplanation: 'Cleared all active filters.',
+        });
+        const clearedRes = await clearResolver.PreviewSmartFilterInternal(
+            'Employees',
+            'clear all filters',
             undefined,
             makeUserPayload(intern),
             provider
         );
-        expect(internRes.Success).toBe(true);
-        expect(internRes.ViewTypeName).toBe('Kanban');
-        expect(internRes.GroupByField).toBe('FullName');
-        expect(internRes.OrderBy).toBe('FullName DESC');
-        expect(internRes.Columns).toEqual(['FullName', 'Notes']);
+        expect(clearedRes.ClearFilter).toBe(true);
+        expect(clearedRes.HasWhereClauseChange).toBe(true);
+        expect(clearedRes.WhereClause).toBe('');
 
-        // Intern targeting FLS-denied Salary column in sort or columns MUST fail closed
-        await expect(
-            resolver.PreviewSmartFilterInternal(
-                'Employees',
-                'sorted by Salary desc',
-                undefined,
-                makeUserPayload(intern),
-                provider
-            )
-        ).rejects.toThrow(/Field-level security denied/);
+        // Intern targeting FLS-denied Salary column in OrderBy, AddColumns, RemoveColumns, Columns, or GroupByField MUST fail closed
+        for (const payload of [
+            { OrderBy: 'Salary DESC', UserExplanation: 'Sort by salary' },
+            { Columns: ['FullName', 'Salary'], UserExplanation: 'Show salary' },
+            { AddColumns: ['Salary'], UserExplanation: 'Add salary' },
+            { RemoveColumns: ['Salary'], UserExplanation: 'Hide salary' },
+            { GroupByField: 'Salary', UserExplanation: 'Group by salary' },
+        ]) {
+            const deniedResolver = new TestableSmartFilterPreviewResolver(payload);
+            await expect(
+                deniedResolver.PreviewSmartFilterInternal('Employees', 'salary mutation', undefined, makeUserPayload(intern), provider)
+            ).rejects.toThrow(/Field-level security denied/);
+        }
 
-        await expect(
-            resolver.PreviewSmartFilterInternal(
-                'Employees',
-                'show columns FullName, Salary',
-                undefined,
-                makeUserPayload(intern),
-                provider
-            )
-        ).rejects.toThrow(/Field-level security denied/);
-
-        // HR user IS permitted to sort by Salary
-        const hrRes = await resolver.PreviewSmartFilterInternal(
+        // HR user IS permitted to sort and add Salary
+        const hrResolver = new TestableSmartFilterPreviewResolver({
+            OrderBy: 'Salary desc',
+            AddColumns: ['Salary'],
+            UserExplanation: 'Added Salary and sorted descending.',
+        });
+        const hrRes = await hrResolver.PreviewSmartFilterInternal(
             'Employees',
-            'sorted by Salary desc',
+            'add Salary and sort highest first',
             undefined,
             makeUserPayload(hr),
             provider
         );
         expect(hrRes.Success).toBe(true);
         expect(hrRes.OrderBy).toBe('Salary DESC');
+        expect(hrRes.AddColumns).toEqual(['Salary']);
+    });
+
+    it('rejects OrderBy SQL injection, unknown fields, and unsupported view types deterministically', () => {
+        const { employeesEntity } = makeEntityCatalog();
+        const hr = makeUser(HR_ROLE_ID, 'hr@example.com');
+
+        expect(() =>
+            ValidateJustAskViewMutationResult(
+                { OrderBy: 'FullName DESC; DROP TABLE hr.Employee' },
+                employeesEntity,
+                hr
+            )
+        ).toThrow(/Invalid OrderBy clause/);
+
+        expect(() =>
+            ValidateJustAskViewMutationResult(
+                { OrderBy: '(SELECT TOP 1 Salary FROM hr.Employee)' },
+                employeesEntity,
+                hr
+            )
+        ).toThrow(/Invalid OrderBy clause/);
+
+        expect(() =>
+            ValidateJustAskViewMutationResult(
+                { AddColumns: ['DoesNotExist'] },
+                employeesEntity,
+                hr
+            )
+        ).toThrow(/Unknown field 'DoesNotExist'/);
+
+        expect(() =>
+            ValidateJustAskViewMutationResult(
+                { ViewTypeName: 'Scatter3D' },
+                employeesEntity,
+                hr
+            )
+        ).toThrow(/Unsupported view type 'Scatter3D'/);
     });
 });

@@ -5,14 +5,17 @@ import {
     LogError,
     UserInfo,
 } from '@memberjunction/core';
-import { MJUserViewEntityExtended } from '@memberjunction/core-entities';
+import {
+    MJUserViewEntityServer,
+    type JustAskCurrentViewState,
+} from '@memberjunction/core-entities-server';
 import { ScanSQLForScreening, type SQLScreeningDialect } from '@memberjunction/global';
 import { AppContext, UserPayload } from '../types.js';
 import { ResolverBase } from '../generic/ResolverBase.js';
 import { GetReadOnlyProvider } from '../util.js';
 import { RefuseScopeLimitedPrincipals } from '../auth/scopeLimitedAccess.js';
 import { configInfo } from '../config.js';
-import { ParseJustAskViewMutations } from './justAskViewMutations.js';
+import { ValidateJustAskViewMutationResult } from './justAskViewMutations.js';
 
 /**
  * Maximum length accepted for a natural-language Smart Filter preview prompt
@@ -32,6 +35,12 @@ export class SmartFilterPreviewResult {
     @Field(() => String)
     WhereClause: string;
 
+    @Field(() => Boolean)
+    HasWhereClauseChange: boolean;
+
+    @Field(() => Boolean, { nullable: true })
+    ClearFilter?: boolean;
+
     @Field(() => String)
     UserExplanation: string;
 
@@ -43,6 +52,12 @@ export class SmartFilterPreviewResult {
 
     @Field(() => [String], { nullable: true })
     Columns?: string[];
+
+    @Field(() => [String], { nullable: true })
+    AddColumns?: string[];
+
+    @Field(() => [String], { nullable: true })
+    RemoveColumns?: string[];
 
     @Field(() => String, { nullable: true })
     ViewTypeName?: string;
@@ -74,33 +89,49 @@ export class SmartFilterPreviewResolver extends ResolverBase {
      * without saving a view record.
      */
     @Query(() => SmartFilterPreviewResult, {
-        description: 'Previews an AI-generated SQL WHERE clause from natural language without saving a User View.'
+        description: 'Previews AI-generated Just Ask view mutations (WHERE clause, sort, columns, view type, and grouping) from natural language without saving a User View.'
     })
     async PreviewSmartFilter(
         @Arg('entityName', () => String) entityName: string,
         @Arg('prompt', () => String) prompt: string,
         @Arg('alternateBaseView', () => String, { nullable: true }) alternateBaseView: string | null | undefined,
+        @Arg('currentColumns', () => [String], { nullable: true }) currentColumns: string[] | null | undefined,
+        @Arg('currentOrderBy', () => String, { nullable: true }) currentOrderBy: string | null | undefined,
+        @Arg('currentViewType', () => String, { nullable: true }) currentViewType: string | null | undefined,
+        @Arg('currentWhereClause', () => String, { nullable: true }) currentWhereClause: string | null | undefined,
         @Ctx() { userPayload, providers }: AppContext
     ): Promise<SmartFilterPreviewResult> {
         const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
+        const currentViewState: JustAskCurrentViewState | undefined =
+            currentColumns || currentOrderBy || currentViewType || currentWhereClause
+                ? {
+                    ...(currentColumns ? { CurrentColumns: currentColumns } : {}),
+                    ...(currentOrderBy ? { CurrentOrderBy: currentOrderBy } : {}),
+                    ...(currentViewType ? { CurrentViewType: currentViewType } : {}),
+                    ...(currentWhereClause ? { CurrentWhereClause: currentWhereClause } : {}),
+                }
+                : undefined;
+
         return this.PreviewSmartFilterInternal(
             entityName,
             prompt,
             alternateBaseView ?? undefined,
             userPayload,
-            provider
+            provider,
+            currentViewState
         );
     }
 
     /**
-     * Core Smart Filter preview implementation exposed for deterministic unit and integration testing.
+     * Core Smart Filter / Just Ask preview implementation exposed for deterministic unit and integration testing.
      */
     public async PreviewSmartFilterInternal(
         entityName: string,
         prompt: string,
         alternateBaseView: string | undefined,
         userPayload: UserPayload | null | undefined,
-        provider: DatabaseProviderBase | null | undefined
+        provider: DatabaseProviderBase | null | undefined,
+        currentViewState?: JustAskCurrentViewState
     ): Promise<SmartFilterPreviewResult> {
         if (!this.IsSmartFiltersEnabled()) {
             throw new Error('Smart filters are disabled by server configuration.');
@@ -149,39 +180,37 @@ export class SmartFilterPreviewResolver extends ResolverBase {
             canonicalAbvName = pinnedAbv.Name;
         }
 
-        const mutationPlan = ParseJustAskViewMutations(normalizedPrompt, entityInfo, user);
-
-        let generatedWhere = '';
-        let filterExplanation = '';
-        if (mutationPlan.HasFilterIntent) {
-            const tempView = await this.CreateTempUserView(provider, user);
-            tempView.ContextCurrentUser = user;
-            tempView.EntityID = entityInfo.ID;
-            if (canonicalAbvName) {
-                tempView.AlternateBaseView = canonicalAbvName;
-            }
-
-            const generated = await tempView.GenerateSmartFilterWhereClause(
-                mutationPlan.FilterPrompt || normalizedPrompt,
-                entityInfo
-            );
-            generatedWhere = generated.whereClause?.trim() ?? '';
-            filterExplanation = generated.userExplanation?.trim() ?? '';
-
-            if (generatedWhere.length > 0) {
-                this.screenGeneratedWhereClause(generatedWhere, entityInfo, provider, user);
-            }
+        const tempView = await this.CreateTempUserView(provider, user);
+        tempView.ContextCurrentUser = user;
+        tempView.EntityID = entityInfo.ID;
+        if (canonicalAbvName) {
+            tempView.AlternateBaseView = canonicalAbvName;
         }
 
-        const explanationParts = [filterExplanation, mutationPlan.MutationSummary].filter((p) => p.length > 0);
+        const rawGenerated = await tempView.GenerateJustAskViewMutation(
+            normalizedPrompt,
+            entityInfo,
+            currentViewState
+        );
+
+        const validated = ValidateJustAskViewMutationResult(rawGenerated, entityInfo, user);
+
+        if (validated.WhereClause.length > 0) {
+            this.screenGeneratedWhereClause(validated.WhereClause, entityInfo, provider, user);
+        }
+
         return {
             Success: true,
-            WhereClause: generatedWhere,
-            UserExplanation: explanationParts.join(' '),
-            ...(mutationPlan.OrderBy ? { OrderBy: mutationPlan.OrderBy } : {}),
-            ...(mutationPlan.Columns ? { Columns: mutationPlan.Columns } : {}),
-            ...(mutationPlan.ViewTypeName ? { ViewTypeName: mutationPlan.ViewTypeName } : {}),
-            ...(mutationPlan.GroupByField ? { GroupByField: mutationPlan.GroupByField } : {}),
+            WhereClause: validated.WhereClause,
+            HasWhereClauseChange: validated.HasWhereClauseChange,
+            ...(validated.ClearFilter ? { ClearFilter: true } : {}),
+            UserExplanation: validated.UserExplanation,
+            ...(validated.OrderBy ? { OrderBy: validated.OrderBy } : {}),
+            ...(validated.Columns ? { Columns: validated.Columns } : {}),
+            ...(validated.AddColumns ? { AddColumns: validated.AddColumns } : {}),
+            ...(validated.RemoveColumns ? { RemoveColumns: validated.RemoveColumns } : {}),
+            ...(validated.ViewTypeName ? { ViewTypeName: validated.ViewTypeName } : {}),
+            ...(validated.GroupByField ? { GroupByField: validated.GroupByField } : {}),
         };
     }
 
@@ -199,8 +228,8 @@ export class SmartFilterPreviewResolver extends ResolverBase {
     protected async CreateTempUserView(
         provider: DatabaseProviderBase,
         user: UserInfo
-    ): Promise<MJUserViewEntityExtended> {
-        const viewEntity = await provider.GetEntityObject<MJUserViewEntityExtended>('MJ: User Views', user);
+    ): Promise<MJUserViewEntityServer> {
+        const viewEntity = await provider.GetEntityObject<MJUserViewEntityServer>('MJ: User Views', user);
         viewEntity.ContextCurrentUser = user;
         return viewEntity;
     }

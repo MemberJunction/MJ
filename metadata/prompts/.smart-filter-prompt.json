@@ -2,7 +2,7 @@
   {
     "fields": {
       "Name": "Smart Filter Generation",
-      "Description": "Generates SQL WHERE clauses from natural language filter descriptions for MemberJunction User Views. Takes entity metadata and user prompt to produce valid SQL Server WHERE clause syntax.",
+      "Description": "Generates SQL WHERE clauses and structured Just Ask view mutations (filtering, sorting, column visibility, view types, and grouping) from natural language requests for MemberJunction User Views.",
       "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
       "TemplateText": "@file:templates/views/smart-filter-generation.template.md",
       "Status": "Active",
@@ -43,7 +43,7 @@
             "PromptID": "@parent:ID",
             "ModelID": "@lookup:MJ: AI Models.Name=Gemini 4 Hydrogen",
             "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
-            "Priority": 4,
+            "Priority": 3,
             "EffortLevel": 20
           },
           "primaryKey": {
@@ -59,7 +59,7 @@
             "PromptID": "@parent:ID",
             "ModelID": "@lookup:MJ: AI Models.Name=GPT-OSS-120B",
             "VendorID": "@lookup:MJ: AI Vendors.Name=Cerebras",
-            "Priority": 3
+            "Priority": 4
           },
           "primaryKey": {
             "ID": "A0DCF357-9D45-4343-A31E-DCBEE385E406"

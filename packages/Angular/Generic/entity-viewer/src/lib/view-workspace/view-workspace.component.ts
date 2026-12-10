@@ -31,7 +31,7 @@ import { FilterFieldInfo } from '@memberjunction/ng-filter-builder';
 import type { CompositeFilterDescriptor } from '@memberjunction/core';
 import { ExportDialogConfig, ExportDialogResult } from '@memberjunction/ng-export-service';
 import { ExportColumn } from '@memberjunction/export-engine';
-import { BuildPkString, ExportColumnTypeForSQLType, WorkspaceDraftState, type ExtendedCompositeFilterDescriptor } from '@memberjunction/viewing-core';
+import { BuildPkString, ColumnLayoutCore, ExportColumnTypeForSQLType, WorkspaceDraftState, type ExtendedCompositeFilterDescriptor } from '@memberjunction/viewing-core';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import type { AiFilterPreviewGeneratedEvent } from './ai-filter-bar/ai-filter-bar.component';
 import type { StagedViewPermissionGrant } from '../view-config-panel/view-sharing-panel/view-sharing-panel.component';
@@ -598,6 +598,10 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
 
   /** Active ephemeral AI Smart Filter SQL preview (not yet persisted to the saved view). */
   public DraftSmartFilterPreview: AiFilterPreviewGeneratedEvent | null = null;
+
+  /** Latest Just Ask prompt & explanation banner shown on the AI bar (including non-filter mutations). */
+  public LastJustAskPrompt: string = '';
+  public LastJustAskExplanation: string = '';
 
   /** Set when the user explicitly clears an active AI Smart Filter in draft mode. */
   public SupersededCustomOrSmartFilter: boolean = false;
@@ -1773,13 +1777,104 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     this.cdr.detectChanges();
   }
 
+  public get CurrentJustAskColumns(): string[] {
+    const entity = this._entity;
+    if (!entity) {
+      return [];
+    }
+    const gridCols = this.CurrentGridState?.columnSettings;
+    if (gridCols && gridCols.length > 0) {
+      const visible = [...gridCols]
+        .filter((c) => c.hidden !== true && Boolean(c.Name))
+        .sort((a, b) => (a.orderIndex ?? 0) - (b.orderIndex ?? 0))
+        .map((c) => c.Name);
+      if (visible.length > 0) {
+        return visible;
+      }
+    }
+    const onScreen = this.entityViewerRef?.GetExportColumns() ?? [];
+    if (onScreen.length > 0) {
+      return onScreen.map((c) => c.name);
+    }
+    const user = this.ProviderToUse?.CurrentUser;
+    const denied = user ? entity.GetDeniedReadFields(user) : new Set<string>();
+    const readable = (f: EntityFieldInfo) => !denied.has(f.Name.trim().toLowerCase());
+    let defaultFields = entity.Fields.filter((f) => ColumnLayoutCore.ShouldShowField(f) && readable(f));
+    if (defaultFields.length === 0) {
+      defaultFields = ColumnLayoutCore.GetDefaultFieldsFallback(entity).filter(readable);
+    }
+    return ColumnLayoutCore.SortFieldsByImportance(defaultFields).map((f) => f.Name);
+  }
+
+  public get CurrentJustAskOrderBy(): string {
+    const sortSettings = this.CurrentGridState?.sortSettings;
+    if (sortSettings && sortSettings.length > 0) {
+      return sortSettings
+        .filter((s) => Boolean(s.field))
+        .map((s) => `${s.field} ${(s.dir || 'asc').toUpperCase()}`)
+        .join(', ');
+    }
+    const liveSort = this.entityViewerRef?.CurrentSortState;
+    if (liveSort?.field && liveSort.direction) {
+      return `${liveSort.field} ${liveSort.direction.toUpperCase()}`;
+    }
+    return this.CurrentViewEntity?.OrderByClause?.trim() ?? '';
+  }
+
+  public get CurrentJustAskViewType(): string {
+    const opt = this.entityViewerRef?.ActiveViewTypeOption;
+    if (!opt) {
+      return 'Grid';
+    }
+    return opt.label || opt.key || 'Grid';
+  }
+
+  public get CurrentJustAskWhereClause(): string {
+    if (this.DraftSmartFilterPreview?.WhereClause?.trim()) {
+      return this.DraftSmartFilterPreview.WhereClause.trim();
+    }
+    if (!this.SupersededCustomOrSmartFilter && this.CurrentViewEntity?.WhereClause?.trim()) {
+      return this.CurrentViewEntity.WhereClause.trim();
+    }
+    return '';
+  }
+
   public OnAiFilterPreviewGenerated(preview: AiFilterPreviewGeneratedEvent): void {
-    this.DraftSmartFilterPreview = preview;
-    this.SupersededCustomOrSmartFilter = false;
+    this.LastJustAskPrompt = preview.Prompt;
+    this.LastJustAskExplanation = preview.UserExplanation;
     this.ViewModified = true;
 
-    const needsDataReload = Boolean(preview.WhereClause?.trim() || preview.OrderBy?.trim());
-    if (needsDataReload) {
+    const hasFilterChange = preview.HasWhereClauseChange ?? Boolean(preview.WhereClause?.trim());
+    const clearedFilter = preview.ClearFilter === true;
+    const appliedNewWhere = !clearedFilter && hasFilterChange && Boolean(preview.WhereClause?.trim());
+
+    if (clearedFilter) {
+      this.DraftSmartFilterPreview = null;
+      this.SupersededCustomOrSmartFilter = true;
+      const base = this.ensureDraftState();
+      this.DraftState = base ? base.WithFilter(null) : null;
+    } else if (appliedNewWhere) {
+      this.DraftSmartFilterPreview = preview;
+      this.SupersededCustomOrSmartFilter = false;
+    }
+
+    const parsedSort = preview.OrderBy?.trim() ? this.parseJustAskOrderBy(preview.OrderBy) : [];
+    const hasColumnMutation = Boolean(
+      (preview.Columns && preview.Columns.length > 0) ||
+      (preview.AddColumns && preview.AddColumns.length > 0) ||
+      (preview.RemoveColumns && preview.RemoveColumns.length > 0)
+    );
+
+    let addedNewColumns = false;
+    if (parsedSort.length > 0 || hasColumnMutation) {
+      addedNewColumns = this.applyJustAskGridState(preview, parsedSort);
+    }
+
+    const filterWillReload = clearedFilter || appliedNewWhere;
+    const sortWillReload = parsedSort.length > 0;
+    const columnsNeedReload = addedNewColumns && !filterWillReload && !sortWillReload;
+
+    if (filterWillReload || sortWillReload || columnsNeedReload) {
       this.waitingForJustAskReload = true;
       this.IsJustAskUpdating = true;
       this.scheduleJustAskOverlayFallback();
@@ -1787,12 +1882,15 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
       this.clearJustAskUpdatingState();
     }
 
-    if (preview.OrderBy || (preview.Columns && preview.Columns.length > 0)) {
-      this.applyJustAskGridState(preview.OrderBy, preview.Columns);
+    if (sortWillReload) {
+      const primary = parsedSort[0];
+      this.entityViewerRef?.ApplySort(primary.field, primary.dir);
+    } else if (columnsNeedReload) {
+      void this.entityViewerRef?.LoadData();
     }
 
     if (preview.ViewTypeName || preview.GroupByField) {
-      const targetViewType = preview.ViewTypeName || (preview.GroupByField ? 'Kanban' : undefined);
+      const targetViewType = preview.ViewTypeName || this.resolveGroupableViewTypeForJustAsk();
       const configPatch = this.buildJustAskViewTypeConfigPatch(targetViewType, preview.GroupByField);
       if (targetViewType) {
         this.entityViewerRef?.SelectViewTypeByName(targetViewType, configPatch);
@@ -1804,66 +1902,126 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
 
   public OnAiFilterPreviewCleared(): void {
     this.DraftSmartFilterPreview = null;
+    this.LastJustAskPrompt = '';
+    this.LastJustAskExplanation = '';
     this.clearJustAskUpdatingState();
     this.ViewModified = this.HasAnyDraftChanges;
     this.cdr.detectChanges();
   }
 
-  private applyJustAskGridState(orderBy?: string, columns?: string[]): void {
+  /**
+   * Applies Just Ask sort and column mutations (`Columns`, `AddColumns`, `RemoveColumns`) to
+   * `CurrentGridState`. Returns true when at least one previously hidden column was made visible
+   * (so the caller can reload rows with the newly visible column included in the SELECT projection).
+   */
+  private applyJustAskGridState(
+    preview: AiFilterPreviewGeneratedEvent,
+    parsedSort: MJUserViewEntity_IGridSortSetting[]
+  ): boolean {
     const existing: ViewGridState = this.CurrentGridState ? { ...this.CurrentGridState } : {};
     const updated: ViewGridState = { ...existing };
 
-    if (orderBy?.trim()) {
-      const parsedSort = this.parseJustAskOrderBy(orderBy);
-      if (parsedSort.length > 0) {
-        updated.sortSettings = parsedSort;
-      }
+    if (parsedSort.length > 0) {
+      updated.sortSettings = parsedSort;
     }
 
-    if (columns && columns.length > 0 && this._entity) {
-      const requestedLower = new Map<string, number>();
-      columns.forEach((col, index) => requestedLower.set(col.toLowerCase(), index));
-      const existingByName = new Map<string, MJUserViewEntity_IGridColumnSetting>();
-      for (const col of existing.columnSettings ?? []) {
-        if (col.Name) {
-          existingByName.set(col.Name.toLowerCase(), col);
-        }
-      }
+    const hasColumns = Boolean(preview.Columns?.length);
+    const hasAdd = Boolean(preview.AddColumns?.length);
+    const hasRemove = Boolean(preview.RemoveColumns?.length);
 
-      const nextCols: MJUserViewEntity_IGridColumnSetting[] = [];
-      columns.forEach((colName, idx) => {
-        const entityField = this._entity!.Fields.find((f) => f.Name.toLowerCase() === colName.toLowerCase());
-        const canonicalName = entityField?.Name ?? colName;
-        const prev = existingByName.get(canonicalName.toLowerCase());
-        nextCols.push({
-          ID: prev?.ID ?? entityField?.ID,
-          Name: canonicalName,
-          DisplayName: prev?.DisplayName ?? entityField?.DisplayNameOrName ?? canonicalName,
-          hidden: false,
-          orderIndex: idx,
-          ...(prev?.width ? { width: prev.width } : {}),
-        });
-      });
+    let addedNewColumns = false;
+    if ((hasColumns || hasAdd || hasRemove) && this._entity) {
+      const currentVisible = this.CurrentJustAskColumns;
+      const currentVisibleLower = new Set(currentVisible.map((c) => c.toLowerCase()));
+      const nextVisible = this.computeNextVisibleColumns(currentVisible, preview);
 
-      // Keep remaining fields hidden so the user can still re-enable them in the column chooser
-      let hiddenIndex = nextCols.length;
-      for (const field of this._entity.Fields) {
-        if (!requestedLower.has(field.Name.toLowerCase())) {
-          const prev = existingByName.get(field.Name.toLowerCase());
-          nextCols.push({
-            ID: prev?.ID ?? field.ID,
-            Name: field.Name,
-            DisplayName: prev?.DisplayName ?? field.DisplayNameOrName,
-            hidden: true,
-            orderIndex: hiddenIndex++,
-            ...(prev?.width ? { width: prev.width } : {}),
-          });
-        }
-      }
-      updated.columnSettings = nextCols;
+      addedNewColumns = nextVisible.some((col) => !currentVisibleLower.has(col.toLowerCase()));
+      updated.columnSettings = this.buildColumnSettingsFromVisibleList(nextVisible, existing.columnSettings ?? []);
     }
 
     this.CurrentGridState = updated;
+    return addedNewColumns;
+  }
+
+  private computeNextVisibleColumns(
+    currentVisible: string[],
+    preview: AiFilterPreviewGeneratedEvent
+  ): string[] {
+    if (preview.Columns && preview.Columns.length > 0) {
+      return [...preview.Columns];
+    }
+
+    const next = [...currentVisible];
+    const seenLower = new Set(next.map((c) => c.toLowerCase()));
+
+    if (preview.AddColumns && preview.AddColumns.length > 0) {
+      for (const col of preview.AddColumns) {
+        const lower = col.toLowerCase();
+        if (!seenLower.has(lower)) {
+          seenLower.add(lower);
+          next.push(col);
+        }
+      }
+    }
+
+    if (preview.RemoveColumns && preview.RemoveColumns.length > 0) {
+      const removeLower = new Set(preview.RemoveColumns.map((c) => c.toLowerCase()));
+      const filtered = next.filter((c) => !removeLower.has(c.toLowerCase()));
+      if (filtered.length > 0) {
+        return filtered;
+      }
+    }
+
+    return next;
+  }
+
+  private buildColumnSettingsFromVisibleList(
+    visibleColumns: string[],
+    existingSettings: MJUserViewEntity_IGridColumnSetting[]
+  ): MJUserViewEntity_IGridColumnSetting[] {
+    const entity = this._entity;
+    if (!entity) {
+      return existingSettings;
+    }
+    const requestedLower = new Set(visibleColumns.map((c) => c.toLowerCase()));
+    const existingByName = new Map<string, MJUserViewEntity_IGridColumnSetting>();
+    for (const col of existingSettings) {
+      if (col.Name) {
+        existingByName.set(col.Name.toLowerCase(), col);
+      }
+    }
+
+    const nextCols: MJUserViewEntity_IGridColumnSetting[] = [];
+    visibleColumns.forEach((colName, idx) => {
+      const entityField = entity.Fields.find((f) => f.Name.toLowerCase() === colName.toLowerCase());
+      const canonicalName = entityField?.Name ?? colName;
+      const prev = existingByName.get(canonicalName.toLowerCase());
+      nextCols.push({
+        ID: prev?.ID ?? entityField?.ID,
+        Name: canonicalName,
+        DisplayName: prev?.DisplayName ?? entityField?.DisplayNameOrName ?? canonicalName,
+        hidden: false,
+        orderIndex: idx,
+        ...(prev?.width ? { width: prev.width } : {}),
+      });
+    });
+
+    // Keep remaining fields hidden so the user can still re-enable them in the column chooser
+    let hiddenIndex = nextCols.length;
+    for (const field of entity.Fields) {
+      if (!requestedLower.has(field.Name.toLowerCase())) {
+        const prev = existingByName.get(field.Name.toLowerCase());
+        nextCols.push({
+          ID: prev?.ID ?? field.ID,
+          Name: field.Name,
+          DisplayName: prev?.DisplayName ?? field.DisplayNameOrName,
+          hidden: true,
+          orderIndex: hiddenIndex++,
+          ...(prev?.width ? { width: prev.width } : {}),
+        });
+      }
+    }
+    return nextCols;
   }
 
   private parseJustAskOrderBy(orderBy: string): MJUserViewEntity_IGridSortSetting[] {
@@ -1884,6 +2042,14 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     return items;
   }
 
+  private resolveGroupableViewTypeForJustAsk(): string {
+    const currentLower = this.CurrentJustAskViewType.toLowerCase();
+    if (currentLower.includes('chart') || currentLower.includes('pivot') || currentLower.includes('kanban')) {
+      return this.CurrentJustAskViewType;
+    }
+    return 'Kanban';
+  }
+
   private buildJustAskViewTypeConfigPatch(
     viewTypeName?: string,
     groupByField?: string
@@ -1893,7 +2059,10 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     }
     const lower = (viewTypeName ?? '').toLowerCase();
     if (lower.includes('pivot')) {
-      return { rowField: groupByField };
+      return { rowFields: [groupByField] };
+    }
+    if (lower.includes('chart')) {
+      return { categoryField: groupByField };
     }
     return { groupByField };
   }
@@ -1946,6 +2115,8 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
   public async OnDiscardDraftChanges(): Promise<void> {
     this.DraftState = this.DraftState?.Revert() ?? null;
     this.DraftSmartFilterPreview = null;
+    this.LastJustAskPrompt = '';
+    this.LastJustAskExplanation = '';
     this.SupersededCustomOrSmartFilter = false;
     this.ViewModified = false;
     await this.OnRevertView();
@@ -1953,6 +2124,8 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
 
   private resetDraftState(): void {
     this.DraftSmartFilterPreview = null;
+    this.LastJustAskPrompt = '';
+    this.LastJustAskExplanation = '';
     this.SupersededCustomOrSmartFilter = false;
     this.DraftState = this._entity
       ? WorkspaceDraftState.FromView(this._entity, this.CurrentViewEntity, this.CurrentGridState)

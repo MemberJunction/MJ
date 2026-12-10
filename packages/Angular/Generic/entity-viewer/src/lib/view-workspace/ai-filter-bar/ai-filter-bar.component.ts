@@ -33,9 +33,13 @@ const POPOVER_MIN_WIDTH_PX = 320;
 export interface AiFilterPreviewGeneratedEvent {
   Prompt: string;
   WhereClause: string;
+  HasWhereClauseChange?: boolean;
+  ClearFilter?: boolean;
   UserExplanation: string;
   OrderBy?: string;
   Columns?: string[];
+  AddColumns?: string[];
+  RemoveColumns?: string[];
   ViewTypeName?: string;
   GroupByField?: string;
 }
@@ -46,13 +50,21 @@ interface SmartFilterPreviewCapableProvider {
     EntityName: string;
     Prompt: string;
     AlternateBaseView?: string;
+    CurrentColumns?: string[];
+    CurrentOrderBy?: string;
+    CurrentViewType?: string;
+    CurrentWhereClause?: string;
   }): Promise<{
     Success: boolean;
     WhereClause: string;
+    HasWhereClauseChange?: boolean;
+    ClearFilter?: boolean;
     UserExplanation: string;
     ErrorMessage?: string;
     OrderBy?: string;
     Columns?: string[];
+    AddColumns?: string[];
+    RemoveColumns?: string[];
     ViewTypeName?: string;
     GroupByField?: string;
   }>;
@@ -87,6 +99,10 @@ export class AiFilterBarComponent extends BaseAngularComponent implements OnChan
   @Input() Enabled: boolean = true;
   @Input() ActivePrompt: string = '';
   @Input() ActiveExplanation: string = '';
+  @Input() CurrentColumns: string[] | null = null;
+  @Input() CurrentOrderBy: string | null = null;
+  @Input() CurrentViewType: string | null = null;
+  @Input() CurrentWhereClause: string | null = null;
 
   @Output() PreviewGenerated = new EventEmitter<AiFilterPreviewGeneratedEvent>();
   @Output() PreviewCleared = new EventEmitter<void>();
@@ -286,10 +302,17 @@ export class AiFilterBarComponent extends BaseAngularComponent implements OnChan
     this.cdr.markForCheck();
 
     try {
+      const visibleCols = Array.isArray(this.CurrentColumns)
+        ? this.CurrentColumns.map((c) => c.trim()).filter((c) => c.length > 0)
+        : [];
       const response = await previewProvider.PreviewSmartFilter({
         EntityName: this.Entity.Name,
         Prompt: trimmedPrompt,
         ...(this.AlternateBaseView?.trim() ? { AlternateBaseView: this.AlternateBaseView.trim() } : {}),
+        ...(visibleCols.length > 0 ? { CurrentColumns: visibleCols } : {}),
+        ...(this.CurrentOrderBy?.trim() ? { CurrentOrderBy: this.CurrentOrderBy.trim() } : {}),
+        ...(this.CurrentViewType?.trim() ? { CurrentViewType: this.CurrentViewType.trim() } : {}),
+        ...(this.CurrentWhereClause?.trim() ? { CurrentWhereClause: this.CurrentWhereClause.trim() } : {}),
       });
 
       if (!response.Success) {
@@ -302,9 +325,13 @@ export class AiFilterBarComponent extends BaseAngularComponent implements OnChan
       this.PreviewGenerated.emit({
         Prompt: trimmedPrompt,
         WhereClause: response.WhereClause ?? '',
+        ...(typeof response.HasWhereClauseChange === 'boolean' ? { HasWhereClauseChange: response.HasWhereClauseChange } : {}),
+        ...(response.ClearFilter === true ? { ClearFilter: true } : {}),
         UserExplanation: response.UserExplanation ?? '',
         ...(response.OrderBy ? { OrderBy: response.OrderBy } : {}),
         ...(Array.isArray(response.Columns) && response.Columns.length > 0 ? { Columns: response.Columns } : {}),
+        ...(Array.isArray(response.AddColumns) && response.AddColumns.length > 0 ? { AddColumns: response.AddColumns } : {}),
+        ...(Array.isArray(response.RemoveColumns) && response.RemoveColumns.length > 0 ? { RemoveColumns: response.RemoveColumns } : {}),
         ...(response.ViewTypeName ? { ViewTypeName: response.ViewTypeName } : {}),
         ...(response.GroupByField ? { GroupByField: response.GroupByField } : {}),
       });

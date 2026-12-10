@@ -26,6 +26,13 @@ function makeEntity(): EntityInfo {
     ID: '11111111-1111-1111-1111-111111111111',
     Name: 'Contacts',
     DisplayName: 'Contacts',
+    Fields: [
+      { ID: 'f-id', EntityID: '11111111-1111-1111-1111-111111111111', Sequence: 1, Name: 'ID', Entity: 'Contacts', Type: 'uniqueidentifier', IsPrimaryKey: true, DefaultInView: true },
+      { ID: 'f-name', EntityID: '11111111-1111-1111-1111-111111111111', Sequence: 2, Name: 'Name', Entity: 'Contacts', Type: 'nvarchar', DefaultInView: true, IsNameField: true },
+      { ID: 'f-status', EntityID: '11111111-1111-1111-1111-111111111111', Sequence: 3, Name: 'Status', Entity: 'Contacts', Type: 'nvarchar', DefaultInView: true },
+      { ID: 'f-desc', EntityID: '11111111-1111-1111-1111-111111111111', Sequence: 4, Name: 'Description', Entity: 'Contacts', Type: 'nvarchar', DefaultInView: false },
+      { ID: 'f-upd', EntityID: '11111111-1111-1111-1111-111111111111', Sequence: 5, Name: '__mj_UpdatedAt', Entity: 'Contacts', Type: 'datetimeoffset', DefaultInView: false },
+    ],
   });
   Object.defineProperties(e, {
     DisplayNamePlural: { value: 'Contacts', configurable: true },
@@ -148,5 +155,85 @@ describe('ViewWorkspaceComponent (DOM)', () => {
     expect(saveAsListSpy.length).toBe(1);
     expect(newStdSpy.length).toBe(1);
     expect(queryAll(f, '.workspace-density-group button').length).toBe(3);
+  });
+
+  it('handles Just Ask AddColumns, RemoveColumns, ClearFilter, OrderBy, and Chart/Pivot GroupBy while preserving existing filters', () => {
+    const f = renderComponentFixture(ViewWorkspaceComponent, {
+      imports: [EntityViewerModule],
+      inputs: {
+        Entity: makeEntity(),
+        Provider: createFakeProvider(),
+      },
+    });
+    const comp = f.componentInstance as ViewWorkspaceComponent;
+
+    // 1. Apply an active Smart Filter
+    comp.OnAiFilterPreviewGenerated({
+      Prompt: 'active contacts',
+      WhereClause: "Status = 'Active'",
+      HasWhereClauseChange: true,
+      UserExplanation: 'Filtered to Active contacts.',
+    });
+    expect(comp.OverrideWhereClauseForViewer).toBe("Status = 'Active'");
+
+    // 2. Add Description column without changing filter — MUST preserve existing filter and existing visible columns
+    comp.OnAiFilterPreviewGenerated({
+      Prompt: 'add the Description column',
+      WhereClause: '',
+      HasWhereClauseChange: false,
+      AddColumns: ['Description'],
+      UserExplanation: 'Added the Description column.',
+    });
+    expect(comp.OverrideWhereClauseForViewer).toBe("Status = 'Active'");
+    expect(comp.LastJustAskExplanation).toBe('Added the Description column.');
+    expect(comp.CurrentJustAskColumns).toContain('Name');
+    expect(comp.CurrentJustAskColumns).toContain('Description');
+
+    // 3. Hide ID column and sort newest first — keeps Description visible, hides ID, updates sortSettings
+    comp.OnAiFilterPreviewGenerated({
+      Prompt: 'hide the ID column and sort newest first',
+      WhereClause: '',
+      HasWhereClauseChange: false,
+      RemoveColumns: ['ID'],
+      OrderBy: '__mj_UpdatedAt DESC',
+      UserExplanation: 'Hid ID and sorted newest first.',
+    });
+    expect(comp.CurrentJustAskColumns).not.toContain('ID');
+    expect(comp.CurrentJustAskColumns).toContain('Description');
+    expect(comp.CurrentGridState?.sortSettings).toEqual([{ field: '__mj_UpdatedAt', dir: 'desc' }]);
+    expect(comp.OverrideWhereClauseForViewer).toBe("Status = 'Active'");
+
+    // 4. Clear filters explicitly clears DraftSmartFilterPreview and sets SupersededCustomOrSmartFilter
+    comp.OnAiFilterPreviewGenerated({
+      Prompt: 'clear all filters',
+      WhereClause: '',
+      HasWhereClauseChange: true,
+      ClearFilter: true,
+      UserExplanation: 'Cleared all filters.',
+    });
+    expect(comp.DraftSmartFilterPreview).toBeNull();
+    expect(comp.SupersededCustomOrSmartFilter).toBe(true);
+    expect(comp.OverrideWhereClauseForViewer).toBe('');
+
+    // 5. Switch to Chart grouped by Status routes categoryField config patch to inner viewer
+    const selectSpy = vi.spyOn(comp['entityViewerRef']!, 'SelectViewTypeByName').mockReturnValue(true);
+    comp.OnAiFilterPreviewGenerated({
+      Prompt: 'switch to a chart grouped by Status',
+      WhereClause: '',
+      HasWhereClauseChange: false,
+      ViewTypeName: 'Chart',
+      GroupByField: 'Status',
+      UserExplanation: 'Switched to Chart grouped by Status.',
+    });
+    expect(selectSpy).toHaveBeenCalledWith('Chart', { categoryField: 'Status' });
+
+    // 6. Translucent overlay remains visible during LLM round-trip
+    comp.OnJustAskGeneratingChanged(true);
+    f.detectChanges(false);
+    expect(comp.IsJustAskUpdating).toBe(true);
+    expect(query(f, '[data-workspace-updating-overlay]')).not.toBeNull();
+    comp.OnJustAskGeneratingChanged(false);
+    f.detectChanges(false);
+    expect(comp.IsJustAskUpdating).toBe(false);
   });
 });

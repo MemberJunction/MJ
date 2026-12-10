@@ -18,6 +18,7 @@ describe('AiFilterBarComponent (DOM)', () => {
     const previewSpy = vi.fn().mockResolvedValue({
       Success: true,
       WhereClause: "Stage = 'Closed Won'",
+      HasWhereClauseChange: true,
       UserExplanation: 'Filters to closed-won opportunities.',
     });
     const fakeProvider: IMetadataProvider & { PreviewSmartFilter: ReturnType<typeof vi.fn> } = Object.assign(
@@ -31,6 +32,10 @@ describe('AiFilterBarComponent (DOM)', () => {
         Provider: fakeProvider,
         Entity: makeEntity(),
         AlternateBaseView: 'Open Pipeline',
+        CurrentColumns: ['Name', 'Stage'],
+        CurrentOrderBy: 'Name ASC',
+        CurrentViewType: 'Grid',
+        CurrentWhereClause: 'Amount > 1000',
       },
     });
     const component = fixture.componentInstance;
@@ -44,11 +49,16 @@ describe('AiFilterBarComponent (DOM)', () => {
       EntityName: 'Deals',
       Prompt: 'closed won deals',
       AlternateBaseView: 'Open Pipeline',
+      CurrentColumns: ['Name', 'Stage'],
+      CurrentOrderBy: 'Name ASC',
+      CurrentViewType: 'Grid',
+      CurrentWhereClause: 'Amount > 1000',
     });
     expect(emitted).toEqual([
       {
         Prompt: 'closed won deals',
         WhereClause: "Stage = 'Closed Won'",
+        HasWhereClauseChange: true,
         UserExplanation: 'Filters to closed-won opportunities.',
       },
     ]);
@@ -124,11 +134,13 @@ describe('AiFilterBarComponent (DOM)', () => {
           PreviewSmartFilter: vi.fn().mockResolvedValue({
             Success: true,
             WhereClause: '',
-            UserExplanation: 'Switched view to Kanban; grouped by Stage.',
+            HasWhereClauseChange: false,
+            UserExplanation: 'Added Description, hid ID, and switched view to Kanban grouped by Stage.',
             ViewTypeName: 'Kanban',
             GroupByField: 'Stage',
             OrderBy: 'Amount DESC',
-            Columns: ['Name', 'Stage', 'Amount'],
+            AddColumns: ['Description'],
+            RemoveColumns: ['ID'],
           }),
         }
       );
@@ -151,10 +163,12 @@ describe('AiFilterBarComponent (DOM)', () => {
 
       expect(generatingStates).toEqual([true, false]);
       expect(emitted).toHaveLength(1);
+      expect(emitted[0].HasWhereClauseChange).toBe(false);
       expect(emitted[0].ViewTypeName).toBe('Kanban');
       expect(emitted[0].GroupByField).toBe('Stage');
       expect(emitted[0].OrderBy).toBe('Amount DESC');
-      expect(emitted[0].Columns).toEqual(['Name', 'Stage', 'Amount']);
+      expect(emitted[0].AddColumns).toEqual(['Description']);
+      expect(emitted[0].RemoveColumns).toEqual(['ID']);
       expect(setSettingSpy).toHaveBeenCalledTimes(1);
 
       // Focus / open history popover and verify persisted prompt appears and can be deleted

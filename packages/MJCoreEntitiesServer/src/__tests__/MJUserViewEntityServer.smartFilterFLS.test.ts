@@ -1,6 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import { EntityInfo, FieldPermissionAccess, UserInfo, type IMetadataProvider } from '@memberjunction/core';
-import { MJUserViewEntityServer } from '../custom/MJUserViewEntityServer.server.js';
+import {
+    MJUserViewEntityServer,
+    type SmartFilterTemplateOptions,
+} from '../custom/MJUserViewEntityServer.server.js';
 
 const HR_ROLE_ID = 'A1111111-1111-1111-1111-111111111111';
 const INTERN_ROLE_ID = 'A2222222-2222-2222-2222-222222222222';
@@ -46,8 +49,8 @@ function makeUser(roleId: string, email: string): UserInfo {
 }
 
 class TestableUserViewServer extends MJUserViewEntityServer {
-    public BuildTemplateDataForTest(entityInfo: EntityInfo) {
-        return this.BuildTemplateData(entityInfo);
+    public BuildTemplateDataForTest(entityInfo: EntityInfo, options?: SmartFilterTemplateOptions) {
+        return this.BuildTemplateData(entityInfo, options);
     }
 
     public BuildRelatedViewsDescriptionForTest(entityInfo: EntityInfo, md: IMetadataProvider, processedViews: string[]) {
@@ -322,6 +325,31 @@ describe('MJUserViewEntityServer SmartFilter FLS & CanRead gating', () => {
         expect(templateData.alternateBaseViewName).toBe('Active Directory Scope');
         expect(templateData.alternateBaseViewDescription).toBe('Excludes terminated employee rows');
         expect(templateData.fieldsDescription).toContain('vwEmployees_Active');
+        expect(templateData.fieldsDescription).not.toContain('Salary');
+    });
+
+    it('attaches allowViewMutations and FLS-filters currentColumns in Just Ask mode', () => {
+        const { userViewsEntity, employeesEntity, provider } = createFixture();
+        const intern = makeUser(INTERN_ROLE_ID, 'intern@example.com');
+
+        const serverView = new TestableUserViewServer(userViewsEntity, provider as never);
+        serverView.ContextCurrentUser = intern;
+
+        const templateData = serverView.BuildTemplateDataForTest(employeesEntity, {
+            AllowViewMutations: true,
+            CurrentViewState: {
+                CurrentColumns: ['ID', 'FullName', 'Salary', 'CompensationID'],
+                CurrentOrderBy: 'FullName ASC',
+                CurrentViewType: 'Grid',
+                CurrentWhereClause: "FullName LIKE 'A%'",
+            },
+        });
+
+        expect(templateData.allowViewMutations).toBe(true);
+        expect(templateData.currentColumns).toBe('ID, FullName');
+        expect(templateData.currentOrderBy).toBe('FullName ASC');
+        expect(templateData.currentViewType).toBe('Grid');
+        expect(templateData.currentWhereClause).toBe("FullName LIKE 'A%'");
         expect(templateData.fieldsDescription).not.toContain('Salary');
     });
 });
