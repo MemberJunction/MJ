@@ -24,6 +24,7 @@ import type { SaveCoercedValue, SaveCallBinding, SaveSQLFragment } from '../save
 import type { DatabasePlatform } from '@memberjunction/sql-dialect';
 import {
     ClearAllDataHooks,
+    RegisterDataHook,
     CompositeKey,
     UserInfo,
     BaseEntity,
@@ -356,5 +357,67 @@ describe('GenericDatabaseProvider — a platform rewrite of the ExtraFilter stay
         expect(provider.ExecutedSQL).toEqual([
             `SELECT * FROM [__mj].[vwConversations] WHERE (Name = 'a' AND Name <> 'b') AND (${RLS_CLAUSE})`,
         ]);
+    });
+});
+
+/** A second, unrelated entity a caller could name alongside a stored view over the first. */
+function otherEntity(): EntityInfo {
+    const id = { Name: 'ID', CodeName: 'ID' };
+    return {
+        ...rlsProtectedEntity(),
+        ID: 'ENT-OTHER',
+        Name: 'Other Things',
+        BaseView: 'vwOtherThings',
+        Fields: [id],
+        PrimaryKeys: [id],
+        FirstPrimaryKey: id,
+        GetEffectiveRowFilterWhereClause: () => '',
+    } as unknown as EntityInfo;
+}
+
+describe('GenericDatabaseProvider — a stored view runs under its own entity name', () => {
+    const SCOPE_FILTER = "TenantID = 't1'";
+    beforeEach(() => {
+        ClearAllDataHooks();
+        // A PreRunView hook keyed on params.EntityName, the way an operator's scoping hook is.
+        RegisterDataHook('PreRunView', (params: RunViewParams) => {
+            if (params.EntityName === 'Conversations') {
+                params.ExtraFilter = params.ExtraFilter ? `(${params.ExtraFilter}) AND (${SCOPE_FILTER})` : SCOPE_FILTER;
+            }
+            return params;
+        });
+    });
+    afterEach(() => ClearAllDataHooks());
+
+    it('applies the hook to a stored view run named with its own entity', async () => {
+        const entity = rlsProtectedEntity();
+        const provider = new ContainmentTestProvider([entity, otherEntity()]);
+
+        const result = await provider.RunView({ ViewEntity: savedView(entity, '', false), EntityName: 'Conversations' }, user());
+
+        expect(result.Success).toBe(true);
+        expect(provider.ExecutedSQL.length).toBeGreaterThan(0);
+        expect(provider.ExecutedSQL.every((sql) => sql.includes(SCOPE_FILTER))).toBe(true);
+    });
+
+    it('refuses a stored view run named with another entity, and runs no SQL', async () => {
+        const entity = rlsProtectedEntity();
+        const provider = new ContainmentTestProvider([entity, otherEntity()]);
+
+        const result = await provider.RunView({ ViewEntity: savedView(entity, '', false), EntityName: 'Other Things' }, user());
+
+        expect(provider.ExecutedSQL).toEqual([]);
+        expect(result.Success).toBe(false);
+        expect(result.ErrorMessage).toMatch(/does not match/);
+    });
+
+    it('the cache check never reads the stored view\'s entity under another entity\'s name', async () => {
+        const entity = rlsProtectedEntity();
+        const provider = new ContainmentTestProvider([entity, otherEntity()]);
+
+        const result = await cacheCheck(provider, { ViewEntity: savedView(entity, '', false), EntityName: 'Other Things' });
+
+        expect(provider.ExecutedSQL.some((sql) => sql.includes('vwConversations'))).toBe(false);
+        expect(result?.status).toBe('error');
     });
 });
