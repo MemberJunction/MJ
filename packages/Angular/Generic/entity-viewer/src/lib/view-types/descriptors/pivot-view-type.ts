@@ -1,4 +1,3 @@
-import { Type } from '@angular/core';
 import { EntityInfo, IMetadataProvider } from '@memberjunction/core';
 import { RegisterClass } from '@memberjunction/global';
 import { BaseViewTypeDescriptor } from '../view-type.contracts';
@@ -17,8 +16,8 @@ export class PivotViewType extends BaseViewTypeDescriptor {
   readonly Name = 'PivotViewType';
   readonly DisplayName = 'Pivot';
   readonly Icon = 'fa-solid fa-table-cells';
-  readonly RendererComponent: Type<unknown> = PivotViewRendererComponent;
-  override readonly PropSheetComponent: Type<unknown> = PivotViewPropSheetComponent;
+  readonly RendererComponent: BaseViewTypeDescriptor['RendererComponent'] = PivotViewRendererComponent;
+  override readonly PropSheetComponent: NonNullable<BaseViewTypeDescriptor['PropSheetComponent']> = PivotViewPropSheetComponent;
 
   override IsAvailableFor(entity: EntityInfo, _provider?: IMetadataProvider): boolean {
     if (!entity) {

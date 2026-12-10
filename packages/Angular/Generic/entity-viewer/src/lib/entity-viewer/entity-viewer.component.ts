@@ -1642,7 +1642,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
       const batchParams = planned.CountParams
         ? [planned.DataParams, planned.CountParams]
         : [planned.DataParams];
-      const runViewResults = await rv.RunViews<Record<string, unknown>>(batchParams);
+      const runViewResults = await rv.RunViews<EntityViewerComponent['InternalRecords'][number]>(batchParams);
       const result = runViewResults[0];
       const countResult = runViewResults.length > 1 ? runViewResults[1] : undefined;
 

@@ -220,12 +220,12 @@ export class KanbanViewRendererComponent
   protected readonly Cdr = inject(ChangeDetectorRef);
 
   private _entity: EntityInfo | null = null;
-  private _records: Record<string, unknown>[] = [];
+  private _records: IViewRenderer['records'] = [];
   private _config: KanbanViewConfig = {};
   private _totalRecordCount?: number;
   private _requestedLoadAllForEntityId: string | null = null;
   private _eligibilityCache: EntityFieldEditEligibilityCache | null = null;
-  private readonly cardRecordMap = new Map<string, Record<string, unknown>>();
+  private readonly cardRecordMap = new Map<string, IViewRenderer['records'][number]>();
 
   @Input()
   set entity(value: EntityInfo | null) {
@@ -245,11 +245,11 @@ export class KanbanViewRendererComponent
   }
 
   @Input()
-  set records(value: Record<string, unknown>[]) {
+  set records(value: IViewRenderer['records']) {
     this._records = Array.isArray(value) ? [...value] : [];
     this.rebuildProjection();
   }
-  get records(): Record<string, unknown>[] {
+  get records(): IViewRenderer['records'] {
     return this._records;
   }
 
@@ -279,8 +279,8 @@ export class KanbanViewRendererComponent
   @Input() isLoading?: boolean;
   @Input() alternateBaseView: string | null = null;
 
-  @Output() recordSelected = new EventEmitter<unknown>();
-  @Output() recordOpened = new EventEmitter<unknown>();
+  @Output() recordSelected: IViewRenderer['recordSelected'] = new EventEmitter();
+  @Output() recordOpened: IViewRenderer['recordOpened'] = new EventEmitter();
   @Output() configChanged = new EventEmitter<KanbanViewConfig>();
   @Output() dataRequest = new EventEmitter<ViewDataRequest>();
 
@@ -451,9 +451,9 @@ export class KanbanViewRendererComponent
   }
 
   private rollbackCardMove(
-    record: Record<string, unknown>,
+    record: IViewRenderer['records'][number],
     fieldName: string,
-    rollbackValue: unknown,
+    rollbackValue: IViewRenderer['records'][number][string],
     message: string
   ): void {
     record[fieldName] = rollbackValue;
@@ -553,7 +553,7 @@ export class KanbanViewRendererComponent
   }
 
   private resolveCardId(
-    record: Record<string, unknown>,
+    record: IViewRenderer['records'][number],
     entity: EntityInfo,
     colIdx: number,
     recIdx: number

@@ -1,4 +1,3 @@
-import { Type } from '@angular/core';
 import { EntityInfo, IMetadataProvider } from '@memberjunction/core';
 import { RegisterClass } from '@memberjunction/global';
 import { KanbanGroupingEngine } from '@memberjunction/viewing-core';
@@ -18,8 +17,8 @@ export class KanbanViewType extends BaseViewTypeDescriptor {
   readonly Name = 'KanbanViewType';
   readonly DisplayName = 'Kanban';
   readonly Icon = 'fa-solid fa-columns';
-  readonly RendererComponent: Type<unknown> = KanbanViewRendererComponent;
-  override readonly PropSheetComponent: Type<unknown> = KanbanViewPropSheetComponent;
+  readonly RendererComponent: BaseViewTypeDescriptor['RendererComponent'] = KanbanViewRendererComponent;
+  override readonly PropSheetComponent: NonNullable<BaseViewTypeDescriptor['PropSheetComponent']> = KanbanViewPropSheetComponent;
 
   override IsAvailableFor(entity: EntityInfo, provider?: IMetadataProvider): boolean {
     if (!entity) {

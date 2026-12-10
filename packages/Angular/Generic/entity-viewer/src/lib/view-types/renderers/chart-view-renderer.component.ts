@@ -301,7 +301,7 @@ export class ChartViewRendererComponent
   protected readonly Cdr = inject(ChangeDetectorRef);
 
   private _entity: EntityInfo | null = null;
-  private _records: Record<string, unknown>[] = [];
+  private _records: IViewRenderer['records'] = [];
   private _config: ChartViewConfig = {};
   private _totalRecordCount?: number;
   private _requestedLoadAllForEntityId: string | null = null;
@@ -324,11 +324,11 @@ export class ChartViewRendererComponent
   }
 
   @Input()
-  set records(value: Record<string, unknown>[]) {
+  set records(value: IViewRenderer['records']) {
     this._records = Array.isArray(value) ? [...value] : [];
     this.rebuildProjection();
   }
-  get records(): Record<string, unknown>[] {
+  get records(): IViewRenderer['records'] {
     return this._records;
   }
 
@@ -358,8 +358,8 @@ export class ChartViewRendererComponent
   @Input() isLoading?: boolean;
   @Input() alternateBaseView: string | null = null;
 
-  @Output() recordSelected = new EventEmitter<unknown>();
-  @Output() recordOpened = new EventEmitter<unknown>();
+  @Output() recordSelected: IViewRenderer['recordSelected'] = new EventEmitter();
+  @Output() recordOpened: IViewRenderer['recordOpened'] = new EventEmitter();
   @Output() configChanged = new EventEmitter<ChartViewConfig>();
   @Output() dataRequest = new EventEmitter<ViewDataRequest>();
 
@@ -388,7 +388,7 @@ export class ChartViewRendererComponent
   public DrilldownCategory: string | null = null;
 
   /** Matching source records for {@link DrilldownCategory}. */
-  public DrilldownRecords: Record<string, unknown>[] = [];
+  public DrilldownRecords: IViewRenderer['records'] = [];
 
   ngOnInit(): void {
     this.rebuildProjection();
@@ -464,7 +464,7 @@ export class ChartViewRendererComponent
   }
 
   /** Readable record summary label for drilldown buttons. */
-  public DescribeRecord(record: Record<string, unknown>): string {
+  public DescribeRecord(record: IViewRenderer['records'][number]): string {
     const nameField = this._entity?.NameField?.Name;
     if (nameField && record[nameField] != null) {
       return String(record[nameField]);

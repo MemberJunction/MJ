@@ -13,6 +13,7 @@ import {
   ComputeFieldsList,
   ViewerQueryPlanner,
   type ExtendedCompositeFilterDescriptor,
+  type ViewingRecord,
   type ViewerQueryPlan,
 } from '@memberjunction/viewing-core';
 import type { IViewRenderer } from '../view-types/view-type.contracts';
@@ -45,9 +46,9 @@ export interface EntityViewerQueryPlanRequest {
   AlternateBaseView?: string | null;
   GridState?: ViewGridState | null;
   /** Active dynamically-mounted renderer instance (used to query optional `GetRequiredFields`). */
-  ActiveRenderer?: Partial<IViewRenderer<unknown>> | null;
+  ActiveRenderer?: Partial<IViewRenderer> | null;
   /** Opaque config object for the active view type. */
-  ActiveViewTypeConfig?: unknown;
+  ActiveViewTypeConfig?: IViewRenderer['config'];
   /** Active view-type driver class name (e.g. `'GridViewType'`). */
   ActiveViewTypeKey?: string | null;
   /** Unpersisted structured filter AST override. */
@@ -121,8 +122,8 @@ export function ResolveRendererRequiredFields(args: {
   EntityInfo: EntityInfo;
   GridState?: ViewGridState | null;
   ViewEntity?: MJUserViewEntityExtended | null;
-  ActiveRenderer?: Partial<IViewRenderer<unknown>> | null;
-  ActiveViewTypeConfig?: unknown;
+  ActiveRenderer?: Partial<IViewRenderer> | null;
+  ActiveViewTypeConfig?: IViewRenderer['config'];
   ActiveViewTypeKey?: string | null;
 }): string[] | null {
   const { EntityInfo: entity, ActiveRenderer, ActiveViewTypeConfig, ActiveViewTypeKey, GridState, ViewEntity } = args;
@@ -268,7 +269,7 @@ export function RecordEntityViewerLoadOutcome(
     OrderBy?: string | PlatformSQL | null;
     PageIndex: number;
     LoadAll: boolean;
-    Records: ReadonlyArray<Record<string, unknown>>;
+    Records: ReadonlyArray<ViewingRecord>;
     TotalRowCount: number;
   }
 ): void {

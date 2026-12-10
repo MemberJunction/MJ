@@ -1,4 +1,3 @@
-import { Type } from '@angular/core';
 import { EntityInfo, IMetadataProvider } from '@memberjunction/core';
 import { RegisterClass } from '@memberjunction/global';
 import { BaseViewTypeDescriptor } from '../view-type.contracts';
@@ -17,8 +16,8 @@ export class ChartViewType extends BaseViewTypeDescriptor {
   readonly Name = 'ChartViewType';
   readonly DisplayName = 'Chart';
   readonly Icon = 'fa-solid fa-chart-column';
-  readonly RendererComponent: Type<unknown> = ChartViewRendererComponent;
-  override readonly PropSheetComponent: Type<unknown> = ChartViewPropSheetComponent;
+  readonly RendererComponent: BaseViewTypeDescriptor['RendererComponent'] = ChartViewRendererComponent;
+  override readonly PropSheetComponent: NonNullable<BaseViewTypeDescriptor['PropSheetComponent']> = ChartViewPropSheetComponent;
 
   override IsAvailableFor(entity: EntityInfo, _provider?: IMetadataProvider): boolean {
     if (!entity) {
