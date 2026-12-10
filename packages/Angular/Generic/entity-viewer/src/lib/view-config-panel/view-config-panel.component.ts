@@ -1,6 +1,6 @@
-import { Component, Input, Output, EventEmitter, OnChanges, OnInit, SimpleChanges, ChangeDetectorRef, HostListener } from '@angular/core';
+import { Component, Input, Output, EventEmitter, OnChanges, OnInit, SimpleChanges, ChangeDetectorRef, HostListener, ViewChild } from '@angular/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
-import { EntityInfo, EntityFieldInfo, EntityAlternateBaseViewInfo, EntityFieldTSType, Metadata, IsDateOnlySQLType, FormatDateOnly, ToPlainJSON, UserViewProperty, ValidateUserViewProperties } from '@memberjunction/core';
+import { EntityInfo, EntityFieldInfo, EntityAlternateBaseViewInfo, EntityFieldTSType, Metadata, RunView, IsDateOnlySQLType, FormatDateOnly, ToPlainJSON, UserViewProperty, ValidateUserViewProperties } from '@memberjunction/core';
 import { EscapeSQLString } from '@memberjunction/global';
 import {
   MJUserViewEntityExtended,
@@ -31,6 +31,7 @@ import {
   type FilterDescriptor
 } from '@memberjunction/core';
 import { ViewConfigSummary } from '../types';
+import { StagedViewPermissionGrant, ViewSharingPanelComponent } from './view-sharing-panel/view-sharing-panel.component';
 
 /**
  * Column configuration for the view (internal use)
@@ -69,6 +70,8 @@ export interface ViewSaveEvent {
   IsShared: boolean;
   /** Optional flag indicating whether this view is the default view for the entity */
   IsDefault?: boolean;
+  /** Optional `MJ: User View Categories` ID organizing this view */
+  CategoryID?: string | null;
   SaveAsNew: boolean;
   Columns: ColumnConfig[];
   /** @deprecated Use SortItems instead for multi-sort support */
@@ -97,6 +100,8 @@ export interface ViewSaveEvent {
   TimelineState?: ViewTimelineState | null;
   /** The view's declared properties; an empty list means none. Absent on events that save no view (defaults). */
   Properties?: UserViewProperty[];
+  /** Optional pre-save permission grants staged in the Sharing panel before first persistence. */
+  StagedPermissionGrants?: StagedViewPermissionGrant[];
 }
 
 /**
@@ -268,6 +273,9 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
   public ViewDescription: string = '';
   public IsShared: boolean = false;
   public IsDefault: boolean = false;
+  public CategoryID: string | null = null;
+  public ViewCategories: Array<{ ID: string; Name: string }> = [];
+  public PendingStagedGrants: StagedViewPermissionGrant[] = [];
   public AlternateBaseView: string | null = null;
   public Columns: ColumnConfig[] = [];
   /** @deprecated Use sortItems instead */
@@ -338,7 +346,8 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
   private _localSaving: boolean = false;
 
   // UI state
-  public ActiveTab: 'columns' | 'sorting' | 'filters' | 'aggregates' | 'properties' | 'settings' | 'display' = 'columns';
+  public ActiveTab: 'columns' | 'sorting' | 'filters' | 'aggregates' | 'properties' | 'settings' | 'display' | 'sharing' = 'columns';
+  @ViewChild('sharingPanelRef') protected sharingPanelRef?: ViewSharingPanelComponent;
 
   /** The view's declared properties being edited (a copy; the view changes only on save). */
   public Properties: UserViewProperty[] = [];
@@ -672,6 +681,9 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
       this.ShowDescriptionEditor = !!this.ViewDescription.trim();
       this.IsShared = this.ViewEntity.IsShared;
       this.IsDefault = Boolean(this.ViewEntity.IsDefault);
+      this.CategoryID = this.ViewEntity.CategoryID || null;
+      this.PendingStagedGrants = [];
+      void this.loadViewCategories();
       this.AlternateBaseView = this.ViewEntity.AlternateBaseView || null;
       this.CustomWhereClause = Boolean(this.ViewEntity.CustomWhereClause);
       this.WhereClause = this.ViewEntity.WhereClause || '';
@@ -715,6 +727,9 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
       this.ShowDescriptionEditor = !!this.ViewDescription.trim();
       this.IsShared = this.IsSaveAsNewFlow ? this.PendingNewViewIsShared : false;
       this.IsDefault = false;
+      this.CategoryID = null;
+      this.PendingStagedGrants = [];
+      void this.loadViewCategories();
       this.AlternateBaseView = this.PendingNewViewAlternateBaseView || null;
       this.CustomWhereClause = false;
       this.WhereClause = '';
@@ -2381,6 +2396,7 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
       Description: this.ViewDescription,
       IsShared: this.IsShared,
       IsDefault: this.IsDefault,
+      CategoryID: this.CategoryID || null,
       SaveAsNew: saveAsNew,
       Columns: this.VisibleColumns,
       SortField: this.SortField,
@@ -2401,7 +2417,8 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
         cardSize: this.CardSize
       },
       TimelineState: timelineState,
-      ...(includeProperties ? { Properties: [...this.Properties] } : {})
+      ...(includeProperties ? { Properties: [...this.Properties] } : {}),
+      ...(this.PendingStagedGrants.length > 0 ? { StagedPermissionGrants: [...this.PendingStagedGrants] } : {})
     };
   }
 
@@ -2415,6 +2432,7 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
     if (!this.IsValid) return;
 
     this._localSaving = true;
+    void this.sharingPanelRef?.SavePermissionsAndSync();
     this.Save.emit(this.buildSaveEvent(false));
   }
 
@@ -2497,7 +2515,7 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
   /**
    * Set the active tab
    */
-  SetActiveTab(tab: 'columns' | 'sorting' | 'filters' | 'aggregates' | 'properties' | 'settings' | 'display'): void {
+  SetActiveTab(tab: 'columns' | 'sorting' | 'filters' | 'aggregates' | 'properties' | 'settings' | 'display' | 'sharing'): void {
     this.ActiveTab = tab === 'settings' ? 'filters' : tab;
     this.FormatEditingColumn = null; // Close format editor when switching tabs
     this.ShowAddColumnsDrawer = false;
@@ -2506,6 +2524,49 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
     this.OpenSortFieldDropdownIndex = null;
     this.SortFieldSearchText = '';
     this.cdr.detectChanges();
+  }
+
+  /** Updates the selected User View Category ID. */
+  public OnCategoryChanged(categoryId: string): void {
+    this.CategoryID = categoryId ? categoryId : null;
+    this.cdr.markForCheck();
+  }
+
+  /** Keeps View Studio's IsShared toggle synchronized with resource-permission grants. */
+  public OnSharingIsSharedChanged(shared: boolean): void {
+    this.IsShared = shared;
+    this.cdr.markForCheck();
+  }
+
+  /** Tracks pre-save permission grants staged inside the Sharing panel. */
+  public OnStagedGrantsChanged(grants: StagedViewPermissionGrant[]): void {
+    this.PendingStagedGrants = [...grants];
+  }
+
+  private async loadViewCategories(): Promise<void> {
+    try {
+      const rv = RunView.FromMetadataProvider(this.ProviderToUse);
+      const userId = this.ProviderToUse?.CurrentUser?.ID;
+      const filters: string[] = [];
+      if (this.Entity?.ID) {
+        filters.push(`(EntityID IS NULL OR EntityID = '${this.Entity.ID}')`);
+      }
+      if (userId) {
+        filters.push(`(UserID IS NULL OR UserID = '${userId}')`);
+      }
+      const res = await rv.RunView<{ ID: string; Name: string }>({
+        EntityName: 'MJ: User View Categories',
+        ExtraFilter: filters.join(' AND '),
+        OrderBy: 'Name ASC',
+        ResultType: 'simple'
+      });
+      if (res.Success) {
+        this.ViewCategories = res.Results;
+        this.cdr.markForCheck();
+      }
+    } catch {
+      // Categories remain optional if metadata lookup is unavailable
+    }
   }
 
   /**

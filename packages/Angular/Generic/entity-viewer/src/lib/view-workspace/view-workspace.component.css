@@ -71,3 +71,25 @@
   border-left: 1px solid var(--mj-border-default);
   background-color: var(--mj-bg-surface);
 }
+
+.workspace-abv-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--mj-border-default);
+  background: var(--mj-bg-surface-card);
+  color: var(--mj-text-secondary);
+  font-size: 12px;
+}
+
+.workspace-abv-select {
+  border: none;
+  background: transparent;
+  color: var(--mj-text-primary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  outline: none;
+}
