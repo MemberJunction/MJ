@@ -2,7 +2,7 @@ import '@angular/compiler';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { ChangeDetectorRef, Injector, NgZone, runInInjectionContext } from '@angular/core';
+import { ChangeDetectorRef, Injector, runInInjectionContext } from '@angular/core';
 import { UserInfoEngine } from '@memberjunction/core-entities';
 import { ActivityService, DashboardFavoritesService, NavigationService } from '@memberjunction/ng-shared';
 import { RecentAccessService } from '@memberjunction/ng-shared-generic';
@@ -79,14 +79,18 @@ describe('Phase 7.1 Zero-localStorage / Zero-sessionStorage compliance', () => {
       ],
     });
     const component = runInInjectionContext(injector, () => new DashboardBrowserResourceComponent(
-      { run: (fn: () => unknown) => fn(), runOutsideAngular: (fn: () => unknown) => fn() } as unknown as NgZone,
-      { detectChanges: vi.fn(), markForCheck: vi.fn() } as unknown as ChangeDetectorRef,
+      { detectChanges: vi.fn(), markForCheck: vi.fn() } as Partial<ChangeDetectorRef> as ChangeDetectorRef,
     ));
 
-    (component as unknown as { loadViewPreference: () => void }).loadViewPreference();
+    interface DashboardBrowserPrefsAccess {
+      loadViewPreference(): void;
+      saveViewPreference(mode: 'cards' | 'list'): void;
+    }
+    const prefsAccess = component as object as DashboardBrowserPrefsAccess;
+    prefsAccess.loadViewPreference();
     expect(component.ViewMode).toBe('list');
 
-    (component as unknown as { saveViewPreference: (m: 'cards' | 'list') => void }).saveViewPreference('cards');
+    prefsAccess.saveViewPreference('cards');
     await vi.advanceTimersByTimeAsync(600);
     expect(setSettingSpy).toHaveBeenCalled();
     expect(settingsStore.get('mj.dashboardBrowser.prefs.v1')).toContain('"ViewMode":"cards"');
@@ -109,15 +113,21 @@ describe('Phase 7.1 Zero-localStorage / Zero-sessionStorage compliance', () => {
         { provide: NavigationService, useValue: {} },
       ],
     });
-    const component = runInInjectionContext(injector, () => new ClusterVisualizationResourceComponent(
-      { detectChanges: vi.fn(), markForCheck: vi.fn() } as unknown as ChangeDetectorRef,
-    ));
+    const component = runInInjectionContext(injector, () => new ClusterVisualizationResourceComponent());
 
     component.VisualizationTitle = 'Test Cluster Session';
-    component.Result = { Points: [], Clusters: [] } as unknown as ClusterVisualizationResourceComponent['Result'];
-    component.ActiveConfig = { EntityName: 'MJ: Entities' } as unknown as ClusterVisualizationResourceComponent['ActiveConfig'];
+    component.Result = { Points: [], Clusters: [] } as Partial<NonNullable<ClusterVisualizationResourceComponent['Result']>> as ClusterVisualizationResourceComponent['Result'];
+    component.ActiveConfig = {
+      ...component.ActiveConfig,
+      EntityName: 'MJ: Entities',
+    };
 
-    (component as unknown as { saveLastSession: () => void }).saveLastSession();
+    interface ClusterSessionAccess {
+      saveLastSession(): void;
+      restoreLastSession(): void;
+    }
+    const sessionAccess = component as object as ClusterSessionAccess;
+    sessionAccess.saveLastSession();
     expect(setDebouncedSpy).toHaveBeenCalledTimes(1);
     const [savedKey, savedJson] = setDebouncedSpy.mock.calls[0];
     expect(savedKey).toContain('KnowledgeHub_LastClusterSession');
@@ -126,7 +136,7 @@ describe('Phase 7.1 Zero-localStorage / Zero-sessionStorage compliance', () => {
     // Clear in-memory state and restore from UserInfoEngine
     component.Result = null;
     component.VisualizationTitle = '';
-    (component as unknown as { restoreLastSession: () => void }).restoreLastSession();
+    sessionAccess.restoreLastSession();
     expect(component.VisualizationTitle).toBe('Test Cluster Session');
     expect(component.Result).not.toBeNull();
   });
