@@ -149,7 +149,16 @@ export class MJGraphEntityServer extends MJGraphEntity {
             }
         }
 
-        if (!isCreate || options?.ReplayOnly || !creator?.ID) {
+        if (!isCreate) {
+            return super.Save(options);
+        }
+
+        if (options?.ReplayOnly || !creator?.ID) {
+            // Finding 382: make skipped creator bootstrap grant visible on ReplayOnly / missing-creator saves.
+            const reason = options?.ReplayOnly ? 'ReplayOnly save' : 'no creator ContextCurrentUser';
+            LogWarning(
+                `MJGraphEntityServer.Save: creating graph '${this.Name}' (${this.ID}) without automatic creator Approve grant (${reason}); only Owner can manage it until granted.`,
+            );
             return super.Save(options);
         }
 

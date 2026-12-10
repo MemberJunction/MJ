@@ -45,7 +45,7 @@ import {
     type RealtimeClientReconnectContext,
     type RefreshedRealtimeClientCredential,
 } from '../generic/baseRealtimeClient';
-import { Base64ToArrayBuffer } from '../audio/pcmUtils';
+import { Base64ToArrayBuffer, BytesToBase64 } from '../audio/pcmUtils';
 import { IRealtimePcmPlayback, RealtimePcmPlayback } from '../audio/pcmPlayback';
 import { RealtimeAudioMeter } from '../audio/audioMeter';
 import { CreatePcmMicCapture, IPcmMicCapture } from '../audio/micCapture';
@@ -613,12 +613,12 @@ export class GeminiRealtimeClient extends BaseRealtimeClient {
               ? rawUncompressedVideoSec
               : GeminiRealtimeClient.GEMINI_LIVE_UNCOMPRESSED_VIDEO_CONNECTION_SECONDS;
         this.negotiateSessionTracks(session);
-        const playback = this.createPlayback();
+        const playback = this.IsListenOnly ? null : this.createPlayback();
         this.playback = playback;
         // The agent voice plays through Web Audio only; publish it so a host recorder can mix
-        // it in (issue #5153). Null for playbacks with no output stream (fakes, no WebAudio).
-        this.publishRemoteMediaStream(playback.GetOutputStream?.() ?? null);
-        const liveConfig = this.prepareAvatar(session, playback);
+        // it in (issue #5153). Null for playbacks with no output stream (fakes, no WebAudio, listen-only).
+        this.publishRemoteMediaStream(playback?.GetOutputStream?.() ?? null);
+        const liveConfig = playback ? this.prepareAvatar(session, playback) : session.liveConfig;
         const target: GeminiConnectTarget = {
             Model: session.model,
             Config: liveConfig,
@@ -781,15 +781,29 @@ export class GeminiRealtimeClient extends BaseRealtimeClient {
 
     /** Starts the microphone capture, the camera passed to `Connect` when inbound video is live, and both audio meters. */
     private async startLocalCapture(micStream: MediaStream): Promise<void> {
-        this.micCapture = await this.createMicCapture(micStream, (base64Pcm16) => this.sendMicChunk(base64Pcm16));
+        if (!this.externalAudioFeedActive) {
+            this.micCapture = await this.createMicCapture(micStream, (base64Pcm16) => this.sendMicChunk(base64Pcm16));
+        }
         if (this.cameraStream && this.IsTrackEstablished('video', 'inbound')) {
             this.cameraSampler = this.startConnectCamera(this.cameraStream);
         }
         // Audio-activity capability (base obligation #9): agent side taps the playout
-        // engine's master gain; user side meters the mic stream. Null-safe — test fakes /
-        // no-WebAudio environments simply leave the session un-metered.
-        this.attachOutputAudioMeter(this.playback?.CreateMeter?.() ?? null);
-        this.attachInputAudioMeter(RealtimeAudioMeter.ForMicStream(micStream));
+        // engine's master gain (omitted in listen-only mode); user side meters the mic stream.
+        if (!this.IsListenOnly) {
+            this.attachOutputAudioMeter(this.playback?.CreateMeter?.() ?? null);
+        }
+        if (!this.externalAudioFeedActive) {
+            this.attachInputAudioMeter(RealtimeAudioMeter.ForMicStream(micStream));
+        }
+    }
+
+    /** Streams a 16 kHz PCM16 frame from an external audio tap (e.g. `INotetakerAudioTap`) directly onto the socket. */
+    public override SendExternalAudioPcm(pcm16: Int16Array, _sampleRate: number): void {
+        if (pcm16.length === 0) {
+            return;
+        }
+        const bytes = new Uint8Array(pcm16.buffer, pcm16.byteOffset, pcm16.byteLength);
+        this.sendMicChunk(BytesToBase64(bytes));
     }
 
     /**
@@ -1932,8 +1946,24 @@ export class GeminiRealtimeClient extends BaseRealtimeClient {
             if (part.thought) {
                 continue; // Thoughts are reasoning summaries, never spoken audio
             }
+            if (this.IsListenOnly && typeof part.text === 'string' && part.text.length > 0) {
+                this.markGenerationStarted();
+                this.pendingAssistantText += part.text;
+                this.emitTranscript({
+                    Role: 'Assistant',
+                    Text: part.text,
+                    IsFinal: false,
+                    Kind: this.activeResponseKind,
+                });
+                continue;
+            }
             const inline = part.inlineData;
             if (!inline?.data) {
+                continue;
+            }
+            if (this.IsListenOnly) {
+                // Listen-only sessions discard audio output frames silently (no playback, no speaking state).
+                this.markGenerationStarted();
                 continue;
             }
             if (this.avatarOutput) {
@@ -2150,7 +2180,7 @@ export class GeminiRealtimeClient extends BaseRealtimeClient {
         } else {
             this.clearSafetyBackstop(); // the reply to a blocking batch has started
         }
-        if (this.currentState !== 'speaking') {
+        if (!this.IsListenOnly && this.currentState !== 'speaking') {
             this.setState('speaking');
         }
     }
@@ -2439,7 +2469,7 @@ export class GeminiRealtimeClient extends BaseRealtimeClient {
         if (!this.supportsScheduling) {
             console.warn(
                 `[GeminiRealtimeClient] Dropping scheduling hint "${schedStr}" for tool "${toolName}": ` +
-                `function scheduling is only supported on gemini-3.8-live.`
+                `function response scheduling is not supported by this session's model at its thinking level.`
             );
             return undefined;
         }

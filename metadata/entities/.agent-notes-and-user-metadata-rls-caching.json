@@ -1,0 +1,67 @@
+[
+  {
+    "fields": {
+      "Name": "MJ: AI Agent Notes",
+      "AllowCaching": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: AI Agent Notes"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:02:57.221Z",
+      "checksum": "e4e51b2e54f560ea8e4cda32c883009c74e30f5f6a88770a22fc1f2c3868482c"
+    }
+  },
+  {
+    "fields": {
+      "Name": "MJ: User Applications",
+      "AllowCaching": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: User Applications"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:02:57.235Z",
+      "checksum": "731c87b09aabbc11d2ccb6663e8ad1e7255215e5fe00dc3aab2fa506b1ba5bba"
+    }
+  },
+  {
+    "fields": {
+      "Name": "MJ: Workspaces",
+      "AllowCaching": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Workspaces"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:02:57.249Z",
+      "checksum": "fd94eef299c22739795b9798e19c22838f705100d08df0b27480f3c1d7ec4fea"
+    }
+  },
+  {
+    "fields": {
+      "Name": "MJ: Dashboard User Preferences",
+      "AllowCaching": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Dashboard User Preferences"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:02:57.262Z",
+      "checksum": "01d9dea42646ed27b14fab583cd351500c2d12133c500a2a84849574f877917c"
+    }
+  },
+  {
+    "fields": {
+      "Name": "MJ: Artifact Uses",
+      "AllowCaching": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Artifact Uses"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:02:57.275Z",
+      "checksum": "e4e878d2cc650d6c3eb8222e391d2959ef31cb5cb41324a01eff242d3de945a1"
+    }
+  }
+]

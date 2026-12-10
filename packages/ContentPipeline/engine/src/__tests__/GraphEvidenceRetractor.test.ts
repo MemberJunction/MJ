@@ -5,9 +5,16 @@
  * source goes when it is `Inferred`, has no children and no `Declared` edge, and is not `Approved` in a
  * Canon graph.
  */
-import { describe, expect, it } from 'vitest';
-import { EntityPermissionType, ServerOperationScopeManager, type IMetadataProvider, type RunViewParams, type UserInfo } from '@memberjunction/core';
-import { GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION } from '@memberjunction/core-entities';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { EntityPermissionType, ServerOperationScopeManager, WellKnownUserSource, type IMetadataProvider, type RunViewParams, type UserInfo } from '@memberjunction/core';
+import * as CoreModule from '@memberjunction/core';
+import {
+    AGENT_REQUESTS_ENTITY,
+    GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION,
+    GRAPH_PROPOSAL_WITHDRAW_OPERATION,
+    PROPOSAL_LEDGER_ENTITY,
+    PROPOSAL_SOURCE_ENTITY,
+} from '@memberjunction/core-entities';
 import { GraphEvidenceRetractor } from '../GraphEvidenceRetractor.js';
 
 const CHUNKS = 'e0000000-0000-4000-8000-0000000000c1';
@@ -17,6 +24,14 @@ const ITEMS = 'e0000000-0000-4000-8000-0000000000c4';
 const KNOWLEDGE_GRAPH = 'g0000000-0000-4000-8000-000000000001';
 const CANON_GRAPH = 'g0000000-0000-4000-8000-000000000002';
 const user = { ID: 'u0000000-0000-4000-8000-000000000001', Name: 'Pipeline', UserRoles: [] } as unknown as UserInfo;
+
+beforeEach(() => {
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(user);
+});
+
+afterEach(() => {
+    vi.restoreAllMocks();
+});
 
 interface EdgeRow {
     ID: string;
@@ -199,7 +214,7 @@ describe('GraphEvidenceRetractor', () => {
         // Their remaining inferred edges go with them.
         expect(w.deletedEdges.map((d) => d.ID)).toEqual(expect.arrayContaining(['e-k1-k3', 'e-i1-k8']));
         expect(w.edges.map((e) => e.ID)).toEqual(expect.arrayContaining(['e-k5-x', 'e-i1-k2']));
-        expect(result).toEqual({ EdgesRemoved: 9, ConceptsRemoved: 2 });
+        expect(result).toEqual({ EdgesRemoved: 9, ConceptsRemoved: 2, ReviewRequestsRaised: 0 });
     });
 
     it("retracts a content item's Mentions edges, keeping a concept that is still sourced", async () => {
@@ -207,7 +222,7 @@ describe('GraphEvidenceRetractor', () => {
         const result = await new GraphEvidenceRetractor(makeProvider(w), user).RetractContentItems(['i1']);
         expect(w.deletedEdges.map((d) => d.ID).sort()).toEqual(['e-i1-k2', 'e-i1-k8']);
         expect(w.deletedConcepts).toEqual([]);
-        expect(result).toEqual({ EdgesRemoved: 2, ConceptsRemoved: 0 });
+        expect(result).toEqual({ EdgesRemoved: 2, ConceptsRemoved: 0, ReviewRequestsRaised: 0 });
     });
 
     it('does not query graph types with an empty list when the concepts\' graphs are gone', async () => {
@@ -231,7 +246,7 @@ describe('GraphEvidenceRetractor', () => {
         const w = world();
         const retractor = new GraphEvidenceRetractor(makeProvider(w), user);
         await retractor.RetractChunks(['c1']);
-        expect(await retractor.RetractChunks(['c1'])).toEqual({ EdgesRemoved: 0, ConceptsRemoved: 0 });
+        expect(await retractor.RetractChunks(['c1'])).toEqual({ EdgesRemoved: 0, ConceptsRemoved: 0, ReviewRequestsRaised: 0 });
     });
 
     it('throws when an edge cannot be deleted, so the chunk stays pending', async () => {
@@ -260,7 +275,7 @@ describe('GraphEvidenceRetractor', () => {
         const result = await new GraphEvidenceRetractor(makeProvider(w), user).RetractChunks(['c1']);
         expect(w.deletedConcepts.sort()).toEqual(['k1', 'k8', 'k9']);
         expect(w.deletedConceptRecords.every((r) => r.InConceptScope)).toBe(true);
-        expect(result).toEqual({ EdgesRemoved: 11, ConceptsRemoved: 3 });
+        expect(result).toEqual({ EdgesRemoved: 11, ConceptsRemoved: 3, ReviewRequestsRaised: 0 });
 
         // Batch verification: only one non-SourcedFrom concept edge query for all orphans together
         const orphanEdgeQueries = w.edgeQueries.filter((f) => f.includes(`[SourceEntityID] = '${CONCEPTS}'`) && !f.includes("[EdgeType] = 'SourcedFrom'"));
@@ -369,5 +384,331 @@ describe('GraphEvidenceRetractor', () => {
         await expect(new GraphEvidenceRetractor(transactionalProvider, user).RetractChunks(['c1'])).rejects.toThrow(/could not delete orphaned concept/);
         expect(committed).toBe(0);
         expect(rolledBack).toBe(1);
+    });
+
+    it('Finding 419 / W1B_M4: removes Proposed Inferred SourcedFrom edges and deletes the orphaned Proposed Inferred concept', async () => {
+        const w = world();
+        // Add a Proposed Inferred concept whose ONLY SourcedFrom edge is also Proposed
+        w.concepts.push({ ID: 'k-prop', GraphID: CANON_GRAPH, Name: 'Proposed Orphan', Origin: 'Inferred', Status: 'Proposed', ParentID: null });
+        w.edges.push(edge('e-kprop-c1', 'SourcedFrom', [CONCEPTS, 'k-prop'], [CHUNKS, 'c1'], 'Inferred', 'Proposed'));
+
+        const result = await new GraphEvidenceRetractor(makeProvider(w), user).RetractChunks(['c1']);
+        // Load query must NOT filter out Proposed status
+        expect(w.edgeQueries.some((q) => q.includes("[Status] <> 'Proposed'"))).toBe(false);
+        expect(w.deletedEdges.map((d) => d.ID)).toContain('e-kprop-c1');
+        expect(w.deletedConcepts).toContain('k-prop');
+        expect(result.ConceptsRemoved).toBe(3); // k1, k8, k-prop
+    });
+
+    it('D43: raises a Source Retraction proposal and non-waking review request in the same transaction when an Approved Canon concept loses its last SourcedFrom source', async () => {
+        const w = world();
+        const savedProposals: Array<Record<string, string | number | boolean | null>> = [];
+        const savedSources: Array<Record<string, string | number | boolean | null>> = [];
+        const savedRequests: Array<Record<string, string | number | boolean | null>> = [];
+        let committed = 0;
+        let rolledBack = 0;
+        let inTransaction = false;
+
+        const baseProvider = makeProvider(w);
+        const origEntityByName = baseProvider.EntityByName.bind(baseProvider);
+        const origRunView = baseProvider.RunView.bind(baseProvider);
+        let txDepth = 0;
+        const d43Provider: IMetadataProvider = Object.assign(Object.create(Object.getPrototypeOf(baseProvider)), baseProvider, {
+            SupportsEntityTransactions: true,
+            BeginEntityTransaction: async () => {
+                const isNested = txDepth > 0;
+                txDepth++;
+                inTransaction = true;
+                return {
+                    IsNested: isNested,
+                    Commit: async () => {
+                        txDepth--;
+                        if (!isNested) {
+                            inTransaction = false;
+                            committed++;
+                        }
+                    },
+                    Rollback: async () => {
+                        txDepth = Math.max(0, txDepth - 1);
+                        if (!isNested) {
+                            inTransaction = false;
+                            rolledBack++;
+                        }
+                    },
+                };
+            },
+            EntityByName: (name: string) =>
+                name === 'MJ: AI Agent Learning Cycle Proposals'
+                    ? { ID: 'e0000000-0000-4000-8000-0000000000p1', Name: name }
+                    : origEntityByName(name),
+            RunView: async (params: RunViewParams, u: UserInfo) => {
+                if (params.EntityName === 'MJ: AI Agents') {
+                    return { Success: true, Results: [{ ID: '8CC7BB7B-AA0A-4AE7-A9A0-261E4DE2A411', Name: 'Canon Reviewer' }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                }
+                if (params.EntityName === 'MJ: AI Agent Request Types') {
+                    return { Success: true, Results: [{ ID: '2ECB140B-1350-4F25-9E16-FA58F65AB7F9', Name: 'Canon Source Retraction Review' }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                }
+                if (params.EntityName === 'MJ: AI Agent Learning Cycle Proposals') {
+                    return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                }
+                return origRunView(params, u);
+            },
+            GetEntityObject: async (entityName: string) => {
+                if (entityName === 'MJ: Graph Concepts') {
+                    const conceptRec: Record<string, unknown> = {
+                        ID: '',
+                        GraphID: '',
+                        Status: '',
+                        InnerLoad: async (key: { GetValueByIndex?: (idx: number) => unknown; KeyValuePairs?: Array<{ Value: unknown }> }) => {
+                            const id = String(key.GetValueByIndex ? key.GetValueByIndex(0) : key.KeyValuePairs?.[0]?.Value ?? '');
+                            const found = w.concepts.find((c) => c.ID === id);
+                            if (!found) {
+                                return false;
+                            }
+                            Object.assign(conceptRec, found);
+                            return true;
+                        },
+                    };
+                    return conceptRec;
+                }
+                const rec: Record<string, string | number | boolean | null | (() => void) | (() => Promise<boolean>)> = {
+                    ID: '',
+                    NewRecord: () => undefined,
+                    LatestResult: null,
+                    Save: async () => {
+                        expect(inTransaction).toBe(true);
+                        if (entityName === 'MJ: AI Agent Learning Cycle Proposals') {
+                            if (!rec.ID) {
+                                rec.ID = `p-${savedProposals.length + 1}`;
+                                savedProposals.push(rec as Record<string, string | number | boolean | null>);
+                            }
+                        } else if (entityName === 'MJ: AI Agent Learning Cycle Proposal Sources') {
+                            rec.ID = `ps-${savedSources.length + 1}`;
+                            savedSources.push(rec as Record<string, string | number | boolean | null>);
+                        } else if (entityName === 'MJ: AI Agent Requests') {
+                            rec.ID = `req-${savedRequests.length + 1}`;
+                            savedRequests.push(rec as Record<string, string | number | boolean | null>);
+                        }
+                        return true;
+                    },
+                };
+                return rec;
+            },
+        });
+
+        const result = await new GraphEvidenceRetractor(d43Provider, user).RetractChunks(['c1']);
+        expect(committed).toBe(1);
+        expect(rolledBack).toBe(0);
+        expect(result.ReviewRequestsRaised).toBe(1);
+        // k4 (Approved in Canon) is kept, never deleted or deprecated
+        expect(w.concepts.find((c) => c.ID === 'k4')?.Status).toBe('Approved');
+        expect(savedProposals).toHaveLength(1);
+        expect(savedProposals[0].SamplerStrategy).toBe('Source Retraction');
+        expect(savedProposals[0].ProposalType).toBe('Deprecate Concept');
+        expect(savedProposals[0].AppliedGraphConceptID).toBe('k4');
+        expect(savedProposals[0].ApprovalRequestID).toBe('req-1');
+        expect(savedSources).toHaveLength(1);
+        expect(savedSources[0].SourceGraphConceptID).toBe('k4');
+        expect(savedRequests).toHaveLength(1);
+        expect(savedRequests[0].OriginatingAgentRunID).toBeNull();
+        expect(savedRequests[0].OriginatingTaskID).toBeNull();
+        expect(savedRequests[0].AgentID).toBe('8CC7BB7B-AA0A-4AE7-A9A0-261E4DE2A411');
+    });
+
+    it('Findings 459 & 460: logs resolveSystemUser errors and closes open ApprovalRequestID review requests in the same transaction when rolling back proposals', async () => {
+        const w = world();
+        w.concepts.push({ ID: 'k-open', GraphID: CANON_GRAPH, Name: 'Open Proposed', Origin: 'Inferred', Status: 'Proposed', ParentID: null });
+        w.edges.push(edge('e-kopen-c1', 'SourcedFrom', [CONCEPTS, 'k-open'], [CHUNKS, 'c1'], 'Inferred', 'Proposed'));
+
+        const logErrorSpy = vi.spyOn(CoreModule, 'LogError').mockImplementation(() => undefined);
+        const sysUserSpy = vi
+            .spyOn(WellKnownUserSource.Instance, 'GetSystemUser')
+            .mockRejectedValueOnce(new Error('system user lookup timeout'))
+            .mockResolvedValue(user);
+
+        let inTx = false;
+        let commits = 0;
+        let proposalSavedInWithdrawScope = false;
+        let requestClosedInWithdrawScope = false;
+        const OPEN_REQ_ID = '99999999-9999-4999-8999-999999999999';
+        const openProposal = {
+            ID: '88888888-8888-4888-8888-888888888888',
+            Status: 'Awaiting Approval' as string,
+            AppliedGraphConceptID: 'k-open' as string | null,
+            ApprovalRequestID: OPEN_REQ_ID,
+            LatestResult: null as { CompleteMessage: string } | null,
+            Save: async () => {
+                expect(inTx).toBe(true);
+                const frame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
+                    [GRAPH_PROPOSAL_WITHDRAW_OPERATION],
+                    PROPOSAL_LEDGER_ENTITY,
+                );
+                proposalSavedInWithdrawScope = Boolean(frame?.targetRecordId === openProposal.ID);
+                return true;
+            },
+        };
+        const openRequest = {
+            ID: OPEN_REQ_ID,
+            Status: 'Requested' as string,
+            LatestResult: null as { CompleteMessage: string } | null,
+            InnerLoad: async () => true,
+            Save: async () => {
+                expect(inTx).toBe(true);
+                const frame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
+                    [GRAPH_PROPOSAL_WITHDRAW_OPERATION],
+                    AGENT_REQUESTS_ENTITY,
+                );
+                requestClosedInWithdrawScope = Boolean(frame?.targetRecordId === OPEN_REQ_ID);
+                return true;
+            },
+        };
+
+        const baseProvider = makeProvider(w);
+        const origEntityByName = baseProvider.EntityByName.bind(baseProvider);
+        const origRunView = baseProvider.RunView.bind(baseProvider);
+        let txDepth = 0;
+        const provider: IMetadataProvider = Object.assign(Object.create(Object.getPrototypeOf(baseProvider)), baseProvider, {
+            SupportsEntityTransactions: true,
+            BeginEntityTransaction: async () => {
+                const isNested = txDepth > 0;
+                txDepth++;
+                inTx = true;
+                return {
+                    IsNested: isNested,
+                    Commit: async () => {
+                        txDepth--;
+                        if (!isNested) {
+                            inTx = false;
+                            commits++;
+                        }
+                    },
+                    Rollback: async () => {
+                        txDepth = Math.max(0, txDepth - 1);
+                        if (!isNested) inTx = false;
+                    },
+                };
+            },
+            EntityByName: (name: string) =>
+                name === PROPOSAL_LEDGER_ENTITY
+                    ? { ID: 'e0000000-0000-4000-8000-0000000000p1', Name: name }
+                    : origEntityByName(name),
+            RunView: async (params: RunViewParams, u: UserInfo) => {
+                if (params.EntityName === PROPOSAL_LEDGER_ENTITY && String(params.ExtraFilter).includes("'k-open'")) {
+                    return { Success: true, Results: [openProposal], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                }
+                if (params.EntityName === PROPOSAL_LEDGER_ENTITY || params.EntityName === PROPOSAL_SOURCE_ENTITY) {
+                    return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                }
+                return origRunView(params, u);
+            },
+            RunViews: async (list: RunViewParams[], u: UserInfo) =>
+                Promise.all(list.map((p) => (provider as unknown as { RunView: (pp: RunViewParams, uu: UserInfo) => Promise<unknown> }).RunView(p, u))),
+            GetEntityObject: async (entityName: string) => {
+                if (entityName === 'MJ: Graph Concepts') {
+                    const conceptRec: Record<string, unknown> = {
+                        ID: '',
+                        GraphID: '',
+                        Status: '',
+                        InnerLoad: async (key: { GetValueByIndex?: (idx: number) => unknown; KeyValuePairs?: Array<{ Value: unknown }> }) => {
+                            const id = String(key.GetValueByIndex ? key.GetValueByIndex(0) : key.KeyValuePairs?.[0]?.Value ?? '');
+                            const found = w.concepts.find((c) => c.ID === id);
+                            if (!found) {
+                                return false;
+                            }
+                            Object.assign(conceptRec, found);
+                            return true;
+                        },
+                    };
+                    return conceptRec;
+                }
+                if (entityName === AGENT_REQUESTS_ENTITY) {
+                    let loadedExisting = false;
+                    const reqObj: Record<string, unknown> = {
+                        ID: '',
+                        Status: 'Requested',
+                        LatestResult: null,
+                        NewRecord: () => {
+                            loadedExisting = false;
+                            reqObj.ID = 'd43-new-req';
+                        },
+                        InnerLoad: async (key: { KeyValuePairs: Array<{ Value: string }> }) => {
+                            if (key.KeyValuePairs[0]?.Value === OPEN_REQ_ID) {
+                                loadedExisting = true;
+                                reqObj.ID = openRequest.ID;
+                                reqObj.Status = openRequest.Status;
+                                return true;
+                            }
+                            return false;
+                        },
+                        Save: async () => {
+                            if (loadedExisting) {
+                                openRequest.Status = String(reqObj.Status);
+                                return openRequest.Save();
+                            }
+                            if (!reqObj.ID) reqObj.ID = 'd43-new-req';
+                            return true;
+                        },
+                    };
+                    return reqObj;
+                }
+                const rec: Record<string, unknown> = { ID: 'x', NewRecord: () => undefined, Save: async () => true, LatestResult: null };
+                return rec;
+            },
+        });
+
+        try {
+            await new GraphEvidenceRetractor(provider, user).RetractChunks(['c1']);
+            expect(commits).toBe(1);
+            // Finding 459: resolveSystemUser logged the error instead of swallowing it silently
+            expect(logErrorSpy).toHaveBeenCalledWith(expect.stringContaining('resolveSystemUser failed: system user lookup timeout'));
+            // Finding 460: rolled-back proposal AND its linked open review request both closed in same tx
+            expect(openProposal.Status).toBe('Rolled Back');
+            expect(openProposal.AppliedGraphConceptID).toBeNull();
+            expect(proposalSavedInWithdrawScope).toBe(true);
+            expect(openRequest.Status).toBe('Canceled');
+            expect(requestClosedInWithdrawScope).toBe(true);
+        } finally {
+            sysUserSpy.mockRestore();
+            logErrorSpy.mockRestore();
+        }
+    });
+
+    it('Finding 494: throws a clear error instead of calling Delete() when detaching a proposal source whose target entity metadata is unavailable', async () => {
+        const w = world();
+        const deleteSpy = vi.fn(async () => true);
+        const orphanSource = {
+            ID: 'src-orphan-1',
+            ProposalID: '88888888-8888-4888-8888-888888888888',
+            SourceGraphEdgeID: 'e-k1-c1',
+            Save: vi.fn(async () => true),
+            Delete: deleteSpy,
+            LatestResult: null,
+        };
+        const baseProvider = makeProvider(w);
+        const origEntityByName = baseProvider.EntityByName.bind(baseProvider);
+        const origRunView = baseProvider.RunView.bind(baseProvider);
+        const provider: IMetadataProvider = Object.assign(Object.create(Object.getPrototypeOf(baseProvider)), baseProvider, {
+            // Expose PROPOSAL_LEDGER_ENTITY so detach runs, while omitting MJ: Graph Edges metadata
+            EntityByName: (name: string) =>
+                name === PROPOSAL_LEDGER_ENTITY
+                    ? { ID: 'e0000000-0000-4000-8000-0000000000p1', Name: name }
+                    : origEntityByName(name),
+            RunView: async (params: RunViewParams, u: UserInfo) => {
+                if (params.EntityName === PROPOSAL_SOURCE_ENTITY) {
+                    return { Success: true, Results: [orphanSource], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                }
+                if (params.EntityName === PROPOSAL_LEDGER_ENTITY) {
+                    return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                }
+                return origRunView(params, u);
+            },
+            RunViews: async (list: RunViewParams[], u: UserInfo) =>
+                Promise.all(list.map((p) => (provider as unknown as { RunView: (pp: RunViewParams, uu: UserInfo) => Promise<unknown> }).RunView(p, u))),
+        });
+
+        await expect(new GraphEvidenceRetractor(provider, user).RetractChunks(['c1'])).rejects.toThrow(
+            /target entity metadata or source record ID is unavailable/,
+        );
+        expect(deleteSpy).not.toHaveBeenCalled();
     });
 });

@@ -1,10 +1,34 @@
 /**
- * Deterministic cross-platform design token extractor & emitter.
- * Parses `styles/tokens.css` (single source of truth) and generates `catalog/tokens.json` and `src/core/tokens.ts`.
+ * Deterministic cross-platform design token compiler, extractor & emitter.
+ * Compiles `styles/tokens.css` from `packages/Angular/Generic/shared/src/lib/_tokens.scss`
+ * (the single source of truth) and generates `catalog/tokens.json` and `src/core/tokens.ts`.
  */
 
 import { generate as generateCss, parse as parseCss, type CssNode } from 'css-tree';
 import { SortKeysDeep } from './generator.js';
+
+/**
+ * Compiles `packages/Angular/Generic/shared/src/lib/_tokens.scss` into the publishable
+ * `styles/tokens.css` wrapped in `@layer foundation` under `@layer reset, foundation, primitives;`.
+ * Output is deterministic and timestamp-free so Gate G2 enforces byte-for-byte parity.
+ */
+export function CompileTokensCssFromScss(tokensScss: string): string {
+  const normalized = tokensScss.replace(/\r\n/g, '\n').trim();
+  const indentedBody = normalized
+    .split('\n')
+    .map((line) => (line.length > 0 ? `  ${line}` : ''))
+    .join('\n');
+  return [
+    '/* Generated deterministically from packages/Angular/Generic/shared/src/lib/_tokens.scss via `pnpm run catalog:generate`. */',
+    '/* Do not edit by hand; modify _tokens.scss and regenerate. */',
+    '@layer reset, foundation, primitives;',
+    '',
+    '@layer foundation {',
+    indentedBody,
+    '}',
+    '',
+  ].join('\n');
+}
 
 /** Cross-platform token export document written to `catalog/tokens.json`. */
 export interface CrossPlatformTokensDocument {
@@ -123,6 +147,85 @@ function parseOklchExpression(expr: string): RgbColor | null {
   return oklchToRgb(l, c, h, alpha);
 }
 
+function srgbByteToLinear(byteVal: number): number {
+  const s = clamp01(byteVal / 255);
+  return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+}
+
+function parseColorLiteralToRgb(value: string): RgbColor | null {
+  const trimmed = value.trim().toLowerCase();
+  if (trimmed === 'transparent') {
+    return { r: 0, g: 0, b: 0, a: 0 };
+  }
+  if (trimmed.startsWith('#')) {
+    return parseHexToRgb(trimmed);
+  }
+  if (trimmed.startsWith('rgba(') && trimmed.endsWith(')')) {
+    const parts = trimmed.slice(5, -1).split(',').map((p) => Number.parseFloat(p.trim()));
+    const [r, g, b, a] = parts;
+    if (
+      parts.length === 4 &&
+      r !== undefined &&
+      g !== undefined &&
+      b !== undefined &&
+      a !== undefined &&
+      !Number.isNaN(r) &&
+      !Number.isNaN(g) &&
+      !Number.isNaN(b) &&
+      !Number.isNaN(a)
+    ) {
+      return { r, g, b, a: clamp01(a) };
+    }
+  }
+  return null;
+}
+
+function parseColorMixArgs(expr: string): { space: 'srgb' | 'srgb-linear'; left: string; pct: number; right: string } | null {
+  const lower = expr.toLowerCase();
+  if (!lower.startsWith('color-mix(') || !expr.endsWith(')')) {
+    return null;
+  }
+  const inner = expr.slice('color-mix('.length, -1).trim();
+  // Split top-level comma-separated arguments (respecting nested var(...) parentheses)
+  const args: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i];
+    if (ch === '(') depth++;
+    else if (ch === ')') depth--;
+    else if (ch === ',' && depth === 0) {
+      args.push(inner.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  args.push(inner.slice(start).trim());
+  const [rawSpace, leftArg, rightArg] = args;
+  if (args.length !== 3 || rawSpace === undefined || leftArg === undefined || rightArg === undefined) {
+    return null;
+  }
+  const spaceHeader = rawSpace.toLowerCase().replace(/\s+/g, ' ');
+  const space: 'srgb' | 'srgb-linear' | null =
+    spaceHeader === 'in srgb' ? 'srgb' : spaceHeader === 'in srgb-linear' ? 'srgb-linear' : null;
+  if (!space) {
+    return null;
+  }
+  const pctIdx = leftArg.lastIndexOf(' ');
+  if (pctIdx < 0 || !leftArg.endsWith('%')) {
+    return null;
+  }
+  const pct = Number.parseFloat(leftArg.slice(pctIdx + 1, -1));
+  if (Number.isNaN(pct)) {
+    return null;
+  }
+  return {
+    space,
+    left: leftArg.slice(0, pctIdx).trim(),
+    pct: pct / 100,
+    right: rightArg,
+  };
+}
+
 function resolveColorExpression(
   rawValue: string,
   tokenMap: Readonly<Record<string, string>>,
@@ -130,14 +233,18 @@ function resolveColorExpression(
 ): string {
   const trimmed = rawValue.trim();
 
-  const varMatch = trimmed.match(/^var\(\s*(--mj-[a-z0-9-]+)(?:\s*,\s*(.+))?\s*\)$/);
-  if (varMatch) {
-    const refName = varMatch[1] ?? '';
-    if (!visited.has(refName) && tokenMap[refName]) {
-      visited.add(refName);
-      return resolveColorExpression(tokenMap[refName], tokenMap, visited);
+  if (trimmed.startsWith('var(') && trimmed.endsWith(')')) {
+    const inner = trimmed.slice(4, -1).trim();
+    const commaIdx = inner.indexOf(',');
+    const refName = (commaIdx >= 0 ? inner.slice(0, commaIdx) : inner).trim();
+    const fallback = commaIdx >= 0 ? inner.slice(commaIdx + 1).trim() : null;
+    if (refName.startsWith('--mj-')) {
+      if (!visited.has(refName) && tokenMap[refName]) {
+        visited.add(refName);
+        return resolveColorExpression(tokenMap[refName], tokenMap, visited);
+      }
+      return fallback !== null ? resolveColorExpression(fallback, tokenMap, visited) : trimmed;
     }
-    return varMatch[2]?.trim() ?? trimmed;
   }
 
   const oklch = parseOklchExpression(trimmed);
@@ -145,21 +252,35 @@ function resolveColorExpression(
     return formatRgbColor(oklch);
   }
 
-  const mixMatch = trimmed.match(
-    /^color-mix\(\s*in\s+srgb\s*,\s*(.+?)\s+([0-9.]+)%\s*,\s*(.+)\s*\)$/i,
-  );
-  if (mixMatch) {
-    const colorA = resolveColorExpression(mixMatch[1] ?? '', tokenMap, new Set(visited));
-    const pct = Number.parseFloat(mixMatch[2] ?? '50') / 100;
-    const colorB = resolveColorExpression(mixMatch[3] ?? '', tokenMap, new Set(visited));
-    const rgbA = colorA.startsWith('#') ? parseHexToRgb(colorA) : null;
-    const rgbB = colorB.startsWith('#') ? parseHexToRgb(colorB) : null;
+  const mix = parseColorMixArgs(trimmed);
+  if (mix) {
+    const colorA = resolveColorExpression(mix.left, tokenMap, new Set(visited));
+    const colorB = resolveColorExpression(mix.right, tokenMap, new Set(visited));
+    const rgbA = parseColorLiteralToRgb(colorA);
+    const rgbB = parseColorLiteralToRgb(colorB);
     if (rgbA && rgbB) {
+      const p = mix.pct;
+      const q = 1 - p;
+      const outA = rgbA.a * p + rgbB.a * q;
+      if (outA <= 0) {
+        return formatRgbColor({ r: 0, g: 0, b: 0, a: 0 });
+      }
+      if (mix.space === 'srgb-linear') {
+        const rLin = (srgbByteToLinear(rgbA.r) * rgbA.a * p + srgbByteToLinear(rgbB.r) * rgbB.a * q) / outA;
+        const gLin = (srgbByteToLinear(rgbA.g) * rgbA.a * p + srgbByteToLinear(rgbB.g) * rgbB.a * q) / outA;
+        const bLin = (srgbByteToLinear(rgbA.b) * rgbA.a * p + srgbByteToLinear(rgbB.b) * rgbB.a * q) / outA;
+        return formatRgbColor({
+          r: linearToSrgbByte(rLin),
+          g: linearToSrgbByte(gLin),
+          b: linearToSrgbByte(bLin),
+          a: outA,
+        });
+      }
       return formatRgbColor({
-        r: Math.round(rgbA.r * pct + rgbB.r * (1 - pct)),
-        g: Math.round(rgbA.g * pct + rgbB.g * (1 - pct)),
-        b: Math.round(rgbA.b * pct + rgbB.b * (1 - pct)),
-        a: rgbA.a * pct + rgbB.a * (1 - pct),
+        r: Math.round((rgbA.r * rgbA.a * p + rgbB.r * rgbB.a * q) / outA),
+        g: Math.round((rgbA.g * rgbA.a * p + rgbB.g * rgbB.a * q) / outA),
+        b: Math.round((rgbA.b * rgbA.a * p + rgbB.b * rgbB.a * q) / outA),
+        a: outA,
       });
     }
   }
@@ -229,6 +350,22 @@ function parseTokensCssSets(tokensCss: string): ParsedCssTokenSets {
   return { light, dark, coarsePointer };
 }
 
+function parseLengthToPx(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (trimmed === '0') {
+    return 0;
+  }
+  if (trimmed.endsWith('px')) {
+    const num = Number.parseFloat(trimmed.slice(0, -2));
+    return Number.isNaN(num) ? null : num;
+  }
+  if (trimmed.endsWith('rem')) {
+    const num = Number.parseFloat(trimmed.slice(0, -3));
+    return Number.isNaN(num) ? null : Math.round(num * 16 * 1000) / 1000;
+  }
+  return null;
+}
+
 function parsePxPrefixMap(
   source: Readonly<Record<string, string>>,
   prefix: string,
@@ -237,9 +374,9 @@ function parsePxPrefixMap(
   for (const [key, val] of Object.entries(source)) {
     if (key.startsWith(prefix)) {
       const suffix = key.slice(prefix.length);
-      const num = Number.parseFloat(val);
-      if (!Number.isNaN(num) && val.endsWith('px')) {
-        result[suffix] = num;
+      const px = parseLengthToPx(val);
+      if (px !== null) {
+        result[suffix] = px;
       }
     }
   }
@@ -343,8 +480,8 @@ export function FormatTokensJson(doc: CrossPlatformTokensDocument): string {
  */
 export function GenerateCoreTokensTs(doc: CrossPlatformTokensDocument): string {
   const lines: string[] = [
-    '// Generated deterministically from styles/tokens.css via `pnpm run catalog:generate`.',
-    '// Zero timestamps. Do not edit manually; modify styles/tokens.css and regenerate.',
+    '// Generated deterministically from packages/Angular/Generic/shared/src/lib/_tokens.scss via `pnpm run catalog:generate`.',
+    '// Zero timestamps. Do not edit manually; modify _tokens.scss and regenerate.',
     '',
     `export const MJ_TOKENS_LIGHT = ${JSON.stringify(doc.light, null, 2)} as const;`,
     '',

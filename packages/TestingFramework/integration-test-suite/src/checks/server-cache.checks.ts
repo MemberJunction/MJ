@@ -17,7 +17,7 @@
 import { RunView, BaseEntity, CompositeKey, Metadata, EntityPermissionType } from '@memberjunction/core';
 import type { CacheRowDeltaPayload, EntityInfo } from '@memberjunction/core';
 import type { UserInfo } from '@memberjunction/core';
-import type { MJEntityEntity, MJUserSettingEntity, MJUserViewEntity, MJQueryEntity, MJQueryCategoryEntity } from '@memberjunction/core-entities';
+import type { MJEntityEntity, MJAIPromptCategoryEntity, MJUserViewEntity, MJQueryEntity, MJQueryCategoryEntity } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { UUIDsEqual } from '@memberjunction/global';
 import { Assert, AssertEqual, AssertRowShape, AssertKeysInclude, RowKeys, SkipCheck } from '@memberjunction/testing-integration';
@@ -29,8 +29,8 @@ import { FixtureQuerySaveOptions } from './query-fixture-save-options';
 
 const ENTITY = 'MJ: Entities';
 const SMALL_ENTITY = 'MJ: Query Categories';
-/** Small, unfiltered, always-present and writable by the test user: the slot S23/S34 maintain in place. */
-const ROW_DELTA_ENTITY = 'MJ: User Settings';
+/** Small, unfiltered, always-present, AllowCaching=1, non-RLS and writable by the test user: the slot S17/S23/S34 maintain in place. */
+const ROW_DELTA_ENTITY = 'MJ: AI Prompt Categories';
 
 /** The saved record's primary-key values by field name, taken before `Delete()` resets the instance. */
 function KeyValuesOf(entity: BaseEntity): Record<string, string> {
@@ -498,20 +498,19 @@ export const ServerCacheChecks: NamedCheck[] = [
         Fn: async (ctx): Promise<void> => {
             const rv = new RunView();
             const md = new Metadata(); // global-provider-ok: integration test script — single-provider process by design
-            const settingName = `mj.integrationtest.cache.${Date.now()}`;
-            const filter = `UserID = '${ctx.User.ID}' AND Setting = '${settingName}'`;
-            const params = { EntityName: 'MJ: User Settings', ExtraFilter: filter, Fields: ['ID', 'Setting', 'Value'], ResultType: 'simple' as const };
+            const categoryName = `mj.integrationtest.cache.${Date.now()}`;
+            const filter = `Name = '${categoryName}'`;
+            const params = { EntityName: ROW_DELTA_ENTITY, ExtraFilter: filter, Fields: ['ID', 'Name', 'Description'], ResultType: 'simple' as const };
 
             const before = await rv.RunView(params, ctx.User);
             Assert(before.Success, `pre-query failed: ${before.ErrorMessage}`);
-            AssertEqual(before.Results.length, 0, 'setting must not exist yet');
+            AssertEqual(before.Results.length, 0, 'category must not exist yet');
 
-            const setting = await md.GetEntityObject<MJUserSettingEntity>('MJ: User Settings', ctx.User);
-            setting.UserID = ctx.User.ID;
-            setting.Setting = settingName;
-            setting.Value = 'integration-test';
-            const saved = await setting.Save();
-            Assert(saved, `Save failed: ${setting.LatestResult?.CompleteMessage ?? 'unknown'}`);
+            const category = await md.GetEntityObject<MJAIPromptCategoryEntity>(ROW_DELTA_ENTITY, ctx.User);
+            category.Name = categoryName;
+            category.Description = 'integration-test';
+            const saved = await category.Save();
+            Assert(saved, `Save failed: ${category.LatestResult?.CompleteMessage ?? 'unknown'}`);
             // BaseEntity-event-driven cache invalidation is fire-and-forget; under load
             // (e.g. deferred background engine startup) it can take a moment to land
             await new Promise(resolve => setTimeout(resolve, 2000));
@@ -520,10 +519,10 @@ export const ServerCacheChecks: NamedCheck[] = [
                 const after = await rv.RunView(params, ctx.User);
                 Assert(after.Success, `post-save query failed: ${after.ErrorMessage}`);
                 AssertEqual(after.Results.length, 1, 'save must invalidate the cached (empty) filtered entry');
-                AssertEqual(String(after.Results[0].Setting), settingName, 'returned row must be the saved setting');
+                AssertEqual(String(after.Results[0].Name), categoryName, 'returned row must be the saved category');
             } finally {
-                const deleted = await setting.Delete();
-                Assert(deleted, `Delete failed: ${setting.LatestResult?.CompleteMessage ?? 'unknown'}`);
+                const deleted = await category.Delete();
+                Assert(deleted, `Delete failed: ${category.LatestResult?.CompleteMessage ?? 'unknown'}`);
             }
 
             // Delete-driven invalidation is fire-and-forget too
@@ -626,16 +625,15 @@ export const ServerCacheChecks: NamedCheck[] = [
         Fn: async (ctx): Promise<void> => {
             const rv = new RunView();
             const md = new Metadata(); // global-provider-ok: integration test script — single-provider process by design
-            const makeParams = () => ({ EntityName: 'MJ: User Settings', Fields: ['ID', 'Setting'], ResultType: 'simple' as const });
+            const makeParams = () => ({ EntityName: ROW_DELTA_ENTITY, Fields: ['ID', 'Name'], ResultType: 'simple' as const });
             const baseline = await rv.RunView(makeParams(), ctx.User);
             Assert(baseline.Success, `baseline failed: ${baseline.ErrorMessage}`);
             const baselineCount = baseline.Results.length;
 
-            const setting = await md.GetEntityObject<MJUserSettingEntity>('MJ: User Settings', ctx.User);
-            setting.UserID = ctx.User.ID;
-            setting.Setting = `mj.integrationtest.upsert.${Date.now()}`;
-            setting.Value = 'integration-test';
-            Assert(await setting.Save(), `Save failed: ${setting.LatestResult?.CompleteMessage ?? 'unknown'}`);
+            const category = await md.GetEntityObject<MJAIPromptCategoryEntity>(ROW_DELTA_ENTITY, ctx.User);
+            category.Name = `mj.integrationtest.upsert.${Date.now()}`;
+            category.Description = 'integration-test';
+            Assert(await category.Save(), `Save failed: ${category.LatestResult?.CompleteMessage ?? 'unknown'}`);
             try {
                 await new Promise(resolve => setTimeout(resolve, 2000));
                 const after = await rv.RunView(makeParams(), ctx.User);
@@ -643,7 +641,7 @@ export const ServerCacheChecks: NamedCheck[] = [
                 AssertEqual(after.Results.length, baselineCount + 1, 'unfiltered cache must upsert the new row in place');
                 AssertEqual(after.ExecutionTime, 0, 'post-save read must still be served from cache (in-place upsert, no DB)');
             } finally {
-                Assert(await setting.Delete(), `Delete failed: ${setting.LatestResult?.CompleteMessage ?? 'unknown'}`);
+                Assert(await category.Delete(), `Delete failed: ${category.LatestResult?.CompleteMessage ?? 'unknown'}`);
             }
             await new Promise(resolve => setTimeout(resolve, 2000));
             const final2 = await rv.RunView(makeParams(), ctx.User);
@@ -1261,20 +1259,19 @@ export const ServerCacheChecks: NamedCheck[] = [
             const md = new Metadata(); // global-provider-ok: integration test script — single-provider process by design
             const entityInfo = md.EntityByName(ROW_DELTA_ENTITY);
             Assert(!!entityInfo, `${ROW_DELTA_ENTITY} must exist`);
-            const makeParams = () => ({ EntityName: ROW_DELTA_ENTITY, Fields: [...entityInfo!.PrimaryKeys.map(pk => pk.Name), 'Setting'], ResultType: 'simple' as const });
+            const makeParams = () => ({ EntityName: ROW_DELTA_ENTITY, Fields: [...entityInfo!.PrimaryKeys.map(pk => pk.Name), 'Name'], ResultType: 'simple' as const });
             const baseline = await rv.RunView(makeParams(), ctx.User);
             Assert(baseline.Success, `S34 baseline failed: ${baseline.ErrorMessage}`);
             const baselineCount = baseline.Results.length;
             const slotBytes = JSON.stringify(baseline.Results).length;
 
-            const setting = await md.GetEntityObject<MJUserSettingEntity>(ROW_DELTA_ENTITY, ctx.User);
-            setting.UserID = ctx.User.ID;
-            setting.Setting = `mj.integrationtest.rowdelta.${Date.now()}`;
-            setting.Value = 'integration-test';
+            const category = await md.GetEntityObject<MJAIPromptCategoryEntity>(ROW_DELTA_ENTITY, ctx.User);
+            category.Name = `mj.integrationtest.rowdelta.${Date.now()}`;
+            category.Description = 'integration-test';
             ctx.Storage.ResetCounts();
-            Assert(await setting.Save(), `S34 save failed: ${setting.LatestResult?.CompleteMessage ?? 'unknown'}`);
+            Assert(await category.Save(), `S34 save failed: ${category.LatestResult?.CompleteMessage ?? 'unknown'}`);
             // Delete() resets the instance, so hold the saved key's values for the later assertions.
-            const savedKey = KeyValuesOf(setting);
+            const savedKey = KeyValuesOf(category);
             let deleted = false;
             try {
                 // Let ALL of the save's slot writes land before reading any of them, then pick the one
@@ -1292,8 +1289,8 @@ export const ServerCacheChecks: NamedCheck[] = [
                 // save's are now all on the record (the quiet wait above), which is what makes
                 // discarding them safe — the old code reset while they were still in flight.
                 ctx.Storage.ResetCounts();
-                deleted = await setting.Delete();
-                Assert(deleted, `S34 delete failed: ${setting.LatestResult?.CompleteMessage ?? 'unknown'}`);
+                deleted = await category.Delete();
+                Assert(deleted, `S34 delete failed: ${category.LatestResult?.CompleteMessage ?? 'unknown'}`);
                 await WaitForRowDeltaQuiet(ctx);
                 const removal = LastRowDeltaMatching(
                     ctx,
@@ -1309,7 +1306,7 @@ export const ServerCacheChecks: NamedCheck[] = [
                 Assert(!afterDelete.Results.some(r => RowIsRecord(r, entityInfo!, savedKey)), 'S34: deleted record must be absent from the cached slot');
             } finally {
                 if (!deleted) {
-                    await setting.Delete().catch(() => undefined); // best-effort cleanup; never masks the real failure
+                    await category.Delete().catch(() => undefined); // best-effort cleanup; never masks the real failure
                 }
             }
         }

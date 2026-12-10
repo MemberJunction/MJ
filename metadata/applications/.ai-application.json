@@ -5,7 +5,7 @@
     "Icon": "fa-solid fa-robot",
     "DefaultForNewUser": false,
     "Color": "#d32f2f",
-    "DefaultSequence": 1001,
+    "DefaultSequence": 920,
     "DefaultNavItems": [
       {
         "Label": "Overview",
@@ -115,7 +115,7 @@
     "ID": "7ACD423E-F36B-1410-8DAC-00021F8B792E"
   },
   "sync": {
-    "lastModified": "2026-10-28T00:36:03.347Z",
-    "checksum": "c97bc373ed9953f54092fb940f0aa926584b550fdc97c8251e3e89ab45c39b00"
+    "lastModified": "2026-12-10T03:04:57.410Z",
+    "checksum": "3f47cc8d70ada52acaadebc35c3c37550ff1577905c97325f41e3114b1d3407e"
   }
 }

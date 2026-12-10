@@ -2,6 +2,9 @@
   {
     "fields": {
       "Name": "Find Candidate Actions",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Finds the most relevant actions for a given task using semantic search with embeddings. Returns top N most similar actions based on task description. Used by Planning Designer Agent to discover relevant actions without searching through hundreds of options.",
       "DriverClass": "Find Candidate Actions",
       "Type": "Custom",
@@ -137,13 +140,16 @@
       "ID": "FD932133-CB1D-4C96-8EFC-14F0C8CE045B"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:42.193Z",
-      "checksum": "0312f52fb11decf0a33fe702515397bd8a135ecc20eff0bd755d5980d524d491"
+      "lastModified": "2026-12-10T03:03:37.288Z",
+      "checksum": "4f7f838d4aa034d6b6a3aa68ae3a3d8a45717acae661deeb36e0ba584f4900dd"
     }
   },
   {
     "fields": {
       "Name": "Load Agent Spec",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Loads the complete AgentSpec structure for an existing agent by ID. Returns full agent specification including all nested structures: Actions, SubAgents, Prompts, Steps, and Paths. Used by Agent Manager for modification workflow.",
       "DriverClass": "Load Agent Spec",
       "Type": "Custom",
@@ -214,8 +220,8 @@
       "ID": "3E7FB0AE-D63B-4478-B66A-98C887E51BF3"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:42.194Z",
-      "checksum": "f46f75c834a922fe19c385f86d23952e8bdbed2cc13357dd6485fdb25cbb094d"
+      "lastModified": "2026-12-10T03:03:37.306Z",
+      "checksum": "2e9f0503a8c2bbd34ef91301e6a40bd279e4779fc651152770687753359b71c2"
     }
   }
 ]

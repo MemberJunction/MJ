@@ -357,6 +357,9 @@
   {
     "fields": {
       "Name": "Inspect Governed Artifact",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Inspect a permission-checked collaborative Markdown Document, Presentation, Excel Spreadsheet, or Whiteboard artifact (summary or read-only tool such as get_outline, get_workbook_outline, read_deck, get_sheets, read_range, search_cells, get_board_summary, list_elements), hydrating uncompacted edits from any active live Yjs collaboration room.",
       "DriverClass": "__InspectGovernedArtifact",
       "Type": "Custom",
@@ -632,8 +635,8 @@
       "ID": "5CD2C263-9F87-4CED-BB72-7BB4DD2C6D0F"
     },
     "sync": {
-      "lastModified": "2026-11-15T22:21:14.276Z",
-      "checksum": "9a73ead0ebd2c7367e0dc48226e63aab9634b34dbc6d243ee1716ba4a8af2103"
+      "lastModified": "2026-12-10T03:03:50.154Z",
+      "checksum": "6c2a59171261e417562e6b5a600eb9d3928c9f08baaf78c8441397f85282b443"
     }
   },
   {
@@ -903,6 +906,9 @@
   {
     "fields": {
       "Name": "List Workspace Artifacts",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "List collaborative Docs, Slides, Sheets, and Whiteboards readable by the current user, optionally filtered by CollectionID, TypeFilter, or Search text.",
       "DriverClass": "__ListWorkspaceArtifacts",
       "Type": "Custom",
@@ -1073,8 +1079,8 @@
       "ID": "48FBEED1-6C33-412E-860E-B350C6E267A9"
     },
     "sync": {
-      "lastModified": "2026-11-18T00:23:31.990Z",
-      "checksum": "ec81a380822899e2dce4d1b44478725679bf10d15badb0b4184bcd04559449f9"
+      "lastModified": "2026-12-10T03:03:50.174Z",
+      "checksum": "55e361191497fa0fc04e0ceb3f72a629a439fefa1486797e8a690be50065a7fb"
     }
   }
 ]

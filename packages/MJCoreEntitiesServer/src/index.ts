@@ -34,11 +34,17 @@ export * from './custom/MJCollectionPermissionEntityServer.server';
 export * from './custom/MJCollectionArtifactEntityServer.server';
 export * from './custom/MJArtifactGuestShareLinkEntityServer.server';
 export * from './custom/MJAIAgentNoteEntityServer.server';
+export * from './custom/AIAgentNoteReadSecurityHook';
 export * from './custom/MJAIAgentUserPolicyEntityServer.server';
+export * from './custom/MJAIAgentUserPolicyCommunicationChannelEntityServer.server';
+export * from './custom/MJCommunicationEndpointPrincipalEntityServer.server';
+export * from './custom/MJCommunicationEndpointEntityServer.server';
+export * from './custom/MJCommunicationLogEntityServer.server';
 export * from './custom/MJAIAgentExampleEntityServer.server';
 export * from './custom/MJVectorIndexEntityServer.server';
 export * from './custom/MJTagEntityServer.server';
 export * from './custom/MJSearchScopeEntityServer.server';
+export * from './custom/MJSearchScopeGraphEntityServer.server';
 export * from './custom/MJTagScopeEntityServer.server';
 export * from './custom/MJScopedNotificationConfigEntityServer.server';
 export * from './custom/MJRecordProcessEntityServer.server';
@@ -65,7 +71,12 @@ export * from './custom/sessionConfigGuard';
 export * from './custom/MJAIAgentSessionEntityServer.server';
 export * from './custom/anonymousOwnershipKeyGuard';
 export * from './custom/MJConversationEntityServer.server';
+export * from './custom/ConversationChildReadHelpers';
 export * from './custom/ConversationReadSecurityHook';
+export * from './custom/ConversationSqlPredicateBuilder';
+export * from './custom/ConversationSingleRecordReadHelper';
+export * from './custom/ConversationSupportAuditHelper';
+export * from './custom/MJConversationChildEntityServers.server';
 export * from './custom/MJResourcePermissionEntityServer.server';
 export * from './custom/MJCommentEntityServer.server';
 export * from './custom/MJFieldSuggestionEntityServer.server';
@@ -92,6 +103,13 @@ export * from './custom/MJRowLevelSecurityFilterEntityServer.server';
 export * from './custom/MJEntityFieldPermissionEntityServer.server';
 export * from './custom/MJEntityEntityServer.server';
 export * from './custom/MJEntityAlternateBaseViewEntityServer.server';
+export * from './custom/MetadataOverrideSecurityPolicy';
+export * from './custom/MetadataOverrideApplyScope';
+export * from './custom/MetadataOverrideStateEvaluator';
+export * from './custom/MetadataOverrideAdvisoryLock';
+export * from './custom/MetadataOverrideApplierService';
+export * from './custom/MetadataOverridePostMigrationTask';
+export * from './custom/MJMetadataOverrideEntityServer.server';
 export * from './custom/fieldPermissionDelta';
 export * from './custom/fieldPermissionReconciler';
 export * from './custom/rowFilterValidation';
@@ -114,6 +132,7 @@ export {
 export * from './custom/MJEntityFormOverrideEntityServer.server';
 export * from './custom/MJEntityFormContributionEntityServer.server';
 export * from './custom/MJRecordChangeEntityServer.server';
+export * from './custom/RecordChangesReadSecurityHook';
 export * from './custom/MJRubricVersionEntityServer.server';
 export * from './custom/MJRubricCriterionEntityServer.server';
 export * from './custom/MJRubricCriterionLevelEntityServer.server';
@@ -133,22 +152,49 @@ export * from './custom/MJMLTrainingSnapshotEntityServer.server';
 export * from './custom/MJMLModelPublishRecordEntityServer.server';
 export * from './custom/MJMLOutputBindingEntityServer.server';
 export * from './custom/MJMLModelScoringBindingEntityServer.server';
+export * from './custom/MJMLSearchStrategyComparisonEntityServer.server';
 export * from './custom/MJBrandKitEntityServer.server';
 export * from './custom/MJGraphEntityServer.server';
 export * from './custom/MJGraphConceptEntityServer.server';
+export * from './custom/MJGraphDecisionClassEntityServer.server';
+export * from './custom/ProtectedEntityReadHookHelper';
 export * from './custom/GraphConceptReadSecurityHook';
+export * from './custom/GraphEdgeContradictionReadSecurityHook';
+export * from './custom/CanonProposalAndContextReadSecurityHooks';
+export * from './custom/MJAIAgentLearningCycleProposalEntityServer.server';
+export * from './custom/graphInitialProvenanceCheck';
 export * from './custom/MJGraphEdgeEntityServer.server';
 export * from './custom/MJGraphEdgeTypeEntityServer.server';
 export * from './custom/MJGraphEdgeProviderEntityServer.server';
 export * from './custom/MJGraphLinkEntityServer.server';
 export * from './custom/MJGraphPermissionEntityServer.server';
+export * from './custom/GraphWave7EvidenceGuards.server';
+export * from './custom/GraphWave7EvidenceReadSecurityHooks';
+export * from './custom/GraphContradictionSweepVerdictGuards.server';
+export * from './custom/GraphProposalRecordChangesHelper';
+export * from './custom/GraphMetricTriggerGuards.server';
+export * from './custom/CanonProposalBlindSampleRedactor';
 export * from './custom/graphPermissionGuard';
 export * from './custom/GraphRecordChangesReadSecurityHook';
 export * from './custom/MJContentSourceEntityServer.server';
 export * from './custom/MJContentSourceTypeEntityServer.server';
 export * from './custom/MJTaskEntityServer.server';
 export * from './custom/MJTaskDependencyEntityServer.server';
+export * from './custom/MJNotetakerRecordingShardEntityServer.server';
+export * from './custom/MJNotetakerSessionEntityServer.server';
+export * from './custom/NotetakerArtifactPermissionDelegate.server';
+export * from './custom/MJTranscriptEntityServer.server';
+export * from './custom/MJUserConnectedAccountEntityServer.server';
+export * from './custom/MJUserConnectedAccountTokenEntityServer.server';
+export * from './custom/MJUserConnectedAccountBindingEntityServer.server';
+export * from './custom/MJUserConnectedAccountTypeEntityServer.server';
+export * from './custom/MJUserWorkSurfacePreferenceEntityServer.server';
+export * from './custom/MJWorkActivityEntityServer.server';
+export * from './custom/workSurfaceCleanup';
+export * from './custom/workSurfaceOperations';
+export * from './custom/workSurfaceRemoteOperations';
 export {
+    ARTIFACT_COLLECTION_READ_RLS_FILTER_IDS,
     ARTIFACT_POST_RUN_VIEW_PROTECTED_ENTITIES,
     RegisterArtifactPostRunViewProtectedEntityRegistry,
     RegisterWorkingStateContentDeserializer,
@@ -163,9 +209,26 @@ export {
     RunSpreadsheetPatchInWorker,
     type SpreadsheetWorkerExecutionOptions
 } from './custom/SpreadsheetWorkerRunner';
+export * from './custom/RecordAccessCoreSql';
+export * from './custom/RecordAccessEngine';
+export * from './custom/RecordAccessNativeRlsGate';
+export * from './custom/recordAccessPolicyValidation';
+export * from './custom/MJEntityAccessPolicyEntityServer.server';
+export {
+    SafeOAuthHttpsFetch,
+    type DnsLookupAllFn,
+    type ResolvedDnsRecord,
+    type SafeOAuthFetchOptions
+} from './custom/safeOAuthFetch';
 
 import { RegisterArtifactPostRunViewProtectedEntityRegistry } from './custom/ArtifactSecurityHookHelpers';
 import { RegisterSpreadsheetServerWorkerRunner } from './custom/SpreadsheetWorkerRunner';
+import { RegisterUserConnectedAccountReadSecurityHook } from './custom/MJUserConnectedAccountEntityServer.server';
+import { RegisterUserConnectedAccountTokenReadSecurityHook } from './custom/MJUserConnectedAccountTokenEntityServer.server';
+import { RegisterUserConnectedAccountBindingReadSecurityHook } from './custom/MJUserConnectedAccountBindingEntityServer.server';
+import { RegisterUserWorkSurfacePreferenceReadSecurityHook } from './custom/MJUserWorkSurfacePreferenceEntityServer.server';
+import { RegisterWorkActivityReadSecurityHook } from './custom/MJWorkActivityEntityServer.server';
+import { LoadWorkSurfaceRemoteOperations } from './custom/workSurfaceRemoteOperations';
 
 // Register all 9 artifact/collection PostRunView-protected entities at module load so
 // GenericDatabaseProvider / AgentDataPolicyGuard / ClientClauseScreen enforce fail-closed
@@ -174,3 +237,10 @@ RegisterArtifactPostRunViewProtectedEntityRegistry();
 // Isolate server-side .xlsx import/patch and workbook formula evaluation in a heap-bounded,
 // wall-clock-timed worker_threads Worker by default (R6-1).
 RegisterSpreadsheetServerWorkerRunner();
+// Fail-closed read-security hooks for per-user connected accounts, token vault, bindings, work surface preferences, and work activities.
+RegisterUserConnectedAccountReadSecurityHook();
+RegisterUserConnectedAccountTokenReadSecurityHook();
+RegisterUserConnectedAccountBindingReadSecurityHook();
+RegisterUserWorkSurfacePreferenceReadSecurityHook();
+RegisterWorkActivityReadSecurityHook();
+LoadWorkSurfaceRemoteOperations();

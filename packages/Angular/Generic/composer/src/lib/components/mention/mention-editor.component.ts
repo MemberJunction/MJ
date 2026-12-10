@@ -22,6 +22,7 @@ import {
   MentionSuggestion,
   MentionSuggestionPreset
 } from '../../composer-trigger-provider';
+import { ResolveSkillChipColors } from './skill-chip-colors';
 import { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
 
@@ -1146,12 +1147,14 @@ export class MentionEditorComponent implements OnInit, AfterViewInit, ControlVal
     }
 
     // Apply inline styles directly — color by mention type. Skills carry their own accent Color
-    // (AISkill.Color UX metadata); when present it drives the chip, otherwise the standard skill
-    // green (--mj-status-success). Same color logic as the saved-message badge — keep in sync with
-    // message-item's renderMentionHTML.
-    const skillPalette = suggestion.type === 'skill'
-      ? { bg: suggestion.color || 'var(--mj-status-success)', border: 'rgba(255, 255, 255, 0.35)' }
+    // (AISkill.Color UX metadata); ResolveSkillChipColors picks the fill and a label that reads on
+    // it. message-item's renderMentionHTML uses the same helper for the saved-message badge.
+    const skillColors = suggestion.type === 'skill' ? ResolveSkillChipColors(suggestion.color) : null;
+    const skillPalette = skillColors
+      ? { bg: skillColors.Background, border: 'rgba(255, 255, 255, 0.35)' }
       : null;
+    // The other mention types keep their fixed vivid gradients under a white label.
+    const label = skillColors ? skillColors.Label : 'white';
     const palette =
       skillPalette
         ? skillPalette
@@ -1180,7 +1183,7 @@ export class MentionEditorComponent implements OnInit, AfterViewInit, ControlVal
       white-space: nowrap;
       pointer-events: all;
       background: ${palette.bg};
-      color: white;
+      color: ${label};
       border: 2px solid ${palette.border};
       box-shadow: 0 2px 5px rgba(0, 0, 0, 0.2), 0 1px 2px rgba(0, 0, 0, 0.1);
     `;

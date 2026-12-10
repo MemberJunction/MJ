@@ -1,0 +1,70 @@
+:host {
+  display: block;
+  height: 100%;
+  min-height: 0;
+}
+
+.notetaker-resource-host {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.notetaker-confirm-body {
+  padding: 4px 0 8px;
+}
+
+.notetaker-confirm-copy {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--mj-text-primary);
+}
+
+.notetaker-confirm-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.notetaker-org-disabled-banner {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--mj-bg-page);
+}
+
+.notetaker-org-disabled-card {
+  max-width: 480px;
+  padding: 24px 28px;
+  border-radius: 10px;
+  border: 1px solid var(--mj-status-warning-border);
+  background: var(--mj-bg-surface-card);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.notetaker-org-disabled-icon {
+  font-size: 28px;
+  color: var(--mj-status-warning-text);
+}
+
+.notetaker-org-disabled-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--mj-text-primary);
+}
+
+.notetaker-org-disabled-copy {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--mj-text-secondary);
+}

@@ -12,6 +12,7 @@ import {
     RubricScoring,
     type AgentRubricRecord,
     type CachedPublishedVersion,
+    type NotApplicablePolicy,
     type RubricAnswer,
     type RubricNodeSnapshot,
     type RubricScaleLevelSnapshot,
@@ -34,10 +35,12 @@ import {
     BuildBeatsTable,
     BuildBoundValuesTable,
     BuildGeneratedAssetsTable,
+    BuildNotApplicableCriteriaText,
     BuildRubricCriteriaText,
     BuildTimelineTable,
     FindScaleForNode,
     PickSheetsForCall,
+    ResolveInapplicableCriteria,
 } from '../review/critic-input.js';
 import { ResolveVideoStudioSettings } from '../settings.js';
 import { ReadStoredFile } from '../storage.js';
@@ -148,6 +151,8 @@ export class VideoStudioCriticAgent extends VideoStudioAgentBase {
         );
 
         const leafNodes = rubricVersion.nodes.filter((n) => n.nodeType === 'Criterion');
+        const inapplicableCriteria = this.resolveInapplicableRubricCriteria(incomingPayload, leafNodes);
+        const notApplicableCriteria = BuildNotApplicableCriteriaText(inapplicableCriteria);
         const roundContactSheets: Partial<Record<VideoFormat, string[]>> = {};
         const roundDefects: VideoDefect[] = [];
         const allReportedDefects: VideoDefect[] = [];
@@ -197,6 +202,7 @@ export class VideoStudioCriticAgent extends VideoStudioAgentBase {
                 allowSyntheticPeople: generationPolicy.AllowSyntheticPeople,
                 neverInvent: generationPolicy.NeverInvent,
                 rubricCriteria,
+                notApplicableCriteria,
                 round: roundNumber,
                 maxRounds,
             };
@@ -226,6 +232,7 @@ export class VideoStudioCriticAgent extends VideoStudioAgentBase {
                 approvedAssetKeys,
                 leafNodes,
                 earlierOpenDefects,
+                inapplicableCriteria,
             );
             roundDefects.push(...cappedDefects);
             allReportedDefects.push(...allNormalizedDefects);
@@ -269,7 +276,11 @@ export class VideoStudioCriticAgent extends VideoStudioAgentBase {
         const updatedRounds = [...existingRounds, newRound];
 
         // 6. Score against published rubric version via RubricScoring.Compute
-        const aggregatedScores = this.aggregateScores(rubricVersion, formatScores);
+        const aggregatedScores = this.aggregateScores(
+            rubricVersion,
+            formatScores,
+            inapplicableCriteria,
+        );
 
         // 7. Return Success with Review.Rounds and Review.Scores only
         const newPayload = {
@@ -347,6 +358,7 @@ export class VideoStudioCriticAgent extends VideoStudioAgentBase {
         approvedAssetKeys: Set<string>,
         leafNodes: readonly RubricNodeSnapshot[],
         earlierOpenDefects: readonly VideoDefect[] = [],
+        inapplicableCriteria: ReadonlyMap<string, string> = new Map(),
     ): { cappedDefects: VideoDefect[]; allNormalizedDefects: VideoDefect[] } {
         if (!Array.isArray(rawDefects) || rawDefects.length === 0) {
             return { cappedDefects: [], allNormalizedDefects: [] };
@@ -384,7 +396,14 @@ export class VideoStudioCriticAgent extends VideoStudioAgentBase {
                     this.isSameDefect(earlier, normalized),
                 );
                 return { normalized, index, carriedOver };
-            });
+            })
+            // A defect against a criterion the spec proves inapplicable is a model error. Kept, it
+            // would fail G5 or trigger repair rounds on a criterion already scored as passed, and
+            // take one of the capped defect slots.
+            .filter(
+                ({ normalized }) =>
+                    !inapplicableCriteria.has((normalized.Criterion ?? '').trim().toLowerCase()),
+            );
 
         // Stable sort by severity (Blocker, Major, Minor), prioritizing carried-over open defects
         // within the same severity tier before new defects.
@@ -438,6 +457,7 @@ export class VideoStudioCriticAgent extends VideoStudioAgentBase {
     private aggregateScores(
         rubricVersion: CachedPublishedVersion,
         formatScores: Array<NonNullable<CriticPromptOutput['Scores']>>,
+        inapplicableCriteria: ReadonlyMap<string, string> = new Map(),
     ): RubricScoreSummary {
         if (formatScores.length === 0) {
             const emptyScored = RubricScoring.Compute({ version: rubricVersion, answers: [] });
@@ -472,10 +492,12 @@ export class VideoStudioCriticAgent extends VideoStudioAgentBase {
 
         const answers: RubricAnswer[] = [];
         const notesByNodeId = new Map<string, string>();
+        const deterministicNodeKeys = new Set<string>();
 
         for (const node of leafNodes) {
+            const inapplicableReason = inapplicableCriteria.get(node.key.trim().toLowerCase());
             const entries = perCriterionEntries.get(node.key) ?? [];
-            if (entries.length === 0) {
+            if (entries.length === 0 && inapplicableReason === undefined) {
                 continue;
             }
             const scale = FindScaleForNode(rubricVersion.scales, node.scaleId);
@@ -485,6 +507,21 @@ export class VideoStudioCriticAgent extends VideoStudioAgentBase {
                 );
             }
             const effectiveNaPolicy = node.notApplicablePolicy ?? rubricVersion.notApplicablePolicy;
+
+            // The spec proves this criterion cannot apply, so the model's level is ignored.
+            if (inapplicableReason !== undefined) {
+                answers.push(
+                    this.buildInapplicableAnswer(
+                        node,
+                        scale,
+                        this.isNotApplicableNeutral(effectiveNaPolicy),
+                        inapplicableReason,
+                    ),
+                );
+                notesByNodeId.set(node.id, inapplicableReason);
+                deterministicNodeKeys.add(node.key);
+                continue;
+            }
 
             let worstLevel: RubricScaleLevelSnapshot | null = null;
             let sawNotApplicable = false;
@@ -544,14 +581,21 @@ export class VideoStudioCriticAgent extends VideoStudioAgentBase {
 
         const criteria: RubricCriterionScore[] = [];
         for (const node of leafNodes) {
-            if (!perCriterionEntries.has(node.key)) {
+            if (!perCriterionEntries.has(node.key) && !deterministicNodeKeys.has(node.key)) {
                 continue;
             }
             const sn = scoredNodeById.get(node.id);
-            const normalizedScore = sn?.normalizedScore ?? 0;
+            // Not applicable is neutral only under 'ExcludeAndRedistribute'. There the criterion has
+            // no score of its own, so it is reported as full marks and passed. Under 'CountAsZero'
+            // it scored 0 and under 'FailEvaluation' it failed the evaluation, so both fall through
+            // to the ordinary score and threshold rules.
+            const neutralNotApplicable =
+                sn?.isNotApplicable === true &&
+                this.isNotApplicableNeutral(node.notApplicablePolicy ?? rubricVersion.notApplicablePolicy);
+            const normalizedScore = neutralNotApplicable ? 1 : (sn?.normalizedScore ?? 0);
             const passed = sn
                 ? !sn.gateFailed &&
-                  (sn.isNotApplicable ||
+                  (neutralNotApplicable ||
                       (sn.normalizedScore !== null &&
                           (threshold === null || normalizedScore >= threshold)))
                 : false;
@@ -574,6 +618,59 @@ export class VideoStudioCriticAgent extends VideoStudioAgentBase {
             MaxScore: 1,
             Passed: scored.passed === true,
             Criteria: criteria,
+        };
+    }
+
+    /**
+     * Narrows the spec-derived inapplicable criteria to the ones the active rubric actually has,
+     * so neither the prompt nor the scores mention a criterion a custom rubric omits.
+     */
+    private resolveInapplicableRubricCriteria(
+        spec: Partial<VideoGenerationSpec>,
+        leafNodes: readonly RubricNodeSnapshot[],
+    ): Map<string, string> {
+        const rubricKeys = new Set(leafNodes.map((n) => n.key.trim().toLowerCase()));
+        const inRubric = new Map<string, string>();
+        for (const [key, reason] of ResolveInapplicableCriteria(spec)) {
+            if (rubricKeys.has(key)) {
+                inRubric.set(key, reason);
+            }
+        }
+        return inRubric;
+    }
+
+    /**
+     * True when a not-applicable answer leaves the score untouched. Only 'ExcludeAndRedistribute'
+     * does: 'CountAsZero' scores it 0, 'FailEvaluation' fails the evaluation, and 'NotAllowed'
+     * rejects it.
+     */
+    private isNotApplicableNeutral(policy: NotApplicablePolicy): boolean {
+        return policy === 'ExcludeAndRedistribute';
+    }
+
+    /**
+     * Builds the answer for a criterion the spec proves cannot apply: `NotApplicable` when that
+     * is neutral under the criterion's N/A policy, otherwise the top level of its scale (a full pass).
+     */
+    private buildInapplicableAnswer(
+        node: RubricNodeSnapshot,
+        scale: RubricScaleSnapshot,
+        allowNotApplicable: boolean,
+        reason: string,
+    ): RubricAnswer {
+        if (allowNotApplicable) {
+            return { criterionId: node.id, isNotApplicable: true, rationale: reason };
+        }
+        const topLevel = [...scale.levels].sort((a, b) => b.normalizedValue - a.normalizedValue)[0];
+        if (!topLevel) {
+            throw new Error(`Rubric criterion "${node.key}" has a scale with no levels`);
+        }
+        return {
+            criterionId: node.id,
+            scaleLevelId: topLevel.id,
+            rawValue: topLevel.value,
+            rationale: reason,
+            ...(node.evidenceRequired ? { evidence: reason } : {}),
         };
     }
 

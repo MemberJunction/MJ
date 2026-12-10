@@ -252,11 +252,11 @@ export class GraphQLServerGeneratorBase {
 *   >>> THE NEXT TIME THIS FILE IS GENERATED
 *
 **********************************************************************************/
-import { Arg, Ctx, Int, Query, Resolver, Field, Float, ObjectType, InputType, Mutation,
-            PubSub, PubSubEngine, ResolverBase, RunViewByIDInput, RunViewByNameInput, RunDynamicViewInput,
+import { Arg, Ctx, Int, Resolver, Field, Float, ObjectType, InputType, Mutation,
+            PubSub, PubSubEngine, ResolverBase,
             AppContext, KeyValuePairInput, DeleteOptionsInput, GraphQLTimestamp as Timestamp,
-            GetReadOnlyProvider, GetReadWriteProvider, RestoreContextInput } from '@memberjunction/server';
-import { Metadata, EntityPermissionType, CompositeKey, UserInfo } from '@memberjunction/core'
+            GetReadWriteProvider, RestoreContextInput } from '@memberjunction/server';
+import { CompositeKey } from '@memberjunction/core'
 
 import { MaxLength } from 'class-validator';
 ${
@@ -462,155 +462,29 @@ export class ${serverGraphQLTypeName} {`;
     const typeNameBase = this.getServerGraphQLTypeNameBase(entity);
     let sRet = '';
 
-    // we only generate resolvers for entities that have a primary key field
+    // We only generate mutation resolvers for entities that have a primary key field.
+    // Legacy per-entity read operations (`Run<E>ViewByID`, `Run<E>ViewByName`, `Run<E>DynamicView`,
+    // `All<E>`, and `<E>(pk)`) and `Run<E>ViewResult` wrapper types are no longer emitted:
+    // all reads go through the generic `RunViewByID` / `RunViewByName` / `RunDynamicView` /
+    // `RunViews` / `RunViewsWithCacheCheck` / `GetEntityRecord` resolvers.
     if (entity.PrimaryKeys.length > 0) {
-      // first add in the base resolver query to lookup by ID for all entities
-      sRet = `
+      const sInputType: string = this.generateServerGraphQLInputType(entity);
+      const sMutations: string = sInputType !== '' || (entity.AllowDeleteAPI && !entity.VirtualEntity)
+        ? this.generateServerGraphQLMutations(entity, serverGraphQLTypeName)
+        : '';
+
+      // Emit the resolver class whenever the entity has at least one mutation OR a custom resolver
+      // subclass extends `${typeNameBase}ResolverBase` (`entity.CustomResolverAPI === true`).
+      if (sMutations.trim().length > 0 || entity.CustomResolverAPI) {
+        sRet = `
 //****************************************************************************
 // RESOLVER for ${entity.Name}
 //****************************************************************************
-@ObjectType()
-export class Run${typeNameBase}ViewResult {
-    @Field(() => [${serverGraphQLTypeName}])
-    Results: ${serverGraphQLTypeName}[];
-
-    @Field(() => String, {nullable: true})
-    UserViewRunID?: string;
-
-    @Field(() => Int, {nullable: true})
-    RowCount: number;
-
-    @Field(() => Int, {nullable: true})
-    TotalRowCount: number;
-
-    @Field(() => Int, {nullable: true})
-    ExecutionTime: number;
-
-    @Field({nullable: true})
-    ErrorMessage?: string;
-
-    @Field(() => Boolean, {nullable: false})
-    Success: boolean;
-}
-
 @Resolver(${serverGraphQLTypeName})
-export class ${typeNameBase}Resolver${entity.CustomResolverAPI ? 'Base' : ''} extends ResolverBase {
-    @Query(() => Run${typeNameBase}ViewResult)
-    async Run${typeNameBase}ViewByID(@Arg('input', () => RunViewByIDInput) input: RunViewByIDInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
-        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
-        return super.RunViewByIDGeneric(input, provider, userPayload, pubSub);
-    }
-
-    @Query(() => Run${typeNameBase}ViewResult)
-    async Run${typeNameBase}ViewByName(@Arg('input', () => RunViewByNameInput) input: RunViewByNameInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
-        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
-        return super.RunViewByNameGeneric(input, provider, userPayload, pubSub);
-    }
-
-    @Query(() => Run${typeNameBase}ViewResult)
-    async Run${typeNameBase}DynamicView(@Arg('input', () => RunDynamicViewInput) input: RunDynamicViewInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
-        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
-        input.EntityName = '${entity.Name}';
-        return super.RunDynamicViewGeneric(input, provider, userPayload, pubSub);
-    }`;
-      let graphQLPKEYArgs = '';
-      let whereClause = '';
-      const pkParamNames: string[] = [];
-      for (let i = 0; i < entity.PrimaryKeys.length; i++) {
-        const pk = entity.PrimaryKeys[i];
-        graphQLPKEYArgs += graphQLPKEYArgs.length > 0 ? ', ' : '';
-        // GraphQL forbids arg/field names starting with '__' (reserved for introspection). A PK whose DB
-        // column starts with '__mj' — e.g. the materialization surrogate '__mj_MaterializedRowID' (the first
-        // and only '__'-prefixed primary key in the system) — must have its GraphQL ARG name sanitized the
-        // same way field names are (see the '_mj_' + substring(4) rule for field CodeNames above); otherwise
-        // buildSchemaSync throws "Name ... must not begin with __" and the ENTIRE API fails to boot. The TS
-        // parameter name, WHERE clause, bound value, and composite key all keep pk.CodeName (the real column).
-        const pkGraphQLArgName = pk.CodeName.startsWith('__mj') ? '_mj_' + pk.CodeName.substring(4) : pk.CodeName;
-        graphQLPKEYArgs += `@Arg('${pkGraphQLArgName}', () => ${pk.GraphQLType}) `;
-        graphQLPKEYArgs += `${pk.CodeName}: ${pk.TSType}`;
-
-        whereClause += whereClause.length > 0 ? ' AND ' : '';
-        whereClause += `\${provider.QuoteIdentifier('${pk.CodeName}')}=\${provider.BuildParameterPlaceholder(${i})}`;
-        pkParamNames.push(pk.CodeName);
-      }
-      const pkParamsList = pkParamNames.join(', ');
-      // CompositeKey.Validate() matches FieldName against entity.Fields…Name (the DB field name), so the
-      // key MUST use pk.Name — not pk.CodeName, which diverges for PKs whose DB name needs sanitizing
-      // (spaces, leading digit, reserved word). The bound value still comes from the CodeName arg variable.
-      const pkCompositeKeyPairs = entity.PrimaryKeys.map((pk) => `{ FieldName: '${pk.Name}', Value: ${pk.CodeName} }`).join(', ');
-
-      // Record-access audit: the RecordID written to the audit log. A single-column key passes the
-      // bare argument variable (declared above under pk.CodeName); a composite key serializes every
-      // column with ToConcatenatedString(), the same round-trippable form Record Changes use.
-      const auditRecordIdExpression = entity.PrimaryKeys.length === 1
-        ? entity.FirstPrimaryKey.CodeName // first-pk-ok: guarded by PrimaryKeys.length === 1
-        : `new CompositeKey([${pkCompositeKeyPairs}]).ToConcatenatedString()`;
-      const auditAccessCode: string = entity.AuditRecordAccess
-        ? `
-        this.createRecordAccessAuditLogRecord(provider, userPayload, '${entity.Name}', ${auditRecordIdExpression})`
-        : '';
-
-      if (entity.ExternalDataSourceID) {
-        // External-data-source entities have no MJ base view to query — proxy the single-record
-        // load through a BaseEntity object, which the provider dispatches to the external read
-        // router (same path as the grid's RunView). RLS + field post-processing are applied there.
-        sRet += `
-    @Query(() => ${serverGraphQLTypeName}, { nullable: true })
-    async ${typeNameBase}(${graphQLPKEYArgs}, @Ctx() { userPayload, providers }: AppContext, @PubSub() pubSub: PubSubEngine): Promise<${serverGraphQLTypeName} | null> {
-        this.CheckUserReadPermissions('${entity.Name}', userPayload);
-        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });${auditAccessCode}
-        const compositeKey = new CompositeKey([${pkCompositeKeyPairs}]);
-        return this.LoadExternalRecordByKey<${serverGraphQLTypeName}>('${entity.Name}', compositeKey, provider, userPayload);
-    }
-    `;
-      } else {
-        sRet += `
-    @Query(() => ${serverGraphQLTypeName}, { nullable: true })
-    async ${typeNameBase}(${graphQLPKEYArgs}, @Ctx() { userPayload, providers }: AppContext, @PubSub() pubSub: PubSubEngine): Promise<${serverGraphQLTypeName} | null> {
-        this.CheckUserReadPermissions('${entity.Name}', userPayload);
-        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
-        const sSQL = \`SELECT * FROM \${provider.QuoteSchemaAndView(${this.schemaNameExpression(entity)}, '${entity.BaseView}')} WHERE ${whereClause} \` + this.getRowLevelSecurityWhereClause(provider, '${entity.Name}', userPayload, EntityPermissionType.Read, 'AND');${auditAccessCode}
-        const rows = await provider.ExecuteSQL(sSQL, [${pkParamsList}], undefined, this.GetUserFromPayload(userPayload));
-        const result = await this.MapFieldNamesToCodeNames('${entity.Name}', rows && rows.length > 0 ? rows[0] : null, this.GetUserFromPayload(userPayload));
-        return result;
-    }
-    `;
-      }
-      if (entity.AllowAllRowsAPI) {
-        if (entity.ExternalDataSourceID) {
-          // External-data-source entities have no MJ base view, so `SELECT * FROM <baseView>` cannot run.
-          // The equivalent "all rows" capability is available via Run${typeNameBase}DynamicView (the same
-          // provider→external-read-router path the grid uses), so we skip the redundant All query here
-          // rather than emit a resolver that would fail at runtime.
-          sRet += `\n    // All${entity.CodeName}() intentionally not generated: external-data-source entity has no base view. Use Run${typeNameBase}DynamicView to retrieve external rows.\n`;
-        } else {
-          // this entity allows a query to return all rows, so include that type of query next
-          sRet += `
-    @Query(() => [${serverGraphQLTypeName}])
-    async All${entity.CodeName}(@Ctx() { userPayload, providers }: AppContext, @PubSub() pubSub: PubSubEngine) {
-        this.CheckUserReadPermissions('${entity.Name}', userPayload);
-        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
-        const sSQL = \`SELECT * FROM \${provider.QuoteSchemaAndView(${this.schemaNameExpression(entity)}, '${entity.BaseView}')}\` + this.getRowLevelSecurityWhereClause(provider, '${entity.Name}', userPayload, EntityPermissionType.Read, ' WHERE');
-        const rows = await provider.ExecuteSQL(sSQL, undefined, undefined, this.GetUserFromPayload(userPayload));
-        const result = await this.ArrayMapFieldNamesToCodeNames('${entity.Name}', rows, this.GetUserFromPayload(userPayload));
-        return result;
-    }
-    `;
-        }
+export class ${typeNameBase}Resolver${entity.CustomResolverAPI ? 'Base' : ''} extends ResolverBase {${sMutations}
+}`;
       }
 
-      // Reverse-relationship FieldResolvers (`Foo_BarIDArray`) are not generated.
-      // They issued a per-parent `SELECT *` with no DataLoader and were unused in-tree.
-      // Load children via RunView or a DeclareRelatedRecords collection; for a
-      // mutation that already has the graph in memory, put the children on a
-      // hand-written result type (see QueryMutationResultType).
-      // now do the mutations
-      const sInputType: string = this.generateServerGraphQLInputType(entity);
-      if (sInputType !== '') {
-        // only generate mutations if we have input type, because otherwsie we don't need em
-        sRet += this.generateServerGraphQLMutations(entity, serverGraphQLTypeName);
-      }
-      sRet += `\n}`;
       if (sInputType !== '') {
         sRet = sInputType + sRet; // put the input type before the resolver as the decorators have to be evaluated ahead of their use in the resolver
       }

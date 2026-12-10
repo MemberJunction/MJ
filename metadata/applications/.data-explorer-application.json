@@ -4,7 +4,7 @@
     "Description": "Power user interface for exploring data across entities with card-based browsing, grid views, and relationship visualization",
     "Icon": "fa-solid fa-compass",
     "DefaultForNewUser": true,
-    "DefaultSequence": 2,
+    "DefaultSequence": 60,
     "Color": "#5c6bc0",
     "DefaultNavItems": [
       {
@@ -72,7 +72,7 @@
     "ID": "867CB743-50F2-4239-AEE1-97F147C77B8F"
   },
   "sync": {
-    "lastModified": "2026-10-13T19:00:06.305Z",
-    "checksum": "b936b5d784cffb8aae3f6e7936e0472796eb02e5a55aee3f71152326e48d8602"
+    "lastModified": "2026-12-10T03:04:57.648Z",
+    "checksum": "f9749d6a30eb590b39df14f3c18455f756e31404c1aeb30c6a70158039658648"
   }
 }

@@ -1,0 +1,257 @@
+[
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.autonomySuggestion.minDecisionCount",
+      "Value": "50",
+      "Comments": "D41 read-only autonomy suggestion threshold (Findings 610 & 644): minimum historical human blind-sample decisions for a decision class before suggesting an autonomy upgrade."
+    },
+    "primaryKey": {
+      "ID": "A647520D-986F-448D-A1D3-52D9363FC291"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:00.275Z",
+      "checksum": "fa2f90241223f5bcb38036aa6e33a313356a20d2ccbe870c737cc779e614f66c"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.autonomySuggestion.minAgreementRate",
+      "Value": "0.95",
+      "Comments": "D41 read-only autonomy suggestion threshold (Findings 610 & 644): minimum strictly-greater-than human-AI blind-sample agreement rate (0..1) before suggesting an autonomy upgrade."
+    },
+    "primaryKey": {
+      "ID": "3AE24257-8011-4B25-912A-C4008C8A1CA6"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:00.286Z",
+      "checksum": "121e01cdd66159a1137c7e23d0658f241fa9bb2f65c78730b5fad1ca6d897898"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.aiReview.blindSampleRate",
+      "Value": "0.10",
+      "Comments": "D41 AI Reviewer blind-recommendation sample rate in [0, 1] (Finding 595): fraction of reviewed proposals whose AI recommendation is withheld server-side until answered."
+    },
+    "primaryKey": {
+      "ID": "DC14C800-133C-45B3-B191-877E6F5BB76D"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:00.296Z",
+      "checksum": "862b88a1df4b43b4ab79e04ea96e4bd6b474cd18d2fc00850b439d9aa47ffeff"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.aiReview.defaultBatchSize",
+      "Value": "20",
+      "Comments": "Default number of open proposals reviewed per Canon Proposal AI Review batch invocation (Finding 733)."
+    },
+    "primaryKey": {
+      "ID": "2A4E4D0E-14C7-4BB0-9CA6-D8B79502AC3A"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:00.306Z",
+      "checksum": "a7666e68a8c561b5fdb22f3d13d71c522c2787c278659675ad940129b483c28a"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.aiReview.maxBatchSize",
+      "Value": "100",
+      "Comments": "Hard ceiling on proposals reviewed in a single Canon Proposal AI Review batch invocation (Finding 733)."
+    },
+    "primaryKey": {
+      "ID": "DA8A1353-4E6C-4F04-BC2C-9B6A832E3DC0"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:00.315Z",
+      "checksum": "473429f8c5dff39ab0be617c3857ce8c1f84478a4406eab835b95bad1af142eb"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.aiReview.maxEvidenceLinks",
+      "Value": "50",
+      "Comments": "Maximum evidence links hydrated onto a Canon Review Brief before truncation is recorded (Finding 733)."
+    },
+    "primaryKey": {
+      "ID": "10D77E4D-27BA-40AB-8EA2-95AEB118AEF2"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:00.324Z",
+      "checksum": "8756a21e88fb318332e002e222867cfb102392a5ef6eec1f8e957048a757f735"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.aiReview.maxDependents",
+      "Value": "25",
+      "Comments": "Maximum downstream dependents hydrated onto a Canon Review Brief before truncation is recorded (Finding 733)."
+    },
+    "primaryKey": {
+      "ID": "FF64B7F1-FBF5-4041-B127-A640FA357EC0"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:00.333Z",
+      "checksum": "13b33a06959fd528daeb16f08af3c36d6cfd6a59d3558587c52eeb2c588514fc"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.aiReview.maxReviewAttempts",
+      "Value": "3",
+      "Comments": "Maximum AI review retry attempts before marking a proposal's review state Failed so permanent failures stop blocking the queue (Finding 731)."
+    },
+    "primaryKey": {
+      "ID": "6B84592C-12CB-4595-B901-9BCCF296D79D"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:00.342Z",
+      "checksum": "9dcb06cbea4c98b76160316d08806152016e0ec1879a660296a1ebe7ea024ab2"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.aiReview.maxAutonomyHistoryRows",
+      "Value": "500",
+      "Comments": "Maximum settled proposal / decision-class history rows scanned per autonomy-suggestion pass (Finding 733)."
+    },
+    "primaryKey": {
+      "ID": "2BE6901B-EBAB-4A73-A669-993A2B3CA301"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:00.351Z",
+      "checksum": "3704b68f9f281473df4e1dfbdc6aebf5a811f72eeef717a6fb40bddae65b07ae"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.aiReview.maxOverruleFewShotExamples",
+      "Value": "8",
+      "Comments": "Default maximum per-graph human overrule few-shot examples included in the AI Reviewer prompt (Finding 750)."
+    },
+    "primaryKey": {
+      "ID": "4EDCB9E4-A6C8-487E-B3CC-8A2765075802"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:00.359Z",
+      "checksum": "c98ce26973dfd45c866649997d81c2dc0a0a756189b3edea819547127d7cddae"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.aiReview.maxCalibrationHistoryRows",
+      "Value": "250",
+      "Comments": "Maximum settled proposal history rows scanned per AI Reviewer calibration lookup (Finding 750)."
+    },
+    "primaryKey": {
+      "ID": "A8FC923E-08B8-4886-913A-EBE7A397BF01"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:00.369Z",
+      "checksum": "2bb2bb6a8538c0f3649c6521860f348ca39bc68bdd52db101ab0976228060ff5"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.provisional.reviewWindowDays",
+      "Value": "30",
+      "Comments": "D28/D61 Provisional proposal ratification review window in days (Finding 609) stamped onto ReviewByDate when a Provisional item is created or settled without an explicit reviewByDate."
+    },
+    "primaryKey": {
+      "ID": "A8DFECC0-CB57-478D-B12F-3942757ACCF9"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:00.378Z",
+      "checksum": "2f632c6129b1f6a6d4bedc0e201aba7da25f47f06ab1876ad8198ff59c2c72f9"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.provisional.maxReviewWindowDays",
+      "Value": "365",
+      "Comments": "Maximum permitted D28 Provisional review window ceiling in days when validating explicit reviewByDate values (Finding 750)."
+    },
+    "primaryKey": {
+      "ID": "F64C5E74-248E-41D7-B5CB-9ECA1B2F8F09"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:00.389Z",
+      "checksum": "c61f8b47d2b9ad05883136ecb423e5ad833c3c759a0cb8b4a9b43c960b608c4a"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.provisional.maxExpiredScanRows",
+      "Value": "100",
+      "Comments": "Page size cap per entity kind (concepts / edges) scanned for expired D28 Provisional targets in ProcessExpiredProvisionalProposals (Finding 742)."
+    },
+    "primaryKey": {
+      "ID": "0AED930A-D705-497F-8383-F003B847D707"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:00.397Z",
+      "checksum": "b8ae6c68563534196be03326ea9bcf1eea41657392a10a36db4986a9d1123889"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.provisional.maxExpiryPagesPerGraph",
+      "Value": "100",
+      "Comments": "Maximum pages scanned per graph in RunCanonProposalReviewBatch when processing expired D28 Provisional proposals (Finding 834 & 902)."
+    },
+    "primaryKey": {
+      "ID": "B4C8E713-6B2F-4E91-9A34-4D81F2C6E905"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:00.406Z",
+      "checksum": "f5e77eb54e34d3bbe1b2cf1306b581e8ac7696e945dca733d1e965cded56fd9c"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.fleet.maxProposalHistoryRowsPerGraph",
+      "Value": "500",
+      "Comments": "Maximum settled proposal history rows fetched per readable graph in the D41 Canon Fleet View before marking history truncated (Finding 733 & 902)."
+    },
+    "primaryKey": {
+      "ID": "E97A1C42-3D58-4F6B-B102-8C5E3A74D119"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:00.415Z",
+      "checksum": "e7f38588f6d6ec379dd64347d193d6d43f3533ed146e747a08cd16fbb7473e12"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.provisional.maxExtensions",
+      "Value": "2",
+      "Comments": "Maximum number of D28 Provisional review-window extensions allowed per Provisional item before the steward must either ratify (Approve) or retire (Reject) it (Finding 841)."
+    },
+    "primaryKey": {
+      "ID": "7D4F9B82-C1A3-4E56-9B24-6F8E1A3C5D70"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:00.423Z",
+      "checksum": "b5c1d9f858bc2a5e50afa31af05b5c6008aff346c71135b9a54b550140bfea0f"
+    }
+  }
+]

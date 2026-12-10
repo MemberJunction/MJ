@@ -2455,7 +2455,7 @@
   {
     "fields": {
       "Name": "o3",
-      "Description": "Well-rounded and powerful model across domains. It sets a new standard for math, science, coding, and visual reasoning tasks. It also excels at technical writing and instruction-following. Use it to think through multi-step problems that involve analysis across text, code, and images.",
+      "Description": "Well-rounded and powerful model across domains. It sets a new standard for math, science, coding, and visual reasoning tasks. It also excels at technical writing and instruction-following. Use it to think through multi-step problems that involve analysis across text, code, and images. DEPRECATED 2026-12-08: OpenAI shuts down this snapshot on the API on 2026-12-11 (notice of 2026-06-11). The OpenAI route is set to Deprecated so model selection stops picking it ahead of the cutoff; the next run sets it Inactive and expires the OpenAI cost row. Azure and OpenRouter routes are unaffected. Source: https://developers.openai.com/api/docs/deprecations (read through search).",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
       "PowerRank": 8,
       "IsActive": true,
@@ -2476,7 +2476,7 @@
             "ModelID": "@parent:ID",
             "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
             "Priority": 8,
-            "Status": "Active",
+            "Status": "Deprecated",
             "DriverClass": "OpenAILLM",
             "APIName": "o3",
             "MaxInputTokens": 200000,
@@ -2489,8 +2489,8 @@
             "ID": "2FBC433E-F36B-1410-867F-007B559E242F"
           },
           "sync": {
-            "lastModified": "2026-09-28T17:25:49.975Z",
-            "checksum": "62384ce6b67217d29ea7d9537a614f9ce4c9ad67ef68d8049efcc07d78d87683"
+            "lastModified": "2026-12-10T03:03:27.953Z",
+            "checksum": "8cda90c7392cba9dfa73c4b34020233787f6fba333302a0cf919eafa095974fb"
           }
         },
         {
@@ -2595,8 +2595,8 @@
       "ID": "03080654-F721-F011-8B3D-000D3A9E3408"
     },
     "sync": {
-      "lastModified": "2026-09-13T20:06:38.145Z",
-      "checksum": "786b0812a0f663e94fb8a2c5b7e7bfa327a8ca049d95f99fdc7f743f3b8025d7"
+      "lastModified": "2026-12-10T03:03:27.110Z",
+      "checksum": "3e4517b910421fc5471a2b5934e0df4a5e4c419284e67d419efdcbe4fb71ed7b"
     }
   },
   {
@@ -10403,7 +10403,7 @@
   {
     "fields": {
       "Name": "GPT 5-mini",
-      "Description": "Smaller, cost-efficient version of GPT-5 with excellent performance for most tasks. Supports 272k input and 128k output tokens with fast response times.",
+      "Description": "Smaller, cost-efficient version of GPT-5 with excellent performance for most tasks. Supports 272k input and 128k output tokens with fast response times. DEPRECATED 2026-12-08: OpenAI shuts down this snapshot on the API on 2026-12-11 (notice of 2026-06-11). The OpenAI route is set to Deprecated so model selection stops picking it ahead of the cutoff; the next run sets it Inactive and expires the OpenAI cost row. Azure and OpenRouter routes are unaffected. Source: https://developers.openai.com/api/docs/deprecations (read through search).",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
       "PowerRank": 9,
       "IsActive": true,
@@ -10446,7 +10446,7 @@
             "ModelID": "@parent:ID",
             "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
             "Priority": 1,
-            "Status": "Active",
+            "Status": "Deprecated",
             "DriverClass": "OpenAILLM",
             "APIName": "gpt-5-mini",
             "MaxInputTokens": 128000,
@@ -10460,8 +10460,8 @@
             "ID": "945C1236-B7C2-4F6B-A535-0915BF861CC0"
           },
           "sync": {
-            "lastModified": "2026-09-28T17:25:50.044Z",
-            "checksum": "727505d60ff1144440a1db03cb68031f51e49c2a8c5ec7fa241c7c1c1d9ddb12"
+            "lastModified": "2026-12-10T03:03:30.209Z",
+            "checksum": "6a2cd39b4821a7854cfac2f26fb2179ec94e92718fb9131425a917495bcb6146"
           }
         },
         {
@@ -10572,14 +10572,14 @@
       "ID": "028491AF-48A3-4235-93A7-44A4E91F14C0"
     },
     "sync": {
-      "lastModified": "2026-10-02T21:42:01.715Z",
-      "checksum": "8d35778ccbfe68c5b3de77f31ac9ce2129c395ddff9df931c1960628dba7d202"
+      "lastModified": "2026-12-10T03:03:28.608Z",
+      "checksum": "36262822ab4e3a6d98a1d314809556ee59aa7197ca5c7fc9a00829208d707c6b"
     }
   },
   {
     "fields": {
       "Name": "GPT 5",
-      "Description": "OpenAI's flagship model combining reasoning abilities with fast responses. Smartest, fastest, most useful model with 272k input and 128k output token limits. 45% less likely to hallucinate than GPT-4o.",
+      "Description": "OpenAI's flagship model combining reasoning abilities with fast responses. Smartest, fastest, most useful model with 272k input and 128k output token limits. 45% less likely to hallucinate than GPT-4o. DEPRECATED 2026-12-08: OpenAI shuts down this snapshot on the API on 2026-12-11 (notice of 2026-06-11). The OpenAI route is set to Deprecated so model selection stops picking it ahead of the cutoff; the next run sets it Inactive and expires the OpenAI cost row. Azure and OpenRouter routes are unaffected. Source: https://developers.openai.com/api/docs/deprecations (read through search).",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
       "PowerRank": 10,
       "IsActive": true,
@@ -10631,7 +10631,7 @@
             "ModelID": "@parent:ID",
             "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
             "Priority": 1,
-            "Status": "Active",
+            "Status": "Deprecated",
             "DriverClass": "OpenAILLM",
             "APIName": "gpt-5",
             "MaxInputTokens": 272000,
@@ -10645,8 +10645,8 @@
             "ID": "FC307EF5-EA02-4EBF-8553-8A81A436702B"
           },
           "sync": {
-            "lastModified": "2026-09-28T17:25:50.045Z",
-            "checksum": "c0890e1c58d037c30ea8b464c6c576ab0b3eca6ed5770f17cb2e4cf83ec95a90"
+            "lastModified": "2026-12-10T03:03:30.228Z",
+            "checksum": "b5d3e0f6819420c033dd0733eb644b6a9962086fb15c794196efdc6671ccd022"
           }
         },
         {
@@ -10748,8 +10748,8 @@
       "ID": "87C351DF-5039-4E1D-A2E9-CF5B91927E5E"
     },
     "sync": {
-      "lastModified": "2026-10-02T21:42:01.579Z",
-      "checksum": "7c6d0c33543dcabe8755f78ad6567cd053c150cd57429f167d59ed1a36bb051b"
+      "lastModified": "2026-12-10T03:03:28.099Z",
+      "checksum": "cd7bfd9f03ea762464306f21a04c1912ee5e9c6646050529c406de8342e7b393"
     }
   },
   {
@@ -10906,7 +10906,7 @@
   {
     "fields": {
       "Name": "GPT 5-nano",
-      "Description": "Ultra-efficient smallest version of GPT-5 optimized for high-volume, low-latency applications. Supports 272k input and 128k output tokens.",
+      "Description": "Ultra-efficient smallest version of GPT-5 optimized for high-volume, low-latency applications. Supports 272k input and 128k output tokens. SHUTDOWN PENDING 2026-12-11: OpenAI shuts down `gpt-5-nano` on the API on 2026-12-11 (notice of 2026-06-11). The OpenAI route is deliberately left Active for now because the deterministic integration tier pins it (prompt-eval-harness PE4 and the IT agent-prompt fixtures resolve an Active GPT 5-nano/OpenAI row, stubbed by TestLLM); those fixtures must be retargeted before this route can be retired. Source: https://developers.openai.com/api/docs/deprecations (read through search).",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
       "PowerRank": 8,
       "IsActive": true,
@@ -11075,8 +11075,8 @@
       "ID": "0221217D-2037-48F8-AED0-286F53A165DF"
     },
     "sync": {
-      "lastModified": "2026-10-02T21:42:01.731Z",
-      "checksum": "9fa89c75d38931b92db24a962359249bf6db90addc11339308647c0002a4a5f8"
+      "lastModified": "2026-12-10T03:03:28.629Z",
+      "checksum": "45944e551a564be6237ad5026e923eedc3aaee63ea83688123330a30376c62aa"
     }
   },
   {
@@ -18260,7 +18260,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true
         }
@@ -18432,8 +18432,8 @@
       "ID": "C43229F6-4CC8-4838-9D04-03419A2DA191"
     },
     "sync": {
-      "lastModified": "2026-10-02T21:42:02.041Z",
-      "checksum": "cc1a50ef4d61a2f8255eb590faee8990f1cec9f36f51ae17e9aed9c9039589f0"
+      "lastModified": "2026-12-10T03:03:30.399Z",
+      "checksum": "c97ff97c00a8de7c82582dd1f4fba64ba10a6617dd497a48693cf95b55c27a18"
     }
   },
   {
@@ -22249,7 +22249,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true
         }
@@ -22420,8 +22420,8 @@
       "ID": "CA2A5DA9-E471-44E2-A712-48A2C9145DDB"
     },
     "sync": {
-      "lastModified": "2026-09-13T20:06:41.479Z",
-      "checksum": "4b23fa729eaab9721d8acae7138700f1aad6455a8299d0b84dfa565c28cb478b"
+      "lastModified": "2026-12-10T03:03:30.452Z",
+      "checksum": "b451a2912ba5d9f0e5e0072c0acc9aca34ef1bbda75fe35386cb227658386622"
     }
   },
   {
@@ -24874,7 +24874,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true,
           "SupportsForcedToolChoice": false
@@ -25096,8 +25096,8 @@
       "ID": "E36C093C-7A76-4096-954E-1284394FAEF0"
     },
     "sync": {
-      "lastModified": "2026-10-20T23:18:42.225Z",
-      "checksum": "8b461d68995d5399f4e5cfc481ae5c812ed5052944ae3e6012ee1d5dbb15d118"
+      "lastModified": "2026-12-10T03:03:29.259Z",
+      "checksum": "1f4ed8041b48e9b91ed7121448bfbf4dac1897ae21ec527cd255f698f7a21924"
     }
   },
   {
@@ -25114,7 +25114,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true
         }
@@ -25300,8 +25300,8 @@
       "ID": "1E417ABC-C002-4F1E-9B6C-2784DB8BFF70"
     },
     "sync": {
-      "lastModified": "2026-10-20T23:18:42.872Z",
-      "checksum": "f84c5d34e766f4ce656489c305ae633afaa60bfabc79fe8f2e7c499a34bdc648"
+      "lastModified": "2026-12-10T03:03:31.247Z",
+      "checksum": "5175938bd60f9bef374227759d1d0884aaf59639b984a8f7db26ce6f668a7f25"
     }
   },
   {
@@ -25318,7 +25318,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true
         }
@@ -25617,8 +25617,8 @@
       "ID": "4B500A24-0259-4EFF-9E34-24E9F5EC9DAB"
     },
     "sync": {
-      "lastModified": "2026-10-20T23:18:42.859Z",
-      "checksum": "859e645390e4475e9b7a54d3bba1c67dac1e92dbce19e04f2fd154c3ba23db26"
+      "lastModified": "2026-12-10T03:03:31.185Z",
+      "checksum": "3ec64847eb6aca849e00586e986a72c37dee30630199d96122285618d4999f48"
     }
   },
   {
@@ -26753,7 +26753,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true,
           "SupportsForcedToolChoice": false
@@ -26975,8 +26975,8 @@
       "ID": "82151749-3597-4C99-8D7D-F8171A7155E8"
     },
     "sync": {
-      "lastModified": "2026-10-06T20:21:37.795Z",
-      "checksum": "65c92675285c0185b4a14d9f3020b5430fa328364bb9a4e8583e77eece0de013"
+      "lastModified": "2026-12-10T03:03:31.196Z",
+      "checksum": "7993b3aa292f28296cfb6121bd61b45398c6e63733195e65bca79fa353546741"
     }
   },
   {
@@ -27139,7 +27139,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true
         }
@@ -27372,8 +27372,8 @@
       "ID": "8B162C43-98BF-482E-9AC0-46E1358C6F1D"
     },
     "sync": {
-      "lastModified": "2026-09-29T19:19:09.227Z",
-      "checksum": "bd3372f8717154328b0a212a355a441bc3f391eab02f2c2ddb994312520ed473"
+      "lastModified": "2026-12-10T03:03:27.442Z",
+      "checksum": "ab985cc53b677019587fdfb20c805b9e12f2f37e1b7411497da59fe64d17a5f7"
     }
   },
   {
@@ -27390,7 +27390,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true
         }
@@ -27628,8 +27628,8 @@
       "ID": "23D555F8-AEAD-409F-B2DC-7BB0D43DACED"
     },
     "sync": {
-      "lastModified": "2026-09-29T19:19:09.684Z",
-      "checksum": "070be532f94c4f3dbc685fcfffe117512bd54da455f9f880f6104b144f050972"
+      "lastModified": "2026-12-10T03:03:29.393Z",
+      "checksum": "bd42b6d3e7f47815774f39bdd6ad4a6fc552cea2340a00d8575d2da1af64be7d"
     }
   },
   {
@@ -28040,7 +28040,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true,
           "SupportsForcedToolChoice": false
@@ -28262,8 +28262,8 @@
       "ID": "1B9038F1-3790-4298-B42C-8F2E7FE78E0E"
     },
     "sync": {
-      "lastModified": "2026-10-06T20:21:37.716Z",
-      "checksum": "c9118bbf3a3530a5696fa7d0ea92bf3fc6692c2eee5c30bf96c4a25607087250"
+      "lastModified": "2026-12-10T03:03:30.872Z",
+      "checksum": "e763ecfa697f14303aaf841ba7ba400e330e822dd75f653c41896acf0059503a"
     }
   },
   {
@@ -28280,7 +28280,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true
         }
@@ -28489,8 +28489,8 @@
       "ID": "6D753B50-A337-48BF-A6F3-F158A64FB28C"
     },
     "sync": {
-      "lastModified": "2026-10-02T21:42:01.957Z",
-      "checksum": "178ae924b353d6547990c51b0afc608433e035b4f948843b0c4b67deed7c7534"
+      "lastModified": "2026-12-10T03:03:29.443Z",
+      "checksum": "c7180e7955b9e6f8d7f69e8addddf86d3ced4d132e33377f05984003b433ea58"
     }
   },
   {
@@ -28507,7 +28507,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true
         }
@@ -28688,8 +28688,8 @@
       "ID": "AA4E20A1-A62E-4A3F-86AD-1AC14C797CEA"
     },
     "sync": {
-      "lastModified": "2026-10-13T18:59:58.772Z",
-      "checksum": "723f14c0a0c8f31457b280c504bb4cb109da51960d079ab412685964e8bde3c8"
+      "lastModified": "2026-12-10T03:03:29.457Z",
+      "checksum": "9f0dbb1b1efe60da658df37e19cbedf597372b908d2ffba16989490e1abce250"
     }
   },
   {
@@ -29382,7 +29382,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true
         }
@@ -29603,8 +29603,8 @@
       "ID": "A4E82C91-71F4-4B83-9D12-8C3A4E5F6000"
     },
     "sync": {
-      "lastModified": "2026-10-20T23:18:42.569Z",
-      "checksum": "c95b745e59627fc735e9cf64aa4d709fd18e4d64eece6e8c2323365f05815c99"
+      "lastModified": "2026-12-10T03:03:30.583Z",
+      "checksum": "0d3a73faf6cafc853f1cded65c141648cd4602e95d70e8ab95b539447f32b54b"
     }
   },
   {
@@ -30462,7 +30462,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true
         }
@@ -30595,8 +30595,8 @@
       "ID": "F2E7DB51-B7EC-42C7-94FF-57BF4A93BA9C"
     },
     "sync": {
-      "lastModified": "2026-11-01T22:53:21.938Z",
-      "checksum": "a5f29c7d75b20de130cc3c1756f820a40af8913c8316e400e0bacf27e17f8916"
+      "lastModified": "2026-12-10T03:03:29.558Z",
+      "checksum": "3c67428ada09e1b357df387eb331884c753bae352f87dfc2acce996d809ea6bc"
     }
   },
   {
@@ -30953,7 +30953,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true
         }
@@ -31075,8 +31075,8 @@
       "ID": "158189DA-1957-4AA5-B0ED-86B27BEFAFCE"
     },
     "sync": {
-      "lastModified": "2026-11-10T23:41:22.960Z",
-      "checksum": "ebe04f0c5ee6cda482833e0e23bc5c31d8eba9e43bf92196e637811660917704"
+      "lastModified": "2026-12-10T03:03:27.494Z",
+      "checksum": "0e2108da524c80d452febc68f3bb58685427fd04d4456c1180fb0921cf9dd5a4"
     }
   },
   {
@@ -31093,7 +31093,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true,
           "SupportsForcedToolChoice": false
@@ -31216,8 +31216,8 @@
       "ID": "0D385017-0295-4BAD-97E5-CB0AF00092B8"
     },
     "sync": {
-      "lastModified": "2026-11-10T23:41:24.073Z",
-      "checksum": "dde03459511d2e540947086489366bdac8498a6b991efb6516c1faeb63fc70f3"
+      "lastModified": "2026-12-10T03:03:29.607Z",
+      "checksum": "68509d2e1a9c75467758aa732fdde32fa31068f945e0b66e5b2fc9368c2a084e"
     }
   },
   {
@@ -31612,7 +31612,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true,
           "SupportsForcedToolChoice": false
@@ -31763,8 +31763,8 @@
       "ID": "6FF16771-EB37-4CFE-9BF5-E671C564B8B5"
     },
     "sync": {
-      "lastModified": "2026-11-18T00:23:27.568Z",
-      "checksum": "4fb6a092ad5debf5de132e3c40810dde2d1c74510a69bc5a76f5a471f7e22c06"
+      "lastModified": "2026-12-10T03:03:30.638Z",
+      "checksum": "31a108bd90e09b1b3574d660c9bd544fb27b260c559949f8595c4ecc777778c1"
     }
   },
   {
@@ -31781,7 +31781,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true,
           "SupportsForcedToolChoice": false
@@ -31904,8 +31904,8 @@
       "ID": "BFBA3F78-FB77-4684-9CAF-C835AB64DD70"
     },
     "sync": {
-      "lastModified": "2026-11-18T00:23:27.590Z",
-      "checksum": "54e42984661e1920fd21894a47f1f0b40e2175da477cca7f29b4d2c3dd6bf895"
+      "lastModified": "2026-12-10T03:03:30.647Z",
+      "checksum": "374962fb7ba64207317e042ae23ff9430855a37e4a52d93173aeb9edc11e409e"
     }
   },
   {
@@ -31921,7 +31921,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true
         }
@@ -32142,8 +32142,8 @@
       "ID": "59BBB4C5-3762-401A-A086-819EF135A8FE"
     },
     "sync": {
-      "lastModified": "2026-11-24T20:26:48.519Z",
-      "checksum": "12d2bea5a67f9a3c0cfada8db1a9db3da10458074c6901c5b41efcdb4d4caf1b"
+      "lastModified": "2026-12-10T03:03:27.506Z",
+      "checksum": "a9f313cf6f084004b2861b196e8b4821feedd204bef9abeac88c99c1c160401c"
     }
   },
   {
@@ -32159,7 +32159,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true
         }
@@ -32330,8 +32330,8 @@
       "ID": "17F36568-D4EC-4060-A860-1DCFF8EAA166"
     },
     "sync": {
-      "lastModified": "2026-11-22T16:47:38.838Z",
-      "checksum": "09e825aa92771b696d842657d5bccc6bf0a45560cc06ecf6356e975b96f24c51"
+      "lastModified": "2026-12-10T03:03:27.513Z",
+      "checksum": "13fffb958e2513aab41a4f253fcc511f5aa2b9d9346e155948ced7fef745543e"
     }
   },
   {
@@ -32347,7 +32347,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true
         }
@@ -32518,8 +32518,8 @@
       "ID": "18A12ED9-DABD-4432-85DC-08FEFD58B917"
     },
     "sync": {
-      "lastModified": "2026-11-22T16:47:38.852Z",
-      "checksum": "fe7e052c18ec2e575e5b7ccf5a92e1979660d9eb10a0621ed29fcd0178fbc8b0"
+      "lastModified": "2026-12-10T03:03:27.521Z",
+      "checksum": "28f87663c35f74caa4ef1545315c8b4fb5cae9de05ccd2a93251d26c37c42d8d"
     }
   },
   {
@@ -32726,7 +32726,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true
         }
@@ -32888,8 +32888,8 @@
       "ID": "6A6C067F-91FC-405D-8DC3-DCDCAD2026A3"
     },
     "sync": {
-      "lastModified": "2026-11-24T20:26:50.799Z",
-      "checksum": "d7a9a45d1a6cb953e1d287ef74df9812ee09c7413af27eacc6835acc0cd00b28"
+      "lastModified": "2026-12-10T03:03:31.321Z",
+      "checksum": "3d9588a4e292e0af6b8c2138378367627e56f3d07c2ecd8182884da5a9f922bd"
     }
   },
   {
@@ -32906,7 +32906,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true
         }
@@ -33068,8 +33068,8 @@
       "ID": "F71E242E-54C0-48E9-AD6D-51A93A0D8C1D"
     },
     "sync": {
-      "lastModified": "2026-11-24T20:26:50.476Z",
-      "checksum": "2763c5a4b9a78cac8b9a37b7f1dc9cd2d6dec0ca0f61647f5eb47e02c0d383db"
+      "lastModified": "2026-12-10T03:03:30.656Z",
+      "checksum": "324207fcb7d526a8235924533581f0562fc7b960e5f5c9d00090657d560065b1"
     }
   },
   {
@@ -33270,6 +33270,802 @@
     "sync": {
       "lastModified": "2026-11-24T20:26:48.681Z",
       "checksum": "358a62a37c62f98f14aea5caac0ec89800ededdb8f7b0c450ee67d3868be88a2"
+    }
+  },
+  {
+    "_comments": [
+      "Realtime facts are for Google's default (minimal) thinking, where gemini-4-live behaves as gemini-3.8-live did. Set Realtime.Reasoning.Level to low, medium or high for deeper thinking; the GeminiRealtime driver then forces NON_BLOCKING tools and uses interactionStatus as the idle signal (geminiLiveProfiles.ts DeepThinking, probed live 2026-12-02).",
+      "No Vertex AI (Gemini Enterprise) row: Google's announcement and model page name only the Gemini API and Google AI Studio.",
+      "Realtime.Pricing.AudioInput / AudioOutput on the Google row are Google's paid-tier audio token prices ($3.00 / $12.00 per 1M), so audio tokens get their own cost lines instead of the text rate."
+    ],
+    "fields": {
+      "Name": "Gemini 4 Live",
+      "PowerRank": 19,
+      "Description": "Google's Gemini 4 Live multimodal realtime model for low-latency streaming voice, audio, and visual interaction over the Gemini Live API. Replaces Gemini 3.8 Live and 3.8 Live Extended Thinking in one model: thinking level minimal (default), low, medium or high. Features 131,072 input / 65,536 output tokens, native full-duplex audio, visual frame input up to 1 fps, and tool calling (blocking at minimal thinking, non-blocking above it). Drives the Realtime agent type / Voice Co-Agent via BaseRealtimeModel (DriverClass GeminiRealtime).",
+      "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=Realtime",
+      "IsActive": true,
+      "SpeedRank": 10,
+      "CostRank": 4,
+      "InheritTypeModalities": false,
+      "ModelConfiguration": {
+        "Realtime": {
+          "IdleSignal": "turnComplete",
+          "Tooling": {
+            "SupportsBlockingExecution": true,
+            "SupportsScheduling": true
+          },
+          "TurnDetection": {
+            "Coverage": "audioActivityAndAllVideo"
+          },
+          "FullDuplex": true,
+          "ConnectionMaxSeconds": 600,
+          "SessionMaxSeconds": 1800,
+          "ReconnectBufferSeconds": 10
+        }
+      }
+    },
+    "relatedEntities": {
+      "MJ: AI Model Vendors": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "GeminiRealtime",
+            "APIName": "gemini-4-live",
+            "MaxInputTokens": 131072,
+            "MaxOutputTokens": 65536,
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider",
+            "ModelConfiguration": {
+              "Realtime": {
+                "IdleSignal": "turnComplete",
+                "Tooling": {
+                  "SupportsBlockingExecution": true,
+                  "SupportsScheduling": true
+                },
+                "TurnDetection": {
+                  "Coverage": "audioActivityAndAllVideo"
+                },
+                "FullDuplex": true,
+                "Pricing": {
+                  "AudioInput": {
+                    "Price": 3,
+                    "Unit": "Per 1M Tokens",
+                    "Currency": "USD"
+                  },
+                  "AudioOutput": {
+                    "Price": 12,
+                    "Unit": "Per 1M Tokens",
+                    "Currency": "USD"
+                  }
+                },
+                "ConnectionMaxSeconds": 600,
+                "SessionMaxSeconds": 1800,
+                "ReconnectBufferSeconds": 10
+              }
+            }
+          },
+          "primaryKey": {
+            "ID": "981A7025-9A47-4330-9B19-A7EA0E438135"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:29.763Z",
+            "checksum": "79b2512d9ffa0dd7886db4789dd3baf94edbc29cc23986fe21c99998d632d662"
+          }
+        }
+      ],
+      "MJ: AI Model Costs": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "StartedAt": "2026-12-02T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
+            "InputPricePerUnit": 0.75,
+            "OutputPricePerUnit": 4.5,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
+            "ProcessingType": "Realtime",
+            "Comments": "Gemini 4 Live text token pricing (paid tier, Gemini Developer API, Dec 2026): $0.75 / 1M input tokens, $4.50 / 1M output tokens including thinking tokens. Audio is $3.00 / 1M in and $12.00 / 1M out; image/video $1.00 / 1M in. No published cache pricing, so cache fields are null (falls back to the input rate).",
+            "CacheReadPricePerUnit": null,
+            "CacheWritePricePerUnit": null
+          },
+          "primaryKey": {
+            "ID": "EE6C03FA-7C06-4807-81C4-74A65706EEBD"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:29.834Z",
+            "checksum": "b7cb63d0125a574c91475ea650b5b5265f98cc13e34ecfc569d133c4810bace6"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "StartedAt": "2026-12-02T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Minutes",
+            "InputPricePerUnit": 0.005,
+            "OutputPricePerUnit": 0.018,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per Minute",
+            "ProcessingType": "Realtime",
+            "Comments": "Gemini 4 Live audio time pricing (paid tier, Dec 2026): $0.005 / min audio input, $0.018 / min audio output (including thinking tokens). Image/video input: $0.002 / min ($1.00 / 1M). Search grounding: 5K/mo free shared across Gemini 3+, then $14 / 1K.",
+            "CacheReadPricePerUnit": null,
+            "CacheWritePricePerUnit": null
+          },
+          "primaryKey": {
+            "ID": "EB25EC60-C5C9-4916-A3D3-7E24B4ACDD19"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:29.847Z",
+            "checksum": "0001bbdff85caf50be63e89101bfb420f5a1bc168cd785d7666c5d8480ea8eef"
+          }
+        }
+      ],
+      "MJ: AI Model Modalities": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "ModalityID": "@lookup:MJ: AI Modalities.Name=Audio",
+            "Direction": "Input",
+            "IsSupported": true
+          },
+          "primaryKey": {
+            "ID": "55E0DF44-969B-49F3-8C69-950DA9E9B298"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:29.908Z",
+            "checksum": "f8171426b7dc656559fc1d68637c37f797d940b9c5b929773f690788b582a155"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "ModalityID": "@lookup:MJ: AI Modalities.Name=Text",
+            "Direction": "Input",
+            "IsSupported": true
+          },
+          "primaryKey": {
+            "ID": "A7BE1B35-702D-45C5-A537-69A97278EA61"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:29.921Z",
+            "checksum": "e62690b66a41bf9d5d5bd30218d3c45f05062f347770a683d15135dca97f803a"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "ModalityID": "@lookup:MJ: AI Modalities.Name=Image",
+            "Direction": "Input",
+            "IsSupported": true
+          },
+          "primaryKey": {
+            "ID": "DFC24082-BAAC-46E9-9C5E-3B022AC42EE2"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:29.933Z",
+            "checksum": "856a80f030eeeb2474a5175b94d7156d7c27000ef1010e647e5716cfe6510c00"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "ModalityID": "@lookup:MJ: AI Modalities.Name=Video",
+            "Direction": "Input",
+            "IsSupported": true
+          },
+          "primaryKey": {
+            "ID": "F307EF64-3FCF-494A-B36B-DFEECC1D02AB"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:29.944Z",
+            "checksum": "c9e1bf2b9193a5fe359ad318bf51e5b32bb73e46ef963fcd636f407877e6a923"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "ModalityID": "@lookup:MJ: AI Modalities.Name=Audio",
+            "Direction": "Output",
+            "IsSupported": true
+          },
+          "primaryKey": {
+            "ID": "4E8BD8EA-4BAB-4633-859A-AFE97EAC7C81"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:29.960Z",
+            "checksum": "8d6d666fa5eb5d736786ac5179ba5e83a67e54c5e46e55119f71fa7cb1c4678b"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "ModalityID": "@lookup:MJ: AI Modalities.Name=Text",
+            "Direction": "Output",
+            "IsSupported": true
+          },
+          "primaryKey": {
+            "ID": "86670869-484B-402C-A4E1-9E624E100CFB"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:29.972Z",
+            "checksum": "16dd2415bd0f49e0bd34d574f77c77aa96912cbdf9218f57d322995db6f5574a"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "5367D1DA-4F2C-447A-99B0-958A9E420ACB"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:03:27.593Z",
+      "checksum": "7bb4efa79845bbc5f6746bbfc45a2c340c0857ffdb62f7b234a10f11b3d3ec8f"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Gemini 3.8 Flash (Speech to Text)",
+      "Description": "Google Gemini 3.8 Flash configured for multimodal speech-to-text transcription and cloud speaker diarization via structured JSON output. Supports WAV, MP3, M4A/MP4, OGG, WebM, FLAC, AAC, and AIFF audio with inline payloads up to 18 MiB and automatic Gemini Files API upload for larger recordings.",
+      "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=Speech to Text",
+      "PowerRank": 10,
+      "IsActive": true,
+      "SpeedRank": 8,
+      "CostRank": 7,
+      "ModelSelectionInsights": "Default cloud speech-to-text choice when Google Gemini credentials are configured. Supports structured timestamped segments, cloud speaker diarization (Diarize=true with optional SpeakerCountHint), and large recordings beyond 18 MiB via the Gemini Files API. Billed by tokens rather than audio minutes.",
+      "InheritTypeModalities": true
+    },
+    "relatedEntities": {
+      "MJ: AI Model Vendors": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 1,
+            "Status": "Active",
+            "DriverClass": "GeminiSpeechToText",
+            "APIName": "gemini-3.8-flash",
+            "MaxInputTokens": 1048576,
+            "MaxOutputTokens": 65536,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": false,
+            "SupportsStreaming": false,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "A82B2818-67D4-4A40-8BBB-534A5501E176"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:29.995Z",
+            "checksum": "e0f455fa2c6e6d4697502bb835ffbc263b245d066415214d7632bd577b6bbba9"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 0,
+            "Status": "Active",
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": false,
+            "SupportsStreaming": false,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Model Developer"
+          },
+          "primaryKey": {
+            "ID": "EC71FBB0-D7B5-47D7-B2DF-32E28304046B"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:30.017Z",
+            "checksum": "b2dda844c0d01e8186a3004dd69dc1851a98b32983b9b9122f3790118a339ab6"
+          }
+        }
+      ],
+      "MJ: AI Model Costs": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "StartedAt": "2026-09-02T00:00:00.000Z",
+            "EndedAt": "2027-01-01T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
+            "InputPricePerUnit": 0.75,
+            "OutputPricePerUnit": 3.75,
+            "CacheReadPricePerUnit": 0.075,
+            "CacheWritePricePerUnit": null,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
+            "ProcessingType": "Realtime",
+            "Comments": "Gemini 3.8 Flash introductory token pricing on Google direct through December 31, 2026 ($0.75/1M input, $3.75/1M output, $0.075/1M cache read). Matches the Gemini 3.8 Flash LLM catalog entry; GeminiSpeechToText reports response usageMetadata token counts."
+          },
+          "primaryKey": {
+            "ID": "6A8649D0-CC59-45DD-B16E-AAA064C9F014"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:30.042Z",
+            "checksum": "8703f52028db526a88967e996ab4deb85586544679e168f1b28809bc0a53ed1b"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "StartedAt": "2027-01-01T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
+            "InputPricePerUnit": 1.5,
+            "OutputPricePerUnit": 7.5,
+            "CacheReadPricePerUnit": 0.15,
+            "CacheWritePricePerUnit": null,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
+            "ProcessingType": "Realtime",
+            "Comments": "Gemini 3.8 Flash standard token pricing on Google direct effective January 1, 2027 ($1.50/1M input, $7.50/1M output, $0.15/1M cache read). Matches the Gemini 3.8 Flash LLM catalog entry."
+          },
+          "primaryKey": {
+            "ID": "73B51A29-7060-4A16-BB1B-DF85035E7BD1"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:30.066Z",
+            "checksum": "b7e559271eeedecac38e65408f08e740c5abcf686888f7bcb48213ae1fdfa485"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "E432338E-8B8B-45BC-924E-E94A351A2F81"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:03:27.611Z",
+      "checksum": "25a05715538d05235efef855fc280fde990277b779f407a09e5508ca54daa353"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Gemini 3.5 Flash-Lite (Speech to Text)",
+      "Description": "Google Gemini 3.5 Flash-Lite configured for low-cost, low-latency speech-to-text transcription and cloud speaker diarization. Uses unified $0.30/1M input token pricing across text and audio with no audio surcharge, making it the direct successor to deprecated gemini-2.5-flash for high-volume audio transcription.",
+      "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=Speech to Text",
+      "PowerRank": 9,
+      "IsActive": true,
+      "SpeedRank": 10,
+      "CostRank": 9,
+      "ModelSelectionInsights": "Choose for high-volume or cost-sensitive transcription and diarization on Google Gemini. Flat unified $0.30/1M input token pricing with no audio surcharge and strong latency. Supports structured timestamps, cloud diarization, and Files API uploads for recordings over 18 MiB.",
+      "InheritTypeModalities": true
+    },
+    "relatedEntities": {
+      "MJ: AI Model Vendors": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 1,
+            "Status": "Active",
+            "DriverClass": "GeminiSpeechToText",
+            "APIName": "gemini-3.5-flash-lite",
+            "MaxInputTokens": 1048576,
+            "MaxOutputTokens": 65536,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": false,
+            "SupportsStreaming": false,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "6F069EEB-C98B-45F7-A436-6CA281D7BDD7"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:30.080Z",
+            "checksum": "fc0a39e11c77bb1c11831d741d79c6afbd153131a70f6066174eb30eed7ea9f4"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 0,
+            "Status": "Active",
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": false,
+            "SupportsStreaming": false,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Model Developer"
+          },
+          "primaryKey": {
+            "ID": "4250BB10-72F3-4A31-8122-8AB890E3D29B"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:30.094Z",
+            "checksum": "b2dda844c0d01e8186a3004dd69dc1851a98b32983b9b9122f3790118a339ab6"
+          }
+        }
+      ],
+      "MJ: AI Model Costs": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "StartedAt": "2026-07-21T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
+            "InputPricePerUnit": 0.3,
+            "OutputPricePerUnit": 2.5,
+            "CacheReadPricePerUnit": 0.03,
+            "CacheWritePricePerUnit": null,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
+            "ProcessingType": "Realtime",
+            "Comments": "Gemini 3.5 Flash-Lite unified token pricing on Google direct ($0.30/1M input across text/image/video/audio with no audio premium, $2.50/1M output, $0.03/1M cache read). Matches the Gemini 3.5 Flash-Lite LLM catalog entry."
+          },
+          "primaryKey": {
+            "ID": "67E04BBD-78CF-49F0-8098-02730D13E1F4"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:30.108Z",
+            "checksum": "1178d1c17dbdf96659f0b70fb6376e04b641e89f49d2c59a93f32b0afccb9b8f"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "769AE108-0C99-46C2-BA7D-C187707F46A6"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:03:27.625Z",
+      "checksum": "6ef440c7728493c30e527899125946dd5da96c6d8278779c2d057d83fd92dfc8"
+    }
+  },
+  {
+    "fields": {
+      "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
+      "IsActive": true,
+      "InheritTypeModalities": true,
+      "Name": "GLM 5.4",
+      "PowerRank": 24,
+      "SpeedRank": 6,
+      "CostRank": 5,
+      "PriorVersionID": "@lookup:MJ: AI Models.Name=GLM 5.3",
+      "Description": "Z.AI (Zhipu AI) flagship LLM, successor to GLM-5.3. First offered on the GLM Coding Plan on 2026-11-23; the pay-as-you-go API opened on 2026-12-02 at GLM-5.3's prices. Z.AI describes it as its first flagship with native vision, built on a 'looped' transformer design that runs shared layers twice; early reports note a tendency toward long thinking. 1M-token context, up to 128K output. Sources: https://docs.z.ai/guides/llm/glm-5.4 ; https://docs.z.ai/guides/overview/pricing ; https://alphasignal.ai/news/z-ai-opens-glm-5-4-api-to-developers-at-no-extra-cost",
+      "ModelConfiguration": {
+        "LLM": {
+          "SupportsNativeToolCalling": true,
+          "DefaultToNativeToolCalling": false,
+          "NativeControlFlow": "implicit",
+          "NativeToolResults": true
+        }
+      }
+    },
+    "relatedEntities": {
+      "MJ: AI Model Vendors": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Z.AI",
+            "Priority": 0,
+            "Status": "Active",
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": false,
+            "SupportsStreaming": false,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Model Developer"
+          },
+          "primaryKey": {
+            "ID": "C2597233-F62D-4682-AEBA-535B41D4D7B4"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:31.332Z",
+            "checksum": "56fd5202288494b1a84a21b434eae9b56306635efe0a6718d7502e729588d2e3"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Z.AI",
+            "Priority": 1,
+            "Status": "Active",
+            "DriverClass": "ZhipuLLM",
+            "APIName": "glm-5.4",
+            "MaxInputTokens": 1000000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": false,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "B027D865-806E-414D-B17C-9AEFD4102A5F"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:31.344Z",
+            "checksum": "f26f2bb9743fc9a3f04dff10685db02d83e4620156b863121192d6a73717c206"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenRouter",
+            "Priority": 50,
+            "Status": "Active",
+            "DriverClass": "OpenRouterLLM",
+            "APIName": "z-ai/glm-5.4",
+            "MaxInputTokens": 1048576,
+            "MaxOutputTokens": 131072,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": false,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "4FF9C2D6-1F55-4E44-B5EA-78EE51CD9AB5"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:31.354Z",
+            "checksum": "cda34824f51f5846343424ae2dc761c47dd78e9b2b866c7cce77204740cd9d98"
+          }
+        }
+      ],
+      "MJ: AI Model Costs": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Z.AI",
+            "StartedAt": "2026-12-02T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
+            "InputPricePerUnit": 1.4,
+            "OutputPricePerUnit": 4.4,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
+            "ProcessingType": "Realtime",
+            "CacheReadPricePerUnit": 0.26,
+            "CacheWritePricePerUnit": null,
+            "Comments": "GLM-5.4 on the Z.AI API from its 2026-12-02 API opening: $1.40/1M input, $4.40/1M output, $0.26/1M cached input (cache storage listed as limited-time free) - the same rate card as GLM-5.3. Served as `glm-5.4` at https://api.z.ai/api/paas/v4/chat/completions. The GLM Coding Plan's credit multipliers are a subscription scheme and are not modelled. VERIFICATION: Z.AI's pricing page and docs carry these figures (read through search; docs.z.ai is DNS-blocked from the research environment). OpenRouter lists a lower $1.20/$4.00 from third-party hosts; not tracked (standing decision 4). Sources: https://docs.z.ai/guides/overview/pricing ; https://z.ai/pricing ; https://docs.z.ai/guides/llm/glm-5.4"
+          },
+          "primaryKey": {
+            "ID": "29A886A3-4C3A-4185-A285-A299D4DFDC4B"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:31.364Z",
+            "checksum": "6903ce602b1c7712c500e71d58372f0ecc7f9eeac394f6882a3a94255da62de8"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "A09E9411-7808-431F-B480-F064DAF38513"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:03:31.300Z",
+      "checksum": "8374396a67d588c7039e414071b709ce72ea6544ac0badfb9edbf2f873bff84f"
+    }
+  },
+  {
+    "fields": {
+      "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
+      "IsActive": true,
+      "InheritTypeModalities": true,
+      "Name": "MiniMax-M4",
+      "PowerRank": 24,
+      "SpeedRank": 7,
+      "CostRank": 3,
+      "PriorVersionID": "@lookup:MJ: AI Models.Name=MiniMax-M3",
+      "Description": "MiniMax's flagship LLM, released 2026-12-03 as the successor to MiniMax-M3. MiniMax describes a 2.74T-parameter multimodal MoE aimed at coding and agentic work; open weights were announced. 1M-token context. Thinking is always on and reasoning tokens bill as output. MaxOutputTokens is 131,072, the figure MiniMax's own OpenCode configuration guide uses; third-party listings disagree (128K to 524K) and platform.minimax.io was not reachable from the research environment. Sources: https://www.minimax.io/blog/m4 ; https://platform.minimax.io/docs/pricing/overview ; https://platform.minimax.io/docs/m-plan/opencode",
+      "ModelConfiguration": {
+        "LLM": {
+          "SupportsNativeToolCalling": true,
+          "DefaultToNativeToolCalling": false,
+          "NativeControlFlow": "implicit",
+          "NativeToolResults": true
+        }
+      }
+    },
+    "relatedEntities": {
+      "MJ: AI Model Vendors": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=MiniMax",
+            "Priority": 0,
+            "Status": "Active",
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": false,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Model Developer"
+          },
+          "primaryKey": {
+            "ID": "3F0F9971-5796-4DB4-9D78-E521A15006EF"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:31.082Z",
+            "checksum": "59d7ff617908fec6cabae3bc50c34922cef5229894fee808c9abfb5795b8e526"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=MiniMax",
+            "Priority": 1,
+            "Status": "Active",
+            "DriverClass": "MiniMaxLLM",
+            "APIName": "MiniMax-M4",
+            "MaxInputTokens": 1000000,
+            "MaxOutputTokens": 131072,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "9283DE7D-55CF-4165-AE02-9956967BFB87"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:31.093Z",
+            "checksum": "234c8999e0c470c3b8b7fbeaa543ae8d64424f34588c9740f4bb4910bbaecb4f"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenRouter",
+            "Priority": 50,
+            "Status": "Active",
+            "DriverClass": "OpenRouterLLM",
+            "APIName": "minimax/minimax-m4",
+            "MaxInputTokens": 1000000,
+            "MaxOutputTokens": 131072,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "99BB74EE-BAD6-4841-B898-48EE05501184"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:31.104Z",
+            "checksum": "e7f26ed53750835b5102459e3ef7941247d01d7e4d179a68e9b26c8cdd46c5fb"
+          }
+        }
+      ],
+      "MJ: AI Model Costs": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=MiniMax",
+            "StartedAt": "2026-12-03T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
+            "InputPricePerUnit": 0.8,
+            "OutputPricePerUnit": 3.1,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
+            "ProcessingType": "Realtime",
+            "CacheReadPricePerUnit": 0.05,
+            "CacheWritePricePerUnit": null,
+            "Comments": "MiniMax-M4 on the MiniMax first-party API from its 2026-12-03 launch: $0.80/1M input, $3.10/1M output, $0.05/1M cached input. VERIFICATION: MiniMax's pricing overview and launch post carry these figures (read through search; platform.minimax.io is DNS-blocked from the research environment), consistent across independent coverage. Sources: https://platform.minimax.io/docs/pricing/overview ; https://www.minimax.io/blog/m4 ; https://kissapi.ai/blog/minimax-m4-api-guide-2026.html"
+          },
+          "primaryKey": {
+            "ID": "8F38C327-4A29-4F87-9DC4-B9E21F6C849A"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:31.114Z",
+            "checksum": "ed4e67898f7476d73af9c2e6c05c37ef365272bbc469fabc3a5a2d812248628d"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "2253FC3F-83BD-4F65-B2CD-186F5C6275CD"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:03:30.963Z",
+      "checksum": "f9d8bc658791dd62e3de65f67e119ba3da4a583a7a46cd794b934b34ad600178"
+    }
+  },
+  {
+    "fields": {
+      "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
+      "IsActive": true,
+      "InheritTypeModalities": true,
+      "Name": "Amazon Ergo 1.0",
+      "PowerRank": 23,
+      "SpeedRank": 9,
+      "CostRank": 3,
+      "Description": "Amazon's first open-weight model (Ergo-1.0), launched 2026-12-01 at AWS re:Invent. Roughly 1.1T parameters, aimed at coding and agentic work; weights on Hugging Face under the Amazon Ergo Open-Weights License. 1M-token context, 128K (131,072) max output, May 2026 knowledge cutoff. Always reasons: a reasoning effort of none returns a 400, and requests need an output limit of at least 8,192 tokens. Supports client-side tool use. AWS reports 400+ output tokens/second on Bedrock; a faster Turbo mode is in limited preview (unpriced). On Bedrock it is reachable only through cross-Region inference profiles (`global.amazon.ergo-1.0`, `us.amazon.ergo-1.0`); the base id `amazon.ergo-1.0` cannot be called directly. Sources: https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html ; https://aws.amazon.com/products/ergo/pricing/",
+      "ModelConfiguration": {
+        "LLM": {
+          "SupportsNativeToolCalling": true,
+          "DefaultToNativeToolCalling": false,
+          "NativeControlFlow": "implicit",
+          "NativeToolResults": true
+        }
+      }
+    },
+    "relatedEntities": {
+      "MJ: AI Model Vendors": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Amazon",
+            "Priority": 0,
+            "Status": "Active",
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": false,
+            "SupportsStreaming": false,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Model Developer"
+          },
+          "primaryKey": {
+            "ID": "19ED0D42-4A33-4882-A323-E2C6137250DF"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:30.126Z",
+            "checksum": "f0165537c23bc37bd2440acd5672f14866d8e73de09e0564f93a0b1d1032acd3"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Amazon Bedrock",
+            "Priority": 1,
+            "Status": "Active",
+            "DriverClass": "BedrockLLM",
+            "APIName": "global.amazon.ergo-1.0",
+            "MaxInputTokens": 1000000,
+            "MaxOutputTokens": 131072,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": false,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider",
+            "ModelConfiguration": {
+              "LLM": {
+                "SupportsNativeToolCalling": false
+              }
+            }
+          },
+          "primaryKey": {
+            "ID": "2287448F-6828-4B89-9D32-77EC10CDE417"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:30.139Z",
+            "checksum": "fc5a1b21d473e8953dd58d9aae9b1cb2572629b1420f39f411de88f46dba0a79"
+          }
+        }
+      ],
+      "MJ: AI Model Costs": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Amazon Bedrock",
+            "StartedAt": "2026-12-01T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
+            "InputPricePerUnit": 1,
+            "OutputPricePerUnit": 3,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
+            "ProcessingType": "Realtime",
+            "CacheReadPricePerUnit": 0.03,
+            "CacheWritePricePerUnit": 1.25,
+            "Comments": "Amazon Ergo-1.0 on Amazon Bedrock, Global cross-Region inference profile (`global.amazon.ergo-1.0`), from launch on 2026-12-01: $1.00/1M input, $3.00/1M output, $0.03/1M cache read, $1.25/1M cache write (30-minute TTL). US cross-Region profile (`us.amazon.ergo-1.0`) is 10% higher: $1.10/$3.30, cache read $0.033, cache write $1.375. Standard, Flex and Batch tiers are priced the same. In-Region inference is not supported. Turbo mode is in limited preview with pricing to be announced. VERIFICATION: AWS Bedrock model card and the AWS Ergo pricing page (read through search). Sources: https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html ; https://aws.amazon.com/products/ergo/pricing/ ; https://aws.amazon.com/bedrock/pricing/"
+          },
+          "primaryKey": {
+            "ID": "D5BF2FC4-5243-4E8A-BDF8-C9F7AE241ACE"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:30.161Z",
+            "checksum": "3e7a1acfe9b5320f802fbdae3c9a2fccf2d7b91a1a35b736c3029686ee103afc"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "E163451C-4FFE-49B0-8187-AB8717D5CF2C"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:03:27.635Z",
+      "checksum": "1f90f9dac18953c6699ed5577646473943605cbaf280805675cc5d51626781b2"
     }
   }
 ]

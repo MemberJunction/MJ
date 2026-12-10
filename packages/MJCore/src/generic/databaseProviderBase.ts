@@ -3,7 +3,7 @@ import { UserInfo } from "./securityInfo";
 import { EntityDependency, EntityFieldInfo, EntityFieldTSType, EntityInfo, EntityPermissionType, RecordChange, RecordDependency, RecordMergeRequest, RecordMergeResult, RecordMergeDetailResult } from "./entityInfo";
 import { BaseEntity, BaseEntityResult, CloneContext, RecordChangePayload, RecordChangeSource, RestoreContext, SerializeCloneChangeContext, SerializeSyncChangeContext, SyncContext } from "./baseEntity";
 import { EntitySaveOptions, EntityDeleteOptions, EntityMergeOptions, PotentialDuplicateRequest, PotentialDuplicateResponse, RemoteOpInvokeOptions, RemoteOpResult, RunViewResult } from "./interfaces";
-import { EntitySaveReturnMode } from "./entityConfiguration";
+import { EntitySaveReturnMode, IsDatestampsOnlyReturnMode } from "./entityConfiguration";
 import { DispatchRemoteOperationInProcess } from "./remoteOperationDispatch";
 import { TransactionItem } from "./transactionGroup";
 import { CompositeKey } from "./compositeKey";
@@ -15,12 +15,14 @@ import { SaveErrorMessageForUser } from "./constraintErrorRedaction";
 import { AggregateResult, EntityRecordNameInput, EntityRecordNameResult, RunQueryResult } from "./interfaces";
 import { QueryExecutionSpec } from "./queryExecutionSpec";
 import { CanonicalPrimaryKeyValue } from "./util";
-import { FormatBinaryChangeValue, ScanSQLForScreening, SQLExpressionValidator, uuidv4, ValidationResult, EscapeSQLString } from "@memberjunction/global";
+import { FormatBinaryChangeValue, ScanSQLForScreening, SQLExpressionValidator, uuidv4, UUIDsEqual, ValidationResult, EscapeSQLString } from "@memberjunction/global";
 import { GetDialect, SQLDialect } from "@memberjunction/sql-dialect";
 import { EntityLifecyclePolicyEngine } from "./entityLifecyclePolicy";
 import { DocumentNumberingEngine } from "./documentNumberingEngine";
 import { CrossEntityPolicyEngine } from "./crossEntityPolicyEngine";
-import { GetDataHooks, PostRunViewHook } from "./dataHooks";
+import { GetDataHooks, IsPostRunViewProtectedEntity, PostRunViewHook } from "./dataHooks";
+import { WellKnownUserSource } from "./wellKnownUserSource";
+import { RLSSessionContext } from "./rlsSessionIdentity";
 
 // Re-export PlatformSQL types from their canonical location for backward compatibility
 export { DatabasePlatform, PlatformSQL, IsPlatformSQL } from "./platformSQL";
@@ -641,6 +643,18 @@ export abstract class DatabaseProviderBase extends ProviderBase {
     protected abstract BuildChildDiscoverySQL(childEntities: EntityInfo[], recordPKValue: string): string;
 
     /**
+     * Parameterized counterpart to {@link BuildChildDiscoverySQL}. Defaults to calling
+     * {@link BuildChildDiscoverySQL} with no parameters for backward compatibility with subclasses
+     * and test doubles; dialect providers override to emit a bound key parameter.
+     */
+    protected BuildChildDiscoveryParameterizedSQL(
+        childEntities: EntityInfo[],
+        recordPKValue: string
+    ): { sql: string; parameters?: unknown[] } {
+        return { sql: this.BuildChildDiscoverySQL(childEntities, recordPKValue) };
+    }
+
+    /**
      * Builds a batched UNION ALL query probing all `childEntities`' `BaseView`s for a set
      * of parent primary-key values (`WHERE pk IN (...)`), returning `(EntityName, RecordPK, Priority)`.
      * Dialect providers override this to use platform-native string-literal and CAST syntax.
@@ -994,10 +1008,10 @@ export abstract class DatabaseProviderBase extends ProviderBase {
         const childEntities = entityInfo.ChildEntities;
         if (childEntities.length === 0) return null;
 
-        const unionSQL = this.BuildChildDiscoverySQL(childEntities, recordPKValue);
+        const { sql: unionSQL, parameters } = this.BuildChildDiscoveryParameterizedSQL(childEntities, recordPKValue);
         if (!unionSQL) return null;
 
-        const results = await this.ExecuteSQL<Record<string, string>>(unionSQL, undefined, undefined, contextUser);
+        const results = await this.ExecuteSQL<Record<string, string>>(unionSQL, parameters, undefined, contextUser);
         if (results && results.length > 0 && results[0].EntityName) {
             return { ChildEntityName: results[0].EntityName };
         }
@@ -1022,10 +1036,10 @@ export abstract class DatabaseProviderBase extends ProviderBase {
         const childEntities = entityInfo.ChildEntities;
         if (childEntities.length === 0) return [];
 
-        const unionSQL = this.BuildChildDiscoverySQL(childEntities, recordPKValue);
+        const { sql: unionSQL, parameters } = this.BuildChildDiscoveryParameterizedSQL(childEntities, recordPKValue);
         if (!unionSQL) return [];
 
-        const results = await this.ExecuteSQL<Record<string, string>>(unionSQL, undefined, undefined, contextUser);
+        const results = await this.ExecuteSQL<Record<string, string>>(unionSQL, parameters, undefined, contextUser);
         if (results && results.length > 0) {
             return results
                 .filter((r) => r.EntityName)
@@ -1821,6 +1835,7 @@ export abstract class DatabaseProviderBase extends ProviderBase {
     protected BuildSaveExecuteOptions(entity: BaseEntity, sqlDetails: SaveSQLResult): ExecuteSQLOptions {
         const opts: ExecuteSQLOptions = {
             isMutation: true,
+            stampUserAudit: entity.EntityInfo.HasUserAuditFields,
             description: `Save ${entity.EntityInfo.Name}`,
         };
         // Always offer the record-change-free form to the SQL logger, not only when the
@@ -1853,6 +1868,9 @@ export abstract class DatabaseProviderBase extends ProviderBase {
     protected BuildDeleteExecuteOptions(entity: BaseEntity, sqlDetails: DeleteSQLResult): ExecuteSQLOptions {
         const opts: ExecuteSQLOptions = {
             isMutation: true,
+            // Deleting a non-audited parent with CascadeDeletes === true invokes spUpdate* on
+            // child entities (to null nullable FKs) which may themselves track __mj_UpdatedByUserID.
+            stampUserAudit: entity.EntityInfo.HasUserAuditFields || entity.EntityInfo.CascadeDeletes,
             description: `Delete ${entity.EntityInfo.Name}`,
         };
         if (entity.EntityInfo.TrackRecordChanges && 'simpleSQL' in sqlDetails) {
@@ -2090,6 +2108,24 @@ export abstract class DatabaseProviderBase extends ProviderBase {
     }
 
     /**
+     * Rewrites table-qualified outer entity or IS-A parent column references inside an RLS
+     * WHERE clause (for example `[Artifact].[DelegateRecordUUID]` or `"Artifact"."DelegateRecordUUID"`)
+     * so they bind against the target query's outer `FROM` relation (such as `entityInfo.BaseView`).
+     *
+     * Base implementation returns `rlsClause` unchanged; {@link GenericDatabaseProvider} overrides
+     * this with dialect-aware AST rewriting.
+     */
+    public RewriteRowFilterForTargetRelation(
+        rlsClause: string,
+        _entityInfo: EntityInfo,
+        _targetRelationName: string,
+        _targetSchemaName?: string,
+        _user?: UserInfo,
+    ): string {
+        return rlsClause;
+    }
+
+    /**
      * Builds the query that reads a record's name fields by its primary key.
      *
      * Key columns are written from the entity's metadata and key values are bound as parameters,
@@ -2119,7 +2155,10 @@ export abstract class DatabaseProviderBase extends ProviderBase {
         }
 
         const conditions = keyFields.map((f, i) => this.QuoteIdentifier(f.Name) + '=' + this.BuildParameterPlaceholder(i));
-        const rowFilter = contextUser ? e.GetEffectiveRowFilterWhereClause(contextUser, EntityPermissionType.Read, '') : '';
+        const rawRowFilter = contextUser ? e.GetEffectiveRowFilterWhereClause(contextUser, EntityPermissionType.Read, '') : '';
+        const rowFilter = rawRowFilter
+            ? this.RewriteRowFilterForTargetRelation(rawRowFilter, e, e.BaseView, e.SchemaName, contextUser)
+            : '';
         if (rowFilter) {
             conditions.push('(' + rowFilter + ')');
         }
@@ -2206,6 +2245,35 @@ export abstract class DatabaseProviderBase extends ProviderBase {
             if (entity && !this.CanUserReadRecordName(entity, contextUser)) {
                 return '';
             }
+            if (entity && IsPostRunViewProtectedEntity(entity.Name)) {
+                if (!contextUser) {
+                    return '';
+                }
+                if (!WellKnownUserSource.Instance.IsSystemUser(contextUser)) {
+                    const keyFields = this.RecordNameKeyFieldsOf(entity, compositeKey);
+                    if (!keyFields) {
+                        return '';
+                    }
+                    const pkFilter = compositeKey.KeyValuePairs.map((kv, idx) => {
+                        const col = this.QuoteIdentifier(keyFields[idx].Name);
+                        return `${col} = '${EscapeSQLString(String(kv.Value ?? ''))}'`;
+                    }).join(' AND ');
+                    const visRes = await this.RunView<Record<string, unknown>>(
+                        {
+                            EntityName: entity.Name,
+                            ExtraFilter: pkFilter,
+                            Fields: keyFields.map(f => f.Name),
+                            MaxRows: 1,
+                            SkipTotalRowCount: true,
+                            ResultType: 'simple',
+                        },
+                        contextUser,
+                    );
+                    if (!visRes.Success || !visRes.Results || visRes.Results.length === 0) {
+                        return '';
+                    }
+                }
+            }
             const query = this.BuildEntityRecordNameSQL(entityName, compositeKey, contextUser);
             if (query) {
                 const data = await this.ExecuteSQL<Record<string, unknown>>(query.SQL, query.Parameters, undefined, contextUser);
@@ -2259,6 +2327,32 @@ export abstract class DatabaseProviderBase extends ProviderBase {
     /**************************************************************************/
 
     /**
+     * Return the constraint name when `error` is a unique or primary key violation raised by this
+     * platform's driver ('' when the name cannot be read), otherwise null. The base class knows no
+     * driver, so it returns null and every failure is logged in full.
+     */
+    protected UniqueKeyViolationConstraint(_error: unknown): string | null {
+        return null;
+    }
+
+    /**
+     * Log a failed save on the server. A duplicate key is logged as one line naming the entity and
+     * the constraint: the driver's error carries the whole save batch, and a caller that expects
+     * duplicates (insert, then load the existing row) would otherwise write that batch to the log on
+     * every attempt (#7316). The line leaves out the key values, which the error can echo and the
+     * user may not be allowed to read. Every other failure is logged in full.
+     */
+    private logSaveFailure(error: unknown, entity: BaseEntity): void {
+        const constraint = this.UniqueKeyViolationConstraint(error);
+        if (constraint === null) {
+            LogError(error);
+            return;
+        }
+        const verb = entity.IsSaved ? 'Update' : 'Create';
+        LogError(`${verb} of a '${entity.EntityInfo.Name}' record failed: duplicate key (constraint ${constraint || 'not named'}). The save SQL is left out of this line; the caller's result has the error.`);
+    }
+
+    /**
      * Saves an entity record — the full orchestration flow shared by all DB providers.
      *
      * 1. Permission & dirty-state checks
@@ -2270,6 +2364,18 @@ export abstract class DatabaseProviderBase extends ProviderBase {
      * 7. Post-save cleanup via OnSaveCompleted hook (ISA propagation, etc.)
      */
     public async Save(entity: BaseEntity, user: UserInfo, options: EntitySaveOptions): Promise<{}> {
+        // Explicit user ALWAYS wins over ambient RLS identity (Carry-over Item 2): whether a
+        // save runs outside HTTP middleware, as System inside an end-user's request, or as an
+        // end-user inside a System job, bind `user` for the duration of the save so internal SQL
+        // and post-commit RunAfterCommit callbacks run under `user` and restore the outer scope.
+        const ambientUser = RLSSessionContext.Instance.GetAmbientUser();
+        if (user && (!ambientUser || !UUIDsEqual(ambientUser.ID, user.ID))) {
+            return RLSSessionContext.Instance.RunWithUser(user, () => this.saveWithBoundContext(entity, user, options));
+        }
+        return this.saveWithBoundContext(entity, user, options);
+    }
+
+    private async saveWithBoundContext(entity: BaseEntity, user: UserInfo, options: EntitySaveOptions): Promise<{}> {
         const entityResult = new BaseEntityResult();
         let autoNumberTxScope: EntityTransactionScope | null = null;
         let autoNumberTxCommitted = false;
@@ -2476,7 +2582,7 @@ export abstract class DatabaseProviderBase extends ProviderBase {
                     // (before awaiting ExecuteSQL). If the caller mutates the entity in memory while an async
                     // save is in flight (e.g. BaseEntitySaveQueue pipelining an INSERT + UPDATE), merging
                     // post-await entity.GetAll() would falsely mark those in-flight mutations as clean/saved.
-                    const snapshot: Record<string, unknown> | undefined = effectiveReturnMode === 'datestamps_only'
+                    const snapshot: Record<string, unknown> | undefined = IsDatestampsOnlyReturnMode(effectiveReturnMode, bNewRecord)
                         ? (entity.GetAll() as Record<string, unknown>)
                         : undefined;
                     if (snapshot && bNewRecord) {
@@ -2744,9 +2850,10 @@ export abstract class DatabaseProviderBase extends ProviderBase {
             entityResult.EndedAt = new Date();
             // A constraint error can echo column values, including the stored value of a column
             // this user may not read (a unique index spanning it). The caller gets the message
-            // without them; the server log keeps the original.
+            // without them. logSaveFailure writes the original to the server log, except for a
+            // duplicate key, which it logs as one line without the key values.
             entityResult.Message = SaveErrorMessageForUser((e as Error).message, entity.EntityInfo, user);
-            LogError(e);
+            this.logSaveFailure(e, entity);
             throw e;
         } finally {
             if (transactionPreprocessingRegistered && !transactionReadyRaised) {
@@ -2766,6 +2873,14 @@ export abstract class DatabaseProviderBase extends ProviderBase {
      * 6. After-delete actions via OnAfterDeleteExecute hook
      */
     public async Delete(entity: BaseEntity, options: EntityDeleteOptions, user: UserInfo): Promise<boolean> {
+        const ambientUser = RLSSessionContext.Instance.GetAmbientUser();
+        if (user && (!ambientUser || !UUIDsEqual(ambientUser.ID, user.ID))) {
+            return RLSSessionContext.Instance.RunWithUser(user, () => this.deleteWithBoundContext(entity, options, user));
+        }
+        return this.deleteWithBoundContext(entity, options, user);
+    }
+
+    private async deleteWithBoundContext(entity: BaseEntity, options: EntityDeleteOptions, user: UserInfo): Promise<boolean> {
         const entityResult = new BaseEntityResult();
         let transactionPreprocessingRegistered = false;
         let transactionReadyRaised = false;
@@ -3132,7 +3247,7 @@ export abstract class DatabaseProviderBase extends ProviderBase {
             auditLog.Set('UserID', user.ID);
             auditLog.Set('AuditLogTypeID', auditLogType.ID);
             auditLog.Set('Status', status?.trim().toLowerCase() === 'success' ? 'Success' : 'Failed');
-            auditLog.Set('EntityID', entityId);
+            if (entityId && entityId.trim().length > 0) auditLog.Set('EntityID', entityId);
             if (recordId != null) auditLog.Set('RecordID', recordId);
             if (authorization) auditLog.Set('AuthorizationID', authorization.ID);
             if (details) auditLog.Set('Details', details);
@@ -3571,8 +3686,9 @@ export abstract class DatabaseProviderBase extends ProviderBase {
 
     /**
      * Merges multiple records into a single surviving record.
-     * Full orchestration: transaction, field map update, dependency re-pointing,
-     * deletion, and merge logging.
+     * Full orchestration: IS-A hierarchy discovery & validation, transaction, field map updates
+     * (root + subtypes), subtype transfer/reconciliation, non-IS-A dependency re-pointing,
+     * leaf-to-root soft deletion, and merge logging.
      *
      * @param request The merge request with surviving record and records to merge
      * @param contextUser The acting user
@@ -3584,17 +3700,21 @@ export abstract class DatabaseProviderBase extends ProviderBase {
         if (!e || !e.AllowRecordMerge)
             throw new Error(`Entity ${request.EntityName} does not allow record merging, check the AllowRecordMerge property in the entity metadata`);
 
-        // IS-A records: the dependency pass below re-points only the foreign keys that target this
-        // entity, and BaseEntity.Delete follows the shared key into the loser's subtype and parent
-        // rows, whose own references never moved. Refuse rather than half-merge.
-        if (e.ParentID)
-            throw new Error(`Entity ${request.EntityName} is an IS-A subtype; merging subtype records is not supported yet`);
-        if (e.ChildEntities.length > 0) {
-            for (const key of [request.SurvivingRecordCompositeKey, ...request.RecordsToMerge]) {
-                const child = await this.FindISAChildEntity(e, key.Values(), contextUser);
-                if (child)
-                    throw new Error(`Record ${key.ToString()} of ${request.EntityName} has a ${child.ChildEntityName} subtype row; merging records another entity extends is not supported yet`);
+        const isISAHierarchy = Boolean(e.ParentID || e.ChildEntities.length > 0);
+        const rootEntity = isISAHierarchy ? this.resolveISARootEntity(e) : e;
+
+        // Discover active IS-A subtypes for survivor and each loser before opening the transaction
+        // or creating the merge log, so validation refusals leave no trace.
+        const survivorSubtypes: EntityInfo[] = isISAHierarchy
+            ? await this.discoverActiveISASubtypes(rootEntity, request.SurvivingRecordCompositeKey.Values(), contextUser)
+            : [];
+        const loserSubtypesMap = new Map<string, EntityInfo[]>();
+        if (isISAHierarchy) {
+            for (const loserKey of request.RecordsToMerge) {
+                const subtypes = await this.discoverActiveISASubtypes(rootEntity, loserKey.Values(), contextUser);
+                loserSubtypesMap.set(loserKey.Values(), subtypes);
             }
+            this.validateISAMerge(rootEntity, request, survivorSubtypes, loserSubtypesMap);
         }
 
         // The field map is client input applied to the surviving record: a caller with any field
@@ -3603,6 +3723,32 @@ export abstract class DatabaseProviderBase extends ProviderBase {
         if (request.FieldMap?.length) {
             const values = Object.fromEntries(request.FieldMap.map(f => [f.FieldName, f.Value]));
             AssertClientInputWritableForUser(e, values, contextUser);
+        }
+        if (request.SubtypeFieldMaps?.length) {
+            for (const subMap of request.SubtypeFieldMaps) {
+                const subEntity = this.EntityByName(subMap.EntityName);
+                if (!subEntity) {
+                    throw new Error(`Subtype entity ${subMap.EntityName} in SubtypeFieldMaps not found in metadata`);
+                }
+                const subRoot = this.resolveISARootEntity(subEntity);
+                if (!UUIDsEqual(subRoot.ID, rootEntity.ID) || UUIDsEqual(subEntity.ID, rootEntity.ID)) {
+                    throw new Error(`Entity ${subMap.EntityName} in SubtypeFieldMaps is not an IS-A subtype of ${rootEntity.Name}`);
+                }
+                if (subMap.FieldMap?.length) {
+                    const values = Object.fromEntries(subMap.FieldMap.map(f => [f.FieldName, f.Value]));
+                    AssertClientInputWritableForUser(subEntity, values, contextUser);
+                }
+            }
+        }
+
+        // Index optional per-subtype field overrides by lowercased entity name.
+        const subtypeFieldMapLookup = new Map<string, { FieldName: string; Value: unknown }[]>();
+        if (request.SubtypeFieldMaps?.length) {
+            for (const subMap of request.SubtypeFieldMaps) {
+                if (subMap.FieldMap?.length) {
+                    subtypeFieldMapLookup.set(subMap.EntityName.toLowerCase(), subMap.FieldMap);
+                }
+            }
         }
 
         const result: RecordMergeResult = {
@@ -3620,7 +3766,10 @@ export abstract class DatabaseProviderBase extends ProviderBase {
             // Step 2 - update the surviving record if field map provided
             if (request.FieldMap && request.FieldMap.length > 0) {
                 const survivor: BaseEntity = await this.GetEntityObject(request.EntityName, contextUser);
-                await survivor.InnerLoad(request.SurvivingRecordCompositeKey);
+                if (!(await survivor.InnerLoad(request.SurvivingRecordCompositeKey))) {
+                    result.OverallStatus = `Error loading surviving record ${request.SurvivingRecordCompositeKey.ToString()} for entity ${request.EntityName}.`;
+                    throw new Error(result.OverallStatus);
+                }
                 for (const fieldMap of request.FieldMap) {
                     survivor.Set(fieldMap.FieldName, fieldMap.Value);
                 }
@@ -3630,7 +3779,27 @@ export abstract class DatabaseProviderBase extends ProviderBase {
                 }
             }
 
-            // Step 3 - update dependencies and delete each merged record
+            // Apply any SubtypeFieldMaps targeting subtypes already present on the survivor
+            const survivorSubtypeNames = new Set(survivorSubtypes.map(s => s.Name.toLowerCase()));
+            for (const sub of survivorSubtypes) {
+                const overrides = subtypeFieldMapLookup.get(sub.Name.toLowerCase());
+                if (overrides?.length) {
+                    const survivorSub: BaseEntity = await this.GetEntityObject(sub.Name, contextUser);
+                    if (!(await survivorSub.InnerLoad(request.SurvivingRecordCompositeKey))) {
+                        result.OverallStatus = `Error loading survivor subtype record (${sub.Name}) ${request.SurvivingRecordCompositeKey.ToString()}.`;
+                        throw new Error(result.OverallStatus);
+                    }
+                    for (const fm of overrides) {
+                        survivorSub.Set(fm.FieldName, fm.Value);
+                    }
+                    if (!(await survivorSub.Save())) {
+                        result.OverallStatus = `Error saving survivor subtype record (${sub.Name}) with values from SubtypeFieldMaps.`;
+                        throw new Error(result.OverallStatus);
+                    }
+                }
+            }
+
+            // Step 3 - reconcile IS-A subtypes, re-point dependencies, and soft-delete each merged record
             for (const pksToDelete of request.RecordsToMerge) {
                 const newRecStatus: RecordMergeDetailResult = {
                     CompositeKey: pksToDelete,
@@ -3639,24 +3808,74 @@ export abstract class DatabaseProviderBase extends ProviderBase {
                     Message: null,
                 };
                 result.RecordStatus.push(newRecStatus);
-                const dependencies = await this.GetRecordDependencies(request.EntityName, pksToDelete);
-                for (const dependency of dependencies) {
-                    const relatedEntity: BaseEntity = await this.GetEntityObject(dependency.RelatedEntityName, contextUser);
-                    await relatedEntity.InnerLoad(dependency.PrimaryKey);
-                    relatedEntity.Set(dependency.FieldName, this.ResolveMergeLinkValue(dependency, request.SurvivingRecordCompositeKey));
-                    if (!(await relatedEntity.Save())) {
-                        newRecStatus.Success = false;
-                        newRecStatus.Message = `Error updating dependency record ${dependency.PrimaryKey.ToString()} for entity ${dependency.RelatedEntityName} to point to surviving record ${request.SurvivingRecordCompositeKey.ToString()}`;
-                        throw new Error(newRecStatus.Message);
+
+                const loserSubtypes = loserSubtypesMap.get(pksToDelete.Values()) ?? [];
+
+                // Step 3a - IS-A subtypes (top-down BFS order so parents exist before grandchildren)
+                for (const subEntity of loserSubtypes) {
+                    const subKey = subEntity.Name.toLowerCase();
+                    if (!survivorSubtypeNames.has(subKey)) {
+                        // Subtype transfer: loser has this subtype, survivor does not.
+                        await this.transferISASubtype(
+                            subEntity,
+                            pksToDelete,
+                            request.SurvivingRecordCompositeKey,
+                            subtypeFieldMapLookup.get(subKey),
+                            newRecStatus,
+                            contextUser,
+                        );
+                        survivorSubtypeNames.add(subKey);
                     }
+                    // Re-point all non-IS-A dependencies targeting this subtype
+                    await this.repointNonISADependencies(
+                        subEntity,
+                        pksToDelete,
+                        request.SurvivingRecordCompositeKey,
+                        newRecStatus,
+                        contextUser,
+                    );
                 }
-                const recordToDelete: BaseEntity = await this.GetEntityObject(request.EntityName, contextUser);
-                await recordToDelete.InnerLoad(pksToDelete);
-                if (!(await recordToDelete.Delete())) {
-                    newRecStatus.Message = `Error deleting record ${pksToDelete.ToString()} for entity ${request.EntityName}`;
-                    throw new Error(newRecStatus.Message);
-                } else {
+
+                // Step 3b - Re-point all non-IS-A dependencies targeting the root entity
+                await this.repointNonISADependencies(
+                    rootEntity,
+                    pksToDelete,
+                    request.SurvivingRecordCompositeKey,
+                    newRecStatus,
+                    contextUser,
+                );
+
+                // Step 3c - Delete the loser (leaf-to-root for IS-A so BaseEntity.Delete cascades cleanly)
+                const loserLeaves = this.findISALeafEntities(loserSubtypes);
+                if (loserLeaves.length > 0) {
+                    for (const leafEntity of loserLeaves) {
+                        const leafToDelete: BaseEntity = await this.GetEntityObject(leafEntity.Name, contextUser);
+                        await leafToDelete.InnerLoad(pksToDelete);
+                        if (!(await leafToDelete.Delete())) {
+                            newRecStatus.Message = `Error deleting IS-A subtype record ${pksToDelete.ToString()} for entity ${leafEntity.Name}`;
+                            throw new Error(newRecStatus.Message);
+                        }
+                    }
+                    // Guard against overlapping-subtype cascades that preserve the parent row when
+                    // soft-deleted sibling rows are still counted (e.g. includeDeleted sibling checks):
+                    // if the loser's root row is still live, delete it explicitly.
+                    const loserRootCheck: BaseEntity = await this.GetEntityObject(rootEntity.Name, contextUser);
+                    if (await loserRootCheck.InnerLoad(pksToDelete)) {
+                        if (!(await loserRootCheck.Delete())) {
+                            newRecStatus.Message = `Error deleting remaining IS-A root record ${pksToDelete.ToString()} for entity ${rootEntity.Name}`;
+                            throw new Error(newRecStatus.Message);
+                        }
+                    }
                     newRecStatus.Success = true;
+                } else {
+                    const recordToDelete: BaseEntity = await this.GetEntityObject(rootEntity.Name, contextUser);
+                    await recordToDelete.InnerLoad(pksToDelete);
+                    if (!(await recordToDelete.Delete())) {
+                        newRecStatus.Message = `Error deleting record ${pksToDelete.ToString()} for entity ${rootEntity.Name}`;
+                        throw new Error(newRecStatus.Message);
+                    } else {
+                        newRecStatus.Success = true;
+                    }
                 }
             }
 
@@ -3673,6 +3892,219 @@ export abstract class DatabaseProviderBase extends ProviderBase {
             await this.RollbackTransaction();
             await this.CompleteMergeLogging(mergeRecordLog, result, contextUser);
             throw err;
+        }
+    }
+
+    /**
+     * Walks up the IS-A parent chain to find the root entity (`ParentID == null`).
+     */
+    protected resolveISARootEntity(entity: EntityInfo): EntityInfo {
+        let current = entity;
+        const visited = new Set<string>([current.ID]);
+        while (current.ParentEntityInfo && !visited.has(current.ParentEntityInfo.ID)) {
+            current = current.ParentEntityInfo;
+            visited.add(current.ID);
+        }
+        return current;
+    }
+
+    /**
+     * Discovers all active IS-A subtype entities that have a row for `recordPKValue`,
+     * returned in top-down BFS order (direct children of `rootEntity` first, then grandchildren).
+     */
+    protected async discoverActiveISASubtypes(
+        rootEntity: EntityInfo,
+        recordPKValue: string,
+        contextUser?: UserInfo,
+    ): Promise<EntityInfo[]> {
+        const discovered: EntityInfo[] = [];
+        const visited = new Set<string>([rootEntity.ID]);
+        const queue: EntityInfo[] = [rootEntity];
+
+        while (queue.length > 0) {
+            const parent = queue.shift()!;
+            if (parent.ChildEntities.length === 0) continue;
+
+            const found = await this.FindISAChildEntities(parent, recordPKValue, contextUser);
+            for (const entry of found) {
+                const childInfo = this.EntityByName(entry.ChildEntityName);
+                if (childInfo && !visited.has(childInfo.ID)) {
+                    visited.add(childInfo.ID);
+                    discovered.push(childInfo);
+                    queue.push(childInfo);
+                }
+            }
+        }
+        return discovered;
+    }
+
+    /**
+     * Given a list of active IS-A subtypes on a record, returns the leaf subtypes
+     * (those that have no active child subtype in the same list).
+     */
+    protected findISALeafEntities(activeSubtypes: EntityInfo[]): EntityInfo[] {
+        if (activeSubtypes.length === 0) return [];
+        const parentIDsPresent = new Set<string>();
+        for (const sub of activeSubtypes) {
+            if (sub.ParentID) parentIDsPresent.add(sub.ParentID);
+        }
+        return activeSubtypes.filter(sub => !parentIDsPresent.has(sub.ID));
+    }
+
+    /**
+     * Validates that an IS-A merge is permitted across the root and all discovered subtypes:
+     * - Every touched entity must have `AllowRecordMerge = true` and `DeleteType = 'Soft'`.
+     * - For any disjoint parent (`AllowMultipleSubtypes = false`), a loser cannot introduce a
+     *   different direct child subtype than one already present on the survivor (or an earlier loser).
+     */
+    protected validateISAMerge(
+        rootEntity: EntityInfo,
+        request: RecordMergeRequest,
+        survivorSubtypes: EntityInfo[],
+        loserSubtypesMap: Map<string, EntityInfo[]>,
+    ): void {
+        const allTouched = new Map<string, EntityInfo>([[rootEntity.ID, rootEntity]]);
+        for (const s of survivorSubtypes) allTouched.set(s.ID, s);
+        for (const list of loserSubtypesMap.values()) {
+            for (const s of list) allTouched.set(s.ID, s);
+        }
+
+        // Only require DeleteType = 'Soft' when subtype rows are actually involved in this merge;
+        // a hard-delete IS-A parent merging bare records with no subtype rows keeps pre-existing behavior.
+        const hasAnySubtypes = allTouched.size > 1;
+
+        for (const entity of allTouched.values()) {
+            if (!entity.AllowRecordMerge) {
+                throw new Error(
+                    `Entity ${entity.Name} in the IS-A hierarchy of ${rootEntity.Name} does not allow record merging, check the AllowRecordMerge property in the entity metadata`,
+                );
+            }
+            if (hasAnySubtypes && entity.DeleteType !== 'Soft') {
+                throw new Error(
+                    `Entity ${entity.Name} in the IS-A hierarchy of ${rootEntity.Name} must use DeleteType = 'Soft' to participate in IS-A record merging`,
+                );
+            }
+        }
+
+        // Enforce disjoint subtype compatibility for parents with AllowMultipleSubtypes = false.
+        // Map: parentEntityID -> direct child EntityInfo held by survivor (accumulated across losers).
+        const survivorChildByParent = new Map<string, EntityInfo>();
+        for (const sub of survivorSubtypes) {
+            if (sub.ParentID) survivorChildByParent.set(sub.ParentID, sub);
+        }
+
+        for (const loserKey of request.RecordsToMerge) {
+            const loserSubs = loserSubtypesMap.get(loserKey.Values()) ?? [];
+            for (const loserSub of loserSubs) {
+                const parent = loserSub.ParentEntityInfo;
+                if (!parent || parent.AllowMultipleSubtypes) continue;
+
+                const existing = survivorChildByParent.get(parent.ID);
+                if (existing && !UUIDsEqual(existing.ID, loserSub.ID)) {
+                    throw new Error(
+                        `Cannot merge record ${loserKey.ToString()} (subtype ${loserSub.Name}) into ${request.SurvivingRecordCompositeKey.ToString()} (subtype ${existing.Name}): parent entity ${parent.Name} does not allow multiple subtypes (AllowMultipleSubtypes = false)`,
+                    );
+                }
+                if (!existing) {
+                    survivorChildByParent.set(parent.ID, loserSub);
+                }
+            }
+        }
+    }
+
+    /**
+     * Transfers an IS-A subtype row from a loser record onto the surviving parent record by
+     * promoting the survivor via `AttachToParent` and copying the loser's writable own-table fields.
+     */
+    protected async transferISASubtype(
+        subtypeEntity: EntityInfo,
+        loserKey: CompositeKey,
+        survivorKey: CompositeKey,
+        fieldOverrides: { FieldName: string; Value: unknown }[] | undefined,
+        recStatus: RecordMergeDetailResult,
+        contextUser?: UserInfo,
+    ): Promise<void> {
+        const loserSub: BaseEntity = await this.GetEntityObject(subtypeEntity.Name, contextUser);
+        if (!(await loserSub.InnerLoad(loserKey))) {
+            recStatus.Message = `Error loading loser IS-A subtype record ${loserKey.ToString()} for entity ${subtypeEntity.Name}`;
+            throw new Error(recStatus.Message);
+        }
+
+        const promoted: BaseEntity = await this.GetEntityObject(subtypeEntity.Name, contextUser);
+        promoted.NewRecord();
+        if (!(await promoted.AttachToParent(survivorKey))) {
+            recStatus.Message = `Error attaching transferred IS-A subtype ${subtypeEntity.Name} to surviving parent ${survivorKey.ToString()}`;
+            throw new Error(recStatus.Message);
+        }
+
+        // Copy own-table writable fields from loser subtype row
+        for (const field of subtypeEntity.Fields) {
+            if (field.IsVirtual || field.IsPrimaryKey || field.IsSpecialDateField || field.AutoIncrement || field.IsComputed) {
+                continue;
+            }
+            promoted.Set(field.Name, loserSub.Get(field.Name));
+        }
+
+        // Apply any explicit overrides from SubtypeFieldMaps
+        if (fieldOverrides?.length) {
+            for (const fm of fieldOverrides) {
+                promoted.Set(fm.FieldName, fm.Value);
+            }
+        }
+
+        if (!(await promoted.Save())) {
+            recStatus.Message = `Error saving transferred IS-A subtype record (${subtypeEntity.Name}) onto survivor ${survivorKey.ToString()}`;
+            throw new Error(recStatus.Message);
+        }
+    }
+
+    /**
+     * Re-points all non-IS-A dependencies (both hard FK and polymorphic soft links) referencing
+     * `loserKey` on `targetEntity` so they point to `survivorKey`.
+     * Skips IS-A child→parent shared-PK edges (reconciled separately) and self-cycle edges where
+     * the surviving record itself referenced the loser on the same entity.
+     */
+    protected async repointNonISADependencies(
+        targetEntity: EntityInfo,
+        loserKey: CompositeKey,
+        survivorKey: CompositeKey,
+        recStatus: RecordMergeDetailResult,
+        contextUser?: UserInfo,
+    ): Promise<void> {
+        const dependencies = await this.GetRecordDependencies(targetEntity.Name, loserKey);
+        for (const dependency of dependencies) {
+            const depEntity = this.EntityByName(dependency.RelatedEntityName);
+            // Exclude IS-A child→parent shared-PK FK edges; those are handled by subtype reconciliation
+            if (
+                depEntity &&
+                UUIDsEqual(depEntity.ParentID, targetEntity.ID) &&
+                depEntity.PrimaryKeys.some(pk => pk.Name.toLowerCase() === dependency.FieldName.toLowerCase())
+            ) {
+                continue;
+            }
+
+            // Skip self-referencing rows on the loser itself (the loser is about to be deleted)
+            if (depEntity && UUIDsEqual(depEntity.ID, targetEntity.ID) && dependency.PrimaryKey.Equals(loserKey)) {
+                continue;
+            }
+
+            const relatedEntity: BaseEntity = await this.GetEntityObject(dependency.RelatedEntityName, contextUser);
+            await relatedEntity.InnerLoad(dependency.PrimaryKey);
+
+            // Prevent self-cycle when the survivor itself has a self-referencing FK pointing to the loser
+            // (e.g., Organization.ParentID on survivor pointing to loser): clear the FK instead of
+            // pointing survivor to itself.
+            if (depEntity && UUIDsEqual(depEntity.ID, targetEntity.ID) && dependency.PrimaryKey.Equals(survivorKey)) {
+                relatedEntity.Set(dependency.FieldName, null);
+            } else {
+                relatedEntity.Set(dependency.FieldName, this.ResolveMergeLinkValue(dependency, survivorKey));
+            }
+
+            if (!(await relatedEntity.Save())) {
+                recStatus.Success = false;
+                recStatus.Message = `Error updating dependency record ${dependency.PrimaryKey.ToString()} for entity ${dependency.RelatedEntityName} to point to surviving record ${survivorKey.ToString()}`;
+                throw new Error(recStatus.Message);
+            }
         }
     }
 
@@ -3757,6 +4189,15 @@ export interface ExecuteSQLOptions {
   ignoreLogging?: boolean;
   /** Whether this is a data mutation operation (INSERT/UPDATE/DELETE or SP call that results in any data change) */
   isMutation?: boolean;
+  /**
+   * Explicit per-statement override for lightweight `mj.user_id` session stamping when native RLS
+   * enforcement is `'off'`:
+   * - `true`: target entity actively tracks `__mj_CreatedByUserID` / `__mj_UpdatedByUserID`; stamp `mj.user_id`.
+   * - `false`: target entity does NOT track user-audit columns (e.g. non-audited `Save`/`Delete`); skip stamping.
+   * - `undefined`: raw SQL / unspecified caller — stamp automatically when the SQL is a write statement
+   *   (or `isMutation === true` / inside a transaction) and at least one loaded entity tracks user-audit columns.
+   */
+  stampUserAudit?: boolean;
   /** Simple SQL fallback for loggers to emit logging of a simpler SQL statement that doesn't have extra functionality that isn't important for migrations or other logging purposes. */
   simpleSQLFallback?: string;
   /**

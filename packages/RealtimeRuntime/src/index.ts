@@ -161,6 +161,7 @@ export {
     type ChannelPerceptionHost,
     type ChannelPerceptionOptions,
 } from './channels/channel-perception';
+export { CardsChannelStateEngine } from './channels/cards-state-engine';
 
 // Delegation result parsing + narration instruction assembly.
 export {
@@ -205,3 +206,29 @@ export {
     type RecordingShardDrainPass,
     type RecordingShardRelease,
 } from './session/RecordingShardDrain';
+export {
+    BROWSER_FORBIDDEN_NOTETAKER_CLIENT_FIELDS,
+    NotetakerBrowserCaptureSession,
+    type BrowserNotetakerCaptureState,
+    type BrowserNotetakerDisclosureMethod,
+    type IBrowserNotetakerMediaHost,
+    type IBrowserNotetakerTransport,
+} from './session/NotetakerBrowserCaptureSession';
+
+// Listen-only turn coordinator and external notetaker audio tap seam.
+export {
+    DEFAULT_LISTEN_ONLY_DEBOUNCE_QUIET_MS,
+    DEFAULT_LISTEN_ONLY_MIN_TRANSCRIPT_CHARS,
+    DEFAULT_LISTEN_ONLY_TRIGGER_INTERVAL_MS,
+    ListenOnlyTurnCoordinator,
+    type ListenOnlyTurnCoordinatorOptions,
+    type ListenOnlyTurnTriggerReason,
+} from './session/listen-only-turn-coordinator';
+export {
+    CreateSilentFallbackMediaStream,
+    type INotetakerAudioTap,
+    type NotetakerActiveSpeaker,
+    type NotetakerAudioFrameEvent,
+    type NotetakerSpeakerActivityEvent,
+    type NotetakerSpeakerRole,
+} from './session/notetaker-audio-tap';

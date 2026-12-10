@@ -6,7 +6,8 @@
         "resultExpirationMode": "Compact",
         "resultExpirationTurns": 1,
         "compactMode": "First N Chars",
-        "compactLength": 2000
+        "compactLength": 2000,
+        "sideEffectLevel": "read"
       },
       "Description": "Executes a read-only SQL SELECT query for ad-hoc purposes with security validation. Supports {{query:\"CategoryPath/QueryName\"}} composition macros — the composition engine resolves these into CTEs before execution, enabling reuse of saved queries. Ensures SELECT-only operations, prevents dangerous SQL operations, enforces timeouts, and logs all queries for audit trail.",
       "DriverClass": "Run Ad-hoc Query",
@@ -417,8 +418,8 @@
       "ID": "4B92BDED-4AD6-497A-B16E-BAE85BAB7563"
     },
     "sync": {
-      "lastModified": "2026-11-24T20:26:58.742Z",
-      "checksum": "a7e9868cac18a95b1a3a079680a66eb08d094575e26fc7940221a1ae1f316d28"
+      "lastModified": "2026-12-10T03:03:52.082Z",
+      "checksum": "d5f06d530b04091db7deeef7e73f3b944b53a2e9b890ea77c1fd99c4966e591e"
     }
   }
 ]

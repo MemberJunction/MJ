@@ -1,0 +1,23 @@
+[
+  {
+    "fields": {
+      "Name": "Canon Metric Triggers",
+      "Description": "Runs Evaluate Canon Metric Triggers on an hourly schedule (Wave 8 Slice 8.2) to check active MJ: Graph Metric Triggers and record threshold breaches or recoveries. Shipped Disabled until an administrator enables it.",
+      "JobTypeID": "@lookup:MJ: Scheduled Job Types.DriverClass=ActionScheduledJobDriver",
+      "CronExpression": "0 15 * * * *",
+      "Timezone": "UTC",
+      "Status": "Disabled",
+      "Configuration": {
+        "ActionID": "@lookup:MJ: Actions.Name=Evaluate Canon Metric Triggers",
+        "Params": []
+      }
+    },
+    "primaryKey": {
+      "ID": "F8200002-8B22-4F2B-9C02-000000000020"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:04:44.587Z",
+      "checksum": "6f74b32802c6b15c399b66f1d3c30f5056e3de88f708a549a8ed17e051cbf65a"
+    }
+  }
+]

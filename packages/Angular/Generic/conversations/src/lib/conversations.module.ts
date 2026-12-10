@@ -53,6 +53,7 @@ import { LoadComposerPlugins } from './composer-plugins/load-composer-plugins';
 // Components
 import { MessageItemComponent } from './components/message/message-item.component';
 import { CitedSourcesBarComponent } from './components/message/cited-sources-bar.component';
+import { AgentApprovalCardComponent } from './components/message/agent-approval-card.component';
 import { AgentHandoffCardComponent } from './components/message/agent-handoff-card.component';
 import { MessageListComponent } from './components/message/message-list.component';
 import { MessageInputComponent } from './components/message/message-input.component';
@@ -127,8 +128,10 @@ import { RealtimeMediaSurfaceComponent } from './components/realtime/media/realt
 import { LoadRealtimeInteractiveComponentChannel } from './components/realtime/interactive-component/interactive-component-channel';
 import { RealtimeInteractiveComponentSurfaceComponent } from './components/realtime/interactive-component/realtime-interactive-component-surface.component';
 import { LoadRealtimeArtifactWorkspaceChannel } from './components/realtime/artifact-workspace/artifact-workspace-channel';
+import { LoadRealtimeCardsChannel } from './components/realtime/cards/realtime-cards-channel';
 import { RealtimeArtifactWorkspaceSurfaceComponent } from './components/realtime/artifact-workspace/realtime-artifact-workspace-surface.component';
 import { RealtimeEvidencePlaybackComponent } from './components/realtime/evidence-playback/realtime-evidence-playback.component';
+import { NotetakerStudioComponent } from './notetaker/notetaker-studio.component';
 
 // Directives
 import { SearchShortcutDirective } from './directives/search-shortcut.directive';
@@ -158,6 +161,8 @@ LoadRealtimeMediaChannel();
 LoadRealtimeInteractiveComponentChannel();
 // Artifact Workspace channel plugin — ClientPluginClass 'RealtimeArtifactWorkspaceChannel'.
 LoadRealtimeArtifactWorkspaceChannel();
+// Live Cards channel plugin — ClientPluginClass 'CardsChannel'.
+LoadRealtimeCardsChannel();
 LoadClientContextChannel();
 LoadIdentityVerificationChannel();
 // The Camera and Screen Share channel plugins (ClientPluginClass 'RealtimeCameraChannel' / 'RealtimeScreenShareChannel').
@@ -293,6 +298,8 @@ const COMPONENTS = [
     RealtimeInteractiveComponentSurfaceComponent,
     RealtimeArtifactWorkspaceSurfaceComponent,
     RealtimeEvidencePlaybackComponent,
+    NotetakerStudioComponent,
+    AgentApprovalCardComponent,
     AgentHandoffCardComponent,
     CitedSourcesBarComponent
   ],
@@ -319,6 +326,8 @@ const COMPONENTS = [
     RemoteBrowserSurfaceComponent,
     RealtimeMediaSurfaceComponent,
     RealtimeEvidencePlaybackComponent,
+    NotetakerStudioComponent,
+    AgentApprovalCardComponent,
     AgentHandoffCardComponent,
     CitedSourcesBarComponent
   ]

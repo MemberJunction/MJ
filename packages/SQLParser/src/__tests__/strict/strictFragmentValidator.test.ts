@@ -1,8 +1,14 @@
 import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { PostgreSQLDialect, SQLServerDialect, type SQLParserDialect } from '@memberjunction/sql-dialect';
 import { SQLParser } from '../../sql-parser.js';
+import { IsKeyword, LexSQL, SignificantTokens } from '../../sqlLexer.js';
 import { StrictFragmentValidator } from '../../strict/strictFragmentValidator.js';
 import type { StrictRelation } from '../../strict/strictTypes.js';
+
+const SHIPPED_SQL_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../../metadata/queries/SQL');
 
 const ss = new SQLServerDialect();
 const pg = new PostgreSQLDialect();
@@ -236,6 +242,115 @@ describe('StrictFragmentValidator.ValidateReadOnlyStatement', () => {
         expect(result.Reads?.Relations.map(describeRelation).sort()).toEqual(['public|orders||table', 'public|users||table']);
     });
 
+    it.each([
+        ['on SQL Server', ss, 'dbo.vwUsers', 'dbo.vwOrders', ['dbo|vwOrders||table', 'dbo|vwUsers||table']],
+        ['on PostgreSQL', pg, 'public.users', 'public.orders', ['public|orders||table', 'public|users||table']],
+    ])('accepts GROUPING SETS with an empty set %s and reads a subquery in a set', (_case, dialect, users, orders, expected) => {
+        const sql = `SELECT Region, Stage, COUNT(*) AS n FROM ${users} GROUP BY GROUPING SETS ((Region, Stage), (Region, (SELECT MAX(ID) FROM ${orders})), ())`;
+        const result = StrictFragmentValidator.ValidateReadOnlyStatement(sql, dialect, { CollectReads: true });
+        expect(result).toMatchObject({ IsValid: true, StatementKind: 'select', ParsedSQL: sql });
+        expect(result.Reads?.Relations.map(describeRelation).sort()).toEqual(expected);
+        expect(result.Reads?.SelectCount).toBe(2);
+    });
+
+    it('accepts GROUPING SETS in the outer query of a CTE on SQL Server', () => {
+        const sql = 'WITH c AS (SELECT Region, Stage FROM dbo.vwUsers) SELECT Region, COUNT(*) AS n FROM c GROUP BY GROUPING SETS ((Region, Stage), (Region), ())';
+        const result = StrictFragmentValidator.ValidateReadOnlyStatement(sql, ss, { CollectReads: true });
+        expect(result).toMatchObject({ IsValid: true, ParsedSQL: sql });
+        expect(result.Reads?.Relations.filter(r => !r.IsCTEReference).map(describeRelation)).toEqual(['dbo|vwUsers||table']);
+    });
+
+    it.each([
+        ['a MATERIALIZED CTE', 'WITH x AS MATERIALIZED (SELECT id FROM public.users) SELECT id, (SELECT MAX(id) FROM public.orders) AS m FROM x'],
+        ['a NOT MATERIALIZED CTE', 'WITH x AS NOT MATERIALIZED (SELECT id FROM public.users) SELECT id FROM x WHERE id IN (SELECT user_id FROM public.orders)'],
+        ['FILTER … OVER', 'SELECT id, COUNT(*) FILTER (WHERE id IN (SELECT user_id FROM public.orders)) OVER (PARTITION BY region) AS n FROM public.users'],
+        ['an expression in PARTITION BY', 'SELECT id, ROW_NUMBER() OVER (PARTITION BY CASE WHEN id > (SELECT MAX(id) FROM public.orders) THEN 1 ELSE 0 END ORDER BY id) AS r FROM public.users'],
+        ['an expression in a WINDOW clause PARTITION BY', 'SELECT id, ROW_NUMBER() OVER w AS r FROM public.users WINDOW w AS (PARTITION BY id > (SELECT MAX(id) FROM public.orders) ORDER BY id)'],
+        ['FILTER … OVER a named window refined in OVER (…)', 'SELECT id, COUNT(*) FILTER (WHERE id IN (SELECT user_id FROM public.orders)) OVER w AS n, ROW_NUMBER() OVER (w ORDER BY id) AS r FROM public.users WINDOW w AS (PARTITION BY id % 2)'],
+        ['FILTER, PARTITION BY an expression and a RANGE frame together', 'SELECT id, SUM(id) FILTER (WHERE id > 0) OVER (PARTITION BY id % 2 ORDER BY id RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS s, (SELECT MAX(id) FROM public.orders) AS m FROM public.users'],
+    ])('accepts %s on PostgreSQL and reads every relation', (_case, sql) => {
+        const result = StrictFragmentValidator.ValidateReadOnlyStatement(sql, pg, { CollectReads: true });
+        expect(result).toMatchObject({ IsValid: true, ParsedSQL: sql });
+        const tables = result.Reads?.Relations.filter(r => !r.IsCTEReference).map(describeRelation).sort();
+        expect(tables).toEqual(['public|orders||table', 'public|users||table']);
+    });
+
+    it('still refuses a write inside a MATERIALIZED CTE on PostgreSQL', () => {
+        const result = StrictFragmentValidator.ValidateReadOnlyStatement('WITH x AS MATERIALIZED (DELETE FROM public.users RETURNING id) SELECT id FROM x', pg);
+        expect(result.IsValid).toBe(false);
+    });
+
+    it('accepts a multi-column FOR JSON PATH scalar subquery on SQL Server, preserving SelectCount and inner reads', () => {
+        const sql = 'SELECT u.ID, (SELECT ar.ID, ar.Status FROM dbo.vwAIAgentRuns ar WHERE ar.UserID = u.ID ORDER BY ar.ID DESC FOR JSON PATH) AS RunsJSON FROM dbo.vwUsers u';
+        const result = StrictFragmentValidator.ValidateReadOnlyStatement(sql, ss, { CollectReads: true });
+        expect(result).toMatchObject({ IsValid: true, ParsedSQL: sql });
+        expect(result.Reads?.SelectCount).toBe(2);
+        expect(result.Reads?.Relations.map(describeRelation).sort()).toEqual(['dbo|vwAIAgentRuns||table', 'dbo|vwUsers||table']);
+    });
+
+    it('still refuses a SELECT INTO inside a FOR JSON PATH scalar subquery on SQL Server', () => {
+        const sql = 'SELECT (SELECT a, b INTO #tmp FROM dbo.vwUsers FOR JSON PATH) AS J FROM dbo.vwAccounts';
+        const result = StrictFragmentValidator.ValidateReadOnlyStatement(sql, ss, { CollectReads: true });
+        expect(result.IsValid).toBe(false);
+    });
+
+    it('accepts PostgreSQL aggregate ORDER BY (including subqueries), bare at aliases, and AT TIME ZONE literals', () => {
+        const sql =
+            'SELECT at."ID", json_agg(at."Name" ORDER BY (SELECT MAX(o."ID") FROM public.orders o) DESC NULLS LAST)::text ' +
+            'FROM public.artifact_types at WHERE at."CreatedAt" >= CAST(\'2026-01-01\' AS TIMESTAMPTZ) AT TIME ZONE \'UTC\'';
+        const result = StrictFragmentValidator.ValidateReadOnlyStatement(sql, pg, { CollectReads: true });
+        expect(result).toMatchObject({ IsValid: true, ParsedSQL: sql });
+        expect(result.Reads?.SelectCount).toBe(2);
+        expect(result.Reads?.Relations.map(describeRelation).sort()).toEqual(['public|artifact_types||table', 'public|orders||table']);
+    });
+
+    it('accepts no-whitespace FOR JSON and PostgreSQL AT / AT TIME ZONE forms without gluing tokens', () => {
+        const tsSql = 'SELECT(SELECT a,b FROM dbo.vwAIAgentRuns FOR JSON PATH)x FROM dbo.vwUsers';
+        const tsRes = StrictFragmentValidator.ValidateReadOnlyStatement(tsSql, ss, { CollectReads: true });
+        expect(tsRes).toMatchObject({ IsValid: true, ParsedSQL: tsSql });
+        expect(tsRes.Reads?.Relations.map(describeRelation).sort()).toEqual(['dbo|vwAIAgentRuns||table', 'dbo|vwUsers||table']);
+
+        const pgSql = 'SELECT "ID"at,at."Name" FROM public.artifact_types at WHERE at."CreatedAt">=CAST(\'2026-01-01\' AS TIMESTAMPTZ)AT TIME ZONE\'UTC\'';
+        const pgRes = StrictFragmentValidator.ValidateReadOnlyStatement(pgSql, pg, { CollectReads: true });
+        expect(pgRes).toMatchObject({ IsValid: true, ParsedSQL: pgSql });
+        expect(pgRes.Reads?.Relations.map(describeRelation).sort()).toEqual(['public|artifact_types||table']);
+    });
+
+    it.each([
+        ['unterminated AT TIME ZONE string on PostgreSQL', "SELECT 1 AT TIME ZONE 'UTC FROM public.secret", pg],
+        ['unterminated AT TIME ZONE string after FROM on PostgreSQL', "SELECT a FROM public.ok WHERE a = x AT TIME ZONE 'UTC UNION SELECT s FROM public.secret", pg],
+        ['unterminated ESCAPE string on SQL Server', "SELECT a FROM dbo.ok WHERE a LIKE '%' ESCAPE ' UNION SELECT s FROM dbo.secret", ss],
+        ['unterminated block comment with FOR JSON on SQL Server', 'SELECT (SELECT a, b FROM dbo.ok FOR JSON PATH) /* FROM dbo.secret', ss],
+    ])('refuses %s instead of dropping trailing SQL (F1)', (_case, sql, dialect) => {
+        const result = StrictFragmentValidator.ValidateReadOnlyStatement(sql, dialect, { CollectReads: true });
+        expect(result).toMatchObject({ IsValid: false, Parsed: false, Refusal: 'Unparseable', Reads: null });
+    });
+
+    it.each([
+        ['get-conversation-complete.sql', 'get-conversation-complete.pg.sql'],
+        ['get-conversation-artifacts-for-agent.sql', 'get-conversation-artifacts-for-agent.pg.sql'],
+        ['get-conversations-for-memory-manager.sql', 'get-conversations-for-memory-manager.pg.sql'],
+        ['get-artifact-versions-by-id.sql', 'get-artifact-versions-by-id.pg.sql'],
+    ])('validates shipped query pair (%s / %s) with identical non-CTE tables and exact SelectCount', (tsFile, pgFile) => {
+        const render = (file: string): string =>
+            readFileSync(resolve(SHIPPED_SQL_DIR, file), 'utf8')
+                .replace(/\{%[\s\S]*?%\}/g, '')
+                .replace(/\{\{[^}]+\}\}/g, "'00000000-0000-0000-0000-000000000000'");
+        const tsSql = render(tsFile);
+        const pgSql = render(pgFile);
+        const tsRes = StrictFragmentValidator.ValidateReadOnlyStatement(tsSql, ss, { CollectReads: true });
+        const pgRes = StrictFragmentValidator.ValidateReadOnlyStatement(pgSql, pg, { CollectReads: true });
+        expect(tsRes.IsValid).toBe(true);
+        expect(pgRes.IsValid).toBe(true);
+        const countSelects = (s: string, d: SQLParserDialect): number =>
+            SignificantTokens(LexSQL(s, d)).filter((t) => IsKeyword(t, 'SELECT')).length;
+        expect(tsRes.Reads?.SelectCount).toBe(countSelects(tsSql, ss));
+        expect(pgRes.Reads?.SelectCount).toBe(countSelects(pgSql, pg));
+        const tablesOf = (rels: readonly StrictRelation[] | undefined): string[] =>
+            [...new Set((rels ?? []).filter((r) => !r.IsCTEReference).map((r) => `${r.SchemaName}.${r.TableName}`))].sort();
+        expect(tablesOf(pgRes.Reads?.Relations)).toEqual(tablesOf(tsRes.Reads?.Relations));
+    });
+
     it('reports the same facts with and without the fallback parse for text that parses directly', () => {
         const sql = 'SELECT ID FROM dbo.vwUsers WHERE Name IN (SELECT Name FROM dbo.vwPeople)';
         const withFallback = StrictFragmentValidator.ValidateReadOnlyStatement(sql, ss, { CollectReads: true });
@@ -296,5 +411,53 @@ describe('StrictFragmentValidator tree helpers', () => {
         expect(StrictFragmentValidator.ContainsWriteNode(nested.AST)).toBe(true);
         expect(StrictFragmentValidator.ContainsWriteNode(new SQLParser('SELECT [update] FROM t', ss).AST)).toBe(false);
         expect(StrictFragmentValidator.ContainsWriteNode(null)).toBe(false);
+    });
+});
+
+describe('StrictFragmentValidator unterminated tokens', () => {
+    /** Tails that open a token and never close it, by dialect. */
+    const unterminatedTails: ReadonlyArray<[string, SQLParserDialect, string]> = [
+        ['SQL Server string', ss, "'x FROM other"],
+        ['SQL Server N-string', ss, "N'x FROM other"],
+        ['SQL Server quoted identifier', ss, '"x FROM other'],
+        ['SQL Server bracket identifier', ss, '[x FROM other'],
+        ['SQL Server block comment', ss, '/* x FROM other'],
+        ['PostgreSQL string', pg, "'x FROM other"],
+        ['PostgreSQL escape string', pg, "E'x FROM other"],
+        ['PostgreSQL quoted identifier', pg, '"x FROM other'],
+        ['PostgreSQL block comment', pg, '/* x FROM other'],
+        ['PostgreSQL dollar quote', pg, '$$x FROM other'],
+        ['PostgreSQL tagged dollar quote', pg, '$q$x FROM other'],
+    ];
+
+    const refused = { IsValid: false, Parsed: false, Refusal: 'Unparseable' };
+
+    it.each(unterminatedTails)('refuses a whole statement ending in an unterminated %s', (_label, dialect, tail) => {
+        const sql = `SELECT a FROM t WHERE b = ${tail}`;
+        expect(StrictFragmentValidator.ValidateReadOnlyStatement(sql, dialect, { CollectReads: true })).toMatchObject(refused);
+        expect(StrictFragmentValidator.ValidateReadOnlyStatement(sql, dialect, { CollectReads: true, AllowFallbackParse: false })).toMatchObject(refused);
+    });
+
+    it.each(unterminatedTails)('refuses a filter ending in an unterminated %s', (_label, dialect, tail) => {
+        expect(StrictFragmentValidator.ValidateFilter(`b = ${tail}`, dialect, { CollectReads: true })).toMatchObject(refused);
+        expect(StrictFragmentValidator.ValidateFilter(`b = ${tail}`, dialect, { CollectReads: true, Placement: 'AsWritten' })).toMatchObject(refused);
+    });
+
+    it.each(unterminatedTails)('refuses an ORDER BY ending in an unterminated %s', (_label, dialect, tail) => {
+        expect(StrictFragmentValidator.ValidateOrderBy(`b, ${tail}`, dialect, { CollectReads: true })).toMatchObject(refused);
+    });
+
+    it.each([
+        ['SQL Server', ss],
+        ['PostgreSQL', pg],
+    ] as const)('still accepts %s text ending in a line comment', (_label, dialect) => {
+        expect(StrictFragmentValidator.ValidateReadOnlyStatement('SELECT a FROM t -- note', dialect).IsValid).toBe(true);
+        expect(StrictFragmentValidator.ValidateFilter('b = 1 -- note', dialect, { Placement: 'AsWritten' }).IsValid).toBe(true);
+        expect(StrictFragmentValidator.ValidateOrderBy('b -- note', dialect).IsValid).toBe(true);
+    });
+
+    it('still accepts closed tokens of every kind', () => {
+        expect(StrictFragmentValidator.ValidateReadOnlyStatement("SELECT [a b], N'x', 'y' FROM t /* c */", ss).IsValid).toBe(true);
+        expect(StrictFragmentValidator.ValidateReadOnlyStatement(`SELECT "a b", E'x\\'y', $q$z$q$ FROM t /* c */`, pg).IsValid).toBe(true);
     });
 });

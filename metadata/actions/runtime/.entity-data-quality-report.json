@@ -9,6 +9,9 @@
     ],
     "fields": {
       "Name": "Entity Data Quality Report",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Scans a sample of records for a given entity and returns a data quality report: per-field null rates, distinct value counts, and an overall completeness score (0-1) that weights non-nullable fields 2x. Useful for data stewards triaging bad data. Exercises the `md` (entity introspection) and `rv` (RunView) bridge namespaces.",
       "Type": "Runtime",
       "Status": "Active",
@@ -245,8 +248,8 @@
       "ID": "1FA27C4C-34A7-4E1C-8134-6736F3781C8F"
     },
     "sync": {
-      "lastModified": "2026-04-23T13:09:46.864Z",
-      "checksum": "07e6f34b6e9c6d3afeec62c35bd4db08adc145b21abbdcca94dfd84cf76f63f6"
+      "lastModified": "2026-12-10T03:03:53.922Z",
+      "checksum": "22659f3da650656a3681eeb3a033fd5911fd12ab38c2831c764b532a2db8878c"
     }
   }
 ]

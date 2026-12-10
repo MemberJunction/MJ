@@ -19,6 +19,7 @@ export type {
 } from './graphQLDataProvider';
 export * from './graphQLTransactionGroup';
 export { FieldMapper } from './FieldMapper';
+export { DeserializeColumnarRows, COLUMNAR_OMITTED_SENTINEL } from './columnarWireFormat';
 export { SanitizeGraphQLError, ToSafeGraphQLError, SafeGraphQLError } from './sanitizeGraphQLError';
 export { IsGraphQLMutation, FirstGraphQLOperationKind, ExtractGraphQLOperationName } from './graphQLOperationKind';
 export type { GraphQLOperationKind } from './graphQLOperationKind';
@@ -58,6 +59,26 @@ export type {
     ClusterAnalysisInfo,
     ClusterAnalysisMetrics
 } from './graphQLClusterClient';
+export {
+    CheckCanonDocumentSoleSourceWithLogging,
+    GraphQLCanonStewardClient,
+} from './graphQLCanonStewardClient';
+export type {
+    CanonReviewQueueItemWire,
+    CanonReviewQueueGroupMemberRefWire,
+    CanonReviewQueueGroupWire,
+    CanonReviewQueueGroupsClientResult,
+    CanonBatchSettleItemWire,
+    CanonBatchSettleClientResult,
+    CanonFleetAutonomyThresholdsWire,
+    CanonFleetOverruleReasonCountWire,
+    CanonFleetDecisionClassRowWire,
+    CanonFleetGraphSummaryWire,
+    CanonFleetViewPayloadWire,
+    CanonFleetViewClientResult,
+    CanonSoleSourceConceptWarningWire,
+    CanonSoleSourceWarningClientResult
+} from './graphQLCanonStewardClient';
 export { GraphQLLiveKitClient } from './graphQLLiveKitClient';
 export type {
     MintLiveKitClientTokenInput,
@@ -150,7 +171,7 @@ export type {
     SourceObjectSelectionInput
 } from './graphQLIntegrationClient';
 export { GraphQLConversationClient } from './graphQLConversationClient';
-export type { ConversationRunEvent, ConversationTailResult } from './graphQLConversationClient';
+export type { ConversationRunEvent, ConversationTailResult, HomeConversationResult } from './graphQLConversationClient';
 export { GraphQLRealtimeSessionClient, IsKnownRealtimeSessionVerificationErrorCode } from './graphQLRealtimeSessionClient';
 export type {
     RealtimeSessionVerificationState,

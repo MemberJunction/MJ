@@ -196,5 +196,41 @@
       "lastModified": "2026-11-03T23:46:01.029Z",
       "checksum": "77b38f69a91e40d6083f5bdeb81433f330a3134581879a1eb665bd902db1c0d9"
     }
+  },
+  {
+    "fields": {
+      "Name": "Transcripts",
+      "DisplayName": "Transcripts",
+      "Description": "Normalized speaker-diarized transcripts that support explicit ResourcePermission sharing",
+      "Icon": "fa-solid fa-file-lines",
+      "DriverClass": null,
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Transcripts",
+      "CategoryEntityID": null
+    },
+    "primaryKey": {
+      "ID": "75118906-967B-49E3-9C6F-AC41DC675986"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:03:26.163Z",
+      "checksum": "759760753492d97d2c3c1604ccf3279f86d857a2e256a2ef0067664adf77cb1e"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Notetaker Sessions",
+      "DisplayName": "Notetaker Sessions",
+      "Description": "Meeting and conversation notetaker sessions that support explicit ResourcePermission sharing",
+      "Icon": "fa-solid fa-microphone-lines",
+      "DriverClass": null,
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Notetaker Sessions",
+      "CategoryEntityID": null
+    },
+    "primaryKey": {
+      "ID": "349BB2CB-CDF0-4B3C-99A1-D7E0111C4E2A"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:03:26.184Z",
+      "checksum": "df8b9292cb09b037d55b28db5deb5095af1ce30404e396f8fb580dc313cd6dee"
+    }
   }
 ]

@@ -267,6 +267,7 @@ describe('global stylesheet and typography contract (WS4)', () => {
   const stylesScss = readFileSync(fileURLToPath(new URL('../lib/styles.scss', import.meta.url)), 'utf8');
   const typographyScss = readFileSync(fileURLToPath(new URL('../lib/styles/_typography.scss', import.meta.url)), 'utf8');
   const pkgJson = JSON.parse(readFileSync(fileURLToPath(new URL('../../package.json', import.meta.url)), 'utf8')) as {
+    version?: string;
     dependencies?: Record<string, string>;
     scripts?: Record<string, string>;
   };
@@ -283,10 +284,11 @@ describe('global stylesheet and typography contract (WS4)', () => {
   });
 
   it('bundles @memberjunction/ui-primitives-core tokens.css and primitives.css under the @layer cascade', () => {
-    expect(pkgJson.dependencies?.['@memberjunction/ui-primitives-core']).toBe('6.3.0-edge.2');
+    expect(pkgJson.version).toBeTruthy();
+    expect(pkgJson.dependencies?.['@memberjunction/ui-primitives-core']).toBe(pkgJson.version);
     expect(pkgJson.scripts?.['copy-assets']).toContain('node_modules/@memberjunction/ui-primitives-core/styles/tokens.css');
     expect(pkgJson.scripts?.['copy-assets']).toContain('node_modules/@memberjunction/ui-primitives-core/styles/primitives.css');
-    expect(stylesScss).toContain('@layer reset, tokens, primitives, components, utilities;');
+    expect(stylesScss).toContain('@layer reset, foundation, tokens, primitives, components, utilities;');
     expect(stylesScss).toContain("@import './styles/ui-primitives/tokens';");
     expect(stylesScss).toContain("@import './styles/ui-primitives/primitives';");
     const withoutNeutralShadowRgba = stylesScss.replace(/rgba\(\s*(?:0\s*,\s*0\s*,\s*0|255\s*,\s*255\s*,\s*255)\s*,[^)]+\)/g, '');

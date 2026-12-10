@@ -25,6 +25,21 @@
         {
           "fields": {
             "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 3.8 Flash (Speech to Text)",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 40
+          },
+          "primaryKey": {
+            "ID": "CD2DD492-E62B-43E5-A615-4806E68E99D5"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:04:19.706Z",
+            "checksum": "c6c4a9d4bb1ada45e15d8ce7768b475c889cc7cadc95382a32a75ec7f0b0d13a"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
             "ModelID": "@lookup:MJ: AI Models.Name=Whisper Large v3 Turbo",
             "VendorID": "@lookup:MJ: AI Vendors.Name=Groq",
             "Priority": 30

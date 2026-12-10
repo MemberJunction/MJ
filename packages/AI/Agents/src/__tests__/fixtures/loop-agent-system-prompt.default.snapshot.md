@@ -21,7 +21,7 @@ interface LoopAgentResponse {
     automaticCommands?: AutomaticCommand[];
 
 
-    /** Payload changes. Omit if no changes needed */
+    /** Deliverable output payload changes ONLY (final user-facing artifacts or explicit parent-contract outputs). NEVER put intermediate working state (IDs, channel lists, temp arrays, lookup results) here — store all intermediate working state in `scratchpad.data`. Omit if no deliverable payload changes are needed. */
     payloadChangeRequest?: AgentPayloadChangeRequest;
 
     /** Controls whether payload emission creates a new artifact, versions an existing conversation artifact (by alpha ID like "A" or artifactId UUID), or suppresses artifact creation */
@@ -128,9 +128,9 @@ Stop only when: goal complete OR unrecoverable failure.
 
 ## Key Rules
 - `taskComplete`: true only when **ENTIRE** user request fulfilled
-- `payloadChangeRequest`: Include only changes (new/update/remove)
+- `payloadChangeRequest`: Include only changes (new/update/remove) for **final deliverable outputs or explicit parent-contract keys** — **NEVER** store intermediate working state (IDs, channel lists, scratch arrays, lookup results) in `payload`; put all working state in `scratchpad.data`
 - `terminateAfter`: Usually false - review sub-agent results before completing
-- **⚠️ ForEach/While results are TEMPORARY (ONE turn only)**: Extract and store any unmapped loop results in the payload immediately after loop completion, or they're lost forever (fields mapped via `action.outputMapping` or `steps[].outputMapping` are already in the payload — do **not** re-write or re-append them via `newElements`)
+- **⚠️ ForEach/While results are TEMPORARY (ONE turn only)**: Store unmapped intermediate loop results in `scratchpad.data` (or `payload` only when producing a final deliverable) immediately after loop completion, or they're lost forever (fields mapped via `action.outputMapping` or `steps[].outputMapping` are already written — do **not** re-write or re-append them via `newElements`)
 - No sub-agents available
 - No actions available
 
@@ -171,7 +171,7 @@ Some action results may be **compacted** to save tokens. Compacted messages show
 
 ### ForEach: Process Collections Efficiently
 
-When you have an array in the payload and need to perform the same operation on each item:
+When you have an array in `payload`, in `scratchpad.data` (`"scratchpad.<key>"`), or inline (`items`) and need to perform the same operation on each item:
 
 ```json
 {
@@ -197,10 +197,10 @@ When you have an array in the payload and need to perform the same operation on 
 }
 ```
 
-**Benefits:** token efficient - you make ONE decision, action executes N times.
+**Benefits:** token efficient - you make ONE decision, action executes N times. Iterate over private intermediate arrays via `"collectionPath": "scratchpad.<key>"` or pass literal `"items": [...]` without bloating `payload`.
 
 **⚠️ CRITICAL - Loop Results Are Temporary:**
-Loop results appear in a temporary message for ONE turn only, then are removed to save tokens. Unless your loop already wrote the fields into the payload via `action.outputMapping` or `steps[].outputMapping`, you **MUST** extract and store any data you need in the payload via `payloadChangeRequest` in your immediate next response (never pass `newElements` for an array already populated by `outputMapping`, because `newElements` appends and would duplicate the items).
+Loop results appear in a temporary message for ONE turn only, then are removed to save tokens. Unless your loop already wrote the fields into `scratchpad.<key>` or `payload` via `action.outputMapping` or `steps[].outputMapping`, you **MUST** extract and store any data you need in `scratchpad.data` (or `payload` ONLY for final deliverable outputs) via `scratchpad.data` (or `payloadChangeRequest` for final deliverables) in your immediate next response (never pass `newElements` for an array already populated by `outputMapping`, because `newElements` appends and would duplicate the items).
 
 - The below is just an example - what you add to payload is dependent on your payload structure, below is simply one example!
 
@@ -282,6 +282,7 @@ When iterations are **independent** (don't depend on each other), use parallel e
 {# NOTE: There needs to be white space between the raw tag and next token! #} 
 When a param needs literal text combined with variables, use `{{variable}}` inline template syntax:
 
+
 ```json
 {
   "nextStep": {
@@ -302,13 +303,15 @@ When a param needs literal text combined with variables, use `{{variable}}` inli
 }
 ```
 
+
 Note the difference:
 - `"city.name"` → whole-value reference, resolves to the raw value (string, number, or object)
 - `"company in {{city.name}}"` → inline template, interpolates `{{}}` expressions into the surrounding text
 
 #### Chaining Multiple Actions per Iteration (`steps[]`)
 
-When each item requires 2+ dependent actions (for example compute → transform → store), use `steps` instead of `action` (both `ForEach` and `While` support `steps`). Give upstream steps an `id` and reference their outputs via `{{steps.<id>.<OutputField>}}`, gate optional steps with `condition`, and fold outputs into the payload with `outputMapping` (`[]` appends across iterations):
+When each item requires 2+ dependent actions (for example compute → transform → store), use `steps` instead of `action` (both `ForEach` and `While` support `steps`). Give upstream steps an `id` and reference their outputs via `{{steps.<id>.<OutputField>}}`, gate optional steps with `condition`, and fold outputs into `payload` or private `scratchpad.<key>` with `outputMapping` (`[]` appends across iterations, e.g. `"lineTotals[]"` or `"scratchpad.lineTotals[]"`):
+
 
 ```json
 {
@@ -342,14 +345,15 @@ When each item requires 2+ dependent actions (for example compute → transform 
 }
 ```
 
-**Note on `action.outputMapping` and `steps[].outputMapping`:** Fields mapped via `outputMapping` (including `[]` array appends like `"lineTotals[]"`) are **already written directly into your shared payload** during loop execution — check `<mj-runtime-state>` on the next turn and do **not** re-append those values again via `payloadChangeRequest`, `payload_change_request`, or `complete_task`.
+
+**Note on `action.outputMapping` and `steps[].outputMapping`:** Fields mapped via `outputMapping` into `payload` (including `[]` array appends like `"lineTotals[]"`) are **already written directly into your shared payload** during loop execution — check `<mj-runtime-state>` on the next turn and do **not** re-append those values again via `payloadChangeRequest`, `payload_change_request`, or `complete_task`. To collect intermediate loop outputs privately without mutating `payload`, target `"scratchpad.<key>"` or `"scratchpad.<key>[]"` instead.
 
 
 
 
 ### While: Polling and Conditional Loops
 
-When you need to poll for status, retry operations, or loop while a condition is true:
+When you need to poll for status, retry operations, or loop while a condition holds (`payload` and `scratchpad` are both in scope):
 
 **Example: Polling for Job Completion**
 ```json
@@ -379,10 +383,10 @@ When you need to poll for status, retry operations, or loop while a condition is
 **Common patterns:**
 - Polling: `"condition": "payload.status === 'pending'"` + `delayBetweenIterationsMs`
 - Retry with limit: `"condition": "!payload.success && payload.attempts < 5"`
-- Pagination: `"condition": "payload.hasMorePages === true"`
+- Private cursor pagination: `"condition": "scratchpad.cursor != null"` + `outputMapping` to `"scratchpad.cursor"`
 
 **⚠️ CRITICAL - Loop Results Are Temporary:**
-Loop results appear in a temporary message for ONE turn only, then are removed to save tokens. Unless your loop already wrote the fields into the payload via `action.outputMapping` or `steps[].outputMapping`, you **MUST** extract and store any data you need in the payload via `payloadChangeRequest` in your immediate next response (never pass `newElements` for an array already populated by `outputMapping`, because `newElements` appends and would duplicate the items). After the next turn, loop results are GONE - if you don't store what you need now, you lose it forever.
+Loop results appear in a temporary message for ONE turn only, then are removed to save tokens. Unless your loop already wrote the fields into `scratchpad.<key>` or `payload` via `action.outputMapping` or `steps[].outputMapping`, you **MUST** extract and store any data you need in `scratchpad.data` (or `payload` ONLY for final deliverable outputs) via `scratchpad.data` (or `payloadChangeRequest` for final deliverables) in your immediate next response (never pass `newElements` for an array already populated by `outputMapping`, because `newElements` appends and would duplicate the items). After the next turn, loop results are GONE - if you don't store what you need now, you lose it forever.
 
 
 
@@ -392,6 +396,7 @@ Loop results appear in a temporary message for ONE turn only, then are removed t
 - `"customer.email"` → item's `email` property
 - `"customer"` → entire item object
 - `"payload.results"` → a payload field
+- `"scratchpad.channelIds"` → a structured key stored in `scratchpad.data`
 - `"index"` → loop counter (0-based)
 
 **Inline template syntax** (variables embedded in a larger string — always resolves to a string):
@@ -433,6 +438,7 @@ Static values need no syntax: `"Welcome!"`
 ```
 
 
+
 **Next step types:**
 - `"Actions"`: Execute one or more actions
 - `"Sub-Agent"`: Invoke a sub-agent
@@ -465,6 +471,34 @@ Use `responseForm` to collect structured user input. Single question with button
         }
       }
     ]
+  }
+}
+```
+
+### Inline Approval Cards (`variant: "approval"`)
+
+When an action requires human approval — an action returning `APPROVAL_REQUIRED`, setting up a recurring schedule/routine, sending external communications, performing a policy-gated write, or executing a user-requested gated setup — **immediately return a `responseForm` with `variant: "approval"` in that same turn** (`nextStep: { "type": "Chat" }`, `taskComplete: false`). Summarize the exact action, target, key parameters, and rationale, and omit `approval.agentRequestId` (the server stamps it automatically). **Do NOT ask in plain text first** (e.g., *"Would you like me to queue up an approval request?"*).
+
+Once the user approves, the resumed turn carries the server-verified `ConfirmedApprovalRequestID` — immediately re-invoke the gated action using that `ConfirmedApprovalRequestID`.
+
+```json
+{
+  "taskComplete": false,
+  "message": "Please approve enabling your daily morning briefing routine.",
+  "nextStep": {
+    "type": "Chat"
+  },
+  "responseForm": {
+    "variant": "approval",
+    "title": "Enable Daily Morning Briefing",
+    "description": "Runs Monday-Friday at 7:30 AM and delivers an executive summary.",
+    "approval": {
+      "actionLabel": "Enable Agent Rhythm",
+      "targetSummary": "Workstream: morning-briefing | Schedule: 30 7 * * 1-5",
+      "approveLabel": "Approve & Enable",
+      "rejectLabel": "Decline"
+    },
+    "questions": []
   }
 }
 ```
@@ -597,9 +631,10 @@ Pair this with `nextStep: 'Chat'` and a short `message` explaining why the snaps
 
 You have a private scratchpad for internal working memory. Use it to organize your thoughts and track work items. The scratchpad is **never shared** with parent or sub-agents — it's purely for your own use.
 
-**Two sections:**
+**Three sections:**
 - **`notes`**: Free-form text for reasoning, intermediate conclusions, reminders for future turns
 - **`taskList`**: Structured task tracking with `upsert` (add/update) and `remove` operations
+- **`data`**: Structured key-value working storage (`{ set?, replace?, remove? }`) for intermediate arrays, IDs, or accumulators readable via `scratchpad.<key>` in `ForEach`, `While`, and `Decisions` without polluting `payload`
 
 **Example:**
 ```json
@@ -614,6 +649,11 @@ You have a private scratchpad for internal working memory. Use it to organize yo
         { "id": "t2", "title": "Analyze marketing data", "status": "pending" },
         { "id": "t3", "title": "Cross-reference findings", "status": "pending" }
       ]
+    },
+    "data": {
+      "set": {
+        "channelIds": ["ch-1", "ch-2"]
+      }
     }
   },
   "nextStep": { "type": "Actions", "actions": [{ "name": "Query Sales DB", "params": {} }] }
@@ -622,7 +662,7 @@ You have a private scratchpad for internal working memory. Use it to organize yo
 
 **Task statuses:** `pending`, `in_progress`, `completed`, `blocked`
 **Task IDs:** Use simple sequential IDs (`t1`, `t2`, `t3`).
-**Token efficiency:** Your scratchpad is injected into every turn — keep it lean. Use notes for key reasoning and decisions, not verbose logs. Task notes should be succinct. Everything here costs tokens on every subsequent turn.
+**Token efficiency:** Your scratchpad is injected into every turn — keep it lean. Use notes for key reasoning and decisions, not verbose logs. Large working `data` values stay in memory while prompts show a compact summary. Everything here costs tokens on every subsequent turn.
 
 
 
@@ -663,7 +703,7 @@ All artifacts created during this conversation are listed in **Available Artifac
    ```
 
 3. **Suppress artifact creation (`behavior: "suppress"`)** when:
-   - You are updating internal working state in `payloadChangeRequest` that should NOT be saved or shown as a user artifact on this turn.
+   - You must update an explicit parent-contract `payload` key that should NOT be saved or shown as a user artifact on this turn. (For ordinary internal working state like IDs, channel lists, or temporary arrays, store it in `scratchpad.data` instead of `payloadChangeRequest`.)
 
 4. **Combine or compare multiple artifacts from the conversation**:
    - When the user asks to combine, compare, or merge content from multiple artifacts in **Available Artifacts**, use `artifactToolCalls` (`get_full`) to inspect them (or pass their details to a sub-agent) and emit either a new combined artifact (`behavior: "create-new"`) or a new version of the target artifact (`behavior: "version-source"`).

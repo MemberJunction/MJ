@@ -601,4 +601,140 @@ describe('MistralLLM', () => {
             await expect(callNonStreaming(undefined)).rejects.toThrow('boom');
         });
     });
+
+    describe('ContentChunk[] extraction', () => {
+        const buildNonStreamingParams = () => ({
+            model: 'mistral-large-latest',
+            messages: [{ role: 'user', content: 'Return JSON' }],
+        });
+
+        it('extracts text and structured ThinkChunk reasoning without [object Object] in non-streaming responses', async () => {
+            mockComplete.mockResolvedValue({
+                id: 'resp-chunks',
+                object: 'chat.completion',
+                model: 'mistral-large-latest',
+                created: 1,
+                choices: [
+                    {
+                        index: 0,
+                        finishReason: 'stop',
+                        message: {
+                            role: 'assistant',
+                            content: [
+                                {
+                                    type: 'thinking',
+                                    thinking: [
+                                        { type: 'text', text: 'Plan carefully. ' },
+                                        { type: 'reference', referenceIds: [1] },
+                                        { type: 'text', text: 'Emit valid JSON.' },
+                                    ],
+                                },
+                                { type: 'text', text: '{"message":' },
+                                { type: 'image_url', imageUrl: 'https://example.com/ignored.png' },
+                                { type: 'text', text: '"ok"}' },
+                            ],
+                        },
+                    },
+                ],
+                usage: { promptTokens: 12, completionTokens: 8 },
+            });
+
+            const res = await (instance as ReturnType<typeof Object.create>)['nonStreamingChatCompletion'](buildNonStreamingParams()) as {
+                data: { choices: Array<{ message: { content: string; thinking?: string } }> };
+            };
+            expect(res.data.choices[0].message.content).toBe('{"message":"ok"}');
+            expect(res.data.choices[0].message.content).not.toContain('[object Object]');
+            expect(res.data.choices[0].message.thinking).toBe('Plan carefully. Emit valid JSON.');
+        });
+
+        it('extracts inline <think> tags inside TextChunk arrays alongside structured ThinkChunks', async () => {
+            mockComplete.mockResolvedValue({
+                id: 'resp-mixed-think',
+                object: 'chat.completion',
+                model: 'magistral-medium-latest',
+                created: 1,
+                choices: [
+                    {
+                        index: 0,
+                        finishReason: 'stop',
+                        message: {
+                            role: 'assistant',
+                            content: [
+                                { type: 'thinking', thinking: [{ type: 'text', text: 'Structured thought' }] },
+                                { type: 'text', text: '<think>Tag thought</think>Final JSON answer' },
+                            ],
+                        },
+                    },
+                ],
+                usage: { promptTokens: 5, completionTokens: 6 },
+            });
+
+            const res = await (instance as ReturnType<typeof Object.create>)['nonStreamingChatCompletion'](buildNonStreamingParams()) as {
+                data: { choices: Array<{ message: { content: string; thinking?: string } }> };
+            };
+            expect(res.data.choices[0].message.content).toBe('Final JSON answer');
+            expect(res.data.choices[0].message.thinking).toBe('Structured thought\n\nTag thought');
+        });
+
+        it('extracts streaming ContentChunk[] text and ThinkChunk deltas cleanly', () => {
+            (instance as ReturnType<typeof Object.create>)['initializeThinkingStreamState']();
+            const processChunk = (instance as ReturnType<typeof Object.create>)['processStreamingChunk'].bind(instance);
+
+            const c1 = processChunk({
+                data: {
+                    choices: [
+                        {
+                            delta: {
+                                content: [{ type: 'thinking', thinking: [{ type: 'text', text: 'Step 1. ' }] }],
+                            },
+                        },
+                    ],
+                },
+            }) as { content: string };
+            expect(c1.content).toBe('');
+
+            const c2 = processChunk({
+                data: {
+                    choices: [
+                        {
+                            delta: {
+                                content: [
+                                    { type: 'thinking', thinking: [{ type: 'text', text: 'Step 2.' }] },
+                                    { type: 'text', text: '{"status":' },
+                                ],
+                            },
+                        },
+                    ],
+                },
+            }) as { content: string };
+            expect(c2.content).toBe('{"status":');
+
+            const c3 = processChunk({
+                data: {
+                    choices: [
+                        {
+                            delta: {
+                                content: [
+                                    { type: 'text', text: '"done"}' },
+                                    { type: 'reference', referenceIds: [2] },
+                                ],
+                            },
+                            finishReason: 'stop',
+                        },
+                    ],
+                    usage: { promptTokens: 9, completionTokens: 4 },
+                },
+            }) as { content: string; finishReason?: string };
+            expect(c3.content).toBe('"done"}');
+            expect(c3.finishReason).toBe('stop');
+
+            const finalized = (instance as ReturnType<typeof Object.create>)['finalizeStreamingResponse'](
+                `${c1.content}${c2.content}${c3.content}`,
+                null,
+                null,
+            ) as { data: { choices: Array<{ message: { content: string; thinking?: string } }> } };
+            expect(finalized.data.choices[0].message.content).toBe('{"status":"done"}');
+            expect(finalized.data.choices[0].message.thinking).toBe('Step 1. Step 2.');
+        });
+    });
 });

@@ -1,5 +1,5 @@
 import { RegisterClass, CleanAndParseJSON, UUIDsEqual } from "@memberjunction/global";
-import { BaseEntity, EntityInfo, EntitySaveOptions, ExtractAlternateBaseViewFromDisplayState, LogError, IMetadataProvider, Metadata, ValidationErrorInfo, ValidationErrorType, ValidationResult } from "@memberjunction/core";
+import { BaseEntity, CompositeFilterSQLCompiler, EntityInfo, EntitySaveOptions, ExtractAlternateBaseViewFromDisplayState, LogError, IMetadataProvider, Metadata, RequiresRuntimeFilterCompilation, ValidationErrorInfo, ValidationErrorType, ValidationResult, type FilterNode } from "@memberjunction/core";
 import { ComputeUserViewFingerprintAsync, MJUserViewEntityExtended } from '@memberjunction/core-entities'
 import { AIPromptParams } from "@memberjunction/ai-core-plus";
 import { AIEngine } from "@memberjunction/aiengine";
@@ -46,6 +46,10 @@ interface SmartFilterTemplateData extends Record<string, unknown> {
 
 @RegisterClass(BaseEntity, 'MJ: User Views')
 export class MJUserViewEntityServer extends MJUserViewEntityExtended  {
+    public override get EnforceSyncValidateOnTransactionVariable(): boolean {
+        return true;
+    }
+
     /**
      * This property is hard-coded to true in this class because we DO support smart filters in this class. If you want to disable smart filters for a specific view you can override this property in your subclass and set it to false.
      */
@@ -87,6 +91,7 @@ export class MJUserViewEntityServer extends MJUserViewEntityExtended  {
                             SmartFilterWhereClause: stored.SmartFilterWhereClause ?? null,
                             Properties: stored.Properties ?? null,
                             AlternateBaseView: ExtractAlternateBaseViewFromDisplayState(stored.DisplayState) ?? null,
+                            FilterState: stored.FilterState ?? null,
                         }),
                 },
             );
@@ -240,10 +245,57 @@ export class MJUserViewEntityServer extends MJUserViewEntityExtended  {
             const where = MJUserViewEntityServer.neutralizeViewTemplates(this.WhereClause ?? '');
             this.screenStoredClause(result, 'WhereClause', where, 'view WhereClause');
         }
+        if (!this.CustomWhereClause && !this.SmartFilterEnabled && changed('FilterState', 'CustomWhereClause', 'SmartFilterEnabled')) {
+            this.validateStructuredFilterState(result);
+        }
         const orderBy = changed('SortState', 'GridState') ? this.storedOrderBy() : null;
         if (orderBy) {
             // The provider transforms a stored sort for its platform before running it; screen that form.
             this.screenStoredClause(result, 'SortState', orderBy, 'OrderBy', this.ViewEntityInfo);
+        }
+    }
+
+    /**
+     * Validates structured `FilterState` containing related hops, list references, or rolling dates
+     * against entity/field/relationship metadata on save so malformed references are caught early.
+     */
+    private validateStructuredFilterState(result: ValidationResult): void {
+        const raw = this.FilterState?.trim();
+        if (!raw) return;
+        let parsed: FilterNode;
+        try {
+            parsed = JSON.parse(raw) as FilterNode;
+        } catch {
+            // P5: legacy views with non-JSON or malformed FilterState saved without error on BASE;
+            // only validate when FilterState parses to a runtime-compiled structured filter tree.
+            return;
+        }
+        if (!RequiresRuntimeFilterCompilation(parsed)) {
+            return;
+        }
+        const entityInfo = this.ViewEntityInfo;
+        if (!entityInfo) {
+            return;
+        }
+        const metadataProvider = this.ProviderToUse as unknown as Partial<IMetadataProvider> | null | undefined;
+        const entities = metadataProvider?.Entities ?? [];
+        if (entities.length === 0) {
+            return;
+        }
+        try {
+            CompositeFilterSQLCompiler.Compile(parsed, entityInfo, {
+                user: this.ContextCurrentUser ?? this.ActiveUser,
+                entities,
+                allowSourcePrefix: true,
+                // S1: validation-only compile — SQL output is discarded and never executed.
+                // Per-hop CanRead is still enforced via `user` above; full RLS and list existence
+                // validation run fail-closed on every RunView.
+                allowUnsecuredValidationOnly: true,
+                validateListReference: () => undefined,
+            });
+        } catch (e) {
+            const msg = e instanceof Error ? e.message : String(e);
+            result.Errors.push(new ValidationErrorInfo('FilterState', msg, raw, ValidationErrorType.Failure));
         }
     }
 

@@ -1,0 +1,58 @@
+[
+  {
+    "fields": {
+      "Name": "Learning Cycle Proposal Approval",
+      "Description": "Canon or learning-cycle proposal awaiting human approval or rejection. Settled synchronously by the proposal materializer without waking or re-running an agent.",
+      "Icon": "fa-solid fa-gavel"
+    },
+    "primaryKey": {
+      "ID": "D0DBD465-620A-445B-AB3C-EC93C3CA244D"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:04:37.191Z",
+      "checksum": "97381f41dc747c3afa8892cccc8d3e74d4eda16acb4c2db253732e672fc4e8d4"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Canon Source Retraction Review",
+      "Description": "D43 review request raised when an Approved concept in a Canon graph loses its last source document. A person may attach a replacement source or deprecate the concept; settling never wakes or re-runs an agent.",
+      "Icon": "fa-solid fa-file-circle-exclamation"
+    },
+    "primaryKey": {
+      "ID": "2ECB140B-1350-4F25-9E16-FA58F65AB7F9"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:04:37.203Z",
+      "checksum": "ba5158a4c1db021b03acff29c79561c98f41022ab7f645066be3092f88b45e46"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Canon Instance Constraint Conflict",
+      "Description": "D62 owner-first review request raised when a personal agent instance's own instructions contradict an approved Constraint. Addressed to the instance owner first; escalates to a steward only if the owner explicitly disputes the Constraint. Answering never wakes an agent.",
+      "Icon": "fa-solid fa-triangle-exclamation"
+    },
+    "primaryKey": {
+      "ID": "CF1A53B5-F99C-4A8B-BF56-2D9A151ACFB1"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:04:37.216Z",
+      "checksum": "91b214cd4e0a57c9b7e144f5b0baefa09c1b5fb0879be09924ff6d84e2c3d5e2"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Canon Constraint Dispute Review",
+      "Description": "D62 steward escalation request raised only when a personal agent instance owner explicitly disputes an approved Constraint that conflicted with their instance instructions. Settling never wakes an agent.",
+      "Icon": "fa-solid fa-scale-balanced"
+    },
+    "primaryKey": {
+      "ID": "F9BB212C-958E-47CB-809B-FBAF0D75778D"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:04:37.227Z",
+      "checksum": "79e04038fae938bdaf68a6baca5b7eadc998d79920f1c7cefc9f68dfc056c5e1"
+    }
+  }
+]
