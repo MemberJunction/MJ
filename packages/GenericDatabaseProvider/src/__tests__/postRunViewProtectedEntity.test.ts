@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
     ClearAllDataHooks,
     ClearPostRunViewProtectedEntities,
@@ -315,6 +315,43 @@ describe('GenericDatabaseProvider PostRunView-protected Aggregates & Differentia
             expect(batchRes.success).toBe(true);
             expect(batchRes.results[0]?.status).toBe('error');
             expect(batchRes.results[0]?.errorMessage).toMatch(/aggregates are not available/i);
+            expect(provider.SqlCalls).toHaveLength(0);
+        } finally {
+            Metadata.Provider = prevProvider;
+        }
+    });
+
+    it('refuses Aggregates in RunViewsWithCacheCheck before any read leg when only the stored view is given', async () => {
+        RegisterPostRunViewProtectedEntity('MJ: Conversation Details');
+        const regularUser = new UserInfo(null, { ID: '22222222-2222-4222-8222-222222222222', Name: 'User', Email: 'u@example.com' });
+        const ent = new EntityInfo({
+            ID: 'ent-cd-1',
+            Name: 'MJ: Conversation Details',
+            SchemaName: '__mj',
+            BaseTable: 'ConversationDetail',
+            BaseView: 'vwConversationDetails',
+            AllowAllRowsAPI: true,
+            Fields: [
+                { ID: 'f1', EntityID: 'ent-cd-1', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 },
+                { ID: 'f2', EntityID: 'ent-cd-1', Name: 'Content', Type: 'nvarchar', Sequence: 2 },
+            ],
+        });
+        Object.defineProperty(ent, 'GetUserPermisions', {
+            value: () => ({ CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false }),
+        });
+        const provider = new ProtectedProviderHarness([ent]);
+        const internalRun = vi.spyOn(provider, 'InternalRunView');
+        const viewEntity = { ID: 'view-1', EntityID: 'ent-cd-1', Get: (f: string) => (f === 'EntityID' ? 'ent-cd-1' : undefined) };
+        const prevProvider = Metadata.Provider;
+        Metadata.Provider = provider;
+        try {
+            const res = await provider.RunViewsWithCacheCheck(
+                [{ params: { ViewEntity: viewEntity, Aggregates: [{ expression: 'MAX([Content])' }], ResultType: 'simple' } as unknown as RunViewParams }],
+                regularUser,
+            );
+            expect(res.results[0]?.status).toBe('error');
+            expect(res.results[0]?.errorMessage).toMatch(/aggregates are not available/i);
+            expect(internalRun).not.toHaveBeenCalled();
             expect(provider.SqlCalls).toHaveLength(0);
         } finally {
             Metadata.Provider = prevProvider;

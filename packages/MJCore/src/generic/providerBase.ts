@@ -5271,7 +5271,12 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
      * not BaseEntity.Save(), so cache invalidation events never fire).
      */
     protected IsServerCacheAllowedForEntity(params: RunViewParams): boolean {
-        if (!params.EntityName) return true; // View-based queries without entity name — allow caching
+        if (!params.EntityName) {
+            // View-based queries without entity name — allow caching, unless the view's entity
+            // is PostRunView-protected (same rule as the EntityName path below).
+            const viewTarget = this.ResolveRunViewEntitySync(params);
+            return !(viewTarget && IsPostRunViewProtectedEntity(viewTarget.Name));
+        }
         const entity = this.EntityByName(params.EntityName);
         if (!entity) return true; // Entity not found — allow caching (will fail later anyway)
 
