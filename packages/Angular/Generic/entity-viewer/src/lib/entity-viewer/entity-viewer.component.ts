@@ -2054,9 +2054,17 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
   /**
    * Selects a view type by driver class or user-facing label (case-insensitive, e.g., `'Grid'`,
    * `'GridViewType'`, `'Kanban'`, `'Chart'`, `'Pivot'`, `'Cards'`, `'Calendar'`, `'Timeline'`),
-   * optionally merging a configuration patch (such as `groupByField` or `rowField`) before activating.
+   * optionally merging a configuration patch (such as `groupByField`, `categoryField`, or `rowFields`)
+   * before activating.
+   *
+   * Pass `{ persist: false }` for draft previews (e.g. Just Ask) so the viewer switches visually
+   * without firing a premature partial `view.Save()` before the user explicitly saves.
    */
-  public SelectViewTypeByName(nameOrDriverClass: string | null | undefined, configPatch?: Record<string, unknown>): boolean {
+  public SelectViewTypeByName(
+    nameOrDriverClass: string | null | undefined,
+    configPatch?: Record<string, unknown>,
+    options?: { persist?: boolean }
+  ): boolean {
     const normalized = nameOrDriverClass?.trim().toLowerCase();
     if (!normalized) {
       return false;
@@ -2080,13 +2088,37 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
       const existing = this.viewTypeConfigById.get(option.viewTypeId) ?? {};
       this.viewTypeConfigById.set(option.viewTypeId, { ...existing, ...configPatch });
     }
+    const shouldPersist = options?.persist !== false;
     if (option.key !== this.ActiveViewTypeKey) {
-      this.applyViewTypeSelection(option, true);
+      this.applyViewTypeSelection(option, true, shouldPersist);
     } else if (configPatch && Object.keys(configPatch).length > 0) {
       this.pushDynamicRendererInputs();
+      if (shouldPersist && this.AutoSaveView) {
+        void this.persistViewTypeConfig(option.viewTypeId);
+      }
       this.cdr.markForCheck();
     }
     return true;
+  }
+
+  /**
+   * Returns a snapshot of the viewer's live per-view-type configurations (e.g. Kanban `groupByField`,
+   * Chart `categoryField`, Pivot `rowFields`) so explicit Save flows in `ViewWorkspaceComponent`
+   * persist them alongside `ViewTypeID` inside `DisplayStateObject.viewTypeConfigs`.
+   */
+  public GetActiveViewTypeConfigs(): Array<{ viewTypeId: string; config: Record<string, unknown> }> {
+    return this.serializeViewTypeConfigs().map(entry => ({
+      viewTypeId: entry.viewTypeId,
+      config: { ...entry.config },
+    }));
+  }
+
+  /**
+   * Persists the viewer's current default view-type selection and per-type configs to `UserInfoEngine`
+   * (used when saving per-user default view settings without a named `MJ: User Views` record).
+   */
+  public SaveDefaultViewTypeSettings(): void {
+    this.saveDefaultViewSetting();
   }
 
   /**
@@ -2100,15 +2132,15 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
 
   /**
    * Applies a view-type selection. `emit` is true for user-initiated switches (fires the
-   * cancelable {@link BeforeViewTypeChange}, persists when {@link AutoSaveView} is on, then fires
-   * {@link AfterViewTypeChange}) and false for internal reconciliation (no events, no persist).
+   * cancelable {@link BeforeViewTypeChange}, persists when {@link AutoSaveView} and `persist` are on,
+   * then fires {@link AfterViewTypeChange}) and false for internal reconciliation (no events, no persist).
    *
    * Every view type is a dynamic-mounted plug-in: this tears down the previous renderer and mounts
    * the selected descriptor's `RendererComponent`. The container resets its generic load mode (a
    * fresh plug-in that needs the full set will re-request it via `dataRequest({loadAll:true})`) and
    * reloads page-based data when the active type changes.
    */
-  private applyViewTypeSelection(option: ViewModeOption, emit: boolean): void {
+  private applyViewTypeSelection(option: ViewModeOption, emit: boolean, persist: boolean = true): void {
     const previousViewTypeId = this.ActiveViewTypeOption?.viewTypeId ?? null;
 
     if (emit) {
@@ -2159,7 +2191,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     }
 
     if (emit) {
-      if (this.AutoSaveView) {
+      if (this.AutoSaveView && persist) {
         void this.persistActiveViewType(option);
       }
       this.AfterViewTypeChange.emit({

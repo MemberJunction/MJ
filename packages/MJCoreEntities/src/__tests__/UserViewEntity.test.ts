@@ -1745,6 +1745,33 @@ describe('MJUserViewEntityExtended WhereClause regeneration', () => {
         await view.UpdateWhereClause(true);
         expect(view.GenerateCalls).toHaveLength(1);
     });
+
+    it('Save() on a NEW or EXISTING record with a caller-supplied previewed SmartFilterWhereClause preserves it without redundant AI regeneration', async () => {
+        // New record with previewed SQL from Just Ask
+        const newView = makeSmartView({
+            isSaved: false,
+            smartEnabled: true,
+            prompt: 'also filter to Active',
+            existingSmartWhere: "(ExposeAsAction = 1) AND (Status = 'Active')",
+        });
+        expect(await newView.Save()).toBe(true);
+        expect(newView.GenerateCalls).toEqual([]);
+        expect(newView.WhereClause).toBe("(ExposeAsAction = 1) AND (Status = 'Active')");
+
+        // Existing record with both SmartFilterPrompt and SmartFilterWhereClause updated from Just Ask preview
+        const existingView = makeSmartView({
+            isSaved: true,
+            smartEnabled: true,
+            prompt: 'also filter to Active',
+            promptDirty: true,
+            existingSmartWhere: "(ExposeAsAction = 1) AND (Status = 'Active')",
+        });
+        const fields = (existingView as unknown as { Fields: MockDirtyField[] }).Fields;
+        fields.push({ Name: 'SmartFilterWhereClause', Dirty: true });
+        expect(await existingView.Save()).toBe(true);
+        expect(existingView.GenerateCalls).toEqual([]);
+        expect(existingView.WhereClause).toBe("(ExposeAsAction = 1) AND (Status = 'Active')");
+    });
 });
 
 describe('MJUserViewEntityExtended.Validate: Properties', () => {

@@ -86,6 +86,10 @@ export interface ViewSaveEvent {
   SortItems: SortItem[];
   SmartFilterEnabled: boolean;
   SmartFilterPrompt: string;
+  /** Optional precomputed SQL WHERE clause from an active Just Ask preview (screened fail-closed by server). */
+  SmartFilterWhereClause?: string;
+  /** Optional human-readable explanation accompanying SmartFilterWhereClause. */
+  SmartFilterExplanation?: string;
   /** Traditional filter state in MJ's portable filter JSON format */
   FilterState: CompositeFilterDescriptor | null;
   /** Aggregates configuration */
@@ -260,6 +264,19 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
    * Pre-populated alternate base view from the quick save dialog or workspace (used when DefaultSaveAsNew is true)
    */
   @Input() PendingNewViewAlternateBaseView: string | null = null;
+
+  /**
+   * When true, the workspace holds unsaved live filter changes (e.g. from Just Ask preview,
+   * filter pills, or Clear Filters) that must take precedence over stale `ViewEntity` filter fields
+   * when opening View Studio.
+   */
+  @Input() DraftFilterOverrideActive: boolean = false;
+  @Input() DraftSmartFilterEnabled: boolean = false;
+  @Input() DraftSmartFilterPrompt: string = '';
+  @Input() DraftSmartFilterWhereClause: string = '';
+  @Input() DraftSmartFilterExplanation: string = '';
+  @Input() DraftFilterState: CompositeFilterDescriptor | null = null;
+  @Input() DraftCustomWhereCleared: boolean = false;
 
   /**
    * Emitted when user wants to duplicate the current view (F-005)
@@ -619,22 +636,9 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
         pinned: null
       }));
 
-    // Priority 1: Use currentGridState if available (reflects live grid state including resizes)
+    // Priority 1: Use currentGridState columnSettings if available (reflects live grid / Just Ask state)
     if (this.CurrentGridState?.columnSettings && this.CurrentGridState.columnSettings.length > 0) {
       this.applyGridStateToColumns(this.CurrentGridState.columnSettings);
-
-      // Also apply sort from currentGridState (supports multi-sort)
-      if (this.CurrentGridState.sortSettings && this.CurrentGridState.sortSettings.length > 0) {
-        this.SortItems = this.CurrentGridState.sortSettings.map(s => ({
-          field: s.field,
-          direction: s.dir
-        }));
-        // Keep legacy fields in sync for backward compatibility
-        this.SortField = this.CurrentGridState.sortSettings[0].field;
-        this.SortDirection = this.CurrentGridState.sortSettings[0].dir;
-      } else {
-        this.SortItems = [];
-      }
     }
     // Priority 2: If we have a view, apply its column configuration
     else if (this.ViewEntity) {
@@ -665,20 +669,36 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
         // Sort by orderIndex
         this.Columns.sort((a, b) => a.orderIndex - b.orderIndex);
       }
+    }
 
-      // Apply view's sort configuration (supports multi-sort)
+    // Apply sort configuration independently of columnSettings so Just Ask sort-only mutations
+    // are never overwritten by stale ViewEntity.ViewSortInfo.
+    // Priority 1: live CurrentGridState.sortSettings  Priority 2: ViewEntity.ViewSortInfo
+    if (this.CurrentGridState?.sortSettings && this.CurrentGridState.sortSettings.length > 0) {
+      this.SortItems = this.CurrentGridState.sortSettings.map(s => ({
+        field: s.field,
+        direction: s.dir
+      }));
+      this.SortField = this.CurrentGridState.sortSettings[0].field;
+      this.SortDirection = this.CurrentGridState.sortSettings[0].dir;
+    } else if (this.ViewEntity && !(this.CurrentGridState?.sortSettings && this.CurrentGridState.sortSettings.length === 0)) {
       const sortInfo = this.ViewEntity.ViewSortInfo;
       if (sortInfo && sortInfo.length > 0) {
         this.SortItems = sortInfo.map(s => ({
           field: s.field,
           direction: s.direction === 'Desc' ? 'desc' as const : 'asc' as const
         }));
-        // Keep legacy fields in sync for backward compatibility
         this.SortField = sortInfo[0].field;
         this.SortDirection = sortInfo[0].direction === 'Desc' ? 'desc' : 'asc';
       } else {
         this.SortItems = [];
+        this.SortField = null;
+        this.SortDirection = 'asc';
       }
+    } else {
+      this.SortItems = [];
+      this.SortField = null;
+      this.SortDirection = 'asc';
     }
 
     // Initialize filter fields from entity
@@ -719,9 +739,9 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
       // Apply view's traditional filter state
       this.FilterState = this.parseFilterState(this.ViewEntity.FilterState);
 
-      // Set filter mode based on which type of filter is active
-      // Custom SQL WHERE takes precedence when locked, then Smart Filter, then Rule Builder
-      if (this.CustomWhereClause) {
+      if (this.DraftFilterOverrideActive) {
+        this.applyDraftFilterOverrides();
+      } else if (this.CustomWhereClause) {
         this.FilterMode = 'sql';
         this.SmartFilterEnabled = false;
       } else if (this.SmartFilterEnabled && this.SmartFilterPrompt) {
@@ -760,21 +780,25 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
         this.SortDirection = 'asc';
         this.SortItems = [];
       }
-      // Carry a filter back from the quick-save dialog when continuing a new-view flow; otherwise
-      // start clean. Smart takes precedence, matching how a saved view's filter mode is chosen.
-      const carryingSmartFilter = this.IsSaveAsNewFlow && this.PendingNewViewSmartFilterEnabled;
-      const carriedFilter = this.IsSaveAsNewFlow && !carryingSmartFilter ? this.PendingNewViewFilterState : null;
-      this.SmartFilterPrompt = carryingSmartFilter ? this.PendingNewViewSmartFilterPrompt : '';
-      this.SmartFilterExplanation = '';
-      if (carriedFilter && this.countFilters(carriedFilter) > 0) {
-        this.FilterState = carriedFilter;
-        this.FilterMode = 'traditional';
-        this.SmartFilterEnabled = false;
+      // Carry a filter back from the quick-save dialog or live Just Ask / pill draft when continuing
+      // a new-view or default-view flow; otherwise start clean.
+      if (this.DraftFilterOverrideActive) {
+        this.applyDraftFilterOverrides();
       } else {
-        this.FilterState = CreateEmptyFilter();
-        // Default to smart mode (promote AI filtering)
-        this.FilterMode = 'smart';
-        this.SmartFilterEnabled = true;
+        const carryingSmartFilter = this.IsSaveAsNewFlow && this.PendingNewViewSmartFilterEnabled;
+        const carriedFilter = this.IsSaveAsNewFlow && !carryingSmartFilter ? this.PendingNewViewFilterState : null;
+        this.SmartFilterPrompt = carryingSmartFilter ? this.PendingNewViewSmartFilterPrompt : '';
+        this.SmartFilterExplanation = '';
+        if (carriedFilter && this.countFilters(carriedFilter) > 0) {
+          this.FilterState = carriedFilter;
+          this.FilterMode = 'traditional';
+          this.SmartFilterEnabled = false;
+        } else {
+          this.FilterState = CreateEmptyFilter();
+          // Default to smart mode (promote AI filtering)
+          this.FilterMode = 'smart';
+          this.SmartFilterEnabled = true;
+        }
       }
     }
 
@@ -812,6 +836,50 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
     }
 
     this.cdr.detectChanges();
+  }
+
+  /**
+   * Applies live workspace draft filter state (Just Ask preview, pill edits, or Clear Filters)
+   * over stale `ViewEntity` filter fields when opening View Studio.
+   */
+  private applyDraftFilterOverrides(): void {
+    if (this.DraftCustomWhereCleared) {
+      this.CustomWhereClause = false;
+      this.WhereClause = '';
+      this.ShowAdvancedSqlSection = false;
+    }
+
+    if (this.DraftSmartFilterEnabled && this.DraftSmartFilterPrompt.trim()) {
+      this.CustomWhereClause = false;
+      this.ShowAdvancedSqlSection = false;
+      this.SmartFilterEnabled = true;
+      this.SmartFilterPrompt = this.DraftSmartFilterPrompt;
+      this.SmartFilterExplanation = this.DraftSmartFilterExplanation;
+      this.FilterState = CreateEmptyFilter();
+      this.FilterMode = 'smart';
+      return;
+    }
+
+    if (this.DraftFilterState && this.countFilters(this.DraftFilterState) > 0) {
+      this.CustomWhereClause = false;
+      this.ShowAdvancedSqlSection = false;
+      this.SmartFilterEnabled = false;
+      this.SmartFilterPrompt = '';
+      this.SmartFilterExplanation = '';
+      this.FilterState = JSON.parse(JSON.stringify(this.DraftFilterState)) as CompositeFilterDescriptor;
+      this.FilterMode = 'traditional';
+      return;
+    }
+
+    // Explicitly cleared filter draft
+    this.CustomWhereClause = false;
+    this.WhereClause = '';
+    this.ShowAdvancedSqlSection = false;
+    this.SmartFilterEnabled = false;
+    this.SmartFilterPrompt = '';
+    this.SmartFilterExplanation = '';
+    this.FilterState = CreateEmptyFilter();
+    this.FilterMode = 'smart';
   }
 
   /**
@@ -2643,6 +2711,13 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
         }
       : null;
 
+    const smartEnabled = this.FilterMode === 'smart' && this.SmartFilterEnabled && this.SmartFilterPrompt.trim().length > 0;
+    const preservePreviewWhere =
+      smartEnabled &&
+      this.DraftSmartFilterWhereClause.trim().length > 0 &&
+      this.SmartFilterPrompt.trim() === this.DraftSmartFilterPrompt.trim();
+    const clearSmartWhere = !smartEnabled && (this.DraftFilterOverrideActive || this.DraftCustomWhereCleared);
+
     return {
       Name: overrideName ?? this.ViewName,
       Description: this.ViewDescription,
@@ -2654,13 +2729,21 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
       SortField: this.SortField,
       SortDirection: this.SortDirection,
       SortItems: [...this.SortItems],
-      SmartFilterEnabled: this.SmartFilterEnabled,
-      SmartFilterPrompt: this.SmartFilterPrompt,
+      SmartFilterEnabled: smartEnabled,
+      SmartFilterPrompt: smartEnabled ? this.SmartFilterPrompt : '',
+      ...(preservePreviewWhere
+        ? {
+            SmartFilterWhereClause: this.DraftSmartFilterWhereClause,
+            SmartFilterExplanation: this.DraftSmartFilterExplanation || this.SmartFilterExplanation,
+          }
+        : clearSmartWhere
+          ? { SmartFilterWhereClause: '', SmartFilterExplanation: '' }
+          : {}),
       FilterState: this.hasActiveFilters() ? this.FilterState : null,
       AggregatesConfig: this.buildAggregatesConfig(),
       AlternateBaseView: this.AlternateBaseView || null,
       CustomWhereClause: this.CustomWhereClause,
-      WhereClause: this.CustomWhereClause ? this.WhereClause : undefined,
+      WhereClause: this.CustomWhereClause ? this.WhereClause : (clearSmartWhere ? '' : undefined),
       GridDisplayState: {
         rowHeight: this.GridRowHeight,
         wrapText: this.GridWrapText

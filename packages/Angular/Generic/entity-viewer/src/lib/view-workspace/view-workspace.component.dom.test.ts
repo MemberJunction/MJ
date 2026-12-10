@@ -215,7 +215,7 @@ describe('ViewWorkspaceComponent (DOM)', () => {
     expect(comp.SupersededCustomOrSmartFilter).toBe(true);
     expect(comp.OverrideWhereClauseForViewer).toBe('');
 
-    // 5. Switch to Chart grouped by Status routes categoryField config patch to inner viewer
+    // 5. Switch to Chart grouped by Status routes categoryField config patch to inner viewer in draft mode
     const selectSpy = vi.spyOn(comp['entityViewerRef']!, 'SelectViewTypeByName').mockReturnValue(true);
     comp.OnAiFilterPreviewGenerated({
       Prompt: 'switch to a chart grouped by Status',
@@ -225,7 +225,7 @@ describe('ViewWorkspaceComponent (DOM)', () => {
       GroupByField: 'Status',
       UserExplanation: 'Switched to Chart grouped by Status.',
     });
-    expect(selectSpy).toHaveBeenCalledWith('Chart', { categoryField: 'Status' });
+    expect(selectSpy).toHaveBeenCalledWith('Chart', { categoryField: 'Status' }, { persist: false });
 
     // 6. Translucent overlay remains visible during LLM round-trip
     comp.OnJustAskGeneratingChanged(true);
@@ -235,5 +235,259 @@ describe('ViewWorkspaceComponent (DOM)', () => {
     comp.OnJustAskGeneratingChanged(false);
     f.detectChanges(false);
     expect(comp.IsJustAskUpdating).toBe(false);
+  });
+
+  it('persists all Just Ask mutations (columns, sort, SmartFilterWhereClause, ViewTypeID, viewTypeConfigs) on Quick Save, ClearFilter, Save As New, View Studio Save, and Default Layout Save', async () => {
+    const CHART_VIEW_TYPE_ID = '22222222-2222-2222-2222-222222222222';
+    const GRID_VIEW_TYPE_ID = '33333333-3333-3333-3333-333333333333';
+
+    type MockViewRecord = {
+      ID: string;
+      Name: string;
+      Description: string;
+      EntityID: string;
+      UserID: string;
+      IsShared: boolean;
+      IsDefault: boolean;
+      CategoryID: string | null;
+      UserCanEdit: boolean;
+      GridState: string | null;
+      GridStateObject: Record<string, unknown> | null;
+      SortState: string | null;
+      SortStateObject: Array<{ field: string; direction: string }> | null;
+      FilterState: string | null;
+      FilterStateObject: Record<string, unknown> | null;
+      SmartFilterEnabled: boolean;
+      SmartFilterPrompt: string;
+      SmartFilterWhereClause: string | null;
+      SmartFilterExplanation: string | null;
+      CustomWhereClause: boolean;
+      WhereClause: string;
+      AlternateBaseView: string | null;
+      ViewTypeID: string | null;
+      DisplayState: string | null;
+      DisplayStateObject: Record<string, unknown> | null;
+      ParsedDisplayState: Record<string, unknown> | null;
+      CardStateObject: Record<string, unknown> | null;
+      PropertiesObject: unknown[] | null;
+      Columns: Array<{ Name: string; hidden?: boolean; orderIndex?: number }>;
+      ViewSortInfo: Array<{ field: string; direction: string }>;
+      LatestResult: { CompleteMessage: string } | null;
+      Save: ReturnType<typeof vi.fn>;
+    };
+
+    function createMockView(overrides: Partial<MockViewRecord> = {}): MockViewRecord {
+      const rec: MockViewRecord = {
+        ID: '44444444-4444-4444-4444-444444444444',
+        Name: 'My Contacts View',
+        Description: 'Original desc',
+        EntityID: '11111111-1111-1111-1111-111111111111',
+        UserID: 'user-1',
+        IsShared: false,
+        IsDefault: false,
+        CategoryID: null,
+        UserCanEdit: true,
+        GridState: null,
+        GridStateObject: null,
+        SortState: null,
+        SortStateObject: null,
+        FilterState: JSON.stringify({ logic: 'and', filters: [] }),
+        FilterStateObject: { logic: 'and', filters: [] },
+        SmartFilterEnabled: false,
+        SmartFilterPrompt: '',
+        SmartFilterWhereClause: null,
+        SmartFilterExplanation: null,
+        CustomWhereClause: false,
+        WhereClause: '',
+        AlternateBaseView: null,
+        ViewTypeID: GRID_VIEW_TYPE_ID,
+        DisplayState: null,
+        DisplayStateObject: { defaultMode: 'grid' },
+        ParsedDisplayState: { defaultMode: 'grid' },
+        CardStateObject: null,
+        PropertiesObject: null,
+        Columns: [
+          { Name: 'ID', hidden: false, orderIndex: 0 },
+          { Name: 'Name', hidden: false, orderIndex: 1 },
+          { Name: 'Status', hidden: false, orderIndex: 2 },
+        ],
+        ViewSortInfo: [],
+        LatestResult: null,
+        Save: vi.fn().mockImplementation(async () => {
+          if (rec.GridStateObject) {
+            rec.GridState = JSON.stringify(rec.GridStateObject);
+          }
+          if (rec.SortStateObject) {
+            rec.SortState = JSON.stringify(rec.SortStateObject);
+          }
+          if (rec.DisplayStateObject) {
+            rec.DisplayState = JSON.stringify(rec.DisplayStateObject);
+            rec.ParsedDisplayState = rec.DisplayStateObject;
+          }
+          return true;
+        }),
+        ...overrides,
+      };
+      return rec;
+    }
+
+    const createdViews: MockViewRecord[] = [];
+    const fakeProvider = createFakeProvider();
+    Object.assign(fakeProvider, {
+      CurrentUser: { ID: 'user-1', Email: 'owner@example.com', Type: 'Owner' },
+      GetEntityObject: vi.fn().mockImplementation(async () => {
+        const v = createMockView({ ID: `new-view-${createdViews.length + 1}` });
+        createdViews.push(v);
+        return v;
+      }),
+    });
+
+    const existingView = createMockView();
+    const f = renderComponentFixture(ViewWorkspaceComponent, {
+      imports: [EntityViewerModule],
+      inputs: {
+        Entity: makeEntity(),
+        Provider: fakeProvider,
+        AutoSaveView: true,
+        SelectedView: existingView as unknown as ViewWorkspaceComponent['CurrentViewEntity'],
+      },
+    });
+    const comp = f.componentInstance as ViewWorkspaceComponent;
+    const viewerRef = comp['entityViewerRef']!;
+    vi.spyOn(viewerRef, 'LoadData').mockResolvedValue();
+    vi.spyOn(viewerRef, 'Refresh').mockImplementation(() => {});
+    vi.spyOn(viewerRef, 'SelectViewTypeByName').mockReturnValue(true);
+    vi.spyOn(viewerRef, 'ActiveViewTypeId', 'get').mockReturnValue(CHART_VIEW_TYPE_ID);
+    vi.spyOn(viewerRef, 'GetActiveViewTypeConfigs').mockReturnValue([
+      { viewTypeId: CHART_VIEW_TYPE_ID, config: { categoryField: 'Status' } },
+    ]);
+
+    // --- 1. Quick Save on existing view after Just Ask mutations ---
+    comp.OnAiFilterPreviewGenerated({
+      Prompt: 'add Description, hide ID, sort newest first, filter to Active, chart grouped by Status',
+      WhereClause: "Status = 'Active'",
+      HasWhereClauseChange: true,
+      AddColumns: ['Description'],
+      RemoveColumns: ['ID'],
+      OrderBy: '__mj_UpdatedAt DESC',
+      ViewTypeName: 'Chart',
+      GroupByField: 'Status',
+      UserExplanation: 'Updated view with Description, newest sort, Active filter, and Chart by Status.',
+    });
+
+    await comp.OnQuickSaveFromPillBar();
+
+    expect(existingView.Save).toHaveBeenCalledTimes(1);
+    const savedCols = (existingView.GridStateObject as { columnSettings: Array<{ Name: string; hidden: boolean }> }).columnSettings;
+    expect(savedCols.find(c => c.Name === 'Description')?.hidden).toBe(false);
+    expect(savedCols.find(c => c.Name === 'ID')?.hidden).toBe(true);
+    expect(existingView.SortStateObject).toEqual([{ field: '__mj_UpdatedAt', direction: 'desc' }]);
+    expect(existingView.SmartFilterEnabled).toBe(true);
+    expect(existingView.SmartFilterWhereClause).toBe("Status = 'Active'");
+    expect(existingView.WhereClause).toBe("Status = 'Active'");
+    expect(existingView.ViewTypeID).toBe(CHART_VIEW_TYPE_ID);
+    expect(
+      (existingView.DisplayStateObject as { viewTypeConfigs?: Array<{ viewTypeId: string; config: Record<string, unknown> }> }).viewTypeConfigs
+    ).toEqual([{ viewTypeId: CHART_VIEW_TYPE_ID, config: { categoryField: 'Status' } }]);
+
+    // --- 2. Quick Save after Just Ask ClearFilter: true ---
+    existingView.CustomWhereClause = true;
+    comp.OnAiFilterPreviewGenerated({
+      Prompt: 'clear all filters',
+      WhereClause: '',
+      HasWhereClauseChange: true,
+      ClearFilter: true,
+      UserExplanation: 'Cleared all filters.',
+    });
+    await comp.OnQuickSaveFromPillBar();
+    expect(existingView.Save).toHaveBeenCalledTimes(2);
+    expect(existingView.SmartFilterEnabled).toBe(false);
+    expect(existingView.SmartFilterPrompt).toBe('');
+    expect(existingView.SmartFilterWhereClause).toBe('');
+    expect(existingView.CustomWhereClause).toBe(false);
+    expect(existingView.WhereClause).toBe('');
+    expect(existingView.FilterState).toBe(JSON.stringify({ logic: 'and', filters: [] }));
+
+    // --- 3. View Studio Save on existing view preserves Just Ask sort + filter + columns ---
+    comp.OnAiFilterPreviewGenerated({
+      Prompt: 'filter to Active and sort by Name desc',
+      WhereClause: "Status = 'Active'",
+      HasWhereClauseChange: true,
+      OrderBy: 'Name DESC',
+      UserExplanation: 'Filtered to Active and sorted by Name desc.',
+    });
+    comp.OnSaveViewRequested({ SaveAsNew: false });
+    f.detectChanges(false);
+    const panel = comp['viewConfigPanelRef']!;
+    expect(panel.SortItems).toEqual([{ field: 'Name', direction: 'desc' }]);
+    expect(panel.SmartFilterEnabled).toBe(true);
+    expect(panel.SmartFilterPrompt).toBe('filter to Active and sort by Name desc');
+    panel.OnSave();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(existingView.Save).toHaveBeenCalledTimes(3);
+    expect(existingView.SortStateObject).toEqual([{ field: 'Name', direction: 'desc' }]);
+    expect(existingView.SmartFilterWhereClause).toBe("Status = 'Active'");
+
+    // --- 4. Save As New from Default View carries all Just Ask mutations ---
+    comp.SelectedView = null;
+    comp.OnAiFilterPreviewGenerated({
+      Prompt: 'active contacts sorted newest first in chart by Status',
+      WhereClause: "Status = 'Active'",
+      HasWhereClauseChange: true,
+      AddColumns: ['Description'],
+      OrderBy: '__mj_UpdatedAt DESC',
+      ViewTypeName: 'Chart',
+      GroupByField: 'Status',
+      UserExplanation: 'Applied Just Ask on default view.',
+    });
+    comp.OnSaveAsNewFromPillBar();
+    await comp.OnQuickSave({
+      Name: 'Just Ask Chart View',
+      Description: 'Created from default view',
+      IsShared: false,
+      SaveAsNew: true,
+    });
+    expect(createdViews).toHaveLength(1);
+    const newView = createdViews[0];
+    expect(newView.Save).toHaveBeenCalledTimes(1);
+    expect(newView.SortStateObject).toEqual([{ field: '__mj_UpdatedAt', direction: 'desc' }]);
+    expect(newView.SmartFilterWhereClause).toBe("Status = 'Active'");
+    expect(newView.ViewTypeID).toBe(CHART_VIEW_TYPE_ID);
+    expect(
+      (newView.DisplayStateObject as { viewTypeConfigs?: Array<{ viewTypeId: string; config: Record<string, unknown> }> }).viewTypeConfigs
+    ).toEqual([{ viewTypeId: CHART_VIEW_TYPE_ID, config: { categoryField: 'Status' } }]);
+
+    // --- 5. Default Layout Save without filter also persists default view-type settings ---
+    const saveDefaultTypeSpy = vi.spyOn(viewerRef, 'SaveDefaultViewTypeSettings').mockImplementation(() => {});
+    comp.SelectedView = null;
+    comp.OnAiFilterPreviewGenerated({
+      Prompt: 'add Description and sort newest first',
+      WhereClause: '',
+      HasWhereClauseChange: false,
+      AddColumns: ['Description'],
+      OrderBy: '__mj_UpdatedAt DESC',
+      UserExplanation: 'Updated default columns and sort.',
+    });
+    await comp.OnSaveDefaultViewSettings({
+      Name: '',
+      Description: '',
+      IsShared: false,
+      SaveAsNew: false,
+      Columns: [],
+      SortField: null,
+      SortDirection: 'asc',
+      SortItems: [],
+      SmartFilterEnabled: false,
+      SmartFilterPrompt: '',
+      FilterState: null,
+      AggregatesConfig: null,
+    });
+    expect(saveDefaultTypeSpy).toHaveBeenCalledTimes(1);
+    const savedDefaultJson = settingsStore.get('default-view-setting/Contacts');
+    expect(savedDefaultJson).toBeTruthy();
+    const savedDefault = JSON.parse(savedDefaultJson!);
+    expect(savedDefault.sortSettings).toEqual([{ field: '__mj_UpdatedAt', dir: 'desc' }]);
+    expect(savedDefault.columnSettings.find((c: { Name: string }) => c.Name === 'Description')?.hidden).toBe(false);
   });
 });

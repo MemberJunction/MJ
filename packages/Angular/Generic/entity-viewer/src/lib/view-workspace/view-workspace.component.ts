@@ -13,7 +13,7 @@ import {
 } from '@angular/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { EntityAlternateBaseViewInfo, EntityFieldInfo, EntityInfo, LogError, RunView, ToPlainJSON, CompositeKey } from '@memberjunction/core';
-import { MJGlobal, UUIDsEqual } from '@memberjunction/global';
+import { MJGlobal, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import { Subscription } from 'rxjs';
 import {
   MJResourcePermissionEntity,
@@ -1434,9 +1434,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
   /** Handle the selector's "configure view" request — open the config panel. */
   public OnConfigureViewRequested(): void {
     this.DefaultSaveAsNew = false;
-    if (!this.CurrentViewEntity && !this.PendingNewViewAlternateBaseView && this.EffectiveAlternateBaseView) {
-      this.PendingNewViewAlternateBaseView = this.EffectiveAlternateBaseView;
-    }
+    this.syncPendingNewViewFilterState();
     this.IsConfigPanelOpen = true;
     this.cdr.detectChanges();
   }
@@ -1516,9 +1514,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
   /** Handle the selector's "save view" request — open the config panel in the requested mode. */
   public OnSaveViewRequested(event: SaveViewRequestedEvent): void {
     this.DefaultSaveAsNew = event.SaveAsNew || false;
-    if (!this.PendingNewViewAlternateBaseView && this.EffectiveAlternateBaseView) {
-      this.PendingNewViewAlternateBaseView = this.EffectiveAlternateBaseView;
-    }
+    this.syncPendingNewViewFilterState();
     this.IsConfigPanelOpen = true;
     this.cdr.detectChanges();
   }
@@ -1684,6 +1680,23 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
       this.DraftSmartFilterPreview !== null ||
       this.SupersededCustomOrSmartFilter
     );
+  }
+
+  /** True when live workspace draft filters (Just Ask preview, pill edits, or clear) override saved ViewEntity filters. */
+  public get HasDraftFilterOverrides(): boolean {
+    return Boolean(
+      this.DraftSmartFilterPreview !== null ||
+      this.DraftState?.HasFilterChanges ||
+      this.SupersededCustomOrSmartFilter
+    );
+  }
+
+  /** Active draft structured filter for View Studio override binding (null when cleared or unchanged). */
+  public get ActiveDraftCompositeFilter(): CompositeFilterDescriptor | null {
+    if (this.DraftState?.HasFilterChanges) {
+      return this.DraftState.DraftFilter as CompositeFilterDescriptor | null;
+    }
+    return null;
   }
 
   public get OverrideFilterStateForViewer(): CompositeFilterDescriptor | ExtendedCompositeFilterDescriptor | null | undefined {
@@ -1893,7 +1906,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
       const targetViewType = preview.ViewTypeName || this.resolveGroupableViewTypeForJustAsk();
       const configPatch = this.buildJustAskViewTypeConfigPatch(targetViewType, preview.GroupByField);
       if (targetViewType) {
-        this.entityViewerRef?.SelectViewTypeByName(targetViewType, configPatch);
+        this.entityViewerRef?.SelectViewTypeByName(targetViewType, configPatch, { persist: false });
       }
     }
 
@@ -2104,12 +2117,35 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
 
   public OnSaveAsNewFromPillBar(): void {
     this.DefaultSaveAsNew = true;
+    this.syncPendingNewViewFilterState();
+    this.QuickSaveSummary = this.buildLiveQuickSaveSummary();
+    this.ShowQuickSaveDialog = true;
+    this.cdr.detectChanges();
+  }
+
+  private syncPendingNewViewFilterState(): void {
     this.PendingNewViewFilterState = this.ActiveDraftFilter as CompositeFilterDescriptor | null;
     this.PendingNewViewSmartFilterEnabled = this.EffectiveSmartFilterEnabled;
     this.PendingNewViewSmartFilterPrompt = this.EffectiveSmartFilterPrompt;
-    this.PendingNewViewAlternateBaseView = this._alternateBaseView ?? this.CurrentViewEntity?.AlternateBaseView ?? null;
-    this.ShowQuickSaveDialog = true;
-    this.cdr.detectChanges();
+    if (!this.PendingNewViewAlternateBaseView && this.EffectiveAlternateBaseView) {
+      this.PendingNewViewAlternateBaseView = this.EffectiveAlternateBaseView;
+    }
+  }
+
+  private buildLiveQuickSaveSummary(): ViewConfigSummary {
+    const activeFilter = this.ActiveDraftFilter;
+    const filterCount = Array.isArray(activeFilter?.filters) ? activeFilter.filters.length : 0;
+    const sortCount = this.CurrentGridState?.sortSettings?.length ?? 0;
+    const aggregateCount = this.CurrentGridState?.aggregates?.expressions?.filter(a => a.enabled !== false).length ?? 0;
+    const smartActive = this.EffectiveSmartFilterEnabled && Boolean(this.EffectiveSmartFilterPrompt.trim());
+    return {
+      ColumnCount: this.CurrentJustAskColumns.length,
+      FilterCount: smartActive ? 0 : filterCount,
+      SortCount: sortCount,
+      SmartFilterActive: smartActive,
+      SmartFilterPrompt: this.EffectiveSmartFilterPrompt,
+      AggregateCount: aggregateCount,
+    };
   }
 
   public async OnDiscardDraftChanges(): Promise<void> {
@@ -2251,12 +2287,11 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     if (sortState) {
       newView.SortStateObject = sortState;
     }
-    newView.SmartFilterEnabled = event.SmartFilterEnabled;
-    newView.SmartFilterPrompt = event.SmartFilterPrompt;
-    newView.FilterState = this.buildFilterStateJson(event);
+    this.applyFilterFieldsToView(newView, event);
     newView.AlternateBaseView = event.AlternateBaseView || null;
-    if (this.CurrentViewEntity?.ViewTypeID) {
-      newView.ViewTypeID = this.CurrentViewEntity.ViewTypeID;
+    const activeViewTypeId = this.entityViewerRef?.ActiveViewTypeId ?? this.CurrentViewEntity?.ViewTypeID ?? null;
+    if (activeViewTypeId) {
+      newView.ViewTypeID = activeViewTypeId;
     }
     let strippedCustomWhereOnCopy = false;
     if (event.CustomWhereClause !== undefined) {
@@ -2410,15 +2445,21 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     const sortState = this.buildSortState(event);
     if (sortState) {
       view.SortStateObject = sortState;
+    } else if (event.SortItems.length === 0 && !event.SortField && (!this.CurrentGridState?.sortSettings || this.CurrentGridState.sortSettings.length === 0)) {
+      view.SortStateObject = [];
     }
-    view.SmartFilterEnabled = event.SmartFilterEnabled;
-    view.SmartFilterPrompt = event.SmartFilterPrompt;
-    view.FilterState = this.buildFilterStateJson(event);
+    this.applyFilterFieldsToView(view, event);
     view.AlternateBaseView = event.AlternateBaseView || null;
+    const activeViewTypeId = this.entityViewerRef?.ActiveViewTypeId;
+    if (activeViewTypeId) {
+      view.ViewTypeID = activeViewTypeId;
+    }
     if (event.CustomWhereClause !== undefined) {
       view.CustomWhereClause = event.CustomWhereClause;
       if (event.CustomWhereClause && event.WhereClause !== undefined) {
         view.WhereClause = event.WhereClause;
+      } else if (!event.CustomWhereClause && !event.SmartFilterEnabled && !(event.FilterState?.filters?.length) && event.WhereClause === '') {
+        view.WhereClause = '';
       }
     }
     const displayState = this.buildDisplayState(event, view);
@@ -2516,12 +2557,15 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
       const settingKey = `default-view-setting/${this._entity.Name}`;
       const saved = await UserInfoEngine.Instance.SetSetting(settingKey, JSON.stringify(gridState));
       if (saved) {
+        this.entityViewerRef?.SaveDefaultViewTypeSettings();
         this.deselectActiveViewForDefaultLayout();
         this.CurrentGridState = {
           columnSettings: gridState.columnSettings as ViewGridState['columnSettings'],
           sortSettings: gridState.sortSettings as ViewGridState['sortSettings'],
           aggregates: gridState.aggregates
         };
+        this.ViewModified = false;
+        this.resetDraftState();
         this.IsConfigPanelOpen = false;
         this.clearPendingNewViewState();
         this.cdr.detectChanges();
@@ -2618,7 +2662,8 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
    */
   public OnQuickSaveRequested(saveAsNew: boolean): void {
     this.DefaultSaveAsNew = saveAsNew;
-    this.QuickSaveSummary = this.viewConfigPanelRef?.BuildSummary() ?? null;
+    this.syncPendingNewViewFilterState();
+    this.QuickSaveSummary = this.buildLiveQuickSaveSummary();
     this.ShowQuickSaveDialog = true;
     this.cdr.detectChanges();
   }
@@ -2665,15 +2710,18 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
    */
   private async executeQuickSave(event: QuickSaveEvent): Promise<void> {
     const staged = this.pendingDefaultViewSave;
-    const activeFilter = staged?.FilterState
-      ?? (this.DraftState?.HasFilterChanges ? (this.DraftState.DraftFilter as CompositeFilterDescriptor | null) : undefined)
-      ?? this.FilterDialogState
-      ?? (this.CurrentViewEntity?.FilterStateObject as CompositeFilterDescriptor | undefined)
-      ?? null;
+    const activeFilter = this.resolveQuickSaveFilterState(staged);
     const smartFilterEnabled = staged?.SmartFilterEnabled
       ?? (this.DraftSmartFilterPreview ? true : (this.SupersededCustomOrSmartFilter ? false : (this.CurrentViewEntity?.SmartFilterEnabled ?? false)));
     const smartFilterPrompt = staged?.SmartFilterPrompt
       ?? (this.DraftSmartFilterPreview ? this.DraftSmartFilterPreview.Prompt : (this.SupersededCustomOrSmartFilter ? '' : (this.CurrentViewEntity?.SmartFilterPrompt ?? '')));
+    const smartFilterWhereClause = staged?.SmartFilterWhereClause
+      ?? (this.DraftSmartFilterPreview ? this.DraftSmartFilterPreview.WhereClause : (this.SupersededCustomOrSmartFilter ? '' : undefined));
+    const smartFilterExplanation = staged?.SmartFilterExplanation
+      ?? (this.DraftSmartFilterPreview ? this.DraftSmartFilterPreview.UserExplanation : (this.SupersededCustomOrSmartFilter ? '' : undefined));
+    const customWhereClause = staged?.CustomWhereClause
+      ?? (this.DraftSmartFilterPreview || this.SupersededCustomOrSmartFilter ? false : undefined);
+    const clearedWhereClause = this.SupersededCustomOrSmartFilter && !activeFilter?.filters?.length ? '' : staged?.WhereClause;
 
     const viewSaveEvent: ViewSaveEvent = {
       Name: event.Name,
@@ -2686,6 +2734,10 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
       SortItems: staged?.SortItems ?? [],
       SmartFilterEnabled: smartFilterEnabled,
       SmartFilterPrompt: smartFilterPrompt,
+      ...(smartFilterWhereClause !== undefined ? { SmartFilterWhereClause: smartFilterWhereClause } : {}),
+      ...(smartFilterExplanation !== undefined ? { SmartFilterExplanation: smartFilterExplanation } : {}),
+      ...(customWhereClause !== undefined ? { CustomWhereClause: customWhereClause } : {}),
+      ...(clearedWhereClause !== undefined ? { WhereClause: clearedWhereClause } : {}),
       FilterState: activeFilter,
       AggregatesConfig: staged?.AggregatesConfig ?? null,
       AlternateBaseView: staged?.AlternateBaseView !== undefined
@@ -2698,6 +2750,22 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
       this.ShowQuickSaveDialog = true;
       this.cdr.detectChanges();
     }
+  }
+
+  private resolveQuickSaveFilterState(staged: ViewSaveEvent | null): CompositeFilterDescriptor | null {
+    if (staged && staged.FilterState !== undefined) {
+      return staged.FilterState;
+    }
+    if (this.DraftState?.HasFilterChanges) {
+      return this.DraftState.DraftFilter as CompositeFilterDescriptor | null;
+    }
+    if (this.DraftSmartFilterPreview || this.SupersededCustomOrSmartFilter) {
+      return null;
+    }
+    if (this.FilterDialogState) {
+      return this.FilterDialogState;
+    }
+    return (this.CurrentViewEntity?.FilterStateObject as CompositeFilterDescriptor | undefined) ?? null;
   }
 
   /** Handle the shared-view warning action (update / save-as-copy / cancel). */
@@ -2986,6 +3054,9 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     if (gridState) {
       this.CurrentGridState = gridState;
     }
+    if (this.CurrentViewEntity.ViewTypeID) {
+      this.entityViewerRef?.SelectViewTypeById(this.CurrentViewEntity.ViewTypeID);
+    }
     this.ViewModified = false;
     this.resetDraftState();
     await this.entityViewerRef?.LoadData();
@@ -3064,13 +3135,33 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     return undefined;
   }
 
-  /** Build a `SortState` (`{field, direction}[]`) from the save event. Returns null when no sort. */
+  /** Applies SmartFilter, previewed SmartFilterWhereClause, and FilterState onto a view entity before save. */
+  private applyFilterFieldsToView(view: MJUserViewEntityExtended, event: ViewSaveEvent): void {
+    view.SmartFilterEnabled = event.SmartFilterEnabled;
+    view.SmartFilterPrompt = event.SmartFilterPrompt;
+    if (event.SmartFilterEnabled && event.SmartFilterWhereClause?.trim()) {
+      view.SmartFilterWhereClause = event.SmartFilterWhereClause;
+      if (event.SmartFilterExplanation !== undefined) {
+        view.SmartFilterExplanation = event.SmartFilterExplanation;
+      }
+      view.WhereClause = event.SmartFilterWhereClause;
+    } else if (!event.SmartFilterEnabled && event.SmartFilterWhereClause === '') {
+      view.SmartFilterWhereClause = '';
+      view.SmartFilterExplanation = '';
+    }
+    view.FilterState = this.buildFilterStateJson(event);
+  }
+
+  /** Build a `SortState` (`{field, direction}[]`) from the save event, falling back to live grid sort state. */
   private buildSortState(event: ViewSaveEvent): MJUserViewEntity_ISortStateItem[] | null {
     if (event.SortItems && event.SortItems.length > 0) {
       return event.SortItems.map(item => ({ field: item.field, direction: item.direction }));
     }
     if (event.SortField) {
       return [{ field: event.SortField, direction: event.SortDirection }];
+    }
+    if (this.CurrentGridState?.sortSettings && this.CurrentGridState.sortSettings.length > 0) {
+      return this.CurrentGridState.sortSettings.map(s => ({ field: s.field, direction: s.dir }));
     }
     return null;
   }
@@ -3084,25 +3175,81 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
 
   /**
    * Build an `MJUserViewEntity_IDisplayState` merging existing display state with
-   * any grid, card, timeline, or alternate base view settings emitted by the Unified View Studio.
+   * live viewer `viewTypeConfigs` (Kanban/Chart/Pivot/etc.) and any grid, card, timeline,
+   * or alternate base view settings emitted by the Unified View Studio.
    */
   private buildDisplayState(
     event: ViewSaveEvent,
     view?: MJUserViewEntityExtended | null
   ): MJUserViewEntity_IDisplayState | null {
     const existing = view?.DisplayStateObject ?? (event.SaveAsNew ? this.CurrentViewEntity?.DisplayStateObject : undefined);
-    if (!event.GridDisplayState && !event.CardDisplayState && !event.TimelineState && !event.AlternateBaseView && !existing) {
+    const liveViewTypeConfigs = this.entityViewerRef?.GetActiveViewTypeConfigs() ?? [];
+    const mergedViewTypeConfigs = liveViewTypeConfigs.length > 0
+      ? this.mergeViewTypeConfigs(existing?.viewTypeConfigs, liveViewTypeConfigs)
+      : existing?.viewTypeConfigs;
+    const activeDefaultMode = this.resolveDefaultModeFromActiveViewType() ?? existing?.defaultMode ?? 'grid';
+
+    if (
+      !event.GridDisplayState &&
+      !event.CardDisplayState &&
+      !event.TimelineState &&
+      !event.AlternateBaseView &&
+      !existing &&
+      liveViewTypeConfigs.length === 0
+    ) {
       return null;
     }
     return {
       ...(existing ?? {}),
-      defaultMode: existing?.defaultMode ?? 'grid',
+      defaultMode: activeDefaultMode,
       enabledModes: existing?.enabledModes,
       alternateBaseView: event.AlternateBaseView || undefined,
       timeline: event.TimelineState ?? existing?.timeline,
       grid: event.GridDisplayState ?? existing?.grid,
-      cards: event.CardDisplayState ?? existing?.cards
+      cards: event.CardDisplayState ?? existing?.cards,
+      ...(mergedViewTypeConfigs !== undefined ? { viewTypeConfigs: mergedViewTypeConfigs } : {})
     };
+  }
+
+  private mergeViewTypeConfigs(
+    existing: MJUserViewEntity_IDisplayState['viewTypeConfigs'],
+    live: Array<{ viewTypeId: string; config: Record<string, unknown> }>
+  ): Array<{ viewTypeId: string; config: Record<string, unknown> }> {
+    const byId = new UUIDMap<{ viewTypeId: string; config: Record<string, unknown> }>();
+    if (Array.isArray(existing)) {
+      for (const item of existing) {
+        if (item?.viewTypeId) {
+          byId.Set(item.viewTypeId, { viewTypeId: item.viewTypeId, config: { ...(item.config ?? {}) } });
+        }
+      }
+    }
+    for (const item of live) {
+      const prev = byId.Get(item.viewTypeId);
+      if (prev) {
+        byId.Set(item.viewTypeId, { viewTypeId: prev.viewTypeId, config: { ...prev.config, ...item.config } });
+      } else {
+        byId.Set(item.viewTypeId, { viewTypeId: item.viewTypeId, config: { ...item.config } });
+      }
+    }
+    return Array.from(byId.Values());
+  }
+
+  private resolveDefaultModeFromActiveViewType(): MJUserViewEntity_IDisplayState['defaultMode'] | undefined {
+    const opt = this.entityViewerRef?.ActiveViewTypeOption;
+    if (!opt) {
+      return undefined;
+    }
+    const lower = (opt.label || opt.key || '').toLowerCase();
+    if (lower.includes('card')) {
+      return 'cards';
+    }
+    if (lower.includes('timeline')) {
+      return 'timeline';
+    }
+    if (lower.includes('grid') || lower.includes('table')) {
+      return 'grid';
+    }
+    return undefined;
   }
 
   /**
