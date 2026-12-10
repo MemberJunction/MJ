@@ -54,6 +54,8 @@ vi.mock('@memberjunction/core', () => {
         UserInfo: class { ID = ''; Email = ''; Name = ''; },
         Metadata: class { static Provider = { ProviderType: 'Database' }; },
         RunView: MockRunView,
+        ValidationErrorInfo: class { constructor(public Source: string, public Message: string) {} },
+        ValidationErrorType: { Failure: 'Failure', Warning: 'Warning' },
         LogError: vi.fn(),
         EntityPermissionType: { Read: 'Read', Create: 'Create', Update: 'Update', Delete: 'Delete' },
         WellKnownUserSource: { Instance: { GetSystemUser: vi.fn() } },
@@ -95,6 +97,10 @@ vi.mock('../generated/entity_subclasses', () => {
             if (cur === undefined && !(name in this.OldValues)) return null;
             return { OldValue: name in this.OldValues ? this.OldValues[name] : cur, Value: cur };
         }
+        TransactionGroup: object | null = null;
+        Validate(): { Success: boolean; Errors: Array<{ Source: string; Message: string }> } {
+            return { Success: true, Errors: [] };
+        }
         CheckPermissions(): boolean {
             return false;
         }
@@ -116,6 +122,10 @@ type Share = MJDashboardPermissionEntityExtended & {
     OldValues: Record<string, FieldValue>;
     ContextCurrentUser: UserInfo | null;
 };
+
+function setGroup(s: Share, group: object | null): void {
+    (s as unknown as { TransactionGroup: object | null }).TransactionGroup = group;
+}
 
 function user(id: string): UserInfo {
     const u = new UserInfo();
@@ -234,5 +244,25 @@ describe('MJDashboardPermissionEntityExtended — share authorization', () => {
         outsider.OldValues = { DashboardID: UUID_DASH, UserID: UUID_GRANTEE, SharedByUserID: UUID_OWNER };
         await expect(outsider.Delete()).resolves.toBe(false);
         expect(mocks.superDelete).not.toHaveBeenCalled();
+    });
+
+    it('inside a transaction group, refuses share fields changed after Save() authorized them', async () => {
+        const s = makeShare(UUID_OWNER);
+        setGroup(s, {});
+        await expect(s.Save()).resolves.toBe(true);
+        expect(s.Validate().Success).toBe(true);
+
+        s.UserID = UUID_OTHER;
+        s.CanShare = true;
+        const result = s.Validate();
+        expect(result.Success).toBe(false);
+        expect(result.Errors.map((e) => e.Source).sort()).toEqual(['CanShare', 'UserID']);
+
+        setGroup(s, null);
+        expect(s.Validate().Success).toBe(true);
+    });
+
+    it('opts into re-validation after transaction-variable substitution', () => {
+        expect(makeShare(UUID_OWNER).EnforceSyncValidateOnTransactionVariable).toBe(true);
     });
 });

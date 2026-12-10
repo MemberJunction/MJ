@@ -2,4 +2,4 @@
 "@memberjunction/core-entities": patch
 ---
 
-Security fix in dashboard sharing.
+Security fix in artifact, collection and dashboard sharing.
