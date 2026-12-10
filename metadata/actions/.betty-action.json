@@ -9,7 +9,7 @@
       "Type": "Custom",
       "DriverClass": "BettyAction",
       "CategoryID": "@lookup:MJ: Action Categories.Name=AI",
-      "Status": "Active",
+      "Status": "Disabled",
       "IconClass": "fa-solid fa-book-open-reader",
       "UserPrompt": null,
       "Code": null,

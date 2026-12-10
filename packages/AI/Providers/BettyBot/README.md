@@ -1,5 +1,10 @@
 # @memberjunction/ai-betty-bot
 
+> **Deprecated (scheduled for removal in MemberJunction 7.x):** Betty integration is moving out of
+> MemberJunction core into the standalone Open App (`BlueCypress/betty-open-app`, packages
+> under `@bluecypress/betty-*`). This package remains available in MJ 6.x for backward compatibility
+> with existing deployments.
+
 MemberJunction AI provider for the BettyBot conversational AI platform. This package implements the `BaseLLM` interface to integrate with BettyBot's customer-service-focused API, providing JWT-authenticated chat completions.
 
 ## Architecture
