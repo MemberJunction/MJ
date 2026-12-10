@@ -1137,7 +1137,9 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
      * Routes through the same delegation precedence as existing artifacts:
      * 1. `ParentArtifactPermissionDelegate` (when `delegateEntityId` targets `MJ: Artifacts`),
      * 2. Any registered custom {@link IArtifactPermissionDelegate} (with no artifact-owner bypass),
-     * 3. {@link EvaluateDefaultEntityFallback} (entity `CanRead`/`CanUpdate` + host record RLS check).
+     * 3. {@link EvaluateDefaultEntityFallback} (entity `CanRead`/`CanUpdate` + host record RLS check),
+     *    unless `options.RequireRegisteredDelegate` is true and the caller is not the System user —
+     *    in which case unregistered host entities fail closed to match `MJArtifactEntityServer.Save`.
      *
      * Always fails closed when inputs are missing/invalid, the entity is unknown, or the caller is
      * inactive or magic-link scoped.
@@ -1146,7 +1148,8 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
         provider: IMetadataProvider | null | undefined,
         delegateEntityId: string | null | undefined,
         delegateRecordId: string | null | undefined,
-        contextUser: UserInfo | null | undefined
+        contextUser: UserInfo | null | undefined,
+        options?: { RequireRegisteredDelegate?: boolean }
     ): Promise<ResolvedArtifactPermissions> {
         const trimmedEntityId = (delegateEntityId ?? '').trim();
         const trimmedRecordId = (delegateRecordId ?? '').trim();
@@ -1176,6 +1179,12 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
         }
         const delegate = this.resolveDelegateInstance(trimmedEntityId, entityInfo.Name);
         if (!delegate) {
+            if (options?.RequireRegisteredDelegate && !WellKnownUserSource.Instance.IsSystemUser(contextUser)) {
+                return this.buildDenied(
+                    '',
+                    `Entity '${entityInfo.Name}' does not have a registered artifact permission delegate and cannot be used as a delegation target.`
+                );
+            }
             return this.EvaluateDefaultEntityFallback(activeProvider, trimmedEntityId, trimmedRecordId, contextUser, '', false);
         }
         if (delegate instanceof ParentArtifactPermissionDelegate) {

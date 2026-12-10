@@ -70,17 +70,26 @@ export abstract class BaseGovernedArtifactAction extends BaseAction {
         return Number.isFinite(num) ? num : undefined;
     }
 
-    protected getBooleanParam(params: RunActionParams, name: string): boolean | undefined {
+    protected parseBooleanParam(params: RunActionParams, name: string): { value?: boolean; errorMessage?: string } {
         const value = this.getParamValue(params, name);
-        if (value === undefined || value === null) return undefined;
-        if (typeof value === 'boolean') return value;
-        if (typeof value === 'number') return value !== 0;
+        if (value === undefined || value === null) return {};
+        if (typeof value === 'boolean') return { value };
+        if (typeof value === 'number') {
+            if (value === 1) return { value: true };
+            if (value === 0) return { value: false };
+            return { errorMessage: `Parameter '${name}' must be a boolean ('true' or 'false').` };
+        }
         if (typeof value === 'string') {
             const lower = value.trim().toLowerCase();
-            if (lower === 'true' || lower === '1' || lower === 'yes') return true;
-            if (lower === 'false' || lower === '0' || lower === 'no') return false;
+            if (lower.length === 0) return {};
+            if (lower === 'true' || lower === '1' || lower === 'yes') return { value: true };
+            if (lower === 'false' || lower === '0' || lower === 'no') return { value: false };
         }
-        return undefined;
+        return { errorMessage: `Parameter '${name}' must be a boolean ('true' or 'false').` };
+    }
+
+    protected getBooleanParam(params: RunActionParams, name: string): boolean | undefined {
+        return this.parseBooleanParam(params, name).value;
     }
 
     protected getObjectParam(params: RunActionParams, name: string): ArtifactToolArgs | undefined {

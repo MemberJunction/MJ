@@ -647,4 +647,28 @@ describe('Governed Artifact CoreActions', () => {
         );
         expect(params.Params.find((p) => p.Name === 'RecordArtifactID')?.Value).toBe('ra-300');
     });
+
+    it('CreateGovernedArtifactAction fails with MISSING_PARAMETER when LinkToRecord is an unparseable boolean value', async () => {
+        const createSpy = vi.spyOn(GovernedArtifactService.Instance, 'CreateGovernedArtifact');
+        const action = new CreateGovernedArtifactAction();
+        const params: RunActionParams = {
+            ContextUser: user,
+            Action: { ID: 'a-1', Name: 'Create Governed Artifact' } as RunActionParams['Action'],
+            Filters: [],
+            Params: [
+                { Name: 'Title', Type: 'Input', Value: 'Bad Bool' },
+                { Name: 'ArtifactType', Type: 'Input', Value: 'Markdown Document' },
+                { Name: 'DelegateEntityName', Type: 'Input', Value: 'Projects' },
+                { Name: 'DelegateRecordID', Type: 'Input', Value: 'proj-42' },
+                { Name: 'LinkToRecord', Type: 'Input', Value: 'maybe' },
+            ],
+        };
+        (params as { Provider?: IMetadataProvider }).Provider = provider;
+
+        const res = await action.Run(params);
+        expect(res.Success).toBe(false);
+        expect(res.ResultCode).toBe('MISSING_PARAMETER');
+        expect(res.Message).toContain('LinkToRecord');
+        expect(createSpy).not.toHaveBeenCalled();
+    });
 });

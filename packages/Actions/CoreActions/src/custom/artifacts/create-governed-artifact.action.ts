@@ -33,7 +33,16 @@ export class CreateGovernedArtifactAction extends BaseGovernedArtifactAction {
         const environmentId = this.getStringParam(params, 'EnvironmentID');
         const delegateEntityName = this.getStringParam(params, 'DelegateEntityName');
         const delegateRecordId = this.getStringParam(params, 'DelegateRecordID');
-        const linkToRecord = this.getBooleanParam(params, 'LinkToRecord');
+        const parsedLinkToRecord = this.parseBooleanParam(params, 'LinkToRecord');
+        if (parsedLinkToRecord.errorMessage) {
+            return {
+                Success: false,
+                ResultCode: 'MISSING_PARAMETER',
+                Message: parsedLinkToRecord.errorMessage,
+                Params: params.Params,
+            };
+        }
+        const linkToRecord = parsedLinkToRecord.value;
         const linkRole = this.getStringParam(params, 'LinkRole');
         const sheetNames = this.getStringArrayParam(params, 'SheetNames');
         const normalizedType = GovernedArtifactService.Instance.NormalizeArtifactTypeName(artifactType);

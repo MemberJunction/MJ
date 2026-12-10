@@ -65,9 +65,10 @@ export type ResolvedCreateDelegation =
     };
 
 /**
- * Validates optional delegate parameters and enforces fail-closed `CanEdit` (entity `CanRead` +
- * `CanUpdate` + host record RLS, or custom `IArtifactPermissionDelegate`) BEFORE any artifact row
- * is persisted.
+ * Validates optional delegate parameters and enforces fail-closed `CanEdit` (registered
+ * `IArtifactPermissionDelegate` or `MJ: Artifacts` parent-artifact delegation for non-System
+ * callers, matching `MJArtifactEntityServer.Save`, plus `MJ: Record Artifacts` Create permission
+ * when `linkToRecord` is true) BEFORE any artifact row is persisted.
  */
 export async function ResolveCreateArtifactDelegation(
   params: Pick<
@@ -107,14 +108,27 @@ export async function ResolveCreateArtifactDelegation(
     delegateEntity.ID,
     delegateRecordId,
     params.contextUser,
+    { RequireRegisteredDelegate: true },
   );
   if (!delegatePerms.CanEdit) {
+    const fallbackMessage = `Permission denied: user lacks update access to ${delegateEntityName} record '${delegateRecordId}'.`;
     return {
       Allowed: false,
-      ErrorMessage:
-        delegatePerms.Reason ||
-        `Permission denied: user lacks update access to ${delegateEntityName} record '${delegateRecordId}'.`,
+      ErrorMessage: delegatePerms.CanRead ? fallbackMessage : delegatePerms.Reason || fallbackMessage,
     };
+  }
+  if (linkToRecord) {
+    const recordArtifactsEntity = params.provider.EntityByName('MJ: Record Artifacts');
+    if (
+      recordArtifactsEntity &&
+      typeof recordArtifactsEntity.GetUserPermisions === 'function' &&
+      !recordArtifactsEntity.GetUserPermisions(params.contextUser).CanCreate
+    ) {
+      return {
+        Allowed: false,
+        ErrorMessage: "Permission denied: user lacks Create access to 'MJ: Record Artifacts'.",
+      };
+    }
   }
   return {
     Allowed: true,

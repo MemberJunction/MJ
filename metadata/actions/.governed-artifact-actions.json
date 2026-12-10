@@ -163,7 +163,7 @@
             "Type": "Input",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "Optional host MJ entity name whose record governs this artifact's permissions (sets DelegateEntityID; must be paired with DelegateRecordID and requires update access on the host record).",
+            "Description": "Optional host MJ entity name whose record governs this artifact's permissions (sets DelegateEntityID; must be paired with DelegateRecordID, requires a registered IArtifactPermissionDelegate or 'MJ: Artifacts' parent for non-system callers, and requires update access on the host record).",
             "IsRequired": false
           },
           "primaryKey": {

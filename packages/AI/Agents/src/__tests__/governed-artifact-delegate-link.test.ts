@@ -4,6 +4,9 @@ import * as coreEntities from '@memberjunction/core-entities';
 import {
   ArtifactMetadataEngine,
   ArtifactPermissionEngine,
+  BaseArtifactPermissionDelegate,
+  type ArtifactDelegateContext,
+  type DelegatePermissionDecision,
   type MJArtifactEntity,
   type MJArtifactTypeEntity,
   type MJArtifactVersionEntity,
@@ -70,19 +73,50 @@ function makeFakeEntities() {
     Delete: vi.fn(async () => true),
   };
 
+  const collectionArtifact = {
+    ID: '88888888-8888-4888-8888-888888888888',
+    CollectionID: '',
+    ArtifactVersionID: '',
+    Sequence: 0,
+    LatestResult: { CompleteMessage: '' },
+    NewRecord: vi.fn(),
+    Save: vi.fn(async () => true),
+    Delete: vi.fn(async () => true),
+  };
+
+  let recordArtifactsCanCreate = true;
   const provider = {
-    EntityByName: vi.fn((name: string) =>
-      name === 'Projects' ? { ID: HOST_ENTITY_ID, Name: 'Projects' } : undefined,
-    ),
+    EntityByName: vi.fn((name: string) => {
+      if (name === 'Projects') return { ID: HOST_ENTITY_ID, Name: 'Projects' };
+      if (name === 'MJ: Record Artifacts') {
+        return {
+          ID: '99999999-1111-4111-8111-111111111111',
+          Name: 'MJ: Record Artifacts',
+          GetUserPermisions: () => ({ CanCreate: recordArtifactsCanCreate }),
+        };
+      }
+      return undefined;
+    }),
+    EntityByID: vi.fn((id: string) => (id === HOST_ENTITY_ID ? { ID: HOST_ENTITY_ID, Name: 'Projects' } : undefined)),
     GetEntityObject: vi.fn(async (entityName: string, _user: UserInfo) => {
       if (entityName === 'MJ: Artifacts') return artifact as unknown as MJArtifactEntity;
       if (entityName === 'MJ: Artifact Versions') return version as unknown as MJArtifactVersionEntity;
       if (entityName === 'MJ: Record Artifacts') return recordArtifact;
+      if (entityName === 'MJ: Collection Artifacts') return collectionArtifact;
       throw new Error(`Unexpected entity '${entityName}'`);
     }),
   } as unknown as IMetadataProvider;
 
-  return { provider, artifact, version, recordArtifact };
+  return {
+    provider,
+    artifact,
+    version,
+    recordArtifact,
+    collectionArtifact,
+    setRecordArtifactsCanCreate: (allowed: boolean) => {
+      recordArtifactsCanCreate = allowed;
+    },
+  };
 }
 
 function stubArtifactType(): void {
@@ -99,13 +133,15 @@ function stubArtifactType(): void {
 
 describe('GovernedArtifactService.CreateGovernedArtifact delegation and record linking', () => {
   afterEach(() => {
+    ArtifactPermissionEngine.Instance.UnregisterDelegate('Projects');
     vi.restoreAllMocks();
   });
 
-  it('stamps DelegateEntityID and DelegateRecordID when caller has CanEdit on host record (without linking when linkToRecord is false)', async () => {
+  it('stamps DelegateEntityID and DelegateRecordID when caller has CanEdit on host record and passes exact arguments to ResolveDelegatedRecordPermissions', async () => {
     stubArtifactType();
     const { provider, artifact, recordArtifact } = makeFakeEntities();
-    vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolveDelegatedRecordPermissions').mockResolvedValue({
+    const user = makeUser();
+    const permSpy = vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolveDelegatedRecordPermissions').mockResolvedValue({
       ArtifactID: '',
       CanRead: true,
       CanEdit: true,
@@ -117,7 +153,7 @@ describe('GovernedArtifactService.CreateGovernedArtifact delegation and record l
 
     const outcome = await GovernedArtifactService.Instance.CreateGovernedArtifact({
       provider,
-      contextUser: makeUser(),
+      contextUser: user,
       title: 'Project Brief',
       artifactType: 'Markdown Document',
       content: '# Overview',
@@ -128,6 +164,9 @@ describe('GovernedArtifactService.CreateGovernedArtifact delegation and record l
     expect(outcome.success).toBe(true);
     expect(outcome.artifactId).toBe(ARTIFACT_ID);
     expect(outcome.recordArtifactId).toBeUndefined();
+    expect(permSpy).toHaveBeenCalledWith(provider, HOST_ENTITY_ID, HOST_RECORD_ID, user, {
+      RequireRegisteredDelegate: true,
+    });
     expect(artifact.DelegateEntityID).toBe(HOST_ENTITY_ID);
     expect(artifact.DelegateRecordID).toBe(HOST_RECORD_ID);
     expect(artifact.Save).toHaveBeenCalledTimes(1);
@@ -173,18 +212,18 @@ describe('GovernedArtifactService.CreateGovernedArtifact delegation and record l
     expect(provider.GetEntityObject).toHaveBeenCalledWith('MJ: Record Artifacts', user);
   });
 
-  it('refuses fail-closed before saving MJ: Artifacts when caller has CanRead but not CanEdit on host record (zero orphan artifacts)', async () => {
+  it('refuses fail-closed with explicit update-denied message when real engine grants CanRead but denies CanEdit (zero orphan artifacts)', async () => {
     stubArtifactType();
     const { provider, artifact, version } = makeFakeEntities();
-    vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolveDelegatedRecordPermissions').mockResolvedValue({
-      ArtifactID: '',
-      CanRead: true,
-      CanEdit: false,
-      CanDelete: false,
-      CanShare: false,
-      Source: 'Delegate',
-      Reason: 'User has Read-only access to Projects record.',
-    });
+    class ReadOnlyProjectsDelegate extends BaseArtifactPermissionDelegate {
+      public override async CanRead(_ctx: ArtifactDelegateContext, _user: UserInfo): Promise<DelegatePermissionDecision> {
+        return 'Allow';
+      }
+      public override async CanEdit(_ctx: ArtifactDelegateContext, _user: UserInfo): Promise<DelegatePermissionDecision> {
+        return 'Deny';
+      }
+    }
+    ArtifactPermissionEngine.Instance.RegisterDelegate('Projects', new ReadOnlyProjectsDelegate());
 
     const outcome = await GovernedArtifactService.Instance.CreateGovernedArtifact({
       provider,
@@ -197,7 +236,58 @@ describe('GovernedArtifactService.CreateGovernedArtifact delegation and record l
     });
 
     expect(outcome.success).toBe(false);
-    expect(outcome.errorMessage).toContain('Read-only');
+    expect(outcome.errorMessage).toContain('Permission denied: user lacks update access to Projects');
+    expect(outcome.errorMessage).not.toContain('Permissions resolved via');
+    expect(artifact.Save).not.toHaveBeenCalled();
+    expect(version.Save).not.toHaveBeenCalled();
+  });
+
+  it('refuses fail-closed through real ResolveDelegatedRecordPermissions for non-System callers on unregistered host entities (matching MJArtifactEntityServer)', async () => {
+    stubArtifactType();
+    const { provider, artifact, version } = makeFakeEntities();
+
+    const outcome = await GovernedArtifactService.Instance.CreateGovernedArtifact({
+      provider,
+      contextUser: makeUser(),
+      title: 'Unregistered Host Brief',
+      artifactType: 'Markdown Document',
+      delegateEntityName: 'Projects',
+      delegateRecordId: HOST_RECORD_ID,
+      linkToRecord: true,
+    });
+
+    expect(outcome.success).toBe(false);
+    expect(outcome.errorMessage).toContain('registered artifact permission delegate');
+    expect(artifact.Save).not.toHaveBeenCalled();
+    expect(version.Save).not.toHaveBeenCalled();
+  });
+
+  it('pre-checks MJ: Record Artifacts CanCreate when linkToRecord is true before persisting artifact', async () => {
+    stubArtifactType();
+    const { provider, artifact, version, setRecordArtifactsCanCreate } = makeFakeEntities();
+    setRecordArtifactsCanCreate(false);
+    vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolveDelegatedRecordPermissions').mockResolvedValue({
+      ArtifactID: '',
+      CanRead: true,
+      CanEdit: true,
+      CanDelete: true,
+      CanShare: true,
+      Source: 'Delegate',
+      Reason: 'Allowed by host record delegate.',
+    });
+
+    const outcome = await GovernedArtifactService.Instance.CreateGovernedArtifact({
+      provider,
+      contextUser: makeUser(),
+      title: 'No Link Create Perm',
+      artifactType: 'Markdown Document',
+      delegateEntityName: 'Projects',
+      delegateRecordId: HOST_RECORD_ID,
+      linkToRecord: true,
+    });
+
+    expect(outcome.success).toBe(false);
+    expect(outcome.errorMessage).toContain('MJ: Record Artifacts');
     expect(artifact.Save).not.toHaveBeenCalled();
     expect(version.Save).not.toHaveBeenCalled();
   });
@@ -240,9 +330,13 @@ describe('GovernedArtifactService.CreateGovernedArtifact delegation and record l
     expect(artifact.Save).not.toHaveBeenCalled();
   });
 
-  it('rolls back version and artifact when LinkArtifactToRecord fails', async () => {
+  it('rolls back collection link, version, and artifact when LinkArtifactToRecord fails', async () => {
     stubArtifactType();
-    const { provider, artifact, version, recordArtifact } = makeFakeEntities();
+    vi.spyOn(GovernedArtifactService.Instance, 'CheckCollectionPermission').mockResolvedValue({
+      allowed: true,
+      environmentId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+    });
+    const { provider, artifact, version, recordArtifact, collectionArtifact } = makeFakeEntities();
     recordArtifact.Save.mockResolvedValue(false);
     recordArtifact.LatestResult.CompleteMessage = 'FK constraint failed';
     vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolveDelegatedRecordPermissions').mockResolvedValue({
@@ -260,6 +354,7 @@ describe('GovernedArtifactService.CreateGovernedArtifact delegation and record l
       contextUser: makeUser(),
       title: 'Rollback Test',
       artifactType: 'Markdown Document',
+      collectionId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
       delegateEntityName: 'Projects',
       delegateRecordId: HOST_RECORD_ID,
       linkToRecord: true,
@@ -267,6 +362,7 @@ describe('GovernedArtifactService.CreateGovernedArtifact delegation and record l
 
     expect(outcome.success).toBe(false);
     expect(outcome.errorMessage).toContain('FK constraint failed');
+    expect(collectionArtifact.Delete).toHaveBeenCalledTimes(1);
     expect(version.Delete).toHaveBeenCalledTimes(1);
     expect(artifact.Delete).toHaveBeenCalledTimes(1);
   });
