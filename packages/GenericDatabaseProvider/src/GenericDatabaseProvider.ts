@@ -5678,6 +5678,12 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         definition: QueryDefinitionSignature | undefined,
         user: UserInfo,
     ): { canRun: boolean; deniedEntities: string[]; renderError?: string } {
+        // Refused up front, before any validation SQL or routing runs for the item.
+        if (GenericDatabaseProvider.isMagicLinkRestrictedArtifactQuery(query, user)) {
+            const refusal = { canRun: false, deniedEntities: ['MJ: Artifacts', 'MJ: Conversations'] };
+            this.logQueryRunRefusal(query, user, refusal);
+            return refusal;
+        }
         const mayAnswerWithoutRunning = !!item.cacheStatus
             && !this.clientSlotDefinitionDiffers(item.cacheStatus, definition)
             && !!query.CacheValidationSQL;

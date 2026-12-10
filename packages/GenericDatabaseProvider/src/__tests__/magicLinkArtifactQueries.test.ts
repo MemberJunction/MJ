@@ -169,4 +169,16 @@ describe('magic-link principals and the built-in artifact queries', () => {
         expect(response.results[0].status).toBe('error');
         expect(provider.Executed).toHaveLength(0);
     });
+
+    it('refuses a restricted query with validation SQL in the cache-checked batch before any SQL runs', async () => {
+        const [id, name] = RESTRICTED_BY_ID[1];
+        const query = makeQuery(id, name);
+        Object.defineProperty(query, 'CacheValidationSQL', { value: 'SELECT MAX(x) AS MaxUpdatedAt, COUNT(*) AS RowCount FROM t', configurable: true });
+        provider.queries = [query];
+        for (const user of [anonymousGuest(), scopedSession()]) {
+            const response = await provider.RunQueriesWithCacheCheck([{ params: { QueryID: id } }], user);
+            expect(response.results[0].status).toBe('error');
+        }
+        expect(provider.Executed).toHaveLength(0);
+    });
 });
