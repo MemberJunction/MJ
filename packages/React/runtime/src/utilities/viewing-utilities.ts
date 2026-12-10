@@ -22,6 +22,8 @@ import {
   UserViewEngine,
 } from '@memberjunction/core-entities';
 import {
+  IsPlainObject,
+  RuntimeValue,
   SimpleCardTemplate,
   SimpleCompositeFilterDescriptor,
   SimpleExecuteViewParams,
@@ -80,13 +82,13 @@ export type PureViewingUtilities = Pick<
   | 'FormatFieldValue'
 >;
 
-function parseJsonRecord(raw: string | null | undefined): Record<string, unknown> | null {
+function parseJsonRecord(raw: string | null | undefined): object | null {
   if (!raw || typeof raw !== 'string') {
     return null;
   }
   try {
-    const parsed: unknown = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+    const parsed: RuntimeValue = JSON.parse(raw);
+    return IsPlainObject(parsed) ? parsed : null;
   } catch {
     return null;
   }
@@ -204,11 +206,12 @@ export function SerializeUserViewEntity(
   let parsedSort: Array<{ field: string; direction: 'asc' | 'desc' }> | null = null;
   if (view.SortState && typeof view.SortState === 'string') {
     try {
-      const rawSort: unknown = JSON.parse(view.SortState);
+      const rawSort: RuntimeValue = JSON.parse(view.SortState);
       if (Array.isArray(rawSort)) {
-        parsedSort = rawSort
-          .filter((item): item is { field: string; direction: 'asc' | 'desc' } =>
-            Boolean(item) && typeof item === 'object' && typeof (item as { field?: unknown }).field === 'string'
+        const items: RuntimeValue[] = rawSort;
+        parsedSort = items
+          .filter((item): item is { field: string; direction?: string } =>
+            IsPlainObject(item) && typeof Reflect.get(item, 'field') === 'string'
           )
           .map((item) => ({
             field: item.field,

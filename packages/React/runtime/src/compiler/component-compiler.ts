@@ -13,7 +13,7 @@ import {
   ComponentError,
   RuntimeContext
 } from '../types';
-import { ComponentStyles, ComponentObject, ComponentLanguage } from '@memberjunction/interactive-component-types';
+import { ComponentStyles, ComponentObject, ComponentLanguage, ComponentLibraryDependency, RuntimeValue } from '@memberjunction/interactive-component-types';
 import { ResolveBabelFilename, ResolveBabelPresetsForLanguage } from './babel-config';
 
 /**
@@ -216,7 +216,7 @@ export class ComponentCompiler {
     code: string,
     componentName: string,
     options: CompileOptions
-  ): { code: string; map?: any } {
+  ): { code: string; map?: object | null } {
     if (!this.babelInstance) {
       throw new Error('Babel instance not set. Call setBabelInstance() first.');
     }
@@ -238,8 +238,9 @@ export class ComponentCompiler {
       });
 
       return { code: result.code, map: result.map };
-    } catch (error: any) {
-      throw new Error(`TypeScript utility transpilation failed: ${error.message}`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(`TypeScript utility transpilation failed: ${message}`);
     }
   }
 
@@ -257,7 +258,7 @@ export class ComponentCompiler {
   private wrapComponentCode(
     componentCode: string,
     componentName: string,
-    libraries?: any[],
+    libraries?: ComponentLibraryDependency[],
     dependencies?: Array<{ name: string; language?: ComponentLanguage; type?: string }>
   ): string {
     const debug = this.config.debug;
@@ -841,13 +842,13 @@ export class ComponentCompiler {
    * @returns Component factory function
    */
   private mergeContextLibraries(
-    contextLibraries: Record<string, any> | undefined,
-    loadedLibraries: Map<string, any>,
+    contextLibraries: Record<string, RuntimeValue> | undefined,
+    loadedLibraries: Map<string, RuntimeValue>,
     options: CompileOptions
-  ): Record<string, any> {
-    const mergedLibraries: Record<string, any> = { ...(contextLibraries || {}) };
+  ): Record<string, RuntimeValue> {
+    const mergedLibraries: Record<string, RuntimeValue> = { ...(contextLibraries || {}) };
     const specLibraryNames = new Set(
-      (options.libraries || []).map((lib: any) => lib.globalVariable).filter(Boolean)
+      (options.libraries || []).map((lib: ComponentLibraryDependency) => lib.globalVariable).filter(Boolean)
     );
     loadedLibraries.forEach((value, key) => {
       if (specLibraryNames.has(key)) {
@@ -866,9 +867,9 @@ export class ComponentCompiler {
   private createUtilityFactory(
     transpiledCode: string,
     componentName: string,
-    loadedLibraries: Map<string, any>,
+    loadedLibraries: Map<string, RuntimeValue>,
     options: CompileOptions
-  ): (context: RuntimeContext, styles?: ComponentStyles, components?: Record<string, any>) => ComponentObject {
+  ): (context: RuntimeContext, styles?: ComponentStyles, components?: Record<string, RuntimeValue>) => ComponentObject {
     const libraryNames = (options.libraries || [])
       .map((lib) => lib.globalVariable)
       .filter((g): g is string => typeof g === 'string' && g.length > 0 && !this.CORE_LIBRARIES.has(g));
@@ -895,17 +896,17 @@ export class ComponentCompiler {
        return { exports: module.exports, namedFallback: typeof ${componentName} !== 'undefined' ? ${componentName} : undefined };`
     );
 
-    return (context: RuntimeContext, _styles: ComponentStyles = {} as ComponentStyles, components: Record<string, any> = {}) => {
+    return (context: RuntimeContext, _styles: ComponentStyles = {} as ComponentStyles, components: Record<string, RuntimeValue> = {}) => {
       const mergedLibraries = this.mergeContextLibraries(context?.libraries, loadedLibraries, options);
       const outcome = moduleRunner(mergedLibraries, components || {}, console) as {
-        exports: Record<string, unknown> | ((...args: never[]) => unknown);
-        namedFallback?: (...args: never[]) => unknown;
+        exports: Record<string, RuntimeValue> | ((...args: never[]) => RuntimeValue);
+        namedFallback?: (...args: never[]) => RuntimeValue;
       };
 
       const rawExports = outcome.exports;
       interface UtilityExportsEnvelope {
         component?: Function;
-        [exportName: string]: unknown;
+        [exportName: string]: RuntimeValue;
       }
       let resolvedValue: UtilityExportsEnvelope;
       if (typeof rawExports === 'function') {
@@ -924,10 +925,10 @@ export class ComponentCompiler {
         }
         if (Object.keys(cleanExports).length === 0 && typeof outcome.namedFallback === 'function') {
           const fallbackResult = outcome.namedFallback();
-          if (fallbackResult && typeof fallbackResult === 'object') {
-            resolvedValue = fallbackResult as UtilityExportsEnvelope;
-          } else if (typeof fallbackResult === 'function') {
+          if (typeof fallbackResult === 'function') {
             resolvedValue = { default: fallbackResult };
+          } else if (fallbackResult && typeof fallbackResult === 'object') {
+            resolvedValue = fallbackResult as UtilityExportsEnvelope;
           } else {
             resolvedValue = cleanExports;
           }

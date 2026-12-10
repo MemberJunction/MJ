@@ -292,15 +292,16 @@ describe('ComponentCompiler — TSX Compilation & Gate G9 Parity', () => {
     expect(utilityCompile.component).toBeDefined();
 
     const runtimeCtx = createMinimalReactRuntime();
-    const utilityExports = utilityCompile.component!.factory(runtimeCtx) as unknown as {
+    interface ViewingQueryHelpersExports {
       DEFAULT_PAGE_SIZE: number;
       computeSummary: (values: readonly number[]) => { Count: number; Total: number };
-      component?: unknown;
-      [key: symbol]: unknown;
-    };
+      component?: Function;
+    }
+    const compiledUtilityObj = utilityCompile.component!.factory(runtimeCtx);
 
-    expect(utilityExports.component).toBeUndefined();
-    expect(utilityExports[UTILITY_MODULE_MARKER]).toBe(true);
+    expect(compiledUtilityObj.component).toBeUndefined();
+    expect(Reflect.get(compiledUtilityObj, UTILITY_MODULE_MARKER)).toBe(true);
+    const utilityExports = compiledUtilityObj as object as ViewingQueryHelpersExports;
     expect(utilityExports.DEFAULT_PAGE_SIZE).toBe(25);
     expect(utilityExports.computeSummary([10, 20, 15])).toEqual({ Count: 3, Total: 45 });
 
@@ -322,17 +323,18 @@ describe('ComponentCompiler — TSX Compilation & Gate G9 Parity', () => {
     });
     expect(parentCompiledExplicit.success).toBe(true);
 
-    type RenderedStubElement = {
-      tag: string | ((props: Record<string, unknown>) => unknown);
-      props: Record<string, unknown> | null;
-      children: unknown[];
-    };
-    const renderStubTree = (node: unknown): RenderedStubElement => {
-      const el = node as RenderedStubElement;
-      if (el && typeof el.tag === 'function') {
-        return renderStubTree(el.tag({ ...(el.props ?? {}), children: el.children }));
+    type StubChild = RenderedStubElement | string | number | boolean | null | undefined;
+    type StubProps = Record<string, StubChild | StubChild[]>;
+    interface RenderedStubElement {
+      tag: string | ((props: StubProps) => RenderedStubElement);
+      props: StubProps | null;
+      children: StubChild[];
+    }
+    const renderStubTree = (node: StubChild): RenderedStubElement => {
+      if (node && typeof node === 'object' && typeof node.tag === 'function') {
+        return renderStubTree(node.tag({ ...(node.props ?? {}), children: node.children }));
       }
-      return el;
+      return node as RenderedStubElement;
     };
 
     const parentObjExplicit = parentCompiledExplicit.component!.factory(runtimeCtx, undefined, {
