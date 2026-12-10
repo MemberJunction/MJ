@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT212 - IS-A Soft-Delete Groundwork",
+    "Description": "Proves #6805 PR 1 (#3607 Gap 3) IS-A soft-delete groundwork against a live SQL Server or PostgreSQL database: CodeGen BaseView ancestor soft-delete filter + PK-only _IncludeDeleted view live DDL/data, live FindISAChildEntity/FindISAChildEntities with includeDeleted false vs true, EntityInfo.HasSoftDeleteInHierarchy metadata coherence, and BaseEntity delete protection matrix. Deterministic, self-cleaning, LLM-free. 4 checks ISD1-ISD4.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "All 4 checks pass: CodeGen-generated IS-A BaseViews filter soft-deleted ancestors and own __mj_DeletedAt while _IncludeDeleted exposes PK-only rows including deleted, FindISAChildEntity/FindISAChildEntities honor includeDeleted, EntityInfo metadata getters match hierarchy delete types, and BaseEntity delete guards protect Soft vs Hard parents accurately."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "isa-soft-delete"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "E8A4C912-3D7B-4F51-9A2E-6C1D8B7E0212"
+  }
+}
