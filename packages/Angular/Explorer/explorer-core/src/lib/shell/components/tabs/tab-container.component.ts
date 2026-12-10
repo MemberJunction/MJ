@@ -86,7 +86,20 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
   set directContentContainer(value: ElementRef<HTMLDivElement>) {
     this.DirectContentContainer = value;
   }
-  @ViewChild('recordsGlContainer', { static: false }) RecordsGlContainer?: ElementRef<HTMLDivElement>;
+  /**
+   * The records Golden Layout's host element. Setting it (Angular does, whenever the
+   * `@if (RecordsStyleActive)` block renders or drops it) re-points the init watcher, so a
+   * container that appears after the first sync pass still gets its layout built.
+   */
+  @ViewChild('recordsGlContainer', { static: false })
+  set RecordsGlContainer(value: ElementRef<HTMLDivElement> | undefined) {
+    this.recordsGlContainerRef = value;
+    this.watchRecordsContainerUntilInitialized();
+  }
+  get RecordsGlContainer(): ElementRef<HTMLDivElement> | undefined {
+    return this.recordsGlContainerRef;
+  }
+  private recordsGlContainerRef?: ElementRef<HTMLDivElement>;
 
   /** @deprecated Use {@link RecordsGlContainer}. */
   get recordsGlContainer(): ElementRef<HTMLDivElement> | undefined {
@@ -436,7 +449,16 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
     SafeDetectChanges(this.cdr);
   }
 
-  private recordsLayoutInitRetryCount = 0;
+  /**
+   * Watches the records container while the records layout is not built, and runs a sync pass
+   * when the container's size changes. Init refuses a missing or 0-high container (see
+   * ensureRecordsLayoutInitialized), so this is what builds the layout once the container gets a
+   * size, however long that takes. It replaced a bounded 5 x 50 ms timer: a host stylesheet that
+   * collapsed the shell for longer than that window left the layout unbuilt for good (MJ#7515).
+   * Null while nothing is watched: the layout is built, there is no container, or the component
+   * is destroyed.
+   */
+  private recordsInitWatch: { element: HTMLElement; observer: ResizeObserver } | null = null;
 
   /**
    * Keep the RECORDS region in lockstep with the workspace configuration:
@@ -934,27 +956,22 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
       return;
     }
     const container = this.RecordsGlContainer?.nativeElement;
-    if (!container || container.getBoundingClientRect().height === 0) {
+    const size = container?.getBoundingClientRect();
+    if (!container || !size || size.width <= 0 || size.height <= 0) {
       // NEVER initialize GL inside a missing or zero-size (hidden) container —
-      // it bakes a 0x0 internal size into every stack it later creates and the
-      // region renders collapsed forever. If the records region IS the active
-      // surface (e.g. startup deep link to a record before layout settles),
-      // schedule a bounded retry so initialization is not stranded.
-      if (this.ShowRecordsRegion && this.recordsLayoutInitRetryCount < this.MAX_LAYOUT_INIT_RETRIES) {
-        this.recordsLayoutInitRetryCount++;
-        setTimeout(() => {
-          const latest = this.workspaceManager.GetConfiguration();
-          if (latest && !this.recordsLayoutInitialized) {
-            this.syncRecordsRegion(latest);
-          }
-        }, 50);
-      }
+      // it bakes the 0 dimension into every stack it later creates and the
+      // region renders collapsed forever. Both dimensions count: GL's own
+      // UpdateSize also needs width and height above 0. Watch the container instead: the
+      // next size change (or the container appearing) runs this sync again.
+      // No time limit — the container can stay 0x0 for as long as an ancestor
+      // is display:none (startup deep link while the shell is still loading).
+      this.watchRecordsContainerUntilInitialized();
       return;
     }
-    this.recordsLayoutInitRetryCount = 0;
     // Mobile: headerless GL — the record bar replaces the strip
     this.recordsLayoutManager.Initialize(container, { HideHeaders: this.mobileRecordsActive });
     this.recordsLayoutInitialized = true;
+    this.stopWatchingRecordsContainer();
 
     this.recordsCreatingTabs = true;
     try {
@@ -989,6 +1006,59 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
     } finally {
       this.recordsCreatingTabs = false;
     }
+  }
+
+  /**
+   * Watch the records container for size changes while the records layout is not built and
+   * there are record tabs to build it for, so init runs as soon as the container gets a size.
+   * Idempotent: re-watching the element already watched does nothing, and a new element (the
+   * region re-rendered) replaces the old watch. With no record tabs there is nothing to wait
+   * for: the next configuration emission that adds one runs the sync pass, which inits or
+   * comes back here. Without ResizeObserver (SSR, a bare test runtime) it does not watch, and
+   * init happens on the next configuration emission instead.
+   */
+  private watchRecordsContainerUntilInitialized(): void {
+    const container = this.RecordsGlContainer?.nativeElement;
+    const hasRecordTabs = this.workspaceManager.GetConfiguration()?.tabs.some(t => this.isRecordTab(t)) ?? false;
+    if (this.recordsLayoutInitialized || this.isDestroyed || !container || !hasRecordTabs || typeof ResizeObserver === 'undefined') {
+      this.stopWatchingRecordsContainer();
+      return;
+    }
+    if (this.recordsInitWatch?.element === container) {
+      return;
+    }
+    this.stopWatchingRecordsContainer();
+    const observer = new ResizeObserver(() => this.onRecordsContainerResized());
+    observer.observe(container);
+    this.recordsInitWatch = { element: container, observer };
+  }
+
+  /** Disconnect the records-container init watcher, if any. Safe to call any number of times. */
+  private stopWatchingRecordsContainer(): void {
+    this.recordsInitWatch?.observer.disconnect();
+    this.recordsInitWatch = null;
+  }
+
+  /**
+   * The watched records container changed size: run the same records steps the configuration
+   * subscription runs, which initialize the records layout if the container now has a size
+   * (and keep watching if it does not). Errors are logged, as in that subscription: a throw
+   * out of a ResizeObserver callback reaches no handler, and the next resize retries.
+   */
+  private onRecordsContainerResized(): void {
+    const config = this.workspaceManager.GetConfiguration();
+    if (this.recordsLayoutInitialized || this.isDestroyed || !config) {
+      this.stopWatchingRecordsContainer();
+      return;
+    }
+    try {
+      this.syncRecordsRegion(config);
+      this.updateRecordSurfaceState(config);
+    } catch (err) {
+      LogError(`Records layout init on container resize failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    // Re-check: stops the watch if the layout got built or the last record tab closed.
+    this.watchRecordsContainerUntilInitialized();
   }
 
   /**
@@ -1558,6 +1628,7 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
     this.originCrumbRefs.forEach(ref => ref.destroy());
     this.originCrumbRefs.clear();
     this.subscriptions.forEach(sub => sub.unsubscribe());
+    this.stopWatchingRecordsContainer();
 
     // Tear down the records region's layout
     if (this.recordsLayoutInitialized) {

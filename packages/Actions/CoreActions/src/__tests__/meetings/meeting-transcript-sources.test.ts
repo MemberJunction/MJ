@@ -31,7 +31,6 @@ import {
     EncodeZoomMeetingUuid,
     ExtractGoogleMeetCodeFromUrl,
     ExtractZoomMeetingIdFromUrl,
-    GetMeetingTranscriptAction,
     GoogleMeetTranscriptSource,
     MapJoinUrlPlatformToMeetingProviderID,
     ResolveMeetingProviderIDFromJoinUrl,
@@ -52,7 +51,8 @@ import {
     type PersistedTranscriptRecord,
     type TranscriptFetchPayload,
     type TranscriptSourceReference,
-} from '../../custom/meetings';
+} from '@memberjunction/meeting-providers';
+import { GetMeetingTranscriptAction } from '../../custom/meetings';
 
 function makeUser(id: string, email: string, name: string): UserInfo {
     return {
@@ -1209,10 +1209,15 @@ describe('Platform Drivers: Zoom, Teams, Google Meet, and Attached File', () => 
         expect(getCredSpy).not.toHaveBeenCalled();
 
         // OrgCredential fallback works strictly when the user has ZERO non-Disconnected connected accounts
-        runViewSpy.mockResolvedValueOnce({
-            Success: true,
-            Results: [],
-        } as RunViewResult<MJUserConnectedAccountEntity>);
+        runViewSpy
+            .mockResolvedValueOnce({
+                Success: true,
+                Results: [],
+            } as RunViewResult<MJUserConnectedAccountEntity>)
+            .mockResolvedValueOnce({
+                Success: true,
+                Results: [],
+            } as RunViewResult);
 
         const orgFallback = await resolver.ResolveForProvider(provider, alice);
         expect(orgFallback?.Mode).toBe('OrgCredential');

@@ -8,9 +8,17 @@ import {
     type TranscriptFetchPayload,
     type TranscriptMeetingRequest,
     type TranscriptSourceReference,
-} from './base-transcript-source';
-import type { ResolvedMeetingCredential } from './meeting-provider-credentials';
-import { ParseWebVttTranscript } from './transcript-parsing';
+} from '../../base/base-transcript-source.js';
+import type { ResolvedMeetingCredential } from '../../base/meeting-provider-credentials.js';
+import {
+    DownloadBoundedRecording,
+    TEAMS_RECORDING_HOST_POLICY,
+} from '../../base/meeting-recording-download.js';
+import type {
+    DownloadedRecordingContent,
+    MeetingRecordingDescriptor,
+} from '../../base/meeting-recording-types.js';
+import { ParseWebVttTranscript } from '../../base/transcript-parsing.js';
 
 const GRAPH_API_BASE = 'https://graph.microsoft.com/v1.0';
 /** Per-request HTTP timeout (15s) for Microsoft Graph transcript API calls. */
@@ -63,6 +71,19 @@ interface GraphCallTranscript {
 
 interface GraphCallTranscriptsResponse {
     value?: GraphCallTranscript[];
+}
+
+interface GraphCallRecording {
+    id?: string;
+    meetingId?: string;
+    createdDateTime?: string;
+    endDateTime?: string;
+    recordingContentUrl?: string;
+    content?: string;
+}
+
+interface GraphCallRecordingsResponse {
+    value?: GraphCallRecording[];
 }
 
 interface GraphAttendanceRecord {
@@ -372,6 +393,124 @@ export class TeamsTranscriptSource extends BaseTranscriptSource {
             ContentType: 'text/vtt',
             DurationMs: parsed.DurationMs ?? reference.DurationMs ?? null,
         };
+    }
+
+    /**
+     * Queries Microsoft Graph `/{me|users/{userId}}/onlineMeetings/{meetingId}/recordings` and maps
+     * each completed Teams recording to a downloadable {@link MeetingRecordingDescriptor}.
+     */
+    public override async FetchRecordingCatalog(
+        request: TranscriptMeetingRequest,
+        credential: ResolvedMeetingCredential | null,
+        contextUser: UserInfo,
+        pinnedInstance?: PinnedMeetingInstance | null
+    ): Promise<MeetingRecordingDescriptor[]> {
+        if (!credential) {
+            return [];
+        }
+
+        const accessToken = await this.getAccessToken(credential);
+        let meetingId: string | null = null;
+        let userScopePath: string | null = null;
+        let meetingStartIso: string | undefined;
+        let meetingEndIso: string | undefined;
+
+        const pinned = pinnedInstance?.InstanceID
+            ? this.pinnedMeetingsById.get(pinnedInstance.InstanceID)
+            : undefined;
+        if (pinned?.meeting.id) {
+            meetingId = pinned.meeting.id;
+            userScopePath = pinned.userScopePath;
+            meetingStartIso = pinned.meeting.startDateTime;
+            meetingEndIso = pinned.meeting.endDateTime;
+        } else {
+            userScopePath = this.resolveGraphUserPath(request, credential, contextUser);
+            if (!userScopePath) {
+                return [];
+            }
+            const meeting = await this.resolveOnlineMeeting(request, userScopePath, accessToken);
+            if (!meeting?.id) {
+                return [];
+            }
+            meetingId = meeting.id;
+            meetingStartIso = meeting.startDateTime;
+            meetingEndIso = meeting.endDateTime;
+        }
+
+        const recordingsUrl = `${GRAPH_API_BASE}/${userScopePath}/onlineMeetings/${encodeURIComponent(meetingId)}/recordings`;
+        const response = await fetch(recordingsUrl, {
+            method: 'GET',
+            headers: {
+                Authorization: `Bearer ${accessToken}`,
+                Accept: 'application/json',
+            },
+            signal: AbortSignal.timeout(GRAPH_REQUEST_TIMEOUT_MS),
+        });
+
+        if (response.status === 404) {
+            return [];
+        }
+        if (!response.ok) {
+            const detail = await response.text();
+            throw this.BuildSanitizedProviderError('Graph recordings lookup', response.status, detail);
+        }
+
+        const data = (await response.json()) as GraphCallRecordingsResponse;
+        const recordings = (data.value ?? []).filter((item) => Boolean(item.id));
+        const descriptors: MeetingRecordingDescriptor[] = [];
+
+        for (const rec of recordings) {
+            const recordingId = rec.id!.trim();
+            const canonicalUrl = `${GRAPH_API_BASE}/${userScopePath}/onlineMeetings/${encodeURIComponent(meetingId)}/recordings/${encodeURIComponent(recordingId)}/content`;
+            const downloadUrl = rec.recordingContentUrl?.trim() || canonicalUrl;
+            const startIso = rec.createdDateTime ?? meetingStartIso;
+            const endIso = rec.endDateTime ?? meetingEndIso;
+            const durationMs = this.ComputeIsoDurationMs(startIso, endIso);
+
+            descriptors.push({
+                ProviderRecordingID: recordingId,
+                MediaKind: 'video',
+                RecordingType: 'teams_recording',
+                FileExtension: 'mp4',
+                MimeType: 'video/mp4',
+                DownloadUrl: downloadUrl,
+                RecordingStart: startIso,
+                RecordingEnd: endIso,
+                DurationMs: durationMs ?? undefined,
+                ProviderMetadata: {
+                    onlineMeetingId: meetingId,
+                    recordingId,
+                },
+            });
+        }
+
+        return descriptors;
+    }
+
+    /**
+     * Downloads a Microsoft Teams recording via Graph `/recordings/{recordingId}/content` (or its
+     * verified SharePoint/OneDrive/svc.ms redirect) without leaking Graph Bearer tokens to redirect hosts.
+     */
+    public override async DownloadRecordingContent(
+        descriptor: MeetingRecordingDescriptor,
+        credential: ResolvedMeetingCredential | null,
+        _contextUser: UserInfo,
+        maxBytes?: number
+    ): Promise<DownloadedRecordingContent> {
+        if (!credential) {
+            throw new Error('TeamsTranscriptSource requires resolved credentials to download recordings.');
+        }
+
+        const accessToken = await this.getAccessToken(credential);
+        return DownloadBoundedRecording({
+            DownloadUrl: descriptor.DownloadUrl,
+            AccessToken: accessToken,
+            Policy: TEAMS_RECORDING_HOST_POLICY,
+            FallbackMimeType: descriptor.MimeType,
+            MaxBytes: maxBytes,
+            BuildError: (actionLabel, status, detail) =>
+                this.BuildSanitizedProviderError(actionLabel, status, detail),
+        });
     }
 
     private resolveGraphUserPath(

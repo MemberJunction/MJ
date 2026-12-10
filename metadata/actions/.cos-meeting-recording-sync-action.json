@@ -1,0 +1,606 @@
+[
+  {
+    "fields": {
+      "Name": "Sync Meeting Recordings",
+      "Config": {
+        "sideEffectLevel": "write"
+      },
+      "Description": "Downloads cloud audio and/or video recordings for a Zoom, Microsoft Teams, or Google Meet meeting into a configured MJStorage account with customizable directory layouts, file naming templates, idempotent skip-existing checks, SSRF & size-limit enforcement, and optional MJ: Files registration.",
+      "DriverClass": "Sync Meeting Recordings",
+      "Type": "Custom",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Communication",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-film"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "JoinUrl",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Meeting join URL (Zoom, Microsoft Teams, or Google Meet) used to classify the provider and extract the external meeting identifier.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "C60394E8-7AAC-4234-ACDE-FE70FE4C755B"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MeetingProviderCode",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional MJ: Meeting Providers code (Zoom, Teams, or GoogleMeet) when JoinUrl is not supplied.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A3143CFE-2A6F-4634-936C-26984F8DB3A4"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MeetingProviderID",
+            "Type": "Both",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional explicit MJ: Meeting Providers ID on input; populated with the resolved provider ID on output.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "C3446394-031D-4583-88FF-C07C89A5CD2C"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MeetingProviderAccountID",
+            "Type": "Both",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional explicit MJ: Meeting Provider Accounts ID supplying credentials and default storage settings; populated with the resolved account ID on output.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "1297A55F-6A8B-4544-BC4D-7F9A8CC58094"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ExternalMeetingID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional platform-specific meeting identifier (Zoom numeric ID/UUID, Teams onlineMeeting ID, or Google Meet conferenceRecord name/code).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "CDFBA14D-7421-4992-807E-A13B8A49A36C"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Title",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional human-readable meeting title used for directory and file naming templates.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "EBD4C07F-0E3F-4F05-9E6A-9441F88A8887"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "OrganizerEmail",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional meeting organizer email address (used for Microsoft Graph org-credential meeting resolution).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "BA8F4694-4BA4-4CD0-AECF-DD8C1F0B95BB"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "StartsAt",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional ISO-8601 scheduled meeting start timestamp used as fallback date for naming tokens.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "0EC35743-5328-45A3-B8D8-F69A07040FE1"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MaxRetryAttempts",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional maximum lookup attempts when a meeting occurrence is still processing (default 3, capped at 5).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "C2A8340E-A792-435D-96ED-04522BE52C7E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MediaSelection",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "DefaultValue": "both",
+            "Description": "Recording tracks to sync into MJStorage: audio, video, both (default), or none.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B64FED14-E99E-4BE7-9488-B2570BC5B689"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "StorageAccountID",
+            "Type": "Both",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Target MJ: File Storage Accounts ID (optional when StorageAccountName or MeetingProviderAccount.DefaultStorageAccountID is set); populated with the resolved account ID on output.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "CD50FFF5-458E-4FC9-B45A-033F881EEAC1"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "StorageAccountName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Target MJ: File Storage Accounts name (case-insensitive lookup via FileStorageEngine).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "E98AB74C-83C0-4CFA-B0EB-9C64D36F7593"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "BaseDirectory",
+            "Type": "Both",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Normalized base folder prefix inside the target MJStorage account (falls back to MeetingProviderAccount.DefaultBaseDirectory).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "CF68225E-2C09-423A-B3CE-5211C688C9BC"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CreateMeetingDirectory",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Shorthand boolean enabling DirectoryMode='per-meeting' when DirectoryMode is not explicitly set.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "E07BBDDA-0352-4118-BD56-67F2C08219ED"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DirectoryMode",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Directory organization mode: flat, per-meeting, per-provider, or per-date.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "EA308AA7-4FA5-4B3A-AF00-56049844C83E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SubdirectoryTemplate",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Custom subdirectory template supporting tokens ({{title}}, {{provider}}, {{date}}, {{year}}, {{month}}, {{day}}, {{meetingId}}, etc.).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "C85C0BC8-EE57-4E94-9CF3-979412FDDA7B"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "FileNameTemplate",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Default file name template for synced recordings (default {{title}}_{{mediaType}}).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "E70A21CC-2F69-4176-9833-A0AF7315C18D"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AudioFileNameTemplate",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional per-media file name template override for audio recordings.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "7EB02ABF-A8AE-445D-BC35-4A1D80F76A7F"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "VideoFileNameTemplate",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional per-media file name template override for video recordings.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "9B88F398-8377-4AA0-9373-4F5B1C5DDC3D"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TranscriptFileNameTemplate",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional per-media file name template override for transcript files.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "0FCB688B-30E6-490E-8136-D07E5EE35A8B"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AppendDate",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "DefaultValue": "true",
+            "Description": "When true (default), appends _{{date}} if the resolved file name template does not already contain a date token.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "7C65AE95-BFB0-4066-AF18-BF54838FFCDE"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DateFormat",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "DefaultValue": "YYYY-MM-DD",
+            "Description": "UTC date format for {{date}} tokens: YYYY-MM-DD (default), YYYYMMDD, or YYYY-MM-DD_HHmmss.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "4B0B0EFD-39EA-4E03-90EF-E5A9D0AC5B09"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RegisterMJFile",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "DefaultValue": "true",
+            "Description": "When true (default), registers an MJ: Files row referencing each uploaded storage object.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "EC7AAC29-7334-4654-81E6-D5BEE52B266F"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SkipExisting",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "DefaultValue": "true",
+            "Description": "When true (default), checks driver.ObjectExists(path) before downloading and skips already-uploaded recordings.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "5A7AF6A2-42CD-4967-ADA5-4267D9C1C1A5"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MaxFileSizeBytes",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Maximum permitted download size in bytes per recording (defaults to 500 MiB, hard-capped at 2 GiB).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "3CFE6A78-1181-4525-984F-94821DC3AF17"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Status",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Sync status (Synced, PartialSuccess, NoMatchingRecordings, NotReady, NotConfigured, UnsupportedProvider, or Skipped).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "4A2D82AA-ECAC-4080-8811-65F0C0B698D9"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CredentialMode",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Credential mode used (UserOAuth, OrgCredential, or LocalFile).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "190AA024-8C88-49A6-A125-D1DCDC536B10"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SyncedRecordings",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": true,
+            "Description": "List of recordings successfully downloaded and uploaded to MJStorage.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "BD833084-06DF-42AF-9E38-5097D9A02B50"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SkippedRecordings",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": true,
+            "Description": "List of recordings intentionally skipped (for example already existing in MJStorage).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "16109398-056B-4756-9545-BCB66DF96938"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "FailedRecordings",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": true,
+            "Description": "List of recordings that failed to download, upload, or register.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A02F04FC-093A-4BFD-8EB1-75204ACE8FFA"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SyncedCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Count of recordings uploaded in this sync run.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "5623DFCF-B186-4BB2-9FFD-34B972978283"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SkippedCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Count of recordings skipped in this sync run.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "60136BDF-88D9-4204-85CB-FBF39EC31912"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "FailedCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Count of recordings that failed in this sync run.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "181773F8-2E79-4B95-9E3E-B35A8CEF6632"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TotalBytesUploaded",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Total number of recording bytes uploaded to MJStorage in this sync run.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "847D6925-78D4-43AF-874F-D5DF81CCFE92"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Matching meeting recordings were synced (or skipped idempotently) into MJStorage."
+          },
+          "primaryKey": {
+            "ID": "C3078A60-A777-4CD6-A293-09AB8E67AED3"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "PARTIAL_SUCCESS",
+            "IsSuccess": false,
+            "Description": "At least one recording synced or was skipped, while one or more recordings failed."
+          },
+          "primaryKey": {
+            "ID": "79C3C8A8-5BAB-4757-9469-353205711157"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "NO_MATCHING_RECORDINGS",
+            "IsSuccess": true,
+            "Description": "The meeting occurrence was authorized, but no cloud recordings matched MediaSelection."
+          },
+          "primaryKey": {
+            "ID": "9ADBC697-8047-4FBA-AEE6-FBB164789E72"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "NOT_READY",
+            "IsSuccess": false,
+            "Description": "Meeting occurrence or recordings are still processing on the meeting platform."
+          },
+          "primaryKey": {
+            "ID": "83ACF009-570C-4606-ADD8-5C0F0635153B"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "NOT_CONFIGURED",
+            "IsSuccess": false,
+            "Description": "No per-user connected account, meeting provider account, or organization-wide credential is configured."
+          },
+          "primaryKey": {
+            "ID": "05411885-F29B-451D-A859-DB54E2E7D561"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "UNSUPPORTED_PROVIDER",
+            "IsSuccess": false,
+            "Description": "JoinUrl or provider identifier did not map to an active MJ: Meeting Providers driver."
+          },
+          "primaryKey": {
+            "ID": "145F8AF4-2390-4F84-8754-2024EF20E535"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "NOT_AUTHORIZED",
+            "IsSuccess": false,
+            "Description": "Caller is not authenticated, failed host/attendee verification, or lacks Write access to the target storage account."
+          },
+          "primaryKey": {
+            "ID": "D72D8DD8-A615-4C91-99F2-1A25C6A7B630"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_PARAMS",
+            "IsSuccess": false,
+            "Description": "Required meeting or storage parameters were missing or invalid."
+          },
+          "primaryKey": {
+            "ID": "E7274398-0E45-4435-B76A-BC612738C90F"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "OPERATION_FAILED",
+            "IsSuccess": false,
+            "Description": "Provider API, download, or storage upload failure while syncing recordings."
+          },
+          "primaryKey": {
+            "ID": "484ABF49-332F-466B-862A-4F639D8AB3C0"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "14497805-776A-4E53-AA90-D32514689BBA"
+    }
+  }
+]

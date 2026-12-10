@@ -10,7 +10,7 @@ import {
     type IMeetingCredentialResolver,
     type ResolvedCredentialMode,
     type ResolvedMeetingCredential,
-} from './meeting-provider-credentials';
+} from './meeting-provider-credentials.js';
 
 /** Default retry count for retryable transient provider errors (429 / 502 / 503 / 504). */
 const DEFAULT_MAX_RETRY_ATTEMPTS = 3;
@@ -164,6 +164,8 @@ export interface PlatformMeetingOperationOptions {
     RequiredScopes?: readonly string[];
     /** When true, require an explicit enabled `MJ: User Connected Account Bindings` row (fail-closed on 0 bindings). */
     RequireExplicitBinding?: boolean;
+    /** Optional explicit `MJ: Meeting Provider Accounts.ID` supplying org-wide credentials. */
+    MeetingProviderAccountID?: string | null;
     /** Optional per-request metadata provider (avoids global provider fallback). */
     MetadataProvider?: IMetadataProvider;
 }
@@ -276,6 +278,7 @@ export abstract class BaseMeetingProvider {
                     'CreateMeeting'
                 ),
             RequireExplicitBinding: options?.RequireExplicitBinding,
+            MeetingProviderAccountID: options?.MeetingProviderAccountID,
             Provider: options?.MetadataProvider,
         });
         if (!credential) {
@@ -639,6 +642,7 @@ export abstract class BaseMeetingProvider {
                     'CreateMeeting'
                 ),
             RequireExplicitBinding: options?.RequireExplicitBinding,
+            MeetingProviderAccountID: options?.MeetingProviderAccountID,
             Provider: options?.MetadataProvider,
         });
         if (!credential || !this.ValidateCredential(provider, credential)) {

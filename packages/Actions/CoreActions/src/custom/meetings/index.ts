@@ -1,12 +1,7 @@
-export * from './transcript-parsing';
-export * from './meeting-provider-credentials';
-export * from './transcript-persistence-store';
-export * from './base-transcript-source';
-export * from './zoom-transcript-source';
-export * from './teams-transcript-source';
-export * from './google-meet-transcript-source';
-export * from './attached-file-transcript-source';
+export * from './meeting-recording-action-params';
 export * from './get-meeting-transcript.action';
-export * from './base-meeting-provider';
-export * from './zoom-meeting-provider';
 export * from './create-platform-meeting.action';
+export * from './sync-meeting-recordings.action';
+// NOTE: For MeetingProviderEngine, BaseMeetingProvider, BaseTranscriptSource,
+// MeetingRecordingSyncService, and concrete Zoom/Teams/Google Meet/AttachedFile providers,
+// import directly from '@memberjunction/meeting-providers'.
