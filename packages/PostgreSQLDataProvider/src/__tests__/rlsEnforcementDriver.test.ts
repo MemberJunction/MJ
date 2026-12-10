@@ -7,7 +7,7 @@ import {
     RLS_EXPR_MD5_MARKER_PREFIX,
     RLS_RULE_HASH_MARKER_PREFIX,
 } from '@memberjunction/generic-database-provider';
-import { PostgreSQLRLSEnforcementDriver } from '../rlsEnforcementDriver.js';
+import { PostgreSQLRLSEnforcementDriver, RLS_HELPER_FUNCTION_COST } from '../rlsEnforcementDriver.js';
 import { PostgreSQLDataProvider } from '../PostgreSQLDataProvider.js';
 
 function makeEntity(init: {
@@ -168,6 +168,10 @@ describe('PostgreSQLRLSEnforcementDriver', () => {
         expect(plan.EnforcementDDL).toContain('SET search_path = pg_catalog, "__mj", pg_temp');
         expect(plan.EnforcementDDL).toContain('fn_rls_graphpermission_select_check');
         expect(plan.EnforcementDDL).toContain('OWNER TO "mj_rls_bypass"');
+        // The helper declares a planner COST so a small table isn't seq-scanned with the
+        // helper called on every row (the PG default of 100 makes the planner prefer that).
+        expect(RLS_HELPER_FUNCTION_COST).toBe(1000);
+        expect(plan.EnforcementDDL).toMatch(/LANGUAGE plpgsql\s+STABLE\s+COST 1000\s+SECURITY DEFINER/);
     });
 
     it('emits vwX_Unfiltered + security_barrier filtered vwX wrapper alongside native write policies (B2)', () => {
