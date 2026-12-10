@@ -34,4 +34,4 @@ All three actions declare `AuthorizesCaller = true` and extend `BaseUserViewActi
 ## Navigation
 
 - [Back to `@memberjunction/core-actions` Root README](../../../README.md)
-- Related: [User Views & Data Explorer Architecture Guide](../../../../../guides/USER_VIEWS_AND_DATA_EXPLORER_GUIDE.md) | [Data & Query Actions](../data/README.md) | [CRUD & Policy Guard Actions](../crud/README.md)
+- Related: [User Views & Data Explorer Architecture Guide](../../../../../../guides/USER_VIEWS_AND_DATA_EXPLORER_GUIDE.md) | [Data & Query Actions](../data/README.md) | [CRUD & Policy Guard Actions](../crud/README.md)
