@@ -820,13 +820,19 @@ export class ResolverBase {
           viewInfo = await this.resolveUserViewByName(viewInput.ViewName, provider, userPayload.userRecord);
           // Populate EntityName on the input so callers (e.g. RunViews resolver) can
           // look up the entity without re-querying the view
-          if (viewInfo && !viewInput.EntityName) {
+          if (viewInfo) {
+            if (viewInput.EntityName && viewInput.EntityName.trim().toLowerCase() !== (viewInfo.Entity ?? '').trim().toLowerCase()) {
+              throw new Error(`EntityName '${viewInput.EntityName}' does not match resolved User View entity '${viewInfo.Entity}'`);
+            }
             viewInput.EntityName = viewInfo.Entity;
           }
         } else if (viewInput.ViewID) {
           viewInfo = await this.resolveUserViewByID(viewInput.ViewID, provider, contextUser);
           // Populate EntityName on the input so callers can look up the entity
-          if (viewInfo && !viewInput.EntityName) {
+          if (viewInfo) {
+            if (viewInput.EntityName && viewInput.EntityName.trim().toLowerCase() !== (viewInfo.Entity ?? '').trim().toLowerCase()) {
+              throw new Error(`EntityName '${viewInput.EntityName}' does not match resolved User View entity '${viewInfo.Entity}'`);
+            }
             viewInput.EntityName = viewInfo.Entity;
           }
         } else if (viewInput.EntityName) {
