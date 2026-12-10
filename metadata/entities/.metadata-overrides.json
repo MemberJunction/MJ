@@ -16,6 +16,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Metadata Overrides"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:02:59.461Z",
+      "checksum": "c6a7ae71115ad2bf3f0316aa46f1e37b5666bf417e8a8011c9a582f39543e523"
     }
   }
 ]
