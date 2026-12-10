@@ -1,5 +1,5 @@
 import { Arg, Ctx, Field, ID, InputType, Mutation, ObjectType, PubSub, PubSubEngine, Resolver, Root, Subscription } from 'type-graphql';
-import { MJGlobal } from '@memberjunction/global';
+import { MJGlobal, UUIDsEqual } from '@memberjunction/global';
 import { BaseRemotableOperation, RemoteOpInvokeMode, RemoteOpProgress } from '@memberjunction/core';
 import { RemoteOperationEngineBase } from '@memberjunction/core-entities';
 import { ResolverBase } from '../generic/ResolverBase.js';
@@ -39,6 +39,11 @@ export class RemoteOperationProgressNotification {
     /** JSON-serialized {@link RemoteOpProgress}. */
     @Field()
     ProgressJSON: string;
+}
+
+/** What is published on the progress topic: the notification plus the invoking user, used only to filter subscribers. */
+interface RemoteOperationProgressTopicPayload extends RemoteOperationProgressNotification {
+    OwnerUserId: string;
 }
 
 /** Result of the generic Remote Operation transport mutation. */
@@ -122,7 +127,12 @@ export class ExecuteRemoteOperationResolver extends ResolverBase {
             // remote caller's onProgress fires live. No-op when the caller didn't open a channel (sync calls).
             const onProgress = input.progressChannelId
                 ? (p: RemoteOpProgress) => {
-                      void pubSub.publish(REMOTE_OP_PROGRESS_TOPIC, { ChannelId: input.progressChannelId!, ProgressJSON: JSON.stringify(p) });
+                      const envelope: RemoteOperationProgressTopicPayload = {
+                          ChannelId: input.progressChannelId!,
+                          OwnerUserId: user.ID,
+                          ProgressJSON: JSON.stringify(p),
+                      };
+                      void pubSub.publish(REMOTE_OP_PROGRESS_TOPIC, envelope);
                   }
                 : undefined;
 
@@ -148,7 +158,21 @@ export class ExecuteRemoteOperationResolver extends ResolverBase {
      */
     @Subscription(() => RemoteOperationProgressNotification, {
         topics: REMOTE_OP_PROGRESS_TOPIC,
-        filter: ({ payload, args }: { payload: RemoteOperationProgressNotification; args: { channelId: string } }) => payload.ChannelId === args.channelId,
+        filter: ({
+            payload,
+            args,
+            context,
+        }: {
+            payload: RemoteOperationProgressTopicPayload;
+            args: { channelId: string };
+            context?: AppContext;
+        }) => {
+            if (payload.ChannelId !== args.channelId) {
+                return false;
+            }
+            const subscriberUserId = context?.userPayload?.userRecord?.ID;
+            return Boolean(subscriberUserId && payload.OwnerUserId && UUIDsEqual(payload.OwnerUserId, subscriberUserId));
+        },
     })
     RemoteOperationProgress(
         @Root() notification: RemoteOperationProgressNotification,
