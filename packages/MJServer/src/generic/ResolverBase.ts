@@ -54,11 +54,17 @@ import { Subscription } from 'rxjs';
  * `mj: conversations` and `mj: ai agent sessions` carry the anonymous realtime-session ownership key
  * (`ExternalID` / `ConversationID`), which their server entities refuse an anonymous visitor to change — a rule
  * that decides on `Dirty`, so the baseline must be the stored row, not a client-supplied one.
+ *
+ * `mj: artifact permissions`, `mj: collection permissions` and `mj: dashboard permissions`: their save and
+ * permission checks decide from the stored grantor and target columns, so those must come from the database.
  */
 const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: data context items',
   'mj: conversations',
   'mj: ai agent sessions',
+  'mj: artifact permissions',
+  'mj: collection permissions',
+  'mj: dashboard permissions',
 ]);
 
 export class ResolverBase {
