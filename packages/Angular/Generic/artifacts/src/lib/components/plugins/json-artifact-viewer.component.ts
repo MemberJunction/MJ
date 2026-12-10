@@ -6,6 +6,7 @@ import { BaseArtifactViewerPluginComponent } from '../base-artifact-viewer.compo
 import { DataSnapshot, RunView } from '@memberjunction/core';
 import { MJArtifactVersionAttributeEntity } from '@memberjunction/core-entities';
 import { createJsonSnapshot } from '../../snapshot-helpers';
+import { OpenHtmlInSandboxedWindow } from '../../utils/html-sandbox.util';
 
 /**
  * Viewer component for JSON artifacts.
@@ -385,11 +386,7 @@ export class JsonArtifactViewerComponent extends BaseArtifactViewerPluginCompone
 
   openInNewWindow(): void {
     if (this.displayHtml) {
-      const newWindow = window.open('', '_blank');
-      if (newWindow) {
-        newWindow.document.write(this.displayHtml);
-        newWindow.document.close();
-      }
+      OpenHtmlInSandboxedWindow(this.displayHtml, 'Artifact Preview');
     }
   }
 

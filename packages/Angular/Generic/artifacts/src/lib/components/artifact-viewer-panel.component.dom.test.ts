@@ -246,3 +246,30 @@ describe('ArtifactViewerPanelComponent — collection and link rows by version I
     expect(childReads(Singles).map((p) => p.ExtraFilter)).toEqual([ID_LIST, ID_LIST, ID_LIST]);
   });
 });
+
+describe('ArtifactViewerPanelComponent — print fallback', () => {
+  afterEach(() => document.body.querySelectorAll('iframe').forEach((f) => f.remove()));
+
+  it('prints extracted HTML in a sandboxed iframe, sanitized, without opening a window', () => {
+    const windowOpenSpy = vi.spyOn(window, 'open');
+    const f = render({ activeTab: 'display' });
+    f.componentInstance.displayHtml = '<p>Body</p><img src=x onerror="alert(1)"><script>alert(2)</script>';
+
+    f.componentInstance.onPrintDisplayContent();
+
+    expect(windowOpenSpy).not.toHaveBeenCalled();
+    const iframe = document.body.querySelector('iframe[sandbox]') as HTMLIFrameElement | null;
+    expect(iframe).not.toBeNull();
+    expect(iframe?.getAttribute('sandbox')).not.toContain('allow-same-origin');
+    expect(iframe?.srcdoc).toContain('<p>Body</p>');
+    expect(iframe?.srcdoc).not.toContain('onerror');
+    expect(iframe?.srcdoc).not.toContain('alert(2)');
+  });
+
+  it('prints markdown as escaped plain text', () => {
+    const f = render({ displayMarkdown: '<script>alert(1)</script>', activeTab: 'display' });
+    f.componentInstance.onPrintDisplayContent();
+    const iframe = document.body.querySelector('iframe[sandbox]') as HTMLIFrameElement | null;
+    expect(iframe?.srcdoc).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+  });
+});
