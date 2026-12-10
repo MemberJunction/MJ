@@ -193,5 +193,10 @@ function isOptionalVerifiedProvider(
 }
 
 function normalizeProviderIdentifier(value: string): string {
-  return value.trim().toLowerCase().replace(/\/+$/, '');
+  const trimmed = value.trim().toLowerCase();
+  let end = trimmed.length;
+  while (end > 0 && trimmed[end - 1] === '/') {
+    end--;
+  }
+  return end === trimmed.length ? trimmed : trimmed.slice(0, end);
 }
