@@ -522,8 +522,24 @@ export class ChartViewRendererComponent
   private hasOtherRollupSlice = false;
   private sliceColorByCategory = new Map<string, string>();
 
+  private _savedViewId: string | null = null;
+
   /** ID of the persisted `MJ: User Views` record backing the active view, or `null` for Default/unsaved views. */
-  @Input() SavedViewID: string | null = null;
+  @Input()
+  set SavedViewID(value: string | null) {
+    const normalized = value?.trim() || null;
+    const changed = !UUIDsEqual(this._savedViewId, normalized);
+    this._savedViewId = normalized;
+    if (changed && normalized && !this.hasExplicitDrilldownConfig) {
+      // Never leak tabs hydrated from the per-entity default-view setting into a saved view.
+      this.clearDrilldownInMemory(false);
+      this.applyDrilldownFromConfig(this._config);
+      this.Cdr.markForCheck();
+    }
+  }
+  get SavedViewID(): string | null {
+    return this._savedViewId;
+  }
 
   @Input()
   set entity(value: EntityInfo | null) {
@@ -532,6 +548,7 @@ export class ChartViewRendererComponent
     if (changed) {
       this._requestedLoadAllForEntityId = null;
       this._drilldownGridParams = value ? { EntityName: value.Name } : null;
+      this.hasExplicitDrilldownConfig = false;
       this.refreshSmartDefaults();
       this.clearDrilldownInMemory(false);
       this.restorePersistedDrilldown();
@@ -885,6 +902,7 @@ export class ChartViewRendererComponent
    */
   public ResetDrilldownTabs(): void {
     const hadTabs = this.drilldownTabs.length > 0 || Boolean(this._config.drilldownCategory);
+    this.hasExplicitDrilldownConfig = true;
     this.clearDrilldownInMemory(false);
     this._config = {
       ...this._config,
@@ -992,6 +1010,7 @@ export class ChartViewRendererComponent
   }
 
   private commitDrilldownConfigChange(): void {
+    this.hasExplicitDrilldownConfig = true;
     this._config = {
       ...this._config,
       drilldownCategory: null,
@@ -1101,7 +1120,13 @@ export class ChartViewRendererComponent
         activeDrilldownTabId: this.ActiveDrilldownTabId,
         drilldownSplitSize: this.DrilldownSplitSize,
       };
-      UserInfoEngine.Instance.SetSettingDebounced(key, JSON.stringify(payload));
+      const serialized = JSON.stringify(payload);
+      // Persist immediately so an instant browser refresh after adding/removing tabs never loses the change.
+      if (typeof UserInfoEngine.Instance.SetSetting === 'function') {
+        void UserInfoEngine.Instance.SetSetting(key, serialized);
+      } else {
+        UserInfoEngine.Instance.SetSettingDebounced(key, serialized);
+      }
     } catch {
       // Safe fallback in unit tests without UserInfoEngine
     }

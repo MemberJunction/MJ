@@ -2589,6 +2589,9 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     if (!ref || !option) {
       return;
     }
+    // Push SavedViewID BEFORE entity/config so plug-in renderers (e.g. Chart/Pivot) know whether
+    // they belong to a saved view before entity-change hooks check default-view UserInfoEngine settings.
+    this.setDynamicInput(ref, 'SavedViewID', this.EffectiveSavedViewID);
     this.setDynamicInput(ref, 'entity', this.EffectiveEntity);
     this.setDynamicInput(ref, 'provider', this.ProviderToUse);
     this.setDynamicInput(ref, 'Provider', this.Provider);
@@ -2602,7 +2605,6 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     this.setDynamicInput(ref, 'pageSize', this.Pagination.pageSize);
     this.setDynamicInput(ref, 'isLoading', this.IsLoading);
     this.setDynamicInput(ref, 'alternateBaseView', this.EffectiveAlternateBaseView);
-    this.setDynamicInput(ref, 'SavedViewID', this.EffectiveSavedViewID);
   }
 
   // ========================================

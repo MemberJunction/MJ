@@ -229,4 +229,73 @@ describe('PivotViewRendererComponent (DOM)', () => {
     expect(comp.DrilldownSplitSize).toBe(50);
     expect(QueryAll(fixture, '[data-testid="drilldown-tab"]')).toHaveLength(2);
   });
+
+  it('flushes closed drilldown tabs immediately via UserInfoEngine.SetSetting on Default view', () => {
+    const entity = buildSalesEntity();
+    const settingKey = `mj.view.drilldown.pivot.${entity.ID}`;
+    const setSettingSpy = vi.spyOn(UserInfoEngine.Instance, 'SetSetting').mockResolvedValue(true);
+    const setDebouncedSpy = vi.spyOn(UserInfoEngine.Instance, 'SetSettingDebounced');
+    vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockReturnValue(undefined);
+
+    const fixture = renderPivot(
+      {
+        rowFields: ['Region'],
+        columnFields: ['Quarter'],
+        values: [{ field: 'Revenue', op: 'sum', label: 'Sum(Revenue)' }],
+      },
+      entity
+    );
+    const comp = fixture.componentInstance;
+
+    // Open then close tab on Default view -> immediate SetSetting flush with empty drilldownTabs
+    (QueryAll(fixture, '.pivot-data-cell')[0] as HTMLElement).click();
+    fixture.detectChanges();
+    expect(comp.DrilldownTabs).toHaveLength(1);
+
+    setSettingSpy.mockClear();
+    setDebouncedSpy.mockClear();
+    (Query(fixture, '[data-testid="drilldown-tab-close"]') as HTMLElement).click();
+    fixture.detectChanges();
+
+    expect(comp.DrilldownTabs).toHaveLength(0);
+    expect(setSettingSpy).toHaveBeenCalledTimes(1);
+    expect(setSettingSpy.mock.calls[0][0]).toBe(settingKey);
+    const persisted = JSON.parse(setSettingSpy.mock.calls[0][1]) as { drilldownTabs: unknown[]; activeDrilldownTabId: string | null };
+    expect(persisted.drilldownTabs).toEqual([]);
+    expect(persisted.activeDrilldownTabId).toBeNull();
+    expect(setDebouncedSpy).not.toHaveBeenCalled();
+  });
+
+  it('never leaks default-view drilldown tabs from UserInfoEngine into a Saved View even when SavedViewID arrives after entity', () => {
+    const entity = buildSalesEntity();
+    vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockReturnValue(
+      JSON.stringify({
+        drilldownTabs: [
+          {
+            id: 'region=west',
+            label: 'Region: West',
+            filterPredicates: [{ Field: 'Region', FieldLabel: 'Region', Value: 'West', IsBlank: false }],
+          },
+        ],
+        activeDrilldownTabId: 'region=west',
+        drilldownSplitSize: 40,
+      })
+    );
+
+    const savedFixture = RenderComponentFixture(PivotViewRendererComponent, {
+      imports: [EntityViewerModule],
+      setup: (_instance, ref) => {
+        ref.setInput('entity', entity);
+        ref.setInput('records', ORDER_RECORDS);
+        ref.setInput('config', {
+          rowFields: ['Region'],
+          columnFields: ['Quarter'],
+          values: [{ field: 'Revenue', op: 'sum', label: 'Sum(Revenue)' }],
+        });
+        ref.setInput('SavedViewID', '22222222-2222-4222-8222-222222222222');
+      },
+    });
+    expect(savedFixture.componentInstance.DrilldownTabs).toHaveLength(0);
+    expect(Query(savedFixture, 'mj-split-pane')).toBeNull();
+  });
 });

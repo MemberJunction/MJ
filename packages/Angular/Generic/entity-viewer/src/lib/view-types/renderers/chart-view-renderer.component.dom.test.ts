@@ -373,4 +373,73 @@ describe('ChartViewRendererComponent (DOM)', () => {
     expect(finalConfig.topN).toBe(5);
     expect(finalConfig.legendPosition).toBe('hidden');
   });
+
+  it('flushes closed drilldown tabs immediately via UserInfoEngine.SetSetting on Default view', () => {
+    const entity = buildDealsEntity();
+    const settingKey = `mj.view.drilldown.chart.${entity.ID}`;
+    const setSettingSpy = vi.spyOn(UserInfoEngine.Instance, 'SetSetting').mockResolvedValue(true);
+    const setDebouncedSpy = vi.spyOn(UserInfoEngine.Instance, 'SetSettingDebounced');
+    vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockReturnValue(undefined);
+
+    const fixture = renderChart(
+      { chartType: 'bar', categoryField: 'Stage', valueField: 'Amount', op: 'sum' },
+      entity
+    );
+    const comp = fixture.componentInstance;
+
+    // Open then close tab on Default view -> must flush immediately via SetSetting (not only debounced)
+    comp.OnCategoryPointClick({
+      SeriesIndex: 0,
+      SeriesName: 'Sum(Amount)',
+      CategoryIndex: 0,
+      Category: 'Qualified',
+      Value: 2000,
+      Percent: null,
+    });
+    fixture.detectChanges();
+    expect(comp.DrilldownTabs).toHaveLength(1);
+
+    setSettingSpy.mockClear();
+    setDebouncedSpy.mockClear();
+    const closeBtn = Query(fixture, '[data-testid="drilldown-tab-close"]') as HTMLElement;
+    closeBtn.click();
+    fixture.detectChanges();
+
+    expect(comp.DrilldownTabs).toHaveLength(0);
+    expect(setSettingSpy).toHaveBeenCalledTimes(1);
+    expect(setSettingSpy.mock.calls[0][0]).toBe(settingKey);
+    const persisted = JSON.parse(setSettingSpy.mock.calls[0][1]) as { drilldownTabs: unknown[]; activeDrilldownTabId: string | null };
+    expect(persisted.drilldownTabs).toEqual([]);
+    expect(persisted.activeDrilldownTabId).toBeNull();
+    expect(setDebouncedSpy).not.toHaveBeenCalled();
+  });
+
+  it('never leaks default-view drilldown tabs from UserInfoEngine into a Saved View even when SavedViewID arrives after entity', () => {
+    const entity = buildDealsEntity();
+    vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockReturnValue(
+      JSON.stringify({
+        drilldownTabs: [
+          {
+            id: 'stage=qualified',
+            label: 'Stage: Qualified',
+            filterPredicates: [{ Field: 'Stage', FieldLabel: 'Stage', Value: 'Qualified', IsBlank: false }],
+          },
+        ],
+        activeDrilldownTabId: 'stage=qualified',
+        drilldownSplitSize: 40,
+      })
+    );
+
+    const savedFixture = RenderComponentFixture(ChartViewRendererComponent, {
+      imports: [EntityViewerModule],
+      setup: (_instance, ref) => {
+        ref.setInput('entity', entity);
+        ref.setInput('records', DEAL_RECORDS);
+        ref.setInput('config', { chartType: 'pie', categoryField: 'Stage', valueField: 'Amount', op: 'sum' });
+        ref.setInput('SavedViewID', '11111111-1111-4111-8111-111111111111');
+      },
+    });
+    expect(savedFixture.componentInstance.DrilldownTabs).toHaveLength(0);
+    expect(Query(savedFixture, 'mj-split-pane')).toBeNull();
+  });
 });
