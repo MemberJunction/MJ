@@ -2455,7 +2455,7 @@
   {
     "fields": {
       "Name": "o3",
-      "Description": "Well-rounded and powerful model across domains. It sets a new standard for math, science, coding, and visual reasoning tasks. It also excels at technical writing and instruction-following. Use it to think through multi-step problems that involve analysis across text, code, and images.",
+      "Description": "Well-rounded and powerful model across domains. It sets a new standard for math, science, coding, and visual reasoning tasks. It also excels at technical writing and instruction-following. Use it to think through multi-step problems that involve analysis across text, code, and images. DEPRECATED 2026-12-08: OpenAI shuts down this snapshot on the API on 2026-12-11 (notice of 2026-06-11). The OpenAI route is set to Deprecated so model selection stops picking it ahead of the cutoff; the next run sets it Inactive and expires the OpenAI cost row. Azure and OpenRouter routes are unaffected. Source: https://developers.openai.com/api/docs/deprecations (read through search).",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
       "PowerRank": 8,
       "IsActive": true,
@@ -2476,7 +2476,7 @@
             "ModelID": "@parent:ID",
             "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
             "Priority": 8,
-            "Status": "Active",
+            "Status": "Deprecated",
             "DriverClass": "OpenAILLM",
             "APIName": "o3",
             "MaxInputTokens": 200000,
@@ -10403,7 +10403,7 @@
   {
     "fields": {
       "Name": "GPT 5-mini",
-      "Description": "Smaller, cost-efficient version of GPT-5 with excellent performance for most tasks. Supports 272k input and 128k output tokens with fast response times.",
+      "Description": "Smaller, cost-efficient version of GPT-5 with excellent performance for most tasks. Supports 272k input and 128k output tokens with fast response times. DEPRECATED 2026-12-08: OpenAI shuts down this snapshot on the API on 2026-12-11 (notice of 2026-06-11). The OpenAI route is set to Deprecated so model selection stops picking it ahead of the cutoff; the next run sets it Inactive and expires the OpenAI cost row. Azure and OpenRouter routes are unaffected. Source: https://developers.openai.com/api/docs/deprecations (read through search).",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
       "PowerRank": 9,
       "IsActive": true,
@@ -10446,7 +10446,7 @@
             "ModelID": "@parent:ID",
             "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
             "Priority": 1,
-            "Status": "Active",
+            "Status": "Deprecated",
             "DriverClass": "OpenAILLM",
             "APIName": "gpt-5-mini",
             "MaxInputTokens": 128000,
@@ -10579,7 +10579,7 @@
   {
     "fields": {
       "Name": "GPT 5",
-      "Description": "OpenAI's flagship model combining reasoning abilities with fast responses. Smartest, fastest, most useful model with 272k input and 128k output token limits. 45% less likely to hallucinate than GPT-4o.",
+      "Description": "OpenAI's flagship model combining reasoning abilities with fast responses. Smartest, fastest, most useful model with 272k input and 128k output token limits. 45% less likely to hallucinate than GPT-4o. DEPRECATED 2026-12-08: OpenAI shuts down this snapshot on the API on 2026-12-11 (notice of 2026-06-11). The OpenAI route is set to Deprecated so model selection stops picking it ahead of the cutoff; the next run sets it Inactive and expires the OpenAI cost row. Azure and OpenRouter routes are unaffected. Source: https://developers.openai.com/api/docs/deprecations (read through search).",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
       "PowerRank": 10,
       "IsActive": true,
@@ -10631,7 +10631,7 @@
             "ModelID": "@parent:ID",
             "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
             "Priority": 1,
-            "Status": "Active",
+            "Status": "Deprecated",
             "DriverClass": "OpenAILLM",
             "APIName": "gpt-5",
             "MaxInputTokens": 272000,
@@ -10906,7 +10906,7 @@
   {
     "fields": {
       "Name": "GPT 5-nano",
-      "Description": "Ultra-efficient smallest version of GPT-5 optimized for high-volume, low-latency applications. Supports 272k input and 128k output tokens.",
+      "Description": "Ultra-efficient smallest version of GPT-5 optimized for high-volume, low-latency applications. Supports 272k input and 128k output tokens. SHUTDOWN PENDING 2026-12-11: OpenAI shuts down `gpt-5-nano` on the API on 2026-12-11 (notice of 2026-06-11). The OpenAI route is deliberately left Active for now because the deterministic integration tier pins it (prompt-eval-harness PE4 and the IT agent-prompt fixtures resolve an Active GPT 5-nano/OpenAI row, stubbed by TestLLM); those fixtures must be retargeted before this route can be retired. Source: https://developers.openai.com/api/docs/deprecations (read through search).",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
       "PowerRank": 8,
       "IsActive": true,
@@ -33640,6 +33640,300 @@
     },
     "primaryKey": {
       "ID": "769AE108-0C99-46C2-BA7D-C187707F46A6"
+    }
+  },
+  {
+    "fields": {
+      "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
+      "IsActive": true,
+      "InheritTypeModalities": true,
+      "Name": "GLM 5.4",
+      "PowerRank": 24,
+      "SpeedRank": 6,
+      "CostRank": 5,
+      "PriorVersionID": "@lookup:MJ: AI Models.Name=GLM 5.3",
+      "Description": "Z.AI (Zhipu AI) flagship LLM, successor to GLM-5.3. First offered on the GLM Coding Plan on 2026-11-23; the pay-as-you-go API opened on 2026-12-02 at GLM-5.3's prices. Z.AI describes it as its first flagship with native vision, built on a 'looped' transformer design that runs shared layers twice; early reports note a tendency toward long thinking. 1M-token context, up to 128K output. Sources: https://docs.z.ai/guides/llm/glm-5.4 ; https://docs.z.ai/guides/overview/pricing ; https://alphasignal.ai/news/z-ai-opens-glm-5-4-api-to-developers-at-no-extra-cost",
+      "ModelConfiguration": {
+        "LLM": {
+          "SupportsNativeToolCalling": true,
+          "DefaultToNativeToolCalling": false,
+          "NativeControlFlow": "implicit",
+          "NativeToolResults": true
+        }
+      }
+    },
+    "relatedEntities": {
+      "MJ: AI Model Vendors": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Z.AI",
+            "Priority": 0,
+            "Status": "Active",
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": false,
+            "SupportsStreaming": false,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Model Developer"
+          },
+          "primaryKey": {
+            "ID": "C2597233-F62D-4682-AEBA-535B41D4D7B4"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Z.AI",
+            "Priority": 1,
+            "Status": "Active",
+            "DriverClass": "ZAILLM",
+            "APIName": "glm-5.4",
+            "MaxInputTokens": 1000000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": false,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "B027D865-806E-414D-B17C-9AEFD4102A5F"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenRouter",
+            "Priority": 50,
+            "Status": "Active",
+            "DriverClass": "OpenRouterLLM",
+            "APIName": "z-ai/glm-5.4",
+            "MaxInputTokens": 1048576,
+            "MaxOutputTokens": 131072,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": false,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "4FF9C2D6-1F55-4E44-B5EA-78EE51CD9AB5"
+          }
+        }
+      ],
+      "MJ: AI Model Costs": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Z.AI",
+            "StartedAt": "2026-12-02T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
+            "InputPricePerUnit": 1.4,
+            "OutputPricePerUnit": 4.4,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
+            "ProcessingType": "Realtime",
+            "CacheReadPricePerUnit": 0.26,
+            "CacheWritePricePerUnit": null,
+            "Comments": "GLM-5.4 on the Z.AI API from its 2026-12-02 API opening: $1.40/1M input, $4.40/1M output, $0.26/1M cached input (cache storage listed as limited-time free) - the same rate card as GLM-5.3. Served as `glm-5.4` at https://api.z.ai/api/paas/v4/chat/completions. The GLM Coding Plan's credit multipliers are a subscription scheme and are not modelled. VERIFICATION: Z.AI's pricing page and docs carry these figures (read through search; docs.z.ai is DNS-blocked from the research environment). OpenRouter lists a lower $1.20/$4.00 from third-party hosts; not tracked (standing decision 4). Sources: https://docs.z.ai/guides/overview/pricing ; https://z.ai/pricing ; https://docs.z.ai/guides/llm/glm-5.4"
+          },
+          "primaryKey": {
+            "ID": "29A886A3-4C3A-4185-A285-A299D4DFDC4B"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "A09E9411-7808-431F-B480-F064DAF38513"
+    }
+  },
+  {
+    "fields": {
+      "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
+      "IsActive": true,
+      "InheritTypeModalities": true,
+      "Name": "MiniMax-M4",
+      "PowerRank": 24,
+      "SpeedRank": 7,
+      "CostRank": 3,
+      "PriorVersionID": "@lookup:MJ: AI Models.Name=MiniMax-M3",
+      "Description": "MiniMax's flagship LLM, released 2026-12-03 as the successor to MiniMax-M3. MiniMax describes a 2.74T-parameter multimodal MoE aimed at coding and agentic work; open weights were announced. 1M-token context. Thinking is always on and reasoning tokens bill as output. MaxOutputTokens is 131,072, the figure MiniMax's own OpenCode configuration guide uses; third-party listings disagree (128K to 524K) and platform.minimax.io was not reachable from the research environment. Sources: https://www.minimax.io/blog/m4 ; https://platform.minimax.io/docs/pricing/overview ; https://platform.minimax.io/docs/m-plan/opencode",
+      "ModelConfiguration": {
+        "LLM": {
+          "SupportsNativeToolCalling": true,
+          "DefaultToNativeToolCalling": false,
+          "NativeControlFlow": "implicit",
+          "NativeToolResults": true
+        }
+      }
+    },
+    "relatedEntities": {
+      "MJ: AI Model Vendors": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=MiniMax",
+            "Priority": 0,
+            "Status": "Active",
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": false,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Model Developer"
+          },
+          "primaryKey": {
+            "ID": "3F0F9971-5796-4DB4-9D78-E521A15006EF"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=MiniMax",
+            "Priority": 1,
+            "Status": "Active",
+            "DriverClass": "MiniMaxLLM",
+            "APIName": "MiniMax-M4",
+            "MaxInputTokens": 1000000,
+            "MaxOutputTokens": 131072,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "9283DE7D-55CF-4165-AE02-9956967BFB87"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenRouter",
+            "Priority": 50,
+            "Status": "Active",
+            "DriverClass": "OpenRouterLLM",
+            "APIName": "minimax/minimax-m4",
+            "MaxInputTokens": 1000000,
+            "MaxOutputTokens": 131072,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "99BB74EE-BAD6-4841-B898-48EE05501184"
+          }
+        }
+      ],
+      "MJ: AI Model Costs": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=MiniMax",
+            "StartedAt": "2026-12-03T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
+            "InputPricePerUnit": 0.8,
+            "OutputPricePerUnit": 3.1,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
+            "ProcessingType": "Realtime",
+            "CacheReadPricePerUnit": 0.05,
+            "CacheWritePricePerUnit": null,
+            "Comments": "MiniMax-M4 on the MiniMax first-party API from its 2026-12-03 launch: $0.80/1M input, $3.10/1M output, $0.05/1M cached input. VERIFICATION: MiniMax's pricing overview and launch post carry these figures (read through search; platform.minimax.io is DNS-blocked from the research environment), consistent across independent coverage. Sources: https://platform.minimax.io/docs/pricing/overview ; https://www.minimax.io/blog/m4 ; https://kissapi.ai/blog/minimax-m4-api-guide-2026.html"
+          },
+          "primaryKey": {
+            "ID": "8F38C327-4A29-4F87-9DC4-B9E21F6C849A"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "2253FC3F-83BD-4F65-B2CD-186F5C6275CD"
+    }
+  },
+  {
+    "fields": {
+      "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
+      "IsActive": true,
+      "InheritTypeModalities": true,
+      "Name": "Amazon Ergo 1.0",
+      "PowerRank": 23,
+      "SpeedRank": 9,
+      "CostRank": 3,
+      "Description": "Amazon's first open-weight model (Ergo-1.0), launched 2026-12-01 at AWS re:Invent. Roughly 1.1T parameters, aimed at coding and agentic work; weights on Hugging Face under the Amazon Ergo Open-Weights License. 1M-token context, 128K (131,072) max output, May 2026 knowledge cutoff. Always reasons: a reasoning effort of none returns a 400, and requests need an output limit of at least 8,192 tokens. Supports client-side tool use. AWS reports 400+ output tokens/second on Bedrock; a faster Turbo mode is in limited preview (unpriced). On Bedrock it is reachable only through cross-Region inference profiles (`global.amazon.ergo-1.0`, `us.amazon.ergo-1.0`); the base id `amazon.ergo-1.0` cannot be called directly. Sources: https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html ; https://aws.amazon.com/products/ergo/pricing/",
+      "ModelConfiguration": {
+        "LLM": {
+          "SupportsNativeToolCalling": true,
+          "DefaultToNativeToolCalling": false,
+          "NativeControlFlow": "implicit",
+          "NativeToolResults": true
+        }
+      }
+    },
+    "relatedEntities": {
+      "MJ: AI Model Vendors": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Amazon",
+            "Priority": 0,
+            "Status": "Active",
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": false,
+            "SupportsStreaming": false,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Model Developer"
+          },
+          "primaryKey": {
+            "ID": "19ED0D42-4A33-4882-A323-E2C6137250DF"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Amazon Bedrock",
+            "Priority": 1,
+            "Status": "Active",
+            "DriverClass": "BedrockLLM",
+            "APIName": "global.amazon.ergo-1.0",
+            "MaxInputTokens": 1000000,
+            "MaxOutputTokens": 131072,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": false,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider",
+            "ModelConfiguration": {
+              "LLM": {
+                "SupportsNativeToolCalling": false
+              }
+            }
+          },
+          "primaryKey": {
+            "ID": "2287448F-6828-4B89-9D32-77EC10CDE417"
+          }
+        }
+      ],
+      "MJ: AI Model Costs": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Amazon Bedrock",
+            "StartedAt": "2026-12-01T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
+            "InputPricePerUnit": 1,
+            "OutputPricePerUnit": 3,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
+            "ProcessingType": "Realtime",
+            "CacheReadPricePerUnit": 0.03,
+            "CacheWritePricePerUnit": 1.25,
+            "Comments": "Amazon Ergo-1.0 on Amazon Bedrock, Global cross-Region inference profile (`global.amazon.ergo-1.0`), from launch on 2026-12-01: $1.00/1M input, $3.00/1M output, $0.03/1M cache read, $1.25/1M cache write (30-minute TTL). US cross-Region profile (`us.amazon.ergo-1.0`) is 10% higher: $1.10/$3.30, cache read $0.033, cache write $1.375. Standard, Flex and Batch tiers are priced the same. In-Region inference is not supported. Turbo mode is in limited preview with pricing to be announced. VERIFICATION: AWS Bedrock model card and the AWS Ergo pricing page (read through search). Sources: https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html ; https://aws.amazon.com/products/ergo/pricing/ ; https://aws.amazon.com/bedrock/pricing/"
+          },
+          "primaryKey": {
+            "ID": "D5BF2FC4-5243-4E8A-BDF8-C9F7AE241ACE"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "E163451C-4FFE-49B0-8187-AB8717D5CF2C"
     }
   }
 ]
