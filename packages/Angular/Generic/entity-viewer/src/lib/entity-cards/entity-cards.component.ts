@@ -825,10 +825,10 @@ export class EntityCardsComponent extends BaseAngularComponent implements OnChan
 
   /**
    * Highlight matching text in a string based on the filter text
-   * Uses HighlightUtil which only highlights if the text actually matches the pattern
+   * Uses HighlightUtil which escapes HTML and only highlights if the text matches the pattern
    */
   HighlightMatch(text: string): string {
-    return HighlightUtil.highlight(text, this.filterText, false);
+    return HighlightUtil.highlight(text, this.filterText);
   }
 
   /** @deprecated Use {@link HighlightMatch}. */

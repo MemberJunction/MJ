@@ -322,7 +322,7 @@ export class ValidationService {
       '_comments',
     ];
     for (const key of Object.keys(entityData)) {
-      if (!knownTopLevelKeys.includes(key)) {
+      if (!knownTopLevelKeys.includes(key) && !this.isCommentKey(key)) {
         const suggestion = this.findClosestKey(key, knownTopLevelKeys);
         const didYouMean = suggestion ? ` Did you mean "${suggestion}"?` : '';
         this.addError({
@@ -331,7 +331,7 @@ export class ValidationService {
           entity: entityInfo.Name,
           file: filePath,
           message: `Unknown top-level property "${key}" in record.${didYouMean}`,
-          suggestion: `Allowed top-level properties are: ${knownTopLevelKeys.join(', ')}`,
+          suggestion: `Allowed top-level properties are: ${knownTopLevelKeys.join(', ')}. A key that starts with "_" is a comment, except keys that start with "__mj_" or prototype keys.`,
         });
       }
     }
@@ -2018,6 +2018,15 @@ export class ValidationService {
         });
       }
     }
+  }
+
+  /** True for a record key that starts with `_` and is not a reserved `__mj_` or prototype key. */
+  private isCommentKey(key: string): boolean {
+    const lower = key.toLowerCase();
+    if (lower === '__proto__' || lower === 'prototype' || lower === 'constructor') {
+      return false;
+    }
+    return key.startsWith('_') && !lower.startsWith('__mj_');
   }
 
   /**

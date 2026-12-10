@@ -19,7 +19,23 @@ import {
 } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { IsSetByTransactionVariable } from './anonymousOwnershipKeyGuard';
 import { MarkInternalConversationSecurityQuery } from './ConversationReadSecurityHook';
+
+/** Grant fields plus `ID` that non-owner callers may not target with a `Use` transaction variable. */
+const RESOURCE_PERMISSION_TX_VAR_GUARDED_FIELDS = [
+    'ID',
+    'Status',
+    'PermissionLevel',
+    'UserID',
+    'RoleID',
+    'Type',
+    'SharedByUserID',
+    'ResourceTypeID',
+    'ResourceRecordID',
+    'StartSharingAt',
+    'EndSharingAt',
+] as const;
 
 /** Seeded `ResourceType.ID` for `Transcripts` (`metadata/resource-types/.resource-types.json`). */
 export const TRANSCRIPTS_RESOURCE_TYPE_ID = '75118906-967B-49E3-9C6F-AC41DC675986';
@@ -142,15 +158,23 @@ export class MJResourcePermissionEntityServer extends MJResourcePermissionEntity
         if (!isMetadataProvider(provider) || provider.ProviderType !== 'Database') {
             return super.Save(options);
         }
+        const user = this.ContextCurrentUser;
+        const opType: 'create' | 'update' = this.IsSaved ? 'update' : 'create';
+        const isSystemUser = Boolean(user && WellKnownUserSource.Instance.IsSystemUser(user));
+        const isOwnerType = user?.Type?.trim().toLowerCase() === 'owner';
+        if (!isSystemUser && !isOwnerType && IsSetByTransactionVariable(this, RESOURCE_PERMISSION_TX_VAR_GUARDED_FIELDS)) {
+            return this.recordRefusal(
+                opType,
+                'Transaction variables cannot target grant fields or ID on MJ: Resource Permissions for non-owner callers.'
+            );
+        }
         const guardedTarget = this.resolveGuardedResourceTarget(provider);
         if (!guardedTarget) {
             return super.Save(options);
         }
-        const user = this.ContextCurrentUser;
-        if (user && WellKnownUserSource.Instance.IsSystemUser(user)) {
+        if (isSystemUser) {
             return super.Save(options);
         }
-        const opType: 'create' | 'update' = this.IsSaved ? 'update' : 'create';
         if (!user) {
             return this.recordRefusal(opType, `Authenticated user context is required to manage ${guardedTarget.Label} shares.`);
         }

@@ -213,7 +213,7 @@
     "@memberjunction/ng-auth-services": "6.3.0-edge.4",
     "@memberjunction/viewing-core": "6.3.0-edge.4"
   },
-  "sideEffects": false,
+  "sideEffects": true,
   "repository": {
     "type": "git",
     "url": "https://github.com/MemberJunction/MJ"

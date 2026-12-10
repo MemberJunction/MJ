@@ -1,4 +1,4 @@
-import { EntityFieldInfo, FormatDateOnly, IsDateOnlySQLType } from '@memberjunction/core';
+import { EntityFieldInfo, FormatDateOnly, IsDateOnlySQLType, IsValidCssColor } from '@memberjunction/core';
 import type {
   MJUserViewEntity_IColumnFormat as ColumnFormat,
   MJUserViewEntity_IColumnTextStyle as ColumnTextStyle,
@@ -11,6 +11,24 @@ const DEFAULT_TEXT_TRUNCATE_LENGTH = 100; // UX: bounds multi-paragraph values i
 const COMPACT_MILLION_THRESHOLD = 1_000_000; // Display unit scale: 1M+ formatted as X.XM
 /** Thousand threshold for compact card metric formatting. */
 const COMPACT_THOUSAND_THRESHOLD = 1_000; // Display unit scale: 1K+ formatted as X.XK
+
+const NAMED_CSS_COLOR_RE = /^[a-z]{3,30}$/i;
+const HSL_CSS_COLOR_RE = /^hsla?\(\s*[\d.]+(deg)?\s*,\s*[\d.]+%\s*,\s*[\d.]+%\s*(,\s*[\d.]+%?\s*)?\)$/i;
+const CSS_VAR_TOKEN_RE = /^var\(--[a-z0-9-]+\)$/i;
+
+/**
+ * Returns the trimmed value when it is a plain CSS color (named color, hex, rgb(), rgba(),
+ * hsl(), hsla(), or a semantic CSS custom-property token like `var(--mj-status-success)`),
+ * otherwise null. Prevents CSS injection from untrusted view grid state.
+ */
+function safeCssColor(value: string | null | undefined): string | null {
+  const v = value?.trim();
+  if (!v) return null;
+  if (NAMED_CSS_COLOR_RE.test(v)) return v;
+  if (CSS_VAR_TOKEN_RE.test(v)) return v;
+  if (/^hsla?\(/i.test(v)) return HSL_CSS_COLOR_RE.test(v) ? v : null;
+  return IsValidCssColor(v) ? v : null;
+}
 
 /**
  * Options controlling plain display formatting in {@link FieldFormatterCore.FormatDisplayValue}.
@@ -257,8 +275,10 @@ export class FieldFormatterCore {
     if (style.bold) parts.push('font-weight: bold');
     if (style.italic) parts.push('font-style: italic');
     if (style.underline) parts.push('text-decoration: underline');
-    if (style.color) parts.push(`color: ${style.color}`);
-    if (style.backgroundColor) parts.push(`background-color: ${style.backgroundColor}`);
+    const color = safeCssColor(style.color);
+    const backgroundColor = safeCssColor(style.backgroundColor);
+    if (color) parts.push(`color: ${color}`);
+    if (backgroundColor) parts.push(`background-color: ${backgroundColor}`);
     return parts.join('; ');
   }
 
@@ -270,8 +290,10 @@ export class FieldFormatterCore {
     if (style.bold) obj['fontWeight'] = 'bold';
     if (style.italic) obj['fontStyle'] = 'italic';
     if (style.underline) obj['textDecoration'] = 'underline';
-    if (style.color) obj['color'] = style.color;
-    if (style.backgroundColor) obj['backgroundColor'] = style.backgroundColor;
+    const color = safeCssColor(style.color);
+    const backgroundColor = safeCssColor(style.backgroundColor);
+    if (color) obj['color'] = color;
+    if (backgroundColor) obj['backgroundColor'] = backgroundColor;
     return obj;
   }
 }

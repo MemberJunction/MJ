@@ -3695,7 +3695,7 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
         const escapedRelatedEntityName = relatedEntityName ? HighlightUtil.escapeHtml(relatedEntityName) : '';
 
         // Build data attributes for the click handler
-        const dataAttrs = `data-related-entity-id="${escapedRelatedEntityId}" data-record-id="${fkValue}" data-field-name="${escapedFieldName}"${relatedEntityName ? ` data-related-entity-name="${escapedRelatedEntityName}"` : ''}`;
+        const dataAttrs = `data-related-entity-id="${escapedRelatedEntityId}" data-record-id="${HighlightUtil.escapeHtml(fkValue)}" data-field-name="${escapedFieldName}"${relatedEntityName ? ` data-related-entity-name="${escapedRelatedEntityName}"` : ''}`;
 
         // Apply highlighting if filter text is set
         const displayText = this._filterText
@@ -3806,10 +3806,10 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
         // URL formatting
         else if (isUrl && vc.clickableUrls) {
           let url = String(params.value);
-          if (url && !url.startsWith('http')) {
+          if (url && !/^https?:\/\//i.test(url)) {
             url = 'https://' + url;
           }
-          const displayUrl = url.replace(/^https?:\/\//, '').replace(/\/$/, '');
+          const displayUrl = url.replace(/^https?:\/\//i, '').replace(/\/$/, '');
           const escapedDisplay = HighlightUtil.escapeHtml(displayUrl);
           if (this._filterText) {
             const highlighted = HighlightUtil.highlight(displayUrl, this._filterText, true);
@@ -3829,7 +3829,7 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
       }
 
       // Build the span with optional style and class
-      const styleAttr = inlineStyle ? ` style="${inlineStyle}"` : '';
+      const styleAttr = inlineStyle ? ` style="${HighlightUtil.EscapeHtml(inlineStyle)}"` : '';
       const classAttr = extraClass ? ` class="${extraClass}"` : '';
 
       // Handle content that's already HTML (icons, etc.)
@@ -3854,7 +3854,7 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
    */
   private wrapWithStyle(content: string, style: string): string {
     if (!style) return content;
-    return `<span style="${style}">${content}</span>`;
+    return `<span style="${HighlightUtil.EscapeHtml(style)}">${content}</span>`;
   }
 
 
