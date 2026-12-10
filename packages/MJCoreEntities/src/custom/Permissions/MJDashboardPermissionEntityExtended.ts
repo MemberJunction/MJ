@@ -1,13 +1,20 @@
-import { BaseEntity, EntityPermissionType, EntitySaveOptions } from '@memberjunction/core';
-import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { BaseEntity, EntityDeleteOptions, EntityPermissionType, EntitySaveOptions, RunView, UserInfo } from '@memberjunction/core';
+import { EscapeSQLString, IsValidUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 
 import { DashboardEngine } from '../../engines/dashboards';
 import { MJDashboardPermissionEntity } from '../../generated/entity_subclasses';
 import {
-    AssertCallerMayCreateShare,
+    AsShareMetadataProvider,
+    AssertCallerMayDeleteShare,
+    AssertCallerMaySaveShare,
     BuildActionsSummary,
     CheckShareManagePermission,
     DispatchShareNotificationAfterSave,
+    FailShareSave,
+    GetStoredShareFieldString,
+    HasImmutableShareFieldChanged,
+    ShareRights,
+    UnionShareRights,
 } from './BaseShareEntityExtended';
 
 /**
@@ -29,7 +36,8 @@ export class MJDashboardPermissionEntityExtended extends MJDashboardPermissionEn
     override CheckPermissions(type: EntityPermissionType, throwError: boolean): boolean {
         if (type === EntityPermissionType.Update || type === EntityPermissionType.Delete) {
             const user = this.ActiveUser;
-            if (user && CheckShareManagePermission(user, this.SharedByUserID, (userId) => this.isDashboardOwner(userId))) {
+            const storedGrantorId = GetStoredShareFieldString(this, 'SharedByUserID');
+            if (user && CheckShareManagePermission(user, storedGrantorId, (userId) => this.isDashboardOwner(userId))) {
                 return true;
             }
         }
@@ -38,11 +46,13 @@ export class MJDashboardPermissionEntityExtended extends MJDashboardPermissionEn
 
     override async Save(options?: EntitySaveOptions): Promise<boolean> {
         const isNewShare = !this.IsSaved;
-        const allowed = await AssertCallerMayCreateShare(
+        const allowed = await AssertCallerMaySaveShare(
             this,
             isNewShare,
-            () => this.callerMayShareDashboard(),
-            'Only the dashboard owner or someone with Share permission on this dashboard can create a new share.'
+            () => this.authorizeDashboardShareSave(isNewShare),
+            isNewShare
+                ? 'Only the dashboard owner or someone with Share permission on this dashboard can create a new share.'
+                : 'Only the dashboard owner or someone with Share permission on this dashboard can update this share without escalating privileges.'
         );
         if (!allowed) return false;
 
@@ -64,27 +74,113 @@ export class MJDashboardPermissionEntityExtended extends MJDashboardPermissionEn
         return saved;
     }
 
+    override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
+        const dashboardId = GetStoredShareFieldString(this, 'DashboardID') ?? this.DashboardID;
+        const targetUserId = GetStoredShareFieldString(this, 'UserID') ?? this.UserID;
+        const allowed = await AssertCallerMayDeleteShare(
+            this,
+            () => this.authorizeDashboardShareDelete(dashboardId, targetUserId),
+            'Only the dashboard owner or someone with Share permission on this dashboard can revoke this share.'
+        );
+        if (!allowed) return false;
+        return super.Delete(options);
+    }
+
     private isDashboardOwner(userId: string): boolean {
-        const dashboard = DashboardEngine.Instance.Dashboards.find((d) => UUIDsEqual(d.ID, this.DashboardID));
+        const dashboardId = GetStoredShareFieldString(this, 'DashboardID') ?? this.DashboardID;
+        const dashboard = DashboardEngine.Instance.Dashboards.find((d) => UUIDsEqual(d.ID, dashboardId));
         return !!dashboard?.UserID && UUIDsEqual(dashboard.UserID, userId);
     }
 
     /**
-     * Authorization for CREATING a new DashboardPermission row. Matches the
-     * `MJResourcePermissionEntityExtended.callerMayGrantShare` pattern:
-     * caller is either the dashboard owner, or holds an existing DashboardPermission
-     * on the same dashboard with `CanShare=true`.
+     * Authorization for creating or updating an `MJ: Dashboard Permissions` row.
+     * Forbids re-parenting `DashboardID`, `UserID` or `SharedByUserID` on updates,
+     * requires `SharedByUserID === caller` on creates, requires Share rights on the
+     * dashboard, and caps the grant at the caller's own rights.
      */
-    private callerMayShareDashboard(): boolean {
+    private async authorizeDashboardShareSave(isNewShare: boolean): Promise<boolean> {
         const user = this.ContextCurrentUser;
         if (!user) return false;
-        if (this.isDashboardOwner(user.ID)) return true;
-        return DashboardEngine.Instance.DashboardPermissions.some(
-            (p) =>
-                UUIDsEqual(p.DashboardID, this.DashboardID) &&
-                UUIDsEqual(p.UserID, user.ID) &&
-                p.CanShare === true
-        );
+        const action: 'create' | 'update' = isNewShare ? 'create' : 'update';
+
+        const changedImmutable = HasImmutableShareFieldChanged(this, ['DashboardID', 'UserID', 'SharedByUserID']);
+        if (changedImmutable) {
+            return FailShareSave(this, user, `Cannot reassign ${changedImmutable} on an existing share.`, action);
+        }
+        if (isNewShare) {
+            const rawGrantor = this.SharedByUserID?.trim() ?? '';
+            if (!rawGrantor) {
+                this.SharedByUserID = user.ID;
+            } else if (!IsValidUUID(rawGrantor) || !UUIDsEqual(rawGrantor, user.ID)) {
+                return FailShareSave(this, user, 'SharedByUserID must match the calling user when creating a share.', action);
+            }
+        }
+        if (!IsValidUUID(this.DashboardID) || !IsValidUUID(this.UserID)) {
+            return FailShareSave(this, user, 'DashboardID and UserID must be valid UUIDs.', action);
+        }
+
+        const rights = await this.callerDashboardRights(this.DashboardID, user);
+        if (!rights.CanShare) return false;
+        const withinGrantCeiling =
+            (!this.CanRead || rights.CanRead) &&
+            (!this.CanEdit || rights.CanEdit) &&
+            (!this.CanDelete || rights.CanDelete) &&
+            (!this.CanShare || rights.CanShare);
+        if (!withinGrantCeiling) {
+            return FailShareSave(this, user, 'Cannot grant dashboard permissions that exceed the caller’s own permissions.', action);
+        }
+        return true;
+    }
+
+    /** Grantees may remove their own share; otherwise the caller needs Share rights on the dashboard. */
+    private async authorizeDashboardShareDelete(
+        dashboardId: string | null | undefined,
+        targetUserId: string | null | undefined
+    ): Promise<boolean> {
+        const user = this.ContextCurrentUser;
+        if (!user) return false;
+        if (!IsValidUUID(dashboardId)) {
+            return FailShareSave(this, user, 'DashboardID must be a valid UUID.', 'delete');
+        }
+        if (targetUserId && IsValidUUID(targetUserId) && UUIDsEqual(targetUserId, user.ID)) {
+            return true;
+        }
+        const rights = await this.callerDashboardRights(dashboardId, user);
+        return rights.CanShare;
+    }
+
+    /**
+     * The caller's rights on a dashboard, read from the database (not the engine
+     * cache, which can be stale after a revoke): the owner has every right, anyone
+     * else has the flags on their own permission rows for that dashboard.
+     */
+    private async callerDashboardRights(dashboardId: string, user: UserInfo): Promise<ShareRights> {
+        const none: ShareRights = { CanRead: false, CanEdit: false, CanDelete: false, CanShare: false };
+        const provider = AsShareMetadataProvider(this.ProviderToUse);
+        if (!provider) return none;
+        const rv = RunView.FromMetadataProvider(provider);
+        const escapedDashId = EscapeSQLString(dashboardId);
+        const ownerResult = await rv.RunView<{ ID: string; UserID?: string | null }>({
+            EntityName: 'MJ: Dashboards',
+            ExtraFilter: `ID='${escapedDashId}'`,
+            Fields: ['ID', 'UserID'],
+            MaxRows: 1,
+            SkipTotalRowCount: true,
+            ResultType: 'simple',
+        }, user);
+        const ownerId = ownerResult.Success ? ownerResult.Results?.[0]?.UserID : null;
+        if (ownerId && UUIDsEqual(ownerId, user.ID)) {
+            return { CanRead: true, CanEdit: true, CanDelete: true, CanShare: true };
+        }
+        const grantResult = await rv.RunView<{ ID: string } & Partial<ShareRights>>({
+            EntityName: 'MJ: Dashboard Permissions',
+            ExtraFilter: `DashboardID='${escapedDashId}' AND UserID='${EscapeSQLString(user.ID)}'`,
+            Fields: ['ID', 'CanRead', 'CanEdit', 'CanDelete', 'CanShare'],
+            SkipTotalRowCount: true,
+            ResultType: 'simple',
+        }, user);
+        if (!grantResult.Success) return none;
+        return UnionShareRights(grantResult.Results as Partial<ShareRights>[] | undefined);
     }
 
     private actionsSummary(): string {

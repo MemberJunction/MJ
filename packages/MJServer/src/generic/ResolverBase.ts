@@ -73,6 +73,9 @@ import { Subscription } from 'rxjs';
  *
  * `mj: diagnostic sender registrations` is refused a change to its guarded fields by a rule that decides on
  * `Dirty`, so the baseline must be the stored row.
+ *
+ * `mj: artifact permissions`, `mj: collection permissions` and `mj: dashboard permissions` check updates and
+ * deletes against the stored grantor, grantee and resource, so the baseline must be the stored row.
  */
 const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: record changes',
@@ -83,6 +86,9 @@ const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: ai agent runs',
   'mj: projects',
   'mj: diagnostic sender registrations',
+  'mj: artifact permissions',
+  'mj: collection permissions',
+  'mj: dashboard permissions',
 ]);
 
 /** One field's values in a concurrency-conflict diagnostic. */
