@@ -1,9 +1,18 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { SecurityContext } from '@angular/core';
+import { SecurityContext, Component, Input } from '@angular/core';
+import { FormsModule } from '@angular/forms';
+import { renderComponentFixture } from '@memberjunction/ng-test-utils';
 import { ImageArtifactViewerComponent } from './image-artifact-viewer.component';
 import { JsonArtifactViewerComponent } from './json-artifact-viewer.component';
 import { DocxArtifactViewerComponent } from './docx-artifact-viewer.component';
 import jsonViewerSource from './json-artifact-viewer.component.ts?raw';
+
+@Component({ standalone: true, selector: 'mj-markdown', template: '' })
+class MarkdownStub { @Input() data = ''; @Input() enableCollapsibleHeadings = false; @Input() enableLineNumbers = false; @Input() enableSmartypants = false; @Input() enableHtml = false; }
+@Component({ standalone: true, selector: 'mj-code-editor', template: '' })
+class CodeEditorStub { @Input() language = ''; @Input() readonly = false; }
+
+const HOSTILE_HTML = '<p>Quarterly</p><script>window.__pwned = true;</script><img src="x" onerror="window.__pwned = true">';
 
 /** Builds a viewer instance without Angular DI: these cases only exercise print / open helpers. */
 function bare<T extends object>(ctor: { prototype: T }, fields: Record<string, unknown>): T {
@@ -75,5 +84,44 @@ describe('artifact viewers print in a sandboxed frame', () => {
       expect(attr).not.toContain('allow-popups');
       expect(attr).not.toContain('allow-same-origin');
     }
+  });
+
+  it('JSON viewer inline preview is an opaque srcdoc frame with scripts only, never a host-origin blob URL', () => {
+    const createUrlSpy = vi.spyOn(URL, 'createObjectURL');
+    vi.spyOn(JsonArtifactViewerComponent.prototype, 'ngOnInit').mockResolvedValue(undefined);
+    const f = renderComponentFixture(JsonArtifactViewerComponent, {
+      imports: [FormsModule, MarkdownStub, CodeEditorStub],
+      declarations: [JsonArtifactViewerComponent],
+      setup: (c) => {
+        const viewer = c as unknown as Record<string, unknown> & { sanitizer: { bypassSecurityTrustHtml(v: string): unknown } };
+        viewer['DisplayHtml'] = HOSTILE_HTML;
+        viewer['SafeDisplayHtml'] = viewer.sanitizer.bypassSecurityTrustHtml(HOSTILE_HTML);
+      },
+    });
+
+    const frame = (f.nativeElement as HTMLElement).querySelector('iframe');
+    expect(frame).not.toBeNull();
+    expect(frame!.getAttribute('sandbox')).toBe('allow-scripts');
+    expect(frame!.getAttribute('src')).toBeNull();
+    expect(frame!.srcdoc).toContain('Quarterly');
+    expect(createUrlSpy).not.toHaveBeenCalled();
+  });
+
+  it('JSON viewer prints the HTML in a sandboxed print frame with scripts removed, not the host page', () => {
+    const hostPrint = vi.spyOn(window, 'print').mockImplementation(() => undefined);
+    const viewer = bare(JsonArtifactViewerComponent, {
+      DisplayHtml: HOSTILE_HTML,
+      artifactVersion: { Name: 'Q3 report' },
+    });
+
+    viewer.PrintHtml();
+
+    expect(hostPrint).not.toHaveBeenCalled();
+    const frames = Array.from(document.body.querySelectorAll('iframe'));
+    expect(frames).toHaveLength(1);
+    expect(frames[0].getAttribute('sandbox')).not.toContain('allow-same-origin');
+    expect(frames[0].srcdoc).toContain('Quarterly');
+    expect(frames[0].srcdoc).not.toContain('window.__pwned = true;</script>');
+    expect(frames[0].srcdoc).not.toContain('onerror');
   });
 });
