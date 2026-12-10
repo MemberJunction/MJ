@@ -4,6 +4,7 @@ import { RegisterClass } from '@memberjunction/global';
 import { DataSnapshot } from '@memberjunction/core';
 import { BaseArtifactViewerPluginComponent } from '../base-artifact-viewer.component';
 import { ArtifactFileService } from '../../services/artifact-file.service';
+import { PrintHtmlInSandboxedIframe } from '../../utils/html-sandbox.util';
 
 /**
  * Viewer plugin for Word (DOCX) artifact versions stored in MJStorage.
@@ -11,7 +12,7 @@ import { ArtifactFileService } from '../../services/artifact-file.service';
  * Downloads the binary file, converts it to HTML using mammoth.js, then
  * sanitizes the HTML before binding it with [innerHTML].
  *
- * Printing opens the sanitized content in a child window so the browser's
+ * Printing renders the sanitized content in a sandboxed iframe so the browser's
  * native print dialog renders the Word document faithfully.
  */
 @Component({
@@ -225,34 +226,14 @@ export class DocxArtifactViewerComponent extends BaseArtifactViewerPluginCompone
     return response.arrayBuffer();
   }
 
-  /** Open a minimal print window containing only the document HTML. */
+  /** Print the sanitized document HTML from a sandboxed iframe (never a popup written with document.write). */
   private openPrintWindow(html: string): void {
-    const printWindow = window.open('', '_blank', 'width=900,height=700');
-    if (!printWindow) {
-      console.warn('[DocxViewer] Popup was blocked — cannot print');
-      return;
-    }
-    printWindow.document.write(`
-      <!DOCTYPE html>
-      <html>
-        <head>
-          <meta charset="utf-8">
-          <title>${this.artifactVersion?.FileName ?? 'Document'}</title>
-          <style>
-            body { font-family: Georgia, serif; font-size: 13pt; line-height: 1.6; margin: 2cm; color: #000; }
-            table { border-collapse: collapse; width: 100%; }
-            td, th { border: 1px solid #999; padding: 4px 8px; }
-            th { background: #eee; font-weight: bold; }
-            img { max-width: 100%; }
-          </style>
-        </head>
-        <body>${html}</body>
-      </html>
-    `);
-    printWindow.document.close();
-    printWindow.focus();
-    printWindow.print();
-    printWindow.close();
+    const cleanHtml = this.sanitizer.sanitize(SecurityContext.HTML, html) ?? '';
+    PrintHtmlInSandboxedIframe(cleanHtml, {
+      Title: this.artifactVersion?.FileName ?? 'Document',
+      TrustedPrintCss:
+        'body { font-family: Georgia, serif; font-size: 13pt; line-height: 1.6; margin: 2cm; color: #000; } table { border-collapse: collapse; width: 100%; } td, th { border: 1px solid #999; padding: 4px 8px; } th { background: #eee; font-weight: bold; } img { max-width: 100%; }',
+    });
   }
 
   private showError(message: string): void {
