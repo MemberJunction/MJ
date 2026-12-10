@@ -747,15 +747,21 @@ describe('RecordProcessExecutor runtime configuration (spendCeiling, rateLimit, 
             return { success: true, payload: { ok: true }, agentRun: { ID: 'run-scope-1' } } as Awaited<ReturnType<AgentRunner['RunAgent']>>;
         });
 
-        const provider = makeFakeProvider(async () => makeSpendAggregateResult(0));
+        const observedFilters: string[] = [];
+        const provider = makeFakeProvider(async (params) => {
+            observedFilters.push(params.ExtraFilter ?? '');
+            return makeSpendAggregateResult(0);
+        });
         const helper = new AgentRunScopeAndAudienceHelper();
         restoreWellKnown = registerSystemUserSource(SYSTEM_USER);
+        const mixedCaseScopeRecordId = '33333333-abcd-4333-8333-abcdef333333';
 
         for (const scopeCfg of [
-            { entityId: SCOPE_ENTITY_ID, recordId: SCOPE_RECORD_ID },
-            { entityName: 'Workspaces', recordId: SCOPE_RECORD_ID },
+            { entityId: SCOPE_ENTITY_ID, recordId: mixedCaseScopeRecordId },
+            { entityName: 'Workspaces', recordId: mixedCaseScopeRecordId },
         ]) {
             capturedParams.length = 0;
+            observedFilters.length = 0;
             const rp = makeRecordProcess({
                 WorkType: 'Agent',
                 AgentID: AGENT_ID,
@@ -765,7 +771,7 @@ describe('RecordProcessExecutor runtime configuration (spendCeiling, rateLimit, 
                         spendCeiling: {
                             maxUsdPerDay: 10,
                             window: 'utc-day',
-                            scope: { kind: 'primary-scope', entityName: 'Workspaces', recordId: SCOPE_RECORD_ID.toUpperCase() },
+                            scope: { kind: 'primary-scope', entityName: 'Workspaces', recordId: mixedCaseScopeRecordId.toUpperCase() },
                         },
                     },
                 }),
@@ -781,6 +787,11 @@ describe('RecordProcessExecutor runtime configuration (spendCeiling, rateLimit, 
             expect(capturedParams).toHaveLength(1);
             expect(capturedParams[0].TrustReservedRunData).toBe(true);
 
+            // Spend ceiling SQL filter must use runtime.scope's exact casing (so PostgreSQL exact-case matching hits stamped runs)
+            expect(observedFilters.length).toBeGreaterThan(0);
+            expect(observedFilters[0]).toContain(`PrimaryScopeRecordID = '${mixedCaseScopeRecordId}'`);
+            expect(observedFilters[0]).not.toContain(mixedCaseScopeRecordId.toUpperCase());
+
             // Feed the real ExecuteAgentParams emitted by AgentRecordProcessor into the real agent scope reader + writer
             const agentRunRow: { PrimaryScopeEntityID?: string; PrimaryScopeRecordID?: string } = {};
             const ctx = { ProviderToUse: provider, AgentRun: agentRunRow } as unknown as Parameters<AgentRunScopeAndAudienceHelper['ValidatedRunScope']>[0];
@@ -788,9 +799,9 @@ describe('RecordProcessExecutor runtime configuration (spendCeiling, rateLimit, 
             helper.WriteRunScope(ctx, capturedParams[0], validated);
 
             expect(validated.PrimaryScopeEntityName).toBe('Workspaces');
-            expect(validated.PrimaryScopeRecordID).toBe(SCOPE_RECORD_ID);
+            expect(validated.PrimaryScopeRecordID).toBe(mixedCaseScopeRecordId);
             expect(agentRunRow.PrimaryScopeEntityID).toBe(SCOPE_ENTITY_ID);
-            expect(agentRunRow.PrimaryScopeRecordID).toBe(SCOPE_RECORD_ID);
+            expect(agentRunRow.PrimaryScopeRecordID).toBe(mixedCaseScopeRecordId);
         }
     });
 

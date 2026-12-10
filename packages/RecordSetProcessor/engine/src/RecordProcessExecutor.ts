@@ -313,6 +313,8 @@ export class RecordProcessExecutor {
                         `Record Process '${rp.Name}': Configuration.runtime.spendCeiling (primary-scope) must match Configuration.runtime.scope on WorkType='Agent'`,
                     );
                 }
+                // Canonicalize to runtime.scope's exact casing so PostgreSQL exact-case text comparisons match stamped runs.
+                out.SpendCeiling.Scope.RecordID = parsedScope.RecordID;
             }
         }
 
