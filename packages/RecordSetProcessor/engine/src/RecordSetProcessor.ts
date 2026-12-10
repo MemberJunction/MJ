@@ -378,10 +378,16 @@ export class RecordSetProcessor extends BaseSingleton<RecordSetProcessor> {
 
             const watermarkWrites: Array<() => Promise<void>> = [];
             for (const record of eligibleRecords) {
-                if (!batchResults.has(record.RecordID) && options.Signal?.aborted) {
+                const lookupKey = record.DeliveryID && batchResults.has(record.DeliveryID) ? record.DeliveryID : record.RecordID;
+                if (!batchResults.has(lookupKey) && options.Signal?.aborted) {
                     continue; // the stop came before the processor reached it; it is still ready for the next run
                 }
-                let result = batchResults.get(record.RecordID) ?? { Status: 'Failed', ErrorMessage: 'No result returned from batch processor' };
+                let result = batchResults.get(lookupKey) ?? { Status: 'Failed', ErrorMessage: 'No result returned from batch processor' };
+                const perRecordAborted = record.Signal?.aborted === true && !options.Signal?.aborted;
+                if (perRecordAborted && result.Status === 'Failed') {
+                    // Per-record lease loss or operator cancellation is not a processor defect; settle without tripping ErrorThresholdPercent.
+                    result = { ...result, Status: 'Skipped' };
+                }
                 if (result.DurationMs == null) {
                     result = { ...result, DurationMs: perRecordDuration };
                 }
@@ -413,8 +419,22 @@ export class RecordSetProcessor extends BaseSingleton<RecordSetProcessor> {
 
         const worker = async (record: RecordRef): Promise<void> => {
             const perRecordContext = this.buildRecordContext(recordContext, record);
+            if (options.Signal?.aborted) {
+                return; // run-level stop before start: leave ready for the next run
+            }
             if (perRecordContext.Signal?.aborted) {
-                return; // not started, not counted: the record is still ready for the next run
+                // Per-record cancellation or lease loss fired before start: settle immediately (e.g. AcknowledgeCancel) without counting as an error.
+                const abortedResult = this.attachSourceMeta(record, {
+                    Status: 'Skipped',
+                    ErrorMessage: 'Record aborted before processing (cancelled or lease lost)',
+                    DurationMs: 0,
+                });
+                counts.Processed++;
+                counts.Skipped++;
+                this.tallyRecord(abortedResult, ctx.tally);
+                ctx.collectedResults?.push(abortedResult);
+                await ctx.tracker.RecordResult(ctx.handle, record, abortedResult, options.ContextUser, ctx.provider);
+                return;
             }
             const decision = watermarkDecisions?.get(record.RecordID);
             const started = Date.now();
@@ -426,6 +446,10 @@ export class RecordSetProcessor extends BaseSingleton<RecordSetProcessor> {
             }
             if (options.Signal?.aborted && result.Status !== 'Succeeded' && result.Status !== 'Skipped') {
                 return; // stopped before settling: not committed, still ready for the next run
+            }
+            if (record.Signal?.aborted && result.Status !== 'Succeeded' && result.Status !== 'Skipped') {
+                // Per-record lease loss or operator cancellation mid-flight: settle immediately without tripping ErrorThresholdPercent.
+                result = { ...result, Status: 'Skipped' };
             }
             if (result.DurationMs == null) {
                 result.DurationMs = Date.now() - started;

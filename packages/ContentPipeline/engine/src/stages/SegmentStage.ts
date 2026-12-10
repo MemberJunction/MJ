@@ -10,6 +10,7 @@
 
 import { AIEngine } from '@memberjunction/aiengine';
 import { ContentVectorInfrastructure } from '@memberjunction/content-autotagging';
+import { LogError } from '@memberjunction/core';
 import { KnowledgeHubMetadataEngine, MJContentFileTypeEntity, MJContentSourceEntity, MJContentTypeEntity } from '@memberjunction/core-entities';
 import { IsPlainObject, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import {
@@ -211,8 +212,9 @@ export class SegmentStage extends BasePipelineStage {
         const fileID =
             nonEmpty(record.GetExtension<string>('Pipeline', 'fileID')) ??
             nonEmpty(itemColumns?.FileID);
-        const mediaBlocks = record.GetExtension<readonly unknown[]>('Pipeline', 'mediaBlocks');
-        const embedContent = record.GetExtension<readonly unknown[]>('Pipeline', 'embedContent');
+        // When a FileID is present, omit parent un-sliced mediaBlocks/embedContent so EmbedStage slices each [StartMs, EndMs] window.
+        const mediaBlocks = fileID ? undefined : record.GetExtension<readonly unknown[]>('Pipeline', 'mediaBlocks');
+        const embedContent = fileID ? undefined : record.GetExtension<readonly unknown[]>('Pipeline', 'embedContent');
         const hasInMemoryMedia =
             (Array.isArray(mediaBlocks) && mediaBlocks.length > 0) ||
             (Array.isArray(embedContent) && embedContent.length > 0) ||
@@ -290,8 +292,9 @@ export class SegmentStage extends BasePipelineStage {
         if (!segResult.Success || segResult.Segments.length === 0) {
             return null;
         }
-        const mediaBlocks = record.GetExtension<readonly unknown[]>('Pipeline', 'mediaBlocks');
-        const embedContent = record.GetExtension<readonly unknown[]>('Pipeline', 'embedContent');
+        // When a FileID is present, omit parent un-sliced mediaBlocks/embedContent so EmbedStage slices each [StartMs, EndMs] window.
+        const mediaBlocks = fileID ? undefined : record.GetExtension<readonly unknown[]>('Pipeline', 'mediaBlocks');
+        const embedContent = fileID ? undefined : record.GetExtension<readonly unknown[]>('Pipeline', 'embedContent');
         const decorator = record.Get('Decorator');
         for (const segment of segResult.Segments) {
             const chunk = this.decorateMediaChunk(
@@ -379,7 +382,11 @@ export class SegmentStage extends BasePipelineStage {
             } finally {
                 await temp.Cleanup();
             }
-        } catch {
+        } catch (error) {
+            LogError(
+                `SegmentStage.ProbeMediaDuration: failed to probe duration for FileID '${fileID}' ` +
+                    `(falling back to MediaPassthrough): ${error instanceof Error ? error.message : String(error)}`,
+            );
             return null;
         }
     }
@@ -435,7 +442,11 @@ export class SegmentStage extends BasePipelineStage {
             await AIEngine.Instance.Config(false, context.ContextUser, context.Provider);
             const vectorIndex = AIEngine.Instance.VectorIndexes.find((v) => UUIDsEqual(v.ID, vectorIndexID));
             return nonEmpty(vectorIndex?.EmbeddingModelID);
-        } catch {
+        } catch (error) {
+            LogError(
+                `SegmentStage: could not resolve embedding model ID for ContentSource '${contentSourceID}': ` +
+                    `${error instanceof Error ? error.message : String(error)}`,
+            );
             return null;
         }
     }

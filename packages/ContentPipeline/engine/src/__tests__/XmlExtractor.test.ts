@@ -134,4 +134,59 @@ describe('XmlExtractor', () => {
         const customRes = await new CustomXmlExtractor().Extract(makeRequest(xmlWithCdata));
         expect(customRes.Blocks[0].Fields?.find((f) => f.Field === 'Decorator')?.Value).toBe('CUSTOM:Terms');
     });
+
+    it('rejects missing LinkTemplate placeholders and preserves valid trailing-slash URLs', async () => {
+        const jatsNoDoi = `<article>
+  <front><article-meta>
+    <article-id pub-id-type="pmid">123456</article-id>
+    <title-group><article-title>PMID Only</article-title></title-group>
+  </article-meta></front>
+  <body><p>Body text.</p></body>
+</article>`;
+
+        // Missing {doi} placeholder must NOT emit a broken URL like "https://journal.example/article/"
+        const missingRes = await extractor.Extract(
+            makeRequest(jatsNoDoi, { LinkTemplate: 'https://journal.example/article/{doi}', LinkColumn: 'DisplayLink' }),
+        );
+        expect(missingRes.Blocks[0].Columns).toBeUndefined();
+
+        // Valid trailing-slash template with present {pmid} must be preserved
+        const trailingRes = await extractor.Extract(
+            makeRequest(jatsNoDoi, { LinkTemplate: 'https://pubmed.ncbi.nlm.nih.gov/{pmid}/', LinkColumn: 'DisplayLink' }),
+        );
+        expect(trailingRes.Blocks[0].Columns).toEqual({ DisplayLink: 'https://pubmed.ncbi.nlm.nih.gov/123456/' });
+    });
+
+    it('supports namespace-prefixed JATS, <string-name> authors, <back><app-group> appendices, and rejects unclosed prolog/DOCTYPE', async () => {
+        const nsJats = `<?xml version="1.0" encoding="UTF-8"?>
+<jats:article xmlns:jats="http://jats.nlm.nih.gov">
+  <jats:front>
+    <jats:article-meta>
+      <jats:title-group><jats:article-title>Namespaced Study</jats:article-title></jats:title-group>
+      <jats:contrib-group>
+        <jats:contrib contrib-type="author"><jats:string-name>Dr. Jane Doe</jats:string-name></jats:contrib>
+      </jats:contrib-group>
+    </jats:article-meta>
+  </jats:front>
+  <jats:body><jats:sec><jats:title>Methods</jats:title><jats:p>Sample text.</jats:p></jats:sec></jats:body>
+  <jats:back>
+    <jats:app-group>
+      <jats:app><jats:title>Appendix A</jats:title><jats:p>Supplemental table notes.</jats:p></jats:app>
+    </jats:app-group>
+  </jats:back>
+</jats:article>`;
+
+        const res = await extractor.Extract(makeRequest(nsJats));
+        expect(res.Blocks[0].Title).toBe('Namespaced Study');
+        expect(res.Blocks[0].Text).toContain('### Methods');
+        expect(res.Blocks[0].Text).toContain('### Appendix A');
+        expect(res.Blocks[0].Text).toContain('Supplemental table notes.');
+        const decorator = String(res.Blocks[0].Fields?.find((f) => f.Field === 'Decorator')?.Value ?? '');
+        expect(decorator).toContain('Dr. Jane Doe');
+
+        // Unclosed prolog, comment, or DOCTYPE must throw FatalStageError
+        await expect(extractor.Extract(makeRequest('<?xml version="1.0"'))).rejects.toBeInstanceOf(FatalStageError);
+        await expect(extractor.Extract(makeRequest('<!-- unterminated comment'))).rejects.toBeInstanceOf(FatalStageError);
+        await expect(extractor.Extract(makeRequest('<!DOCTYPE article [ <!ELEMENT a EMPTY>'))).rejects.toBeInstanceOf(FatalStageError);
+    });
 });

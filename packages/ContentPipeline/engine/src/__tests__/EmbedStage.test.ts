@@ -747,6 +747,7 @@ describe('multimodal EmbedStage hooks and mixed-batch routing', () => {
         videoChunk2.SetExtension('Pipeline', 'endMs', 120_000);
 
         let cleanedUp = 0;
+        let downloadCalls = 0;
         const sliceCalls: Array<{ FilePath: string; StartMs: number; EndMs: number; MaxBytes: number }> = [];
         let allowVideo = true;
 
@@ -761,6 +762,7 @@ describe('multimodal EmbedStage hooks and mixed-batch routing', () => {
                 };
             }
             protected override async DownloadMediaTempFile() {
+                downloadCalls++;
                 return {
                     FilePath: '/tmp/fake-demo.mp4',
                     MimeType: 'video/mp4',
@@ -845,6 +847,88 @@ describe('multimodal EmbedStage hooks and mixed-batch routing', () => {
         expect(fallbackOutcomes[0].Outcome.Status).toBe('Complete');
         expect(runEmbeddingSpy.mock.calls[0][0].Texts).toEqual(['Product Demo\nExplicit video transcript']);
         expect(runEmbeddingSpy.mock.calls[0][0].Contents).toBeUndefined();
-        expect(cleanedUp).toBe(0); // subclass overrode DownloadMediaTempFile without populating _tempFileCache
+        expect(downloadCalls).toBe(1);
+        expect(cleanedUp).toBe(1); // base EmbedStage caches and cleans up temp files even when subclass overrides DownloadMediaTempFile
+    });
+
+    it('gates explicit embedContent/mediaBlocks on text-only models even when Modality is text or unset, and caches ResolveModelCapabilities per Finalize', async () => {
+        let capsCalls = 0;
+        class TextOnlyEmbedStage extends EmbedStage {
+            protected override async ResolveModelCapabilities() {
+                capsCalls++;
+                return {
+                    SupportedMimeTypes: [],
+                    MaxFileSize: 0,
+                    MaxFilesPerRequest: 1,
+                    HasFileAPI: false,
+                };
+            }
+        }
+
+        const route: VectorRoute = {
+            GroupKey: 'M-TXT::idx',
+            Directives: undefined,
+            Item: {
+                ID: 'I-TXT',
+                ContentSourceID: 'S1',
+                ContentSourceTypeID: 'T1',
+                ContentTypeID: 'CT1',
+                Name: 'Report',
+                Description: null,
+                URL: 'https://example.test/report',
+                GetAll: () => ({ ID: 'I-TXT', Name: 'Report' }),
+            } as never,
+            Infrastructure: {
+                embeddingModelID: 'M-TXT',
+                dimensions: 2,
+                indexName: 'idx',
+                vectorDB: { IsReadOnly: false } as never,
+                providerConfig: {} as never,
+            } as never,
+        };
+        const ctx = { ...contextWith(), Provider: { EntityByName: () => undefined } as never };
+
+        const runEmbeddingSpy = vi.spyOn(AIEmbeddingRunner.prototype, 'RunEmbedding').mockImplementation(async (params) => ({
+            Success: true,
+            Vectors: (params.Texts ?? params.Contents ?? []).map(() => [0.2, 0.8]),
+            PromptRunID: null,
+            TokensUsed: 5,
+            Cost: 0,
+            ErrorMessage: null,
+            ExecutionTimeMs: 1,
+            ModelID: 'M-TXT',
+        }));
+        vi.spyOn(contentAutotagging, 'UpsertVectorRecords').mockResolvedValue({ success: true } as never);
+        vi.spyOn(contentAutotagging, 'LoadContentItemTags').mockResolvedValue(new Map());
+
+        // Chunk 1: Modality is 'text' (or unset), but has explicit image embedContent + fallback text
+        const textWithImage = chunk('c-mixed', 'Caption text');
+        textWithImage.Propose('Modality', 'text', 8, 'Segment');
+        textWithImage.SetExtension('Pipeline', 'embedContent', [
+            { type: 'image_url', content: 'AAAA', mimeType: 'image/png' },
+        ]);
+
+        // Chunk 2: Modality unset (null), has mediaBlocks and NO text -> skipped cleanly on text-only model without sending unsupported blocks
+        const textlessImage = chunk('c-textless', '');
+        textlessImage.SetExtension('Pipeline', 'mediaBlocks', [
+            { Kind: 'image', MimeType: 'image/png', Bytes: new Uint8Array([1, 2, 3]) },
+        ]);
+
+        const stage = new TextOnlyEmbedStage();
+        vi.spyOn(stage as unknown as { RouteRecords: () => Promise<Map<string, VectorRoute>> }, 'RouteRecords').mockResolvedValue(
+            new Map([
+                [textWithImage.Identity.Key, route],
+                [textlessImage.Identity.Key, route],
+            ]),
+        );
+
+        const outcomes = await stage.Finalize([textWithImage, textlessImage], ctx);
+        expect(outcomes.find((o) => o.Key === 'c-mixed')?.Outcome.Status).toBe('Complete');
+        expect(outcomes.find((o) => o.Key === 'c-textless')?.Outcome.Status).toBe('Skipped');
+        expect(runEmbeddingSpy).toHaveBeenCalledTimes(1);
+        expect(runEmbeddingSpy.mock.calls[0][0].Texts).toEqual(['Report\nCaption text']);
+        expect(runEmbeddingSpy.mock.calls[0][0].Contents).toBeUndefined();
+        // Per-Finalize model capability cache: resolved only once for both chunks on M-TXT
+        expect(capsCalls).toBe(1);
     });
 });

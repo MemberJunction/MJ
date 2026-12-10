@@ -141,6 +141,11 @@ export class RecordProcessExecutor {
 
         // Resolved here, not at each call site, so scheduled and on-change runs get the same tracker as manual ones.
         const scopeResolution = this.resolveScope(rp, provider, options.SingleRecordID, options.Scope, options.ContextUser);
+        if (options.DryRun && scopeResolution.Source.Describe().SourceType === 'Queue') {
+            throw new Error(
+                `Record Process '${rp.Name}': DryRun is not supported on Queue scopes because claiming queue deliveries mutates transport state (receive counts / leases).`,
+            );
+        }
         const baseTracker = options.Tracker ?? this.resolveTracker(rp, options.DryRun, provider);
         const tracker = scopeResolution.WrapTracker
             ? scopeResolution.WrapTracker(baseTracker ?? new GenericProcessRunTracker())

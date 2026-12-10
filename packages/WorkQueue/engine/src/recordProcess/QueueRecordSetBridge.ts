@@ -106,7 +106,7 @@ export class QueueRecordSetSource implements IRecordSetSource {
     private subscriptionID: string | undefined;
     private subscriptionName: string | undefined;
     private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
-    private heartbeatInFlight = false;
+    private activeHeartbeat: Promise<void> | null = null;
     private closed = false;
 
     constructor(private readonly options: QueueRecordSetSourceOptions) {
@@ -165,6 +165,10 @@ export class QueueRecordSetSource implements IRecordSetSource {
                 };
             }
         }
+        LogError(
+            `QueueRecordSetSource: stopped polling subscription '${policy.SubscriptionName}' after ` +
+                `${MAX_CONSECUTIVE_MALFORMED_BATCHES} consecutive malformed-only batches; remaining queue items require operator inspection.`,
+        );
         return { Records: [], NextCursor: cursor ?? {}, Exhausted: true };
     }
 
@@ -193,7 +197,7 @@ export class QueueRecordSetSource implements IRecordSetSource {
         return this.SettleFailure(this.consumer, this.policy, entry.Delivery, result);
     }
 
-    /** Stops heartbeats, acknowledges cancelled claims, releases unsettled active claims, and closes owned consumers. */
+    /** Stops heartbeats (awaiting any in-flight pass), acknowledges cancelled claims, releases unsettled active claims, and closes owned consumers. */
     public async Close(): Promise<void> {
         if (this.closed) {
             return;
@@ -201,6 +205,9 @@ export class QueueRecordSetSource implements IRecordSetSource {
         this.closed = true;
         this.stopHeartbeatTimer();
         this.closeController.abort('Shutdown');
+        if (this.activeHeartbeat) {
+            await this.activeHeartbeat.catch(() => undefined);
+        }
 
         const remaining = Array.from(this.active.values());
         this.active.clear();
@@ -227,18 +234,19 @@ export class QueueRecordSetSource implements IRecordSetSource {
 
     /** Test/diagnostics seam: trigger one heartbeat pass immediately. */
     public async RunHeartbeatPass(): Promise<void> {
-        if (!this.consumer || !this.policy || this.heartbeatInFlight || this.active.size === 0) {
+        if (this.closed || !this.consumer || !this.policy || this.activeHeartbeat || this.active.size === 0) {
             return;
         }
-        this.heartbeatInFlight = true;
-        try {
-            await this.renewActiveClaims(this.consumer, this.policy);
-        } finally {
-            this.heartbeatInFlight = false;
-        }
+        const pass = this.renewActiveClaims(this.consumer, this.policy).finally(() => {
+            if (this.activeHeartbeat === pass) {
+                this.activeHeartbeat = null;
+            }
+        });
+        this.activeHeartbeat = pass;
+        await pass;
     }
 
-    /** Settles a failed delivery (DeadLetter / DiscardExhausted on Fatal or final attempt, else Retry). Protected for subclass policy overrides. */
+    /** Settles a failed delivery (DeadLetter / DiscardExhausted on Fatal, RejectedInvalid, or final attempt, else Retry). Protected for subclass policy overrides. */
     protected async SettleFailure(
         consumer: ITransportConsumer,
         policy: SubscriptionPolicy,
@@ -246,9 +254,15 @@ export class QueueRecordSetSource implements IRecordSetSource {
         result: RecordResult,
     ): Promise<SettleResult> {
         const errorText = result.ErrorMessage ?? 'Record processing failed';
-        const isFinal = result.FailureKind === 'Fatal' || delivery.Attempt >= policy.MaxAttempts;
+        const isTerminalFailure = result.FailureKind === 'Fatal' || result.FailureKind === 'RejectedInvalid';
+        const isFinal = isTerminalFailure || delivery.Attempt >= policy.MaxAttempts;
         if (isFinal) {
-            const reason = result.FailureKind === 'Fatal' ? 'FatalError' : 'MaxAttemptsExhausted';
+            const reason =
+                result.FailureKind === 'RejectedInvalid'
+                    ? 'RejectedInvalid'
+                    : result.FailureKind === 'Fatal'
+                        ? 'FatalError'
+                        : 'MaxAttemptsExhausted';
             if (policy.ExhaustionBehavior === 'Discard' && typeof consumer.DiscardExhausted === 'function') {
                 return consumer.DiscardExhausted(delivery, reason, errorText);
             }
@@ -262,6 +276,9 @@ export class QueueRecordSetSource implements IRecordSetSource {
         const now = Date.now();
         const noProgressCap = this.options.NoProgressTimeoutMs;
         for (const entry of Array.from(this.active.values())) {
+            if (this.closed) {
+                break;
+            }
             if (entry.State !== 'Active') {
                 continue;
             }
@@ -415,16 +432,20 @@ export class QueueRecordSetSource implements IRecordSetSource {
 }
 
 /**
- * Tracker decorator that delegates run/detail persistence to the inner tracker and then settles
- * each claimed Work Queue delivery per record through its {@link QueueRecordSetSource}.
+ * Tracker decorator that delegates run/detail persistence to the inner tracker, flushes any queued
+ * detail writes when supported, and then settles each claimed Work Queue delivery per record through
+ * its {@link QueueRecordSetSource}. Never settles deliveries when `DryRun` is enabled.
  */
 export class QueueAwareProcessRunTracker implements IProcessRunTracker {
+    private isDryRun = false;
+
     constructor(
         private readonly inner: IProcessRunTracker,
         private readonly source: QueueRecordSetSource,
     ) {}
 
     public BeginRun(meta: ProcessRunMeta, contextUser: UserInfo, provider?: IMetadataProvider): Promise<RunHandle> {
+        this.isDryRun = meta.DryRun === true;
         return this.inner.BeginRun(meta, contextUser, provider);
     }
 
@@ -436,6 +457,12 @@ export class QueueAwareProcessRunTracker implements IProcessRunTracker {
         provider?: IMetadataProvider,
     ): Promise<void> {
         await this.inner.RecordResult(handle, record, result, contextUser, provider);
+        if (this.isDryRun) {
+            return;
+        }
+        if ('FlushPendingDetails' in this.inner && typeof (this.inner as { FlushPendingDetails?: unknown }).FlushPendingDetails === 'function') {
+            await (this.inner as { FlushPendingDetails(): Promise<void> }).FlushPendingDetails();
+        }
         const deliveryID = result.DeliveryID ?? record.DeliveryID;
         if (deliveryID) {
             await this.source.SettleDelivery(deliveryID, result);

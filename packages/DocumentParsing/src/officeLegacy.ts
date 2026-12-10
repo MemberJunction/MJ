@@ -23,7 +23,12 @@ const CFB_FREESECT = 0xffffffff; // CFB FAT sentinel marking an unallocated sect
 const CFB_DIR_ENTRY_SIZE = 128; // Fixed 128-byte size of each OLE2 directory entry
 const CFB_HEADER_SIZE = 512; // Standard OLE2 header size before sector 0
 const CFB_DIFAT_IN_HEADER = 109; // Number of FAT sector indices stored inline in the OLE2 header
-const CFB_MAX_CHAIN_STEPS = 1_000_000; // Cycle guard when walking malformed CFB FAT chains
+const CFB_V3_SECTOR_SHIFT = 9; // MS-CFB v3 sector shift (512-byte sectors)
+const CFB_V4_SECTOR_SHIFT = 12; // MS-CFB v4 sector shift (4096-byte sectors)
+const CFB_MINI_SECTOR_SHIFT = 6; // MS-CFB standard mini-sector shift (64-byte mini-sectors)
+const MAX_CFB_STREAM_BYTES = 64 * 1024 * 1024; // 64 MiB cap on any reconstructed CFB stream to prevent malformed-file OOM
+const PPT_MAX_CONTAINER_DEPTH = 64; // Recursion guard against maliciously nested PowerPoint container records
+const UNICODE_MAX_CODE_POINT = 0x10ffff; // Maximum valid Unicode scalar value accepted by String.fromCodePoint
 const DOC_FIB_FLAGS_OFFSET = 0x000a; // Offset of Word FIB base flags word (bit 9 = fWhichTblStm)
 const DOC_FIB_FC_CLX_OFFSET = 0x01a2; // Offset of fcClx in Word 97-2003 FibRgFcLcb97
 const DOC_FIB_LCB_CLX_OFFSET = 0x01a6; // Offset of lcbClx in Word 97-2003 FibRgFcLcb97
@@ -94,8 +99,9 @@ export function ParseLegacyDocBytes(bytes: Buffer): string {
 // ── PPTX (OOXML ZIP) ──────────────────────────────────────────────────────────
 
 function parsePptxZip(bytes: Buffer): { Text: string; Pages: number } {
-    const entries = readZipEntries(bytes);
-    const slides = collectNumberedEntries(entries, /^ppt\/slides\/slide(\d+)\.xml$/i);
+    // Filter entry names before inflating so large embedded media/images never blow memory or trip MAX_PPTX_ENTRY_BYTES.
+    const entries = readZipEntries(bytes, isRelevantPptxEntry);
+    const slides = resolveOrderedSlides(entries);
     const notesByIndex = new Map(
         collectNumberedEntries(entries, /^ppt\/notesSlides\/notesSlide(\d+)\.xml$/i).map((n) => [n.Index, n.Xml]),
     );
@@ -104,7 +110,7 @@ function parsePptxZip(bytes: Buffer): { Text: string; Pages: number } {
     for (const slide of slides) {
         const body = extractOoxmlText(slide.Xml);
         // Prefer the slide's explicit .rels link to its notesSlide (handles reordered/deleted slides), falling back to index.
-        const noteXml = resolveLinkedNotesXml(entries, slide.Index) ?? notesByIndex.get(slide.Index);
+        const noteXml = resolveLinkedNotesXml(entries, slide.Path, slide.Index) ?? notesByIndex.get(slide.Index);
         const noteText = noteXml ? extractOoxmlText(noteXml) : '';
         const combined = [body, noteText].filter((s) => s.length > 0).join('\n');
         if (combined.length > 0) {
@@ -114,8 +120,98 @@ function parsePptxZip(bytes: Buffer): { Text: string; Pages: number } {
     return { Text: slideTexts.join('\n\n').trim(), Pages: slides.length };
 }
 
-function resolveLinkedNotesXml(entries: ReadonlyMap<string, Buffer>, slideIndex: number): string | undefined {
-    const relsBuf = entries.get(`ppt/slides/_rels/slide${slideIndex}.xml.rels`);
+function isRelevantPptxEntry(name: string): boolean {
+    const lower = name.toLowerCase();
+    return (
+        lower === 'ppt/presentation.xml' ||
+        lower === 'ppt/_rels/presentation.xml.rels' ||
+        /^ppt\/slides\/slide\d+\.xml$/.test(lower) ||
+        /^ppt\/slides\/_rels\/slide\d+\.xml\.rels$/.test(lower) ||
+        /^ppt\/notesslides\/notesslide\d+\.xml$/.test(lower)
+    );
+}
+
+/**
+ * Resolves PPTX slides in true presentation order via `ppt/presentation.xml` `<p:sldIdLst>` +
+ * `ppt/_rels/presentation.xml.rels`, falling back to numeric `slideN.xml` order when absent.
+ */
+function resolveOrderedSlides(entries: ReadonlyMap<string, Buffer>): Array<{ Index: number; Path: string; Xml: string }> {
+    const numbered = collectNumberedEntries(entries, /^ppt\/slides\/slide(\d+)\.xml$/i);
+    const byPath = new Map(numbered.map((s) => [s.Path.toLowerCase(), s]));
+    const presBuf = getZipEntryCaseInsensitive(entries, 'ppt/presentation.xml');
+    const relsBuf = getZipEntryCaseInsensitive(entries, 'ppt/_rels/presentation.xml.rels');
+    if (!presBuf || !relsBuf) {
+        return numbered;
+    }
+    const relTargets = parseRelationships(relsBuf.toString('utf8'));
+    const presXml = presBuf.toString('utf8');
+    const ordered: Array<{ Index: number; Path: string; Xml: string }> = [];
+    const seen = new Set<string>();
+    const sldIdRegex = /<p:sldId\b[^>]*\br:id="([^"]+)"/gi;
+    let m: RegExpExecArray | null;
+    while ((m = sldIdRegex.exec(presXml)) !== null) {
+        const target = relTargets.get(m[1]);
+        if (!target) {
+            continue;
+        }
+        const normalized = normalizePptTarget(target).toLowerCase();
+        const slide = byPath.get(normalized);
+        if (slide && !seen.has(normalized)) {
+            seen.add(normalized);
+            ordered.push(slide);
+        }
+    }
+    // Append any unreferenced slides in numeric order so nothing is silently dropped.
+    for (const slide of numbered) {
+        const key = slide.Path.toLowerCase();
+        if (!seen.has(key)) {
+            seen.add(key);
+            ordered.push(slide);
+        }
+    }
+    return ordered.length > 0 ? ordered : numbered;
+}
+
+function getZipEntryCaseInsensitive(entries: ReadonlyMap<string, Buffer>, targetPath: string): Buffer | undefined {
+    const direct = entries.get(targetPath);
+    if (direct) {
+        return direct;
+    }
+    const lower = targetPath.toLowerCase();
+    for (const [name, data] of entries) {
+        if (name.toLowerCase() === lower) {
+            return data;
+        }
+    }
+    return undefined;
+}
+
+function parseRelationships(relsXml: string): Map<string, string> {
+    const map = new Map<string, string>();
+    const relRegex = /<Relationship\b([^>]*)\/?>/gi;
+    let m: RegExpExecArray | null;
+    while ((m = relRegex.exec(relsXml)) !== null) {
+        const attrs = m[1];
+        const idMatch = /\bId="([^"]+)"/i.exec(attrs);
+        const targetMatch = /\bTarget="([^"]+)"/i.exec(attrs);
+        if (idMatch && targetMatch) {
+            map.set(idMatch[1], targetMatch[1]);
+        }
+    }
+    return map;
+}
+
+function normalizePptTarget(target: string): string {
+    const clean = target.replace(/^\/+/, '');
+    if (clean.startsWith('../')) {
+        return `ppt/${clean.slice(3)}`;
+    }
+    return clean.toLowerCase().startsWith('ppt/') ? clean : `ppt/${clean}`;
+}
+
+function resolveLinkedNotesXml(entries: ReadonlyMap<string, Buffer>, slidePath: string, slideIndex: number): string | undefined {
+    const slideBase = slidePath.slice(slidePath.lastIndexOf('/') + 1) || `slide${slideIndex}.xml`;
+    const relsBuf = getZipEntryCaseInsensitive(entries, `ppt/slides/_rels/${slideBase}.rels`);
     if (!relsBuf) {
         return undefined;
     }
@@ -124,36 +220,32 @@ function resolveLinkedNotesXml(entries: ReadonlyMap<string, Buffer>, slideIndex:
     if (!match) {
         return undefined;
     }
-    const normalized = match[1].replace(/^\.\.\//, 'ppt/').replace(/^\/+/, '');
-    const noteBuf = entries.get(normalized);
+    const normalized = normalizePptTarget(match[1]);
+    const noteBuf = getZipEntryCaseInsensitive(entries, normalized);
     return noteBuf ? noteBuf.toString('utf8') : undefined;
 }
 
 function collectNumberedEntries(
     entries: ReadonlyMap<string, Buffer>,
     pattern: RegExp,
-): Array<{ Index: number; Xml: string }> {
-    const matched: Array<{ Index: number; Xml: string }> = [];
+): Array<{ Index: number; Path: string; Xml: string }> {
+    const matched: Array<{ Index: number; Path: string; Xml: string }> = [];
     for (const [name, data] of entries) {
         const m = pattern.exec(name);
         if (m) {
-            matched.push({ Index: Number(m[1]), Xml: data.toString('utf8') });
+            matched.push({ Index: Number(m[1]), Path: name, Xml: data.toString('utf8') });
         }
     }
     return matched.sort((a, b) => a.Index - b.Index);
 }
 
+/** Linear-time OOXML `<a:p>` / `<a:t>` text extractor that safely skips self-closing `<a:t/>` / `<a:p/>` tags. */
 function extractOoxmlText(xml: string): string {
     const paragraphs: string[] = [];
-    const paraRegex = /<a:p\b[^>]*>([\s\S]*?)<\/a:p>/gi;
-    const textRegex = /<a:t\b[^>]*>([\s\S]*?)<\/a:t>/gi;
-    let paraMatch: RegExpExecArray | null;
-    while ((paraMatch = paraRegex.exec(xml)) !== null) {
+    for (const paraBody of scanOoxmlElements(xml, 'a:p')) {
         const runs: string[] = [];
-        let textMatch: RegExpExecArray | null;
-        textRegex.lastIndex = 0;
-        while ((textMatch = textRegex.exec(paraMatch[1])) !== null) {
-            runs.push(decodeBasicXmlEntities(textMatch[1]));
+        for (const textBody of scanOoxmlElements(paraBody, 'a:t')) {
+            runs.push(decodeBasicXmlEntities(textBody));
         }
         const line = runs.join('').trim();
         if (line.length > 0) {
@@ -163,18 +255,66 @@ function extractOoxmlText(xml: string): string {
     return paragraphs.join('\n');
 }
 
-function decodeBasicXmlEntities(text: string): string {
-    return text
-        .replace(/&#x([0-9a-f]+);/gi, (_, hex: string) => String.fromCodePoint(parseInt(hex, 16)))
-        .replace(/&#(\d+);/g, (_, dec: string) => String.fromCodePoint(parseInt(dec, 10)))
-        .replace(/&lt;/g, '<')
-        .replace(/&gt;/g, '>')
-        .replace(/&quot;/g, '"')
-        .replace(/&apos;/g, "'")
-        .replace(/&amp;/g, '&');
+function scanOoxmlElements(xml: string, tagName: string): string[] {
+    const out: string[] = [];
+    const openNeedle = `<${tagName}`;
+    const closeNeedle = `</${tagName}>`;
+    let cursor = 0;
+    while (cursor < xml.length) {
+        const openStart = xml.indexOf(openNeedle, cursor);
+        if (openStart < 0) {
+            break;
+        }
+        const boundary = xml[openStart + openNeedle.length];
+        if (boundary !== '>' && boundary !== '/' && boundary !== ' ' && boundary !== '\t' && boundary !== '\n' && boundary !== '\r') {
+            cursor = openStart + openNeedle.length;
+            continue;
+        }
+        const openEnd = xml.indexOf('>', openStart + openNeedle.length);
+        if (openEnd < 0) {
+            break;
+        }
+        // Self-closing tag (e.g. `<a:t/>` or `<a:t xml:space="preserve"/>`): skip without scanning ahead to a later closing tag.
+        if (xml[openEnd - 1] === '/') {
+            cursor = openEnd + 1;
+            continue;
+        }
+        const closeStart = xml.indexOf(closeNeedle, openEnd + 1);
+        if (closeStart < 0) {
+            break;
+        }
+        out.push(xml.slice(openEnd + 1, closeStart));
+        cursor = closeStart + closeNeedle.length;
+    }
+    return out;
 }
 
-function readZipEntries(bytes: Buffer): Map<string, Buffer> {
+/** Single-pass XML entity decoder: never double-unescapes `&#38;lt;` and rejects out-of-range Unicode code points. */
+function decodeBasicXmlEntities(text: string): string {
+    return text.replace(
+        /&(?:#x([0-9a-f]{1,8})|#(\d{1,10})|(lt|gt|quot|apos|amp));/gi,
+        (match, hex?: string, dec?: string, named?: string) => {
+            if (hex) {
+                const cp = Number.parseInt(hex, 16);
+                return cp >= 0 && cp <= UNICODE_MAX_CODE_POINT ? String.fromCodePoint(cp) : match;
+            }
+            if (dec) {
+                const cp = Number.parseInt(dec, 10);
+                return cp >= 0 && cp <= UNICODE_MAX_CODE_POINT ? String.fromCodePoint(cp) : match;
+            }
+            switch (named?.toLowerCase()) {
+                case 'lt': return '<';
+                case 'gt': return '>';
+                case 'quot': return '"';
+                case 'apos': return "'";
+                case 'amp': return '&';
+                default: return match;
+            }
+        },
+    );
+}
+
+function readZipEntries(bytes: Buffer, includeEntry?: (name: string) => boolean): Map<string, Buffer> {
     const eocdOffset = findZipEocd(bytes);
     if (eocdOffset < 0) {
         throw new Error('Invalid PPTX archive: missing ZIP end-of-central-directory record');
@@ -196,6 +336,9 @@ function readZipEntries(bytes: Buffer): Map<string, Buffer> {
         const name = bytes.subarray(offset + 46, offset + 46 + nameLen).toString('utf8');
         offset += 46 + nameLen + extraLen + commentLen;
 
+        if (includeEntry && !includeEntry(name)) {
+            continue;
+        }
         const data = extractZipLocalData(bytes, localHeaderOffset, compressedSize, method);
         if (data) {
             out.set(name, data);
@@ -257,7 +400,10 @@ function parseLegacyPpt(bytes: Buffer): { Text: string; Pages: number } {
     return { Text: unique.join('\n\n'), Pages: 0 };
 }
 
-function walkPptRecords(stream: Buffer, start: number, end: number, out: string[]): void {
+function walkPptRecords(stream: Buffer, start: number, end: number, out: string[], depth = 0): void {
+    if (depth > PPT_MAX_CONTAINER_DEPTH) {
+        return;
+    }
     let offset = start;
     while (offset + PPT_RECORD_HEADER_SIZE <= end) {
         const verInst = stream.readUInt16LE(offset);
@@ -267,11 +413,11 @@ function walkPptRecords(stream: Buffer, start: number, end: number, out: string[
         const bodyEnd = Math.min(end, bodyStart + recLen);
 
         if ((verInst & 0x000f) === PPT_CONTAINER_VERSION) {
-            walkPptRecords(stream, bodyStart, bodyEnd, out);
+            walkPptRecords(stream, bodyStart, bodyEnd, out, depth + 1);
         } else if (recType === PPT_TEXT_CHARS_ATOM && bodyEnd > bodyStart) {
             out.push(stream.subarray(bodyStart, bodyEnd).toString('utf16le'));
         } else if (recType === PPT_TEXT_BYTES_ATOM && bodyEnd > bodyStart) {
-            out.push(stream.subarray(bodyStart, bodyEnd).toString('latin1'));
+            out.push(WINDOWS_1252_DECODER.decode(stream.subarray(bodyStart, bodyEnd)));
         }
         offset = bodyEnd;
     }
@@ -340,19 +486,25 @@ function stripWordFieldCodes(raw: string): string {
     const out: string[] = [];
     // Stack of booleans: true = past \x14 (visible result), false = hidden field instruction
     const fieldStates: boolean[] = [];
+    let hiddenDepth = 0;
     for (let i = 0; i < raw.length; i++) {
         const ch = raw[i];
         if (ch === '\x13') {
             fieldStates.push(false);
+            hiddenDepth++;
         } else if (ch === '\x14') {
-            if (fieldStates.length > 0) {
+            if (fieldStates.length > 0 && !fieldStates[fieldStates.length - 1]) {
                 fieldStates[fieldStates.length - 1] = true;
+                hiddenDepth--;
             }
         } else if (ch === '\x15') {
             if (fieldStates.length > 0) {
-                fieldStates.pop();
+                const wasVisible = fieldStates.pop();
+                if (!wasVisible) {
+                    hiddenDepth--;
+                }
             }
-        } else if (fieldStates.every(Boolean)) {
+        } else if (hiddenDepth === 0) {
             out.push(ch);
         }
     }
@@ -377,21 +529,28 @@ function openCfb(bytes: Buffer): CfbReader {
     }
     const sectorShift = bytes.readUInt16LE(30);
     const miniShift = bytes.readUInt16LE(32);
+    if (
+        (sectorShift !== CFB_V3_SECTOR_SHIFT && sectorShift !== CFB_V4_SECTOR_SHIFT) ||
+        miniShift !== CFB_MINI_SECTOR_SHIFT
+    ) {
+        throw new Error(`Invalid OLE2 sector shift (${sectorShift}) or mini-sector shift (${miniShift})`);
+    }
     const sectorSize = 1 << sectorShift;
     const miniSectorSize = 1 << miniShift;
     const dirStartSector = bytes.readUInt32LE(48);
     const miniCutoff = bytes.readUInt32LE(56);
     const miniFatStart = bytes.readUInt32LE(60);
     const difatStart = bytes.readUInt32LE(68);
+    const maxChainBytes = Math.min(bytes.length, MAX_CFB_STREAM_BYTES);
 
     const fatSectors = collectFatSectors(bytes, sectorSize, difatStart);
     const fat = readFatTable(bytes, sectorSize, fatSectors);
-    const dirBytes = readSectorChain(bytes, sectorSize, fat, dirStartSector);
+    const dirBytes = readSectorChain(bytes, sectorSize, fat, dirStartSector, maxChainBytes);
     const entries = parseDirectoryEntries(dirBytes);
     const root = entries.get('root entry');
-    const miniFat = miniFatStart < CFB_ENDOFCHAIN ? readUint32Table(readSectorChain(bytes, sectorSize, fat, miniFatStart)) : [];
+    const miniFat = miniFatStart < CFB_ENDOFCHAIN ? readUint32Table(readSectorChain(bytes, sectorSize, fat, miniFatStart, maxChainBytes)) : [];
     const miniStream = root && root.StartSector < CFB_ENDOFCHAIN
-        ? readSectorChain(bytes, sectorSize, fat, root.StartSector).subarray(0, root.StreamSize)
+        ? readSectorChain(bytes, sectorSize, fat, root.StartSector, Math.min(root.StreamSize, maxChainBytes)).subarray(0, root.StreamSize)
         : Buffer.alloc(0);
 
     return { Bytes: bytes, SectorSize: sectorSize, MiniSectorSize: miniSectorSize, MiniCutoff: miniCutoff, Fat: fat, MiniFat: miniFat, MiniStream: miniStream, Entries: entries };
@@ -406,11 +565,12 @@ function collectFatSectors(bytes: Buffer, sectorSize: number, firstDifatSector: 
         }
     }
     let nextDifat = firstDifatSector;
-    let steps = 0;
+    const visited = new Set<number>();
     const entriesPerSector = sectorSize / 4 - 1;
-    while (nextDifat < CFB_ENDOFCHAIN && steps++ < CFB_MAX_CHAIN_STEPS) {
+    while (nextDifat < CFB_ENDOFCHAIN && !visited.has(nextDifat)) {
+        visited.add(nextDifat);
         const offset = sectorOffset(nextDifat, sectorSize);
-        if (offset + sectorSize > bytes.length) {
+        if (offset < 0 || offset + sectorSize > bytes.length) {
             break;
         }
         for (let i = 0; i < entriesPerSector; i++) {
@@ -427,9 +587,14 @@ function collectFatSectors(bytes: Buffer, sectorSize: number, firstDifatSector: 
 function readFatTable(bytes: Buffer, sectorSize: number, fatSectors: readonly number[]): number[] {
     const fat: number[] = [];
     const perSector = sectorSize / 4;
+    const seen = new Set<number>();
     for (const sect of fatSectors) {
+        if (seen.has(sect)) {
+            continue;
+        }
+        seen.add(sect);
         const offset = sectorOffset(sect, sectorSize);
-        if (offset + sectorSize > bytes.length) {
+        if (offset < 0 || offset + sectorSize > bytes.length) {
             continue;
         }
         for (let i = 0; i < perSector; i++) {
@@ -447,16 +612,25 @@ function readUint32Table(buf: Buffer): number[] {
     return out;
 }
 
-function readSectorChain(bytes: Buffer, sectorSize: number, fat: readonly number[], startSector: number): Buffer {
+function readSectorChain(
+    bytes: Buffer,
+    sectorSize: number,
+    fat: readonly number[],
+    startSector: number,
+    maxBytes: number,
+): Buffer {
     const chunks: Buffer[] = [];
+    const visited = new Set<number>();
     let current = startSector;
-    let steps = 0;
-    while (current < CFB_ENDOFCHAIN && current !== CFB_FREESECT && steps++ < CFB_MAX_CHAIN_STEPS) {
+    let totalBytes = 0;
+    while (current < CFB_ENDOFCHAIN && current !== CFB_FREESECT && !visited.has(current) && totalBytes < maxBytes) {
+        visited.add(current);
         const offset = sectorOffset(current, sectorSize);
-        if (offset + sectorSize > bytes.length) {
+        if (offset < 0 || offset + sectorSize > bytes.length) {
             break;
         }
         chunks.push(bytes.subarray(offset, offset + sectorSize));
+        totalBytes += sectorSize;
         current = fat[current] ?? CFB_ENDOFCHAIN;
     }
     return Buffer.concat(chunks);
@@ -483,23 +657,28 @@ function readCfbStream(cfb: CfbReader, streamName: string): Buffer | null {
     if (!entry || entry.StreamSize === 0) {
         return null;
     }
+    const maxBytes = Math.min(entry.StreamSize, cfb.Bytes.length, MAX_CFB_STREAM_BYTES);
     if (entry.StreamSize < cfb.MiniCutoff && entry.ObjectType !== 5) {
         const chunks: Buffer[] = [];
+        const visited = new Set<number>();
         let current = entry.StartSector;
-        let steps = 0;
-        while (current < CFB_ENDOFCHAIN && current !== CFB_FREESECT && steps++ < CFB_MAX_CHAIN_STEPS) {
+        let totalBytes = 0;
+        while (current < CFB_ENDOFCHAIN && current !== CFB_FREESECT && !visited.has(current) && totalBytes < maxBytes) {
+            visited.add(current);
             const offset = current * cfb.MiniSectorSize;
-            if (offset + cfb.MiniSectorSize > cfb.MiniStream.length) {
+            if (offset < 0 || offset + cfb.MiniSectorSize > cfb.MiniStream.length) {
                 break;
             }
             chunks.push(cfb.MiniStream.subarray(offset, offset + cfb.MiniSectorSize));
+            totalBytes += cfb.MiniSectorSize;
             current = cfb.MiniFat[current] ?? CFB_ENDOFCHAIN;
         }
-        return Buffer.concat(chunks).subarray(0, entry.StreamSize);
+        return Buffer.concat(chunks).subarray(0, maxBytes);
     }
-    return readSectorChain(cfb.Bytes, cfb.SectorSize, cfb.Fat, entry.StartSector).subarray(0, entry.StreamSize);
+    return readSectorChain(cfb.Bytes, cfb.SectorSize, cfb.Fat, entry.StartSector, maxBytes).subarray(0, maxBytes);
 }
 
+/** Byte offset of CFB sector `sectorIndex`: both v3 (512B header) and v4 (4096B header) place sector 0 at `1 * sectorSize`. */
 function sectorOffset(sectorIndex: number, sectorSize: number): number {
-    return CFB_HEADER_SIZE + sectorIndex * sectorSize;
+    return (sectorIndex + 1) * sectorSize;
 }

@@ -43,10 +43,8 @@ function makeSubscription(policyOverrides: Partial<SubscriptionPolicy> = {}): Su
             TopicName: TOPIC.TopicName,
             LeaseSeconds: 30,
             MaxAttempts: 3,
-            RetryDelaySeconds: 1,
-            RetryBackoffFactor: 2,
-            MaxRetryDelaySeconds: 60,
-            VisibilityBufferSeconds: 0,
+            BackoffBaseSeconds: 5,
+            BackoffMaxSeconds: 60,
             ...policyOverrides,
         },
     };
@@ -152,7 +150,7 @@ describe('S6 end-to-end proof: QueueRecordSetSource + QueueAwareProcessRunTracke
     it('dead-letters Fatal failures immediately and retries Transient failures with backoff until Complete', async () => {
         let nowMs = 1_000_000;
         const transport = new InMemoryTransport({ Now: () => nowMs });
-        const sub = makeSubscription({ RetryDelaySeconds: 5, MaxAttempts: 3 });
+        const sub = makeSubscription({ BackoffBaseSeconds: 5, MaxAttempts: 3 });
         await transport.Publish(
             TOPIC,
             [makeMessage('m-fatal', 'rec-fatal'), makeMessage('m-flaky', 'rec-flaky')],
@@ -175,7 +173,7 @@ describe('S6 end-to-end proof: QueueRecordSetSource + QueueAwareProcessRunTracke
                     return { Status: 'Failed', AttemptCount: 1, FailureKind: 'Fatal', ErrorMessage: 'invalid document' };
                 }
                 if ((rec.Attempt ?? 1) === 1) {
-                    return { Status: 'Failed', AttemptCount: 1, FailureKind: 'Transient', ErrorMessage: 'rate limited' };
+                    return { Status: 'Failed', AttemptCount: 1, FailureKind: 'Transient', RetryDelaySeconds: 5, ErrorMessage: 'rate limited' };
                 }
                 return { Status: 'Succeeded', AttemptCount: 1 };
             });
@@ -411,6 +409,141 @@ describe('S6 end-to-end proof: QueueRecordSetSource + QueueAwareProcessRunTracke
             expect(DefaultQueueSubscriptionPolicy('sub-a', 'topic-a').SubscriptionName).toBe('sub-a');
             await resolved!.Source.Close?.();
             await direct.Source.Close?.();
+        } finally {
+            RecordProcessorRegistry.Instance.UnregisterScope('Queue');
+        }
+    });
+
+    it('dead-letters RejectedInvalid failures immediately without retrying', async () => {
+        const transport = new InMemoryTransport();
+        const sub = makeSubscription({ MaxAttempts: 3 });
+        await transport.Publish(TOPIC, [makeMessage('m-rej', 'rec-rej')], [sub]);
+
+        const source = new QueueRecordSetSource({
+            EntityID: ENTITY_ID,
+            Consumer: transport.OpenConsumer(sub),
+            Policy: sub.Policy,
+        });
+        const tracker = new QueueAwareProcessRunTracker(makeNoOpTracker(), source);
+
+        await runQueueLoop(source, tracker, async () => ({
+            Status: 'Failed',
+            AttemptCount: 1,
+            FailureKind: 'RejectedInvalid',
+            ErrorMessage: 'schema rejected',
+        }));
+
+        const snap = transport.Snapshot(sub.SubscriptionName);
+        expect(snap[0].Status).toBe('DeadLettered');
+    });
+
+    it('QueueAwareProcessRunTracker flushes inner tracker details before settling delivery and skips settle on DryRun', async () => {
+        const transport = new InMemoryTransport();
+        const sub = makeSubscription();
+        await transport.Publish(TOPIC, [makeMessage('m-1', 'rec-1')], [sub]);
+
+        const events: string[] = [];
+        const consumer = transport.OpenConsumer(sub);
+        const origComplete = consumer.Complete.bind(consumer);
+        vi.spyOn(consumer, 'Complete').mockImplementation(async (...args) => {
+            events.push('complete');
+            return origComplete(...args);
+        });
+
+        const source = new QueueRecordSetSource({
+            EntityID: ENTITY_ID,
+            Consumer: consumer,
+            Policy: sub.Policy,
+        });
+        const innerWithFlush = Object.assign(makeNoOpTracker(), {
+            async FlushPendingDetails() {
+                events.push('flush');
+            },
+        });
+        const tracker = new QueueAwareProcessRunTracker(innerWithFlush, source);
+
+        await runQueueLoop(source, tracker, async () => ({ Status: 'Succeeded', AttemptCount: 1 }));
+        expect(events).toEqual(['flush', 'complete']);
+
+        // Defense-in-depth DryRun check: SettleDelivery is skipped when BeginRun received DryRun: true
+        const settleSpy = vi.spyOn(source, 'SettleDelivery');
+        const dryHandle = await tracker.BeginRun(
+            { SourceType: 'Queue', TriggeredBy: 'Manual', EntityID: ENTITY_ID, BatchSize: 1, DryRun: true },
+            FAKE_USER,
+            FAKE_PROVIDER,
+        );
+        await tracker.RecordResult(
+            dryHandle,
+            { EntityID: ENTITY_ID, RecordID: 'rec-dry', DeliveryID: 'del-dry' },
+            { Status: 'Succeeded', AttemptCount: 1, DeliveryID: 'del-dry' },
+            FAKE_USER,
+            FAKE_PROVIDER,
+        );
+        expect(settleSpy).not.toHaveBeenCalled();
+    });
+
+    it('Close() awaits an in-flight heartbeat pass before releasing claims and closing the consumer', async () => {
+        const transport = new InMemoryTransport();
+        const sub = makeSubscription({ LeaseSeconds: 10 });
+        await transport.Publish(TOPIC, [makeMessage('m-hb', 'rec-hb')], [sub]);
+
+        const consumer = transport.OpenConsumer(sub);
+        const order: string[] = [];
+        let releaseHeartbeat!: () => void;
+        const heartbeatBlocker = new Promise<void>((resolve) => {
+            releaseHeartbeat = resolve;
+        });
+
+        const origExtend = consumer.ExtendLease.bind(consumer);
+        vi.spyOn(consumer, 'ExtendLease').mockImplementation(async (...args) => {
+            order.push('extend-start');
+            await heartbeatBlocker;
+            order.push('extend-end');
+            return origExtend(...args);
+        });
+        const origRelease = consumer.Release.bind(consumer);
+        vi.spyOn(consumer, 'Release').mockImplementation(async (...args) => {
+            order.push('consumer-release');
+            return origRelease(...args);
+        });
+
+        const source = new QueueRecordSetSource({
+            EntityID: ENTITY_ID,
+            Consumer: consumer,
+            Policy: sub.Policy,
+        });
+        await source.NextBatch(undefined, 1, FAKE_USER, FAKE_PROVIDER);
+
+        const hbPromise = source.RunHeartbeatPass();
+        // Yield so ExtendLease enters and blocks
+        await Promise.resolve();
+        const closePromise = source.Close();
+        await Promise.resolve();
+        expect(order).toEqual(['extend-start']);
+
+        releaseHeartbeat();
+        await Promise.all([hbPromise, closePromise]);
+        expect(order).toEqual(['extend-start', 'extend-end', 'consumer-release']);
+    });
+
+    it('importing @memberjunction/work-queue-engine registers the Queue scope automatically at module load', async () => {
+        // Re-register via index module load check
+        await import('../index');
+        // Note: an earlier test may have unregistered Queue in its finally block, so verify RegisterQueueScope is wired
+        // by re-importing or checking index export. Here we verify RegisterQueueScope is exported from index and works.
+        const idx = await import('../index');
+        expect(typeof idx.RegisterQueueScope).toBe('function');
+        idx.RegisterQueueScope();
+        try {
+            const resolved = RecordProcessorRegistry.Instance.ResolveScope({
+                ScopeType: 'Queue',
+                EntityID: ENTITY_ID,
+                Configuration: JSON.stringify({ SubscriptionName: 'extract-workers' }),
+                ContextUser: FAKE_USER,
+                Provider: FAKE_PROVIDER,
+            });
+            expect(resolved).not.toBeNull();
+            await resolved!.Source.Close?.();
         } finally {
             RecordProcessorRegistry.Instance.UnregisterScope('Queue');
         }

@@ -55,6 +55,14 @@ const TEXT_ONLY_FILE_CAPABILITIES: FileCapabilities = {
     HasFileAPI: false,
 };
 
+/** Optional constraints passed to {@link BaseMediaClipProcessor.SliceFileClip}. */
+export interface SliceMediaClipOptions {
+    /** MIME types accepted by the target model; stream copy is skipped when the input MIME is not accepted. */
+    SupportedMimeTypes?: readonly string[];
+    /** Hard upper bound on clip duration in ms; if keyframe-snapped stream copy overshoots it, transcode instead. */
+    MaxDurationMs?: number;
+}
+
 /** Sliced media clip bytes and output MIME type. */
 export interface SlicedMediaClip {
     Bytes: Uint8Array;
@@ -77,6 +85,7 @@ export abstract class BaseMediaClipProcessor {
         endMs: number,
         mimeType: string,
         maxBytes?: number,
+        options?: SliceMediaClipOptions,
     ): Promise<SlicedMediaClip>;
 }
 
@@ -111,6 +120,7 @@ export class FfmpegMediaClipProcessor extends BaseMediaClipProcessor {
         endMs: number,
         mimeType: string,
         maxBytes: number = MAX_INLINE_MEDIA_BYTES,
+        options?: SliceMediaClipOptions,
     ): Promise<SlicedMediaClip> {
         if (endMs <= startMs) {
             throw new ContentMediaLoadError(`Invalid clip range [${startMs}ms, ${endMs}ms]`, 'UNSUPPORTED_MIME');
@@ -121,13 +131,21 @@ export class FfmpegMediaClipProcessor extends BaseMediaClipProcessor {
         const outputMime = isVideo ? 'video/mp4' : 'audio/mpeg';
         const startSec = (startMs / MS_PER_SECOND).toFixed(3);
         const durationSec = Math.max((endMs - startMs) / MS_PER_SECOND, 0.1);
+        const canStreamCopy =
+            !options?.SupportedMimeTypes || SupportsMimeType(mimeType, options.SupportedMimeTypes);
 
         const dir = await mkdtemp(path.join(tmpdir(), 'mj-clip-'));
         try {
-            const copyPath = path.join(dir, `clip_copy${inputExt}`);
-            const copyBytes = await this.TryStreamCopy(filePath, copyPath, startSec, durationSec.toFixed(3), isVideo);
-            if (copyBytes && copyBytes.byteLength > 0 && copyBytes.byteLength <= maxBytes) {
-                return { Bytes: copyBytes, MimeType: mimeType };
+            if (canStreamCopy) {
+                const copyPath = path.join(dir, `clip_copy${inputExt}`);
+                const copyBytes = await this.TryStreamCopy(filePath, copyPath, startSec, durationSec.toFixed(3), isVideo);
+                if (copyBytes && copyBytes.byteLength > 0 && copyBytes.byteLength <= maxBytes) {
+                    // Long-GOP keyframe snapping can push a stream-copied clip over the model's hard duration cap.
+                    const copiedDurationMs = options?.MaxDurationMs != null ? await this.ProbeFileDurationMs(copyPath) : null;
+                    if (copiedDurationMs == null || options?.MaxDurationMs == null || copiedDurationMs <= options.MaxDurationMs) {
+                        return { Bytes: copyBytes, MimeType: mimeType };
+                    }
+                }
             }
 
             const transcodePath = path.join(dir, `clip${outputExt}`);
@@ -227,7 +245,7 @@ export async function ResolveEmbeddingFileCapabilities(
             const driver = MJGlobal.Instance.ClassFactory.CreateInstance<BaseEmbeddings>(
                 BaseEmbeddings,
                 mv.DriverClass,
-                '',
+                '__capability_probe__', // Non-empty placeholder avoids empty-API-key SDK warnings; never sent over network
             );
             if (driver && typeof driver.GetFileCapabilities === 'function') {
                 const apiName = mv.APIName || model?.APIName || undefined;
@@ -241,6 +259,19 @@ export async function ResolveEmbeddingFileCapabilities(
         );
     }
     return null;
+}
+
+/** Returns whether `mimeType` matches an exact entry, type wildcard, or universal wildcard in `supportedMimeTypes`. */
+export function SupportsMimeType(
+    mimeType: string,
+    supportedMimeTypes: readonly string[],
+): boolean {
+    const target = mimeType.split(';')[0].trim().toLowerCase();
+    const targetPrefix = target.includes('/') ? `${target.slice(0, target.indexOf('/') + 1)}*` : '';
+    return supportedMimeTypes.some((entry) => {
+        const normalized = entry.split(';')[0].trim().toLowerCase();
+        return normalized === '*/*' || normalized === target || (targetPrefix.length > 0 && normalized === targetPrefix);
+    });
 }
 
 /**

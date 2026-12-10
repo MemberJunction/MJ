@@ -118,7 +118,7 @@ export class XmlExtractor extends BaseContentExtractor {
             return heading ? `${'#'.repeat(Math.min(headingLevel, 6))} ${heading}` : '';
         }
         if (tag === 'sec' || tag === 'boxed-text' || tag === 'app') {
-            return this.renderStructuredContainer($, node, headingLevel + 1);
+            return this.RenderStructuredContainer($, node, headingLevel + 1);
         }
         if (tag === 'p' || tag === 'disp-quote') {
             return cleanInlineText($(node).text());
@@ -140,10 +140,10 @@ export class XmlExtractor extends BaseContentExtractor {
         const template = nonEmptyOption(request.Options, 'LinkTemplate') ?? nonEmptyOption(request.Options, 'link-template');
         if (template) {
             const replaced = template
-                .replace(/\{doi\}/gi, () => meta.Doi ?? '')
-                .replace(/\{pmid\}/gi, () => meta.Pmid ?? '')
-                .replace(/\{id\}/gi, () => meta.Id ?? meta.Doi ?? '');
-            if (!/\{(?:doi|pmid|id)\}/i.test(replaced) && !replaced.endsWith('/')) {
+                .replace(/\{doi\}/gi, (match) => meta.Doi ?? match)
+                .replace(/\{pmid\}/gi, (match) => meta.Pmid ?? match)
+                .replace(/\{id\}/gi, (match) => meta.Id ?? meta.Doi ?? match);
+            if (!/\{(?:doi|pmid|id)\}/i.test(replaced)) {
                 return replaced;
             }
         }
@@ -211,8 +211,8 @@ export class XmlExtractor extends BaseContentExtractor {
         return { Blocks: [block] };
     }
 
-    /** Renders a JATS/BITS container (`abstract`, `body`, `sec`, `boxed-text`) in strict DOM child order. */
-    protected renderStructuredContainer($: cheerio.CheerioAPI, node: XmlNode, headingLevel: number): string {
+    /** Renders a JATS/BITS container (`abstract`, `body`, `sec`, `boxed-text`, `app-group`, `app`) in strict DOM child order. */
+    protected RenderStructuredContainer($: cheerio.CheerioAPI, node: XmlNode, headingLevel: number): string {
         const blocks: string[] = [];
         $(node).contents().each((_, child) => {
             if (child.type !== 'tag') {
@@ -228,56 +228,64 @@ export class XmlExtractor extends BaseContentExtractor {
     }
 
     private extractJats($: cheerio.CheerioAPI, root: cheerio.Cheerio<XmlNode>): ExtractedXmlDocument {
-        const front = root.children('front').first();
-        const articleMeta = front.find('article-meta').first();
-        const journalMeta = front.find('journal-meta').first();
+        const front = childrenByLocalName($, root, 'front').first();
+        const articleMeta = findByLocalName($, front, 'article-meta').first();
+        const journalMeta = findByLocalName($, front, 'journal-meta').first();
+        const titleGroup = findByLocalName($, articleMeta, 'title-group').first();
 
-        const mainTitle = cleanInlineText(articleMeta.find('title-group > article-title').first().text());
-        const subtitle = cleanInlineText(articleMeta.find('title-group > subtitle').first().text());
+        const mainTitle = cleanInlineText(childrenByLocalName($, titleGroup, 'article-title').first().text());
+        const subtitle = cleanInlineText(childrenByLocalName($, titleGroup, 'subtitle').first().text());
         const title = mainTitle && subtitle ? `${mainTitle}: ${subtitle}` : (mainTitle || subtitle || undefined);
+        const articleIds = findByLocalName($, articleMeta, 'article-id');
         const meta: XmlDocumentMetadata = {
             Title: title,
             Date: extractJatsDate($, articleMeta),
-            JournalOrBook: cleanInlineText(journalMeta.find('journal-title').first().text()) || undefined,
+            JournalOrBook: cleanInlineText(findByLocalName($, journalMeta, 'journal-title').first().text()) || undefined,
             Authors: extractAuthors($, articleMeta),
-            Volume: cleanInlineText(articleMeta.children('volume').first().text()) || undefined,
-            Issue: cleanInlineText(articleMeta.children('issue').first().text()) || undefined,
+            Volume: cleanInlineText(childrenByLocalName($, articleMeta, 'volume').first().text()) || undefined,
+            Issue: cleanInlineText(childrenByLocalName($, articleMeta, 'issue').first().text()) || undefined,
             Pages: formatPageRange(
-                cleanInlineText(articleMeta.children('fpage').first().text()),
-                cleanInlineText(articleMeta.children('lpage').first().text()),
-                cleanInlineText(articleMeta.children('elocation-id').first().text()),
+                cleanInlineText(childrenByLocalName($, articleMeta, 'fpage').first().text()),
+                cleanInlineText(childrenByLocalName($, articleMeta, 'lpage').first().text()),
+                cleanInlineText(childrenByLocalName($, articleMeta, 'elocation-id').first().text()),
             ),
-            Doi: cleanInlineText(articleMeta.find('article-id[pub-id-type="doi"]').first().text()) || undefined,
-            Pmid: cleanInlineText(articleMeta.find('article-id[pub-id-type="pmid"]').first().text()) || undefined,
-            Id: cleanInlineText(articleMeta.find('article-id').first().text()) || undefined,
+            Doi: firstWithAttr($, articleIds, 'pub-id-type', 'doi'),
+            Pmid: firstWithAttr($, articleIds, 'pub-id-type', 'pmid'),
+            Id: cleanInlineText(articleIds.first().text()) || undefined,
         };
 
         const sections: string[] = [];
         if (title) {
             sections.push(title);
         }
-        const keywords = articleMeta
-            .find('kwd-group kwd')
+        const keywords = findByLocalName($, findByLocalName($, articleMeta, 'kwd-group'), 'kwd')
             .map((_, el) => cleanInlineText($(el).text()))
             .get()
             .filter((k) => k.length > 0);
         if (keywords.length > 0) {
             sections.push(`Keywords: ${keywords.join(', ')}`);
         }
-        articleMeta.children('abstract').each((_, el) => {
-            const rendered = this.renderStructuredContainer($, el, 2);
+        childrenByLocalName($, articleMeta, 'abstract').each((_, el) => {
+            const rendered = this.RenderStructuredContainer($, el, 2);
             if (rendered) {
                 sections.push(rendered.startsWith('#') ? rendered : `## Abstract\n\n${rendered}`);
             }
         });
-        const body = root.children('body').first();
+        const body = childrenByLocalName($, root, 'body').first();
         if (body.length > 0) {
-            const renderedBody = this.renderStructuredContainer($, body[0], 2);
+            const renderedBody = this.RenderStructuredContainer($, body[0], 2);
             if (renderedBody) {
                 sections.push(renderedBody);
             }
         }
-        const notes = root.find('back > fn-group fn');
+        const back = childrenByLocalName($, root, 'back');
+        childrenByLocalName($, back, 'app-group').each((_, appGroup) => {
+            const renderedApps = this.RenderStructuredContainer($, appGroup, 2);
+            if (renderedApps) {
+                sections.push(renderedApps);
+            }
+        });
+        const notes = findByLocalName($, childrenByLocalName($, back, 'fn-group'), 'fn');
         const noteLines = notes
             .map((_, el) => cleanInlineText($(el).text()))
             .get()
@@ -289,38 +297,41 @@ export class XmlExtractor extends BaseContentExtractor {
     }
 
     private extractBits($: cheerio.CheerioAPI, root: cheerio.Cheerio<XmlNode>): ExtractedXmlDocument {
-        const bookMeta = root.find('book-meta').first();
-        const part = localTagName(root[0]) === 'book-part' ? root : root.find('book-part').first();
-        const partMeta = part.children('book-part-meta').first();
+        const bookMeta = findByLocalName($, root, 'book-meta').first();
+        const part = localTagName(root[0]) === 'book-part' ? root : findByLocalName($, root, 'book-part').first();
+        const partMeta = childrenByLocalName($, part, 'book-part-meta').first();
+        const partTitleGroup = findByLocalName($, partMeta, 'title-group').first();
+        const bookTitleGroup = findByLocalName($, bookMeta, 'book-title-group').first();
 
-        const mainTitle = cleanInlineText(partMeta.find('title-group > title').first().text());
-        const subtitle = cleanInlineText(partMeta.find('title-group > subtitle').first().text());
+        const mainTitle = cleanInlineText(childrenByLocalName($, partTitleGroup, 'title').first().text());
+        const subtitle = cleanInlineText(childrenByLocalName($, partTitleGroup, 'subtitle').first().text());
         const title = mainTitle && subtitle ? `${mainTitle}: ${subtitle}` : (mainTitle || subtitle || undefined);
+        const partIds = findByLocalName($, partMeta, 'book-part-id');
+        const bookIds = findByLocalName($, bookMeta, 'book-id');
         const meta: XmlDocumentMetadata = {
             Title: title,
             Date: extractJatsDate($, partMeta) ?? extractJatsDate($, bookMeta),
-            JournalOrBook: cleanInlineText(bookMeta.find('book-title-group > book-title').first().text()) || undefined,
+            JournalOrBook: cleanInlineText(childrenByLocalName($, bookTitleGroup, 'book-title').first().text()) || undefined,
             Authors: extractAuthors($, partMeta.length > 0 ? partMeta : bookMeta),
             Doi:
-                cleanInlineText(partMeta.find('book-part-id[pub-id-type="doi"]').first().text()) ||
-                cleanInlineText(bookMeta.find('book-id[pub-id-type="doi"]').first().text()) ||
-                undefined,
-            Id: cleanInlineText(partMeta.find('book-part-id').first().text()) || undefined,
+                firstWithAttr($, partIds, 'pub-id-type', 'doi') ??
+                firstWithAttr($, bookIds, 'pub-id-type', 'doi'),
+            Id: cleanInlineText(partIds.first().text()) || undefined,
         };
 
         const sections: string[] = [];
         if (title) {
             sections.push(title);
         }
-        partMeta.children('abstract').each((_, el) => {
-            const rendered = this.renderStructuredContainer($, el, 2);
+        childrenByLocalName($, partMeta, 'abstract').each((_, el) => {
+            const rendered = this.RenderStructuredContainer($, el, 2);
             if (rendered) {
                 sections.push(rendered.startsWith('#') ? rendered : `## Abstract\n\n${rendered}`);
             }
         });
-        const body = part.children('body').first();
+        const body = childrenByLocalName($, part, 'body').first();
         if (body.length > 0) {
-            const renderedBody = this.renderStructuredContainer($, body[0], 2);
+            const renderedBody = this.RenderStructuredContainer($, body[0], 2);
             if (renderedBody) {
                 sections.push(renderedBody);
             }
@@ -376,9 +387,9 @@ function escapeBareAmpersandsInSegment(segment: string): string {
     return segment.replace(/&(?!(?:[a-zA-Z][a-zA-Z0-9._-]*|#\d+|#x[0-9a-fA-F]+);)/g, '&amp;');
 }
 
-/** Rejects truncated XML documents whose root element is not closed at the end of the document. */
+/** Rejects truncated XML documents whose prolog/DOCTYPE or root element is not closed. */
 function assertCompleteRootTag(xml: string, url: string): void {
-    const start = skipLeadingXmlProlog(xml);
+    const start = skipLeadingXmlProlog(xml, url);
     if (start >= xml.length || xml[start] !== '<') {
         return;
     }
@@ -405,7 +416,7 @@ function assertCompleteRootTag(xml: string, url: string): void {
     }
 }
 
-function skipLeadingXmlProlog(xml: string): number {
+function skipLeadingXmlProlog(xml: string, url: string): number {
     let i = xml.startsWith('\uFEFF') ? 1 : 0;
     while (i < xml.length) {
         while (i < xml.length && isXmlWhitespace(xml[i])) {
@@ -413,14 +424,22 @@ function skipLeadingXmlProlog(xml: string): number {
         }
         if (xml.startsWith('<?', i)) {
             const close = xml.indexOf('?>', i + 2);
-            if (close < 0) return xml.length;
+            if (close < 0) {
+                throw new FatalStageError(`XML document '${url}' appears truncated: unclosed processing instruction '<?'`);
+            }
             i = close + 2;
         } else if (xml.startsWith('<!--', i)) {
             const close = xml.indexOf('-->', i + 4);
-            if (close < 0) return xml.length;
+            if (close < 0) {
+                throw new FatalStageError(`XML document '${url}' appears truncated: unclosed XML comment '<!--'`);
+            }
             i = close + 3;
         } else if (xml.slice(i, i + 9).toUpperCase() === '<!DOCTYPE') {
-            i = skipDoctypeDeclaration(xml, i + 9);
+            const next = skipDoctypeDeclaration(xml, i + 9);
+            if (next < 0) {
+                throw new FatalStageError(`XML document '${url}' appears truncated: unclosed '<!DOCTYPE' declaration`);
+            }
+            i = next;
         } else {
             break;
         }
@@ -447,7 +466,7 @@ function skipDoctypeDeclaration(xml: string, start: number): number {
         }
         i++;
     }
-    return xml.length;
+    return -1;
 }
 
 function skipTrailingXmlMisc(xml: string): number {
@@ -564,8 +583,7 @@ function collectGenericBlocks($: cheerio.CheerioAPI, node: XmlNode, out: string[
 }
 
 function renderList($: cheerio.CheerioAPI, node: XmlNode): string {
-    const items = $(node)
-        .children('list-item')
+    const items = childrenByLocalName($, $(node), 'list-item')
         .map((_, item) => {
             const text = cleanInlineText($(item).text());
             return text ? `- ${text}` : '';
@@ -577,17 +595,16 @@ function renderList($: cheerio.CheerioAPI, node: XmlNode): string {
 
 function renderTableWrap($: cheerio.CheerioAPI, node: XmlNode): string {
     const parts: string[] = [];
-    const label = cleanInlineText($(node).children('label').first().text());
-    const caption = cleanInlineText($(node).children('caption').first().text());
+    const scope = $(node);
+    const label = cleanInlineText(childrenByLocalName($, scope, 'label').first().text());
+    const caption = cleanInlineText(childrenByLocalName($, scope, 'caption').first().text());
     const header = [label, caption].filter(Boolean).join(': ');
     if (header) {
         parts.push(header);
     }
-    const rows = $(node)
-        .find('tr')
+    const rows = findByLocalName($, scope, 'tr')
         .map((_, tr) =>
-            $(tr)
-                .children('th, td')
+            childrenByLocalName($, $(tr), 'th', 'td')
                 .map((__, cell) => cleanInlineText($(cell).text()))
                 .get()
                 .join(' | '),
@@ -601,29 +618,31 @@ function renderTableWrap($: cheerio.CheerioAPI, node: XmlNode): string {
 }
 
 function renderFigure($: cheerio.CheerioAPI, node: XmlNode): string {
-    const label = cleanInlineText($(node).children('label').first().text());
-    const caption = cleanInlineText($(node).children('caption').first().text());
+    const scope = $(node);
+    const label = cleanInlineText(childrenByLocalName($, scope, 'label').first().text());
+    const caption = cleanInlineText(childrenByLocalName($, scope, 'caption').first().text());
     return [label, caption].filter(Boolean).join(': ');
 }
 
 function extractJatsDate($: cheerio.CheerioAPI, scope: cheerio.Cheerio<XmlNode>): Date | undefined {
+    const pubDates = childrenByLocalName($, scope, 'pub-date');
     const candidates = [
-        scope.children('pub-date[pub-type="epub"]').first(),
-        scope.children('pub-date[date-type="pub"]').first(),
-        scope.children('pub-date[pub-type="ppub"]').first(),
-        scope.children('pub-date[pub-type="collection"]').first(),
-        scope.children('pub-date').first(),
+        pubDates.filter((_, el) => $(el).attr('pub-type') === 'epub').first(),
+        pubDates.filter((_, el) => $(el).attr('date-type') === 'pub').first(),
+        pubDates.filter((_, el) => $(el).attr('pub-type') === 'ppub').first(),
+        pubDates.filter((_, el) => $(el).attr('pub-type') === 'collection').first(),
+        pubDates.first(),
     ];
     for (const candidate of candidates) {
         if (candidate.length === 0) {
             continue;
         }
-        const year = Number.parseInt(cleanInlineText(candidate.children('year').first().text()), 10);
+        const year = Number.parseInt(cleanInlineText(childrenByLocalName($, candidate, 'year').first().text()), 10);
         if (!Number.isFinite(year) || year < 1000 || year > 9999) {
             continue;
         }
-        const month = Number.parseInt(cleanInlineText(candidate.children('month').first().text()), 10);
-        const day = Number.parseInt(cleanInlineText(candidate.children('day').first().text()), 10);
+        const month = Number.parseInt(cleanInlineText(childrenByLocalName($, candidate, 'month').first().text()), 10);
+        const day = Number.parseInt(cleanInlineText(childrenByLocalName($, candidate, 'day').first().text()), 10);
         const safeMonth = Number.isFinite(month) && month >= 1 && month <= 12 ? month - 1 : 0;
         const safeDay = Number.isFinite(day) && day >= 1 && day <= 31 ? day : 1;
         return new Date(Date.UTC(year, safeMonth, safeDay));
@@ -633,16 +652,51 @@ function extractJatsDate($: cheerio.CheerioAPI, scope: cheerio.Cheerio<XmlNode>)
 
 function extractAuthors($: cheerio.CheerioAPI, scope: cheerio.Cheerio<XmlNode>): string[] {
     const authors: string[] = [];
-    scope.find('contrib[contrib-type="author"]').each((_, el) => {
-        const surname = cleanInlineText($(el).find('name > surname').first().text());
-        const given = cleanInlineText($(el).find('name > given-names').first().text());
-        const collab = cleanInlineText($(el).find('collab').first().text());
-        const full = surname && given ? `${given} ${surname}` : (surname || collab);
-        if (full) {
-            authors.push(full);
-        }
-    });
+    findByLocalName($, scope, 'contrib')
+        .filter((_, el) => $(el).attr('contrib-type') === 'author')
+        .each((_, el) => {
+            const contrib = $(el);
+            const nameEl = findByLocalName($, contrib, 'name', 'string-name').first();
+            const surname = cleanInlineText(childrenByLocalName($, nameEl, 'surname').first().text());
+            const given = cleanInlineText(childrenByLocalName($, nameEl, 'given-names').first().text());
+            const stringName = nameEl.length > 0 && localTagName(nameEl[0]) === 'string-name' ? cleanInlineText(nameEl.text()) : '';
+            const collab = cleanInlineText(findByLocalName($, contrib, 'collab').first().text());
+            const full = surname && given ? `${given} ${surname}` : (surname || stringName || collab);
+            if (full) {
+                authors.push(full);
+            }
+        });
     return authors;
+}
+
+/** Selects direct child elements matching any of `localNames` regardless of XML namespace prefix. */
+function childrenByLocalName(
+    $: cheerio.CheerioAPI,
+    scope: cheerio.Cheerio<XmlNode>,
+    ...localNames: string[]
+): cheerio.Cheerio<XmlNode> {
+    const wanted = new Set(localNames.map((n) => n.toLowerCase()));
+    return scope.children().filter((_, el) => el.type === 'tag' && wanted.has(localTagName(el)));
+}
+
+/** Selects descendant elements matching any of `localNames` regardless of XML namespace prefix. */
+function findByLocalName(
+    $: cheerio.CheerioAPI,
+    scope: cheerio.Cheerio<XmlNode>,
+    ...localNames: string[]
+): cheerio.Cheerio<XmlNode> {
+    const wanted = new Set(localNames.map((n) => n.toLowerCase()));
+    return scope.find('*').filter((_, el) => el.type === 'tag' && wanted.has(localTagName(el)));
+}
+
+function firstWithAttr(
+    $: cheerio.CheerioAPI,
+    scope: cheerio.Cheerio<XmlNode>,
+    attrName: string,
+    attrValue: string,
+): string | undefined {
+    const matched = scope.filter((_, el) => $(el).attr(attrName) === attrValue).first();
+    return cleanInlineText(matched.text()) || undefined;
 }
 
 function formatPageRange(fpage: string, lpage: string, elocation: string): string | undefined {

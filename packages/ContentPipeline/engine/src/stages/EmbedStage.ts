@@ -47,8 +47,10 @@ import {
     EffectiveInlineMediaCapBytes,
     ResolveEmbeddingFileCapabilities,
     ResolveMediaClipProcessor,
+    SliceMediaClipOptions,
     SlicedMediaClip,
     SupportsMediaModality,
+    SupportsMimeType,
 } from '../MediaClipHelper.js';
 import { IsRouteFailure, OwningItemID, RouteVectorRecords, VectorRoute, VectorRouteFailure } from '../VectorRouting.js';
 
@@ -116,6 +118,7 @@ export abstract class BaseEmbedStage extends BasePipelineStage {
     public override async Finalize(records: readonly WorkingRecord[], context: StageContext): Promise<FinalizeResult[]> {
         this._mediaLoader = new ContentMediaLoader();
         this._tempFileCache = new UUIDMap<Promise<DownloadedTempMediaFile>>();
+        this._modelCapsCache = new Map<string, Promise<FileCapabilities | null>>();
         try {
             const outcomes: FinalizeResult[] = [];
             const routes = await this.RouteRecords(records, context);
@@ -164,6 +167,7 @@ export abstract class BaseEmbedStage extends BasePipelineStage {
         } finally {
             const tempFiles = this._tempFileCache ? [...this._tempFileCache.Values()] : [];
             this._tempFileCache = undefined;
+            this._modelCapsCache = undefined;
             this._mediaLoader = undefined;
             await Promise.allSettled(
                 tempFiles.map(async (pending) => {
@@ -251,23 +255,48 @@ export abstract class BaseEmbedStage extends BasePipelineStage {
         endMs: number,
         mimeType: string,
         maxBytes: number,
+        options?: SliceMediaClipOptions,
     ): Promise<SlicedMediaClip> {
-        return ResolveMediaClipProcessor().SliceFileClip(filePath, startMs, endMs, mimeType, maxBytes);
+        return ResolveMediaClipProcessor().SliceFileClip(filePath, startMs, endMs, mimeType, maxBytes, options);
     }
 
-    /** Protected per-`Finalize` cached temp-file downloader so multi-chunk videos stream to disk once instead of into RAM. */
+    /**
+     * Protected media temp-file downloader seam for subclasses/tests. Per-`Finalize` caching and
+     * guaranteed `finally` cleanup are enforced by {@link getCachedTempMediaFile}.
+     */
     protected DownloadMediaTempFile(fileID: string, context: StageContext): Promise<DownloadedTempMediaFile> {
+        const loader = this._mediaLoader ?? new ContentMediaLoader();
+        return loader.DownloadFileToTempFile(fileID, context.Provider, context.ContextUser);
+    }
+
+    private getCachedTempMediaFile(fileID: string, context: StageContext): Promise<DownloadedTempMediaFile> {
         const cache = this._tempFileCache;
         const cached = cache?.Get(fileID);
         if (cached) {
             return cached;
         }
-        const loader = this._mediaLoader ?? new ContentMediaLoader();
-        const pending = loader.DownloadFileToTempFile(fileID, context.Provider, context.ContextUser).catch((error: unknown) => {
+        const pending = this.DownloadMediaTempFile(fileID, context).catch((error: unknown) => {
             cache?.Delete(fileID);
             throw error;
         });
         cache?.Set(fileID, pending);
+        return pending;
+    }
+
+    private getCachedModelCapabilities(
+        embeddingModelID: string,
+        context: StageContext,
+    ): Promise<FileCapabilities | null> {
+        const cache = this._modelCapsCache;
+        const cached = cache?.get(embeddingModelID);
+        if (cached) {
+            return cached;
+        }
+        const pending = this.ResolveModelCapabilities(embeddingModelID, context).catch((error: unknown) => {
+            cache?.delete(embeddingModelID);
+            throw error;
+        });
+        cache?.set(embeddingModelID, pending);
         return pending;
     }
 
@@ -288,12 +317,15 @@ export abstract class BaseEmbedStage extends BasePipelineStage {
         }
 
         // Gate ALL multimodal paths (embedContent, mediaBlocks, and FileID) on model capability so text-only models fall back cleanly.
-        const caps = await this.ResolveModelCapabilities(route.Infrastructure.embeddingModelID, context);
+        const caps = await this.getCachedModelCapabilities(route.Infrastructure.embeddingModelID, context);
         if (modality && !SupportsMediaModality(modality, caps)) {
             return null;
         }
 
         if (Array.isArray(blocks) && blocks.length > 0) {
+            if (!areEmbeddingBlocksSupported(blocks, caps)) {
+                return null;
+            }
             const hasTextBlock = blocks.some((b) => b.type === 'text' && b.content.trim().length > 0);
             if (text.length > 0 && !hasTextBlock) {
                 return [{ type: 'text', content: text }, ...blocks];
@@ -303,6 +335,9 @@ export abstract class BaseEmbedStage extends BasePipelineStage {
 
         const loader = this._mediaLoader ?? new ContentMediaLoader();
         if (Array.isArray(mediaBlocks) && mediaBlocks.length > 0) {
+            if (!areMediaBlocksSupported(mediaBlocks, caps)) {
+                return null;
+            }
             const validated = mediaBlocks.map((b) => loader.ValidateBlock(b));
             return ToEmbeddingContentBlocks(validated, text);
         }
@@ -322,8 +357,15 @@ export abstract class BaseEmbedStage extends BasePipelineStage {
                     endMs > startMs
                 ) {
                     const maxBytes = EffectiveInlineMediaCapBytes(caps);
-                    const temp = await this.DownloadMediaTempFile(fileID, context);
-                    const sliced = await this.SliceMediaFile(temp.FilePath, startMs, endMs, temp.MimeType, maxBytes);
+                    const maxDurationSeconds =
+                        modality === 'video' ? caps?.MaxVideoDurationSeconds : caps?.MaxAudioDurationSeconds;
+                    const temp = await this.getCachedTempMediaFile(fileID, context);
+                    const sliced = await this.SliceMediaFile(temp.FilePath, startMs, endMs, temp.MimeType, maxBytes, {
+                        SupportedMimeTypes: caps?.SupportedMimeTypes,
+                        ...(typeof maxDurationSeconds === 'number' && maxDurationSeconds > 0
+                            ? { MaxDurationMs: maxDurationSeconds * 1000 }
+                            : {}),
+                    });
                     const block = BuildMediaBlockFromBytes(sliced.Bytes, sliced.MimeType, {
                         FileName: temp.FileName,
                         StartMs: startMs,
@@ -341,6 +383,7 @@ export abstract class BaseEmbedStage extends BasePipelineStage {
 
     private _mediaLoader?: ContentMediaLoader;
     private _tempFileCache?: UUIDMap<Promise<DownloadedTempMediaFile>>;
+    private _modelCapsCache?: Map<string, Promise<FileCapabilities | null>>;
 
     /** Embed a group (batching plain text and routing multimodal records through EmbedContent), then store it. */
     private async embedAndStore(group: readonly RoutedRecord[], tags: ReadonlyMap<string, string[]>, context: StageContext): Promise<FinalizeResult[]> {
@@ -653,6 +696,75 @@ export abstract class BaseEmbedStage extends BasePipelineStage {
 
 function nonEmptyString(value: unknown): string | null {
     return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
+}
+
+/**
+ * Checks whether every non-text block in an `EmbeddingContentBlock[]` is supported by the model's
+ * `FileCapabilities`. When capabilities are unknown (`null`), returns `true` to keep backwards compatibility.
+ */
+function areEmbeddingBlocksSupported(
+    blocks: readonly EmbeddingContentBlock[],
+    caps: FileCapabilities | null | undefined,
+): boolean {
+    if (!caps) {
+        return true;
+    }
+    for (const block of blocks) {
+        if (block.type === 'text') {
+            continue;
+        }
+        if (block.mimeType && block.mimeType.trim().length > 0) {
+            if (!SupportsMimeType(block.mimeType, caps.SupportedMimeTypes)) {
+                return false;
+            }
+            continue;
+        }
+        const modality = blockTypeToModality(block.type);
+        if (modality) {
+            if (!SupportsMediaModality(modality, caps)) {
+                return false;
+            }
+        } else if (caps.SupportedMimeTypes.length === 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/** Checks whether every block in a `GraphExtractionMediaBlock[]` is supported by the model's `FileCapabilities`. */
+function areMediaBlocksSupported(
+    blocks: readonly GraphExtractionMediaBlock[],
+    caps: FileCapabilities | null | undefined,
+): boolean {
+    if (!caps) {
+        return true;
+    }
+    for (const block of blocks) {
+        if (block.MimeType && block.MimeType.trim().length > 0) {
+            if (!SupportsMimeType(block.MimeType, caps.SupportedMimeTypes)) {
+                return false;
+            }
+            continue;
+        }
+        const modality = blockTypeToModality(block.Type);
+        if (modality) {
+            if (!SupportsMediaModality(modality, caps)) {
+                return false;
+            }
+        } else if (caps.SupportedMimeTypes.length === 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+function blockTypeToModality(type: string): 'image' | 'audio' | 'video' | null {
+    switch (type) {
+        case 'image_url': return 'image';
+        case 'audio_url': return 'audio';
+        case 'video_url': return 'video';
+        default: return null;
+    }
 }
 
 /** Case-insensitive whole-phrase match bounded by non-word characters so short titles like "AI" do not match "Email". */

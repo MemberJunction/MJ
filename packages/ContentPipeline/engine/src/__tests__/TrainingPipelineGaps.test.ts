@@ -6,9 +6,13 @@ import { RegisterClass } from '@memberjunction/global';
 import { SegmentStage } from '../stages/SegmentStage.js';
 import { DiscoverStage } from '../stages/DiscoverStage.js';
 import { PipelineProcessor, StorageFactories } from '../PipelineProcessor.js';
+import { PipelineProcessRunTracker } from '../PipelineProcessRunTracker.js';
 import { WorkingRecordCommitter } from '../WorkingRecordCommitter.js';
 import { PresentationExtractor, WordExtractor } from '../extractors/DocumentExtractor.js';
-import { SafeMediaClipDurationMs, SupportsMediaModality } from '../MediaClipHelper.js';
+import { FfmpegMediaClipProcessor, SafeMediaClipDurationMs, SupportsMediaModality, SupportsMimeType } from '../MediaClipHelper.js';
+import { ContentMediaLoader, ContentMediaLoadError } from '../ContentMediaLoader.js';
+import { FileStorageEngine } from '@memberjunction/storage';
+import { Readable } from 'node:stream';
 import type { FileCapabilities } from '@memberjunction/ai';
 import type { RecordProcessorContext } from '@memberjunction/record-set-processor-base';
 
@@ -429,5 +433,238 @@ describe('Training pipeline MJ-side gap fixes', () => {
         });
         expect(result.Blocks).toHaveLength(1);
         expect(result.Blocks[0].Text).toContain('Presentation Content');
+    });
+
+    it('suppresses DB persistence on queue lease loss in both ProcessRecord and ProcessBatch, and isolates duplicate RecordID deliveries', async () => {
+        const leaseController = new AbortController();
+        @RegisterClass(BasePipelineStage, 'TestLeaseLossStage')
+        class TestLeaseLossStage extends BasePipelineStage {
+            public readonly Name = 'TestLeaseLossStage';
+            public readonly Entity: WorkingRecordEntity = 'Content Item';
+            public readonly StatusField = 'ExtractionStatus';
+            public async Run(rec: WorkingRecord): Promise<StageOutcome> {
+                if (rec.Identity.RecordID === 'rec-lease-lost') {
+                    leaseController.abort('LeaseLost');
+                }
+                rec.Propose('Text', 'completed work', 8, this.Name);
+                return Outcome.Complete();
+            }
+            public override async Finalize(records: readonly WorkingRecord[]) {
+                return records.map((r) => ({ Key: r.Identity.Key, Outcome: Outcome.Complete() }));
+            }
+        }
+        expect(TestLeaseLossStage).toBeDefined();
+
+        const commits: string[] = [];
+        const storage: StorageFactories = {
+            Hydrator: () => ({
+                Hydrate: async (_entity: WorkingRecordEntity, id: string) =>
+                    new WorkingRecord(new WorkingRecordIdentity('Content Item', `https://example.test/${id}`, id)),
+            }) as never,
+            Committer: () => ({
+                Commit: async (rec: WorkingRecord) => {
+                    commits.push(rec.Identity.RecordID!);
+                    return { RecordID: rec.Identity.RecordID!, ColumnsWritten: ['ExtractionStatus'], Created: false };
+                },
+            }) as never,
+        };
+
+        const proc = new PipelineProcessor({ Stages: ['TestLeaseLossStage'], IsTest: false, Configuration: {} }, storage);
+
+        // 1. Single-record lease loss must suppress persist()
+        const singleRes = await proc.ProcessRecord(
+            { EntityID: 'ent-1', RecordID: 'rec-lease-lost', DeliveryID: 'del-lost' },
+            { Provider: FAKE_PROVIDER, ContextUser: FAKE_USER, DeliveryID: 'del-lost', Signal: leaseController.signal },
+        );
+        expect(singleRes.Status).toBe('Failed');
+        expect(commits).toEqual([]);
+
+        // 2. Duplicate RecordID deliveries in one ProcessBatch must run in separate waves and key results by DeliveryID
+        const batchResults = await proc.ProcessBatch!(
+            [
+                { EntityID: 'ent-1', RecordID: 'rec-dup', DeliveryID: 'del-1' },
+                { EntityID: 'ent-1', RecordID: 'rec-dup', DeliveryID: 'del-2' },
+            ],
+            { Provider: FAKE_PROVIDER, ContextUser: FAKE_USER },
+        );
+        expect(batchResults.get('del-1')?.Status).toBe('Succeeded');
+        expect(batchResults.get('del-2')?.Status).toBe('Succeeded');
+        expect(commits).toEqual(['rec-dup', 'rec-dup']);
+    });
+
+    it('PipelineProcessRunTracker preserves DeliveryID in ResultPayload when OpenRecord was called', async () => {
+        const savedDetail: Record<string, unknown> = {};
+        const provider = {
+            EntityByName: () => ({ ID: 'ent-1' }),
+            GetEntityObject: vi.fn(async (name: string) => {
+                if (name === 'MJ: Process Runs') {
+                    return { ID: 'run-1', NewRecord: vi.fn(), Save: vi.fn(async () => true) };
+                }
+                return Object.assign(savedDetail, {
+                    ID: 'det-1',
+                    NewRecord: vi.fn(),
+                    Save: vi.fn(async () => true),
+                });
+            }),
+        } as unknown as IMetadataProvider;
+
+        const tracker = new PipelineProcessRunTracker();
+        const handle = await tracker.BeginRun(
+            { SourceType: 'Queue', TriggeredBy: 'Manual', EntityID: 'ent-1', BatchSize: 1 },
+            FAKE_USER,
+            provider,
+        );
+        await tracker.OpenRecord('rec-open', 'Extract');
+        await tracker.RecordResult(
+            handle,
+            { EntityID: 'ent-1', RecordID: 'rec-open', DeliveryID: 'del-open-42' },
+            { Status: 'Succeeded', AttemptCount: 1, DeliveryID: 'del-open-42', ResultPayload: { Stage: 'Extract' } },
+            FAKE_USER,
+            provider,
+        );
+
+        expect(JSON.parse(savedDetail.ResultPayload as string)).toEqual({
+            Stage: 'Extract',
+            Progress: [],
+            DeliveryID: 'del-open-42',
+        });
+    });
+
+    it('FfmpegMediaClipProcessor transcodes unsupported containers and falls back to transcode on stream-copy duration overshoot', async () => {
+        expect(SupportsMimeType('video/quicktime', ['video/mp4', 'audio/*'])).toBe(false);
+        expect(SupportsMimeType('video/mp4; codecs="avc1"', ['video/mp4'])).toBe(true);
+        expect(SupportsMimeType('audio/ogg', ['audio/*'])).toBe(true);
+        expect(SupportsMimeType('video/webm', ['*/*'])).toBe(true);
+
+        const calls: string[] = [];
+        let probedCopyDurationMs = 125_000;
+        class FakeFfmpegProcessor extends FfmpegMediaClipProcessor {
+            protected override async TryStreamCopy() {
+                calls.push('copy');
+                return new Uint8Array([1, 2, 3]);
+            }
+            public override async ProbeFileDurationMs() {
+                calls.push('probe');
+                return probedCopyDurationMs;
+            }
+            protected override async TranscodeClip() {
+                calls.push('transcode');
+                return new Uint8Array([4, 5, 6]);
+            }
+        }
+
+        const processor = new FakeFfmpegProcessor();
+        // 1. Unsupported container (video/quicktime when model only accepts video/mp4) skips TryStreamCopy and transcodes directly
+        const unsupportedRes = await processor.SliceFileClip('/tmp/in.mov', 0, 60_000, 'video/quicktime', 1024, {
+            SupportedMimeTypes: ['video/mp4'],
+            MaxDurationMs: 115_000,
+        });
+        expect(calls).toEqual(['transcode']);
+        expect(unsupportedRes.MimeType).toBe('video/mp4');
+
+        // 2. Stream-copied clip whose probed duration overshoots MaxDurationMs (long-GOP snap) falls back to TranscodeClip
+        calls.length = 0;
+        probedCopyDurationMs = 130_000;
+        const overshootRes = await processor.SliceFileClip('/tmp/in.mp4', 0, 115_000, 'video/mp4', 1024, {
+            SupportedMimeTypes: ['video/mp4'],
+            MaxDurationMs: 115_000,
+        });
+        expect(calls).toEqual(['copy', 'probe', 'transcode']);
+        expect(overshootRes.Bytes).toEqual(new Uint8Array([4, 5, 6]));
+
+        // 3. Stream-copied clip within MaxDurationMs returns copied bytes directly
+        calls.length = 0;
+        probedCopyDurationMs = 114_500;
+        const okRes = await processor.SliceFileClip('/tmp/in.mp4', 0, 115_000, 'video/mp4', 1024, {
+            SupportedMimeTypes: ['video/mp4'],
+            MaxDurationMs: 115_000,
+        });
+        expect(calls).toEqual(['copy', 'probe']);
+        expect(okRes.Bytes).toEqual(new Uint8Array([1, 2, 3]));
+    });
+
+    it('SegmentStage omits un-sliced parent mediaBlocks/embedContent on fixed-window timed chunks when fileID is present', async () => {
+        class TestWindowSegmentStage extends SegmentStage {
+            protected override async ProbeMediaDuration(): Promise<number | null> {
+                return 200_000;
+            }
+            protected override async ResolveMediaClipCapMs(): Promise<number | null> {
+                return 100_000;
+            }
+        }
+
+        const stage = new TestWindowSegmentStage();
+        const record = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://example.test/vid.mp4', 'item-win'));
+        record.Propose('Modality', 'video', 8, 'Extract');
+        record.SetExtension('Pipeline', 'fileID', 'file-vid-win');
+        record.SetExtension('Pipeline', 'mediaBlocks', [{ Kind: 'video', MimeType: 'video/mp4', Bytes: new Uint8Array([1, 2]) }]);
+        record.SetExtension('Pipeline', 'embedContent', [{ type: 'video_url', content: 'AAAA', mimeType: 'video/mp4' }]);
+
+        const outcome = await stage.Run(record, makeStageContext());
+        expect(outcome.Status).toBe('Complete');
+        expect(record.Children).toHaveLength(2);
+        for (const child of record.Children) {
+            expect(child.GetExtension('Pipeline', 'fileID')).toBe('file-vid-win');
+            expect(child.GetExtension('Pipeline', 'mediaBlocks')).toBeUndefined();
+            expect(child.GetExtension('Pipeline', 'embedContent')).toBeUndefined();
+        }
+    });
+
+    it('ContentMediaLoader.DownloadFileToTempFile enforces maxBytes ceiling via metadata and streaming count', async () => {
+        const provider = {
+            EntityByName: () => undefined,
+            GetEntityObject: async () => ({
+                ID: 'file-big',
+                Name: 'big.mp4',
+                ContentType: 'video/mp4',
+                ProviderID: 'prov-1',
+                ProviderKey: 'videos/big.mp4',
+                InnerLoad: async () => true,
+            }),
+        } as unknown as IMetadataProvider;
+
+        // 1. Metadata exceeds maxBytes -> rejects before downloading
+        const resolveSpy = vi.spyOn(FileStorageEngine.Instance, 'ResolveFileObject').mockResolvedValueOnce({
+            Account: {} as never,
+            ObjectKey: 'videos/big.mp4',
+            Driver: {
+                GetObjectMetadata: async () => ({ size: 500 }),
+                GetObjectStream: vi.fn(),
+                GetObject: vi.fn(),
+            } as never,
+        });
+        const loader = new ContentMediaLoader();
+        await expect(
+            loader.DownloadFileToTempFile('file-big', provider, FAKE_USER, 100),
+        ).rejects.toThrow(ContentMediaLoadError);
+
+        // 2. Streaming payload exceeds maxBytes when metadata omits size -> aborts stream and cleans up
+        resolveSpy.mockResolvedValueOnce({
+            Account: {} as never,
+            ObjectKey: 'videos/big.mp4',
+            Driver: {
+                SupportsStreaming: true,
+                GetObjectMetadata: async () => ({}),
+                GetObjectStream: async () => ({ Stream: Readable.from([Buffer.alloc(60), Buffer.alloc(60)]) }),
+            } as never,
+        });
+        await expect(
+            loader.DownloadFileToTempFile('file-big', provider, FAKE_USER, 100),
+        ).rejects.toThrow(/exceeds temp disk limit/);
+
+        // 3. Non-streaming GetObject payload exceeds maxBytes -> rejects and cleans up
+        resolveSpy.mockResolvedValueOnce({
+            Account: {} as never,
+            ObjectKey: 'videos/big.mp4',
+            Driver: {
+                SupportsStreaming: false,
+                GetObjectMetadata: async () => ({}),
+                GetObject: async () => Buffer.alloc(120),
+            } as never,
+        });
+        await expect(
+            loader.DownloadFileToTempFile('file-big', provider, FAKE_USER, 100),
+        ).rejects.toThrow(/exceeds temp disk limit/);
+        resolveSpy.mockRestore();
     });
 });

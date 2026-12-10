@@ -263,4 +263,131 @@ describe('parsing legacy binary .doc Word documents', () => {
         const parsed = await ParseWord(ole);
         expect(parsed.Text).toBe('Legacy Word Document\nSecond paragraph.');
     });
+
+    it('hardens OLE2/CFB against FAT cycles, invalid sectorShift, and supports CFB v4 (4096-byte sectors)', async () => {
+        // 1. FAT cycle must terminate without OOM / infinite loop
+        const cycleOle = Buffer.from(buildOle2Container([{ Name: 'PowerPoint Document', Data: Buffer.alloc(16) }]));
+        // Sector 0 (offset 512) is FAT; make sector 2 point back to sector 2 (self-cycle)
+        cycleOle.writeUInt32LE(2, 512 + 2 * 4);
+        await expect(ParsePresentation(new Uint8Array(cycleOle))).resolves.toEqual({ Text: '' });
+
+        // 2. Invalid sectorShift (e.g. 25) must throw cleanly
+        const badShift = Buffer.from(buildOle2Container([{ Name: 'PowerPoint Document', Data: Buffer.alloc(16) }]));
+        badShift.writeUInt16LE(25, 30);
+        await expect(ParsePresentation(new Uint8Array(badShift))).rejects.toThrow(/Invalid OLE2 sector shift/);
+
+        // 3. CFB v4 (majorVersion = 4, sectorShift = 12, 4096-byte sectors)
+        const sectorSize = 4096;
+        const header = Buffer.alloc(sectorSize, 0);
+        Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]).copy(header, 0);
+        header.writeUInt16LE(0x003e, 24);
+        header.writeUInt16LE(0x0004, 26); // major version 4
+        header.writeUInt16LE(0xfffe, 28);
+        header.writeUInt16LE(12, 30); // sectorShift = 12 (4096)
+        header.writeUInt16LE(6, 32); // miniShift = 6 (64)
+        header.writeUInt32LE(1, 44); // FAT sector count
+        header.writeUInt32LE(1, 48); // first directory sector = 1
+        header.writeUInt32LE(0, 56); // miniStreamCutoff = 0
+        header.writeUInt32LE(0xfffffffe, 60);
+        header.writeUInt32LE(0xfffffffe, 68);
+        header.fill(0xff, 76, 512);
+        header.writeUInt32LE(0, 76); // DIFAT[0] = sector 0
+
+        const fat = Buffer.alloc(sectorSize, 0xff);
+        fat.writeUInt32LE(0xfffffffd, 0);
+        fat.writeUInt32LE(0xfffffffe, 4);
+        fat.writeUInt32LE(0xfffffffe, 8); // sector 2 = PowerPoint Document
+
+        const dir = Buffer.alloc(sectorSize, 0);
+        const writeDir = (index: number, name: string, type: number, startSec: number, size: number) => {
+            const off = index * 128;
+            const buf = Buffer.from(`${name}\0`, 'utf16le');
+            buf.copy(dir, off);
+            dir.writeUInt16LE(buf.length, off + 64);
+            dir[off + 66] = type;
+            dir[off + 67] = 1;
+            dir.writeUInt32LE(startSec, off + 116);
+            dir.writeUInt32LE(size, off + 120);
+        };
+        writeDir(0, 'Root Entry', 5, 0xfffffffe, 0);
+
+        const textBuf = Buffer.from('V4 Presentation Text', 'utf16le');
+        const rec = Buffer.alloc(8 + textBuf.length);
+        rec.writeUInt16LE(0x0000, 0);
+        rec.writeUInt16LE(0x0fa0, 2); // TextCharsAtom
+        rec.writeUInt32LE(textBuf.length, 4);
+        textBuf.copy(rec, 8);
+        const streamSector = Buffer.alloc(sectorSize, 0);
+        rec.copy(streamSector, 0);
+        writeDir(1, 'PowerPoint Document', 2, 2, rec.length);
+
+        const v4Ole = new Uint8Array(Buffer.concat([header, fat, dir, streamSector]));
+        const v4Parsed = await ParsePresentation(v4Ole);
+        expect(v4Parsed.Text).toContain('V4 Presentation Text');
+    });
+
+    it('handles .pptx presentation.xml slide ordering, pre-inflate media skipping, self-closing XML tags, and single-pass entities', async () => {
+        // 25 MiB of compressible zeros inside ppt/media/huge.bin must be skipped BEFORE inflating
+        const hugeMediaContent = '0'.repeat(25 * 1024 * 1024);
+        const bytes = buildZip([
+            { Name: 'ppt/media/huge.bin', Content: hugeMediaContent },
+            {
+                Name: 'ppt/presentation.xml',
+                Content: '<p:presentation><p:sldIdLst><p:sldId id="256" r:id="rId2"/><p:sldId id="257" r:id="rId1"/></p:sldIdLst></p:presentation>',
+            },
+            {
+                Name: 'ppt/_rels/presentation.xml.rels',
+                Content:
+                    '<Relationships>' +
+                    '<Relationship Id="rId1" Target="slides/slide1.xml"/>' +
+                    '<Relationship Id="rId2" Target="slides/slide2.xml"/>' +
+                    '</Relationships>',
+            },
+            {
+                Name: 'ppt/slides/slide1.xml',
+                Content: '<p:sld><a:p><a:r><a:t/></a:r><a:r><a:t>Second in deck &#38;lt;literal&#38;gt; &#99999999;</a:t></a:r></a:p></p:sld>',
+            },
+            {
+                Name: 'ppt/slides/slide2.xml',
+                Content: '<p:sld><a:p/><a:p><a:r><a:t>First in deck</a:t></a:r></a:p></p:sld>',
+            },
+        ]);
+
+        const parsed = await ParsePresentation(bytes);
+        const idxFirst = parsed.Text.indexOf('First in deck');
+        const idxSecond = parsed.Text.indexOf('Second in deck');
+        expect(idxFirst).toBeGreaterThanOrEqual(0);
+        expect(idxSecond).toBeGreaterThan(idxFirst);
+        // Single-pass entity decoding: &#38;lt; becomes &lt;, NOT <
+        expect(parsed.Text).toContain('&lt;literal&gt;');
+        expect(parsed.Text).not.toContain('<literal>');
+    });
+
+    it('caps deeply nested PPT containers and decodes Windows-1252 TextBytesAtom', async () => {
+        // 80 nested containers wrapping a TextBytesAtom with Windows-1252 smart quotes (0x93/0x94) and Euro (0x80)
+        const cp1252 = Buffer.from([0x93, 0x48, 0x69, 0x94, 0x20, 0x80, 0x35]); // “Hi” €5
+        const textRec = Buffer.alloc(8 + cp1252.length);
+        textRec.writeUInt16LE(0x0000, 0);
+        textRec.writeUInt16LE(0x0fa8, 2); // TextBytesAtom
+        textRec.writeUInt32LE(cp1252.length, 4);
+        cp1252.copy(textRec, 8);
+
+        // First test shallow Windows-1252 decoding
+        const shallowOle = buildOle2Container([{ Name: 'PowerPoint Document', Data: textRec }]);
+        const shallowParsed = await ParsePresentation(shallowOle);
+        expect(shallowParsed.Text).toContain('\u201CHi\u201D \u20AC5');
+
+        // Next wrap in 80 nested container headers (version nibble 0x0f) -> must not stack-overflow
+        let nested: Buffer = textRec;
+        for (let i = 0; i < 80; i++) {
+            const container = Buffer.alloc(8 + nested.length);
+            container.writeUInt16LE(0x000f, 0); // container record
+            container.writeUInt16LE(0x03e8, 2);
+            container.writeUInt32LE(nested.length, 4);
+            nested.copy(container, 8);
+            nested = container;
+        }
+        const deepOle = buildOle2Container([{ Name: 'PowerPoint Document', Data: nested }]);
+        await expect(ParsePresentation(deepOle)).resolves.toEqual({ Text: '' });
+    });
 });

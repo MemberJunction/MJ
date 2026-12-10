@@ -358,4 +358,154 @@ describe('RecordSetProcessor S0–S2 & N4 substrate', () => {
             DeliveryID: 'del-abc',
         });
     });
+
+    it('rejects DryRun on Queue scopes before claiming any queue delivery', async () => {
+        const registry = RecordProcessorRegistry.Instance;
+        const nextBatchSpy = vi.fn(async (): Promise<RecordBatch> => ({ Records: [], Exhausted: true }));
+        registry.RegisterScope('Queue', (ctx): RecordScopeResolution => ({
+            Source: {
+                Describe(): SourceDescriptor {
+                    return { SourceType: 'Queue', EntityID: ctx.EntityID };
+                },
+                NextBatch: nextBatchSpy,
+            },
+        }));
+        const workType = 'TestQueueDryRunProc';
+        registry.Register(workType, () => ({
+            async ProcessRecord(): Promise<RecordResult> {
+                return { Status: 'Succeeded', AttemptCount: 1 };
+            },
+        }));
+
+        try {
+            const executor = new RecordProcessExecutor();
+            await expect(
+                executor.Run(
+                    { ID: 'p-dry', Name: 'Queue DryRun', EntityID: 'ent-1', ScopeType: 'Filter', WorkType: workType, BatchSize: 5 } as never,
+                    {
+                        ContextUser: FAKE_USER,
+                        Provider: FAKE_PROVIDER,
+                        Tracker: makeNoOpTracker(),
+                        DryRun: true,
+                        Scope: { Kind: 'queue', SubscriptionName: 'content.extract' },
+                    },
+                ),
+            ).rejects.toThrow(/DryRun is not supported on Queue scopes/i);
+            expect(nextBatchSpy).not.toHaveBeenCalled();
+        } finally {
+            registry.UnregisterScope('Queue');
+            registry.Unregister(workType);
+        }
+    });
+
+    it('settles per-record lease aborts immediately as Skipped without incrementing Error or tripping ErrorThresholdPercent', async () => {
+        const recorded: RecordResult[] = [];
+        const controllers = [new AbortController(), new AbortController(), new AbortController()];
+        let emitted = false;
+
+        const source: IRecordSetSource = {
+            Describe(): SourceDescriptor {
+                return { SourceType: 'Queue', EntityID: 'ent-1' };
+            },
+            async NextBatch(): Promise<RecordBatch> {
+                if (emitted) return { Records: [], Exhausted: true };
+                emitted = true;
+                return {
+                    Records: controllers.map((ctrl, i) => ({
+                        EntityID: 'ent-1',
+                        RecordID: `rec-${i}`,
+                        DeliveryID: `del-${i}`,
+                        Signal: ctrl.signal,
+                    })),
+                    Exhausted: true,
+                };
+            },
+        };
+
+        const processor: IRecordProcessor = {
+            async ProcessRecord(rec: RecordRef): Promise<RecordResult> {
+                if (rec.RecordID === 'rec-0') {
+                    controllers[0].abort('Cancelled');
+                    return { Status: 'Failed', AttemptCount: 1, FailureKind: 'Transient', ErrorMessage: 'cancelled' };
+                }
+                if (rec.RecordID === 'rec-1') {
+                    controllers[1].abort('LeaseLost');
+                    throw new Error('aborted on lease loss');
+                }
+                return { Status: 'Succeeded', AttemptCount: 1 };
+            },
+        };
+
+        const result = await RecordSetProcessor.Instance.Process({
+            Source: source,
+            Processor: processor,
+            Tracker: makeCapturingTracker(recorded),
+            BatchSize: 5,
+            ErrorThresholdPercent: 10, // Would trip if per-record aborts counted as Errors
+            ContextUser: FAKE_USER,
+            Provider: FAKE_PROVIDER,
+        });
+
+        expect(result.Status).toBe('Completed');
+        expect(result.Error).toBe(0);
+        expect(result.Skipped).toBe(2);
+        expect(result.Success).toBe(1);
+        expect(recorded.map((r) => ({ DeliveryID: r.DeliveryID, Status: r.Status }))).toEqual([
+            { DeliveryID: 'del-0', Status: 'Skipped' },
+            { DeliveryID: 'del-1', Status: 'Skipped' },
+            { DeliveryID: 'del-2', Status: 'Succeeded' },
+        ]);
+    });
+
+    it('batch path looks up results by DeliveryID before RecordID when duplicate RecordIDs share a batch', async () => {
+        const recorded: RecordResult[] = [];
+        let emitted = false;
+        const source: IRecordSetSource = {
+            Describe(): SourceDescriptor {
+                return { SourceType: 'Queue', EntityID: 'ent-1' };
+            },
+            async NextBatch(): Promise<RecordBatch> {
+                if (emitted) return { Records: [], Exhausted: true };
+                emitted = true;
+                return {
+                    Records: [
+                        { EntityID: 'ent-1', RecordID: 'same-rec', DeliveryID: 'del-A' },
+                        { EntityID: 'ent-1', RecordID: 'same-rec', DeliveryID: 'del-B' },
+                    ],
+                    Exhausted: true,
+                };
+            },
+        };
+        const processor: IRecordProcessor = {
+            async ProcessRecord(): Promise<RecordResult> {
+                return { Status: 'Succeeded', AttemptCount: 1 };
+            },
+            async ProcessBatch(records: RecordRef[]): Promise<Map<string, RecordResult>> {
+                const map = new Map<string, RecordResult>();
+                for (const rec of records) {
+                    map.set(rec.DeliveryID!, {
+                        Status: rec.DeliveryID === 'del-A' ? 'Succeeded' : 'Failed',
+                        AttemptCount: 1,
+                        DeliveryID: rec.DeliveryID,
+                        ErrorMessage: rec.DeliveryID === 'del-B' ? 'second failed' : undefined,
+                    });
+                }
+                return map;
+            },
+        };
+
+        await RecordSetProcessor.Instance.Process({
+            Source: source,
+            Processor: processor,
+            Tracker: makeCapturingTracker(recorded),
+            BatchSize: 5,
+            ContextUser: FAKE_USER,
+            Provider: FAKE_PROVIDER,
+        });
+
+        expect(recorded.map((r) => ({ DeliveryID: r.DeliveryID, Status: r.Status }))).toEqual([
+            { DeliveryID: 'del-A', Status: 'Succeeded' },
+            { DeliveryID: 'del-B', Status: 'Failed' },
+        ]);
+    });
 });

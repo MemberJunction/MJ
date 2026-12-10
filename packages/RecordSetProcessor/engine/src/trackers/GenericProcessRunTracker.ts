@@ -79,7 +79,7 @@ export class GenericProcessRunTracker implements IProcessRunTracker {
         detail.StartedAt = result.DurationMs != null ? new Date(Date.now() - result.DurationMs) : null;
         detail.DurationMs = result.DurationMs ?? null;
         detail.AttemptCount = result.AttemptCount ?? 1;
-        detail.ResultPayload = this.serializeResultPayload(result.ResultPayload, result.DeliveryID ?? record.DeliveryID);
+        detail.ResultPayload = this.SerializeResultPayload(result.ResultPayload, result.DeliveryID ?? record.DeliveryID);
         detail.ErrorMessage = result.ErrorMessage ?? null;
         // Warnings are a succeeded record's non-fatal problems: their own JSON column, never ErrorMessage (failures only)
         detail.Warnings = result.Warnings && result.Warnings.length > 0 ? JSON.stringify(result.Warnings) : null;
@@ -171,6 +171,14 @@ export class GenericProcessRunTracker implements IProcessRunTracker {
         return undefined;
     }
 
+    /** Flushes any queued Process Run Detail writes (used by QueueAwareProcessRunTracker before settling a queue delivery). */
+    public async FlushPendingDetails(): Promise<void> {
+        const flush = await this.detailQueue.Flush();
+        if (flush.failures > 0) {
+            LogError(`GenericProcessRunTracker: ${flush.failures} Process Run Detail write(s) failed during flush`);
+        }
+    }
+
     /** Checks entity field metadata so 'Queue' persists natively as soon as S3 adds it to the CHECK constraint. */
     private resolvePersistedSourceType(run: MJProcessRunEntity, sourceType: ProcessRunMeta['SourceType']): MJProcessRunEntity['SourceType'] {
         if (sourceType !== 'Queue') {
@@ -182,7 +190,7 @@ export class GenericProcessRunTracker implements IProcessRunTracker {
     }
 
     /** Serialize ResultPayload while preserving a plain DeliveryID audit reference for queue-scoped records. */
-    private serializeResultPayload(payload: unknown, deliveryID?: string): string | null {
+    protected SerializeResultPayload(payload: unknown, deliveryID?: string): string | null {
         if (!deliveryID) {
             return payload !== undefined ? JSON.stringify(payload) : null;
         }

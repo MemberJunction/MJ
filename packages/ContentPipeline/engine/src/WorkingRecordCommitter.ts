@@ -425,7 +425,9 @@ export class WorkingRecordCommitter {
         const isValidStoredHash = storedChecksum !== null && SHA256_HEX_PATTERN.test(storedChecksum);
         if (!isValidStoredHash) {
             written.push(...this.applyValues(entityObject, { Checksum: extractedChecksum }));
-            const downstreamFields = GetStatusFields(record.Entity).slice(GetStatusFields(record.Entity).indexOf(statusField) + 1);
+            const statusFields = GetStatusFields(record.Entity);
+            const statusIndex = statusFields.indexOf(statusField);
+            const downstreamFields = statusIndex >= 0 ? statusFields.slice(statusIndex + 1) : [];
             const noDownstreamRunYet =
                 downstreamFields.length > 0 &&
                 downstreamFields.every((f) => {

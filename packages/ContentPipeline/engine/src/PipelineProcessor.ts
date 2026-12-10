@@ -205,6 +205,9 @@ export class PipelineProcessor implements IRecordProcessor {
                     syncOrphans = syncCheck.Orphans;
                 }
             }
+            if (this.shouldSuppressCommitForAbort(context)) {
+                return this.toRecordResult(Outcome.Retry(`${producingStage.Name} stopped: ${reasonOf(context.Signal!)}`), started, null);
+            }
             // Children before the parent: the parent's commit says "done" (Discover clears ForceDiscovery),
             // so a child that failed must leave the parent to be retried. Child commits are idempotent.
             let children = 0;
@@ -222,6 +225,9 @@ export class PipelineProcessor implements IRecordProcessor {
                 }
             } else if (outcome.Status === 'Skipped') {
                 await this.sweepOrphans(working, context);
+            }
+            if (this.shouldSuppressCommitForAbort(context)) {
+                return this.toRecordResult(Outcome.Retry(`${producingStage.Name} stopped: ${reasonOf(context.Signal!)}`), started, null);
             }
             const committed = await this.persist(working, outcome, context, producingStage);
             await this.settleOwningItems([working], context);
@@ -246,49 +252,102 @@ export class PipelineProcessor implements IRecordProcessor {
                     break; // the rest are left out of the results, unreached and still ready
                 }
                 const recordCtx = this.recordContextFor(context, Record);
+                const resultKey = this.batchResultKey(Record);
                 if (recordCtx.Signal?.aborted) {
-                    results.set(Record.RecordID, this.toRecordResult(Outcome.Retry('record signal aborted before stage ran'), Started, null));
+                    results.set(resultKey, this.toRecordResult(Outcome.Retry('record signal aborted before stage ran'), Started, null));
                     continue;
                 }
-                results.set(Record.RecordID, await this.processHydrated(Working, Record, recordCtx, Started));
+                results.set(resultKey, await this.processHydrated(Working, Record, recordCtx, Started));
             }
             return results;
         }
-        const ready = new UUIDMap<{ Record: RecordRef; RecordID: string; Working: WorkingRecord; Context: RecordProcessorContext }>();
-        const worked: WorkingRecord[] = [];
-        for (const { Record: record, Working: working, Started: started } of page) {
+        // Partition into waves with unique RecordIDs so duplicate deliveries for the same RecordID never overwrite each other in Finalize.
+        const waves = this.partitionUniqueRecordWaves(page);
+        for (const wave of waves) {
             if (context.Signal?.aborted) {
-                break; // the rest are left out of the results, unreached and still ready
+                break;
             }
-            const recordCtx = this.recordContextFor(context, record);
-            if (recordCtx.Signal?.aborted) {
-                // Per-record signal already aborted (e.g. lease lost / cancelled); skip this record without stopping the page.
-                results.set(record.RecordID, this.toRecordResult(Outcome.Retry('record signal aborted before stage ran'), started, null));
-                continue;
-            }
-            try {
-                const { Outcome: outcome, Stage: producingStage } = await this.runStages(working, recordCtx, record.RecordID);
-                worked.push(working);
-                if (outcome.Status === 'Complete') {
-                    ready.Set(record.RecordID, { Record: record, RecordID: record.RecordID, Working: working, Context: recordCtx });
-                } else {
-                    if (outcome.Status === 'Skipped') {
-                        await this.sweepOrphans(working, recordCtx);
-                    }
-                    // Commit the non-Complete outcome too: a status, or for a Retry the wait before the next attempt.
-                    // Left alone, the record would be selected again by every run.
-                    results.set(record.RecordID, this.toRecordResult(outcome, started, await this.persist(working, outcome, recordCtx, producingStage)));
+            const ready = new UUIDMap<{ Record: RecordRef; RecordID: string; ResultKey: string; Working: WorkingRecord; Context: RecordProcessorContext }>();
+            const worked: Array<{ Working: WorkingRecord; Context: RecordProcessorContext }> = [];
+            for (const { Record: record, Working: working, Started: started } of wave) {
+                if (context.Signal?.aborted) {
+                    break; // the rest are left out of the results, unreached and still ready
                 }
-            } catch (error) {
-                results.set(record.RecordID, this.toRecordResult(this.classify(error), started, null));
+                const recordCtx = this.recordContextFor(context, record);
+                const resultKey = this.batchResultKey(record);
+                if (recordCtx.Signal?.aborted) {
+                    // Per-record signal already aborted (e.g. lease lost / cancelled); skip without DB mutation or stopping the page.
+                    results.set(resultKey, this.toRecordResult(Outcome.Retry('record signal aborted before stage ran'), started, null));
+                    continue;
+                }
+                try {
+                    const { Outcome: outcome, Stage: producingStage } = await this.runStages(working, recordCtx, record.RecordID);
+                    if (this.shouldSuppressCommitForAbort(recordCtx)) {
+                        // Lease lost or cancelled during stage execution: never mutate DB state.
+                        results.set(resultKey, this.toRecordResult(Outcome.Retry(`${producingStage.Name} stopped: ${reasonOf(recordCtx.Signal!)}`), started, null));
+                        continue;
+                    }
+                    worked.push({ Working: working, Context: recordCtx });
+                    if (outcome.Status === 'Complete') {
+                        ready.Set(record.RecordID, { Record: record, RecordID: record.RecordID, ResultKey: resultKey, Working: working, Context: recordCtx });
+                    } else {
+                        if (outcome.Status === 'Skipped') {
+                            await this.sweepOrphans(working, recordCtx);
+                        }
+                        // Commit the non-Complete outcome too: a status, or for a Retry the wait before the next attempt.
+                        // Left alone, the record would be selected again by every run.
+                        results.set(resultKey, this.toRecordResult(outcome, started, await this.persist(working, outcome, recordCtx, producingStage)));
+                    }
+                } catch (error) {
+                    results.set(resultKey, this.toRecordResult(this.classify(error), started, null));
+                }
             }
+            // Stopped before Finalize: its records are left out of the results, still ready for the next run.
+            if (ready.Size > 0 && !context.Signal?.aborted) {
+                await this.finalizeBatch(ready, results, context);
+            }
+            const committableWorked = worked
+                .filter((w) => !this.shouldSuppressCommitForAbort(w.Context))
+                .map((w) => w.Working);
+            await this.settleOwningItems(committableWorked, context);
         }
-        // Stopped before Finalize: its records are left out of the results, still ready for the next run.
-        if (ready.Size > 0 && !context.Signal?.aborted) {
-            await this.finalizeBatch(ready, results, context);
-        }
-        await this.settleOwningItems(worked, context);
         return results;
+    }
+
+    /**
+     * Returns true when a record's abort signal revokes ownership of the record and DB writes must be suppressed.
+     * Graceful run-level stops (`DeliveryID` absent and non-lease reason like `'shutting down'`) still allow an
+     * already-completed stage outcome to commit, preserving existing stop-signal semantics.
+     */
+    private shouldSuppressCommitForAbort(context: RecordProcessorContext): boolean {
+        if (!context.Signal?.aborted) {
+            return false;
+        }
+        if (context.DeliveryID) {
+            return true;
+        }
+        const reason = reasonOf(context.Signal);
+        return reason === 'LeaseLost' || reason === 'Cancelled' || reason === 'NoProgress';
+    }
+
+    /** Key used in the batch results map: DeliveryID when present (prevents collisions on duplicate RecordIDs), else RecordID. */
+    private batchResultKey(record: RecordRef): string {
+        return record.DeliveryID ?? record.RecordID;
+    }
+
+    /** Splits a hydrated page into waves where each wave contains at most one entry per RecordID. */
+    private partitionUniqueRecordWaves<T extends { Record: RecordRef }>(page: T[]): T[][] {
+        const waves: T[][] = [];
+        const nextWaveForId = new UUIDMap<number>();
+        for (const item of page) {
+            const waveIdx = nextWaveForId.Get(item.Record.RecordID) ?? 0;
+            nextWaveForId.Set(item.Record.RecordID, waveIdx + 1);
+            if (!waves[waveIdx]) {
+                waves[waveIdx] = [];
+            }
+            waves[waveIdx].push(item);
+        }
+        return waves;
     }
 
     /** Hydrate each record of a page; a record that cannot be hydrated, or is pending delete, gets its result here. */
@@ -304,15 +363,16 @@ export class PipelineProcessor implements IRecordProcessor {
                 break; // the rest are left out of the results, unreached and still ready
             }
             const started = Date.now();
+            const resultKey = this.batchResultKey(record);
             try {
                 const working = await hydrator.Hydrate(this.stages[0].Entity, record.RecordID);
                 if (this.isPendingDelete(working)) {
-                    results.set(record.RecordID, this.toRecordResult(Outcome.Skipped('record is pending delete'), started, null));
+                    results.set(resultKey, this.toRecordResult(Outcome.Skipped('record is pending delete'), started, null));
                     continue;
                 }
                 page.push({ Record: record, Working: working, Started: started });
             } catch (error) {
-                results.set(record.RecordID, this.toRecordResult(this.classify(error), started, null));
+                results.set(resultKey, this.toRecordResult(this.classify(error), started, null));
             }
         }
         return page;
@@ -335,7 +395,7 @@ export class PipelineProcessor implements IRecordProcessor {
     }
 
     private async finalizeBatch(
-        ready: UUIDMap<{ Record: RecordRef; RecordID: string; Working: WorkingRecord; Context: RecordProcessorContext }>,
+        ready: UUIDMap<{ Record: RecordRef; RecordID: string; ResultKey: string; Working: WorkingRecord; Context: RecordProcessorContext }>,
         results: Map<string, RecordResult>,
         context: RecordProcessorContext,
     ): Promise<void> {
@@ -357,12 +417,19 @@ export class PipelineProcessor implements IRecordProcessor {
             for (const { Key, Outcome: rawOutcome } of finalized) {
                 const entry = ready.Get(Key);
                 const recordCtx = entry?.Context ?? context;
+                const resultKey = entry?.ResultKey ?? Key;
+                // Lost lease or cancelled record: never mutate the DB (another worker may already own or have completed the row).
+                if (this.shouldSuppressCommitForAbort(recordCtx)) {
+                    results.set(
+                        resultKey,
+                        this.toRecordResult(Outcome.Retry(`${this.lastStage.Name} stopped: ${reasonOf(recordCtx.Signal!)}`), started, null),
+                    );
+                    continue;
+                }
                 let outcome =
                     budget.Expired && rawOutcome.Status === 'Complete'
                         ? Outcome.Retry(`${this.lastStage.Name} ran out of its ${this.config.StageBudgetMs}ms budget`)
-                        : recordCtx.Signal?.aborted && rawOutcome.Status === 'Complete'
-                            ? Outcome.Retry(`${this.lastStage.Name} stopped: ${reasonOf(recordCtx.Signal)}`)
-                            : rawOutcome;
+                        : rawOutcome;
                 try {
                     let children = 0;
                     if (entry && outcome.Status === 'Complete' && entry.Working.Children.length > 0) {
@@ -377,22 +444,38 @@ export class PipelineProcessor implements IRecordProcessor {
                     } else if (entry && outcome.Status === 'Skipped') {
                         await this.sweepOrphans(entry.Working, recordCtx);
                     }
+                    if (this.shouldSuppressCommitForAbort(recordCtx)) {
+                        results.set(
+                            resultKey,
+                            this.toRecordResult(Outcome.Retry(`${this.lastStage.Name} stopped: ${reasonOf(recordCtx.Signal!)}`), started, null),
+                        );
+                        continue;
+                    }
                     const committed = entry ? await this.persist(entry.Working, outcome, recordCtx) : null;
                     results.set(
-                        entry?.RecordID ?? Key,
+                        resultKey,
                         this.toRecordResult(outcome, started, committed, children, entry?.Working.Children.length ?? 0),
                     );
                 } catch (commitError) {
                     const failedOutcome = this.classify(commitError);
-                    const committed = entry ? await this.persist(entry.Working, failedOutcome, recordCtx).catch(() => null) : null;
-                    results.set(entry?.RecordID ?? Key, this.toRecordResult(failedOutcome, started, committed));
+                    const committed = entry && !this.shouldSuppressCommitForAbort(recordCtx)
+                        ? await this.persist(entry.Working, failedOutcome, recordCtx).catch(() => null)
+                        : null;
+                    results.set(resultKey, this.toRecordResult(failedOutcome, started, committed));
                 }
             }
         } catch (error) {
             const outcome = this.classify(error);
             for (const entry of ready.Values()) {
+                if (this.shouldSuppressCommitForAbort(entry.Context)) {
+                    results.set(
+                        entry.ResultKey,
+                        this.toRecordResult(Outcome.Retry(`${this.lastStage.Name} stopped: ${reasonOf(entry.Context.Signal!)}`), started, null),
+                    );
+                    continue;
+                }
                 const committed = await this.persist(entry.Working, outcome, entry.Context).catch(() => null);
-                results.set(entry.RecordID, this.toRecordResult(outcome, started, committed));
+                results.set(entry.ResultKey, this.toRecordResult(outcome, started, committed));
             }
         } finally {
             budget.Dispose();
