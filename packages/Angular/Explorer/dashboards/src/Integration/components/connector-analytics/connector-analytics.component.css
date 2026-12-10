@@ -1,0 +1,35 @@
+:host {
+  display: block;
+  height: 100%;
+}
+
+.loading-area {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 1;
+  padding: 48px;
+}
+
+.split-view {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  gap: 0;
+  border: 1px solid var(--mj-border-default);
+  border-radius: 8px;
+  background: var(--mj-bg-surface);
+  overflow: hidden;
+}
+
+.run-list {
+  flex: 1 1 55%;
+  min-width: 0;
+}
+
+.run-detail {
+  flex: 1 1 45%;
+  min-width: 0;
+  border-left: 1px solid var(--mj-border-default);
+  background: var(--mj-bg-page);
+}

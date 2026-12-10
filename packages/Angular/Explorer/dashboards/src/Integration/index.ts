@@ -19,6 +19,9 @@ export * from './components/activity/activity.component';
 // Schedules (sync schedule management)
 export * from './components/schedules/schedules.component';
 
+// Connector analytics (what each connector did in its sync runs)
+export * from './components/connector-analytics/connector-analytics.component';
+
 // Widgets
 export * from './components/widgets/integration-card.component';
 export * from './components/widgets/run-history-panel.component';

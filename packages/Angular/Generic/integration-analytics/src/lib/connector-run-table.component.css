@@ -1,0 +1,88 @@
+:host {
+  display: block;
+  overflow: auto;
+}
+
+.empty-message {
+  padding: 24px;
+  color: var(--mj-text-muted);
+  text-align: center;
+}
+
+.run-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.run-table th {
+  position: sticky;
+  top: 0;
+  padding: 8px 12px;
+  background: var(--mj-bg-surface-sunken);
+  color: var(--mj-text-secondary);
+  font-weight: 600;
+  text-align: left;
+  border-bottom: 1px solid var(--mj-border-default);
+}
+
+.run-table td {
+  padding: 8px 12px;
+  color: var(--mj-text-primary);
+  border-bottom: 1px solid var(--mj-border-subtle);
+}
+
+.run-table .numeric {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.run-table tbody tr {
+  cursor: pointer;
+}
+
+.run-table tbody tr:hover {
+  background: var(--mj-bg-surface-hover);
+}
+
+.run-table tbody tr:focus-visible {
+  outline: 2px solid var(--mj-border-focus);
+  outline-offset: -2px;
+}
+
+.run-table tbody tr.is-selected {
+  background: var(--mj-bg-surface-active);
+}
+
+.status-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 10px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.status-success {
+  background: var(--mj-status-success-bg);
+  color: var(--mj-status-success-text);
+}
+
+.status-error {
+  background: var(--mj-status-error-bg);
+  color: var(--mj-status-error-text);
+}
+
+.status-info {
+  background: var(--mj-status-info-bg);
+  color: var(--mj-status-info-text);
+}
+
+.status-muted {
+  background: var(--mj-bg-surface-sunken);
+  color: var(--mj-text-muted);
+}
+
+.cause-connector {
+  color: var(--mj-status-error-text);
+  font-weight: 600;
+}
