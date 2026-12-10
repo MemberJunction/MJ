@@ -1,0 +1,641 @@
+/**
+ * @fileoverview Shared `utilities.views` implementation backed by `@memberjunction/viewing-core`,
+ * `UserViewEngine`, and `ViewerQueryPlanner`. Used directly in in-realm containers and shared
+ * for pure L0 viewing operations in sandboxed iframe bridges.
+ * @module @memberjunction/react-runtime/utilities
+ */
+
+import {
+  CompositeFilterDescriptor,
+  EntityFieldInfo,
+  EntityInfo,
+  IMetadataProvider,
+  OmitDeniedFieldKeys,
+  ProjectEntityValueRowsForUser,
+  RunView,
+  RunViewParams,
+  UserInfo,
+} from '@memberjunction/core';
+import { UUIDsEqual } from '@memberjunction/global';
+import {
+  MJUserViewEntityExtended,
+  UserViewEngine,
+} from '@memberjunction/core-entities';
+import {
+  IsPlainObject,
+  RuntimeValue,
+  SimpleCardTemplate,
+  SimpleCompositeFilterDescriptor,
+  SimpleExecuteViewParams,
+  SimpleExecuteViewResult,
+  SimpleFilterPill,
+  SimpleFilterPillOptions,
+  SimpleKanbanBoardProjection,
+  SimpleKanbanConfig,
+  SimplePivotConfig,
+  SimplePivotRow,
+  SimplePivotTableProjection,
+  SimpleUserViewInfo,
+  SimpleViewColumnInfo,
+  SimpleViewingEntityFieldSummary,
+  SimpleViewingFieldDescriptor,
+  SimpleViewingFieldValue,
+  SimpleViewingFilterAstNode,
+  SimpleViewingRecord,
+  SimpleViewingUtilities,
+  SimpleViewSelector,
+} from '@memberjunction/interactive-component-types';
+import {
+  CardTemplateEngine,
+  ExtendedCompositeFilterDescriptor,
+  FieldFormatterCore,
+  FilterPillAdapter,
+  FilterPillAdapterOptions,
+  KanbanGroupingEngine,
+  PivotAggregatorEngine,
+  PivotTableProjection,
+  ViewerQueryPlanner,
+} from '@memberjunction/viewing-core';
+
+/**
+ * Host transport invoked by {@link CreateViewingUtilities} for view discovery and execution.
+ * Both in-realm containers (direct engine/RunView) and opaque sandboxed iframes (MessagePort RPC)
+ * supply an implementation of this interface.
+ */
+export interface ViewingHostTransport {
+  GetView: (selector: SimpleViewSelector | string) => Promise<SimpleUserViewInfo | null>;
+  ListViewsForEntity: (entityName: string) => Promise<SimpleUserViewInfo[]>;
+  ExecuteView: (params: SimpleExecuteViewParams) => Promise<SimpleExecuteViewResult>;
+}
+
+/**
+ * Pure L0 subset of {@link SimpleViewingUtilities} powered exclusively by `@memberjunction/viewing-core`.
+ */
+export type PureViewingUtilities = Pick<
+  SimpleViewingUtilities,
+  | 'BuildFilterPills'
+  | 'RemoveFilterPill'
+  | 'GroupForKanban'
+  | 'ResolveKanbanFields'
+  | 'AggregateForPivot'
+  | 'GenerateCardTemplate'
+  | 'FormatFieldValue'
+>;
+
+function parseJsonRecord(raw: string | null | undefined): object | null {
+  if (!raw || typeof raw !== 'string') {
+    return null;
+  }
+  try {
+    const parsed: RuntimeValue = JSON.parse(raw);
+    return IsPlainObject(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeSelector(selector: SimpleViewSelector | string): SimpleViewSelector {
+  if (typeof selector === 'string') {
+    const trimmed = selector.trim();
+    const looksLikeUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(trimmed);
+    return looksLikeUuid ? { viewId: trimmed } : { viewName: trimmed };
+  }
+  return selector;
+}
+
+function toStringSet(input?: ReadonlySet<string> | readonly string[]): ReadonlySet<string> | undefined {
+  if (!input) {
+    return undefined;
+  }
+  if (input instanceof Set) {
+    return input;
+  }
+  if (Array.isArray(input)) {
+    return new Set(input);
+  }
+  return undefined;
+}
+
+function filterOutDeniedFieldsInAst(
+  node: SimpleViewingFilterAstNode,
+  deniedLower: ReadonlySet<string>,
+): SimpleViewingFilterAstNode | null {
+  if ('logic' in node && Array.isArray(node.filters)) {
+    const filteredChildren: SimpleViewingFilterAstNode[] = [];
+    for (const child of node.filters) {
+      const sanitized = filterOutDeniedFieldsInAst(child, deniedLower);
+      if (sanitized !== null) {
+        filteredChildren.push(sanitized);
+      }
+    }
+    return {
+      logic: node.logic,
+      filters: filteredChildren,
+    };
+  }
+  if ('field' in node && typeof node.field === 'string') {
+    if (deniedLower.has(node.field.trim().toLowerCase())) {
+      return null;
+    }
+  }
+  return node;
+}
+
+/**
+ * Strips FLS-denied read fields from a serialized {@link SimpleUserViewInfo} object
+ * (columns, sort settings, and filter AST nodes) before crossing a component boundary.
+ */
+export function StripDeniedFieldsFromUserViewInfo(
+  view: SimpleUserViewInfo,
+  deniedFields: ReadonlySet<string> | null | undefined,
+): SimpleUserViewInfo {
+  if (!deniedFields || deniedFields.size === 0) {
+    return view;
+  }
+
+  let nextFilterState = view.FilterState ?? null;
+  if (nextFilterState && 'logic' in nextFilterState && Array.isArray(nextFilterState.filters)) {
+    const sanitized = filterOutDeniedFieldsInAst(nextFilterState as SimpleCompositeFilterDescriptor, deniedFields);
+    nextFilterState = sanitized && 'logic' in sanitized ? sanitized : null;
+  }
+
+  let nextGridState = view.GridState ?? null;
+  if (nextGridState) {
+    const columnSettings = Array.isArray(nextGridState.columnSettings)
+      ? nextGridState.columnSettings.filter((c) => !deniedFields.has(c.Name.trim().toLowerCase()))
+      : undefined;
+    const sortSettings = Array.isArray(nextGridState.sortSettings)
+      ? nextGridState.sortSettings.filter((s) => !deniedFields.has(s.field.trim().toLowerCase()))
+      : undefined;
+    nextGridState = { columnSettings, sortSettings };
+  }
+
+  const nextSortState = Array.isArray(view.SortState)
+    ? view.SortState.filter((s) => !deniedFields.has(s.field.trim().toLowerCase()))
+    : view.SortState ?? null;
+
+  return {
+    ...view,
+    // Omit raw WhereClause/OrderByClause strings when FLS denies any column on the entity
+    // so restricted field literals inside raw SQL are never disclosed to the sandbox.
+    WhereClause: null,
+    FilterState: nextFilterState,
+    GridState: nextGridState,
+    SortState: nextSortState,
+  };
+}
+
+/**
+ * Converts an {@link MJUserViewEntityExtended} instance into a JSON-safe {@link SimpleUserViewInfo}
+ * snapshot suitable for both in-realm and MessagePort-bridged components.
+ */
+export function SerializeUserViewEntity(
+  view: ViewingUserViewSource | MJUserViewEntityExtended,
+  deniedFields?: ReadonlySet<string> | null,
+): SimpleUserViewInfo {
+  const parsedFilter = parseJsonRecord(view.FilterState) as SimpleCompositeFilterDescriptor | null;
+  const parsedGrid = parseJsonRecord(view.GridState) as {
+    columnSettings?: SimpleViewColumnInfo[];
+    sortSettings?: Array<{ field: string; dir: 'asc' | 'desc' }>;
+  } | null;
+  const parsedDisplay = parseJsonRecord(view.DisplayState) as {
+    defaultMode?: string;
+    enabledModes?: Record<string, boolean>;
+  } | null;
+
+  let parsedSort: Array<{ field: string; direction: 'asc' | 'desc' }> | null = null;
+  if (view.SortState && typeof view.SortState === 'string') {
+    try {
+      const rawSort: RuntimeValue = JSON.parse(view.SortState);
+      if (Array.isArray(rawSort)) {
+        const items: RuntimeValue[] = rawSort;
+        parsedSort = items
+          .filter((item): item is { field: string; direction?: string } =>
+            IsPlainObject(item) && typeof Reflect.get(item, 'field') === 'string'
+          )
+          .map((item) => ({
+            field: item.field,
+            direction: item.direction === 'desc' ? 'desc' : 'asc',
+          }));
+      }
+    } catch {
+      parsedSort = null;
+    }
+  }
+
+  const snapshot: SimpleUserViewInfo = {
+    ID: view.ID,
+    Name: view.Name,
+    Description: view.Description ?? null,
+    EntityID: view.EntityID,
+    Entity: view.Entity ?? '',
+    CategoryID: view.CategoryID ?? null,
+    IsShared: Boolean(view.IsShared),
+    IsDefault: Boolean(view.IsDefault),
+    UserID: view.UserID,
+    UserCanView: Boolean(view.UserCanView),
+    UserCanEdit: Boolean(view.UserCanEdit),
+    UserCanDelete: Boolean(view.UserCanDelete),
+    FilterState: parsedFilter,
+    WhereClause: view.WhereClause ?? null,
+    OrderByClause: view.OrderByClause ?? null,
+    GridState: parsedGrid,
+    DisplayState: parsedDisplay,
+    SortState: parsedSort,
+    AlternateBaseView: view.AlternateBaseView ?? null,
+  };
+
+  return StripDeniedFieldsFromUserViewInfo(snapshot, deniedFields);
+}
+
+function serializePivotProjection(projection: PivotTableProjection): SimplePivotTableProjection {
+  const rows: SimplePivotRow[] = projection.Rows.map((row) => ({
+    Key: row.Key,
+    RowLabels: [...row.RowLabels],
+    Cells: Object.fromEntries(row.Cells.entries()),
+    RowTotals: { ...row.RowTotals },
+  }));
+
+  return {
+    RowFields: [...projection.RowFields],
+    ColumnFields: [...projection.ColumnFields],
+    MetricLabels: [...projection.MetricLabels],
+    ColumnKeys: [...projection.ColumnKeys],
+    ColumnHeaders: projection.ColumnHeaders.map((h) => [...h]),
+    Rows: rows,
+    ColumnTotals: Object.fromEntries(projection.ColumnTotals.entries()),
+    GrandTotals: { ...projection.GrandTotals },
+    TotalInputRecords: projection.TotalInputRecords,
+    OmittedFlsFields: [...projection.OmittedFlsFields],
+  };
+}
+
+/**
+ * Builds the pure L0 viewing helpers backed directly by `@memberjunction/viewing-core`.
+ * Contains no host network calls or non-cloneable return values.
+ */
+export function BuildPureViewingUtilities(contextUser?: UserInfo | null): PureViewingUtilities {
+  return {
+    BuildFilterPills: (
+      filter: SimpleCompositeFilterDescriptor | CompositeFilterDescriptor | null | undefined,
+      options?: SimpleFilterPillOptions,
+    ): SimpleFilterPill[] => {
+      const coreOptions: FilterPillAdapterOptions = {
+        EntityInfo: options?.EntityInfo ?? null,
+        User: contextUser ?? null,
+        AllowedFields: toStringSet(options?.AllowedFields),
+        DeniedFields: toStringSet(options?.DeniedFields),
+        ResolveListName: options?.ResolveListName,
+      };
+      return FilterPillAdapter.ToPills(
+        filter as ExtendedCompositeFilterDescriptor | CompositeFilterDescriptor | null | undefined,
+        coreOptions,
+      );
+    },
+
+    RemoveFilterPill: (
+      filter: SimpleCompositeFilterDescriptor | CompositeFilterDescriptor | null | undefined,
+      path: readonly number[],
+    ): SimpleCompositeFilterDescriptor => {
+      return FilterPillAdapter.RemovePill(
+        filter as ExtendedCompositeFilterDescriptor | CompositeFilterDescriptor | null | undefined,
+        path,
+      ) as SimpleCompositeFilterDescriptor;
+    },
+
+    GroupForKanban: (
+      records: readonly SimpleViewingRecord[],
+      config: SimpleKanbanConfig,
+      entityInfo?: EntityInfo | null,
+    ): SimpleKanbanBoardProjection => {
+      return KanbanGroupingEngine.Group(records, config, entityInfo, contextUser ?? null);
+    },
+
+    ResolveKanbanFields: (entityInfo: EntityInfo | null | undefined): SimpleViewingEntityFieldSummary[] => {
+      return KanbanGroupingEngine.ResolveGroupableFields(entityInfo, contextUser ?? null).map((field) => ({
+        Name: field.Name,
+        DisplayName: field.DisplayNameOrName,
+        TSType: field.TSType,
+        Sequence: field.Sequence,
+      }));
+    },
+
+    AggregateForPivot: (
+      records: readonly SimpleViewingRecord[],
+      config: SimplePivotConfig,
+      entityInfo?: EntityInfo | null,
+    ): SimplePivotTableProjection => {
+      const projection = PivotAggregatorEngine.Build(records, config, entityInfo, contextUser ?? null);
+      return serializePivotProjection(projection);
+    },
+
+    GenerateCardTemplate: (entityInfo: EntityInfo | null | undefined): SimpleCardTemplate | null => {
+      return CardTemplateEngine.GenerateTemplate(entityInfo);
+    },
+
+    FormatFieldValue: (
+      value: SimpleViewingFieldValue,
+      field: EntityFieldInfo | SimpleViewingFieldDescriptor | null | undefined,
+      options?: { friendlyDates?: boolean },
+    ): string => {
+      if (!field) {
+        return value === null || value === undefined ? '' : String(value);
+      }
+      if (field instanceof EntityFieldInfo) {
+        const typeLower = (field.Type ?? '').trim().toLowerCase();
+        if (options?.friendlyDates && (typeLower === 'date' || typeLower === 'datetime' || typeLower === 'datetime2' || typeLower === 'datetimeoffset')) {
+          return FieldFormatterCore.FormatDefaultDate(value, field, true);
+        }
+        return FieldFormatterCore.FormatDisplayValue(value, field);
+      }
+      if (value === null || value === undefined) {
+        return '-';
+      }
+      const pseudoType = (field.Type ?? field.TSType ?? '').trim().toLowerCase();
+      if (pseudoType === 'date' || pseudoType === 'datetime' || pseudoType === 'datetime2' || pseudoType === 'datetimeoffset') {
+        return FieldFormatterCore.FormatDefaultDate(
+          value,
+          { Type: field.Type ?? 'datetime' } as Pick<EntityFieldInfo, 'Type'>,
+          options?.friendlyDates ?? false,
+        );
+      }
+      return String(value);
+    },
+  };
+}
+
+/**
+ * Combines a {@link ViewingHostTransport} (in-realm or sandbox MessagePort RPC)
+ * with `@memberjunction/viewing-core` pure helpers into a full {@link SimpleViewingUtilities}.
+ */
+export function CreateViewingUtilities(
+  transport: ViewingHostTransport,
+  contextUser?: UserInfo | null,
+): SimpleViewingUtilities {
+  const pure = BuildPureViewingUtilities(contextUser);
+  return {
+    ...pure,
+    GetView: (selector: SimpleViewSelector | string) => transport.GetView(selector),
+    ListViewsForEntity: (entityName: string) => transport.ListViewsForEntity(entityName),
+    ExecuteView: (params: SimpleExecuteViewParams) => transport.ExecuteView(params),
+  };
+}
+
+/**
+ * Structural subset of {@link MJUserViewEntityExtended} accepted by {@link SerializeUserViewEntity}.
+ */
+export interface ViewingUserViewSource {
+  readonly ID: string;
+  readonly Name: string;
+  readonly Description?: string | null;
+  readonly EntityID: string;
+  readonly Entity?: string | null;
+  readonly CategoryID?: string | null;
+  readonly IsShared: boolean;
+  readonly IsDefault: boolean;
+  readonly UserID: string;
+  readonly UserCanView: boolean;
+  readonly UserCanEdit: boolean;
+  readonly UserCanDelete: boolean;
+  readonly FilterState?: string | null;
+  readonly WhereClause?: string | null;
+  readonly OrderByClause?: string | null;
+  readonly GridState?: string | null;
+  readonly DisplayState?: string | null;
+  readonly SortState?: string | null;
+  readonly AlternateBaseView?: string | null;
+}
+
+/**
+ * Minimal metadata provider slice required by {@link CreateInRealmViewingTransport}.
+ * Full `@memberjunction/core` `IMetadataProvider` instances satisfy this interface directly.
+ */
+export interface ViewingMetadataSource {
+  readonly CurrentUser: UserInfo;
+  readonly Entities: EntityInfo[];
+  EntityByName: (entityName: string) => EntityInfo | undefined;
+}
+
+/**
+ * Minimal RunView runner slice required by {@link CreateInRealmViewingTransport}.
+ * Full `@memberjunction/core` `RunView` instances satisfy this interface directly.
+ */
+export interface ViewingRunViewSource {
+  RunView: <T = SimpleViewingRecord>(params: RunViewParams, contextUser?: UserInfo) => Promise<{
+    Success: boolean;
+    Results: T[];
+    UserViewRunID?: string;
+    RowCount: number;
+    TotalRowCount?: number;
+    ExecutionTime: number;
+    ErrorMessage: string;
+  }>;
+}
+
+function findMatchingUserView(
+  views: readonly MJUserViewEntityExtended[],
+  selector: SimpleViewSelector,
+  md: ViewingMetadataSource,
+): MJUserViewEntityExtended | null {
+  if (selector.viewId) {
+    const byId = views.find((v) => UUIDsEqual(v.ID, selector.viewId));
+    return byId ?? null;
+  }
+  if (!selector.viewName) {
+    return null;
+  }
+  const targetName = selector.viewName.trim().toLowerCase();
+  const targetEntity = selector.entityName ? md.EntityByName(selector.entityName) : undefined;
+
+  for (const view of views) {
+    if (view.Name.trim().toLowerCase() !== targetName) {
+      continue;
+    }
+    if (targetEntity && !UUIDsEqual(view.EntityID, targetEntity.ID)) {
+      continue;
+    }
+    if (selector.entityName && !targetEntity && view.Entity?.trim().toLowerCase() !== selector.entityName.trim().toLowerCase()) {
+      continue;
+    }
+    return view;
+  }
+  return null;
+}
+
+/**
+ * In-realm {@link ViewingHostTransport} backed by {@link UserViewEngine}, {@link ViewerQueryPlanner},
+ * host Entity `CanRead`, `UserCanView`, and `GetDeniedReadFields(user)` FLS projection.
+ */
+export function CreateInRealmViewingTransport(
+  md: ViewingMetadataSource,
+  rv: ViewingRunViewSource,
+): ViewingHostTransport {
+  const currentUser = md.CurrentUser;
+
+  const ensureEngineLoaded = async (): Promise<void> => {
+    await UserViewEngine.Instance.Config(false, currentUser);
+  };
+
+  const resolveAccessibleView = async (
+    rawSelector: SimpleViewSelector | string,
+  ): Promise<{ view: MJUserViewEntityExtended | null; entity: EntityInfo | null }> => {
+    await ensureEngineLoaded();
+    const selector = normalizeSelector(rawSelector);
+    const view = findMatchingUserView(UserViewEngine.Instance.AllViews, selector, md);
+    if (!view || !view.UserCanView) {
+      return { view: null, entity: null };
+    }
+    const entity = md.Entities.find((e) => UUIDsEqual(e.ID, view.EntityID)) ?? null;
+    if (entity && currentUser) {
+      const canRead = entity.GetUserPermisions(currentUser).CanRead;
+      if (!canRead) {
+        return { view: null, entity: null };
+      }
+    }
+    return { view, entity };
+  };
+
+  return {
+    GetView: async (rawSelector: SimpleViewSelector | string): Promise<SimpleUserViewInfo | null> => {
+      const { view, entity } = await resolveAccessibleView(rawSelector);
+      if (!view) {
+        return null;
+      }
+      const denied = entity && currentUser ? entity.GetDeniedReadFields(currentUser) : undefined;
+      return SerializeUserViewEntity(view, denied);
+    },
+
+    ListViewsForEntity: async (entityName: string): Promise<SimpleUserViewInfo[]> => {
+      await ensureEngineLoaded();
+      const entity = md.EntityByName(entityName);
+      if (!entity) {
+        return [];
+      }
+      if (currentUser && !entity.GetUserPermisions(currentUser).CanRead) {
+        return [];
+      }
+      const denied = currentUser ? entity.GetDeniedReadFields(currentUser) : undefined;
+      const accessible = UserViewEngine.Instance.GetAccessibleViewsForEntity(entity.ID);
+      return accessible.map((v) => SerializeUserViewEntity(v, denied));
+    },
+
+    ExecuteView: async (params: SimpleExecuteViewParams): Promise<SimpleExecuteViewResult> => {
+      const hasSelector = Boolean(params.viewId || params.viewName);
+      let viewEntity: MJUserViewEntityExtended | null = null;
+      let entityInfo: EntityInfo | null = null;
+
+      if (hasSelector) {
+        const resolved = await resolveAccessibleView({
+          viewId: params.viewId,
+          viewName: params.viewName,
+          entityName: params.entityName,
+        });
+        viewEntity = resolved.view;
+        entityInfo = resolved.entity;
+        if (!viewEntity) {
+          return {
+            View: null,
+            RunViewResult: {
+              Success: false,
+              Results: [],
+              RowCount: 0,
+              TotalRowCount: 0,
+              ExecutionTime: 0,
+              ErrorMessage: 'Requested User View was not found or is not accessible to the current user.',
+            },
+            TotalRowCount: 0,
+            EffectiveFilter: null,
+          };
+        }
+      }
+
+      if (!entityInfo && params.entityName) {
+        entityInfo = md.EntityByName(params.entityName) ?? null;
+      }
+      if (!entityInfo) {
+        return {
+          View: null,
+          RunViewResult: {
+            Success: false,
+            Results: [],
+            RowCount: 0,
+            TotalRowCount: 0,
+            ExecutionTime: 0,
+            ErrorMessage: `Entity "${params.entityName ?? ''}" was not found in metadata.`,
+          },
+          TotalRowCount: 0,
+          EffectiveFilter: null,
+        };
+      }
+
+      if (currentUser && !entityInfo.GetUserPermisions(currentUser).CanRead) {
+        return {
+          View: null,
+          RunViewResult: {
+            Success: false,
+            Results: [],
+            RowCount: 0,
+            TotalRowCount: 0,
+            ExecutionTime: 0,
+            ErrorMessage: `Current user does not have Read permission on entity "${entityInfo.Name}".`,
+          },
+          TotalRowCount: 0,
+          EffectiveFilter: null,
+        };
+      }
+
+      const denied = currentUser ? entityInfo.GetDeniedReadFields(currentUser) : new Set<string>();
+      const requestedFields = Array.isArray(params.fields)
+        ? params.fields.filter((f) => !denied.has(f.trim().toLowerCase()))
+        : undefined;
+
+      const plan = ViewerQueryPlanner.Plan({
+        EntityInfo: entityInfo,
+        User: currentUser ?? undefined,
+        ViewEntity: viewEntity,
+        AlternateBaseView: params.alternateBaseView ?? null,
+        HostColumnFields: requestedFields ?? null,
+        DraftFilter: params.draftFilter as ExtendedCompositeFilterDescriptor | CompositeFilterDescriptor | null | undefined,
+        ExtraFilter: params.extraFilter ?? null,
+        OrderBy: params.orderBy ?? null,
+        UserSearchString: params.userSearchString ?? null,
+        MaxRows: params.maxRows,
+        StartRow: params.startRow,
+        DeniedReadFields: denied,
+      });
+
+      const runParams: RunViewParams = {
+        ...plan.DataParams,
+        ResultType: 'simple',
+        CacheLocal: params.cacheLocal ?? plan.DataParams.CacheLocal,
+        IgnoreMaxRows: params.ignoreMaxRows ?? plan.DataParams.IgnoreMaxRows,
+      };
+
+      const rawResult = await rv.RunView<SimpleViewingRecord>(runParams, currentUser);
+      const projectedRows = currentUser && rawResult.Success && Array.isArray(rawResult.Results)
+        ? ProjectEntityValueRowsForUser(
+            md as IMetadataProvider,
+            entityInfo,
+            rawResult.Results,
+            currentUser,
+          ) ?? []
+        : rawResult.Results ?? [];
+      const sanitizedRows: SimpleViewingRecord[] = Array.isArray(projectedRows)
+        ? projectedRows.map((row) => OmitDeniedFieldKeys(row, denied))
+        : [];
+
+      const sanitizedResult = {
+        ...rawResult,
+        Results: sanitizedRows,
+      };
+
+      const serializedView = viewEntity ? SerializeUserViewEntity(viewEntity, denied) : null;
+      return {
+        View: serializedView,
+        RunViewResult: sanitizedResult,
+        TotalRowCount: sanitizedResult.TotalRowCount ?? sanitizedRows.length,
+        EffectiveFilter: serializedView?.FilterState ?? (params.draftFilter ?? null),
+      };
+    },
+  };
+}
