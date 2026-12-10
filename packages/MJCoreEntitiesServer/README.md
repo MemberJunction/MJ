@@ -145,6 +145,14 @@ the backing `MJ: Templates` + `MJ: Template Contents` records and stamps `Templa
 document — a duplicate-detection or search document — can be authored (and shipped as metadata with
 `@file:`) without hand-building its template.
 
+### MJUserViewEntityServer
+
+Extends `MJUserViewEntityExtended` for `MJ: User Views` with server-side Smart Filter prompt generation and per-user field-level security (FLS) schema filtering:
+
+- **Acting-User Resolution**: Resolves the acting user via `ContextCurrentUser ?? md.CurrentUser` across `BuildTemplateData` and `BuildRelatedViewsDescription`.
+- **FLS-Safe Root Schema**: Filters out fields returned by `entityInfo.GetDeniedReadFields(user)` when assembling `fieldsDescription` without mutating `EntityInfo.Fields`, and includes pinned `AlternateBaseView` context only when `IsUsable` is true.
+- **Related & List Entity Gating**: Suppresses foreign-key annotations (`fkey to ...`), related-entity view blocks, and `MJ: Lists` / `MJ: List Details` schema metadata whenever the acting user lacks `CanRead` on the target entity or has zero readable fields.
+
 ## Architecture
 
 ### Entity Registration

@@ -1521,6 +1521,25 @@ query {
 
 The resolver resolves the vector index for the entity document using a fallback chain: explicit `VectorIndexID` on the document, then matching by `VectorDatabaseID` + `EmbeddingModelID`.
 
+## Smart Filter Preview (`SmartFilterPreviewResolver`)
+
+`SmartFilterPreviewResolver` (exported alongside `SmartFilterPreviewResult` and `SMART_FILTER_PREVIEW_MAX_PROMPT_LENGTH` from `@memberjunction/server`) exposes the `PreviewSmartFilter` GraphQL query for generating ephemeral, field-level-security-safe SQL `WHERE` clause previews from natural language without persisting or mutating an `MJ: User Views` record:
+
+```graphql
+query PreviewSmartFilterQuery($entityName: String!, $prompt: String!, $alternateBaseView: String) {
+  PreviewSmartFilter(entityName: $entityName, prompt: $prompt, alternateBaseView: $alternateBaseView) {
+    Success
+    WhereClause
+    UserExplanation
+    ErrorMessage
+  }
+}
+```
+
+- **Authorization & Configuration Gates**: Marked with `@RefuseScopeLimitedPrincipals()`, requires an authenticated caller, enforces `configInfo.viewingSystem.enableSmartFilters === true`, validates `prompt` length against `SMART_FILTER_PREVIEW_MAX_PROMPT_LENGTH` (4,096 characters), verifies `view:run` (target entity) and `prompt:execute` API key scopes, checks `CanRead` permission on the target entity, and validates any `alternateBaseView` is registered and `IsUsable`.
+- **FLS-Filtered Prompt Assembly**: Instantiates an unsaved `MJ: User Views` entity with `ContextCurrentUser` set so `MJUserViewEntityServer` omits FLS-denied fields and unreadable related/FK/`MJ: Lists` metadata from the LLM prompt.
+- **Fail-Closed SQL Screening**: Rejects any generated `WhereClause` that fails `assertClientClauseUsesEntityBaseViews` (`LeaveUnparseableToProvider: false`), `ScanSQLForScreening` lexical checks (comments, unclassifiable tokens, DML/DDL keywords, semicolons, `xp_`), or `FieldSecuritySQLGate.FindViolation` AST field-level security screening.
+
 ## Contributing
 
 See the [MemberJunction Contributing Guide](../../CONTRIBUTING.md) for development setup and guidelines.
