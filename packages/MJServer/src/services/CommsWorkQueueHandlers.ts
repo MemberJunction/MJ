@@ -23,7 +23,7 @@ import {
 import {
     DefaultUserDelegatedOAuthTokenResolver,
     InspectDelegatedAccountScopes,
-    MapCommunicationProviderToAccountTypeCode,
+    ResolveRequiredScopesForOperation,
 } from '@memberjunction/core-actions';
 import { CredentialEngine } from '@memberjunction/credentials';
 import type { MJCredentialEntity } from '@memberjunction/core-entities';
@@ -123,13 +123,7 @@ function resolveEffectiveDelegatedSendScopes(
     providerName: string,
     callerScopes?: readonly string[],
 ): string[] {
-    const typeCode = MapCommunicationProviderToAccountTypeCode(providerName);
-    const providerSendScopes =
-        typeCode === 'microsoft365'
-            ? ['Mail.Send']
-            : typeCode === 'google'
-                ? ['https://www.googleapis.com/auth/gmail.send']
-                : [];
+    const providerSendScopes = ResolveRequiredScopesForOperation(providerName, 'MailSend');
     const seen = new Set<string>();
     const merged: string[] = [];
     for (const raw of [...providerSendScopes, ...(callerScopes ?? [])]) {

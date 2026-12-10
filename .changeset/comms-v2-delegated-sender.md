@@ -1,6 +1,7 @@
 ---
 "@memberjunction/communication-types": patch
 "@memberjunction/communication-engine": patch
+"@memberjunction/core-actions": patch
 "@memberjunction/entity-communications-server": patch
 "@memberjunction/server": patch
 ---
