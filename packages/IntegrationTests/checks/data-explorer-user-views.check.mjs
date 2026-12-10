@@ -1,9 +1,21 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import { DATA_EXPLORER_WORLD, countSeededDataExplorerWorldRecords } from '../world/data-explorer-user-views-world.mjs';
-import { EntityInfo, EntityUserPermissionInfo, FieldPermissionAccess, FieldSecuritySQLGate, UserInfo } from '../../MJCore/dist/index.js';
+import { CompositeKey, EntityInfo, EntityUserPermissionInfo, FieldPermissionAccess, FieldSecuritySQLGate, UserInfo } from '../../MJCore/dist/index.js';
 import { ScanSQLForScreening } from '../../MJGlobal/dist/index.js';
-import { CollectListFilterIds, FilterPillAdapter } from '../../UI/viewing-core/dist/index.js';
+import {
+    BuildEntityFieldEditEligibilityCache,
+    CanInlineEditField,
+    ChartSeriesEngine,
+    CollectListFilterIds,
+    FilterPillAdapter,
+    KanbanGroupingEngine,
+    PivotAggregatorEngine,
+    ViewerQueryPlanner,
+} from '../../UI/viewing-core/dist/index.js';
 
 const require = createRequire(import.meta.url);
 
@@ -94,13 +106,17 @@ export async function runDataExplorerUserViewsCheck(dbOverride = null) {
 
     const cleanup = async () => {
         const viewIds = DATA_EXPLORER_WORLD.userViews.map((v) => sqlLit(v.ID)).join(',');
+        const categoryIds = DATA_EXPLORER_WORLD.userViewCategories.map((c) => sqlLit(c.ID)).join(',');
+        const permIds = DATA_EXPLORER_WORLD.resourcePermissions.map((rp) => sqlLit(rp.ID)).join(',');
         const settingIds = DATA_EXPLORER_WORLD.userSettings.map((s) => sqlLit(s.ID)).join(',');
         const userIds = DATA_EXPLORER_WORLD.users.map((u) => sqlLit(u.ID)).join(',');
         const roleIds = DATA_EXPLORER_WORLD.roles.map((r) => sqlLit(r.ID)).join(',');
         const compIds = DATA_EXPLORER_WORLD.companies.map((c) => sqlLit(c.ID)).join(',');
 
         const stmts = [
+            `DELETE FROM ${tbl(p, 'ResourcePermission')} WHERE ${col(p, 'ID')} IN (${permIds})`,
             `DELETE FROM ${tbl(p, 'UserView')} WHERE ${col(p, 'ID')} IN (${viewIds})`,
+            `DELETE FROM ${tbl(p, 'UserViewCategory')} WHERE ${col(p, 'ID')} IN (${categoryIds})`,
             `DELETE FROM ${tbl(p, 'UserSetting')} WHERE ${col(p, 'ID')} IN (${settingIds})`,
             `DELETE FROM ${tbl(p, 'EntityPermission')} WHERE ${col(p, 'RoleID')} IN (${roleIds})`,
             `DELETE FROM ${tbl(p, 'UserRole')} WHERE ${col(p, 'UserID')} IN (${userIds})`,
@@ -176,11 +192,33 @@ export async function runDataExplorerUserViewsCheck(dbOverride = null) {
             );
         }
 
+        const resourceTypeRows = await db.query(
+            `SELECT ${col(p, 'ID')} AS "ID", ${col(p, 'Name')} AS "Name" ` +
+                `FROM ${tbl(p, 'ResourceType')} WHERE ${col(p, 'Name')} = 'User Views'`
+        );
+        const userViewsResourceTypeId = resourceTypeRows[0]?.ID ?? null;
+
+        for (const cat of DATA_EXPLORER_WORLD.userViewCategories) {
+            await db.query(
+                `INSERT INTO ${tbl(p, 'UserViewCategory')} (${col(p, 'ID')}, ${col(p, 'Name')}, ${col(p, 'Description')}, ${col(p, 'EntityID')}, ${col(p, 'UserID')}) ` +
+                    `VALUES (${sqlLit(cat.ID)}, ${sqlLit(cat.Name)}, ${sqlLit(cat.Description)}, ${sqlLit(companiesEntityId)}, ${sqlLit(cat.UserID)})`
+            );
+        }
+
         for (const v of DATA_EXPLORER_WORLD.userViews) {
             await db.query(
-                `INSERT INTO ${tbl(p, 'UserView')} (${col(p, 'ID')}, ${col(p, 'UserID')}, ${col(p, 'EntityID')}, ${col(p, 'Name')}, ${col(p, 'Description')}, ${col(p, 'IsShared')}, ${col(p, 'IsDefault')}, ${col(p, 'GridState')}, ${col(p, 'FilterState')}) ` +
-                    `VALUES (${sqlLit(v.ID)}, ${sqlLit(v.UserID)}, ${sqlLit(companiesEntityId)}, ${sqlLit(v.Name)}, ${sqlLit(v.Description)}, ${boolLit(p, v.IsShared)}, ${boolLit(p, v.IsDefault)}, ${sqlLit(v.GridState)}, ${sqlLit(v.FilterState)})`
+                `INSERT INTO ${tbl(p, 'UserView')} (${col(p, 'ID')}, ${col(p, 'UserID')}, ${col(p, 'EntityID')}, ${col(p, 'CategoryID')}, ${col(p, 'Name')}, ${col(p, 'Description')}, ${col(p, 'IsShared')}, ${col(p, 'IsDefault')}, ${col(p, 'GridState')}, ${col(p, 'FilterState')}) ` +
+                    `VALUES (${sqlLit(v.ID)}, ${sqlLit(v.UserID)}, ${sqlLit(companiesEntityId)}, ${sqlLit(v.CategoryID ?? null)}, ${sqlLit(v.Name)}, ${sqlLit(v.Description)}, ${boolLit(p, v.IsShared)}, ${boolLit(p, v.IsDefault)}, ${sqlLit(v.GridState)}, ${sqlLit(v.FilterState)})`
             );
+        }
+
+        if (userViewsResourceTypeId) {
+            for (const rp of DATA_EXPLORER_WORLD.resourcePermissions) {
+                await db.query(
+                    `INSERT INTO ${tbl(p, 'ResourcePermission')} (${col(p, 'ID')}, ${col(p, 'ResourceTypeID')}, ${col(p, 'ResourceRecordID')}, ${col(p, 'Type')}, ${col(p, 'RoleID')}, ${col(p, 'UserID')}, ${col(p, 'PermissionLevel')}, ${col(p, 'Status')}) ` +
+                        `VALUES (${sqlLit(rp.ID)}, ${sqlLit(userViewsResourceTypeId)}, ${sqlLit(rp.ResourceRecordID)}, ${sqlLit(rp.Type)}, ${sqlLit(rp.RoleID ?? null)}, ${sqlLit(rp.UserID ?? null)}, ${sqlLit(rp.PermissionLevel)}, ${sqlLit(rp.Status)})`
+                );
+            }
         }
         recordAssertion(`world-seeded-${countSeededDataExplorerWorldRecords()}-records`);
 
@@ -369,6 +407,126 @@ export async function runDataExplorerUserViewsCheck(dbOverride = null) {
         assert.equal(pills.length, 2);
         assert.ok(pills.some((pill) => pill.Kind === 'list' && pill.Label.includes('Tier-1 Priority Accounts')));
         recordAssertion('filter-pill-list-resolution-verified');
+
+        // 9. Functional Check: Pluggable ViewTypes metadata manifest (Kanban, Chart, Pivot + untouched Cluster)
+        const checkDir = path.dirname(fileURLToPath(import.meta.url));
+        const viewTypesJsonPath = path.resolve(checkDir, '../../../metadata/view-types/.view-types.json');
+        const viewTypeSeeds = JSON.parse(fs.readFileSync(viewTypesJsonPath, 'utf8'));
+        const driverClasses = new Set(viewTypeSeeds.map((entry) => entry.fields?.DriverClass));
+        assert.ok(driverClasses.has('KanbanViewType'), 'KanbanViewType seed must exist');
+        assert.ok(driverClasses.has('ChartViewType'), 'ChartViewType seed must exist');
+        assert.ok(driverClasses.has('PivotViewType'), 'PivotViewType seed must exist');
+        assert.ok(driverClasses.has('ClusterViewType'), 'ClusterViewType seed must remain intact');
+        recordAssertion('pluggable-view-types-metadata-verified');
+
+        // 10. Functional + FLS Check: Kanban/Chart/Pivot L0 projections & FLS drag mutation gate
+        const editorEligibility = BuildEntityFieldEditEligibilityCache(companiesEntity, editorUser);
+        const analystEligibility = BuildEntityFieldEditEligibilityCache(companiesEntity, analystUser);
+        assert.equal(CanInlineEditField(editorEligibility, 'Description').editable, true);
+        assert.equal(CanInlineEditField(analystEligibility, 'Description').editable, false);
+
+        const kanbanBlocked = KanbanGroupingEngine.Group(
+            DATA_EXPLORER_WORLD.companies,
+            { GroupByField: 'Description' },
+            companiesEntity,
+            analystUser
+        );
+        assert.equal(kanbanBlocked.RestrictedByFls, true, 'Analyst read-denied Kanban group field must report FLS restriction');
+
+        const chartProj = ChartSeriesEngine.Build(
+            DATA_EXPLORER_WORLD.companies,
+            { ChartType: 'bar', CategoryField: 'Name', Op: 'count' },
+            companiesEntity,
+            editorUser
+        );
+        assert.equal(chartProj.RestrictedByFls, false);
+        assert.equal(chartProj.TotalRecords, 5);
+
+        const pivotProj = PivotAggregatorEngine.Build(
+            DATA_EXPLORER_WORLD.companies,
+            { RowFields: ['Name'], ColumnFields: [], Values: [{ Field: '*', Op: 'count', Label: 'Count' }] },
+            companiesEntity,
+            analystUser
+        );
+        assert.equal(pivotProj.GrandTotals['Count'], 5);
+        recordAssertion('pluggable-projections-and-kanban-fls-verified');
+
+        // 11. Functional Check: ResourcePermissions <-> IsShared RLS alignment & UserViewCategories
+        const catRows = await db.query(
+            `SELECT ${col(p, 'ID')} AS "ID", ${col(p, 'Name')} AS "Name" ` +
+                `FROM ${tbl(p, 'UserViewCategory')} WHERE ${col(p, 'EntityID')} = ${sqlLit(companiesEntityId)}`
+        );
+        assert.equal(catRows.length, 2, 'Both seeded User View Categories must persist');
+        if (userViewsResourceTypeId) {
+            const approvedViewGrants = await db.query(
+                `SELECT ${col(p, 'ResourceRecordID')} AS "ResourceRecordID" ` +
+                    `FROM ${tbl(p, 'ResourcePermission')} ` +
+                    `WHERE ${col(p, 'ResourceTypeID')} = ${sqlLit(userViewsResourceTypeId)} AND ${col(p, 'Status')} = 'Approved'`
+            );
+            for (const grant of approvedViewGrants) {
+                const matchingView = visibleToAnalyst.find(
+                    (v) => String(v.ID).toLowerCase() === String(grant.ResourceRecordID).toLowerCase()
+                );
+                assert.ok(matchingView && Boolean(matchingView.IsShared), 'Views with Approved grants must have IsShared = true');
+            }
+        }
+        recordAssertion('view-categories-and-sharing-rls-sync-verified');
+
+        // 12. Performance & Correctness Check: ViewerQueryPlanner columnar WireFormat, FLS Fields narrowing,
+        // strictly guarded AfterKey (single-PK PK-only sort) vs StartRow fallback, and SkipTotalRowCount memoization
+        const page1Plan = ViewerQueryPlanner.Plan({
+            EntityInfo: companiesEntity,
+            User: analystUser,
+            OrderBy: 'ID ASC',
+            MaxRows: 2,
+            StartRow: 0,
+        });
+        assert.equal(page1Plan.WireFormat, 'columnar');
+        assert.equal(page1Plan.OmittedFields.includes('Description'), true, 'FLS-denied Description must be omitted from Fields');
+        assert.equal(page1Plan.OmittedFields.includes('SecretToken'), true, 'Encrypted SecretToken must be omitted from Fields');
+        assert.notEqual(page1Plan.CountParams, null, 'Initial page must fetch count_only');
+
+        const page2KeysetPlan = ViewerQueryPlanner.Plan({
+            EntityInfo: companiesEntity,
+            User: analystUser,
+            OrderBy: 'ID ASC',
+            MaxRows: 2,
+            StartRow: 0,
+            AfterKey: CompositeKey.FromObject({ ID: DATA_EXPLORER_WORLD.companies[1].ID }),
+            PreviousCountFingerprint: page1Plan.CountFingerprint,
+            PreviousTotalRowCount: 5,
+        });
+        assert.equal(page2KeysetPlan.PaginationMode, 'keyset');
+        assert.equal(page2KeysetPlan.CountParams, null, 'Matching fingerprint page turn must skip redundant count_only');
+        assert.equal(page2KeysetPlan.DataParams.SkipTotalRowCount, true);
+
+        const compositeEntity = new EntityInfo({
+            ID: 'e-composite',
+            Name: 'UserRoles',
+            Fields: [
+                { ID: 'c1', Name: 'UserID', IsPrimaryKey: true, Type: 'uniqueidentifier' },
+                { ID: 'c2', Name: 'RoleID', IsPrimaryKey: true, Type: 'uniqueidentifier' },
+            ],
+        });
+        const nonPkSortFallback = ViewerQueryPlanner.Plan({
+            EntityInfo: companiesEntity,
+            User: analystUser,
+            OrderBy: 'Name ASC',
+            MaxRows: 2,
+            StartRow: 2,
+            AfterKey: CompositeKey.FromObject({ ID: DATA_EXPLORER_WORLD.companies[1].ID }),
+        });
+        const compositeFallback = ViewerQueryPlanner.Plan({
+            EntityInfo: compositeEntity,
+            AfterKey: CompositeKey.FromObject({ UserID: 'u1', RoleID: 'r1' }),
+            MaxRows: 2,
+            StartRow: 2,
+        });
+        assert.equal(nonPkSortFallback.PaginationMode, 'offset');
+        assert.equal(nonPkSortFallback.DataParams.AfterKey, undefined);
+        assert.equal(compositeFallback.PaginationMode, 'offset');
+        assert.equal(compositeFallback.DataParams.AfterKey, undefined);
+        recordAssertion('wire-columnar-afterkey-skip-count-verified');
 
         return {
             check: 'data-explorer-user-views',
