@@ -1,8 +1,9 @@
-import { BaseEntity, EntityPermissionType, EntitySaveOptions, IMetadataProvider, RunView, UserInfo, ValidationResult } from '@memberjunction/core';
-import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { BaseEntity, EntityDeleteOptions, EntityPermissionType, EntitySaveOptions, IMetadataProvider, RunView, UserInfo, ValidationResult } from '@memberjunction/core';
+import { IsValidUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 
 import { MJArtifactPermissionEntity } from '../../generated/entity_subclasses';
 import {
+    AssertCallerMayDeleteShare,
     AssertCallerMaySaveShare,
     buildActionsSummary,
     checkShareManagePermission,
@@ -39,6 +40,11 @@ export class MJArtifactPermissionEntityExtended extends MJArtifactPermissionEnti
             // Use the stored grantor: the current value is whatever the caller just set.
             const storedGrantorId = GetStoredShareFieldString(this, 'SharedByUserID');
             if (user && checkShareManagePermission(user, storedGrantorId)) return true;
+            if (type === EntityPermissionType.Delete && user) {
+                // A grantee may delete (leave) their own share, keyed on the stored UserID.
+                const storedTargetUserId = GetStoredShareFieldString(this, 'UserID');
+                if (storedTargetUserId && IsValidUUID(storedTargetUserId) && UUIDsEqual(storedTargetUserId, user.ID)) return true;
+            }
         }
         return super.CheckPermissions(type, throwError);
     }
@@ -80,6 +86,23 @@ export class MJArtifactPermissionEntityExtended extends MJArtifactPermissionEnti
         });
     }
 
+    override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
+        const allowed = await AssertCallerMayDeleteShare(this, (user) => this.shareDeleteDenialReason(user));
+        if (!allowed) return false;
+        return super.Delete(options);
+    }
+
+    /** Grantees may remove their own share; otherwise the caller needs Share rights on the artifact. */
+    private async shareDeleteDenialReason(user: UserInfo): Promise<string | null> {
+        const artifactId = GetStoredShareFieldString(this, 'ArtifactID') ?? this.ArtifactID;
+        const targetUserId = GetStoredShareFieldString(this, 'UserID') ?? this.UserID;
+        if (!artifactId || !IsValidUUID(artifactId)) return 'ArtifactID must be a valid UUID.';
+        if (targetUserId && IsValidUUID(targetUserId) && UUIDsEqual(targetUserId, user.ID)) return null;
+        const rights = await this.callerArtifactRights(user, artifactId);
+        if (rights?.CanShare) return null;
+        return 'Only the artifact owner or someone with Share permission on this artifact can revoke this share.';
+    }
+
     /**
      * Authorization for creating or updating an ArtifactPermission row. Returns the
      * denial reason, or null to allow. The caller must be the artifact owner or hold
@@ -89,7 +112,7 @@ export class MJArtifactPermissionEntityExtended extends MJArtifactPermissionEnti
         const shapeError = CheckShareRowShape(this, user, isNewShare, 'ArtifactID', this.ArtifactID);
         if (shapeError) return shapeError;
 
-        const rights = await this.callerArtifactRights(user);
+        const rights = await this.callerArtifactRights(user, this.ArtifactID);
         if (!rights?.CanShare) {
             return isNewShare
                 ? 'Only the artifact owner or someone with Share permission on this artifact can create a new share.'
@@ -105,7 +128,7 @@ export class MJArtifactPermissionEntityExtended extends MJArtifactPermissionEnti
      * The caller's own rights on this artifact: full rights for the owner, else the
      * flags of their direct grant row, else null. IDs are UUID-checked by the caller.
      */
-    private async callerArtifactRights(user: UserInfo): Promise<ShareRights | null> {
+    private async callerArtifactRights(user: UserInfo, artifactId: string): Promise<ShareRights | null> {
         // Must use this entity's provider and pass the caller as contextUser — the
         // server's global provider has no CurrentUser, so an unscoped RunView fails there.
         const rv = RunView.FromMetadataProvider(this.ProviderToUse as unknown as IMetadataProvider);
@@ -113,14 +136,14 @@ export class MJArtifactPermissionEntityExtended extends MJArtifactPermissionEnti
         const [ownerResult, grantResult] = await rv.RunViews([
             {
                 EntityName: 'MJ: Artifacts',
-                ExtraFilter: `ID='${this.ArtifactID}'`,
+                ExtraFilter: `ID='${artifactId}'`,
                 Fields: ['ID', 'UserID'],
                 MaxRows: 1,
                 ResultType: 'simple',
             },
             {
                 EntityName: 'MJ: Artifact Permissions',
-                ExtraFilter: `ArtifactID='${this.ArtifactID}' AND UserID='${user.ID}'`,
+                ExtraFilter: `ArtifactID='${artifactId}' AND UserID='${user.ID}'`,
                 Fields: ['ID', 'CanRead', 'CanEdit', 'CanDelete', 'CanShare'],
                 MaxRows: 1,
                 ResultType: 'simple',

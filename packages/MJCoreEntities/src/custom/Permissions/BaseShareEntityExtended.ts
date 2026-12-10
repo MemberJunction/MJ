@@ -312,22 +312,27 @@ function shareFieldText(entity: BaseEntity, fieldName: string): string {
 }
 
 /**
- * Records the share field values that Save() just authorized. Call only after the
+ * Records the share field values that Save() just authorized, when the save is
+ * enlisted in a transaction group (the only place values can change afterwards).
+ * A save outside a group clears any earlier record. Call only after the
  * authorization gate passed.
  */
 export function RecordAuthorizedShareValues(entity: BaseEntity, fieldNames: string[]): void {
+    if (!entity.TransactionGroup) {
+        authorizedShareValues.delete(entity);
+        return;
+    }
     const snapshot = new Map<string, string>();
     for (const name of fieldNames) snapshot.set(name, shareFieldText(entity, name));
     authorizedShareValues.set(entity, snapshot);
 }
 
 /**
- * For share entities that opt into `EnforceSyncValidateOnTransactionVariable`: inside a
- * transaction group, refuses the save if any authorized field changed after Save()
- * authorized it. Adds the error to `result`.
+ * For share entities that opt into `EnforceSyncValidateOnTransactionVariable`: after a
+ * save enlisted in a transaction group, refuses any change to a field Save() authorized,
+ * even if the entity was detached from the group afterwards. Adds the error to `result`.
  */
 export function CheckAuthorizedShareValues(entity: BaseEntity, result: ValidationResult): void {
-    if (!entity.TransactionGroup) return;
     const snapshot = authorizedShareValues.get(entity);
     if (!snapshot) return;
     for (const [name, authorized] of snapshot) {

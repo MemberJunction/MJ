@@ -259,6 +259,13 @@ describe('MJDashboardPermissionEntityExtended — share authorization', () => {
         expect(result.Errors.map((e) => e.Source).sort()).toEqual(['CanShare', 'UserID']);
 
         setGroup(s, null);
+        expect(s.Validate().Success).toBe(false);
+    });
+
+    it('a save outside a transaction group records nothing to re-check', async () => {
+        const s = makeShare(UUID_OWNER);
+        await expect(s.Save()).resolves.toBe(true);
+        s.CanEdit = true;
         expect(s.Validate().Success).toBe(true);
     });
 

@@ -1,8 +1,9 @@
-import { BaseEntity, EntityPermissionType, EntitySaveOptions, IMetadataProvider, RunView, UserInfo, ValidationResult } from '@memberjunction/core';
-import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { BaseEntity, EntityDeleteOptions, EntityPermissionType, EntitySaveOptions, IMetadataProvider, RunView, UserInfo, ValidationResult } from '@memberjunction/core';
+import { IsValidUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 
 import { MJCollectionPermissionEntity } from '../../generated/entity_subclasses';
 import {
+    AssertCallerMayDeleteShare,
     AssertCallerMaySaveShare,
     buildActionsSummary,
     checkShareManagePermission,
@@ -44,6 +45,11 @@ export class MJCollectionPermissionEntityExtended extends MJCollectionPermission
             // Use the stored grantor: the current value is whatever the caller just set.
             const storedGrantorId = GetStoredShareFieldString(this, 'SharedByUserID');
             if (user && checkShareManagePermission(user, storedGrantorId)) return true;
+            if (type === EntityPermissionType.Delete && user) {
+                // A grantee may delete (leave) their own share, keyed on the stored UserID.
+                const storedTargetUserId = GetStoredShareFieldString(this, 'UserID');
+                if (storedTargetUserId && IsValidUUID(storedTargetUserId) && UUIDsEqual(storedTargetUserId, user.ID)) return true;
+            }
         }
         return super.CheckPermissions(type, throwError);
     }
@@ -81,6 +87,23 @@ export class MJCollectionPermissionEntityExtended extends MJCollectionPermission
         });
     }
 
+    override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
+        const allowed = await AssertCallerMayDeleteShare(this, (user) => this.shareDeleteDenialReason(user));
+        if (!allowed) return false;
+        return super.Delete(options);
+    }
+
+    /** Grantees may remove their own share; otherwise the caller needs Share rights on the collection. */
+    private async shareDeleteDenialReason(user: UserInfo): Promise<string | null> {
+        const collectionId = GetStoredShareFieldString(this, 'CollectionID') ?? this.CollectionID;
+        const targetUserId = GetStoredShareFieldString(this, 'UserID') ?? this.UserID;
+        if (!collectionId || !IsValidUUID(collectionId)) return 'CollectionID must be a valid UUID.';
+        if (targetUserId && IsValidUUID(targetUserId) && UUIDsEqual(targetUserId, user.ID)) return null;
+        const rights = await this.callerCollectionRights(user, collectionId);
+        if (rights?.CanShare) return null;
+        return 'Only the collection owner or someone with Share permission on this collection can revoke this share.';
+    }
+
     /**
      * Authorization for creating or updating a CollectionPermission row. Returns the
      * denial reason, or null to allow. The caller must be the collection owner or hold
@@ -90,7 +113,7 @@ export class MJCollectionPermissionEntityExtended extends MJCollectionPermission
         const shapeError = CheckShareRowShape(this, user, isNewShare, 'CollectionID', this.CollectionID);
         if (shapeError) return shapeError;
 
-        const rights = await this.callerCollectionRights(user);
+        const rights = await this.callerCollectionRights(user, this.CollectionID);
         if (!rights?.CanShare) {
             return isNewShare
                 ? 'Only the collection owner or someone with Share permission on this collection can create a new share.'
@@ -106,21 +129,21 @@ export class MJCollectionPermissionEntityExtended extends MJCollectionPermission
      * The caller's own rights on this collection: full rights for the owner, else the
      * flags of their direct grant row, else null. IDs are UUID-checked by the caller.
      */
-    private async callerCollectionRights(user: UserInfo): Promise<ShareRights | null> {
+    private async callerCollectionRights(user: UserInfo, collectionId: string): Promise<ShareRights | null> {
         // Must use this entity's provider and pass the caller as contextUser — the
         // server's global provider has no CurrentUser, so an unscoped RunView fails there.
         const rv = RunView.FromMetadataProvider(this.ProviderToUse as unknown as IMetadataProvider);
         const [ownerResult, grantResult] = await rv.RunViews([
             {
                 EntityName: 'MJ: Collections',
-                ExtraFilter: `ID='${this.CollectionID}'`,
+                ExtraFilter: `ID='${collectionId}'`,
                 Fields: ['ID', 'OwnerID'],
                 MaxRows: 1,
                 ResultType: 'simple',
             },
             {
                 EntityName: 'MJ: Collection Permissions',
-                ExtraFilter: `CollectionID='${this.CollectionID}' AND UserID='${user.ID}'`,
+                ExtraFilter: `CollectionID='${collectionId}' AND UserID='${user.ID}'`,
                 Fields: ['ID', 'CanRead', 'CanEdit', 'CanDelete', 'CanShare'],
                 MaxRows: 1,
                 ResultType: 'simple',

@@ -24,6 +24,7 @@ const UUID_OTHER_ART = '30000000-0000-4000-8000-000000000002';
 
 const mocks = vi.hoisted(() => ({
     superSave: vi.fn(),
+    superDelete: vi.fn(),
     runViews: vi.fn(),
     runView: vi.fn(),
     fromProvider: vi.fn(),
@@ -116,6 +117,9 @@ vi.mock('../generated/entity_subclasses', () => {
         async Save(options?: unknown): Promise<boolean> {
             return mocks.superSave(options) as Promise<boolean>;
         }
+        async Delete(options?: unknown): Promise<boolean> {
+            return mocks.superDelete(options) as Promise<boolean>;
+        }
     }
     return {
         MJCollectionPermissionEntity: class extends MockPermissionEntityBase {},
@@ -145,6 +149,7 @@ interface MutableShareEntity {
     CanShare: boolean;
     OldValues: Record<string, unknown>;
     CheckPermissions(type: string, throwError: boolean): boolean;
+    Delete(): Promise<boolean>;
     Save(options?: unknown): Promise<boolean>;
     readonly LatestResult: { Success: boolean; Message: string; CompleteMessage: string } | null;
     readonly ResultHistory: unknown[];
@@ -423,6 +428,35 @@ describe('share permission entities — update and grant checks', () => {
         blank.SharedByUserID = null;
         await expect(blank.Save()).resolves.toBe(true);
         expect(blank.SharedByUserID).toBe(UUID_CALLER);
+    });
+
+    it('lets a grantee leave, lets a Share holder revoke, and blocks anyone else', async () => {
+        mocks.superDelete.mockResolvedValue(true);
+        for (const [make, field, id] of [
+            [makeArtifactShare, 'ArtifactID', UUID_ART],
+            [makeCollectionShare, 'CollectionID', UUID_COLL],
+        ] as const) {
+            mocks.superDelete.mockClear();
+            mocks.runViews.mockReset();
+
+            const leave = storedRow(make(UUID_GRANTEE), field, id);
+            expect(leave.CheckPermissions('Delete', false)).toBe(true);
+            expect(leave.CheckPermissions('Update', false)).toBe(false);
+            await expect(leave.Delete()).resolves.toBe(true);
+            expect(mocks.runViews).not.toHaveBeenCalled();
+
+            mocks.runViews.mockResolvedValue([ownerRow(UUID_OTHER), grantRows([{ ID: 'G1', CanRead: true, CanShare: true }])]);
+            await expect(storedRow(make(UUID_CALLER), field, id).Delete()).resolves.toBe(true);
+
+            mocks.superDelete.mockClear();
+            mocks.runViews.mockResolvedValue([ownerRow(UUID_OTHER), grantRows([{ ID: 'G1', CanRead: true }])]);
+            const outsider = storedRow(make(UUID_CALLER), field, id);
+            outsider.UserID = UUID_CALLER; // an edited target does not count; the stored one does
+            expect(outsider.CheckPermissions('Delete', false)).toBe(false);
+            await expect(outsider.Delete()).resolves.toBe(false);
+            expect(outsider.LatestResult?.CompleteMessage).toContain('can revoke this share');
+            expect(mocks.superDelete).not.toHaveBeenCalled();
+        }
     });
 
     it('rejects non-UUID IDs before building any lookup filter', async () => {
