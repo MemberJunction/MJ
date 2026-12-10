@@ -146,6 +146,7 @@ export class WriteBackProcessor implements IRecordProcessor {
             ProcessRunID: context.ProcessRunID ?? this.run?.ProcessRunID,
             PromptID: result.PromptID ?? this.run?.PromptID,
             AIPromptRunID: result.AIPromptRunID ?? this.run?.AIPromptRunID,
+            AIAgentRunID: result.AIAgentRunID ?? this.run?.AIAgentRunID,
             PromptVersionHash: result.PromptVersionHash ?? this.run?.PromptVersionHash,
             FeatureValueCacheID: result.FeatureValueCacheID ?? this.run?.FeatureValueCacheID,
             ExecutedAt: this.run?.ExecutedAt ?? new Date().toISOString(),

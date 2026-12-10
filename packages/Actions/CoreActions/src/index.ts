@@ -159,6 +159,10 @@ export * from './custom/ai/trigger-agent-wake.action';
 export * from './custom/ai/prepare-outbound-call-brief.action';
 export * from './custom/ai/user-scoped-communication.action';
 export * from './custom/ai/user-delegated-oauth-resolver';
+export {
+    ResolveRequiredScopesForOperation,
+    type CommunicationScopeCategory,
+} from './custom/ai/communication-structured-error.helper';
 export * from './custom/ai/communication-oauth-service';
 export * from './custom/ai/chief-of-staff-core-reads.action';
 export * from './custom/ai/chief-of-staff-rhythms-suggestions.action';

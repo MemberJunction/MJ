@@ -1,6 +1,6 @@
 {
   "name": "@memberjunction/viewing-core",
-  "version": "6.3.0-edge.3",
+  "version": "6.3.0-edge.4",
   "description": "Framework-agnostic L0 runtime for MemberJunction entity viewing: view type registry, filter pill AST adapter, query planner, inline/bulk edit session, workspace draft state, field formatting, column layout, and Kanban/Pivot/Chart/Calendar projections.",
   "type": "module",
   "mjUILayer": "runtime",
@@ -42,9 +42,9 @@
     "url": "https://github.com/MemberJunction/MJ"
   },
   "dependencies": {
-    "@memberjunction/core": "6.3.0-edge.3",
-    "@memberjunction/core-entities": "6.3.0-edge.3",
-    "@memberjunction/global": "6.3.0-edge.3"
+    "@memberjunction/core": "6.3.0-edge.4",
+    "@memberjunction/core-entities": "6.3.0-edge.4",
+    "@memberjunction/global": "6.3.0-edge.4"
   },
   "devDependencies": {
     "rimraf": "^5.0.10",
