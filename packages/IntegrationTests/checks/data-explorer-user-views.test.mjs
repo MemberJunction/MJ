@@ -156,7 +156,7 @@ describe('Data Explorer & User Views World Integration Check', () => {
         const db = createInMemoryWorldDb('sqlserver');
         const result = await runDataExplorerUserViewsCheck(db);
         assert.equal(result.passed, true);
-        assert.equal(result.assertionsPassed, 7);
+        assert.equal(result.assertionsPassed, 9);
         assert.equal(db.isClosed, true);
     });
 
@@ -164,7 +164,7 @@ describe('Data Explorer & User Views World Integration Check', () => {
         const db = createInMemoryWorldDb('postgresql');
         const result = await runDataExplorerUserViewsCheck(db);
         assert.equal(result.passed, true);
-        assert.equal(result.assertionsPassed, 7);
+        assert.equal(result.assertionsPassed, 9);
         assert.equal(db.isClosed, true);
     });
 });

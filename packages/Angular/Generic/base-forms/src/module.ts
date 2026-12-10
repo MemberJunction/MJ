@@ -44,6 +44,12 @@ import { MjCommentCardDriverHostComponent } from './lib/comments/comment-card-dr
 import { FieldSuggestionCardComponent } from './lib/comments/field-suggestion-card.component';
 import { MjFoldedSubtypeSectionComponent } from './lib/subtype-ui-driver/folded-subtype-section.component';
 import { MjFieldOverrideBadgeComponent } from './lib/metadata-overrides/field-override-badge.component';
+import {
+  RichRecordInspectorDrawerComponent,
+  LoadRichRecordInspectorDrawer,
+} from './lib/record-inspector-drawer/rich-record-inspector-drawer.component';
+
+LoadRichRecordInspectorDrawer();
 
 /**
  * BaseFormsModule - Form components and base classes for rendering and editing MemberJunction entity records.
@@ -95,7 +101,8 @@ import { MjFieldOverrideBadgeComponent } from './lib/metadata-overrides/field-ov
     MjCommentCardDriverHostComponent,
     FieldSuggestionCardComponent,
     MjFoldedSubtypeSectionComponent,
-    MjFieldOverrideBadgeComponent
+    MjFieldOverrideBadgeComponent,
+    RichRecordInspectorDrawerComponent
   ],
   imports: [
     CommonModule,
@@ -151,7 +158,8 @@ import { MjFieldOverrideBadgeComponent } from './lib/metadata-overrides/field-ov
     MjCommentCardDriverHostComponent,
     FieldSuggestionCardComponent,
     MjFoldedSubtypeSectionComponent,
-    MjFieldOverrideBadgeComponent
+    MjFieldOverrideBadgeComponent,
+    RichRecordInspectorDrawerComponent
   ]
 })
 export class BaseFormsModule { }

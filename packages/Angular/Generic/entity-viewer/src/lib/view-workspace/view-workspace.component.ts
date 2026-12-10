@@ -29,8 +29,9 @@ import { FilterFieldInfo } from '@memberjunction/ng-filter-builder';
 import type { CompositeFilterDescriptor } from '@memberjunction/core';
 import { ExportDialogConfig, ExportDialogResult } from '@memberjunction/ng-export-service';
 import { ExportColumn } from '@memberjunction/export-engine';
-import { ExportColumnTypeForSQLType } from '@memberjunction/viewing-core';
+import { BuildPkString, ExportColumnTypeForSQLType, WorkspaceDraftState, type ExtendedCompositeFilterDescriptor } from '@memberjunction/viewing-core';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
+import type { AiFilterPreviewGeneratedEvent } from './ai-filter-bar/ai-filter-bar.component';
 
 import {
   RecordSelectedEvent,
@@ -231,6 +232,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     this.CurrentViewEntity = value;
     this.CurrentGridState = value ? this.parseViewGridState(value) : this.loadUserDefaultGridState();
     this.ViewModified = false;
+    this.resetDraftState();
   }
 
   // ----- Host-driven passthrough inputs (forwarded to the inner entity-viewer) -----
@@ -563,6 +565,15 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
 
   /** Whether the current view has unsaved modifications. */
   public ViewModified: boolean = false;
+
+  /** L0 draft state tracking filter/column/sort/aggregate changes relative to saved baseline. */
+  public DraftState: WorkspaceDraftState | null = null;
+
+  /** Active ephemeral AI Smart Filter SQL preview (not yet persisted to the saved view). */
+  public DraftSmartFilterPreview: AiFilterPreviewGeneratedEvent | null = null;
+
+  /** Set when the user explicitly clears an active AI Smart Filter in draft mode. */
+  public SupersededCustomOrSmartFilter: boolean = false;
 
   /** @deprecated Use {@link ViewModified}. */
   public get viewModified(): boolean {
@@ -1086,6 +1097,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     this.CurrentGridState = event.View
       ? this.parseViewGridState(event.View)
       : this.loadUserDefaultGridState();
+    this.resetDraftState();
 
     this.ViewSelected.emit(event.View);
     this.SelectedViewChange.emit(event.View);
@@ -1104,9 +1116,11 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
       this.ViewModified = false;
       this.filterText = '';
       this.CurrentGridState = this.loadUserDefaultGridState();
+      this.resetDraftState();
       this.ViewSelected.emit(null);
       this.SelectedViewChange.emit(null);
     }
+    this.DraftState = this.ensureDraftState()?.WithAlternateBaseView(this._alternateBaseView) ?? null;
     this.AlternateBaseViewChange.emit(this._alternateBaseView);
     this.cdr.detectChanges();
   }
@@ -1261,7 +1275,8 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
         inst.OpenRecord.subscribe((r) => this.OnDrawerOpenRecord(r)),
         inst.NavigateToRelated.subscribe((nav) => this.OnDrawerNavigateToRelated(nav)),
         inst.OpenRelatedRecord.subscribe((rel) => this.OnDrawerOpenRelatedRecord(rel)),
-        inst.OpenForeignKeyRecord.subscribe((fk) => this.OnDrawerOpenForeignKeyRecord(fk))
+        inst.OpenForeignKeyRecord.subscribe((fk) => this.OnDrawerOpenForeignKeyRecord(fk)),
+        inst.RecordMutated.subscribe((evt) => this.onDrawerRecordMutated(evt.Record))
       );
     }
 
@@ -1269,6 +1284,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     driver.Provider = this.ProviderToUse ?? null;
     driver.Entity = this._entity;
     driver.Record = this.SelectedRecord;
+    driver.Records = this.LoadedRecords ?? [];
     this.customDrawerRef.changeDetectorRef.markForCheck();
   }
 
@@ -1539,16 +1555,227 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     return this.OnCloseFilterDialog();
   }
 
-  /** Apply a filter from the dialog — the config panel picks it up via `externalFilterState`. */
+  /** Apply a filter from the dialog — updates both config-panel state and workspace draft pills. */
   public OnFilterApplied(filter: CompositeFilterDescriptor): void {
     this.FilterDialogState = filter;
     this.IsFilterDialogOpen = false;
+    this.DraftSmartFilterPreview = null;
+    this.SupersededCustomOrSmartFilter = false;
+    const base = this.ensureDraftState();
+    this.DraftState = base ? base.WithFilter(filter) : null;
+    this.ViewModified = this.HasAnyDraftChanges;
     this.cdr.detectChanges();
   }
 
   /** @deprecated Use {@link OnFilterApplied}. */
   public onFilterApplied(filter: CompositeFilterDescriptor): void {
     return this.OnFilterApplied(filter);
+  }
+
+  // ----- Phase 3 Filter Pill Bar & AI Smart Filter Preview state -----
+
+  public get ActiveDraftFilter(): CompositeFilterDescriptor | ExtendedCompositeFilterDescriptor | null {
+    if (this.DraftState) {
+      return this.DraftState.DraftFilter;
+    }
+    return this.parseSavedViewFilterState();
+  }
+
+  public get EffectiveSmartFilterEnabled(): boolean {
+    if (this.DraftSmartFilterPreview) {
+      return true;
+    }
+    if (this.SupersededCustomOrSmartFilter) {
+      return false;
+    }
+    return Boolean(this.CurrentViewEntity?.SmartFilterEnabled);
+  }
+
+  public get EffectiveSmartFilterPrompt(): string {
+    if (this.DraftSmartFilterPreview) {
+      return this.DraftSmartFilterPreview.Prompt;
+    }
+    if (this.SupersededCustomOrSmartFilter) {
+      return '';
+    }
+    return this.CurrentViewEntity?.SmartFilterPrompt ?? '';
+  }
+
+  public get EffectiveCustomWhereClause(): boolean {
+    if (this.DraftSmartFilterPreview || this.SupersededCustomOrSmartFilter) {
+      return false;
+    }
+    return Boolean(this.CurrentViewEntity?.CustomWhereClause);
+  }
+
+  public get UserCanEditCurrentView(): boolean {
+    return Boolean(this.CurrentViewEntity?.UserCanEdit);
+  }
+
+  public get HasSavedViewSelected(): boolean {
+    return Boolean(this.CurrentViewEntity);
+  }
+
+  public get HasAnyDraftChanges(): boolean {
+    return Boolean(
+      this.ViewModified ||
+      this.DraftState?.HasDraftChanges ||
+      this.DraftSmartFilterPreview !== null ||
+      this.SupersededCustomOrSmartFilter
+    );
+  }
+
+  public get OverrideFilterStateForViewer(): CompositeFilterDescriptor | ExtendedCompositeFilterDescriptor | null | undefined {
+    if (this.DraftSmartFilterPreview) {
+      return null;
+    }
+    if (this.DraftState?.HasFilterChanges) {
+      return this.DraftState.DraftFilter;
+    }
+    return undefined;
+  }
+
+  public get OverrideWhereClauseForViewer(): string | undefined {
+    if (this.DraftSmartFilterPreview) {
+      return this.DraftSmartFilterPreview.WhereClause;
+    }
+    if (this.DraftState?.HasFilterChanges) {
+      return '';
+    }
+    if (this.SupersededCustomOrSmartFilter) {
+      return '';
+    }
+    return undefined;
+  }
+
+  public OnOpenFilterDialogFromPillBar(): void {
+    const active = this.ActiveDraftFilter;
+    this.FilterDialogState = active && Array.isArray(active.filters)
+      ? (JSON.parse(JSON.stringify(active)) as CompositeFilterDescriptor)
+      : { logic: 'and', filters: [] };
+    this.FilterDialogFields = [];
+    this.IsFilterDialogOpen = true;
+    this.cdr.detectChanges();
+  }
+
+  public OnFilterPillChanged(updated: CompositeFilterDescriptor | ExtendedCompositeFilterDescriptor | null): void {
+    this.DraftSmartFilterPreview = null;
+    const base = this.ensureDraftState();
+    this.DraftState = base ? base.WithFilter(updated) : null;
+    this.ViewModified = this.HasAnyDraftChanges;
+    this.cdr.detectChanges();
+  }
+
+  public OnClearAllFilterPills(): void {
+    this.DraftSmartFilterPreview = null;
+    this.SupersededCustomOrSmartFilter = Boolean(this.CurrentViewEntity?.SmartFilterEnabled);
+    const base = this.ensureDraftState();
+    this.DraftState = base ? base.WithFilter(null) : null;
+    this.ViewModified = this.HasAnyDraftChanges;
+    this.cdr.detectChanges();
+  }
+
+  public OnClearCustomOrSmartFilter(): void {
+    this.DraftSmartFilterPreview = null;
+    this.SupersededCustomOrSmartFilter = true;
+    this.ViewModified = this.HasAnyDraftChanges;
+    this.cdr.detectChanges();
+  }
+
+  public OnAiFilterPreviewGenerated(preview: AiFilterPreviewGeneratedEvent): void {
+    this.DraftSmartFilterPreview = preview;
+    this.SupersededCustomOrSmartFilter = false;
+    this.ViewModified = true;
+    this.cdr.detectChanges();
+  }
+
+  public OnAiFilterPreviewCleared(): void {
+    this.DraftSmartFilterPreview = null;
+    this.ViewModified = this.HasAnyDraftChanges;
+    this.cdr.detectChanges();
+  }
+
+  public async OnQuickSaveFromPillBar(): Promise<void> {
+    if (!this.CurrentViewEntity || !this.UserCanEditCurrentView) {
+      return;
+    }
+    await this.executeQuickSave({
+      Name: this.CurrentViewEntity.Name,
+      Description: this.CurrentViewEntity.Description ?? '',
+      IsShared: Boolean(this.CurrentViewEntity.IsShared),
+      SaveAsNew: false,
+    });
+  }
+
+  public OnSaveAsNewFromPillBar(): void {
+    this.DefaultSaveAsNew = true;
+    this.PendingNewViewFilterState = this.ActiveDraftFilter as CompositeFilterDescriptor | null;
+    this.PendingNewViewSmartFilterEnabled = this.EffectiveSmartFilterEnabled;
+    this.PendingNewViewSmartFilterPrompt = this.EffectiveSmartFilterPrompt;
+    this.PendingNewViewAlternateBaseView = this._alternateBaseView ?? this.CurrentViewEntity?.AlternateBaseView ?? null;
+    this.ShowQuickSaveDialog = true;
+    this.cdr.detectChanges();
+  }
+
+  public async OnDiscardDraftChanges(): Promise<void> {
+    this.DraftState = this.DraftState?.Revert() ?? null;
+    this.DraftSmartFilterPreview = null;
+    this.SupersededCustomOrSmartFilter = false;
+    this.ViewModified = false;
+    await this.OnRevertView();
+  }
+
+  private resetDraftState(): void {
+    this.DraftSmartFilterPreview = null;
+    this.SupersededCustomOrSmartFilter = false;
+    this.DraftState = this._entity
+      ? WorkspaceDraftState.FromView(this._entity, this.CurrentViewEntity, this.CurrentGridState)
+      : null;
+  }
+
+  private ensureDraftState(): WorkspaceDraftState | null {
+    if (!this.DraftState && this._entity) {
+      this.DraftState = WorkspaceDraftState.FromView(this._entity, this.CurrentViewEntity, this.CurrentGridState);
+    }
+    return this.DraftState;
+  }
+
+  private parseSavedViewFilterState(): CompositeFilterDescriptor | ExtendedCompositeFilterDescriptor | null {
+    const view = this.CurrentViewEntity;
+    if (!view) {
+      return null;
+    }
+    if (view.FilterStateObject) {
+      return view.FilterStateObject as CompositeFilterDescriptor;
+    }
+    const raw = view.FilterState?.trim();
+    if (!raw) {
+      return null;
+    }
+    try {
+      const parsed: ExtendedCompositeFilterDescriptor | null = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private onDrawerRecordMutated(updatedRecord: ViewWorkspaceComponent['LoadedRecords'][number]): void {
+    if (!this._entity || !updatedRecord) {
+      return;
+    }
+    const updatedPk = BuildPkString(updatedRecord, this._entity);
+    this.SelectedRecord = updatedRecord;
+    if (updatedPk && Array.isArray(this.LoadedRecords)) {
+      const idx = this.LoadedRecords.findIndex((row) => BuildPkString(row, this._entity!) === updatedPk);
+      if (idx >= 0) {
+        const next = [...this.LoadedRecords];
+        next[idx] = updatedRecord;
+        this.LoadedRecords = next;
+      }
+    }
+    void this.entityViewerRef?.LoadData();
+    this.cdr.detectChanges();
   }
 
   // ========================================
@@ -1692,6 +1919,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     this._alternateBaseView = null;
     this.ViewModified = false;
     this.CurrentGridState = this.parseViewGridState(newView);
+    this.resetDraftState();
     this.ViewSelected.emit(newView);
     this.SelectedViewChange.emit(newView);
     this.AfterViewSave.emit({ View: newView, IsNew: true });
@@ -1769,6 +1997,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
 
     this.ViewModified = false;
     this.CurrentGridState = this.parseViewGridState(view);
+    this.resetDraftState();
     this.AfterViewSave.emit({ View: view, IsNew: false });
     return true;
   }
@@ -1979,6 +2208,15 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
    */
   private async executeQuickSave(event: QuickSaveEvent): Promise<void> {
     const staged = this.pendingDefaultViewSave;
+    const activeFilter = staged?.FilterState
+      ?? (this.DraftState?.HasFilterChanges ? (this.DraftState.DraftFilter as CompositeFilterDescriptor | null) : undefined)
+      ?? this.FilterDialogState
+      ?? (this.CurrentViewEntity?.FilterStateObject as CompositeFilterDescriptor | undefined)
+      ?? null;
+    const smartFilterEnabled = staged?.SmartFilterEnabled
+      ?? (this.DraftSmartFilterPreview ? true : (this.SupersededCustomOrSmartFilter ? false : (this.CurrentViewEntity?.SmartFilterEnabled ?? false)));
+    const smartFilterPrompt = staged?.SmartFilterPrompt
+      ?? (this.DraftSmartFilterPreview ? this.DraftSmartFilterPreview.Prompt : (this.SupersededCustomOrSmartFilter ? '' : (this.CurrentViewEntity?.SmartFilterPrompt ?? '')));
 
     const viewSaveEvent: ViewSaveEvent = {
       Name: event.Name,
@@ -1989,9 +2227,9 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
       SortField: staged?.SortField ?? null,
       SortDirection: staged?.SortDirection ?? 'asc',
       SortItems: staged?.SortItems ?? [],
-      SmartFilterEnabled: staged?.SmartFilterEnabled ?? this.CurrentViewEntity?.SmartFilterEnabled ?? false,
-      SmartFilterPrompt: staged?.SmartFilterPrompt ?? this.CurrentViewEntity?.SmartFilterPrompt ?? '',
-      FilterState: staged?.FilterState ?? this.FilterDialogState ?? (this.CurrentViewEntity?.FilterStateObject as CompositeFilterDescriptor | undefined) ?? null,
+      SmartFilterEnabled: smartFilterEnabled,
+      SmartFilterPrompt: smartFilterPrompt,
+      FilterState: activeFilter,
       AggregatesConfig: staged?.AggregatesConfig ?? null,
       AlternateBaseView: staged?.AlternateBaseView !== undefined
         ? staged.AlternateBaseView
@@ -2292,6 +2530,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
       this.CurrentGridState = gridState;
     }
     this.ViewModified = false;
+    this.resetDraftState();
     await this.entityViewerRef?.LoadData();
     this.cdr.detectChanges();
   }

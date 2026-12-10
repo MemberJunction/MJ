@@ -1,0 +1,237 @@
+<div class="rich-inspector-drawer" tabindex="-1">
+  <!-- Header -->
+  <header class="inspector-header">
+    <div class="inspector-title-wrap">
+      <div class="inspector-entity-badge">
+        <i [class]="Entity?.Icon || 'fa-solid fa-table'" aria-hidden="true"></i>
+        <span>{{ Entity?.DisplayNameOrName || 'Record' }}</span>
+      </div>
+      <h2 class="inspector-title" [title]="RecordTitle">{{ RecordTitle }}</h2>
+    </div>
+
+    <div class="inspector-actions">
+      @if (StepPositionLabel) {
+        <div class="inspector-stepper" role="group" aria-label="Step through records">
+          <button
+            type="button"
+            class="inspector-icon-btn"
+            aria-label="Previous record"
+            title="Previous record (k)"
+            [disabled]="!CanStepPrevious"
+            data-inspector-action="prev"
+            (click)="StepPrevious()">
+            <i class="fa-solid fa-chevron-up" aria-hidden="true"></i>
+          </button>
+          <span class="inspector-step-count">{{ StepPositionLabel }}</span>
+          <button
+            type="button"
+            class="inspector-icon-btn"
+            aria-label="Next record"
+            title="Next record (j)"
+            [disabled]="!CanStepNext"
+            data-inspector-action="next"
+            (click)="StepNext()">
+            <i class="fa-solid fa-chevron-down" aria-hidden="true"></i>
+          </button>
+        </div>
+      }
+
+      <button
+        type="button"
+        class="inspector-icon-btn"
+        aria-label="Open full record"
+        title="Open full record"
+        data-inspector-action="open-full"
+        (click)="OnOpenFullRecord()">
+        <i class="fa-solid fa-up-right-from-square" aria-hidden="true"></i>
+      </button>
+
+      <button
+        type="button"
+        class="inspector-icon-btn"
+        aria-label="Close inspector"
+        title="Close"
+        data-inspector-action="close"
+        (click)="OnClose()">
+        <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+      </button>
+    </div>
+  </header>
+
+  <!-- 4-tab bar -->
+  <div
+    class="inspector-tablist"
+    role="tablist"
+    aria-label="Record inspector sections"
+    (keydown)="OnTabKeydown($event)">
+    <button
+      type="button"
+      role="tab"
+      class="inspector-tab"
+      [class.inspector-tab--active]="ActiveTab === 'summary'"
+      [attr.aria-selected]="ActiveTab === 'summary'"
+      data-inspector-tab="summary"
+      (click)="SelectTab('summary')">
+      <i class="fa-regular fa-rectangle-list" aria-hidden="true"></i>
+      <span>Summary</span>
+    </button>
+
+    <button
+      type="button"
+      role="tab"
+      class="inspector-tab"
+      [class.inspector-tab--active]="ActiveTab === 'comments'"
+      [attr.aria-selected]="ActiveTab === 'comments'"
+      data-inspector-tab="comments"
+      (click)="SelectTab('comments')">
+      <i class="fa-regular fa-comment-dots" aria-hidden="true"></i>
+      <span>Comments</span>
+      @if (OpenCommentCount > 0) {
+        <span class="inspector-tab-badge">{{ OpenCommentCount }}</span>
+      }
+    </button>
+
+    <button
+      type="button"
+      role="tab"
+      class="inspector-tab"
+      [class.inspector-tab--active]="ActiveTab === 'history'"
+      [attr.aria-selected]="ActiveTab === 'history'"
+      data-inspector-tab="history"
+      (click)="SelectTab('history')">
+      <i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i>
+      <span>History</span>
+    </button>
+
+    <button
+      type="button"
+      role="tab"
+      class="inspector-tab"
+      [class.inspector-tab--active]="ActiveTab === 'tags'"
+      [attr.aria-selected]="ActiveTab === 'tags'"
+      data-inspector-tab="tags"
+      (click)="SelectTab('tags')">
+      <i class="fa-solid fa-tags" aria-hidden="true"></i>
+      <span>Tags</span>
+      @if (TagCount > 0) {
+        <span class="inspector-tab-badge">{{ TagCount }}</span>
+      }
+    </button>
+  </div>
+
+  <!-- Body -->
+  <div class="inspector-body">
+    @if (IsLoading) {
+      <div class="inspector-state" role="status">
+        <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
+        <span>Loading record details...</span>
+      </div>
+    } @else if (LoadErrorMessage) {
+      <div class="inspector-error" role="alert">
+        <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+        <span>{{ LoadErrorMessage }}</span>
+      </div>
+    } @else if (HydratedEntity) {
+      @switch (ActiveTab) {
+        @case ('summary') {
+          <div role="tabpanel" aria-label="Summary and quick edit" class="inspector-summary-panel" data-inspector-panel="summary">
+            <div class="inspector-quick-edit-bar">
+              @if (!IsEditing && CanEditRecord) {
+                <button
+                  mjButton
+                  variant="outline"
+                  size="sm"
+                  type="button"
+                  data-inspector-action="edit"
+                  (click)="OnToggleEdit()">
+                  <i class="fa-regular fa-pen-to-square" aria-hidden="true"></i>
+                  <span>Quick Edit</span>
+                </button>
+              } @else if (IsEditing) {
+                <button
+                  mjButton
+                  variant="primary"
+                  size="sm"
+                  type="button"
+                  [disabled]="IsSaving"
+                  data-inspector-action="save"
+                  (click)="OnSaveQuickEdit()">
+                  {{ IsSaving ? 'Saving...' : 'Save' }}
+                </button>
+                <button
+                  mjButton
+                  variant="flat"
+                  size="sm"
+                  type="button"
+                  [disabled]="IsSaving"
+                  data-inspector-action="cancel-edit"
+                  (click)="OnCancelEdit()">
+                  Cancel
+                </button>
+              }
+            </div>
+
+            @if (SaveErrorMessage) {
+              <div class="inspector-error" role="alert">
+                <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+                <span>{{ SaveErrorMessage }}</span>
+              </div>
+            }
+
+            <div class="inspector-fields-list">
+              @for (field of SummaryFields; track field.Name) {
+                <div class="inspector-field-item">
+                  <mj-form-field
+                    [Provider]="EffectiveProvider"
+                    [Record]="HydratedEntity"
+                    [EditMode]="IsEditing"
+                    [FieldName]="field.Name"
+                    [FormContext]="FormContextState"
+                    (Navigate)="OnFormFieldNavigate($event)"
+                    (ValueChange)="OnFieldValueChanged()">
+                  </mj-form-field>
+                </div>
+              }
+            </div>
+          </div>
+        }
+
+        @case ('comments') {
+          <div role="tabpanel" aria-label="Comments and suggestions" class="inspector-tab-panel" data-inspector-panel="comments">
+            <mj-record-comments
+              [Provider]="EffectiveProvider"
+              [Record]="HydratedEntity"
+              Mode="inline"
+              [IsOpen]="true"
+              (CommentCountChange)="OpenCommentCount = $event"
+              (Navigate)="OnFormFieldNavigate($event)">
+            </mj-record-comments>
+          </div>
+        }
+
+        @case ('history') {
+          <div role="tabpanel" aria-label="Record change history" class="inspector-tab-panel" data-inspector-panel="history">
+            <mj-record-changes
+              [Provider]="EffectiveProvider"
+              [record]="HydratedEntity"
+              [Embedded]="true"
+              [AllowRestore]="CanEditRecord">
+            </mj-record-changes>
+          </div>
+        }
+
+        @case ('tags') {
+          <div role="tabpanel" aria-label="Record tags" class="inspector-tab-panel" data-inspector-panel="tags">
+            <mj-record-tags
+              [Provider]="EffectiveProvider"
+              [Record]="HydratedEntity"
+              [Embedded]="true"
+              (TagCountChanged)="TagCount = $event"
+              (RecordNavigate)="OnRelatedRecordNavigate($event)">
+            </mj-record-tags>
+          </div>
+        }
+      }
+    }
+  </div>
+</div>

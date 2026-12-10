@@ -1,0 +1,124 @@
+@if (ShowBar) {
+  <div class="filter-pill-bar" role="region" aria-label="Active filters">
+    <div class="filter-pill-list">
+      <button
+        mjButton
+        variant="outline"
+        size="sm"
+        type="button"
+        data-filter-action="open-builder"
+        (click)="OnOpenFilterBuilder()">
+        <i class="fa-solid fa-plus" aria-hidden="true"></i>
+        <span>Filter</span>
+      </button>
+
+      @if (SmartFilterEnabled) {
+        <span class="filter-pill filter-pill--ai" data-pill-kind="ai-smart-filter">
+          <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
+          <span class="filter-pill-text">
+            AI: {{ SmartFilterPrompt || 'Smart Filter Active' }}
+          </span>
+          <button
+            type="button"
+            class="filter-pill-remove"
+            aria-label="Clear AI filter"
+            (click)="OnClearCustomOrSmartFilter()">
+            <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+          </button>
+        </span>
+      }
+
+      @if (CustomWhereClause) {
+        <span class="filter-pill filter-pill--locked" data-pill-kind="custom-sql" title="Custom SQL WHERE clause">
+          <i class="fa-solid fa-code" aria-hidden="true"></i>
+          <span class="filter-pill-text">Custom SQL</span>
+          <i class="fa-solid fa-lock filter-pill-lock" aria-hidden="true"></i>
+        </span>
+      }
+
+      @for (pill of Pills; track pill.Id) {
+        <span
+          class="filter-pill"
+          [class.filter-pill--group]="pill.Kind === 'group'"
+          [class.filter-pill--list]="pill.Kind === 'list'"
+          [class.filter-pill--related]="pill.Kind === 'related'"
+          [attr.data-pill-id]="pill.Id"
+          [attr.data-pill-kind]="pill.Kind">
+          @if (pill.Kind === 'list') {
+            <i class="fa-solid fa-list-check" aria-hidden="true"></i>
+          } @else if (pill.Kind === 'related') {
+            <i class="fa-solid fa-diagram-project" aria-hidden="true"></i>
+          } @else if (pill.Kind === 'group') {
+            <i class="fa-solid fa-layer-group" aria-hidden="true"></i>
+          }
+          <span class="filter-pill-text">{{ pill.Label }}</span>
+          @if (pill.Removable) {
+            <button
+              type="button"
+              class="filter-pill-remove"
+              [attr.aria-label]="'Remove filter: ' + pill.Label"
+              (click)="OnRemovePill(pill)">
+              <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+            </button>
+          }
+        </span>
+      }
+
+      @if (HasAnyActiveFilter) {
+        <button
+          mjButton
+          variant="flat"
+          size="sm"
+          type="button"
+          data-filter-action="clear-all"
+          (click)="OnClearAll()">
+          Clear all
+        </button>
+      }
+    </div>
+
+    @if (HasDraftChanges) {
+      <div class="filter-draft-actions" role="status" aria-live="polite" data-draft-banner="true">
+        <span class="filter-draft-badge">
+          <i class="fa-solid fa-circle-dot" aria-hidden="true"></i>
+          <span>Unsaved view changes</span>
+        </span>
+
+        @if (ShowSaveButton) {
+          <button
+            mjButton
+            variant="primary"
+            size="sm"
+            type="button"
+            [disabled]="IsSaving"
+            data-draft-action="save"
+            (click)="OnSaveView()">
+            Save
+          </button>
+        }
+
+        <button
+          mjButton
+          variant="outline"
+          size="sm"
+          type="button"
+          [disabled]="IsSaving"
+          data-draft-action="save-as-new"
+          (click)="OnSaveAsNewView()">
+          Save as New
+        </button>
+
+        <button
+          mjButton
+          variant="flat"
+          size="sm"
+          type="button"
+          [disabled]="IsSaving"
+          data-draft-action="discard"
+          (click)="OnDiscardChanges()">
+          Discard
+        </button>
+      </div>
+    }
+  </div>
+}

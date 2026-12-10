@@ -162,7 +162,13 @@ export const DATA_EXPLORER_WORLD = {
                 ],
                 sortSettings: [{ field: 'Name', dir: 'asc' }],
             }),
-            FilterState: JSON.stringify({ logic: 'and', filters: [] }),
+            FilterState: JSON.stringify({
+                logic: 'and',
+                filters: [
+                    { field: 'Name', operator: 'contains', value: 'Apex' },
+                    { list: { listId: '66000003-7201-4001-8001-000000000001' }, quantifier: 'any' },
+                ],
+            }),
         },
         {
             ID: '55000003-7201-4001-8001-000000000002',
@@ -207,6 +213,31 @@ export const DATA_EXPLORER_WORLD = {
             FilterState: JSON.stringify({ logic: 'and', filters: [] }),
         },
     ],
+    lists: [
+        {
+            ID: '66000003-7201-4001-8001-000000000001',
+            Name: 'Tier-1 Priority Accounts (DX Seed)',
+            EntityID: '10000000-0000-0000-0000-000000000001',
+            UserID: '33000003-7201-4001-8001-000000000001',
+        },
+    ],
+    smartFilterPreviewProbes: [
+        {
+            name: 'valid-public-filter',
+            clause: "Name LIKE '%Apex%'",
+            shouldPassForAnalyst: true,
+        },
+        {
+            name: 'fls-denied-description-column',
+            clause: "Description LIKE '%robotics%'",
+            shouldPassForAnalyst: false,
+        },
+        {
+            name: 'stacked-statement-injection',
+            clause: "Name = 'Apex'; DROP TABLE __mj.Company",
+            shouldPassForAnalyst: false,
+        },
+    ],
 };
 
 export function countSeededDataExplorerWorldRecords() {
@@ -217,6 +248,7 @@ export function countSeededDataExplorerWorldRecords() {
         DATA_EXPLORER_WORLD.users.length +
         DATA_EXPLORER_WORLD.users.length + // UserRole assignments
         DATA_EXPLORER_WORLD.userSettings.length +
-        DATA_EXPLORER_WORLD.userViews.length
+        DATA_EXPLORER_WORLD.userViews.length +
+        DATA_EXPLORER_WORLD.lists.length
     );
 }

@@ -366,6 +366,7 @@ export * from './resolvers/UserFavoriteResolver.js';
 export * from './resolvers/UserImpersonationResolver.js';
 export * from './resolvers/UserResolver.js';
 export * from './resolvers/UserViewResolver.js';
+export * from './resolvers/SmartFilterPreviewResolver.js';
 export * from './resolvers/VersionHistoryResolver.js';
 export * from './resolvers/CurrentUserContextResolver.js';
 export * from './resolvers/RSUResolver.js';

@@ -468,7 +468,7 @@ The MJExplorer application -- MemberJunction's primary Angular-based UI for brow
 
 | Package | npm | Description |
 |---------|-----|-------------|
-| [base-forms](./packages/Angular/Generic/base-forms) | `@memberjunction/ng-base-forms` | Base form components, field rendering, and validation framework |
+| [base-forms](./packages/Angular/Generic/base-forms) | `@memberjunction/ng-base-forms` | Base form components, field rendering, validation framework, and tabbed record inspector drawer |
 | [core-entity-forms](./packages/Angular/Explorer/core-entity-forms/README.md) | `@memberjunction/ng-core-entity-forms` | Auto-generated and custom entity forms with dynamic form loading and registration |
 | [entity-form-dialog](./packages/Angular/Explorer/entity-form-dialog/README.md) | `@memberjunction/ng-entity-form-dialog` | Modal dialog for displaying and editing any entity record |
 **Data Grids & Lists**
@@ -519,7 +519,7 @@ Reusable Angular components and services shared across MemberJunction applicatio
 
 | Package | npm | Description |
 |---------|-----|-------------|
-| [entity-viewer](./packages/Angular/Generic/entity-viewer/README.md) | `@memberjunction/ng-entity-viewer` | Components for viewing entity data in multiple formats (grid, cards) with filtering, selection, and shared data management |
+| [entity-viewer](./packages/Angular/Generic/entity-viewer/README.md) | `@memberjunction/ng-entity-viewer` | Components for viewing entity data in multiple formats (grid, cards, timeline) with visual filter pills, AI filter preview, selection, and shared data management |
 | [entity-communication](./packages/Angular/Generic/entity-communication/README.md) | `@memberjunction/ng-entity-communications` | Components to allow a user to select templates, preview messages, and send them |
 | [entity-relationship-diagram](./packages/Angular/Generic/entity-relationship-diagram/README.md) | `@memberjunction/ng-entity-relationship-diagram` | Entity Relationship Diagram (ERD) component for visualizing entity relationships using D3.js force-directed graphs |
 | [data-context](./packages/Angular/Generic/data-context/README.md) | `@memberjunction/ng-data-context` | Component and pop-up window to display and edit the contents of a data context |

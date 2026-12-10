@@ -1,0 +1,58 @@
+@if (Entity && Enabled) {
+  <div class="ai-filter-bar">
+    <form class="ai-filter-form" (ngSubmit)="OnSubmitPrompt()">
+      <span class="ai-filter-icon" aria-hidden="true">
+        <i class="fa-solid fa-wand-magic-sparkles"></i>
+      </span>
+      <input
+        type="text"
+        class="ai-filter-input"
+        name="aiFilterPrompt"
+        [(ngModel)]="PromptText"
+        [disabled]="IsGenerating"
+        placeholder="Ask AI to filter records (preview without saving)..."
+        aria-label="Ask AI to filter records"
+        data-ai-filter-input="true" />
+      <button
+        mjButton
+        variant="primary"
+        size="sm"
+        type="submit"
+        [disabled]="IsGenerating || !PromptText.trim()"
+        data-ai-filter-submit="true">
+        @if (IsGenerating) {
+          <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
+          <span>Filtering...</span>
+        } @else {
+          <span>Apply AI Filter</span>
+        }
+      </button>
+      @if (ActivePrompt || PromptText) {
+        <button
+          mjButton
+          variant="flat"
+          size="sm"
+          type="button"
+          [disabled]="IsGenerating"
+          data-ai-filter-clear="true"
+          (click)="OnClearPreview()">
+          Clear
+        </button>
+      }
+    </form>
+
+    @if (ActiveExplanation) {
+      <div class="ai-filter-explanation" role="status" data-ai-filter-explanation="true">
+        <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+        <span>{{ ActiveExplanation }}</span>
+      </div>
+    }
+
+    @if (ErrorMessage) {
+      <div class="ai-filter-error" role="alert" data-ai-filter-error="true">
+        <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+        <span>{{ ErrorMessage }}</span>
+      </div>
+    }
+  </div>
+}

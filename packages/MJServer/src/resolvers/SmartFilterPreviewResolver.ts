@@ -1,0 +1,256 @@
+import { Arg, Ctx, Field, ObjectType, Query, Resolver } from 'type-graphql';
+import {
+    DatabaseProviderBase,
+    FieldSecuritySQLGate,
+    LogError,
+    UserInfo,
+} from '@memberjunction/core';
+import { MJUserViewEntityExtended } from '@memberjunction/core-entities';
+import { ScanSQLForScreening, type SQLScreeningDialect } from '@memberjunction/global';
+import { AppContext, UserPayload } from '../types.js';
+import { ResolverBase } from '../generic/ResolverBase.js';
+import { GetReadOnlyProvider } from '../util.js';
+import { RefuseScopeLimitedPrincipals } from '../auth/scopeLimitedAccess.js';
+import { configInfo } from '../config.js';
+
+/**
+ * Maximum length accepted for a natural-language Smart Filter preview prompt
+ * so LLM prompt budgets and template inputs stay bounded.
+ */
+export const SMART_FILTER_PREVIEW_MAX_PROMPT_LENGTH = 4 * 1024;
+
+/**
+ * Result returned by the `PreviewSmartFilter` GraphQL query.
+ * The preview never persists or mutates a saved `MJ: User Views` record.
+ */
+@ObjectType()
+export class SmartFilterPreviewResult {
+    @Field(() => Boolean)
+    Success: boolean;
+
+    @Field(() => String)
+    WhereClause: string;
+
+    @Field(() => String)
+    UserExplanation: string;
+
+    @Field(() => String, { nullable: true })
+    ErrorMessage?: string;
+}
+
+/**
+ * Resolver providing an ephemeral, FLS-safe AI Smart Filter preview endpoint (`PreviewSmartFilter`).
+ *
+ * Security invariants enforced on every call:
+ * 1. Refuses scope-limited principals (`@RefuseScopeLimitedPrincipals`) and unauthenticated callers.
+ * 2. Requires `configInfo.viewingSystem.enableSmartFilters === true`.
+ * 3. Enforces API key scopes (`view:run` on target entity and `prompt:execute`) when using API keys.
+ * 4. Enforces `CanRead` entity permission on the target entity for the authenticated user.
+ * 5. Validates optional `alternateBaseView` is registered and `IsUsable` on the target entity.
+ * 6. Delegates prompt template generation to an unsaved `MJUserViewEntityExtended` with `ContextCurrentUser`
+ *    set so root FLS-denied fields, denied FK/related entities, and `MJ: Lists` metadata are omitted.
+ * 7. Fails closed if the AI-generated SQL fails base-view allowlisting (`assertClientClauseUsesEntityBaseViews`),
+ *    lexical SQL safety screening (`ScanSQLForScreening`), or AST field-level security screening
+ *    (`FieldSecuritySQLGate.FindViolation`).
+ */
+@RefuseScopeLimitedPrincipals()
+@Resolver()
+export class SmartFilterPreviewResolver extends ResolverBase {
+    /**
+     * Generates a transient SQL WHERE clause preview from a natural-language prompt for the given entity
+     * without saving a view record.
+     */
+    @Query(() => SmartFilterPreviewResult, {
+        description: 'Previews an AI-generated SQL WHERE clause from natural language without saving a User View.'
+    })
+    async PreviewSmartFilter(
+        @Arg('entityName', () => String) entityName: string,
+        @Arg('prompt', () => String) prompt: string,
+        @Arg('alternateBaseView', () => String, { nullable: true }) alternateBaseView: string | null | undefined,
+        @Ctx() { userPayload, providers }: AppContext
+    ): Promise<SmartFilterPreviewResult> {
+        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
+        return this.PreviewSmartFilterInternal(
+            entityName,
+            prompt,
+            alternateBaseView ?? undefined,
+            userPayload,
+            provider
+        );
+    }
+
+    /**
+     * Core Smart Filter preview implementation exposed for deterministic unit and integration testing.
+     */
+    public async PreviewSmartFilterInternal(
+        entityName: string,
+        prompt: string,
+        alternateBaseView: string | undefined,
+        userPayload: UserPayload | null | undefined,
+        provider: DatabaseProviderBase | null | undefined
+    ): Promise<SmartFilterPreviewResult> {
+        if (!this.IsSmartFiltersEnabled()) {
+            throw new Error('Smart filters are disabled by server configuration.');
+        }
+        if (!provider) {
+            throw new Error('No database provider is available for Smart Filter preview.');
+        }
+
+        const normalizedEntityName = entityName?.trim();
+        if (!normalizedEntityName) {
+            throw new Error('Entity name is required for Smart Filter preview.');
+        }
+
+        const normalizedPrompt = prompt?.trim();
+        if (!normalizedPrompt) {
+            throw new Error('Prompt is required for Smart Filter preview.');
+        }
+        if (normalizedPrompt.length > SMART_FILTER_PREVIEW_MAX_PROMPT_LENGTH) {
+            throw new Error(`Prompt exceeds maximum allowed length of ${SMART_FILTER_PREVIEW_MAX_PROMPT_LENGTH} characters.`);
+        }
+
+        if (!userPayload) {
+            throw new Error('Authentication is required for Smart Filter preview.');
+        }
+        const user = this.GetUserFromPayload(userPayload);
+        if (!user) {
+            throw new Error('Authentication is required for Smart Filter preview.');
+        }
+
+        await this.CheckAPIKeyScopeAuthorization('view:run', normalizedEntityName, userPayload);
+        await this.CheckAPIKeyScopeAuthorization('prompt:execute', '*', userPayload);
+        this.CheckUserReadPermissions(normalizedEntityName, userPayload, provider);
+
+        const entityInfo = provider.EntityByName(normalizedEntityName);
+        if (!entityInfo) {
+            throw new Error(`Entity '${normalizedEntityName}' was not found in metadata.`);
+        }
+
+        const trimmedAbv = alternateBaseView?.trim();
+        let canonicalAbvName: string | undefined;
+        if (trimmedAbv) {
+            const pinnedAbv = entityInfo.GetAlternateBaseView(trimmedAbv);
+            if (!pinnedAbv || !pinnedAbv.IsUsable) {
+                throw new Error(`Alternate base view '${trimmedAbv}' is not usable for entity '${entityInfo.Name}'.`);
+            }
+            canonicalAbvName = pinnedAbv.Name;
+        }
+
+        const tempView = await this.CreateTempUserView(provider, user);
+        tempView.ContextCurrentUser = user;
+        tempView.EntityID = entityInfo.ID;
+        if (canonicalAbvName) {
+            tempView.AlternateBaseView = canonicalAbvName;
+        }
+
+        const generated = await tempView.GenerateSmartFilterWhereClause(normalizedPrompt, entityInfo);
+        const generatedWhere = generated.whereClause?.trim() ?? '';
+
+        if (generatedWhere.length > 0) {
+            this.screenGeneratedWhereClause(generatedWhere, entityInfo, provider, user);
+        }
+
+        return {
+            Success: true,
+            WhereClause: generatedWhere,
+            UserExplanation: generated.userExplanation ?? '',
+        };
+    }
+
+    /**
+     * Checks server configuration for whether Smart Filters are enabled.
+     * Protected so subclasses and tests can verify toggle behavior cleanly.
+     */
+    protected IsSmartFiltersEnabled(): boolean {
+        return configInfo.viewingSystem?.enableSmartFilters === true;
+    }
+
+    /**
+     * Instantiates an unsaved `MJ: User Views` entity bound to the request's provider and user.
+     */
+    protected async CreateTempUserView(
+        provider: DatabaseProviderBase,
+        user: UserInfo
+    ): Promise<MJUserViewEntityExtended> {
+        const viewEntity = await provider.GetEntityObject<MJUserViewEntityExtended>('MJ: User Views', user);
+        viewEntity.ContextCurrentUser = user;
+        return viewEntity;
+    }
+
+    /**
+     * Runs canonical SQL safety, client-clause base-view allowlist, and AST field-level security screening
+     * against the AI-generated SQL WHERE clause. Fails closed on any violation or unparseable clause.
+     */
+    private screenGeneratedWhereClause(
+        clause: string,
+        entityInfo: ReturnType<DatabaseProviderBase['EntityByName']>,
+        provider: DatabaseProviderBase,
+        user: UserInfo
+    ): void {
+        try {
+            const screeningDialect: SQLScreeningDialect =
+                provider.PlatformKey === 'postgresql' ? 'postgresql' : 'sqlserver';
+
+            // 1. Canonical base-view allowlist, statement-count, balanced parentheses, and RLS subquery gate
+            this.assertClientClauseUsesEntityBaseViews(
+                clause,
+                'SmartFilterPreview.WhereClause',
+                provider,
+                user,
+                { LeaveUnparseableToProvider: false }
+            );
+
+            // 2. Canonical ValidateUserProvidedSQLClause lexical screen (comments, unclassified syntax, DML/DDL, xp_)
+            this.assertLexicalClauseSafety(clause, screeningDialect);
+
+            // 3. Canonical AST field-level security gate covering both direct fields and subquery column refs
+            const flsViolation = FieldSecuritySQLGate.FindViolation(clause, {
+                User: user,
+                Dialect: screeningDialect,
+                Catalog: provider.Entities ?? [],
+                TargetEntity: entityInfo,
+            });
+            if (flsViolation) {
+                throw FieldSecuritySQLGate.ErrorForViolation(flsViolation, entityInfo.Name);
+            }
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            LogError(`SmartFilterPreviewResolver rejected generated WHERE clause for ${entityInfo?.Name ?? 'unknown'}: ${message}`);
+            throw error;
+        }
+    }
+
+    /**
+     * Mirrors `DatabaseProviderBase.ValidateUserProvidedSQLClause` using `ScanSQLForScreening`
+     * so comments, forbidden mutation/control-flow keywords, semicolons, and extended stored procs fail closed.
+     */
+    private assertLexicalClauseSafety(clause: string, dialect: SQLScreeningDialect): void {
+        const scan = ScanSQLForScreening(clause, dialect);
+        if (!scan.Classified || scan.CommentCount > 0) {
+            throw new Error('Invalid SmartFilterPreview.WhereClause: comments or unclassifiable SQL tokens are not permitted.');
+        }
+
+        const lowerCode = scan.Code.toLowerCase();
+        const forbiddenPatterns: RegExp[] = [
+            /\binsert\b/,
+            /\bupdate\b/,
+            /\bdelete\b/,
+            /\bexec\b/,
+            /\bexecute\b/,
+            /\bdrop\b/,
+            /\bunion\b/,
+            /\bwaitfor\b/,
+            /;/,
+        ];
+        for (const pattern of forbiddenPatterns) {
+            if (pattern.test(lowerCode)) {
+                throw new Error('Invalid SmartFilterPreview.WhereClause: forbidden SQL keyword or statement terminator detected.');
+            }
+        }
+        if (/\bxp_/.test(scan.CodeWithIdentifiers.toLowerCase())) {
+            throw new Error('Invalid SmartFilterPreview.WhereClause: extended stored procedure reference is not permitted.');
+        }
+    }
+}
+
+export default SmartFilterPreviewResolver;

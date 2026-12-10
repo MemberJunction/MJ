@@ -1,0 +1,6 @@
+.filter-builder-dialog-body {
+  min-height: 220px;
+  max-height: 62vh;
+  overflow: auto;
+  color: var(--mj-text-primary);
+}

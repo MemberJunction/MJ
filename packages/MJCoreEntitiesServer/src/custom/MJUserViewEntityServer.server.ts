@@ -438,13 +438,17 @@ export class MJUserViewEntityServer extends MJUserViewEntityExtended  {
             processedViews.push(effectiveBaseView);
         }
         const md: IMetadataProvider = this.ProviderToUse as unknown as IMetadataProvider;
+        const actingUser = this.resolveActingUser(md);
         const listsEntity = md.EntityByName("MJ: Lists");
         const listDetailsEntity = md.EntityByName("MJ: List Details");
 
-        // Build fields description
-        let fieldsDescription = entityInfo.Fields.map(f => {
+        const entityByBaseView = this.indexEntitiesByBaseView(md);
+
+        // Omit FLS-denied read fields from the prompt schema (never mutate EntityInfo getters via Object.create).
+        const readableRootFields = this.getReadableFields(entityInfo, actingUser);
+        let fieldsDescription = readableRootFields.map(f => {
             let ret: string = `${f.Name} (${f.Type})`;
-            if (f.RelatedEntity) {
+            if (f.RelatedEntity && this.isForeignKeyTargetReadable(f.RelatedEntity, f.RelatedEntityBaseView, entityByBaseView, md, actingUser)) {
                 ret += ` (fkey to ${f.RelatedEntityBaseView})`;
             }
             return ret;
@@ -456,18 +460,20 @@ export class MJUserViewEntityServer extends MJUserViewEntityExtended  {
                 `Do NOT duplicate conditions already enforced by this base view unless the user explicitly asks to refine them.]`;
         }
 
-        // Build related views description
-        const relatedViewsDescription = this.BuildRelatedViewsDescription(entityInfo, md, processedViews);
+        // Build related views description filtered by CanRead & FLS
+        const relatedViewsDescription = this.BuildRelatedViewsDescription(entityInfo, md, processedViews, actingUser);
 
-        // Build lists fields
-        const listsFields = listsEntity ? listsEntity.Fields.map(f => {
-            return f.Name + ' (' + f.SQLFullType + ')';
-        }).join(', ') : '';
+        // Build lists fields gated by MJ: Lists CanRead and field-level security
+        const listsReadable = listsEntity ? this.canUserReadEntity(listsEntity, actingUser) : false;
+        const listsFields = listsEntity && listsReadable
+            ? this.getReadableFields(listsEntity, actingUser).map(f => `${f.Name} (${f.SQLFullType})`).join(', ')
+            : '';
 
-        // Build list details fields
-        const listDetailsFields = listDetailsEntity ? listDetailsEntity.Fields.map(f => {
-            return f.Name + ' (' + f.SQLFullType + ')';
-        }).join(', ') : '';
+        // Build list details fields gated by MJ: List Details CanRead and field-level security
+        const listDetailsReadable = listDetailsEntity ? this.canUserReadEntity(listDetailsEntity, actingUser) : false;
+        const listDetailsFields = listDetailsEntity && listDetailsReadable
+            ? this.getReadableFields(listDetailsEntity, actingUser).map(f => `${f.Name} (${f.SQLFullType})`).join(', ')
+            : '';
 
         const templateData: SmartFilterTemplateData = {
             entityName: entityInfo.Name,
@@ -475,7 +481,7 @@ export class MJUserViewEntityServer extends MJUserViewEntityExtended  {
             baseView: effectiveBaseView,
             fieldsDescription,
             relatedViewsDescription: relatedViewsDescription.length > 0 ? relatedViewsDescription : '',
-            listsSchema: listsEntity?.SchemaName || '__mj',
+            listsSchema: listsEntity && !listsReadable ? '' : (listsEntity?.SchemaName || '__mj'),
             listsFields,
             listDetailsFields,
         };
@@ -487,21 +493,36 @@ export class MJUserViewEntityServer extends MJUserViewEntityExtended  {
     }
 
     /**
-     * Builds the description of related views for the prompt template.
+     * Builds the description of related views for the prompt template, omitting any related entity
+     * the acting user cannot read and omitting any FLS-denied fields from both root FKs and related entities.
      */
-    protected BuildRelatedViewsDescription(entityInfo: EntityInfo, md: IMetadataProvider, processedViews: string[]): string {
-        const fkeyFields = entityInfo.Fields.filter(f => f.RelatedEntity && f.RelatedEntity.length > 0);
-        const fkeyBaseViewsDistinct = fkeyFields.map(f => f.RelatedEntityBaseView).filter((v, i, a) => a.indexOf(v) === i);
+    protected BuildRelatedViewsDescription(
+        entityInfo: EntityInfo,
+        md: IMetadataProvider,
+        processedViews: string[],
+        actingUser?: this['ContextCurrentUser']
+    ): string {
+        const user = actingUser ?? this.resolveActingUser(md);
+        const entityByBaseView = this.indexEntitiesByBaseView(md);
+
+        // Filter out FLS-denied root FK fields before deriving FK target views
+        const readableRootFields = this.getReadableFields(entityInfo, user);
+        const fkeyFields = readableRootFields.filter(f => f.RelatedEntity && f.RelatedEntity.length > 0);
+        const fkeyBaseViewsDistinct = fkeyFields
+            .map(f => f.RelatedEntityBaseView)
+            .filter((v, i, a) => Boolean(v) && a.indexOf(v) === i);
 
         // Build fkey views description
         const fkeyViewsDesc = fkeyBaseViewsDistinct.map(v => {
             if (processedViews.indexOf(v) === -1) {
-                const e = md.Entities.find(e => e.BaseView === v);
-                if (e) {
+                const e = entityByBaseView.get(v.trim().toLowerCase()) ?? md.Entities.find(ent => ent.BaseView === v);
+                if (e && this.canUserReadEntity(e, user)) {
+                    const readableFields = this.getReadableFields(e, user);
+                    if (readableFields.length === 0) {
+                        return '';
+                    }
                     processedViews.push(v);
-                    return `* ${e.SchemaName}.${e.BaseView}: ${e.Fields.map(ef => {
-                        return ef.Name + ' (' + ef.Type + ')';
-                    }).join(',') }`;
+                    return `* ${e.SchemaName}.${e.BaseView}: ${readableFields.map(ef => `${ef.Name} (${ef.Type})`).join(',')}`;
                 }
             }
             return '';
@@ -509,20 +530,83 @@ export class MJUserViewEntityServer extends MJUserViewEntityExtended  {
 
         // Build related entities views description
         const relatedEntitiesDesc = entityInfo.RelatedEntities.map(r => {
-            const e = md.Entities.find(e => e.Name === r.RelatedEntity);
-            if (e && processedViews.indexOf(e.BaseView) === -1) {
+            const e = md.Entities.find(ent => ent.Name === r.RelatedEntity);
+            if (e && processedViews.indexOf(e.BaseView) === -1 && this.canUserReadEntity(e, user)) {
+                const readableFields = this.getReadableFields(e, user);
+                if (readableFields.length === 0) {
+                    return '';
+                }
                 processedViews.push(e.BaseView);
-                return `* ${e.SchemaName}.${e.BaseView}: ${e.Fields.map(ef => {
+                return `* ${e.SchemaName}.${e.BaseView}: ${readableFields.map(ef => {
                     let ret: string = `${ef.Name} (${ef.Type})`;
-                    if (ef.RelatedEntity) {
+                    if (ef.RelatedEntity && this.isForeignKeyTargetReadable(ef.RelatedEntity, ef.RelatedEntityBaseView, entityByBaseView, md, user)) {
                         ret += ` (fkey to ${ef.RelatedEntityBaseView})`;
                     }
                     return ret;
-                }).join(',') }`;
+                }).join(',')}`;
             }
             return '';
         }).filter(s => s.length > 0).join('\n');
 
         return [fkeyViewsDesc, relatedEntitiesDesc].filter(s => s.length > 0).join('\n');
+    }
+
+    private resolveActingUser(md: IMetadataProvider | undefined): this['ContextCurrentUser'] {
+        return this.ContextCurrentUser ?? md?.CurrentUser;
+    }
+
+    private indexEntitiesByBaseView(md: IMetadataProvider | undefined): Map<string, EntityInfo> {
+        const map = new Map<string, EntityInfo>();
+        if (!md?.Entities) {
+            return map;
+        }
+        for (const entity of md.Entities) {
+            if (entity.BaseView) {
+                map.set(entity.BaseView.trim().toLowerCase(), entity);
+            }
+        }
+        return map;
+    }
+
+    private canUserReadEntity(entity: EntityInfo, user: this['ContextCurrentUser']): boolean {
+        if (!user) {
+            return !entity.Permissions || entity.Permissions.length === 0;
+        }
+        const hasConfiguredPermissions = entity.Permissions === undefined || entity.Permissions.length > 0;
+        if (hasConfiguredPermissions && typeof entity.GetUserPermisions === 'function') {
+            return entity.GetUserPermisions(user)?.CanRead === true;
+        }
+        return true;
+    }
+
+    private getReadableFields(entity: EntityInfo, user: this['ContextCurrentUser']): EntityInfo['Fields'] {
+        if (!user || typeof entity.GetDeniedReadFields !== 'function') {
+            return entity.Fields;
+        }
+        const deniedRaw = entity.GetDeniedReadFields(user);
+        if (!deniedRaw || deniedRaw.size === 0) {
+            return entity.Fields;
+        }
+        const deniedNormalized = new Set<string>();
+        for (const name of deniedRaw) {
+            deniedNormalized.add(name.trim().toLowerCase());
+        }
+        return entity.Fields.filter(f => !deniedNormalized.has(f.Name.trim().toLowerCase()));
+    }
+
+    private isForeignKeyTargetReadable(
+        relatedEntityName: string,
+        relatedEntityBaseView: string,
+        entityByBaseView: Map<string, EntityInfo>,
+        md: IMetadataProvider | undefined,
+        user: this['ContextCurrentUser']
+    ): boolean {
+        const target =
+            (relatedEntityBaseView ? entityByBaseView.get(relatedEntityBaseView.trim().toLowerCase()) : undefined) ??
+            (typeof md?.EntityByName === 'function' ? md.EntityByName(relatedEntityName) : undefined);
+        if (!target) {
+            return true;
+        }
+        return this.canUserReadEntity(target, user);
     }
 }

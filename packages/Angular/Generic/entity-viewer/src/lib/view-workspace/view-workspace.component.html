@@ -78,6 +78,38 @@
     </mj-view-type-switcher>
   </div>
 
+  <!-- Visual filter pills & draft action controls -->
+  <mj-filter-pill-bar
+    [Provider]="Provider"
+    [Entity]="Entity"
+    [FilterState]="ActiveDraftFilter"
+    [CustomWhereClause]="EffectiveCustomWhereClause"
+    [SmartFilterEnabled]="EffectiveSmartFilterEnabled"
+    [SmartFilterPrompt]="EffectiveSmartFilterPrompt"
+    [HasDraftChanges]="HasAnyDraftChanges"
+    [HasSavedView]="HasSavedViewSelected"
+    [UserCanEdit]="UserCanEditCurrentView"
+    [IsSaving]="IsSavingView"
+    (FilterChange)="OnFilterPillChanged($event)"
+    (OpenFilterBuilder)="OnOpenFilterDialogFromPillBar()"
+    (ClearAllFilters)="OnClearAllFilterPills()"
+    (ClearCustomOrSmartFilter)="OnClearCustomOrSmartFilter()"
+    (SaveView)="OnQuickSaveFromPillBar()"
+    (SaveAsNewView)="OnSaveAsNewFromPillBar()"
+    (DiscardChanges)="OnDiscardDraftChanges()">
+  </mj-filter-pill-bar>
+
+  <!-- Ephemeral AI natural-language filter bar -->
+  <mj-ai-filter-bar
+    [Provider]="Provider"
+    [Entity]="Entity"
+    [AlternateBaseView]="EffectiveAlternateBaseView"
+    [ActivePrompt]="DraftSmartFilterPreview?.Prompt ?? ''"
+    [ActiveExplanation]="DraftSmartFilterPreview?.UserExplanation ?? ''"
+    (PreviewGenerated)="OnAiFilterPreviewGenerated($event)"
+    (PreviewCleared)="OnAiFilterPreviewCleared()">
+  </mj-ai-filter-bar>
+
   <!-- Data renderer + integrated record detail drawer inside split-pane -->
   <div class="workspace-body">
     @if (Entity) {
@@ -101,6 +133,8 @@
             [ViewEntity]="currentViewEntity"
             [AlternateBaseView]="EffectiveAlternateBaseView"
             [FilterText]="filterText"
+            [OverrideFilterState]="OverrideFilterStateForViewer"
+            [OverrideWhereClause]="OverrideWhereClauseForViewer"
             [SelectedRecordID]="selectedRecordId"
             [GridState]="currentGridState"
             [AutoSaveView]="AutoSaveView"
@@ -162,39 +196,16 @@
     (OpenFilterDialogRequest)="onOpenFilterDialogRequest($event)">
   </mj-view-config-panel>
 
-  <!-- Full-width filter dialog -->
-  @if (isFilterDialogOpen) {
-    <div class="filter-dialog-backdrop" (click)="onCloseFilterDialog()"></div>
-    <div class="filter-dialog" role="dialog" aria-modal="true">
-      <div class="filter-dialog-header">
-        <div class="filter-dialog-title">
-          <i class="fa-solid fa-filter"></i>
-          <span>Edit Filters</span>
-        </div>
-        <button class="filter-dialog-close" type="button" (click)="onCloseFilterDialog()" title="Close">
-          <i class="fa-solid fa-times"></i>
-        </button>
-      </div>
-      <div class="filter-dialog-content">
-        <mj-filter-builder
-          [fields]="filterDialogFields"
-          [filter]="filterDialogState"
-          [showSummary]="true"
-          (apply)="onFilterApplied($event)"
-          (filterChange)="filterDialogState = $event">
-        </mj-filter-builder>
-      </div>
-      <div class="filter-dialog-footer">
-        <button mjButton variant="primary" size="sm" type="button"
-          (click)="filterDialogState && onFilterApplied(filterDialogState)">
-          <i class="fa-solid fa-check"></i> Apply Filters
-        </button>
-        <button mjButton variant="flat" size="sm" type="button" (click)="onCloseFilterDialog()">
-          Cancel
-        </button>
-      </div>
-    </div>
-  }
+  <!-- Full-width filter builder dialog (wraps <mj-filter-builder> inside <mj-dialog>) -->
+  <mj-filter-builder-dialog
+    [Provider]="Provider"
+    [Visible]="isFilterDialogOpen"
+    [Entity]="Entity"
+    [Fields]="filterDialogFields"
+    [Filter]="filterDialogState"
+    (Apply)="onFilterApplied($event)"
+    (Close)="onCloseFilterDialog()">
+  </mj-filter-builder-dialog>
 
   <!-- Quick save dialog -->
   <mj-quick-save-dialog
