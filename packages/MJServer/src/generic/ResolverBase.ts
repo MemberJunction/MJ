@@ -68,6 +68,9 @@ import { Subscription } from 'rxjs';
  * (`ExternalID` / `ConversationID`), which their server entities refuse an anonymous visitor to change — a rule
  * that decides on `Dirty`, so the baseline must be the stored row, not a client-supplied one (#4931).
  *
+ * `mj: files`: its server entity guards the storage location fields of an existing row with a rule that decides on
+ * `Dirty`, so the baseline must be the stored row.
+ *
  * `mj: projects` (conversation folders) is refused a change to `OwnerUserID` or `ParentID` by anyone but the
  * stored owner, a rule that reads the stored owner, so it must hold even if a host stops tracking its changes.
  *
@@ -78,6 +81,7 @@ const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: record changes',
   'mj: conversation details',
   'mj: data context items',
+  'mj: files',
   'mj: conversations',
   'mj: ai agent sessions',
   'mj: ai agent runs',
