@@ -208,19 +208,19 @@ export class ListUserViewsAction extends BaseUserViewAction {
         const viewTypeName = view.ViewTypeID ? (viewTypeMap.Get(view.ViewTypeID)?.Name ?? 'Grid') : 'Grid';
         const nav = BuildViewNavigationOutputs(view.ID, view.Name, entityInfo.Name);
 
-        const gridState = view.GridState ? SafeJSONParse<MJUserViewEntity_IGridState>(view.GridState) : null;
+        const gridState = view.GridStateObject ?? (view.GridState ? SafeJSONParse<MJUserViewEntity_IGridState>(view.GridState) : null);
         const safeColumns = gridState?.columnSettings
             ? ScrubDeniedColumnSettings(gridState.columnSettings, deniedReadFields, agentDeniedPatterns)
             : undefined;
 
-        const sortState = view.SortState ? SafeJSONParse<MJUserViewEntity_ISortStateItem[]>(view.SortState) : null;
+        const sortState = view.SortStateObject ?? (view.SortState ? SafeJSONParse<MJUserViewEntity_ISortStateItem[]>(view.SortState) : null);
         const safeSort =
             Array.isArray(sortState) &&
             sortState.every((s) => s?.field && !IsFieldReadDenied(s.field, deniedReadFields, agentDeniedPatterns))
                 ? sortState
                 : undefined;
 
-        const filterState = view.FilterState ? SafeJSONParse<MJUserViewEntity_IFilterState>(view.FilterState) : null;
+        const filterState = view.FilterStateObject ?? (view.FilterState ? SafeJSONParse<MJUserViewEntity_IFilterState>(view.FilterState) : null);
         const filterHasDenied = CollectDeniedFieldsInFilterState(filterState, deniedReadFields, agentDeniedPatterns);
         const safeFilter = filterState && !filterHasDenied ? filterState : undefined;
 

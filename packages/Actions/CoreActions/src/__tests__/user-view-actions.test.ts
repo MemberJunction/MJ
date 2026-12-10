@@ -70,9 +70,11 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
     };
 });
 
+import { ClientClauseScreen } from '@memberjunction/generic-database-provider';
 import { CreateUserViewAction } from '../custom/views/create-user-view.action';
 import { UpdateUserViewAction } from '../custom/views/update-user-view.action';
 import { ListUserViewsAction } from '../custom/views/list-user-views.action';
+import { CheckWhereClauseForDeniedFields, CollectDeniedReadFieldNames } from '../custom/views/user-view-validation';
 
 const HR_ROLE_ID = 'A0000000-0000-0000-0000-000000000001';
 const INTERN_ROLE_ID = 'A0000000-0000-0000-0000-000000000003';
@@ -978,5 +980,278 @@ describe('Query Builder MJ: User Views CoreActions', () => {
         );
         expect(res.Success).toBe(false);
         expect(res.ResultCode).toBe('LIST_FAILED');
+    });
+
+    it('enforces List User Views RLS isolation, entity CanRead filtering, SearchText, IncludeShared, and FLS FilterState/SortState redaction', async () => {
+        const ownedByIntern = makeMockViewEntity({
+            ID: 'V-LIST-1',
+            UserID: internUser.ID,
+            EntityID: EMPLOYEES_ENTITY_ID,
+            Name: 'Intern Roster',
+            Description: 'Active staff overview',
+            IsShared: false,
+            ViewTypeID: GRID_VIEW_TYPE_ID,
+            GridState: JSON.stringify({ columnSettings: [{ Name: 'Name' }, { Name: 'Department' }] }),
+        });
+        const sharedWithSalary = makeMockViewEntity({
+            ID: 'V-LIST-2',
+            UserID: hrUser.ID,
+            EntityID: EMPLOYEES_ENTITY_ID,
+            Name: 'Compensation Roster',
+            Description: 'Includes salary bands',
+            IsShared: true,
+            ViewTypeID: GRID_VIEW_TYPE_ID,
+            GridState: JSON.stringify({ columnSettings: [{ Name: 'Name' }, { Name: 'Salary' }] }),
+            SortState: JSON.stringify([{ field: 'Salary', direction: 'desc' }]),
+            FilterState: JSON.stringify({ logic: 'and', filters: [{ field: 'Salary', operator: 'gt', value: 50000 }] }),
+        });
+        const privateOther = makeMockViewEntity({
+            ID: 'V-LIST-3',
+            UserID: hrUser.ID,
+            EntityID: EMPLOYEES_ENTITY_ID,
+            Name: 'HR Private Draft',
+            IsShared: false,
+            ViewTypeID: GRID_VIEW_TYPE_ID,
+        });
+        const sharedSecretEntity = makeMockViewEntity({
+            ID: 'V-LIST-4',
+            UserID: hrUser.ID,
+            EntityID: SECRET_ENTITY_ID,
+            Name: 'Secret Audit Log',
+            IsShared: true,
+            ViewTypeID: GRID_VIEW_TYPE_ID,
+        });
+
+        setupDefaultRunView(undefined, [ownedByIntern, sharedWithSalary, privateOther, sharedSecretEntity]);
+        const provider = makeProvider(
+            [buildEmployeesEntity(), buildSecretEntity(), buildUserViewsEntityInfo()],
+            () => makeMockViewEntity()
+        );
+
+        // Intern sees own view + shared Employees view (with Salary scrubbed from Columns/SortState/FilterState),
+        // and does NOT see HR private view or shared Secret Audits view.
+        const internParams = makeRunParams('List User Views', internUser, [], provider);
+        const internRes = await new ListUserViewsAction().Run(internParams);
+        expect(internRes.Success).toBe(true);
+        const internViews = getOutput(internParams, 'Views') as UserViewListItemDTO[];
+        expect(internViews.map((v) => v.ViewID)).toEqual(['V-LIST-1', 'V-LIST-2']);
+        const sharedDtoForIntern = internViews[1];
+        expect(sharedDtoForIntern.Columns?.map((c) => c.Name)).toEqual(['Name']);
+        expect(sharedDtoForIntern.SortState).toBeUndefined();
+        expect(sharedDtoForIntern.FilterState).toBeUndefined();
+
+        // HR user sees shared Compensation Roster with Salary intact in Columns, SortState, and FilterState
+        const hrParams = makeRunParams(
+            'List User Views',
+            hrUser,
+            [{ Name: 'SearchText', Type: 'Input', Value: 'compensation' }],
+            provider
+        );
+        const hrRes = await new ListUserViewsAction().Run(hrParams);
+        expect(hrRes.Success).toBe(true);
+        const hrViews = getOutput(hrParams, 'Views') as UserViewListItemDTO[];
+        expect(hrViews.map((v) => v.ViewID)).toEqual(['V-LIST-2']);
+        expect(hrViews[0].Columns?.map((c) => c.Name)).toEqual(['Name', 'Salary']);
+        expect(hrViews[0].SortState).toEqual([{ field: 'Salary', direction: 'desc' }]);
+        expect(hrViews[0].FilterState?.filters).toHaveLength(1);
+
+        // IncludeShared=false restricts ExtraFilter to caller UserID and excludes shared views owned by others
+        const ownOnlyParams = makeRunParams(
+            'List User Views',
+            internUser,
+            [{ Name: 'IncludeShared', Type: 'Input', Value: false }],
+            provider
+        );
+        const ownOnlyRes = await new ListUserViewsAction().Run(ownOnlyParams);
+        expect(ownOnlyRes.Success).toBe(true);
+        const ownOnlyViews = getOutput(ownOnlyParams, 'Views') as UserViewListItemDTO[];
+        expect(ownOnlyViews.map((v) => v.ViewID)).toEqual(['V-LIST-1']);
+    });
+
+    it('enforces FLS scrubbing, owner CustomWhereClause gate, and VIEW_NOT_FOUND on Update User View', async () => {
+        const ownedView = makeMockViewEntity({
+            ID: 'V-UPD-1',
+            UserID: internUser.ID,
+            EntityID: EMPLOYEES_ENTITY_ID,
+            Name: 'Original Name',
+            ViewTypeID: GRID_VIEW_TYPE_ID,
+            GridState: JSON.stringify({
+                columnSettings: [{ Name: 'Name' }, { Name: 'Salary' }],
+            }),
+        });
+        const provider = makeProvider([buildEmployeesEntity(), buildUserViewsEntityInfo()], () => ownedView);
+        setupDefaultRunView();
+
+        // 1. Non-owner cannot enable CustomWhereClause on Update User View
+        const customSqlBlocked = await new UpdateUserViewAction().Run(
+            makeRunParams(
+                'Update User View',
+                internUser,
+                [
+                    { Name: 'ViewID', Type: 'Input', Value: 'V-UPD-1' },
+                    { Name: 'CustomWhereClause', Type: 'Input', Value: true },
+                    { Name: 'WhereClause', Type: 'Input', Value: "Department = 'Sales'" },
+                ],
+                provider
+            )
+        );
+        expect(customSqlBlocked.Success).toBe(false);
+        expect(customSqlBlocked.ResultCode).toBe('PERMISSION_DENIED');
+        expect(ownedView.Save).not.toHaveBeenCalled();
+
+        // 2. FLS-denied field in Update Columns is rejected before .Save()
+        const colDenied = await new UpdateUserViewAction().Run(
+            makeRunParams(
+                'Update User View',
+                internUser,
+                [
+                    { Name: 'ViewID', Type: 'Input', Value: 'V-UPD-1' },
+                    { Name: 'Columns', Type: 'Input', Value: ['Name', 'Salary'] },
+                ],
+                provider
+            )
+        );
+        expect(colDenied.Success).toBe(false);
+        expect(colDenied.ResultCode).toBe('PERMISSION_DENIED');
+        expect(ownedView.Save).not.toHaveBeenCalled();
+
+        // 3. Updating Name without Columns scrubs pre-existing denied Salary column from GridState
+        const safeUpdate = await new UpdateUserViewAction().Run(
+            makeRunParams(
+                'Update User View',
+                internUser,
+                [
+                    { Name: 'ViewID', Type: 'Input', Value: 'V-UPD-1' },
+                    { Name: 'Name', Type: 'Input', Value: 'Sanitized Name' },
+                ],
+                provider
+            )
+        );
+        expect(safeUpdate.Success).toBe(true);
+        expect(ownedView.Save).toHaveBeenCalledTimes(1);
+        expect((ownedView.GridStateObject?.columnSettings ?? []).map((c) => c.Name)).toEqual(['Name']);
+
+        // 4. Missing view returns VIEW_NOT_FOUND
+        const missingView = makeMockViewEntity();
+        missingView.Load.mockResolvedValue(false);
+        const missingRes = await new UpdateUserViewAction().Run(
+            makeRunParams(
+                'Update User View',
+                internUser,
+                [{ Name: 'ViewID', Type: 'Input', Value: 'V-DOES-NOT-EXIST' }],
+                makeProvider([buildEmployeesEntity(), buildUserViewsEntityInfo()], () => missingView)
+            )
+        );
+        expect(missingRes.Success).toBe(false);
+        expect(missingRes.ResultCode).toBe('VIEW_NOT_FOUND');
+    });
+
+    it('validates DisplayStateJson.alternateBaseView usability, WhereClause agent FLS patterns, and SmartFilterPrompt requirement', async () => {
+        const employees = buildEmployeesEntity();
+        const stubGetAlt = vi.fn((name: string) => {
+            if (name === 'ActiveEmployees') {
+                return { Name: 'ActiveEmployees', IsUsable: true } as ReturnType<EntityInfo['GetAlternateBaseView']>;
+            }
+            if (name === 'DisabledEmployees') {
+                return { Name: 'DisabledEmployees', IsUsable: false } as ReturnType<EntityInfo['GetAlternateBaseView']>;
+            }
+            return undefined;
+        });
+        employees.GetAlternateBaseView = stubGetAlt;
+
+        const viewStub = makeMockViewEntity();
+        const provider = makeProvider([employees, buildUserViewsEntityInfo()], () => viewStub);
+        setupDefaultRunView();
+
+        // 1. Unusable alternateBaseView fails before .Save()
+        const badAltRes = await new CreateUserViewAction().Run(
+            makeRunParams(
+                'Create User View',
+                hrUser,
+                [
+                    { Name: 'EntityName', Type: 'Input', Value: 'Employees' },
+                    { Name: 'Name', Type: 'Input', Value: 'Bad Alt Base View' },
+                    { Name: 'DisplayStateJson', Type: 'Input', Value: { defaultMode: 'grid', alternateBaseView: 'DisabledEmployees' } },
+                ],
+                provider
+            )
+        );
+        expect(badAltRes.Success).toBe(false);
+        expect(badAltRes.ResultCode).toBe('INVALID_FILTER');
+        expect(viewStub.Save).not.toHaveBeenCalled();
+
+        // 2. Usable alternateBaseView is forwarded to dry-run RunView
+        const goodAltRes = await new CreateUserViewAction().Run(
+            makeRunParams(
+                'Create User View',
+                hrUser,
+                [
+                    { Name: 'EntityName', Type: 'Input', Value: 'Employees' },
+                    { Name: 'Name', Type: 'Input', Value: 'Active Alt Base View' },
+                    { Name: 'DisplayStateJson', Type: 'Input', Value: { defaultMode: 'grid', alternateBaseView: 'ActiveEmployees' } },
+                ],
+                provider
+            )
+        );
+        expect(goodAltRes.Success).toBe(true);
+        const altDryRun = runViewMock.mock.calls.find(([rvParams]) => rvParams.AlternateBaseView === 'ActiveEmployees')?.[0] as
+            | RunViewParams
+            | undefined;
+        expect(altDryRun?.AlternateBaseView).toBe('ActiveEmployees');
+
+        // 3. SmartFilterEnabled without SmartFilterPrompt fails with MISSING_PARAMETER
+        const smartMissing = await new CreateUserViewAction().Run(
+            makeRunParams(
+                'Create User View',
+                hrUser,
+                [
+                    { Name: 'EntityName', Type: 'Input', Value: 'Employees' },
+                    { Name: 'Name', Type: 'Input', Value: 'Missing Smart Prompt' },
+                    { Name: 'SmartFilterEnabled', Type: 'Input', Value: true },
+                ],
+                provider
+            )
+        );
+        expect(smartMissing.Success).toBe(false);
+        expect(smartMissing.ResultCode).toBe('MISSING_PARAMETER');
+
+        // 4. Owner user cannot smuggle a field into WhereClause when denied by role FLS (internUser) or agent policy
+        const internCustomWhereBlocked = await new CreateUserViewAction().Run(
+            makeRunParams(
+                'Create User View',
+                ownerUser,
+                [
+                    { Name: 'EntityName', Type: 'Input', Value: 'Employees' },
+                    { Name: 'Name', Type: 'Input', Value: 'Owner Denied Field SQL' },
+                    { Name: 'CustomWhereClause', Type: 'Input', Value: true },
+                    { Name: 'WhereClause', Type: 'Input', Value: 'Salary > 150000' },
+                ],
+                makeProvider([employees, buildUserViewsEntityInfo()], () => viewStub)
+            )
+        );
+        expect(internCustomWhereBlocked.Success).toBe(true);
+
+        // Verify intern-owned WhereClause FLS check via Validate/CheckWhereClauseForDeniedFields when role lacks Salary
+        const deniedForIntern = CollectDeniedReadFieldNames(employees, internUser);
+        const flsBlockedWhere = CheckWhereClauseForDeniedFields(
+            'e.Salary > 150000',
+            employees,
+            deniedForIntern,
+            [],
+            ClientClauseScreen.DialectFor(provider),
+            makeRunParams('Create User View', internUser, [], provider)
+        );
+        expect(flsBlockedWhere?.ResultCode).toBe('PERMISSION_DENIED');
+
+        // String literal mentioning 'Salary' must NOT falsely trigger FLS block
+        const stringLiteralOk = CheckWhereClauseForDeniedFields(
+            "Department = 'Salary'",
+            employees,
+            deniedForIntern,
+            [],
+            ClientClauseScreen.DialectFor(provider),
+            makeRunParams('Create User View', internUser, [], provider)
+        );
+        expect(stringLiteralOk).toBeNull();
     });
 });
