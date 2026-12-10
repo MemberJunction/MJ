@@ -70,9 +70,7 @@ export class PermissionsResourceAccessResourceComponent extends BaseResourceComp
             const prefs = ReadUserJsonSetting<{ Domain?: string; ResourceType?: string }>(
                 PermissionsResourceAccessResourceComponent.PREFS_SETTING,
                 {},
-                (raw: unknown) => {
-                    if (!raw || typeof raw !== 'object') return {};
-                    const obj = raw as Record<string, unknown>;
+                (obj) => {
                     return {
                         ...(typeof obj['Domain'] === 'string' ? { Domain: obj['Domain'] } : {}),
                         ...(typeof obj['ResourceType'] === 'string' ? { ResourceType: obj['ResourceType'] } : {}),

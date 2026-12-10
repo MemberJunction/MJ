@@ -1504,12 +1504,10 @@ export class DashboardBrowserResourceComponent extends BaseResourceComponent imp
         const prefs = ReadUserJsonSetting<{ ViewMode?: DashboardBrowserViewMode }>(
             DashboardBrowserResourceComponent.PREFS_SETTING,
             {},
-            (raw: unknown) => {
-                if (raw && typeof raw === 'object') {
-                    const candidate = (raw as Record<string, unknown>)['ViewMode'];
-                    if (candidate === 'cards' || candidate === 'list') {
-                        return { ViewMode: candidate };
-                    }
+            (raw) => {
+                const candidate = raw['ViewMode'];
+                if (candidate === 'cards' || candidate === 'list') {
+                    return { ViewMode: candidate };
                 }
                 return {};
             }

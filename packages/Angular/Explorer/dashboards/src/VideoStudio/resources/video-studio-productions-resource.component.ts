@@ -1417,9 +1417,7 @@ export class VideoStudioProductionsResourceComponent
     }>(
       VideoStudioProductionsResourceComponent.PREFS_SETTING,
       {},
-      (raw: unknown) => {
-        if (!raw || typeof raw !== 'object') return {};
-        const obj = raw as Record<string, unknown>;
+      (obj) => {
         return {
           ...(typeof obj['ArchetypeFilter'] === 'string' ? { ArchetypeFilter: obj['ArchetypeFilter'] } : {}),
           ...(typeof obj['StatusFilter'] === 'string' ? { StatusFilter: obj['StatusFilter'] } : {}),

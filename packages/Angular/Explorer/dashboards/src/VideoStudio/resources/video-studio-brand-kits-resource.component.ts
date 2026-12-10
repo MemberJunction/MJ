@@ -489,9 +489,7 @@ export class VideoStudioBrandKitsResourceComponent
     const prefs = ReadUserJsonSetting<{ Status?: BrandKitStatusFilter; CompanyID?: string }>(
       VideoStudioBrandKitsResourceComponent.PREFS_SETTING,
       {},
-      (raw: unknown) => {
-        if (!raw || typeof raw !== 'object') return {};
-        const obj = raw as Record<string, unknown>;
+      (obj) => {
         const out: { Status?: BrandKitStatusFilter; CompanyID?: string } = {};
         if (typeof obj['Status'] === 'string' && (BRAND_KIT_STATUS_FILTERS as readonly string[]).includes(obj['Status'])) {
           out.Status = obj['Status'] as BrandKitStatusFilter;

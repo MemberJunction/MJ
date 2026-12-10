@@ -589,9 +589,8 @@ export class CommunicationMonitorResourceComponent extends BaseResourceComponent
         const prefs = ReadUserJsonSetting<{ WindowHours?: number }>(
             CommunicationMonitorResourceComponent.PREFS_SETTING,
             {},
-            (raw: unknown) => {
-                if (!raw || typeof raw !== 'object') return {};
-                const h = (raw as Record<string, unknown>)['WindowHours'];
+            (raw) => {
+                const h = raw['WindowHours'];
                 return typeof h === 'number' && Number.isFinite(h) && h > 0 ? { WindowHours: h } : {};
             },
         );

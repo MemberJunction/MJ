@@ -351,7 +351,7 @@ export class CredentialsAuditResourceComponent extends BaseResourceComponent imp
                         status: { type: 'string' },
                     },
                 },
-                Handler: async (args: Record<string, unknown>) => {
+                Handler: async (args) => {
                     if (typeof args['dateRange'] === 'string') {
                         this.OnDateRangeChange(args['dateRange']);
                     }
@@ -797,9 +797,7 @@ export class CredentialsAuditResourceComponent extends BaseResourceComponent imp
         }>(
             CredentialsAuditResourceComponent.PREFS_SETTING,
             {},
-            (raw: unknown) => {
-                if (!raw || typeof raw !== 'object') return {};
-                const obj = raw as Record<string, unknown>;
+            (obj) => {
                 const out: {
                     SelectedStatus?: string;
                     SelectedOperation?: string;

@@ -3,7 +3,7 @@ import { Subject } from 'rxjs';
 import { takeUntil } from 'rxjs/operators';
 import { ResourceData } from '@memberjunction/core-entities';
 import { RegisterClass } from '@memberjunction/global';
-import { BaseResourceComponent } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, UserSettingObject } from '@memberjunction/ng-shared';
 import { TestingDialogService } from '@memberjunction/ng-testing';
 
 /**
@@ -38,7 +38,7 @@ import { TestingDialogService } from '@memberjunction/ng-testing';
   styles: [`:host { display: block; width: 100%; height: 100%; }`]
 })
 export class TestingRunsResourceComponent extends BaseResourceComponent implements OnInit, OnDestroy {
-  public InitialChildState: Record<string, unknown> | null = null;
+  public InitialChildState: UserSettingObject | null = null;
   protected override destroy$ = new Subject<void>();
 
   constructor(
@@ -74,7 +74,7 @@ export class TestingRunsResourceComponent extends BaseResourceComponent implemen
     this.cdr.markForCheck();
   }
 
-  public OnChildStateChange(state: Record<string, unknown>): void {
+  public OnChildStateChange(state: UserSettingObject): void {
     const status = typeof state['status'] === 'string' && state['status'] !== 'all' ? state['status'] : null;
     const range = typeof state['timeRange'] === 'string' && state['timeRange'] !== '7d' ? state['timeRange'] : null;
     const q = typeof state['searchText'] === 'string' ? state['searchText'].trim() : '';
@@ -86,7 +86,7 @@ export class TestingRunsResourceComponent extends BaseResourceComponent implemen
   }
 
   private applyQueryParams(params: Record<string, string>): void {
-    const next: Record<string, unknown> = {};
+    const next: UserSettingObject = {};
     if ('status' in params) next['status'] = params['status'] || 'all';
     if ('range' in params) next['timeRange'] = params['range'] || '7d';
     if ('q' in params) next['searchText'] = params['q'] ?? '';

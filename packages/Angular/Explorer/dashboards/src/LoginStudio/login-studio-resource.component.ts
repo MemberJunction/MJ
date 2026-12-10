@@ -627,9 +627,7 @@ export class LoginStudioResourceComponent extends BaseResourceComponent implemen
     const prefs = ReadUserJsonSetting<{ Device?: 'desktop' | 'mobile'; InspectorWidth?: number }>(
       LoginStudioResourceComponent.PREFS_SETTING,
       {},
-      (raw: unknown) => {
-        if (!raw || typeof raw !== 'object') return {};
-        const obj = raw as Record<string, unknown>;
+      (obj) => {
         const out: { Device?: 'desktop' | 'mobile'; InspectorWidth?: number } = {};
         if (obj['Device'] === 'desktop' || obj['Device'] === 'mobile') {
           out.Device = obj['Device'];

@@ -948,9 +948,7 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
             MyStatusFilter?: MyAccountsStatusFilter;
             AdminCategoryFilter?: string;
             AdminStatusFilter?: AdminConnectorsStatusFilter;
-        }>(ConnectedAccountsResourceComponent.PREFS_SETTING, {}, (raw: unknown) => {
-            if (!raw || typeof raw !== 'object') return {};
-            const obj = raw as Record<string, unknown>;
+        }>(ConnectedAccountsResourceComponent.PREFS_SETTING, {}, (obj) => {
             const out: {
                 ActiveTab?: ConnectedAccountsTab;
                 MyStatusFilter?: MyAccountsStatusFilter;

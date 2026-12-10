@@ -189,8 +189,8 @@ export class CredentialsOverviewResourceComponent extends BaseResourceComponent 
         const prefs = ReadUserJsonSetting<{ CategoryFilter?: string }>(
             CredentialsOverviewResourceComponent.PREFS_SETTING,
             {},
-            (raw: unknown) => (raw && typeof raw === 'object' && typeof (raw as Record<string, unknown>)['CategoryFilter'] === 'string')
-                ? { CategoryFilter: String((raw as Record<string, unknown>)['CategoryFilter']) }
+            (raw) => (typeof raw['CategoryFilter'] === 'string')
+                ? { CategoryFilter: String(raw['CategoryFilter']) }
                 : {},
         );
         const qp = this.GetQueryParams();

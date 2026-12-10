@@ -1,7 +1,7 @@
 import { Component, OnInit } from '@angular/core';
 import { ResourceData } from '@memberjunction/core-entities';
 import { RegisterClass } from '@memberjunction/global';
-import { BaseResourceComponent } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, UserSettingObject } from '@memberjunction/ng-shared';
 
 /**
  * Scheduling Jobs Resource — thin shim. The inner component owns its own
@@ -14,7 +14,7 @@ import { BaseResourceComponent } from '@memberjunction/ng-shared';
   template: `<app-scheduling-jobs [InitialState]="InitialChildState" (StateChange)="OnChildStateChange($event)"></app-scheduling-jobs>`
 })
 export class SchedulingJobsResourceComponent extends BaseResourceComponent implements OnInit {
-  public InitialChildState: Record<string, unknown> = {};
+  public InitialChildState: UserSettingObject = {};
 
   ngOnInit(): void {
     super.ngOnInit();
@@ -26,7 +26,7 @@ export class SchedulingJobsResourceComponent extends BaseResourceComponent imple
     this.applyQueryParams(params);
   }
 
-  public OnChildStateChange(state: Record<string, unknown>): void {
+  public OnChildStateChange(state: UserSettingObject): void {
     const searchTerm = typeof state['searchTerm'] === 'string' ? state['searchTerm'].trim() : '';
     const statusFilter = typeof state['statusFilter'] === 'string' ? state['statusFilter'] : '';
     const typeFilter = typeof state['typeFilter'] === 'string' ? state['typeFilter'] : '';
@@ -38,7 +38,7 @@ export class SchedulingJobsResourceComponent extends BaseResourceComponent imple
   }
 
   private applyQueryParams(params: Record<string, string>): void {
-    const next: Record<string, unknown> = {};
+    const next: UserSettingObject = {};
     if ('q' in params) next['searchTerm'] = params['q'] ?? '';
     if ('status' in params) next['statusFilter'] = params['status'] ?? '';
     if ('type' in params) next['typeFilter'] = params['type'] ?? '';

@@ -78,9 +78,8 @@ export class UserRoutinesResourceComponent extends BaseResourceComponent {
         const prefs = ReadUserJsonSetting<{ StatusFilter?: RoutineStatusFilter }>(
             UserRoutinesResourceComponent.PREFS_SETTING,
             {},
-            (raw: unknown) => {
-                if (!raw || typeof raw !== 'object') return {};
-                const s = (raw as Record<string, unknown>)['StatusFilter'];
+            (raw) => {
+                const s = raw['StatusFilter'];
                 return (s === 'all' || s === 'Active' || s === 'Paused' || s === 'Disabled') ? { StatusFilter: s } : {};
             },
         );

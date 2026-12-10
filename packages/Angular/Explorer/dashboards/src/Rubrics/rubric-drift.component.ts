@@ -4,7 +4,7 @@ import { RegisterClass } from '@memberjunction/global';
 import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { MJEmptyStateComponent, MJPageBodyComponent, MJPageHeaderComponent, MJPageLayoutComponent, MJRefreshButtonComponent } from '@memberjunction/ng-ui-components';
 import { DriftDeltas } from '@memberjunction/rubrics-base';
-import { DriftPeriodRows } from './rubric-drift-series';
+import { DriftPeriodMeanRow, DriftPeriodRows } from './rubric-drift-series';
 
 /** A criterion whose mean dropped past the threshold between the two periods. */
 @Component({
@@ -80,9 +80,8 @@ export class RubricDriftResourceComponent extends BaseResourceComponent implemen
         const prefs = ReadUserJsonSetting<{ Threshold?: number }>(
             RubricDriftResourceComponent.PREFS_SETTING,
             {},
-            (raw: unknown) => {
-                if (!raw || typeof raw !== 'object') return {};
-                const t = (raw as Record<string, unknown>)['Threshold'];
+            (raw) => {
+                const t = raw['Threshold'];
                 return typeof t === 'number' && Number.isFinite(t) && t > 0 && t <= 1 ? { Threshold: t } : {};
             },
         );
@@ -160,7 +159,7 @@ export class RubricDriftResourceComponent extends BaseResourceComponent implemen
                     },
                     required: ['threshold'],
                 },
-                Handler: async (args: Record<string, unknown>) => {
+                Handler: async (args) => {
                     const value = Number(args['threshold']);
                     this.SetThreshold(value);
                     return { Success: this.Threshold === value, Data: { Threshold: this.Threshold } };
@@ -198,27 +197,14 @@ export class RubricDriftResourceComponent extends BaseResourceComponent implemen
             },
         }, this.ProviderToUse.CurrentUser);
         if (!result.Success) throw new Error(result.ErrorMessage || 'Could not load drift.');
-        return DriftPeriodRows((result.Results ?? []) as Parameters[]);
+        return DriftPeriodRows((result.Results ?? []) as DriftPeriodMeanRow[]);
     }
 }
 
 function queryProvider(provider: object): IRunQueryProvider {
-    const candidate = provider as {
-        RunQuery?: unknown;
-        RunQueries?: unknown;
-        Config?: unknown;
-        ExecuteQueryFromSpec?: unknown;
-    };
+    const candidate = provider as Partial<IRunQueryProvider>;
     if (typeof candidate.RunQuery !== 'function' || typeof candidate.RunQueries !== 'function' || typeof candidate.Config !== 'function' || typeof candidate.ExecuteQueryFromSpec !== 'function') {
         throw new Error('Could not load drift.');
     }
     return candidate as IRunQueryProvider;
 }
-
-type Parameters = {
-    AgentName?: unknown;
-    RubricName?: unknown;
-    CriterionKey?: unknown;
-    CurrentMean?: unknown;
-    PreviousMean?: unknown;
-};

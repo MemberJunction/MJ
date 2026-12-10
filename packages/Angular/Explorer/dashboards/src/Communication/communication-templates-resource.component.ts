@@ -251,9 +251,8 @@ export class CommunicationTemplatesResourceComponent extends BaseResourceCompone
         const prefs = ReadUserJsonSetting<{ CategoryFilter?: string }>(
             CommunicationTemplatesResourceComponent.PREFS_SETTING,
             {},
-            (raw: unknown) => {
-                if (!raw || typeof raw !== 'object') return {};
-                const cat = (raw as Record<string, unknown>)['CategoryFilter'];
+            (raw) => {
+                const cat = raw['CategoryFilter'];
                 return typeof cat === 'string' ? { CategoryFilter: cat } : {};
             },
         );

@@ -246,9 +246,7 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
     const prefs = ReadUserJsonSetting<{ LastIntegrationId?: string; DetailSearchTerm?: string }>(
       ConnectionsComponent.PREFS_SETTING,
       {},
-      (raw: unknown) => {
-        if (!raw || typeof raw !== 'object') return {};
-        const obj = raw as Record<string, unknown>;
+      (obj) => {
         return {
           ...(typeof obj['LastIntegrationId'] === 'string' && obj['LastIntegrationId'].length > 0
             ? { LastIntegrationId: obj['LastIntegrationId'] }

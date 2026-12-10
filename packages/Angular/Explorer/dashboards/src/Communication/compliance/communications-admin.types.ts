@@ -118,13 +118,9 @@ export interface CommsBlockEndpointOpOutput {
   ErrorMessage?: string;
 }
 
-function isRemoteOperationProvider(provider: unknown): provider is IRemoteOperationProvider {
-  return (
-    Boolean(provider) &&
-    typeof provider === 'object' &&
-    'RouteOperation' in (provider as object) &&
-    typeof (provider as { RouteOperation?: unknown }).RouteOperation === 'function'
-  );
+function isRemoteOperationProvider(provider: object | null | undefined): provider is IRemoteOperationProvider {
+  const candidate = provider as Partial<IRemoteOperationProvider> | null | undefined;
+  return Boolean(candidate) && typeof candidate?.RouteOperation === 'function';
 }
 
 /**
@@ -145,7 +141,7 @@ export function OpenCommsEntityRecord(entityName: string, id: string): void {
 }
 
 export async function ExecuteCommsRemoteOp<TInput, TOutput>(
-  provider: unknown,
+  provider: object | null | undefined,
   operationKey: string,
   input: TInput,
 ): Promise<TOutput> {

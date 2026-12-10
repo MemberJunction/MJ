@@ -130,9 +130,8 @@ export class SchedulesComponent extends BaseResourceComponent implements OnInit,
     const prefs = ReadUserJsonSetting<{ FilterIntegrationId?: string | null }>(
       SchedulesComponent.PREFS_SETTING,
       {},
-      (raw: unknown) => {
-        if (!raw || typeof raw !== 'object') return {};
-        const v = (raw as Record<string, unknown>)['FilterIntegrationId'];
+      (raw) => {
+        const v = raw['FilterIntegrationId'];
         return typeof v === 'string' && v.length > 0 ? { FilterIntegrationId: v } : {};
       },
     );

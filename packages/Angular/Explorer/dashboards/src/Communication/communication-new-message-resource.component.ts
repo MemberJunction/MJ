@@ -461,9 +461,8 @@ export class CommunicationsNewMessageResource extends BaseResourceComponent impl
     const prefs = ReadUserJsonSetting<{ SelectedProviderID?: string | null }>(
       CommunicationsNewMessageResource.PREFS_SETTING,
       {},
-      (raw: unknown) => {
-        if (!raw || typeof raw !== 'object') return {};
-        const v = (raw as Record<string, unknown>)['SelectedProviderID'];
+      (raw) => {
+        const v = raw['SelectedProviderID'];
         return typeof v === 'string' && v.length > 0 ? { SelectedProviderID: v } : {};
       },
     );

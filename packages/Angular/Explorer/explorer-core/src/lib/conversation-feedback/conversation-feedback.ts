@@ -245,7 +245,7 @@ export class ConversationFeedbackResource extends BaseResourceComponent implemen
             searchText: { type: 'string' },
           },
         },
-        Handler: async (args: Record<string, unknown>) => {
+        Handler: async (args) => {
           const band = args['ratingBand'];
           if (band === 'all' || band === 'high' || band === 'mid' || band === 'low') {
             this.RatingBand = band;
@@ -585,7 +585,7 @@ export class ConversationFeedbackResource extends BaseResourceComponent implemen
 
       this.Rows = (result.Results ?? []).map((r) => this.mapRow(r as RawFeedbackRow));
       this.TotalRowCount = result.TotalRowCount ?? this.Rows.length;
-    } catch (e: unknown) {
+    } catch (e) {
       this.Error = e instanceof Error ? e.message : 'Failed to load feedback';
       this.Rows = [];
       this.TotalRowCount = 0;

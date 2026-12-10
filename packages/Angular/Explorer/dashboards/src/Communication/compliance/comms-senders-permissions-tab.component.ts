@@ -199,7 +199,7 @@ export class CommsSendersPermissionsTabComponent extends BaseAngularComponent {
       }
       this.StatusMessage = 'Sender updated.';
       this.RefreshRequested.emit();
-    } catch (err: unknown) {
+    } catch (err) {
       this.SelectedSender.EnforcementMode = prevEnforcementMode;
       this.SelectedSender.PreferenceCenterURL = prevPreferenceCenterUrl;
       this.SelectedSender.TemplateContext = prevTemplateContext;

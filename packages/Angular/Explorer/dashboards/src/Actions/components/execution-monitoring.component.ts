@@ -2,7 +2,7 @@ import { Component, OnInit, OnDestroy, ChangeDetectorRef } from '@angular/core';
 import { CompositeKey, RunView, LogError } from '@memberjunction/core';
 import { MJActionExecutionLogEntity, MJActionEntity, ResourceData } from '@memberjunction/core-entities';
 import { RegisterClass , UUIDsEqual } from '@memberjunction/global';
-import { BaseResourceComponent, FlushPendingUserJsonSetting, NavigationService, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
+import { AgentContextUpdate, BaseResourceComponent, FlushPendingUserJsonSetting, NavigationService, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { FilterFieldConfig } from '@memberjunction/ng-ui-components';
 import { Subject, BehaviorSubject, combineLatest } from 'rxjs';
 import { debounceTime, takeUntil, distinctUntilChanged } from 'rxjs/operators';
@@ -21,12 +21,7 @@ import {
 type MonitorToolMode = 'list' | 'detail';
 
 /** A tool definition in the shape NavigationService.SetAgentClientTools accepts. */
-interface MonitorAgentTool {
-  Name: string;
-  Description: string;
-  ParameterSchema: Record<string, unknown>;
-  Handler: (params: Record<string, unknown>) => Promise<unknown>;
-}
+type MonitorAgentTool = NonNullable<AgentContextUpdate['AgentClientTools']>[number];
 interface ExecutionMetrics {
   totalExecutions: number;
   successfulExecutions: number;

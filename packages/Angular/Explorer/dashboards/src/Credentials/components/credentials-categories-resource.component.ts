@@ -666,9 +666,7 @@ export class CredentialsCategoriesResourceComponent extends BaseResourceComponen
         const prefs = ReadUserJsonSetting<{ DetailWidth?: number; SelectedCategoryId?: string }>(
             CredentialsCategoriesResourceComponent.PREFS_SETTING,
             {},
-            (raw: unknown) => {
-                if (!raw || typeof raw !== 'object') return {};
-                const obj = raw as Record<string, unknown>;
+            (obj) => {
                 const out: { DetailWidth?: number; SelectedCategoryId?: string } = {};
                 if (typeof obj['DetailWidth'] === 'number' && Number.isFinite(obj['DetailWidth'])) {
                     out.DetailWidth = Math.min(560, Math.max(300, Math.round(obj['DetailWidth'])));

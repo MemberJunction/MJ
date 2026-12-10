@@ -45,9 +45,8 @@ export class BulkOperationsRunHistoryComponent extends BaseResourceComponent imp
         const prefs = ReadUserJsonSetting<{ LastOpenRunId?: string | null }>(
             BulkOperationsRunHistoryComponent.PREFS_SETTING,
             {},
-            (raw: unknown) => {
-                if (!raw || typeof raw !== 'object') return {};
-                const r = (raw as Record<string, unknown>)['LastOpenRunId'];
+            (raw) => {
+                const r = raw['LastOpenRunId'];
                 return typeof r === 'string' && r.length > 0 ? { LastOpenRunId: r } : {};
             },
         );

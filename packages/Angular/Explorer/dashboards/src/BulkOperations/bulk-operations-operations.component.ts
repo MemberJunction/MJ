@@ -52,9 +52,8 @@ export class BulkOperationsOperationsComponent extends BaseResourceComponent imp
         const prefs = ReadUserJsonSetting<{ Search?: string }>(
             BulkOperationsOperationsComponent.PREFS_SETTING,
             {},
-            (raw: unknown) => {
-                if (!raw || typeof raw !== 'object') return {};
-                const q = (raw as Record<string, unknown>)['Search'];
+            (raw) => {
+                const q = raw['Search'];
                 return typeof q === 'string' ? { Search: q } : {};
             },
         );

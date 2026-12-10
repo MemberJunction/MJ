@@ -1606,7 +1606,7 @@ export class LiveKitRoomResource extends BaseResourceComponent implements OnInit
           },
           required: ['phase'],
         },
-        Handler: async (args: Record<string, unknown>) => {
+        Handler: async (args) => {
           const next = String(args['phase'] ?? '');
           if (next === 'picking') this.StartNewRoom();
           else if (next === 'existing') this.OpenExisting();

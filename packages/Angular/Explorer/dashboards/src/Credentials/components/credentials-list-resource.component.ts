@@ -374,7 +374,7 @@ export class CredentialsListResourceComponent extends BaseResourceComponent impl
                         statusFilter: { type: 'string', enum: ['', 'active', 'inactive', 'expiring', 'expired'] },
                     },
                 },
-                Handler: async (args: Record<string, unknown>) => {
+                Handler: async (args) => {
                     const status = args['statusFilter'];
                     if (
                         status === '' ||
@@ -843,9 +843,7 @@ export class CredentialsListResourceComponent extends BaseResourceComponent impl
         }>(
             CredentialsListResourceComponent.PREFS_SETTING,
             {},
-            (raw: unknown) => {
-                if (!raw || typeof raw !== 'object') return {};
-                const obj = raw as Record<string, unknown>;
+            (obj) => {
                 const out: {
                     ViewMode?: ViewMode;
                     SelectedTypeFilter?: string;

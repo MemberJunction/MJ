@@ -14,7 +14,7 @@ import { Subject, BehaviorSubject, combineLatest } from 'rxjs';
 import { takeUntil, debounceTime } from 'rxjs/operators';
 import { RunView, CompositeKey } from '@memberjunction/core';
 import { MJTestEntity, MJTestSuiteEntity, MJTestSuiteTestEntity, MJTestTypeEntity, UserInfoEngine } from '@memberjunction/core-entities';
-import { SharedService } from '@memberjunction/ng-shared';
+import { SharedService, UserSettingObject } from '@memberjunction/ng-shared';
 import { TestingDialogService } from '@memberjunction/ng-testing';
 import { TestEngineBase } from '@memberjunction/testing-engine-base';
 import { TestingInstrumentationService } from '../services/testing-instrumentation.service';
@@ -1289,7 +1289,7 @@ export class TestingExplorerComponent extends BaseAngularComponent implements On
 
   /** When true, the inner bespoke .toolbar is hidden — the parent shell owns the chrome. */
   @Input() HideToolbar = false;
-  @Input() set InitialState(value: Record<string, unknown> | null) {
+  @Input() set InitialState(value: UserSettingObject | null) {
     if (!value) return;
     if (typeof value['searchTerm'] === 'string') {
       this._searchTerm$.next(value['searchTerm']);
@@ -1305,7 +1305,7 @@ export class TestingExplorerComponent extends BaseAngularComponent implements On
       this._selectedSidebar$.next({ Type: value['sidebarType'], ID: id });
     }
   }
-  @Output() StateChange = new EventEmitter<Record<string, unknown>>();
+  @Output() StateChange = new EventEmitter<UserSettingObject>();
 
   private destroy$ = new Subject<void>();
 

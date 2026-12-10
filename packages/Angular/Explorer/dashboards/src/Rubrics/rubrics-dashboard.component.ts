@@ -41,8 +41,8 @@ export class RubricsDashboardComponent extends BaseDashboard implements AfterVie
         const prefs = ReadUserJsonSetting<{ Search?: string }>(
             RubricsDashboardComponent.PREFS_SETTING,
             {},
-            (raw: unknown) => (raw && typeof raw === 'object' && typeof (raw as Record<string, unknown>)['Search'] === 'string')
-                ? { Search: String((raw as Record<string, unknown>)['Search']) }
+            (raw) => (typeof raw['Search'] === 'string')
+                ? { Search: String(raw['Search']) }
                 : {},
         );
         if (prefs.Search) {

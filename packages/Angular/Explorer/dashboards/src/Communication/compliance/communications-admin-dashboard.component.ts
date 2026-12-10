@@ -231,7 +231,7 @@ export class CommunicationsAdminDashboardComponent extends BaseDashboard impleme
         EntityCommMessageTypes: (results[13]?.Results ?? []) as MJEntityCommunicationMessageTypeEntity[],
       };
       this.publishAgentContext();
-    } catch (err: unknown) {
+    } catch (err) {
       this.LoadError = err instanceof Error ? err.message : 'Failed to load communications metadata.';
     } finally {
       this.IsLoading = false;
@@ -264,7 +264,7 @@ export class CommunicationsAdminDashboardComponent extends BaseDashboard impleme
           },
           required: ['tab'],
         },
-        Handler: async (params: Record<string, unknown>) => {
+        Handler: async (params) => {
           const tab = params['tab'] as CommsAdminTabId;
           if (!this.Tabs.some((t) => t.Key === tab)) {
             return { Success: false, ErrorMessage: `Unknown tab: ${String(tab)}` };

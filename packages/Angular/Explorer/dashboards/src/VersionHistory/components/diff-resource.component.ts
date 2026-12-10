@@ -194,7 +194,7 @@ export class VersionHistoryDiffResourceComponent extends BaseResourceComponent i
                     },
                     required: ['mode'],
                 },
-                Handler: async (args: Record<string, unknown>) => {
+                Handler: async (args) => {
                     const m = args['mode'];
                     if (m !== 'label-to-label' && m !== 'label-to-current') {
                         return { Success: false, ErrorMessage: 'Invalid diff mode.' };

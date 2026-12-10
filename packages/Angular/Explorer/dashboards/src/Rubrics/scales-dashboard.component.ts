@@ -43,8 +43,8 @@ export class RubricScalesDashboardComponent extends BaseDashboard implements Aft
         const prefs = ReadUserJsonSetting<{ Search?: string }>(
             RubricScalesDashboardComponent.PREFS_SETTING,
             {},
-            (raw: unknown) => (raw && typeof raw === 'object' && typeof (raw as Record<string, unknown>)['Search'] === 'string')
-                ? { Search: String((raw as Record<string, unknown>)['Search']) }
+            (raw) => (typeof raw['Search'] === 'string')
+                ? { Search: String(raw['Search']) }
                 : {},
         );
         if (prefs.Search) {

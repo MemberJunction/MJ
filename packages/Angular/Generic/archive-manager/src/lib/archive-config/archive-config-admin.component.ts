@@ -311,14 +311,13 @@ export class ArchiveConfigAdminComponent extends BaseAngularComponent implements
     try {
       const raw = UserInfoEngine.Instance.GetSetting(ArchiveConfigAdminComponent.PREFS_SETTING);
       if (!raw) return;
-      const parsed: unknown = JSON.parse(raw);
-      if (!parsed || typeof parsed !== 'object') return;
-      const obj = parsed as Record<string, unknown>;
-      if (typeof obj['ListPanelWidth'] === 'number' && Number.isFinite(obj['ListPanelWidth'])) {
-        this.ListPanelWidth = Math.min(560, Math.max(260, Math.round(obj['ListPanelWidth'])));
+      const obj = JSON.parse(raw) as { ListPanelWidth?: number; SelectedConfigId?: string } | null;
+      if (!obj || typeof obj !== 'object') return;
+      if (typeof obj.ListPanelWidth === 'number' && Number.isFinite(obj.ListPanelWidth)) {
+        this.ListPanelWidth = Math.min(560, Math.max(260, Math.round(obj.ListPanelWidth)));
       }
-      if (typeof obj['SelectedConfigId'] === 'string' && obj['SelectedConfigId'].length > 0) {
-        this.preferredConfigId = obj['SelectedConfigId'];
+      if (typeof obj.SelectedConfigId === 'string' && obj.SelectedConfigId.length > 0) {
+        this.preferredConfigId = obj.SelectedConfigId;
       }
     } catch {
       // Ignore malformed stored preferences

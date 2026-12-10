@@ -57,9 +57,7 @@ export class PermissionsAuditLogResourceComponent extends BaseResourceComponent 
         const prefs = ReadUserJsonSetting<{ DomainFilter?: string; UserFilter?: string }>(
             PermissionsAuditLogResourceComponent.PREFS_SETTING,
             {},
-            (raw: unknown) => {
-                if (!raw || typeof raw !== 'object') return {};
-                const obj = raw as Record<string, unknown>;
+            (obj) => {
                 return {
                     ...(typeof obj['DomainFilter'] === 'string' ? { DomainFilter: obj['DomainFilter'] } : {}),
                     ...(typeof obj['UserFilter'] === 'string' ? { UserFilter: obj['UserFilter'] } : {}),

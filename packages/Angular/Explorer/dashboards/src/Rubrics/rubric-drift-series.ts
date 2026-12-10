@@ -1,9 +1,24 @@
+export type DriftScalar = string | number | boolean | null | undefined;
+
 export interface DriftPeriodMeanRow {
-    AgentName?: unknown;
-    RubricName?: unknown;
-    CriterionKey?: unknown;
-    CurrentMean?: unknown;
-    PreviousMean?: unknown;
+    AgentName?: DriftScalar;
+    RubricName?: DriftScalar;
+    CriterionKey?: DriftScalar;
+    CurrentMean?: DriftScalar;
+    PreviousMean?: DriftScalar;
+}
+
+export interface DriftScoreRow {
+    EvaluationID?: DriftScalar;
+    CriterionID?: DriftScalar;
+    Criterion?: DriftScalar;
+    NormalizedScore?: DriftScalar;
+}
+
+export interface DriftCriterionRow {
+    ID?: DriftScalar;
+    Key?: DriftScalar;
+    Name?: DriftScalar;
 }
 
 /** Names for the drift screen. A missing mean for one window is left out of that window. */
@@ -24,11 +39,11 @@ export function DriftPeriodRows(rows: DriftPeriodMeanRow[]): { current: { key: s
     return { current, previous };
 }
 
-function text(value: unknown): string {
+function text(value: DriftScalar): string {
     return value == null ? '' : String(value).trim();
 }
 
-function numberOrNull(value: unknown): number | null {
+function numberOrNull(value: DriftScalar): number | null {
     if (value == null || value === '') return null;
     const parsed = Number(value);
     return Number.isFinite(parsed) ? parsed : null;
@@ -36,8 +51,8 @@ function numberOrNull(value: unknown): number | null {
 
 /** Scores for DriftSeries, keyed by the criterion Key rather than the row id. */
 export function DriftSeriesInput(
-    scoreRows: Record<string, unknown>[],
-    criteria: Record<string, unknown>[],
+    scoreRows: DriftScoreRow[],
+    criteria: DriftCriterionRow[],
 ): {
     scores: { evaluationId: string; criterionId: string; criterionKey?: string; normalizedScore: number }[];
     criteria: { id: string; key: string }[];

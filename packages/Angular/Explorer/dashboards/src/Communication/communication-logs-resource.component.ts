@@ -241,9 +241,8 @@ export class CommunicationLogsResourceComponent extends BaseResourceComponent im
         const prefs = ReadUserJsonSetting<{ StatusFilter?: string }>(
             CommunicationLogsResourceComponent.PREFS_SETTING,
             {},
-            (raw: unknown) => {
-                if (!raw || typeof raw !== 'object') return {};
-                const s = (raw as Record<string, unknown>)['StatusFilter'];
+            (raw) => {
+                const s = raw['StatusFilter'];
                 return typeof s === 'string' ? { StatusFilter: s } : {};
             },
         );

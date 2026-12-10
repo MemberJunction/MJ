@@ -1,7 +1,7 @@
 import { Component, OnInit } from '@angular/core';
 import { ResourceData } from '@memberjunction/core-entities';
 import { RegisterClass } from '@memberjunction/global';
-import { BaseResourceComponent } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, UserSettingObject } from '@memberjunction/ng-shared';
 
 /**
  * Scheduling Dashboard Resource — thin shim. The inner component owns its own
@@ -14,7 +14,7 @@ import { BaseResourceComponent } from '@memberjunction/ng-shared';
   template: `<app-scheduling-overview [InitialState]="InitialChildState" (StateChange)="OnChildStateChange($event)"></app-scheduling-overview>`
 })
 export class SchedulingOverviewResourceComponent extends BaseResourceComponent implements OnInit {
-  public InitialChildState: Record<string, unknown> = {};
+  public InitialChildState: UserSettingObject = {};
 
   ngOnInit(): void {
     super.ngOnInit();
@@ -31,7 +31,7 @@ export class SchedulingOverviewResourceComponent extends BaseResourceComponent i
     }
   }
 
-  public OnChildStateChange(state: Record<string, unknown>): void {
+  public OnChildStateChange(state: UserSettingObject): void {
     const autoRefresh = state['autoRefreshEnabled'];
     this.UpdateQueryParams({
       autoRefresh: autoRefresh === false ? 'false' : null,

@@ -117,7 +117,7 @@ export class CommsRegimesJurisdictionsTabComponent extends BaseAngularComponent 
         throw new Error(regime.LatestResult?.CompleteMessage || 'Failed to update regime.');
       }
       this.RefreshRequested.emit();
-    } catch (err: unknown) {
+    } catch (err) {
       regime.Status = previousStatus;
       this.ErrorMessage = err instanceof Error ? err.message : 'Failed to update regime.';
     } finally {

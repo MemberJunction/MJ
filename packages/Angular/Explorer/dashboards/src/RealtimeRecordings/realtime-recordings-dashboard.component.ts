@@ -604,9 +604,7 @@ export class RealtimeRecordingsDashboardComponent extends BaseResourceComponent 
     }>(
       RealtimeRecordingsDashboardComponent.PREFS_SETTING,
       {},
-      (raw: unknown) => {
-        if (!raw || typeof raw !== 'object') return {};
-        const obj = raw as Record<string, unknown>;
+      (obj) => {
         const out: {
           ListWidth?: number;
           SortField?: SessionSortField;

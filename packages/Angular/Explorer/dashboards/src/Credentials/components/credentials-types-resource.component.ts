@@ -343,7 +343,7 @@ export class CredentialsTypesResourceComponent extends BaseResourceComponent imp
                     type: 'object',
                     properties: { category: { type: 'string' } },
                 },
-                Handler: async (args: Record<string, unknown>) => {
+                Handler: async (args) => {
                     if (typeof args['category'] === 'string') {
                         this.OnCategoryFilterChange(args['category']);
                     }
@@ -626,9 +626,7 @@ export class CredentialsTypesResourceComponent extends BaseResourceComponent imp
         const prefs = ReadUserJsonSetting<{ ListWidth?: number; SelectedCategoryFilter?: string }>(
             CredentialsTypesResourceComponent.PREFS_SETTING,
             {},
-            (raw: unknown) => {
-                if (!raw || typeof raw !== 'object') return {};
-                const obj = raw as Record<string, unknown>;
+            (obj) => {
                 const out: { ListWidth?: number; SelectedCategoryFilter?: string } = {};
                 if (typeof obj['ListWidth'] === 'number' && Number.isFinite(obj['ListWidth'])) {
                     out.ListWidth = Math.min(640, Math.max(300, Math.round(obj['ListWidth'])));

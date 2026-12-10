@@ -838,9 +838,8 @@ export class CommunicationProvidersResourceComponent extends BaseResourceCompone
         const prefs = ReadUserJsonSetting<{ LastProviderId?: string }>(
             CommunicationProvidersResourceComponent.PREFS_SETTING,
             {},
-            (raw: unknown) => {
-                if (!raw || typeof raw !== 'object') return {};
-                const id = (raw as Record<string, unknown>)['LastProviderId'];
+            (raw) => {
+                const id = raw['LastProviderId'];
                 return typeof id === 'string' && id.length > 0 ? { LastProviderId: id } : {};
             },
         );

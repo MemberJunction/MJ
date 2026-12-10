@@ -192,7 +192,7 @@ export class CommsEndpointsSuppressionsTabComponent extends BaseAngularComponent
       this.Endpoints = await this.loadEndpoints(rv, normalized);
       this.Suppressions = await this.loadSuppressions(rv, this.Endpoints);
       this.AuditLogs = await this.loadAuditLogs(rv, this.Suppressions);
-    } catch (err: unknown) {
+    } catch (err) {
       this.Endpoints = [];
       this.Suppressions = [];
       this.AuditLogs = [];
@@ -265,7 +265,7 @@ export class CommsEndpointsSuppressionsTabComponent extends BaseAngularComponent
         throw new Error(payload.ErrorMessage || 'Failed to add Admin Block.');
       }
       await this.Search();
-    } catch (err: unknown) {
+    } catch (err) {
       this.ErrorMessage = err instanceof Error ? err.message : 'Failed to add Admin Block.';
       this.cdr.markForCheck();
     }
@@ -286,7 +286,7 @@ export class CommsEndpointsSuppressionsTabComponent extends BaseAngularComponent
         this.ErrorMessage = `Revoked in MJ, but downstream provider returned warning: ${payload.WarningMessage}`;
       }
       await this.Search();
-    } catch (err: unknown) {
+    } catch (err) {
       this.ErrorMessage = err instanceof Error ? err.message : 'Failed to revoke suppression.';
       this.cdr.markForCheck();
     }

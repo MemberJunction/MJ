@@ -695,9 +695,7 @@ export class ActivityComponent extends BaseResourceComponent implements OnInit, 
     }>(
       ActivityComponent.PREFS_SETTING,
       {},
-      (raw: unknown) => {
-        if (!raw || typeof raw !== 'object') return {};
-        const obj = raw as Record<string, unknown>;
+      (obj) => {
         const out: {
           StatusFilter?: StatusFilterType;
           IntegrationFilter?: string | null;

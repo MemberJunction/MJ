@@ -10,6 +10,12 @@ interface PendingSettingWrite {
 
 const pendingWrites = new Map<string, PendingSettingWrite>();
 
+export type UserSettingScalar = string | number | boolean | null;
+export type UserSettingValue = UserSettingScalar | UserSettingObject | UserSettingValue[];
+export interface UserSettingObject {
+  [key: string]: UserSettingValue | undefined;
+}
+
 /**
  * Reads a JSON-encoded user preference via {@link UserInfoEngine.Instance}.
  *
@@ -19,7 +25,7 @@ const pendingWrites = new Map<string, PendingSettingWrite>();
 export function ReadUserJsonSetting<T>(
   key: string,
   defaultValue: T,
-  normalize?: (raw: unknown) => T
+  normalize?: (raw: UserSettingObject) => T
 ): T {
   try {
     const raw = UserInfoEngine.Instance.GetSetting(key);
@@ -27,8 +33,11 @@ export function ReadUserJsonSetting<T>(
       return defaultValue;
     }
 
-    const parsed: unknown = JSON.parse(raw);
+    const parsed = JSON.parse(raw) as UserSettingValue;
     if (normalize) {
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+        return defaultValue;
+      }
       return normalize(parsed);
     }
     if (
@@ -98,7 +107,7 @@ export function WriteUserJsonSettingDebounced<T>(
     if (!canPersistUserSettings()) {
       return;
     }
-    void UserInfoEngine.Instance.SetSetting(key, serializedValue).catch((err: unknown) => {
+    void UserInfoEngine.Instance.SetSetting(key, serializedValue).catch((err: Error) => {
       console.warn(`Failed to save user setting '${key}':`, err);
     });
   }, Math.max(0, delayMs));

@@ -227,7 +227,7 @@ export class CommsSendingDomainsTabComponent extends BaseAngularComponent implem
       this.NewCredentialId = '';
       this.StatusMessage = `Added sending domain ${domainName}.`;
       this.RefreshRequested.emit();
-    } catch (err: unknown) {
+    } catch (err) {
       this.ErrorMessage = err instanceof Error ? err.message : 'Failed to add sending domain.';
     } finally {
       this.IsAdding = false;
@@ -257,7 +257,7 @@ export class CommsSendingDomainsTabComponent extends BaseAngularComponent implem
       }
       this.StatusMessage = `Revoked sending domain ${domain.Domain}.`;
       this.RefreshRequested.emit();
-    } catch (err: unknown) {
+    } catch (err) {
       this.ErrorMessage = err instanceof Error ? err.message : 'Failed to delete sending domain.';
     } finally {
       this.BusyDomainId = null;
@@ -302,7 +302,7 @@ export class CommsSendingDomainsTabComponent extends BaseAngularComponent implem
       this.SelectDomain(domain);
       this.StatusMessage = `Generated provider DNS records for ${domain.Domain}.`;
       this.RefreshRequested.emit();
-    } catch (err: unknown) {
+    } catch (err) {
       this.ErrorMessage = err instanceof Error ? err.message : 'Failed to generate DNS records.';
     } finally {
       this.BusyDomainId = null;
@@ -341,7 +341,7 @@ export class CommsSendingDomainsTabComponent extends BaseAngularComponent implem
           : `DNS check recorded for ${domain.Domain}. Publish all DNS records to complete verification.`;
       }
       this.RefreshRequested.emit();
-    } catch (err: unknown) {
+    } catch (err) {
       this.ErrorMessage = err instanceof Error ? err.message : 'Failed to verify DNS.';
     } finally {
       this.BusyDomainId = null;
@@ -352,8 +352,8 @@ export class CommsSendingDomainsTabComponent extends BaseAngularComponent implem
   private parseRecords(raw: string | null): DomainDNSRecord[] {
     if (!raw) return [];
     try {
-      const parsed = JSON.parse(raw) as unknown;
-      return Array.isArray(parsed) ? (parsed as DomainDNSRecord[]) : [];
+      const parsed = JSON.parse(raw) as DomainDNSRecord[];
+      return Array.isArray(parsed) ? parsed : [];
     } catch {
       return [];
     }

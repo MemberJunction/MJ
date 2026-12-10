@@ -1,7 +1,7 @@
 import { Component, OnInit, OnDestroy } from '@angular/core';
 import { ResourceData } from '@memberjunction/core-entities';
 import { RegisterClass } from '@memberjunction/global';
-import { BaseResourceComponent } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, UserSettingObject } from '@memberjunction/ng-shared';
 
 /**
  * Testing Review Resource — thin shim that renders the inner component.
@@ -17,7 +17,7 @@ import { BaseResourceComponent } from '@memberjunction/ng-shared';
   styles: [`:host { display: block; width: 100%; height: 100%; }`]
 })
 export class TestingReviewResourceComponent extends BaseResourceComponent implements OnInit, OnDestroy {
-  public InitialChildState: Record<string, unknown> | null = null;
+  public InitialChildState: UserSettingObject | null = null;
 
   ngOnInit(): void {
     super.ngOnInit();
@@ -34,7 +34,7 @@ export class TestingReviewResourceComponent extends BaseResourceComponent implem
     }
   }
 
-  public OnChildStateChange(state: Record<string, unknown>): void {
+  public OnChildStateChange(state: UserSettingObject): void {
     const view = typeof state['viewMode'] === 'string' && state['viewMode'] !== 'pending' ? state['viewMode'] : null;
     this.UpdateQueryParams({ view });
   }

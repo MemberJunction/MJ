@@ -1,7 +1,7 @@
 import { Component, OnInit, OnDestroy } from '@angular/core';
 import { ResourceData } from '@memberjunction/core-entities';
 import { RegisterClass } from '@memberjunction/global';
-import { BaseResourceComponent } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, UserSettingObject } from '@memberjunction/ng-shared';
 
 /**
  * Testing Explorer Resource — thin shim that renders the inner component.
@@ -15,7 +15,7 @@ import { BaseResourceComponent } from '@memberjunction/ng-shared';
   styles: [`:host { display: block; width: 100%; height: 100%; }`]
 })
 export class TestingExplorerResourceComponent extends BaseResourceComponent implements OnInit, OnDestroy {
-  public InitialChildState: Record<string, unknown> | null = null;
+  public InitialChildState: UserSettingObject | null = null;
 
   ngOnInit(): void {
     super.ngOnInit();
@@ -27,7 +27,7 @@ export class TestingExplorerResourceComponent extends BaseResourceComponent impl
     this.applyQueryParams(params);
   }
 
-  public OnChildStateChange(state: Record<string, unknown>): void {
+  public OnChildStateChange(state: UserSettingObject): void {
     const q = typeof state['searchTerm'] === 'string' ? state['searchTerm'].trim() : '';
     const view = state['viewMode'] === 'list' ? 'list' : null;
     const mode = (state['displayMode'] === 'suites' || state['displayMode'] === 'tests')
@@ -45,7 +45,7 @@ export class TestingExplorerResourceComponent extends BaseResourceComponent impl
   }
 
   private applyQueryParams(params: Record<string, string>): void {
-    const next: Record<string, unknown> = {};
+    const next: UserSettingObject = {};
     if ('q' in params) next['searchTerm'] = params['q'] ?? '';
     if (params['view'] === 'card' || params['view'] === 'list') next['viewMode'] = params['view'];
     if (params['mode'] === 'all' || params['mode'] === 'suites' || params['mode'] === 'tests') next['displayMode'] = params['mode'];

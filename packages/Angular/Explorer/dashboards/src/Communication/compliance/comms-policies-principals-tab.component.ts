@@ -270,12 +270,12 @@ export class CommsPoliciesPrincipalsTabComponent extends BaseAngularComponent {
 
     const previousConfiguration = principal.Configuration;
     try {
-      let existingConfig: Record<string, unknown> = {};
+      let existingConfig: { [key: string]: string | number | boolean | null | object } = {};
       if (principal.Configuration) {
         try {
-          const parsed = JSON.parse(principal.Configuration) as unknown;
+          const parsed = JSON.parse(principal.Configuration) as { [key: string]: string | number | boolean | null | object } | null;
           if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-            existingConfig = parsed as Record<string, unknown>;
+            existingConfig = parsed;
           }
         } catch {
           existingConfig = {};
@@ -297,7 +297,7 @@ export class CommsPoliciesPrincipalsTabComponent extends BaseAngularComponent {
       this.StatusMessage = `Saved slot mapping for ${principal.Name}.`;
       this.SelectedPrincipal = null;
       this.RefreshRequested.emit();
-    } catch (err: unknown) {
+    } catch (err) {
       // Put back what is persisted so the grid does not show a mapping that was never saved.
       principal.Configuration = previousConfiguration;
       this.ErrorMessage = err instanceof Error ? err.message : 'Failed to save slot mapping.';
@@ -317,7 +317,7 @@ export class CommsPoliciesPrincipalsTabComponent extends BaseAngularComponent {
         throw new Error(policy.LatestResult?.CompleteMessage || 'Failed to update policy.');
       }
       this.RefreshRequested.emit();
-    } catch (err: unknown) {
+    } catch (err) {
       policy.Status = previousStatus;
       this.ErrorMessage = err instanceof Error ? err.message : 'Failed to update policy.';
       this.cdr.markForCheck();
@@ -365,7 +365,7 @@ export class CommsPoliciesPrincipalsTabComponent extends BaseAngularComponent {
         throw new Error(linkError);
       }
       this.RefreshRequested.emit();
-    } catch (err: unknown) {
+    } catch (err) {
       item.CommunicationPrincipalID = previousPrincipalID;
       this.ErrorMessage = err instanceof Error ? err.message : 'Failed to register principal.';
     } finally {

@@ -274,12 +274,9 @@ export class RecordProcessStudioComponent extends BaseAngularComponent implement
         try {
             const raw = UserInfoEngine.Instance.GetSetting(RecordProcessStudioComponent.PREFS_SETTING);
             if (!raw) return;
-            const parsed: unknown = JSON.parse(raw);
-            if (parsed && typeof parsed === 'object') {
-                const q = (parsed as Record<string, unknown>)['Search'];
-                if (typeof q === 'string') {
-                    this.Search = q;
-                }
+            const parsed = JSON.parse(raw) as { Search?: string } | null;
+            if (parsed && typeof parsed === 'object' && typeof parsed.Search === 'string') {
+                this.Search = parsed.Search;
             }
         } catch {
             // Ignore in isolated/test contexts

@@ -78,9 +78,8 @@ export class ArchiveRunsResourceComponent extends BaseResourceComponent implemen
         const prefs = ReadUserJsonSetting<{ StatusFilter?: ArchiveRunStatusFilter }>(
             ArchiveRunsResourceComponent.PREFS_SETTING,
             {},
-            (raw: unknown) => {
-                if (!raw || typeof raw !== 'object') return {};
-                const s = (raw as Record<string, unknown>)['StatusFilter'];
+            (raw) => {
+                const s = raw['StatusFilter'];
                 return IsValidArchiveRunStatusFilter(s) ? { StatusFilter: s } : {};
             },
         );

@@ -68,9 +68,8 @@ export class OverviewComponent extends BaseResourceComponent implements OnInit, 
     const prefs = ReadUserJsonSetting<{ WindowDays?: number }>(
       OverviewComponent.PREFS_SETTING,
       {},
-      (raw: unknown) => {
-        if (!raw || typeof raw !== 'object') return {};
-        const d = (raw as Record<string, unknown>)['WindowDays'];
+      (raw) => {
+        const d = raw['WindowDays'];
         return d === 7 || d === 14 || d === 30 ? { WindowDays: d } : {};
       },
     );

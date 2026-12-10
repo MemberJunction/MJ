@@ -167,7 +167,7 @@ export class CommsGateSimulatorTabComponent extends BaseAngularComponent {
       }
       this.DecisionResult = JSON.parse(payload.ResultJSON) as ComplianceGateResult;
       this.DecisionJson = payload.ResultJSON;
-    } catch (err: unknown) {
+    } catch (err) {
       this.ErrorMessage = err instanceof Error ? err.message : 'Simulation failed.';
     } finally {
       this.IsSimulating = false;

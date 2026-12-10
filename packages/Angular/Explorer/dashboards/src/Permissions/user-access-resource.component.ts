@@ -59,9 +59,8 @@ export class PermissionsUserAccessResourceComponent extends BaseResourceComponen
         const prefs = ReadUserJsonSetting<{ SelectedUserId?: string }>(
             PermissionsUserAccessResourceComponent.PREFS_SETTING,
             {},
-            (raw: unknown) => {
-                if (!raw || typeof raw !== 'object') return {};
-                const u = (raw as Record<string, unknown>)['SelectedUserId'];
+            (raw) => {
+                const u = raw['SelectedUserId'];
                 return typeof u === 'string' && u.length > 0 ? { SelectedUserId: u } : {};
             },
         );

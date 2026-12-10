@@ -516,9 +516,7 @@ export class VideoStudioArchetypesResourceComponent
     const prefs = ReadUserJsonSetting<{ Category?: ArchetypeCategoryFilter; Scope?: ArchetypeScopeFilter }>(
       VideoStudioArchetypesResourceComponent.PREFS_SETTING,
       {},
-      (raw: unknown) => {
-        if (!raw || typeof raw !== 'object') return {};
-        const obj = raw as Record<string, unknown>;
+      (obj) => {
         const out: { Category?: ArchetypeCategoryFilter; Scope?: ArchetypeScopeFilter } = {};
         if (typeof obj['Category'] === 'string' && (obj['Category'] === 'all' || (ARCHETYPE_CATEGORIES as readonly string[]).includes(obj['Category']))) {
           out.Category = obj['Category'] as ArchetypeCategoryFilter;

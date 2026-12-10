@@ -201,7 +201,7 @@ export class VersionHistoryLabelsResourceComponent extends BaseResourceComponent
                         search: { type: 'string' },
                     },
                 },
-                Handler: async (args: Record<string, unknown>) => {
+                Handler: async (args) => {
                     if (typeof args['scope'] === 'string') this.ScopeFilter = args['scope'];
                     if (typeof args['status'] === 'string') this.StatusFilter = args['status'];
                     if (typeof args['search'] === 'string') this.SearchText = args['search'];

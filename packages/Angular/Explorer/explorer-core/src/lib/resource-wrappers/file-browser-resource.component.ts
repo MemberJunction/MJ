@@ -182,7 +182,7 @@ export class FileBrowserResource extends BaseResourceComponent implements OnInit
             sidebarCollapsed: { type: 'boolean', description: 'Optional boolean to show or collapse the accounts sidebar.' },
           },
         },
-        Handler: async (args: Record<string, unknown>) => {
+        Handler: async (args) => {
           const fb = this.fileBrowserRef;
           if (!fb) {
             return { Success: false, Message: 'File Browser is not yet mounted.' };

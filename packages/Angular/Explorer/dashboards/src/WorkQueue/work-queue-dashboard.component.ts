@@ -340,9 +340,7 @@ export class WorkQueueDashboardComponent extends BaseDashboard implements AfterV
         const storedPrefs = ReadUserJsonSetting<Partial<WorkQueueDashboardState>>(
             WorkQueueDashboardComponent.PREFS_SETTING,
             {},
-            (raw: unknown) => {
-                if (!raw || typeof raw !== 'object') return {};
-                const obj = raw as Record<string, unknown>;
+            (obj) => {
                 const out: Partial<WorkQueueDashboardState> = {};
                 if (IsValidWorkQueueTab(obj['activeTab'])) out.activeTab = obj['activeTab'];
                 if (typeof obj['subscription'] === 'string' || obj['subscription'] === null) out.subscription = obj['subscription'] as string | null;
