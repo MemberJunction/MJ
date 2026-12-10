@@ -2,7 +2,7 @@ import { AfterViewInit, ChangeDetectorRef, Component, OnDestroy, OnInit } from '
 import { Metadata, NormalizedPermission, PermissionAction } from '@memberjunction/core';
 import { PermissionEngine, ResourceData } from '@memberjunction/core-entities';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
-import { BaseResourceComponent } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 
 import { ValidateStringParam } from '../shared/agent-tool-validation';
 import {
@@ -31,6 +31,8 @@ import {
     styleUrls: ['./permissions-resource.component.css'],
 })
 export class PermissionsUserAccessResourceComponent extends BaseResourceComponent implements OnInit, AfterViewInit, OnDestroy {
+    private static readonly PREFS_SETTING = 'mj.permissions.userAccess.prefs.v1';
+
     Users: PermissionsUserOption[] = [];
     SelectedUserId: string | null = null;
     SelectedUserName: string | null = null;
@@ -54,6 +56,16 @@ export class PermissionsUserAccessResourceComponent extends BaseResourceComponen
 
     override async ngOnInit(): Promise<void> {
         super.ngOnInit();
+        const prefs = ReadUserJsonSetting<{ SelectedUserId?: string }>(
+            PermissionsUserAccessResourceComponent.PREFS_SETTING,
+            {},
+            (raw) => {
+                const u = raw['SelectedUserId'];
+                return typeof u === 'string' && u.length > 0 ? { SelectedUserId: u } : {};
+            },
+        );
+        const qp = this.GetQueryParams();
+        this.SelectedUserId = qp['userId'] || prefs.SelectedUserId || null;
         await this.LoadUsers();
         this.NotifyLoadComplete();
     }
@@ -64,7 +76,15 @@ export class PermissionsUserAccessResourceComponent extends BaseResourceComponen
     }
 
     override ngOnDestroy(): void {
+        void FlushPendingUserJsonSetting(PermissionsUserAccessResourceComponent.PREFS_SETTING);
         super.ngOnDestroy();
+    }
+
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        const nextUserId = params['userId'];
+        if (nextUserId && !UUIDsEqual(nextUserId, this.SelectedUserId)) {
+            void this.OnUserChanged(nextUserId);
+        }
     }
 
     // ================================================================
@@ -238,9 +258,11 @@ export class PermissionsUserAccessResourceComponent extends BaseResourceComponen
         this.IsLoadingUsers = true;
         this.ErrorMessage = null;
         try {
-            this.Users = await LoadPermissionsUsers();
+            this.Users = await LoadPermissionsUsers(this.ProviderToUse);
             const md = this.ProviderToUse;
-            this.SelectedUserId = md.CurrentUser?.ID ?? null;
+            const requestedId = this.SelectedUserId;
+            const matchedRequested = requestedId ? this.Users.find((u) => UUIDsEqual(u.ID, requestedId)) : undefined;
+            this.SelectedUserId = matchedRequested?.ID ?? md.CurrentUser?.ID ?? null;
             this.SelectedUserName = this.SelectedUserId
                 ? this.Users.find((u) => UUIDsEqual(u.ID, this.SelectedUserId))?.Name ?? md.CurrentUser?.Name ?? null
                 : null;
@@ -262,6 +284,8 @@ export class PermissionsUserAccessResourceComponent extends BaseResourceComponen
     async OnUserChanged(userId: string): Promise<void> {
         this.SelectedUserId = userId;
         this.SelectedUserName = this.Users.find((u) => UUIDsEqual(u.ID, userId))?.Name ?? this.SelectedUserName;
+        WriteUserJsonSettingDebounced(PermissionsUserAccessResourceComponent.PREFS_SETTING, { SelectedUserId: userId });
+        this.UpdateQueryParams({ userId });
         await this.loadPermissionsForSelectedUser();
     }
 
@@ -271,7 +295,7 @@ export class PermissionsUserAccessResourceComponent extends BaseResourceComponen
         this.cdr.detectChanges();
 
         try {
-            const user = await ResolvePermissionsUser(this.SelectedUserId!, this.Users);
+            const user = await ResolvePermissionsUser(this.SelectedUserId!, this.Users, this.ProviderToUse);
             if (!user) {
                 this.ErrorMessage = 'Could not load roles for the selected user.';
                 this.DomainGroups = [];

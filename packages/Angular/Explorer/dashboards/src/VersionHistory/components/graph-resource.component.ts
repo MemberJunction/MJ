@@ -72,7 +72,29 @@ export class VersionHistoryGraphResourceComponent extends BaseResourceComponent 
     ngOnInit(): void {
         super.ngOnInit();
         this.loadUserPreferences();
+        this.applyQueryParams(this.GetQueryParams());
         this.LoadData();
+    }
+
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        this.applyQueryParams(params);
+        this.applyFilter();
+    }
+
+    private applyQueryParams(params: Record<string, string>): void {
+        if (typeof params['schema'] === 'string') {
+            this.SchemaFilter = params['schema'];
+        }
+        if (typeof params['q'] === 'string') {
+            this.SearchText = params['q'];
+        }
+    }
+
+    private syncQueryParams(): void {
+        this.UpdateQueryParams({
+            schema: this.SchemaFilter || null,
+            q: this.SearchText.trim() ? this.SearchText : null,
+        });
     }
 
     ngOnDestroy(): void {
@@ -291,11 +313,13 @@ export class VersionHistoryGraphResourceComponent extends BaseResourceComponent 
 
     public OnSearchChange(text: string): void {
         this.SearchText = text;
+        this.syncQueryParams();
         this.applyFilter();
     }
 
     public OnSchemaFilterChange(schema: string): void {
         this.SchemaFilter = this.SchemaFilter === schema ? '' : schema;
+        this.syncQueryParams();
         this.applyFilter();
         this.persistPreferences();
     }

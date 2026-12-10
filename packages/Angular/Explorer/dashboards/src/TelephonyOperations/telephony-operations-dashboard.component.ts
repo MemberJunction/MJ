@@ -1,6 +1,6 @@
 import { AfterViewInit, ChangeDetectorRef, Component, OnDestroy, OnInit, inject } from '@angular/core';
 import { RegisterClass } from '@memberjunction/global';
-import { BaseResourceComponent } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { RunView } from '@memberjunction/core';
 import { ResourceData } from '@memberjunction/core-entities';
 import {
@@ -46,6 +46,8 @@ export class TelephonyOperationsDashboardComponent
   extends BaseResourceComponent
   implements OnInit, OnDestroy, AfterViewInit
 {
+  private static readonly PREFS_KEY = 'mj.telephonyOperations.prefs.v1';
+
   public IsLoading = true;
   public ErrorMessage: string | null = null;
 
@@ -73,6 +75,8 @@ export class TelephonyOperationsDashboardComponent
 
   override async ngOnInit(): Promise<void> {
     super.ngOnInit();
+    this.restorePreferences();
+    this.applyQueryParams(this.GetQueryParams());
     await this.LoadData();
     this.NotifyLoadComplete();
 
@@ -89,6 +93,57 @@ export class TelephonyOperationsDashboardComponent
     }, 15000);
   }
 
+  protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+    const prevRange = this.SelectedTimeRange;
+    this.applyQueryParams(params);
+    if (this.SelectedTimeRange !== prevRange) {
+      void this.LoadData();
+    } else {
+      this.recalculateMetrics();
+      this.cdr.markForCheck();
+      this.publishAgentContext();
+    }
+  }
+
+  private restorePreferences(): void {
+    const prefs = ReadUserJsonSetting<{ TimeRange?: TimeRangeFilter; Channel?: ChannelFilter }>(
+      TelephonyOperationsDashboardComponent.PREFS_KEY,
+      {}
+    );
+    if (prefs.TimeRange && ValidateTimeRangeParam(prefs.TimeRange).ok) {
+      this.SelectedTimeRange = prefs.TimeRange;
+    }
+    if (prefs.Channel && ValidateChannelParam(prefs.Channel).ok) {
+      this.SelectedChannelFilter = prefs.Channel;
+    }
+  }
+
+  private applyQueryParams(params: Record<string, string>): void {
+    const range = params['range'] as TimeRangeFilter | undefined;
+    if (range && ValidateTimeRangeParam(range).ok) {
+      this.SelectedTimeRange = range;
+    }
+    const channel = params['channel'] as ChannelFilter | undefined;
+    if (channel && ValidateChannelParam(channel).ok) {
+      this.SelectedChannelFilter = channel;
+    }
+    if (typeof params['q'] === 'string') {
+      this.SearchQuery = params['q'];
+    }
+  }
+
+  private persistPreferencesAndUrl(): void {
+    WriteUserJsonSettingDebounced(TelephonyOperationsDashboardComponent.PREFS_KEY, {
+      TimeRange: this.SelectedTimeRange,
+      Channel: this.SelectedChannelFilter,
+    });
+    this.UpdateQueryParams({
+      range: this.SelectedTimeRange !== '7d' ? this.SelectedTimeRange : null,
+      channel: this.SelectedChannelFilter !== 'all' ? this.SelectedChannelFilter : null,
+      q: this.SearchQuery.trim() ? this.SearchQuery : null,
+    });
+  }
+
   ngAfterViewInit(): void {
     this.publishAgentContext();
     this.registerAgentClientTools();
@@ -96,6 +151,7 @@ export class TelephonyOperationsDashboardComponent
 
   override ngOnDestroy(): void {
     this.destroyed = true;
+    FlushPendingUserJsonSetting(TelephonyOperationsDashboardComponent.PREFS_KEY);
     super.ngOnDestroy();
     if (this.refreshTimer) {
       clearInterval(this.refreshTimer);
@@ -167,6 +223,7 @@ export class TelephonyOperationsDashboardComponent
   public SetTimeRange(range: TimeRangeFilter): void {
     if (this.SelectedTimeRange !== range) {
       this.SelectedTimeRange = range;
+      this.persistPreferencesAndUrl();
       void this.LoadData();
     }
   }
@@ -174,6 +231,7 @@ export class TelephonyOperationsDashboardComponent
   public SetChannelFilter(channel: ChannelFilter): void {
     if (this.SelectedChannelFilter !== channel) {
       this.SelectedChannelFilter = channel;
+      this.persistPreferencesAndUrl();
       this.recalculateMetrics();
       this.cdr.markForCheck();
       this.publishAgentContext();

@@ -58,7 +58,8 @@ graph TD
 ## Features
 
 - **Shell Component**: App-centric header with app switcher, nav items, Golden Layout tab container, loading animations, and notification badges
-- **Resource Wrappers**: Specialized components for Records, Dashboards, Views, Queries, Lists, Search Results, Conversations, and Artifacts
+- **Resource Wrappers**: Specialized `BaseResourceComponent` wrappers for Records, Dashboards, Views (`UserViewResource`), Queries, Lists, Search Results, Conversations, Artifacts, Meetings (`MeetingsResource`, `HumanHandoffConsoleResource`, `LiveKitRoomResource`), `FileBrowserResource` (relocated from L2 `@memberjunction/ng-file-storage`), and `ConversationFeedbackResource` (`<mj-page-layout>`, agent context & client tools)
+- **Retired App & Moved Nav Redirects**: `MOVED_NAV_ITEM_REDIRECT_ROUTE` and `RETIRED_APP_REDIRECT_ROUTE` transparently forward legacy links from consolidated or retired applications while preserving query parameters and fragments
 - **Command Palette**: Global keyboard-driven command search (Ctrl+K / Cmd+K)
 - **User Menu Plugin System**: Extensible via `BaseUserMenu` with `@RegisterClass` overrides
 - **Generic User Impersonation**: Authorization-gated `"View As User..."` flow under the user avatar menu, responsive searchable dialog, active session banner, and per-app `MJImpersonationAppAdapter` extension hook

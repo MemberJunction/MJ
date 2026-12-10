@@ -12,11 +12,11 @@ import { takeUntil } from 'rxjs';
 import { LogError, RunView } from '@memberjunction/core';
 import { RegisterClass } from '@memberjunction/global';
 import { MJThemeEntity, ResourceData } from '@memberjunction/core-entities';
-import { BaseResourceComponent, ThemeService } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, ThemeService, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
 import {
   MJAlertComponent, MJButtonDirective, MJConfirmService, MJEmptyStateComponent, MJPageBodyComponent, MJPageHeaderComponent,
-  MJPageLayoutComponent, MJStatBadgeComponent, MJViewToggleComponent, type MJStatBadgeVariant, type ViewToggleOption,
+  MJPageLayoutComponent, MJSplitPaneComponent, MJStatBadgeComponent, MJViewToggleComponent, type MJStatBadgeVariant, type ViewToggleOption,
 } from '@memberjunction/ng-ui-components';
 import { MJLoginRegionComponent, type MJLoginRegionCommand, type MJLoginRegionDrop } from '@memberjunction/ng-auth-services';
 import {
@@ -55,7 +55,7 @@ const SURFACE_ICON: Record<LoginSurface, string> = { Banner: 'fa-solid fa-image'
   selector: 'mj-login-studio-resource',
   imports: [
     CdkDropListGroup, CdkDropList, CdkDrag, SharedGenericModule, MJAlertComponent, MJButtonDirective, MJEmptyStateComponent,
-    MJPageLayoutComponent, MJPageHeaderComponent, MJPageBodyComponent, MJStatBadgeComponent, MJViewToggleComponent,
+    MJPageLayoutComponent, MJPageHeaderComponent, MJPageBodyComponent, MJSplitPaneComponent, MJStatBadgeComponent, MJViewToggleComponent,
     MJLoginRegionComponent, LoginStudioInspectorComponent,
   ],
   templateUrl: './login-studio-resource.component.html',
@@ -63,10 +63,16 @@ const SURFACE_ICON: Record<LoginSurface, string> = { Banner: 'fa-solid fa-image'
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class LoginStudioResourceComponent extends BaseResourceComponent implements OnInit, AfterViewInit, OnDestroy {
+  private static readonly PREFS_SETTING = 'mj.loginStudio.prefs.v1';
+  private static readonly DEFAULT_INSPECTOR_WIDTH_PX = 320; // Default right inspector panel width in px
+
   private readonly cdr = inject(ChangeDetectorRef);
   private readonly confirm = inject(MJConfirmService);
   private readonly themeService = inject(ThemeService);
   private readonly doc = inject(DOCUMENT);
+
+  public InspectorWidth = LoginStudioResourceComponent.DEFAULT_INSPECTOR_WIDTH_PX;
+  private pendingBlockParam: string | null = null;
 
   public readonly Palette = LOGIN_BLOCK_TYPES.map((type) => ({ Type: type, ...LOGIN_BLOCK_META[type] }));
   public readonly PaletteListID = PALETTE;
@@ -120,6 +126,8 @@ export class LoginStudioResourceComponent extends BaseResourceComponent implemen
 
   public override ngOnInit(): void {
     super.ngOnInit();
+    this.loadPreferences();
+    this.applyQueryParams(this.GetQueryParams());
     // The preview restates the stock gradient per color mode, so it follows a light/dark switch.
     this.themeService.AppliedTheme$.pipe(takeUntil(this.destroy$)).subscribe(() => this.changed());
     void this.Reload();
@@ -130,8 +138,14 @@ export class LoginStudioResourceComponent extends BaseResourceComponent implemen
   }
 
   public override ngOnDestroy(): void {
+    void FlushPendingUserJsonSetting(LoginStudioResourceComponent.PREFS_SETTING);
     this.frameObserver?.disconnect();
     super.ngOnDestroy();
+  }
+
+  protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+    this.applyQueryParams(params);
+    this.cdr.markForCheck();
   }
 
   public async GetResourceDisplayName(_data: ResourceData): Promise<string> {
@@ -186,8 +200,12 @@ export class LoginStudioResourceComponent extends BaseResourceComponent implemen
     this.baseline = this.CurrentJson;
     this.undo = [];
     this.redo = [];
-    this.SelectedID = null;
-    this.SelectedSurface = null;
+    this.SelectedID = this.pendingBlockParam && LocateLoginBlock(this.Design, this.pendingBlockParam)
+      ? this.pendingBlockParam
+      : null;
+    if (this.SelectedID) {
+      this.SelectedSurface = null;
+    }
     this.problems = [];
   }
 
@@ -574,6 +592,7 @@ export class LoginStudioResourceComponent extends BaseResourceComponent implemen
   public Select(id: string | null): void {
     this.SelectedID = id;
     this.SelectedSurface = null;
+    this.syncQueryParams();
     this.publishAgentContext();
     this.cdr.markForCheck();
   }
@@ -586,13 +605,77 @@ export class LoginStudioResourceComponent extends BaseResourceComponent implemen
     }
     this.SelectedID = null;
     this.SelectedSurface = surface;
+    this.syncQueryParams();
     this.publishAgentContext();
     this.cdr.markForCheck();
   }
 
   public SetDevice(device: string): void {
     this.Device = device === 'mobile' ? 'mobile' : 'desktop';
+    this.savePreferences();
+    this.syncQueryParams();
     this.cdr.markForCheck();
+  }
+
+  public OnInspectorResizeEnd(width: number): void {
+    this.InspectorWidth = width;
+    this.savePreferences();
+    this.cdr.markForCheck();
+  }
+
+  private loadPreferences(): void {
+    const prefs = ReadUserJsonSetting<{ Device?: 'desktop' | 'mobile'; InspectorWidth?: number }>(
+      LoginStudioResourceComponent.PREFS_SETTING,
+      {},
+      (obj) => {
+        const out: { Device?: 'desktop' | 'mobile'; InspectorWidth?: number } = {};
+        if (obj['Device'] === 'desktop' || obj['Device'] === 'mobile') {
+          out.Device = obj['Device'];
+        }
+        if (typeof obj['InspectorWidth'] === 'number' && Number.isFinite(obj['InspectorWidth'])) {
+          out.InspectorWidth = Math.min(480, Math.max(260, Math.round(obj['InspectorWidth'])));
+        }
+        return out;
+      },
+    );
+    if (prefs.Device) this.Device = prefs.Device;
+    if (prefs.InspectorWidth) this.InspectorWidth = prefs.InspectorWidth;
+  }
+
+  private savePreferences(): void {
+    WriteUserJsonSettingDebounced(LoginStudioResourceComponent.PREFS_SETTING, {
+      Device: this.Device,
+      InspectorWidth: this.InspectorWidth,
+    });
+  }
+
+  private applyQueryParams(params: Record<string, string>): void {
+    if (params['device'] === 'mobile' || params['device'] === 'desktop') {
+      this.Device = params['device'];
+    }
+    if (params['block']) {
+      this.pendingBlockParam = params['block'];
+      if (LocateLoginBlock(this.Design, params['block'])) {
+        this.SelectedID = params['block'];
+        this.SelectedSurface = null;
+      }
+    } else if ('block' in params) {
+      this.pendingBlockParam = null;
+      this.SelectedID = null;
+    }
+    if (!this.SelectedID && (params['surface'] === 'Banner' || params['surface'] === 'Panel')) {
+      this.SelectedSurface = params['surface'];
+    } else if ('surface' in params && !params['surface']) {
+      this.SelectedSurface = null;
+    }
+  }
+
+  private syncQueryParams(): void {
+    this.UpdateQueryParams({
+      device: this.Device === 'desktop' ? null : this.Device,
+      block: this.SelectedID,
+      surface: !this.SelectedID ? this.SelectedSurface : null,
+    });
   }
 
   // ── Preview, agent, shell ───────────────────────────────────────────────────────────────────

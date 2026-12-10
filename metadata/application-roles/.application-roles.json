@@ -196,66 +196,6 @@
   },
   {
     "fields": {
-      "ApplicationID": "@lookup:MJ: Applications.Name=Permissions",
-      "RoleID": "@lookup:MJ: Roles.Name=Developer",
-      "CanAccess": true,
-      "CanAdmin": true
-    },
-    "primaryKey": {
-      "ID": "E3A60BED-C451-4369-A3C6-9D191BF87C50"
-    },
-    "sync": {
-      "lastModified": "2026-04-23T00:51:50.193Z",
-      "checksum": "25494a9c488fb79dd3264984fbac0c45bdcae91528e8eedf6ff3c415fe90abe4"
-    }
-  },
-  {
-    "fields": {
-      "ApplicationID": "@lookup:MJ: Applications.Name=Permissions",
-      "RoleID": "@lookup:MJ: Roles.Name=Integration",
-      "CanAccess": true,
-      "CanAdmin": true
-    },
-    "primaryKey": {
-      "ID": "98CC6138-E264-4FFA-AA55-0442FF99E853"
-    },
-    "sync": {
-      "lastModified": "2026-04-23T00:51:50.194Z",
-      "checksum": "aa821cad060f340abaec89734cffa0b1b2632d633633fbac1557b36e4c401da1"
-    }
-  },
-  {
-    "fields": {
-      "ApplicationID": "@lookup:MJ: Applications.Name=Agent Feedback",
-      "RoleID": "@lookup:MJ: Roles.Name=Developer",
-      "CanAccess": true,
-      "CanAdmin": true
-    },
-    "primaryKey": {
-      "ID": "B7E91F2C-4A38-4D5E-9C12-345678AABBCC"
-    },
-    "sync": {
-      "lastModified": "2026-05-24T13:07:49.269Z",
-      "checksum": "4870e117fc34ff876858f447298c3bdb8afacbc7c43ea88a03e6924cb8cce0cf"
-    }
-  },
-  {
-    "fields": {
-      "ApplicationID": "@lookup:MJ: Applications.Name=Agent Feedback",
-      "RoleID": "@lookup:MJ: Roles.Name=Integration",
-      "CanAccess": true,
-      "CanAdmin": true
-    },
-    "primaryKey": {
-      "ID": "C8F02E3D-5B49-4E6F-AD23-456789BBCCDD"
-    },
-    "sync": {
-      "lastModified": "2026-05-24T13:07:49.281Z",
-      "checksum": "5cf4c39b2e888a17f07b52f4c22c2ddbe19cba666b86dc8c7d9cf99acd3f900e"
-    }
-  },
-  {
-    "fields": {
       "ApplicationID": "@lookup:MJ: Applications.Name=Library",
       "RoleID": "@lookup:MJ: Roles.Name=UI",
       "CanAccess": true,
@@ -454,39 +394,6 @@
   },
   {
     "fields": {
-      "ApplicationID": "@lookup:MJ: Applications.Name=File Browser",
-      "RoleID": "@lookup:MJ: Roles.Name=UI",
-      "CanAccess": true,
-      "CanAdmin": false
-    },
-    "primaryKey": {
-      "ID": "4D4AE31F-D3E2-4AAA-AF68-0AF68A0BB532"
-    }
-  },
-  {
-    "fields": {
-      "ApplicationID": "@lookup:MJ: Applications.Name=File Browser",
-      "RoleID": "@lookup:MJ: Roles.Name=Developer",
-      "CanAccess": true,
-      "CanAdmin": true
-    },
-    "primaryKey": {
-      "ID": "12D026D6-7F2F-400A-B4CE-975D3423D690"
-    }
-  },
-  {
-    "fields": {
-      "ApplicationID": "@lookup:MJ: Applications.Name=File Browser",
-      "RoleID": "@lookup:MJ: Roles.Name=Integration",
-      "CanAccess": true,
-      "CanAdmin": true
-    },
-    "primaryKey": {
-      "ID": "CB7172D5-818A-488C-9C46-2D3E081BF9A9"
-    }
-  },
-  {
-    "fields": {
       "ApplicationID": "@lookup:MJ: Applications.Name=Meet",
       "RoleID": "@lookup:MJ: Roles.Name=UI",
       "CanAccess": true,
@@ -516,39 +423,6 @@
     },
     "primaryKey": {
       "ID": "8F552A34-03BB-456A-B7C3-FD897CBE4CE6"
-    }
-  },
-  {
-    "fields": {
-      "ApplicationID": "@lookup:MJ: Applications.Name=Realtime Recordings",
-      "RoleID": "@lookup:MJ: Roles.Name=UI",
-      "CanAccess": true,
-      "CanAdmin": false
-    },
-    "primaryKey": {
-      "ID": "B57BBDBD-F1C0-4DAB-8EC1-4E8D4EE56424"
-    }
-  },
-  {
-    "fields": {
-      "ApplicationID": "@lookup:MJ: Applications.Name=Realtime Recordings",
-      "RoleID": "@lookup:MJ: Roles.Name=Developer",
-      "CanAccess": true,
-      "CanAdmin": true
-    },
-    "primaryKey": {
-      "ID": "7093D0F9-22F3-4B5F-A48D-BC127EB00B81"
-    }
-  },
-  {
-    "fields": {
-      "ApplicationID": "@lookup:MJ: Applications.Name=Realtime Recordings",
-      "RoleID": "@lookup:MJ: Roles.Name=Integration",
-      "CanAccess": true,
-      "CanAdmin": true
-    },
-    "primaryKey": {
-      "ID": "5EFFB7CA-7BFD-40B7-B1D4-BD20FD651FA6"
     }
   },
   {
@@ -773,28 +647,6 @@
   },
   {
     "fields": {
-      "ApplicationID": "@lookup:MJ: Applications.Name=Credentials",
-      "RoleID": "@lookup:MJ: Roles.Name=Developer",
-      "CanAccess": true,
-      "CanAdmin": true
-    },
-    "primaryKey": {
-      "ID": "A77B408D-80F8-4672-AE40-FFB46015A326"
-    }
-  },
-  {
-    "fields": {
-      "ApplicationID": "@lookup:MJ: Applications.Name=Credentials",
-      "RoleID": "@lookup:MJ: Roles.Name=Integration",
-      "CanAccess": true,
-      "CanAdmin": true
-    },
-    "primaryKey": {
-      "ID": "58451F78-68A7-48AF-84D1-0AD747C32542"
-    }
-  },
-  {
-    "fields": {
       "ApplicationID": "@lookup:MJ: Applications.Name=Communication",
       "RoleID": "@lookup:MJ: Roles.Name=Developer",
       "CanAccess": true,
@@ -905,7 +757,7 @@
   },
   {
     "fields": {
-      "ApplicationID": "@lookup:MJ: Applications.Name=Theme Studio",
+      "ApplicationID": "@lookup:MJ: Applications.Name=Appearance Studio",
       "RoleID": "@lookup:MJ: Roles.Name=Developer",
       "CanAccess": true,
       "CanAdmin": true
@@ -916,35 +768,13 @@
   },
   {
     "fields": {
-      "ApplicationID": "@lookup:MJ: Applications.Name=Theme Studio",
+      "ApplicationID": "@lookup:MJ: Applications.Name=Appearance Studio",
       "RoleID": "@lookup:MJ: Roles.Name=Integration",
       "CanAccess": true,
       "CanAdmin": true
     },
     "primaryKey": {
       "ID": "A89DF025-D0C6-4204-8D18-428013BE2EF9"
-    }
-  },
-  {
-    "fields": {
-      "ApplicationID": "@lookup:MJ: Applications.Name=Login Studio",
-      "RoleID": "@lookup:MJ: Roles.Name=Developer",
-      "CanAccess": true,
-      "CanAdmin": true
-    },
-    "primaryKey": {
-      "ID": "FDC5BD07-A3A2-4F1E-A8D5-88D24E80A7F1"
-    }
-  },
-  {
-    "fields": {
-      "ApplicationID": "@lookup:MJ: Applications.Name=Login Studio",
-      "RoleID": "@lookup:MJ: Roles.Name=Integration",
-      "CanAccess": true,
-      "CanAdmin": true
-    },
-    "primaryKey": {
-      "ID": "7F8842B1-F903-49DA-853E-DF69FBA4618D"
     }
   },
   {

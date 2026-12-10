@@ -19,7 +19,7 @@ vi.mock('@angular/core', async () => {
   const actual = await vi.importActual<typeof import('@angular/core')>('@angular/core');
   return {
     ...actual,
-    inject: () => ({ markForCheck: vi.fn(), detectChanges: vi.fn() } as unknown as ChangeDetectorRef),
+    inject: () => ({ markForCheck: vi.fn(), detectChanges: vi.fn() } as Partial<ChangeDetectorRef> as ChangeDetectorRef),
   };
 });
 
@@ -39,7 +39,7 @@ describe('Communications Admin Dashboard Components', () => {
       Entity: 'Contacts',
       Configuration: JSON.stringify({ CustomFlag: true, Slots: { FullName: 'Name', Jurisdiction: 'Country' } }),
       Save: vi.fn().mockResolvedValue(true),
-    } as unknown as MJCommunicationPrincipalEntity;
+    } as Partial<MJCommunicationPrincipalEntity> as MJCommunicationPrincipalEntity;
 
     tab.EditSlots(principal);
     expect(tab.SlotForm.FullName).toBe('Name');
@@ -91,7 +91,7 @@ describe('Communications Admin Dashboard Components', () => {
     Object.defineProperty(tab, 'ProviderToUse', { get: () => ({ RouteOperation: routeOp }) });
 
     tab.Metadata = {
-      Senders: [{ ID: 'sender-1', Name: 'Default' } as unknown as MJCommunicationSenderEntity],
+      Senders: [{ ID: 'sender-1', Name: 'Default' } as Partial<MJCommunicationSenderEntity> as MJCommunicationSenderEntity],
       Principals: [],
       Preferences: [],
       Jurisdictions: [],
@@ -103,7 +103,7 @@ describe('Communications Admin Dashboard Components', () => {
       SuppressionPolicies: [],
       SendingDomains: [],
       EntityCommMessageTypes: [],
-    } as unknown as CommsAdminLoadedMetadata;
+    } as Partial<CommsAdminLoadedMetadata> as CommsAdminLoadedMetadata;
 
     await tab.RunSimulation();
 
@@ -159,7 +159,7 @@ describe('Communications Admin Dashboard Components', () => {
       DNSRecords: null,
       LastVerifiedAt: null,
       VerifiedAt: null,
-    } as unknown as MJCommunicationSendingDomainEntity;
+    } as Partial<MJCommunicationSendingDomainEntity> as MJCommunicationSendingDomainEntity;
 
     await tab.GenerateDnsRecords(domain);
     expect(routeOp).toHaveBeenNthCalledWith(1, 'Communications.CreateSendingDomain', { DomainID: 'dom-1' });
@@ -195,7 +195,7 @@ describe('Communications Admin Dashboard Components', () => {
       });
     Object.defineProperty(tab, 'ProviderToUse', { get: () => ({ RouteOperation: routeOp }) });
 
-    const supp = { ID: 'supp-1', Status: 'Active' } as unknown as MJCommunicationSuppressionEntity;
+    const supp = { ID: 'supp-1', Status: 'Active' } as Partial<MJCommunicationSuppressionEntity> as MJCommunicationSuppressionEntity;
     await tab.RevokeSuppression(supp);
 
     expect(routeOp).toHaveBeenNthCalledWith(1, 'Communications.RevokeSuppression', {
@@ -203,7 +203,7 @@ describe('Communications Admin Dashboard Components', () => {
     });
     expect(tab.ErrorMessage).toContain('SendGrid returned 404');
 
-    const endpoint = { ID: 'ep-1' } as unknown as MJCommunicationEndpointEntity;
+    const endpoint = { ID: 'ep-1' } as Partial<MJCommunicationEndpointEntity> as MJCommunicationEndpointEntity;
     await tab.AddAdminBlock(endpoint);
     expect(routeOp).toHaveBeenNthCalledWith(2, 'Communications.BlockEndpoint', {
       EndpointID: 'ep-1',

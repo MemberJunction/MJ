@@ -1,7 +1,7 @@
 import { Component, AfterViewInit, OnDestroy, ChangeDetectorRef, ViewChild, ChangeDetectionStrategy, ElementRef, HostListener, Input, inject } from '@angular/core';
 import { Subject } from 'rxjs';
 import { takeUntil } from 'rxjs/operators';
-import { BaseResourceComponent, NavigationService, RecentAccessService, RecentAccessItem, HomeAppPinService, HomeAppPinnedItem, HomeAppPinInput, ActionPinConfiguration, SafeDetectChanges, BuildDashboardPinInput } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, NavigationService, RecentAccessService, RecentAccessItem, HomeAppPinService, HomeAppPinnedItem, HomeAppPinInput, ActionPinConfiguration, SafeDetectChanges, BuildDashboardPinInput, FindMovedNavItem, FindMovedNavItemApp, ResolveRetiredApplication } from '@memberjunction/ng-shared';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { Metadata, CompositeKey, EntityRecordNameInput, RunView, PermissionConstrainedError, LogError } from '@memberjunction/core';
 import { ResourceData, MJUserNotificationEntity, UserInfoEngine, DashboardEngine, UserViewEngine, QueryEngine } from '@memberjunction/core-entities';
@@ -1895,11 +1895,14 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
         void this.navigationService.SwitchToApp(request.applicationId, request.resourceName);
         break;
       case 'OpenNavItem': {
+        const apps = this.appManager.GetAllApps();
         const app = request.appName
-          ? this.appManager.GetAllApps().find(a => a.Name === request.appName)
+          ? apps.find(a => a.Name === request.appName)
           : undefined;
         if (app) {
           void this.navigationService.SwitchToApp(app.ID, request.navItemName, request.queryParams);
+        } else if (request.appName) {
+          this.openMovedOrRetiredNavItem(request.appName, request.navItemName, request.queryParams);
         }
         break;
       }
@@ -2696,7 +2699,7 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     }
   }
 
-  /** Opens an app page pin (a Custom pin): a nav item of an app, found by the app's name. Returns false when the pin is broken. */
+  /** Opens an app page pin (a Custom pin): a nav item of an app, found by the app's name (with retired-app redirect fallback). Returns false when the pin is broken. */
   private openAppPagePin(config: Record<string, unknown>): boolean {
     // Custom resources are nav items within apps — always use app name, never ID
     const navItemName = config['navItemName'] as string;
@@ -2706,15 +2709,42 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
       console.warn('[Pin Click] Custom pin missing appName', config);
       return false;
     }
-    const app = this.appManager.GetAllApps().find(a => a.Name === appName);
-    if (!app) {
-      console.warn(`[Pin Click] Custom pin: app "${appName}" not found`, config);
-      return false;
+    const apps = this.appManager.GetAllApps();
+    const app = apps.find(a => a.Name === appName);
+    if (app) {
+      // SwitchToApp gets the query params, so the target tab has them when it activates, before a cached resource
+      // component reattaches: the page opens on the state the pin names.
+      void this.navigationService.SwitchToApp(app.ID, navItemName, queryParams);
+      return true;
     }
-    // SwitchToApp gets the query params, so the target tab has them when it activates, before a cached resource
-    // component reattaches: the page opens on the state the pin names.
-    void this.navigationService.SwitchToApp(app.ID, navItemName, queryParams);
-    return true;
+    if (this.openMovedOrRetiredNavItem(appName, navItemName, queryParams)) {
+      return true;
+    }
+    console.warn(`[Pin Click] Custom pin: app "${appName}" not found`, config);
+    return false;
+  }
+
+  /** Resolves a moved nav item or retired app to its consolidated active target app and switches to it. */
+  private openMovedOrRetiredNavItem(
+    appName: string,
+    navItemName: string | undefined,
+    queryParams?: Record<string, string>,
+  ): boolean {
+    const apps = this.appManager.GetAllApps();
+    const moved = navItemName ? FindMovedNavItem(appName, navItemName) : null;
+    const movedApp = moved ? FindMovedNavItemApp(moved, apps) : undefined;
+    if (moved && movedApp) {
+      const merged = moved.ToQueryParams ? { ...moved.ToQueryParams, ...(queryParams ?? {}) } : queryParams;
+      void this.navigationService.SwitchToApp(movedApp.ID, moved.ToNavItem, merged);
+      return true;
+    }
+    const retired = ResolveRetiredApplication(appName, apps);
+    if (retired) {
+      const merged = retired.Move.ToQueryParams ? { ...retired.Move.ToQueryParams, ...(queryParams ?? {}) } : queryParams;
+      void this.navigationService.SwitchToApp(retired.App.ID, retired.Move.ToNavItem, merged);
+      return true;
+    }
+    return false;
   }
 
   /**

@@ -37,7 +37,7 @@ export interface PermissionsDomainGroup {
  * dropdowns need. Sorted by Name.
  */
 export async function LoadPermissionsUsers(provider?: IMetadataProvider): Promise<PermissionsUserOption[]> {
-    const rv = provider ? RunView.FromMetadataProvider(provider) : new RunView();
+    const rv = RunView.FromMetadataProvider(provider ?? Metadata.Provider);
     const result = await rv.RunView<PermissionsUserOption>({
         EntityName: 'MJ: Users',
         Fields: ['ID', 'Name', 'Email'],
@@ -67,12 +67,12 @@ export async function ResolvePermissionsUser(
     userDropdown: PermissionsUserOption[],
     provider?: IMetadataProvider
 ): Promise<UserInfo | null> {
-    const md = (provider ?? new Metadata()) as unknown as IMetadataProvider;
+    const md = provider ?? Metadata.Provider;
     if (md.CurrentUser && UUIDsEqual(md.CurrentUser.ID, userId)) {
         return md.CurrentUser;
     }
 
-    const rv = provider ? RunView.FromMetadataProvider(provider) : new RunView();
+    const rv = RunView.FromMetadataProvider(md);
     const rolesResult = await rv.RunView<{
         ID: string;
         UserID: string;

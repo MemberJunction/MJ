@@ -33,8 +33,17 @@
         </p>
       </div>
     } @else {
-      <as-split direction="horizontal" unit="pixel" class="rr-split">
-        <as-split-area [size]="360" [minSize]="260" [maxSize]="560">
+      <mj-split-pane
+        class="rr-split"
+        Direction="horizontal"
+        PrimaryPane="first"
+        [PrimarySize]="ListWidth"
+        [DefaultSize]="360"
+        [MinSize]="260"
+        [MaxSize]="560"
+        AriaLabel="Resize recordings list"
+        (ResizeEnd)="OnListResizeEnd($event)">
+        <div paneFirst class="rr-list-pane">
           <ul class="rr-list" role="listbox" aria-label="Recorded sessions">
             @for (session of VisibleSessions; track TrackBySession($index, session)) {
               <li
@@ -72,9 +81,9 @@
               </li>
             }
           </ul>
-        </as-split-area>
+        </div>
 
-        <as-split-area [size]="640" [minSize]="360">
+        <div paneSecond class="rr-detail-pane">
           <div class="rr-detail">
             @if (!SelectedSession) {
               <div class="rr-state rr-state--empty rr-detail-empty">
@@ -102,8 +111,8 @@
               </mj-storage-media-player>
             }
           </div>
-        </as-split-area>
-      </as-split>
+        </div>
+      </mj-split-pane>
     }
   </mj-page-body>
 </mj-page-layout>

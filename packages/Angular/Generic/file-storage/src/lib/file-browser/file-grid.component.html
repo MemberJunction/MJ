@@ -527,10 +527,12 @@
           (filtered)
         }
       </span>
-      <div class="status-account-badge" *ngIf="account">
-        <i class="fa-solid fa-cloud"></i>
-        <span>{{ account.account.Name }} ({{ account.provider.Name }})</span>
-      </div>
+      @if (account) {
+        <div class="status-account-badge">
+          <i class="fa-solid fa-cloud"></i>
+          <span>{{ account.account.Name }} ({{ account.provider.Name }})</span>
+        </div>
+      }
     </div>
   }
 

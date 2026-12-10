@@ -10,6 +10,12 @@ interface PendingSettingWrite {
 
 const pendingWrites = new Map<string, PendingSettingWrite>();
 
+export type UserSettingScalar = string | number | boolean | null;
+export type UserSettingValue = UserSettingScalar | UserSettingObject | UserSettingValue[];
+export interface UserSettingObject {
+  [key: string]: UserSettingValue | undefined;
+}
+
 /**
  * Reads a JSON-encoded user preference via {@link UserInfoEngine.Instance}.
  *
@@ -19,7 +25,7 @@ const pendingWrites = new Map<string, PendingSettingWrite>();
 export function ReadUserJsonSetting<T>(
   key: string,
   defaultValue: T,
-  normalize?: (raw: unknown) => T
+  normalize?: (raw: UserSettingObject) => T
 ): T {
   try {
     const raw = UserInfoEngine.Instance.GetSetting(key);
@@ -27,8 +33,11 @@ export function ReadUserJsonSetting<T>(
       return defaultValue;
     }
 
-    const parsed: unknown = JSON.parse(raw);
+    const parsed = JSON.parse(raw) as UserSettingValue;
     if (normalize) {
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+        return defaultValue;
+      }
       return normalize(parsed);
     }
     if (
@@ -47,6 +56,18 @@ export function ReadUserJsonSetting<T>(
   }
 }
 
+function canPersistUserSettings(): boolean {
+  try {
+    const engine = UserInfoEngine.Instance;
+    if (engine.SetSetting !== UserInfoEngine.prototype.SetSetting) {
+      return true;
+    }
+    return Boolean(engine.ProviderToUse?.CurrentUser?.ID);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Immediately persists a JSON-encoded user preference via {@link UserInfoEngine.Instance}.
  *
@@ -55,6 +76,9 @@ export function ReadUserJsonSetting<T>(
  */
 export async function WriteUserJsonSetting<T>(key: string, value: T): Promise<boolean> {
   CancelPendingUserJsonSetting(key);
+  if (!canPersistUserSettings()) {
+    return false;
+  }
   return UserInfoEngine.Instance.SetSetting(key, JSON.stringify(value));
 }
 
@@ -69,6 +93,9 @@ export function WriteUserJsonSettingDebounced<T>(
   value: T,
   delayMs: number = DEFAULT_USER_PREF_DEBOUNCE_MS
 ): void {
+  if (!canPersistUserSettings()) {
+    return;
+  }
   const serializedValue = JSON.stringify(value);
   const existing = pendingWrites.get(key);
   if (existing) {
@@ -77,7 +104,10 @@ export function WriteUserJsonSettingDebounced<T>(
 
   const timer = setTimeout(() => {
     pendingWrites.delete(key);
-    void UserInfoEngine.Instance.SetSetting(key, serializedValue).catch((err: unknown) => {
+    if (!canPersistUserSettings()) {
+      return;
+    }
+    void UserInfoEngine.Instance.SetSetting(key, serializedValue).catch((err: Error) => {
       console.warn(`Failed to save user setting '${key}':`, err);
     });
   }, Math.max(0, delayMs));
@@ -100,7 +130,9 @@ export async function FlushPendingUserJsonSetting(key?: string): Promise<void> {
     }
     clearTimeout(entry.timer);
     pendingWrites.delete(k);
-    writes.push(UserInfoEngine.Instance.SetSetting(k, entry.serializedValue));
+    if (canPersistUserSettings()) {
+      writes.push(UserInfoEngine.Instance.SetSetting(k, entry.serializedValue));
+    }
   }
 
   await Promise.all(writes);

@@ -18,6 +18,13 @@
         "ResourceType": "Custom",
         "DriverClass": "LibraryResource",
         "isDefault": true
+      },
+      {
+        "Label": "File Browser",
+        "Icon": "fa-solid fa-folder-open",
+        "ResourceType": "Custom",
+        "DriverClass": "FileBrowserResource",
+        "isDefault": false
       }
     ]
   },

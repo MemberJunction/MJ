@@ -8,9 +8,13 @@ import { BaseResourceComponent } from '@memberjunction/ng-shared';
 @Component({
     standalone: false,
     selector: 'mj-rubric-scales-resource',
-    template: `<mj-rubric-scales-dashboard></mj-rubric-scales-dashboard>`,
+    template: `<mj-rubric-scales-dashboard [ParentTabId]="getTabId() || null"></mj-rubric-scales-dashboard>`,
 })
 export class RubricScalesResourceComponent extends BaseResourceComponent implements OnInit {
+    public get TabId(): string | null {
+        return this.getTabId() || null;
+    }
+
     public override ngOnInit(): void {
         super.ngOnInit();
         this.NotifyLoadComplete();
