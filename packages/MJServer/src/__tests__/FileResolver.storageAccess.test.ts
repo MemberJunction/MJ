@@ -434,6 +434,12 @@ describe('FileResolver — storage routes honour account permissions', () => {
             expect(fakeDriver.GetObject).toHaveBeenCalledWith({ fullPath: 'open/brochure.pdf' });
         });
 
+        it('DownloadUrl refuses an aliasing row whose provider has no storage account (only the tracked-file rule applies)', async () => {
+            mocks.engine.Base.GetAccountsByProviderID.mockReturnValue([]);
+            await expect(resolver.DownloadUrl(fileRoot(FILE_ALIAS), contextFor(plainUser))).rejects.toThrow(TRACKED_FILE_ACCESS_DENIED_MESSAGE);
+            expect(fakeDriver.CreatePreAuthDownloadUrl).not.toHaveBeenCalled();
+        });
+
         it('CreateMediaAccessToken mints nothing for an aliasing row', async () => {
             const result = await resolver.CreateMediaAccessToken(FILE_ALIAS, contextFor(plainUser));
             expect(result).toEqual({ Success: false, ErrorMessage: TRACKED_FILE_ACCESS_DENIED_MESSAGE });
