@@ -31,11 +31,12 @@ export async function resolveRecordingStorageAccountID(
     // Ensure the storage engine has loaded its accounts before reading them. The engine may be
     // unconfigured in this process, or configured BEFORE this storage account was provisioned (a stale
     // cache). Try the loaded cache first; if the provider's account isn't found, force a one-time refresh
-    // so a newly-provisioned account is picked up WITHOUT requiring a server restart.
+    // so a newly-provisioned account is picked up WITHOUT requiring a server restart. The refresh runs as the
+    // system user (RefreshAfterMiss): a forced reload as a restricted caller would empty the shared cache.
     await FileStorageEngine.Instance.Config(false, contextUser, provider);
     let accounts = FileStorageEngine.Instance.GetAccountsByProviderID(providerID);
     if (accounts.length === 0) {
-        await FileStorageEngine.Instance.Config(true, contextUser, provider);
+        await FileStorageEngine.Instance.RefreshAfterMiss(provider);
         accounts = FileStorageEngine.Instance.GetAccountsByProviderID(providerID);
     }
     return accounts[0]?.ID ?? null;
