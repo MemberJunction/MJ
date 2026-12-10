@@ -189,6 +189,21 @@ export {
 } from './wsConstants';
 export type { SocketConnectionState } from './wsConstants';
 
+/** Parameters passed to {@link GraphQLDataProvider.PreviewSmartFilter}. */
+export interface SmartFilterPreviewParams {
+    EntityName: string;
+    Prompt: string;
+    AlternateBaseView?: string;
+}
+
+/** Result returned by {@link GraphQLDataProvider.PreviewSmartFilter}. */
+export interface SmartFilterPreviewResult {
+    Success: boolean;
+    WhereClause: string;
+    UserExplanation: string;
+    ErrorMessage?: string;
+}
+
 /**
  * Callback invoked when token refresh fails irrecoverably (e.g., session fully expired).
  * The client application should use this to notify the user and force re-authentication.
@@ -2530,6 +2545,70 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
 
         if(data && data.GetRecordDuplicates){
             return data.GetRecordDuplicates;
+        }
+    }
+
+    /**
+     * Generates an ephemeral AI Smart Filter SQL WHERE clause preview via the `PreviewSmartFilter`
+     * GraphQL endpoint without saving or mutating a `MJ: User Views` record.
+     */
+    public async PreviewSmartFilter(params: SmartFilterPreviewParams): Promise<SmartFilterPreviewResult> {
+        const entityName = params?.EntityName?.trim() ?? '';
+        const prompt = params?.Prompt?.trim() ?? '';
+        if (!entityName) {
+            return { Success: false, WhereClause: '', UserExplanation: '', ErrorMessage: 'EntityName is required.' };
+        }
+        if (!prompt) {
+            return { Success: false, WhereClause: '', UserExplanation: '', ErrorMessage: 'Prompt is required.' };
+        }
+
+        const query = gql`query PreviewSmartFilterQuery(
+            $entityName: String!,
+            $prompt: String!,
+            $alternateBaseView: String
+        ) {
+            PreviewSmartFilter(
+                entityName: $entityName,
+                prompt: $prompt,
+                alternateBaseView: $alternateBaseView
+            ) {
+                Success
+                WhereClause
+                UserExplanation
+                ErrorMessage
+            }
+        }`;
+
+        try {
+            const data = await this.ExecuteGQL(query, {
+                entityName,
+                prompt,
+                alternateBaseView: params.AlternateBaseView?.trim() || null,
+            }) as { PreviewSmartFilter?: SmartFilterPreviewResult } | null;
+
+            const result = data?.PreviewSmartFilter;
+            if (!result) {
+                return {
+                    Success: false,
+                    WhereClause: '',
+                    UserExplanation: '',
+                    ErrorMessage: 'PreviewSmartFilter returned an empty response.',
+                };
+            }
+            return {
+                Success: Boolean(result.Success),
+                WhereClause: result.WhereClause ?? '',
+                UserExplanation: result.UserExplanation ?? '',
+                ...(result.ErrorMessage ? { ErrorMessage: result.ErrorMessage } : {}),
+            };
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            return {
+                Success: false,
+                WhereClause: '',
+                UserExplanation: '',
+                ErrorMessage: message || 'Failed to preview smart filter.',
+            };
         }
     }
 
