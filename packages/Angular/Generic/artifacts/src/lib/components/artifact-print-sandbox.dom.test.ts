@@ -1,8 +1,16 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { SecurityContext } from '@angular/core';
+import { Component, Input, SecurityContext } from '@angular/core';
+import { FormsModule } from '@angular/forms';
+import { renderComponentFixture } from '@memberjunction/ng-test-utils';
 import { ArtifactViewerPanelComponent } from './artifact-viewer-panel.component';
 import { DocxArtifactViewerComponent } from './plugins/docx-artifact-viewer.component';
 import { JsonArtifactViewerComponent } from './plugins/json-artifact-viewer.component';
+import { ImageArtifactViewerComponent } from './plugins/image-artifact-viewer.component';
+
+@Component({ standalone: true, selector: 'mj-markdown', template: '' })
+class MarkdownStub { @Input() data = ''; @Input() enableCollapsibleHeadings = false; @Input() enableLineNumbers = false; @Input() enableSmartypants = false; @Input() enableHtml = false; }
+@Component({ standalone: true, selector: 'mj-code-editor', template: '' })
+class CodeEditorStub { @Input() language = ''; @Input() readonly = false; }
 
 /**
  * Every artifact print / open-in-window path renders artifact HTML in a sandboxed frame: never a
@@ -83,5 +91,61 @@ describe('artifact printing — sandboxed frames only', () => {
     self.openInNewWindow();
     expect(openSpy).toHaveBeenCalledTimes(1);
     expect(openSpy).toHaveBeenCalledWith('blob:sandbox-preview', '_blank', 'noopener,noreferrer');
+  });
+
+  it('image viewer: printing inline SVG uses a sandboxed iframe with the SVG sanitized, not a popup', () => {
+    const openSpy = vi.spyOn(window, 'open').mockReturnValue(null);
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg"><text>Quarterly</text><script>window.__pwned = true;</script><rect onload="window.__pwned = true"/></svg>';
+    const self = Object.create(ImageArtifactViewerComponent.prototype) as ImageArtifactViewerComponent;
+    Object.assign(self, {
+      imageUrl: `data:image/svg+xml;base64,${btoa(svg)}`,
+      artifactVersion: { FileName: 'q3.svg', MimeType: 'image/svg+xml', ContentMode: 'Text' },
+    });
+
+    self.onPrint();
+
+    expect(openSpy).not.toHaveBeenCalled();
+    const frames = printFrames();
+    expect(frames).toHaveLength(1);
+    expect(frames[0].getAttribute('sandbox')).not.toContain('allow-same-origin');
+    expect(frames[0].srcdoc).toContain('Quarterly');
+    expect(frames[0].srcdoc).not.toContain('__pwned');
+  });
+
+  it('image viewer: printing a raster image uses an <img> in a sandboxed iframe, not a popup', () => {
+    const openSpy = vi.spyOn(window, 'open').mockReturnValue(null);
+    const self = Object.create(ImageArtifactViewerComponent.prototype) as ImageArtifactViewerComponent;
+    Object.assign(self, {
+      imageUrl: 'https://storage.example/q3.png',
+      artifactVersion: { FileName: 'q3.png', MimeType: 'image/png', ContentMode: 'File' },
+    });
+
+    self.onPrint();
+
+    expect(openSpy).not.toHaveBeenCalled();
+    const frames = printFrames();
+    expect(frames).toHaveLength(1);
+    expect(frames[0].srcdoc).toContain('<img src="https://storage.example/q3.png"');
+  });
+
+  it('json viewer: the inline HTML preview is an opaque srcdoc frame with scripts only, never a host-origin blob URL', () => {
+    const createUrlSpy = vi.spyOn(URL, 'createObjectURL');
+    vi.spyOn(JsonArtifactViewerComponent.prototype, 'ngOnInit').mockResolvedValue(undefined);
+    const f = renderComponentFixture(JsonArtifactViewerComponent, {
+      imports: [FormsModule, MarkdownStub, CodeEditorStub],
+      declarations: [JsonArtifactViewerComponent],
+      setup: (c) => {
+        c.displayHtml = HOSTILE_HTML;
+        (c as unknown as { safeDisplayHtml: unknown }).safeDisplayHtml =
+          (c as unknown as { sanitizer: { bypassSecurityTrustHtml: (v: string) => unknown } }).sanitizer.bypassSecurityTrustHtml(HOSTILE_HTML);
+      },
+    });
+
+    const frame = (f.nativeElement as HTMLElement).querySelector('iframe');
+    expect(frame).not.toBeNull();
+    expect(frame?.getAttribute('sandbox')).toBe('allow-scripts');
+    expect(frame?.getAttribute('src')).toBeNull();
+    expect(frame?.srcdoc).toContain('Quarterly');
+    expect(createUrlSpy).not.toHaveBeenCalled();
   });
 });
