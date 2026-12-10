@@ -1,5 +1,15 @@
 # @memberjunction/ng-ui-components
 
+## 6.3.0-edge.4
+
+### Patch Changes
+
+- 480934f: Add an optional `AriaDescribedBy` input to `MJDialogComponent` so `alertdialog` and confirmation modals can bind their summary text to `aria-describedby`, and migrate Action Pin Config, Action Pin Runner, and Dashboard Layer Bar Reset Confirm in `@memberjunction/ng-dashboards` from hand-rolled overlays onto `<mj-dialog>` with `<mj-dialog-actions>` and `mjButton`. All three modals now move focus in on open, trap Tab inside, close once on Escape, restore focus to their trigger on close, align footer buttons on default size with secondary Cancel, and keep Home's Add Pin drawer under `--mj-z-dialog`.
+- d0fb2e8: Filled `mjButton` labels, and solid status badges and chips, now pass WCAG AA (4.5:1) in both themes at rest, hover and press (MJ#3372). New tokens `--mj-status-on-success`, `--mj-status-on-error` and `--mj-status-on-info` are near-black in both themes, like the existing `--mj-status-on-warning`. They replace `--mj-text-inverse` and literal `white` labels on solid `--mj-status-*` fills; together with brand fills that had a literal white label, 140 rules now use their fill's own on-color. `--mj-brand-on-primary` is now near-black in dark mode, because the dark primary fill gets lighter on hover and press. New `--mj-status-{success,warning,error}-hover` fills make status buttons lighter on hover; 29 hover and press rules that darkened a fill under its label now use the paired hover fill. The stock press no longer composites through `opacity: .9`. ThemeEngine's contrast report checks every button label at 4.5:1 instead of 3:1. A new `check:on-color-pairing` gate rejects a label that is not paired with its solid status or brand fill, in CSS, SCSS, TS styles and `.html` inline styles, including `-hover` fills, gradients and `var()` fallbacks, and a hover that darkens a brand or status fill with `color-mix(..., black)`. Skill chips with a custom color (composer and saved messages) now pick a white or near-black label from the fill's luminance through the new ThemeEngine helper `ReadableLabelOnFill` and `ResolveSkillChipColors` in `ng-composer`. The `MJDialogService` danger button has a hover fill. `BuildContrastReport` skips the new pairs when a partial token map does not carry them, instead of throwing.
+- 6c35549: Fix the Entity Admin ERD full-height layout regression inside Admin → Data & Schema by propagating flex-column height sizing through `.admin-content-surface`, `EntityAdminDashboardComponent`, `ERDCompositeComponent`, and `MJEntityERDComponent`, and add opt-in desktop drag-to-resize and collapse/expand support to `MJLeftNavComponent` and `BaseAdminContainerComponent` persisted per user via `UserInfoEngine`.
+
+## 6.3.0-edge.3
+
 ## 6.3.0-edge.2
 
 ### Patch Changes

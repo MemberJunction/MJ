@@ -7,7 +7,8 @@
       "TemplateText": "@file:templates/knowledge-hub/graph-concept-resolution.template.md",
       "Status": "Active",
       "ResponseFormat": "JSON",
-      "SelectionStrategy": "Default",
+      "SelectionStrategy": "Specific",
+      "RequireSpecificModels": false,
       "PowerPreference": "Balanced",
       "ParallelizationMode": "None",
       "MaxRetries": 2,
@@ -17,8 +18,122 @@
       "PromptPosition": "First",
       "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System"
     },
+    "relatedEntities": {
+      "MJ: AI Prompt Models": [
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 4 Hydrogen",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "ConfigurationID": "@lookup:MJ: AI Configurations.Name=Canon Extraction Strong",
+            "Priority": 10,
+            "EffortLevel": 20,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "725ADFD4-5085-45FD-9799-AD3838112861"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:04:20.017Z",
+            "checksum": "707491e78c493f6bff943d1c61b4fb69a2027246a1b56b5034875dc948291967"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 4 Hydrogen",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Vertex AI",
+            "ConfigurationID": "@lookup:MJ: AI Configurations.Name=Canon Extraction Strong",
+            "Priority": 9,
+            "EffortLevel": 20,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "F123773B-734C-4B51-AC2F-8348DCDF7CAB"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:04:20.033Z",
+            "checksum": "34b51c6ffd8d5240a712479145e98e4606fd78ceb77975bbc9f29f14c66101be"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 4 Hydrogen",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "ConfigurationID": "@lookup:MJ: AI Configurations.Name=Canon Extraction Draft",
+            "Priority": 10,
+            "EffortLevel": 10,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "FD723F1A-946D-4495-BF15-D75F1B23B5FD"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:04:20.048Z",
+            "checksum": "21307fd3bf9ca97dbaabf3851cefbf16466b78838afaf1131f1b3feae518ff94"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 4 Hydrogen",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Vertex AI",
+            "ConfigurationID": "@lookup:MJ: AI Configurations.Name=Canon Extraction Draft",
+            "Priority": 9,
+            "EffortLevel": 10,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "69AA23D9-83D9-4973-A8D1-4D0FC378FF45"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:04:20.062Z",
+            "checksum": "71693cd7144f5bdb775120e48ee755f3093aecb06417655d9976216185d69829"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 4 Hydrogen",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 10,
+            "EffortLevel": 20,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "C54C62E2-D3B6-41B6-B548-5C8B2B17241D"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:04:20.074Z",
+            "checksum": "4c2322f9fac22ac306216c8264bd860a8ee2365a28d585480bdc5e950433908a"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 4 Hydrogen",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Vertex AI",
+            "Priority": 9,
+            "EffortLevel": 20,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "E5F07309-1692-40BB-AAB6-211C9403B370"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:04:20.086Z",
+            "checksum": "6205cd022ea3d44b2f49c572f3c9da59b58958d327c14eea517c625e11e04b75"
+          }
+        }
+      ]
+    },
     "primaryKey": {
       "ID": "797DE74D-8AF7-4D7B-9433-F58D52749FBE"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:04:20.004Z",
+      "checksum": "a8740c7923c709febefa8c8a5535b3cacdf0a823d3506a1195210e7179e38e99"
     }
   }
 ]

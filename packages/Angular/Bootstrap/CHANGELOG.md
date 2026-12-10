@@ -1,5 +1,359 @@
 # @memberjunction/ng-bootstrap
 
+## 6.3.0-edge.4
+
+### Minor Changes
+
+- 432accc: Canon Post-Merge Follow-Ups Slice 6 (#7254): add `MJ: Graph Contradiction Sweep Verdicts` (`GraphContradictionSweepVerdict`) keyed by graph, pair, and both judge-visible SHA-256 fingerprints with unchanged-pair zero-call skipping, `$2.00` default Strong-tier spend cap + coverage reporting, and disabled scheduled job; record `StoppingDiagnostic` across early sweep exits and document unkeyed-failover fail-closed cost policy; add extracted-vs-persisted drop reconciliation, check-before-call disclosure, and readable `PreSweepContradictsEdges` labels; preserve A69 caller-copy redaction during proposal settlement; extend C15 `MJ: Record Changes` graph-scoped visibility, allow-list redaction, and `RunQuery`/SQL oracle hardening across proposals, proposal sources, and contradiction verdicts; and commit a fresh Strong-tier Gemini live measurement report.
+- 0d74614: Add unified schema migration and AI-enabled CodeGen output for Canon Waves 6–8: extraction evaluation run and item persistence (`GraphExtractionEvaluationRun`, `GraphExtractionEvaluationItem` with D49/D59/D69 support), per-graph Canon health scorecard runs and typed D50/D51/D47 measures (`GraphScorecardRun`, `GraphScorecardMeasure`), metric threshold triggers and events (`GraphMetricTrigger`, `GraphMetricTriggerEvent` with `RunAsUserID`, `GraphID`, and filtered unique open-breach index), system-only API write flags for the 5 evidence tables (Decision A55), and two `GraphEdge` source/target lookup indexes matching active `GraphEngine` readers.
+- 05b3c73: Add the unified `MJ: Meeting Providers` registry (Zoom, Microsoft Teams, Google Meet), nullable `MeetingProviderID` and server-set `ExternalTranscriptKey` columns with filtered unique index on `MJ: Transcripts`, and the per-user connected-account model (`MJ: User Connected Accounts` and server-only encrypted `MJ: User Connected Account Tokens` vault) with Native DB RLS, DB-layer immutability triggers, impersonation guards, and server-side security subclasses.
+- 67d5c39: Add MJ Core normalized transcript substrate (`Transcript`, `TranscriptionRun`, `TranscriptSegment`) and pluggable notetaker substrate (`NotetakerType`, `NotetakerTemplate`, `NotetakerSession`, `NotetakerSessionParticipant`, `NotetakerRecordingShard`, `NotetakerNote`) with full CodeGen, PostgreSQL migration, native `sensitive` RLS metadata/reconciliation enrollment, non-destructive re-transcription segment reference resolution, server-side disclosure-before-recording shard enforcement, and PostgreSQL base-view `security_invoker`/`security_barrier` preservation plus live RLS catalog integrity inspection across CodeGen and startup health checks.
+- 6e30e7a: Add unified Chief of Staff Waves 4 & 5 MJ Core schema, metadata, CodeGen outputs, channel-policy fallback resolver, and server-side provenance guard (`AIAgentUserPolicy.HomeConversationID` & auto-apply policy fields, normalized `AIAgentUserPolicyCommunicationChannel`, metadata-seeded `ConversationDetailSourceType` + `ConversationDetail.SourceTypeID`/`SourceEntityID`/`SourceRecordID`, `FieldSuggestion` grouping/evidence/undo columns, `CommunicationLog` inbound columns, `CommunicationEndpointPrincipal` verification columns, and `CommunicationSubscription`).
+- eb9ec88: Implement Section 8A Wave 9 (first work surfaces & work activity): add `WorkSurfaceType`, owner-only `UserWorkSurfacePreference`, and owner-only observed-reference `WorkActivity` tables with Native DB RLS (`sensitive`) and SQL Server + PostgreSQL migrations, `BaseWorkSurfaceSource` with `MicrosoftMailSurface`, `GmailSurface`, `MicrosoftCalendarSurface`, and `GoogleCalendarSurface`, the disabled-by-default `WorkActivityAttentionPassDriver` scheduled job, disconnect/switch-off purge hooks, and the Chief of Staff "What Is Followed" dashboard page.
+- 145b3d3: Add the MJ Explorer Web Notetaker Studio UI for browser-based meeting audio capture, live timestamped scratchpad notes, transcription, AI-enhanced notes, and MJ Doc artifact publishing. Includes the reusable L2 `<mj-notetaker-studio>` component, `GraphQLNotetakerTransport` covering all six `Notetaker.*` server Remote Operations, `BrowserNotetakerMediaHost` for microphone and optional browser tab audio capture into `MJOPUS1` shards, the thin L3 `NotetakerStudioResource` Explorer wrapper with `sessionId` query-param round-trip and read-only agent context/tools, and the Notetaker navigation item in the My Agents application.
+- 5dbb9bf: Add `MJ: Meeting Provider Accounts` (`__mj.MeetingProviderAccount`, SQL Server + PostgreSQL) and extract meeting platform infrastructure into a dedicated `@memberjunction/meeting-providers` package (`MeetingProviderEngine`, 4-tier credential resolution precedence, Zoom/Teams/Google Meet recording catalog & bounded SSRF-validated downloads, deterministic path/naming templates, and `MeetingRecordingSyncService` with MJStorage upload & `MJ: Files` registration). Refactor `@memberjunction/core-actions` meeting actions into thin wrappers (`Create Platform Meeting`, `Get Meeting Transcript` with optional `DownloadRecordings`, and new `Sync Meeting Recordings` action) with declarative metadata.
+- d764d60: Fix two regressions introduced in #7504:
+  1. Regenerate browser class-registration manifests with built package declarations so unexported symbols from `@memberjunction/ng-auth-services` (subpath-only auth providers), `@memberjunction/ng-explorer-core`, and `@memberjunction/ng-dashboards` are excluded while retaining `@memberjunction/core-entities` registrations added in #7504.
+  2. Remove the orphaned `DROP PROCEDURE [spCreateMeetingProvider]` block left behind in `migrations/v6/V202612091815__v6.3.x__Meeting_Provider_Accounts.sql` without a matching `CREATE PROCEDURE`, which broke SQL Server `mj sync push` on `MJ: Meeting Providers`.
+
+- f0e2e42: Add generic email folder creation and batch mailbox organization, standardized structured permission/scope errors across communication providers and user-scoped actions, server-side incremental OAuth consent (`requestedScopes`), and a generic pluggable `invoke:handler` actionable command primitive with an inline chat popup OAuth consent handler (`connected-accounts:oauth-consent`).
+- f0cea80: Add upgrade-safe layered Metadata Overrides schema (`Entity.AllowMetadataOverrides` and `MJ: Metadata Overrides`), two-layer fail-closed entity/field security backstop, canonical field-value codec, and save-time/delete-time validation (`MJMetadataOverrideEntityServer`).
+  - Adds `Entity.AllowMetadataOverrides` (default-OFF) and enables the curated initial allow-list of 17 non-security configuration/behavioral entities on SQL Server and PostgreSQL.
+  - Adds `__mj.MetadataOverride` (`ParentID`, `ApplicationID`, nullable `EntityID`, `EntityName`, `RecordID`, `FieldName`, `OverrideValue`, `StoredCoreValue`, `Status`, `ValidationErrorMessage`, `Reason`, `LastAppliedAt`, `LastCoreChangeDetectedAt`, `LastCoreChangeNotifiedAt`) opting into CodeGen-owned Slice 0 user-audit columns (`__mj_CreatedByUserID`, `__mj_UpdatedByUserID`) via `Entity.Configuration.TrackUserAuditColumns: true`, with layered filtered unique indexes (`UX_MetadataOverride_AppLayer`, `UX_MetadataOverride_InstallLayer`), polymorphic FK metadata, `spDeleteEntityWithCoreDependencies` entity-retirement orphaning, `Manage Metadata Overrides` authorization, entity permissions, and `Metadata Override Alert` notification type.
+  - Adds shared authorization/status rules and canonical field-value codec (`SerializeOverrideFieldValue`, `DeserializeOverrideFieldValue`, `AreOverrideFieldValuesEqual`) in `@memberjunction/core-entities`.
+  - Adds `MetadataOverrideSecurityPolicy` (hardcoded Layer 2 entity denylist unioned with `SENSITIVE_RLS_ENTITY_NAMES`, Layer 1 `AllowMetadataOverrides` gate, and Layer 3 field exclusions) and `MJMetadataOverrideEntityServer` (3-entrypoint authorization + `ReplayOnly` guard, `ParentID` cycle/target/layer-order enforcement, full cloned-target `ValidateAsync()`, and atomic child re-parenting on `Delete()`).
+
+- b063e05: Add inline form-field Metadata Override badges, layer-chain inspector popovers, and Decision 3 direct-edit guard in `@memberjunction/ng-base-forms`, plus the dedicated Admin Metadata Overrides triage dashboard (`AdminMetadataOverridesResource`, wired to `ApplyMetadataOverrides` and added to Admin app navigation) in `@memberjunction/ng-dashboards` (Slice 6).
+- 29f39b5: Wave 7 unified platform performance optimizations across database, wire protocol, server CPU/memory, and MJ Explorer bundles:
+  - **Composite & filtered database indexes** (`V202612090600__v6.3.x__Performance_Wave7_Composite_Indexes`, SQL Server + PostgreSQL via `pg-migrate-v2`) on `UserNotification`, `ConversationDetail`, `AIAgentRunStep`, and active `AIAgentRun` rows.
+  - **Columnar `RunViews` / `RunViewsWithCacheCheck` wire format** (`WireFormat: 'columnar'` → `Columns`, `PrimaryKeyColumnIndices`, `RowsJSON`) cutting live multi-row wire payloads by ~66% while preserving full backward compatibility and field-level security key omission.
+  - **Negotiated Brotli (`br`) compression, bounded pre-compressed `Buffer` LRU cache, HTTP `ETag`/`304`, and `GetDatasetItemsByCode` warm-stale item delta sync** in `MJServer`, `MJCore`, `GenericDatabaseProvider`, and `GraphQLDataProvider`.
+  - **`SaveReturnMode: 'datestamps_only_on_update'`** keeping full base-view virtual field hydration on `Create` while skipping multi-JOIN/recursive-CTE base-view re-reads on `Update` for `MJ: Conversations`, `MJ: Conversation Details`, and `MJ: User Notifications` (SQL Server + PostgreSQL parity).
+  - **Azure OpenAI `PrefixPromptCache: true`** enabled in vendor `ModelDefaults` metadata.
+  - **Default telemetry `broadcast.excludedEntities`** (`DEFAULT_BROADCAST_EXCLUDED_ENTITIES`) with `broadcast.additionalExcludedEntities` config union and `RegisterBroadcastExcludedEntities()` programmatic registration for downstream Open Apps.
+  - **Server CPU hotspots & `Server-Timing`**: WeakMap entity-relation lookup cache + `FieldByName` in `uuidFilterParameterizer`, deduplicated `GetEffectiveRowFilterWhereClause`, precomputed SHA-256 token digest `Map` in `GetDataResolver`, shared `FieldMapper` and batched `ResolvePermissionsBatch` in `ResolverBase`, strictly user-keyed request-scoped `ArtifactPermissionEngine` memoization, and `Server-Timing` response headers (`auth`, `rls`, `sql`, `serialize`, `total`).
+  - **SharedWorker diet** (`@memberjunction/graphql-dataprovider/worker` subpath) reducing Explorer's `SharedTabKernel` worker from 5.74 MB to 275 KB (-95.3%).
+  - **Explorer lazy loading + idle background prefetch**: severed eager `ConversationsModule` and `CoreGeneratedFormsModule` from `AppModule` and `BootstrapLite`, added wildcard `LazyModuleRegistry` + `requestIdleCallback` background prefetch in `ShellComponent`, cutting initial `AppModule` JS closure from 29.67 MB to 21.08 MB (-29.0%).
+  - **Removed legacy per-entity GraphQL read operations & scoped directives to root fields**: stopped emitting unused `All<E>s`, `Find<E>ByID`, and `Run<E>View*` queries (cutting `__mj.ts` from 130,623 → 102,374 LOC and 3,730 → 1,558 operations; reads route through generic `RunView*` / `RunViews` / `GetEntityRecord`), and scoped `ApplyBuiltInDirectivesTransformer` to `MapperKind.ROOT_FIELD` plus `@RequireSystemUser`-annotated object fields.
+
+- eed908a: Predictive Studio PR 5: the agent as a drafter, and Feature Pipelines as a Predictive Studio input.
+- 35eb436: Implement Slice 1 of the MJ Core Cross-Entity Record Access & Hierarchy RLS Framework:
+  - Add the dual-DB core security substrate (`__mj.PrincipalGroupMember`, `__mj.RecordHierarchyClosure`, `__mj.RecordAccessGrant`, `__mj.EntityAccessPolicy`), `Entity.RecordAccessModel` (`'Catalog' | 'LegacyRowFilter' | 'RecordGrant'`) with active-filter fail-closed promotion triggers, `Entity.HasContainmentClosure`, `vwUserEffectivePrincipals` (8 branches excluding `SHARED_ANONYMOUS_USER_ID` across all branches), least-privilege database role grants, and `spDeleteEntityWithCoreDependencies` updates on both SQL Server and PostgreSQL.
+  - Register `vwUserEffectivePrincipals` in `DEFAULT_SCHEMA_BOUND_HELPER_VIEWS` / `DEFAULT_SCHEMA_BOUND_HELPER_VIEW_SPECS`, enforce `EnforceRecordAccessModelInvariant`, exclude `RLS_HELPER_VIEW_SOURCE_ENTITIES` from user-row DB RLS across all rollout modes (`off` / `sensitive` / `all`), add typed `EntityRecordAccessModel` / `RecordAccessModel` / `HasContainmentClosure` metadata properties, and support `IEntityFieldHierarchyConfig` and `IEntityAccessPolicyConditionRule` JSON types.
+  - Extend `BuildEntityTeardownPlan` and `entity-delete-fk-policy.json` to purge `PrincipalGroupMember.SourceEntityID`, `RecordAccessGrant.SourceEntityID`, and `EntityAccessPolicy.SourceEntityID` before nullable reference unlinks on app removal or entity deletion.
+
+- 93c92f6: Add metadata-driven `MJ: User Connected Account Types`, migrate `MJ: User Connected Accounts` to mandatory `TypeID` + `Label`, introduce owner-only polymorphic `MJ: User Connected Account Bindings` with fail-closed enforcement across resolvers, and add the top-level "My Connected Accounts" Explorer app plus mirrored agent Connected Accounts tab.
+
+### Patch Changes
+
+- 503a1b6: Fix `CLASS_REGISTRATIONS_COUNT` mismatch (942 -> 943) in `@memberjunction/ng-bootstrap` class registration manifest after PR #7386 merged onto #7341.
+- 6009d7d: Sync root `mj:manifest:ng-bootstrap-lite` exclusions with Wave 7's `BootstrapLite` exclusions (`@memberjunction/ng-core-entity-forms`, `@memberjunction/ng-conversations`) and refresh `@memberjunction/ng-bootstrap`'s committed class-registration manifest so CI manifest freshness checks pass cleanly.
+- 35a7a9b: Add Live Call Agent Phase 2 reusable Two-Level Cards Channel, strict CSS-token-only DOMPurify sanitizer, RLS + provenance verification, and rich widget chrome/event props:
+  - Two-level `Cards` channel contract (`RealtimeCard`, `RealtimeCardKind`, `RealtimeCardEntityLink`, `RealtimeCardProposedAction`, `CardsChannelState`), pure reducers (`DedupeKey` upsert preserving pin/feedback, dismiss, thumbs up/down, bounded 50-card cap), and reactive `CardsChannelStateEngine`.
+  - Level 2 strict DOMPurify HTML sanitizer (`SanitizeRealtimeCardHtml`, `SanitizeRealtimeCardStyleValue`, `MJSafeRealtimeCardHtmlPipe`) enforcing a strict tag/attribute allowlist and `--mj-*` CSS custom-property-only color guard.
+  - Server-side `CardsChannelServer` (`IRealtimeChannelServerDataAware`) with `RealtimeSessionProvenanceRegistry`, `ValidateRealtimeCardEntityLinks` (entity metadata + `CanRead` + live RLS `RunView` as `contextUser` + session provenance), and `ValidateRealtimeCardLinks` GraphQL query.
+  - Client-side `RealtimeCardsChannel` (`DisplayPolicy: 'on-demand'`, `DefaultAvailability: 'opt-in'`, `MaxExposure: 'state'`, agent verbs + `InvokableBy: 'user'` verbs) and `--mj-*` tokenized `RealtimeCardsSurfaceComponent` / `RealtimeCardItemComponent` with CSS containment and `[data-mj-action-id]` delegation.
+  - Extended `RealtimeUiInputs` / `ResolveRealtimeUi` (`showHeader`, `showOrb`, `showTranscript`, `showComposer`, `showChannelTabs`, `surfaceOnly`), narrowing inputs, and router-free semantic events (`OpenEntityRecord`, `OpenApp`, `OpenUrl`, `RunProposedAction`) forwarded cleanly through `<mj-realtime-session-overlay>` and `<mj-realtime-widget>`.
+- 87c7784: Add the database-level Row-Level Security enforcement layer (shipped switched off by default):
+  - Adds `EnforcementAnalysis`, `EnforcementLayer` (`Native` / `View` / `Application`), and `EnforcementAnalyzedAt` columns to `__mj.RowLevelSecurityFilter` on SQL Server and PostgreSQL, and schema-binds `__mj.vwUserHeldAuthorizations` (`WITH SCHEMABINDING` on SQL Server; `security_invoker = true, security_barrier = true` on PostgreSQL).
+  - Consolidates provider session-identity stamping into the generic `GenericDatabaseProvider` template (`PrepareSameBatchRLSStampForProvider` / `ExecuteWithTransactionLocalRLSStampForProvider`) with explicit-user precedence, fail-closed guards, and rollback/discard hardening.
+  - Adds the deterministic `@memberjunction/sql-parser` RLS classifier (`ClassifyRowLevelSecurityFilter`, `RewriteFilterForNativeEnforcement`, `FindForbiddenRLSObjectReferences`), `IRowLevelSecurityEnforcementDriver`, generic `BuildRLSAllowedExpression` + Deny-row subtraction, per-operation native policy retention, PG dependent joining-view `security_invoker` propagation, rollout orchestrator (`off` / `sensitive` / `all` + bootstrap-entity lockout guard + startup Application-layer warnings), and SQL-only `SQLServerRLSEnforcementDriver` / `PostgreSQLRLSEnforcementDriver`.
+  - Integrates filter re-classification and rollout-gated DDL emission into CodeGenLib and `MJRowLevelSecurityFilterEntityServer`, and unifies empty-identity `NULL` semantics across application-layer `RowLevelSecurityFilterInfo` and native policies.
+    - **Behavioral note (applies even with `rlsEnforcement.mode = 'off'`):** `RowLevelSecurityFilterInfo.MarkupFilterText` and `MarkupFilterParameterized` now substitute SQL `NULL` (instead of `''`) for empty/absent whole-literal identity tokens (`'{{UserEmail}}'`, `'{{ScopeResourceID}}'`, `'{{ScopeResourceType}}'`), failing closed on negation predicates (`Email <> '{{UserEmail}}'`). Zero shipped MJ/Open App filters are affected; custom filters written as `'{{ScopeResourceID}}' = '' OR ...` should be updated to `'{{ScopeResourceID}}' IS NULL OR ...`.
+  - Adds dual-DB live driver DDL parity verification (`NRP11`, including Deny subtraction, per-operation writes, PG dependent joining views, PG `SECURITY DEFINER` non-bypass owner, cross-table enforced policy composition, and IS-A parent-join inheritance), the `MJ_RLS_STAMPING_CENSUS=1` CI unstamped-caller census gate (including OpenApp engine stamping), sensitive-entity `BaseEngine` audit test, Angular enforcement-layer badges (`RLSEnforcementBadgePanel` & `EntityPermissionsGridComponent`), and updated `guides/NATIVE_RLS_GUIDE.md`.
+- Updated dependencies [32c926a]
+- Updated dependencies [ae99cbd]
+- Updated dependencies [ec563e0]
+- Updated dependencies [7df23fc]
+- Updated dependencies [5ef6e11]
+- Updated dependencies [7bbef32]
+- Updated dependencies [662eb16]
+- Updated dependencies [5a7e203]
+- Updated dependencies [b1d94ee]
+- Updated dependencies [2206a9d]
+- Updated dependencies [e0a9b18]
+- Updated dependencies [89d161b]
+- Updated dependencies [63a0a01]
+- Updated dependencies [44c3aa4]
+- Updated dependencies [2ae81c7]
+- Updated dependencies [d9e5bb0]
+- Updated dependencies [432accc]
+- Updated dependencies [029bb81]
+- Updated dependencies [8600c9c]
+- Updated dependencies [24fdcd5]
+- Updated dependencies [1b0908b]
+- Updated dependencies [0d74614]
+- Updated dependencies [27ecc39]
+- Updated dependencies [e75d0be]
+- Updated dependencies [825c48c]
+- Updated dependencies [b2939c5]
+- Updated dependencies [9ccfb50]
+- Updated dependencies [d14a61c]
+- Updated dependencies [0575706]
+- Updated dependencies [a49ca77]
+- Updated dependencies [bed927d]
+- Updated dependencies [de214d8]
+- Updated dependencies [f7bacaf]
+- Updated dependencies [9c7c6f9]
+- Updated dependencies [8d49a6c]
+- Updated dependencies [8953400]
+- Updated dependencies [879b310]
+- Updated dependencies [b09a7c5]
+- Updated dependencies [05b3c73]
+- Updated dependencies [23f0b1d]
+- Updated dependencies [dbba158]
+- Updated dependencies [8092e61]
+- Updated dependencies [67d5c39]
+- Updated dependencies [6e30e7a]
+- Updated dependencies [2226ab6]
+- Updated dependencies [eb9ec88]
+- Updated dependencies [480934f]
+- Updated dependencies [f1087c9]
+- Updated dependencies [c42ab64]
+- Updated dependencies [1cab9bb]
+- Updated dependencies [145b3d3]
+- Updated dependencies [5dbb9bf]
+- Updated dependencies [d0fb2e8]
+- Updated dependencies [e384333]
+- Updated dependencies [b122654]
+- Updated dependencies [bdd16a9]
+- Updated dependencies [d764d60]
+- Updated dependencies [5553c61]
+- Updated dependencies [87241a9]
+- Updated dependencies [f17034f]
+- Updated dependencies [ca83408]
+- Updated dependencies [c1d4bf0]
+- Updated dependencies [6c35549]
+- Updated dependencies [b770f6c]
+- Updated dependencies [7b42200]
+- Updated dependencies [7394157]
+- Updated dependencies [8a333a1]
+- Updated dependencies [6f3880c]
+- Updated dependencies [99e9bbe]
+- Updated dependencies [01848f5]
+- Updated dependencies [17ec131]
+- Updated dependencies [aeef8d7]
+- Updated dependencies [41f9a49]
+- Updated dependencies [1aa7a89]
+- Updated dependencies [31b3b9c]
+- Updated dependencies [a337cd9]
+- Updated dependencies [ed086a0]
+- Updated dependencies [2e2c80e]
+- Updated dependencies [14efaa9]
+- Updated dependencies [7bbc70e]
+- Updated dependencies [a6ae336]
+- Updated dependencies [8c7acb8]
+- Updated dependencies [de0e568]
+- Updated dependencies [f0e2e42]
+- Updated dependencies [312ea76]
+- Updated dependencies [1b9337e]
+- Updated dependencies [f208eb1]
+- Updated dependencies [a02f882]
+- Updated dependencies [311bca9]
+- Updated dependencies [d9d8eb4]
+- Updated dependencies [85b30ba]
+- Updated dependencies [4200141]
+- Updated dependencies [8e8b713]
+- Updated dependencies [8b89d4c]
+- Updated dependencies [f97a902]
+- Updated dependencies [590017c]
+- Updated dependencies [35a7a9b]
+- Updated dependencies [395ee43]
+- Updated dependencies [cb62cb6]
+- Updated dependencies [68b4778]
+- Updated dependencies [0107be8]
+- Updated dependencies [f0cea80]
+- Updated dependencies [8755efd]
+- Updated dependencies [b063e05]
+- Updated dependencies [10e23d3]
+- Updated dependencies [e7dcc1d]
+- Updated dependencies [611f4a4]
+- Updated dependencies [8d1a878]
+- Updated dependencies [c8d0121]
+- Updated dependencies [9745fa2]
+- Updated dependencies [25291eb]
+- Updated dependencies [8713092]
+- Updated dependencies [272c84c]
+- Updated dependencies [4c95973]
+- Updated dependencies [07f49b8]
+- Updated dependencies [29f39b5]
+- Updated dependencies [569a39a]
+- Updated dependencies [eed908a]
+- Updated dependencies [4ba07bc]
+- Updated dependencies [7f8082b]
+- Updated dependencies [9fa8076]
+- Updated dependencies [286b142]
+- Updated dependencies [35eb436]
+- Updated dependencies [aec9c43]
+- Updated dependencies [0cea10e]
+- Updated dependencies [36cec8a]
+- Updated dependencies [7bb3e24]
+- Updated dependencies [d2c20d6]
+- Updated dependencies [33cdef4]
+- Updated dependencies [f58e880]
+- Updated dependencies [87c7784]
+- Updated dependencies [7ae044e]
+- Updated dependencies [b9cb4a1]
+- Updated dependencies [b3f7d63]
+- Updated dependencies [f4d0a03]
+- Updated dependencies [5e825ad]
+- Updated dependencies [bf49056]
+- Updated dependencies [3ffb4e4]
+- Updated dependencies [93c92f6]
+- Updated dependencies [4abeff5]
+  - @memberjunction/ng-dashboard-viewer@6.3.0-edge.4
+  - @memberjunction/ng-explorer-core@6.3.0-edge.4
+  - @memberjunction/core@6.3.0-edge.4
+  - @memberjunction/ai-engine-base@6.3.0-edge.4
+  - @memberjunction/ng-conversations@6.3.0-edge.4
+  - @memberjunction/ng-dashboards@6.3.0-edge.4
+  - @memberjunction/core-entities@6.3.0-edge.4
+  - @memberjunction/ng-core-entity-forms@6.3.0-edge.4
+  - @memberjunction/ai-core-plus@6.3.0-edge.4
+  - @memberjunction/feature-pipelines@6.3.0-edge.4
+  - @memberjunction/graphql-dataprovider@6.3.0-edge.4
+  - @memberjunction/communication-types@6.3.0-edge.4
+  - @memberjunction/ng-base-forms@6.3.0-edge.4
+  - @memberjunction/ng-artifacts@6.3.0-edge.4
+  - @memberjunction/ng-entity-viewer@6.3.0-edge.4
+  - @memberjunction/ng-explorer-settings@6.3.0-edge.4
+  - @memberjunction/ng-file-storage@6.3.0-edge.4
+  - @memberjunction/ng-shared-generic@6.3.0-edge.4
+  - @memberjunction/ai-realtime-client@6.3.0-edge.4
+  - @memberjunction/actions-base@6.3.0-edge.4
+  - @memberjunction/tag-engine-base@6.3.0-edge.4
+  - @memberjunction/ai-vectors-memory@6.3.0-edge.4
+  - @memberjunction/ng-shared@6.3.0-edge.4
+  - @memberjunction/ng-auth-services@6.3.0-edge.4
+  - @memberjunction/ng-clustering@6.3.0-edge.4
+  - @memberjunction/ng-entity-action-ux@6.3.0-edge.4
+  - @memberjunction/entity-communications-base@6.3.0-edge.4
+  - @memberjunction/rubrics-base@6.3.0-edge.4
+
+## 6.3.0-edge.3
+
+### Minor Changes
+
+- f1c190c: BaseAgent Refactor Slice s13: Add `AIAgentStepType` metadata table and `StepTypeID` foreign keys (`AIAgentRunStep`, `AIAgentStep`) with `'Custom'` step type support, seed the 14 built-in step types in `metadata/agent-step-types`, introduce `BaseAgentStepHandler` and `AgentStepTypeRegistry` (Extension Point #1) replacing hardcoded step switches and type casts, wire per-agent `helperPlugins` resolution (Extension Point #3) with admin-only write checks and hard rejection of code-only security seams (`limits`, `actionPolicy`), and add comprehensive extension-point tests.
+- e7a45da: Wave 0.1 Canon Full-Run Schema: adds `GraphPermission`, `SearchScopeGraph`, `AIAgentNoteSource`, `AIAgentLearningCycleProposal`, `AIAgentLearningCycleProposalSource`, `AIAgentContextItem`, additive Canon/learning/graph columns (`Provisional` status, concept effective dates, edge authority tier override, graph stale/non-human publish policies, `AIAgent.AllowInFlightMemorySearch`), SQL Server and PostgreSQL migrations, `spDeleteEntityWithCoreDependencies` updates, CodeGen entity/GraphQL/Angular artifacts, `IAgentContextItemDetails` JSONType, and polymorphic FK metadata bindings.
+- 0dafd1c: Wave 0.2 Canon Metadata: seeds `AuthoritativeFor` edge type and `MJ: Content Sources` / `MJ: Content Items` → `MJ: Graph Concepts` endpoints (D17), registers the `Graph Permissions` permission domain and `MJGraphPermissionProvider` in `@memberjunction/core-entities` and bootstrap class manifests (D3), adds D4 default `UI` Read access on `MJ Canon` paired with the `UI: Accessible Graphs` fail-closed RLS filter and graph type table permissions, and seeds D30 `Knowledge Hub` autonomy settings defaulting every decision class to `Review` with switched-off capabilities disabled.
+- ee1eeae: Canon Wave 2 ("reach"):
+  - **U2 Derived Edge Providers & Derived Tags (Slice 2.1):** Added derived edge providers across MJ metadata (`EntityMetadataEdgeProvider`, `UserViewMetadataEdgeProvider`, `QueryMetadataEdgeProvider`, `ActionMetadataEdgeProvider`, `AgentMetadataEdgeProvider`, `SkillMetadataEdgeProvider`, `TagMetadataEdgeProvider`, `ProvenanceAccessPolicies`) and `DerivedTagProvider`.
+  - **Authority per Concept (Slice 2.2):** Added `AuthoritativeFor` source-to-concept authority resolution (`CanonAuthorityResolver`) and per-concept authority ranking (`CanonGraphEngine.RankSourcesForConcepts`, `Rank Sources for Concepts` action).
+  - **Effective Dates in the Engine (Slice 2.3):** Added point-in-time `EffectiveAsOf` filtering across `GraphEngine`, `CanonGraphEngine`, `Find Graph Path`, `Get Concept Context`, and search/content ranking with supersession awareness.
+  - **Database Index Metadata & Weighted Path Ranking (Slice 2.4):** Added `MJ: Entity Indices` and `MJ: Entity Index Fields` schema + apply-time catalog seeds on SQL Server and PostgreSQL, lazy `ProviderBase.EnsureEntityIndexesLoaded()` hydration (zero eager boot overhead), `IndexProposalPersister` for DBAutoDoc, `WeightedPathFinder` exact A\* path ranking, D45 active-only entity guard, and the non-Canon `"MJ Schema"` graph.
+  - **Graph Links (Slice 2.5):** Added `MJ: Graph Links` polymorphic record-to-graph linking (`EntityIDFieldName: "EntityID"`), D70 read-isolation RLS filter (`UI: Accessible Graph Links`), server-side write gate and target-record readability validation (`MJGraphLinkEntityServer`), and `MJGraphPermissionEntityServer` + `MJUserRoleEntityServer` RLS cache invalidation.
+
+  ### Must-Ship Release Metadata Migration Note
+
+  The release's `Metadata_Sync` migration **must** ship the graph RLS filter rows from `metadata/row-level-security-filters/.graph-rls-filters.json` and the `MJ: Graph Links` permission bindings from `metadata/entity-permissions/.canon-graph-permissions.json`:
+  - `UI: Accessible Graph Links` RLS filter AND its three `MJ: Graph Links` `UI` role permission bindings (`ReadRLSFilterID`, `UpdateRLSFilterID`, `DeleteRLSFilterID`) — required for D70 read isolation on fresh installs and upgrades.
+  - `UI: Accessible Graphs` RLS filter — seeded in the metadata migration and intentionally kept unbound until Wave 3 binds graph, concept, and edge reads together.
+
+  ### Upgrade Note for Open App Authors
+
+  Running `mj codegen` against a database migrated to this release now captures `EntityIndex` and `EntityIndexField` metadata in CodeGen run logs (`WHERE NOT EXISTS` guarded and host-catalog-resolved for system-named constraints). Open Apps that include CodeGen-generated `EntityIndex` / `EntityIndexField` statements in their migrations **must** raise their `mjVersionRange` to require this release or newer so those tables exist on target installations.
+
+- 77de7d0: Add the `[__mj].[RecordArtifact]` polymorphic join table (SQL Server + deterministic PostgreSQL parity), register `EntityIDFieldName='EntityID'` on `MJ: Record Artifacts.RecordID`, update `spDeleteEntityWithCoreDependencies`, generate `MJRecordArtifactEntity` with synchronized server resolvers, Explorer form registrations, and bootstrap class-registration manifests, add default entity-level Read/Update permission delegation fallback and batched `DelegateEntityID` permission filtering (`FilterArtifactsByPermissionBatch` / `FilterReadableArtifactIDsBatch`) in `ArtifactPermissionEngine`, add `PromoteNoteToArtifact` / `LinkArtifactToRecord` in `@memberjunction/core-entities`, add the `DocRecordLink` ↔ `MessageCitation` / `MJ: Artifact Uses` citation unification bridge (`doc-citation-bridge.ts`) in `@memberjunction/ai-core-plus`, and add reusable `@memberjunction/ng-artifacts` primitives (`MJArtifactSlideoverService`, `<mj-artifact-slideover>`, `<mj-record-docs-list>`, and `<mj-embedded-doc-panel Mode="compact" | "full">`).
+
+### Patch Changes
+
+- 6f48f8e: Modernize the `MJ: AI Agents` entity form onto MemberJunction's modern forms architecture (`<mj-record-form-container>`, left-nav rail via `AIAgentFormPolicy`, modular `BaseFormPanel` contributions, and `BaseFormToolbarAction` buttons):
+  - Replace the 4,154-line monolithic custom AI Agent form override with a lightweight host (`MJAIAgentFormComponentExtended`) rendering through the CodeGen-generated form template and coordinating agent-type resolution + atomic `TransactionGroup` saves.
+  - Add Option B ("Overview Cockpit + Focused Rail") modular `BaseFormPanel` contributions under `src/lib/panels/ai-agents/`:
+    - **Overview Cockpit** (`AgentOverviewPanel`): inline-editable hero in Edit Mode, 30-day async KPI strip, agent-type-aware architecture preview (Flow topology, 4-stage Loop Reasoning Blueprint, Realtime Voice & Bridge Pipeline), and clickable capability bento cards.
+    - **Dynamic Agent-Type Studio** (`AgentTypeStudioPanel`): self-gates on `AgentType.UIFormSectionKey` (so Flow agents get Flow Studio right below Overview and future custom agent types plug in automatically, while Loop agents stay uncluttered), preserves canvas state across rail switches, participates in atomic save + dirty indicators, and adds an optional **Overlay Latest Run** trace ribbon.
+    - **Prompts & Models**, **Capabilities** (tabbed Actions / Sub-Agents / Skills / Client Tools), **Knowledge & Memory**, **Guardrails & Payload** (replacing `runtimeLimitsExecutionSettings` & `payloadDataFlow` to avoid duplicate inputs), **Runs & Sessions**, and **Invocations & Rubrics**.
+  - Register `Run` and `Access` as declarative `BaseFormToolbarAction` buttons on `MJ: AI Agents`.
+  - Update generated Angular bootstrap class registration manifests and replace obsolete legacy form tests with focused unit and DOM test suites.
+
+- Updated dependencies [574531f]
+- Updated dependencies [6f48f8e]
+- Updated dependencies [a7b17a7]
+- Updated dependencies [acb958e]
+- Updated dependencies [00cb061]
+- Updated dependencies [746f69d]
+- Updated dependencies [1be3deb]
+- Updated dependencies [f1c190c]
+- Updated dependencies [bed80a1]
+- Updated dependencies [e7a45da]
+- Updated dependencies [0dafd1c]
+- Updated dependencies [3a1d657]
+- Updated dependencies [66c73a9]
+- Updated dependencies [3d45d8d]
+- Updated dependencies [c1bcf3e]
+- Updated dependencies [27fb947]
+- Updated dependencies [082de8a]
+- Updated dependencies [c0a0ef2]
+- Updated dependencies [ee1eeae]
+- Updated dependencies [313d7a2]
+- Updated dependencies [89a6921]
+- Updated dependencies [8b16556]
+- Updated dependencies [4a27c7b]
+- Updated dependencies [830ddbf]
+- Updated dependencies [ca9418e]
+- Updated dependencies [a982798]
+- Updated dependencies [f65b93e]
+- Updated dependencies [c47b85b]
+- Updated dependencies [c018b28]
+- Updated dependencies [0c36252]
+- Updated dependencies [290aa17]
+- Updated dependencies [47eb980]
+- Updated dependencies [a944b44]
+- Updated dependencies [13016b4]
+- Updated dependencies [8078ce4]
+- Updated dependencies [bd20bab]
+- Updated dependencies [bd20bab]
+- Updated dependencies [77de7d0]
+- Updated dependencies [2e5ff2f]
+- Updated dependencies [be86b49]
+- Updated dependencies [5e2a660]
+- Updated dependencies [fb1cc5c]
+- Updated dependencies [f386d68]
+- Updated dependencies [149dc9c]
+- Updated dependencies [5f12dcd]
+- Updated dependencies [b628e28]
+- Updated dependencies [44fb6a6]
+- Updated dependencies [71817de]
+- Updated dependencies [72dbdb2]
+- Updated dependencies [c9251cb]
+- Updated dependencies [3044271]
+- Updated dependencies [8033099]
+- Updated dependencies [78d5b71]
+- Updated dependencies [497b754]
+- Updated dependencies [619fbbd]
+- Updated dependencies [005b4e6]
+- Updated dependencies [134a790]
+- Updated dependencies [09041a8]
+  - @memberjunction/core-entities@6.3.0-edge.3
+  - @memberjunction/ai-core-plus@6.3.0-edge.3
+  - @memberjunction/ai-engine-base@6.3.0-edge.3
+  - @memberjunction/ng-core-entity-forms@6.3.0-edge.3
+  - @memberjunction/core@6.3.0-edge.3
+  - @memberjunction/ng-shared@6.3.0-edge.3
+  - @memberjunction/actions-base@6.3.0-edge.3
+  - @memberjunction/ng-dashboard-viewer@6.3.0-edge.3
+  - @memberjunction/ng-dashboards@6.3.0-edge.3
+  - @memberjunction/ng-explorer-core@6.3.0-edge.3
+  - @memberjunction/ng-explorer-settings@6.3.0-edge.3
+  - @memberjunction/ng-conversations@6.3.0-edge.3
+  - @memberjunction/graphql-dataprovider@6.3.0-edge.3
+  - @memberjunction/ng-artifacts@6.3.0-edge.3
+  - @memberjunction/ng-base-forms@6.3.0-edge.3
+  - @memberjunction/feature-pipelines@6.3.0-edge.3
+  - @memberjunction/tag-engine-base@6.3.0-edge.3
+  - @memberjunction/ng-clustering@6.3.0-edge.3
+  - @memberjunction/ng-entity-action-ux@6.3.0-edge.3
+  - @memberjunction/ng-entity-viewer@6.3.0-edge.3
+  - @memberjunction/ng-file-storage@6.3.0-edge.3
+  - @memberjunction/ng-shared-generic@6.3.0-edge.3
+  - @memberjunction/communication-types@6.3.0-edge.3
+  - @memberjunction/entity-communications-base@6.3.0-edge.3
+  - @memberjunction/ai-vectors-memory@6.3.0-edge.3
+  - @memberjunction/ng-auth-services@6.3.0-edge.3
+  - @memberjunction/rubrics-base@6.3.0-edge.3
+  - @memberjunction/ai-realtime-client@6.3.0-edge.3
+
 ## 6.3.0-edge.2
 
 ### Minor Changes

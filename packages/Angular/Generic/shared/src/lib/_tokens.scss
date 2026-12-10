@@ -9,6 +9,10 @@
  * - Primitives: Raw color values (not used directly in components)
  * - Semantic: Purpose-based tokens (what components should use)
  * - Component: Specific component overrides (if needed)
+ *
+ * Plain CSS only: @memberjunction/ui-primitives-core wraps this file directly
+ * into styles/tokens.css under @layer foundation, so keep it valid plain CSS
+ * (no Sass // line comments, $variables, or mixins; run catalog:generate after edits).
  */
 
 :root {
@@ -264,29 +268,67 @@
   --mj-agent-accent-tertiary: var(--mj-color-tertiary-500);
   --mj-agent-accent-info: var(--mj-color-info-500);
 
-  /* Status Colors (semantic) */
+  /* Status Colors (semantic)
+     Light -text for success/warning uses the 800 step (#166534 / #92400e) so status text
+     clears WCAG AA (>= 6.1:1) on selected surfaces (8%/10% brand tint) as well as white
+     and sunken; 700 (#15803d / #b45309) dropped to 4.37-4.49:1 on selected surfaces.
+     Keep ThemeEngine derive.ts STATUS in lockstep. */
   --mj-status-success: var(--mj-color-success-500);
   --mj-status-success-bg: var(--mj-color-success-50);
-  --mj-status-success-text: var(--mj-color-success-700);
+  --mj-status-success-text: var(--mj-color-success-800);
   --mj-status-success-border: var(--mj-color-success-500);
 
   --mj-status-warning: var(--mj-color-warning-500);
   --mj-status-warning-bg: var(--mj-color-warning-50);
-  --mj-status-warning-text: var(--mj-color-warning-700);
+  --mj-status-warning-text: var(--mj-color-warning-800);
   --mj-status-warning-border: var(--mj-color-warning-500);
-  /* Text on a SOLID --mj-status-warning fill. The amber fill is too light for
-     white text, so this stays dark in both themes. */
-  --mj-status-on-warning: var(--mj-color-neutral-900);
 
   --mj-status-error: var(--mj-color-error-500);
   --mj-status-error-bg: var(--mj-color-error-50);
   --mj-status-error-text: var(--mj-color-error-700);
   --mj-status-error-border: var(--mj-color-error-500);
 
+  /* Solid status fills and the label drawn on them (MJ#3372).
+     --mj-status-on-* is the text color for a SOLID --mj-status-* fill. The 500
+     fills are mid-tone (white on them is 2.2-3.8:1), so the label is dark in both
+     themes — never --mj-text-inverse, which flips by theme while these fills do not.
+     --mj-status-*-hover steps LIGHTER so the dark label stays legible on hover and
+     press. Every pair clears 4.5:1 (on-color-contrast.test.ts). */
+  --mj-status-on-success: var(--mj-color-neutral-900);
+  --mj-status-on-warning: var(--mj-color-neutral-900);
+  --mj-status-on-error: var(--mj-color-neutral-900);
+  --mj-status-on-info: var(--mj-color-neutral-900);
+  --mj-status-success-hover: var(--mj-color-success-400);
+  --mj-status-warning-hover: var(--mj-color-warning-400);
+  --mj-status-error-hover: var(--mj-color-error-400);
+
   --mj-status-info: var(--mj-color-info-500);
   --mj-status-info-bg: var(--mj-color-info-50);
   --mj-status-info-text: var(--mj-color-info-700);
   --mj-status-info-border: var(--mj-color-info-500);
+
+  /* Tone Aliases (Tier 2 — semantic tone axis consumed by UI primitives)
+     Point at semantic status/surface tokens so light, dark, and org brand overlays
+     flow through automatically without duplicating definitions in the dark theme block. */
+  --mj-tone-neutral-bg: var(--mj-bg-surface-sunken);
+  --mj-tone-neutral-text: var(--mj-text-secondary);
+  --mj-tone-neutral-border: var(--mj-border-default);
+
+  --mj-tone-success-bg: var(--mj-status-success-bg);
+  --mj-tone-success-text: var(--mj-status-success-text);
+  --mj-tone-success-border: var(--mj-status-success-border);
+
+  --mj-tone-warning-bg: var(--mj-status-warning-bg);
+  --mj-tone-warning-text: var(--mj-status-warning-text);
+  --mj-tone-warning-border: var(--mj-status-warning-border);
+
+  --mj-tone-error-bg: var(--mj-status-error-bg);
+  --mj-tone-error-text: var(--mj-status-error-text);
+  --mj-tone-error-border: var(--mj-status-error-border);
+
+  --mj-tone-info-bg: var(--mj-status-info-bg);
+  --mj-tone-info-text: var(--mj-status-info-text);
+  --mj-tone-info-border: var(--mj-status-info-border);
 
   /* Data-Visualization Categorical Palette
      Distinct series colors for charts/diagrams (Venn, donut, treemap, etc.).
@@ -486,8 +528,18 @@
   --mj-space-20: 5rem;        /* 80px */
   --mj-space-24: 6rem;        /* 96px */
 
+  /* Icon Size Scale (xs..xl) */
+  --mj-icon-size-xs: 12px;
+  --mj-icon-size-sm: 16px;
+  --mj-icon-size-md: 20px;
+  --mj-icon-size-lg: 24px;
+  --mj-icon-size-xl: 32px;
+
   /* Control Height Scale (NAMING.md)
-     32 / 40 / 52px on desktop; sm and md become 44px on coarse pointers (WCAG 2.5.5). */
+     xs (28px) is reserved for compact metrics/stat tiles and Electron desktop titlebars
+     (never general buttons or inputs); sm/md/lg are 32 / 40 / 52px on desktop.
+     xs, sm, and md rise to 44px on coarse pointers (WCAG 2.5.5). */
+  --mj-control-height-xs: 28px;
   --mj-control-height-sm: 32px;
   --mj-control-height-md: 40px;
   --mj-control-height-lg: 52px;
@@ -512,7 +564,8 @@
   --mj-radius-pill: var(--mj-radius-full);
 
   /* Shadows */
-  --mj-shadow-none: none;
+  /* Composable zero shadow (valid in comma-separated box-shadow stacks such as surface/card focus rings). */
+  --mj-shadow-none: 0 0 transparent;
   --mj-shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
   --mj-shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -2px rgba(0, 0, 0, 0.1);
   --mj-shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -4px rgba(0, 0, 0, 0.1);
@@ -703,10 +756,13 @@
   --mj-surface-overlay-text-link: var(--mj-surface-elevated-text-link);
   --mj-surface-overlay-text-link-hover: var(--mj-surface-elevated-text-link-hover);
 
-  /* Brand Colors (adjusted for dark) */
+  /* Brand Colors (adjusted for dark)
+     The dark fill moves UP the ramp (400 -> 300 -> 200 on hover/active), so the label on
+     it must flip dark too: white on brand-400 is 3.23:1 and on brand-200 1.94:1 (MJ#3372). */
   --mj-brand-primary: var(--mj-color-brand-400);
   --mj-brand-primary-hover: var(--mj-color-brand-300);
   --mj-brand-primary-active: var(--mj-color-brand-200);
+  --mj-brand-on-primary: var(--mj-color-neutral-900);
 
   /* Accent Colors (adjusted for dark) */
   --mj-brand-accent: var(--mj-color-accent-300);
@@ -752,8 +808,11 @@
   --mj-status-warning-bg: rgba(245, 158, 11, 0.15);
   --mj-status-warning-text: var(--mj-color-warning-300);
   --mj-status-warning-border: var(--mj-color-warning-600);
-  /* --mj-status-warning keeps its light-mode amber in dark mode, so the text on it stays dark. */
-  --mj-status-on-warning: var(--mj-color-neutral-900);
+  /* --mj-status-* keep their light-mode 500 fills in dark mode, so --mj-status-on-* stay
+     dark (inherited from :root). Only the hover fills step one further up the ramp. */
+  --mj-status-success-hover: var(--mj-color-success-300);
+  --mj-status-warning-hover: var(--mj-color-warning-300);
+  --mj-status-error-hover: var(--mj-color-error-300);
 
   /* Slightly stronger search highlight on dark surfaces so it stays visible. */
   --mj-search-highlight-bg: color-mix(in srgb, var(--mj-status-warning) 30%, transparent);
@@ -821,6 +880,7 @@
 
 @media (pointer: coarse) {
   :root {
+    --mj-control-height-xs: 44px;
     --mj-control-height-sm: 44px;
     --mj-control-height-md: 44px;
   }

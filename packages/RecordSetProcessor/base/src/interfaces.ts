@@ -249,6 +249,13 @@ export interface RecordSetProcessOptions {
     /** Progress callback invoked after each batch. */
     OnProgress?: (progress: ProgressInfo) => void;
     /**
+     * Pre-batch gate hook invoked before each batch/wave is read and processed. Return
+     * `{ Continue: false, Reason }` to pause the run before executing the next batch (for example,
+     * when a daily spend ceiling is already reached before batch 1). Unlike {@link OnAfterBatch},
+     * a thrown error fails closed and pauses the run rather than continuing.
+     */
+    OnBeforeBatch?: (processed: number) => Promise<{ Continue: boolean; Reason?: string } | null>;
+    /**
      * Budget-gate hook invoked after each batch. Return `{ Continue: false, Reason }` to pause the
      * run (e.g. when a per-run cost/item budget is exhausted).
      */

@@ -3,6 +3,7 @@
 This guide is the technical handbook for **developers and OpenApp authors** building, extending, and testing MemberJunction AI Agents. It documents the refactored `~600`-line `BaseAgent` architecture, `AgentRunContext`, the 13 pluggable helper seams, copy-paste TypeScript recipes for all **Four Extension Points**, isolated helper unit testing, prompt prefix-cache discipline, and migrating off `BaseAgentDeprecatedDelegates` before `v7.0`.
 
 > **Canonical Agent Documentation Suite**
+> - **Designing & Authoring Agents:** [Building AI Agents Guide](BUILDING_AI_AGENTS_GUIDE.md)
 > - **Administrators & Operators:** [Agent Administrator Guide](AGENT_ADMINISTRATOR_GUIDE.md)
 > - **Developers & Extension Authors:** [Agent Builder & Extension Guide](AGENT_BUILDER_EXTENSION_GUIDE.md) *(this guide)*
 > - **Everyday Users & Personal Instances:** [Agent End-User Guide](AGENT_END_USER_GUIDE.md)

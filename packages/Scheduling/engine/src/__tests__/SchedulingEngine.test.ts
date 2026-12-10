@@ -8,6 +8,11 @@ vi.mock('os', () => ({
 
 vi.mock('@memberjunction/core', () => ({
     UserInfo: class UserInfo { ID = 'user-1' },
+    RLSSessionContext: {
+        Instance: {
+            RunWithUser: <T>(_user: object | null | undefined, fn: () => T): T => fn(),
+        },
+    },
     Metadata: vi.fn().mockImplementation(() => ({
         GetEntityObject: vi.fn().mockResolvedValue({
             ScheduledJobID: '',
@@ -83,7 +88,7 @@ vi.mock('@memberjunction/core-entities', () => ({
 const singletonStore: Record<string, unknown> = {};
 
 vi.mock('@memberjunction/global', async (importOriginal) => {
-    const { ToEpochMs } = await importOriginal<typeof import('@memberjunction/global')>();
+    const { ToEpochMs, UUIDSet } = await importOriginal<typeof import('@memberjunction/global')>();
     class BaseSingleton<T> {
         protected static getInstance<T>(this: new () => T): T {
             const key = this.name;
@@ -100,7 +105,7 @@ vi.mock('@memberjunction/global', async (importOriginal) => {
         // nothing, and a hand-rolled copy would drift from the contract MJGlobal's own
         // util.toEpochMs.test.ts pins. importOriginal only evaluates the module; the
         // singletons this mock replaces are created lazily, so none are instantiated.
-        ToEpochMs,
+        ToEpochMs, UUIDSet,
         MJGlobal: {
             Instance: {
                 ClassFactory: {

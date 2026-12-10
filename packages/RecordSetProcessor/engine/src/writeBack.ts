@@ -19,6 +19,7 @@ export interface RunProvenance {
     PromptID?: string;
     PromptVersionHash?: string;
     AIPromptRunID?: string;
+    AIAgentRunID?: string;
     ExecutedAt?: string;
     FeatureValueCacheID?: string;
 }

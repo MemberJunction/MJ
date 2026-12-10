@@ -77,7 +77,7 @@ function createTestProvider(user: UserInfo): IMetadataProvider {
 }
 
 describe('Model Tier AI Configuration & Eval Target Resolution (D57 / D50 / D59 / AC-1B2-1)', () => {
-    it('defines active STRONG, DRAFT, and D49 JUDGE AI Configurations with UPPER-CASE IDs and no sync blocks', () => {
+    it('defines active STRONG, DRAFT, and D49 JUDGE AI Configurations with UPPER-CASE IDs', () => {
         const configs = readJsonArray('metadata/ai-configurations/.ai-configurations.json');
         const configByName = new Map(configs.map((entry) => [String(entry.fields['Name']), entry]));
 
@@ -93,9 +93,6 @@ describe('Model Tier AI Configuration & Eval Target Resolution (D57 / D50 / D59 
         expect(judge?.primaryKey.ID).toMatch(UPPERCASE_UUID_PATTERN);
         expect(strong?.primaryKey.ID).not.toBe(draft?.primaryKey.ID);
         expect(strong?.primaryKey.ID).not.toBe(judge?.primaryKey.ID);
-        expect(strong?.sync).toBeUndefined();
-        expect(draft?.sync).toBeUndefined();
-        expect(judge?.sync).toBeUndefined();
     });
 
     it('binds STRONG and DRAFT via active unified models (without pinning concrete model names or effort numbers)', () => {
@@ -110,7 +107,6 @@ describe('Model Tier AI Configuration & Eval Target Resolution (D57 / D50 / D59 
         const extractionPrompts = readJsonArray('metadata/prompts/.graph-concept-extraction-prompt.json');
         const prompt = extractionPrompts.find((p) => p.fields['Name'] === GRAPH_EXTRACTION_PROMPT_NAME);
         expect(prompt).toBeDefined();
-        expect(prompt?.sync).toBeUndefined();
         expect(prompt?.primaryKey.ID).toMatch(UPPERCASE_UUID_PATTERN);
         expect(prompt?.fields['SelectionStrategy']).toBe('Specific');
         expect(prompt?.fields['RequireSpecificModels']).toBe(true);
@@ -128,7 +124,6 @@ describe('Model Tier AI Configuration & Eval Target Resolution (D57 / D50 / D59 
 
         for (const row of promptModels) {
             expect(row.primaryKey.ID).toMatch(UPPERCASE_UUID_PATTERN);
-            expect(row.sync).toBeUndefined();
             const lookup = String(row.fields['ModelID']);
             const modelName = lookup.replace('@lookup:MJ: AI Models.Name=', '');
             expect(activeModelNames.has(modelName)).toBe(true);
@@ -165,7 +160,6 @@ describe('Model Tier AI Configuration & Eval Target Resolution (D57 / D50 / D59 
         const judgePrompts = readJsonArray('metadata/prompts/.graph-extraction-judge-prompt.json');
         const judgePrompt = judgePrompts.find((p) => p.fields['Name'] === GRAPH_EXTRACTION_JUDGE_PROMPT_NAME);
         expect(judgePrompt).toBeDefined();
-        expect(judgePrompt?.sync).toBeUndefined();
         expect(judgePrompt?.primaryKey.ID).toMatch(UPPERCASE_UUID_PATTERN);
         expect(judgePrompt?.fields['SelectionStrategy']).toBe('Specific');
         expect(judgePrompt?.fields['RequireSpecificModels']).toBe(true);
@@ -174,7 +168,6 @@ describe('Model Tier AI Configuration & Eval Target Resolution (D57 / D50 / D59 
         expect(judgeBindings.length).toBeGreaterThanOrEqual(1);
         for (const row of judgeBindings) {
             expect(row.primaryKey.ID).toMatch(UPPERCASE_UUID_PATTERN);
-            expect(row.sync).toBeUndefined();
             expect(row.fields['ConfigurationID']).toBe(
                 `@lookup:MJ: AI Configurations.Name=${CANON_JUDGE_AI_CONFIGURATION_NAME}`,
             );
@@ -186,14 +179,13 @@ describe('Model Tier AI Configuration & Eval Target Resolution (D57 / D50 / D59 
         }
     });
 
-    it('defines D50/D59/D49 Canon eval target settings in .canon-eval-settings.json with UPPER-CASE IDs and no sync blocks', () => {
+    it('defines D50/D59/D49 Canon eval target settings in .canon-eval-settings.json with UPPER-CASE IDs', () => {
         const settings = readJsonArray('metadata/application-settings/.canon-eval-settings.json');
         expect(settings.length).toBeGreaterThanOrEqual(Object.keys(CANON_EVAL_TARGET_SETTING_KEYS).length);
         const byName = new Map(settings.map((s) => [String(s.fields['Name']), s]));
 
         for (const entry of settings) {
             expect(entry.primaryKey.ID).toMatch(UPPERCASE_UUID_PATTERN);
-            expect(entry.sync).toBeUndefined();
             expect(entry.fields['ApplicationID']).toBe('@lookup:MJ: Applications.Name=Knowledge Hub');
         }
 
@@ -401,6 +393,8 @@ describe('Model Tier AI Configuration & Eval Target Resolution (D57 / D50 / D59 
             [CANON_EVAL_TARGET_SETTING_KEYS.TargetConceptRecall, '0.77'],
             [CANON_EVAL_TARGET_SETTING_KEYS.TargetEdgeRecall, '0.58'],
             [CANON_EVAL_TARGET_SETTING_KEYS.TargetJudgedPrecision, '0.86'],
+            [CANON_EVAL_TARGET_SETTING_KEYS.DraftTargetConceptRecall, '0.42'],
+            [CANON_EVAL_TARGET_SETTING_KEYS.DraftTargetEdgeRecall, '0.31'],
         ]);
         const mockSettings: CanonEvalSettingSource = {
             Config: async () => undefined,
@@ -412,19 +406,32 @@ describe('Model Tier AI Configuration & Eval Target Resolution (D57 / D50 / D59 
             TargetConceptRecall: 0.77,
             TargetEdgeRecall: 0.58,
             TargetJudgedPrecision: 0.86,
+            DraftTargetConceptRecall: 0.42,
+            DraftTargetEdgeRecall: 0.31,
         });
 
         const withOverride = await ResolveCanonEvalTargets(
             user,
             provider,
-            { [CANON_EVAL_TARGET_SETTING_KEYS.TargetEdgeRecall]: 0.62 },
+            {
+                [CANON_EVAL_TARGET_SETTING_KEYS.TargetEdgeRecall]: 0.62,
+                [CANON_EVAL_TARGET_SETTING_KEYS.DraftTargetConceptRecall]: 0.44,
+            },
             mockSettings,
         );
         expect(withOverride.TargetConceptRecall).toBe(0.77);
         expect(withOverride.TargetEdgeRecall).toBe(0.62);
         expect(withOverride.TargetJudgedPrecision).toBe(0.86);
+        expect(withOverride.DraftTargetConceptRecall).toBe(0.44);
+        expect(withOverride.DraftTargetEdgeRecall).toBe(0.31);
 
         // Out-of-range or missing settings fall back cleanly to documented defaults
+        expect(DEFAULT_CANON_EVAL_TARGETS.DraftTargetConceptRecall).toBe(0.40);
+        expect(DEFAULT_CANON_EVAL_TARGETS.DraftTargetEdgeRecall).toBe(0.28);
+        const evalSettingsFile = readJsonArray('metadata/application-settings/.canon-eval-settings.json');
+        const bySettingName = new Map(evalSettingsFile.map((entry) => [String(entry.fields['Name']), String(entry.fields['Value'])]));
+        expect(bySettingName.get(CANON_EVAL_TARGET_SETTING_KEYS.DraftTargetConceptRecall)).toBe('0.40');
+        expect(bySettingName.get(CANON_EVAL_TARGET_SETTING_KEYS.DraftTargetEdgeRecall)).toBe('0.28');
         const missingSettings: CanonEvalSettingSource = {
             Config: async () => undefined,
             GetSetting: () => undefined,

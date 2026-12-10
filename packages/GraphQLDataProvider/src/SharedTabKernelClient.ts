@@ -80,6 +80,29 @@ interface PendingRpc<T> {
     Reject: (err: Error) => void;
 }
 
+/** Returns the `exp` claim (epoch seconds) of a JWT, or `null` when the token is not a readable JWT. */
+function readJwtExpiry(token: string): number | null {
+    const payload = token.split('.')[1];
+    if (!payload) {
+        return null;
+    }
+    try {
+        const base64 = payload.replace(/-/g, '+').replace(/_/g, '/');
+        const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
+        const claims: { exp?: number } = JSON.parse(atob(padded));
+        return typeof claims.exp === 'number' ? claims.exp : null;
+    } catch {
+        return null;
+    }
+}
+
+/** True when both tokens are readable JWTs and `candidate` expires later than `current`. */
+function expiresLater(candidate: string, current: string): boolean {
+    const candidateExpiry = readJwtExpiry(candidate);
+    const currentExpiry = readJwtExpiry(current);
+    return candidateExpiry !== null && currentExpiry !== null && candidateExpiry > currentExpiry;
+}
+
 /**
  * Client-side Shared Tab Kernel connector extending {@link ClientTabInvalidationMultiplexer}.
  *
@@ -309,6 +332,22 @@ export class SharedTabKernelClient extends ClientTabInvalidationMultiplexer {
                 Token: token,
             });
         }
+    }
+
+    /**
+     * Aligns this tab's token with the kernel's token after the handshake. Keeps this tab's token
+     * and sends it to the kernel when it expires later; otherwise takes the kernel's token.
+     */
+    private reconcileTokenWithKernel(kernelToken: string): void {
+        if (!kernelToken || kernelToken === this._token) {
+            return;
+        }
+        if (this._token && expiresLater(this._token, kernelToken)) {
+            this.UpdateAuthToken(this._token);
+            return;
+        }
+        this._token = kernelToken;
+        this._kernelOptions.OnTokenSynced?.(kernelToken);
     }
 
     /**
@@ -858,11 +897,7 @@ export class SharedTabKernelClient extends ClientTabInvalidationMultiplexer {
                 this._mode = 'worker';
                 this._hostInstanceId = ack.HostInstanceId;
                 this.startHeartbeatLoop();
-
-                if (ack.LatestToken && ack.LatestToken !== this._token) {
-                    this._token = ack.LatestToken;
-                    this._kernelOptions.OnTokenSynced?.(ack.LatestToken);
-                }
+                this.reconcileTokenWithKernel(ack.LatestToken);
                 if (ack.CurrentSequence > this._kernelOptions.Callbacks.GetCurrentSequence()) {
                     this._kernelOptions.Callbacks.OnWatermarkSync?.(
                         ack.CurrentSequence,

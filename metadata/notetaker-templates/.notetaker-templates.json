@@ -1,0 +1,62 @@
+[
+  {
+    "fields": {
+      "Name": "General Meeting Notes",
+      "Description": "Default structured meeting note blueprint combining executive summary, key discussion topics, decisions, and follow-up actions.",
+      "Scope": "System",
+      "NotetakerTypeID": "@lookup:MJ: Notetaker Types.Code=Standard",
+      "SectionsJSON": "[{\"key\":\"summary\",\"heading\":\"Summary\",\"instructions\":\"Concise 3-5 sentence overview of the meeting purpose and outcomes.\",\"order\":1},{\"key\":\"topics\",\"heading\":\"Key Discussion Points\",\"instructions\":\"Group major topics discussed with concrete facts, numbers, and participant perspectives, expanding any user scratchpad notes.\",\"order\":2},{\"key\":\"decisions\",\"heading\":\"Decisions Made\",\"instructions\":\"List explicit decisions agreed upon, who approved them, and any open conditions.\",\"omitIfEmpty\":true,\"order\":3},{\"key\":\"actions\",\"heading\":\"Action Items & Next Steps\",\"instructions\":\"Extract concrete follow-up tasks with owner and due date when stated.\",\"omitIfEmpty\":true,\"order\":4}]",
+      "ScratchpadPlaceholderMarkdown": "- Agenda & goals:\n- Key notes:\n- Decisions:\n- Follow-ups:",
+      "PromptInstructions": "Preserve every user-authored bullet from the live scratchpad as a primary anchor, enrich it with cited transcript evidence, and never invent owners, dates, or commitments not grounded in the transcript.",
+      "IsDefault": true,
+      "IsActive": true
+    },
+    "primaryKey": {
+      "ID": "98826C9F-983F-418C-B697-66560B7856DE"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:22.156Z",
+      "checksum": "e50db3e4f6ab576573c2c18255f7d4a15bf9a572bee8a77a3a072cfbf839a248"
+    }
+  },
+  {
+    "fields": {
+      "Name": "One-on-One Check-In",
+      "Description": "Structured template for 1:1 conversations emphasizing progress, blockers, feedback, and coaching follow-ups.",
+      "Scope": "System",
+      "NotetakerTypeID": "@lookup:MJ: Notetaker Types.Code=Standard",
+      "SectionsJSON": "[{\"key\":\"highlights\",\"heading\":\"Highlights & Wins\",\"instructions\":\"Summarize key accomplishments and positive updates shared.\",\"order\":1},{\"key\":\"blockers\",\"heading\":\"Blockers & Support Needed\",\"instructions\":\"Capture obstacles, risks, and requests for help.\",\"omitIfEmpty\":true,\"order\":2},{\"key\":\"feedback\",\"heading\":\"Feedback & Growth\",\"instructions\":\"Note coaching points, career topics, and alignment feedback.\",\"omitIfEmpty\":true,\"order\":3},{\"key\":\"commitments\",\"heading\":\"Commitments Before Next 1:1\",\"instructions\":\"List concrete commitments by each participant with target dates.\",\"order\":4}]",
+      "ScratchpadPlaceholderMarkdown": "- Top of mind:\n- Wins:\n- Blockers:\n- Next 1:1 follow-ups:",
+      "PromptInstructions": "Keep tone direct and constructive; anchor every point to the owner's scratchpad headings where provided.",
+      "IsDefault": false,
+      "IsActive": true
+    },
+    "primaryKey": {
+      "ID": "7475404C-3872-499B-A51C-E064CA114BB4"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:22.168Z",
+      "checksum": "26bee9f742b7d4e20d2ca34e74b9d9b8b2fff12e3f233b39d3b652f16af15c81"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Decision & Action Review",
+      "Description": "Compact template focused strictly on decisions taken, open questions, and assigned action items.",
+      "Scope": "System",
+      "NotetakerTypeID": "@lookup:MJ: Notetaker Types.Code=Standard",
+      "SectionsJSON": "[{\"key\":\"decisions\",\"heading\":\"Decisions\",\"instructions\":\"Bullet every decision reached with rationale and deciding owner.\",\"order\":1},{\"key\":\"actions\",\"heading\":\"Action Items\",\"instructions\":\"Bullet every action item with owner, deliverable, and target date.\",\"order\":2},{\"key\":\"open_questions\",\"heading\":\"Open Questions & Risks\",\"instructions\":\"Capture unresolved questions, dependencies, and risks needing escalation.\",\"omitIfEmpty\":true,\"order\":3}]",
+      "ScratchpadPlaceholderMarkdown": "- Decisions:\n- Actions:\n- Open questions:",
+      "PromptInstructions": "Be crisp and exhaustive on decisions and action items; omit small talk and background filler.",
+      "IsDefault": false,
+      "IsActive": true
+    },
+    "primaryKey": {
+      "ID": "629A4180-6A4A-42E9-8830-AD02CDD41BF5"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:22.181Z",
+      "checksum": "a396ef074146841b0fccef18acd622394ce92d914db120547c5d1ccf817fd47b"
+    }
+  }
+]

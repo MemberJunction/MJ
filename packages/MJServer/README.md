@@ -553,6 +553,61 @@ Providers are registered via `@RegisterClass(BaseAuthProvider, 'type-key')` and 
 
 Configure providers in `mj.config.cjs` under `authProviders` or via environment variables (see Configuration section).
 
+#### Verified email addresses
+
+The server finds the MJ user by the email address in the token. Email-verification claims are normalized consistently across MJServer (global and per-provider rules) and the MCP server using both OIDC `email_verified` and Microsoft Entra ID `xms_edov`:
+
+- `true`, `1`, `"true"`, or `"1"` (trimmed, case-insensitive) means **verified** (`true`).
+- `false`, `0`, `"false"`, `"0"`, any other non-empty text, non-`1` numbers, or non-primitive values mean **unverified** (`false`).
+- Missing, `null`, or blank string means **omitted** (`undefined`).
+- If **either** `email_verified` or `xms_edov` normalizes to `false`, the token is **always refused** in every mode (even when global and per-provider `requireVerifiedEmail` are both off). This check runs before user lookup and before automatic user creation.
+
+Strict verification can be enabled in two ways, which combine cleanly:
+
+1. **Global policy (`userHandling.requireVerifiedEmail: true` or `userHandling.inviteOnly: true`)**: applies to all external providers. Tokens must assert a verified claim (`email_verified` or `xms_edov` normalizing to `true`), except MJ-issued magic-link tokens (`mj_magic_link: true`) and providers explicitly listed in `userHandling.verifiedEmailOptionalProviders` when both claims are omitted.
+2. **Per-provider policy (`authProviders[].requireVerifiedEmail: true`, default `false`)**: applies to a specific provider entry (and to MCP bearer and OAuth proxy validation for that provider). When enabled:
+   - The token must carry a verified claim (`email_verified` or `xms_edov` normalizing to `true`), or be an MJ magic-link token when claims are omitted. `userHandling.verifiedEmailOptionalProviders` does **not** bypass a provider's explicit `requireVerifiedEmail: true`.
+   - Only the token's `email` claim is used to find the user. Fallback claims such as `preferred_username`, `cognito:username`, `unique_name`, or `upn` are not used.
+
+```javascript
+authProviders: [
+  {
+    name: 'auth0',
+    type: 'auth0',
+    issuer: 'https://tenant.auth0.com/',
+    audience: 'your-client-id',
+    jwksUri: 'https://tenant.auth0.com/.well-known/jwks.json',
+    clientId: 'your-client-id',
+    domain: 'tenant.auth0.com',
+    requireVerifiedEmail: true,
+  },
+]
+```
+
+Turn per-provider `requireVerifiedEmail` on for providers that let people sign up with an unverified address (for example Auth0 database connections, Okta self-service registration, Cognito), or enable global `userHandling.requireVerifiedEmail` / `userHandling.inviteOnly` to require verification across all providers.
+
+When both global and per-provider `requireVerifiedEmail` are off, a token that omits both `email_verified` and `xms_edov` is accepted.
+
+**Where to set per-provider `requireVerifiedEmail`.** In `mj.config.cjs` the value must be a boolean; any other value stops the server at startup. In `AdditionalConfiguration`, `true` turns the strict rule on; any other value except `false` (for example the text `"true"`) also turns it on and logs an error. A missing value leaves it off.
+
+- **`mj.config.cjs`:** add `requireVerifiedEmail: true` to the provider entry, as in the example above.
+- **Environment variables only:** providers that are configured only through environment variables (for example `AUTH0_DOMAIN`, `AUTH0_CLIENT_ID`) cannot turn the per-provider option on. To turn it on, declare the provider in the `authProviders` array of `mj.config.cjs`, add a row to the `MJ: Authentication Providers` table, or enable global `userHandling.requireVerifiedEmail: true`. An `authProviders` array in the config file replaces the providers from environment variables.
+- **`MJ: Authentication Providers` table:** put `{"requireVerifiedEmail": true}` in `AdditionalConfiguration`. A row with the same `Name` as a provider from the config file replaces that provider, so the option then follows the row, not the config file.
+
+**Which claim gives the address.** The values below come from each provider class's `extractUserInfo`.
+
+| Provider `type` | Address used by the default rule | Per-provider strict rule (`requireVerifiedEmail: true`) |
+|---|---|---|
+| `auth0` | `email`; when it is missing, `preferred_username` | Only `email`, with `email_verified` (or `xms_edov`) true |
+| `okta` | `email`; when it is missing, `preferred_username` | Only `email`, with `email_verified` (or `xms_edov`) true |
+| `cognito` | `email`; when it is missing, `cognito:username` | Only `email`, with `email_verified` (boolean or `"true"`) true |
+| `msal` (Microsoft Entra ID) | `email`; when it is missing, `preferred_username` | Only `email`, with `xms_edov` (or `email_verified`) true. Configure Entra ID to emit the `xms_edov` optional claim before turning this on; tenants that omit both claims should leave per-provider `requireVerifiedEmail` off (and add `'azure'` to `userHandling.verifiedEmailOptionalProviders` if global verification is enabled). |
+| `google` | `email` | Only `email`, with `email_verified` true |
+| `workos` | `email` (from the WorkOS JWT Template); when it is missing, `preferred_username` | Only `email`, with `email_verified` true |
+| `magic-link`, `local` | `email` (the server makes these tokens itself) | Magic-link tokens (`mj_magic_link: true`) are accepted when verification claims are omitted |
+
+In all modes, a token whose `email_verified` or `xms_edov` claim normalizes to `false` is refused. The MCP server (`@memberjunction/ai-mcp-server`) applies the same claim normalizer and per-provider rules to bearer tokens and to the upstream token of its OAuth proxy. In the proxy, the default rule also accepts `unique_name` and `upn` after `preferred_username`.
+
 #### Invite-Only External Authentication (`userHandling.inviteOnly`)
 
 By default, MJServer enables `autoCreateNewUsers: true` and assigns `'UI'` via `newUserRoles` so newly authenticated users can access MJExplorer immediately. For closed / invite-only external deployments, set `userHandling.inviteOnly: true` in `mj.config.cjs`:
@@ -560,7 +615,7 @@ By default, MJServer enables `autoCreateNewUsers: true` and assigns `'UI'` via `
 ```javascript
 userHandling: {
   inviteOnly: true,
-  // Optional: allow enterprise Entra ID / MSAL tenants whose tokens omit OIDC `email_verified`
+  // Optional: allow enterprise Entra ID / MSAL tenants whose tokens omit both `email_verified` and `xms_edov`
   // verifiedEmailOptionalProviders: ['azure'],
 }
 ```
@@ -568,10 +623,10 @@ userHandling: {
 When `userHandling.inviteOnly` is `true`, MJServer enforces three fail-closed invariants regardless of inherited `DEFAULT_SERVER_CONFIG` defaults:
 
 1. **Uninvited sign-ins are refused**: `autoCreateNewUsers` is forced to `false`. External IdP users who do not already have an active, pre-provisioned `MJ: Users` record are rejected with a 401 `InviteOnlyAuthenticationError`.
-2. **Unverified email claims are refused**: `requireVerifiedEmail` is forced to `true`. External JWTs must carry `email_verified: true` (or `xms_edov: true` when `email_verified` is omitted). Tokens with `email_verified: false`, `xms_edov: false`, or a missing verification claim are refused fail-closed. For enterprise IdPs (such as Microsoft Entra ID tenants) whose tokens omit `email_verified`, list the provider name (`'azure'`) or issuer URL in `verifiedEmailOptionalProviders` — even then, an explicit `email_verified: false` claim is always refused.
+2. **Unverified email claims are refused**: global `userHandling.requireVerifiedEmail` is forced to `true`. External JWTs must carry `email_verified` or `xms_edov` normalizing to `true`. Tokens whose `email_verified` or `xms_edov` claim normalizes to `false` (including `0`, `"0"`, or invalid non-boolean text), or that omit both claims, are refused fail-closed. For enterprise IdPs (such as Microsoft Entra ID tenants) whose tokens omit both claims, list the provider name (`'azure'`) or issuer URL in `verifiedEmailOptionalProviders` — even then, any `email_verified` or `xms_edov` claim normalizing to `false` is always refused, and a per-provider `requireVerifiedEmail: true` setting still requires a verified `email` claim.
 3. **No auto-granted UI roles**: `newUserRoles` is forced empty so `'UI'` or any default UI role is never auto-granted to newly authenticated external users; an invited user receives only the roles explicitly assigned on their pre-provisioned `MJ: Users` record.
 
-Non-invite-only deployments (`inviteOnly: false`, the default) retain existing behavior unchanged. Standalone `requireVerifiedEmail: true` can also be enabled independently of `inviteOnly`.
+Non-invite-only deployments (`inviteOnly: false`, the default) retain existing behavior unchanged. Standalone `userHandling.requireVerifiedEmail: true` can also be enabled independently of `inviteOnly`, and combines with per-provider `requireVerifiedEmail: true` as described in [Verified email addresses](#verified-email-addresses).
 
 ### API Key Authentication
 
@@ -677,15 +732,15 @@ The server includes resolvers for the following domains:
 
 | Resolver | Operations |
 |----------|------------|
-| `EntityResolver` | CRUD operations for all entities |
-| `RunViewResolver` | RunView by ID, name, or dynamic entity. All four input types (`RunViewByIDInput`, `RunViewByNameInput`, `RunDynamicViewInput`, `RunViewGenericInput`) expose an optional `AfterKey: CompositeKeyInputType` for keyset (seek) pagination — see [KEYSET_PAGINATION_GUIDE.md](../../guides/KEYSET_PAGINATION_GUIDE.md). |
+| `EntityResolver` | Generic single-record lookup (`GetEntityRecord(EntityName, PrimaryKey)`) and schema-filtered entity metadata (`EntitiesBySchemas`). Per-entity mutations (`Create*` / `Update*` / `Delete*`) remain on generated resolvers; legacy per-entity read queries (`All<E>s`, `Find<E>ByID`, `Run<E>View*`) are no longer emitted — use `RunView*` / `RunViews` / `GetEntityRecord`. |
+| `RunViewResolver` | RunView by ID, name, or dynamic entity (`RunViewByID`, `RunViewByName`, `RunDynamicView`, `RunViews`, `RunViewsWithCacheCheck`). Supports opt-in compact columnar wire encoding (`WireFormat: "columnar"` → `Columns`, `PrimaryKeyColumnIndices`, `RowsJSON`) alongside legacy `Results` (`Data: JSONstring`), plus optional `AfterKey: CompositeKeyInputType` for keyset pagination — see [KEYSET_PAGINATION_GUIDE.md](../../guides/KEYSET_PAGINATION_GUIDE.md). |
 | `RunAIPromptResolver` | Execute AI prompts, simple prompts, text embeddings |
 | `RunAIAgentResolver` | Execute AI agents with session and streaming support |
 | `ActionResolver` | Execute MJ Actions |
 | `QueryResolver` | Execute and create saved queries |
 | `AdhocQueryResolver` | Execute ad-hoc SQL queries (SELECT/WITH only, read-only connection) |
 | `ReportResolver` | Run and manage reports |
-| `DatasetResolver` | Dataset operations |
+| `DatasetResolver` | Dataset operations (`GetDatasetByName`, `GetDatasetItemsByCode` for warm-stale item delta sync, `GetDatasetStatusByName`, `GetMultipleDatasetStatusByName`) |
 | `UserViewResolver` | User view management |
 | `UserResolver` | User profile operations |
 | `UserImpersonationResolver` | Authorization-gated temporary user impersonation (`MJCanImpersonateUsers`, `MJListImpersonatableUsers`, `MJStartUserImpersonation`, `MJEndUserImpersonation`) — see [User Impersonation](#user-impersonation) and [USER_IMPERSONATION_GUIDE.md](../../guides/USER_IMPERSONATION_GUIDE.md) |
@@ -721,6 +776,16 @@ mutation {
 # Both operations execute within the same provider's transaction scope.
 # Success: both committed together. Error: both rolled back.
 ```
+
+### Performance, Compression, Server-Timing & Telemetry Broadcast Exclusions
+
+- **Negotiated Brotli (`br`) + gzip + HTTP `ETag` / `304`**: `CreateCompressionAndEtagMiddleware()` serves Brotli (quality 4, with gzip-6 fallback) for JSON/text responses ≥ 1 KB, caches pre-compressed `Buffer`s in a 32 MB bounded LRU keyed by content hash, emits weak `ETag` headers with `If-None-Match` → `304 Not Modified` short-circuiting on 200 JSON responses, and passes SSE (`text/event-stream`) and binary streams through untouched.
+- **`Server-Timing` Response Header**: Every HTTP request runs inside `RunWithServerTiming` (`AsyncLocalStorage`), exposing `Server-Timing` (`auth`, `rls`, `sql`, `serialize`, `total`) via CORS `exposedHeaders` and providing strictly user-keyed per-request memoization for `ArtifactPermissionEngine`.
+- **Root-Only Directive Wrapping**: `ApplyBuiltInDirectivesTransformer` scopes default authentication checks to `MapperKind.ROOT_FIELD` and only wraps non-root `@ObjectType()` fields explicitly annotated with `@RequireSystemUser`, avoiding thousands of per-column resolver closures.
+- **Default Telemetry `broadcast.excludedEntities` & Downstream Extensibility**:
+  - `cacheSettings.broadcast.excludedEntities` defaults to `DEFAULT_BROADCAST_EXCLUDED_ENTITIES` (`MJ: Audit Logs`, `MJ: Record Changes`, `MJ: Error Logs`, `MJ: User Record Logs`, `MJ: AI Agent Run Steps`, `MJ: AI Prompt Runs`, `MJ: Work Queue Messages`, `MJ: Work Queue Deliveries`) to prevent high-churn telemetry writes from flooding Redis Pub/Sub or evicting the browser catch-up ring buffer.
+  - Hosts can extend the defaults in `mj.config.cjs` without copy-pasting them by setting `cacheSettings.broadcast.additionalExcludedEntities: ['Custom: High Churn Log']` (unioned with `excludedEntities`).
+  - Downstream Open App server packages can register their own telemetry entities programmatically at startup via `RegisterBroadcastExcludedEntities(['MyApp: Sync Events'])` exported from `@memberjunction/server`.
 
 ### WebSocket Subscriptions
 

@@ -1,18 +1,30 @@
 {
   "name": "@memberjunction/graphql-dataprovider",
-  "version": "6.3.0-edge.2",
+  "version": "6.3.0-edge.4",
   "description": "MemberJunction: GraphQL Client Data Provider",
   "main": "./dist/index.cjs",
   "module": "./dist/index.mjs",
   "types": "./dist/index.d.cts",
   "exports": {
-    "require": {
-      "types": "./dist/index.d.cts",
-      "default": "./dist/index.cjs"
+    ".": {
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      },
+      "import": {
+        "types": "./dist/index.d.mts",
+        "default": "./dist/index.mjs"
+      }
     },
-    "import": {
-      "types": "./dist/index.d.mts",
-      "default": "./dist/index.mjs"
+    "./worker": {
+      "require": {
+        "types": "./dist/worker-entry.d.cts",
+        "default": "./dist/worker-entry.cjs"
+      },
+      "import": {
+        "types": "./dist/worker-entry.d.mts",
+        "default": "./dist/worker-entry.mjs"
+      }
     }
   },
   "type": "module",
@@ -40,14 +52,14 @@
     "@rollup/rollup-linux-x64-gnu": "4.17.2"
   },
   "dependencies": {
-    "@memberjunction/actions-base": "6.3.0-edge.2",
-    "@memberjunction/ai": "6.3.0-edge.2",
-    "@memberjunction/ai-core-plus": "6.3.0-edge.2",
-    "@memberjunction/core": "6.3.0-edge.2",
-    "@memberjunction/core-entities": "6.3.0-edge.2",
-    "@memberjunction/global": "6.3.0-edge.2",
-    "@memberjunction/interactive-component-types": "6.3.0-edge.2",
-    "@memberjunction/lists-base": "6.3.0-edge.2",
+    "@memberjunction/actions-base": "6.3.0-edge.4",
+    "@memberjunction/ai": "6.3.0-edge.4",
+    "@memberjunction/ai-core-plus": "6.3.0-edge.4",
+    "@memberjunction/core": "6.3.0-edge.4",
+    "@memberjunction/core-entities": "6.3.0-edge.4",
+    "@memberjunction/global": "6.3.0-edge.4",
+    "@memberjunction/interactive-component-types": "6.3.0-edge.4",
+    "@memberjunction/lists-base": "6.3.0-edge.4",
     "@tempfix/idb": "^8.0.3",
     "graphql": "^16.12.0",
     "graphql-request": "^7.4.0",

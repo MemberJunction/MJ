@@ -6,7 +6,7 @@
     "Icon": "fa-solid fa-book-open",
     "DefaultForNewUser": true,
     "Color": "#0284c7",
-    "DefaultSequence": 2,
+    "DefaultSequence": 20,
     "Status": "Active",
     "NavigationStyle": "Both",
     "HideNavBarIconWhenActive": true,
@@ -28,7 +28,7 @@
     "ID": "DB6B9D62-CB8E-417D-8A04-4CBC5F65CD9A"
   },
   "sync": {
-    "lastModified": "2026-11-18T00:24:50.297Z",
-    "checksum": "7ed84d120d94334af6a53e7614ea0372ac699e34aae061ed5d308c1cf1f15e7e"
+    "lastModified": "2026-12-10T03:04:57.878Z",
+    "checksum": "845e0e5386bee2e568b824604634eb7f52ec6ea40d4376c5c31086455ee97a42"
   }
 }

@@ -7,6 +7,7 @@ import {
   CommunicationEngineBase,
   ComplianceGateResult,
   ComplianceObligations,
+  DelegatedSenderTokenResolver,
   DeliveryGuarantee,
   EnforcementMode,
   EvaluateEligibilityParams,
@@ -26,7 +27,7 @@ import {
   SendV2RecipientOutcome,
   SendV2Result,
 } from '@memberjunction/communication-types';
-import { AuthorizationEvaluator, LogError, Metadata, RunView, UserInfo } from '@memberjunction/core';
+import { AuthorizationEvaluator, LogError, Metadata, RunView, UserInfo, WellKnownUserSource } from '@memberjunction/core';
 import type {
   MJCommunicationEndpointEntity,
   MJCommunicationLogEntity,
@@ -40,7 +41,7 @@ import type {
   MJCommunicationSendingDomainEntity,
   MJCommunicationSuppressionEntity,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString, IndexByUUID, MJGlobal, NormalizeUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IndexByUUID, IsValidUUID, MJGlobal, NormalizeUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { CredentialEngine } from '@memberjunction/credentials';
 import { ProcessedMessageServer } from './BaseProvider';
 import { ComplianceGate } from './compliance/ComplianceGate';
@@ -82,6 +83,31 @@ export interface V2DispatchConfig {
     taskType: 'comms.dispatch' | 'comms.send',
     payload: Record<string, unknown>,
   ) => Promise<void>;
+  /**
+   * Resolves per-user delegated OAuth tokens for envelopes carrying `Envelope.DelegatedSender`.
+   * When unset, any send specifying `DelegatedSender` fails closed rather than falling back to
+   * organization credentials.
+   */
+  ResolveDelegatedToken?: DelegatedSenderTokenResolver;
+}
+
+/** Reserved `ComplianceDecision` key marking logs created by a delegated send so they can never be re-claimed or replayed. */
+const DELEGATED_SENDER_DECISION_KEY = 'DelegatedSender';
+
+/** Per-send delegated mailbox state resolved once before dispatching recipients. */
+interface ResolvedDelegatedSendContext {
+  FromEmail: string;
+  FromName?: string;
+  UserID: string;
+  ConnectedAccountID: string;
+  SaveToSentItems: boolean;
+}
+
+/** Delegated OAuth credential shape accepted by providers supporting per-user delegated sends (MS Graph, Gmail). */
+interface DelegatedProviderCredentials extends ProviderCredentialsBase {
+  delegatedAccessToken: string;
+  allowDelegatedSend: boolean;
+  disableEnvironmentFallback: true;
 }
 
 /**
@@ -513,6 +539,21 @@ export class V2SendService {
     contextUser: UserInfo,
     getProvider: (name: string) => BaseCommunicationProvider,
   ): Promise<SendV2Result> {
+    if (params.Envelope.DelegatedSender) {
+      const delegatedCheck = this.validateDelegatedSenderEnvelope(params.Envelope, contextUser);
+      if (!delegatedCheck.Allowed) {
+        return {
+          Success: false,
+          IsAsyncRun: false,
+          TotalCount: params.Recipients.length,
+          QueuedCount: 0,
+          BlockedCount: params.Recipients.length,
+          DeferredCount: 0,
+          ErrorMessage: delegatedCheck.ErrorMessage,
+        };
+      }
+    }
+
     let sender: MJCommunicationSenderEntity | undefined;
     try {
       sender = await this.resolveSender(params.Envelope.SenderID, contextUser);
@@ -667,6 +708,22 @@ export class V2SendService {
     const asyncThreshold = this.config.AsyncThreshold ?? DEFAULT_ASYNC_THRESHOLD;
     const chunkSize = this.config.ChunkSize ?? DEFAULT_CHUNK_SIZE;
     if (!params.CommunicationRunID && this.config.EnqueueWork && params.Recipients.length > asyncThreshold) {
+      if (params.Envelope.DelegatedSender) {
+        if (!(await CommunicationEngineBase.Instance.EndRun(run))) {
+          LogError(`V2SendService: failed to finalize CommunicationRun ${run.ID}`);
+        }
+        return {
+          Success: false,
+          CommunicationRunID: run.ID,
+          IsAsyncRun: false,
+          TotalCount: params.Recipients.length,
+          QueuedCount: 0,
+          BlockedCount: params.Recipients.length,
+          DeferredCount: 0,
+          ErrorMessage:
+            `Asynchronous work-queue dispatch is not supported with DelegatedSender (${params.Recipients.length} recipients exceeds AsyncThreshold ${asyncThreshold})`,
+        };
+      }
       const chunkCount = Math.ceil(params.Recipients.length / chunkSize);
       const prepared = await this.prepareChunkedRun(run, chunkCount, params.Envelope.DeliveryGuarantee);
       if (!prepared.Success) {
@@ -765,11 +822,42 @@ export class V2SendService {
     let queuedCount = 0;
     let deferredCount = 0;
     let dryRunCount = 0;
+    let extraBlockedCount = 0;
     const provider = getProvider(providerEntity.Name);
-    const senderCredentials = await this.resolveSenderCredentials(
-      sender,
-      CommunicationEngineBase.Instance.ContextUser ?? contextUser,
-    );
+
+    let senderCredentials: ProviderCredentialsBase | undefined;
+    let delegatedContext: ResolvedDelegatedSendContext | undefined;
+    if (params.Envelope.DelegatedSender) {
+      const delegated = params.Envelope.DelegatedSender;
+      const resolvedDelegated = await this.resolveDelegatedSenderCredentials(
+        providerEntity.Name,
+        delegated,
+        contextUser,
+      );
+      if (resolvedDelegated.Success === false) {
+        if (!params.CommunicationRunID && !(await CommunicationEngineBase.Instance.EndRun(run))) {
+          LogError(`V2SendService: failed to finalize CommunicationRun ${run.ID}`);
+        }
+        return {
+          Success: false,
+          CommunicationRunID: run.ID,
+          IsAsyncRun: false,
+          TotalCount: params.Recipients.length,
+          QueuedCount: 0,
+          BlockedCount: params.Recipients.length,
+          DeferredCount: 0,
+          ErrorMessage: resolvedDelegated.ErrorMessage,
+        };
+      }
+      senderCredentials = resolvedDelegated.Credentials;
+      delegatedContext = resolvedDelegated.Context;
+    } else {
+      senderCredentials = await this.resolveSenderCredentials(
+        sender,
+        CommunicationEngineBase.Instance.ContextUser ?? contextUser,
+      );
+    }
+
     const pmt = providerEntity.MessageTypes.find((m) =>
       UUIDsEqual(m.CommunicationBaseMessageTypeID, params.Envelope.ChannelID),
     ) ?? providerEntity.MessageTypes[0];
@@ -805,6 +893,19 @@ export class V2SendService {
       });
 
       if (target.Decision === 'Deferred' || scheduledInFuture) {
+        if (delegatedContext) {
+          // Never create a Pending deferred log for a delegated send: ProcessDueScheduledLogs runs
+          // without the delegated token context and must never replay under organization credentials.
+          extraBlockedCount++;
+          outcomes.push({
+            Principal: target.Principal,
+            Endpoint: target.Endpoint,
+            Status: 'Blocked',
+            Reason: 'DelegatedDeferralUnsupported',
+            Detail: 'Deferred delivery (such as quiet hours) is not supported with DelegatedSender',
+          });
+          continue;
+        }
         const deferUntil =
           target.DeferUntil && scheduledAt && scheduledInFuture
             ? (target.DeferUntil.getTime() > scheduledAt.getTime() ? target.DeferUntil : scheduledAt)
@@ -834,6 +935,8 @@ export class V2SendService {
         contextUser,
         senderCredentials,
         existingLogsByEndpoint,
+        undefined,
+        delegatedContext,
       );
       if (outcome.Status === 'Sent' || outcome.Status === 'Queued') {
         queuedCount++;
@@ -897,7 +1000,7 @@ export class V2SendService {
       IsAsyncRun: false,
       TotalCount: params.Recipients.length,
       QueuedCount: queuedCount,
-      BlockedCount: eligibility.Blocked.length,
+      BlockedCount: eligibility.Blocked.length + extraBlockedCount,
       DeferredCount: deferredCount,
       DryRunCount: dryRunCount,
       Outcomes: outcomes,
@@ -917,6 +1020,7 @@ export class V2SendService {
     senderCredentials?: ProviderCredentialsBase,
     existingLogsByEndpoint?: Map<string, MJCommunicationLogEntity>,
     preclaimedLog?: MJCommunicationLogEntity,
+    delegatedContext?: ResolvedDelegatedSendContext,
   ): Promise<SendV2RecipientOutcome> {
     const claim = preclaimedLog
       ? { Log: preclaimedLog }
@@ -931,6 +1035,7 @@ export class V2SendService {
           contextUser,
           undefined,
           existingLogsByEndpoint,
+          delegatedContext,
         );
     if (claim.AlreadySent) {
       return {
@@ -967,7 +1072,7 @@ export class V2SendService {
 
     const obligations = this.enrichObligations(target.Obligations, baseUrl, unsubscribeToken);
     const snapshot: ProtectedComplianceSnapshot = Object.freeze({
-      From: sender.FromEmail ?? sender.FromPhone ?? '',
+      From: delegatedContext ? delegatedContext.FromEmail : (sender.FromEmail ?? sender.FromPhone ?? ''),
       To: target.Endpoint.NormalizedValue,
       ListUnsubscribe: obligations.RequireOneClickHeader && obligations.UnsubscribeURL
         ? `<${obligations.UnsubscribeURL}>`
@@ -1032,7 +1137,7 @@ export class V2SendService {
       const msg = new Message();
       msg.MessageType = pmt as NonNullable<typeof pmt>;
       msg.From = snapshot.From;
-      msg.FromName = sender.FromName ?? sender.Name;
+      msg.FromName = delegatedContext?.FromName ?? sender.FromName ?? sender.Name;
       msg.To = snapshot.To;
       msg.Subject = finalPayload.Subject;
       msg.Body = finalPayload.Body;
@@ -1041,6 +1146,12 @@ export class V2SendService {
       msg.DryRun = params.Envelope.DryRun;
       msg.CorrelationLogID = log.ID;
       msg.DisableProviderTracking = true;
+      if (delegatedContext) {
+        msg.ContextData = {
+          ...(msg.ContextData ?? {}),
+          saveToSentItems: delegatedContext.SaveToSentItems,
+        };
+      }
 
       const processed = new ProcessedMessageServer(msg);
       processed.ProcessedSubject = finalPayload.Subject ?? '';
@@ -1789,6 +1900,7 @@ export class V2SendService {
     contextUser: UserInfo,
     deferredPayload?: MessagePayload,
     existingLogsByEndpoint?: Map<string, MJCommunicationLogEntity>,
+    delegatedContext?: ResolvedDelegatedSendContext,
   ): Promise<{
     Log?: MJCommunicationLogEntity;
     AlreadySent?: boolean;
@@ -1830,6 +1942,28 @@ export class V2SendService {
     }> => {
       if (existing.Status === 'Complete' || Boolean(existing.ProviderMessageID)) {
         return { Log: existing, AlreadySent: true };
+      }
+      const existingIsDelegated = isDelegatedComplianceDecision(existing.ComplianceDecision);
+      if (existingIsDelegated) {
+        // Delegated logs can NEVER be re-claimed or resent (neither under org credentials nor under
+        // delegated credentials), because providers such as Microsoft Graph return no ProviderMessageID
+        // and replaying an uncertain or failed delegated send risks duplicate sends or credential drift.
+        if (existing.Status === 'In-Progress') {
+          return {
+            FailureReason: IsStaleInProgressLog(existing) ? 'OutcomeUnknown' : 'LogAlreadyInProgress',
+            FailureDetail: `Delegated CommunicationLog ${existing.ID} is In-Progress and cannot be re-claimed or resent`,
+          };
+        }
+        return {
+          FailureReason: 'DelegatedLogCannotBeReclaimed',
+          FailureDetail: `Delegated CommunicationLog ${existing.ID} (${existing.Status}) cannot be re-claimed or resent`,
+        };
+      }
+      if (params.Envelope.DelegatedSender) {
+        return {
+          FailureReason: 'DelegatedLogMismatch',
+          FailureDetail: `CommunicationLog ${existing.ID} was created without DelegatedSender and cannot be re-claimed by a delegated send`,
+        };
       }
       if (initialStatus === 'Pending') {
         return { Log: existing };
@@ -1911,6 +2045,14 @@ export class V2SendService {
       Decision: target.Decision,
       Obligations: target.Obligations,
       ...target.AuditSnapshot,
+      ...(delegatedContext
+        ? {
+            [DELEGATED_SENDER_DECISION_KEY]: {
+              UserID: delegatedContext.UserID,
+              ConnectedAccountID: delegatedContext.ConnectedAccountID,
+            },
+          }
+        : {}),
     });
 
     if (await log.Save()) {
@@ -2084,6 +2226,7 @@ export class V2SendService {
     providerID: string,
     contextUser: UserInfo,
   ): Promise<DeliveryGuarantee> {
+    if (envelope.DelegatedSender) return 'At Most Once';
     if (envelope.DeliveryGuarantee) return envelope.DeliveryGuarantee;
     try {
       const runGuarantee = runID ? await this.loadRunDeliveryGuarantee(runID, contextUser) : null;
@@ -2307,6 +2450,146 @@ export class V2SendService {
     }
   }
 
+  /**
+   * Fail-closed upfront gate for envelopes carrying `DelegatedSender`.
+   *
+   * - Self-send (`DelegatedSender.UserID === contextUser.ID`): allowed.
+   * - Cross-user send (`DelegatedSender.UserID !== contextUser.ID`): allowed ONLY for the platform
+   *   `System` account (`WellKnownUserSource.Instance.IsSystemUser(contextUser)` — explicitly NOT
+   *   human `Owner` users) AND only with a valid `AgentID` (which forces explicit connected-account
+   *   binding checks in the token resolver).
+   * - Requires `V2DispatchConfig.ResolveDelegatedToken` to be configured (never falls back to org
+   *   credentials) and rejects future `ScheduledAt` (scheduled deferral sweeps have no delegated
+   *   token context).
+   */
+  private validateDelegatedSenderEnvelope(
+    envelope: SendingEnvelope,
+    contextUser: UserInfo,
+  ): { Allowed: boolean; ErrorMessage?: string } {
+    const delegated = envelope.DelegatedSender;
+    if (!delegated) {
+      return { Allowed: true };
+    }
+    const targetUserId = (delegated.UserID ?? '').trim();
+    if (!IsValidUUID(targetUserId)) {
+      return { Allowed: false, ErrorMessage: 'DelegatedSender.UserID must be a valid UUID' };
+    }
+    const agentId = (delegated.AgentID ?? '').trim();
+    if (delegated.AgentID !== undefined && !IsValidUUID(agentId)) {
+      return { Allowed: false, ErrorMessage: 'DelegatedSender.AgentID must be a valid UUID when provided' };
+    }
+    const isSelfSend = Boolean(contextUser?.ID) && UUIDsEqual(targetUserId, contextUser.ID);
+    if (!isSelfSend) {
+      const isSystemCaller = WellKnownUserSource.Instance.IsSystemUser(contextUser);
+      if (!isSystemCaller || !agentId) {
+        return {
+          Allowed: false,
+          ErrorMessage:
+            'DelegatedSender for another user is only permitted for the System caller with an explicit AgentID',
+        };
+      }
+    }
+    if (!this.config.ResolveDelegatedToken) {
+      return {
+        Allowed: false,
+        ErrorMessage:
+          'Delegated sending is not configured on CommunicationEngine (ResolveDelegatedToken is unset)',
+      };
+    }
+    if (envelope.ScheduledAt != null && envelope.ScheduledAt.getTime() > Date.now()) {
+      return {
+        Allowed: false,
+        ErrorMessage: 'ScheduledAt is not supported with DelegatedSender',
+      };
+    }
+    return { Allowed: true };
+  }
+
+  /**
+   * Resolves per-user delegated OAuth credentials through the configured `ResolveDelegatedToken`
+   * callback. Fails closed on denial, missing account, missing access token, missing mailbox email,
+   * or resolver exceptions — never falls back to organization sender credentials.
+   *
+   * Intentionally runs on `DryRun` sends too (matching provider dry-run semantics such as
+   * `MSGraphProvider`), so dry-run truthfully validates connected-account existence, explicit
+   * binding, and required OAuth scopes before stopping at the transport boundary.
+   */
+  private async resolveDelegatedSenderCredentials(
+    providerName: string,
+    delegated: NonNullable<SendingEnvelope['DelegatedSender']>,
+    contextUser: UserInfo,
+  ): Promise<
+    | { Success: true; Credentials: DelegatedProviderCredentials; Context: ResolvedDelegatedSendContext }
+    | { Success: false; ErrorMessage: string }
+  > {
+    const resolver = this.config.ResolveDelegatedToken;
+    if (!resolver) {
+      return {
+        Success: false,
+        ErrorMessage:
+          'Delegated sending is not configured on CommunicationEngine (ResolveDelegatedToken is unset)',
+      };
+    }
+    const targetUserId = delegated.UserID.trim();
+    const agentId = delegated.AgentID?.trim() || undefined;
+    const isSelfSend = Boolean(contextUser?.ID) && UUIDsEqual(targetUserId, contextUser.ID);
+    const requireExplicitBinding = Boolean(agentId) || !isSelfSend;
+
+    try {
+      const resolved = await resolver({
+        ProviderName: providerName,
+        UserID: targetUserId,
+        AgentID: agentId,
+        RequiredScopes: delegated.RequiredScopes,
+        RequireExplicitBinding: requireExplicitBinding,
+        ContextUser: contextUser,
+        Provider: CommunicationEngineBase.Instance.ProviderToUse,
+      });
+      if (resolved.Status !== 'resolved') {
+        return {
+          Success: false,
+          ErrorMessage: `Delegated sender token resolution failed (${resolved.Status}): ${resolved.Reason}`,
+        };
+      }
+      const accessToken = (resolved.AccessToken ?? '').trim();
+      const externalEmail = (resolved.ExternalEmail ?? '').trim();
+      if (!accessToken) {
+        return {
+          Success: false,
+          ErrorMessage: `Delegated sender account '${resolved.ConnectedAccountID}' returned an empty access token`,
+        };
+      }
+      if (!externalEmail) {
+        return {
+          Success: false,
+          ErrorMessage: `Delegated sender account '${resolved.ConnectedAccountID}' has no connected mailbox email address`,
+        };
+      }
+      return {
+        Success: true,
+        Credentials: {
+          delegatedAccessToken: accessToken,
+          allowDelegatedSend: true,
+          disableEnvironmentFallback: true,
+        },
+        Context: {
+          FromEmail: externalEmail,
+          FromName: resolved.DisplayName?.trim() || undefined,
+          UserID: targetUserId,
+          ConnectedAccountID: resolved.ConnectedAccountID,
+          SaveToSentItems: delegated.SaveToSentItems ?? true,
+        },
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      LogError(`V2SendService: delegated token resolution threw: ${msg}`);
+      return {
+        Success: false,
+        ErrorMessage: `Delegated sender token resolution error: ${msg}`,
+      };
+    }
+  }
+
   private async resolveSenderCredentials(
     sender: MJCommunicationSenderEntity,
     contextUser: UserInfo,
@@ -2361,6 +2644,14 @@ export class V2SendService {
         const payload = parseDeferredPayload(log.DeferredPayload);
         const dryRun = log.IsDryRun;
         const correlationData = parseCorrelationData(log.CorrelationData);
+        if (isDelegatedComplianceDecision(log.ComplianceDecision)) {
+          log.Status = 'Failed';
+          log.ErrorMessage = 'Delegated communication logs cannot be dispatched by the scheduled deferral sweep';
+          log.DeferredPayload = null;
+          await saveLogChecked(log, 'delegated-log-refused');
+          failed++;
+          continue;
+        }
         if (!payload || !log.CommunicationSenderID || !log.RecipientAddress) {
           log.Status = 'Failed';
           log.ErrorMessage = 'Deferred log is missing payload, sender, or recipient address';
@@ -2496,19 +2787,29 @@ export class V2SendService {
       return { Result: 'failed', Detail: 'Atomic log claim needs a provider with ExecuteSQL; refusing a non-atomic claim' };
     }
     const schema = provider.MJCoreSchemaName ?? '__mj';
+    const isPostgres = provider.PlatformKey === 'postgresql';
     try {
+      const claimSql = isPostgres
+        ? `UPDATE "${schema}"."CommunicationLog"
+           SET "Status" = 'In-Progress', "__mj_UpdatedAt" = NOW()
+           WHERE "ID" = $1
+             AND ("Status" IN ('Pending', 'Failed')
+                  OR ($2 = 1 AND "Status" = 'In-Progress' AND "ProviderMessageID" IS NULL
+                      AND "__mj_UpdatedAt" < NOW() - ($3 * INTERVAL '1 minute')))
+           RETURNING "ID"`
+        : // OUTPUT goes INTO a table variable: CommunicationLog has CodeGen's update trigger, and
+          // SQL Server refuses a bare OUTPUT clause on a table with an enabled trigger.
+          `DECLARE @Claimed TABLE (ID UNIQUEIDENTIFIER);
+           UPDATE [${schema}].[CommunicationLog]
+           SET Status = 'In-Progress', __mj_UpdatedAt = GETUTCDATE()
+           OUTPUT INSERTED.ID INTO @Claimed
+           WHERE ID = @p0
+             AND (Status IN ('Pending', 'Failed')
+                  OR (@p1 = 1 AND Status = 'In-Progress' AND ProviderMessageID IS NULL
+                      AND __mj_UpdatedAt < DATEADD(MINUTE, -@p2, GETUTCDATE())));
+           SELECT ID FROM @Claimed;`;
       const rows = await provider.ExecuteSQL<{ ID: string }>(
-        // OUTPUT goes INTO a table variable: CommunicationLog has CodeGen's update trigger, and
-        // SQL Server refuses a bare OUTPUT clause on a table with an enabled trigger.
-        `DECLARE @Claimed TABLE (ID UNIQUEIDENTIFIER);
-         UPDATE [${schema}].[CommunicationLog]
-         SET Status = 'In-Progress', __mj_UpdatedAt = GETUTCDATE()
-         OUTPUT INSERTED.ID INTO @Claimed
-         WHERE ID = @p0
-           AND (Status IN ('Pending', 'Failed')
-                OR (@p1 = 1 AND Status = 'In-Progress' AND ProviderMessageID IS NULL
-                    AND __mj_UpdatedAt < DATEADD(MINUTE, -@p2, GETUTCDATE())));
-         SELECT ID FROM @Claimed;`,
+        claimSql,
         [logId, reclaimStale ? 1 : 0, STALE_IN_PROGRESS_MINUTES],
         { isMutation: true, description: 'V2SendService.tryAtomicClaimLog' },
         contextUser,
@@ -2527,21 +2828,37 @@ export class V2SendService {
     const rv = this.getRunView();
     if (isSqlCapableProvider(provider)) {
       const schema = provider.MJCoreSchemaName ?? '__mj';
+      const isPostgres = provider.PlatformKey === 'postgresql';
+      const claimDueSql = isPostgres
+        ? `WITH "Due" AS (
+             SELECT "ID"
+             FROM "${schema}"."CommunicationLog"
+             WHERE "Status" = 'Pending' AND "ScheduledAt" IS NOT NULL AND "ScheduledAt" <= NOW() AND "Direction" = 'Sending'
+             ORDER BY "ScheduledAt" ASC
+             LIMIT $1
+             FOR UPDATE
+           )
+           UPDATE "${schema}"."CommunicationLog" AS target
+           SET "Status" = 'In-Progress', "__mj_UpdatedAt" = NOW()
+           FROM "Due"
+           WHERE target."ID" = "Due"."ID" AND target."Status" = 'Pending'
+           RETURNING target."ID"`
+        : // OUTPUT INTO a table variable for the same trigger reason as tryAtomicClaimLog.
+          `DECLARE @Claimed TABLE (ID UNIQUEIDENTIFIER);
+           WITH Due AS (
+             SELECT TOP (@p0) ID
+             FROM [${schema}].[CommunicationLog]
+             WHERE Status = 'Pending' AND ScheduledAt IS NOT NULL AND ScheduledAt <= GETUTCDATE() AND Direction = 'Sending'
+             ORDER BY ScheduledAt ASC
+           )
+           UPDATE target
+           SET Status = 'In-Progress', __mj_UpdatedAt = GETUTCDATE()
+           OUTPUT INSERTED.ID INTO @Claimed
+           FROM [${schema}].[CommunicationLog] target
+           INNER JOIN Due ON target.ID = Due.ID;
+           SELECT ID FROM @Claimed;`;
       const claimedIds = await provider.ExecuteSQL<{ ID: string }>(
-        // OUTPUT INTO a table variable for the same trigger reason as tryAtomicClaimLog.
-        `DECLARE @Claimed TABLE (ID UNIQUEIDENTIFIER);
-         WITH Due AS (
-           SELECT TOP (@p0) ID
-           FROM [${schema}].[CommunicationLog]
-           WHERE Status = 'Pending' AND ScheduledAt IS NOT NULL AND ScheduledAt <= GETUTCDATE() AND Direction = 'Sending'
-           ORDER BY ScheduledAt ASC
-         )
-         UPDATE target
-         SET Status = 'In-Progress', __mj_UpdatedAt = GETUTCDATE()
-         OUTPUT INSERTED.ID INTO @Claimed
-         FROM [${schema}].[CommunicationLog] target
-         INNER JOIN Due ON target.ID = Due.ID;
-         SELECT ID FROM @Claimed;`,
+        claimDueSql,
         [batchSize],
         { isMutation: true, description: 'V2SendService.claimDueDeferredLogs' },
         bookkeepingUser,
@@ -2664,6 +2981,7 @@ const RUN_LOG_ENDPOINT_CHUNK = 200;
 
 interface SqlCapableProvider {
   MJCoreSchemaName?: string;
+  PlatformKey?: string;
   ExecuteSQL<T = Record<string, unknown>>(
     sql: string,
     parameters?: unknown[],
@@ -2701,4 +3019,12 @@ function parseCorrelationData(raw: string | null | undefined): Record<string, un
   } catch {
     return undefined;
   }
+}
+
+/** True when a persisted `MJ: Communication Logs.ComplianceDecision` JSON blob marks a delegated send. */
+function isDelegatedComplianceDecision(raw: string | null | undefined): boolean {
+  const parsed = parseCorrelationData(raw);
+  if (!parsed) return false;
+  const marker = parsed[DELEGATED_SENDER_DECISION_KEY];
+  return Boolean(marker && typeof marker === 'object' && !Array.isArray(marker));
 }

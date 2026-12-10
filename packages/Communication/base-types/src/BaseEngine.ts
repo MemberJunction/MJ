@@ -18,6 +18,9 @@ import {
    MJJurisdictionMemberEntity,
 } from "@memberjunction/core-entities";
 import { MJCommunicationProviderEntityExtended, ProcessedMessage } from "./BaseProvider";
+
+/** The body text a Communication Log keeps for a message that carries a secret. */
+export const SECRET_BODY_PLACEHOLDER = '[omitted: message contains a secret]';
  
 
 /**
@@ -225,14 +228,16 @@ export class CommunicationEngineBase extends BaseEngine<CommunicationEngineBase>
 
    /**
    * Starts a communication run
+   * @param contextUser - Optional per-call user context (avoids relying on shared singleton ContextUser)
    */
-   public async StartRun(): Promise<MJCommunicationRunEntity> {
+   public async StartRun(contextUser?: UserInfo): Promise<MJCommunicationRunEntity> {
       const md = this.ProviderToUse;
-      const run = await md.GetEntityObject<MJCommunicationRunEntity>('MJ: Communication Runs', this.ContextUser);
+      const effectiveUser = contextUser ?? this.ContextUser;
+      const run = await md.GetEntityObject<MJCommunicationRunEntity>('MJ: Communication Runs', effectiveUser);
       run.Status = 'Pending';
       run.Direction = 'Sending';
       run.StartedAt = new Date();
-      run.UserID = this.ContextUser.ID;
+      run.UserID = effectiveUser?.ID;
       if (await run.Save()) {
          return run;
       }
@@ -266,22 +271,26 @@ export class CommunicationEngineBase extends BaseEngine<CommunicationEngineBase>
    * This method creates a new Communication Log record and saves it to the database with a status of pending. It returns the new Communication Log record.
    * @param processedMessage 
    * @param run 
+   * @param contextUser - Optional per-call user context (avoids relying on shared singleton ContextUser)
    */
-   public async StartLog(processedMessage: ProcessedMessage, run?: MJCommunicationRunEntity): Promise<MJCommunicationLogEntity> {
+   public async StartLog(processedMessage: ProcessedMessage, run?: MJCommunicationRunEntity, contextUser?: UserInfo): Promise<MJCommunicationLogEntity> {
       const md = this.ProviderToUse;
-      const log = await md.GetEntityObject<MJCommunicationLogEntity>('MJ: Communication Logs', this.ContextUser);
+      const log = await md.GetEntityObject<MJCommunicationLogEntity>('MJ: Communication Logs', contextUser ?? this.ContextUser);
       log.CommunicationRunID = run?.ID;
       log.Status = 'Pending';
       log.CommunicationProviderID = processedMessage.MessageType.CommunicationProviderID;
       log.CommunicationProviderMessageTypeID = processedMessage.MessageType.ID;
       log.MessageDate = new Date();
       log.Direction = 'Sending';
+      // A message that carries a secret is logged without its body.
+      const omitBody = processedMessage.ContainsSecrets === true;
       log.MessageContent = JSON.stringify({
             To: processedMessage.To,
             From: processedMessage.From,
             Subject: processedMessage.ProcessedSubject,
-            HTMLBody: processedMessage.ProcessedHTMLBody,
-            TextBody: processedMessage.ProcessedBody,
+            HTMLBody: omitBody ? SECRET_BODY_PLACEHOLDER : processedMessage.ProcessedHTMLBody,
+            TextBody: omitBody ? SECRET_BODY_PLACEHOLDER : processedMessage.ProcessedBody,
+            ...(omitBody ? { ContainsSecrets: true } : {}),
             // Dry-run sends are audited like real sends but explicitly marked so the log row can
             // never be mistaken for a real delivery (see Message.DryRun on the base contract).
             ...(processedMessage.DryRun ? { DryRun: true } : {}),

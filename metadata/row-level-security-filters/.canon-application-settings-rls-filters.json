@@ -1,0 +1,17 @@
+[
+  {
+    "fields": {
+      "Name": "Application Settings: Non-Canon Rows Only (Administrators Exempt)",
+      "Description": "Application-layer RLS filter restricting create, update, and delete of canon.* rows in MJ: Application Settings to Administrators (User.Type = 'Owner' or an Administrator/System role). Developer remains able to create and update non-Canon settings (baseline CanDelete = false preserved) and Integration (including Integration API keys) remains able to create, update, and delete non-Canon settings, while reads across all roles are unaffected. Full boundary enforcement against self-modifying RLS/entity-permission metadata depends on Owner-only writes to MJ: Row Level Security Filters and MJ: Entity Permissions (#7331), and direct database stored-procedure calls remain outside application-layer RLS.",
+      "FilterText": "([Name] IS NULL OR LOWER(LTRIM(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE([Name], CHAR(9), ''), CHAR(10), ''), CHAR(13), ''), CHAR(11), ''), CHAR(12), ''), NCHAR(160), ''))) NOT LIKE 'canon.%') OR EXISTS (SELECT 1 FROM [__mj].[User] [u] LEFT JOIN [__mj].[UserRole] [ur] ON [ur].[UserID] = [u].[ID] LEFT JOIN [__mj].[Role] [r] ON [r].[ID] = [ur].[RoleID] WHERE [u].[ID] = '{{UserID}}' AND [u].[IsActive] = 1 AND (LTRIM(RTRIM([u].[Type])) = 'Owner' OR [r].[Name] IN ('System Administrator', 'Administrator', 'Admin', 'Administration', 'System')))",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"Name\\\" IS NULL OR LOWER(LTRIM(\\\"Name\\\", E' \\\\t\\\\n\\\\r\\\\f\\\\x0b\\\\u00a0')) NOT LIKE 'canon.%') OR EXISTS (SELECT 1 FROM \\\"__mj\\\".\\\"User\\\" u LEFT JOIN \\\"__mj\\\".\\\"UserRole\\\" ur ON ur.\\\"UserID\\\" = u.\\\"ID\\\" LEFT JOIN \\\"__mj\\\".\\\"Role\\\" r ON r.\\\"ID\\\" = ur.\\\"RoleID\\\" WHERE u.\\\"ID\\\" = '{{UserID}}' AND u.\\\"IsActive\\\" = TRUE AND (BTRIM(u.\\\"Type\\\") = 'Owner' OR LOWER(BTRIM(r.\\\"Name\\\")) IN ('system administrator', 'administrator', 'admin', 'administration', 'system')))\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "82D09D83-9C7F-4331-9FE6-5A3378022451"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:14.406Z",
+      "checksum": "3f6be3d2dc4a4442ae0f26b95bfdef094d2859db9ae221c97bd4f0bf360fef24"
+    }
+  }
+]

@@ -1,9 +1,11 @@
-import { RegisterClass } from "@memberjunction/global";
+import { RegisterClass, UUIDsEqual } from "@memberjunction/global";
 import {
     BaseEntity,
     BaseEntityResult,
+    CompositeKey,
     EntityDeleteOptions,
     EntitySaveOptions,
+    type IMetadataProvider,
     LogError,
     ServerOperationScopeManager,
     SimpleEmbeddingResult,
@@ -20,6 +22,15 @@ import {
 import { EmbedTextLocalHelper, IsLocalEmbeddingStaleHelper } from "./util";
 import { AIEngine } from "@memberjunction/aiengine";
 import { IsSetByTransactionVariable } from "./anonymousOwnershipKeyGuard";
+import {
+    AttachD62ConstraintScanWarning,
+    ScanAndNotifyConflictingInstancesForConstraint,
+} from "./AgentConstraintConflictService";
+import { IsMetadataProvider } from "./MJAIAgentEntityServer.server";
+import {
+    EnforceAIAgentNoteDirectLoadVisibility,
+    IsAIAgentNoteSecurityExemptUser,
+} from "./AIAgentNoteReadSecurityHook";
 
 const AI_AGENT_NOTES_ENTITY_NAME = 'MJ: AI Agent Notes';
 
@@ -124,9 +135,36 @@ export class MJAIAgentNoteEntityServer extends MJAIAgentNoteEntity {
         return IsLocalEmbeddingStaleHelper(this, embeddingModelID);
     }
 
+    public override async Load(
+        ID: string,
+        EntityRelationshipsToLoad?: string[],
+    ): Promise<boolean> {
+        const key = CompositeKey.FromID(ID); // first-pk-ok: 'MJ: AI Agent Notes' has the single key ID
+        return this.InnerLoad(key, EntityRelationshipsToLoad);
+    }
+
+    public override async InnerLoad(
+        compositeKey: CompositeKey,
+        EntityRelationshipsToLoad?: string[],
+    ): Promise<boolean> {
+        const loaded = await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+        if (!loaded) {
+            return false;
+        }
+        const provider = IsMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
+        return EnforceAIAgentNoteDirectLoadVisibility(this, this.ContextCurrentUser, provider);
+    }
+
     public override async ValidateAsync(): Promise<ValidationResult> {
         const result = await super.ValidateAsync();
         if (!result.Success) {
+            return result;
+        }
+
+        const ownershipError = this.evaluatePersonalNoteOwnershipError();
+        if (ownershipError) {
+            result.Errors.push(ownershipError);
+            result.Success = false;
             return result;
         }
 
@@ -143,9 +181,13 @@ export class MJAIAgentNoteEntityServer extends MJAIAgentNoteEntity {
 
     override async Save(options?: EntitySaveOptions): Promise<boolean> {
         try {
-            // 0. Enforce governed Canon field rules even when ReplayOnly or SkipAsyncValidation
-            //    would bypass ValidateAsync (matching MJGraphConceptEntityServer D42 pattern).
+            // 0. Enforce personal-note ownership and governed Canon field rules even when
+            //    ReplayOnly or SkipAsyncValidation would bypass ValidateAsync.
             if (options?.ReplayOnly || options?.SkipAsyncValidation) {
+                const ownershipError = this.evaluatePersonalNoteOwnershipError();
+                if (ownershipError) {
+                    return this.refuseOperation(this.IsSaved ? 'update' : 'create', ownershipError.Message);
+                }
                 const canonError = this.evaluateCanonGovernanceError();
                 if (canonError) {
                     return this.refuseOperation(this.IsSaved ? 'update' : 'create', canonError.Message);
@@ -163,11 +205,55 @@ export class MJAIAgentNoteEntityServer extends MJAIAgentNoteEntity {
                 this.EmbeddingModelID = null;
             }
 
+            // Capture D62 Constraint approval/change trigger before super.Save clears Dirty flags.
+            const wasNewRecord = !this.IsSaved;
+            const wasCanonicalActiveConstraint =
+                this.IsSaved &&
+                this.previousIsCanonical() === true &&
+                this.previousStatus() === 'Active' &&
+                this.GetFieldByName('Type')?.OldValue === 'Constraint';
+            const isNowCanonicalActiveConstraint =
+                this.IsCanonical === true &&
+                this.Status === 'Active' &&
+                this.Type === 'Constraint';
+            const shouldScanD62Constraint =
+                !options?.ReplayOnly &&
+                isNowCanonicalActiveConstraint &&
+                (!wasCanonicalActiveConstraint ||
+                    this.GetFieldByName('Note')?.Dirty === true ||
+                    this.GetFieldByName('AgentID')?.Dirty === true ||
+                    this.GetFieldByName('Type')?.Dirty === true);
+
             // 2. Persist first — only touch the in-memory vector service on a successful save
             //    so a failed DB write doesn't leave the vector store out of sync.
             const saved = await super.Save(options);
             if (!saved) return false;
             this._serverStampedCanon = null;
+
+            // 2b. D62 detection point #2: when a canonical Constraint note is approved or changed,
+            //     scan active personal agent instances and notify contradicting owners first (0 stewards).
+            if (shouldScanD62Constraint && this.Note?.trim()) {
+                const mdProvider = IsMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
+                try {
+                    await ScanAndNotifyConflictingInstancesForConstraint(
+                        {
+                            Kind: 'AgentNote',
+                            ID: this.ID,
+                            Title: null,
+                            Text: this.Note.trim(),
+                            AgentID: this.AgentID ?? null,
+                            UserID: this.UserID ?? null,
+                        },
+                        this.ContextCurrentUser,
+                        mdProvider,
+                    );
+                } catch (scanErr: unknown) {
+                    LogError(
+                        `MJAIAgentNoteEntityServer: D62 constraint conflict scan failed after saving note '${this.ID}': ${scanErr instanceof Error ? scanErr.message : String(scanErr)}`,
+                    );
+                    AttachD62ConstraintScanWarning(this, 'Note', this.Note, wasNewRecord);
+                }
+            }
 
             // 3. Sync the in-memory vector service with the just-persisted Status.
             //    - Injectable (Active/Provisional) + has embedding → (re)insert so retrieval can find it.
@@ -177,28 +263,105 @@ export class MJAIAgentNoteEntityServer extends MJAIAgentNoteEntity {
             //
             //    AIEngine is registered as deferred — if we're saving before its initial
             //    background load completes, the underlying vector service is null and the
-            //    update would silently no-op. EnsureLoaded blocks until the engine is ready.
-            await AIEngine.Instance.EnsureLoaded();
+            //    update would silently no-op. Configure with the saving user/provider if not yet loaded.
+            if (AIEngine.Instance.Loaded === false && typeof AIEngine.Instance.Config === 'function' && this.ContextCurrentUser) {
+                const mdProvider = IsMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : undefined;
+                await AIEngine.Instance.Config(false, this.ContextCurrentUser, mdProvider);
+                if (typeof AIEngine.Instance.RefreshNoteEmbeddings === 'function') {
+                    await AIEngine.Instance.RefreshNoteEmbeddings(this.ContextCurrentUser);
+                }
+            } else {
+                await AIEngine.Instance.EnsureLoaded();
+            }
             if (IsInjectableNoteStatus(this.Status) && (this.EmbeddingVectorBinary || this.EmbeddingVector)) {
-                AIEngine.Instance.AddOrUpdateSingleNoteEmbedding(this);
+                try {
+                    AIEngine.Instance.AddOrUpdateSingleNoteEmbedding(this);
+                } catch (vecErr: unknown) {
+                    const msg = vecErr instanceof Error ? vecErr.message : String(vecErr);
+                    if (
+                        msg.includes('note vector service not initialized') &&
+                        typeof AIEngine.Instance.RefreshNoteEmbeddings === 'function'
+                    ) {
+                        await AIEngine.Instance.RefreshNoteEmbeddings(this.ContextCurrentUser);
+                        AIEngine.Instance.AddOrUpdateSingleNoteEmbedding(this);
+                    } else {
+                        throw vecErr;
+                    }
+                }
             } else {
                 AIEngine.Instance.RemoveSingleNoteEmbedding(this.ID);
             }
             return true;
         } catch (e) {
-            LogError('Failed to save AI Agent Note:', e);
+            LogError(`Failed to save AI Agent Note: ${e instanceof Error ? e.message : String(e)}`, undefined, e);
             // Let the parent class handle LatestResult error propagation
             return false;
         }
     }
 
     override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
+        if (!this.enforceDeleteOwnership()) {
+            return false;
+        }
         const id = this.ID;
         const deleted = await super.Delete(options);
         if (deleted && id) {
             AIEngine.Instance.RemoveSingleNoteEmbedding(id);
         }
         return deleted;
+    }
+
+    private evaluatePersonalNoteOwnershipError(): ValidationErrorInfo | null {
+        const user = this.ContextCurrentUser;
+        if (!user || IsAIAgentNoteSecurityExemptUser(user)) {
+            return null;
+        }
+        const rawOldOwner = this.GetFieldByName('UserID')?.OldValue;
+        const preSaveOwnerId = typeof rawOldOwner === 'string' && rawOldOwner.trim().length > 0
+            ? rawOldOwner.trim()
+            : null;
+        if (preSaveOwnerId && !UUIDsEqual(preSaveOwnerId, user.ID)) {
+            return new ValidationErrorInfo(
+                'UserID',
+                'AI Agent Notes belonging to another user cannot be modified.',
+                this.UserID,
+                ValidationErrorType.Failure,
+            );
+        }
+        const targetOwnerId = typeof this.UserID === 'string' && this.UserID.trim().length > 0
+            ? this.UserID.trim()
+            : null;
+        if (targetOwnerId && !UUIDsEqual(targetOwnerId, user.ID)) {
+            return new ValidationErrorInfo(
+                'UserID',
+                'Cannot assign an AI Agent Note to another user.',
+                this.UserID,
+                ValidationErrorType.Failure,
+            );
+        }
+        return null;
+    }
+
+    private enforceDeleteOwnership(): boolean {
+        const user = this.ContextCurrentUser;
+        const isDatabaseProvider = IsMetadataProvider(this.ProviderToUse) && this.ProviderToUse.ProviderType === 'Database';
+        if (!user) {
+            if (isDatabaseProvider) {
+                return this.refuseOperation('delete', 'An authenticated user context is required to delete an AI Agent Note.');
+            }
+            return true;
+        }
+        if (IsAIAgentNoteSecurityExemptUser(user)) {
+            return true;
+        }
+        const rawOldOwner = this.GetFieldByName('UserID')?.OldValue;
+        const preSaveOwnerId =
+            (typeof rawOldOwner === 'string' && rawOldOwner.trim().length > 0 ? rawOldOwner.trim() : null) ??
+            (typeof this.UserID === 'string' && this.UserID.trim().length > 0 ? this.UserID.trim() : null);
+        if (preSaveOwnerId && !UUIDsEqual(preSaveOwnerId, user.ID)) {
+            return this.refuseOperation('delete', 'AI Agent Notes belonging to another user cannot be deleted.');
+        }
+        return true;
     }
 
     private evaluateCanonGovernanceError(): ValidationErrorInfo | null {

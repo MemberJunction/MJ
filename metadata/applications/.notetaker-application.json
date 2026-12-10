@@ -1,0 +1,31 @@
+{
+  "fields": {
+    "Name": "Notetaker",
+    "Description": "Record meetings from your browser, pin live timestamped scratchpad notes, transcribe audio, generate enhanced notes, and publish MJ Docs.",
+    "Icon": "fa-solid fa-microphone-lines",
+    "DefaultForNewUser": true,
+    "DefaultSequence": 30,
+    "Color": "#e11d48",
+    "Status": "Active",
+    "DefaultNavItems": [
+      {
+        "Label": "Studio",
+        "Description": "Record meetings from your browser, pin live scratchpad timestamps, transcribe, generate enhanced notes, and publish MJ Docs",
+        "Icon": "fa-solid fa-microphone-lines",
+        "ResourceType": "Custom",
+        "DriverClass": "NotetakerStudioResource",
+        "isDefault": true
+      }
+    ]
+  },
+  "relatedEntities": {
+    "MJ: Application Entities": []
+  },
+  "primaryKey": {
+    "ID": "45869FB3-9BB8-475A-803B-E9F4510CF150"
+  },
+  "sync": {
+    "lastModified": "2026-12-10T03:04:58.035Z",
+    "checksum": "5ab937020b3d2640eabd069fa716e110b868963e1a8575f3ed6cd39f12ab04a5"
+  }
+}

@@ -12,13 +12,26 @@
  * @module @memberjunction/server/services/CommsWorkQueueHandlers
  */
 import crypto from 'node:crypto';
-import { RegisterClass } from '@memberjunction/global';
+import { EscapeSQLString, RegisterClass } from '@memberjunction/global';
+import { AgentWakeTriggerService } from '@memberjunction/ai-agents';
 import {
     CommsActivityWorker,
     CommunicationEngine,
+    InboundCommsProcessor,
+    type CommsInboundWorkPayload,
 } from '@memberjunction/communication-engine';
+import {
+    DefaultUserDelegatedOAuthTokenResolver,
+    InspectDelegatedAccountScopes,
+    ResolveRequiredScopesForOperation,
+} from '@memberjunction/core-actions';
+import { CredentialEngine } from '@memberjunction/credentials';
+import type { MJCredentialEntity } from '@memberjunction/core-entities';
+import { RunView } from '@memberjunction/core';
 import { NormalizeSendGridWebhookEvents } from '@memberjunction/communication-sendgrid';
 import type {
+    DelegatedSenderTokenRequest,
+    DelegatedSenderTokenResult,
     MessagePayload,
     NormalizedActivityEvent,
     ProviderCredentialsBase,
@@ -52,6 +65,11 @@ export const COMMS_DISPATCH_HANDLER_KEY = 'comms.dispatch';
 export const COMMS_RENDER_HANDLER_KEY = 'comms.render';
 /** Handler key (and topic name) for delivery and engagement activity. */
 export const COMMS_ACTIVITY_HANDLER_KEY = 'comms.activity';
+/** Handler key (and topic name) for verified inbound communication notifications. */
+export const COMMS_INBOUND_HANDLER_KEY = 'comms.inbound';
+
+/** Caps inbound message body preview stored inside the wake routine resumeState JSON. */
+const MAX_INBOUND_BODY_PREVIEW_CHARS = 2000;
 
 /**
  * A {@link SendingEnvelope} as it arrives off the queue: the payload went through JSON, so a
@@ -101,6 +119,25 @@ function toWorkJson(value: object): WorkJson {
     return Object.fromEntries(Object.entries(value)) as WorkJson;
 }
 
+function resolveEffectiveDelegatedSendScopes(
+    providerName: string,
+    callerScopes?: readonly string[],
+): string[] {
+    const providerSendScopes = ResolveRequiredScopesForOperation(providerName, 'MailSend');
+    const seen = new Set<string>();
+    const merged: string[] = [];
+    for (const raw of [...providerSendScopes, ...(callerScopes ?? [])]) {
+        const trimmed = raw.trim();
+        if (!trimmed) continue;
+        const key = trimmed.toLowerCase();
+        if (!seen.has(key)) {
+            seen.add(key);
+            merged.push(trimmed);
+        }
+    }
+    return merged;
+}
+
 /**
  * Configures `CommunicationEngine` and `TemplatedCommunicationService` to publish
  * async chunks/batches onto `WorkQueueEngine` and use unified tracking URL/HMAC settings.
@@ -132,16 +169,111 @@ export function ConfigureCommsV2WorkQueue(
         }
         : undefined;
 
+    const delegatedTokenResolver = new DefaultUserDelegatedOAuthTokenResolver();
+    const resolveDelegatedToken = async (
+        request: DelegatedSenderTokenRequest,
+    ): Promise<DelegatedSenderTokenResult> => {
+        const targetUser = UserCache.Instance.UserByID(request.UserID);
+        if (!targetUser || targetUser.IsActive === false) {
+            return { Status: 'denied', Reason: 'target_user_not_found_or_inactive' };
+        }
+        const effectiveScopes = resolveEffectiveDelegatedSendScopes(
+            request.ProviderName,
+            request.RequiredScopes,
+        );
+        const decision = await delegatedTokenResolver.ResolveTokenDecisionForCommunicationProvider(
+            request.ProviderName,
+            targetUser,
+            request.Provider,
+            {
+                AgentId: request.AgentID,
+                RequiredScopes: effectiveScopes.length > 0 ? effectiveScopes : undefined,
+                RequireExplicitBinding: request.RequireExplicitBinding,
+            },
+        );
+        if (decision.Status === 'resolved') {
+            if (
+                effectiveScopes.length > 0 &&
+                decision.Token.GrantedScopes &&
+                decision.Token.GrantedScopes.length > 0
+            ) {
+                const scopeInspection = InspectDelegatedAccountScopes(
+                    decision.Token.GrantedScopes,
+                    effectiveScopes,
+                );
+                if (!scopeInspection.HasAllRequired) {
+                    return {
+                        Status: 'denied',
+                        Reason: `missing_required_scopes: ${scopeInspection.MissingScopes.join(', ')}`,
+                    };
+                }
+            }
+            return {
+                Status: 'resolved',
+                AccessToken: decision.Token.AccessToken,
+                ExternalEmail: decision.Token.ExternalEmail,
+                DisplayName: targetUser.Name || null,
+                ConnectedAccountID: decision.Token.ConnectedAccountID,
+            };
+        }
+        if (decision.Status === 'no_account') {
+            return { Status: 'no_account', Reason: 'no_connected_account' };
+        }
+        return { Status: 'denied', Reason: decision.Reason };
+    };
+
     CommunicationEngine.Instance.ConfigureV2Dispatch({
         BaseTrackingURL: baseTrackingUrl,
         TrackingHMACSecret: resolvedSecret,
         EnqueueWork: enqueueWork,
+        ResolveDelegatedToken: resolveDelegatedToken,
     });
     CommunicationEngine.Instance.StartScheduledDeferralSweep();
 
     TemplatedCommunicationService.Instance.Configure({
         EnqueueWork: enqueueWork,
         ResolveUser: (userID) => UserCache.Instance.UserByID(userID),
+    });
+
+    InboundCommsProcessor.Instance.RegisterRouter(async (message) => {
+        if (message.Channel !== 'Email' && message.Channel !== 'SMS' && message.Channel !== 'Phone') {
+            return {
+                Routed: false,
+                ReasonCode: 'UNSUPPORTED_CHANNEL',
+                Message: `Inbound channel '${message.Channel}' is not routed through AgentWakeTriggerService.`,
+            };
+        }
+        const systemUser =
+            typeof UserCache.Instance.GetSystemUser === 'function'
+                ? UserCache.Instance.GetSystemUser()
+                : undefined;
+        if (!systemUser) {
+            return {
+                Routed: false,
+                ReasonCode: 'SYSTEM_USER_UNAVAILABLE',
+                Message: 'System user is not available in UserCache for inbound comms routing.',
+            };
+        }
+        const wakeResult = await AgentWakeTriggerService.Instance.RouteInboundCommsMessageWake({
+            channel: message.Channel,
+            baseMessageTypeID: message.BaseMessageTypeID,
+            communicationProviderID: message.CommunicationProviderID,
+            fromAddress: message.From,
+            toAddress: message.To,
+            subject: message.Subject ?? undefined,
+            bodyPreview: message.Body.slice(0, MAX_INBOUND_BODY_PREVIEW_CHARS),
+            messageID: message.ProviderMessageID,
+            communicationLogID: message.CommunicationLogID ?? undefined,
+            receivedAtISO: message.ReceivedAtISO,
+            requireSenderAuth: message.Channel === 'Email',
+            senderAuthVerified: message.SenderAuthVerified === true,
+            systemContextUser: systemUser,
+        });
+        return {
+            Routed: wakeResult.triggered,
+            ReasonCode: wakeResult.resultCode,
+            Message: wakeResult.reason,
+        };
     });
 }
 
@@ -169,6 +301,9 @@ export class CommsDispatchWorkHandler extends BaseWorkHandler<CommsDispatchWorkP
             dispatchUser = resolvedUser;
         }
         const envelope = ReviveSendingEnvelope(payload.Envelope);
+        if (envelope.DelegatedSender) {
+            return Outcome.DeadLetter("Asynchronous 'comms.dispatch' work items do not support DelegatedSender envelopes");
+        }
         const result = await CommunicationEngine.Instance.Send(
             {
                 CommunicationRunID: payload.CommunicationRunID,
@@ -201,10 +336,14 @@ export class CommsRenderWorkHandler extends BaseWorkHandler<WireRenderBatchPaylo
         if (!payload?.Envelope || !Array.isArray(payload.Recipients)) {
             return Outcome.DeadLetter('Invalid comms.render payload: missing Envelope or Recipients');
         }
+        const envelope = ReviveSendingEnvelope(payload.Envelope);
+        if (envelope.DelegatedSender) {
+            return Outcome.DeadLetter("Asynchronous 'comms.render' work items do not support DelegatedSender envelopes");
+        }
         await CommunicationEngine.Instance.Config(false, this.ContextUser, this.Provider);
         const normalizedPayload: RenderBatchPayload = {
             CommunicationRunID: payload.CommunicationRunID,
-            Envelope: ReviveSendingEnvelope(payload.Envelope),
+            Envelope: envelope,
             EntityID: payload.EntityID,
             Templates: payload.Templates,
             AutoAppendComplianceFooter: payload.AutoAppendComplianceFooter,
@@ -329,5 +468,61 @@ export class CommsActivityWorkHandler extends BaseWorkHandler<CommsActivityWorkP
                 IsMachineEvent: false,
             },
         ];
+    }
+}
+
+/**
+ * Processes verified `comms.inbound` notifications produced by `/comms/inbound/:providerKey/:credentialId`
+ * through {@link InboundCommsProcessor}: deduplicates, fetches pointer messages, persists
+ * `MJ: Communication Logs` (`Direction = 'Receiving'`), enforces SMS STOP/HELP/START compliance,
+ * and hands off to the registered inbound wake router.
+ */
+@RegisterClass(BaseWorkHandler, COMMS_INBOUND_HANDLER_KEY)
+export class CommsInboundWorkHandler extends BaseWorkHandler<CommsInboundWorkPayload & WorkJson> {
+    public async Handle(
+        message: WorkMessage<CommsInboundWorkPayload & WorkJson>,
+        _context: WorkContext,
+    ): Promise<WorkOutcome> {
+        const payload = message.Payload;
+        if (!payload?.CommunicationProviderID || !payload?.Notification) {
+            return Outcome.DeadLetter('Invalid comms.inbound payload: missing CommunicationProviderID or Notification');
+        }
+        try {
+            let credentials: ProviderCredentialsBase | undefined;
+            if (payload.CredentialID && this.Provider) {
+                const rv = RunView.FromMetadataProvider(this.Provider);
+                const credRes = await rv.RunView<MJCredentialEntity>(
+                    {
+                        EntityName: 'MJ: Credentials',
+                        ExtraFilter: `ID='${EscapeSQLString(payload.CredentialID)}'`,
+                        MaxRows: 1,
+                        ResultType: 'entity_object',
+                    },
+                    this.ContextUser
+                );
+                const credRow =
+                    credRes.Success && Array.isArray(credRes.Results) && credRes.Results.length > 0
+                        ? credRes.Results[0]
+                        : null;
+                if (credRow?.Name) {
+                    const resolved = await CredentialEngine.Instance.getCredential<Record<string, string>>(
+                        credRow.Name,
+                        { contextUser: this.ContextUser, subsystem: 'CommsInboundWorker' }
+                    );
+                    credentials = resolved?.values as ProviderCredentialsBase | undefined;
+                }
+            }
+            const result = await InboundCommsProcessor.Instance.ProcessInboundWorkItem(
+                payload,
+                this.ContextUser,
+                { provider: this.Provider, credentials }
+            );
+            if (!result.Success) {
+                return Outcome.Retry(result.ErrorMessage ?? 'Failed to process inbound communication notification');
+            }
+            return Outcome.Complete();
+        } catch (err) {
+            return Outcome.Retry(err instanceof Error ? err.message : String(err));
+        }
     }
 }

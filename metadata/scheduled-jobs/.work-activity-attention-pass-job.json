@@ -1,0 +1,23 @@
+[
+  {
+    "fields": {
+      "Name": "Work Activity Attention Pass",
+      "Description": "Periodic Chief of Staff attention pass over opted-in user work surfaces (posts proactive primary-thread items, proposes Field Suggestions with evidence by reference, and prepares upcoming meeting briefs). Shipped Disabled until enabled.",
+      "JobTypeID": "@lookup:MJ: Scheduled Job Types.DriverClass=WorkActivityAttentionPassDriver",
+      "CronExpression": "0 */15 * * * *",
+      "Timezone": "UTC",
+      "Status": "Disabled",
+      "Configuration": {
+        "MaxUsersPerRun": 50,
+        "MaxItemsPerSurface": 25
+      }
+    },
+    "primaryKey": {
+      "ID": "C4100004-8A2B-4E91-9D31-000000000001"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:04:45.017Z",
+      "checksum": "a69db25087381c20609f614c99e4ae2391e99d5f34e251a9d57e0949ae5e3cf3"
+    }
+  }
+]

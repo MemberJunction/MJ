@@ -1,6 +1,6 @@
 {
   "name": "@memberjunction/ui-primitives-core",
-  "version": "6.3.0-edge.2",
+  "version": "6.3.0-edge.4",
   "description": "MemberJunction UI Primitives shared framework-agnostic UI primitives core (surface & row), publishable design tokens/CSS, 4-surface tracer bindings (Angular, Web React, ComponentSpec, React Native), catalog generator, and gates G1-G7.",
   "type": "module",
   "mjUILayer": "runtime",

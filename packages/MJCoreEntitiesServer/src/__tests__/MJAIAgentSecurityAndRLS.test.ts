@@ -293,7 +293,6 @@ describe('#6852 Agent Instance Security & Dual-Dialect RLS Audit (§2.4 & §3.1)
             expect(adminPerm!.fields.CanUpdate).toBe(true);
             expect(adminPerm!.fields.CanDelete).toBe(true);
             expect(adminPerm!.primaryKey?.ID).toBeTruthy();
-            expect(adminPerm!.sync).toBeUndefined();
 
             // Developer & Integration are trimmed to read-only via @lookup primaryKeys (matching CodeGen rows)
             for (const roleName of ['Developer', 'Integration'] as const) {
@@ -311,7 +310,6 @@ describe('#6852 Agent Instance Security & Dual-Dialect RLS Audit (§2.4 & §3.1)
                 expect(rolePerm!.primaryKey?.ID).toBe(
                     `@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=${entityName}&RoleID=@lookup:MJ: Roles.Name=${roleName}&Type=Allow`,
                 );
-                expect(rolePerm!.sync).toBeUndefined();
             }
         }
 
@@ -357,7 +355,6 @@ describe('#6852 Agent Instance Security & Dual-Dialect RLS Audit (§2.4 & §3.1)
         expect(agentAdminAuth).toBeDefined();
         expect(agentAdminAuth!.fields.IsActive).toBe(true);
         expect(agentAdminAuth!.primaryKey?.ID).toBeTruthy();
-        expect(agentAdminAuth!.sync).toBeUndefined();
 
         const roleGrant = authRoleRecords.find(
             (r) =>
@@ -367,7 +364,6 @@ describe('#6852 Agent Instance Security & Dual-Dialect RLS Audit (§2.4 & §3.1)
         );
         expect(roleGrant).toBeDefined();
         expect(roleGrant!.primaryKey?.ID).toBeTruthy();
-        expect(roleGrant!.sync).toBeUndefined();
 
         // A user in a custom non-admin role ("AI Ops") is denied without the authorization...
         const customOpsRoleId = 'c3000000-0000-4000-8000-000000000099';

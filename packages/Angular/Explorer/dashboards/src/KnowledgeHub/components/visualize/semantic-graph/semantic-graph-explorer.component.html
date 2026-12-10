@@ -1,4 +1,51 @@
-<div class="semantic-graph-studio">
+<div class="semantic-graph-shell">
+  <!-- View-Mode Tabs: Graph Canvas | Stewards' Review Queue | D41 Fleet View -->
+  <nav class="semantic-graph-mode-bar" aria-label="Semantic Graph workspace views">
+    <button
+      mjButton
+      size="sm"
+      [variant]="ActiveTab === 'canvas' ? 'primary' : 'outline'"
+      (click)="SetActiveTab('canvas')">
+      <i class="fa-solid fa-diagram-project"></i>
+      Graph Canvas
+    </button>
+    <button
+      mjButton
+      size="sm"
+      [variant]="ActiveTab === 'review-queue' ? 'primary' : 'outline'"
+      (click)="SetActiveTab('review-queue')">
+      <i class="fa-solid fa-inbox"></i>
+      Review Queue
+    </button>
+    <button
+      mjButton
+      size="sm"
+      [variant]="ActiveTab === 'fleet-view' ? 'primary' : 'outline'"
+      (click)="SetActiveTab('fleet-view')">
+      <i class="fa-solid fa-sliders"></i>
+      Fleet View
+    </button>
+  </nav>
+
+  @if (ActiveTab === 'review-queue') {
+    <div class="semantic-graph-subview">
+      <app-kh-canon-review-queue
+        [Provider]="Provider"
+        [SelectedGraphID]="SelectedGraphID || null"
+        [GraphNameByID]="GraphNameByIDMap"
+        (OpenRecordRequested)="OpenRecordRequested.emit($event)"
+        (QueueSettled)="OnReviewQueueSettled()">
+      </app-kh-canon-review-queue>
+    </div>
+  } @else if (ActiveTab === 'fleet-view') {
+    <div class="semantic-graph-subview">
+      <app-kh-canon-fleet-view
+        [Provider]="Provider"
+        (GraphSelected)="OnFleetGraphSelected($event)">
+      </app-kh-canon-fleet-view>
+    </div>
+  } @else {
+  <div class="semantic-graph-studio">
   <!-- Left Rail: MJ: Graphs Selector, Ranked MJ: Graph Concept Types, Overlays & Connected Sources -->
   <aside class="semantic-graph-rail">
     <div class="rail-scroll">
@@ -170,6 +217,13 @@
     }
 
     <ng-template #canonInspectorTemplate let-node>
+      @if (node.Status === 'Provisional') {
+        <div class="canon-provisional-callout">
+          <span class="canon-provisional-badge">[Provisional]</span>
+          <span>Pending steward confirmation before permanent Canon promotion (D28).</span>
+        </div>
+      }
+
       @if (node.Specification) {
         <div class="canon-inspector-section">
           <span class="canon-inspector-section-label">Specification</span>
@@ -233,4 +287,6 @@
       }
     </ng-template>
   </main>
+  </div>
+  }
 </div>

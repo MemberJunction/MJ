@@ -1,6 +1,6 @@
 {
   "name": "@memberjunction/desktop-app",
-  "version": "6.3.0-edge.2",
+  "version": "6.3.0-edge.4",
   "private": true,
   "license": "BUSL-1.1",
   "type": "module",
@@ -27,10 +27,10 @@
     "launch": "node scripts/launch-electron.mjs"
   },
   "dependencies": {
-    "@memberjunction/global": "6.3.0-edge.2",
-    "@memberjunction/interactive-component-types": "6.3.0-edge.2",
-    "@memberjunction/react-runtime": "6.3.0-edge.2",
-    "@memberjunction/ui-primitives-core": "6.3.0-edge.2"
+    "@memberjunction/global": "6.3.0-edge.4",
+    "@memberjunction/interactive-component-types": "6.3.0-edge.4",
+    "@memberjunction/react-runtime": "6.3.0-edge.4",
+    "@memberjunction/ui-primitives-core": "6.3.0-edge.4"
   },
   "devDependencies": {
     "@types/node": "24.10.11",
