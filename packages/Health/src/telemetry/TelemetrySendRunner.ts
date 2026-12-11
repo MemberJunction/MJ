@@ -1,5 +1,6 @@
 import { ShareLayerPackager, StartOfCurrentUTCHour, SectionRowCounts, type TelemetryPackage, type TelemetryPackagePayload } from './ShareLayerPackager';
-import type { BaseTelemetrySink, ConsentTier, SinkAckResult } from './BaseTelemetrySink';
+import { LogError } from '@memberjunction/core';
+import { ConsentTierSatisfies, type BaseTelemetrySink, type ConsentTier, type SinkAckResult } from './BaseTelemetrySink';
 import type { TelemetryConsentState } from './TelemetryConsentStore';
 import type { MJTelemetryOutboundQueueEntity } from '@memberjunction/core-entities';
 
@@ -10,6 +11,8 @@ export const MAX_DELIVERY_ATTEMPTS = 10;
 const BASE_BACKOFF_MS = 5 * 60_000;
 /** Longest retry wait: one day, so a package is retried at least daily until dead-lettered. */
 const MAX_BACKOFF_MS = 24 * 60 * 60_000;
+const UNREADABLE_PACKAGE_ERROR = 'Stored package could not be read.';
+const TIER_LOWERED_ERROR = 'Consent tier was lowered before delivery.';
 
 /** One queued package waiting for delivery. */
 export interface TelemetryQueueItem {
@@ -105,30 +108,85 @@ async function queueNewPackage(ports: TelemetrySendPorts, tier: ConsentTier, now
     return true;
 }
 
-function packageFromQueueItem(item: TelemetryQueueItem): TelemetryPackage {
-    const payload: TelemetryPackagePayload = JSON.parse(item.PayloadJSON);
+/** Queues the new window. A failure is logged and gives false, so delivery of older items still runs. */
+async function tryQueueNewPackage(ports: TelemetrySendPorts, tier: ConsentTier, now: Date): Promise<boolean> {
+    try {
+        return await queueNewPackage(ports, tier, now);
+    } catch (error) {
+        LogError(`Telemetry send: could not queue the new package: ${error instanceof Error ? error.message : String(error)}`);
+        return false;
+    }
+}
+
+/** The stored package of a queue row, or null when its JSON cannot be read. */
+function packageFromQueueItem(item: TelemetryQueueItem): TelemetryPackage | null {
+    let payload: TelemetryPackagePayload;
+    try {
+        payload = JSON.parse(item.PayloadJSON);
+    } catch {
+        return null;
+    }
     return { Payload: payload, PayloadJson: item.PayloadJSON, PayloadHashHex: item.PayloadHash };
 }
 
+/** The signing key and whether the receiver knows it, shared by all items of one run. */
+interface DeliveryState {
+    Consent: TelemetryConsentState;
+    Key: string;
+    KeyRegistered: boolean;
+}
+
+/** Records the item as DeadLetter without a network call. */
+async function deadLetter(ports: TelemetrySendPorts, item: TelemetryQueueItem, reason: string, now: Date): Promise<void> {
+    const ack: SinkAckResult = { Success: false, StatusCode: 0, ErrorMessage: reason };
+    const result: QueueAttemptResult = { Status: 'DeadLetter', AttemptCount: item.AttemptCount + 1, NextAttemptAt: now };
+    await ports.RecordAttempt(item, ack, result, '{}', now);
+}
+
+/** Records that the receiver accepted the key. A failure is logged; the key is not sent again in this run. */
+async function markKeyRegistered(ports: TelemetrySendPorts, state: DeliveryState): Promise<void> {
+    state.KeyRegistered = true;
+    try {
+        await ports.MarkKeyRegistered();
+    } catch {
+        LogError('Telemetry send: could not record that the receiver accepted the signing key.');
+    }
+}
+
+/** Sends one queued package and records the attempt. True when the receiver accepted it. */
+async function deliverOneItem(ports: TelemetrySendPorts, item: TelemetryQueueItem, state: DeliveryState, now: Date): Promise<boolean> {
+    if (!ConsentTierSatisfies(state.Consent.ConsentTier, item.ConsentTier)) {
+        await deadLetter(ports, item, TIER_LOWERED_ERROR, now);
+        return false;
+    }
+    const pkg = packageFromQueueItem(item);
+    if (!pkg) {
+        await deadLetter(ports, item, UNREADABLE_PACKAGE_ERROR, now);
+        return false;
+    }
+    const ack = await ports.Sink.DeliverPackage(pkg, {
+        InstallId: state.Consent.InstallID,
+        SigningKeyHex: state.Key,
+        SignatureHeader: ShareLayerPackager.Instance.SignPackage(pkg, state.Key),
+        KeyRegistrationHex: state.KeyRegistered ? undefined : state.Key,
+    });
+    if (ack.Success && !state.KeyRegistered) await markKeyRegistered(ports, state);
+    await ports.RecordAttempt(item, ack, NextQueueAttempt(item, ack, now), BuildManifestJSON(pkg), now);
+    return ack.Success;
+}
+
+/** Delivers every due item, oldest first. An item that throws counts as failed and the loop goes on. */
 async function deliverDueItems(ports: TelemetrySendPorts, consent: TelemetryConsentState, now: Date): Promise<{ Delivered: number; Failed: number }> {
-    const key = await ports.GetSigningKeyHex();
-    let keyRegistered = consent.KeyRegistered;
+    const state: DeliveryState = { Consent: consent, Key: await ports.GetSigningKeyHex(), KeyRegistered: consent.KeyRegistered };
     let delivered = 0;
     let failed = 0;
     for (const item of await ports.DueItems(now)) {
-        const pkg = packageFromQueueItem(item);
-        const ack = await ports.Sink.DeliverPackage(pkg, {
-            InstallId: consent.InstallID,
-            SigningKeyHex: key,
-            SignatureHeader: ShareLayerPackager.Instance.SignPackage(pkg, key),
-            KeyRegistrationHex: keyRegistered ? undefined : key,
-        });
-        await ports.RecordAttempt(item, ack, NextQueueAttempt(item, ack, now), BuildManifestJSON(pkg), now);
-        if (ack.Success) delivered++;
-        else failed++;
-        if (ack.Success && !keyRegistered) {
-            await ports.MarkKeyRegistered();
-            keyRegistered = true;
+        try {
+            if (await deliverOneItem(ports, item, state, now)) delivered++;
+            else failed++;
+        } catch {
+            failed++;
+            LogError(`Telemetry send: delivery of queue item ${item.ID} failed.`);
         }
     }
     return { Delivered: delivered, Failed: failed };
@@ -138,7 +196,7 @@ async function deliverDueItems(ports: TelemetrySendPorts, consent: TelemetryCons
 export async function RunTelemetrySend(ports: TelemetrySendPorts, now: Date): Promise<TelemetrySendSummary> {
     const consent = await ports.GetConsent();
     if (consent.ConsentTier === 'Off') return { Skipped: true, Queued: false, Delivered: 0, Failed: 0 };
-    const queued = await queueNewPackage(ports, consent.ConsentTier, now);
+    const queued = await tryQueueNewPackage(ports, consent.ConsentTier, now);
     const result = await deliverDueItems(ports, consent, now);
     return { Skipped: false, Queued: queued, ...result };
 }

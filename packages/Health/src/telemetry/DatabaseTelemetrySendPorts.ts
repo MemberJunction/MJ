@@ -73,7 +73,7 @@ export class DatabaseTelemetrySendPorts implements TelemetrySendPorts {
             tier,
             { ...request, ContextUser: this.user, Provider: this.provider },
             LocalTelemetrySignalBridge.Instance,
-            { CompletedDaysOnly: true, WatermarkDate: CoreWatermarkDate(request.FromExclusiveBySection[CORE_SECTION_KEY] ?? null) },
+            { CompletedDaysOnly: true, WatermarkDate: CoreWatermarkDate(request.FromExclusiveBySection[CORE_SECTION_KEY] ?? null), Now: request.ToExclusive },
         );
     }
 

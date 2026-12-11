@@ -48,11 +48,65 @@ describe('RunTelemetrySend', () => {
     });
 
     it('does not send the key when the receiver already knows it', async () => {
-        const p = ports({ GetConsent: vi.fn(async () => ({ ConsentTier: 'HealthOnly' as const, InstallID: 'I1', EndpointURL: 'x', BatchCadenceMinutes: 60, ManagedByEnvironment: true, KeyRegistered: true, ConsentChangedAt: null })) });
+        const p = ports({
+            GetConsent: vi.fn(async () => ({ ConsentTier: 'HealthOnly' as const, InstallID: 'I1', EndpointURL: 'x', BatchCadenceMinutes: 60, ManagedByEnvironment: true, KeyRegistered: true, ConsentChangedAt: null })),
+            DueItems: vi.fn(async () => [{ ...ITEM, ConsentTier: 'HealthOnly' as const }]),
+        });
         const deliver = vi.spyOn(p.Sink, 'DeliverPackage');
         await RunTelemetrySend(p, NOW);
         expect(deliver.mock.calls[0][1].KeyRegistrationHex).toBeUndefined();
         expect(p.MarkKeyRegistered).not.toHaveBeenCalled();
+    });
+});
+
+describe('RunTelemetrySend failures', () => {
+    it('goes on to the next item when recording an attempt throws', async () => {
+        const p = ports({
+            DueItems: vi.fn(async () => [ITEM, { ...ITEM, ID: 'Q2' }]),
+            RecordAttempt: vi.fn(async (item: TelemetryQueueItem) => { if (item.ID === 'Q1') throw new Error('db down'); }),
+        });
+        const deliver = vi.spyOn(p.Sink, 'DeliverPackage');
+        const summary = await RunTelemetrySend(p, NOW);
+        expect(deliver).toHaveBeenCalledTimes(2);
+        expect(summary).toEqual({ Skipped: false, Queued: true, Delivered: 1, Failed: 1 });
+    });
+
+    it('dead-letters a stored package that cannot be read, without a network call', async () => {
+        const p = ports({ DueItems: vi.fn(async () => [{ ...ITEM, ID: 'Q3', PayloadJSON: 'not json' }]) });
+        const deliver = vi.spyOn(p.Sink, 'DeliverPackage');
+        const summary = await RunTelemetrySend(p, NOW);
+        expect(deliver).not.toHaveBeenCalled();
+        expect(p.RecordAttempt).toHaveBeenCalledWith(
+            expect.objectContaining({ ID: 'Q3' }),
+            expect.objectContaining({ Success: false, StatusCode: 0 }),
+            expect.objectContaining({ Status: 'DeadLetter' }),
+            expect.any(String),
+            NOW,
+        );
+        expect(summary.Failed).toBe(1);
+    });
+
+    it('still delivers due items when building the new package throws', async () => {
+        const p = ports({ BuildPackage: vi.fn(async () => { throw new Error('build failed'); }) });
+        const deliver = vi.spyOn(p.Sink, 'DeliverPackage');
+        const summary = await RunTelemetrySend(p, NOW);
+        expect(deliver).toHaveBeenCalledTimes(1);
+        expect(summary).toEqual({ Skipped: false, Queued: false, Delivered: 1, Failed: 0 });
+    });
+
+    it('dead-letters a package queued at a tier above the current consent', async () => {
+        const p = ports({ GetConsent: vi.fn(async () => ({ ConsentTier: 'HealthOnly' as const, InstallID: 'I1', EndpointURL: 'x', BatchCadenceMinutes: 60, ManagedByEnvironment: false, KeyRegistered: true, ConsentChangedAt: null })) });
+        const deliver = vi.spyOn(p.Sink, 'DeliverPackage');
+        const summary = await RunTelemetrySend(p, NOW);
+        expect(deliver).not.toHaveBeenCalled();
+        expect(p.RecordAttempt).toHaveBeenCalledWith(
+            expect.objectContaining({ ID: 'Q1' }),
+            expect.objectContaining({ Success: false, StatusCode: 0 }),
+            expect.objectContaining({ Status: 'DeadLetter' }),
+            expect.any(String),
+            NOW,
+        );
+        expect(summary.Failed).toBe(1);
     });
 });
 

@@ -109,6 +109,9 @@ export interface BuildPackageOptions {
    * equal to this watermark are excluded, preventing re-transmission of previously sent days.
    */
   WatermarkDate?: string;
+
+  /** The time that decides the current UTC day for `CompletedDaysOnly`. Defaults to the clock. */
+  Now?: Date;
 }
 
 /**
@@ -155,7 +158,7 @@ export class ShareLayerPackager extends BaseSingleton<ShareLayerPackager> {
       throw new Error('ShareLayerPackager.BuildPackage: cannot build a package at ConsentTier \'Off\' — no data may ever be packaged at that tier.');
     }
 
-    const currentUtcDay = toDayString(new Date().toISOString());
+    const currentUtcDay = toDayString((options?.Now ?? new Date()).toISOString());
     const isDateEligible = (day: string): boolean => {
       if (options?.CompletedDaysOnly && day >= currentUtcDay) {
         return false;
