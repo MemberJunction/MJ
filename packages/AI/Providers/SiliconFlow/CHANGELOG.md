@@ -1,5 +1,30 @@
 # @memberjunction/ai-siliconflow
 
+## 6.3.0-edge.4
+
+### Patch Changes
+
+- Updated dependencies [23f0b1d]
+- Updated dependencies [0a2afc0]
+- Updated dependencies [a116cdc]
+- Updated dependencies [8c7acb8]
+- Updated dependencies [590017c]
+  - @memberjunction/ai@6.3.0-edge.4
+  - @memberjunction/ai-openai@6.3.0-edge.4
+  - @memberjunction/global@6.3.0-edge.4
+
+## 6.3.0-edge.3
+
+### Patch Changes
+
+- Updated dependencies [00cb061]
+- Updated dependencies [746f69d]
+- Updated dependencies [1be3deb]
+- Updated dependencies [09041a8]
+  - @memberjunction/global@6.3.0-edge.3
+  - @memberjunction/ai@6.3.0-edge.3
+  - @memberjunction/ai-openai@6.3.0-edge.3
+
 ## 6.3.0-edge.2
 
 ### Patch Changes

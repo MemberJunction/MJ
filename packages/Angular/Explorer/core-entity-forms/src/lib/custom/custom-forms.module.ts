@@ -4,6 +4,24 @@ import { FormsModule, ReactiveFormsModule } from '@angular/forms';
 import { DragDropModule } from '@angular/cdk/drag-drop';
 import { HIERARCHY_FORM_PANELS } from './HierarchyPanels/hierarchy-form-panels';
 import { MJButtonDirective, MJAccordionModule, MJDropdownComponent, MJComboboxComponent, MJSwitchComponent, MJDialogComponent, MJDialogTitlebarComponent, MJDialogActionsComponent, MJNumericInputComponent, MJWindowComponent, MJWindowTitlebarComponent, MJProgressBarComponent, MjSlidePanelComponent, MJEmptyStateComponent, MJAlertComponent, MJTabNavComponent, MJSectionPickerComponent, MJAccordionSectionsComponent } from '@memberjunction/ng-ui-components';
+import {
+    MJSurfaceComponent,
+    MJSurfaceHeaderDirective,
+    MJSurfaceBodyDirective,
+    MJSurfaceFooterDirective,
+    MJCardComponent,
+    MJCardHeaderDirective,
+    MJCardBodyDirective,
+    MJCardFooterDirective,
+    MJStatTileComponent,
+    MJBadgeComponent,
+    MJRowComponent,
+    MJRowLeadingDirective,
+    MJRowContentDirective,
+    MJRowTrailingDirective,
+    MJIconComponent,
+    MJMetricComponent
+} from '@memberjunction/ui-primitives-core/angular';
 import { AngularSplitModule } from 'angular-split';
 import { AgGridModule } from 'ag-grid-angular';
 import { BaseFormsModule, MjFormDialogComponent } from '@memberjunction/ng-base-forms';
@@ -12,6 +30,8 @@ import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
 import { EntityViewerModule } from '@memberjunction/ng-entity-viewer';
 import { MJEntityFormComponentExtended } from "./Entities/entity-form.component";
 import { MJFileFormComponentExtended } from "./Files/file-form.component";
+import { MJContentItemFormComponentExtended } from "./ContentItems/content-item-form.component";
+import { MJContentSourceFormComponentExtended } from "./ContentSources/content-source-form.component";
 import { MJTabStripModule } from "@memberjunction/ng-tabstrip";
 import { MJEntityActionFormComponentExtended } from "./EntityActions/entityaction.form.component";
 import { MJTemplateFormComponentExtended } from "./Templates/templates-form.component";
@@ -74,7 +94,7 @@ import { MJTestSuiteFormComponentExtended } from "./Tests/test-suite-form.compon
 import { MJTestRunFeedbackFormComponentExtended } from "./Tests/test-run-feedback-form.component";
 import { MJTestRubricFormComponentExtended } from "./Tests/test-rubric-form.component";
 import { EntityLinkPillComponent } from "./Tests/entity-link-pill.component";
-import { MJListFormComponentExtended } from "./Lists/list-form.component";
+import { MJListFormComponentExtended, LoadMJListFormComponentExtended } from "./Lists/list-form.component";
 // ContentSources: the custom-form override was removed once dynamic
 // BaseFormPanel slots landed. Slot-registered panels live in
 // `../panels/content-sources/` and self-mount into the generated form via
@@ -82,6 +102,7 @@ import { MJListFormComponentExtended } from "./Lists/list-form.component";
 // run at module load (Angular tree-shaking guard).
 import { TagPipelineConfigurationPanel } from "../panels/content-sources/tag-pipeline-configuration.panel";
 import { WebsiteCrawlerSettingsPanel } from "../panels/content-sources/website-crawler-settings.panel";
+import { GraphOverlayConfigurationPanel, LoadGraphOverlayConfigurationPanel } from "../panels/content-sources/graph-overlay-configuration.panel";
 import { MJSearchScopeFormComponentExtended } from "./SearchScopes/searchscope-form.component";
 import { MJSearchScopeProviderFormComponentExtended } from "./SearchScopes/searchscopeprovider-form.component";
 import { SearchModule } from "@memberjunction/ng-search";
@@ -115,6 +136,7 @@ import { FeatureValuesPanel } from "../panels/feature-values/feature-values.pane
 // dialog + SKILL.md export/import actions, mounted on the generated MJ: AI
 // Skills form. Imported so the @RegisterClassEx decorator runs at module load.
 import { AISkillSharingPanel } from "../panels/ai-skill-sharing/ai-skill-sharing-panel.component";
+import { RLSEnforcementBadgePanel, LoadRLSEnforcementBadgePanel } from "../panels/rls-enforcement/rls-enforcement-badge-panel.component";
 // Revoke / Reactivate toolbar actions for MJ: Diagnostic Sender Registrations. The loader call
 // below the imports keeps the file in the bundle so its @RegisterFormToolbarAction decorators run.
 import { LoadDiagnosticSenderRegistrationToolbarActions } from "./DiagnosticSenderRegistrations/sender-registration-toolbar-actions";
@@ -139,7 +161,10 @@ import { BrandKitGenerationPolicyPanelComponent } from "../panels/brand-kits/bra
 LoadDiagnosticSenderRegistrationToolbarActions();
 LoadMJAIAgentFormComponentExtended();
 LoadAIAgentToolbarActions();
+LoadRLSEnforcementBadgePanel();
 LoadAgentRealtimePanel();
+LoadMJListFormComponentExtended();
+LoadGraphOverlayConfigurationPanel();
 
 @NgModule({
     declarations: [
@@ -197,12 +222,14 @@ LoadAgentRealtimePanel();
         MJRubricCategoryFormComponentExtended,
         MJAIAgentRubricFormComponentExtended,
         // ContentSource-specific BaseFormPanel slot components (no custom form override).
+        GraphOverlayConfigurationPanel,
         TagPipelineConfigurationPanel,
         WebsiteCrawlerSettingsPanel,
         // Entity-agnostic ('*') Model Predictions panel — mounts on every form, self-hides when N/A.
         ModelPredictionPanel,
         FeatureValuesPanel,
         AISkillSharingPanel,
+        RLSEnforcementBadgePanel,
         MJSearchScopeFormComponentExtended,
         MJSearchScopeProviderFormComponentExtended,
         MJAIAgentSessionFormComponentExtended,
@@ -225,6 +252,8 @@ LoadAgentRealtimePanel();
         EntityCloneConfigEditorComponent,
         EntityFieldSecurityPanelComponent,
         MJFileFormComponentExtended,
+        MJContentItemFormComponentExtended,
+        MJContentSourceFormComponentExtended,
         MLModelFormComponentExtended,
         BrandKitAssetsPanelComponent,
         BrandKitGenerationPolicyPanelComponent,
@@ -296,12 +325,30 @@ LoadAgentRealtimePanel();
         FeaturePipelineBuilderComponent,
         RecordProcessHistoryComponent,
         ResourcePermissionsModule,
-        ...HIERARCHY_FORM_PANELS
+        ...HIERARCHY_FORM_PANELS,
+        MJSurfaceComponent,
+        MJSurfaceHeaderDirective,
+        MJSurfaceBodyDirective,
+        MJSurfaceFooterDirective,
+        MJCardComponent,
+        MJCardHeaderDirective,
+        MJCardBodyDirective,
+        MJCardFooterDirective,
+        MJStatTileComponent,
+        MJBadgeComponent,
+        MJRowComponent,
+        MJRowLeadingDirective,
+        MJRowContentDirective,
+        MJRowTrailingDirective,
+        MJIconComponent,
+        MJMetricComponent
     ],
     exports: [
         ...HIERARCHY_FORM_PANELS,
         MJEntityFormComponentExtended,
         MJFileFormComponentExtended,
+        MJContentItemFormComponentExtended,
+        MJContentSourceFormComponentExtended,
         MJEntityActionFormComponentExtended,
         MJTemplateFormComponentExtended,
         TemplateEditorComponent,
@@ -326,11 +373,13 @@ LoadAgentRealtimePanel();
         MJTestRubricFormComponentExtended,
         EntityLinkPillComponent,
         MJListFormComponentExtended,
+        GraphOverlayConfigurationPanel,
         TagPipelineConfigurationPanel,
         WebsiteCrawlerSettingsPanel,
         ModelPredictionPanel,
         FeatureValuesPanel,
         AISkillSharingPanel,
+        RLSEnforcementBadgePanel,
         MJSearchScopeFormComponentExtended,
         MJSearchScopeProviderFormComponentExtended,
         MJAIAgentSessionFormComponentExtended,

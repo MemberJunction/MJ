@@ -4,14 +4,29 @@
  * the audience applied during traversal.
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { RowLevelSecurityFilterInfo, type EntityInfo, type UserInfo } from '@memberjunction/core';
 import { CanonGraphEngine, ClassifyConceptMatches, type ConceptMatch } from '../../engines/CanonGraphEngine';
-import type { EntityInfo } from '@memberjunction/core';
-import { GraphEngine } from '../../graph/GraphEngine';
+import {
+    EntityReadRLSExemptOrMatchesFilterOnly,
+    EntityReadRLSMatchesFilterOnly,
+    GraphEngine,
+    GRAPH_ACCESSIBLE_EDGES_RLS_FILTER_ID,
+    UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID,
+} from '../../graph/GraphEngine';
 import { LoadGraphEdgeProviders } from '../../graph';
 import { QueryEngine } from '../../engines/QueryEngine';
-import type { MJQueryEntityExtended } from '../../custom/MJQueryEntityExtended';
-import { CanonMetadataRows, FakeGraphProvider, IDS, MakeUser, NODE, StandardEntitySpecs, StoredEdge, type FakeRow } from './graphTestFixtures';
+import {
+    CanonMetadataRows,
+    FakeGraphProvider,
+    IDS,
+    MakeFakeApprovedQuery,
+    MakeFakeEntityInfo,
+    MakeUser,
+    NODE,
+    StandardEntitySpecs,
+    StoredEdge,
+    type FakeRow,
+} from './graphTestFixtures';
 
 const analyst = MakeUser('u-analyst', ['Analyst']);
 const provider = new FakeGraphProvider();
@@ -19,20 +34,22 @@ const provider = new FakeGraphProvider();
 async function setup(extra: Record<string, FakeRow[]> = {}, user: UserInfo = analyst): Promise<void> {
     const rows = CanonMetadataRows();
     provider.Reset({ ...rows, ...extra, 'MJ: Graph Concepts': [...rows['MJ: Graph Concepts'], ...(extra['MJ: Graph Concepts'] ?? [])] });
-    await GraphEngine.Instance.Config(true, user, provider as unknown as IMetadataProvider);
+    await GraphEngine.Instance.Config(true, user, provider);
 }
 
-function stubQueries(): void {
-    const q = (id: string, name: string): MJQueryEntityExtended =>
-        ({ ID: id, Name: name, Description: null, UserCanRun: () => ({ canRun: true, deniedEntities: [] }) }) as unknown as MJQueryEntityExtended;
-    const all = [q(IDS.QueryArAging, 'AR Aging'), q(IDS.QueryBaseInvoices, 'Base Invoices')];
+async function stubQueries(): Promise<void> {
+    const all = await Promise.all([
+        MakeFakeApprovedQuery({ ID: IDS.QueryArAging, Name: 'AR Aging' }),
+        MakeFakeApprovedQuery({ ID: IDS.QueryBaseInvoices, Name: 'Base Invoices' }),
+    ]);
+    vi.spyOn(QueryEngine.Instance, 'Queries', 'get').mockReturnValue(all);
     vi.spyOn(QueryEngine.Instance, 'FindQueryByID').mockImplementation((id: string) => all.find((x) => x.ID === id));
 }
 
 describe('CanonGraphEngine', () => {
-    beforeEach(() => {
+    beforeEach(async () => {
         LoadGraphEdgeProviders();
-        stubQueries();
+        await stubQueries();
     });
 
     describe('ResolveGraphIDs', () => {
@@ -85,17 +102,19 @@ describe('CanonGraphEngine', () => {
         it('gives an unreviewed concept no seed: the expansion service resolves none (reviewer probe)', async () => {
             await setup();
             provider.Rows['MJ: Graph Concepts'] = provider.Rows['MJ: Graph Concepts'].map((c) => ({ ...c, Status: 'Proposed' }));
-            await GraphEngine.Instance.Config(true, analyst, provider as unknown as IMetadataProvider);
+            await GraphEngine.Instance.Config(true, analyst, provider);
             const service = CanonGraphEngine.Instance.AsExpansionService();
             expect(await service.ResolveSeeds('Open AR', ['MJ Canon'], analyst)).toEqual([]);
-            expect(await CanonGraphEngine.Instance.ExplainConcept('Open AR', analyst)).toBeNull();
-            expect((await CanonGraphEngine.Instance.ExplainConcept('Open AR', analyst, undefined, true))?.Concept.Label).toBe('Open AR');
+            expect((await CanonGraphEngine.Instance.ExplainConcept('Open AR', analyst)).Status).toBe('NoMatch');
+            const proposedRes = await CanonGraphEngine.Instance.ExplainConcept('Open AR', analyst, undefined, true);
+            expect(proposedRes.Status).toBe('Matched');
+            expect(proposedRes.Explanation?.Concept.Label).toBe('Open AR');
         });
 
         it('matches only on fields the caller and every reader may read, so a denied synonym is no oracle', async () => {
             const rows = CanonMetadataRows();
             provider.Reset(rows, StandardEntitySpecs({ 'MJ: Graph Concepts': { ReadRoles: 'all', DeniedReadFieldsByRole: { Intern: ['Synonyms'] } } }));
-            await GraphEngine.Instance.Config(true, analyst, provider as unknown as IMetadataProvider);
+            await GraphEngine.Instance.Config(true, analyst, provider);
             const intern = MakeUser('u-intern', ['Intern']);
             expect((await CanonGraphEngine.Instance.FindConcepts('Unpaid Invoices', analyst)).map((c) => c.Label)).toEqual(['Open AR']);
             expect(await CanonGraphEngine.Instance.FindConcepts('Unpaid Invoices', intern)).toEqual([]);
@@ -112,10 +131,13 @@ describe('CanonGraphEngine', () => {
     });
 
     describe('ExplainConcept', () => {
-        it('returns null for a concept the caller cannot read, though it is cached', async () => {
+        it('returns NoMatch for a concept the caller cannot read, though it is cached', async () => {
             await setup();
             provider.HiddenFor[analyst.ID] = [`MJ: Graph Concepts|${IDS.ConceptHidden}`];
-            expect(await CanonGraphEngine.Instance.ExplainConcept('Executive Bonus Pool', analyst)).toBeNull();
+            const res = await CanonGraphEngine.Instance.ExplainConcept('Executive Bonus Pool', analyst);
+            expect(res.Status).toBe('NoMatch');
+            expect(res.Explanation).toBeNull();
+            expect(res.Candidates).toEqual([]);
         });
 
         it('takes the specification from the caller\'s own read, not the cache', async () => {
@@ -123,10 +145,11 @@ describe('CanonGraphEngine', () => {
             const concepts = provider.Rows['MJ: Graph Concepts'];
             // What this caller's read returns (field-level security blanked the specification).
             provider.Rows['MJ: Graph Concepts'] = concepts.map((c) => (c['ID'] === IDS.ConceptOpenAr ? { ...c, Specification: null } : c));
-            const explained = await CanonGraphEngine.Instance.ExplainConcept('Open AR', analyst);
-            expect(explained?.Concept.Label).toBe('Open AR');
-            expect(explained?.Specification).toBeNull();
-            expect(explained?.Synonyms).toContain('Unpaid Invoices');
+            const res = await CanonGraphEngine.Instance.ExplainConcept('Open AR', analyst);
+            expect(res.Status).toBe('Matched');
+            expect(res.Explanation?.Concept.Label).toBe('Open AR');
+            expect(res.Explanation?.Specification).toBeNull();
+            expect(res.Explanation?.Synonyms).toContain('Unpaid Invoices');
         });
     });
 
@@ -186,14 +209,14 @@ describe('CanonGraphEngine', () => {
             // made for the caller (node visibility) must go through the one passed in.
             const callerReads = (fake: FakeGraphProvider) => fake.ReadLog.filter((r) => r.UserID === analyst.ID && r.EntityName !== 'MJ: Graph Edges');
             provider.ReadLog = [];
-            const explained = await CanonGraphEngine.Instance.ExplainEntity('Invoices', analyst, requestProvider as unknown as IMetadataProvider);
+            const explained = await CanonGraphEngine.Instance.ExplainEntity('Invoices', analyst, requestProvider);
             expect(explained.DescribedConcepts.map((c) => c.Label)).toEqual(['Open AR']);
             expect(requestProvider.ReadsOf('MJ: Graph Concepts', analyst.ID).length).toBeGreaterThan(0);
             expect(callerReads(provider)).toEqual([]);
 
             requestProvider.ReadLog = [];
             const service = CanonGraphEngine.Instance.AsExpansionService();
-            await service.Expand({ Seeds: [{ EntityName: 'MJ: Graph Concepts', RecordID: IDS.ConceptOpenAr }], GraphNames: ['MJ Canon'] }, analyst, requestProvider as unknown as IMetadataProvider);
+            await service.Expand({ Seeds: [{ EntityName: 'MJ: Graph Concepts', RecordID: IDS.ConceptOpenAr }], GraphNames: ['MJ Canon'] }, analyst, requestProvider);
             expect(requestProvider.ReadsOf('MJ: Graph Concepts', analyst.ID).length).toBeGreaterThan(0);
             expect(callerReads(provider)).toEqual([]);
         });
@@ -223,6 +246,205 @@ describe('CanonGraphEngine', () => {
                 expect(subgraphSpy).not.toHaveBeenCalled();
             } finally {
                 subgraphSpy.mockRestore();
+            }
+        });
+
+        it('applies graph-permission equivalence on MJ: Graphs without running FilterNodesForUser a second time when UI: Accessible Graphs is the sole RLS filter, while still filtering unreadable graphs and honoring AuditCollector', async () => {
+            const specs = [
+                ...StandardEntitySpecs(),
+                {
+                    ID: '22222222-2222-4222-8222-222222222299',
+                    Name: 'MJ: Graph Permissions',
+                    Fields: [
+                        { ID: 'gp-f1', Name: 'GraphID' },
+                        { ID: 'gp-f2', Name: 'UserID' },
+                        { ID: 'gp-f3', Name: 'RoleID' },
+                        { ID: 'gp-f4', Name: 'PermissionLevel' },
+                    ],
+                },
+            ];
+            const rows = CanonMetadataRows();
+            provider.Reset(
+                {
+                    ...rows,
+                    'MJ: Graph Permissions': [
+                        { ID: 'gp-analyst-canon', GraphID: IDS.GraphCanon, UserID: analyst.ID, RoleID: null, PermissionLevel: 'Read' },
+                    ],
+                },
+                specs,
+            );
+            await GraphEngine.Instance.Config(true, analyst, provider);
+            const graphsEntity = provider.EntityByName('MJ: Graphs')!;
+            vi.spyOn(graphsEntity, 'UserExemptFromRowLevelSecurity').mockReturnValue(false);
+            vi.spyOn(graphsEntity, 'GetUserRowLevelSecurityInfo').mockReturnValue([
+                new RowLevelSecurityFilterInfo({ ID: UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID, Name: 'UI: Accessible Graphs' }),
+            ]);
+
+            provider.ReadLog = [];
+            const readable = await CanonGraphEngine.Instance.ResolveReadableActiveGraphs(undefined, analyst, { Provider: provider });
+            expect(readable.map((g) => g.ID)).toEqual([IDS.GraphCanon]); // Member Network blocked by FilterReadableGraphs
+            expect(provider.ReadsOf('MJ: Graphs')).toEqual([]);
+
+            // AuditCollector forces FilterNodesForUser so caller audit entries are still populated.
+            const auditCollector = new Map();
+            const audited = await CanonGraphEngine.Instance.ResolveReadableActiveGraphs(undefined, analyst, {
+                Provider: provider,
+                AuditCollector: auditCollector,
+            });
+            expect(audited.map((g) => g.ID)).toEqual([IDS.GraphCanon]);
+            expect(provider.ReadsOf('MJ: Graphs').length).toBeGreaterThan(0);
+            expect(auditCollector.size).toBeGreaterThan(0);
+        });
+
+        it('falls back to DB RLS or returns empty in ResolveReadableActiveGraphs when an AudienceReaders mix lacks graph Read or carries a non-standard RLS filter', async () => {
+            const readerNoGrant = MakeUser('u-reader-no-grant', ['Analyst']);
+            const readerCustomFilter = MakeUser('u-reader-custom', ['CustomReader']);
+            const specs = [
+                ...StandardEntitySpecs(),
+                {
+                    ID: '22222222-2222-4222-8222-222222222299',
+                    Name: 'MJ: Graph Permissions',
+                    Fields: [
+                        { ID: 'gp-f1', Name: 'GraphID' },
+                        { ID: 'gp-f2', Name: 'UserID' },
+                        { ID: 'gp-f3', Name: 'RoleID' },
+                        { ID: 'gp-f4', Name: 'PermissionLevel' },
+                    ],
+                },
+            ];
+            const rows = CanonMetadataRows();
+            provider.Reset(
+                {
+                    ...rows,
+                    'MJ: Graph Permissions': [
+                        { ID: 'gp-analyst-canon', GraphID: IDS.GraphCanon, UserID: analyst.ID, RoleID: null, PermissionLevel: 'Read' },
+                        { ID: 'gp-custom-canon', GraphID: IDS.GraphCanon, UserID: readerCustomFilter.ID, RoleID: null, PermissionLevel: 'Read' },
+                    ],
+                },
+                specs,
+            );
+            await GraphEngine.Instance.Config(true, analyst, provider);
+            const graphsEntity = provider.EntityByName('MJ: Graphs')!;
+            vi.spyOn(graphsEntity, 'UserExemptFromRowLevelSecurity').mockReturnValue(false);
+            vi.spyOn(graphsEntity, 'GetUserRowLevelSecurityInfo').mockImplementation((user: UserInfo) =>
+                user.ID === readerCustomFilter.ID
+                    ? [new RowLevelSecurityFilterInfo({ ID: '88888888-8888-4888-8888-888888888888', Name: 'Custom Graphs RLS' })]
+                    : [new RowLevelSecurityFilterInfo({ ID: UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID, Name: 'UI: Accessible Graphs' })],
+            );
+
+            // Reader lacks GraphPermission Read -> empty result even when graph-permission equivalence applies to RLS.
+            provider.ReadLog = [];
+            expect(
+                await CanonGraphEngine.Instance.ResolveReadableActiveGraphs(undefined, analyst, {
+                    Provider: provider,
+                    AudienceReaders: [readerNoGrant],
+                }),
+            ).toEqual([]);
+            expect(provider.ReadsOf('MJ: Graphs')).toEqual([]);
+
+            // Reader carries a custom RLS filter -> MUST fall back to the full FilterNodesForUser(MJ: Graphs) filter path.
+            provider.ReadLog = [];
+            const mixed = await CanonGraphEngine.Instance.ResolveReadableActiveGraphs(undefined, analyst, {
+                Provider: provider,
+                AudienceReaders: [readerCustomFilter],
+            });
+            expect(mixed.map((g) => g.ID)).toEqual([IDS.GraphCanon]);
+            expect(provider.ReadsOf('MJ: Graphs').length).toBeGreaterThan(0);
+
+            // Reader holding BOTH an unfiltered role (UserExemptFromRowLevelSecurity=true) and an RLS role:
+            // EntityReadRLSMatchesFilterOnly stays strict (returns false), while ResolveReadableActiveGraphs
+            // applies graph-permission equivalence when no API-key filter or AuditCollector applies and enforces
+            // per-graph permissions in FilterReadableGraphs.
+            vi.spyOn(graphsEntity, 'UserExemptFromRowLevelSecurity').mockReturnValue(true);
+            expect(EntityReadRLSMatchesFilterOnly(graphsEntity, analyst, UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID)).toBe(false);
+            expect(EntityReadRLSExemptOrMatchesFilterOnly(graphsEntity, analyst, UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID)).toBe(true);
+            provider.ReadLog = [];
+            const exemptMixed = await CanonGraphEngine.Instance.ResolveReadableActiveGraphs(undefined, analyst, {
+                Provider: provider,
+            });
+            expect(exemptMixed.map((g) => g.ID)).toEqual([IDS.GraphCanon]);
+            expect(provider.ReadsOf('MJ: Graphs')).toEqual([]);
+
+            // With AuditCollector, an exempt principal falls back to the full FilterNodesForUser filter path so caller audit rows are emitted.
+            const exemptAudit = new Map();
+            const exemptAudited = await CanonGraphEngine.Instance.ResolveReadableActiveGraphs(undefined, analyst, {
+                Provider: provider,
+                AuditCollector: exemptAudit,
+            });
+            expect(exemptAudited.map((g) => g.ID)).toEqual([IDS.GraphCanon]);
+            expect(provider.ReadsOf('MJ: Graphs').length).toBeGreaterThan(0);
+            expect(exemptAudit.size).toBeGreaterThan(0);
+
+            // An API-key row filter STILL disqualifies an RLS-exempt principal from graph-permission equivalence and falls back to the full filter path.
+            vi.spyOn(graphsEntity, 'GetEffectiveRowFilterWhereClause').mockReturnValue(`[ID] = '${IDS.GraphCanon}'`);
+            expect(EntityReadRLSMatchesFilterOnly(graphsEntity, analyst, UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID)).toBe(false);
+            expect(EntityReadRLSExemptOrMatchesFilterOnly(graphsEntity, analyst, UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID)).toBe(false);
+            provider.ReadLog = [];
+            const exemptApiKey = await CanonGraphEngine.Instance.ResolveReadableActiveGraphs(undefined, analyst, {
+                Provider: provider,
+            });
+            expect(exemptApiKey.map((g) => g.ID)).toEqual([IDS.GraphCanon]);
+            expect(provider.ReadsOf('MJ: Graphs').length).toBeGreaterThan(0);
+        });
+
+        it('returns identical ExplainEntity output cold and warm for a non-admin user while preloading stored edges once', async () => {
+            const specs = [
+                ...StandardEntitySpecs(),
+                {
+                    ID: '22222222-2222-4222-8222-222222222299',
+                    Name: 'MJ: Graph Permissions',
+                    Fields: [
+                        { ID: 'gp-f1', Name: 'GraphID' },
+                        { ID: 'gp-f2', Name: 'UserID' },
+                        { ID: 'gp-f3', Name: 'RoleID' },
+                        { ID: 'gp-f4', Name: 'PermissionLevel' },
+                    ],
+                },
+            ];
+            const rows = CanonMetadataRows();
+            provider.Reset(
+                {
+                    ...rows,
+                    'MJ: Graph Edges': [
+                        StoredEdge(IDS.GraphCanon, IDS.EdgeTypeDescribes, 'Describes', NODE.Entity(IDS.Invoices), NODE.Concept(IDS.ConceptOpenAr), 0.9),
+                        StoredEdge(IDS.GraphCanon, IDS.EdgeTypeMeasures, 'Measures', NODE.Query(IDS.QueryBaseInvoices), NODE.Concept(IDS.ConceptOpenAr), 0.9),
+                    ],
+                    'MJ: Graph Permissions': [
+                        { ID: 'gp-analyst-canon', GraphID: IDS.GraphCanon, UserID: analyst.ID, RoleID: null, PermissionLevel: 'Read' },
+                    ],
+                },
+                specs,
+            );
+            await GraphEngine.Instance.Config(true, analyst, provider);
+
+            const graphsEntity = provider.EntityByName('MJ: Graphs')!;
+            vi.spyOn(graphsEntity, 'UserExemptFromRowLevelSecurity').mockReturnValue(false);
+            vi.spyOn(graphsEntity, 'GetUserRowLevelSecurityInfo').mockReturnValue([
+                new RowLevelSecurityFilterInfo({ ID: UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID, Name: 'UI: Accessible Graphs' }),
+            ]);
+            const edgesEntity = provider.EntityByName('MJ: Graph Edges')!;
+            vi.spyOn(edgesEntity, 'UserExemptFromRowLevelSecurity').mockReturnValue(false);
+            vi.spyOn(edgesEntity, 'GetUserRowLevelSecurityInfo').mockReturnValue([
+                new RowLevelSecurityFilterInfo({ ID: GRAPH_ACCESSIBLE_EDGES_RLS_FILTER_ID, Name: 'Graph: Accessible Edges' }),
+            ]);
+
+            const filterNodesSpy = vi.spyOn(GraphEngine.Instance, 'FilterNodesForUser');
+            try {
+                provider.ReadLog = [];
+                const cold = await CanonGraphEngine.Instance.ExplainEntity('Invoices', analyst, provider);
+                expect(cold.DescribedConcepts.map((c) => c.Label)).toEqual(['Open AR']);
+                expect(cold.MeasuringQueries.map((q) => q.Label)).toEqual(['Base Invoices']);
+                expect(filterNodesSpy.mock.calls.some((call) => call[0].some((n) => n.EntityName === 'MJ: Graphs'))).toBe(false);
+                expect(provider.ReadsOf('MJ: Graph Edges')).toHaveLength(1);
+
+                provider.ReadLog = [];
+                filterNodesSpy.mockClear();
+                const warm = await CanonGraphEngine.Instance.ExplainEntity('Invoices', analyst, provider);
+                expect(warm).toEqual(cold);
+                expect(filterNodesSpy.mock.calls.some((call) => call[0].some((n) => n.EntityName === 'MJ: Graphs'))).toBe(false);
+                expect(provider.ReadsOf('MJ: Graph Edges')).toHaveLength(0);
+            } finally {
+                filterNodesSpy.mockRestore();
             }
         });
     });
@@ -337,7 +559,7 @@ describe('CanonGraphEngine', () => {
                     { ...baseRows[1], ID: '77777777-7777-4777-8777-777777777796', Name: 'Reopen Rate', Synonyms: null },
                 ],
             });
-            await GraphEngine.Instance.Config(true, analyst, provider as unknown as IMetadataProvider);
+            await GraphEngine.Instance.Config(true, analyst, provider);
 
             expect((await CanonGraphEngine.Instance.ResolveConcepts('what are our quarterly margin targets?', analyst)).Status).toBe('NoMatch');
 
@@ -422,14 +644,12 @@ describe('CanonGraphEngine', () => {
 
     describe('ProposeDomainConcepts', () => {
         function fakeEntity(id: string, name: string, refs: string[], canRead = true): EntityInfo {
-            return {
+            return MakeFakeEntityInfo({
                 ID: id,
                 Name: name,
-                SchemaName: 'sales',
-                ParentID: null,
-                Fields: refs.map((r) => ({ RelatedEntityID: r })),
-                GetUserPermisions: () => ({ CanRead: canRead }),
-            } as unknown as EntityInfo;
+                Fields: refs.map((r, idx) => ({ ID: `${id}-f-${idx}`, Name: `Ref${idx}ID`, RelatedEntityID: r })),
+                Rule: { ReadRoles: canRead ? 'all' : [] },
+            });
         }
 
         it('proposes domains only over entities the caller can read, and skips names already in the graph', async () => {
@@ -444,7 +664,8 @@ describe('CanonGraphEngine', () => {
                 fakeEntity(e(6), 'Sales: Quote Terms', [e(4)]),
                 fakeEntity(e(7), 'Sales: Secret Margins', [e(1), e(2)], false),
             ];
-            const stub = { Entities: entities } as unknown as IMetadataProvider;
+            const stub = new FakeGraphProvider();
+            stub.Entities = entities;
             vi.spyOn(CanonGraphEngine.Instance, 'EnsureConfigured').mockResolvedValue(undefined);
             const proposals = await CanonGraphEngine.Instance.ProposeDomainConcepts('MJ Canon', analyst, {}, stub);
             expect(proposals.map((p) => p.Name)).toEqual(['Deals domain']); // 'Quotes domain' already exists

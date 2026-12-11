@@ -62,6 +62,17 @@
     --_mj-surface-level-shadow: var(--mj-surface-overlay-shadow);
   }
 
+  .mj-surface-bare,
+  .mj-surface-frameless {
+    --_mj-surface-level-bg: transparent;
+    --_mj-surface-level-border: transparent;
+    --_mj-surface-level-border-width: 0;
+    --_mj-surface-level-border-style: none;
+    --_mj-surface-level-shadow: var(--mj-shadow-none);
+    padding: var(--_mj-visual-role-padding, var(--_mj-surface-explicit-padding, var(--mj-surface-padding, var(--mj-space-0))));
+    border-radius: var(--_mj-visual-role-radius, var(--_mj-surface-explicit-radius, var(--mj-surface-radius, 0px)));
+  }
+
   /* Reset Tier 3 <mj-surface> instance tokens on nested surfaces (NAMING.md & WAVE_0_SPEC.md) */
   .mj-surface .mj-surface {
     --mj-surface-bg: initial;
@@ -106,10 +117,10 @@
     );
     padding: var(
       --_mj-visual-role-padding,
-      var(--_mj-surface-explicit-padding, var(--mj-surface-padding, var(--mj-space-5)))
+      var(--_mj-surface-explicit-padding, var(--mj-surface-padding, var(--mj-space-4)))
     );
     box-shadow: var(--_mj-surface-resolved-shadow);
-    gap: var(--mj-surface-gap, var(--mj-space-4));
+    gap: var(--mj-surface-gap, var(--mj-space-3));
     transition:
       background-color var(--mj-transition-fast),
       border-color var(--mj-transition-fast),
@@ -145,7 +156,8 @@
   }
 
   .mj-surface:focus-visible {
-    outline: none;
+    outline: 2px solid transparent;
+    outline-offset: 2px;
     box-shadow: var(--mj-surface-shadow-focus, var(--_mj-surface-resolved-shadow), var(--mj-focus-ring));
     transition:
       background-color var(--mj-transition-fast),
@@ -253,7 +265,8 @@
   }
 
   .mj-row:focus-visible {
-    outline: none;
+    outline: 2px solid transparent;
+    outline-offset: 2px;
     box-shadow: var(--mj-focus-ring);
   }
 
@@ -369,7 +382,7 @@
   }
 
   .mj-badge-solid {
-    color: var(--mj-brand-on-primary);
+    color: var(--mj-text-inverse);
     background: var(--_mj-visual-role-bg, var(--_mj-tone-text, var(--mj-badge-text, var(--mj-text-secondary))));
     border-color: var(--_mj-visual-role-border, var(--_mj-tone-text, var(--mj-badge-text, var(--mj-text-secondary))));
   }
@@ -416,7 +429,8 @@
   }
 
   .mj-badge-interactive:focus-visible {
-    outline: none;
+    outline: 2px solid transparent;
+    outline-offset: 2px;
     box-shadow: var(--mj-focus-ring);
   }
 
@@ -438,6 +452,7 @@
   :is(.mj-badge-label, [mj-badge-label], [mjbadgelabel]) {
     display: inline-flex;
     align-items: center;
+    gap: var(--mj-badge-gap, var(--mj-space-1));
   }
 
   /* ========================================
@@ -470,7 +485,7 @@
   }
 
   .mj-metric-md {
-    --_mj-metric-value-size: var(--mj-metric-value-size, var(--mj-text-2xl));
+    --_mj-metric-value-size: var(--mj-metric-font-size, var(--mj-text-2xl));
   }
 
   .mj-metric-lg {
@@ -478,8 +493,8 @@
   }
 
   .mj-metric-compact {
-    --_mj-metric-min-height: var(--mj-control-height-xs);
-    --_mj-metric-gap: var(--mj-space-0-5);
+    --_mj-metric-min-height: var(--mj-metric-xs-min-height, var(--mj-control-height-xs));
+    --_mj-metric-gap: var(--mj-metric-xs-gap, var(--mj-space-0-5));
   }
 
   .mj-metric-trend-up {
@@ -506,7 +521,7 @@
     align-items: baseline;
     gap: var(--mj-space-1);
     font-family: var(--mj-font-family-display, var(--mj-font-family));
-    font-size: var(--_mj-metric-value-size, var(--mj-metric-value-size, var(--mj-text-2xl)));
+    font-size: var(--_mj-metric-value-size, var(--mj-metric-font-size, var(--mj-text-2xl)));
     font-weight: var(--mj-font-bold);
     line-height: var(--mj-leading-tight);
     font-variant-numeric: tabular-nums;
@@ -562,6 +577,18 @@
     --_mj-card-level-border: var(--mj-surface-overlay-border);
     --_mj-card-level-border-selected: var(--mj-surface-overlay-border-selected);
     --_mj-card-level-shadow: var(--mj-surface-overlay-shadow);
+  }
+
+  .mj-card-bare,
+  .mj-card-frameless {
+    --_mj-card-level-bg: transparent;
+    --_mj-card-level-border: transparent;
+    --_mj-card-level-shadow: var(--mj-shadow-none);
+    border-width: 0;
+    border-style: none;
+    box-shadow: var(--mj-shadow-none);
+    padding: var(--_mj-visual-role-padding, var(--_mj-card-explicit-padding, var(--mj-card-padding, var(--mj-space-0))));
+    border-radius: var(--_mj-visual-role-radius, var(--_mj-card-explicit-radius, var(--mj-card-radius, 0px)));
   }
 
   .mj-card .mj-card {
@@ -623,6 +650,8 @@
   .mj-card.mj-card-interactive:not(.mj-card-sunken):not(.mj-card-disabled).is-hover,
   .mj-card:not(.mj-card-sunken):not(.mj-card-disabled).is-hover {
     background: var(--mj-card-bg-hover, var(--_mj-card-level-bg-hover, var(--mj-bg-surface-hover)));
+    border-color: var(--mj-card-border-hover, var(--mj-border-strong));
+    box-shadow: var(--mj-card-shadow-hover, var(--mj-shadow-md));
   }
 
   .mj-card.is-selected:not(.mj-card-sunken) {
@@ -636,7 +665,8 @@
   }
 
   .mj-card:focus-visible {
-    outline: none;
+    outline: 2px solid transparent;
+    outline-offset: 2px;
     box-shadow: var(--mj-card-shadow-focus, var(--_mj-card-resolved-shadow), var(--mj-focus-ring));
   }
 
@@ -674,13 +704,13 @@
     flex-direction: column;
     box-sizing: border-box;
     font-family: var(--mj-font-family);
-    color: var(--_mj-tone-text, var(--mj-stat-tile-text, var(--mj-text-primary)));
-    background: var(--_mj-visual-role-bg, var(--_mj-tone-bg, var(--mj-stat-tile-bg, var(--mj-card-bg, var(--mj-bg-surface-elevated)))));
-    border: 1px solid var(--_mj-visual-role-border, var(--_mj-tone-border, var(--mj-stat-tile-border, var(--mj-card-border, var(--mj-border-default)))));
+    color: var(--mj-stat-tile-text, var(--mj-text-primary));
+    background: var(--_mj-visual-role-bg, var(--mj-stat-tile-bg, var(--mj-card-bg, var(--mj-bg-surface-elevated))));
+    border: 1px solid var(--_mj-visual-role-border, var(--mj-stat-tile-border, var(--mj-card-border, var(--mj-border-default))));
     border-radius: var(--mj-stat-tile-radius, var(--mj-card-radius, var(--mj-radius-surface)));
-    padding: var(--_mj-card-explicit-padding, var(--mj-stat-tile-padding, var(--mj-space-4)));
-    gap: var(--_mj-card-explicit-gap, var(--mj-stat-tile-gap, var(--mj-space-3)));
-    min-height: var(--_mj-stat-tile-min-height, var(--mj-stat-tile-min-height, auto));
+    padding: var(--_mj-stat-tile-padding, var(--mj-stat-tile-padding, var(--mj-space-4)));
+    gap: var(--_mj-stat-tile-gap, var(--mj-stat-tile-gap, var(--mj-space-3)));
+    min-height: var(--_mj-stat-tile-min-height, var(--mj-stat-tile-min-height, var(--mj-control-height-md)));
     box-shadow: var(--mj-stat-tile-shadow, var(--_mj-card-elevation-shadow, var(--mj-shadow-sm)));
     transition:
       background-color var(--mj-transition-fast),
@@ -689,23 +719,31 @@
   }
 
   .mj-stat-tile-xs {
-    --_mj-stat-tile-min-height: var(--mj-control-height-xs);
+    --_mj-stat-tile-padding: var(--mj-stat-tile-xs-padding, var(--mj-space-2));
+    --_mj-stat-tile-gap: var(--mj-stat-tile-xs-gap, var(--mj-space-2));
+    --_mj-stat-tile-min-height: var(--mj-stat-tile-xs-min-height, var(--mj-control-height-xs));
   }
 
   .mj-stat-tile-sm {
-    --_mj-stat-tile-min-height: var(--mj-control-height-sm);
+    --_mj-stat-tile-padding: var(--mj-stat-tile-sm-padding, var(--mj-space-3));
+    --_mj-stat-tile-gap: var(--mj-stat-tile-sm-gap, var(--mj-space-3));
+    --_mj-stat-tile-min-height: var(--mj-stat-tile-sm-min-height, var(--mj-control-height-sm));
   }
 
   .mj-stat-tile-md {
-    --_mj-stat-tile-min-height: var(--mj-control-height-md);
+    --_mj-stat-tile-padding: var(--mj-stat-tile-padding, var(--mj-space-4));
+    --_mj-stat-tile-gap: var(--mj-stat-tile-gap, var(--mj-space-3));
+    --_mj-stat-tile-min-height: var(--mj-stat-tile-min-height, var(--mj-control-height-md));
   }
 
   .mj-stat-tile-lg {
-    --_mj-stat-tile-min-height: var(--mj-control-height-lg);
+    --_mj-stat-tile-padding: var(--mj-stat-tile-lg-padding, var(--mj-space-6));
+    --_mj-stat-tile-gap: var(--mj-stat-tile-lg-gap, var(--mj-space-4));
+    --_mj-stat-tile-min-height: var(--mj-stat-tile-lg-min-height, var(--mj-control-height-lg));
   }
 
   .mj-stat-tile-compact {
-    --_mj-stat-tile-min-height: var(--mj-control-height-xs);
+    --_mj-stat-tile-min-height: var(--mj-stat-tile-xs-min-height, var(--mj-control-height-xs));
   }
 
   .mj-stat-tile.mj-stat-tile-interactive:not(.mj-stat-tile-disabled) {
@@ -730,7 +768,8 @@
   }
 
   .mj-stat-tile:focus-visible {
-    outline: none;
+    outline: 2px solid transparent;
+    outline-offset: 2px;
     box-shadow: var(--mj-focus-ring);
   }
 
@@ -777,5 +816,21 @@
     gap: var(--mj-space-2);
     font-size: var(--mj-text-xs);
     color: var(--mj-text-secondary);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    mj-surface,
+    .mj-surface,
+    .mj-surface:focus-visible,
+    mj-row,
+    .mj-row,
+    mj-badge,
+    .mj-badge,
+    mj-card,
+    .mj-card,
+    mj-stat-tile,
+    .mj-stat-tile {
+      transition: none;
+    }
   }
 }

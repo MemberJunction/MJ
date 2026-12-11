@@ -1,7 +1,7 @@
 import { BaseSingleton, MJGlobal, MJEventType, IsValueEncrypted, ENCRYPTED_SENTINEL } from "@memberjunction/global";
 import { AggregateResult, DatasetItemFilterType, DatasetResultType, IMetadataProvider, ILocalStorageProvider, LocalStorageWriteOptions } from "./interfaces";
 import { InMemoryLocalStorageProvider } from "./InMemoryLocalStorageProvider";
-import { AggregateExpression, RunViewParams, RunViewParametersKey, IsMaterializedDataSource, NormalizeAlternateBaseViewName } from "../views/runView";
+import { AggregateExpression, GetServerSecurityPredicates, RunViewParams, RunViewParametersKey, IsMaterializedDataSource, NormalizeAlternateBaseViewName } from "../views/runView";
 import { GetEffectiveAlternateBaseViewName } from "./alternateBaseViews";
 import { ViewPropertyValuesKey } from "../views/viewProperties";
 import { CompositeFilter } from "./filters/compositeFilter";
@@ -2132,6 +2132,13 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
                     await this.applyEntityChangesToSlot(fingerprint, changes, nowISO, savesComplete);
                 } catch (err) {
                     LogError(`LocalCacheManager: failed to apply batched changes to "${fingerprint}": ${(err as Error).message}`);
+                    try {
+                        await this.InvalidateRunViewResult(fingerprint);
+                    } catch (invalidateErr) {
+                        LogError(
+                            `LocalCacheManager: failed to invalidate "${fingerprint}" after maintenance error: ${(invalidateErr as Error).message}`,
+                        );
+                    }
                 }
             }));
         }
@@ -2562,7 +2569,11 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
             return null;
         }
         try {
-            return cfSegments.map(cfJson => CompositeFilter.FromJSON(cfJson));
+            const filters = cfSegments.map(cfJson => CompositeFilter.FromJSON(cfJson));
+            if (filters.some(f => CompositeFilter.HasUnsupportedInMemoryFeatures(f.ToDescriptor()))) {
+                return null;
+            }
+            return filters;
         } catch {
             return null;
         }
@@ -3090,6 +3101,15 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
         const rls = (rlsWhereClause ?? '').trim();
         if (rls.length > 0) {
             parts.push(`rls:${this.HashSecuritySegment(rls)}`);
+        }
+
+        // Server-authored PreRunView security predicates (Finding 427): attached via the
+        // AttachServerSecurityPredicate Symbol channel. Hash into the fingerprint so callers
+        // with different server security predicates never share a cache slot, and
+        // hasNarrowingSegment classifies the slot as filtered.
+        const serverSecurityPredicates = GetServerSecurityPredicates(params);
+        if (serverSecurityPredicates.length > 0) {
+            parts.push(`sec:${this.HashSecuritySegment(serverSecurityPredicates.join(' AND '))}`);
         }
 
         // Field-Level-Security segment — the column counterpart of `rls:`.

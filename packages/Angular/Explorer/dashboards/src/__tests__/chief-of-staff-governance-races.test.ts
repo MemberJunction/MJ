@@ -3,7 +3,7 @@
 import '@angular/compiler';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Subject } from 'rxjs';
-import { BaseEntity, IMetadataProvider, RunView, RunViewResult } from '@memberjunction/core';
+import { BaseEntity, IMetadataProvider, RunView, RunViewResult, UserInfo } from '@memberjunction/core';
 import { MJGlobal, MJEventType, UUIDMap } from '@memberjunction/global';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import {
@@ -432,5 +432,48 @@ describe('ChiefOfStaffGovernanceComponent — generation token, agent mismatch g
         overviewComp.ToggleOverviewPanel('channels');
         expect(overviewComp.StripDensity).toBe('compact');
         expect(overviewComp.IsOverviewPanelCollapsed('channels')).toBe(true);
+    });
+
+    it('gates Shared roster Create Instance button on CanUserInstantiateAgentSync (CanRun=1, CanInstantiate=0 hides button on L1 while allowing L2)', () => {
+        const { component } = createGovernanceHarness();
+        const L1_ID = 'A0000000-0000-0000-0000-000000000101';
+        const L2_ID = 'A0000000-0000-0000-0000-000000000102';
+        const ALICE = new UserInfo(undefined, { ID: 'U0000000-0000-0000-0000-000000000101', UserRoles: [] });
+
+        const l1Entity = { ID: L1_ID, Name: 'Chief of Staff', BaseAgentID: null, InstantiationMode: 'Optional' };
+        const l2Entity = { ID: L2_ID, Name: 'Acme Chief of Staff', BaseAgentID: L1_ID, InstantiationMode: 'Required' };
+
+        Object.defineProperty(component, 'ProviderToUse', {
+            get: () => ({ CurrentUser: ALICE }) as Partial<IMetadataProvider> as IMetadataProvider,
+            configurable: true,
+        });
+        component.GetAgentById = vi.fn((id: string) =>
+            (id === L1_ID ? l1Entity : id === L2_ID ? l2Entity : null) as ReturnType<ChiefOfStaffGovernanceComponent['GetAgentById']>
+        );
+        const canInstantiateMock = vi.fn((entity: { ID: string }) => entity.ID === L2_ID);
+        Object.defineProperty(component, 'aiEngine', {
+            get: () => ({ CanUserInstantiateAgentSync: canInstantiateMock }),
+            configurable: true,
+        });
+
+        // L1 has CanRun=1, CanInstantiate=0 -> Create Instance button MUST be hidden
+        expect(
+            component.CanCreateInstanceFromSharedRosterItem({
+                ID: L1_ID,
+                Name: 'Chief of Staff',
+                InstantiationMode: 'Optional',
+            })
+        ).toBe(false);
+
+        // L2 has CanRun=1, CanInstantiate=1 -> Create Instance button MUST be shown
+        expect(
+            component.CanCreateInstanceFromSharedRosterItem({
+                ID: L2_ID,
+                Name: 'Acme Chief of Staff',
+                InstantiationMode: 'Required',
+            })
+        ).toBe(true);
+
+        expect(canInstantiateMock).toHaveBeenCalledTimes(2);
     });
 });

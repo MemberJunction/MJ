@@ -1,0 +1,21 @@
+{
+  "fields": {
+    "Name": "Metadata Override Alert",
+    "Description": "Sent to administrators holding Manage Metadata Overrides (or Owner users) when an upgrade or app install causes metadata override drift (CoreChanged), unchained sibling-app conflict (Conflict), validation failure (Invalid), or target retirement (Orphaned).",
+    "DefaultInApp": true,
+    "DefaultEmail": true,
+    "DefaultSMS": false,
+    "AllowUserPreference": true,
+    "Icon": "fa-triangle-exclamation",
+    "Color": "#D97706",
+    "AutoExpireDays": 30,
+    "Priority": 10
+  },
+  "primaryKey": {
+    "ID": "9B6474A3-8934-44FF-869D-B5A304047FC5"
+  },
+  "sync": {
+    "lastModified": "2026-12-10T03:04:37.020Z",
+    "checksum": "7442d59b9111fac2e125f8136b9e487dfbf614fa1140c59f609a75b906acfd5a"
+  }
+}

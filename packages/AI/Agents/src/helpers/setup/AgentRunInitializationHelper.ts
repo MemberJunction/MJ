@@ -31,15 +31,57 @@ import {
 import type { MJConversationDetailEntity } from '@memberjunction/core-entities';
 import { CopyScalarsAndArrays, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
 import { AgentDataPreloader } from '../../AgentDataPreloader';
+import { AgentRunPersistenceCoordinator } from '../../AgentRunPersistenceCoordinator';
 import { AgentRunWatchdog } from '../../agent-run-watchdog';
 import { BaseAgentType } from '../../agent-types/base-agent-type';
 import type { AgentRunContext } from '../AgentRunContext';
 import { SafeResolveEffectiveAgentProperties } from '../AgentHelperResolver';
+import { IsUntrustedExternalSenderRun } from '../actions/AgentActionPolicyHelper';
 
 /**
  * Collaborator handling data preloading, run creation, checkpoint resume, config load & validation.
  */
 export class AgentRunInitializationHelper {
+    public InitializeArtifactToolWorkspace(ctx: AgentRunContext, params: ExecuteAgentParams): void {
+        const inputArtifacts = params.inputArtifacts;
+        const workspaceEnabled = !IsUntrustedExternalSenderRun(params);
+        ctx.ArtifactToolManager.Initialize(workspaceEnabled ? (inputArtifacts ?? []) : [], {
+            contextUser: params.contextUser,
+            provider: ctx.ProviderToUse,
+            getAgentRun: () => ctx.AgentRun,
+            agentName: params.agent?.Name ?? undefined,
+            workspaceEnabled,
+        });
+        if (!workspaceEnabled) {
+            ctx.Hooks.LogStatus(`[ArtifactTools] Workspace disabled for unverified external sender turn`, true, params);
+        } else if (inputArtifacts?.length) {
+            ctx.Hooks.LogStatus(
+                `[ArtifactTools] Initialized with ${inputArtifacts.length} artifact(s): ${inputArtifacts.map((a) => `${a.typeName}:"${a.name}"`).join(', ')}`,
+                true,
+                params
+            );
+        } else {
+            ctx.Hooks.LogStatus(`[ArtifactTools] Workspace enabled with 0 initial input artifacts`, true, params);
+        }
+    }
+
+    public SyncTaintAndArtifactTrustState(ctx: AgentRunContext, params: ExecuteAgentParams): void {
+        ctx.TaintedSources =
+            params.resumeCheckpointRunId && ctx.TaintedSources.length > 0 ? [...ctx.TaintedSources] : [];
+        ctx.ActionSpilloverManager.Clear();
+        ctx.Hooks.SeedTaintFromSecurityEnvelope(params);
+        ctx.Hooks.SeedTaintFromParentRun(params);
+        if (IsUntrustedExternalSenderRun(params) && ctx.ArtifactToolManager.IsWorkspaceEnabled()) {
+            ctx.ArtifactToolManager.Initialize([], {
+                contextUser: params.contextUser,
+                provider: ctx.ProviderToUse,
+                getAgentRun: () => ctx.AgentRun,
+                agentName: params.agent?.Name ?? undefined,
+                workspaceEnabled: false,
+            });
+        }
+    }
+
     public async PreloadAgentData(ctx: AgentRunContext, params: ExecuteAgentParams): Promise<void> {
         if (params.disableDataPreloading === true) {
             ctx.Hooks.LogStatus(`⏭️  Data preloading disabled for agent '${params.agent.Name}'`, true, params);
@@ -377,6 +419,9 @@ export class AgentRunInitializationHelper {
             'MJ: AI Agent Runs',
             params.contextUser
         );
+        if (typeof agentRun.NewRecord === 'function') {
+            agentRun.NewRecord();
+        }
         ctx.AgentRun = agentRun;
         agentRun.AgentID = params.agent.ID;
         if (params.scheduledJobRunId) {
@@ -481,44 +526,85 @@ export class AgentRunInitializationHelper {
 
         const planModeGatePromise = ctx.Hooks.ResolvePlanModeGate(params);
 
-        if (!(await agentRun.Save({ SaveReturnMode: 'datestamps_only' }))) {
-            await planModeGatePromise.catch(() => undefined);
-            const errorMessage = JSON.stringify(CopyScalarsAndArrays(agentRun.LatestResult));
-            throw new Error(`Failed to create agent run record: Details: ${errorMessage}`);
+        // Acquire (or join, for child/action-started runs) the tree-wide persistence coordinator.
+        const { Coordinator: treePersistence, IsOwner: ownsTreePersistence } =
+            AgentRunPersistenceCoordinator.AcquireForRun(params.parentRun?.ID);
+        ctx.TreePersistence = treePersistence;
+        ctx.OwnsTreePersistence = ownsTreePersistence;
+        ctx.RunFinalized = false;
+
+        // Root runs (`ownsTreePersistence === true`) await their initial INSERT synchronously so
+        // the root row is always durable immediately and fails fast on DB errors. Child/sub-agent
+        // runs (`!ownsTreePersistence`) with a client-assigned UUID PK queue their initial
+        // 'Running' INSERT fire-and-forget on the shared save queue instead of blocking the parent
+        // on a SQL round-trip: step INSERTs chain behind `runInsertReady`
+        // (`FK_AIAgentRunStep_AgentRunID`) and nested child runs chain behind their parent's INSERT
+        // (`FK_AIAgentRun_ParentRunID`). Bare test stubs without client-assigned PKs also take the
+        // synchronous Save() path.
+        const hasClientAssignedId = typeof agentRun.ID === 'string' && agentRun.ID.length > 0;
+        if (!ownsTreePersistence && hasClientAssignedId) {
+            ctx.RunInsertQueued = true;
+            const runInsertReady = treePersistence.QueueRunInsert(agentRun, {
+                parentRunId: params.parentRun?.ID,
+                onInserted: (saved) => {
+                    if (saved && !ctx.RunFinalized && runProvider instanceof DatabaseProviderBase && params.contextUser) {
+                        AgentRunWatchdog.Instance.Track(
+                            agentRun.ID,
+                            runProvider,
+                            params.contextUser,
+                            ctx.RunAbortController ?? undefined
+                        );
+                    }
+                },
+            });
+            ctx.StepSaveQueue.SetRunReady(runInsertReady);
+        } else {
+            ctx.RunInsertQueued = false;
+            ctx.StepSaveQueue.SetRunReady(undefined);
+            if (!(await agentRun.Save({ SaveReturnMode: 'datestamps_only' }))) {
+                await planModeGatePromise.catch(() => undefined);
+                const errorMessage = JSON.stringify(CopyScalarsAndArrays(agentRun.LatestResult));
+                throw new Error(`Failed to create agent run record: Details: ${errorMessage}`);
+            }
+            treePersistence.RegisterActiveRun(agentRun);
+            if (runProvider instanceof DatabaseProviderBase && params.contextUser) {
+                AgentRunWatchdog.Instance.Track(
+                    agentRun.ID,
+                    runProvider,
+                    params.contextUser,
+                    ctx.RunAbortController ?? undefined
+                );
+            }
         }
         if (ctx.CurrentLateJudgeScope) {
             ctx.CurrentLateJudgeScope.AgentRun = agentRun;
             ctx.CurrentLateJudgeScope.TreeBudget = ctx.TreeBudget;
         }
-
-        if (runProvider instanceof DatabaseProviderBase && params.contextUser) {
-            AgentRunWatchdog.Instance.Track(
-                agentRun.ID,
-                runProvider,
-                params.contextUser,
-                ctx.RunAbortController ?? undefined
-            );
-        }
         ctx.Hooks.RegisterActiveRunForCooperativePause();
 
-        if (modifiedParams.onAgentRunCreated) {
-            try {
-                await modifiedParams.onAgentRunCreated(agentRun.ID);
-            } catch (callbackError) {
-                const msg = callbackError instanceof Error ? callbackError.message : String(callbackError);
-                LogStatus(`Error in onAgentRunCreated callback: ${msg}`);
-            }
-        }
+        // Run callback, Plan Mode gate resolution, and skill pre-activation concurrently now that
+        // `agentRun.ID` and `ctx.Depth` are set (any Skill step created by `PreActivateRequestedSkills`
+        // queues on `ctx.StepSaveQueue`, which already waits on `runInsertReady`).
+        const onCreatedPromise = modifiedParams.onAgentRunCreated
+            ? Promise.resolve()
+                  .then(() => modifiedParams.onAgentRunCreated!(agentRun.ID))
+                  .catch((callbackError: unknown) => {
+                      const msg = callbackError instanceof Error ? callbackError.message : String(callbackError);
+                      LogStatus(`Error in onAgentRunCreated callback: ${msg}`);
+                  })
+            : Promise.resolve();
 
-        const planModeGate = await planModeGatePromise;
+        const [planModeGate] = await Promise.all([
+            planModeGatePromise,
+            onCreatedPromise,
+            ctx.Hooks.PreActivateRequestedSkills(params),
+        ]);
         ctx.PlanModeActive = planModeGate.active;
         ctx.PlanApproved = planModeGate.approved;
 
         if (ctx.AgentRun && planModeGate.active) {
             ctx.AgentRun.PlanMode = true;
         }
-
-        await ctx.Hooks.PreActivateRequestedSkills(params);
 
         ctx.AllProgressSteps = [];
 
@@ -607,6 +693,9 @@ export class AgentRunInitializationHelper {
         ctx.ScratchpadManager.Clear();
         ctx.ScratchpadManager.SetNotes(restored.RestoredScratchpad.notes);
         ctx.ScratchpadManager.UpsertTasks(restored.RestoredScratchpad.tasks);
+        if (restored.RestoredScratchpad.data) {
+            ctx.ScratchpadManager.ReplaceData(restored.RestoredScratchpad.data);
+        }
 
         if (restored.ResetProgressDetectorWindow) {
             ctx.ProgressDetector.Reset();
@@ -615,6 +704,18 @@ export class AgentRunInitializationHelper {
 
         if (restored.RestoredPayload !== undefined) {
             params.payload = restored.RestoredPayload;
+        }
+        if (restored.Checkpoint.UntrustedExternalSender === true) {
+            params.UntrustedExternalSender = true;
+        }
+        if (restored.Checkpoint.ParentRunTainted === true) {
+            params.ParentRunTainted = true;
+        }
+        if (restored.Checkpoint.SecurityEnvelope && !params.SecurityEnvelope) {
+            params.SecurityEnvelope = restored.Checkpoint.SecurityEnvelope;
+        }
+        if (Array.isArray(restored.Checkpoint.TaintedSources) && restored.Checkpoint.TaintedSources.length > 0) {
+            ctx.TaintedSources = restored.Checkpoint.TaintedSources.map((s) => ({ ...s }));
         }
         if (restored.RestoredMessages.length > 0) {
             const newMessages = [...params.conversationMessages];
@@ -661,6 +762,14 @@ export class AgentRunInitializationHelper {
             );
         }
         ctx.Hooks.RegisterActiveRunForCooperativePause();
+        const { Coordinator: treePersistence, IsOwner: ownsTreePersistence } =
+            AgentRunPersistenceCoordinator.AcquireForRun(params.parentRun?.ID);
+        ctx.TreePersistence = treePersistence;
+        ctx.OwnsTreePersistence = ownsTreePersistence;
+        ctx.RunInsertQueued = false;
+        ctx.RunFinalized = false;
+        ctx.StepSaveQueue.SetRunReady(undefined);
+        treePersistence.RegisterActiveRun(ctx.AgentRun);
     }
 
     public async ResolvePlanModeGate(

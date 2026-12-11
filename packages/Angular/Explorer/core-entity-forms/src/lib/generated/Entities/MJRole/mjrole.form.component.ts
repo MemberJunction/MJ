@@ -36,7 +36,9 @@ export class MJRoleFormComponent extends BaseFormComponent {
             { sectionKey: 'mJConversationWidgetInstances', sectionName: 'Conversation Widget Instances', isExpanded: false },
             { sectionKey: 'mJEntityFieldPermissions', sectionName: 'Entity Field Permissions', isExpanded: false },
             { sectionKey: 'mJEntityFormContributions', sectionName: 'Entity Form Contributions', isExpanded: false },
-            { sectionKey: 'mJCommunicationSenderPermissions', sectionName: 'Communication Sender Permissions', isExpanded: false }
+            { sectionKey: 'mJCommunicationSenderPermissions', sectionName: 'Communication Sender Permissions', isExpanded: false },
+            { sectionKey: 'mJGraphPermissions', sectionName: 'Graph Permissions', isExpanded: false },
+            { sectionKey: 'mJGraphMetricTriggers', sectionName: 'Graph Metric Triggers', isExpanded: false }
         ]);
     }
 }

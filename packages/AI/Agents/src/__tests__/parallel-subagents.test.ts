@@ -21,7 +21,10 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
 const mockAgentsList: any[] = [
     { ID: 'child-1-id', ParentID: 'parent-agent-id', Name: 'ChildAgent1', Status: 'Active', PayloadDownstreamPaths: null, PayloadUpstreamPaths: null, PayloadScope: null },
     { ID: 'child-2-id', ParentID: 'parent-agent-id', Name: 'ChildAgent2', Status: 'Active', PayloadDownstreamPaths: null, PayloadUpstreamPaths: null, PayloadScope: null },
-    { ID: 'child-scoped-id', ParentID: 'parent-agent-id', Name: 'ChildScopedAgent', Status: 'Active', PayloadDownstreamPaths: '["scopedData"]', PayloadUpstreamPaths: '["scopedData.*"]', PayloadScope: 'scopedData' }
+    { ID: 'child-scoped-id', ParentID: 'parent-agent-id', Name: 'ChildScopedAgent', Status: 'Active', PayloadDownstreamPaths: '["scopedData"]', PayloadUpstreamPaths: '["scopedData.*"]', PayloadScope: 'scopedData' },
+    { ID: 'child-par-full-id', ParentID: 'parent-agent-id', Name: 'ParallelChildFull', Status: 'Active', PayloadDownstreamPaths: '["shared.*"]', PayloadUpstreamPaths: '["shared.*"]', PayloadScope: null },
+    { ID: 'child-par-narrow-id', ParentID: 'parent-agent-id', Name: 'ParallelChildNarrow', Status: 'Active', PayloadDownstreamPaths: '["shared.a"]', PayloadUpstreamPaths: '["shared.*"]', PayloadScope: null },
+    { ID: 'child-par-scoped-id', ParentID: 'parent-agent-id', Name: 'ParallelScopedBaseline', Status: 'Active', PayloadDownstreamPaths: '["analysis.x"]', PayloadUpstreamPaths: '["analysis.*"]', PayloadScope: '/analysis' }
 ];
 
 const mockRelationshipsList: any[] = [
@@ -474,6 +477,58 @@ describe('Parallel Sub-Agents and Save Queuing', () => {
                     inputVal: 42,
                     outputVal: 99
                 }
+            });
+        });
+
+        it('scopes parallel upstream deletions to each sibling baseline (preserving unseen siblings, earlier sibling writes, and reverse-scoped baselines)', async () => {
+            const params: ExecuteAgentParams<any> = {
+                agent: { ID: 'parent-agent-id', Name: 'ParentAgent' } as any,
+                contextUser: { ID: 'user-1' } as any,
+                conversationMessages: [],
+                onProgress: vi.fn(),
+            };
+            const previousDecision: BaseAgentNextStep<any, any> = {
+                step: 'Sub-Agent',
+                terminate: false,
+                newPayload: {
+                    shared: { a: 1, hidden: 'parent-only' },
+                    analysis: { x: 'keep', unseen: 'parent-only' },
+                    __marker: 'm1',
+                },
+                subAgents: [
+                    { name: 'ParallelChildFull', message: 'add c1', terminateAfter: false },
+                    { name: 'ParallelChildNarrow', message: 'add c2 from narrowed view', terminateAfter: false },
+                    { name: 'ParallelScopedBaseline', message: 'add note inside /analysis', terminateAfter: false },
+                ],
+            };
+            agent.mockExecuteSubAgentResult = (name: string, initialPayload: any) => {
+                if (name === 'ParallelChildFull') {
+                    return {
+                        success: true,
+                        payload: { ...initialPayload, shared: { ...(initialPayload?.shared ?? {}), c1: true } },
+                        agentRun: { FinalStep: 'Success', Steps: [{ ID: 's-full' }] } as any,
+                    };
+                }
+                if (name === 'ParallelChildNarrow') {
+                    return {
+                        success: true,
+                        payload: { ...initialPayload, shared: { ...(initialPayload?.shared ?? {}), c2: true } },
+                        agentRun: { FinalStep: 'Success', Steps: [{ ID: 's-narrow' }] } as any,
+                    };
+                }
+                return {
+                    success: true,
+                    payload: { ...initialPayload, note: 'scoped-ok' },
+                    agentRun: { FinalStep: 'Success', Steps: [{ ID: 's-scoped' }] } as any,
+                };
+            };
+
+            const result = await agent.testProcessSubAgentStep(params, previousDecision);
+
+            expect(result.newPayload).toEqual({
+                shared: { a: 1, hidden: 'parent-only', c1: true, c2: true },
+                analysis: { x: 'keep', unseen: 'parent-only', note: 'scoped-ok' },
+                __marker: 'm1',
             });
         });
 
@@ -992,6 +1047,123 @@ describe('Parallel Sub-Agents and Save Queuing', () => {
             // ...and the queue is drained: a subsequent flush reports no pending work.
             const after = await agent.testFlushStepSaves();
             expect(after.failures).toBe(0);
+        });
+    });
+
+    describe('Related sub-agent mappings: replace on merge-back and the whole-payload "*"', () => {
+        type RelationshipRow = { ID: string; AgentID: string; SubAgentID: string; Status: string; SubAgentInputMapping: string | null; SubAgentOutputMapping: string | null; SubAgentContextPaths: string | null };
+        const SECOND_RELATED: RelationshipRow = {
+            ID: 'rel-2-id',
+            AgentID: 'parent-agent-id',
+            SubAgentID: 'related-2-id',
+            Status: 'Active',
+            SubAgentInputMapping: null,
+            SubAgentOutputMapping: null,
+            SubAgentContextPaths: null,
+        };
+
+        /** Runs `body` with the given mappings on the related rows, then puts the shared fixtures back. */
+        async function withMappings(
+            first: { input: object | null; output: object | null },
+            second: { output: object } | null,
+            body: () => Promise<void>
+        ): Promise<void> {
+            const firstRow = mockRelationshipsList[0] as RelationshipRow;
+            const saved = { input: firstRow.SubAgentInputMapping, output: firstRow.SubAgentOutputMapping };
+            firstRow.SubAgentInputMapping = first.input ? JSON.stringify(first.input) : null;
+            firstRow.SubAgentOutputMapping = first.output ? JSON.stringify(first.output) : null;
+            if (second) {
+                mockRelatedAgentsList.push({ ID: 'related-2-id', Name: 'RelatedAgent2', Status: 'Active' });
+                mockRelationshipsList.push({ ...SECOND_RELATED, SubAgentOutputMapping: JSON.stringify(second.output) });
+            }
+            try {
+                await body();
+            } finally {
+                firstRow.SubAgentInputMapping = saved.input;
+                firstRow.SubAgentOutputMapping = saved.output;
+                if (second) {
+                    mockRelatedAgentsList.pop();
+                    mockRelationshipsList.pop();
+                }
+            }
+        }
+
+        function makeParams(): ExecuteAgentParams<unknown> {
+            return {
+                agent: { ID: 'parent-agent-id', Name: 'ParentAgent' },
+                contextUser: { ID: 'user-1' },
+                conversationMessages: [],
+                onProgress: vi.fn(),
+            } as unknown as ExecuteAgentParams<unknown>;
+        }
+
+        function succeeded(payload: Record<string, unknown>): ExecuteAgentResult<Record<string, unknown>> {
+            return {
+                success: true,
+                payload,
+                agentRun: { FinalStep: 'Success', Steps: [] },
+            } as unknown as ExecuteAgentResult<Record<string, unknown>>;
+        }
+
+        it('single dispatch: "replace" removes the item the sub-agent dropped; a string entry still merges by position', async () => {
+            await withMappings(
+                { input: { '*': '*' }, output: { dependencies: { to: 'dependencies', merge: 'replace' }, counts: 'counts' } },
+                null,
+                async () => {
+                    agent.mockExecuteSubAgentResult = () => succeeded({ dependencies: ['a', 'c'], counts: [9] });
+                    const result = await agent.testProcessSubAgentStep(makeParams(), {
+                        step: 'Sub-Agent',
+                        terminate: false,
+                        newPayload: { dependencies: ['a', 'b', 'c'], counts: [1, 2, 3], keep: true },
+                        subAgent: { name: 'RelatedAgent1', message: 'Edit the spec', terminateAfter: false },
+                    });
+                    expect(result.newPayload).toEqual({ dependencies: ['a', 'c'], counts: [9, 2, 3], keep: true });
+                }
+            );
+        });
+
+        it('single dispatch: {"*": "*"} starts the sub-agent with the whole payload and replaces at the root', async () => {
+            await withMappings({ input: { '*': '*' }, output: { '*': { to: '*', merge: 'replace' } } }, null, async () => {
+                const executeSpy = vi.spyOn(agent as unknown as { ExecuteSubAgent: () => unknown }, 'ExecuteSubAgent');
+                agent.mockExecuteSubAgentResult = () => succeeded({ spec: { dependencies: ['x'] } });
+                const parentPayload = { spec: { dependencies: ['x', 'y'], title: 'T' }, stale: 1 };
+                const result = await agent.testProcessSubAgentStep(makeParams(), {
+                    step: 'Sub-Agent',
+                    terminate: false,
+                    newPayload: parentPayload,
+                    subAgent: { name: 'RelatedAgent1', message: 'Edit the spec', terminateAfter: false },
+                });
+                expect(executeSpy.mock.calls[0][4]).toEqual(parentPayload);
+                expect(result.newPayload).toEqual({ spec: { dependencies: ['x'] } });
+            });
+        });
+
+        it('parallel fan-out: each sibling merges back with its own row, replace and update alike', async () => {
+            await withMappings(
+                { input: { '*': '*' }, output: { dependencies: { to: 'dependencies', merge: 'replace' } } },
+                { output: { '*': '*' } },
+                async () => {
+                    const executeSpy = vi.spyOn(agent as unknown as { ExecuteSubAgent: () => unknown }, 'ExecuteSubAgent');
+                    agent.mockExecuteSubAgentResult = (name: string) =>
+                        name === 'RelatedAgent1'
+                            ? succeeded({ dependencies: ['a'] })
+                            : succeeded({ counts: [7], reviewed: true });
+                    const parentPayload = { dependencies: ['a', 'b'], counts: [1, 2] };
+                    const result = await agent.testProcessSubAgentStep(makeParams(), {
+                        step: 'Sub-Agent',
+                        terminate: false,
+                        newPayload: parentPayload,
+                        subAgents: [
+                            { name: 'RelatedAgent1', message: 'Prune dependencies', terminateAfter: false },
+                            { name: 'RelatedAgent2', message: 'Review counts', terminateAfter: false },
+                        ],
+                    });
+                    const firstCall = executeSpy.mock.calls.find((c) => (c[1] as AgentSubAgentRequest).name === 'RelatedAgent1');
+                    expect(firstCall?.[4]).toEqual(parentPayload);
+                    expect(result.newPayload).toEqual({ dependencies: ['a'], counts: [7, 2], reviewed: true });
+                    expect(result.newPayload).not.toHaveProperty('*');
+                }
+            );
         });
     });
 });

@@ -673,6 +673,94 @@
   },
   {
     "_comments": [
+      "Negative catalog: MJ: AI Agent Context Items is runtime run-telemetry — not cloneable."
+    ],
+    "fields": {
+      "Name": "MJ: AI Agent Context Items",
+      "Configuration": {
+        "Clone": {
+          "Enabled": false,
+          "NotCloneable": true,
+          "NotCloneableReason": "Runtime agent run context telemetry"
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: AI Agent Context Items"
+    },
+    "sync": {
+      "lastModified": "2026-11-29T01:56:14.621Z",
+      "checksum": "e31451006b4c204136182c6bf5fb37aca5526e995c615e7ad8ec4aa027f18115"
+    }
+  },
+  {
+    "_comments": [
+      "Negative catalog: MJ: AI Agent Learning Cycle Proposals is learned optimization telemetry — not cloneable."
+    ],
+    "fields": {
+      "Name": "MJ: AI Agent Learning Cycle Proposals",
+      "Configuration": {
+        "Clone": {
+          "Enabled": false,
+          "NotCloneable": true,
+          "NotCloneableReason": "Learned learning-cycle optimization proposal"
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: AI Agent Learning Cycle Proposals"
+    },
+    "sync": {
+      "lastModified": "2026-11-29T01:56:14.634Z",
+      "checksum": "4d1b2d2a8d559264838c2b412f3a60455d1d2484ff63f6da38515109dd266096"
+    }
+  },
+  {
+    "_comments": [
+      "Negative catalog: MJ: AI Agent Learning Cycle Proposal Sources is proposal provenance telemetry — not cloneable."
+    ],
+    "fields": {
+      "Name": "MJ: AI Agent Learning Cycle Proposal Sources",
+      "Configuration": {
+        "Clone": {
+          "Enabled": false,
+          "NotCloneable": true,
+          "NotCloneableReason": "Learning-cycle proposal evidence link"
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: AI Agent Learning Cycle Proposal Sources"
+    },
+    "sync": {
+      "lastModified": "2026-11-29T01:56:14.643Z",
+      "checksum": "7dec24963e1808a4834191a56036b311519ff29abb740920ab2d52b8b70d0d42"
+    }
+  },
+  {
+    "_comments": [
+      "Negative catalog: MJ: AI Agent Note Sources is learned note lineage — not cloneable."
+    ],
+    "fields": {
+      "Name": "MJ: AI Agent Note Sources",
+      "Configuration": {
+        "Clone": {
+          "Enabled": false,
+          "NotCloneable": true,
+          "NotCloneableReason": "Learned note lineage provenance"
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: AI Agent Note Sources"
+    },
+    "sync": {
+      "lastModified": "2026-11-29T01:56:14.653Z",
+      "checksum": "1d07d32387afb4541c9affde74c882b3c4cad9436374e9ecefea54f412aec4de"
+    }
+  },
+  {
+    "_comments": [
       "Negative catalog: MJ: AI Agent Runs is runtime execution history — not cloneable."
     ],
     "fields": {
@@ -2113,7 +2201,8 @@
   },
   {
     "_comments": [
-      "Negative catalog: MJ: Record Changes is immutable audit history — not cloneable."
+      "Negative catalog: MJ: Record Changes is immutable audit history — not cloneable.",
+      "Explicitly opts out of CodeGen user-audit columns (RecordChange already carries UserID)."
     ],
     "fields": {
       "Name": "MJ: Record Changes",
@@ -2123,15 +2212,16 @@
           "NotCloneable": true,
           "NotCloneableReason": "Immutable audit history"
         },
-        "SaveReturnMode": "datestamps_only"
+        "SaveReturnMode": "datestamps_only",
+        "TrackUserAuditColumns": false
       }
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Record Changes"
     },
     "sync": {
-      "lastModified": "2026-10-20T23:17:42.696Z",
-      "checksum": "dea935777abc067d02386232b5e65d3f80f96c5ffbb679853cd21d3a0b6a8f22"
+      "lastModified": "2026-12-10T03:02:58.090Z",
+      "checksum": "e550ef69d86bd2a874f4ea196cdffcc045623f95917476de4514030baf326e0c"
     }
   },
   {
@@ -2414,15 +2504,16 @@
           "NotCloneable": true,
           "NotCloneableReason": "Interactive transcripts",
           "CloneableFromTemplate": true
-        }
+        },
+        "SaveReturnMode": "datestamps_only_on_update"
       }
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Conversations"
     },
     "sync": {
-      "lastModified": "2026-10-12T18:09:08.509Z",
-      "checksum": "47467696d8d5772ffb0f0071e292c04ca62bef8d65db1740d09213febbe35521"
+      "lastModified": "2026-12-10T03:02:58.126Z",
+      "checksum": "25ca17f1f93fd80a1890013c80391593926141ab84de43ac497179d5f948c7cd"
     }
   },
   {
@@ -2438,15 +2529,16 @@
           "NotCloneable": true,
           "NotCloneableReason": "Interactive transcripts",
           "CloneableFromTemplate": true
-        }
+        },
+        "SaveReturnMode": "datestamps_only_on_update"
       }
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Conversation Details"
     },
     "sync": {
-      "lastModified": "2026-10-12T18:09:08.512Z",
-      "checksum": "af351190496c619a56b728df676238b859e81b61ca8ca7e6104f70a7e404089f"
+      "lastModified": "2026-12-10T03:02:58.141Z",
+      "checksum": "e27d50ae7e4f61a7f9b6429d67d5e663e9e55abe11e15bfc760a0a7e853a241e"
     }
   }
 ]

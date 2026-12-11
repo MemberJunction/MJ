@@ -19,7 +19,7 @@ Framework-agnostic MJ UI Primitives Wave S0 + Wave 1 core (`surface`, `row`, `ba
 | `@memberjunction/ui-primitives-core/component-spec` | P12 dedicated host `primitives` prop registry (`UIPrimitiveRegistry` covering `Surface`, `Row`, `Badge`, `Metric`, `Card`, `StatTile`, `Icon` + parts) isolated from user `components` | Optional `react` |
 | `@memberjunction/ui-primitives-core/react-native` | DOM-free React Native `MJSurface`, `MJRow`, `MJBadge`, `MJMetric`, `MJCard`, `MJStatTile`, `MJIcon`, named parts, and `ResolveNative*` token style helpers | Optional `react`, `react-native` |
 | `@memberjunction/ui-primitives-core/catalog` | Deterministic `components.json`, `ai-declarations.d.ts`, `tokens.json`, and `src/core/tokens.ts` generators plus Gates G1, G2, G4, G5, G7 | Node (`ajv`, `css-tree`) |
-| `@memberjunction/ui-primitives-core/tokens.css` | Layer order (`@layer reset, foundation, primitives;`), light/dark semantic tokens (`oklch()`), typography/icon scales, `xs`/`sm`/`md`/`lg` + coarse-pointer `44px` tokens | Plain CSS |
+| `@memberjunction/ui-primitives-core/tokens.css` | Layer order (`@layer reset, foundation, primitives;`), light/dark semantic tokens compiled from Explorer's `_tokens.scss` inside `@layer foundation`, typography/icon scales, `xs`/`sm`/`md`/`lg` + coarse-pointer `44px` tokens | Plain CSS |
 | `@memberjunction/ui-primitives-core/primitives.css` | `@layer primitives` rules for all 7 primitives, `.is-hover`, `.is-selected`, `-webkit-app-region: no-drag`, and nested Tier 3 resets | Plain CSS |
 | `@memberjunction/ui-primitives-core/components.json` | Sorted-key, timestamp-free component & grammar catalog | JSON |
 | `@memberjunction/ui-primitives-core/tokens.json` | Sorted-key, timestamp-free cross-platform light/dark/coarse-pointer & resolved sRGB token export | JSON |
@@ -50,4 +50,34 @@ pnpm --filter @memberjunction/ui-primitives-core run test:coverage
 pnpm --filter @memberjunction/ui-primitives-core run catalog:generate
 pnpm --filter @memberjunction/ui-primitives-core run gates:run
 pnpm --filter @memberjunction/ui-primitives-core run test:e2e
+```
+
+## Adoption Audit & Mobile Preview Verification
+
+### Workspace Primitives Adoption Audit
+
+`scripts/audit-ui-primitives-adoption.mjs` deterministically walks `<root>/packages` (skipping `node_modules`, `dist`, and `.git`) and reports sorted per-package and total counts for:
+
+- Angular / Web primitive tags: `<mj-surface>`, `<mj-card>`, `<mj-stat-tile>`, `<mj-metric>`, `<mj-badge>`, `<mj-row>`, `<mj-icon>`
+- ComponentSpec dedicated registry references: `props.primitives`
+- Direct package imports: `@memberjunction/ui-primitives-core` (all subpaths and CSS imports)
+
+```bash
+# Human-readable summary against the MJ monorepo
+node scripts/audit-ui-primitives-adoption.mjs
+
+# Deterministic JSON breakdown against MJ or a sibling OpenApp repo
+node scripts/audit-ui-primitives-adoption.mjs --json
+node scripts/audit-ui-primitives-adoption.mjs --root=/path/to/bizapps-tasks --json
+
+# Run unit tests for the adoption auditor
+pnpm run test:scripts
+```
+
+### React Native / Expo Preview Verification
+
+For React Native hosts consuming `@memberjunction/ui-primitives-core/react-native`, run the headless-CI-safe preview verifier in [`packages/MobileApp`](../MobileApp/README.md#headless-preview--primitives-verification):
+
+```bash
+node packages/MobileApp/scripts/verify-mobile-preview.mjs --json
 ```

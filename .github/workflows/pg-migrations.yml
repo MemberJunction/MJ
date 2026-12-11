@@ -303,19 +303,56 @@ jobs:
         run: |
           echo "=== Idempotency check: re-applying each V-migration ==="
 
+          # Run the destructive second-pass re-apply against a template clone of mj_pg_ci so
+          # re-running an older view-rebuilding migration without table DDL (e.g. V202611062330)
+          # cannot revert views on the main database used by Step 6b parity and Step 8 sync/tests.
+          # Note: CREATE DATABASE ... TEMPLATE copies schema and data, not ALTER DATABASE ... SET
+          # settings or database-level grants (no PostgreSQL migration relies on either today).
+          IDEMPOTENCY_DB="mj_pg_ci_idempotency"
+          IDEMPOTENCY_TMPDIR=$(mktemp -d)
+          cleanup() {
+            rm -rf "$IDEMPOTENCY_TMPDIR"
+            PGDATABASE=postgres psql -v ON_ERROR_STOP=0 -c "DROP DATABASE IF EXISTS \"$IDEMPOTENCY_DB\" WITH (FORCE);" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          if ! PGDATABASE=postgres psql -v ON_ERROR_STOP=1 \
+            -c "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE datname = 'mj_pg_ci' AND pid <> pg_backend_pid();" \
+            -c "DROP DATABASE IF EXISTS \"$IDEMPOTENCY_DB\" WITH (FORCE);" \
+            -c "CREATE DATABASE \"$IDEMPOTENCY_DB\" TEMPLATE mj_pg_ci;"; then
+            echo "::error::Failed to create idempotency database copy ($IDEMPOTENCY_DB) from TEMPLATE mj_pg_ci."
+            {
+              echo "## PG Migration Idempotency Report"
+              echo ""
+              echo "**FAILED:** Idempotency copy (\`$IDEMPOTENCY_DB\`) could not be created from template DB; second-pass idempotency checks did not run."
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "copy_failed=true" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          export PGDATABASE="$IDEMPOTENCY_DB"
+
           # Source-of-truth for "which migrations did Skyway actually apply" is
           # flyway_schema_history. Pre-baseline files are absent from it, so we
           # iterate just the rows Skyway recorded as success.
-          mapfile -t APPLIED_VERSIONS < <(psql -tA -c "SELECT version FROM __mj.flyway_schema_history WHERE success = TRUE AND type = 'SQL' ORDER BY installed_rank")
+          APPLIED_VERSIONS_RAW=$(psql -v ON_ERROR_STOP=1 -tA -c "SELECT version FROM __mj.flyway_schema_history WHERE success = TRUE AND type = 'SQL' ORDER BY installed_rank")
+          mapfile -t APPLIED_VERSIONS <<< "$APPLIED_VERSIONS_RAW"
+          if [ -z "$APPLIED_VERSIONS_RAW" ] || [ "${#APPLIED_VERSIONS[@]}" -eq 0 ]; then
+            echo "::error::No applied SQL migration versions read from __mj.flyway_schema_history on $IDEMPOTENCY_DB."
+            {
+              echo "## PG Migration Idempotency Report"
+              echo ""
+              echo "**FAILED:** No applied migrations read from \`__mj.flyway_schema_history\` on \`$IDEMPOTENCY_DB\`; idempotency checks did not run."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
 
           # The flyway_schema_history table has no `script` column for the
           # filename, so we resolve filename by matching version prefix.
 
           # Resolve the same Flyway placeholder Skyway resolves at apply time.
           # We use a tmp directory so we don't mutate the working tree.
-          TMPDIR=$(mktemp -d)
           for f in migrations-pg/v*/V*.sql; do
-            sed 's/\${flyway:defaultSchema}/__mj/g' "$f" > "$TMPDIR/$(basename "$f")"
+            sed 's/\${flyway:defaultSchema}/__mj/g' "$f" > "$IDEMPOTENCY_TMPDIR/$(basename "$f")"
           done
 
           TOTAL=0
@@ -325,7 +362,8 @@ jobs:
           NON_IDEMPOTENT_FILES=""
 
           for version in "${APPLIED_VERSIONS[@]}"; do
-            f=$(ls "$TMPDIR"/V"$version"__*.sql 2>/dev/null | head -1)
+            [ -z "$version" ] && continue
+            f=$(ls "$IDEMPOTENCY_TMPDIR"/V"$version"__*.sql 2>/dev/null | head -1)
             [ -z "$f" ] && continue
             FILENAME=$(basename "$f")
 
@@ -352,8 +390,8 @@ jobs:
               NOT_IDEMPOTENT=$((NOT_IDEMPOTENT + 1))
               NON_IDEMPOTENT_FILES="$NON_IDEMPOTENT_FILES\n  $FILENAME"
               echo "::warning::$FILENAME — NOT idempotent (failed on second apply)"
-              # Surface the actual error for triage
-              psql -v ON_ERROR_STOP=1 -f "$f" 2>&1 | tail -3 | sed 's/^/    /'
+              # Surface the actual error for triage without aborting under pipefail
+              psql -v ON_ERROR_STOP=1 -f "$f" 2>&1 | tail -3 | sed 's/^/    /' || true
             fi
           done
 
@@ -430,6 +468,130 @@ jobs:
 
           echo "::notice::Schema verification passed: $TABLES tables, $VIEWS views, $FUNCTIONS functions"
 
+      # ─── Step 6b: Verify PG base-view column parity ─────────────────
+      # PostgreSQL freezes a view's column list at CREATE time, unlike SQL Server's
+      # `SELECT base.*` + `sp_refreshview`. When a migration adds a column to a base
+      # table whose view is app-owned (BaseViewGenerated = 0, e.g. vwEntities /
+      # vwEntityFields) without updating the PG view, or when a view loses virtual /
+      # FK-join columns from __mj."EntityField" (e.g. RootBaseAgentID, StepType_Virtual,
+      # CanonApprovedByUser, OwnerUser, CommunicationPrincipal), the column silently
+      # vanishes from metadata or fails runtime queries with `column "..." does not exist`.
+      # Gate on zero missing base views, base-table columns, EntityField columns
+      # (including virtual fields), and active/deprecated EntityAlternateBaseView columns.
+      # Note: on VirtualEntity = FALSE entities, Step 5's R__RefreshMetadata runs
+      # spDeleteUnneededEntityFields before Step 6b and prunes any EntityField whose column
+      # is absent from BaseView (those omissions are caught on nightly Step 8 mj sync push);
+      # the EntityField branch here catches VirtualEntity = TRUE entities, unprotected fields,
+      # and any post-Step-5 view mutation (such as an un-isolated Step 5b re-run).
+      - name: Verify PG base-view column parity
+        if: steps.verify_committed.outputs.skip_apply != 'true'
+        env:
+          PGHOST: localhost
+          PGPORT: 5432
+          PGUSER: postgres
+          PGPASSWORD: testpass
+          PGDATABASE: mj_pg_ci
+        run: |
+          echo "=== PG Base-View Column Parity Check ==="
+          COUNTS=$(psql -v ON_ERROR_STOP=1 -tA -F '|' <<'SQL'
+            SELECT
+              (SELECT COUNT(*) FROM __mj."Entity" e WHERE e."SchemaName" = '__mj' AND e."Status" <> 'Disabled' AND COALESCE(e."BaseView", '') <> ''),
+              (SELECT COUNT(*) FROM __mj."Entity" e JOIN __mj."EntityField" ef ON ef."EntityID" = e."ID" WHERE e."SchemaName" = '__mj' AND e."Status" <> 'Disabled' AND ef."Status" <> 'Disabled'),
+              (SELECT COUNT(*) FROM __mj."Entity" e JOIN __mj."EntityField" ef ON ef."EntityID" = e."ID" WHERE e."SchemaName" = '__mj' AND e."Status" <> 'Disabled' AND ef."Status" <> 'Disabled' AND ef."IsVirtual" = TRUE),
+              (SELECT COUNT(*) FROM __mj."EntityAlternateBaseView" abv JOIN __mj."Entity" e ON e."ID" = abv."EntityID" WHERE e."SchemaName" = '__mj' AND e."Status" <> 'Disabled' AND abv."Status" <> 'Disabled');
+          SQL
+          )
+          IFS='|' read -r ENTITIES_COUNT FIELDS_COUNT VIRTUAL_FIELDS_COUNT ALT_VIEWS_COUNT <<< "$COUNTS"
+          echo "Comparing $ENTITIES_COUNT __mj entities, $FIELDS_COUNT EntityField rows ($VIRTUAL_FIELDS_COUNT virtual), and $ALT_VIEWS_COUNT alternate base views"
+          if [ "${ENTITIES_COUNT:-0}" -eq 0 ] || [ "${FIELDS_COUNT:-0}" -eq 0 ]; then
+            echo "::error::PG base-view parity check compared zero entities or fields (entities=${ENTITIES_COUNT:-0}, fields=${FIELDS_COUNT:-0})."
+            exit 1
+          fi
+
+          MISSING=$(psql -v ON_ERROR_STOP=1 -tA <<'SQL'
+            SELECT 'MISSING VIEW: ' || e."Name" || ' (expected ' || e."SchemaName" || '.' || e."BaseView" || ')'
+            FROM __mj."Entity" e
+            LEFT JOIN information_schema.views v
+              ON v.table_schema = e."SchemaName" AND v.table_name = e."BaseView"
+            WHERE e."SchemaName" = '__mj'
+              AND e."Status" <> 'Disabled'
+              AND COALESCE(e."BaseView", '') <> ''
+              AND v.table_name IS NULL
+
+            UNION ALL
+
+            SELECT 'BASE TABLE: ' || e."BaseTable" || '.' || tc.column_name || ' (missing from ' || e."BaseView" || ')'
+            FROM __mj."Entity" e
+            JOIN information_schema.columns tc
+              ON tc.table_schema = e."SchemaName" AND tc.table_name = e."BaseTable"
+            JOIN information_schema.views v
+              ON v.table_schema = e."SchemaName" AND v.table_name = e."BaseView"
+            LEFT JOIN information_schema.columns vc
+              ON vc.table_schema = e."SchemaName" AND vc.table_name = e."BaseView" AND vc.column_name = tc.column_name
+            WHERE e."SchemaName" = '__mj'
+              AND e."Status" <> 'Disabled'
+              AND vc.column_name IS NULL
+
+            UNION ALL
+
+            SELECT CASE WHEN ef."IsVirtual" THEN 'VIRTUAL FIELD: ' ELSE 'ENTITY FIELD: ' END
+                   || e."Name" || ' / ' || e."BaseView" || '.' || ef."Name"
+                   || ' (IsVirtual=' || ef."IsVirtual"::text || ', IsComputed=' || ef."IsComputed"::text || ')'
+            FROM __mj."Entity" e
+            JOIN __mj."EntityField" ef
+              ON ef."EntityID" = e."ID"
+            JOIN information_schema.views v
+              ON v.table_schema = e."SchemaName" AND v.table_name = e."BaseView"
+            LEFT JOIN information_schema.columns vc
+              ON vc.table_schema = e."SchemaName" AND vc.table_name = e."BaseView" AND vc.column_name = ef."Name"
+            WHERE e."SchemaName" = '__mj'
+              AND e."Status" <> 'Disabled'
+              AND ef."Status" <> 'Disabled'
+              AND vc.column_name IS NULL
+
+            UNION ALL
+
+            SELECT 'MISSING ALTERNATE VIEW: ' || COALESCE(NULLIF(TRIM(abv."SchemaName"), ''), e."SchemaName") || '.' || abv."ViewName" || ' (for ' || e."Name" || ')'
+            FROM __mj."EntityAlternateBaseView" abv
+            JOIN __mj."Entity" e
+              ON e."ID" = abv."EntityID"
+            LEFT JOIN information_schema.views av
+              ON av.table_schema = COALESCE(NULLIF(TRIM(abv."SchemaName"), ''), e."SchemaName")
+             AND av.table_name = abv."ViewName"
+            WHERE e."SchemaName" = '__mj'
+              AND e."Status" <> 'Disabled'
+              AND abv."Status" <> 'Disabled'
+              AND av.table_name IS NULL
+
+            UNION ALL
+
+            SELECT 'ALTERNATE VIEW: ' || av.table_schema || '.' || abv."ViewName" || '.' || bc.column_name || ' (missing from alternate view of ' || e."BaseView" || ')'
+            FROM __mj."EntityAlternateBaseView" abv
+            JOIN __mj."Entity" e
+              ON e."ID" = abv."EntityID"
+            JOIN information_schema.views av
+              ON av.table_schema = COALESCE(NULLIF(TRIM(abv."SchemaName"), ''), e."SchemaName")
+             AND av.table_name = abv."ViewName"
+            JOIN information_schema.columns bc
+              ON bc.table_schema = e."SchemaName" AND bc.table_name = e."BaseView"
+            LEFT JOIN information_schema.columns ac
+              ON ac.table_schema = av.table_schema AND ac.table_name = abv."ViewName" AND ac.column_name = bc.column_name
+            WHERE e."SchemaName" = '__mj'
+              AND e."Status" <> 'Disabled'
+              AND abv."Status" <> 'Disabled'
+              AND ac.column_name IS NULL
+
+            ORDER BY 1;
+          SQL
+          )
+          if [ -n "$MISSING" ]; then
+            echo "::error::PostgreSQL base-view column parity failed (compared $ENTITIES_COUNT entities, $FIELDS_COUNT fields [$VIRTUAL_FIELDS_COUNT virtual], $ALT_VIEWS_COUNT alternate views):"
+            echo "$MISSING" | sed 's/^/  - /'
+            echo "Update the PG migration to recreate the affected view(s) with CREATE OR REPLACE VIEW including the missing column(s)."
+            exit 1
+          fi
+          echo "::notice::PG base-view column parity passed: compared $ENTITIES_COUNT entities, $FIELDS_COUNT EntityField rows ($VIRTUAL_FIELDS_COUNT virtual), and $ALT_VIEWS_COUNT alternate base views — 0 missing views or columns"
+
       # ─── Step 7: Parity report ──────────────────────────────────────
       - name: Generate parity report
         if: always()
@@ -439,6 +601,8 @@ jobs:
           PGUSER: postgres
           PGPASSWORD: testpass
           PGDATABASE: mj_pg_ci
+          IDEMPOTENCY_OUTCOME: ${{ steps.idempotency.outcome }}
+          IDEMPOTENCY_COPY_FAILED: ${{ steps.idempotency.outputs.copy_failed }}
         run: |
           echo "## PostgreSQL Migration Parity Report" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
@@ -454,8 +618,14 @@ jobs:
           echo "| Views | $VIEWS |" >> $GITHUB_STEP_SUMMARY
           echo "| Functions | $FUNCTIONS |" >> $GITHUB_STEP_SUMMARY
           echo "| Triggers | $TRIGGERS |" >> $GITHUB_STEP_SUMMARY
+          echo "| Idempotency check | ${IDEMPOTENCY_OUTCOME:-unknown} |" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "Generated by \`pg-migrations.yml\` — Phase C of the PG migration architecture." >> $GITHUB_STEP_SUMMARY
+
+          if [ "$IDEMPOTENCY_COPY_FAILED" = "true" ] || { [ "$IDEMPOTENCY_OUTCOME" != "success" ] && [ "$IDEMPOTENCY_OUTCOME" != "skipped" ]; }; then
+            echo "::error::Idempotency step did not complete cleanly (outcome=${IDEMPOTENCY_OUTCOME:-unknown}, copy_failed=${IDEMPOTENCY_COPY_FAILED:-false})."
+            exit 1
+          fi
 
       # ─── Step 8 (NIGHTLY): Functional PG lane — metadata seed + integration subset ──
       # The steps below are REPORT-FIRST (continue-on-error): the PG functional path has

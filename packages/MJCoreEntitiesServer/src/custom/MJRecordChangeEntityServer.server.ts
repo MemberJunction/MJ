@@ -1,15 +1,25 @@
 import {
     BaseEntity,
+    CompositeKey,
+    EntityField,
     EntityFieldInfo,
+    EntityInfo,
     EntityPermissionType,
+    EntitySaveOptions,
     Metadata,
     AuthorizationEvaluator,
+    WellKnownUserSource,
     type AuthorizationInfo,
     type IEntityDataProvider,
     type IMetadataProvider,
 } from '@memberjunction/core';
-import { RegisterClass } from '@memberjunction/global';
+import { ENCRYPTED_SENTINEL, ENCRYPTION_MARKER, RegisterClass } from '@memberjunction/global';
 import { MJRecordChangeEntity } from '@memberjunction/core-entities';
+import {
+    ClearPreservedOriginalRecordChangeFields,
+    EnforceRecordChangeDirectLoadVisibility,
+    GetPreservedOriginalRecordChangeFields,
+} from './RecordChangesReadSecurityHook';
 
 /**
  * Server subclass for `MJ: Record Changes`.
@@ -46,8 +56,311 @@ function authorizationsOf(provider: IEntityDataProvider | null | undefined): Aut
     return md.Authorizations;
 }
 
+const SCRUB_PAYLOAD_FIELDS: ReadonlySet<string> = new Set([
+    'ChangesJSON',
+    'FullRecordJSON',
+    'ChangesDescription',
+]);
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function parsePlainJSONObject(raw: unknown): Record<string, unknown> | null {
+    if (typeof raw !== 'string' || raw.trim().length === 0) {
+        return null;
+    }
+    try {
+        const parsed: unknown = JSON.parse(raw);
+        return isPlainObject(parsed) ? parsed : null;
+    } catch {
+        return null;
+    }
+}
+
+function jsonValuesEqual(a: unknown, b: unknown): boolean {
+    if (Object.is(a, b)) {
+        return true;
+    }
+    if (Array.isArray(a) && Array.isArray(b)) {
+        if (a.length !== b.length) {
+            return false;
+        }
+        for (let i = 0; i < a.length; i++) {
+            if (!jsonValuesEqual(a[i], b[i])) {
+                return false;
+            }
+        }
+        return true;
+    }
+    if (isPlainObject(a) && isPlainObject(b)) {
+        const aKeys = Object.keys(a);
+        const bKeys = Object.keys(b);
+        if (aKeys.length !== bKeys.length) {
+            return false;
+        }
+        for (const k of aKeys) {
+            if (!Object.prototype.hasOwnProperty.call(b, k) || !jsonValuesEqual(a[k], b[k])) {
+                return false;
+            }
+        }
+        return true;
+    }
+    return false;
+}
+
+function isScrubbablePlaintext(value: unknown, preserveCiphertext: boolean): boolean {
+    if (value === null || value === undefined || value === '' || value === ENCRYPTED_SENTINEL) {
+        return false;
+    }
+    if (preserveCiphertext && typeof value === 'string' && value.startsWith(ENCRYPTION_MARKER)) {
+        return false;
+    }
+    return true;
+}
+
+function encryptedFieldNamesForEntity(entity: EntityInfo): Set<string> {
+    const encrypted = new Set<string>();
+    for (const e of [entity, ...(entity.ParentChain ?? [])]) {
+        const fields = e.EncryptedFields ?? e.Fields?.filter((f) => f.Encrypt) ?? [];
+        for (const f of fields) {
+            if (!f.Encrypt) {
+                continue;
+            }
+            encrypted.add(f.Name.trim().toLowerCase());
+            if (f.CodeName) {
+                encrypted.add(f.CodeName.trim().toLowerCase());
+            }
+        }
+    }
+    return encrypted;
+}
+
+function resolveTargetEntity(
+    provider: IEntityDataProvider | null | undefined,
+    entityId: string | null | undefined
+): EntityInfo | undefined {
+    if (!entityId || entityId.trim().length === 0) {
+        return undefined;
+    }
+    const metadataProvider = provider && 'EntityByID' in provider && typeof Reflect.get(provider, 'EntityByID') === 'function'
+        ? (provider as unknown as IMetadataProvider)
+        : undefined;
+    const md = metadataProvider ?? new Metadata();
+    return md.EntityByID(entityId);
+}
+
+function hasSameKeys(a: Record<string, unknown>, b: Record<string, unknown>): boolean {
+    const aKeys = Object.keys(a);
+    const bKeys = Object.keys(b);
+    if (aKeys.length !== bKeys.length) {
+        return false;
+    }
+    for (const k of aKeys) {
+        if (!Object.prototype.hasOwnProperty.call(b, k)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+function isStrictChangesJSONScrub(
+    oldRaw: unknown,
+    newRaw: unknown,
+    encryptedLower: ReadonlySet<string>
+): boolean {
+    const oldObj = parsePlainJSONObject(oldRaw);
+    const newObj = parsePlainJSONObject(newRaw);
+    if (!oldObj || !newObj || !hasSameKeys(oldObj, newObj)) {
+        return false;
+    }
+
+    let scrubbedCount = 0;
+    for (const key of Object.keys(oldObj)) {
+        const oldVal = oldObj[key];
+        const newVal = newObj[key];
+        const matchesKey = encryptedLower.has(key.trim().toLowerCase());
+        const matchesInnerField =
+            isPlainObject(oldVal)
+            && typeof oldVal['field'] === 'string'
+            && encryptedLower.has(oldVal['field'].trim().toLowerCase());
+
+        if (!matchesKey && !matchesInnerField) {
+            if (!jsonValuesEqual(oldVal, newVal)) {
+                return false;
+            }
+            continue;
+        }
+
+        if (isPlainObject(oldVal)) {
+            if (!isPlainObject(newVal) || !hasSameKeys(oldVal, newVal)) {
+                return false;
+            }
+            for (const prop of Object.keys(oldVal)) {
+                if (prop === 'oldValue' || prop === 'newValue') {
+                    if (jsonValuesEqual(oldVal[prop], newVal[prop])) {
+                        continue;
+                    }
+                    if (isScrubbablePlaintext(oldVal[prop], false) && newVal[prop] === ENCRYPTED_SENTINEL) {
+                        scrubbedCount++;
+                        continue;
+                    }
+                    return false;
+                }
+                if (!jsonValuesEqual(oldVal[prop], newVal[prop])) {
+                    return false;
+                }
+            }
+        } else if (jsonValuesEqual(oldVal, newVal)) {
+            continue;
+        } else if (isScrubbablePlaintext(oldVal, false) && newVal === ENCRYPTED_SENTINEL) {
+            scrubbedCount++;
+        } else {
+            return false;
+        }
+    }
+
+    return scrubbedCount > 0;
+}
+
+const SCRUB_DESCRIPTION_VALUE_MAX_LENGTH = 200;
+
+function trimScrubDescriptionValue(value: unknown): string {
+    const str = String(value);
+    return str.length > SCRUB_DESCRIPTION_VALUE_MAX_LENGTH
+        ? `${str.substring(0, SCRUB_DESCRIPTION_VALUE_MAX_LENGTH)}...`
+        : str;
+}
+
+function buildExpectedScrubChangesDescription(changesRaw: unknown): string | null {
+    const parsed = parsePlainJSONObject(changesRaw);
+    if (!parsed) {
+        return null;
+    }
+    const lines: string[] = [];
+    for (const key of Object.keys(parsed)) {
+        const entry = parsed[key];
+        if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+            continue;
+        }
+        const change = entry as { field?: unknown; oldValue?: unknown; newValue?: unknown };
+        const label = typeof change.field === 'string' ? change.field : key;
+        const oldVal = change.oldValue;
+        const newVal = change.newValue;
+        if (oldVal && newVal) {
+            lines.push(`${label} changed from ${trimScrubDescriptionValue(oldVal)} to ${trimScrubDescriptionValue(newVal)}`);
+        } else if (newVal) {
+            lines.push(`${label} set to ${trimScrubDescriptionValue(newVal)}`);
+        } else if (oldVal) {
+            lines.push(`${label} cleared from ${trimScrubDescriptionValue(oldVal)}`);
+        }
+    }
+    return lines.join('\n') || ENCRYPTED_SENTINEL;
+}
+
+function isStrictFullRecordJSONScrub(
+    oldRaw: unknown,
+    newRaw: unknown,
+    encryptedLower: ReadonlySet<string>
+): boolean {
+    const oldObj = parsePlainJSONObject(oldRaw);
+    const newObj = parsePlainJSONObject(newRaw);
+    if (!oldObj || !newObj || !hasSameKeys(oldObj, newObj)) {
+        return false;
+    }
+
+    let scrubbedCount = 0;
+    for (const key of Object.keys(oldObj)) {
+        const oldVal = oldObj[key];
+        const newVal = newObj[key];
+        if (!encryptedLower.has(key.trim().toLowerCase())) {
+            if (!jsonValuesEqual(oldVal, newVal)) {
+                return false;
+            }
+            continue;
+        }
+        if (jsonValuesEqual(oldVal, newVal)) {
+            continue;
+        }
+        if (isScrubbablePlaintext(oldVal, true) && newVal === ENCRYPTED_SENTINEL) {
+            scrubbedCount++;
+            continue;
+        }
+        return false;
+    }
+
+    return scrubbedCount > 0;
+}
+
 @RegisterClass(BaseEntity, 'MJ: Record Changes')
 export class MJRecordChangeEntityServer extends MJRecordChangeEntity {
+    public override async Load(
+        ID: string,
+        EntityRelationshipsToLoad?: string[],
+    ): Promise<boolean> {
+        const key = CompositeKey.FromID(ID); // first-pk-ok: 'MJ: Record Changes' has the single key ID
+        return this.InnerLoad(key, EntityRelationshipsToLoad);
+    }
+
+    /**
+     * Enforces universal target-entity `CanRead`, target-record RLS/hook visibility, blind-review
+     * exclusion, graph redaction, and target-entity field-level security on direct `Load`/`InnerLoad`.
+     */
+    public override async InnerLoad(
+        compositeKey: CompositeKey,
+        EntityRelationshipsToLoad?: string[],
+    ): Promise<boolean> {
+        ClearPreservedOriginalRecordChangeFields(this);
+        const loaded = await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+        if (!loaded) {
+            return false;
+        }
+        const provider =
+            this.ProviderToUse &&
+            'ProviderType' in this.ProviderToUse &&
+            typeof Reflect.get(this.ProviderToUse, 'EntityByName') === 'function'
+                ? (this.ProviderToUse as unknown as IMetadataProvider)
+                : null;
+        return EnforceRecordChangeDirectLoadVisibility(this, this.ContextCurrentUser, provider);
+    }
+
+    /**
+     * Preserves original unredacted payload columns on database saves when this instance was
+     * redacted/projected during `InnerLoad` (e.g., an annotator updating `Comments` under
+     * `DeltaUpdates = false` or `IgnoreDirtyState = true`), and immediately re-applies the
+     * caller's redacted projection afterward so unredacted values never escape in memory or responses.
+     */
+    public override async Save(options?: EntitySaveOptions): Promise<boolean> {
+        const preserved = this.IsSaved ? GetPreservedOriginalRecordChangeFields(this) : undefined;
+        if (!preserved || preserved.size === 0) {
+            return super.Save(options);
+        }
+
+        const redactedSnapshots = new Map<string, unknown>();
+        for (const [fieldName, originalDbValue] of preserved) {
+            const field = this.GetFieldByName(fieldName);
+            if (!field || field.Dirty) {
+                // Leave caller-dirtied fields untouched so CheckPermissions rejects non-Comments edits.
+                continue;
+            }
+            redactedSnapshots.set(fieldName, field.Value);
+            field.Value = originalDbValue;
+            field.ResetOldValue();
+        }
+
+        try {
+            return await super.Save(options);
+        } finally {
+            for (const [fieldName, redactedValue] of redactedSnapshots) {
+                const field = this.GetFieldByName(fieldName);
+                if (field) {
+                    field.Value = redactedValue;
+                    field.ResetOldValue();
+                }
+            }
+        }
+    }
+
     public override CheckPermissions(type: EntityPermissionType, throwError: boolean): boolean {
         if (type === EntityPermissionType.Create && this.isCallerCreatingInternalRow()) {
             const msg = `Record Changes with Source 'Internal' and Type 'Create' are written by the platform and cannot be created through the API.`;
@@ -68,30 +381,73 @@ export class MJRecordChangeEntityServer extends MJRecordChangeEntity {
                 return false;
             }
 
-            // Only Comments can be modified on an existing RecordChange
+            // Only Comments annotation (with authorization) or a strict system-user encrypted-field scrub is permitted
             const dirtyFields = this.Fields.filter((f) => f.Dirty);
             const isCommentsOnly = dirtyFields.length === 1 && dirtyFields[0].Name === 'Comments';
-            if (!isCommentsOnly) {
+            if (isCommentsOnly) {
+                // Must hold "Record Changes: Annotate" authorization (evaluated with ancestors)
+                const authorizations = authorizationsOf(this.ProviderToUse);
+                const auth = authorizations.find((a) => a.Name === 'Record Changes: Annotate');
+                const evaluator = new AuthorizationEvaluator();
+                const allowed = auth ? evaluator.UserCanExecuteWithAncestors(auth, u, authorizations) : false;
+
+                if (!allowed) {
+                    if (throwError) {
+                        this.ThrowPermissionError(u, type, null);
+                    }
+                    return false;
+                }
+            } else if (!WellKnownUserSource.Instance.IsSystemUser(u) || !this.isValidEncryptedFieldScrub(dirtyFields)) {
                 const msg = `Record Changes cannot be modified, except for Comments annotation.`;
                 if (throwError) throw new Error(msg);
-                return false;
-            }
-
-            // Must hold "Record Changes: Annotate" authorization (evaluated with ancestors)
-            const authorizations = authorizationsOf(this.ProviderToUse);
-            const auth = authorizations.find((a) => a.Name === 'Record Changes: Annotate');
-            const evaluator = new AuthorizationEvaluator();
-            const allowed = auth ? evaluator.UserCanExecuteWithAncestors(auth, u, authorizations) : false;
-
-            if (!allowed) {
-                if (throwError) {
-                    this.ThrowPermissionError(u, type, null);
-                }
                 return false;
             }
         }
 
         return super.CheckPermissions(type, throwError);
+    }
+
+    /**
+     * True when the dirty fields strictly scrub pre-existing plaintext values of encrypted fields
+     * on the row's target entity to {@link ENCRYPTED_SENTINEL} across payload columns only.
+     */
+    private isValidEncryptedFieldScrub(dirtyFields: ReadonlyArray<EntityField>): boolean {
+        if (dirtyFields.length === 0 || dirtyFields.some((f) => !SCRUB_PAYLOAD_FIELDS.has(f.Name))) {
+            return false;
+        }
+        const changesField = dirtyFields.find((f) => f.Name === 'ChangesJSON');
+        const fullField = dirtyFields.find((f) => f.Name === 'FullRecordJSON');
+        const descField = dirtyFields.find((f) => f.Name === 'ChangesDescription');
+        if (!changesField && !fullField) {
+            return false;
+        }
+        if (descField && !changesField) {
+            return false;
+        }
+        const targetEntity = resolveTargetEntity(this.ProviderToUse, this.EntityID);
+        if (!targetEntity) {
+            return false;
+        }
+        const encryptedLower = encryptedFieldNamesForEntity(targetEntity);
+        if (encryptedLower.size === 0) {
+            return false;
+        }
+        if (changesField && !isStrictChangesJSONScrub(changesField.OldValue, changesField.Value, encryptedLower)) {
+            return false;
+        }
+        if (fullField && !isStrictFullRecordJSONScrub(fullField.OldValue, fullField.Value, encryptedLower)) {
+            return false;
+        }
+        if (descField) {
+            if (typeof descField.Value !== 'string' || !changesField) {
+                return false;
+            }
+            const expectedDescription = buildExpectedScrubChangesDescription(changesField.Value);
+            if (expectedDescription === null || descField.Value !== expectedDescription) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

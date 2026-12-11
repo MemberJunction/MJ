@@ -1,5 +1,5 @@
 import { PermissionConstrainedError } from '@memberjunction/core';
-import { BaseEngine, BaseEnginePropertyConfig, BaseEntityEvent, IMetadataProvider, LogError, LogStatus, Metadata, RunView, UserInfo } from "@memberjunction/core";
+import { BaseEngine, BaseEnginePropertyConfig, BaseEntity, BaseEntityEvent, CompositeFilterDescriptor, IMetadataProvider, LogError, LogStatus, Metadata, RunView, UserInfo } from "@memberjunction/core";
 import { IsBrowser, UUIDsEqual, NormalizeUUID, MJGlobal, IndexByUUID, UUIDSet } from "@memberjunction/global";
 import { AIModelConfiguration, ApplyPlattCalibration, DecisionCalibrationEntry, ModelUsage, PlattCalibration, ModelUsageUnitKind, ParseModelConfiguration, ParseVendorConfiguration, ResolveEffectiveModelConfiguration } from "@memberjunction/ai";
 import { MJAIActionEntity, MJAIAgentActionEntity, MJAIAgentNoteEntity, MJAIAgentNoteTypeEntity, MJScopedPromptPartEntity, MJScopedPromptConfigEntity,
@@ -78,8 +78,10 @@ import {
     ParseAgentConfiguration,
     ParseAgentHelperPlugins,
     ParseAgentInstantiationConfig,
+    ResolveAgentUserPolicySettingsSchemaFromChain,
     type AgentConfigJsonObject,
     type AgentHelperPluginEntry,
+    type AgentUserPolicySettingsSchema,
     type IAgentConfiguration,
     type DecisionAnsweringModel,
     type DecisionCalibrationKey
@@ -325,12 +327,12 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
     private _agentActions: MJAIAgentActionEntity[] = [];
     private _agentPrompts: MJAIAgentPromptEntity[] = [];
     private _agentNoteTypes: MJAIAgentNoteTypeEntity[] = [];
-    private _agentNotes: MJAIAgentNoteEntity[] = [];
+    protected _agentNotes: MJAIAgentNoteEntity[] = [];
     private _scopedPromptParts: MJScopedPromptPartEntity[] = [];
     private _scopedPromptConfigs: MJScopedPromptConfigEntity[] = [];
     private _agentExamples: MJAIAgentExampleEntity[] = [];
     private _agentDataSources: MJAIAgentDataSourceEntity[] = [];
-    private _agents: MJAIAgentEntityExtended[] = [];
+    protected _agents: MJAIAgentEntityExtended[] = [];
     private _agentRelationships: MJAIAgentRelationshipEntity[] = [];
     private _agentTypes: MJAIAgentTypeEntity[] = [];
     private _agentStepTypes: MJAIAgentStepTypeEntity[] = [];
@@ -502,6 +504,7 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
                 PropertyName: '_agentNotes',
                 EntityName: 'MJ: AI Agent Notes',
                 CacheLocal: true,
+                Filter: AIEngineBase.INJECTABLE_NOTE_FILTER,
                 // Binary vector column: loaded server-side (the AIEngine reads it), skipped over the wire.
                 IncludeBinaryFields: 'DatabaseProviderOnly',
             },
@@ -772,15 +775,86 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
      *
      * If AdditionalLoading starts deriving anything from one of these, remove it from this set.
      */
+    private static readonly INJECTABLE_NOTE_STATUSES: ReadonlyArray<MJAIAgentNoteEntity['Status']> = [
+        'Active',
+        'Provisional',
+    ];
+
+    /**
+     * Structured status filter limiting `_agentNotes` to injectable statuses (`Active` and `Provisional`)
+     * so `BaseEngine` can both filter startup `RunView` loads and evaluate in-place immediate mutations.
+     */
+    protected static readonly INJECTABLE_NOTE_FILTER: CompositeFilterDescriptor = {
+        logic: 'or',
+        filters: AIEngineBase.INJECTABLE_NOTE_STATUSES.map(status => ({
+            field: 'Status',
+            operator: 'eq',
+            value: status
+        }))
+    };
+
+    /**
+     * Config property names whose mutations can be applied immediately in memory without waiting for
+     * a full-table reload. `_agentNotes` is maintained alongside per-agent `agent.Notes` slices via
+     * `syncAgentNotesCollections()` inside `NotifyDataChange()`.
+     */
     private static readonly IMMEDIATE_MUTATION_PROPERTIES: ReadonlySet<string> = new Set([
         '_vectorIndexes',
         '_agentPersonas',
         '_agentPermissions',
+        '_agentNotes',
     ]);
 
     protected override canUseImmediateMutation(config: BaseEnginePropertyConfig, skipAdditionalLoadingCheck: boolean = false): boolean {
         const independent = AIEngineBase.IMMEDIATE_MUTATION_PROPERTIES.has(config.PropertyName);
         return super.canUseImmediateMutation(config, skipAdditionalLoadingCheck || independent);
+    }
+
+    protected override NotifyDataChange(
+        config: BaseEnginePropertyConfig,
+        data: Parameters<BaseEngine<AIEngineBase>['NotifyDataChange']>[1],
+        changeType: 'refresh' | 'add' | 'update' | 'delete' = 'refresh',
+        affectedEntity?: BaseEntity
+    ): void {
+        if (config.PropertyName === '_agentNotes' && changeType !== 'refresh') {
+            this.syncAgentNotesCollections();
+        }
+        super.NotifyDataChange(config, data, changeType, affectedEntity);
+    }
+
+    /**
+     * Maximum element count passed to `Array.prototype.splice(...items)` in a single spread call.
+     * V8 enforces an argument-stack cap (~65k–125k args depending on frame size); capping spread
+     * splices at 30,000 avoids `RangeError: Maximum call stack size exceeded` on large collections
+     * while keeping normal in-place swaps atomic.
+     */
+    private static readonly MAX_SPREAD_SPLICE_LENGTH = 30_000;
+
+    /**
+     * Re-synchronizes each cached agent's `.Notes` array from `this._agentNotes` in memory after an
+     * immediate or remote `_agentNotes` mutation without triggering a full-table reload.
+     */
+    private syncAgentNotesCollections(): void {
+        const notesByAgent = new Map<string, MJAIAgentNoteEntity[]>();
+        for (const note of this._agentNotes) {
+            const key = note.AgentID ? NormalizeUUID(note.AgentID) : '';
+            const bucket = notesByAgent.get(key);
+            if (bucket) {
+                bucket.push(note);
+            } else {
+                notesByAgent.set(key, [note]);
+            }
+        }
+        for (const agent of this._agents) {
+            if (!agent.Notes) continue;
+            const nextNotes = notesByAgent.get(NormalizeUUID(agent.ID)) ?? [];
+            if (nextNotes.length <= AIEngineBase.MAX_SPREAD_SPLICE_LENGTH) {
+                agent.Notes.splice(0, agent.Notes.length, ...nextNotes);
+            } else {
+                agent.Notes.length = 0;
+                for (const item of nextNotes) agent.Notes.push(item);
+            }
+        }
     }
 
     /**
@@ -1046,7 +1120,7 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
         // them atomically with respect to any reader; the fallback path is for buckets large
         // enough to exceed the argument limit on a spread call.
         const replaceContents = <TChild>(target: TChild[], next: TChild[]): void => {
-            if (next.length <= 30000) {
+            if (next.length <= AIEngineBase.MAX_SPREAD_SPLICE_LENGTH) {
                 target.splice(0, target.length, ...next);
                 return;
             }
@@ -1087,12 +1161,15 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
         }
     }
 
-    private isActiveDerivedPrimaryAgent(agent: Partial<Pick<MJAIAgentEntityExtended, 'Status' | 'BaseAgentID' | 'OwnerUserID' | 'IsPrimaryInstance'>> | null | undefined): boolean {
+    private isActiveDerivedPrimaryAgent(
+        agent: Partial<Pick<MJAIAgentEntityExtended, 'Status' | 'BaseAgentID' | 'OwnerUserID' | 'IsPrimaryInstance' | 'InstantiationMode'>> | null | undefined
+    ): boolean {
         return Boolean(
             agent &&
             agent.Status === 'Active' &&
             agent.BaseAgentID != null &&
             agent.BaseAgentID.length > 0 &&
+            (agent.InstantiationMode ?? 'None') === 'None' &&
             agent.OwnerUserID != null &&
             agent.OwnerUserID.length > 0 &&
             agent.IsPrimaryInstance === true
@@ -1158,7 +1235,7 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
         }
         try {
             const parsed = JSON.parse(remote.recordData) as Partial<
-                Pick<MJAIAgentEntityExtended, 'ID' | 'Status' | 'BaseAgentID' | 'OwnerUserID' | 'IsPrimaryInstance'>
+                Pick<MJAIAgentEntityExtended, 'ID' | 'Status' | 'BaseAgentID' | 'OwnerUserID' | 'IsPrimaryInstance' | 'InstantiationMode'>
             > | null;
             if (!parsed || !parsed.ID || !this.isActiveDerivedPrimaryAgent(parsed)) {
                 return;
@@ -1844,6 +1921,61 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
     }
 
     /**
+     * Resolves the effective `UserPolicySettingsSchema` declared in `AIAgent.Configuration`
+     * for `agentId`, walking up its `BaseAgentID` prototype inheritance chain (`root -> leaf`)
+     * so derived/instance agents inherit their base agent's schema unless overridden.
+     *
+     * If no node on the `BaseAgentID` chain declares a schema and the root has a `ParentID`,
+     * walks up `ParentID` (cycle-safe, bounded by `MAX_AGENT_INHERITANCE_DEPTH`) as a fallback.
+     */
+    public GetEffectiveAgentUserPolicySettingsSchema(
+        agentId: string | null | undefined
+    ): AgentUserPolicySettingsSchema | null {
+        if (!agentId) {
+            return null;
+        }
+        const chain = this.GetAgentInheritanceChain(agentId);
+        if (chain.length === 0) {
+            return null;
+        }
+        const fromBaseChain = ResolveAgentUserPolicySettingsSchemaFromChain(chain);
+        if (fromBaseChain) {
+            return fromBaseChain;
+        }
+        const parentChain = this.resolveParentIdFallbackChain(chain[0]);
+        if (parentChain.length === 0) {
+            return null;
+        }
+        return ResolveAgentUserPolicySettingsSchemaFromChain(parentChain);
+    }
+
+    private resolveParentIdFallbackChain(rootAgent: MJAIAgentEntityExtended): MJAIAgentEntityExtended[] {
+        if (!rootAgent.ParentID) {
+            return [];
+        }
+        this.ensureAgentsIndex();
+        const chainFromChild: MJAIAgentEntityExtended[] = [];
+        const visited = new UUIDSet([rootAgent.ID]);
+        let currentParentId: string | null = rootAgent.ParentID;
+        let hops = 0;
+
+        while (currentParentId && hops < MAX_AGENT_INHERITANCE_DEPTH) {
+            if (visited.Has(currentParentId)) {
+                break;
+            }
+            visited.Add(currentParentId);
+            const parentAgent = this._agentsByID!.get(NormalizeUUID(currentParentId));
+            if (!parentAgent) {
+                break;
+            }
+            chainFromChild.push(parentAgent);
+            currentParentId = parentAgent.ParentID;
+            hops++;
+        }
+        return chainFromChild.reverse();
+    }
+
+    /**
      * Builds the root-to-leaf inheritance chain for an already-provided `MJAIAgentEntityExtended`
      * instance, keeping `agent` itself as the leaf so caller-supplied in-memory field overrides
      * (such as tests cloning a cached agent with different `AcceptsSkills` / `SkillActivationMode`)
@@ -2053,18 +2185,27 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
                 Narrow: (acc, next) => narrowSkillMode(acc, next),
             }) ?? 'RequestedOnly';
 
-        // ModelSelectionMode: if leaf owns active prompts use leaf's mode; otherwise inherit from
-        // the nearest prompt-owning ancestor (or root), falling back to category/type default.
+        // ModelSelectionMode: if leaf owns active prompts AND explicitly configured its mode (or is not a
+        // non-instantiable derived instance carrying the untouched SQL default 'Agent Type'), use leaf's mode;
+        // otherwise inherit from the nearest prompt-owning ancestor (or root), falling back to category/type default.
         const activePromptAgentIds = new UUIDSet(
             this._agentPrompts.filter(ap => ap.Status === 'Active').map(ap => ap.AgentID)
         );
         const leafHasOwnPrompts = leaf ? activePromptAgentIds.Has(leaf.ID) : false;
-        const leafModelMode = (nodes.length > 0 ? nodeConfigs[nodes.length - 1]?.execution?.modelSelectionMode : null) ?? leaf?.ModelSelectionMode;
+        const leafExplicitModelMode = nodes.length > 0 ? nodeConfigs[nodes.length - 1]?.execution?.modelSelectionMode : null;
+        const leafIsNonInstantiableDerived =
+            Boolean(leaf?.BaseAgentID) && (leaf?.InstantiationMode ?? 'None') === 'None';
+        const leafHasUntouchedDefaultModelMode =
+            leafExplicitModelMode == null && leafIsNonInstantiableDerived && leaf?.ModelSelectionMode === 'Agent Type';
+        const leafModelMode = leafExplicitModelMode ?? leaf?.ModelSelectionMode;
         let effectiveModelSelectionMode: MJAIAgentEntity['ModelSelectionMode'] =
             leafModelMode ?? defaultsLayer.execution?.modelSelectionMode ?? 'Agent Type';
-        if (!leafHasOwnPrompts && nodes.length > 1) {
+        if ((!leafHasOwnPrompts || leafHasUntouchedDefaultModelMode) && nodes.length > 1) {
             for (let i = nodes.length - 1; i >= 0; i--) {
                 const candidate = nodes[i];
+                if (i === nodes.length - 1 && leafHasUntouchedDefaultModelMode) {
+                    continue;
+                }
                 if (activePromptAgentIds.Has(candidate.ID)) {
                     effectiveModelSelectionMode =
                         nodeConfigs[i]?.execution?.modelSelectionMode ??
@@ -3602,8 +3743,26 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
     }
 
     /**
+     * Synchronous check for whether `user` has `CanInstantiate` (and effective `CanRun` across
+     * ancestors) permission to derive a child instance from `agent`.
+     */
+    public CanUserInstantiateAgentSync(agent: MJAIAgentEntityExtended, user: UserInfo | undefined): boolean {
+        if (!agent || !user) {
+            return false;
+        }
+        const perms = AIAgentPermissionHelper.ComputeEffectivePermissionsSync(
+            agent,
+            this._agents,
+            this._agentPermissions,
+            user
+        );
+        return perms.canRun && perms.canInstantiate;
+    }
+
+    /**
      * Returns active agents that can be instantiated as templates (`InstantiationMode` is
-     * `'Required'` or `'Optional'`) and that `user` is permitted to run.
+     * `'Required'` or `'Optional'`) and that `user` is permitted to instantiate (`CanInstantiate`
+     * + effective `CanRun` across ancestors).
      */
     public GetInstantiableAgents(user: UserInfo | undefined): MJAIAgentEntityExtended[] {
         if (!user) {
@@ -3614,28 +3773,35 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
             .filter(a =>
                 a.Status === 'Active' &&
                 (a.InstantiationMode === 'Required' || a.InstantiationMode === 'Optional') &&
-                this.canUserRunAgentSync(a, this._agentPermissions, user, userRoleIds)
+                this.canUserInstantiateAgentSync(a, this._agentPermissions, user, userRoleIds)
             )
             .sort((a, b) => (a.Name ?? '').localeCompare(b.Name ?? ''));
     }
 
     /**
      * Returns active derived agents (`BaseAgentID != null`) owned by or shared with `user`.
-     * Optionally filters to instances descending from `rootOrBaseAgentId` (matching either
-     * direct `BaseAgentID` or top-level `GetRootAgent(a.ID)`).
+     * By default excludes instantiable templates (`(InstantiationMode ?? 'None') !== 'None'`)
+     * unless `options.includeTemplates` is explicitly `true`.
+     * Optionally filters to instances descending from `rootOrBaseAgentId` at any depth along
+     * `GetAgentInheritanceChain(a.ID)`.
      *
      * Ordered: owned instances first, `IsPrimaryInstance` first, then alphabetically by `Name`.
      */
     public GetUserDerivedAgents(
         user: UserInfo | undefined,
-        rootOrBaseAgentId?: string
+        rootOrBaseAgentId?: string,
+        options?: { includeTemplates?: boolean }
     ): MJAIAgentEntityExtended[] {
         if (!user) {
             return [];
         }
+        const includeTemplates = options?.includeTemplates === true;
         const userRoleIds = new UUIDSet(user.UserRoles?.map(ur => ur.RoleID) ?? []);
         const filtered = this._agents.filter(a => {
             if (a.Status !== 'Active' || !a.BaseAgentID) {
+                return false;
+            }
+            if (!includeTemplates && (a.InstantiationMode ?? 'None') !== 'None') {
                 return false;
             }
             const perms = AIAgentPermissionHelper.ComputeEffectivePermissionsSync(
@@ -3649,10 +3815,10 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
                 return false;
             }
             if (rootOrBaseAgentId) {
-                const root = this.GetRootAgent(a.ID);
-                const matchesDirect = UUIDsEqual(a.BaseAgentID, rootOrBaseAgentId);
-                const matchesRoot = root ? UUIDsEqual(root.ID, rootOrBaseAgentId) : false;
-                if (!matchesDirect && !matchesRoot) {
+                const matchesAncestor =
+                    UUIDsEqual(a.BaseAgentID, rootOrBaseAgentId) ||
+                    this.hasAncestorInChain(a.ID, rootOrBaseAgentId);
+                if (!matchesAncestor) {
                     return false;
                 }
             }
@@ -3753,15 +3919,19 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
     }
 
     /**
-     * Deterministically resolves a user's primary active derived instance descending from
-     * `rootAgentIdOrName` (for example, resolving *"Alice's Chief of Staff"* to Alice's
-     * `IsPrimaryInstance = true` *Pepper* agent for inbound email wakes, inter-agent requests,
-     * and Agent Channels).
+     * Deterministically resolves a user's primary active personal derived instance
+     * (`(InstantiationMode ?? 'None') === 'None'`) descending from `rootAgentIdOrName`
+     * at any depth along `BaseAgentID` (for example, resolving *"Alice's Chief of Staff"*
+     * or an intermediate L2 org template to Alice's `IsPrimaryInstance = true` *Pepper*
+     * agent for inbound email wakes, inter-agent requests, and Agent Channels).
      *
-     * Preference order among `userId`'s active owned instances under the root:
+     * Templates (`InstantiationMode !== 'None'`) are strictly excluded so a template author's
+     * owned L2 template is never returned as their personal primary instance.
+     *
+     * Preference order among `userId`'s active owned personal instances under the target:
      * 1. Instance with `IsPrimaryInstance === true`
-     * 2. Earliest-created active instance (fallback when no primary flag is set)
-     * 3. `undefined` when the user has not instantiated an instance under that root yet.
+     * 2. Alphabetically first active instance (fallback when no primary flag is set)
+     * 3. `undefined` when the user has not instantiated a personal instance under that target yet.
      */
     public ResolvePrimaryUserAgentInstance(
         rootAgentIdOrName: string,
@@ -3777,14 +3947,18 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
         const targetRootId = rootAgent?.ID ?? rootAgentIdOrName;
 
         const candidates = this._agents.filter(a => {
-            if (a.Status !== 'Active' || !a.BaseAgentID || !UUIDsEqual(a.OwnerUserID, userId)) {
+            if (
+                a.Status !== 'Active' ||
+                !a.BaseAgentID ||
+                (a.InstantiationMode ?? 'None') !== 'None' ||
+                !UUIDsEqual(a.OwnerUserID, userId)
+            ) {
                 return false;
             }
-            const chainRoot = this.GetRootAgent(a.ID);
-            return (
-                UUIDsEqual(a.BaseAgentID, targetRootId) ||
-                (chainRoot != null && UUIDsEqual(chainRoot.ID, targetRootId))
-            );
+            if (UUIDsEqual(a.BaseAgentID, targetRootId)) {
+                return true;
+            }
+            return this.hasAncestorInChain(a.ID, targetRootId);
         });
 
         if (candidates.length === 0) {
@@ -3795,6 +3969,86 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
             return explicitPrimary;
         }
         return candidates.sort((a, b) => (a.Name ?? '').localeCompare(b.Name ?? ''))[0];
+    }
+
+    /**
+     * Resolves the most specific active, runnable descendant template (`InstantiationMode` is
+     * `'Required'` or `'Optional'`) under `targetAgentIdOrName` when a user has no personal
+     * derived instance yet (e.g., resolving an organization's L2 template when targeting an L1
+     * core root so callers never bypass L2 to execute raw L1).
+     *
+     * Returns `undefined` if `targetAgentIdOrName` cannot be resolved, is already a concrete
+     * personal derived instance, or has no active runnable descendant templates.
+     */
+    public ResolveNearestTemplateFallback(
+        targetAgentIdOrName: string,
+        user: UserInfo | undefined
+    ): MJAIAgentEntityExtended | undefined {
+        // Fail closed when user context is unavailable so private/unpermitted templates are never surfaced.
+        if (!targetAgentIdOrName || !user) {
+            return undefined;
+        }
+        this.ensureAgentsIndex();
+        const targetAgent =
+            this._agentsByID!.get(NormalizeUUID(targetAgentIdOrName)) ??
+            this._agentsByName!.get(targetAgentIdOrName.trim().toLowerCase());
+        if (!targetAgent || targetAgent.Status !== 'Active') {
+            return undefined;
+        }
+        if (targetAgent.BaseAgentID && (targetAgent.InstantiationMode ?? 'None') === 'None') {
+            return undefined;
+        }
+
+        const userRoleIds = new UUIDSet(user.UserRoles?.map(ur => ur.RoleID) ?? []);
+        const candidates: Array<{ agent: MJAIAgentEntityExtended; depth: number }> = [];
+
+        for (const a of this._agents) {
+            if (
+                a.Status !== 'Active' ||
+                !a.BaseAgentID ||
+                UUIDsEqual(a.ID, targetAgent.ID) ||
+                (a.InstantiationMode !== 'Required' && a.InstantiationMode !== 'Optional')
+            ) {
+                continue;
+            }
+            const chain = this.GetAgentInheritanceChain(a.ID);
+            if (!this.hasAncestorInChain(a.ID, targetAgent.ID)) {
+                continue;
+            }
+            if (!this.canUserRunAgentSync(a, this._agentPermissions, user, userRoleIds)) {
+                continue;
+            }
+            candidates.push({ agent: a, depth: chain.length });
+        }
+
+        if (candidates.length === 0) {
+            return undefined;
+        }
+        candidates.sort((a, b) => {
+            if (a.depth !== b.depth) {
+                return b.depth - a.depth;
+            }
+            const aReq = a.agent.InstantiationMode === 'Required' ? 1 : 0;
+            const bReq = b.agent.InstantiationMode === 'Required' ? 1 : 0;
+            if (aReq !== bReq) {
+                return bReq - aReq;
+            }
+            return (a.agent.Name ?? '').localeCompare(b.agent.Name ?? '');
+        });
+        return candidates[0].agent;
+    }
+
+    /**
+     * Returns true when `targetAncestorId` appears strictly above `agentId` in its `BaseAgentID`
+     * inheritance chain (excluding `agentId` itself).
+     */
+    private hasAncestorInChain(agentId: string, targetAncestorId: string): boolean {
+        const chain = this.GetAgentInheritanceChain(agentId);
+        if (chain.length < 2) {
+            return false;
+        }
+        const ancestorIds = new UUIDSet(chain.slice(0, -1).map(node => node.ID));
+        return ancestorIds.Has(targetAncestorId);
     }
 
     /**
@@ -3815,6 +4069,22 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
             user,
             userRoleIds
         ).canRun;
+    }
+
+    private canUserInstantiateAgentSync(
+        agent: MJAIAgentEntityExtended,
+        allPermissions: MJAIAgentPermissionEntity[],
+        user: UserInfo,
+        userRoleIds: UUIDSet
+    ): boolean {
+        const perms = AIAgentPermissionHelper.ComputeEffectivePermissionsSync(
+            agent,
+            this._agents,
+            allPermissions,
+            user,
+            userRoleIds
+        );
+        return perms.canRun && perms.canInstantiate;
     }
 
     private summarizeAgentDescription(rawDescription: string | null | undefined): string {
@@ -4860,18 +5130,19 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
      * // Fall back to null-config models if no match in chain
      */
     public GetConfigurationChain(configurationId: string): MJAIConfigurationEntity[] {
+        const cacheKey = NormalizeUUID(configurationId);
         // Check cache first
-        if (this._configurationChainCache.has(configurationId)) {
-            return this._configurationChainCache.get(configurationId)!;
+        if (this._configurationChainCache.has(cacheKey)) {
+            return this._configurationChainCache.get(cacheKey)!;
         }
 
         const chain: MJAIConfigurationEntity[] = [];
-        const visitedIds = new Set<string>();
+        const visitedIds = new UUIDSet();
         let currentId: string | null = configurationId;
 
         while (currentId) {
             // Cycle detection
-            if (visitedIds.has(currentId)) {
+            if (visitedIds.Has(currentId)) {
                 const chainNames = chain.map(c => c.Name).join(' -> ');
                 throw new Error(
                     `Circular reference detected in AI Configuration hierarchy. ` +
@@ -4883,13 +5154,13 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
             const config = this._configurations.find(c => UUIDsEqual(c.ID, currentId));
             if (!config) break;
 
-            visitedIds.add(currentId);
+            visitedIds.Add(currentId);
             chain.push(config);
             currentId = config.ParentID; // Will be null for root configs
         }
 
         // Cache the result
-        this._configurationChainCache.set(configurationId, chain);
+        this._configurationChainCache.set(cacheKey, chain);
 
         return chain;
     }
@@ -6055,6 +6326,16 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
     }
 
     /**
+     * Checks if a user has permission to instantiate derived agents from an agent.
+     * @param agentId - The ID of the agent to check
+     * @param user - The user to check permissions for
+     * @returns True if the user can instantiate from the agent
+     */
+    public async CanUserInstantiateAgent(agentId: string, user: UserInfo): Promise<boolean> {
+        return await AIAgentPermissionHelper.HasPermission(agentId, user, 'instantiate');
+    }
+
+    /**
      * Checks if a user has permission to edit an agent.
      * @param agentId - The ID of the agent to check
      * @param user - The user to check permissions for
@@ -6087,10 +6368,10 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
     /**
      * Gets all agents a user has access to with a specific permission level.
      * @param user - The user to check permissions for
-     * @param permission - The minimum permission level required ('view', 'run', 'edit', or 'delete')
+     * @param permission - The minimum permission level required ('view', 'run', 'edit', 'delete', or 'instantiate')
      * @returns Array of agents the user can access
      */
-    public async GetAccessibleAgents(user: UserInfo, permission: 'view' | 'run' | 'edit' | 'delete'): Promise<MJAIAgentEntityExtended[]> {
+    public async GetAccessibleAgents(user: UserInfo, permission: 'view' | 'run' | 'edit' | 'delete' | 'instantiate'): Promise<MJAIAgentEntityExtended[]> {
         return await AIAgentPermissionHelper.GetAccessibleAgents(user, permission) as MJAIAgentEntityExtended[];
     }
 

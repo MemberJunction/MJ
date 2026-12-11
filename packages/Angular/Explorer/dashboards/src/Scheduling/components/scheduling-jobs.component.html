@@ -66,8 +66,12 @@
   @if (!IsLoading && FilteredJobs.length > 0) {
     <div class="jobs-grid">
       @for (job of FilteredJobs; track job.jobId) {
-        <div
+        <mj-card
           class="job-card"
+          Level="elevated"
+          Elevation="sm"
+          Padding="md"
+          Gap="sm"
           (click)="OpenEditSlideout(job)">
           <!-- Card Header -->
           <div class="job-card-header">
@@ -75,7 +79,13 @@
               <i [class]="GetTypeIcon(job.jobType)" class="type-icon"></i>
               <span class="job-name">{{job.jobName}}</span>
             </div>
-            <span class="status-chip" [ngClass]="GetStatusClass(job.status)">{{job.status}}</span>
+            <mj-badge
+              class="status-chip"
+              [ngClass]="GetStatusClass(job.status)"
+              [Tone]="job.status === 'Active' ? 'success' : job.status === 'Paused' ? 'warning' : 'neutral'"
+              Variant="subtle"
+              Size="xs"
+              Pill>{{job.status}}</mj-badge>
           </div>
           <!-- Card Body -->
           <div class="job-card-body">
@@ -155,7 +165,7 @@
               Delete
             </button>
           </div>
-        </div>
+        </mj-card>
       }
     </div>
   }

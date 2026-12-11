@@ -190,8 +190,8 @@
       "ID": "FF7D441F-36E1-458A-B548-0FC2208923BE"
     },
     "sync": {
-      "lastModified": "2026-11-24T20:27:32.936Z",
-      "checksum": "b3469ba60e6dc9480c44b6f63c0ce5d8ef1ac8496e6cd809f232371a2b9f00db"
+      "lastModified": "2026-12-10T03:04:30.886Z",
+      "checksum": "4c77376412c17f74a0d77b46eaed049394df36d971b6ad7de8901605c4a6c847"
     }
   },
   {
@@ -1330,14 +1330,14 @@
             "PromptID": "@parent:ID",
             "ModelID": "@lookup:MJ: AI Models.Name=Mercury 3",
             "VendorID": "@lookup:MJ: AI Vendors.Name=Inception Labs",
-            "Priority": 110
+            "Priority": 15
           },
           "primaryKey": {
             "ID": "4650C83E-6D25-4591-A8C1-6640F2E3318E"
           },
           "sync": {
-            "lastModified": "2026-10-20T23:19:21.711Z",
-            "checksum": "c41917743a76f5f7857cfe8e610978b8aa2e44faad23c8c4a8a9a04227e70587"
+            "lastModified": "2026-12-02T00:02:58.117Z",
+            "checksum": "b9a60d1d17ecba5fc06225b62e127027d30e8dde32ba6fbb9bffc522b027165a"
           }
         },
         {

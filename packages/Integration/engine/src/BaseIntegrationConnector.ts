@@ -7,6 +7,7 @@ import type {
 } from './ActionMetadataGenerator.js';
 import type {
     ExternalRecord,
+    WatermarkType,
     DefaultFieldMapping,
     SourceSchemaInfo,
     SourceObjectInfo,
@@ -26,7 +27,7 @@ import type {
     OnProgressCallback,
 } from './types.js';
 import { ClassifyError } from './types.js';
-import { ExtractRetryAfterFromError } from './RetryAfter.js';
+import { ExtractRetryAfterFromError } from '@memberjunction/network-utils';
 import {
     DiscoverFromStream,
     PickKeyFromStats,
@@ -198,6 +199,15 @@ export interface FetchContext {
     IsDiscoverySample?: boolean;
     SampleTargetRecords?: number;
     DeadlineMs?: number;
+    /**
+     * True when the engine needs this fetch to return the object's complete source set: a full sync,
+     * a partition-reconcile map (whose orphan sweep runs on every run), or a run with no usable saved
+     * watermark (the map's first sync, or a watermark reset as invalid).
+     * Connectors that apply incremental scoping filters (such as hot/cold parent filtering) must skip
+     * them when this is set, so the orphan sweep never deletes or archives records it simply did not
+     * fetch, and a first sync imports every record once.
+     */
+    RequiresCompleteSourceSet?: boolean;
 }
 
 /**
@@ -229,6 +239,12 @@ export interface FetchBatchResult {
     Warnings?: FetchWarning[];
     /** Updated watermark value after this batch */
     NewWatermarkValue?: string;
+    /**
+     * Watermark type to persist alongside {@link NewWatermarkValue} (defaults to `'Timestamp'` when omitted).
+     * Set to `'ChangeToken'` for opaque tokens such as HTTP ETags so the engine validates and preserves
+     * them without treating them as ISO timestamps.
+     */
+    NewWatermarkType?: WatermarkType;
     /** Next page number to pass back via FetchContext.CurrentPage on the next call (page-based pagination) */
     NextPage?: number;
     /** Next offset to pass back via FetchContext.CurrentOffset on the next call (offset-based pagination) */

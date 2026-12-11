@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { DEFAULT_BROADCAST_EXCLUDED_ENTITIES } from './broadcast/broadcastExclusionRegistry.js';
+export { DEFAULT_BROADCAST_EXCLUDED_ENTITIES } from './broadcast/broadcastExclusionRegistry.js';
 import { DEFAULT_WORK_QUEUE_CONFIG, WorkQueueSchema } from './services/workQueueConfig.js';
 import { cosmiconfigSync } from 'cosmiconfig';
 import { LimitsConfigResolver, LogError, LogStatus, LogStatusEx } from '@memberjunction/core';
@@ -22,6 +24,8 @@ import {
   AgentSessionsSchema,
   ConversationDetailReconcilerDefaultsFromEnv,
   ConversationDetailReconcilerSchema,
+  TaskGraphDispatcherDefaultsFromEnv,
+  TaskGraphDispatcherSchema,
 } from './backgroundSweepConfigUnits.js';
 
 const explorer = cosmiconfigSync('mj', { searchStrategy: 'global' });
@@ -225,6 +229,12 @@ const authProviderSchema = z.object({
   clientSecret: z.string().optional(),
   tenantId: z.string().optional(),
   domain: z.string().optional(),
+  /**
+   * When true, sign-in needs the token's `email_verified` claim to be true, and only its `email`
+   * claim is used to find the user. Off by default because some providers (for example Microsoft
+   * Entra ID) do not send `email_verified`. A token with `email_verified: false` is refused either way.
+   */
+  requireVerifiedEmail: z.boolean().optional(),
 }).passthrough(); // Allow additional provider-specific fields
 
 const componentRegistrySchema = z.object({
@@ -444,7 +454,8 @@ const cacheSettingsSchema = z.object({
     .object({
       provider: z.string().optional().default('SequencedRoleBucket'),
       ringBufferSize: z.number().int().positive().optional().default(5000),
-      excludedEntities: z.array(z.string()).optional().default([]),
+      excludedEntities: z.array(z.string()).optional().default([...DEFAULT_BROADCAST_EXCLUDED_ENTITIES]),
+      additionalExcludedEntities: z.array(z.string()).optional().default([]),
       azureWebPubSub: z
         .object({
           endpoint: z.string().optional(),
@@ -1307,6 +1318,8 @@ const limitsTuningSchema = z.object({
   MaxAgentsOfferedInDraft: z.number().int().positive().optional(),
   maxStepsPerSignal: z.number().int().positive().optional(),
   MaxStepsPerSignal: z.number().int().positive().optional(),
+  queryApprovalRecordingWaitMs: z.number().int().positive().optional(),
+  QueryApprovalRecordingWaitMs: z.number().int().positive().optional(),
 }).passthrough();
 
 /**
@@ -1364,6 +1377,7 @@ const configInfoSchema = z.object({
   agentRunWatchdog: AgentRunWatchdogSchema.optional().default({}),
   conversationDetailReconciler: ConversationDetailReconcilerSchema.optional().default({}),
   integrationSyncWorker: integrationSyncWorkerSchema.optional().default({}),
+  taskGraphDispatcher: TaskGraphDispatcherSchema.optional().default({}),
   workQueue: WorkQueueSchema.optional().default({}),
   telemetry: telemetrySchema.optional().default({}),
   queryDialects: queryDialectSchema.optional().default({}),
@@ -1379,6 +1393,23 @@ const configInfoSchema = z.object({
   rateLimiting: rateLimitSchema.optional().default({}),
   startup: startupSchema.optional().default({}),
   limits: LimitsConfigSchema.optional(),
+  rlsEnforcement: z.object({
+    mode: z.enum(['off', 'sensitive', 'all']).default('sensitive'),
+    entityOverrides: z.record(z.string(), z.enum(['on', 'off'])).optional(),
+    allowBootstrapEntities: z.boolean().default(false),
+    bypassRoleName: z.string().optional(),
+    classifyFilters: z.boolean().default(true),
+    /**
+     * When omitted, defaults to `true` whenever `mode !== 'off'` (making an exempt MJAPI login,
+     * failed unstamped probe, or missing policies fatal at startup) and `false` when `mode === 'off'`.
+     * Set explicitly to `false` to downgrade startup failures to warnings/healthcheck status.
+     */
+    strictStartupCheck: z.boolean().optional(),
+  }).default({
+    mode: 'sensitive',
+    allowBootstrapEntities: false,
+    classifyFilters: true,
+  }),
 
   apiKey: z.string().optional(),
   baseUrl: z.string().default('http://localhost'),
@@ -1609,6 +1640,8 @@ export const DEFAULT_SERVER_CONFIG: Partial<ConfigInfo> = {
   agentSessions: AgentSessionsDefaultsFromEnv(process.env),
   conversationDetailReconciler: ConversationDetailReconcilerDefaultsFromEnv(process.env),
   agentRunWatchdog: AgentRunWatchdogDefaultsFromEnv(process.env),
+  // Task-graph dispatcher tuning (env MJ_TASK_GRAPH_IDLE_MAX_BACKOFF_SECONDS); empty keeps the dispatcher's defaults.
+  taskGraphDispatcher: TaskGraphDispatcherDefaultsFromEnv(process.env),
 
   // Integration sync worker defaults (off — syncs run inline unless a worker is enabled)
   integrationSyncWorker: {

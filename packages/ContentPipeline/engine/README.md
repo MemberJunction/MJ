@@ -43,13 +43,32 @@ outside a server, call `RegisterPipelineWorkType()` and `LoadContentPipelineStag
 |---|---|---|
 | Discover | Content Source | The source type's existing driver (`ContentSourceType.DriverClass`, an `AutotagBase` subclass) and its `Discover` method (`Options.Mode`: `'Discover'` incremental via `LastDiscoveredAt` minus `ClockSkewOverlapMs`, or `'Sync'` exhaustive orphan sweep via `LastSyncedAt`); session access via `AccessResolver` (`BaseAccessDriver`, including `CredentialAccessDriver`) |
 | Extract | Content Item | Detection rules from `MJ: Content File Types`; `AccessResolver` + the driver's `Fetch` or `HttpGet`; `@memberjunction/document-parsing`; SHA-256 content checksum reconciliation; durable copies through `FileStorageEngine.UploadFile` |
-| Tag | Content Item | `BaseContentClassifier` registry (`ClassifierKey`), defaulting to `ManagedPromptClassifier` wrapping the shared Content Autotagging prompt (`ContentAutotagPrompt`); tags promoted through `TagEngine` |
+| Tag | Content Item | `BaseContentClassifier` registry (`ClassifierKey`), defaulting to `ManagedPromptClassifier` wrapping the shared Content Autotagging prompt (`ContentAutotagPrompt`), plus `DecisionTaxonomyClassifier` (`ClassifierKey: 'DecisionTaxonomy'`, `SupportsMedia = true`) for single-pass multimodal (video, audio, image, PDF, text) taxonomy classification, closed-set attributes, triage flags, and shadow evaluation (`ShadowDecisionClassifier: true`) via `AIDecisionRunner` / `GeminiDecision`; media loaded through `ContentMediaLoader`; tags promoted through `TagEngine` |
 | Segment | Content Item | `@memberjunction/ai-segmentation` (`SegmenterKey`) |
 | Embed / Delete | Chunk or Item | `ContentVectorInfrastructure` (shared with the autotagger) for index, model, credential and namespace; `AIEmbeddingRunner`; the vector providers |
-| Graph | Content Item | `ResolveGraphOverlayConfig` (`ContentSource.GraphID` + `Configuration.GraphOverlay`), `ClusterContentIntoConceptSeeds` (authority-ranked concept clustering, MJ schema/query grounding, and cross-chunk conflict detection), and `BaseConceptSynthesizer` (`ManagedPromptConceptSynthesizer` by default) to project `MJ: Graph Concepts` and `MJ: Graph Edges`. See the **[Canon-First Methodology & Semantic Graphs Guide](../../../guides/CANON_AND_SEMANTIC_GRAPHS_GUIDE.md)** |
+| Graph | Content Item | `ResolveGraphOverlayConfig` (`ContentSource.GraphID` + `Configuration.GraphOverlay`), model-backed `ManagedPromptConceptSynthesizer` (`Graph Concept Extraction` managed prompt via `AIPromptRunner` + `AIConfigurationID`), `ValidateModelExtractionOutput` (prompt-injection safe, `Status = 'Proposed'`, edge-type endpoint checks, no document tags in `Synonyms`), SHA-256 section caching (`MJ: Content Item Attributes`), `MaxCostPerRunUSD` cap, and `Outcome.Skipped` when unconfigured so upstream ingestion & vectorization still complete. See the **[Canon-First Methodology & Semantic Graphs Guide](../../../guides/CANON_AND_SEMANTIC_GRAPHS_GUIDE.md)** |
 
 Every stage resolves its settings in the same precedence order:
 **Item override → Run `Configuration` (`Options`) → Content Source → Content Source Type / Content Type → File Type / Default**.
+
+## Reading the web
+
+Web settings (`PageRenderer`, `PageRenderMode`, `PageRendererOptions`, `Website.*`) resolve through
+`ResolveWebFetchSettings` (in `content-pipeline-base`): run, then source, then its `SourceSpecificConfiguration`,
+then the source type, the same in Extract and the website crawl. This package provides:
+
+- **`HeadlessPageRenderer`** (`PageRenderer: 'Headless'`): Playwright Chromium with every request and redirect hop
+  checked by the SSRF guard, the session restored per page, and `PageRendererOptions` honoured. Launch arguments come
+  from `MJ_HEADLESS_CHROMIUM_ARGS` (or `HeadlessPageRenderer.LaunchArgs`).
+- **`FormLoginAccessDriver`** (`AccessDriverKey: 'FormLogin'`) and **`BrowserLoginAccessDriver`**
+  (`'BrowserLogin'`): sign in to a members-only site and hand the session on as cookies (and, for a browser login,
+  the browser's storage state for the session's origins). `LoginSession.ts` holds what they share; cookies are kept in a `tough-cookie` jar, and a form login's redirects go through `HttpRequest`'s SSRF-checked `OnRedirect` hook.
+- **`HtmlExtractor`** (charset from the BOM, the served `Content-Type`, then `<meta charset>`; `ExtractorOptions.Html.TitleSelector`)
+  and **`ManifestExtractor`** (`DetectByHeader`, `FallbackLinkColumns`, `KeyColumns`, `KeyAsURL`).
+
+When a page is rendered is the source's `BasePageRenderPolicy` (`PageRenderMode`, in `content-pipeline-base`).
+An extractor reading a single document may return its `Date` and `Decorator` as block `Fields`; Extract applies them
+to the item. Details: the guide's Stage 2.
 
 ## Hydrate and commit
 
@@ -61,3 +80,22 @@ Every stage resolves its settings in the same precedence order:
   Extract computes the SHA-256 checksum of the extracted text: an unchanged checksum is a no-op (or promotes
   `EmbeddingStatus` to `'MetadataOnly'` when item metadata changed); a changed checksum resets downstream
   statuses. Re-segmenting mints new chunks and marks the old ones for the Delete stage.
+
+## Graph evidence retraction and concept governance (`GraphEvidenceRetractor`)
+
+When content items or chunks are deleted, `DeleteStage` / `DeleteContentItemStage` invoke `GraphEvidenceRetractor`
+to remove pipeline-inferred evidence without leaving edgeless approved concepts behind:
+
+- **Pre-validated, transactional retraction**: `GraphEvidenceRetractor` runs inside `RunInEntityTransaction` and
+  `GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION` (scoped to both `'MJ: Graph Edges'` and `'MJ: Graph Concepts'`).
+  Before removing any remaining `Inferred` edges from an orphaned concept, it batches remaining-edge lookups and
+  verifies concept deletability (`Origin === 'Inferred'`, `Status !== 'Deprecated'`, `CheckDeleteRefusal()`, and
+  entity `Delete` permissions). If a concept is non-deletable (or has any `Declared` edge), its remaining edges are
+  preserved. If `concept.Delete()` fails mid-flight, the transaction rolls back so edges are never orphaned.
+- **Pipeline-originated vs. curated concepts**: `MJGraphConceptEntityServer.Delete()` allows deleting `Inferred`
+  (non-`Deprecated`) concepts inside `GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION`, reading persisted `Status` and
+  `Origin` (`OldValue`). Manually curated (`Declared`) concepts and `Deprecated` tombstones remain gated behind
+  `Graph: Approve Edges`.
+- **Inverted concept field governance**: `MJGraphConceptEntityServer` governs every updatable non-`Status`,
+  non-`__mj*` column on `Approved`, `Deprecated`, and `Provisional` concepts by default (`IsGovernedConceptFieldName` /
+  `HasGovernedConceptFieldChanges`) so newly added schema columns cannot bypass governance.

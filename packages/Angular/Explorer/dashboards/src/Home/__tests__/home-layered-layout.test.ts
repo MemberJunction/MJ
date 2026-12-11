@@ -1,18 +1,32 @@
 import '@angular/compiler';
-import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest';
 import { type IMetadataProvider, UserInfo } from '@memberjunction/core';
+import {
+    DashboardEngine,
+    type MJDashboardEntity,
+    type MJDashboardUserStateEntity,
+} from '@memberjunction/core-entities';
 import {
     BuildWidgetPlacementStorageKey,
     CardGridLayoutConfig,
     CardGridUserOverrides,
+    WidgetDiscoveryMetadata,
 } from '@memberjunction/ng-dashboard-viewer';
 import {
+    DASHBOARD_USER_STATES_ENTITY_NAME,
+    HOME_DASHBOARD_FALLBACK_ID,
+    MergeCardGridUserStateJson,
+    ParseCardGridUserStateJson,
+} from '../../DashboardEditor/dashboard-user-state-storage';
+import {
+    AddHomeCardGridWidget,
     ApplyHomeCardGridOverride,
     BuildDefaultHomeCardGridConfig,
     BuildDefaultHomeDashboardConfig,
+    BuildHomeWidgetCatalogItems,
     CORE_HOME_DASHBOARD_SCOPE_ID,
+    FilterHomeWidgetCatalog,
     HOME_CARD_GRID_ENABLED_SETTING,
-    HOME_CARD_GRID_USER_OVERLAY_SETTING,
     HOME_NOTIFICATIONS_SUMMARY_WIDGET_CLASS,
     HOME_PINNED_SHORTCUTS_WIDGET_CLASS,
     HOME_QUICK_ACCESS_WIDGET_CLASS,
@@ -22,11 +36,14 @@ import {
     ListHomeCustomizablePlacements,
     LoadHomeCardGridUserOverlay,
     ParseHomeCardGridOverlayJson,
+    ReadCachedHomeCardGridUserState,
+    RemoveHomeCardGridUserWidget,
     ReorderHomeCardGridPlacement,
     ResetHomeCardGridToDefault,
     ResizeHomeCardGridPlacement,
     ResolveHomeWidgetDescriptor,
     ResolveValidatedHomeCardGridLayout,
+    ResolveWidgetKindBadgeLabel,
     SaveHomeCardGridUserOverlay,
     StripMarkdownPreview,
     ToggleHomeCardGridPlacementHidden,
@@ -34,6 +51,14 @@ import {
 import { LoadHomeNotificationsSummaryWidget } from '../home-notifications-summary-widget.component';
 import { LoadHomePinnedShortcutsWidget } from '../home-pinned-shortcuts-widget.component';
 import { LoadHomeQuickAccessWidget } from '../home-quick-access-widget.component';
+
+interface FakeUserStateRow {
+    ID: string;
+    DashboardID: string;
+    UserID: string;
+    UserState: string | null;
+    Save: ReturnType<typeof vi.fn<() => Promise<boolean>>>;
+}
 
 function createMemoryStore(initial: Record<string, string> = {}): HomeCardGridSettingsStore & { Entries: Map<string, string> } {
     const entries = new Map<string, string>(Object.entries(initial));
@@ -56,14 +81,52 @@ function createMemoryStore(initial: Record<string, string> = {}): HomeCardGridSe
     };
 }
 
-function createFakeProvider(userId = 'USER-1'): IMetadataProvider {
+function setupUserStatesMock(userId = 'USER-1', initialOverlay?: CardGridUserOverrides) {
+    const rows: FakeUserStateRow[] = [];
+    if (initialOverlay) {
+        rows.push({
+            ID: 'home-state-1',
+            DashboardID: HOME_DASHBOARD_FALLBACK_ID,
+            UserID: userId,
+            UserState: MergeCardGridUserStateJson(null, {
+                overlay: initialOverlay,
+                versions: [],
+                activeVersionId: null,
+                updatedAt: '2026-11-30T10:00:00.000Z',
+            }),
+            Save: vi.fn(async () => true),
+        });
+    }
+
+    const engineDouble = {
+        Dashboards: [] as MJDashboardEntity[],
+        DashboardUserStates: rows as unknown as MJDashboardUserStateEntity[],
+        Config: vi.fn(async () => undefined),
+    };
+    vi.spyOn(DashboardEngine, 'Instance', 'get').mockReturnValue(engineDouble as unknown as DashboardEngine);
+
     const user = new UserInfo(undefined, { ID: userId, Name: 'Test User', Email: 'test@example.com' });
     const providerPartial: Partial<IMetadataProvider> = {
         CurrentUser: user,
         EntityByName: () => undefined,
         Entities: [],
+        GetEntityObject: vi.fn(async <T>(entityName: string): Promise<T> => {
+            expect(entityName).toBe(DASHBOARD_USER_STATES_ENTITY_NAME);
+            return {
+                ID: `home-state-${rows.length + 1}`,
+                DashboardID: '',
+                UserID: '',
+                UserState: null,
+                Save: vi.fn(async () => true),
+            } as T;
+        }) as IMetadataProvider['GetEntityObject'],
     };
-    return providerPartial as IMetadataProvider;
+
+    return { provider: providerPartial as IMetadataProvider, rows };
+}
+
+async function flushMicrotasks(): Promise<void> {
+    await new Promise(resolve => setTimeout(resolve, 0));
 }
 
 describe('home-layered-layout', () => {
@@ -71,6 +134,10 @@ describe('home-layered-layout', () => {
         LoadHomeQuickAccessWidget();
         LoadHomePinnedShortcutsWidget();
         LoadHomeNotificationsSummaryWidget();
+    });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
     });
 
     describe('ResolveValidatedHomeCardGridLayout — single winning base & Gate G11 fallback', () => {
@@ -151,7 +218,6 @@ describe('home-layered-layout', () => {
                 'exec-pins-locked',
                 'exec-notifs',
             ]);
-            // Analyst & Global placements must NOT be merged in
             expect(result.ResolvedLayout.Placements.some(p => p.placementId === 'analyst-pins')).toBe(false);
             expect(result.ResolvedLayout.Placements.some(p => p.placementId === 'global-qa')).toBe(false);
         });
@@ -213,20 +279,23 @@ describe('home-layered-layout', () => {
         });
     });
 
-    describe('UserInfoEngine HomeApp.CardGridUserOverlay persistence & Reset to default', () => {
-        it('loads, validates, and persists overrides under HomeApp.CardGridUserOverlay via SetSettingDebounced', () => {
-            const store = createMemoryStore({
-                [HOME_CARD_GRID_ENABLED_SETTING]: 'true',
-                [HOME_CARD_GRID_USER_OVERLAY_SETTING]: JSON.stringify({
-                    placements: {
-                        'home-quick-access': { placementId: 'home-quick-access', colSpan: 12, order: 1 },
-                    },
-                }),
+    describe('MJ: Dashboard User States persistence & Reset to default (with optional snapshot)', () => {
+        it('enables Core Home Card Grid by default when HomeApp.CardGridEnabled is unset and honors explicit false opt-out', () => {
+            expect(IsHomeCardGridSettingEnabled(null, createMemoryStore({}))).toBe(true);
+            expect(IsHomeCardGridSettingEnabled(null, createMemoryStore({ [HOME_CARD_GRID_ENABLED_SETTING]: 'true' }))).toBe(true);
+            expect(IsHomeCardGridSettingEnabled(null, createMemoryStore({ [HOME_CARD_GRID_ENABLED_SETTING]: 'false' }))).toBe(false);
+        });
+
+        it('loads, validates, and persists overrides to MJ: Dashboard User States', async () => {
+            const store = createMemoryStore({ [HOME_CARD_GRID_ENABLED_SETTING]: 'true' });
+            const { provider, rows } = setupUserStatesMock('USER-1', {
+                placements: {
+                    'home-quick-access': { placementId: 'home-quick-access', colSpan: 12, order: 1 },
+                },
             });
-            const provider = createFakeProvider();
 
             expect(IsHomeCardGridSettingEnabled(provider, store)).toBe(true);
-            const loaded = LoadHomeCardGridUserOverlay(provider, store);
+            const loaded = LoadHomeCardGridUserOverlay(provider);
             expect(HasHomeCardGridOverrides(loaded)).toBe(true);
             expect(loaded.placements['home-quick-access'].colSpan).toBe(12);
 
@@ -239,28 +308,31 @@ describe('home-layered-layout', () => {
                     },
                 },
             };
-            const saved = SaveHomeCardGridUserOverlay(next, provider, store);
+            const saved = await SaveHomeCardGridUserOverlay(next, provider);
             expect(saved).toBe(true);
-            expect(store.SetSettingDebounced).toHaveBeenCalledWith(
-                HOME_CARD_GRID_USER_OVERLAY_SETTING,
-                JSON.stringify(next),
-                provider.CurrentUser,
-            );
+            expect(rows).toHaveLength(1);
+            expect(rows[0].Save).toHaveBeenCalledTimes(1);
+            const persisted = ParseCardGridUserStateJson(rows[0].UserState);
+            expect(persisted.overlay.placements['home-notifications-summary']?.hidden).toBe(true);
         });
 
-        it('safely handles malformed JSON in HomeApp.CardGridUserOverlay', () => {
+        it('safely handles malformed JSON in overlay parsing', () => {
             expect(ParseHomeCardGridOverlayJson('not-json')).toEqual({ placements: {} });
             expect(ParseHomeCardGridOverlayJson('{"placements": "bad"}')).toEqual({ placements: {} });
 
-            const store = createMemoryStore({
-                [HOME_CARD_GRID_USER_OVERLAY_SETTING]: '{invalid',
+            const { provider, rows } = setupUserStatesMock();
+            rows.push({
+                ID: 'bad-row',
+                DashboardID: HOME_DASHBOARD_FALLBACK_ID,
+                UserID: 'USER-1',
+                UserState: '{invalid',
+                Save: vi.fn(async () => true),
             });
-            expect(LoadHomeCardGridUserOverlay(createFakeProvider(), store)).toEqual({ placements: {} });
+            expect(LoadHomeCardGridUserOverlay(provider)).toEqual({ placements: {} });
         });
 
-        it('supports resize, hide/restore, and reorder while refusing locked placements', () => {
-            const store = createMemoryStore();
-            const provider = createFakeProvider();
+        it('supports resize, hide/restore, and reorder while refusing locked placements', async () => {
+            const { provider, rows } = setupUserStatesMock();
             const config: CardGridLayoutConfig = {
                 columns: 12,
                 globalLayout: {
@@ -294,34 +366,31 @@ describe('home-layered-layout', () => {
                 },
             };
 
-            // Locked placement refuses overrides
             const lockedAttempt = ApplyHomeCardGridOverride(
                 config,
                 { placements: {} },
                 { placementId: 'locked-card', colSpan: 12, hidden: true },
-                { Provider: provider, Store: store },
+                { Provider: provider },
             );
             expect(lockedAttempt.Applied).toBe(false);
 
-            // Resize unlocked placement
             const resized = ResizeHomeCardGridPlacement(
                 config,
                 { placements: {} },
                 'qa-card',
                 12,
                 undefined,
-                { Provider: provider, Store: store },
+                { Provider: provider },
             );
             expect(resized.Applied).toBe(true);
             expect(resized.Overrides.placements['qa-card'].colSpan).toBe(12);
 
-            // Reorder notif-card up past qa-card (but blocked across locked-card)
             const reordered = ReorderHomeCardGridPlacement(
                 config,
                 resized.Overrides,
                 'notif-card',
                 'up',
-                { Provider: provider, Store: store },
+                { Provider: provider },
             );
             expect(reordered.Applied).toBe(true);
             const list = ListHomeCustomizablePlacements(config, reordered.Overrides);
@@ -332,59 +401,71 @@ describe('home-layered-layout', () => {
                 reordered.Overrides,
                 'notif-card',
                 'up',
-                { Provider: provider, Store: store },
+                { Provider: provider },
             );
             expect(blockedAcrossLock.Applied).toBe(false);
 
-            // Hide and show unlocked card
             const hiddenRes = ToggleHomeCardGridPlacementHidden(
                 config,
                 reordered.Overrides,
                 'qa-card',
                 true,
-                { Provider: provider, Store: store },
+                { Provider: provider },
             );
             expect(hiddenRes.Applied).toBe(true);
             expect(ListHomeCustomizablePlacements(config, hiddenRes.Overrides).find(i => i.PlacementId === 'qa-card')?.Hidden).toBe(true);
+
+            await flushMicrotasks();
+            expect(rows).toHaveLength(1);
+            expect(ParseCardGridUserStateJson(rows[0].UserState).overlay.placements['qa-card']?.hidden).toBe(true);
         });
 
-        it('ResetHomeCardGridToDefault clears HomeApp.CardGridUserOverlay and per-placement widget settings', async () => {
+        it('ResetHomeCardGridToDefault resets overlay, optionally saves an auto-snapshot, and clears per-placement widget settings', async () => {
             const defaultConfig = BuildDefaultHomeCardGridConfig();
             const qaStateKey = BuildWidgetPlacementStorageKey('home-quick-access', CORE_HOME_DASHBOARD_SCOPE_ID)!;
             const pinsStateKey = BuildWidgetPlacementStorageKey('home-pinned-shortcuts', CORE_HOME_DASHBOARD_SCOPE_ID)!;
             const notifsStateKey = BuildWidgetPlacementStorageKey('home-notifications-summary', CORE_HOME_DASHBOARD_SCOPE_ID)!;
 
+            const existingOverrides: CardGridUserOverrides = {
+                placements: {
+                    'home-quick-access': { placementId: 'home-quick-access', colSpan: 12, order: 1 },
+                },
+            };
+            const { provider, rows } = setupUserStatesMock('USER-1', existingOverrides);
             const store = createMemoryStore({
-                [HOME_CARD_GRID_USER_OVERLAY_SETTING]: JSON.stringify({
-                    placements: {
-                        'home-quick-access': { placementId: 'home-quick-access', colSpan: 12, order: 1 },
-                    },
-                }),
                 [qaStateKey]: JSON.stringify({ showRecents: false }),
                 [pinsStateKey]: JSON.stringify({ filterKind: 'dashboards' }),
                 [notifsStateKey]: JSON.stringify({ unreadOnly: true }),
             });
-            const provider = createFakeProvider();
 
             const resetResult = await ResetHomeCardGridToDefault(defaultConfig, {
                 Provider: provider,
                 Store: store,
                 DashboardScopeId: CORE_HOME_DASHBOARD_SCOPE_ID,
+                ExistingOverrides: existingOverrides,
+                SaveSnapshot: true,
+                SnapshotName: '',
             });
 
             expect(resetResult.EmptyOverrides).toEqual({ placements: {} });
+            expect(resetResult.Versions).toHaveLength(1);
+            expect(resetResult.Versions[0].autoSaved).toBe(true);
+            expect(resetResult.Versions[0].overlay.placements['home-quick-access']?.colSpan).toBe(12);
             expect(resetResult.ClearedPlacementIds).toEqual([
                 'home-pinned-shortcuts',
                 'home-quick-access',
                 'home-notifications-summary',
             ]);
             expect(store.FlushPendingSettings).toHaveBeenCalled();
-            expect(store.DeleteSetting).toHaveBeenCalledWith(HOME_CARD_GRID_USER_OVERLAY_SETTING);
             expect(store.DeleteSetting).toHaveBeenCalledWith(qaStateKey);
             expect(store.DeleteSetting).toHaveBeenCalledWith(pinsStateKey);
             expect(store.DeleteSetting).toHaveBeenCalledWith(notifsStateKey);
-            expect(store.Entries.has(HOME_CARD_GRID_USER_OVERLAY_SETTING)).toBe(false);
             expect(store.Entries.has(qaStateKey)).toBe(false);
+
+            const persisted = ReadCachedHomeCardGridUserState(provider);
+            expect(persisted.overlay).toEqual({ placements: {} });
+            expect(persisted.versions).toHaveLength(1);
+            expect(rows[0].Save).toHaveBeenCalled();
         });
     });
 
@@ -392,6 +473,171 @@ describe('home-layered-layout', () => {
         it('strips headings, emphasis, links, and code fences cleanly', () => {
             const raw = '### Weekly **Digest** — [Open `Report`](https://example.com) and _review_';
             expect(StripMarkdownPreview(raw)).toBe('Weekly Digest — Open Report and review');
+        });
+    });
+
+    describe('Pluggable Home Widget Catalog helpers & User-Added Overlay Persistence', () => {
+        const compiledMeta: WidgetDiscoveryMetadata = {
+            WidgetId: HOME_QUICK_ACCESS_WIDGET_CLASS,
+            Name: HOME_QUICK_ACCESS_WIDGET_CLASS,
+            Title: 'Quick Access',
+            Description: '**Launch** accessible applications',
+            Icon: 'fa-solid fa-grid-2',
+            Kind: 'compiled-angular',
+            CompiledWidgetClassName: HOME_QUICK_ACCESS_WIDGET_CLASS,
+            SupportedSurfaces: ['home', 'dashboard'],
+            DefaultColSpan: 6,
+            DefaultRowSpan: 2,
+        };
+        const runtimeTsxMeta: WidgetDiscoveryMetadata = {
+            WidgetId: 'sales/PipelineHealth',
+            Name: 'PipelineHealth',
+            Namespace: 'sales',
+            Version: '1.2.0',
+            Title: 'Pipeline Health',
+            Description: '### Active Deals & Forecasts',
+            Icon: 'fa-solid fa-chart-line',
+            Kind: 'runtime-spec',
+            Language: 'tsx',
+            SupportedSurfaces: ['home', 'dashboard'],
+            DefaultColSpan: 4,
+            DefaultRowSpan: 2,
+        };
+        const runtimeJsxMeta: WidgetDiscoveryMetadata = {
+            WidgetId: 'ops/AlertTicker',
+            Name: 'AlertTicker',
+            Namespace: 'ops',
+            Version: '1.0.0',
+            Title: 'Alert Ticker',
+            Description: 'Live alert stream',
+            Icon: 'fa-solid fa-bell',
+            Kind: 'runtime-spec',
+            Language: 'jsx',
+            SupportedSurfaces: ['home'],
+            DefaultColSpan: 4,
+            DefaultRowSpan: 1,
+        };
+
+        it('builds catalog items with Angular / JSX / TSX kind labels, clean descriptions, and filter tabs', () => {
+            const overrides: CardGridUserOverrides = {
+                placements: {},
+                addedPlacements: [
+                    {
+                        placementId: 'user-widget-sales-pipelinehealth',
+                        widgetRef: {
+                            componentName: 'PipelineHealth',
+                            componentNamespace: 'sales',
+                            componentVersion: '1.2.0',
+                        },
+                        colSpan: 4,
+                        rowSpan: 2,
+                        order: 4,
+                        locked: false,
+                        surface: 'home',
+                    },
+                ],
+            };
+
+            expect(ResolveWidgetKindBadgeLabel(compiledMeta)).toBe('Angular');
+            expect(ResolveWidgetKindBadgeLabel(runtimeTsxMeta)).toBe('TSX');
+            expect(ResolveWidgetKindBadgeLabel(runtimeJsxMeta)).toBe('JSX');
+
+            const items = BuildHomeWidgetCatalogItems([compiledMeta, runtimeTsxMeta, runtimeJsxMeta], overrides);
+            expect(items[0].CleanDescription).toBe('Launch accessible applications');
+            expect(items[1].CleanDescription).toBe('Active Deals & Forecasts');
+            expect(items[1].IsAdded).toBe(true);
+            expect(items[1].AddedPlacementIds).toEqual(['user-widget-sales-pipelinehealth']);
+            expect(items[0].IsAdded).toBe(false);
+
+            expect(FilterHomeWidgetCatalog(items, 'all', '')).toHaveLength(3);
+            expect(FilterHomeWidgetCatalog(items, 'compiled-angular', '').map(i => i.Metadata.WidgetId)).toEqual([
+                HOME_QUICK_ACCESS_WIDGET_CLASS,
+            ]);
+            expect(FilterHomeWidgetCatalog(items, 'runtime-spec', '').map(i => i.Metadata.WidgetId)).toEqual([
+                'sales/PipelineHealth',
+                'ops/AlertTicker',
+            ]);
+            expect(FilterHomeWidgetCatalog(items, 'runtime-spec', 'forecast').map(i => i.Metadata.WidgetId)).toEqual([
+                'sales/PipelineHealth',
+            ]);
+            expect(FilterHomeWidgetCatalog(items, 'all', 'tsx').map(i => i.Metadata.WidgetId)).toEqual([
+                'sales/PipelineHealth',
+            ]);
+        });
+
+        it('adds, resizes, reorders, reloads, removes, and resets user-added widgets via MJ: Dashboard User States', async () => {
+            const defaultConfig = BuildDefaultHomeCardGridConfig();
+            const store = createMemoryStore();
+            const { provider, rows } = setupUserStatesMock();
+
+            const addedRes = AddHomeCardGridWidget(defaultConfig, { placements: {} }, runtimeTsxMeta, {
+                Provider: provider,
+                Store: store,
+            });
+            expect(addedRes.Applied).toBe(true);
+            expect(addedRes.Placement?.locked).toBe(false);
+            expect(HasHomeCardGridOverrides(addedRes.Overrides)).toBe(true);
+
+            const addedId = addedRes.Placement!.placementId;
+
+            const resized = ResizeHomeCardGridPlacement(defaultConfig, addedRes.Overrides, addedId, 12, undefined, {
+                Provider: provider,
+                Store: store,
+            });
+            expect(resized.Applied).toBe(true);
+
+            const reordered = ReorderHomeCardGridPlacement(defaultConfig, resized.Overrides, addedId, 'up', {
+                Provider: provider,
+                Store: store,
+            });
+            expect(reordered.Applied).toBe(true);
+            await flushMicrotasks();
+
+            const list = ListHomeCustomizablePlacements(defaultConfig, reordered.Overrides);
+            const addedRow = list.find(item => item.PlacementId === addedId);
+            expect(addedRow?.IsUserAdded).toBe(true);
+            expect(addedRow?.ColSpan).toBe(12);
+            expect(addedRow?.Order).toBe(3);
+
+            // Simulate reload via LoadHomeCardGridUserOverlay
+            const reloaded = LoadHomeCardGridUserOverlay(provider);
+            expect(reloaded.addedPlacements).toHaveLength(1);
+            expect(reloaded.addedPlacements?.[0].placementId).toBe(addedId);
+            expect(reloaded.placements[addedId].colSpan).toBe(12);
+
+            // Seed per-placement widget user state and remove the user-added widget
+            const addedStateKey = BuildWidgetPlacementStorageKey(addedId, CORE_HOME_DASHBOARD_SCOPE_ID)!;
+            await store.SetSetting(addedStateKey, JSON.stringify({ period: '30d' }), provider.CurrentUser);
+
+            const removed = await RemoveHomeCardGridUserWidget(reloaded, addedId, {
+                Provider: provider,
+                Store: store,
+                DashboardScopeId: CORE_HOME_DASHBOARD_SCOPE_ID,
+            });
+            expect(removed.Removed).toBe(true);
+            expect(removed.Overrides.addedPlacements).toBeUndefined();
+            expect(store.Entries.has(addedStateKey)).toBe(false);
+
+            // Re-add and verify ResetHomeCardGridToDefault cleans up addedPlacements + widget state
+            const readded = AddHomeCardGridWidget(defaultConfig, removed.Overrides, compiledMeta, {
+                Provider: provider,
+                Store: store,
+            });
+            const readdedId = readded.Placement!.placementId;
+            const readdedStateKey = BuildWidgetPlacementStorageKey(readdedId, CORE_HOME_DASHBOARD_SCOPE_ID)!;
+            await store.SetSetting(readdedStateKey, JSON.stringify({ compact: true }), provider.CurrentUser);
+
+            const resetResult = await ResetHomeCardGridToDefault(defaultConfig, {
+                Provider: provider,
+                Store: store,
+                DashboardScopeId: CORE_HOME_DASHBOARD_SCOPE_ID,
+                ExistingOverrides: readded.Overrides,
+            });
+            expect(resetResult.EmptyOverrides).toEqual({ placements: {} });
+            expect(resetResult.ClearedPlacementIds).toContain(readdedId);
+            expect(HasHomeCardGridOverrides(LoadHomeCardGridUserOverlay(provider))).toBe(false);
+            expect(store.Entries.has(readdedStateKey)).toBe(false);
+            expect(rows).toHaveLength(1);
         });
     });
 });

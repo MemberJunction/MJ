@@ -40,6 +40,7 @@ function compileHarnessCss() {
     const buttonScss = resolve(repoRoot, 'packages', 'Angular', 'Generic', 'ui-components', 'dist', 'lib', 'button', 'button.scss');
     const cardGridScss = resolve(repoRoot, 'packages', 'Angular', 'Generic', 'ui-components', 'dist', 'lib', 'card-grid', 'card-grid.scss');
     const uiTokensCss = resolve(repoRoot, 'packages', 'UI', 'primitives-core', 'styles', 'tokens.css');
+    const uiPrimitivesCss = resolve(repoRoot, 'packages', 'UI', 'primitives-core', 'styles', 'primitives.css');
 
     const compiledScss = sass.compileString(
         `
@@ -63,7 +64,8 @@ html, body {
     ).css;
 
     const primitiveTokens = existsSync(uiTokensCss) ? readFileSync(uiTokensCss, 'utf8') : '';
-    return `${primitiveTokens}\n${compiledScss}`;
+    const primitiveStyles = existsSync(uiPrimitivesCss) ? readFileSync(uiPrimitivesCss, 'utf8') : '';
+    return `${primitiveTokens}\n${primitiveStyles}\n${compiledScss}`;
 }
 
 async function bundleHarnessJs() {
@@ -248,8 +250,18 @@ async function run() {
             const iconFont = iconEl ? getComputedStyle(iconEl).fontFamily : '';
             const bgSurface = getComputedStyle(document.documentElement).getPropertyValue('--mj-bg-surface').trim();
             const hasRolePill = Boolean(document.querySelector('.home-card-grid-pill--role'));
+            const statTiles = document.querySelectorAll('mj-surface.home-kpi-strip mj-stat-tile').length;
+            const primitiveCards = document.querySelectorAll('mj-card').length;
+            const primitiveBadges = document.querySelectorAll('mj-badge').length;
+            const primitiveRows = document.querySelectorAll('mj-row').length;
+            const primitiveIcons = document.querySelectorAll('mj-icon').length;
             return {
                 cardCount: items.length,
+                statTiles,
+                primitiveCards,
+                primitiveBadges,
+                primitiveRows,
+                primitiveIcons,
                 winningScope: hasRolePill ? 'role' : 'global',
                 hasRolePill,
                 hasRestrictedApp: containerText.includes('Restricted Admin'),
@@ -263,6 +275,12 @@ async function run() {
 
         if (defaultDiagnostics.cardCount !== 3) {
             throw new Error(`Expected 3 default card-grid items, found ${defaultDiagnostics.cardCount}`);
+        }
+        if (defaultDiagnostics.statTiles !== 4) {
+            throw new Error(`Expected 4 <mj-stat-tile> KPI tiles inside <mj-surface>, found ${defaultDiagnostics.statTiles}`);
+        }
+        if (defaultDiagnostics.primitiveCards < 1 || defaultDiagnostics.primitiveBadges < 1 || defaultDiagnostics.primitiveRows < 1 || defaultDiagnostics.primitiveIcons < 1) {
+            throw new Error(`Expected live UI primitives in Home Card Grid, got ${JSON.stringify(defaultDiagnostics)}`);
         }
         if (defaultDiagnostics.hasRestrictedApp || !defaultDiagnostics.hasCrmApp) {
             throw new Error(`Unexpected app access filtering state: ${JSON.stringify(defaultDiagnostics)}`);

@@ -1,6 +1,6 @@
 # MemberJunction UI Primitives Naming & Grammar Specification (`NAMING.md`)
 
-Authoritative token, part, class, and state grammar enforced deterministically by `@memberjunction/ui-primitives-core` (`catalog/components.json`, `catalog/tokens.json`, and Gate G5).
+The naming vocabulary is defined in `plans/ui-foundation/NAMING.md`. This file is a summary of the subset enforced by `@memberjunction/ui-primitives-core` (`catalog/components.json` and Gate G5).
 
 ## 1. CSS Cascade Layers
 
@@ -18,7 +18,7 @@ Authoritative token, part, class, and state grammar enforced deterministically b
 In MJ Explorer (`packages/Angular/Explorer/explorer-app/src/lib/styles.scss`), the shell declares:
 
 ```scss
-@layer reset, tokens, primitives, components, utilities;
+@layer reset, foundation, tokens, primitives, components, utilities;
 ```
 
 so Explorer resets never collide with `@layer primitives` when Angular and React surfaces coexist.

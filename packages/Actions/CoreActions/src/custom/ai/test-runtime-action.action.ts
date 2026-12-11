@@ -1,4 +1,4 @@
-import { ActionParam, ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
+import { ActionParam, ActionResultSimple, CheckActionRunAuthorization, IsOwner, RunActionParams } from '@memberjunction/actions-base';
 import { BaseAction } from '@memberjunction/actions';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { LogError, Metadata } from '@memberjunction/core';
@@ -13,10 +13,12 @@ import { ActionEngineServer } from '@memberjunction/actions';
  *
  * The action being tested can be:
  *   - An existing Runtime action record (identified by ActionID or Name)
+ *     that the caller is authorized to run (`CheckActionRunAuthorization`)
  *   - A freshly-generated code payload that hasn't been persisted yet
  *     (Code + RuntimeActionConfiguration passed directly, no DB record
- *     required). This path uses a throwaway in-memory MJActionEntity with
- *     CodeApprovalStatus='Approved' so the executor permits it.
+ *     required). This path uses a throwaway in-memory MJActionEntity and runs
+ *     only for an Owner-type caller; anyone else gets OWNER_REQUIRED. Outbound
+ *     network access is always disabled on the ephemeral action.
  *
  * Test cases are evaluated in sequence; expected outputs (if provided) are
  * compared to actual outputs with structural deep equality.
@@ -52,7 +54,12 @@ export class TestRuntimeActionAction extends BaseAction {
                         `No action matches ${actionId ? `ID '${actionId}'` : `Name '${actionName}'`}.`
                     );
                 }
+                const refusal = await this.refuseExistingAction(params, actionRecord);
+                if (refusal) return refusal;
             } else if (inlineCode && inlineConfig) {
+                if (!IsOwner(params.ContextUser)) {
+                    return fail('OWNER_REQUIRED', 'Inline code can be tested only by an Owner. Ask an Owner to run this test.');
+                }
                 actionRecord = await this.buildEphemeralAction(
                     params,
                     inlineCode,
@@ -143,10 +150,24 @@ export class TestRuntimeActionAction extends BaseAction {
     }
 
     /**
+     * Why the existing action may not be tested, or null when it may: it must be a Runtime action that
+     * the caller is authorized to run.
+     */
+    private async refuseExistingAction(params: RunActionParams, action: MJActionEntity): Promise<ActionResultSimple | null> {
+        if (action.Type !== 'Runtime') {
+            return fail('NOT_RUNTIME_ACTION', `Action '${action.Name}' is not a Runtime action, so it cannot be tested here.`);
+        }
+        const provider = params.Provider ?? Metadata.Provider;
+        const refusal = await CheckActionRunAuthorization([action.ID], params.ContextUser, provider);
+        return refusal ? fail('NOT_AUTHORIZED', `You are not authorized to run action '${action.Name}'. ${refusal.Reason}`) : null;
+    }
+
+    /**
      * Builds an in-memory MJActionEntity instance pre-populated with the
-     * supplied inline code + config, flagged as Approved so the executor's
-     * approval gate lets it through. This record is NOT saved — it only
-     * exists for the duration of this action.
+     * supplied inline code + config, Approved, with outbound network access
+     * disabled (`limits.networkAccess` forced to `false`, `allowedNetworkHosts`
+     * cleared). Call it only for an Owner-type caller. This record is NOT
+     * saved — it only exists for the duration of this action.
      */
     private async buildEphemeralAction(
         params: RunActionParams,
@@ -166,8 +187,18 @@ export class TestRuntimeActionAction extends BaseAction {
         entity.Code = code;
         entity.Status = 'Active';
         entity.CodeApprovalStatus = 'Approved';
+        const rawLimits =
+            config.limits && typeof config.limits === 'object' && !Array.isArray(config.limits)
+                ? { ...(config.limits as Record<string, unknown>) }
+                : {};
+        delete rawLimits.allowedNetworkHosts;
+        rawLimits.networkAccess = false;
+        const sanitizedConfig: Record<string, unknown> = {
+            ...config,
+            limits: rawLimits,
+        };
         // Typed accessor handles JSON serialization.
-        entity.RuntimeActionConfigurationObject = config as never;
+        entity.RuntimeActionConfigurationObject = sanitizedConfig as never;
         return entity;
     }
 

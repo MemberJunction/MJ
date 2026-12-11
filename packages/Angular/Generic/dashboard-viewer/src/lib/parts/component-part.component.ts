@@ -40,7 +40,7 @@ import {
 import type { ReactComponentEvent } from '@memberjunction/ng-react';
 import { Subscription } from 'rxjs';
 import { BaseDashboardPart } from './base-dashboard-part';
-import { PanelConfig } from '../models/dashboard-types';
+import { DashboardPanel, PanelConfig } from '../models/dashboard-types';
 import { PartInputProblemMessage, PartInputResolution } from '../models/dashboard-properties';
 import {
     COMPILED_WIDGET_CLASS_KEY,
@@ -48,6 +48,7 @@ import {
     COMPONENT_NAMESPACE_KEY,
     COMPONENT_VERSION_KEY,
     ComponentPartInterface,
+    DRIVER_CLASS_KEY,
     LoadComponentSpecRecord,
 } from '../models/dashboard-part-interfaces';
 import {
@@ -161,7 +162,7 @@ interface ReactHostViewRef {
             height: 100%;
             display: flex;
             flex-direction: column;
-            background: var(--mj-bg-surface);
+            background: var(--mj-component-part-bg, var(--mj-bg-surface));
         }
 
         .loading-state {
@@ -266,6 +267,7 @@ export class ComponentPartComponent extends BaseDashboardPart implements AfterVi
     private reactHostRef: ReactHostViewRef | null = null;
     private compiledWidgetRef: ComponentRef<CompiledWidgetComponentInstance> | null = null;
     private compiledWidgetSubscriptions: Subscription[] = [];
+    private mountGeneration = 0;
 
     private readonly environmentInjector = inject(EnvironmentInjector, { optional: true });
     private readonly injector = inject(Injector, { optional: true });
@@ -288,7 +290,8 @@ export class ComponentPartComponent extends BaseDashboardPart implements AfterVi
 
     public async loadContent(): Promise<void> {
         const config = this.getConfig<PanelConfig>();
-        const compiledClassName = readTrimmedString(config?.[COMPILED_WIDGET_CLASS_KEY]);
+        const compiledClassName = readTrimmedString(config?.[COMPILED_WIDGET_CLASS_KEY])
+            ?? readTrimmedString(config?.[DRIVER_CLASS_KEY]);
         const componentName = readTrimmedString(config?.[COMPONENT_NAME_KEY]);
 
         if (!compiledClassName && !componentName) {
@@ -331,7 +334,18 @@ export class ComponentPartComponent extends BaseDashboardPart implements AfterVi
     protected override ApplyInputs(resolution: PartInputResolution | null): void {
         if (this.ErrorMessage && !this.showingInputProblem) return;
         if (this.IsCompiledWidget && this.compiledWidgetRef) {
+            const problem = PartInputProblemMessage(resolution);
+            this.showingInputProblem = problem !== null;
+            if (problem) {
+                this.setError(problem);
+                return;
+            }
             this.compiledWidgetRef.instance.PropertyContext = this.PropertyContext;
+            this.compiledWidgetRef.instance.WiredEvents = this.WiredEvents;
+            const effectivePanel = this.buildCompiledWidgetPanel(resolution);
+            if (effectivePanel) {
+                this.compiledWidgetRef.instance.Panel = effectivePanel;
+            }
             this.compiledWidgetRef.changeDetectorRef.detectChanges();
             this.ErrorMessage = null;
             this.cdr.detectChanges();
@@ -361,12 +375,15 @@ export class ComponentPartComponent extends BaseDashboardPart implements AfterVi
     }
 
     private async mountRuntimeSpec(config: PanelConfig): Promise<void> {
+        const generation = ++this.mountGeneration;
         this.destroyCompiledWidget();
         this.IsCompiledWidget = false;
         this.CompiledWidgetClassName = null;
 
         const record = await this.loadSpecRecord(config);
+        if (generation !== this.mountGeneration) return;
         const approval = await this.evaluateApprovalIfPresent(record);
+        if (generation !== this.mountGeneration) return;
         this.LastApprovalResult = approval;
         if (approval && !approval.Allowed) {
             this.HasComponent = false;
@@ -382,6 +399,7 @@ export class ComponentPartComponent extends BaseDashboardPart implements AfterVi
         this.HasComponent = true;
 
         await this.prepareWidgetHostContext(undefined);
+        if (generation !== this.mountGeneration) return;
 
         const resolution = this.UpdateInputs(ComponentPartInterface(record.Spec).Inputs);
         if (!this.showInputs(resolution)) return;
@@ -391,12 +409,14 @@ export class ComponentPartComponent extends BaseDashboardPart implements AfterVi
     }
 
     private async mountCompiledWidget(compiledClassName: string, config: PanelConfig | null): Promise<void> {
+        const generation = ++this.mountGeneration;
         this.destroyCompiledWidget();
         this.Spec = null;
         this.IsAuthorPreview = false;
         this.LastApprovalResult = null;
 
-        const reg = MJGlobal.Instance.ClassFactory.GetRegistration(BaseDashboardPart, compiledClassName);
+        const reg = await MJGlobal.Instance.ClassFactory.GetRegistrationAsync(BaseDashboardPart, compiledClassName);
+        if (generation !== this.mountGeneration) return;
         if (!reg?.SubClass) {
             throw new Error(`Compiled widget "${compiledClassName}" is not registered in ClassFactory.`);
         }
@@ -410,9 +430,13 @@ export class ComponentPartComponent extends BaseDashboardPart implements AfterVi
         this.HasComponent = true;
 
         await this.prepareWidgetHostContext(discovery?.SettingsSchema);
+        if (generation !== this.mountGeneration) return;
 
-        const declaredInputs = discovery?.Properties
-            ? ComponentPartInterface({ properties: [...discovery.Properties], events: [] }).Inputs
+        const declaredInputs = discovery?.Properties || discovery?.Events
+            ? ComponentPartInterface({
+                properties: [...(discovery.Properties ?? [])],
+                events: [...(discovery.Events ?? [])],
+            }).Inputs
             : [];
         const resolution = this.UpdateInputs(declaredInputs);
         const problem = PartInputProblemMessage(resolution);
@@ -424,15 +448,17 @@ export class ComponentPartComponent extends BaseDashboardPart implements AfterVi
 
         this.setLoading(false);
         this.cdr.detectChanges();
+        if (generation !== this.mountGeneration) return;
 
         if (this.CompiledWidgetHost) {
+            this.destroyCompiledWidget();
             const widgetClass = reg.SubClass as Type<CompiledWidgetComponentInstance>;
             const ref = this.CompiledWidgetHost.createComponent(widgetClass, {
                 environmentInjector: this.environmentInjector ?? undefined,
                 injector: this.injector ?? undefined,
             });
             this.compiledWidgetRef = ref;
-            this.wireCompiledWidgetInstance(ref.instance, config);
+            this.wireCompiledWidgetInstance(ref.instance, config, resolution);
             ref.changeDetectorRef.detectChanges();
         }
     }
@@ -440,8 +466,8 @@ export class ComponentPartComponent extends BaseDashboardPart implements AfterVi
     private wireCompiledWidgetInstance(
         instance: CompiledWidgetComponentInstance,
         _config: PanelConfig | null,
+        resolution: PartInputResolution | null = null,
     ): void {
-        instance.Panel = this.Panel;
         instance.PartType = this.PartType;
         instance.IsEditing = this.IsEditing;
         instance.Provider = this.Provider;
@@ -449,6 +475,7 @@ export class ComponentPartComponent extends BaseDashboardPart implements AfterVi
         instance.WiredEvents = this.WiredEvents;
         instance.WidgetHostProps = this.WidgetHostProps;
         instance.UserStateScope = this.UserStateScope;
+        instance.Panel = this.buildCompiledWidgetPanel(resolution);
 
         if (instance.PartEvent) {
             this.compiledWidgetSubscriptions.push(
@@ -477,6 +504,32 @@ export class ComponentPartComponent extends BaseDashboardPart implements AfterVi
                 }),
             );
         }
+    }
+
+    /**
+     * Merges resolved `inputMappings` values onto `Panel.config.props` so compiled Angular widgets
+     * receive both dashboard-property/wire bindings and `PartInputsEditor` fixed defaults seamlessly.
+     */
+    private buildCompiledWidgetPanel(resolution: PartInputResolution | null): DashboardPanel | null {
+        if (!this.Panel) return null;
+        if (!resolution || Object.keys(resolution.Values).length === 0) {
+            return this.Panel;
+        }
+        const rawProps = this.Panel.config?.['props'];
+        const baseProps = typeof rawProps === 'object' && rawProps !== null && IsJsonObject(rawProps)
+            ? { ...rawProps }
+            : {};
+        const mergedProps: Record<string, unknown> = { ...baseProps };
+        for (const [key, value] of Object.entries(resolution.Values)) {
+            mergedProps[key] = value;
+        }
+        return {
+            ...this.Panel,
+            config: {
+                ...this.Panel.config,
+                props: mergedProps,
+            },
+        };
     }
 
     private async loadSpecRecord(config: PanelConfig): Promise<CachedComponentSpecRecord> {

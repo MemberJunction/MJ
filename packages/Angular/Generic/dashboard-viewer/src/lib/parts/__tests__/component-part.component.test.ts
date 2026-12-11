@@ -10,6 +10,7 @@ import { CreateFakeProvider, renderComponentFixture } from '@memberjunction/ng-t
 import type { DashboardNavRequestEvent } from '../../models/dashboard-types';
 import { BaseDashboardPart } from '../base-dashboard-part';
 import { ComponentPartComponent } from '../component-part.component';
+import { DashboardPartEventArgs, type DashboardPartContext } from '../../models/dashboard-properties';
 import { ComponentSpecCacheStore } from '../../services/component-spec-cache.service';
 import {
     BuildWidgetDiscoveryFromCompiledClass,
@@ -311,5 +312,99 @@ describe('ComponentPartComponent P13 Unified Widget Renderer & Governance', () =
         });
         expect(fromSpec.WidgetId).toBe('ops/AlertsFeed');
         expect(fromSpec.Kind).toBe('runtime-spec');
+    });
+
+    it('uses ClassFactory.GetRegistrationAsync lazy-load handshake to mount a compiled BaseDashboardPart from an unloaded chunk', async () => {
+        const lazyKey = 'LazyLoadedCompiledKpiWidget';
+        let lazyLoaderInvocations = 0;
+
+        MJGlobal.Instance.ClassFactory.RegisterLazyLoader(async (_baseClassName: string, key: string) => {
+            if (key !== lazyKey) return false;
+            lazyLoaderInvocations++;
+            MJGlobal.Instance.ClassFactory.Register(BaseDashboardPart, TestCompiledKpiWidget, lazyKey);
+            return true;
+        });
+
+        expect(MJGlobal.Instance.ClassFactory.GetRegistration(BaseDashboardPart, lazyKey)).toBeNull();
+
+        const userStore = createMemoryUserStore();
+        const provider = CreateFakeProvider({});
+        const fixture = renderComponentFixture(ComponentPartComponent, {
+            imports: [ReactHostStub, LoadingStub, EmptyStateStub, TestCompiledKpiWidget],
+            declarations: [ComponentPartComponent],
+            setup: (part) => {
+                part.Provider = provider;
+                part.PlacementId = 'pl-lazy-1';
+                part.DashboardId = 'dash-lazy';
+                part.Surface = 'home';
+                part.UserSettingsStore = userStore;
+                part.Panel = {
+                    id: 'pl-lazy-1',
+                    title: 'Lazy Compiled Part',
+                    partTypeId: 'pt-lazy',
+                    config: { type: 'Component', compiledWidgetClassName: lazyKey },
+                };
+            },
+        });
+
+        await settle();
+        fixture.detectChanges();
+
+        const part = fixture.componentInstance;
+        expect(lazyLoaderInvocations).toBe(1);
+        expect(part.ErrorMessage).toBeNull();
+        expect(part.IsCompiledWidget).toBe(true);
+        expect(part.CompiledWidgetClassName).toBe(lazyKey);
+        expect(fixture.nativeElement.textContent).toContain('pl-lazy-1|home|dashboard-widget-placement/dash-lazy/pl-lazy-1');
+    });
+
+    it('forwards PropertyContext, WiredEvents, and relays PartEvent cleanly for compiled Angular BaseDashboardPart widgets', async () => {
+        const userStore = createMemoryUserStore();
+        const provider = CreateFakeProvider({});
+        const wiredEvents: string[] = ['DealSelected'];
+        const propContext: DashboardPartContext = {
+            Properties: [{ Name: 'selectedRegion', Type: 'string' }],
+            Values: { selectedRegion: 'EMEA' },
+        };
+
+        const fixture = renderComponentFixture(ComponentPartComponent, {
+            imports: [ReactHostStub, LoadingStub, EmptyStateStub, TestCompiledKpiWidget],
+            declarations: [ComponentPartComponent],
+            setup: (part) => {
+                part.Provider = provider;
+                part.PlacementId = 'pl-wired-1';
+                part.DashboardId = 'dash-wired';
+                part.Surface = 'dashboard';
+                part.UserSettingsStore = userStore;
+                part.PropertyContext = propContext;
+                part.WiredEvents = wiredEvents;
+                part.Panel = {
+                    id: 'pl-wired-1',
+                    title: 'Wired Compiled KPI',
+                    partTypeId: 'pt-wired',
+                    config: { type: 'Component', compiledWidgetClassName: 'TestCompiledKpiWidget' },
+                };
+            },
+        });
+
+        await settle();
+        fixture.detectChanges();
+
+        const part = fixture.componentInstance;
+        const compiledDebugEl = fixture.debugElement.query(By.directive(TestCompiledKpiWidget));
+        expect(compiledDebugEl).not.toBeNull();
+        const compiledInstance = compiledDebugEl.componentInstance as TestCompiledKpiWidget;
+
+        expect(compiledInstance.PropertyContext).toBe(propContext);
+        expect(compiledInstance.WiredEvents).toBe(wiredEvents);
+
+        const relayedEvents: DashboardPartEventArgs[] = [];
+        part.PartEvent.subscribe(evt => relayedEvents.push(evt));
+
+        compiledInstance.PartEvent.emit(new DashboardPartEventArgs('DealSelected', { dealId: 'deal-99' }));
+
+        expect(relayedEvents).toHaveLength(1);
+        expect(relayedEvents[0].Event).toBe('DealSelected');
+        expect(relayedEvents[0].Values).toEqual({ dealId: 'deal-99' });
     });
 });

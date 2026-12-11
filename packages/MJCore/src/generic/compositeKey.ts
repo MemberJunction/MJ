@@ -1,6 +1,6 @@
 import { EntityField } from "./baseEntity";
-import { EntityInfo } from "./entityInfo";
-import { UUIDsEqual } from "@memberjunction/global";
+import { EntityFieldInfo, EntityInfo } from "./entityInfo";
+import { EscapeSQLString, IsValidUUID, UUIDsEqual } from "@memberjunction/global";
 
 
 /**
@@ -25,6 +25,32 @@ export class KeyValuePair {
     constructor(fieldName?: string, value?: any) {
         this.FieldName = fieldName || '';
         this.Value = value;
+    }
+}
+
+/** A character a `[bracketed]` or `"quoted"` key field name part may hold: a letter, mark or decimal digit, a space, or ASCII punctuation other than `[`, `]`, `"`, `'`, a backtick and a backslash. */
+const KEY_FIELD_NAME_DELIMITED_CHAR = String.raw`[\p{Lu}\p{Ll}\p{Lt}\p{Lo}\p{M}\p{Nd} !#$%&()*+,./:;<=>?@^_{|}~-]`;
+/**
+ * One part of a key field name. A plain part starts with a letter (`Lu`, `Ll`, `Lt`, `Lo`) or `_` and then holds
+ * letters, marks, decimal digits, `_`, `@`, `#` or `$`. A `[bracketed]` or `"quoted"` part holds one or more
+ * {@link KEY_FIELD_NAME_DELIMITED_CHAR} characters.
+ */
+const KEY_FIELD_NAME_PART = String.raw`(?:[\p{Lu}\p{Ll}\p{Lt}\p{Lo}_][\p{Lu}\p{Ll}\p{Lt}\p{Lo}\p{M}\p{Nd}_@#$]*|\[` + KEY_FIELD_NAME_DELIMITED_CHAR + String.raw`+\]|"` + KEY_FIELD_NAME_DELIMITED_CHAR + String.raw`+")`;
+const KEY_FIELD_NAME = new RegExp(`^${KEY_FIELD_NAME_PART}(?:\\.${KEY_FIELD_NAME_PART})*$`, 'u');
+
+/** Throws when a key field name is not an identifier that {@link FieldValueCollection.ToWhereClause} may write as SQL text. */
+function assertKeyFieldName(fieldName: unknown): void {
+    if (typeof fieldName !== 'string' || !KEY_FIELD_NAME.test(fieldName)) {
+        throw new Error('Invalid field name in key');
+    }
+}
+
+/** Throws when a key value is not a string without a NUL character, a Date, a finite number, a bigint, a boolean, null or undefined. */
+function assertKeyValue(value: unknown): void {
+    const valid = value === null || value === undefined || (typeof value === 'string' && !value.includes('\0')) || typeof value === 'bigint'
+        || typeof value === 'boolean' || value instanceof Date || (typeof value === 'number' && Number.isFinite(value));
+    if (!valid) {
+        throw new Error('Invalid value in key');
     }
 }
 
@@ -124,12 +150,25 @@ export class FieldValueCollection {
 
     /**
      * Utility function to return a string representation of the composite key in the format "FieldName=Value AND FieldName=Value"
+     *
+     * Each field name must be one or more parts joined by `.`. A part is a plain name that starts
+     * with a letter or `_` and then holds letters, combining marks, decimal digits, `_`, `@`, `#` or `$`
+     * (a letter is Unicode `Lu`, `Ll`, `Lt` or `Lo`, so modifier letters and non-decimal number
+     * characters are refused); or a `[bracketed]` or `"quoted"` name that holds only letters, marks,
+     * decimal digits, spaces and ASCII punctuation other than `[`, `]`, `"`, `'`, a backtick and a
+     * backslash. Each value must be a string without a NUL character or a Date (quoted and escaped),
+     * a finite number, a bigint, a boolean, null or undefined. Any other field name or value throws
+     * before any text is built.
      * @param useIsNull if true, will return "FieldName IS NULL" for any key value pair that has a null or undefined value, if false, will return "FieldName=Value"
      * @param quoteString is either 'single' or 'double' and will determine if the string values are quoted with single or double quotes. Quotes are only applied to values that are of type string or Date.
      * @returns a string representation of the composite key in the format "FieldName=Value AND FieldName=Value"
      * @example "ID=1 AND Name='John'"
      */
     ToWhereClause(useIsNull: boolean = true, quoteStyle: 'single' | 'double' = 'single'): string {
+        for (const keyValue of this.KeyValuePairs) {
+            assertKeyFieldName(keyValue.FieldName);
+            assertKeyValue(keyValue.Value);
+        }
         return this.KeyValuePairs.map((keyValue: KeyValuePair) => {
             let value = keyValue.Value;
             if (useIsNull && (value === null || value === undefined)) {
@@ -872,5 +911,98 @@ export class CompositeKey extends FieldValueCollection {
 
         return true;
     }
+}
+
+const VALIDATED_NUMERIC_PK_PATTERN = /^-?\d+(\.\d+)?$/;
+const SAFE_UNQUOTED_SQL_IDENT_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * Parses an untrusted polymorphic `hostRecordId` strictly 1:1 against `entityInfo.PrimaryKeys`
+ * and builds a safe SQL WHERE clause using ONLY server-metadata primary-key column names
+ * (quoted via `quoteIdentifier` when supplied, or bracketed/validated otherwise) and
+ * type-validated/escaped literal values (F25).
+ *
+ * Returns `null` if the record ID does not match the entity's primary key count, column names,
+ * or expected UUID/numeric types.
+ */
+export function BuildValidatedHostRecordWhereClause(
+    entityInfo: EntityInfo,
+    hostRecordId: string,
+    quoteIdentifier?: (identifier: string) => string
+): string | null {
+    const primaryKeys = entityInfo.PrimaryKeys ?? [];
+    if (primaryKeys.length === 0) {
+        return null;
+    }
+
+    const pairs: Array<{ field: EntityFieldInfo; value: string }> = [];
+    if (!hostRecordId.includes(CompositeKey.DefaultValueDelimiter)) {
+        if (primaryKeys.length !== 1) {
+            return null;
+        }
+        const trimmed = hostRecordId.trim();
+        if (!trimmed) {
+            return null;
+        }
+        for (const pk of primaryKeys) {
+            pairs.push({ field: pk, value: trimmed });
+        }
+    } else {
+        const pkByLower = new Map<string, EntityFieldInfo>();
+        for (const pk of primaryKeys) {
+            pkByLower.set(pk.Name.trim().toLowerCase(), pk);
+        }
+        const segments = hostRecordId.split(CompositeKey.DefaultFieldDelimiter);
+        if (segments.length !== primaryKeys.length) {
+            return null;
+        }
+        const seen = new Set<string>();
+        for (const seg of segments) {
+            const delimIdx = seg.indexOf(CompositeKey.DefaultValueDelimiter);
+            if (delimIdx <= 0) {
+                return null;
+            }
+            const rawName = seg.slice(0, delimIdx).trim().toLowerCase();
+            const rawValue = seg.slice(delimIdx + 1).trim();
+            if (!rawValue || seen.has(rawName)) {
+                return null;
+            }
+            const pkField = pkByLower.get(rawName);
+            if (!pkField) {
+                return null;
+            }
+            seen.add(rawName);
+            pairs.push({ field: pkField, value: rawValue });
+        }
+    }
+
+    if (pairs.length !== primaryKeys.length) {
+        return null;
+    }
+
+    const predicates: string[] = [];
+    for (const { field, value } of pairs) {
+        const sqlType = (field.Type ?? '').trim().toLowerCase();
+        if (sqlType === 'uniqueidentifier' || sqlType === 'uuid') {
+            if (!IsValidUUID(value)) {
+                return null;
+            }
+        }
+        const colIdent = quoteIdentifier
+            ? quoteIdentifier(field.Name)
+            : SAFE_UNQUOTED_SQL_IDENT_PATTERN.test(field.Name)
+              ? field.Name
+              : `[${field.Name.replace(/]/g, ']]')}]`;
+        if (field.NeedsQuotes === false) {
+            if (!VALIDATED_NUMERIC_PK_PATTERN.test(value)) {
+                return null;
+            }
+            predicates.push(`${colIdent} = ${value}`);
+        } else {
+            predicates.push(`${colIdent} = '${EscapeSQLString(value)}'`);
+        }
+    }
+
+    return predicates.join(' AND ');
 }
 

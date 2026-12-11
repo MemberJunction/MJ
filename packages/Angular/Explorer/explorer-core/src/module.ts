@@ -1,5 +1,5 @@
 import { CommonModule } from '@angular/common';
-import { NgModule } from '@angular/core';
+import { NgModule, inject } from '@angular/core';
 import { FormsModule, ReactiveFormsModule } from '@angular/forms';
 import { RouterModule, RouteReuseStrategy } from '@angular/router';
 import { AngularSplitModule } from 'angular-split';
@@ -27,16 +27,18 @@ import { ListDetailGridModule } from '@memberjunction/ng-list-detail-grid';
 import { ListManagementModule } from '@memberjunction/ng-list-management';
 
 // Local Components
-import { ConversationsModule } from '@memberjunction/ng-conversations';
 import { DashboardEditorModule } from '@memberjunction/ng-dashboards/dashboard-editor.module';
 import { DashboardViewerModule } from '@memberjunction/ng-dashboard-viewer';
 import { ArtifactsModule } from '@memberjunction/ng-artifacts';
+import { LazyModuleRegistry } from './lib/services/lazy-module-registry';
+import { CONVERSATIONS_LAZY_FEATURE_CONFIG } from './lib/resource-wrappers/conversations-lazy-config';
 import { MemberJunctionSharedModule } from '@memberjunction/ng-shared';
 import { MarkdownModule } from '@memberjunction/ng-markdown';
 import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
 import { ResourceContainerComponent } from './lib/generic/resource-container-component';
 import { DashboardPreferencesDialogComponent } from './lib/dashboard-preferences-dialog/dashboard-preferences-dialog.component';
 import { DashboardResource } from './lib/resource-wrappers/dashboard-resource.component';
+import { LazyDashboardCopilotChatComponent } from './lib/resource-wrappers/lazy-dashboard-copilot-chat.component';
 import { DashboardAddToMenuComponent } from './lib/resource-wrappers/dashboard-add-to-menu.component';
 import { QueryResource } from './lib/resource-wrappers/query-resource.component';
 import { EntityRecordResource } from './lib/resource-wrappers/record-resource.component';
@@ -55,20 +57,15 @@ import { AppRoutingModule, CustomReuseStrategy } from './app-routing.module';
 import { GenericDialogModule } from '@memberjunction/ng-generic-dialog';
 import {SingleListDetailComponent} from './lib/single-list-detail/single-list-detail.component';
 import { ListDetailResource } from './lib/resource-wrappers/list-detail-resource.component';
-import { ChatConversationsResource } from './lib/resource-wrappers/chat-conversations-resource.component';
-import { ChatCollectionsResource } from './lib/resource-wrappers/chat-collections-resource.component';
-import { LibraryResource, LibraryDriveResource } from './lib/resource-wrappers/library-resource.component';
-import { ChatTasksResource } from './lib/resource-wrappers/chat-tasks-resource.component';
-import { ArtifactResource } from './lib/resource-wrappers/artifact-resource.component';
 import { NotificationsResource } from './lib/resource-wrappers/notifications-resource.component';
 import { OAuthCallbackComponent } from './lib/oauth/oauth-callback.component';
+import { LoadConnectedAccountOAuthConsentCommandHandler } from './lib/oauth/connected-account-oauth-consent-handler';
 import { ClaimRedeemComponent } from './lib/identity-claims/claim-redeem.component';
 import { OfficeConnectComponent } from './lib/office/office-connect.component';
 import { PublicArtifactGuestComponent } from './lib/public-guest/public-artifact-guest.component';
 import { SearchModule } from '@memberjunction/ng-search';
 import { MJWordCloudComponent } from '@memberjunction/ng-word-cloud';
 import { PaginationComponent } from '@memberjunction/ng-pagination';
-import { ConversationFeedbackResource } from './lib/conversation-feedback';
 
 @NgModule({
   declarations: [
@@ -78,6 +75,7 @@ import { ConversationFeedbackResource } from './lib/conversation-feedback';
     PublicArtifactGuestComponent,
     ResourceContainerComponent,
     DashboardResource,
+    LazyDashboardCopilotChatComponent,
     DashboardAddToMenuComponent,
     EntityRecordResource,
     SearchResultsResource,
@@ -94,15 +92,8 @@ import { ConversationFeedbackResource } from './lib/conversation-feedback';
     QueryResource,
     SingleListDetailComponent,
     ListDetailResource,
-    ChatConversationsResource,
-    ChatCollectionsResource,
-    LibraryResource,
-    LibraryDriveResource,
-    ChatTasksResource,
-    ArtifactResource,
     NotificationsResource,
     DashboardPreferencesDialogComponent,
-    ConversationFeedbackResource,
   ],
   imports: [
     MarkdownModule,
@@ -117,7 +108,6 @@ import { ConversationFeedbackResource } from './lib/conversation-feedback';
     BaseFormsModule,
     QueryViewerModule,
     MemberJunctionSharedModule,
-    ConversationsModule,
     DashboardEditorModule,
     DashboardViewerModule,
     AngularSplitModule,
@@ -148,6 +138,7 @@ import { ConversationFeedbackResource } from './lib/conversation-feedback';
   exports: [
     ResourceContainerComponent,
     DashboardResource,
+    LazyDashboardCopilotChatComponent,
     EntityRecordResource,
     SearchResultsResource,
     UserViewResource,
@@ -161,10 +152,6 @@ import { ConversationFeedbackResource } from './lib/conversation-feedback';
     UserNotificationsComponent,
     ListDetailResource,
     DashboardPreferencesDialogComponent,
-    ConversationFeedbackResource,
-    LibraryResource,
-    LibraryDriveResource,
-    ChatCollectionsResource,
     PublicArtifactGuestComponent
   ],
   providers: [
@@ -173,4 +160,10 @@ import { ConversationFeedbackResource } from './lib/conversation-feedback';
     StartupValidationService
   ],
 })
-export class ExplorerCoreModule {}
+export class ExplorerCoreModule {
+  constructor() {
+    LoadConnectedAccountOAuthConsentCommandHandler();
+    const lazyRegistry = inject(LazyModuleRegistry, { optional: true });
+    lazyRegistry?.RegisterBulk(CONVERSATIONS_LAZY_FEATURE_CONFIG);
+  }
+}

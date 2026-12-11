@@ -1108,6 +1108,18 @@ export interface IMetadataProvider {
     LocalMetadataObsolete(type?: string): boolean
 
     /**
+     * True when `EntityInfo.Indexes` / `EntityInfo.ActiveIndexes` have been hydrated for the
+     * current metadata generation via {@link EnsureEntityIndexesLoaded}.
+     */
+    readonly EntityIndexesLoaded?: boolean
+
+    /**
+     * Lazily loads `MJ: Entity Indices` and `MJ: Entity Index Fields` once per metadata generation
+     * and attaches them to each {@link EntityInfo}. Single-flight and no-op once loaded.
+     */
+    EnsureEntityIndexesLoaded?(contextUser?: UserInfo): Promise<boolean>
+
+    /**
      * Creates a new instance of a BaseEntity subclass for the specified entity and calls NewRecord() to initialize it.
      * The UUID will be automatically generated for non-auto-increment uniqueidentifier primary keys.
      * @param entityName - The name of the entity to create (e.g., "Users", "Customers")
@@ -1286,6 +1298,7 @@ export interface IMetadataProvider {
      * @param forceRefresh When true, bypasses all caching and fetches fresh data from the database
      */
     GetDatasetByName(datasetName: string, itemFilters?: DatasetItemFilterType[], contextUser?: UserInfo, providerToUse?: IMetadataProvider, forceRefresh?: boolean): Promise<DatasetResultType>;
+    GetDatasetItemsByCode?(datasetName: string, itemCodes: string[], itemFilters?: DatasetItemFilterType[], contextUser?: UserInfo, providerToUse?: IMetadataProvider): Promise<DatasetResultType>;
     /**
      * Retrieves the date status information for a dataset and all its items from the server. This method will match the datasetName and itemFilters to the server's dataset and item filters to determine a match
      * @param datasetName 
@@ -1413,6 +1426,12 @@ export type RunViewResult<T = any> = {
      * always gets a number. `ResultType: 'count_only'` ignores the flag and always counts.
      */
     TotalRowCount?: number;
+    /**
+     * When `true`, `TotalRowCount` is a guaranteed lower bound (never above the true count) rather
+     * than an exact total — for example when a bounded keyset security scan hit its page ceiling
+     * or encountered a mid-scan page error.
+     */
+    TotalRowCountIsLowerBound?: boolean;
     /**
      * Time elapsed in executing the view (in milliseconds)
      */

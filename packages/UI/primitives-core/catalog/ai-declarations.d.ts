@@ -33,6 +33,8 @@ export interface MJCardContract {
   Disabled?: boolean;
   /** Shadow elevation step mapped to --mj-shadow-<step>. (default: "sm") */
   Elevation?: 'none' | 'sm' | 'md' | 'lg' | (string & Record<never, never>);
+  /** Removes outer box border, background fill, shadow, and default padding so cards blend seamlessly inside host containers. (default: false) */
+  Frameless?: boolean;
   /** Gap between card header/body/footer regions. (default: "md") */
   Gap?: 'none' | 'xs' | 'sm' | 'md' | 'lg' | (string & Record<never, never>);
   /** Applies .is-hover state class programmatically. (default: false) */
@@ -40,7 +42,7 @@ export interface MJCardContract {
   /** Enables clickable button role, focus ring, and -webkit-app-region: no-drag (ignored when sunken). (default: false) */
   Interactive?: boolean;
   /** Surface nesting level (sunken suppresses interactive and selected states). (default: "elevated") */
-  Level?: 'sunken' | 'base' | 'elevated' | 'overlay' | (string & Record<never, never>);
+  Level?: 'sunken' | 'base' | 'elevated' | 'overlay' | 'bare' | (string & Record<never, never>);
   /** Card inner padding mapped to --mj-space-* tokens. (default: "md") */
   Padding?: 'none' | 'xs' | 'sm' | 'md' | 'lg' | (string & Record<never, never>);
   /** Card corner radius mapped to --mj-radius-* tokens. (default: "surface") */
@@ -97,7 +99,7 @@ export interface MJMetricContract {
   VisualRole?: 'metric' | (string & Record<never, never>);
 }
 export type MJMetricParts = 'delta' | 'label' | 'unit' | 'value';
-export type MJMetricTokens = '--mj-metric-bg' | '--mj-metric-border' | '--mj-metric-delta-text' | '--mj-metric-gap' | '--mj-metric-label-text' | '--mj-metric-lg-font-size' | '--mj-metric-min-height' | '--mj-metric-sm-font-size' | '--mj-metric-text' | '--mj-metric-value-size' | '--mj-metric-xs-font-size';
+export type MJMetricTokens = '--mj-metric-bg' | '--mj-metric-border' | '--mj-metric-delta-text' | '--mj-metric-font-size' | '--mj-metric-gap' | '--mj-metric-label-text' | '--mj-metric-lg-font-size' | '--mj-metric-min-height' | '--mj-metric-sm-font-size' | '--mj-metric-text' | '--mj-metric-xs-font-size' | '--mj-metric-xs-gap' | '--mj-metric-xs-min-height';
 
 /** Horizontal flex item primitive for list rows, nav rows, menu items, and picker options. */
 export interface MJRowContract {
@@ -146,7 +148,7 @@ export interface MJStatTileContract {
   /** Composed metric label. (default: "") */
   Label?: 'Metric' | (string & Record<never, never>);
   /** Underlying card surface level. (default: "elevated") */
-  Level?: 'sunken' | 'base' | 'elevated' | 'overlay' | (string & Record<never, never>);
+  Level?: 'sunken' | 'base' | 'elevated' | 'overlay' | 'bare' | (string & Record<never, never>);
   /** Applies selected card styling. (default: false) */
   Selected?: boolean;
   /** Tile scale (xs enables compact desktop-widget 28px control height floor). (default: "md") */
@@ -163,18 +165,20 @@ export interface MJStatTileContract {
   VisualRole?: 'stat-tile' | (string & Record<never, never>);
 }
 export type MJStatTileParts = 'badge' | 'footer' | 'header' | 'icon' | 'metric' | 'sparkline';
-export type MJStatTileTokens = '--mj-stat-tile-bg' | '--mj-stat-tile-border' | '--mj-stat-tile-gap' | '--mj-stat-tile-min-height' | '--mj-stat-tile-padding' | '--mj-stat-tile-radius' | '--mj-stat-tile-shadow' | '--mj-stat-tile-text';
+export type MJStatTileTokens = '--mj-stat-tile-bg' | '--mj-stat-tile-border' | '--mj-stat-tile-gap' | '--mj-stat-tile-lg-gap' | '--mj-stat-tile-lg-min-height' | '--mj-stat-tile-lg-padding' | '--mj-stat-tile-min-height' | '--mj-stat-tile-padding' | '--mj-stat-tile-radius' | '--mj-stat-tile-shadow' | '--mj-stat-tile-sm-gap' | '--mj-stat-tile-sm-min-height' | '--mj-stat-tile-sm-padding' | '--mj-stat-tile-text' | '--mj-stat-tile-xs-gap' | '--mj-stat-tile-xs-min-height' | '--mj-stat-tile-xs-padding';
 
 /** Passive or interactive structural surface establishing a level and re-pointing child text/border tokens. */
 export interface MJSurfaceContract {
   /** Shadow elevation step mapped to --mj-shadow-<step>. (default: "none") */
   Elevation?: 'none' | 'sm' | 'md' | 'lg' | (string & Record<never, never>);
+  /** Removes outer box border, background fill, shadow, and default padding so nested widgets blend seamlessly. (default: false) */
+  Frameless?: boolean;
   /** Applies .is-hover state class programmatically (ignored when Level is sunken). (default: false) */
   Hovered?: boolean;
   /** Enables interactive pointer cursor and hover styling (ignored when Level is sunken). (default: false) */
   Interactive?: boolean;
   /** Surface nesting level. Sunken is a passive well and suppresses interactive and selected states. (default: "base") */
-  Level?: 'sunken' | 'base' | 'elevated' | 'overlay' | (string & Record<never, never>);
+  Level?: 'sunken' | 'base' | 'elevated' | 'overlay' | 'bare' | (string & Record<never, never>);
   /** Surface inner padding mapped to --mj-space-* tokens. (default: "md") */
   Padding?: 'none' | 'xs' | 'sm' | 'md' | 'lg' | (string & Record<never, never>);
   /** Surface corner radius mapped to --mj-radius-* tokens. (default: "surface") */
@@ -190,7 +194,7 @@ export type MJSurfaceParts = 'body' | 'footer' | 'header';
 export type MJSurfaceTokens = '--mj-surface-bg' | '--mj-surface-bg-hover' | '--mj-surface-bg-selected' | '--mj-surface-bg-selected-hover' | '--mj-surface-border' | '--mj-surface-border-selected' | '--mj-surface-border-style' | '--mj-surface-border-width' | '--mj-surface-gap' | '--mj-surface-padding' | '--mj-surface-radius' | '--mj-surface-shadow' | '--mj-surface-shadow-focus';
 
 export const MJ_PRIMITIVE_GRAMMAR_COMPONENTS = ["badge","card","icon","metric","row","stat-tile","surface"] as const;
-export const MJ_PRIMITIVE_GRAMMAR_VARIANTS = ["base","compact","disabled","dot","down","elevated","flat","interactive","lg","md","outline","overlay","pill","sm","solid","subtle","sunken","up","xl","xs"] as const;
+export const MJ_PRIMITIVE_GRAMMAR_VARIANTS = ["bare","base","compact","disabled","dot","down","elevated","flat","frameless","interactive","lg","md","outline","overlay","pill","sm","solid","subtle","sunken","up","xl","xs"] as const;
 export const MJ_PRIMITIVE_GRAMMAR_PARTS = ["badge","body","content","delta","footer","header","icon","indicator","label","leading","metric","sparkline","trailing","unit","value"] as const;
 export const MJ_PRIMITIVE_GRAMMAR_PROPERTIES = ["bg","border","border-style","border-width","color","font-size","gap","min-height","padding","padding-block","padding-inline","radius","radius-max","shadow","size","text"] as const;
 export const MJ_PRIMITIVE_GRAMMAR_STATES = ["active","checked","disabled","error","focus","hover","selected"] as const;

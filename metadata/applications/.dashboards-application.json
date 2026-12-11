@@ -3,8 +3,8 @@
     "Name": "Dashboards",
     "Description": "Every dashboard you own or that is shared with you, in one place",
     "Icon": "fa-solid fa-gauge-high",
-    "DefaultForNewUser": true,
-    "DefaultSequence": 3,
+    "DefaultForNewUser": false,
+    "DefaultSequence": 70,
     "Color": "#0e7490",
     "Status": "Active",
     "NavigationStyle": "App Switcher",
@@ -43,7 +43,7 @@
     "ID": "4B439111-B492-4936-9E33-A428CB5725B4"
   },
   "sync": {
-    "lastModified": "2026-10-13T19:00:06.283Z",
-    "checksum": "f7c53e79e3027991b7c36ada403ac827613535e6d92813144e58134eabfe0137"
+    "lastModified": "2026-12-10T03:04:57.635Z",
+    "checksum": "9fc379f60a52a44b0ae77b3b3bb5b097a32947b16758b2894b5a061761e30f5d"
   }
 }

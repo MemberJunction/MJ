@@ -1,4 +1,5 @@
 import {
+    AttachServerSecurityPredicate,
     BaseEntity,
     BaseEntityResult,
     EntityInfo,
@@ -16,6 +17,7 @@ import {
     RegisterPostRunViewProtectedEntity,
     ResolveAlternateBaseView,
     RunView,
+    type RunViewParameters,
     RunViewParams,
     RunViewResult,
     UserInfo,
@@ -40,6 +42,10 @@ import {
     NormalizeUUID,
     UUIDsEqual
 } from '@memberjunction/global';
+import {
+    CanBypassLegacyAppReadHooksForEntity,
+    type NativeRlsReadBypassGateOptions
+} from './RecordAccessNativeRlsGate';
 
 /**
  * Shared security helpers for server-side artifact & collection entity subclasses
@@ -134,9 +140,66 @@ export function ResolveMetadataProvider(
 
 const GLOBAL_KEY_INTERNAL_HELPER_PARAMS = '__MJ_ARTIFACT_HOOK_HELPER_INTERNAL_PARAMS__';
 const GLOBAL_KEY_PRE_RESOLVED_IDS = '__MJ_ARTIFACT_PRE_RESOLVED_IDS_BY_PARAMS__';
+const GLOBAL_KEY_ARTIFACT_NATIVE_RLS_BYPASSED_PARAMS = '__MJ_ARTIFACT_NATIVE_RLS_BYPASSED_PARAMS__';
 const MAX_SQL_SCOPED_IN_IDS = 5000;
 const MAX_SQL_SET_BASED_IDS = 50_000;
 const SQL_IN_CHUNK_SIZE = 500;
+
+/**
+ * Canonical built-in `MJ: Row Level Security Filters.ID` UUIDs enforcing DB-native read security
+ * across the Artifact & Collection entity family (Slice 4 cutover).
+ */
+export const ARTIFACT_COLLECTION_READ_RLS_FILTER_IDS = Object.freeze({
+    ARTIFACTS: '4A10F2E1-6C11-4A10-9F11-111111110001',
+    COLLECTIONS: '4A10F2E1-6C11-4A10-9F11-111111110002',
+    ARTIFACT_VERSIONS: '4A10F2E1-6C11-4A10-9F11-111111110003',
+    ARTIFACT_VERSION_ATTRIBUTES: '4A10F2E1-6C11-4A10-9F11-111111110004',
+    ARTIFACT_PERMISSIONS: '4A10F2E1-6C11-4A10-9F11-111111110005',
+    COLLECTION_PERMISSIONS: '4A10F2E1-6C11-4A10-9F11-111111110006',
+    COLLECTION_ARTIFACTS: '4A10F2E1-6C11-4A10-9F11-111111110007',
+} as const);
+
+export type NativeRlsBypassGateConfig = Omit<NativeRlsReadBypassGateOptions, 'Provider' | 'EntityInfo' | 'User'>;
+
+const ALLOWED_NATIVE_ARTIFACT_DELEGATE_KEYS: readonly string[] = Object.freeze([
+    'MJ: Notetaker Sessions',
+]);
+
+export const ARTIFACTS_NATIVE_RLS_BYPASS_GATE: NativeRlsBypassGateConfig = Object.freeze({
+    AllowedReadFilterIDs: [ARTIFACT_COLLECTION_READ_RLS_FILTER_IDS.ARTIFACTS],
+    RequireRecordGrantModel: true,
+    CheckArtifactDelegates: true,
+    AllowedArtifactDelegateKeys: ALLOWED_NATIVE_ARTIFACT_DELEGATE_KEYS,
+});
+
+export function BuildArtifactChildNativeRlsBypassGate(allowedFilterId: string): NativeRlsBypassGateConfig {
+    return Object.freeze({
+        AllowedReadFilterIDs: [allowedFilterId],
+        RequireRecordGrantModel: false,
+        RequiredRecordGrantEntityNames: ['MJ: Artifacts'],
+        CheckArtifactDelegates: true,
+        AllowedArtifactDelegateKeys: ALLOWED_NATIVE_ARTIFACT_DELEGATE_KEYS,
+    });
+}
+
+export const COLLECTIONS_NATIVE_RLS_BYPASS_GATE: NativeRlsBypassGateConfig = Object.freeze({
+    AllowedReadFilterIDs: [ARTIFACT_COLLECTION_READ_RLS_FILTER_IDS.COLLECTIONS],
+    RequireRecordGrantModel: true,
+});
+
+export const COLLECTION_PERMISSIONS_NATIVE_RLS_BYPASS_GATE: NativeRlsBypassGateConfig = Object.freeze({
+    AllowedReadFilterIDs: [ARTIFACT_COLLECTION_READ_RLS_FILTER_IDS.COLLECTION_PERMISSIONS],
+    RequireRecordGrantModel: false,
+    RequiredRecordGrantEntityNames: ['MJ: Collections'],
+});
+
+export const COLLECTION_ARTIFACTS_NATIVE_RLS_BYPASS_GATE: NativeRlsBypassGateConfig = Object.freeze({
+    AllowedReadFilterIDs: [ARTIFACT_COLLECTION_READ_RLS_FILTER_IDS.COLLECTION_ARTIFACTS],
+    RequireRecordGrantModel: false,
+    RequiredRecordGrantEntityNames: ['MJ: Artifacts', 'MJ: Collections'],
+    CheckArtifactDelegates: true,
+    AllowedArtifactDelegateKeys: ALLOWED_NATIVE_ARTIFACT_DELEGATE_KEYS,
+});
 
 function getPreResolvedIdsWeakMap(): WeakMap<RunViewParams, Map<string, boolean>> {
     const store = GetGlobalObjectStore();
@@ -173,8 +236,7 @@ function canonicalizeEntityName(name: string, provider?: IMetadataProvider | nul
     if (!trimmed) {
         return '';
     }
-    const entity = provider?.EntityByName?.(trimmed) ??
-        provider?.Entities?.find((e) => e.Name.trim().toLowerCase() === trimmed.toLowerCase());
+    const entity = provider?.EntityByName?.(trimmed);
     return entity ? entity.Name : trimmed;
 }
 
@@ -442,25 +504,29 @@ export function BuildUuidInScopeClause(
     if (quotedIds.length === 0) {
         return '1 = 0';
     }
+    // Finding 440: quote bare column identifiers using the active platform helper so PostgreSQL
+    // preserves mixed-case column names (e.g. "CollectionID") when spliced directly into WHERE.
+    const { isPg, q } = sqlPlatformHelpers(provider);
+    const trimmedCol = columnName.trim();
+    const colExpr = /^[A-Za-z_][A-Za-z0-9_]*$/.test(trimmedCol) ? q(trimmedCol) : columnName;
     if (quotedIds.length <= MAX_SQL_SCOPED_IN_IDS) {
         const chunks = ChunkUuidList(quotedIds, SQL_IN_CHUNK_SIZE);
         if (chunks.length === 1) {
-            return `${columnName} IN (${chunks[0].join(',')})`;
+            return `${colExpr} IN (${chunks[0].join(',')})`;
         }
-        return `(${chunks.map((c) => `${columnName} IN (${c.join(',')})`).join(' OR ')})`;
+        return `(${chunks.map((c) => `${colExpr} IN (${c.join(',')})`).join(' OR ')})`;
     }
     if (quotedIds.length > MAX_SQL_SET_BASED_IDS) {
         return null;
     }
     // Set-based predicate for large workspaces (5,001..50,000 IDs) avoiding SQL Server 8623 literal-list overflow (`R7-4`)
-    const { isPg } = sqlPlatformHelpers(provider);
     if (isPg) {
         const normalizedLower = validRawIds.map((id) => id.toLowerCase());
         const jsonPayload = EscapeSQLString(JSON.stringify(normalizedLower));
-        return `LOWER(CAST(${columnName} AS TEXT)) IN (SELECT elem FROM jsonb_array_elements_text('${jsonPayload}'::jsonb) AS elem)`;
+        return `LOWER(CAST(${colExpr} AS TEXT)) IN (SELECT elem FROM jsonb_array_elements_text('${jsonPayload}'::jsonb) AS elem)`;
     }
     const csvPayload = EscapeSQLString(validRawIds.join(','));
-    return `${columnName} IN (SELECT [value] FROM STRING_SPLIT(CAST('${csvPayload}' AS NVARCHAR(MAX)), N','))`;
+    return `${colExpr} IN (SELECT [value] FROM STRING_SPLIT(CAST('${csvPayload}' AS NVARCHAR(MAX)), N','))`;
 }
 
 export type CollectionIdSetCache = Map<'readable' | 'shareOrDelete', Promise<Set<string> | null>>;
@@ -521,6 +587,11 @@ export interface ScopedPreRunViewConfig {
         contextUser: UserInfo
     ) => Promise<boolean>;
     ExtraPredicates?: readonly ScopedPreRunViewPredicate[];
+    /**
+     * When provided, {@link PrepareScopedPreRunView} consults {@link CanBypassLegacyAppReadHooksForEntity}
+     * and skips legacy JS pre-resolution + `PostRunView` when Native DB RLS positively guarantees equivalent enforcement.
+     */
+    NativeRlsBypassGate?: NativeRlsBypassGateConfig;
 }
 
 const MAX_SQL_COLLECTION_ANCESTRY_HOPS = 15;
@@ -867,6 +938,69 @@ function buildSqlArtifactReadablePredicateWithExactness(
         options.precomputedCollectionIds.size === 0
     );
 
+    // On PostgreSQL, an 8-hop nested `EXISTS (... EXISTS (...))` over `vwArtifacts` triggers
+    // thousands of LLVM JIT functions (~12-30s JIT compilation, tripping PG statement_timeout in
+    // DSLC14 / Finding 389). A single bounded `WITH RECURSIVE` CTE inside `EXISTS (...)` has
+    // identical depth-0..8 delegation semantics and runs in ~5ms with zero JIT overhead.
+    if (isPg) {
+        const walkAlias = q(`${prefix}_walk`);
+        const rootAlias = q(`${prefix}_a0`);
+        const parentAlias = q(`${prefix}_ap`);
+        const wAlias = q(`${prefix}_w`);
+        const permAlias = q(`${prefix}_perm`);
+        const caAlias = q(`${prefix}_ca`);
+        const avAlias = q(`${prefix}_av`);
+
+        const permCheck = options?.requireShareOrDelete
+            ? `(${permAlias}.${q('CanShare')} = ${bTrue} OR ${permAlias}.${q('CanDelete')} = ${bTrue})`
+            : `(${permAlias}.${q('CanRead')} = ${bTrue} OR ${permAlias}.${q('CanEdit')} = ${bTrue} OR ${permAlias}.${q('CanDelete')} = ${bTrue} OR ${permAlias}.${q('CanShare')} = ${bTrue})`;
+
+        const directBranches: string[] = [
+            `${wAlias}.${q('UserID')} = '${safeUser}'`,
+            `EXISTS (SELECT 1 FROM ${vw('vwArtifactPermissions')} ${permAlias} WHERE ${permAlias}.${q('ArtifactID')} = ${wAlias}.${q('ID')} AND ${permAlias}.${q('UserID')} = '${safeUser}' AND ${permCheck})`
+        ];
+        if (!useEmptyPrecomputedCollections) {
+            const colClause = BuildSqlCollectionReadablePredicate(
+                `${caAlias}.${q('CollectionID')}`,
+                provider,
+                user,
+                {
+                    requireShareOrDelete: options?.requireShareOrDelete,
+                    aliasPrefix: `${prefix}_c`,
+                    precomputedCollectionIds: options?.precomputedCollectionIds
+                }
+            );
+            directBranches.push(
+                `EXISTS (SELECT 1 FROM ${vw('vwCollectionArtifacts')} ${caAlias} INNER JOIN ${vw('vwArtifactVersions')} ${avAlias} ON ${caAlias}.${q('ArtifactVersionID')} = ${avAlias}.${q('ID')} WHERE ${avAlias}.${q('ArtifactID')} = ${wAlias}.${q('ID')} AND ${colClause})`
+            );
+        }
+
+        const terminalBranches: string[] = [
+            `((${wAlias}.${q('DelegateEntityID')} IS NULL OR ${wAlias}.${q('DelegateRecordID')} IS NULL) AND (${directBranches.join(' OR ')}))`
+        ];
+        const customClause = customDelegateClauseForAlias(wAlias);
+        if (customClause) {
+            terminalBranches.push(customClause);
+        }
+
+        const cteSql = safeArtifactsEntityId
+            ? `WITH RECURSIVE ${walkAlias}(${q('ID')}, ${q('UserID')}, ${q('DelegateEntityID')}, ${q('DelegateRecordID')}, ${q('_depth')}) AS (` +
+              `SELECT ${rootAlias}.${q('ID')}, ${rootAlias}.${q('UserID')}, ${rootAlias}.${q('DelegateEntityID')}, ${rootAlias}.${q('DelegateRecordID')}, 0 ` +
+              `FROM ${vw('vwArtifacts')} ${rootAlias} WHERE ${rootAlias}.${q('ID')} = ${artifactIdExpr} ` +
+              `UNION ALL ` +
+              `SELECT ${parentAlias}.${q('ID')}, ${parentAlias}.${q('UserID')}, ${parentAlias}.${q('DelegateEntityID')}, ${parentAlias}.${q('DelegateRecordID')}, ${wAlias}.${q('_depth')} + 1 ` +
+              `FROM ${walkAlias} ${wAlias} ` +
+              `INNER JOIN ${vw('vwArtifacts')} ${parentAlias} ON LOWER(CAST(${parentAlias}.${q('ID')} AS TEXT)) = LOWER(${wAlias}.${q('DelegateRecordID')}) ` +
+              `WHERE ${wAlias}.${q('_depth')} < ${MAX_SQL_ARTIFACT_DELEGATE_HOPS} AND ${wAlias}.${q('DelegateEntityID')} = '${safeArtifactsEntityId}' AND ${wAlias}.${q('DelegateRecordID')} IS NOT NULL` +
+              `) SELECT 1 FROM ${walkAlias} ${wAlias} WHERE (${terminalBranches.join(' OR ')})`
+            : `SELECT 1 FROM ${vw('vwArtifacts')} ${wAlias} WHERE ${wAlias}.${q('ID')} = ${artifactIdExpr} AND (${terminalBranches.join(' OR ')})`;
+
+        return {
+            clause: `EXISTS (${cteSql})`,
+            isExact: isExact && Boolean(safeArtifactsEntityId)
+        };
+    }
+
     const buildHopPredicate = (hop: number, innerIdMatchClause: string): string => {
         const hopPrefix = `${prefix}_h${hop}`;
         const artAlias = q(`${hopPrefix}_art`);
@@ -1174,6 +1308,32 @@ export async function PrepareScopedPreRunView(
         return params;
     }
 
+    if (contextUser && config.NativeRlsBypassGate) {
+        const targetName = resolvedName ?? config.TargetEntityName;
+        const targetEntityInfo =
+            resolvedProvider?.EntityByName?.(targetName) ??
+            resolvedProvider?.Entities?.find(
+                (e) => e.Name.trim().toLowerCase() === targetName.trim().toLowerCase()
+            ) ??
+            null;
+        if (
+            CanBypassLegacyAppReadHooksForEntity({
+                ...config.NativeRlsBypassGate,
+                Provider: resolvedProvider,
+                EntityInfo: targetEntityInfo,
+                User: contextUser
+            })
+        ) {
+            const nativeBypassed = AttachServerSecurityPredicate(params, '1 = 1', {
+                SubsumesRoleFilter: true,
+                SubsumedRoleFilterIDs: config.NativeRlsBypassGate.AllowedReadFilterIDs
+            });
+            config.SqlScopedParams.add(nativeBypassed);
+            GetGlobalWeakSet(GLOBAL_KEY_ARTIFACT_NATIVE_RLS_BYPASSED_PARAMS).add(nativeBypassed);
+            return nativeBypassed;
+        }
+    }
+
     let updatedParams: RunViewParams = PrepareRequiredFieldsPreRunView(
         params,
         config.TargetEntityName,
@@ -1185,10 +1345,7 @@ export async function PrepareScopedPreRunView(
     );
 
     if (!contextUser) {
-        updatedParams = {
-            ...updatedParams,
-            ExtraFilter: AppendSqlAndFilter(updatedParams.ExtraFilter, '1 = 0')
-        };
+        updatedParams = AttachServerSecurityPredicate(updatedParams, '1 = 0');
         if (updatedParams !== params && config.OriginalFieldsMap.has(params)) {
             config.OriginalFieldsMap.set(updatedParams, config.OriginalFieldsMap.get(params)!);
         }
@@ -1295,10 +1452,11 @@ export async function PrepareScopedPreRunView(
         if (clauses.length > 0) {
             const combinedClause = clauses.length === 1 ? clauses[0] : clauses.map((c) => `(${c})`).join(' AND ');
             const priorOrigFields = config.OriginalFieldsMap.get(updatedParams);
-            updatedParams = {
-                ...updatedParams,
-                ExtraFilter: AppendSqlAndFilter(updatedParams.ExtraFilter, combinedClause)
-            };
+            // Finding 427: attach server-authored security predicates through the unforgeable
+            // AttachServerSecurityPredicate Symbol channel instead of mutating caller ExtraFilter.
+            // GenericDatabaseProvider keeps ValidateUserProvidedSQLClause strictly enforced on
+            // caller ExtraFilter and ANDs server security predicates beside Row-Level Security.
+            updatedParams = AttachServerSecurityPredicate(updatedParams, combinedClause);
             if (priorOrigFields) {
                 config.OriginalFieldsMap.set(updatedParams, priorOrigFields);
             }
@@ -1389,7 +1547,8 @@ async function resolveCascadeSystemUser(
 export async function CascadeDeleteArtifactGuestShareLinks(
     provider: IMetadataProvider | null,
     extraFilter: string,
-    actor: UserInfo | undefined
+    actor: UserInfo | undefined,
+    filterParameters?: RunViewParameters
 ): Promise<{ Success: boolean; ErrorMessage?: string }> {
     if (!provider || typeof (provider as { RunView?: object }).RunView !== 'function') {
         return { Success: true };
@@ -1402,6 +1561,7 @@ export async function CascadeDeleteArtifactGuestShareLinks(
     const queryParams: RunViewParams = {
         EntityName: 'MJ: Artifact Guest Share Links',
         ExtraFilter: extraFilter,
+        ...(filterParameters ? { Parameters: filterParameters } : {}),
         Fields: ['ID', 'MagicLinkInviteID'],
         SkipTotalRowCount: true,
         ResultType: 'simple'
@@ -1485,7 +1645,8 @@ export async function CascadeDeleteArtifactVersionAttributes(
     const internalSet = GetGlobalWeakSet(GLOBAL_KEY_INTERNAL_HELPER_PARAMS);
     const queryParams: RunViewParams = {
         EntityName: 'MJ: Artifact Version Attributes',
-        ExtraFilter: `ArtifactVersionID='${EscapeSQLString(artifactVersionId)}'`,
+        ExtraFilter: 'ArtifactVersionID=@artifactVersionId',
+        Parameters: { artifactVersionId },
         Fields: ['ID'],
         SkipTotalRowCount: true,
         ResultType: 'simple'
@@ -1674,11 +1835,17 @@ export async function ShouldBypassPostRunViewAsync(
     internalParams: WeakSet<object>,
     originalFieldsMap: WeakMap<RunViewParams, string[]>,
     contextUser: UserInfo | undefined,
-    provider: IMetadataProvider | null
+    provider: IMetadataProvider | null,
+    nativeRlsBypassGate?: NativeRlsBypassGateConfig
 ): Promise<{ bypass: boolean; originalFields: string[] | undefined }> {
     const originalFields = params ? originalFieldsMap.get(params) : undefined;
     if (params && originalFields) {
         originalFieldsMap.delete(params);
+    }
+    const nativeRlsSet = GetGlobalWeakSet(GLOBAL_KEY_ARTIFACT_NATIVE_RLS_BYPASSED_PARAMS);
+    const wasNativeRlsBypassed = Boolean(params && nativeRlsSet.has(params));
+    if (wasNativeRlsBypassed) {
+        nativeRlsSet.delete(params);
     }
     if (
         !params ||
@@ -1692,6 +1859,25 @@ export async function ShouldBypassPostRunViewAsync(
     const resolvedName = await ResolveTargetEntityNameAsync(params, provider, contextUser);
     if (!EntityNamesMatch(resolvedName, targetEntityName, provider)) {
         return { bypass: true, originalFields };
+    }
+    if (wasNativeRlsBypassed && nativeRlsBypassGate && contextUser) {
+        const lookupName = resolvedName ?? targetEntityName;
+        const targetEntityInfo =
+            provider?.EntityByName?.(lookupName) ??
+            provider?.Entities?.find(
+                (e) => e.Name.trim().toLowerCase() === lookupName.trim().toLowerCase()
+            ) ??
+            null;
+        if (
+            CanBypassLegacyAppReadHooksForEntity({
+                ...nativeRlsBypassGate,
+                Provider: provider,
+                EntityInfo: targetEntityInfo,
+                User: contextUser
+            })
+        ) {
+            return { bypass: true, originalFields };
+        }
     }
     return { bypass: false, originalFields };
 }
@@ -1725,10 +1911,10 @@ export async function ResolveReadableArtifactVersionIdsForUser(
     const internalSet = GetGlobalWeakSet(GLOBAL_KEY_INTERNAL_HELPER_PARAMS);
     const rv = RunView.FromMetadataProvider(provider);
     for (const chunk of ChunkUuidList(Array.from(readableArtifacts), SQL_IN_CHUNK_SIZE)) {
-        const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(',');
         const verParams: RunViewParams = {
             EntityName: 'MJ: Artifact Versions',
-            ExtraFilter: `ArtifactID IN (${inList})`,
+            ExtraFilter: 'ArtifactID IN (@artifactIds)',
+            Parameters: { artifactIds: chunk },
             Fields: ['ID'],
             SkipTotalRowCount: true,
             ResultType: 'simple'

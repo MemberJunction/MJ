@@ -1464,7 +1464,7 @@
 }
 .rc-filter-pill-restore.active {
   background: var(--mj-status-info);
-  color: var(--mj-text-inverse, #fff);
+  color: var(--mj-status-on-info);
   border-color: var(--mj-status-info);
 }
 
@@ -1878,11 +1878,11 @@
 .rc-card-compare-pill.active {
   background: var(--mj-status-warning);
   border-color: var(--mj-status-warning);
-  color: var(--mj-text-inverse);
+  color: var(--mj-status-on-warning);
 }
 
 .rc-card-compare-pill--target.active {
   background: var(--mj-status-success);
   border-color: var(--mj-status-success);
-  color: var(--mj-text-inverse);
+  color: var(--mj-status-on-success);
 }

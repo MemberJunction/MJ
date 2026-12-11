@@ -2,6 +2,9 @@
   {
     "fields": {
       "Name": "Get Entity Details",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Returns complete field information and sample data for a specific entity. Shows field names, types, descriptions, primary keys, related entities, and a few rows of actual data (3 by default, max 10, long values truncated). Perfect for understanding entity structure before writing SQL queries.",
       "DriverClass": "Get Entity Details",
       "Type": "Custom",
@@ -102,6 +105,42 @@
           "sync": {
             "lastModified": "2026-10-28T00:35:16.073Z",
             "checksum": "642ca7a9192374fb35a8cbdb10e10c59a7d1d9c03765c224def9a73f71c8ac78"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "GraphName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional name or ID of an active semantic graph to read Canon context from. When neither GraphName nor GraphNames is provided, reads across all active Canon graphs the caller can read.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "16F13832-B6D2-4A8A-8228-9C302F1D93ED"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:44.226Z",
+            "checksum": "abf8c74acba2837cb74d7686e8d33cae2d5a697a4e6b1d74173b55e8c48ff7ba"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "GraphNames",
+            "Type": "Input",
+            "ValueType": "Simple Object",
+            "IsArray": true,
+            "Description": "Optional list of active semantic graph names or IDs to read Canon context from (array, JSON array string, or comma-separated list).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F565D40B-2592-489A-91E6-BC97E2E04608"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:44.250Z",
+            "checksum": "ffb1e5855aca02b5056e7c6153903a4d86aeebe2195fc6c4d7711ed5e83dcc0b"
           }
         },
         {
@@ -385,8 +424,8 @@
       "ID": "BF084609-3C2B-4FAF-8D4C-598918AB765A"
     },
     "sync": {
-      "lastModified": "2026-06-16T01:17:12.085Z",
-      "checksum": "d944b69255450c9482732617fc0059e57044febd79c09fad85b980f40432253d"
+      "lastModified": "2026-12-10T03:03:49.405Z",
+      "checksum": "ea905da9292cb0f324214b527c0604cbc145e26ed074ca484818f158193fb853"
     }
   }
 ]

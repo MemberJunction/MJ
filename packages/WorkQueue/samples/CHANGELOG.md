@@ -1,5 +1,27 @@
 # @memberjunction/work-queue-samples
 
+## 6.3.0-edge.4
+
+### Patch Changes
+
+- @memberjunction/work-queue-engine@6.3.0-edge.4
+- @memberjunction/global@6.3.0-edge.4
+- @memberjunction/work-queue-azure@6.3.0-edge.4
+- @memberjunction/work-queue-core@6.3.0-edge.4
+- @memberjunction/work-queue-gcp@6.3.0-edge.4
+
+## 6.3.0-edge.3
+
+### Patch Changes
+
+- Updated dependencies [00cb061]
+- Updated dependencies [09041a8]
+  - @memberjunction/global@6.3.0-edge.3
+  - @memberjunction/work-queue-engine@6.3.0-edge.3
+  - @memberjunction/work-queue-azure@6.3.0-edge.3
+  - @memberjunction/work-queue-core@6.3.0-edge.3
+  - @memberjunction/work-queue-gcp@6.3.0-edge.3
+
 ## 6.3.0-edge.2
 
 ### Patch Changes

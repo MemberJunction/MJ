@@ -1,0 +1,302 @@
+[
+  {
+    "_comments": [
+      "Server-internal principal/group membership index: zero client role access; System role only."
+    ],
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Principal Group Members",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "Type": "Allow",
+      "CanRead": false,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "0190B3BA-0E06-4D17-8939-A74AD69F0EB7"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:19.137Z",
+      "checksum": "ab434dbaf1be49f97a526e684e2b29962df5784cc4453e0f56b9530629653950"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Principal Group Members",
+      "RoleID": "@lookup:MJ: Roles.Name=Developer",
+      "Type": "Allow",
+      "CanRead": false,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "04074153-0433-4F30-ACF3-2033F6E03B81"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:19.151Z",
+      "checksum": "6fed44ce3169b188f64590ac78eca63653a9ab513a488ee4049246389596a727"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Principal Group Members",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration",
+      "Type": "Allow",
+      "CanRead": false,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "6D658B1C-B6BA-4F29-9920-F436E1DC4CC4"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:19.163Z",
+      "checksum": "b247535efed831dbf69d2a73d01e11fa8fec5165e7155625d32b6dc169838f21"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Principal Group Members",
+      "RoleID": "@lookup:MJ: Roles.Name=System",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true
+    },
+    "primaryKey": {
+      "ID": "FC140C54-4343-486E-96BB-6A719501532D"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:19.175Z",
+      "checksum": "529fcf00bf9cc279f9019e6dced6333ce9f269cf555f364a0fc6239338a09414"
+    }
+  },
+  {
+    "_comments": [
+      "Server-internal hierarchy DAG closure index: zero client role access; System role only."
+    ],
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Record Hierarchy Closures",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "Type": "Allow",
+      "CanRead": false,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "F407172A-A61E-4C49-9614-FF670CB61DA9"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:19.187Z",
+      "checksum": "40f22973f6a12fd057ed8dfffce0e0f41e7f49a17ab4792964dd30f1f4f344c6"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Record Hierarchy Closures",
+      "RoleID": "@lookup:MJ: Roles.Name=Developer",
+      "Type": "Allow",
+      "CanRead": false,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "458554B4-45B6-4B57-9E3D-1EFAF8AF3DD8"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:19.198Z",
+      "checksum": "324004b488d7ef68f6127eae6c69226e1fadb7c236de032038c58688edd149e0"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Record Hierarchy Closures",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration",
+      "Type": "Allow",
+      "CanRead": false,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "8BD347E4-835A-4C61-97D1-A4AF80DFB544"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:19.208Z",
+      "checksum": "3f8d3390adec392e04eac6b4761335c59828f3388d67b5309f7e96e147d8b00c"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Record Hierarchy Closures",
+      "RoleID": "@lookup:MJ: Roles.Name=System",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true
+    },
+    "primaryKey": {
+      "ID": "70300F91-F6DF-487E-9CE1-033AD18CACA3"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:19.221Z",
+      "checksum": "c2ae9f05f40966e2c4f58aec18e08ab3e249a6cddd50957304b393a4f3adfc53"
+    }
+  },
+  {
+    "_comments": [
+      "Server-internal inverted record ACL index: zero client role access; System role only."
+    ],
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Record Access Grants",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "Type": "Allow",
+      "CanRead": false,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "E389E60F-100B-494A-A2C3-C2EB7C2094CD"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:19.232Z",
+      "checksum": "6ea6ed3ff83cddd81a7329e4e9e2fc2234e184b5cbc1ddbd4bd0a1659107963c"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Record Access Grants",
+      "RoleID": "@lookup:MJ: Roles.Name=Developer",
+      "Type": "Allow",
+      "CanRead": false,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "AF23EEA9-E277-40F0-A321-F6FFF2110882"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:19.243Z",
+      "checksum": "d63979ff639dc73ae12ac6e10675b8be73257030ede52591ed544119601d7cf7"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Record Access Grants",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration",
+      "Type": "Allow",
+      "CanRead": false,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "E485C06F-6C30-4003-9370-06CA3C943FED"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:19.257Z",
+      "checksum": "c51e7a602bb78c03b36a9f160bed2a16e260389e551b4095abdf86c2332a852f"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Record Access Grants",
+      "RoleID": "@lookup:MJ: Roles.Name=System",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true
+    },
+    "primaryKey": {
+      "ID": "129B64E0-05C1-4EF4-9A3A-4B440E759205"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:19.269Z",
+      "checksum": "a9bfab1caa99e65e5e3b032c3a48e14d06d8e504be6e3f8057ce3e651bcf86a1"
+    }
+  },
+  {
+    "_comments": [
+      "Declarative EntityAccessPolicy metadata: Developer and System roles hold full CRUD; UI and Integration denied."
+    ],
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Entity Access Policies",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "Type": "Allow",
+      "CanRead": false,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "5A0DCC71-FBF9-4699-914B-BC53DD9FC05B"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:19.280Z",
+      "checksum": "3200ad104bbad5582400d6dde417094fef60ded065ddb34ca008731ba5cdfd32"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Entity Access Policies",
+      "RoleID": "@lookup:MJ: Roles.Name=Developer",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true
+    },
+    "primaryKey": {
+      "ID": "9116EA06-663A-4AA5-97A4-A56DC30FD40B"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:19.293Z",
+      "checksum": "d0da0386c42e0533570da5e1a7c93e5c5b53c48ba6bd77cc1741d4b73c397438"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Entity Access Policies",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration",
+      "Type": "Allow",
+      "CanRead": false,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "828ADEF5-BA1F-49E2-9309-6889843031AC"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:19.305Z",
+      "checksum": "e2ff676a1907bca99397aaea8be416352bd3a62a1bec4b4c237483909c2ce1b5"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Entity Access Policies",
+      "RoleID": "@lookup:MJ: Roles.Name=System",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true
+    },
+    "primaryKey": {
+      "ID": "E5B93976-0B44-4201-9053-168E1706846A"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:19.315Z",
+      "checksum": "96fa62cfd5e6f90bd5c6906c3c27b710a0f03ddb4ed2f94e6764bdbda58e8a9b"
+    }
+  }
+]

@@ -7,6 +7,8 @@
  */
 
 import {
+    SanitizeUntrustedResponseForm,
+    StampResponseFormAgentRequestId,
     ToAgentRunFinalStep,
     type BaseAgentNextStep,
     type ExecuteAgentResult,
@@ -15,8 +17,13 @@ import {
 } from '@memberjunction/ai-core-plus';
 import { LogError, type UserInfo } from '@memberjunction/core';
 import { AgentRunWatchdog } from '../../agent-run-watchdog';
+import { AttachCanonContextBudgetStatsToRunData } from '../../canon/CanonContextConfig';
+import { CanonContextResolver } from '../../canon/CanonContextResolver';
 import { GovernedArtifactService, MergeTouchedArtifactSummary } from '../../GovernedArtifactService';
+import { AttachTaintProvenanceToRunData } from '../../memory-manager-hardening';
 import type { AgentRunContext } from '../AgentRunContext';
+import { DrainQueuedCommands } from '../actions/NativeStepToolAnswer';
+import type { RunLateJudgeScope } from '../base-agent-types';
 import { AgentPayloadHelper } from '../payload/AgentPayloadHelper';
 
 /**
@@ -37,31 +44,149 @@ export class AgentRunFinalizationHelper {
         }
     }
 
+    /**
+     * Captures the terminal fields of `run` into a closure that re-applies them inside
+     * `BaseEntitySaveQueue.Update` — after any in-flight INSERT's `finalizeSave` reload — so a fast
+     * run that finishes while its initial INSERT is still in flight can never revert to `'Running'`.
+     */
+    private captureTerminalRunSnapshot(
+        run: MJAIAgentRunEntityExtended,
+        opts?: { isServerCancellation?: boolean }
+    ): (target: MJAIAgentRunEntityExtended) => void {
+        const snapshot = {
+            Status: run.Status,
+            Success: run.Success,
+            CompletedAt: run.CompletedAt,
+            FinalStep: run.FinalStep,
+            Message: run.Message,
+            FinalPayload: run.FinalPayload,
+            ErrorMessage: run.ErrorMessage,
+            CancellationReason: run.CancellationReason,
+            PlanMode: run.PlanMode,
+            TotalPromptIterations: run.TotalPromptIterations,
+            Data: run.Data,
+            TotalTokensUsed: run.TotalTokensUsed,
+            TotalPromptTokensUsed: run.TotalPromptTokensUsed,
+            TotalCompletionTokensUsed: run.TotalCompletionTokensUsed,
+            TotalCacheReadTokensUsed: run.TotalCacheReadTokensUsed,
+            TotalCacheWriteTokensUsed: run.TotalCacheWriteTokensUsed,
+            TotalCost: run.TotalCost,
+        };
+        const isServerCancellation = opts?.isServerCancellation === true;
+        return (target: MJAIAgentRunEntityExtended) => {
+            target.Status = snapshot.Status;
+            target.Success = snapshot.Success;
+            target.CompletedAt = snapshot.CompletedAt;
+            target.FinalStep = snapshot.FinalStep;
+            target.Message = snapshot.Message;
+            target.FinalPayload = snapshot.FinalPayload;
+            target.ErrorMessage = snapshot.ErrorMessage;
+            target.CancellationReason = snapshot.CancellationReason;
+            target.PlanMode = snapshot.PlanMode;
+            target.TotalPromptIterations = snapshot.TotalPromptIterations;
+            target.Data = snapshot.Data;
+            target.TotalTokensUsed = snapshot.TotalTokensUsed;
+            target.TotalPromptTokensUsed = snapshot.TotalPromptTokensUsed;
+            target.TotalCompletionTokensUsed = snapshot.TotalCompletionTokensUsed;
+            target.TotalCacheReadTokensUsed = snapshot.TotalCacheReadTokensUsed;
+            target.TotalCacheWriteTokensUsed = snapshot.TotalCacheWriteTokensUsed;
+            target.TotalCost = snapshot.TotalCost;
+            if (isServerCancellation && typeof target.MarkServerCancellation === 'function') {
+                target.MarkServerCancellation();
+            }
+        };
+    }
+
+    /**
+     * Records child totals onto the shared persistence tree, then either:
+     * - **Child run (`!ctx.OwnsTreePersistence`):** queues the final `AIAgentRun` UPDATE and hands
+     *   its step + prompt-run flushers to the root coordinator, returning immediately (0 ms DB
+     *   wait). The root run drains the entire tree in parallel before returning to the caller.
+     * - **Root run (`ctx.OwnsTreePersistence`):** runs the final `AIAgentRun` UPDATE in parallel
+     *   with all step, prompt-run, and descendant flushes, waiting once for the full tree to commit.
+     */
+    private async persistFinalRunAndFlush(
+        ctx: AgentRunContext,
+        run: MJAIAgentRunEntityExtended,
+        scope: RunLateJudgeScope | null,
+        opts?: { isServerCancellation?: boolean }
+    ): Promise<{ Saved: boolean; StepFailures: number }> {
+        ctx.RunFinalized = true;
+
+        const parentRunId = ctx.ExecuteParams?.parentRun?.ID;
+        if (parentRunId && ctx.TreePersistence && run.ID) {
+            ctx.TreePersistence.RecordChildRunTotals(parentRunId, run.ID, {
+                TotalTokens: run.TotalTokensUsed ?? 0,
+                PromptTokens: run.TotalPromptTokensUsed ?? 0,
+                CompletionTokens: run.TotalCompletionTokensUsed ?? 0,
+                CacheReadTokens: run.TotalCacheReadTokensUsed ?? 0,
+                CacheWriteTokens: run.TotalCacheWriteTokensUsed ?? 0,
+                TotalCost: run.TotalCost ?? 0,
+            });
+        }
+
+        const applySnapshot = this.captureTerminalRunSnapshot(run, opts);
+
+        // Child run inside an active parent tree: enqueue and return immediately so the parent
+        // does not stall on child DB round-trips; the root run flushes the whole tree in parallel.
+        if (ctx.TreePersistence && !ctx.OwnsTreePersistence) {
+            ctx.TreePersistence.RegisterStepFlusher(() => ctx.StepSaveQueue.Flush());
+            ctx.TreePersistence.RegisterPromptFlusher(() => ctx.Hooks.FlushPromptRunnerSaves());
+            const updatePromise = ctx.TreePersistence.QueueRunUpdate(run, applySnapshot);
+            if (scope) {
+                scope.LoopExited = true;
+                scope.ActiveFinalSavePromise = updatePromise;
+            }
+            return { Saved: true, StepFailures: 0 };
+        }
+
+        // Synchronous-insert root/standalone run (RunInsertQueued is only ever set on child runs,
+        // which return above): overlap the run's final Save() with step, prompt-run, and descendant tree flushes.
+        const [stepResult, , treeResult, savedDirect] = await Promise.all([
+            ctx.StepSaveQueue.Flush(),
+            ctx.Hooks.FlushPromptRunnerSaves(),
+            ctx.TreePersistence
+                ? ctx.TreePersistence.FlushAll()
+                : Promise.resolve({ StepFailures: 0, RunFailures: 0, Rejections: 0 }),
+            ctx.Hooks.TrackScopeFinalSave(scope, () => run.Save({ SaveReturnMode: 'datestamps_only' })),
+        ]);
+        const stepFailures = (stepResult?.failures ?? 0) + treeResult.StepFailures;
+        let saved = Boolean(savedDirect) && treeResult.RunFailures === 0;
+        if (stepFailures > 0) {
+            const note = `${stepFailures} step record save(s) failed during this run; see logs for details.`;
+            run.ErrorMessage = run.ErrorMessage ? `${run.ErrorMessage}\n${note}` : note;
+            saved = (await run.Save({ SaveReturnMode: 'datestamps_only' })) && saved;
+        }
+        return { Saved: saved, StepFailures: stepFailures };
+    }
+
     public async CreateFailureResult(
         ctx: AgentRunContext,
         errorMessage: string,
         _contextUser?: UserInfo
     ): Promise<ExecuteAgentResult> {
-        const [{ failures }] = await Promise.all([
-            ctx.StepSaveQueue.Flush(),
-            ctx.Hooks.FlushPromptRunnerSaves(),
-        ]);
         if (ctx.AgentRun) {
             ctx.AgentRun.Status = 'Failed';
             ctx.AgentRun.CompletedAt = new Date();
             ctx.AgentRun.Success = false;
-            ctx.AgentRun.ErrorMessage =
-                failures > 0
-                    ? `${errorMessage}\n${failures} step record save(s) failed during this run; see logs for details.`
-                    : errorMessage;
+            ctx.AgentRun.ErrorMessage = errorMessage;
 
+            if (ctx.TaintedSources.length > 0) {
+                ctx.AgentRun.Data = AttachTaintProvenanceToRunData(ctx.AgentRun.Data, ctx.TaintedSources);
+            }
+            if (ctx.CanonContext?.BudgetStats) {
+                ctx.AgentRun.Data = AttachCanonContextBudgetStatsToRunData(ctx.AgentRun.Data, ctx.CanonContext.BudgetStats);
+            }
             const { Scope: scope, ReconciledBeforeSave: reconciledBeforeSave } =
                 ctx.Hooks.PrepareRunForFinalSave(ctx.AgentRun);
-            const ok = await ctx.Hooks.TrackScopeFinalSave(scope, () =>
-                ctx.AgentRun!.Save({ SaveReturnMode: 'datestamps_only' })
-            );
+            const { Saved: ok } = await this.persistFinalRunAndFlush(ctx, ctx.AgentRun, scope);
             ctx.Hooks.MarkPreSaveFastJudgeIdsPersisted(scope, reconciledBeforeSave, ok);
             this.ReleaseFinishedRun(ctx, ok);
+        } else {
+            await Promise.all([
+                ctx.StepSaveQueue.Flush(),
+                ctx.Hooks.FlushPromptRunnerSaves(),
+            ]);
         }
 
         return {
@@ -85,18 +210,11 @@ export class AgentRunFinalizationHelper {
         if (AgentRunWatchdog.IsForceFailedAbortReason(typeof abortReason === 'string' ? abortReason : null)) {
             return ctx.Hooks.CreateFailureResult(abortReason, contextUser);
         }
-        const [{ failures }] = await Promise.all([
-            ctx.StepSaveQueue.Flush(),
-            ctx.Hooks.FlushPromptRunnerSaves(),
-        ]);
         if (ctx.AgentRun) {
             ctx.AgentRun.Status = 'Cancelled';
             ctx.AgentRun.CompletedAt = new Date();
             ctx.AgentRun.Success = false;
-            ctx.AgentRun.ErrorMessage =
-                failures > 0
-                    ? `${message}\n${failures} step record save(s) failed during this run; see logs for details.`
-                    : message;
+            ctx.AgentRun.ErrorMessage = message;
             const signalReason = ctx.RunAbortController?.signal.reason;
             ctx.AgentRun.CancellationReason = AgentRunFinalizationHelper.CancellationReasonForAbort(
                 typeof signalReason === 'string' ? signalReason : message,
@@ -111,17 +229,28 @@ export class AgentRunFinalizationHelper {
                 }
             }
 
+            if (ctx.TaintedSources.length > 0) {
+                ctx.AgentRun.Data = AttachTaintProvenanceToRunData(ctx.AgentRun.Data, ctx.TaintedSources);
+            }
+            if (ctx.CanonContext?.BudgetStats) {
+                ctx.AgentRun.Data = AttachCanonContextBudgetStatsToRunData(ctx.AgentRun.Data, ctx.CanonContext.BudgetStats);
+            }
             const { Scope: scope, ReconciledBeforeSave: reconciledBeforeSave } =
                 ctx.Hooks.PrepareRunForFinalSave(ctx.AgentRun);
 
             if (typeof ctx.AgentRun.MarkServerCancellation === 'function') {
                 ctx.AgentRun.MarkServerCancellation();
             }
-            const ok = await ctx.Hooks.TrackScopeFinalSave(scope, () =>
-                ctx.AgentRun!.Save({ SaveReturnMode: 'datestamps_only' })
-            );
+            const { Saved: ok } = await this.persistFinalRunAndFlush(ctx, ctx.AgentRun, scope, {
+                isServerCancellation: true,
+            });
             ctx.Hooks.MarkPreSaveFastJudgeIdsPersisted(scope, reconciledBeforeSave, ok);
             this.ReleaseFinishedRun(ctx, ok);
+        } else {
+            await Promise.all([
+                ctx.StepSaveQueue.Flush(),
+                ctx.Hooks.FlushPromptRunnerSaves(),
+            ]);
         }
 
         return {
@@ -162,24 +291,16 @@ export class AgentRunFinalizationHelper {
         payload?: P,
         _contextUser?: UserInfo
     ): Promise<ExecuteAgentResult<P>> {
-        const [{ failures }] = await Promise.all([
-            ctx.StepSaveQueue.Flush(),
-            ctx.Hooks.FlushPromptRunnerSaves(),
-        ]);
-        if (failures > 0 && ctx.AgentRun) {
-            const note = `${failures} step record save(s) failed during this run; see logs for details.`;
-            ctx.AgentRun.ErrorMessage = ctx.AgentRun.ErrorMessage ? `${ctx.AgentRun.ErrorMessage}\n${note}` : note;
-        }
-
         const isRootAgent = ctx.Depth === 0;
         const resolvedPayload = (
             payload && isRootAgent ? ctx.Hooks.ResolveMediaPlaceholdersInPayload(payload) : payload
         ) as P | undefined;
 
+        const mergedCommands = DrainQueuedCommands(ctx, finalStep);
         const resolvedActionableCommands = (
-            finalStep.actionableCommands && isRootAgent
-                ? ctx.Hooks.ResolveMediaPlaceholdersInPayload(finalStep.actionableCommands)
-                : finalStep.actionableCommands
+            mergedCommands.ActionableCommands && isRootAgent
+                ? ctx.Hooks.ResolveMediaPlaceholdersInPayload(mergedCommands.ActionableCommands)
+                : mergedCommands.ActionableCommands
         ) as BaseAgentNextStep['actionableCommands'];
 
         if (ctx.AgentRun) {
@@ -212,19 +333,51 @@ export class AgentRunFinalizationHelper {
 
             ctx.AgentRun.FinalPayloadObject = resolvedPayload;
             ctx.AgentRun.FinalPayload = finalPayloadJson;
+            if (ctx.TaintedSources.length > 0) {
+                ctx.AgentRun.Data = AttachTaintProvenanceToRunData(ctx.AgentRun.Data, ctx.TaintedSources);
+            }
+            if (ctx.CanonContext?.BudgetStats) {
+                ctx.AgentRun.Data = AttachCanonContextBudgetStatsToRunData(ctx.AgentRun.Data, ctx.CanonContext.BudgetStats);
+            }
 
             const { Scope: scope, ReconciledBeforeSave: reconciledBeforeSave } =
                 ctx.Hooks.PrepareRunForFinalSave(ctx.AgentRun);
 
-            const ok = await ctx.Hooks.TrackScopeFinalSave(scope, () =>
-                ctx.AgentRun!.Save({ SaveReturnMode: 'datestamps_only' })
-            );
+            const { Saved: ok } = await this.persistFinalRunAndFlush(ctx, ctx.AgentRun, scope);
             ctx.Hooks.MarkPreSaveFastJudgeIdsPersisted(scope, reconciledBeforeSave, ok);
             this.ReleaseFinishedRun(ctx, ok);
             if (!ok) {
                 LogError(`Failed to finalize agent run ${ctx.AgentRun.ID}`);
             } else {
                 ctx.Hooks.CachePriorTurnToolResults();
+            }
+
+            // D11 / D13 / Finding 558: persist 'Cited' context items when CanonContextResolver ran and response cited concepts or structural nodes.
+            if (
+                ctx.CanonContext &&
+                (ctx.CanonContext.Concepts.length > 0 || (ctx.CanonContext.StructuralNodes?.length ?? 0) > 0) &&
+                finalStep.message &&
+                (_contextUser || ctx.ExecuteParams?.contextUser)
+            ) {
+                const citationUser = _contextUser ?? ctx.ExecuteParams!.contextUser;
+                try {
+                    await new CanonContextResolver().RecordCitedContextItems({
+                        ResponseText: finalStep.message,
+                        InjectedConcepts: ctx.CanonContext.Concepts,
+                        InjectedStructuralNodes: ctx.CanonContext.StructuralNodes,
+                        AgentRunID: ctx.AgentRun.ID,
+                        AgentSessionID: ctx.AgentRun.AgentSessionID ?? null,
+                        ConversationDetailID: ctx.AgentRun.ConversationDetailID ?? null,
+                        CitationSource: 'Agent Response',
+                        ContextUser: citationUser,
+                        Provider: ctx.ExecuteParams?.provider ?? ctx.ActiveProvider,
+                    });
+                } catch (citationErr) {
+                    LogError(
+                        `CanonContextResolver citation recording error for agent run ${ctx.AgentRun.ID} (contained): ` +
+                            `${citationErr instanceof Error ? citationErr.message : String(citationErr)}`
+                    );
+                }
             }
 
             ctx.Hooks.StartPostTurnCompaction();
@@ -240,6 +393,11 @@ export class AgentRunFinalizationHelper {
                     );
                 }
             }
+        } else {
+            await Promise.all([
+                ctx.StepSaveQueue.Flush(),
+                ctx.Hooks.FlushPromptRunnerSaves(),
+            ]);
         }
 
         if (finalStep.promoteMediaOutputs && finalStep.promoteMediaOutputs.length > 0) {
@@ -273,14 +431,31 @@ export class AgentRunFinalizationHelper {
         }
         const touchedArtifacts = touchedMap.size > 0 ? Array.from(touchedMap.values()) : undefined;
 
+        const sanitizedResponseForm = SanitizeUntrustedResponseForm(finalStep.responseForm);
+        const lastRunStep = ctx.AgentRun?.Steps?.[ctx.AgentRun.Steps.length - 1];
+        const isPlanPause =
+            String(ctx.AgentRun?.FinalStep ?? '') === 'Plan' ||
+            String(finalStep.step) === 'Plan' ||
+            lastRunStep?.StepType === 'Plan';
+        const shouldStampApprovalId =
+            Boolean(sanitizedResponseForm) &&
+            Boolean(ctx.FeedbackRequestId) &&
+            !isPlanPause &&
+            (sanitizedResponseForm!.variant === 'approval' ||
+                ctx.FeedbackCoordinator?.DetectRequestTypeName?.(sanitizedResponseForm!) === 'Approval');
+        const resolvedResponseForm =
+            shouldStampApprovalId && ctx.FeedbackRequestId
+                ? StampResponseFormAgentRequestId(sanitizedResponseForm, ctx.FeedbackRequestId)
+                : sanitizedResponseForm;
+
         return {
             success: finalStep.step === 'Success' || finalStep.step === 'Chat',
             payload: resolvedPayload,
             agentRun: ctx.AgentRun!,
             payloadArtifactTypeID: resolvedPayloadArtifactTypeID,
-            responseForm: finalStep.responseForm,
+            responseForm: resolvedResponseForm,
             actionableCommands: resolvedActionableCommands,
-            automaticCommands: finalStep.automaticCommands,
+            automaticCommands: mergedCommands.AutomaticCommands,
             artifactDirective: resolvedArtifactDirective,
             memoryContext:
                 ctx.InjectedMemory.notes.length > 0 || ctx.InjectedMemory.examples.length > 0
@@ -296,5 +471,59 @@ export class AgentRunFinalizationHelper {
             ...(touchedArtifacts ? { touchedArtifacts } : {}),
             ...(ctx.TreeBudget?.breachDiagnostic ? { limitExceeded: ctx.TreeBudget.breachDiagnostic } : {}),
         };
+    }
+
+    /**
+     * Marks an early-exiting run as Failed and persists it directly once its initial INSERT finishes.
+     *
+     * Direct `Save()` is intentional here: no updates are queued for this run yet, and
+     * `QueueRunUpdate` would defer the terminal failure status to `FlushAll()`, which may
+     * not run if a child aborts early.
+     */
+    public async PersistEarlyRunFailure(
+        ctx: AgentRunContext,
+        errorMessage: string,
+        useDatestampsOnly: boolean = false
+    ): Promise<boolean> {
+        if (!ctx.AgentRun) {
+            return false;
+        }
+        ctx.RunFinalized = true;
+        if (ctx.RunInsertQueued && ctx.TreePersistence && ctx.AgentRun.ID) {
+            await ctx.TreePersistence.WaitForRunInsert(ctx.AgentRun.ID);
+        }
+        ctx.AgentRun.Status = 'Failed';
+        ctx.AgentRun.ErrorMessage = errorMessage;
+        return useDatestampsOnly
+            ? ctx.AgentRun.Save({ SaveReturnMode: 'datestamps_only' })
+            : ctx.AgentRun.Save();
+    }
+
+    /**
+     * Releases active-tree persistence registration at run cleanup: the owning root flushes any
+     * straggling queued writes (e.g. an unexpected early throw before `FinalizeAgentRun`) and
+     * disposes the tree; child runs only unregister their own ID so the root's final flush still
+     * drains their queued writes.
+     */
+    public async ReleaseTreePersistence(ctx: AgentRunContext): Promise<void> {
+        if (!ctx.TreePersistence) {
+            return;
+        }
+        if (ctx.OwnsTreePersistence) {
+            try {
+                await ctx.TreePersistence.FlushAll();
+            } catch (flushErr) {
+                ctx.Hooks.LogError(flushErr instanceof Error ? flushErr : String(flushErr), {
+                    category: 'AgentPersistenceFlush',
+                });
+            } finally {
+                ctx.TreePersistence.Dispose();
+            }
+        } else {
+            ctx.TreePersistence.UnregisterRun(ctx.AgentRun?.ID);
+        }
+        ctx.TreePersistence = null;
+        ctx.OwnsTreePersistence = false;
+        ctx.RunInsertQueued = false;
     }
 }

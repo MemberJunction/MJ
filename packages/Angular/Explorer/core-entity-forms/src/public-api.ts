@@ -8,6 +8,8 @@ export * from './lib/custom/custom-forms.module';
 // Custom entity form components (must be individually exported for manifest builder)
 export { MJEntityFormComponentExtended } from './lib/custom/Entities/entity-form.component';
 export { MJFileFormComponentExtended } from './lib/custom/Files/file-form.component';
+export { MJContentItemFormComponentExtended, LoadMJContentItemFormComponentExtended } from './lib/custom/ContentItems/content-item-form.component';
+export { MJContentSourceFormComponentExtended, LoadMJContentSourceFormComponentExtended } from './lib/custom/ContentSources/content-source-form.component';
 export { MJEntityActionFormComponentExtended } from './lib/custom/EntityActions/entityaction.form.component';
 export { MJTemplateFormComponentExtended } from './lib/custom/Templates/templates-form.component';
 export { MJAIPromptFormComponentExtended } from './lib/custom/AIPrompts/ai-prompt-form.component';
@@ -23,7 +25,7 @@ export { MJTestSuiteRunFormComponentExtended } from './lib/custom/Tests/test-sui
 export { MJTestSuiteFormComponentExtended } from './lib/custom/Tests/test-suite-form.component';
 export { MJTestRunFeedbackFormComponentExtended } from './lib/custom/Tests/test-run-feedback-form.component';
 export { MJTestRubricFormComponentExtended } from './lib/custom/Tests/test-rubric-form.component';
-export { MJListFormComponentExtended } from './lib/custom/Lists/list-form.component';
+export { MJListFormComponentExtended, MJListFormPolicy, LoadMJListFormComponentExtended } from './lib/custom/Lists/list-form.component';
 export { MJAIAgentSessionFormComponentExtended } from './lib/custom/AIAgentSessions/ai-agent-session-form.component';
 export { MJAIAgentChannelFormComponentExtended } from './lib/custom/AIAgentChannels/ai-agent-channel-form.component';
 export { MJRubricFormComponentExtended, RubricFormPolicy } from './lib/custom/Rubrics/rubric-form.component';
@@ -86,3 +88,19 @@ export * from './lib/custom/HierarchyPanels/hierarchy-form-panels';
 // Brand Kit Form Panels
 export { BrandKitAssetsPanelComponent, LoadBrandKitAssetsPanelComponent } from './lib/panels/brand-kits/brand-kit-assets.panel';
 export { BrandKitGenerationPolicyPanelComponent, LoadBrandKitGenerationPolicyPanelComponent } from './lib/panels/brand-kits/brand-kit-generation-policy.panel';
+
+// Row-Level Security Enforcement Form Panel
+export { RLSEnforcementBadgePanel, LoadRLSEnforcementBadgePanel, type RLSEnforcementLayerValue } from './lib/panels/rls-enforcement/rls-enforcement-badge-panel.component';
+
+// Content Source Form Panels
+export {
+    GraphOverlayConfigurationPanel,
+    LoadGraphOverlayConfigurationPanel,
+    type GraphTargetTaxonomyMode,
+    type GraphTargetGroundingMode,
+    type GraphTargetConfig,
+    type GraphOverlayWithTargets,
+    type ContentSourceConfigWithGraphTargets,
+    type GraphLookupOption,
+    type AuthorityTierLookupOption,
+} from './lib/panels/content-sources/graph-overlay-configuration.panel';

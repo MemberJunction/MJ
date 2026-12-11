@@ -26,11 +26,8 @@
 }
 
 .dashboard-count {
-    color: var(--mj-text-secondary);
-    font-size: 13px;
-    padding: 4px 10px;
-    background: var(--mj-bg-surface-sunken);
-    border-radius: 12px;
+    flex-shrink: 0;
+    font-variant-numeric: tabular-nums;
 }
 
 /* Legacy header styles (kept for compatibility) */
@@ -98,7 +95,7 @@
 .toggle-btn.active {
     background: var(--mj-bg-surface);
     color: var(--mj-brand-primary);
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+    box-shadow: var(--mj-shadow-sm);
 }
 
 /* Selection Mode Button */
@@ -322,12 +319,14 @@
     overflow-y: auto;
 }
 
-/* Folder cards: the same frame as the dashboard cards (mj-dashboard-card) */
+/* Folder cards: <mj-card> owns surface/border/radius; keep hover lift and overflow */
 .dashboard-card {
-    background: var(--mj-bg-surface);
-    border: 1px solid var(--mj-border-default);
-    border-radius: var(--mj-radius-lg);
-    box-shadow: var(--mj-shadow-sm);
+    --mj-card-bg: var(--mj-bg-surface);
+    min-height: 0;
+    height: auto;
+    padding: 0;
+    gap: 0;
+    overflow: hidden;
     cursor: pointer;
     transition:
         border-color var(--mj-transition-fast),
@@ -405,17 +404,8 @@
     gap: 8px;
 }
 
-/* Shared Badge */
+/* Shared Badge (<mj-badge> owns colors/pill geometry) */
 .shared-badge {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 20px;
-    height: 20px;
-    border-radius: 50%;
-    background: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface));
-    color: var(--mj-brand-primary);
-    font-size: 10px;
     flex-shrink: 0;
 }
 
@@ -598,7 +588,7 @@
     transform: translateX(-50%);
     background: var(--mj-bg-surface);
     border-radius: 12px;
-    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.2);
+    box-shadow: var(--mj-shadow-lg);
     padding: 16px;
     z-index: 1000;
 }
@@ -642,7 +632,7 @@
 .move-dialog-overlay {
     position: fixed;
     inset: 0;
-    background: rgba(0, 0, 0, 0.5);
+    background: var(--mj-bg-overlay);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -657,7 +647,7 @@
     max-height: 80vh;
     display: flex;
     flex-direction: column;
-    box-shadow: 0 16px 48px rgba(0, 0, 0, 0.2);
+    box-shadow: var(--mj-shadow-xl);
 }
 
 .dialog-header {
@@ -751,7 +741,7 @@
     min-width: 160px;
     background: var(--mj-bg-surface);
     border-radius: 8px;
-    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.15);
+    box-shadow: var(--mj-shadow-md);
     z-index: 1001;
     overflow: hidden;
 }
@@ -791,7 +781,7 @@
 .create-category-dialog-overlay {
     position: fixed;
     inset: 0;
-    background: rgba(0, 0, 0, 0.5);
+    background: var(--mj-bg-overlay);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -803,7 +793,7 @@
     border-radius: 12px;
     width: 400px;
     max-width: 90%;
-    box-shadow: 0 16px 48px rgba(0, 0, 0, 0.2);
+    box-shadow: var(--mj-shadow-xl);
 }
 
 .create-category-dialog .dialog-header {
@@ -985,7 +975,7 @@
 .delete-category-dialog-overlay {
     position: fixed;
     inset: 0;
-    background: rgba(0, 0, 0, 0.5);
+    background: var(--mj-bg-overlay);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -997,7 +987,7 @@
     border-radius: 12px;
     width: 480px;
     max-width: 90%;
-    box-shadow: 0 16px 48px rgba(0, 0, 0, 0.2);
+    box-shadow: var(--mj-shadow-xl);
 }
 
 .delete-category-dialog .dialog-header {
@@ -1113,7 +1103,7 @@
     gap: 8px;
     padding: 10px 16px;
     background: var(--mj-status-error);
-    color: var(--mj-text-inverse);
+    color: var(--mj-status-on-error);
     border: none;
     border-radius: 6px;
     font-size: 14px;
@@ -1123,7 +1113,7 @@
 }
 
 .btn-danger:hover {
-    background: color-mix(in srgb, var(--mj-status-error) 85%, black);
+    background: var(--mj-status-error-hover);
 }
 
 .btn-danger:disabled {

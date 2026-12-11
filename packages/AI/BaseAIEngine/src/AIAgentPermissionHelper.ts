@@ -1,6 +1,10 @@
 import { LogError, UserInfo } from "@memberjunction/core";
 import { NormalizeUUID, UUIDsEqual, UUIDSet } from "@memberjunction/global";
-import type { MJAIAgentEntity, MJAIAgentPermissionEntity } from "@memberjunction/core-entities";
+import {
+    ComputeDirectAIAgentPermissions,
+    type MJAIAgentEntity,
+    type MJAIAgentPermissionEntity,
+} from "@memberjunction/core-entities";
 import { AIEngineBase } from "./BaseAIEngine";
 
 const MAX_INHERITANCE_DEPTH = 5;
@@ -13,6 +17,7 @@ export interface EffectiveAgentPermissions {
     canRun: boolean;
     canEdit: boolean;
     canDelete: boolean;
+    canInstantiate: boolean;
     isOwner: boolean;
 }
 
@@ -38,8 +43,9 @@ export type AgentPermissionSubject = Pick<MJAIAgentEntity, 'ID' | 'OwnerUserID'>
 export class AIAgentPermissionHelper {
     /**
      * Pure synchronous computation of effective permissions for a single agent row WITHOUT
-     * walking `BaseAgentID` ancestors. Applies the 2x2 zero-ACL rule and hierarchical
-     * permission implication (`Delete -> Edit -> Run -> View`).
+     * walking `BaseAgentID` ancestors. Delegates directly to {@link ComputeDirectAIAgentPermissions}
+     * in `@memberjunction/core-entities` so graph access policies and `AIAgentPermissionHelper`
+     * always share one single source of truth (Finding 308).
      */
     private static computeDirectPermissions(
         agent: AgentPermissionSubject,
@@ -47,62 +53,7 @@ export class AIAgentPermissionHelper {
         user: UserInfo,
         userRoleIds: UUIDSet
     ): EffectiveAgentPermissions {
-        const isOwner = UUIDsEqual(agent.OwnerUserID, user.ID);
-        if (isOwner) {
-            return {
-                canView: true,
-                canRun: true,
-                canEdit: true,
-                canDelete: true,
-                isOwner: true,
-            };
-        }
-
-        const agentPermissions = allPermissions.filter(p => UUIDsEqual(p.AgentID, agent.ID));
-
-        if (agentPermissions.length === 0) {
-            // 2x2 matrix: derived agents with 0 ACL rows are private to OwnerUserID;
-            // root catalog agents with 0 ACL rows remain open (View + Run) by default.
-            const isDerived = agent.BaseAgentID != null && String(agent.BaseAgentID).trim().length > 0;
-            if (isDerived) {
-                return {
-                    canView: false,
-                    canRun: false,
-                    canEdit: false,
-                    canDelete: false,
-                    isOwner: false,
-                };
-            }
-            return {
-                canView: true,
-                canRun: true,
-                canEdit: false,
-                canDelete: false,
-                isOwner: false,
-            };
-        }
-
-        const matchingPermissions = agentPermissions.filter(
-            p => UUIDsEqual(p.UserID, user.ID) || (p.RoleID != null && userRoleIds.Has(p.RoleID))
-        );
-
-        const hasDelete = matchingPermissions.some(p => p.CanDelete === true);
-        const hasEdit = matchingPermissions.some(p => p.CanEdit === true);
-        const hasRun = matchingPermissions.some(p => p.CanRun === true);
-        const hasView = matchingPermissions.some(p => p.CanView === true);
-
-        const canDelete = hasDelete;
-        const canEdit = hasDelete || hasEdit;
-        const canRun = hasDelete || hasEdit || hasRun;
-        const canView = hasDelete || hasEdit || hasRun || hasView;
-
-        return {
-            canView,
-            canRun,
-            canEdit,
-            canDelete,
-            isOwner: false,
-        };
+        return ComputeDirectAIAgentPermissions(agent, allPermissions, user, userRoleIds);
     }
 
     /**
@@ -158,6 +109,10 @@ export class AIAgentPermissionHelper {
             }
         }
 
+        // Instantiating a derived child requires effective canRun (including all ancestors) AND
+        // direct canInstantiate on this agent (never inherited across levels).
+        direct.canInstantiate = direct.canInstantiate && direct.canRun;
+
         return direct;
     }
 
@@ -165,13 +120,13 @@ export class AIAgentPermissionHelper {
      * Checks if a user has a specific permission for an agent.
      * @param agentId - The ID of the agent to check
      * @param user - The user to check permissions for
-     * @param permission - The permission level to check ('view', 'run', 'edit', or 'delete')
+     * @param permission - The permission level to check ('view', 'run', 'edit', 'delete', or 'instantiate')
      * @returns True if the user has the specified permission
      */
     public static async HasPermission(
         agentId: string,
         user: UserInfo,
-        permission: 'view' | 'run' | 'edit' | 'delete'
+        permission: 'view' | 'run' | 'edit' | 'delete' | 'instantiate'
     ): Promise<boolean> {
         const effective = await this.GetEffectivePermissions(agentId, user);
 
@@ -184,6 +139,8 @@ export class AIAgentPermissionHelper {
                 return effective.canEdit;
             case 'delete':
                 return effective.canDelete;
+            case 'instantiate':
+                return effective.canInstantiate;
             default:
                 return false;
         }
@@ -228,6 +185,7 @@ export class AIAgentPermissionHelper {
                 canRun: false,
                 canEdit: false,
                 canDelete: false,
+                canInstantiate: false,
                 isOwner: false
             };
         }
@@ -237,12 +195,12 @@ export class AIAgentPermissionHelper {
      * Gets all agents that a user has access to with a specific permission level.
      * Uses cached metadata from AIEngineBase instead of querying database.
      * @param user - The user to check permissions for
-     * @param permission - The minimum permission level required ('view', 'run', 'edit', or 'delete')
+     * @param permission - The minimum permission level required ('view', 'run', 'edit', 'delete', or 'instantiate')
      * @returns Array of agents the user can access with the specified permission
      */
     public static async GetAccessibleAgents(
         user: UserInfo,
-        permission: 'view' | 'run' | 'edit' | 'delete'
+        permission: 'view' | 'run' | 'edit' | 'delete' | 'instantiate'
     ): Promise<MJAIAgentEntity[]> {
         try {
             // Ensure AIEngineBase is loaded with cached metadata

@@ -187,9 +187,7 @@ new test's script.
 A passing run records the actions it took as a **replay script**, so a later run can re-drive the
 test deterministically instead of paying for an LLM to rediscover the same path.
 
-**No scripts are committed on this branch yet.** `regression/scripts/` does not exist, so every
-test runs on the LLM tier and records nothing durable; the wiring below is in place for when the
-recordings are reviewed and landed.
+**30 MJ Core `ReplayScript` recordings are committed under `regression/scripts/`**, each verified end-to-end against a clean migrated MJ Core database (cold LLM recording + warm `replay-with-heal` verification with `0` LLM fallbacks and `%baseUrl%` parameterization). Tests without a committed script continue to run on the LLM tier until their scripts are recorded and verified.
 
 Once recorded, scripts live in `regression/scripts/`, one file per test, referenced from the test's
 `Configuration`:

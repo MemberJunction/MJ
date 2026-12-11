@@ -44,6 +44,23 @@
             "lastModified": "2026-10-20T23:17:42.926Z",
             "checksum": "639e217741ad19f6edbf5b63bc2abcdb40719a587b890d427ba4245c6691119b"
           }
+        },
+        {
+          "fields": {
+            "JSONType": "IAgentUserPolicySettings",
+            "JSONTypeIsArray": false,
+            "JSONTypeDefinition": "@file:JSONType-interfaces/IAgentUserPolicySettings.ts"
+          },
+          "_comments": [
+            "Settings field — structured JSON bag holding agent-specific UserPolicySettings shaped by AIAgent.Configuration.UserPolicySettingsSchema"
+          ],
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent User Policies&Name=Settings"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:58.914Z",
+            "checksum": "4793a3afe74ed0159e56573187fb9edb8f1c97b2c94c5f6f12d53dfdf19fef3f"
+          }
         }
       ]
     },

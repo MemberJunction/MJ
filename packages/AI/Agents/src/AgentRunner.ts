@@ -21,13 +21,18 @@ import {
     AgentHandoffResult, AgentExecutionProgressCallback, AgentExecutionStreamingCallback,
     CreateWorkflowBudget, SynchronizeWorkflowBudget,
 } from '@memberjunction/ai-core-plus';
+import { FormatUserFacingPauseMessage } from './helpers/limits/PauseMessageFormatter';
 import { ResolveConversationAgentPreset, AgentPresetSource } from '@memberjunction/ai-engine-base';
 import { PlanArtifactTarget, IsKnownArtifactBehavior, ArtifactTargetPlan } from './artifact-target-plan';
+import { CheckExistingOutputLinksOnConversationPath, SerializeCanonicalJson } from './artifact-reuse-path';
+import { PersistArtifactWithVersionResilient, RecordArtifactFailureOnDetail, SaveEntityWithTransientRetry } from './artifact-save-retry';
 import { GetArtifactLiveContentReaderHook } from './artifact-presence-locator';
 import { CreateAgentInstance } from './agent-instance';
 import { HostAllowedAgentIDs } from './decision-discovery';
 import { ResolveHandoffTarget, HandoffRefusalReasonText } from './handoff-target';
 import { SafeResolveEffectiveAgentProperties } from './helpers/AgentHelperResolver';
+import { IsUntrustedExternalSenderRun } from './helpers/actions/AgentActionPolicyHelper';
+import { ApplyTurnSourceProvenanceToRun, StampConversationDetailSourceProvenance, type TurnSourceProvenance } from './turn-source-provenance';
 import {
     MJConversationEntity, MJConversationDetailEntity, MJConversationDetailEntityExtended, MJArtifactEntity, MJArtifactVersionEntity,
     MJArtifactPermissionEntity, MJConversationDetailArtifactEntity, MJAIAgentRunMediaEntity, MJAIAgentConfigurationEntity,
@@ -253,7 +258,7 @@ export class AgentRunner {
         if (run?.Status === 'Paused' || agentResult.paused) {
             return {
                 Status: 'Complete',
-                Message: run?.Message || 'Paused awaiting human approval',
+                Message: FormatUserFacingPauseMessage(agentResult),
             };
         }
         return {
@@ -423,7 +428,7 @@ export class AgentRunner {
         provider?: IMetadataProvider;
         message?: string;
         status?: MJConversationDetailEntity['Status'];
-    }): Promise<MJConversationDetailEntityExtended> {
+    } & TurnSourceProvenance): Promise<MJConversationDetailEntityExtended> {
         const md = args.provider || this._provider;
         const reply = await md.GetEntityObject<MJConversationDetailEntityExtended>('MJ: Conversation Details', args.contextUser);
         reply.MarkServerAuthoredReply();
@@ -434,12 +439,9 @@ export class AgentRunner {
         reply.Status = args.status ?? 'In-Progress';
         reply.HiddenToUser = false;
         reply.AgentID = args.agentId;
-        if (args.parentId) {
-            reply.ParentID = args.parentId;
-        }
-        if (args.testRunId) {
-            reply.TestRunID = args.testRunId; // test execution traceability
-        }
+        if (args.parentId) reply.ParentID = args.parentId;
+        if (args.testRunId) reply.TestRunID = args.testRunId; // test execution traceability
+        StampConversationDetailSourceProvenance(reply, args.isUntrustedExternal ? { ...args, untrustedExternalRole: 'reply' } : args);
         if (!(await reply.Save())) {
             throw new Error(`Failed to create agent response conversation detail: ${AgentRunner.saveFailureReason(reply)}`);
         }
@@ -505,7 +507,7 @@ export class AgentRunner {
              * (run, steps, prompt runs, artifacts) are still written as `params.contextUser`.
              */
             ConversationWriter?: UserInfo;
-        }
+        } & TurnSourceProvenance
     ): Promise<{
         /** The agent execution result */
         agentResult: ExecuteAgentResult<R>;
@@ -525,6 +527,8 @@ export class AgentRunner {
          * payload artifact even when the run's whole point was the file.
          */
         artifactInfo?: CreatedArtifactInfo;
+        /** Populated when payload artifact persistence failed permanently after retries. */
+        artifactCreationError?: string;
     }> {
         const md = params.provider || this._provider;
         const contextUser = params.contextUser;
@@ -650,7 +654,7 @@ export class AgentRunner {
 
                 // Step 2: Create conversation detail for user message
                 LogStatus('Creating conversation detail for user message');
-                const userMessageDetail = await md.GetEntityObject<MJConversationDetailEntity>(
+                const userMessageDetail = await md.GetEntityObject<MJConversationDetailEntityExtended>(
                     'MJ: Conversation Details',
                     conversationWriter
                 );
@@ -662,10 +666,8 @@ export class AgentRunner {
                 userMessageDetail.HiddenToUser = false;
                 userMessageDetail.BranchID = params.ConversationBranchID ?? null;
 
-                // Link to test run if provided (for test execution traceability)
-                if (options.testRunId) {
-                    userMessageDetail.TestRunID = options.testRunId;
-                }
+                if (options.testRunId) userMessageDetail.TestRunID = options.testRunId;
+                StampConversationDetailSourceProvenance(userMessageDetail, { ...options, isUntrustedExternal: Boolean(options.isUntrustedExternal || IsUntrustedExternalSenderRun(params)) });
 
                 if (!(await userMessageDetail.Save())) {
                     throw new Error(`Failed to create user message conversation detail: ${AgentRunner.saveFailureReason(userMessageDetail)}`);
@@ -677,12 +679,9 @@ export class AgentRunner {
                 // Step 3: Create conversation detail for agent response
                 LogStatus('Creating conversation detail for agent response');
                 agentResponseDetail = await this.CreateAgentReplyDetail({
-                    conversationId,
-                    branchId: params.ConversationBranchID ?? null,
-                    agentId: params.agent.ID,
-                    contextUser: conversationWriter,
-                    testRunId: options.testRunId,
-                    provider: md
+                    conversationId, branchId: params.ConversationBranchID ?? null, agentId: params.agent.ID,
+                    contextUser: conversationWriter, parentId: userMessageDetailId, testRunId: options.testRunId,
+                    provider: md, sourceTypeId: options.sourceTypeId, sourceEntityId: options.sourceEntityId, sourceRecordId: options.sourceRecordId, isUntrustedExternal: Boolean(options.isUntrustedExternal || IsUntrustedExternalSenderRun(params)),
                 });
                 agentResponseDetailId = agentResponseDetail.ID;
                 LogStatus(`Created agent response detail ${agentResponseDetailId}`);
@@ -760,21 +759,20 @@ export class AgentRunner {
                 ? []
                 : await this.gatherConversationArtifacts(conversationId, contextUser, params.ConversationHistoryFrom, runBranchId, params.provider);
 
+            const turnProvenance = ApplyTurnSourceProvenanceToRun(params.conversationMessages, options);
             const modifiedParams: ExecuteAgentParams<C> = {
                 ...params,
+                conversationMessages: turnProvenance.messages,
                 // First-class conversationId gates the cross-turn context features
                 // (persistent summary compaction + history retrieval tools) in BaseAgent.
                 // data.conversationId stays populated as well — prompt templates and agent
                 // context consumers read it from the data bag.
                 conversationId,
-                data: {
-                    ...params.data,
-                    conversationId,
-                },
-                // Always set — an EMPTY array records "this conversation was scanned and has none",
-                // which is what stops RunAgent's hydrateConversationArtifacts from scanning again.
-                // (BaseAgent tests `inputArtifacts?.length`, so [] and undefined behave identically there.)
+                data: { ...params.data, conversationId, ...turnProvenance.dataFields },
+                // Always set — [] records "scanned and found none" so hydrateConversationArtifacts skips
+                // re-scanning (BaseAgent checks `inputArtifacts?.length`, so [] and undefined behave identically).
                 inputArtifacts,
+                ...(isNewConversation ? { isNewConversation: true } : {}),
                 conversationDetailId: agentResponseDetailId,
                 ...(runBranchId !== undefined ? { ConversationBranchID: runBranchId } : {}),
                 onProgress: wrappedOnProgress
@@ -865,7 +863,8 @@ export class AgentRunner {
             const suppressArtifacts = agentResult.artifactDirective?.behavior === 'suppress';
 
             // Step 6: Process artifacts if requested and agent succeeded.
-            const processArtifacts = async () => {
+            let artifactCreationError: string | undefined;
+            const processArtifacts = async (captureFailure: boolean = true) => {
                 const shouldCreateArtifacts = options.createArtifacts !== false; // Default true
                 if (shouldCreateArtifacts && agentResult.success && agentResult.payload) {
                     return this.ProcessAgentArtifacts(
@@ -873,7 +872,8 @@ export class AgentRunner {
                         agentResponseDetailId!,
                         options.sourceArtifactId,
                         contextUser,
-                        md
+                        md,
+                        captureFailure ? (errMsg: string) => { artifactCreationError = errMsg; } : undefined
                     );
                 }
                 return undefined;
@@ -965,8 +965,20 @@ export class AgentRunner {
                         junction.ConversationDetailID = agentResponseDetailId;
                         junction.ArtifactVersionID = versionId;
                         junction.Direction = 'Output';
-                        if (await junction.Save()) {
+                        try {
+                            await SaveEntityWithTransientRetry(junction, 'Failed to link touched workspace artifact', {
+                                OperationLabel: `link touched artifact ${touched.ArtifactID} version ${versionId} to conversation detail ${agentResponseDetailId}`,
+                            });
                             linkedVersionIds.add(versionId.toLowerCase());
+                        } catch (linkError) {
+                            const msg = linkError instanceof Error ? linkError.message : String(linkError);
+                            LogError(
+                                `Failed to link touched artifact ${touched.ArtifactID} (version=${versionId}, ` +
+                                `conversationId=${conversationId}, conversationDetailId=${agentResponseDetailId}, ` +
+                                `agentRunId=${agentResult.agentRun?.ID ?? 'none'}): ${msg}`,
+                                undefined,
+                                linkError
+                            );
                         }
                     }
                     linked.push({
@@ -1084,7 +1096,15 @@ export class AgentRunner {
             );
             let payloadArtifact: CreatedArtifactInfo | undefined;
             if (!deferSystemOnlyPayloadArtifact) {
-                payloadArtifact = await processArtifacts();
+                payloadArtifact = await processArtifacts(true);
+                if (artifactCreationError && agentResponseDetail && !agentResponseDetail.Error) {
+                    await RecordArtifactFailureOnDetail(
+                        agentResponseDetail,
+                        artifactCreationError,
+                        conversationId,
+                        agentResult.agentRun?.ID
+                    );
+                }
             }
             const fileArtifacts = await processFileArtifacts();
             const touchedArtifacts = await processTouchedArtifacts();
@@ -1094,7 +1114,7 @@ export class AgentRunner {
                 // Persist internal 'System Only' payload artifacts asynchronously AFTER all
                 // user-visible artifact/media transactions have finished so they never interleave
                 // on the DB connection and never block the user-facing completion event.
-                void processArtifacts().catch((artifactError) => {
+                void processArtifacts(false).catch((artifactError) => {
                     const msg = artifactError instanceof Error ? artifactError.message : String(artifactError);
                     LogError(`Deferred System Only payload artifact persistence failed for agent run ${agentResult.agentRun?.ID}: ${msg}`, undefined, artifactError);
                 });
@@ -1108,7 +1128,8 @@ export class AgentRunner {
                 conversationId,
                 userMessageDetailId,
                 agentResponseDetailId,
-                artifactInfo
+                artifactInfo,
+                ...(artifactCreationError ? { artifactCreationError } : {})
             };
 
         } catch (error) {
@@ -1534,6 +1555,11 @@ export class AgentRunner {
             provider: sourceParams.provider,
             context: sourceParams.context,
             handoffChain: [...(sourceParams.handoffChain ?? []), sourceParams.agent.ID],
+            ...(sourceParams.UntrustedExternalSender === true ? { UntrustedExternalSender: true } : {}),
+            ...(sourceParams.ParentRunTainted === true ? { ParentRunTainted: true } : {}),
+            ...(sourceParams.SecurityEnvelope ? { SecurityEnvelope: sourceParams.SecurityEnvelope } : {}),
+            ...(sourceParams.actionChanges?.length ? { actionChanges: [...sourceParams.actionChanges] } : {}),
+            ...(sourceParams.subAgentChanges?.length ? { subAgentChanges: [...sourceParams.subAgentChanges] } : {}),
             ...(preset?.AIConfigurationID ? { configurationId: preset.AIConfigurationID } : {}),
             ...(priorRunId ? { lastRunId: priorRunId, autoPopulateLastRunPayload: true } : {}),
             ...(callbacks?.onProgress ? { onProgress: callbacks.onProgress } : {}),
@@ -1662,17 +1688,31 @@ export class AgentRunner {
 
         const rv = RunView.FromMetadataProvider(provider || this._provider);
         // conversation-scope: artifact-wide read; compares with the artifact's latest version number, which is global
-        const result = await rv.RunView<{ ID: string; ContentHash: string }>({
+        const result = await rv.RunView<{ ID: string; ContentHash: string; Content?: string | null }>({
             EntityName: 'MJ: Artifact Versions',
             ExtraFilter: `ArtifactID='${AgentRunner.filterId(artifactId, 'CheckForDuplicateVersion artifactId')}' AND VersionNumber=${latestVersion}`,
-            Fields: ['ID', 'ContentHash'],
+            Fields: ['ID', 'ContentHash', 'Content'],
             MaxRows: 1,
             SkipTotalRowCount: true,
             ResultType: 'simple'
         }, contextUser);
 
-        if (result.Success && result.Results.length > 0 && result.Results[0].ContentHash === candidateHash) {
-            return result.Results[0].ID;
+        if (result.Success && result.Results.length > 0) {
+            const existing = result.Results[0];
+            if (existing.ContentHash === candidateHash) {
+                return existing.ID;
+            }
+            // Fallback for pre-existing versions stored with unsorted JSON key order: compare canonical JSON
+            if (typeof existing.Content === 'string' && existing.Content.trim().length > 0) {
+                try {
+                    const parsedExisting = JSON.parse(existing.Content) as unknown;
+                    if (SerializeCanonicalJson(parsedExisting) === candidateContent) {
+                        return existing.ID;
+                    }
+                } catch {
+                    // Non-JSON stored content — rely solely on ContentHash above
+                }
+            }
         }
 
         return null;
@@ -1709,9 +1749,9 @@ export class AgentRunner {
         junction.ArtifactVersionID = versionId;
         junction.Direction = 'Output';
 
-        if (!(await junction.Save())) {
-            throw new Error('Failed to create artifact-message association');
-        }
+        await SaveEntityWithTransientRetry(junction, 'Failed to create artifact-message association', {
+            OperationLabel: `link artifact ${artifactId} version ${versionId} to conversation detail ${conversationDetailId}`,
+        });
 
         LogStatus(`Linked artifact to conversation detail ${conversationDetailId}`);
 
@@ -1719,20 +1759,10 @@ export class AgentRunner {
     }
 
     /**
-     * Gives the current reply an existing artifact version whose content equals the new payload.
-     * The reply gets an `Output` link to that version (unless it already has one), which makes the
-     * version visible on the reply's branch path, and the result is the same tuple the normal
-     * version-creation path returns. When the link-exists read fails, no link is written and the
-     * result is `undefined`, so a failed read never adds a second link for the same pair.
-     *
-     * @param versionId - The existing version with identical content
-     * @param conversationDetailId - The reply row to link the version to
-     * @param artifactId - The parent artifact ID
-     * @param versionNumber - The existing version's number
-     * @param contextUser - User context for the read and the save
-     * @param provider - Metadata provider for the read and the save
-     * @returns The standard artifact result tuple for the existing version, or `undefined` when
-     *   the link-exists read failed
+     * Handles an unchanged payload whose content matches an existing artifact version.
+     * Skips creating a duplicate `ConversationDetailArtifact` row when that version is already
+     * linked as `Output` on this conversation/branch path; only links when absent from the path
+     * (e.g., an unlinked version or a forked branch regenerating a sibling branch's version).
      */
     private async reuseVersionForReply(
         versionId: string,
@@ -1742,56 +1772,27 @@ export class AgentRunner {
         contextUser: UserInfo,
         provider: IMetadataProvider
     ): Promise<{ artifactId: string; versionId: string; versionNumber: number } | undefined> {
-        LogStatus(`Reusing version ${versionNumber} of artifact ${artifactId} for this reply (identical content)`);
-
-        const linkExists = await this.hasOutputLink(conversationDetailId, versionId, contextUser, provider);
-        if (linkExists === null) {
+        const linkState = await CheckExistingOutputLinksOnConversationPath(
+            conversationDetailId,
+            versionId,
+            contextUser,
+            provider
+        );
+        if (linkState === 'error') {
             return undefined;
         }
-        if (linkExists) {
-            return { artifactId, versionId, versionNumber };
+        if (linkState === 'already_on_path') {
+            LogStatus(
+                `Skipping duplicate artifact link for version ${versionNumber} of artifact ${artifactId} — ` +
+                `already linked on this conversation path`
+            );
+            return undefined;
         }
+
+        LogStatus(`Reusing version ${versionNumber} of artifact ${artifactId} for this reply (identical content)`);
         return this.LinkArtifactToConversationDetail(
             versionId, conversationDetailId, artifactId, versionNumber, contextUser, provider
         );
-    }
-
-    /**
-     * Checks whether a conversation detail already has an `Output` link to an artifact version.
-     * A failed read is logged and returns `null`.
-     *
-     * @param conversationDetailId - The conversation detail to check
-     * @param versionId - The artifact version to look for
-     * @param contextUser - User context for the read
-     * @param provider - Metadata provider for the read
-     * @returns `true` when the link exists, `false` when it does not, `null` when the read failed
-     */
-    private async hasOutputLink(
-        conversationDetailId: string,
-        versionId: string,
-        contextUser: UserInfo,
-        provider: IMetadataProvider
-    ): Promise<boolean | null> {
-        const rv = RunView.FromMetadataProvider(provider);
-        const result = await rv.RunView<{ ID: string }>({
-            EntityName: 'MJ: Conversation Detail Artifacts',
-            ExtraFilter:
-                `ConversationDetailID='${AgentRunner.filterId(conversationDetailId, 'hasOutputLink conversationDetailId')}' ` +
-                `AND ArtifactVersionID='${AgentRunner.filterId(versionId, 'hasOutputLink versionId')}' AND Direction='Output'`,
-            Fields: ['ID'],
-            MaxRows: 1,
-            SkipTotalRowCount: true,
-            ResultType: 'simple'
-        }, contextUser);
-
-        if (!result.Success) {
-            LogError(
-                `Could not check for an existing artifact link on conversation detail ${conversationDetailId} ` +
-                `(no link written): ${result.ErrorMessage}`
-            );
-            return null;
-        }
-        return result.Results.length > 0;
     }
 
     /**
@@ -1972,7 +1973,8 @@ export class AgentRunner {
         conversationDetailId: string | undefined,
         sourceArtifactId: string | undefined,
         contextUser: UserInfo,
-        provider?: IMetadataProvider
+        provider?: IMetadataProvider,
+        onArtifactError?: (errorMessage: string) => void
     ): Promise<{ artifactId: string; versionId: string; versionNumber: number } | undefined> {
         const payload = agentResult.payload;
         const agentRun = agentResult.agentRun;
@@ -2146,8 +2148,9 @@ export class AgentRunner {
                         );
                         return undefined;
                     }
+                    const maxVersion = await this.GetMaxVersionForArtifact(previousArtifact.artifactId, contextUser, provider);
                     artifactId = previousArtifact.artifactId;
-                    newVersionNumber = previousArtifact.versionNumber + 1;
+                    newVersionNumber = Math.max(previousArtifact.versionNumber, maxVersion) + 1;
                     LogStatus(`Creating version ${newVersionNumber} of existing artifact ${artifactId}`);
                 } else {
                     if (plan.kind !== 'create-new') {
@@ -2211,8 +2214,8 @@ export class AgentRunner {
                 }
             }
 
-            // Serialize the payload once — used for both dedup check and version creation
-            const serializedContent = JSON.stringify(payload, null, 2);
+            // Serialize the payload canonically once — used for both dedup check and version creation
+            const serializedContent = SerializeCanonicalJson(payload);
 
             // Identical content creates no new version. Inside a conversation the existing version
             // is linked to this reply instead; outside one there is nothing to link.
@@ -2277,9 +2280,9 @@ export class AgentRunner {
                 version.Comments = forkCommentNote;
             }
 
-            if (!(await version.Save())) {
-                throw new Error('Failed to save artifact version');
-            }
+            await SaveEntityWithTransientRetry(version, 'Failed to save artifact version', {
+                OperationLabel: `save artifact version ${newVersionNumber} for artifact ${artifactId}`,
+            });
 
             LogStatus(`Created artifact version ${newVersionNumber} (${version.ID})`);
 
@@ -2331,11 +2334,22 @@ export class AgentRunner {
             if (!conversationDetailId) {
                 return { artifactId, versionId: version.ID, versionNumber: newVersionNumber };
             }
-            return this.LinkArtifactToConversationDetail(
+            return await this.LinkArtifactToConversationDetail(
                 version.ID, conversationDetailId, artifactId, newVersionNumber, contextUser, md
             );
         } catch (error) {
-            LogError(`Failed to process agent artifacts: ${(error as Error).message}`);
+            const errorMessage = error instanceof Error ? error.message : String(error);
+            const conversationId = agentRun?.ConversationID ?? undefined;
+            const agentRunId = agentRun?.ID ?? undefined;
+            LogError(
+                `Failed to process agent artifacts (conversationId=${conversationId ?? 'none'}, ` +
+                `conversationDetailId=${conversationDetailId ?? 'none'}, ` +
+                `agentRunId=${agentRunId ?? 'none'}, ` +
+                `agent=${agent?.Name ?? 'unknown'}): ${errorMessage}`,
+                undefined,
+                error
+            );
+            onArtifactError?.(errorMessage);
             return undefined;
         }
     }
@@ -2862,12 +2876,9 @@ export class AgentRunner {
             artifact.Comments = comments;
         }
 
-        if (!(await artifact.Save())) {
-            // Surface WHY. A bare message here sent every cause — a validation failure on a
-            // model-supplied name, a permission denial, a transient DB fault — to the same
-            // indistinguishable log line.
-            throw new Error(`Failed to save artifact: ${artifact.LatestResult?.Message || 'no error message reported'}`);
-        }
+        await SaveEntityWithTransientRetry(artifact, 'Failed to save artifact', {
+            OperationLabel: `save artifact header ("${artifact.Name}")`,
+        });
         return artifact;
     }
 
@@ -3419,71 +3430,23 @@ export class AgentRunner {
             );
         }
 
-        // Use direct provider transaction (BeginTransaction/CommitTransaction) instead of
-        // TransactionGroup. This ensures saves execute immediately within the SQL transaction,
-        // so server-side entity hooks (e.g. ArtifactVersion.ExtractAndSaveAttributes) can
-        // Load() parent records that were saved earlier in the same transaction.
-        const dbProvider = provider instanceof DatabaseProviderBase ? provider : undefined;
-        const useTransaction = dbProvider != null && dbProvider.ProviderType === ProviderType.Database;
-
-        if (useTransaction && dbProvider) {
-            await dbProvider.BeginTransaction();
-        }
-
-        try {
-            // Create the artifact header
-            const artifact = await provider.GetEntityObject<MJArtifactEntity>('MJ: Artifacts', contextUser);
-            artifact.Name = fileName;
-            artifact.TypeID = artifactTypeId;
-            artifact.UserID = contextUser.ID;
-            artifact.Visibility = visibility ?? 'Always';
-            if (!(await artifact.Save())) {
-                throw new Error(`Failed to save artifact for ${label}: ${fileName}`);
-            }
-
-            // Create the artifact version — shared fields first, then caller-specific fields
-            const version = await provider.GetEntityObject<MJArtifactVersionEntity>('MJ: Artifact Versions', contextUser);
-            version.ArtifactID = artifact.ID;
-            version.VersionNumber = 1;
-            version.MimeType = mimeType;
-            version.FileName = fileName;
-            version.UserID = contextUser.ID;
-            if (sizeBytes !== undefined) {
-                version.ContentSizeBytes = sizeBytes;
-            }
-            setVersionFields(version);
-            if (!(await version.Save())) {
-                throw new Error(`Failed to save artifact version for ${label}: ${fileName}`);
-            }
-
-            // Link the artifact version to the conversation detail
-            const junction = await provider.GetEntityObject<MJConversationDetailArtifactEntity>(
-                'MJ: Conversation Detail Artifacts',
-                contextUser
-            );
-            junction.ConversationDetailID = conversationDetailId;
-            junction.ArtifactVersionID = version.ID;
-            junction.Direction = 'Output';
-            if (!(await junction.Save())) {
-                throw new Error(`Failed to link ${label} artifact to conversation detail: ${conversationDetailId}`);
-            }
-
-            if (useTransaction) {
-                await dbProvider.CommitTransaction();
-            }
-
-            LogStatus(`Created ${label} artifact: ${fileName} (${mimeType}) → artifact ${artifact.ID}, version ${version.ID}`);
-            return { artifactId: artifact.ID, versionId: version.ID, versionNumber: version.VersionNumber };
-        } catch (error) {
-            if (useTransaction) {
-                try {
-                    await dbProvider.RollbackTransaction();
-                } catch (rollbackError) {
-                    LogError(`Failed to rollback ${label} artifact transaction: ${rollbackError}`);
-                }
-            }
-            throw error;
-        }
+        const persisted = await PersistArtifactWithVersionResilient({
+            ArtifactTypeId: artifactTypeId,
+            MimeType: mimeType,
+            FileName: fileName,
+            SizeBytes: sizeBytes,
+            ConversationDetailId: conversationDetailId,
+            ContextUser: contextUser,
+            Provider: provider,
+            SetVersionFields: setVersionFields,
+            Visibility: visibility,
+            Label: label,
+        });
+        return {
+            artifactId: persisted.ArtifactId,
+            versionId: persisted.VersionId,
+            versionNumber: persisted.VersionNumber,
+        };
     }
 
     /**

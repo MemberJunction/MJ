@@ -1,45 +1,24 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import * as path from 'node:path';
 import * as ts from 'typescript';
 import {
   ResolveComponentLanguageInfo,
   type ComponentSpec,
   type ComponentTsxDisallowedSyntax,
+  type ResolvedComponentLanguageInfo,
 } from '@memberjunction/interactive-component-types';
+import { ResolveSpecCodeLanguage } from '@memberjunction/react-runtime';
 import type { Violation } from '../component-linter';
+import { CreateTsxCompilerHost, REACT_TYPES_ENTRY, type TsxVirtualFile } from './compiler-host';
 import { GenerateComponentSpecDeclarations } from './declaration-generator';
+import { AssignTsxDiagnosticSeverity } from './diagnostic-severity';
 import type {
+  GeneratedDeclarationsResult,
+  TsxAmbientSource,
   TsxDiagnostic,
   TsxDiagnosticCategory,
   TsxTypeCheckOptions,
   TsxTypeCheckResult,
 } from './types';
-
-const _require = createRequire(import.meta.url);
-const TS_LIB_DIR = path.join(path.dirname(_require.resolve('typescript/package.json')), 'lib');
-
-// Cache parsed TypeScript standard library SourceFiles so repeated Gate G8 checks run in ~15ms.
-const libSourceFileCache = new Map<string, ts.SourceFile>();
-
-function getCachedLibSourceFile(
-  filePath: string,
-  languageVersion: ts.ScriptTarget | ts.CreateSourceFileOptions,
-): ts.SourceFile | undefined {
-  const cacheKey = `${filePath}:${typeof languageVersion === 'number' ? languageVersion : languageVersion.languageVersion}`;
-  const cached = libSourceFileCache.get(cacheKey);
-  if (cached) {
-    return cached;
-  }
-  if (!existsSync(filePath)) {
-    return undefined;
-  }
-  const content = readFileSync(filePath, 'utf8');
-  const sourceFile = ts.createSourceFile(filePath, content, languageVersion, true);
-  libSourceFileCache.set(cacheKey, sourceFile);
-  return sourceFile;
-}
 
 function isErasableDiagnosticCode(code: number): boolean {
   // TypeScript 5.8+ erasableSyntaxOnly diagnostics (TS1294, TS1295, etc.)
@@ -132,50 +111,6 @@ function collectDisallowedSyntaxDiagnostics(
   return diagnostics;
 }
 
-function createVirtualCompilerHost(
-  virtualFiles: ReadonlyMap<string, ts.SourceFile>,
-  options: ts.CompilerOptions,
-): ts.CompilerHost {
-  const defaultHost = ts.createCompilerHost(options, true);
-  const target = options.target ?? ts.ScriptTarget.ES2022;
-
-  return {
-    ...defaultHost,
-    getSourceFile: (fileName, languageVersion) => {
-      const virtual = virtualFiles.get(fileName);
-      if (virtual) {
-        return virtual;
-      }
-      const normalized = fileName.startsWith('/') ? fileName : path.join(TS_LIB_DIR, fileName);
-      if (normalized.startsWith(TS_LIB_DIR)) {
-        return getCachedLibSourceFile(normalized, languageVersion ?? target);
-      }
-      return undefined;
-    },
-    getDefaultLibFileName: () => path.join(TS_LIB_DIR, 'lib.es2022.full.d.ts'),
-    getDefaultLibLocation: () => TS_LIB_DIR,
-    fileExists: (fileName) => {
-      if (virtualFiles.has(fileName)) return true;
-      const normalized = fileName.startsWith('/') ? fileName : path.join(TS_LIB_DIR, fileName);
-      return normalized.startsWith(TS_LIB_DIR) && existsSync(normalized);
-    },
-    readFile: (fileName) => {
-      const virtual = virtualFiles.get(fileName);
-      if (virtual) return virtual.text;
-      const normalized = fileName.startsWith('/') ? fileName : path.join(TS_LIB_DIR, fileName);
-      if (normalized.startsWith(TS_LIB_DIR) && existsSync(normalized)) {
-        return readFileSync(normalized, 'utf8');
-      }
-      return undefined;
-    },
-    writeFile: () => undefined,
-    getCurrentDirectory: () => '/virtual',
-    getCanonicalFileName: (fileName) => fileName,
-    useCaseSensitiveFileNames: () => true,
-    getNewLine: () => '\n',
-  };
-}
-
 function mapTsDiagnostic(
   diag: ts.Diagnostic,
   isSyntax: boolean,
@@ -214,9 +149,11 @@ function computeGateG8Hash(
   declarationContractHash: string,
   code: string,
   erasableSyntaxOnly: boolean,
+  ambientSources: readonly TsxAmbientSource[],
 ): string {
+  const ambient = ambientSources.map((a) => ({ name: a.name, content: a.content, isDeclarationFile: a.isDeclarationFile !== false }));
   return createHash('sha256')
-    .update(JSON.stringify({ declarationContractHash, code, erasableSyntaxOnly }))
+    .update(JSON.stringify({ declarationContractHash, code, erasableSyntaxOnly, ambient }))
     .digest('hex');
 }
 
@@ -224,7 +161,7 @@ function deduplicateDiagnostics(diagnostics: readonly TsxDiagnostic[]): TsxDiagn
   const seen = new Set<string>();
   const unique: TsxDiagnostic[] = [];
   for (const diag of diagnostics) {
-    const key = `${diag.code}:${diag.line}:${diag.column}`;
+    const key = `${diag.category === 'contract' ? 'contract:' : ''}${diag.code}:${diag.line}:${diag.column}`;
     if (!seen.has(key)) {
       seen.add(key);
       unique.push(diag);
@@ -234,96 +171,189 @@ function deduplicateDiagnostics(diagnostics: readonly TsxDiagnostic[]): TsxDiagn
   return unique;
 }
 
+function violationRuleFor(diag: TsxDiagnostic): string {
+  if (diag.category === 'contract') return 'tsx-contract-defect';
+  return diag.category === 'erasable-syntax' ? 'tsx-erasable-syntax' : 'tsx-type-check';
+}
+
 function toViolations(diagnostics: readonly TsxDiagnostic[]): Violation[] {
   return diagnostics.map((diag) => ({
-    rule: diag.category === 'erasable-syntax' ? 'tsx-erasable-syntax' : 'tsx-type-check',
+    rule: violationRuleFor(diag),
     severity: diag.severity,
     line: diag.line,
     column: diag.column,
-    message: `TS${diag.code}: ${diag.message}`,
+    message: diag.category === 'contract'
+      ? `TS${diag.code} in generated/injected declarations (a contract defect, not a component error): ${diag.message}`
+      : `TS${diag.code}: ${diag.message}`,
     code: diag.sourceText,
   }));
+}
+
+/**
+ * Resolves the component's language settings through the same resolver the runtime uses, so the
+ * undeclared `codeLanguage` alias and `language` give identical results (incl. `erasableSyntaxOnly`).
+ */
+export function ResolveTsxLanguageInfo(spec: ComponentSpec): ResolvedComponentLanguageInfo {
+  return ResolveComponentLanguageInfo({
+    language: ResolveSpecCodeLanguage(spec),
+    erasableSyntaxOnly: spec.erasableSyntaxOnly,
+    tsxMetadata: spec.tsxMetadata,
+  });
+}
+
+function buildCompilerOptions(erasableSyntaxOnly: boolean, reactJsx: boolean): ts.CompilerOptions {
+  return {
+    strict: true,
+    noImplicitAny: true,
+    strictNullChecks: true,
+    strictFunctionTypes: true,
+    erasableSyntaxOnly,
+    jsx: reactJsx ? ts.JsxEmit.ReactJSX : ts.JsxEmit.React,
+    target: ts.ScriptTarget.ES2022,
+    module: ts.ModuleKind.ESNext,
+    moduleResolution: ts.ModuleResolutionKind.Bundler,
+    allowUmdGlobalAccess: true,
+    types: [],
+    noEmit: true,
+    skipLibCheck: true,
+  };
+}
+
+interface TsxProgramFiles {
+  componentPath: string;
+  /** The generated contract plus every injected ambient source. */
+  contractPaths: string[];
+  rootNames: string[];
+  virtualFiles: Map<string, TsxVirtualFile>;
+}
+
+function ambientFileName(source: TsxAmbientSource, index: number): string {
+  const safe = source.name.replace(/[^A-Za-z0-9_$-]/g, '_') || 'ambient';
+  return `/virtual/__ambient_${index}_${safe}${source.isDeclarationFile === false ? '.ts' : '.d.ts'}`;
+}
+
+function buildProgramFiles(
+  spec: ComponentSpec,
+  declarations: string,
+  ambientSources: readonly TsxAmbientSource[],
+): TsxProgramFiles {
+  const safeBaseName = (spec.name || 'InteractiveComponent').replace(/[^A-Za-z0-9_$-]/g, '_');
+  const componentPath = `/virtual/${safeBaseName}.tsx`;
+  const virtualFiles = new Map<string, TsxVirtualFile>([
+    [componentPath, { Text: spec.code ?? '', ScriptKind: ts.ScriptKind.TSX }],
+    // `.ts`, not `.d.ts`: skipLibCheck would silently skip a declaration file, hiding generator defects.
+    [`/virtual/${safeBaseName}.contract.ts`, { Text: declarations, ScriptKind: ts.ScriptKind.TS }],
+  ]);
+  ambientSources.forEach((source, i) => {
+    virtualFiles.set(ambientFileName(source, i), { Text: source.content, ScriptKind: ts.ScriptKind.TS });
+  });
+  const contractPaths = [...virtualFiles.keys()].filter((p) => p !== componentPath);
+  return {
+    componentPath,
+    contractPaths,
+    rootNames: [REACT_TYPES_ENTRY, ...contractPaths, componentPath],
+    virtualFiles,
+  };
+}
+
+function requireSourceFile(program: ts.Program, fileName: string): ts.SourceFile {
+  const file = program.getSourceFile(fileName);
+  if (!file) {
+    throw new Error(`TSX type check: virtual file "${fileName}" was not loaded into the program.`);
+  }
+  return file;
+}
+
+function collectComponentDiagnostics(program: ts.Program, component: ts.SourceFile): {
+  diagnostics: TsxDiagnostic[];
+  nativeErasableSpans: DiagnosticSpan[];
+} {
+  const diagnostics: TsxDiagnostic[] = [];
+  const nativeErasableSpans: DiagnosticSpan[] = [];
+  for (const diag of program.getSyntacticDiagnostics(component)) {
+    diagnostics.push(mapTsDiagnostic(diag, true));
+  }
+  for (const diag of program.getSemanticDiagnostics(component)) {
+    diagnostics.push(mapTsDiagnostic(diag, false));
+    if (isErasableDiagnosticCode(diag.code) && diag.start !== undefined) {
+      nativeErasableSpans.push({ start: diag.start, end: diag.start + (diag.length ?? 0) });
+    }
+  }
+  return { diagnostics, nativeErasableSpans };
+}
+
+function collectContractDiagnostics(program: ts.Program, contracts: readonly ts.SourceFile[]): TsxDiagnostic[] {
+  const diagnostics: TsxDiagnostic[] = [];
+  for (const file of contracts) {
+    const fileDiagnostics = [...program.getSyntacticDiagnostics(file), ...program.getSemanticDiagnostics(file)];
+    for (const diag of fileDiagnostics) {
+      diagnostics.push({ ...mapTsDiagnostic(diag, false), category: 'contract' });
+    }
+  }
+  return diagnostics;
+}
+
+/**
+ * Global diagnostics (e.g. a duplicate global declared in two contract files) have no file; they
+ * are reported against the contract because only the generator or an injected source can cause them.
+ */
+function collectGlobalDiagnostics(program: ts.Program): TsxDiagnostic[] {
+  return program.getGlobalDiagnostics().map((diag) => ({ ...mapTsDiagnostic(diag, false), category: 'contract' }));
+}
+
+function runTypeCheck(
+  spec: ComponentSpec,
+  generated: GeneratedDeclarationsResult,
+  ambientSources: readonly TsxAmbientSource[],
+  langInfo: Pick<ResolvedComponentLanguageInfo, 'erasableSyntaxOnly' | 'jsxTransform' | 'disallowedSyntax'>,
+): TsxDiagnostic[] {
+  const compilerOptions = buildCompilerOptions(langInfo.erasableSyntaxOnly, langInfo.jsxTransform === 'react-jsx');
+  const files = buildProgramFiles(spec, generated.declarations, ambientSources);
+  const host = CreateTsxCompilerHost(files.virtualFiles, compilerOptions);
+  const program = ts.createProgram(files.rootNames, compilerOptions, host);
+  const componentFile = requireSourceFile(program, files.componentPath);
+
+  const component = collectComponentDiagnostics(program, componentFile);
+  const raw = [
+    ...component.diagnostics,
+    ...collectContractDiagnostics(program, files.contractPaths.map((p) => requireSourceFile(program, p))),
+    ...collectGlobalDiagnostics(program),
+  ];
+  if (langInfo.erasableSyntaxOnly) {
+    raw.push(...collectDisallowedSyntaxDiagnostics(componentFile, langInfo.disallowedSyntax, component.nativeErasableSpans));
+  }
+  return deduplicateDiagnostics(raw);
 }
 
 /**
  * Server-side TypeScript verification service (Gate G8) for TSX {@link ComponentSpec}s.
  *
  * Generates strict, bridge-accurate `.d.ts` declarations via {@link GenerateComponentSpecDeclarations},
- * runs the real TypeScript compiler API with `strict: true` and `erasableSyntaxOnly` enforcement,
- * and returns deterministic diagnostics plus a SHA-256 contract stamp.
+ * runs the real TypeScript compiler API with `strict: true`, real `@types/react` JSX/event types and
+ * `erasableSyntaxOnly` enforcement, assigns tiered severities (contract defects and undeclared-but-real
+ * fields are `medium`), applies the caller's extension points, and returns deterministic diagnostics
+ * plus a SHA-256 contract stamp.
  */
 export function TypeCheckTsxComponentSpec(
   spec: ComponentSpec,
   options?: TsxTypeCheckOptions,
 ): TsxTypeCheckResult {
   const startedAt = Date.now();
-  const langInfo = ResolveComponentLanguageInfo(spec);
-  const erasableSyntaxOnly = options?.erasableSyntaxOnly ?? langInfo.erasableSyntaxOnly;
-  const jsxTransform = options?.jsxTransform ?? langInfo.jsxTransform;
-  const disallowedSyntax = options?.disallowedSyntax ?? langInfo.disallowedSyntax;
-
-  const generated = GenerateComponentSpecDeclarations(spec, options);
-  const safeBaseName = (spec.name || 'InteractiveComponent').replace(/[^A-Za-z0-9_$-]/g, '_');
-  const contractPath = `/virtual/${safeBaseName}.contract.d.ts`;
-  const componentPath = `/virtual/${safeBaseName}.tsx`;
-  const sourceCode = spec.code ?? '';
-
-  const compilerOptions: ts.CompilerOptions = {
-    strict: true,
-    noImplicitAny: true,
-    strictNullChecks: true,
-    strictFunctionTypes: true,
-    erasableSyntaxOnly,
-    jsx: jsxTransform === 'react-jsx' ? ts.JsxEmit.ReactJSX : ts.JsxEmit.React,
-    target: ts.ScriptTarget.ES2022,
-    module: ts.ModuleKind.ESNext,
-    moduleResolution: ts.ModuleResolutionKind.Bundler,
-    noEmit: true,
-    skipLibCheck: true,
+  const resolved = ResolveTsxLanguageInfo(spec);
+  const langInfo = {
+    erasableSyntaxOnly: options?.erasableSyntaxOnly ?? resolved.erasableSyntaxOnly,
+    jsxTransform: options?.jsxTransform ?? resolved.jsxTransform,
+    disallowedSyntax: options?.disallowedSyntax ?? resolved.disallowedSyntax,
   };
+  const ambientSources = options?.ambientSources ?? [];
+  const generated = GenerateComponentSpecDeclarations(spec, options);
 
-  const contractFile = ts.createSourceFile(contractPath, generated.declarations, ts.ScriptTarget.ES2022, true);
-  const componentFile = ts.createSourceFile(componentPath, sourceCode, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TSX);
-
-  const virtualFiles = new Map<string, ts.SourceFile>([
-    [contractPath, contractFile],
-    [componentPath, componentFile],
-  ]);
-
-  const host = createVirtualCompilerHost(virtualFiles, compilerOptions);
-  const program = ts.createProgram([contractPath, componentPath], compilerOptions, host);
-
-  const rawDiagnostics: TsxDiagnostic[] = [];
-  const nativeErasableSpans: DiagnosticSpan[] = [];
-
-  for (const diag of program.getSyntacticDiagnostics(componentFile)) {
-    rawDiagnostics.push(mapTsDiagnostic(diag, true));
-  }
-  for (const diag of program.getSemanticDiagnostics(componentFile)) {
-    rawDiagnostics.push(mapTsDiagnostic(diag, false));
-    if (isErasableDiagnosticCode(diag.code) && diag.start !== undefined) {
-      nativeErasableSpans.push({
-        start: diag.start,
-        end: diag.start + (diag.length ?? 0),
-      });
-    }
-  }
-  for (const diag of program.getSemanticDiagnostics(contractFile)) {
-    rawDiagnostics.push({
-      ...mapTsDiagnostic(diag, false),
-      category: 'contract',
-    });
-  }
-
-  if (erasableSyntaxOnly) {
-    rawDiagnostics.push(
-      ...collectDisallowedSyntaxDiagnostics(componentFile, disallowedSyntax, nativeErasableSpans),
-    );
-  }
-
-  const diagnostics = deduplicateDiagnostics(rawDiagnostics);
+  const diagnostics = AssignTsxDiagnosticSeverity(
+    runTypeCheck(spec, generated, ambientSources, langInfo),
+    { UndeclaredEntityFields: generated.undeclaredEntityFields },
+    options,
+  );
   const valid = diagnostics.every((d) => d.severity !== 'critical' && d.severity !== 'high');
-  const contractHash = computeGateG8Hash(generated.contractHash, sourceCode, erasableSyntaxOnly);
 
   return {
     valid,
@@ -331,8 +361,9 @@ export function TypeCheckTsxComponentSpec(
     diagnostics,
     violations: toViolations(diagnostics),
     declarations: generated.declarations,
-    contractHash,
-    erasableSyntaxOnly,
+    contractHash: computeGateG8Hash(generated.contractHash, spec.code ?? '', langInfo.erasableSyntaxOnly, ambientSources),
+    erasableSyntaxOnly: langInfo.erasableSyntaxOnly,
     durationMs: Date.now() - startedAt,
+    warnings: generated.warnings,
   };
 }

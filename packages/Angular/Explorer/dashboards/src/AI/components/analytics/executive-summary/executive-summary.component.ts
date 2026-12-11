@@ -57,52 +57,54 @@ interface ErrorHotspot {
     }
 
     <!-- KPI Row -->
-    <div class="kpi-row">
-      @for (card of KpiCards; track card.Label) {
-        <div class="kpi-card" [style.border-left-color]="card.BorderColor">
-          <div class="kpi-label">{{ card.Label }}</div>
-          <div class="kpi-value">{{ card.Value }}</div>
-          @if (card.Subtitle) {
-            <div class="kpi-subtitle">{{ card.Subtitle }}</div>
-          }
-          <div class="kpi-sparkline">
-            @for (bar of card.SparklineData; track $index) {
-              @if (bar === null) {
-                <div class="spark-bar spark-bar--unknown" title="unpriced — cost unknown"></div>
-              } @else {
-                <div
-                  class="spark-bar"
-                  [style.height.%]="bar"
-                  [style.background]="card.BorderColor"
-                ></div>
-              }
+    <mj-surface class="kpi-strip" Level="bare" [Frameless]="true" Padding="none">
+      <div class="kpi-row">
+        @for (card of KpiCards; track card.Label) {
+          <mj-card class="kpi-card" Level="elevated" Elevation="sm" Padding="md" Gap="xs" [style.border-left-color]="card.BorderColor">
+            <div class="kpi-label">{{ card.Label }}</div>
+            <div class="kpi-value">{{ card.Value }}</div>
+            @if (card.Subtitle) {
+              <div class="kpi-subtitle">{{ card.Subtitle }}</div>
             }
-          </div>
-          @if (ComparisonEnabled && card.DeltaDirection !== 'stable') {
-            <div class="kpi-delta" [class.kpi-delta--good]="card.IsImprovement" [class.kpi-delta--bad]="!card.IsImprovement">
-              <i [class]="card.DeltaDirection === 'up' ? 'fa-solid fa-arrow-up' : 'fa-solid fa-arrow-down'"></i>
-              {{ card.DeltaPercent | number:'1.1-1' }}%
-              <span class="kpi-delta__period">vs prev {{ PeriodLabel }}</span>
+            <div class="kpi-sparkline">
+              @for (bar of card.SparklineData; track $index) {
+                @if (bar === null) {
+                  <div class="spark-bar spark-bar--unknown" title="unpriced — cost unknown"></div>
+                } @else {
+                  <div
+                    class="spark-bar"
+                    [style.height.%]="bar"
+                    [style.background]="card.BorderColor"
+                  ></div>
+                }
+              }
             </div>
-          }
-        </div>
-      }
-    </div>
+            @if (ComparisonEnabled && card.DeltaDirection !== 'stable') {
+              <mj-badge class="kpi-delta" [Tone]="card.IsImprovement ? 'success' : 'error'" Variant="subtle" Size="xs" Pill [class.kpi-delta--good]="card.IsImprovement" [class.kpi-delta--bad]="!card.IsImprovement">
+                <i [class]="card.DeltaDirection === 'up' ? 'fa-solid fa-arrow-up' : 'fa-solid fa-arrow-down'"></i>
+                {{ card.DeltaPercent | number:'1.1-1' }}%
+                <span class="kpi-delta__period">vs prev {{ PeriodLabel }}</span>
+              </mj-badge>
+            }
+          </mj-card>
+        }
+      </div>
+    </mj-surface>
 
     <!-- Execution Trends Chart -->
-    <div class="trends-panel">
+    <mj-card class="trends-panel" Level="base" Padding="md" Gap="sm">
       <app-time-series-chart
         [data]="TrendsData"
         title="Execution Trends"
         [config]="TimeSeriesConfig"
         [BucketSizeMs]="TrendBucketMs"
       ></app-time-series-chart>
-    </div>
+    </mj-card>
 
     <!-- Two-Column Panels -->
     <div class="panels-grid">
       <!-- Top Consumers -->
-      <div class="panel">
+      <mj-card class="panel" Level="base" Padding="md" Gap="sm">
         <div class="panel-header">
           <div class="panel-header__title">
             <i class="fa-solid fa-ranking-star panel-header__icon"></i>
@@ -125,10 +127,14 @@ interface ErrorHotspot {
                 class="consumer-rank"
                 [class.consumer-rank--top]="item.Rank <= 3"
               >{{ item.Rank }}</div>
-              <div
+              <mj-badge
                 class="consumer-type-pill"
+                [Tone]="item.Type === 'agent' ? 'info' : 'neutral'"
+                Variant="subtle"
+                Size="xs"
+                Pill
                 [class.consumer-type-pill--agent]="item.Type === 'agent'"
-              >{{ item.Type }}</div>
+              >{{ item.Type }}</mj-badge>
               <div class="consumer-name" [title]="item.Name">{{ item.Name }}</div>
               <div class="consumer-cost">{{ item.Cost !== null ? CostPrefix + FormatCost(item.Cost) : '\u2014' }}</div>
               <div class="consumer-bar-container">
@@ -140,10 +146,10 @@ interface ErrorHotspot {
             </div>
           }
         </div>
-      </div>
+      </mj-card>
 
       <!-- Error Hotspots -->
-      <div class="panel">
+      <mj-card class="panel" Level="base" Padding="md" Gap="sm">
         <div class="panel-header">
           <div class="panel-header__title">
             <i class="fa-solid fa-triangle-exclamation panel-header__icon panel-header__icon--error"></i>
@@ -167,7 +173,7 @@ interface ErrorHotspot {
                 <div class="error-source">{{ item.Source }}</div>
                 <div class="error-message" [title]="item.ErrorMessage">{{ item.ErrorMessage }}</div>
               </div>
-              <div class="error-count">{{ item.Count }}</div>
+              <mj-badge class="error-count" Tone="error" Variant="subtle" Size="xs" Pill>{{ item.Count }}</mj-badge>
             </div>
           }
           @if (ErrorHotspots.length > 0) {
@@ -176,7 +182,7 @@ interface ErrorHotspot {
             </button>
           }
         </div>
-      </div>
+      </mj-card>
     </div>
   `,
   styles: [`

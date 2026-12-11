@@ -19,6 +19,7 @@ export const CARD_DEFAULTS = {
   Selected: false,
   Hovered: false,
   Disabled: false,
+  Frameless: false,
   Padding: 'md',
   Gap: 'md',
   Radius: 'surface',
@@ -37,6 +38,7 @@ const CARD_SPACE_MAP: Readonly<Record<string, string>> = {
 
 function resolveCardClasses(params: {
   safeLevel: string;
+  isFrameless: boolean;
   isInteractive: boolean;
   isDisabled: boolean;
   isSelected: boolean;
@@ -46,6 +48,9 @@ function resolveCardClasses(params: {
     ? `mj-card-${params.safeLevel}`
     : 'mj-card-base';
   const classes = ['mj-card', levelClass];
+  if (params.isFrameless) {
+    classes.push('mj-card-frameless');
+  }
   if (params.isInteractive) {
     classes.push('mj-card-interactive');
   }
@@ -133,6 +138,7 @@ export function ComputeCardProps(input: CardInputProps = {}): ComputedCardProps 
   const ariaLabel = SanitizeOptionalText(input.AriaLabel);
 
   const isSunken = safeLevel === 'sunken';
+  const isFrameless = Boolean(input.Frameless) || safeLevel === 'bare';
   const isDisabled = Boolean(input.Disabled);
   const isInteractive = Boolean(input.Interactive) && !isSunken;
   const isSelected = Boolean(input.Selected) && !isSunken;
@@ -140,6 +146,7 @@ export function ComputeCardProps(input: CardInputProps = {}): ComputedCardProps 
 
   const classes = resolveCardClasses({
     safeLevel,
+    isFrameless,
     isInteractive,
     isDisabled,
     isSelected,
@@ -166,6 +173,7 @@ export function ComputeCardProps(input: CardInputProps = {}): ComputedCardProps 
     SafeTone: safeTone,
     SafeVisualRole: safeVisualRole,
     IsSunken: isSunken,
+    IsFrameless: isFrameless,
     IsInteractive: isInteractive,
     IsSelected: isSelected,
     IsHovered: isHovered,
