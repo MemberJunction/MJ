@@ -17,6 +17,7 @@
     "@memberjunction/core": "6.3.0-edge.4",
     "@memberjunction/core-entities": "6.3.0-edge.4",
     "@memberjunction/global": "6.3.0-edge.4",
+    "@memberjunction/health": "6.3.0-edge.4",
     "@memberjunction/integration-engine-base": "6.3.0-edge.4",
     "@memberjunction/integration-pk-classifier": "6.3.0-edge.4",
     "@memberjunction/integration-progress-artifacts": "6.3.0-edge.4",

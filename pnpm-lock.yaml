@@ -12930,6 +12930,9 @@ importers:
       '@memberjunction/global':
         specifier: 6.3.0-edge.4
         version: link:../../MJGlobal
+      '@memberjunction/health':
+        specifier: 6.3.0-edge.4
+        version: link:../../Health
       '@memberjunction/integration-engine-base':
         specifier: 6.3.0-edge.4
         version: link:../engine-base
