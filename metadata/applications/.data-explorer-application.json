@@ -32,7 +32,7 @@
         "Label": "Lists",
         "Icon": "fa-solid fa-list-check",
         "ResourceType": "Custom",
-        "DriverClass": "ListsBrowseResource",
+        "DriverClass": "ListsHubResource",
         "isDefault": false
       }
     ]
