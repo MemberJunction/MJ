@@ -363,6 +363,30 @@ export interface EntityViewerConfig {
    * @default false
    */
   gridShowBulkActionBar?: boolean;
+
+  /**
+   * Explicitly shows or hides the grid's own toolbar without forcing `chrome: 'embedded'`.
+   * Leave `null`/`undefined` to use the grid renderer's default (`true` in workspace, `false` in embedded).
+   */
+  gridShowToolbar?: boolean | null;
+
+  /**
+   * Explicitly shows or hides the Recycle Bin chip inside the grid toolbar.
+   * When `null`/`undefined`, automatically suppressed if the viewer header already renders one.
+   */
+  gridShowRecycleBin?: boolean | null;
+
+  /** Explicitly shows or hides the "+ New" button inside the grid toolbar. */
+  gridShowNewButton?: boolean | null;
+
+  /** Explicitly shows or hides the "Refresh" button inside the grid toolbar. */
+  gridShowRefreshButton?: boolean | null;
+
+  /** Explicitly shows or hides the "Add to List" button inside the grid toolbar. */
+  gridShowAddToListButton?: boolean | null;
+
+  /** Overrides the grid's row selection mode (`'none' | 'single' | 'multiple' | 'checkbox'`). */
+  gridSelectionMode?: 'none' | 'single' | 'multiple' | 'checkbox' | null;
 }
 
 /**
@@ -510,7 +534,13 @@ export const DEFAULT_VIEWER_CONFIG: Required<EntityViewerConfig> = {
   gridRowHeight: 40,
   gridAllowCellFocus: false,
   gridEnableInlineEdit: false,
-  gridShowBulkActionBar: false
+  gridShowBulkActionBar: false,
+  gridShowToolbar: null,
+  gridShowRecycleBin: null,
+  gridShowNewButton: null,
+  gridShowRefreshButton: null,
+  gridShowAddToListButton: null,
+  gridSelectionMode: null
 };
 
 /** Compact defaults applied when {@link EntityViewerConfig.chrome} is `embedded`. */

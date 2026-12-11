@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { CommonModule } from '@angular/common';
-import { Component, Input } from '@angular/core';
+import { Component, EventEmitter, Input, Output } from '@angular/core';
 import { ComponentFixture } from '@angular/core/testing';
 import { BaseEntity, EntityInfo, IMetadataProvider, UserInfo } from '@memberjunction/core';
 import {
@@ -29,6 +29,7 @@ class ResourcePermissionsStubComponent {
   @Input() AllowAddPermissions = true;
   @Input() AllowEditPermissions = true;
   @Input() AllowDeletePermissions = true;
+  @Output() DirtyChange = new EventEmitter<boolean>();
   public ResourcePermissions: MJResourcePermissionEntity[] = [];
   public SavePermissions = vi.fn().mockResolvedValue(true);
 }
@@ -206,5 +207,29 @@ describe('ViewSharingPanelComponent (DOM)', () => {
 
     expect(comp.StagedGrants).toHaveLength(0);
     expect(comp.HasPendingOrApprovedGrants()).toBe(false);
+  });
+
+  it('shows Apply Access Changes bar only when resource permissions report dirty state and hides it after save', async () => {
+    setupEngineMock([]);
+    const fixture = renderSharingPanel(makeFakeViewEntity('view-saved-2'), true);
+    const comp = fixture.componentInstance;
+
+    await comp.ngOnInit();
+    fixture.detectChanges();
+
+    // Clean state: no floating Apply Access Changes bar
+    expect(Query(fixture, '[data-testid="save-sharing-permissions-btn"]')).toBeNull();
+
+    // Mark dirty from child <mj-resource-permissions>
+    comp.OnResourcePermissionsDirtyChange(true);
+    fixture.detectChanges();
+    expect(Query(fixture, '[data-testid="save-sharing-permissions-btn"]')).not.toBeNull();
+
+    // Save resets dirty state and hides the bar cleanly
+    const ok = await comp.SavePermissionsAndSync();
+    fixture.detectChanges();
+    expect(ok).toBe(true);
+    expect(comp.HasPendingAccessChanges).toBe(false);
+    expect(Query(fixture, '[data-testid="save-sharing-permissions-btn"]')).toBeNull();
   });
 });

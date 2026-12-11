@@ -334,4 +334,24 @@ describe('EntityDataGridComponent (DOM) — Unified Export & Open in Excel toolb
     expect(query(f, '.excel-menu-trigger')).toBeNull();
     expect(query(f, '.open-in-excel-button')).not.toBeNull();
   });
+
+  it('wraps the toolbar in a container-query host with semantic toolbar ARIA and primary/secondary responsive classes', () => {
+    const f = render({
+      ShowToolbar: true,
+      ShowNewButton: true,
+      ShowRefreshButton: true,
+      ShowExportButton: true,
+      ShowAddToListButton: true,
+    });
+    const host = query(f, '.mj-grid-toolbar-host');
+    const toolbar = query(f, '.mj-grid-toolbar-host > .mj-grid-toolbar');
+    expect(host).not.toBeNull();
+    expect(toolbar?.getAttribute('role')).toBe('toolbar');
+    expect(toolbar?.getAttribute('aria-label')).toBe('Grid actions');
+
+    const newBtn = query(f, '.toolbar-btn-primary');
+    expect(newBtn?.getAttribute('aria-label')).toBe('Create new record');
+    const secondaryBtns = f.nativeElement.querySelectorAll('.toolbar-btn-secondary');
+    expect(secondaryBtns.length).toBeGreaterThanOrEqual(3);
+  });
 });

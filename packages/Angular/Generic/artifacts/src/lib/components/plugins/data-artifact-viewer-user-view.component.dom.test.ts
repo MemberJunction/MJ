@@ -149,4 +149,78 @@ describe('DataArtifactViewerComponent — Inline User View mode (C11)', () => {
     const planned = viewerInstance.BuildViewTargetParams(entity);
     expect(planned.ExtraFilter).toBe("(Status = 'Active') AND (Name LIKE 'A%')");
   });
+
+  it('deduplicates toolbar controls in inline artifact mode and extracts totalRowCount from DataLoadedEvent', async () => {
+    const viewId = '77777777-1111-4111-8111-111111111111';
+    const entity = makeAgentsEntity();
+
+    const fakeView = {
+      ID: viewId,
+      Name: 'Active AI Agents',
+      EntityID: entity.ID,
+      Entity: entity.Name,
+      Load: vi.fn().mockResolvedValue(true),
+    } as unknown as MJUserViewEntityExtended;
+
+    const fakeProvider = createFakeProvider({ entities: [entity] }) as IMetadataProvider & {
+      CurrentUser: UserInfo;
+      GetEntityObject: <T extends BaseEntity>(name: string) => Promise<T>;
+    };
+    fakeProvider.CurrentUser = { ID: 'u1', Name: 'Tester', Email: 't@example.com' } as UserInfo;
+    fakeProvider.GetEntityObject = vi.fn().mockResolvedValue(fakeView) as unknown as typeof fakeProvider.GetEntityObject;
+
+    const artifactVersion = {
+      ID: 'av-3',
+      ArtifactID: 'art-3',
+      VersionNumber: 1,
+      Content: JSON.stringify({
+        source: 'view',
+        title: 'Active AI Agents',
+        userViewId: viewId,
+        userViewEntityName: 'MJ: AI Agents',
+      }),
+    } as unknown as MJArtifactVersionEntity;
+
+    const fixture = renderComponentFixture(DataArtifactViewerComponent, {
+      imports: [ArtifactsModule],
+      inputs: {
+        Provider: fakeProvider,
+        artifactVersion,
+      },
+    });
+    const comp = fixture.componentInstance;
+
+    await comp.ngOnInit();
+    fixture.detectChanges();
+
+    const viewerDebug = fixture.debugElement.query((el) => el.name === 'mj-entity-viewer');
+    expect(viewerDebug).not.toBeNull();
+    const viewerInstance = viewerDebug.componentInstance as {
+      ShowRecycleBin: boolean;
+      Config: {
+        showFilter?: boolean;
+        showViewModeToggle?: boolean;
+        showRecordCount?: boolean;
+        gridShowToolbar?: boolean;
+        gridShowRecycleBin?: boolean;
+        gridShowNewButton?: boolean;
+        gridShowRefreshButton?: boolean;
+      };
+    };
+
+    expect(viewerInstance.ShowRecycleBin).toBe(false);
+    expect(viewerInstance.Config.showFilter).toBe(true);
+    expect(viewerInstance.Config.showViewModeToggle).toBe(true);
+    expect(viewerInstance.Config.showRecordCount).toBe(false);
+    expect(viewerInstance.Config.gridShowToolbar).toBe(false);
+    expect(viewerInstance.Config.gridShowRecycleBin).toBe(false);
+    expect(viewerInstance.Config.gridShowNewButton).toBe(false);
+    expect(viewerInstance.Config.gridShowRefreshButton).toBe(false);
+
+    // DataLoadedEvent reports totalRowCount (e.g. 250 total vs 100 loaded on page 1)
+    comp.OnInlineViewDataLoaded({ totalRowCount: 250, loadedRowCount: 100, loadTime: 12, records: [] });
+    fixture.detectChanges();
+    expect(comp.InlineViewRowCount).toBe(250);
+    expect(query(fixture, '.data-toolbar--user-view .row-count')?.textContent?.trim()).toBe('250 rows');
+  });
 });

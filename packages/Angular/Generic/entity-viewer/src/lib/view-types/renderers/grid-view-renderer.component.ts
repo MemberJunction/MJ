@@ -60,6 +60,12 @@ export interface GridViewConfig {
   enableInlineEdit?: boolean;
   /** Enables floating bulk action bar on `[ShowBulkActionBar]`. */
   showBulkActionBar?: boolean;
+  /** Whether the "+ New" button is shown in the grid toolbar. Defaults to `true` when absent. */
+  showNewButton?: boolean;
+  /** Whether the "Refresh" button is shown in the grid toolbar. Defaults to `true` when absent. */
+  showRefreshButton?: boolean;
+  /** Whether the Recycle Bin chip is shown in the grid toolbar. Defaults to `true` when absent. */
+  showRecycleBin?: boolean;
 }
 
 /**
@@ -138,6 +144,9 @@ export interface GridViewConfig {
       [AutoLoadEntityActions]="AutoLoadEntityActions"
       [ShowToolbar]="effectiveShowToolbar"
       [ShowSearch]="effectiveShowSearch"
+      [ShowNewButton]="EffectiveShowNewButton"
+      [ShowRefreshButton]="EffectiveShowRefreshButton"
+      [ShowRecycleBin]="EffectiveShowRecycleBin"
       [ToolbarConfig]="config.toolbarConfig ?? {}"
       [SelectionMode]="effectiveSelectionMode"
       [ShowAddToListButton]="effectiveShowAddToListButton"
@@ -557,6 +566,21 @@ export class GridViewRendererComponent extends BaseAngularComponent implements I
   /** Effective floating bulk action bar flag propagated into `<mj-entity-data-grid>`. */
   get EffectiveShowBulkActionBar(): boolean {
     return this.config.showBulkActionBar ?? false;
+  }
+
+  /** Effective "+ New" toolbar button visibility — defaults to `true` when not set in config. */
+  get EffectiveShowNewButton(): boolean {
+    return this.config.showNewButton ?? true;
+  }
+
+  /** Effective "Refresh" toolbar button visibility — defaults to `true` when not set in config. */
+  get EffectiveShowRefreshButton(): boolean {
+    return this.config.showRefreshButton ?? true;
+  }
+
+  /** Effective Recycle Bin chip visibility — defaults to `true` when not set in config. */
+  get EffectiveShowRecycleBin(): boolean {
+    return this.config.showRecycleBin ?? true;
   }
 
   /** @deprecated Use {@link EffectivePageSize}. */

@@ -1323,162 +1323,185 @@
     <!-- TAB 3: SORTING                                             -->
     <!-- ========================================================== -->
     @if (ActiveTab === 'sorting') {
-      <div class="tab-content">
-        <div class="config-section sorting-section">
-          <div class="sorting-header">
-            <p class="sorting-description">
-              Define how records should be ordered. Add multiple levels to sort by secondary fields when values are equal.
-            </p>
+      <div class="tab-content studio-single-col">
+        <div class="display-mode-card sorting-section">
+          <div class="display-card-header columns-card-header">
+            <div class="display-card-icon">
+              <i class="fa-solid fa-arrow-up-wide-short"></i>
+            </div>
+            <div class="display-card-title-group">
+              <div class="columns-title-row">
+                <h4>Record Ordering</h4>
+                <span class="column-count">{{ SortItems.length }}</span>
+              </div>
+              <p>Define how records should be ordered. Add multiple levels to sort by secondary fields when values are equal.</p>
+            </div>
+            @if (CanEdit) {
+              <div class="columns-header-actions">
+                <button
+                  type="button"
+                  class="add-columns-cta-btn add-sort-btn-header"
+                  (click)="AddSortLevel()"
+                  [disabled]="SortItems.length >= SortableFields.length"
+                  title="Add another sort level">
+                  <i class="fa-solid fa-plus"></i>
+                  <span>Add Sort Level</span>
+                </button>
+              </div>
+            }
           </div>
 
-          <!-- Add Sort Button -->
-          <button
-            type="button"
-            class="add-sort-btn"
-            (click)="AddSortLevel()"
-            [disabled]="!CanEdit || SortItems.length >= SortableFields.length"
-            title="Add another sort level">
-            <i class="fa-solid fa-plus"></i>
-            <span>Add Sort Level</span>
-          </button>
+          <div class="display-card-body">
+            <!-- Sort Items List -->
+            @if (SortItems.length > 0) {
+              <div class="sort-items-list">
+                @for (sortItem of SortItems; track $index; let i = $index) {
+                  <!-- Drop indicator before -->
+                  @if (IsSortDropBefore(sortItem)) {
+                    <div class="sort-drop-indicator"></div>
+                  }
+                  <div
+                    class="sort-item"
+                    [class.dragging]="DraggedSortItem === sortItem"
+                    [class.drop-target]="DropTargetSortItem === sortItem"
+                    [class.dropdown-open]="OpenSortFieldDropdownIndex === i"
+                    draggable="true"
+                    (dragstart)="OnSortDragStart($event, sortItem)"
+                    (dragover)="OnSortDragOver($event, sortItem)"
+                    (dragleave)="OnSortDragLeave($event)"
+                    (drop)="OnSortDrop($event, sortItem)"
+                    (dragend)="OnSortDragEnd($event)">
+                    <!-- Priority Badge -->
+                    <div class="sort-priority-badge">{{ i + 1 }}</div>
+                    <!-- Drag Handle -->
+                    <div class="sort-drag-handle" title="Drag to reorder">
+                      <i class="fa-solid fa-grip-vertical"></i>
+                    </div>
+                    <!-- Custom Searchable Field Dropdown -->
+                    <div class="sort-field-custom-select" [class.open]="OpenSortFieldDropdownIndex === i">
+                      <button
+                        type="button"
+                        class="sort-field-trigger"
+                        [class.open]="OpenSortFieldDropdownIndex === i"
+                        [disabled]="!CanEdit"
+                        [attr.aria-expanded]="OpenSortFieldDropdownIndex === i"
+                        (click)="ToggleSortFieldDropdown(i, $event)"
+                        (keydown)="OnSortTriggerKeydown($event, sortItem, i)">
+                        <span class="sort-field-trigger-main">
+                          <span class="sort-field-trigger-name">{{ GetFieldDisplayName(sortItem.field) }}</span>
+                          @if (IsAdvancedMode && GetSortFieldInfo(sortItem.field)?.Type) {
+                            <span class="sort-field-type-badge">{{ GetSortFieldInfo(sortItem.field)?.Type }}</span>
+                          }
+                        </span>
+                        <i class="fa-solid fa-chevron-down sort-field-chevron" [class.rotated]="OpenSortFieldDropdownIndex === i"></i>
+                      </button>
 
-          <!-- Sort Items List -->
-          @if (SortItems.length > 0) {
-            <div class="sort-items-list">
-              @for (sortItem of SortItems; track $index; let i = $index) {
-                <!-- Drop indicator before -->
-                @if (IsSortDropBefore(sortItem)) {
-                  <div class="sort-drop-indicator"></div>
-                }
-                <div
-                  class="sort-item"
-                  [class.dragging]="DraggedSortItem === sortItem"
-                  [class.drop-target]="DropTargetSortItem === sortItem"
-                  [class.dropdown-open]="OpenSortFieldDropdownIndex === i"
-                  draggable="true"
-                  (dragstart)="OnSortDragStart($event, sortItem)"
-                  (dragover)="OnSortDragOver($event, sortItem)"
-                  (dragleave)="OnSortDragLeave($event)"
-                  (drop)="OnSortDrop($event, sortItem)"
-                  (dragend)="OnSortDragEnd($event)">
-                  <!-- Priority Badge -->
-                  <div class="sort-priority-badge">{{ i + 1 }}</div>
-                  <!-- Drag Handle -->
-                  <div class="sort-drag-handle" title="Drag to reorder">
-                    <i class="fa-solid fa-grip-vertical"></i>
-                  </div>
-                  <!-- Custom Searchable Field Dropdown -->
-                  <div class="sort-field-custom-select" [class.open]="OpenSortFieldDropdownIndex === i">
-                    <button
-                      type="button"
-                      class="sort-field-trigger"
-                      [class.open]="OpenSortFieldDropdownIndex === i"
-                      [disabled]="!CanEdit"
-                      [attr.aria-expanded]="OpenSortFieldDropdownIndex === i"
-                      (click)="ToggleSortFieldDropdown(i, $event)"
-                      (keydown)="OnSortTriggerKeydown($event, sortItem, i)">
-                      <span class="sort-field-trigger-main">
-                        <span class="sort-field-trigger-name">{{ GetFieldDisplayName(sortItem.field) }}</span>
-                        @if (IsAdvancedMode && GetSortFieldInfo(sortItem.field)?.Type) {
-                          <span class="sort-field-type-badge">{{ GetSortFieldInfo(sortItem.field)?.Type }}</span>
-                        }
-                      </span>
-                      <i class="fa-solid fa-chevron-down sort-field-chevron" [class.rotated]="OpenSortFieldDropdownIndex === i"></i>
-                    </button>
-
-                    @if (OpenSortFieldDropdownIndex === i) {
-                      <div
-                        class="sort-field-dropdown-menu"
-                        [class.drop-up]="SortDropdownDropUp"
-                        (click)="$event.stopPropagation()">
-                        <div class="sort-field-search-box">
-                          <i class="fa-solid fa-magnifying-glass"></i>
-                          <input
-                            type="text"
-                            class="sort-field-search-input"
-                            placeholder="Search fields by name or description..."
-                            [(ngModel)]="SortFieldSearchText"
-                            (ngModelChange)="SortHighlightIndex = 0"
-                            (keydown)="OnSortSearchKeydown($event, sortItem)"
-                          />
-                        </div>
-                        <div class="sort-field-options-list" role="listbox">
-                          @for (field of GetFilteredSortableFields(sortItem); track field.ID; let optIdx = $index) {
-                            <button
-                              type="button"
-                              class="sort-field-option"
-                              role="option"
-                              [class.selected]="sortItem.field === field.Name"
-                              [class.highlighted]="optIdx === SortHighlightIndex"
-                              [attr.aria-selected]="sortItem.field === field.Name"
-                              (mouseenter)="SortHighlightIndex = optIdx"
-                              (click)="SelectSortField(sortItem, field.Name, $event)">
-                              <div class="sort-field-option-header">
-                                <span class="sort-field-option-name">{{ field.DisplayNameOrName }}</span>
-                                @if (IsAdvancedMode && field.Type) {
-                                  <span class="sort-field-type-badge">{{ field.Type }}</span>
+                      @if (OpenSortFieldDropdownIndex === i) {
+                        <div
+                          class="sort-field-dropdown-menu"
+                          [class.drop-up]="SortDropdownDropUp"
+                          (click)="$event.stopPropagation()">
+                          <div class="sort-field-search-box">
+                            <i class="fa-solid fa-magnifying-glass"></i>
+                            <input
+                              type="text"
+                              class="sort-field-search-input"
+                              placeholder="Search fields by name or description..."
+                              [(ngModel)]="SortFieldSearchText"
+                              (ngModelChange)="SortHighlightIndex = 0"
+                              (keydown)="OnSortSearchKeydown($event, sortItem)"
+                            />
+                          </div>
+                          <div class="sort-field-options-list" role="listbox">
+                            @for (field of GetFilteredSortableFields(sortItem); track field.ID; let optIdx = $index) {
+                              <button
+                                type="button"
+                                class="sort-field-option"
+                                role="option"
+                                [class.selected]="sortItem.field === field.Name"
+                                [class.highlighted]="optIdx === SortHighlightIndex"
+                                [attr.aria-selected]="sortItem.field === field.Name"
+                                (mouseenter)="SortHighlightIndex = optIdx"
+                                (click)="SelectSortField(sortItem, field.Name, $event)">
+                                <div class="sort-field-option-header">
+                                  <span class="sort-field-option-name">{{ field.DisplayNameOrName }}</span>
+                                  @if (IsAdvancedMode && field.Type) {
+                                    <span class="sort-field-type-badge">{{ field.Type }}</span>
+                                  }
+                                </div>
+                                @if (field.Description) {
+                                  <div class="sort-field-option-desc">{{ field.Description }}</div>
                                 }
-                              </div>
-                              @if (field.Description) {
-                                <div class="sort-field-option-desc">{{ field.Description }}</div>
-                              }
-                            </button>
-                          }
-                          @if (GetFilteredSortableFields(sortItem).length === 0) {
-                            <div class="sort-field-empty">No matching fields found</div>
-                          }
+                              </button>
+                            }
+                            @if (GetFilteredSortableFields(sortItem).length === 0) {
+                              <div class="sort-field-empty">No matching fields found</div>
+                            }
+                          </div>
                         </div>
-                      </div>
-                    }
-                  </div>
-                  <!-- Direction Toggle -->
-                  <div class="sort-direction-toggle">
+                      }
+                    </div>
+                    <!-- Direction Toggle -->
+                    <div class="sort-direction-toggle">
+                      <button
+                        type="button"
+                        class="direction-btn"
+                        [class.active]="sortItem.direction === 'asc'"
+                        (click)="OnSortDirectionChange(sortItem, 'asc')"
+                        [disabled]="!CanEdit"
+                        title="Ascending (A-Z, 1-9)">
+                        <i class="fa-solid fa-arrow-up"></i>
+                      </button>
+                      <button
+                        type="button"
+                        class="direction-btn"
+                        [class.active]="sortItem.direction === 'desc'"
+                        (click)="OnSortDirectionChange(sortItem, 'desc')"
+                        [disabled]="!CanEdit"
+                        title="Descending (Z-A, 9-1)">
+                        <i class="fa-solid fa-arrow-down"></i>
+                      </button>
+                    </div>
+                    <!-- Remove Button -->
                     <button
                       type="button"
-                      class="direction-btn"
-                      [class.active]="sortItem.direction === 'asc'"
-                      (click)="OnSortDirectionChange(sortItem, 'asc')"
+                      class="sort-remove-btn"
+                      (click)="RemoveSortLevel(sortItem)"
                       [disabled]="!CanEdit"
-                      title="Ascending (A-Z, 1-9)">
-                      <i class="fa-solid fa-arrow-up"></i>
-                    </button>
-                    <button
-                      type="button"
-                      class="direction-btn"
-                      [class.active]="sortItem.direction === 'desc'"
-                      (click)="OnSortDirectionChange(sortItem, 'desc')"
-                      [disabled]="!CanEdit"
-                      title="Descending (Z-A, 9-1)">
-                      <i class="fa-solid fa-arrow-down"></i>
+                      title="Remove sort level">
+                      <i class="fa-solid fa-times"></i>
                     </button>
                   </div>
-                  <!-- Remove Button -->
+                  <!-- Drop indicator after (only for last item) -->
+                  @if (IsSortDropAfter(sortItem) && i === SortItems.length - 1) {
+                    <div class="sort-drop-indicator"></div>
+                  }
+                }
+              </div>
+              <!-- Multi-sort hint -->
+              @if (SortItems.length > 1) {
+                <mj-alert Variant="info" Size="sm">Drag items to change priority. Records sort by first level, then second, etc.</mj-alert>
+              }
+            } @else {
+              <div class="agg-empty-card">
+                <div class="agg-empty-icon">
+                  <i class="fa-solid fa-arrow-up-wide-short"></i>
+                </div>
+                <h5>No sorting configured</h5>
+                <p>Add one or more sort levels to control the default order of records in this view.</p>
+                @if (CanEdit) {
                   <button
                     type="button"
-                    class="sort-remove-btn"
-                    (click)="RemoveSortLevel(sortItem)"
-                    [disabled]="!CanEdit"
-                    title="Remove sort level">
-                    <i class="fa-solid fa-times"></i>
+                    class="add-columns-cta-btn"
+                    (click)="AddSortLevel()"
+                    [disabled]="SortItems.length >= SortableFields.length">
+                    <i class="fa-solid fa-plus"></i>
+                    <span>Add First Sort Level</span>
                   </button>
-                </div>
-                <!-- Drop indicator after (only for last item) -->
-                @if (IsSortDropAfter(sortItem) && i === SortItems.length - 1) {
-                  <div class="sort-drop-indicator"></div>
                 }
-              }
-            </div>
-            <!-- Multi-sort hint -->
-            @if (SortItems.length > 1) {
-              <mj-alert Variant="info" Size="sm">Drag items to change priority. Records sort by first level, then second, etc.</mj-alert>
+              </div>
             }
-          } @else {
-            <mj-empty-state
-              Size="compact"
-              Icon="fa-solid fa-arrow-up-wide-short"
-              Title="No sorting configured"
-              Message='Click "Add Sort Level" to define how records should be ordered' />
-          }
+          </div>
         </div>
       </div>
     }
@@ -2129,20 +2152,30 @@
     }
       <!-- Properties Tab -->
       @if (ActiveTab === 'properties') {
-        <div class="tab-content">
-          <div class="config-section">
-            <div class="section-header">
-              <i class="fa-solid fa-sliders"></i>
-              <span>Properties</span>
+        <div class="tab-content studio-single-col">
+          <div class="display-mode-card">
+            <div class="display-card-header columns-card-header">
+              <div class="display-card-icon">
+                <i class="fa-solid fa-sliders"></i>
+              </div>
+              <div class="display-card-title-group">
+                <div class="columns-title-row">
+                  <h4>View Properties</h4>
+                  <span class="column-count">{{ Properties.length }}</span>
+                </div>
+                <p>Define named input parameters that filter a field at runtime using caller values, defaults, or context tokens.</p>
+              </div>
             </div>
-            <mj-view-properties-editor [Entity]="Entity" [(Properties)]="Properties" [Disabled]="!CanEdit"></mj-view-properties-editor>
+            <div class="display-card-body">
+              <mj-view-properties-editor [Entity]="Entity" [(Properties)]="Properties" [Disabled]="!CanEdit"></mj-view-properties-editor>
+            </div>
           </div>
         </div>
       }
 
       <!-- Sharing Tab -->
       @if (ActiveTab === 'sharing') {
-        <div class="tab-content">
+        <div class="tab-content studio-single-col">
           <div class="config-section">
             <div class="section-header">
               <i class="fa-solid fa-share-nodes"></i>
