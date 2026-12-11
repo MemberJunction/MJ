@@ -1,15 +1,45 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
+import { RegisterClass } from '@memberjunction/global';
 import { CoreWatermarkDate, NextQueueAttempt, RunTelemetrySend, type TelemetrySendPorts, type TelemetryQueueItem } from '../../telemetry/TelemetrySendRunner';
 import { NoopTelemetrySink } from '../../telemetry/BaseTelemetrySink';
-import type { TelemetryPackage } from '../../telemetry/ShareLayerPackager';
+import { BaseTelemetryPayloadProvider, type TelemetryRow } from '../../telemetry/BaseTelemetryPayloadProvider';
+import type { TelemetryPackage, TelemetryPackagePayload } from '../../telemetry/ShareLayerPackager';
+
+@RegisterClass(BaseTelemetryPayloadProvider, 'RunnerSection')
+class _RunnerSectionProvider extends BaseTelemetryPayloadProvider {
+    public readonly SectionKey = 'RunnerSection';
+    public readonly SchemaVersion = 1;
+    public readonly RequiredConsentTier = 'HealthAndAggregatedUsage' as const;
+    public readonly Tables = { Runs: { RunNumber: { kind: 'count' } } } as const;
+    public async CollectRows(): Promise<Record<string, TelemetryRow[]>> {
+        return { Runs: [] };
+    }
+}
 
 const NOW = new Date('2026-12-11T10:23:00.000Z');
 const KEY = 'ab'.repeat(32);
-const PKG: TelemetryPackage = {
-    Payload: { ConsentTier: 'HealthAndAggregatedUsage', GeneratedAtIso: NOW.toISOString(), Sections: { ConnectorRuns: { SchemaVersion: 1, WindowEndIso: '2026-12-11T10:00:00.000Z', Tables: { Runs: [{ RunNumber: 1 }] }, DroppedRowCount: 0 } } },
-    PayloadJson: '{}', PayloadHashHex: 'cd'.repeat(32),
-};
-const ITEM: TelemetryQueueItem = { ID: 'Q1', ConsentTier: 'HealthAndAggregatedUsage', PayloadJSON: JSON.stringify(PKG.Payload), PayloadHash: PKG.PayloadHashHex, AttemptCount: 0 };
+const SECTION = { SchemaVersion: 1, WindowEndIso: '2026-12-11T10:00:00.000Z', Tables: { Runs: [{ RunNumber: 1 }] }, DroppedRowCount: 0 };
+
+/** A package as the packager builds it: the JSON and its SHA-256. */
+function packageOf(payload: TelemetryPackagePayload): TelemetryPackage {
+    const json = JSON.stringify(payload);
+    return { Payload: payload, PayloadJson: json, PayloadHashHex: createHash('sha256').update(json).digest('hex') };
+}
+
+/** A queue row that stores the package. */
+function itemOf(pkg: TelemetryPackage, id = 'Q1'): TelemetryQueueItem {
+    return { ID: id, ConsentTier: pkg.Payload.ConsentTier === 'Off' ? 'HealthOnly' : pkg.Payload.ConsentTier, PayloadJSON: pkg.PayloadJson, PayloadHash: pkg.PayloadHashHex, AttemptCount: 0 };
+}
+
+/** A queue row whose JSON is the given text, with a matching hash. */
+function itemOfJSON(json: string, id: string): TelemetryQueueItem {
+    return { ID: id, ConsentTier: 'HealthAndAggregatedUsage', PayloadJSON: json, PayloadHash: createHash('sha256').update(json).digest('hex'), AttemptCount: 0 };
+}
+
+const PKG = packageOf({ ConsentTier: 'HealthAndAggregatedUsage', GeneratedAtIso: NOW.toISOString(), Sections: { RunnerSection: SECTION } });
+const ITEM = itemOf(PKG);
+const HEALTH_ONLY_ITEM = itemOf(packageOf({ ConsentTier: 'HealthOnly', GeneratedAtIso: NOW.toISOString(), HealthSignals: { Buckets: [{ BucketStartIso: '2026-12-10', Green: 1, Yellow: 0, Red: 0 }] } }), 'Q9');
 
 function ports(overrides: Partial<TelemetrySendPorts> = {}): TelemetrySendPorts {
     return {
@@ -41,7 +71,7 @@ describe('RunTelemetrySend', () => {
         const deliver = vi.spyOn(p.Sink, 'DeliverPackage');
         const summary = await RunTelemetrySend(p, NOW);
         expect(p.BuildPackage).toHaveBeenCalledWith('HealthAndAggregatedUsage', expect.objectContaining({ ToExclusive: new Date('2026-12-11T10:00:00.000Z') }));
-        expect(p.Enqueue).toHaveBeenCalledWith(PKG, new Date('2026-12-11T10:00:00.000Z'), 'noop', ['Core', 'ConnectorRuns']);
+        expect(p.Enqueue).toHaveBeenCalledWith(PKG, new Date('2026-12-11T10:00:00.000Z'), 'noop', ['Core', 'RunnerSection']);
         expect(deliver.mock.calls[0][1].KeyRegistrationHex).toBe(KEY);
         expect(p.MarkKeyRegistered).toHaveBeenCalledTimes(1);
         expect(summary).toEqual({ Skipped: false, Queued: true, Delivered: 1, Failed: 0 });
@@ -50,7 +80,7 @@ describe('RunTelemetrySend', () => {
     it('does not send the key when the receiver already knows it', async () => {
         const p = ports({
             GetConsent: vi.fn(async () => ({ ConsentTier: 'HealthOnly' as const, InstallID: 'I1', EndpointURL: 'x', BatchCadenceMinutes: 60, ManagedByEnvironment: true, KeyRegistered: true, ConsentChangedAt: null })),
-            DueItems: vi.fn(async () => [{ ...ITEM, ConsentTier: 'HealthOnly' as const }]),
+            DueItems: vi.fn(async () => [HEALTH_ONLY_ITEM]),
         });
         const deliver = vi.spyOn(p.Sink, 'DeliverPackage');
         await RunTelemetrySend(p, NOW);
@@ -107,6 +137,52 @@ describe('RunTelemetrySend failures', () => {
             NOW,
         );
         expect(summary.Failed).toBe(1);
+    });
+});
+
+describe('RunTelemetrySend stored package checks', () => {
+    async function expectDeadLetterWithoutSend(item: TelemetryQueueItem): Promise<void> {
+        const p = ports({ DueItems: vi.fn(async () => [item]) });
+        const deliver = vi.spyOn(p.Sink, 'DeliverPackage');
+        const summary = await RunTelemetrySend(p, NOW);
+        expect(deliver).not.toHaveBeenCalled();
+        expect(p.RecordAttempt).toHaveBeenCalledWith(
+            expect.objectContaining({ ID: item.ID }),
+            expect.objectContaining({ Success: false, StatusCode: 0 }),
+            expect.objectContaining({ Status: 'DeadLetter' }),
+            expect.any(String),
+            NOW,
+        );
+        expect(summary.Failed).toBe(1);
+    }
+
+    it('dead-letters a package whose JSON does not match the stored hash', async () => {
+        await expectDeadLetterWithoutSend({ ...ITEM, ID: 'H1', PayloadHash: 'cd'.repeat(32) });
+    });
+
+    it('dead-letters a package with a row outside its table schema', async () => {
+        const bad = { ConsentTier: 'HealthAndAggregatedUsage', GeneratedAtIso: NOW.toISOString(), Sections: { RunnerSection: { ...SECTION, Tables: { Runs: [{ RunNumber: 1, Email: 'a@b.c' }] } } } };
+        await expectDeadLetterWithoutSend(itemOfJSON(JSON.stringify(bad), 'H2'));
+    });
+
+    it('dead-letters a package with a section no registered provider declares', async () => {
+        const bad = { ConsentTier: 'HealthAndAggregatedUsage', GeneratedAtIso: NOW.toISOString(), Sections: { Unknown: SECTION } };
+        await expectDeadLetterWithoutSend(itemOfJSON(JSON.stringify(bad), 'H3'));
+    });
+
+    it('dead-letters a package with a field the payload does not declare', async () => {
+        const bad = { ConsentTier: 'HealthAndAggregatedUsage', GeneratedAtIso: NOW.toISOString(), Hostname: 'db01' };
+        await expectDeadLetterWithoutSend(itemOfJSON(JSON.stringify(bad), 'H4'));
+    });
+
+    it('dead-letters a package whose tier is not the tier of its queue row', async () => {
+        const bad = { ConsentTier: 'HealthAndMetadataEvents', GeneratedAtIso: NOW.toISOString() };
+        await expectDeadLetterWithoutSend(itemOfJSON(JSON.stringify(bad), 'H5'));
+    });
+
+    it('dead-letters a package with usage rows at a tier that does not include usage', async () => {
+        const bad = { ConsentTier: 'HealthOnly', GeneratedAtIso: NOW.toISOString(), AggregatedUsage: { Buckets: [] } };
+        await expectDeadLetterWithoutSend({ ...itemOfJSON(JSON.stringify(bad), 'H6'), ConsentTier: 'HealthOnly' });
     });
 });
 

@@ -44,4 +44,13 @@ describe('BlueCypressProductSink', () => {
     it('needs an address', () => {
         expect(() => new BlueCypressProductSink({ EndpointUrl: '' })).toThrow(/EndpointUrl/);
     });
+
+    it('refuses an address that is not https, but allows http to a loopback host', () => {
+        for (const url of ['http://telemetry.example.test/v1/package', 'ftp://telemetry.example.test/v1/package', 'not a url']) {
+            expect(() => new BlueCypressProductSink({ EndpointUrl: url })).toThrow(/https/);
+        }
+        for (const url of ['http://localhost:8080/v1/package', 'http://127.0.0.1/v1/package', 'http://[::1]:9000/v1/package']) {
+            expect(() => new BlueCypressProductSink({ EndpointUrl: url })).not.toThrow();
+        }
+    });
 });

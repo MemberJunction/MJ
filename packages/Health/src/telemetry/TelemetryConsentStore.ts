@@ -4,6 +4,7 @@ import { LogStatus, Metadata, RunView, type IMetadataProvider, type UserInfo } f
 import { CredentialEngine } from '@memberjunction/credentials';
 import type { MJScheduledJobEntity, MJTelemetryConfigEntity } from '@memberjunction/core-entities';
 import { CONSENT_TIER_RANK, type ConsentTier } from './BaseTelemetrySink';
+import { EffectiveTelemetryEndpointURL } from './TelemetryEndpoint';
 
 export const TELEMETRY_SHARE_JOB_ID = 'AD2B8341-0F32-422D-BF48-F137FAE85FC1';
 export const TELEMETRY_SIGNING_KEY_CREDENTIAL_TYPE = 'Telemetry Signing Key';
@@ -21,6 +22,7 @@ export interface EnvironmentConsent { ConsentTier: ConsentTier; InstallID: strin
 export interface TelemetryConsentState {
     ConsentTier: ConsentTier;
     InstallID: string;
+    /** The receiver address: `MJ_TELEMETRY_ENDPOINT_URL` when it is set, else the address on the config row. */
     EndpointURL: string;
     BatchCadenceMinutes: number;
     /** True when MJ Central set the consent through environment variables. */
@@ -130,7 +132,7 @@ export class TelemetryConsentStore extends BaseSingleton<TelemetryConsentStore> 
         return {
             ConsentTier: envConsent?.ConsentTier ?? row.ConsentTier,
             InstallID: envConsent?.InstallID ?? row.InstallID,
-            EndpointURL: row.EndpointURL,
+            EndpointURL: EffectiveTelemetryEndpointURL(row.EndpointURL, process.env),
             BatchCadenceMinutes: row.BatchCadenceMinutes,
             ManagedByEnvironment: envConsent !== null,
             KeyRegistered: envConsent !== null || row.KeyRegisteredAt !== null,

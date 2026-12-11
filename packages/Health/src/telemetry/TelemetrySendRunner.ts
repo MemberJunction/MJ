@@ -1,6 +1,8 @@
-import { ShareLayerPackager, StartOfCurrentUTCHour, SectionRowCounts, type TelemetryPackage, type TelemetryPackagePayload } from './ShareLayerPackager';
+import { ShareLayerPackager, StartOfCurrentUTCHour, SectionRowCounts, type TelemetryPackage } from './ShareLayerPackager';
 import { LogError } from '@memberjunction/core';
 import { ConsentTierSatisfies, type BaseTelemetrySink, type ConsentTier, type SinkAckResult } from './BaseTelemetrySink';
+import type { BaseTelemetryPayloadProvider } from './BaseTelemetryPayloadProvider';
+import { CheckStoredPackage } from './StoredPackageCheck';
 import type { TelemetryConsentState } from './TelemetryConsentStore';
 import type { MJTelemetryOutboundQueueEntity } from '@memberjunction/core-entities';
 
@@ -11,7 +13,6 @@ export const MAX_DELIVERY_ATTEMPTS = 10;
 const BASE_BACKOFF_MS = 5 * 60_000;
 /** Longest retry wait: one day, so a package is retried at least daily until dead-lettered. */
 const MAX_BACKOFF_MS = 24 * 60 * 60_000;
-const UNREADABLE_PACKAGE_ERROR = 'Stored package could not be read.';
 const TIER_LOWERED_ERROR = 'Consent tier was lowered before delivery.';
 
 /** One queued package waiting for delivery. */
@@ -118,22 +119,12 @@ async function tryQueueNewPackage(ports: TelemetrySendPorts, tier: ConsentTier, 
     }
 }
 
-/** The stored package of a queue row, or null when its JSON cannot be read. */
-function packageFromQueueItem(item: TelemetryQueueItem): TelemetryPackage | null {
-    let payload: TelemetryPackagePayload;
-    try {
-        payload = JSON.parse(item.PayloadJSON);
-    } catch {
-        return null;
-    }
-    return { Payload: payload, PayloadJson: item.PayloadJSON, PayloadHashHex: item.PayloadHash };
-}
-
-/** The signing key and whether the receiver knows it, shared by all items of one run. */
+/** The signing key, whether the receiver knows it, and the registered providers, shared by all items of one run. */
 interface DeliveryState {
     Consent: TelemetryConsentState;
     Key: string;
     KeyRegistered: boolean;
+    Providers: readonly BaseTelemetryPayloadProvider[];
 }
 
 /** Records the item as DeadLetter without a network call. */
@@ -153,17 +144,21 @@ async function markKeyRegistered(ports: TelemetrySendPorts, state: DeliveryState
     }
 }
 
-/** Sends one queued package and records the attempt. True when the receiver accepted it. */
+/**
+ * Sends one queued package and records the attempt. True when the receiver accepted it.
+ * A package above the current tier, or one that fails the stored package check, is dead-lettered with no network call.
+ */
 async function deliverOneItem(ports: TelemetrySendPorts, item: TelemetryQueueItem, state: DeliveryState, now: Date): Promise<boolean> {
     if (!ConsentTierSatisfies(state.Consent.ConsentTier, item.ConsentTier)) {
         await deadLetter(ports, item, TIER_LOWERED_ERROR, now);
         return false;
     }
-    const pkg = packageFromQueueItem(item);
-    if (!pkg) {
-        await deadLetter(ports, item, UNREADABLE_PACKAGE_ERROR, now);
+    const check = CheckStoredPackage(item, state.Providers);
+    if ('Reason' in check) {
+        await deadLetter(ports, item, check.Reason, now);
         return false;
     }
+    const pkg = check.Package;
     const ack = await ports.Sink.DeliverPackage(pkg, {
         InstallId: state.Consent.InstallID,
         SigningKeyHex: state.Key,
@@ -177,7 +172,12 @@ async function deliverOneItem(ports: TelemetrySendPorts, item: TelemetryQueueIte
 
 /** Delivers every due item, oldest first. An item that throws counts as failed and the loop goes on. */
 async function deliverDueItems(ports: TelemetrySendPorts, consent: TelemetryConsentState, now: Date): Promise<{ Delivered: number; Failed: number }> {
-    const state: DeliveryState = { Consent: consent, Key: await ports.GetSigningKeyHex(), KeyRegistered: consent.KeyRegistered };
+    const state: DeliveryState = {
+        Consent: consent,
+        Key: await ports.GetSigningKeyHex(),
+        KeyRegistered: consent.KeyRegistered,
+        Providers: ShareLayerPackager.Instance.GetPayloadProviders(),
+    };
     let delivered = 0;
     let failed = 0;
     for (const item of await ports.DueItems(now)) {

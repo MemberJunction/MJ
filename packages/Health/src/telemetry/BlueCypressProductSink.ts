@@ -1,5 +1,6 @@
 import { BaseTelemetrySink, DefaultTelemetryHttpTransport, type SinkAckResult, type SinkExecutionContext, type TelemetryHttpTransport } from './BaseTelemetrySink';
 import type { TelemetryPackage } from './ShareLayerPackager';
+import { AssertTelemetryEndpointURL } from './TelemetryEndpoint';
 
 /** Configuration options for {@link BlueCypressProductSink}. */
 export interface BlueCypressProductSinkOptions {
@@ -8,7 +9,10 @@ export interface BlueCypressProductSinkOptions {
     TimeoutMs?: number;
 }
 
-/** Sends packages to the MJ telemetry receiver, the one address for all MJ telemetry. */
+/**
+ * Sends packages to the MJ telemetry receiver, the one address for all MJ telemetry.
+ * The address must be https; http is allowed only for a loopback host.
+ */
 export class BlueCypressProductSink extends BaseTelemetrySink {
     public readonly SinkKey = 'bluecypress-product';
     public readonly DisplayName = 'MemberJunction Telemetry Receiver';
@@ -22,7 +26,7 @@ export class BlueCypressProductSink extends BaseTelemetrySink {
     constructor(options: BlueCypressProductSinkOptions) {
         super();
         if (!options?.EndpointUrl) throw new Error('BlueCypressProductSink: EndpointUrl is required.');
-        this.endpointUrl = options.EndpointUrl;
+        this.endpointUrl = AssertTelemetryEndpointURL(options.EndpointUrl);
         this.transport = options.Transport ?? DefaultTelemetryHttpTransport;
         this.timeoutMs = options.TimeoutMs ?? 30_000;
     }
