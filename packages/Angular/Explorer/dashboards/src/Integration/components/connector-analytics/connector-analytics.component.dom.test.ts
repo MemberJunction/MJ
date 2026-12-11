@@ -5,6 +5,7 @@ import { of, Subject } from 'rxjs';
 import { ResourceData } from '@memberjunction/core-entities';
 import { NavigationService } from '@memberjunction/ng-shared';
 import {
+  MJButtonDirective,
   MJEmptyStateComponent,
   MJFilterPanelComponent,
   MJFilterPopoverComponent,
@@ -14,9 +15,10 @@ import {
   MJRefreshButtonComponent,
   MJStatBadgeComponent,
 } from '@memberjunction/ng-ui-components';
-import { ConnectorRunDetailComponent, ConnectorRunTableComponent, type ConnectorRunRecord } from '@memberjunction/ng-integration-analytics';
+import { ConnectorRunDetailComponent, ConnectorRunTableComponent, ConnectorSharePreviewComponent, type ConnectorRunRecord } from '@memberjunction/ng-integration-analytics';
 import { RenderComponentFixture, CreateFakeProvider, Query, QueryAll } from '@memberjunction/ng-test-utils';
 import { IntegrationDataService } from '../../services/integration-data.service';
+import { HealthObservatoryService } from '../../../HealthObservatory/services/health-observatory.service';
 import { ConnectorAnalyticsComponent } from './connector-analytics.component';
 
 /**
@@ -80,6 +82,16 @@ function fakeDataService() {
   };
 }
 
+/** What the preview operation returns: one run in the connector section. */
+const PREVIEW_JSON = JSON.stringify({
+  ConsentTier: 'HealthAndAggregatedUsage',
+  Sections: { ConnectorRuns: { SchemaVersion: 1, WindowEndIso: '2026-12-11T10:00:00.000Z', DroppedRowCount: 0, Tables: { Runs: [{ RunNumber: 1 }], Objects: [], MissingFields: [] } } },
+});
+
+const healthService = {
+  PreviewSharePackage: vi.fn(async () => ({ payloadJson: PREVIEW_JSON, sectionRowCounts: {} })),
+};
+
 const settle = (): Promise<void> => new Promise(resolve => setTimeout(resolve, 0));
 
 async function renderLoaded(runs: ConnectorRunRecord[] = RUNS) {
@@ -87,6 +99,7 @@ async function renderLoaded(runs: ConnectorRunRecord[] = RUNS) {
   const fixture = RenderComponentFixture(ConnectorAnalyticsComponent, {
     imports: [
       CommonModule,
+      MJButtonDirective,
       MJPageLayoutComponent,
       MJPageHeaderComponent,
       MJPageBodyComponent,
@@ -97,12 +110,14 @@ async function renderLoaded(runs: ConnectorRunRecord[] = RUNS) {
       MJEmptyStateComponent,
       ConnectorRunTableComponent,
       ConnectorRunDetailComponent,
+      ConnectorSharePreviewComponent,
       LoadingStub,
     ],
     declarations: [ConnectorAnalyticsComponent],
     providers: [
       { provide: NavigationService, useValue: fakeNavigation() },
       { provide: IntegrationDataService, useValue: fakeDataService() },
+      { provide: HealthObservatoryService, useValue: healthService },
     ],
     setup: instance => {
       instance.Provider = provider;
@@ -135,5 +150,29 @@ describe('ConnectorAnalyticsComponent (DOM)', () => {
   it('says "1 connector failure" when one run failed because of the connector', async () => {
     const fixture = await renderLoaded();
     expect(badgeTexts(fixture)).toContain('1 connector failure');
+  });
+
+  it('shows the "Preview what sharing sends" button in the header actions', async () => {
+    const fixture = await renderLoaded();
+    expect(Query(fixture, '.mj-page-header-actions [data-action="share-preview"]')?.textContent?.trim()).toBe('Preview what sharing sends');
+  });
+
+  it('shows the share preview with the returned JSON when the button is clicked', async () => {
+    const fixture = await renderLoaded();
+    Query(fixture, '[data-action="share-preview"]')?.click();
+    await settle();
+    fixture.detectChanges();
+    expect(healthService.PreviewSharePackage).toHaveBeenCalledWith('HealthAndAggregatedUsage', fixture.componentInstance.ProviderToUse);
+    expect(Query(fixture, 'mj-connector-share-preview [data-table="Runs"]')?.textContent).toContain('1');
+    expect(Query(fixture, 'mj-connector-share-preview pre')?.textContent).toContain('WindowEndIso');
+  });
+
+  it('shows the error when the preview fails', async () => {
+    healthService.PreviewSharePackage.mockRejectedValueOnce(new Error('Not allowed'));
+    const fixture = await renderLoaded();
+    Query(fixture, '[data-action="share-preview"]')?.click();
+    await settle();
+    fixture.detectChanges();
+    expect(Query(fixture, '.share-preview-error')?.textContent).toContain('Not allowed');
   });
 });

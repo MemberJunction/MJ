@@ -33,3 +33,19 @@
   border-left: 1px solid var(--mj-border-default);
   background: var(--mj-bg-page);
 }
+
+.share-preview-area {
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+}
+
+.share-preview-error {
+  margin: 16px 16px 0;
+  padding: 8px 12px;
+  border: 1px solid var(--mj-status-error-border);
+  border-radius: 6px;
+  background: var(--mj-status-error-bg);
+  color: var(--mj-status-error-text);
+  font-size: 13px;
+}

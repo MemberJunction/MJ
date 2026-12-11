@@ -23,7 +23,7 @@ import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
 import { CredentialsModule } from '@memberjunction/ng-credentials';
 import { NgTreesModule } from '@memberjunction/ng-trees';
 import { SchedulingModule } from '@memberjunction/ng-scheduling';
-import { ConnectorRunDetailComponent, ConnectorRunTableComponent } from '@memberjunction/ng-integration-analytics';
+import { ConnectorRunDetailComponent, ConnectorRunTableComponent, ConnectorSharePreviewComponent } from '@memberjunction/ng-integration-analytics';
 
 import { OverviewComponent } from './components/overview/overview.component';
 import { PipelinesComponent } from './components/pipelines/pipelines.component';
@@ -74,7 +74,8 @@ import { IntegrationDataService } from './services/integration-data.service';
     NgTreesModule,
     SchedulingModule,
     ConnectorRunTableComponent,
-    ConnectorRunDetailComponent
+    ConnectorRunDetailComponent,
+    ConnectorSharePreviewComponent
   ],
   providers: [
     IntegrationDataService

@@ -9,3 +9,4 @@ export * from './lib/connector-analytics-access';
 // Widgets
 export * from './lib/connector-run-table.component';
 export * from './lib/connector-run-detail.component';
+export * from './lib/connector-share-preview.component';

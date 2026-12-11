@@ -1,0 +1,30 @@
+<div class="preview-header">
+  <h3 class="preview-title">What sharing sends for connector runs</h3>
+  <button mjButton Variant="icon" type="button" class="close-button" AriaLabel="Close" title="Close" (click)="RequestClose()">
+    <i class="fa-solid fa-xmark"></i>
+  </button>
+</div>
+
+@if (IsLoading) {
+  <div class="preview-loading">
+    <mj-loading text="Building the preview..." size="small"></mj-loading>
+  </div>
+} @else if (Section; as section) {
+  @if (section.WindowEndIso) {
+    <div class="window-end">Window ends: {{ section.WindowEndIso | date: 'd MMM y, HH:mm' }}</div>
+  }
+  <div class="table-counts">
+    @for (table of TableCounts; track table.Name) {
+      <div class="table-count" [attr.data-table]="table.Name">
+        <span class="table-name">{{ table.Name }}</span>
+        <span class="table-rows">{{ table.RowCount | number }} {{ table.RowCount === 1 ? 'row' : 'rows' }}</span>
+      </div>
+    }
+  </div>
+  @if (section.DroppedRowCount > 0) {
+    <div class="dropped">{{ section.DroppedRowCount | number }} {{ section.DroppedRowCount === 1 ? 'row was' : 'rows were' }} dropped to keep the package small.</div>
+  }
+  <pre class="section-json">{{ SectionJson }}</pre>
+} @else {
+  <div class="no-section">No connector runs would be sent for the last full hour window.</div>
+}

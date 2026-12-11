@@ -1,4 +1,4 @@
-import { AfterViewInit, ChangeDetectorRef, Component, OnInit, inject } from '@angular/core';
+import { AfterViewInit, ChangeDetectorRef, Component, OnDestroy, OnInit, inject } from '@angular/core';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { BaseResourceComponent } from '@memberjunction/ng-shared';
 import { FilterFieldConfig } from '@memberjunction/ng-ui-components';
@@ -15,6 +15,7 @@ import {
   UserCanViewConnectorAnalytics,
 } from '@memberjunction/ng-integration-analytics';
 import { IntegrationDataService, IntegrationSummary } from '../../services/integration-data.service';
+import { HealthObservatoryService } from '../../../HealthObservatory/services/health-observatory.service';
 import {
   BuildConnectorAnalyticsAgentContext,
   BuildIntegrationNotFoundError,
@@ -29,6 +30,9 @@ import { AgentToolResult, ValidateEnumParam, ValidateStringParam } from '../../.
 type DateFilterType = '7d' | '30d' | '90d' | 'all';
 
 const DEFAULT_DATE_FILTER: DateFilterType = '30d';
+
+/** Consent tier the share preview builds the package for. */
+const SHARE_PREVIEW_TIER = 'HealthAndAggregatedUsage';
 
 /** Most runs loaded at one time. The newest runs come first. */
 const MAX_RUNS = 500;
@@ -50,7 +54,7 @@ interface ConnectionOption {
   templateUrl: './connector-analytics.component.html',
   styleUrls: ['./connector-analytics.component.css'],
 })
-export class ConnectorAnalyticsComponent extends BaseResourceComponent implements OnInit, AfterViewInit {
+export class ConnectorAnalyticsComponent extends BaseResourceComponent implements OnInit, AfterViewInit, OnDestroy {
   HasAccess = false;
   IsLoading = true;
   AllRows: ConnectorRunAnalyticsRow[] = [];
@@ -58,6 +62,13 @@ export class ConnectorAnalyticsComponent extends BaseResourceComponent implement
   Summary: ConnectorRunsSummary = SummarizeConnectorRuns([]);
   Connections: ConnectionOption[] = [];
   SelectedRunID: string | null = null;
+
+  /** True while the share preview shows in the detail area. */
+  IsSharePreviewOpen = false;
+  IsSharePreviewLoading = false;
+  /** The serialized package the next send would share. */
+  SharePreviewJson: string | null = null;
+  SharePreviewError: string | null = null;
 
   DateFilter: DateFilterType = DEFAULT_DATE_FILTER;
   ConnectionFilter: string | null = null;
@@ -72,6 +83,10 @@ export class ConnectorAnalyticsComponent extends BaseResourceComponent implement
   private summaries: IntegrationSummary[] = [];
   private dataService = inject(IntegrationDataService);
   private cdr = inject(ChangeDetectorRef);
+  private healthService = inject(HealthObservatoryService);
+  private isDestroyed = false;
+  /** Increases on each preview request and on close, so a late result of an older request is ignored. */
+  private sharePreviewRequest = 0;
 
   async ngOnInit(): Promise<void> {
     super.ngOnInit();
@@ -83,6 +98,11 @@ export class ConnectorAnalyticsComponent extends BaseResourceComponent implement
       this.IsLoading = false;
     }
     this.NotifyLoadComplete();
+  }
+
+  override ngOnDestroy(): void {
+    this.isDestroyed = true;
+    super.ngOnDestroy();
   }
 
   // ── Data Loading ──────────────────────────────────────────
@@ -222,6 +242,7 @@ export class ConnectorAnalyticsComponent extends BaseResourceComponent implement
   }
 
   OnRunSelected(event: ConnectorRunSelectedEventArgs): void {
+    this.CloseSharePreview();
     this.SelectedRunID = UUIDsEqual(this.SelectedRunID, event.RunID) ? null : event.RunID;
     this.emitAgentContext();
   }
@@ -229,6 +250,44 @@ export class ConnectorAnalyticsComponent extends BaseResourceComponent implement
   CloseDetail(): void {
     this.SelectedRunID = null;
     this.emitAgentContext();
+  }
+
+  // ── Share Preview ─────────────────────────────────────────
+
+  /** Opens the share preview in the detail area and loads what the next send would share. */
+  async OpenSharePreview(): Promise<void> {
+    const request = ++this.sharePreviewRequest;
+    this.SelectedRunID = null;
+    this.IsSharePreviewOpen = true;
+    this.IsSharePreviewLoading = true;
+    this.SharePreviewJson = null;
+    this.SharePreviewError = null;
+    this.emitAgentContext();
+    this.cdr.detectChanges();
+    try {
+      const preview = await this.healthService.PreviewSharePackage(SHARE_PREVIEW_TIER, this.ProviderToUse);
+      if (!this.isCurrentSharePreview(request)) return;
+      this.SharePreviewJson = preview.payloadJson;
+    } catch (err) {
+      if (!this.isCurrentSharePreview(request)) return;
+      this.SharePreviewError = err instanceof Error ? err.message : String(err);
+      console.error('[IntegrationConnectorAnalytics] Failed to load the share preview:', err);
+    }
+    this.IsSharePreviewLoading = false;
+    this.cdr.detectChanges();
+  }
+
+  CloseSharePreview(): void {
+    this.sharePreviewRequest++;
+    this.IsSharePreviewOpen = false;
+    this.IsSharePreviewLoading = false;
+    this.SharePreviewJson = null;
+    this.SharePreviewError = null;
+  }
+
+  /** True when the request is still the open preview and the page is still alive. */
+  private isCurrentSharePreview(request: number): boolean {
+    return !this.isDestroyed && this.IsSharePreviewOpen && request === this.sharePreviewRequest;
   }
 
   // ---------------------------------------------------------------------------
@@ -362,6 +421,7 @@ export class ConnectorAnalyticsComponent extends BaseResourceComponent implement
   private toolSelectRun(params: Record<string, unknown>): AgentToolResult {
     const match = this.resolveRunFromParam(params['run']);
     if (!match.ok) return match.result;
+    this.CloseSharePreview();
     this.SelectedRunID = match.value.ID;
     this.cdr.detectChanges();
     this.emitAgentContext();

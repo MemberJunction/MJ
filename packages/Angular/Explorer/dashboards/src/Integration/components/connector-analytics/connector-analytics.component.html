@@ -17,6 +17,7 @@
     <!-- Each @if has one root element: a block with more than one root is not projected into a named slot. -->
     @if (HasAccess) {
       <div actions>
+        <button mjButton Variant="secondary" data-action="share-preview" (click)="OpenSharePreview()">Preview what sharing sends</button>
         <mj-refresh-button [Loading]="IsLoading" (Clicked)="Refresh()"></mj-refresh-button>
       </div>
     }
@@ -46,18 +47,37 @@
       <div class="loading-area">
         <mj-loading text="Loading connector runs..." size="medium"></mj-loading>
       </div>
-    } @else if (FilteredRows.length === 0) {
+    } @else if (FilteredRows.length === 0 && !IsSharePreviewOpen) {
       <mj-empty-state Variant="no-results" Icon="fa-solid fa-chart-column"
         Title="No connector runs for the selected filters." />
     } @else {
       <div class="split-view">
-        <mj-connector-run-table
-          class="run-list"
-          [Rows]="FilteredRows"
-          [SelectedRunID]="SelectedRunID"
-          (RunSelected)="OnRunSelected($event)">
-        </mj-connector-run-table>
-        @if (SelectedRow; as row) {
+        @if (FilteredRows.length > 0) {
+          <mj-connector-run-table
+            class="run-list"
+            [Rows]="FilteredRows"
+            [SelectedRunID]="SelectedRunID"
+            (RunSelected)="OnRunSelected($event)">
+          </mj-connector-run-table>
+        } @else {
+          <mj-empty-state class="run-list" Variant="no-results" Icon="fa-solid fa-chart-column"
+            Title="No connector runs for the selected filters." />
+        }
+        @if (IsSharePreviewOpen) {
+          <div class="run-detail share-preview-area">
+            @if (SharePreviewError) {
+              <div class="share-preview-error">
+                <i class="fa-solid fa-circle-exclamation"></i>
+                The preview could not be built: {{ SharePreviewError }}
+              </div>
+            }
+            <mj-connector-share-preview
+              [PayloadJson]="SharePreviewJson"
+              [IsLoading]="IsSharePreviewLoading"
+              (CloseRequested)="CloseSharePreview()">
+            </mj-connector-share-preview>
+          </div>
+        } @else if (SelectedRow; as row) {
           <mj-connector-run-detail
             class="run-detail"
             [Row]="row"
