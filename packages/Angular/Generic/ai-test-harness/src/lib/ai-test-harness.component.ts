@@ -2680,12 +2680,16 @@ export class AITestHarnessComponent extends BaseAngularComponent implements OnIn
     private loadSavedConversations() {
         try {
             const storageKey = this.getStorageKey();
-            const saved = localStorage.getItem(storageKey);
-            
+            if (!storageKey) {
+                this.SavedConversations = [];
+                return;
+            }
+            const saved = UserInfoEngine.Instance.GetSetting(storageKey);
+
             if (saved) {
                 const parsedData = JSON.parse(saved);
                 this.SavedConversations = parsedData || [];
-                
+
                 // Convert date strings back to Date objects
                 this.SavedConversations.forEach(conv => {
                     conv.createdAt = new Date(conv.createdAt);
@@ -2702,29 +2706,29 @@ export class AITestHarnessComponent extends BaseAngularComponent implements OnIn
             this.SavedConversations = [];
         }
     }
-    
+
     /**
-     * Gets the storage key for saved conversations based on entity type and ID
+     * Gets the UserInfoEngine setting key for saved conversations based on entity type and ID
      */
     private getStorageKey(): string {
         if (!this.entity) {
             return '';
         }
-        
+
         const entityType = this.Mode === 'agent' ? 'agent' : 'prompt';
         const entityId = this.entity.ID || 'unknown';
-        return `mj_test_harness_${entityType}_${entityId}_conversations`;
+        return `mj.aiTestHarness.${entityType}.${entityId}.conversations.v1`;
     }
 
     /**
-     * Saves the current conversation to localStorage with user-provided name.
+     * Saves the current conversation to UserInfoEngine with user-provided name.
      * Handles both creating new conversations and updating existing ones.
      * Automatically limits storage to 50 conversations to prevent excessive memory usage.
-     * 
+     *
      * @example
      * ```typescript
      * // User clicks save button
-     * this.saveConversation(); // Prompts for name and saves
+     * this.SaveConversation(); // Prompts for name and saves
      * ```
      */
     public SaveConversation() {
@@ -2828,7 +2832,7 @@ export class AITestHarnessComponent extends BaseAngularComponent implements OnIn
             this.SavedConversations = this.SavedConversations.slice(0, 50);
         }
 
-        // Save to localStorage
+        // Save via UserInfoEngine
         this.saveConversationsToStorage();
         
         MJNotificationService.Instance.CreateSimpleNotification(
@@ -2864,12 +2868,15 @@ export class AITestHarnessComponent extends BaseAngularComponent implements OnIn
     // Removed debug methods - no longer needed with ngModel binding
     
     /**
-     * Saves conversations to localStorage
+     * Saves conversations to UserInfoEngine
      */
     private saveConversationsToStorage() {
         try {
             const storageKey = this.getStorageKey();
-            localStorage.setItem(storageKey, JSON.stringify(this.SavedConversations));
+            if (!storageKey) {
+                return;
+            }
+            UserInfoEngine.Instance.SetSettingDebounced(storageKey, JSON.stringify(this.SavedConversations));
         } catch (error) {
             // Error saving conversations
             throw error;
@@ -2895,7 +2902,7 @@ export class AITestHarnessComponent extends BaseAngularComponent implements OnIn
                 }
                 this.SavedConversations[index].updatedAt = new Date();
                 
-                // Save to localStorage
+                // Persist via UserInfoEngine
                 try {
                     this.saveConversationsToStorage();
                 } catch (error) {
@@ -3682,13 +3689,9 @@ export class AITestHarnessComponent extends BaseAngularComponent implements OnIn
             return text;
         });
         
-        // Unordered lists
-        html = html.replace(/^[*-+] (.+)$/gm, '<li>$1</li>');
-        html = html.replace(/((?:<li>.*<\/li>\s*)+)/g, '<ul class="markdown-list">$1</ul>');
-        
-        // Numbered lists
-        html = html.replace(/^\d+\. (.+)$/gm, '<li>$1</li>');
-        html = html.replace(/((?:<li>.*<\/li>\s*)+)/g, '<ol class="markdown-list">$1</ol>');
+        // Unordered and ordered lists (linear-time line scan avoids polynomial regex backtracking)
+        html = this.wrapMarkdownListLines(html, /^[-*+] (.+)$/, 'ul');
+        html = this.wrapMarkdownListLines(html, /^\d+\. (.+)$/, 'ol');
         
         // Paragraphs and line breaks - improved handling
         html = html.replace(/\n\s*\n/g, '</p><p class="markdown-paragraph">');
@@ -3699,6 +3702,31 @@ export class AITestHarnessComponent extends BaseAngularComponent implements OnIn
         html = html.replace(/<p class="markdown-paragraph"><\/p>/g, '');
         
         return this.sanitizer.bypassSecurityTrustHtml(`<div class="markdown-content">${html}</div>`);
+    }
+
+    private wrapMarkdownListLines(input: string, lineRegex: RegExp, listTag: 'ul' | 'ol'): string {
+        const lines = input.split('\n');
+        const out: string[] = [];
+        let listBuffer: string[] = [];
+
+        const flushList = (): void => {
+            if (listBuffer.length > 0) {
+                out.push(`<${listTag} class="markdown-list">${listBuffer.join('')}</${listTag}>`);
+                listBuffer = [];
+            }
+        };
+
+        for (const line of lines) {
+            const match = lineRegex.exec(line);
+            if (match) {
+                listBuffer.push(`<li>${match[1]}</li>`);
+            } else {
+                flushList();
+                out.push(line);
+            }
+        }
+        flushList();
+        return out.join('\n');
     }
 
     /** @deprecated Use {@link RenderMarkdown}. */

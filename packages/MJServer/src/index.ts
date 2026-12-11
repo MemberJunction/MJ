@@ -34,12 +34,20 @@ import { ReplaySubject } from 'rxjs';
 import { BuildSchemaOptions, buildSchemaSync, getMetadataStorage, GraphQLTimestamp, PubSubEngine } from 'type-graphql';
 import { PubSub } from 'graphql-subscriptions';
 import sql from 'mssql';
-import { WebSocketServer } from 'ws';
+import { CreateGraphQLWebSocketServer } from './graphqlWebSocketServer.js';
 import { RealtimeProxyServer } from './realtimeProxy/RealtimeProxyServer.js';
 import { ArtifactCollaborationServer, RedisTicketReplayStore, RedisYjsRoomRelay } from './collaboration/index.js';
 import buildApolloServer from './apolloServer/index.js';
 import { CreateGraphQLRoute, CreateTerminalJsonErrorHandler } from './httpErrorResponses.js';
-import { configInfo, configFilePath, dbDatabase, dbHost, dbPort, dbUsername, graphqlPort, graphqlRootPath, mj_core_schema, websiteRunFromPackage, RESTApiOptions, userEmailMap } from './config.js';
+import { configInfo, configFilePath, dbDatabase, dbHost, dbPort, dbUsername, graphqlPort, graphqlRootPath, mj_core_schema, websiteRunFromPackage, RESTApiOptions, userEmailMap, type UserHandlingInfo } from './config.js';
+import {
+  EvaluateExternalEmailVerification,
+  EvaluateRequiredExternalEmailVerification,
+  IsInviteOnlyMode,
+  IsVerifiedEmailRequired,
+  type ExternalEmailVerificationInput,
+  type ExternalEmailVerificationResult,
+} from './auth/inviteOnlyPolicy.js';
 import { DescribeUserEmailMap } from './auth/loginEmailResolution.js';
 import { TranslateBracketsToPG } from './postgresqlCompat.js';
 import { BuildPostgreSQLConnectionConfig, DescribeReadOnlyLoginOverreach, PostgreSQLReadOnlyPool, ResolvePostgreSQLEndpoint, ResolvePostgreSQLReadOnlyCredentials, ToPGPoolConfig, WarnIfPostgreSQLConnectionBudgetExceeded, ResolvePostgreSQLReadOnlyEndpoints } from './postgresqlPoolSettings.js';
@@ -136,7 +144,7 @@ import { RegisterAudienceActionHostBindings } from './services/HostGrantedWorkfl
 import { InitializeConversationDetailWritePermissionProviders } from './services/ConversationDetailWritePermissionWiring.js';
 import { RegisterSemanticGraphExpansionService } from './services/RegisterSemanticGraphExpansion.js';
 import { MJServerWorkQueueProviderSource, StartWorkQueueHost } from './services/WorkQueueHostService.js';
-import { ConfigureCommsV2WorkQueue } from './services/CommsWorkQueueHandlers.js';
+import { ConfigureCommsWorkQueue } from './services/CommsWorkQueueHandlers.js';
 import { GetAttachmentService } from '@memberjunction/aiengine';
 import { MJStorageBlobStore } from './services/MJStorageBlobStore.js';
 import { CACHE_INVALIDATION_TOPIC, MayBroadcastRecordData, ConfigureRecordDataBroadcast } from './generic/CacheInvalidationResolver.js';
@@ -238,6 +246,19 @@ export {
 } from './auth/index.js';
 export * from './auth/APIKeyScopeAuth.js';
 export * from './auth/actingContextResolver.js';
+export { ScreenTokenEmailClaims, IssuerRequiresVerifiedEmail, type TokenEmailScreenResult } from './auth/tokenEmailScreen.js';
+export {
+    EvaluateExternalEmailVerification,
+    EvaluateRequiredExternalEmailVerification,
+    IsInviteOnlyMode,
+    IsVerifiedEmailRequired,
+    type ExternalEmailVerificationInput,
+    type ExternalEmailVerificationResult,
+};
+export {
+    EvaluateServerExternalEmailVerification,
+    type ServerExternalEmailVerificationInput,
+} from './auth/serverEmailVerification.js';
 export * from './auth/impersonationGuard.js';
 export * from './userImpersonationConfigUnits.js';
 // The context-user ladder (#4209). Public because `auth/exampleNewUserSubClass.ts` — the template
@@ -367,6 +388,7 @@ export * from './resolvers/UserFavoriteResolver.js';
 export * from './resolvers/UserImpersonationResolver.js';
 export * from './resolvers/UserResolver.js';
 export * from './resolvers/UserViewResolver.js';
+export * from './resolvers/SmartFilterPreviewResolver.js';
 export * from './resolvers/VersionHistoryResolver.js';
 export * from './resolvers/CurrentUserContextResolver.js';
 export * from './resolvers/RSUResolver.js';
@@ -1643,7 +1665,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   // `noServer` so we own the HTTP `upgrade` routing ourselves (below) and can dispatch by path between
   // the graphql-ws server and the realtime proxy. (In `{ server, path }` mode, ws destroys any socket whose
   // path doesn't match, which would kill the proxy's `/realtime-proxy` upgrades — hence the explicit router.)
-  const webSocketServer = new WebSocketServer({ noServer: true });
+  const webSocketServer = CreateGraphQLWebSocketServer();
 
   // Single upgrade router: the realtime proxy claims its own path first (an authenticated byte-tunnel that
   // lets self-hosted realtime providers — e.g. HuggingFace speech-to-speech — run the shipped client-direct
@@ -2409,8 +2431,8 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   // re-plans on a timer, and self-registers with ShutdownRegistry, so gracefulShutdown's awaited
   // ShutdownAll() drains it (up to 2 × shutdownDrainMs) before the HTTP server closes.
   // Not awaited: a slow engine load must not delay readiness, and a failure never stops the API.
-  // Configure Comms V2 tracking URL, HMAC secret, and WorkQueue enqueue hook on all nodes (including API-only nodes)
-  ConfigureCommsV2WorkQueue(ApiRoute('/comms', { absolute: true }), undefined, Boolean(configInfo.workQueue?.enabled));
+  // Configure Communications tracking URL, HMAC secret, and WorkQueue enqueue hook on all nodes (including API-only nodes)
+  ConfigureCommsWorkQueue(ApiRoute('/comms', { absolute: true }), undefined, Boolean(configInfo.workQueue?.enabled));
 
   const workQueueProvider = Metadata.Provider; // global-provider-ok: server startup — the work-queue host runs on the server's own provider
   if (runBackgroundWorkers && configInfo.workQueue?.enabled && workQueueProvider instanceof DatabaseProviderBase) {

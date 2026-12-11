@@ -5,16 +5,8 @@
     "Icon": "fa-solid fa-right-to-bracket",
     "DefaultForNewUser": false,
     "Color": "#0ea5e9",
-    "DefaultSequence": 1050,
-    "DefaultNavItems": [
-      {
-        "Label": "Sign-in Page",
-        "Icon": "fa-solid fa-right-to-bracket",
-        "ResourceType": "Custom",
-        "DriverClass": "LoginStudioResource",
-        "isDefault": true
-      }
-    ]
+    "Status": "Deprecated",
+    "DefaultNavItems": null
   },
   "relatedEntities": {
     "MJ: Application Entities": []

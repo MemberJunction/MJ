@@ -157,7 +157,7 @@ If `appContext.AvailableLibrariesMarkdown` is empty or missing (overlay chat, ol
 
 - **Use JSX.** Never emit `React.createElement(...)` calls.
 - **One default function.** No `export default`.
-- **No top-level imports.** `React` is a runtime-injected global — use it directly: `React.useState(...)`, `React.useEffect(...)`, `React.useRef(...)`, etc. There is **no `utilities.React`** — the valid `utilities` properties are exactly `rv` (RunView), `rq` (RunQuery), `md` (Metadata), `ai` (AI Tools); `utilities-api-validation` rejects anything else.
+- **No top-level imports.** `React` is a runtime-injected global — use it directly: `React.useState(...)`, `React.useEffect(...)`, `React.useRef(...)`, etc. There is **no `utilities.React`** — the valid `utilities` properties are `rv` (RunView), `rq` (RunQuery), `md` (Metadata), `ai` (AI Tools), and `views` (`GetView`, `ListViewsForEntity`, `ExecuteView`, `BuildFilterPills`, `RemoveFilterPill`, `GroupForKanban`, `AggregateForPivot`, `GenerateCardTemplate`, `FormatFieldValue`); `utilities-api-validation` rejects anything else. Reusable viewing components (`UserViewViewer`, `EntityDataGrid`, `FilterPillBar`, `RecordCardGrid`, `KanbanBoard`, `PivotMatrix`) and pure-TS utility parts (`language: "ts"`, `type: "utility"`) are available as dependencies, and `callbacks.OpenUserView` navigates to a saved view.
 - **Style via CSS custom properties** (`var(--mj-bg-surface, #fff)`, `var(--mj-text-primary, #111)`).
 - **No `window` access.** No `window.confirm`, `localStorage`, `location`, etc. — the linter rejects every `window.*` use.
 - **No `console.log` in production code.**

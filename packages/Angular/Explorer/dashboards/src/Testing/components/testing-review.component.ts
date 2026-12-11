@@ -19,7 +19,7 @@ import {
 } from '../services/testing-instrumentation.service';
 import { UUIDsEqual } from '@memberjunction/global';
 import { CompositeKey, RunView } from '@memberjunction/core';
-import { SharedService } from '@memberjunction/ng-shared';
+import { SharedService, UserSettingObject } from '@memberjunction/ng-shared';
 import { CohortDisagreement, type DisagreementItem } from '@memberjunction/ng-testing';
 
 type ViewMode = 'queue' | 'history';
@@ -1108,7 +1108,7 @@ export class TestingReviewComponent implements OnInit, OnDestroy {
   }
   /** When true, the inner bespoke .page-header is hidden — the parent shell owns the chrome. */
   @Input() HideToolbar = false;
-  @Output() StateChange = new EventEmitter<Record<string, unknown>>();
+  @Output() StateChange = new EventEmitter<UserSettingObject>();
 
   /**
    * @deprecated Use {@link StateChange}.

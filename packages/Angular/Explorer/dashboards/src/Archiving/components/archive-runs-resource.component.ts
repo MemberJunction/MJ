@@ -20,10 +20,10 @@
  * open the drawer for VIEWING only — they perform no execution or mutation.
  */
 
-import { Component, AfterViewInit, OnDestroy, ViewChild } from '@angular/core';
+import { Component, AfterViewInit, OnInit, OnDestroy, ViewChild } from '@angular/core';
 import { ResourceData } from '@memberjunction/core-entities';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
-import { BaseResourceComponent } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { ArchiveRunViewerComponent } from '@memberjunction/ng-archive-manager';
 import { AgentToolResult } from '../../shared/agent-tool-validation';
 import {
@@ -52,18 +52,48 @@ import {
                 Subtitle="Execution history and results for archive jobs">
             </mj-page-header>
             <mj-page-body [Flex]="true" [Padding]="false">
-                <mj-archive-run-viewer></mj-archive-run-viewer>
+                <mj-archive-run-viewer
+                    [SelectedRunId]="SelectedRunId"
+                    (SelectedRunIdChange)="OnSelectedRunIdChange($event)">
+                </mj-archive-run-viewer>
             </mj-page-body>
         </mj-page-layout>
     `,
     styles: [`:host { display: block; height: 100%; width: 100%; }`],
 })
-export class ArchiveRunsResourceComponent extends BaseResourceComponent implements AfterViewInit, OnDestroy {
+export class ArchiveRunsResourceComponent extends BaseResourceComponent implements OnInit, AfterViewInit, OnDestroy {
+    private static readonly PREFS_SETTING = 'mj.archiving.runs.prefs.v1';
+
     /** Reference to the inner run viewer — source of loaded runs + the detail drawer. */
     @ViewChild(ArchiveRunViewerComponent) private runViewer?: ArchiveRunViewerComponent;
 
+    /** Selected run ID synced with URL query params (`run=`). */
+    public SelectedRunId: string | null = null;
+
     /** Wrapper-owned status filter (defaults to no filter). */
     private statusFilter: ArchiveRunStatusFilter = 'all';
+
+    override async ngOnInit(): Promise<void> {
+        super.ngOnInit();
+        const prefs = ReadUserJsonSetting<{ StatusFilter?: ArchiveRunStatusFilter }>(
+            ArchiveRunsResourceComponent.PREFS_SETTING,
+            {},
+            (raw) => {
+                const s = raw['StatusFilter'];
+                return IsValidArchiveRunStatusFilter(s) ? { StatusFilter: s } : {};
+            },
+        );
+        if (prefs.StatusFilter) {
+            this.statusFilter = prefs.StatusFilter;
+        }
+        const params = this.GetQueryParams();
+        if (IsValidArchiveRunStatusFilter(params['status'])) {
+            this.statusFilter = params['status'];
+        }
+        if (params['run']) {
+            this.SelectedRunId = params['run'];
+        }
+    }
 
     ngAfterViewInit(): void {
         this.publishAgentContext();
@@ -72,7 +102,28 @@ export class ArchiveRunsResourceComponent extends BaseResourceComponent implemen
     }
 
     override ngOnDestroy(): void {
+        void FlushPendingUserJsonSetting(ArchiveRunsResourceComponent.PREFS_SETTING);
         super.ngOnDestroy();
+    }
+
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        if (IsValidArchiveRunStatusFilter(params['status']) && params['status'] !== this.statusFilter) {
+            this.statusFilter = params['status'];
+            WriteUserJsonSettingDebounced(ArchiveRunsResourceComponent.PREFS_SETTING, { StatusFilter: this.statusFilter });
+            this.publishAgentContext();
+        }
+        const nextRunId = params['run'] || null;
+        if (nextRunId !== this.SelectedRunId) {
+            this.SelectedRunId = nextRunId;
+            void this.runViewer?.OpenRunById(nextRunId);
+        }
+    }
+
+    public OnSelectedRunIdChange(runId: string | null): void {
+        if (runId === this.SelectedRunId) return;
+        this.SelectedRunId = runId;
+        this.UpdateQueryParams({ run: runId });
+        this.publishAgentContext();
     }
 
     async GetResourceDisplayName(_data: ResourceData): Promise<string> {
@@ -179,6 +230,8 @@ export class ArchiveRunsResourceComponent extends BaseResourceComponent implemen
             };
         }
         this.statusFilter = raw;
+        WriteUserJsonSettingDebounced(ArchiveRunsResourceComponent.PREFS_SETTING, { StatusFilter: this.statusFilter });
+        this.UpdateQueryParams({ status: this.statusFilter === 'all' ? null : this.statusFilter });
         const filteredCount = FilterArchiveRunsByStatus(this.loadedRuns(), this.statusFilter).length;
         this.publishAgentContext();
         return { Success: true, Data: { StatusFilter: this.statusFilter, FilteredRunCount: filteredCount } };

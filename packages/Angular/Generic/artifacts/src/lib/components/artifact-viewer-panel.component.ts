@@ -1213,9 +1213,24 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
 
       const md = this.ProviderToUse;
 
-      // Load artifact — assign to local first to avoid mid-cycle icon flicker
-      const artifactEntity = await md.GetEntityObject<MJArtifactEntity>('MJ: Artifacts', this.CurrentUser);
-      const loaded = await artifactEntity.Load(artifactId);
+      // Overlap artifact entity Load with version list + optional scope RunViews (all need only artifactId/scope).
+      const scope = this.activeScope;
+      const rv = RunView.FromMetadataProvider(this.ProviderToUse);
+      const versionQueries: RunViewParams[] = [this.buildVersionListQuery(artifactId)];
+      if (scope) {
+        versionQueries.push(ConversationEngine.BuildScopedDetailIdsQuery(scope));
+      }
+
+      const loadArtifactEntity = async (): Promise<{ entity: MJArtifactEntity; loaded: boolean }> => {
+        const entity = await md.GetEntityObject<MJArtifactEntity>('MJ: Artifacts', this.CurrentUser);
+        const entityLoaded = await entity.Load(artifactId);
+        return { entity, loaded: entityLoaded };
+      };
+
+      const [{ entity: artifactEntity, loaded }, [versionsResult, scopedDetailsResult]] = await Promise.all([
+        loadArtifactEntity(),
+        rv.RunViews<ArtifactVersionListRow>(versionQueries, this.CurrentUser),
+      ]);
       if (!isCurrentLoad()) {
         return;
       }
@@ -1224,17 +1239,6 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
         this.error = 'Access denied or artifact unavailable: you do not have permission to view this artifact.';
         return;
       }
-
-      // Version metadata first (lightweight — no Content field; loaded on-demand for the selected
-      // version). With a scope, batch-load scoped MJ: Conversation Details IDs via first-class RunView
-      // in the same round trip so scope filtering never emits a vwConversationDetails subquery.
-      const scope = this.activeScope;
-      const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-      const versionQueries: RunViewParams[] = [this.buildVersionListQuery(artifactId)];
-      if (scope) {
-        versionQueries.push(ConversationEngine.BuildScopedDetailIdsQuery(scope));
-      }
-      const [versionsResult, scopedDetailsResult] = await rv.RunViews<ArtifactVersionListRow>(versionQueries, this.CurrentUser);
       if (!isCurrentLoad()) {
         return;
       }
@@ -1310,18 +1314,17 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
         return;
       }
 
-      // PERF: Process collection and links data in parallel (uses already-fetched batch data)
+      // PERF: Process collection/links associations and load selected version attributes in parallel
       await Promise.all([
         this.processCollectionAssociations(collectionsResult, artifactId, loadToken),
-        this.processLinksData(collectionsResult, convDetailResult, artifactId, loadToken)
+        this.processLinksData(collectionsResult, convDetailResult, artifactId, loadToken),
+        this.loadVersionAttributes(artifactId, loadToken),
       ]);
       if (!isCurrentLoad()) {
         return;
       }
-
-      // Load version attributes (depends on selected version being set)
-      await this.loadVersionAttributes(artifactId, loadToken);
-      if (isCurrentLoad() && this.ShowLivingReportControls) {
+      this.setActiveTabToFirstAvailable();
+      if (this.ShowLivingReportControls) {
         void this.loadLivingReportSchedule(artifactId, loadToken);
       }
     } catch (err) {
@@ -2917,6 +2920,19 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
    */
   OnOpenEntityRecord(event: {entityName: string; compositeKey: CompositeKey}): void {
     this.OpenEntityRecord.emit(event);
+  }
+
+  /**
+   * Handle opening a referenced `MJ: Queries` record from the unified SQL composition viewer.
+   */
+  public OnOpenQueryRecordFromSql(event: { queryId: string; queryName: string }): void {
+    if (!event?.queryId) {
+      return;
+    }
+    this.OpenEntityRecord.emit({
+      entityName: 'MJ: Queries',
+      compositeKey: CompositeKey.FromID(event.queryId),
+    });
   }
 
   /** True once the graph engine reports a graph that projects document relations. */

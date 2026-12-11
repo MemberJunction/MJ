@@ -142,6 +142,7 @@ import type { DatabasePlatform } from '@memberjunction/sql-dialect';
 import { EscapeSQLString, IsByteArray, IsValidUUID, TryBase64ToBytes, UUIDsEqual } from '@memberjunction/global';
 import { SQLServerDialect, SQLDialect } from '@memberjunction/sql-dialect';
 import { RewriteEffectivePrincipalsViewToMSTVF, SQLSERVER_MSTVF_NAME, SQLSERVER_SESSION_USER_ID_EXPR } from './rlsEnforcementDriver.js';
+import { ExecuteWithDeadlockRetry } from './deadlockRetry';
 
 interface SQLServerRLSMstvfCapability {
   readonly canBypassOrOwner: boolean;
@@ -383,9 +384,9 @@ function createSingleConnectionPoolProxy(
   proxy.acquire = (_requester, cb) => {
     cb(null, connection, pool.config);
   };
-  // Held until executeSQLCore's finally block after any catch-path SESSION_CONTEXT cleanup.
+  // Held until executeSingleSqlAttempt's finally block after any catch-path SESSION_CONTEXT cleanup.
   proxy.release = () => {
-    /* intentionally deferred to executeSQLCore finally */
+    /* intentionally deferred to executeSingleSqlAttempt finally */
   };
   return proxy;
 }
@@ -399,53 +400,44 @@ function safeReleasePoolConnection(pool: PoolWithAcquireRelease, connection: Poo
 }
 
 /**
- * Core SQL execution function - handles the actual database query execution.
- * This is outside the class to allow both static and instance methods to use it
- * without creating circular dependencies or forcing everything to be static.
- *
- * Includes automatic retry logic for stale connection errors: when Azure drops
- * idle TCP connections, the pool may hand out dead connections that fail on first
- * use. For non-transactional queries, we retry once so the pool can evict the
- * dead connection and provide a fresh one.
+ * Runs a single SQL request attempt against `connectionSource` (creating a fresh `sql.Request`,
+ * pinning pooled connections when RLS/audit hygiene requires it, applying RLS session stamping
+ * if enabled, wiping/evicting failed pinned connections, and optionally logging the SQL statement).
  */
-async function executeSQLCore(
+async function executeSingleSqlAttempt(
+  connectionSource: sql.ConnectionPool | sql.Transaction,
   query: string,
   parameters: any,
   context: SQLExecutionContext,
-  options?: InternalSQLOptions,
-  isRetry = false
+  options: InternalSQLOptions | undefined,
+  isTransaction: boolean,
+  shouldLogStatement: boolean
 ): Promise<sql.IResult<any>> {
-  // Determine which connection source to use
-  const isTransaction = !!context.transaction;
-  let connectionSource: sql.ConnectionPool | sql.Transaction = isTransaction ? context.transaction! : context.pool;
-
-  // Check if the pool is connected before attempting to execute
-  if (!isTransaction && !context.pool.connected) {
+  // Check if the pool is connected before attempting to acquire/execute
+  if (!isTransaction && connectionSource === context.pool && !context.pool.connected) {
     const errorMessage = 'Connection pool is closed. Cannot execute SQL query.';
     const error = new Error(errorMessage);
-    (error as any).code = 'POOL_CLOSED';
+    (error as Error & { code?: string }).code = 'POOL_CLOSED';
     throw error;
   }
 
-  const startTs = Date.now();
-  const startHr = typeof performance !== 'undefined' && performance.now ? performance.now() : startTs;
-  const diagCtx = options?.diagnosticContext ?? GetDiagnosticContext();
   const poolSupportsAcquire = !isTransaction && hasPoolAcquireRelease(context.pool);
   const needsConnectionHygienePin =
     poolSupportsAcquire && (context.EnableRLSSessionStamping || Boolean(context.PrepareSameBatchRLSStamp));
+  let attemptConnectionSource = connectionSource;
   let heldPoolConn: PoolAcquiredConnection | null = null;
   let wasStamped = false;
 
   try {
     if (needsConnectionHygienePin && poolSupportsAcquire) {
       heldPoolConn = await acquirePoolConnection(context.pool as sql.ConnectionPool & PoolWithAcquireRelease);
-      connectionSource = createSingleConnectionPoolProxy(
+      attemptConnectionSource = createSingleConnectionPoolProxy(
         context.pool as sql.ConnectionPool & PoolWithAcquireRelease,
         heldPoolConn
       );
     }
 
-    const { request, processedQuery } = buildRequest(connectionSource, query, parameters);
+    const { request, processedQuery } = buildRequest(attemptConnectionSource, query, parameters);
     let finalQuery = processedQuery;
     if (context.PrepareSameBatchRLSStamp) {
       const prepared = context.PrepareSameBatchRLSStamp(processedQuery, options?.contextUser, options, isTransaction);
@@ -471,10 +463,9 @@ async function executeSQLCore(
       ? QueryWithTimeout<SQLCoreResult>(request, finalQuery, options.timeoutMs)
       : request.query(finalQuery);
 
-    let result: sql.IResult<any>;
-    if (options && !options.ignoreLogging && context.logSqlStatement) {
+    if (shouldLogStatement && options && !options.ignoreLogging && context.logSqlStatement) {
       const literalSQL = options.literalSQL;
-      [result] = await Promise.all([
+      const [result] = await Promise.all([
         queryPromise,
         context.logSqlStatement(
           literalSQL ?? query,
@@ -486,9 +477,124 @@ async function executeSQLCore(
           options.contextUser
         )
       ]);
-    } else {
-      result = await queryPromise;
+      return result;
     }
+
+    return await queryPromise;
+  } catch (error: unknown) {
+    // Evict any pinned non-transactional connection that timed out, was cancelled, hit a stale socket,
+    // or broke so an in-flight cancel (SentClientRequest) or dead socket can never leak to a future
+    // borrower; and when the batch stamped SESSION_CONTEXT before failing, wipe all 11 mj.* keys before release.
+    if (!isTransaction && heldPoolConn) {
+      const errObj = error as { message?: string; code?: string };
+      const timedOutOrCancelled =
+        errObj?.message === 'Query timeout exceeded' || errObj?.code === 'ECANCEL';
+      if (timedOutOrCancelled || isStaleConnectionError(errObj) || heldPoolConn.closed || heldPoolConn.hasError) {
+        heldPoolConn.hasError = true;
+      } else if (wasStamped) {
+        try {
+          await clearPooledConnectionRLSSessionContext(
+            attemptConnectionSource as sql.ConnectionPool,
+            (conn) => new sql.Request(conn)
+          );
+        } catch {
+          // Wipe failed (e.g., severed socket or unrecoverable connection state): evict connection from pool.
+          heldPoolConn.hasError = true;
+        }
+      }
+    }
+    throw error;
+  } finally {
+    if (heldPoolConn && hasPoolAcquireRelease(context.pool)) {
+      safeReleasePoolConnection(context.pool, heldPoolConn);
+    }
+  }
+}
+
+/**
+ * Executes a SQL statement with transient retry policies for auto-commit queries ONLY:
+ * - Stale/dropped pool connections retry once immediately so the pool can hand out a fresh connection.
+ * - SQL Server deadlocks (`Error 1205`) retry with bounded exponential backoff + jitter.
+ *
+ * Explicit transactions (`isTransaction === true`) NEVER retry here: SQL Server rolls back the entire
+ * transaction on deadlock 1205 or drops connection state on stale errors, so retrying a single inner
+ * statement would violate transaction atomicity.
+ */
+async function executeSqlWithTransientRetries(
+  connectionSource: sql.ConnectionPool | sql.Transaction,
+  query: string,
+  parameters: any,
+  context: SQLExecutionContext,
+  options: InternalSQLOptions | undefined,
+  isTransaction: boolean
+): Promise<sql.IResult<any>> {
+  if (isTransaction) {
+    return executeSingleSqlAttempt(connectionSource, query, parameters, context, options, true, true);
+  }
+
+  let hasLoggedStatement = false;
+  return ExecuteWithDeadlockRetry(
+    async () => {
+      let retriedStaleConnection = false;
+      while (true) {
+        const shouldLog = !hasLoggedStatement;
+        hasLoggedStatement = true;
+        try {
+          return await executeSingleSqlAttempt(connectionSource, query, parameters, context, options, false, shouldLog);
+        } catch (error: unknown) {
+          if (!retriedStaleConnection && isStaleConnectionError(error as { message?: string; code?: string })) {
+            retriedStaleConnection = true;
+            const msg = error instanceof Error ? error.message : String(error);
+            console.warn(
+              `[SQLServerDataProvider] Stale connection detected, retrying query once. ` +
+              `Original error: ${msg}`
+            );
+            continue;
+          }
+          throw error;
+        }
+      }
+    },
+    { OperationLabel: options?.description }
+  );
+}
+
+/**
+ * Core SQL execution function - handles the actual database query execution.
+ * This is outside the class to allow both static and instance methods to use it
+ * without creating circular dependencies or forcing everything to be static.
+ *
+ * Includes automatic retry logic for auto-commit (non-transactional) queries:
+ * - Stale connection errors (Azure idle TCP drops): retries once immediately.
+ * - SQL Server deadlocks (Error 1205): bounded exponential backoff with jitter.
+ * Explicit transactions are never retried internally so transaction atomicity is preserved.
+ */
+async function executeSQLCore(
+  query: string,
+  parameters: any,
+  context: SQLExecutionContext,
+  options?: InternalSQLOptions
+): Promise<sql.IResult<any>> {
+  // Determine which connection source to use
+  const isTransaction = !!context.transaction;
+  // Use the transaction if provided (never fall back to pool when a transaction is expected)
+  const connectionSource: sql.ConnectionPool | sql.Transaction = isTransaction
+    ? context.transaction!
+    : context.pool;
+
+  const startTs = Date.now();
+  const startHr = typeof performance !== 'undefined' && performance.now ? performance.now() : startTs;
+  const diagCtx = options?.diagnosticContext ?? GetDiagnosticContext();
+
+  try {
+    const result = await executeSqlWithTransientRetries(
+      connectionSource,
+      query,
+      parameters,
+      context,
+      options,
+      isTransaction
+    );
 
     if (!options?.ignoreLogging && GenericDatabaseProvider.HasSqlObservers()) {
       const endHr = typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
@@ -516,41 +622,6 @@ async function executeSQLCore(
 
     return result;
   } catch (error: any) {
-    // On a stale socket error, evict the dead pooled connection first, release it once, and retry cleanly.
-    if (!isRetry && !isTransaction && isStaleConnectionError(error)) {
-      if (heldPoolConn && hasPoolAcquireRelease(context.pool)) {
-        heldPoolConn.hasError = true;
-        safeReleasePoolConnection(context.pool, heldPoolConn);
-        heldPoolConn = null;
-      }
-      console.warn(
-        `[SQLServerDataProvider] Stale connection detected, retrying query once. ` +
-        `Original error: ${error.message}`
-      );
-      return executeSQLCore(query, parameters, context, options, true);
-    }
-
-    // Evict any pinned non-transactional connection that timed out, was cancelled, or broke
-    // so an in-flight cancel (SentClientRequest) can never leak to a future borrower; and when
-    // the batch stamped SESSION_CONTEXT before failing, wipe all 11 mj.* keys before release.
-    if (!isTransaction && heldPoolConn) {
-      const timedOutOrCancelled =
-        error?.message === 'Query timeout exceeded' || error?.code === 'ECANCEL';
-      if (timedOutOrCancelled || heldPoolConn.closed || heldPoolConn.hasError) {
-        heldPoolConn.hasError = true;
-      } else if (wasStamped) {
-        try {
-          await clearPooledConnectionRLSSessionContext(
-            connectionSource as sql.ConnectionPool,
-            (conn) => new sql.Request(conn)
-          );
-        } catch {
-          // Wipe failed (e.g., severed socket or unrecoverable connection state): evict connection from pool.
-          heldPoolConn.hasError = true;
-        }
-      }
-    }
-
     if (!options?.ignoreLogging && GenericDatabaseProvider.HasSqlObservers()) {
       const endHr = typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
       const durationMs = Math.round((endHr - startHr) * 100) / 100;
@@ -594,10 +665,6 @@ async function executeSQLCore(
     // Attach the detailed message while keeping the error's class identity and code.
     error.message = errorMessage;
     throw error;
-  } finally {
-    if (heldPoolConn && hasPoolAcquireRelease(context.pool)) {
-      safeReleasePoolConnection(context.pool, heldPoolConn);
-    }
   }
 }
 
@@ -2583,8 +2650,9 @@ export class SQLServerDataProvider
       }
     }
 
-    // UPDATE: tail-append PK declarations from the loaded entity's PrimaryKey.
-    if (isUpdate && execParams.length > 0) {
+    // UPDATE: tail-append PK declarations from the loaded entity's PrimaryKey. Every update gets
+    // them, also one with no other parameter, which then changes no column.
+    if (isUpdate) {
       for (const pkv of entity.PrimaryKey.KeyValuePairs) {
         const f = entity.EntityInfo.FieldByName(pkv.FieldName);
         if (!f) continue;
@@ -2593,7 +2661,8 @@ export class SQLServerDataProvider
         setStatements.push(`SET ${varName} = ${params.AddField(f, this.generateSetStatementValue(f, pkv.Value))}`);
         execParams.push(`@${f.CodeName}=${varName}`);
         const pkeyQuotes = f.NeedsQuotes ? "'" : '';
-        simpleParams += `, @${f.CodeName} = ${pkeyQuotes}${pkv.Value}${pkeyQuotes}`;
+        simpleParams += `${bFirst ? '' : ', '}@${f.CodeName} = ${pkeyQuotes}${pkv.Value}${pkeyQuotes}`;
+        bFirst = false;
       }
     }
 

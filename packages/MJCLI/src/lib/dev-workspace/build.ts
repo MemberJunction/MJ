@@ -977,6 +977,50 @@ function pinPatchedPackage(overrides: Record<string, string>, patchKey: string, 
   return target;
 }
 
+/**
+ * Transitive companion overrides that must stay in lockstep with a pinned primary
+ * package. Pinning a direct dependency to an exact version while a transitive
+ * consumer depends on a caret range of its companion lets pnpm float the companion
+ * past the primary's API:
+ *  - `parse5` 8.0.x <-> `parse5-sax-parser` 8.0.0: `parse5-sax-parser@8.0.1`
+ *    requires `parse5@^8.1.1` (calling `this.tokenizer.flushCurrentCharacterToken()`),
+ *    which crashes Angular 21 `ng serve` when `parse5@^8` is pinned to `8.0.0`.
+ */
+interface CompanionPinRule {
+  readonly Primary: string;
+  readonly Companion: string;
+  readonly MatchesPrimaryVersion: (version: string) => boolean;
+  readonly CompanionVersion: string;
+}
+
+const COMPANION_OVERRIDE_RULES: readonly CompanionPinRule[] = [
+  {
+    Primary: 'parse5',
+    Companion: 'parse5-sax-parser',
+    MatchesPrimaryVersion: (version: string): boolean => /^8\.0\.\d+(?:[-+].*)?$/.test(version),
+    CompanionVersion: '8.0.0',
+  },
+];
+
+/**
+ * Adds companion overrides when a primary package is pinned to a version that
+ * requires a matching transitive companion, without clobbering any explicit
+ * override already present for the companion.
+ */
+function applyCompanionPins(overrides: Record<string, string>): void {
+  const keys = Object.keys(overrides);
+  for (const rule of COMPANION_OVERRIDE_RULES) {
+    const hasCompanion = keys.some((key) => overrideKeyName(key) === rule.Companion);
+    if (hasCompanion) continue;
+    const primaryMatches = keys.some(
+      (key) => overrideKeyName(key) === rule.Primary && rule.MatchesPrimaryVersion(overrides[key])
+    );
+    if (primaryMatches) {
+      overrides[rule.Companion] = rule.CompanionVersion;
+    }
+  }
+}
+
 /** The assembled parent overrides plus every decision the layering made. */
 export interface AssembledOverrides {
   Overrides: Record<string, string>;
@@ -1019,6 +1063,7 @@ export function AssembleParentOverrides(
     const written = pinPatchedPackage(overrides, patchKey, superseded);
     if (written !== null) patchPins.add(written);
   }
+  applyCompanionPins(overrides);
   for (const name of familyNames) {
     displacePinsForName(overrides, name, 'workspace:*', superseded);
     overrides[name] = 'workspace:*';

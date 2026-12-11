@@ -233,7 +233,7 @@ export interface SystemDiagnosticsUserPreferences {
                       Registered Engines
                     </h3>
                     <div class="panel-actions">
-                      <button class="action-btn" (click)="refreshAllEngines()" [disabled]="isRefreshingEngines">
+                      <button type="button" mjButton variant="outline" size="sm" class="action-btn" (click)="refreshAllEngines()" [disabled]="isRefreshingEngines">
                         <i class="fa-solid fa-sync" [class.spinning]="isRefreshingEngines"></i>
                         Refresh All Engines
                       </button>
@@ -1040,7 +1040,7 @@ export interface SystemDiagnosticsUserPreferences {
               <i class="fa-solid fa-clock"></i>
               Last updated: {{ lastUpdated | date:'medium' }}
             </span>
-            <button class="export-btn" (click)="exportTelemetryData()" [disabled]="!telemetryEnabled || telemetryEvents.length === 0">
+            <button type="button" mjButton variant="outline" size="sm" class="export-btn" (click)="exportTelemetryData()" [disabled]="!telemetryEnabled || telemetryEvents.length === 0">
               <i class="fa-solid fa-download"></i>
               Export JSON
             </button>
@@ -1058,7 +1058,7 @@ export interface SystemDiagnosticsUserPreferences {
                 </span>
                 <h3>Event Details</h3>
               </div>
-              <button class="close-btn" (click)="closeEventDetailPanel()">
+              <button type="button" mjButton variant="icon" size="sm" class="close-btn" (click)="closeEventDetailPanel()" title="Close" aria-label="Close">
                 <i class="fa-solid fa-times"></i>
               </button>
             </div>
@@ -1146,12 +1146,12 @@ export interface SystemDiagnosticsUserPreferences {
         
               <!-- Actions -->
               <div class="detail-actions">
-                <button class="action-button" (click)="copyEventToClipboard(eventDetailPanel.event)">
+                <button type="button" mjButton variant="outline" size="sm" class="action-button" (click)="copyEventToClipboard(eventDetailPanel.event)">
                   <i class="fa-solid fa-copy"></i>
                   Copy JSON
                 </button>
                 @if (eventDetailPanel.event.entityName) {
-                  <button class="action-button" (click)="filterByEntity(eventDetailPanel.event.entityName)">
+                  <button type="button" mjButton variant="outline" size="sm" class="action-button" (click)="filterByEntity(eventDetailPanel.event.entityName)">
                     <i class="fa-solid fa-filter"></i>
                     Filter by Entity
                   </button>
@@ -1171,10 +1171,10 @@ export interface SystemDiagnosticsUserPreferences {
                 <h3>{{ engineDetailPanel.engine.className }}</h3>
               </div>
               <div class="panel-header-actions">
-                <button class="icon-btn" (click)="refreshEngineInDetailPanel()" [disabled]="engineDetailPanel.isRefreshing" title="Refresh engine">
+                <button type="button" mjButton variant="icon" size="sm" class="icon-btn" (click)="refreshEngineInDetailPanel()" [disabled]="engineDetailPanel.isRefreshing" title="Refresh engine">
                   <i class="fa-solid fa-sync" [class.spinning]="engineDetailPanel.isRefreshing"></i>
                 </button>
-                <button class="close-btn" (click)="closeEngineDetailPanel()">
+                <button type="button" mjButton variant="icon" size="sm" class="close-btn" (click)="closeEngineDetailPanel()" title="Close" aria-label="Close">
                   <i class="fa-solid fa-times"></i>
                 </button>
               </div>

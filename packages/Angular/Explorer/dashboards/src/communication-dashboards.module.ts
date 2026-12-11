@@ -15,14 +15,14 @@ import { CommunicationProvidersResourceComponent } from './Communication/communi
 import { CommunicationRunsResourceComponent } from './Communication/communication-runs-resource.component';
 import { CommunicationTemplatesResourceComponent } from './Communication/communication-templates-resource.component';
 import { CommunicationsNewMessageResource } from './Communication/communication-new-message-resource.component';
-import { CommunicationsAdminDashboardComponent } from './Communications/communications-admin-dashboard.component';
-import { CommunicationComplianceAdminResourceComponent } from './Communications/communication-compliance-admin-resource.component';
-import { CommsGateSimulatorTabComponent } from './Communications/comms-gate-simulator-tab.component';
-import { CommsSendersPermissionsTabComponent } from './Communications/comms-senders-permissions-tab.component';
-import { CommsRegimesJurisdictionsTabComponent } from './Communications/comms-regimes-jurisdictions-tab.component';
-import { CommsEndpointsSuppressionsTabComponent } from './Communications/comms-endpoints-suppressions-tab.component';
-import { CommsPoliciesPrincipalsTabComponent } from './Communications/comms-policies-principals-tab.component';
-import { CommsSendingDomainsTabComponent } from './Communications/comms-sending-domains-tab.component';
+import { CommunicationsAdminDashboardComponent } from './Communication/compliance/communications-admin-dashboard.component';
+import { CommunicationComplianceAdminResourceComponent } from './Communication/compliance/communication-compliance-admin-resource.component';
+import { CommsGateSimulatorTabComponent } from './Communication/compliance/comms-gate-simulator-tab.component';
+import { CommsSendersPermissionsTabComponent } from './Communication/compliance/comms-senders-permissions-tab.component';
+import { CommsRegimesJurisdictionsTabComponent } from './Communication/compliance/comms-regimes-jurisdictions-tab.component';
+import { CommsEndpointsSuppressionsTabComponent } from './Communication/compliance/comms-endpoints-suppressions-tab.component';
+import { CommsPoliciesPrincipalsTabComponent } from './Communication/compliance/comms-policies-principals-tab.component';
+import { CommsSendingDomainsTabComponent } from './Communication/compliance/comms-sending-domains-tab.component';
 
 /**
  * CommunicationDashboardsModule — Communication feature area: dashboard,

@@ -57,14 +57,10 @@ Beyond Router, the `widgets` layer also bans `@memberjunction/ng-shared` (`Share
 (`new RunView()` / `new Metadata()` — use `this.ProviderToUse`, per
 [../CLAUDE.md](../CLAUDE.md)).
 
-**Every package in this tree is declared and passing.** There is no "not looked at yet" state
-left here — `mj standards check` covers all of `packages/Angular/**`, and the PR check runs
-on every PR that touches it.
-
-The one standing exception is marked in source with `mj-ui-layers-allow` and a reason:
-`file-storage`'s `FileBrowserResource` is an Explorer surface sitting in this tree. Moving it is
-the right fix but requires regenerating three CodeGen manifests, so it is tracked rather than
-hand-edited.
+**Every package in this tree is declared `"mjUILayer": "widgets"` and passing.** There is no
+"not looked at yet" state left here — `mj standards check` covers all of `packages/Angular/**`,
+and the PR check runs on every PR that touches it. (`FileBrowserResource` lives in L3
+`@memberjunction/ng-explorer-core`, keeping `@memberjunction/ng-file-storage` purely L2 widgets.)
 
 **When you add a package here**, declare `"mjUILayer": "widgets"` in its `package.json` from the
 first commit. A new Generic package without the field is the only way drift gets back in.

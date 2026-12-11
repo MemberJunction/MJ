@@ -510,6 +510,49 @@ describe('CommunicationEngine', () => {
                 engine.SendSingleMessage('P', 'T', { MessageType: null } as never)
             ).rejects.toThrow('Provider P not found');
         });
+
+        it('should invoke CheckComplianceGateBatch and block send when MJ_COMMS_COMPLIANCE_GATE=true', async () => {
+            const prevEnv = process.env.MJ_COMMS_COMPLIANCE_GATE;
+            process.env.MJ_COMMS_COMPLIANCE_GATE = 'true';
+            try {
+                const mockProvider = {
+                    constructor: { name: 'TestProvider' },
+                    SendSingleMessage: vi.fn().mockResolvedValue({ Success: true, Error: '' }),
+                };
+                vi.spyOn(engine, 'GetProvider').mockReturnValue(mockProvider as never);
+                const gateSpy = vi.spyOn(engine, 'CheckComplianceGateBatch').mockResolvedValue({
+                    Allowed: false,
+                    Reason: 'Hard Bounce',
+                    Detail: 'Suppressed address',
+                });
+
+                const pmt = { ID: 'pmt-1', Name: 'T', CommunicationProviderID: 'prov-1', CommunicationBaseMessageTypeID: 'chan-email' };
+                ((engine as unknown as { base: Record<string, unknown> }).base)['_Metadata'] = {
+                    Providers: [{ ID: 'prov-1', Name: 'P', SupportsSending: true, MessageTypes: [pmt] }],
+                    ProviderMessageTypes: [pmt],
+                    BaseMessageTypes: [{ ID: 'chan-email', Name: 'Email' }],
+                    EntityCommunicationMessageTypes: [],
+                    EntityCommunicationFields: [],
+                };
+
+                const result = await engine.SendSingleMessage(
+                    'P',
+                    'T',
+                    { To: 'bounced@example.com', Subject: 'Hi', Body: 'Test', MessageType: null, ContextData: {} } as never,
+                );
+
+                expect(gateSpy).toHaveBeenCalledWith('chan-email', ['bounced@example.com'], 'Transactional', expect.anything());
+                expect(mockProvider.SendSingleMessage).not.toHaveBeenCalled();
+                expect(result.Success).toBe(false);
+                expect(result.Error).toContain('Suppressed address');
+            } finally {
+                if (prevEnv === undefined) {
+                    delete process.env.MJ_COMMS_COMPLIANCE_GATE;
+                } else {
+                    process.env.MJ_COMMS_COMPLIANCE_GATE = prevEnv;
+                }
+            }
+        });
     });
 
     describe('CreateDraft', () => {

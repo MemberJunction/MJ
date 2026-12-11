@@ -755,6 +755,7 @@ Contracts worth knowing:
 | `GraphQLSystemUserClient` | Specialized client for server-to-server communication using API keys |
 | `GraphQLTransactionGroup` | Manages complex multi-entity transactions with variable support |
 | `FieldMapper` | Handles automatic field name mapping between client and server |
+| `SmartFilterPreviewParams` / `SmartFilterPreviewResult` | Input and result types for ephemeral AI Smart Filter `WHERE` clause previews via `PreviewSmartFilter()` |
 | `setupGraphQLClient` | Helper function to quickly setup and configure the GraphQL client |
 
 ## API Documentation
@@ -772,6 +773,18 @@ Contracts worth knowing:
 - `RunViews(params: RunViewParams[])` - Execute multiple views in parallel
 - `RunReport(params: RunReportParams)` - Execute a report
 - `RunQuery(params: RunQueryParams)` - Execute a custom query
+- `PreviewSmartFilter(params: SmartFilterPreviewParams): Promise<SmartFilterPreviewResult>` - Generate an ephemeral, field-level-security-screened SQL `WHERE` clause and user-facing explanation from a natural-language prompt via the `PreviewSmartFilter` GraphQL query without saving or mutating an `MJ: User Views` record. Validates `EntityName` and `Prompt` client-side, forwards optional `AlternateBaseView`, and returns `{ Success, WhereClause, UserExplanation, ErrorMessage? }`.
+
+```typescript
+const preview = await dataProvider.PreviewSmartFilter({
+  EntityName: 'Contacts',
+  Prompt: 'active contacts created this quarter',
+  AlternateBaseView: 'Active Directory Scope', // optional
+});
+if (preview.Success) {
+  console.log(preview.WhereClause, preview.UserExplanation);
+}
+```
 
 #### Transaction Operations
 - `CreateTransactionGroup()` - Create a new transaction group
