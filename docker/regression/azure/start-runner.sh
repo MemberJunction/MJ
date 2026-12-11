@@ -98,8 +98,9 @@ update_actions_runner() {
         return 0
     fi
 
-    [ -x "$RUNNER_DIR/bin/Runner.Listener" ] && current="$("$RUNNER_DIR/bin/Runner.Listener" --version 2> /dev/null || true)"
+    [ -x "$RUNNER_DIR/bin/Runner.Listener" ] && current="$(runuser -u "$RUNNER_USER" -- "$RUNNER_DIR/bin/Runner.Listener" --version 2> /dev/null || true)"
     if [ "$current" = "$version" ]; then
+        chown -R "$RUNNER_USER:$RUNNER_USER" "$RUNNER_DIR"
         step "GitHub Actions runner $version is current"
         return 0
     fi
@@ -141,6 +142,7 @@ launch_runner() {
     chown "$RUNNER_USER:$RUNNER_USER" "$jit_file"
     chmod 600 "$jit_file"
 
+    chown -R "$RUNNER_USER:$RUNNER_USER" "$RUNNER_DIR"
     touch "$RUNNER_LOG"
     chown "$RUNNER_USER:$RUNNER_USER" "$RUNNER_LOG"
     chmod 640 "$RUNNER_LOG"
@@ -154,10 +156,11 @@ launch_runner() {
         >> "$LOG" 2>&1 \
         || { rm -f "$jit_file"; fail "systemd-run failed"; }
 
-    sleep 2
-    if systemctl is-failed --quiet "$unit"; then
+    sleep 3
+    if ! systemctl is-active --quiet "$unit"; then
         rm -f "$jit_file"
-        fail "runner unit $unit failed immediately (see $RUNNER_LOG)"
+        tail -n 20 "$RUNNER_LOG" >&2 || true
+        fail "runner unit $unit is not active (see $RUNNER_LOG)"
     fi
     step "Runner unit $unit started"
 }

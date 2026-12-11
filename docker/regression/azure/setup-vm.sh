@@ -223,8 +223,9 @@ install_actions_runner() {
     curl -fsSL https://api.github.com/repos/actions/runner/releases/latest -o "$tmp/release.json"
     version="$(jq -r '.tag_name' "$tmp/release.json")"
     version="${version#v}"
-    [ -x "$RUNNER_DIR/bin/Runner.Listener" ] && current="$("$RUNNER_DIR/bin/Runner.Listener" --version 2> /dev/null || true)"
+    [ -x "$RUNNER_DIR/bin/Runner.Listener" ] && current="$(as_runner "$RUNNER_DIR/bin/Runner.Listener" --version 2> /dev/null || true)"
     if [ "$current" = "$version" ]; then
+        chown -R "$RUNNER_USER:$RUNNER_USER" "$RUNNER_DIR"
         step "GitHub Actions runner $version is in $RUNNER_DIR"
         rm -rf "$tmp"
         return
