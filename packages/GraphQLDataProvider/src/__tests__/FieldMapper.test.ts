@@ -235,4 +235,62 @@ describe('FieldMapper', () => {
       }
     });
   });
+
+  describe('MapFieldsToCopy', () => {
+    it('returns the same keys, values and key order as MapFields on a spread copy', () => {
+      const row = { ID: '1', __mj_CreatedAt: 'c', Name: 'n', __mj_UpdatedAt: 'u', Email: 'e' };
+      const expected = mapper.MapFields({ ...row });
+      const actual = mapper.MapFieldsToCopy(row);
+      expect(actual).toEqual(expected);
+      expect(Object.keys(actual)).toEqual(Object.keys(expected!));
+      expect(Object.keys(actual)).toEqual(['ID', 'Name', 'Email', '_mj__CreatedAt', '_mj__UpdatedAt']);
+    });
+
+    it('never modifies the source object, so frozen cache rows are safe', () => {
+      const row = Object.freeze({ ID: '1', __mj_CreatedAt: 'c' });
+      const copy = mapper.MapFieldsToCopy(row);
+      expect(copy).not.toBe(row);
+      expect(row).toEqual({ ID: '1', __mj_CreatedAt: 'c' });
+      expect(copy).toEqual({ ID: '1', _mj__CreatedAt: 'c' });
+    });
+
+    it('returns a new object even when no field needs renaming', () => {
+      const row = { ID: '1', Name: 'n' };
+      const copy = mapper.MapFieldsToCopy(row);
+      expect(copy).not.toBe(row);
+      expect(copy).toEqual(row);
+    });
+
+    it('lets a renamed field overwrite an existing transport-named field, as MapFields does', () => {
+      const row = { _mj__CreatedAt: 'old', ID: '1', __mj_CreatedAt: 'new' };
+      const actual = mapper.MapFieldsToCopy(row);
+      expect(actual).toEqual(mapper.MapFields({ ...row }));
+      expect(Object.keys(actual)).toEqual(Object.keys(mapper.MapFields({ ...row })!));
+      expect(actual._mj__CreatedAt).toBe('new');
+    });
+
+    it('copies own fields only, like a spread', () => {
+      const proto = { Inherited: 'x' };
+      const row = Object.create(proto) as Record<string, unknown>;
+      row.ID = '1';
+      expect(mapper.MapFieldsToCopy(row)).toEqual({ ID: '1' });
+    });
+
+    it('keeps nested values by reference (a shallow copy, like the spread it replaces)', () => {
+      const nested = { a: 1 };
+      const copy = mapper.MapFieldsToCopy({ Data: nested });
+      expect(copy.Data).toBe(nested);
+    });
+
+    it('uses an overridden MapFieldName', () => {
+      class UpperMapper extends FieldMapper {
+        public override MapFieldName(fieldName: string): string {
+          return fieldName === 'id' ? 'ID' : super.MapFieldName(fieldName);
+        }
+      }
+      const row = { id: '1', Name: 'n', __mj_CreatedAt: 'c' };
+      const upper = new UpperMapper();
+      expect(upper.MapFieldsToCopy(row)).toEqual(upper.MapFields({ ...row }));
+    });
+  });
 });

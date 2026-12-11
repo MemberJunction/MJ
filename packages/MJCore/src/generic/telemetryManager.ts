@@ -969,6 +969,48 @@ function sanitizeTelemetryParams<T extends TelemetryParamsUnion>(params: T): T {
  */
 const DEEP_TRIM_INTERVAL_MS = 60000;
 
+/**
+ * Drops the oldest (head) entries of `items` so that at most `max` remain, mutating the array
+ * rather than replacing it.
+ *
+ * On a full list each new entry leaves an excess of exactly one, removed with `shift()`: no
+ * allocation, and V8 usually left-trims the backing store in O(1). A larger excess (a cap
+ * lowered at runtime, say) is removed in one `splice`.
+ * @param items The array to trim; oldest entries first.
+ * @param max The number of entries to keep. Zero or less leaves the array untouched.
+ */
+function dropOldestInPlace<T>(items: T[], max: number): void {
+    if (max <= 0) return;
+    const excess = items.length - max;
+    if (excess <= 0) return;
+    if (excess === 1) {
+        items.shift();
+    } else {
+        items.splice(0, excess);
+    }
+}
+
+/**
+ * Removes every entry matching `shouldRemove` from `items` in place, keeping the order of the rest.
+ * A stable compaction: one pass, no new array.
+ * @param items The array to compact.
+ * @param shouldRemove Returns true for an entry to remove.
+ * @returns How many entries were removed.
+ */
+function removeInPlace<T>(items: T[], shouldRemove: (item: T) => boolean): number {
+    let write = 0;
+    for (let read = 0; read < items.length; read++) {
+        const item = items[read];
+        if (!shouldRemove(item)) {
+            if (write !== read) items[write] = item;
+            write++;
+        }
+    }
+    const removed = items.length - write;
+    items.length = write;
+    return removed;
+}
+
 // ============================================================================
 // TELEMETRY MANAGER
 // ============================================================================
@@ -2066,14 +2108,24 @@ export class TelemetryManager extends BaseSingleton<TelemetryManager> {
         const { maxEvents, maxAgeMs } = this._settings.autoTrim;
         const now = this.getTimestamp();
 
-        // Trim by age (fast-path O(1) check on head when oldest event is still within maxAgeMs)
-        if (maxAgeMs && this._events.length > 0 && now - this._events[0].startTime >= maxAgeMs) {
-            this._events = this._events.filter(e => now - e.startTime < maxAgeMs);
+        // Both trims below edit the arrays IN PLACE. They run on every recorded event, and the
+        // event list sits at its cap on any busy server, so allocating a fresh copy of it
+        // (`slice` / `filter`) on each event copied up to `maxEvents` references per event and
+        // churned the young generation. Removing from the head with `shift()` allocates nothing,
+        // and V8 usually trims the head of the backing store in place.
+
+        // Trim by age: drop the stale run at the head. Events are appended when they END, so a
+        // long-running event can carry an older `startTime` than one behind it; stale events that
+        // are not at the head are compacted by the throttled sweep further down.
+        if (maxAgeMs) {
+            while (this._events.length > 0 && now - this._events[0].startTime >= maxAgeMs) {
+                this._events.shift();
+            }
         }
 
         // Trim by count
-        if (maxEvents && this._events.length > maxEvents) {
-            this._events = this._events.slice(-maxEvents);
+        if (maxEvents) {
+            dropOldestInPlace(this._events, maxEvents);
         }
 
         // Three collections derived from `_events` need bounding on the same schedule: `_insights`
@@ -2081,8 +2133,8 @@ export class TelemetryManager extends BaseSingleton<TelemetryManager> {
         // new filter combination is a distinct fingerprint — and `_insightDedupeWindow` one per
         // dedupe key. Unbounded, they retain for the life of the process.
         const maxInsights = this._settings.autoTrim.maxInsights ?? 1000;
-        if (maxInsights && this._insights.length > maxInsights) {
-            this._insights = this._insights.slice(-maxInsights);
+        if (maxInsights) {
+            dropOldestInPlace(this._insights, maxInsights);
         }
 
         // The sweeps below walk whole maps, so they are throttled rather than run per event. Both
@@ -2091,6 +2143,7 @@ export class TelemetryManager extends BaseSingleton<TelemetryManager> {
         if (now - this._lastDeepTrimAt > DEEP_TRIM_INTERVAL_MS) {
             this._lastDeepTrimAt = now;
             if (maxAgeMs) {
+                removeInPlace(this._events, e => now - e.startTime >= maxAgeMs);
                 for (const [fingerprint, pattern] of this._patterns) {
                     if (now - pattern.lastSeen > maxAgeMs) {
                         this._patterns.delete(fingerprint);

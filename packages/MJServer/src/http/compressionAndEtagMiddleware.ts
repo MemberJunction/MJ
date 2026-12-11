@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
-import { brotliCompressSync, constants as zlibConstants, gzipSync } from 'node:zlib';
+import { brotliCompress, brotliCompressSync, constants as zlibConstants, gzip, gzipSync, type BrotliOptions } from 'node:zlib';
 import type express from 'express';
+import { LogError } from '@memberjunction/core';
 
 /** Minimum uncompressed payload size (1 KB) before applying Brotli or gzip compression. */
 const COMPRESSION_THRESHOLD_BYTES = 1024;
@@ -10,6 +11,14 @@ const BROTLI_DYNAMIC_QUALITY = 4;
 
 /** Gzip compression level (6) matching Express compression middleware default balance. */
 const GZIP_DEFAULT_LEVEL = 6;
+
+/**
+ * Uncompressed size (64 KB) from which a response is compressed on the libuv thread pool instead
+ * of synchronously on the event loop. Below it, compressing inline takes well under a millisecond
+ * and is cheaper than a thread-pool round trip; above it, synchronous brotli/gzip blocks every
+ * other request on the process (about 12 ms for a 2.3 MB RunView response).
+ */
+const ASYNC_COMPRESSION_THRESHOLD_BYTES = 64 * 1024;
 
 /** Maximum aggregate memory budget (32 MB) for pre-compressed Brotli/gzip HTTP response buffers. */
 const MAX_PRECOMPRESSED_CACHE_BYTES = 32 * 1024 * 1024;
@@ -208,13 +217,28 @@ function appendVaryAcceptEncoding(res: express.Response): void {
     }
 }
 
+/** The precompressed-cache key for `body` under `encoding`, or null when it must not be cached. */
+function precompressedCacheKey(body: Buffer, encoding: 'br' | 'gzip', etag: string | null): string | null {
+    return etag && body.byteLength <= MAX_PRECOMPRESSED_ENTRY_BYTES ? `${etag}:${encoding}` : null;
+}
+
+/** The brotli options used for dynamic responses. */
+function brotliOptions(body: Buffer): BrotliOptions {
+    return {
+        params: {
+            [zlibConstants.BROTLI_PARAM_QUALITY]: BROTLI_DYNAMIC_QUALITY,
+            [zlibConstants.BROTLI_PARAM_SIZE_HINT]: body.byteLength,
+        },
+    };
+}
+
 function compressBufferWithCache(
     body: Buffer,
     encoding: 'br' | 'gzip',
     etag: string | null,
     cache: PrecompressedResponseCache,
 ): Buffer {
-    const cacheKey = etag && body.byteLength <= MAX_PRECOMPRESSED_ENTRY_BYTES ? `${etag}:${encoding}` : null;
+    const cacheKey = precompressedCacheKey(body, encoding, etag);
     if (cacheKey) {
         const cached = cache.Get(cacheKey);
         if (cached) {
@@ -223,17 +247,52 @@ function compressBufferWithCache(
     }
     const compressed =
         encoding === 'br'
-            ? brotliCompressSync(body, {
-                  params: {
-                      [zlibConstants.BROTLI_PARAM_QUALITY]: BROTLI_DYNAMIC_QUALITY,
-                      [zlibConstants.BROTLI_PARAM_SIZE_HINT]: body.byteLength,
-                  },
-              })
+            ? brotliCompressSync(body, brotliOptions(body))
             : gzipSync(body, { level: GZIP_DEFAULT_LEVEL });
     if (cacheKey) {
         cache.Set(cacheKey, compressed);
     }
     return compressed;
+}
+
+/**
+ * Compresses `body` on the libuv thread pool, so the event loop keeps serving other requests
+ * meanwhile. The output is byte-identical to {@link compressBufferWithCache}'s, and is stored in
+ * the same precompressed cache. A cached entry is returned without compressing.
+ */
+export function CompressBufferWithCacheAsync(
+    body: Buffer,
+    encoding: 'br' | 'gzip',
+    etag: string | null,
+    cache: PrecompressedResponseCache,
+): Promise<Buffer> {
+    const cacheKey = precompressedCacheKey(body, encoding, etag);
+    const cached = cacheKey ? cache.Get(cacheKey) : undefined;
+    if (cached) {
+        return Promise.resolve(cached);
+    }
+    return new Promise<Buffer>((resolve, reject) => {
+        const done = (err: Error | null, compressed: Buffer): void => {
+            if (err) {
+                reject(err);
+                return;
+            }
+            if (cacheKey) {
+                cache.Set(cacheKey, compressed);
+            }
+            resolve(compressed);
+        };
+        if (encoding === 'br') {
+            brotliCompress(body, brotliOptions(body), done);
+        } else {
+            gzip(body, { level: GZIP_DEFAULT_LEVEL }, done);
+        }
+    });
+}
+
+/** Whether a response body of this size is compressed off the event loop. */
+export function ShouldCompressAsync(bodyBytes: number): boolean {
+    return bodyBytes >= ASYNC_COMPRESSION_THRESHOLD_BYTES;
 }
 
 function toBufferChunk(chunk: unknown, encoding?: BufferEncoding): Buffer {
@@ -271,6 +330,10 @@ export function CreateCompressionAndEtagMiddleware(
         const originalEnd = res.end.bind(res);
         const chunks: Buffer[] = [];
         let passthrough = false;
+        // True while a body is being compressed on the thread pool. `end()` has returned, but the
+        // real `end()` has not run yet, so Node would still accept writes: refuse them, as Node
+        // itself does after `end()`. Every other path hands the call to Node unchanged.
+        let compressingAsync = false;
 
         const shouldPassthroughNow = (): boolean => {
             if (passthrough) {
@@ -302,6 +365,11 @@ export function CreateCompressionAndEtagMiddleware(
             encodingOrCb?: BufferEncoding | ((error: Error | null | undefined) => void),
             cb?: (error: Error | null | undefined) => void,
         ): boolean => {
+            if (compressingAsync) {
+                const callback = typeof encodingOrCb === 'function' ? encodingOrCb : cb;
+                callback?.(new Error('write after end'));
+                return false;
+            }
             if (shouldPassthroughNow()) {
                 if (!passthrough) {
                     flushToPassthrough();
@@ -331,6 +399,10 @@ export function CreateCompressionAndEtagMiddleware(
                         ? encodingOrCb
                         : cb;
 
+            if (compressingAsync) {
+                // A second end() is a no-op, as in Node.
+                return res;
+            }
             if (shouldPassthroughNow()) {
                 if (!passthrough) {
                     flushToPassthrough();
@@ -376,19 +448,41 @@ export function CreateCompressionAndEtagMiddleware(
             if (canCompress) {
                 const negotiated = NegotiateContentEncoding(req.headers['accept-encoding']);
                 if (negotiated === 'br' || negotiated === 'gzip') {
-                    const compressed = compressBufferWithCache(body, negotiated, etag, cache);
-                    res.setHeader('Content-Encoding', negotiated);
-                    res.setHeader('Content-Length', String(compressed.byteLength));
-                    appendVaryAcceptEncoding(res);
-                    return originalEnd(compressed, callback);
+                    const sendCompressed = (compressed: Buffer): express.Response => {
+                        res.setHeader('Content-Encoding', negotiated);
+                        res.setHeader('Content-Length', String(compressed.byteLength));
+                        appendVaryAcceptEncoding(res);
+                        return originalEnd(compressed, callback);
+                    };
+                    if (!ShouldCompressAsync(body.byteLength)) {
+                        return sendCompressed(compressBufferWithCache(body, negotiated, etag, cache));
+                    }
+                    compressingAsync = true;
+                    CompressBufferWithCacheAsync(body, negotiated, etag, cache).then(
+                        (compressed) => {
+                            compressingAsync = false;
+                            if (!res.destroyed) sendCompressed(compressed);
+                        },
+                        (err: unknown) => {
+                            compressingAsync = false;
+                            // Compression failing is no reason to fail the response: send it as is.
+                            LogError(`Response compression (${negotiated}) failed for ${req.method} ${req.originalUrl ?? req.url}; sending uncompressed: ${err instanceof Error ? err.message : String(err)}`);
+                            if (!res.destroyed) sendUncompressed(body, callback);
+                        },
+                    );
+                    return res;
                 }
             }
 
+            return sendUncompressed(body, callback);
+        }) as typeof res.end;
+
+        const sendUncompressed = (body: Buffer, callback: (() => void) | undefined): express.Response => {
             if (body.byteLength > 0) {
                 res.setHeader('Content-Length', String(body.byteLength));
             }
             return originalEnd(body, callback);
-        }) as typeof res.end;
+        };
 
         next();
     };
