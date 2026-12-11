@@ -188,6 +188,7 @@ jobs:
             git -C /data/repo checkout --quiet --force --detach FETCH_HEAD
             echo "source_is_repo=true" >> "$GITHUB_OUTPUT"
           fi
+          git -C /data/repo clean -fd -- metadata metadata-optional
           echo "Checked out $(git -C /data/repo rev-parse HEAD) (source_is_repo=$([ "$GITHUB_REF_NAME" = next ] && echo false || echo true))"
 
       - name: Place stack settings from Key Vault
@@ -253,9 +254,14 @@ jobs:
 
           used_pct="$(df --output=pcent /data | tail -n 1 | tr -dc '0-9')"
           if [ -n "$used_pct" ] && [ "$used_pct" -ge 80 ]; then
-            echo "Data disk is at ${used_pct}%; running tighter Docker cleanup."
-            docker builder prune --force --filter until=24h || true
-            docker image prune --all --force || true
+            echo "Data disk is at ${used_pct}%; pruning BuildKit cache to 60 GB."
+            docker builder prune --force --keep-storage 60GB || true
+            docker image prune --force || true
+          fi
+          used_pct="$(df --output=pcent /data | tail -n 1 | tr -dc '0-9')"
+          if [ -n "$used_pct" ] && [ "$used_pct" -ge 85 ]; then
+            echo "Data disk is still at ${used_pct}%; pruning BuildKit cache to 25 GB."
+            docker builder prune --force --keep-storage 25GB || true
           fi
           df -h /data
 

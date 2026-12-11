@@ -7,22 +7,60 @@
 
 FROM node:24-slim
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential python3 curl gnupg ca-certificates unzip \
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential python3 \
     && rm -rf /var/lib/apt/lists/*
 
-# Install sqlcmd (Microsoft ODBC + mssql-tools18)
-RUN curl -fsSL https://packages.microsoft.com/keys/microsoft.asc | gpg --dearmor -o /usr/share/keyrings/microsoft-prod.gpg \
+WORKDIR /app
+
+# The monorepo is pnpm (package.json pins packageManager). corepack ships with node 24
+# and the playwright image, so this activates the pinned pnpm without a global install.
+RUN corepack enable
+
+# pnpm workspace manifests. pnpm-workspace.yaml is load-bearing (linkWorkspacePackages,
+# onlyBuiltDependencies) and patches/ carries the type-graphql patch, so both must be
+# present before install or dependencies resolve from the registry instead of the workspace.
+# Layers through open-apps.cjs match Dockerfile.api and Dockerfile.explorer so BuildKit
+# runs pnpm install and Open App package installs once across all three Node images.
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml turbo.json tsconfig.angular.json tsconfig.server.json ./
+COPY patches/ ./patches/
+COPY packages/ ./packages/
+
+RUN --mount=type=cache,id=pnpm-store,target=/root/.local/share/pnpm/store \
+    NODE_OPTIONS=--max-old-space-size=8192 npm_config_store_dir=/root/.local/share/pnpm/store \
+    pnpm install --frozen-lockfile
+
+# Package step for the Open Apps pinned in open-apps.json (see scripts/open-apps.cjs). It needs
+# mj.config.cjs, because it writes dynamicPackages, entityPackageName and excludeSchemas into it.
+# GITHUB_TOKEN is a BuildKit secret (compose build.secrets), so it is in no image layer; without
+# it, public repos still install.
+COPY docker/MJAPI/docker.config.cjs ./mj.config.cjs
+COPY docker/regression/open-apps.json ./docker/regression/open-apps.json
+COPY docker/regression/scripts/open-apps.cjs ./docker/regression/scripts/open-apps.cjs
+COPY docker/regression/scripts/lib/open-apps-status.cjs ./docker/regression/scripts/lib/open-apps-status.cjs
+COPY docker/regression/scripts/lib/client-imports.cjs ./docker/regression/scripts/lib/client-imports.cjs
+COPY docker/regression/scripts/lib/app-package-pins.cjs ./docker/regression/scripts/lib/app-package-pins.cjs
+COPY .github/scripts/lib/open-app-gaps.mjs ./.github/scripts/lib/open-app-gaps.mjs
+RUN --mount=type=secret,id=github_token \
+    --mount=type=cache,id=pnpm-store,target=/root/.local/share/pnpm/store \
+    NODE_OPTIONS=--max-old-space-size=8192 npm_config_store_dir=/root/.local/share/pnpm/store \
+    node docker/regression/scripts/open-apps.cjs packages
+
+COPY metadata/ ./metadata/
+COPY migrations/ ./migrations/
+
+RUN pnpm run build:api
+
+# Runtime database CLI tools (sqlcmd + SqlPackage). Installed after the shared builder layers
+# so form-generator/db-setup, mjapi, and mjexplorer share the pnpm and Open Apps cache.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    curl gnupg ca-certificates unzip \
+    && curl -fsSL https://packages.microsoft.com/keys/microsoft.asc | gpg --dearmor -o /usr/share/keyrings/microsoft-prod.gpg \
     && echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/microsoft-prod.gpg] https://packages.microsoft.com/ubuntu/24.04/prod noble main" \
     > /etc/apt/sources.list.d/mssql-release.list \
     && apt-get update \
     && ACCEPT_EULA=Y apt-get install -y --no-install-recommends msodbcsql18 mssql-tools18 \
     && rm -rf /var/lib/apt/lists/*
 
-# Install SqlPackage (used by the optional bacpac-import path — scripts/import-bacpac.cjs).
-# Only the x64 standalone build is fetched; the bacpac compose overlay pins db-setup to
-# linux/amd64 so this always runs under amd64. Skipped on other arches (where the bacpac
-# path never executes), keeping normal native builds lean.
 RUN ARCH="$(dpkg --print-architecture)"; \
     if [ "$ARCH" = "amd64" ]; then \
       curl -fsSL -o /tmp/sqlpackage.zip https://aka.ms/sqlpackage-linux \
@@ -36,39 +74,6 @@ RUN ARCH="$(dpkg --print-architecture)"; \
     fi
 
 ENV PATH="/opt/mssql-tools18/bin:$PATH"
-
-WORKDIR /app
-
-# The monorepo is pnpm (package.json pins packageManager). corepack ships with node 24
-# and the playwright image, so this activates the pinned pnpm without a global install.
-RUN corepack enable
-
-# Copy package manifests and source
-# pnpm workspace manifests. pnpm-workspace.yaml is load-bearing (linkWorkspacePackages,
-# onlyBuiltDependencies) and patches/ carries the type-graphql patch, so both must be
-# present before install or dependencies resolve from the registry instead of the workspace.
-COPY package.json pnpm-lock.yaml pnpm-workspace.yaml turbo.json tsconfig.angular.json tsconfig.server.json ./
-COPY patches/ ./patches/
-COPY packages/ ./packages/
-COPY metadata/ ./metadata/
-COPY migrations/ ./migrations/
-
-RUN pnpm install --frozen-lockfile
-
-# Package step for the Open Apps pinned in open-apps.json (see scripts/open-apps.cjs). It needs
-# mj.config.cjs, because it writes dynamicPackages, entityPackageName and excludeSchemas into it.
-# GITHUB_TOKEN is a BuildKit secret (compose build.secrets), so it is in no image layer; without
-# it, public repos still install.
-COPY docker/MJAPI/docker.config.cjs ./mj.config.cjs
-COPY docker/regression/open-apps.json ./docker/regression/open-apps.json
-COPY docker/regression/scripts/open-apps.cjs ./docker/regression/scripts/open-apps.cjs
-COPY docker/regression/scripts/lib/open-apps-status.cjs ./docker/regression/scripts/lib/open-apps-status.cjs
-COPY docker/regression/scripts/lib/client-imports.cjs ./docker/regression/scripts/lib/client-imports.cjs
-COPY docker/regression/scripts/lib/app-package-pins.cjs ./docker/regression/scripts/lib/app-package-pins.cjs
-COPY .github/scripts/lib/open-app-gaps.mjs ./.github/scripts/lib/open-app-gaps.mjs
-RUN --mount=type=secret,id=github_token node docker/regression/scripts/open-apps.cjs packages
-
-RUN pnpm run build:api
 
 # Patch autoCreateNewUsers for test environment
 RUN sed -i 's/autoCreateNewUsers: process.env.AUTO_CREATE_NEW_USERS ? process.env.AUTO_CREATE_NEW_USERS === 1 : false/autoCreateNewUsers: true/' mj.config.cjs

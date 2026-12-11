@@ -25,17 +25,14 @@ RUN corepack enable
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml turbo.json tsconfig.angular.json tsconfig.server.json ./
 COPY patches/ ./patches/
 
-# Copy all packages and metadata (metadata needed at build time for prompt sync)
+# Copy all packages before install (metadata is copied after open-apps.cjs so sync updates
+# never invalidate pnpm install or Open App package layers).
 COPY packages/ ./packages/
-COPY metadata/ ./metadata/
-# The regression suite + its 155 tests live in the opt-in metadata-optional
-# sibling root, kept out of the base instance like integration-test. The
-# entrypoint pushes them via `mj sync push --dir=metadata-optional/regression-test`,
-# and the compose mount overlays the host copy at runtime.
-COPY metadata-optional/ ./metadata-optional/
 
 # Install dependencies
-RUN pnpm install --frozen-lockfile
+RUN --mount=type=cache,id=pnpm-store,target=/root/.local/share/pnpm/store \
+    npm_config_store_dir=/root/.local/share/pnpm/store \
+    pnpm install --frozen-lockfile
 
 # Package step for the Open Apps pinned in open-apps.json (see scripts/open-apps.cjs). It needs
 # mj.config.cjs, because it writes dynamicPackages, entityPackageName and excludeSchemas into it.
@@ -48,11 +45,21 @@ COPY docker/regression/scripts/lib/open-apps-status.cjs ./docker/regression/scri
 COPY docker/regression/scripts/lib/client-imports.cjs ./docker/regression/scripts/lib/client-imports.cjs
 COPY docker/regression/scripts/lib/app-package-pins.cjs ./docker/regression/scripts/lib/app-package-pins.cjs
 COPY .github/scripts/lib/open-app-gaps.mjs ./.github/scripts/lib/open-app-gaps.mjs
-RUN --mount=type=secret,id=github_token node docker/regression/scripts/open-apps.cjs packages
+RUN --mount=type=secret,id=github_token \
+    --mount=type=cache,id=pnpm-store,target=/root/.local/share/pnpm/store \
+    npm_config_store_dir=/root/.local/share/pnpm/store \
+    node docker/regression/scripts/open-apps.cjs packages
+
+# Metadata is needed by ComputerUse prebuild (prompt templates) during turbo build.
+COPY metadata/ ./metadata/
 
 # Build all packages (turbo handles dependency order)
 # --concurrency=2 limits parallel tsc processes to avoid OOM in Docker's memory-constrained environment
 RUN pnpm exec turbo build --concurrency=2 --filter="@memberjunction*"
+
+# The regression suite + its tests live in the opt-in metadata-optional sibling root; placed
+# after turbo build so test JSON edits never rebuild packages. Mounted RW at runtime.
+COPY metadata-optional/ ./metadata-optional/
 
 # Bootstrap: imports ComputerUseTestDriver so @RegisterClass fires before CLI runs
 RUN echo "import '/app/packages/AI/MJComputerUse/dist/index.js';" > /app/bootstrap.mjs

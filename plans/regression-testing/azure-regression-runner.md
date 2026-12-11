@@ -65,7 +65,7 @@ All resources live in one resource group (`rg-mj-regression-test`) in the dedica
 | Subscription & resource group | `MJ_Regression_Test_Runner` / `rg-mj-regression-test` | Dedicated billing, Owner scope for custom RBAC, one budget, one group to manage |
 | VM | `vm-mj-regression-test`, Ubuntu 24.04 LTS, `Standard_D8as_v7` (8 vCPU, 32 GB), availability zone 1 | The stack and Chromium use about 16 GB; the image build uses all cores. The zone is necessary for the Premium SSD v2 data disk. Size is confirmed by measurement (build step 4) |
 | OS disk | 64 GB Standard SSD | System only |
-| Data disk | 128 GiB Premium SSD v2, mounted at `/data`. 3,000 IOPS and 125 MB/s are included at any size | Docker data root, the images and build cache of each target, the permanent clone, the target worktrees and the results. A disk can become larger while deallocated (for example to 256 GiB when `edge` and `lts` run) |
+| Data disk | 256 GiB Premium SSD v2, mounted at `/data`. 3,000 IOPS and 125 MB/s are included at any size | Docker data root, the images and build cache of each target (`next`, `edge`, `lts`), the permanent clone, the target worktrees and the results |
 | Key Vault | `kv-mjreg-<unique>` (access policies) | Holds all stack secrets (`env=<NAME>` tags). Read by the VM system-assigned identity (root only; IMDS is blocked for `runner` and containers) |
 | Managed identity & custom role | User-assigned managed identity (`id-vm-mj-regression-test`) with OIDC federated credential for `repo:MemberJunction/MJ:environment:regression` and a custom role scoped to the VM | Lets GitHub Actions Prepare and Stop jobs read, start, deallocate, and run commands on the VM with no stored Azure secret and no Entra app registration |
 | Network | Virtual network, one subnet, a network security group with no inbound rule | Nothing connects in. Administration uses Run Command |
@@ -207,7 +207,7 @@ Compute cost assumes about 5 hours for each target run on 8 vCPU. The script lan
 ### Open after measurement (build step 4)
 
 1. **Spot or regular price.** Regular pricing is active now. Spot lowers VM compute cost by about 80% (~$52/month) at the cost of occasional evictions or capacity misses; changing Spot requires recreating the VM.
-2. **VM and disk size.** Currently `Standard_D8as_v7` with 128 GiB Premium SSD v2; confirm after three full runs (and grow disk to 256 GiB if needed for `edge` and `lts`).
+2. **VM and disk size.** Currently `Standard_D8as_v7` with 256 GiB Premium SSD v2; confirm after three full runs.
 3. **Who is told about a failed night.** The run page and GitHub notice to the workflow owner, or also a message to a team channel.
 4. **A commit that failed.** The skip rule checks the last successful night run, so a commit with a failed test runs again each night until `next` changes. The alternative is to run each commit once.
 

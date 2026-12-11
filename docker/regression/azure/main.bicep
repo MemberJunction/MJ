@@ -52,7 +52,7 @@ param initialRef string = 'next'
 
 @description('Data disk size in GiB. A disk can become larger but not smaller. A Premium SSD v2 disk changes size only while the VM is deallocated.')
 @minValue(64)
-param dataDiskSizeGB int = 128
+param dataDiskSizeGB int = 256
 
 @description('Monthly budget of the resource group, in the billing currency.')
 @minValue(1)

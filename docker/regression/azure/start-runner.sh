@@ -54,6 +54,10 @@ check_ready() {
     cloud-init status --wait > /dev/null 2>&1 || true
     [ -f "$DONE" ] || fail "VM setup did not finish (missing $DONE)"
     mountpoint -q "$DATA" || fail "$DATA is not mounted"
+    # Grow ext4 automatically after a data disk resize in Bicep (no-op when already full size).
+    local dev
+    dev="$(findmnt -n -o SOURCE "$DATA" || true)"
+    [ -n "$dev" ] && resize2fs "$dev" >> "$LOG" 2>&1 || true
     local active
     active="$(systemctl list-units --type=service --state=active,activating --no-legend --plain \
         'mj-actions-runner-*' 'mj-regression-*' | awk '{ print $1 }')"
