@@ -9,6 +9,7 @@ import { SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
 import { ApplicationManager, NavItem } from '@memberjunction/ng-base-application';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { NavigationService, SharedService } from '@memberjunction/ng-shared';
+import { TourSessionGuideMode, TourSignals } from '@memberjunction/tours-runtime';
 
 /** Configuration for record-type resource navigation. */
 export interface RecordResourceConfig {
@@ -37,6 +38,14 @@ export interface UserRoutineResourceConfig {
   routineId: string;
   runId?: string;
   conversationId?: string;
+}
+
+/** Configuration written by tour notifications ("What's new" / "Start Tour For User") to launch a tour. */
+export interface TourResourceConfig {
+  type: 'tour';
+  tourKey: string;
+  guideMode?: TourSessionGuideMode;
+  startAtStepKey?: string;
 }
 
 /** Result of parsing a notification URL. */
@@ -109,6 +118,20 @@ export function ParseUserRoutineNotificationConfig(
   }
   const config = SafeJSONParse<UserRoutineResourceConfig>(notification.ResourceConfiguration);
   if (!config || config.type?.trim().toLowerCase() !== 'userroutine' || !config.routineId) {
+    return null;
+  }
+  return config;
+}
+
+/** Parses a guided tour launch notification ResourceConfiguration, or returns null when it is not one. */
+export function ParseTourNotificationConfig(
+  notification: MJUserNotificationEntity
+): TourResourceConfig | null {
+  if (!notification.ResourceConfiguration || notification.ResourceConfiguration.trim().length === 0) {
+    return null;
+  }
+  const config = SafeJSONParse<TourResourceConfig>(notification.ResourceConfiguration);
+  if (!config || config.type?.trim().toLowerCase() !== 'tour' || !config.tourKey) {
     return null;
   }
   return config;
@@ -187,6 +210,9 @@ export function IsNotificationClickable(
       return true;
     }
     if (ParseUserRoutineNotificationConfig(notification)) {
+      return true;
+    }
+    if (ParseTourNotificationConfig(notification)) {
       return true;
     }
   }
@@ -268,6 +294,7 @@ export function NavigateToNotificationTarget(
   if (navigateToConversation(notification, deps)) return true;
   if (navigateToMeetRoom(notification, deps)) return true;
   if (navigateToUserRoutine(notification, deps)) return true;
+  if (navigateToTour(notification)) return true;
   if (navigateToHandoffConsole(notification, deps)) return true;
   if (navigateToMeeting(notification, deps)) return true;
   return navigateToResource(notification, deps);
@@ -533,4 +560,18 @@ async function loadRoutineConversationId(
     return null;
   }
   return routine.ConversationID ?? null;
+}
+
+function navigateToTour(notification: MJUserNotificationEntity): boolean {
+  const config = ParseTourNotificationConfig(notification);
+  if (!config) {
+    return false;
+  }
+  TourSignals.Instance.Emit('core.tour.launchRequest', {
+    tourKey: config.tourKey,
+    mode: config.guideMode,
+    startAtStepKey: config.startAtStepKey,
+    launchSource: 'Notification',
+  });
+  return true;
 }

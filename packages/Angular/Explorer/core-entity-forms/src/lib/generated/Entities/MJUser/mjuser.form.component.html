@@ -3720,6 +3720,31 @@
         }
     </mj-collapsible-panel>
 
+    <!-- Tour Overrides Section -->
+    <mj-collapsible-panel
+        SectionKey="mJTourOverrides"
+        SectionName="Tour Overrides"
+        Icon="fa-solid fa-sliders"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJTourOverrides')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Tour Overrides','UserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Tour Overrides','UserID')"
+                [AllowLoad]="IsSectionExpanded('mJTourOverrides')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJTourOverrides', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
     <!-- AI Agent Notes (Canon Approved By User) Section -->
     <mj-collapsible-panel
         SectionKey="mJAIAgentNotesCanonApprovedByUserID"
@@ -3770,6 +3795,31 @@
         }
     </mj-collapsible-panel>
 
+    <!-- Tour Versions Section -->
+    <mj-collapsible-panel
+        SectionKey="mJTourVersions"
+        SectionName="Tour Versions"
+        Icon="fa-solid fa-history"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJTourVersions')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Tour Versions','PublishedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Tour Versions','PublishedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJTourVersions')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJTourVersions', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
     <!-- Graph Concepts Section -->
     <mj-collapsible-panel
         SectionKey="mJGraphConcepts"
@@ -3789,6 +3839,31 @@
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
                 (AfterDataLoad)="SetSectionRowCount('mJGraphConcepts', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Tour Runs Section -->
+    <mj-collapsible-panel
+        SectionKey="mJTourRuns"
+        SectionName="Tour Runs"
+        Icon="fa-solid fa-route"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJTourRuns')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Tour Runs','UserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Tour Runs','UserID')"
+                [AllowLoad]="IsSectionExpanded('mJTourRuns')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJTourRuns', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>
