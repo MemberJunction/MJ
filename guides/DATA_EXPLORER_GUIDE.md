@@ -4,7 +4,7 @@
 
 > **Deep-dive companion:** For the underlying viewing substrate — `@memberjunction/viewing-core` (L0 runtime), Just Ask AI view modification (`PreviewSmartFilter`), all 10 pluggable ViewTypes (`Grid`, `Cards`, `Kanban`, `Chart`, `Pivot`, `Timeline`, `Map`, `Calendar`, `Cluster`, `TagCloud`), multi-tab color-matched drill-down, the form-section Record Inspector Drawer, View Studio sharing & notifications, and cross-stack `ComponentSpec` widgets for Skip — see **[`USER_VIEWS_AND_DATA_EXPLORER_GUIDE.md`](USER_VIEWS_AND_DATA_EXPLORER_GUIDE.md)**.
 >
-> **Related guides:** [`MJ_QUERY_LANGUAGE.md`](MJ_QUERY_LANGUAGE.md) (`{{query:"..."}}` SQL composition), [`ALTERNATE_BASE_VIEWS_GUIDE.md`](ALTERNATE_BASE_VIEWS_GUIDE.md), [`FIELD_LEVEL_SECURITY_GUIDE.md`](FIELD_LEVEL_SECURITY_GUIDE.md), [`UNIFIED_PERMISSIONS_GUIDE.md`](UNIFIED_PERMISSIONS_GUIDE.md), [`NAVIGATION_AND_ROUTING_GUIDE.md`](NAVIGATION_AND_ROUTING_GUIDE.md), and [`UI_LAYERING_GUIDE.md`](UI_LAYERING_GUIDE.md).
+> **Related guides:** [`HOME_APP_AND_DASHBOARDS_GUIDE.md`](HOME_APP_AND_DASHBOARDS_GUIDE.md) (Home App, Card Grid canvas, Golden Layout workbenches, and cross-app pluggable widgets), [`MJ_QUERY_LANGUAGE.md`](MJ_QUERY_LANGUAGE.md) (`{{query:"..."}}` SQL composition), [`ALTERNATE_BASE_VIEWS_GUIDE.md`](ALTERNATE_BASE_VIEWS_GUIDE.md), [`FIELD_LEVEL_SECURITY_GUIDE.md`](FIELD_LEVEL_SECURITY_GUIDE.md), [`UNIFIED_PERMISSIONS_GUIDE.md`](UNIFIED_PERMISSIONS_GUIDE.md), [`NAVIGATION_AND_ROUTING_GUIDE.md`](NAVIGATION_AND_ROUTING_GUIDE.md), and [`UI_LAYERING_GUIDE.md`](UI_LAYERING_GUIDE.md).
 
 ---
 
@@ -17,7 +17,7 @@ Data Explorer ([`metadata/applications/.data-explorer-application.json`](../meta
 | **Data** *(default)* | `DataExplorerResource` (`DataExplorerDashboardComponent`) | `/app/data-explorer` or `/app/data-explorer/Data` | Persistent Entity & Schema Explorer rail + Command Studio Home overview + live `<mj-view-workspace>` |
 | **Views** | `UserViewsLibraryResource` (`UserViewsLibraryResourceComponent`) | `/app/data-explorer/Views` | Cross-entity Saved Views Library with scope tabs, filterable dropdowns, gallery/table toggle, and preview drawer |
 | **Queries** | `QueryBrowserResource` (`QueryBrowserResourceComponent`) | `/app/data-explorer/Queries` | Hierarchical SQL Query Browser with live execution, parameter inputs, metadata dry-run refresh, and `<mj-query-sql-viewer>` composition drill-ins |
-| **Lists** | `ListsBrowseResource` (`ListsBrowseResourceComponent`) | `/app/data-explorer/Lists` | Multi-entity Lists hub supporting static curation, view-synced/rehydrated lists, sharing, categories, and set operations |
+| **Lists** | `ListsHubResource` (hosting `ListsBrowseResource`, `ListsSharedWithMeResource`, `ListsRefreshesResource`, `ListsOperationsResource`, `ListsCategoriesResource`) | `/app/data-explorer/Lists` *(optional `?section=`)* | Unified Lists Hub with resizable/collapsible Command Studio left rail consolidating all 5 Lists workflows (standalone `Lists` app deprecated) |
 
 ```mermaid
 flowchart TB
@@ -26,7 +26,7 @@ flowchart TB
         T1["Data Tab\nDataExplorerResource"]
         T2["Views Tab\nUserViewsLibraryResource"]
         T3["Queries Tab\nQueryBrowserResource"]
-        T4["Lists Tab\nListsBrowseResource"]
+        T4["Lists Tab\nListsHubResource"]
     end
 
     subgraph DataSurface["Data Command Studio"]
@@ -35,17 +35,22 @@ flowchart TB
         WS["Live Entity Workspace\n<mj-view-workspace> (@memberjunction/ng-entity-viewer)\nJust Ask · 10 ViewTypes · Multi-Tab Drill-Down · Inspector"]
     end
 
+    subgraph ListsSurface["Unified Lists Hub (ListsHubResource)"]
+        LRAIL["Collapsible Split-Pane Rail\nAll Lists · Shared With Me · View Refreshes\nSet Operations · Categories (?section=)"]
+        LSUB["5 Command Studio Surfaces\nListsBrowse · ListsSharedWithMe · ListsRefreshes\nListsOperations (Venn & Compose) · ListsCategories"]
+    end
+
     subgraph Shared["Shared Viewing, Query & List Substrates"]
         VC["@memberjunction/viewing-core\nViewerQueryPlanner · GridEditSessionCore\nFilterPillAdapter · ViewTypeRegistryCore"]
         QV["@memberjunction/ng-query-viewer\nQueryViewer · QuerySqlViewer ({{query:...}})"]
         LM["@memberjunction/ng-list-management\nListRefreshService · ListSharingService\nListSetOperationsService"]
-        UIP["UserInfoEngine (MJ: User Settings)\nLayout · Rail Mode · Pinned Views · Library Prefs"]
+        UIP["UserInfoEngine (MJ: User Settings)\nLayout · Rail Mode · Pinned Views\nViews Library & ListsHub.Layout.v1 Prefs"]
     end
 
     subgraph Server["MJAPI & Metadata Engines"]
         UV["UserViewEngine & MJUserViewEntityServer\n(AIPromptRunner + SmartFilterPreviewRegistry)"]
         QE["QueryEngine & RunQuery\n(Composition Resolution + Role Gate)"]
-        LE["MJ: Lists · MJ: List Details\nMJ: List Categories · MJ: List Shares"]
+        LE["@memberjunction/lists · MJ: Lists · MJ: List Details\nMJ: List Categories · MJ: List Shares"]
         SEC["RLS + Field-Level Security\nEntity Permissions & GetDeniedReadFields"]
     end
 
@@ -54,10 +59,13 @@ flowchart TB
     T1 --> WS
     T2 --> VC
     T3 --> QV
-    T4 --> LM
+    T4 --> LRAIL
+    LRAIL --> LSUB
+    LSUB --> LM
     WS --> VC
     RAIL --> UIP
     T2 --> UIP
+    LRAIL --> UIP
     VC --> UV
     QV --> QE
     LM --> LE
@@ -171,25 +179,42 @@ The **Queries** tab (`QueryBrowserResourceComponent`) brings MemberJunction's go
 
 ---
 
-## 7. Lists Hub (`Lists` Tab)
+## 7. Unified Lists Hub (`Lists` Tab)
 
-The **Lists** tab (`ListsBrowseResourceComponent`) manages curated and self-updating cohorts of records (`MJ: Lists`, `MJ: List Details`, `MJ: List Categories`, `MJ: List Shares`) across any entity in MemberJunction:
+The **Lists** tab (`ListsHubResource`) consolidates MemberJunction's entire record-cohort experience (`MJ: Lists`, `MJ: List Details`, `MJ: List Categories`, `MJ: List Shares`) into a single Command Studio hub directly inside Data Explorer — retiring the separate standalone `Lists` top-level application:
 
-![Data Explorer Lists hub showcasing populated multi-entity lists across MJ: AI Models, MJ: AI Agents, and MJ: Users with item counts, entity icons, and a view-synced self-updating list pill](images/data-explorer/lists-hub.png)
+![Data Explorer Unified Lists Hub showing the resizable Command Studio left rail with all five sections and live counts alongside populated multi-entity lists and a self-updating view-synced list badge](images/data-explorer/lists-hub.png)
 
-### Key Capabilities
+### Command Studio Left Rail & Persistence
 
-- **Multi-Entity Browsing & Layouts**:
-  - View all lists you own or have shared access to with live search, a consolidated **Filters** popover (`<mj-filter-popover>` for Owner, Entity, Favorites, Refresh Status, and Tags), sort controls, and three view modes (`Table`, `Card`, and Category-grouped `Hierarchy`).
-  - Each list displays its target entity badge/icon, real-time item count (`# N items`), description, sharing indicator, and owner/updated metadata.
-- **Static Curation & Cross-Surface Flow**:
-  - Create lists directly via **`+ New List`** on the Lists tab, or select rows inside any entity grid on the **Data** tab and click **Add to List** to populate an existing or brand-new list in bulk.
-  - Opening any list launches its detail workspace where you can browse member records, add or remove items, manage sharing permissions (`ListSharingService`), or export the cohort.
-- **View-Synced & Query-Backed Rehydration (`ListRefreshService`)**:
-  - Lists linked to a `SourceViewID` (or `SourceQueryID`) display a **`Self-updating`** status badge and source attribution (for example, `View: Production LLM Catalog`) and support deterministic refresh/rehydration (`RefreshMode: 'Sync' | 'Append'`, snapshot tracking via `SourceFilterSnapshot` and `SourceFingerprint`, and optional scheduled refresh via `RefreshRoutineID`).
-  - Self-updating lists that require attention surface automatically in a top warning banner with one-click filtering and review links.
-- **Set Operations (`ListSetOperationsService` & `ListsOperationsResource`)**:
-  - Combine any combination of **Lists** and **User Views** (`OperandKind = 'list' | 'view'`) targeting the same entity using five set operations — **Union** (`union`), **Intersection** (`intersection`), **Difference** (`difference`), **Symmetric Difference** (`symmetric_difference`), and **Complement** (`complement`) — complete with interactive Venn diagram inspection (`venn-diagram`) and saving results as a new list.
+- **Resizable & Collapsible `<mj-split-pane>` Rail**: Mirrors the Data tab's Command Studio rail (`DefaultSize: 248`, `MinSize: 188`, `MaxSize: 380`, `Collapsible: true`), grouping all five Lists surfaces under **Collections** (*All Lists*, *Shared With Me*), **Automation & Analysis** (*View Refreshes*, *Set Operations*), and **Organization** (*Categories*) with live badge counts (including a semantic warning badge on **View Refreshes** when self-updating lists need attention).
+- **Collapsed Compact Strip**: Collapsing the rail swaps in a slim top pill bar with one-click expand and section tabs so power users can maximize canvas width on narrow screens.
+- **Zero-Browser-Storage Persistence & Deep Links**:
+  - Rail width, collapsed state, and last-visited active section persist automatically via `UserInfoEngine.Instance` under `DataExplorer.ListsHub.Layout.v1` (`NormalizeListsHubLayoutPrefs` in [`lists-hub.helper.ts`](../packages/Angular/Explorer/dashboards/src/Lists/lists-hub.helper.ts)).
+  - Explicit `?section=` URL query parameters (`browse`, `shared`, `refreshes`, `operations`, `categories`) round-trip bidirectionally so sharing links and browser back/forward navigation jump straight to the target section.
+
+### All Five Unified Lists Surfaces
+
+Every Lists sub-component was upgraded to Command Studio semantic `--mj-*` design tokens, `mjButton`, searchable `<mj-dropdown [Filterable]="true">` selectors, and `<mj-page-header-interior>` (suppressing duplicate outer page chrome when hosted inside `ListsHubResource` via `[EmbeddedInHub]="true"`):
+
+1. **All Lists (`ListsBrowseResource`, `?section=browse`)**:
+   - Browse all lists you own or have shared access to with live search, a consolidated **Filters** popover (`<mj-filter-popover>` for Owner, Entity, Favorites, Refresh Status, and Tags), sort controls, and three view modes (`Table`, `Card`, and Category-grouped `Hierarchy`).
+   - Create lists directly via **`+ New List`** or select rows inside any entity grid on the **Data** tab and click **Add to List** to populate an existing or brand-new list in bulk. Clicking any list opens its full member-record detail workspace.
+2. **Shared With Me (`ListsSharedWithMeResource`, `?section=shared`)**:
+   - Dedicated view of lists shared directly with you by teammates via `GraphQLListsClient.ListsSharedWithMe()` with role/permission badges (`View`, `Edit`, `Owner`) and one-click list launch.
+3. **View Refreshes (`ListsRefreshesResource`, `?section=refreshes`)**:
+   - Manage dynamic `SourceViewID`- and `SourceQueryID`-backed **Self-updating** lists (`ListRefreshService`) with deterministic refresh/rehydration (`RefreshMode: 'Sync' | 'Append'`), snapshot tracking (`SourceFilterSnapshot`, `SourceFingerprint`), optional scheduled refresh (`RefreshRoutineID`), and top attention banners with one-click review links.
+4. **Set Operations (`ListsOperationsResource`, `?section=operations`)**:
+   - Combine any mix of **Lists** and **User Views** (`OperandKind = 'list' | 'view'`) targeting the same entity across five set operations — **Union** (`union`), **Intersection** (`intersection`), **Difference** (`difference`), **Symmetric Difference** (`symmetric_difference`), and **Complement** (`complement`) — with an interactive semantic-token Venn diagram (`<mj-venn-diagram>`), clickable region previews, and the full-width **Compose into a Target List** panel:
+
+![Data Explorer Unified Lists Hub on the Set Operations section showing the Command Studio left rail, selected operands, interactive Venn diagram, Quick Operations, Results panel, and Compose into a Target List workflow](images/data-explorer/lists-operations.png)
+
+5. **Categories (`ListsCategoriesResource`, `?section=categories`)**:
+   - Organize lists into hierarchical `MJ: List Categories` folders with Command Studio headers, inline counts, and category CRUD.
+
+### Retirement of the Standalone `Lists` Application
+
+To eliminate redundant top-level app sprawl, [`metadata/applications/.lists-application.json`](../metadata/applications/.lists-application.json) is cleanly retired with `Status: "Deprecated"`, `DefaultForNewUser: false`, and `DefaultNavItems: null`. Keeping the application record in `Deprecated` state preserves all existing `MJ: Lists`, `MJ: List Details`, `MJ: List Categories`, `MJ: List Shares`, foreign keys, and user settings seamlessly while routing all day-to-day Lists workflows through Data Explorer's **Lists** tab.
 
 ---
 
@@ -208,7 +233,7 @@ Data Explorer synchronizes active workspace state into the browser URL so reload
 | `/app/data-explorer?entity=...&record=<RecordKey>` | Opens the entity workspace and hydrates the Record Inspector Drawer on that exact record |
 | `/app/data-explorer/Views` *(optional `?scope=`, `?entity=`, `?viewId=`)* | Opens the cross-entity Saved Views Library (optionally pre-filtered or with Preview Drawer open) |
 | `/app/data-explorer/Queries` | Opens the Queries Command Studio |
-| `/app/data-explorer/Lists` | Opens the Lists Hub |
+| `/app/data-explorer/Lists` *(optional `?section=browse\|shared\|refreshes\|operations\|categories`)* | Opens the Unified Lists Hub (optionally jumping directly to a specific left-rail section) |
 | `/resource/view/:viewId` | Opens a standalone `UserViewResource` tab hosting the same `<mj-view-workspace>` |
 
 URL parsing and serialization are centralized in `BuildDeepLinkFromQueryParams` and `BuildQueryParamsFromExplorerState` ([`data-explorer-navigation.helper.ts`](../packages/Angular/Explorer/dashboards/src/DataExplorer/data-explorer-navigation.helper.ts)).
@@ -220,7 +245,7 @@ Every Command Studio tab publishes structured, token-bounded live context via `N
 - **Data Tab (`BuildDashboardAgentContextFromLiveState` / `BuildDataExplorerAgentTools`)**: Publishes active entity, selected view, available view modes, filter state, selection, and pagination; exposes tools for entity/view navigation, sorting, filtering, pagination (`NextPage`, `PreviousPage`, `GoToPage`, `SetPageSize`), opening records, exporting, and live spreadsheet extraction.
 - **Views Tab (`UserViewsLibraryResourceComponent`)**: Publishes filtered view counts, active scope/filters, and bounded visible view names (`VIEWS_LIBRARY_AGENT_NAME_CAP = 25`); exposes read-only tools (`SearchSavedViews`, `FilterSavedViewsByScope`, `SelectSavedView`, `OpenSavedViewInExplorer`, `RefreshSavedViews`).
 - **Queries Tab (`QueryBrowserResourceComponent`)**: Publishes selected query metadata and row count (never raw SQL or result rows in the always-on snapshot) and exposes bounded query execution and paging tools.
-- **Lists Tab (`buildListBrowseAgentContext`)**: Publishes visible lists, entity breakdown, and active filter state for conversational discovery.
+- **Lists Tab (`ListsHubResource` + `BuildListsHubAgentContext` / `buildListBrowseAgentContext`)**: Publishes active hub section, rail layout state, and live section counts, exposing read-only navigational tools (`SwitchListsSection`, `ToggleListsRail`, `RefreshListsHubCounts`) while keeping destructive mutations human-driven in the UI.
 
 ### Security Model (RLS + FLS + Resource Permissions)
 
@@ -236,7 +261,7 @@ Data Explorer Command Studio is covered across unit, live server integration, an
 
 | Tier | Coverage | Location |
 |---|---|---|
-| **Angular Unit / DOM Tests** | Command Studio Home, Persistent Rail (`By App` / `Favs` / `A–Z`), `UserViewsLibraryResource` & helpers, `QueryBrowserResource` chrome, Lists refresh/set-ops | `packages/Angular/Explorer/dashboards/src/DataExplorer/**/*.test.ts`, `QueryBrowser/*.test.ts`, `Lists/**/*.test.ts` |
+| **Angular Unit / DOM Tests** | Command Studio Home, Persistent Rail (`By App` / `Favs` / `A–Z`), `UserViewsLibraryResource` & helpers, `QueryBrowserResource` chrome, Unified `ListsHubResource` & helpers (`lists-hub.helper.test.ts`, `lists-hub-resource.component.dom.test.ts`), Lists refresh/set-ops | `packages/Angular/Explorer/dashboards/src/DataExplorer/**/*.test.ts`, `QueryBrowser/*.test.ts`, `Lists/**/*.test.ts` |
 | **Server Integration Suites** | `IT237` (User Views, Data Explorer & Viewing Core platform seams — `UVP1`–`UVP6`) and `IT238` (Data Explorer Command Studio Views Library, Lists, Queries & Preferences seams) | `metadata-optional/integration-test/tests/integration/` |
 | **Browser Regression Suite** | `T162` (Filter Pills & Record Inspector), `T163` (Pluggable ViewTypes & Library), `T164` (Sharing Notifications, Just Ask & Drill-Down), `T165` (Command Studio Home & Persistent Rail), `T166` (Views Library), `T167` (Queries Command Studio & SQL Composition), `T168` (Lists CRUD, Operations & View Rehydration), `T169` (End-to-End Cross-Surface Flow) | `metadata-optional/regression-test/tests/regression/.T162-*.json` – `.T169-*.json` |
 

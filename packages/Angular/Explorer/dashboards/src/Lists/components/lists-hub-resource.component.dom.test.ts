@@ -177,11 +177,11 @@ describe('ListsHubResource (DOM)', () => {
       inputs: {
         ParentTabId: 'lists-hub-tab',
       },
-      detectChanges: false,
+      setup: (instance) => {
+        instance.Data = initialData;
+      },
     });
 
-    fixture.componentInstance.Data = initialData;
-    fixture.detectChanges();
     await settle();
     fixture.detectChanges();
 

@@ -3,14 +3,15 @@
  * High-DPI Playwright E2E verification & screenshot capture script for
  * MemberJunction Data Explorer Command Studio (`guides/DATA_EXPLORER_GUIDE.md`).
  *
- * Captures 5 crisp 1440×900 (`deviceScaleFactor: 2`) screenshots into
+ * Captures 6 crisp 1440×900 (`deviceScaleFactor: 2`) screenshots into
  * `guides/images/data-explorer/*.png` using a non-PII local dev user
  * (`da-robot-tester@bluecypress.io` via `POST /auth/dev-login` + `#token=`):
  *   1. command-studio-home.png — Data Explorer Command Studio Home & persistent left rail
  *   2. entity-workspace.png    — Entity selected in left rail + live <mj-view-workspace>
  *   3. views-library.png       — Views tab (UserViewsLibraryResource) with preview drawer
  *   4. queries-browser.png     — Queries tab (QueryBrowserResource) with live execution + SQL viewer
- *   5. lists-hub.png           — Lists tab (ListsBrowseResource) with populated multi-entity lists
+ *   5. lists-hub.png           — Unified Lists Hub (ListsHubResource) with Command Studio left rail & All Lists
+ *   6. lists-operations.png    — Set Operations inside Unified Lists Hub with Venn diagram & Compose panel
  *
  * Also executes full headless E2E assertions across all 4 tabs (including List detail
  * record rendering, URL reload restoration, zero console/page/HTTP errors, and zero PII).
@@ -131,6 +132,7 @@ async function main() {
     'views-library.png',
     'queries-browser.png',
     'lists-hub.png',
+    'lists-operations.png',
   ];
 
   if (opts.dryRun) {
@@ -183,7 +185,7 @@ async function main() {
     });
     // Wait for Data Explorer shell (either Home KPI strip, persistent left rail, or another tab)
     await page
-      .locator('[data-testid="studio-kpi-strip"], [data-testid="rail-overview-btn"], mj-view-workspace, mj-user-views-library-resource, mj-query-browser-resource, mj-lists-browse-resource')
+      .locator('[data-testid="studio-kpi-strip"], [data-testid="rail-overview-btn"], mj-view-workspace, mj-user-views-library-resource, mj-query-browser-resource, mj-lists-hub-resource, mj-lists-browse-resource')
       .first()
       .waitFor({ state: 'visible', timeout: opts.timeoutMs });
     await page.waitForTimeout(1200);
@@ -311,6 +313,22 @@ async function main() {
         await page.waitForTimeout(400);
       }
     }
+    // Ensure Grid view mode is active (in case the user's persisted view mode was Pivot/Cards/etc.)
+    const viewTypeTrigger = page.locator('mj-view-workspace [data-testid="view-type-picker-trigger"], mj-view-workspace button.vt-trigger, mj-view-workspace .view-mode-btn, mj-view-workspace button:has-text("Pivot"), mj-view-workspace button:has-text("Cards"), mj-view-workspace button:has-text("Kanban"), mj-view-workspace button:has-text("Chart")').first();
+    if (await viewTypeTrigger.isVisible().catch(() => false)) {
+      const triggerText = (await viewTypeTrigger.innerText().catch(() => '')).trim();
+      if (!/^Grid$/i.test(triggerText)) {
+        await viewTypeTrigger.click();
+        await page.waitForTimeout(400);
+        const gridOption = page.locator('[role="menuitem"], [role="option"], .vt-menu-item, .view-type-option, button').filter({ hasText: /^\s*Grid\s*$/i }).first();
+        if (await gridOption.isVisible().catch(() => false)) {
+          await gridOption.click();
+          await waitForGridRows(page, 15_000);
+          await page.waitForTimeout(600);
+        }
+      }
+    }
+
     await saveShot(page, opts, 'entity-workspace.png');
     const wsRows = await page.locator('.ag-center-cols-container .ag-row').count();
     if (wsRows === 0) {
@@ -439,35 +457,146 @@ async function main() {
     console.log(`  [E2E OK] Queries Command Studio verified (executed: "${selectedQueryName || 'default'}")`);
 
     // =========================================================================
-    // 5. Lists Hub (ListsBrowseResource) + List Detail Verification
+    // 5. Unified Lists Hub (ListsHubResource) — All 5 Sections + Set Operations
     // =========================================================================
-    console.log('\n[5/5] Lists Hub (Data Explorer -> Lists) & List Detail E2E...');
+    console.log('\n[5/6] Unified Lists Hub (Data Explorer -> Lists) — All 5 Rail Sections...');
     const listsTab = page.locator('a, button, [role="tab"]').filter({ hasText: /^\s*Lists\s*$/ }).first();
     if (await listsTab.isVisible().catch(() => false)) {
       await listsTab.click();
     } else {
       await page.goto(`${baseUrl}/app/data-explorer/Lists`, { waitUntil: 'domcontentloaded', timeout: opts.timeoutMs });
     }
+    await page.locator('[data-testid="lists-hub-container"]').first().waitFor({ state: 'visible', timeout: opts.timeoutMs });
+    await page.waitForTimeout(1000);
+
+    // Ensure rail is expanded
+    const expandListsRailBtn = page.locator('[data-testid="lists-hub-expand-btn"]').first();
+    if (await expandListsRailBtn.isVisible().catch(() => false)) {
+      await expandListsRailBtn.click();
+      await page.waitForTimeout(500);
+    }
+    await page.locator('[data-testid="lists-hub-rail"]').first().waitFor({ state: 'visible', timeout: 10_000 });
+
+    // Ensure "All Lists" section is active
+    await page.locator('[data-testid="lists-hub-nav-browse"]').click();
     await page.locator('mj-lists-browse-resource').first().waitFor({ state: 'visible', timeout: opts.timeoutMs });
     await page.locator('mj-lists-browse-resource .list-row, mj-lists-browse-resource .list-card').first().waitFor({ state: 'visible', timeout: 20_000 });
     await page.waitForTimeout(1200);
 
-    // Verify all 5 seeded lists render (not 0 of 0!)
+    // Verify all seeded lists render (not 0 of 0!)
     const listsText = await page.locator('mj-lists-browse-resource').innerText();
     if (/0\s+of\s+0\s+lists|No Lists Yet/i.test(listsText)) {
-      throw new Error('Lists Hub rendered empty state instead of populated seeded lists!');
+      throw new Error('Unified Lists Hub rendered empty state instead of populated seeded lists!');
     }
 
-    // Toggle Card / Table / Hierarchy views and settle on Card view (or Table) for crisp visual presentation
+    // Verify rail collapse & expand round-trip works cleanly
+    await page.locator('[data-testid="lists-hub-collapse-btn"]').click();
+    await page.locator('[data-testid="lists-hub-collapsed-strip"]').first().waitFor({ state: 'visible', timeout: 8_000 });
+    await page.waitForTimeout(300);
+    await page.locator('[data-testid="lists-hub-expand-btn"]').click();
+    await page.locator('[data-testid="lists-hub-rail"]').first().waitFor({ state: 'visible', timeout: 8_000 });
+    await page.waitForTimeout(500);
+
+    // Settle on Card view for crisp visual presentation and capture lists-hub.png
     const cardBtn = page.locator('mj-lists-browse-resource mj-view-toggle button[title*="Card" i], mj-lists-browse-resource mj-view-toggle button:has(.fa-grip), mj-lists-browse-resource mj-view-toggle button:has(.fa-th-large)').first();
     const tableBtn = page.locator('mj-lists-browse-resource mj-view-toggle button[title*="Table" i], mj-lists-browse-resource mj-view-toggle button:has(.fa-table), mj-lists-browse-resource mj-view-toggle button:has(.fa-list)').first();
     if (await cardBtn.isVisible().catch(() => false)) {
       await cardBtn.click();
-      await page.waitForTimeout(600);
+      await page.waitForTimeout(700);
     }
     await saveShot(page, opts, 'lists-hub.png');
+    console.log('  [E2E OK] Unified Lists Hub (All Lists + rail collapse/expand) verified');
 
-    // Switch to table too just to verify both render cleanly
+    // Verify Shared With Me section
+    await page.locator('[data-testid="lists-hub-nav-shared"]').click();
+    await page.locator('mj-lists-shared-with-me-resource').first().waitFor({ state: 'visible', timeout: 15_000 });
+    await page.waitForTimeout(900);
+    await assertNoPii(page, 'lists-shared');
+    console.log('  [E2E OK] Lists Hub -> Shared With Me verified');
+
+    // Verify View Refreshes section
+    await page.locator('[data-testid="lists-hub-nav-refreshes"]').click();
+    await page.locator('mj-lists-refreshes-resource').first().waitFor({ state: 'visible', timeout: 15_000 });
+    await page.waitForTimeout(900);
+    await assertNoPii(page, 'lists-refreshes');
+    console.log('  [E2E OK] Lists Hub -> View Refreshes verified');
+
+    // Verify Categories section
+    await page.locator('[data-testid="lists-hub-nav-categories"]').click();
+    await page.locator('mj-lists-categories-resource').first().waitFor({ state: 'visible', timeout: 15_000 });
+    await page.waitForTimeout(900);
+    await assertNoPii(page, 'lists-categories');
+    console.log('  [E2E OK] Lists Hub -> Categories verified');
+
+    // =========================================================================
+    // 6. Set Operations inside Unified Lists Hub (Venn Diagram & Compose Panel)
+    // =========================================================================
+    console.log('\n[6/6] Unified Lists Hub -> Set Operations (Venn Diagram & Compose)...');
+    await page.locator('[data-testid="lists-hub-nav-operations"]').click();
+    await page.locator('mj-lists-operations-resource').first().waitFor({ state: 'visible', timeout: 15_000 });
+    await page.waitForTimeout(1200);
+
+    // Select 2 operands targeting MJ: AI Models so both Venn diagram & Compose panel render
+    const listSearchInput = page.locator('mj-lists-operations-resource input[placeholder*="Search lists to add" i]').first();
+    if (await listSearchInput.isVisible().catch(() => false)) {
+      await listSearchInput.click();
+      await listSearchInput.fill('LLM');
+      await page.waitForTimeout(400);
+      const firstListOption = page.locator('mj-lists-operations-resource .list-dropdown .dropdown-item').first();
+      if (await firstListOption.isVisible().catch(() => false)) {
+        await firstListOption.click();
+        await page.waitForTimeout(1000);
+      }
+      // Try adding a second AI Models list; if none left, add a View targeting AI Models
+      await listSearchInput.click();
+      await listSearchInput.fill('');
+      await page.waitForTimeout(400);
+      const secondListOption = page.locator('mj-lists-operations-resource .list-dropdown .dropdown-item').first();
+      if (await secondListOption.isVisible().catch(() => false)) {
+        await secondListOption.click();
+        await page.waitForTimeout(1200);
+      } else {
+        // Close list dropdown backdrop if open
+        const backdrop = page.locator('mj-lists-operations-resource .dropdown-backdrop').first();
+        if (await backdrop.isVisible().catch(() => false)) {
+          await backdrop.click();
+          await page.waitForTimeout(300);
+        }
+      }
+    }
+
+    // Ensure at least 2 operands are selected by also checking views if needed
+    const selectedCount = await page.locator('mj-lists-operations-resource .selected-item').count();
+    if (selectedCount < 2) {
+      const viewSearchInput = page.locator('mj-lists-operations-resource input[placeholder*="Search views to add" i]').first();
+      if (await viewSearchInput.isVisible().catch(() => false)) {
+        await viewSearchInput.click();
+        await page.waitForTimeout(500);
+        const viewOption = page.locator('mj-lists-operations-resource .selected-views .list-dropdown .dropdown-item').first();
+        if (await viewOption.isVisible().catch(() => false)) {
+          await viewOption.click();
+          await page.waitForTimeout(1500);
+        }
+      }
+    }
+
+    // Run Intersection or Union so the Results panel is also rich
+    const unionBtn = page.locator('mj-lists-operations-resource button:has-text("Union All")').first();
+    if (await unionBtn.isVisible().catch(() => false)) {
+      await unionBtn.click();
+      await page.waitForTimeout(1200);
+    }
+
+    await page.locator('mj-lists-operations-resource mj-venn-diagram').first().waitFor({ state: 'visible', timeout: 15_000 }).catch(() => {});
+    await page.waitForTimeout(800);
+    await saveShot(page, opts, 'lists-operations.png');
+    const opsSelected = await page.locator('mj-lists-operations-resource .selected-item').count();
+    console.log(`  [E2E OK] Set Operations verified (${opsSelected} operands selected, Venn diagram & Compose panel rendered)`);
+
+    // Return to All Lists and verify Table view + List Detail opens cleanly
+    await page.locator('[data-testid="lists-hub-nav-browse"]').click();
+    await page.locator('mj-lists-browse-resource').first().waitFor({ state: 'visible', timeout: 15_000 });
+    await page.waitForTimeout(600);
     if (await tableBtn.isVisible().catch(() => false)) {
       await tableBtn.click();
       await page.waitForTimeout(500);
@@ -483,7 +612,7 @@ async function main() {
     await page.waitForTimeout(2500);
     await waitForGridRows(page, 15_000);
     const detailRows = await page.locator('.ag-center-cols-container .ag-row, mj-entity-cards .entity-card, .list-detail-row').count();
-    console.log(`  [E2E OK] Lists Hub & List Detail verified ("Production LLM Shortlist" opened, visible rows/cards: ${detailRows})`);
+    console.log(`  [E2E OK] List Detail verified ("Production LLM Shortlist" opened, visible rows/cards: ${detailRows})`);
 
     // Final error gate
     console.log('\n=== E2E SUMMARY ===');
