@@ -37,7 +37,7 @@ import {
     SimpleVectorServiceProvider,
 } from '@memberjunction/ai-vectors-memory';
 
-// @memberjunction/core-entities (611 classes)
+// @memberjunction/core-entities (615 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -572,6 +572,10 @@ import {
     MJTaskDependencyEntity,
     MJTaskEntity,
     MJTaskTypeEntity,
+    MJTelemetryAuditLogEntity,
+    MJTelemetryConfigEntity,
+    MJTelemetryOutboundQueueEntity,
+    MJTelemetryWatermarkEntity,
     MJTemplateCategoryEntity,
     MJTemplateContentEntity,
     MJTemplateContentTypeEntity,
@@ -1622,6 +1626,10 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJTaskDependencyEntity,
     MJTaskEntity,
     MJTaskTypeEntity,
+    MJTelemetryAuditLogEntity,
+    MJTelemetryConfigEntity,
+    MJTelemetryOutboundQueueEntity,
+    MJTelemetryWatermarkEntity,
     MJTemplateCategoryEntity,
     MJTemplateContentEntity,
     MJTemplateContentTypeEntity,
@@ -1671,14 +1679,14 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJVersionInstallationEntity,
     MJVersionLabelEntity,
     MJVersionLabelItemEntity,
-    MJVersionLabelRestoreEntity,
-    MJVideoArchetypeEntity,
-    MJViewTypeEntity,
-    MJWebSearchProviderEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJVersionLabelRestoreEntity,
+    MJVideoArchetypeEntity,
+    MJViewTypeEntity,
+    MJWebSearchProviderEntity,
     MJWorkActivityEntity,
     MJWorkQueueDeduplicationEntity,
     MJWorkQueueDeliveryEntity,
@@ -1875,14 +1883,14 @@ const CLASS_REGISTRATIONS_3: any[] = [
     UserOverviewPanel,
     UserViewCategoryHierarchyPanel,
     TagEngineBase,
-    AIAgentActivityWidgetComponent,
-    AIAnalyticsResourceComponent,
-    AIOverviewHubComponent,
-    APIKeysResourceComponent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    AIAgentActivityWidgetComponent,
+    AIAnalyticsResourceComponent,
+    AIOverviewHubComponent,
+    APIKeysResourceComponent,
     ActionExecutionMonitoringComponent,
     ActionExplorerComponent,
     ActionsOverviewComponent,
@@ -2045,7 +2053,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 947;
+export const CLASS_REGISTRATIONS_COUNT = 951;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

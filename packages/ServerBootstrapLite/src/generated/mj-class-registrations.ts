@@ -227,7 +227,7 @@ import {
     SQLServerVectorDatabase,
 } from '@memberjunction/ai-vectors-sqlserver';
 
-// @memberjunction/core-entities (611 classes)
+// @memberjunction/core-entities (615 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -762,6 +762,10 @@ import {
     MJTaskDependencyEntity,
     MJTaskEntity,
     MJTaskTypeEntity,
+    MJTelemetryAuditLogEntity,
+    MJTelemetryConfigEntity,
+    MJTelemetryOutboundQueueEntity,
+    MJTelemetryWatermarkEntity,
     MJTemplateCategoryEntity,
     MJTemplateContentEntity,
     MJTemplateContentTypeEntity,
@@ -2512,6 +2516,10 @@ const CLASS_REGISTRATIONS_2: any[] = [
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
     MJTaskTypeEntity,
+    MJTelemetryAuditLogEntity,
+    MJTelemetryConfigEntity,
+    MJTelemetryOutboundQueueEntity,
+    MJTelemetryWatermarkEntity,
     MJTemplateCategoryEntity,
     MJTemplateContentEntity,
     MJTemplateContentTypeEntity,
@@ -2707,14 +2715,14 @@ const CLASS_REGISTRATIONS_3: any[] = [
     HootSuiteDeleteScheduledPostAction,
     HootSuiteGetAnalyticsAction,
     HootSuiteGetScheduledPostsAction,
-    HootSuiteGetSocialProfilesAction,
-    HootSuiteSearchPostsAction,
-    HootSuiteUpdateScheduledPostAction,
-    InstagramCreatePostAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    HootSuiteGetSocialProfilesAction,
+    HootSuiteSearchPostsAction,
+    HootSuiteUpdateScheduledPostAction,
+    InstagramCreatePostAction,
     InstagramCreateStoryAction,
     InstagramGetAccountInsightsAction,
     InstagramGetBusinessPostsAction,
@@ -2911,14 +2919,14 @@ const CLASS_REGISTRATIONS_4: any[] = [
     NotetakerGenerateEnhancedNotesOperation,
     NotetakerIngestShardOperation,
     NotetakerPublishNoteToArtifactOperation,
-    NotetakerStartSessionOperation,
-    PDFToolLibrary,
-    PlanStepHandler,
-    QueryBuilderAgent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    NotetakerStartSessionOperation,
+    PDFToolLibrary,
+    PlanStepHandler,
+    QueryBuilderAgent,
     RealtimeAgentType,
     RetryStepHandler,
     SearchResultSetToolLibrary,
@@ -3115,14 +3123,14 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJRubricEvaluationScoreEntityServer,
     MJRubricScaleEntityServer,
     MJRubricScaleLevelEntityServer,
-    MJRubricVersionEntityServer,
-    MJScheduledJobEntityServer,
-    MJScopedNotificationConfigEntityServer,
-    MJSearchScopeEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    MJRubricVersionEntityServer,
+    MJScheduledJobEntityServer,
+    MJScopedNotificationConfigEntityServer,
+    MJSearchScopeEntityServer,
     MJSearchScopeGraphEntityServer,
     MJTagEntityServer,
     MJTagScopeEntityServer,
@@ -3319,14 +3327,14 @@ const CLASS_REGISTRATIONS_6: any[] = [
     ReembedLocalVectorsAction,
     RefreshAndSnapshotArtifactAction,
     RefreshListFromSourceAction,
-    RejectFieldSuggestionAction,
-    RejectSuggestionGroupAction,
-    RemoveRecordsFromListAction,
-    RenderArchitectureDiagramAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    RejectFieldSuggestionAction,
+    RejectSuggestionGroupAction,
+    RemoveRecordsFromListAction,
+    RenderArchitectureDiagramAction,
     ReplyInAgentChannelAction,
     ReplyToInboundMessageAction,
     ResolveAudienceAction,
@@ -3472,7 +3480,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1527;
+export const CLASS_REGISTRATIONS_COUNT = 1531;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

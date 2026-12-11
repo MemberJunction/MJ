@@ -1,0 +1,12 @@
+[
+  {
+    "fields": {
+      "Name": "Telemetry: Manage Consent",
+      "ParentID": null,
+      "IsActive": true,
+      "UseAuditLog": true,
+      "Description": "Grants permission to select the telemetry consent tier of this install and to preview what sharing sends."
+    },
+    "primaryKey": { "ID": "1509CD37-792A-4972-9B45-3F758DE2410D" }
+  }
+]

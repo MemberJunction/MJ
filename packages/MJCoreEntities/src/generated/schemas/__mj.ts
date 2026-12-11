@@ -47464,6 +47464,275 @@ export const MJTaskSchema = z.object({
 export type MJTaskEntityType = z.infer<typeof MJTaskSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Telemetry Audit Logs
+ */
+export const MJTelemetryAuditLogSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    OutboundQueueID: z.string().nullable().describe(`
+        * * Field Name: OutboundQueueID
+        * * Display Name: Outbound Queue ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Telemetry Outbound Queues (vwTelemetryOutboundQueues.ID)
+        * * Description: Queued package this attempt delivered.`),
+    SinkKey: z.string().describe(`
+        * * Field Name: SinkKey
+        * * Display Name: Sink Key
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Key of the sink that made the attempt.`),
+    ConsentTier: z.union([z.literal('HealthAndAggregatedUsage'), z.literal('HealthAndMetadataEvents'), z.literal('HealthOnly')]).describe(`
+        * * Field Name: ConsentTier
+        * * Display Name: Consent Tier
+        * * SQL Data Type: nvarchar(50)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * HealthAndAggregatedUsage
+    *   * HealthAndMetadataEvents
+    *   * HealthOnly
+        * * Description: Consent tier the package was built for.`),
+    PayloadHash: z.string().describe(`
+        * * Field Name: PayloadHash
+        * * Display Name: Payload Hash
+        * * SQL Data Type: nvarchar(64)
+        * * Description: SHA-256 of the sent document, hex.`),
+    ManifestJSON: z.string().describe(`
+        * * Field Name: ManifestJSON
+        * * Display Name: Manifest JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Section names and row counts of the package.`),
+    DispatchedAt: z.date().describe(`
+        * * Field Name: DispatchedAt
+        * * Display Name: Dispatched At
+        * * SQL Data Type: datetimeoffset
+        * * Description: When the attempt was made.`),
+    StatusCode: z.number().describe(`
+        * * Field Name: StatusCode
+        * * Display Name: Status Code
+        * * SQL Data Type: int
+        * * Description: HTTP status code the receiver returned.`),
+    Success: z.boolean().describe(`
+        * * Field Name: Success
+        * * Display Name: Success
+        * * SQL Data Type: bit
+        * * Description: Whether the receiver accepted the package.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+});
+
+export type MJTelemetryAuditLogEntityType = z.infer<typeof MJTelemetryAuditLogSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Telemetry Configs
+ */
+export const MJTelemetryConfigSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    InstallID: z.string().describe(`
+        * * Field Name: InstallID
+        * * Display Name: Install ID
+        * * SQL Data Type: uniqueidentifier
+        * * Description: Opaque ID of this install, sent in the x-mj-install-id header.`),
+    ConsentTier: z.union([z.literal('HealthAndAggregatedUsage'), z.literal('HealthAndMetadataEvents'), z.literal('HealthOnly'), z.literal('Off')]).describe(`
+        * * Field Name: ConsentTier
+        * * Display Name: Consent Tier
+        * * SQL Data Type: nvarchar(50)
+        * * Default Value: Off
+    * * Value List Type: List
+    * * Possible Values 
+    *   * HealthAndAggregatedUsage
+    *   * HealthAndMetadataEvents
+    *   * HealthOnly
+    *   * Off
+        * * Description: Consent tier an admin selected. Off sends nothing.`),
+    EndpointURL: z.string().describe(`
+        * * Field Name: EndpointURL
+        * * Display Name: Endpoint URL
+        * * SQL Data Type: nvarchar(500)
+        * * Default Value: https://telemetry.memberjunction.org/v1/package
+        * * Description: Address the product sink sends packages to.`),
+    BatchCadenceMinutes: z.number().describe(`
+        * * Field Name: BatchCadenceMinutes
+        * * Display Name: Batch Cadence Minutes
+        * * SQL Data Type: int
+        * * Default Value: 60
+        * * Description: Minutes between sends.`),
+    SigningKeyCredentialID: z.string().nullable().describe(`
+        * * Field Name: SigningKeyCredentialID
+        * * Display Name: Signing Key Credential
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Credentials (vwCredentials.ID)
+        * * Description: MJ: Credentials record that holds the HMAC signing key.`),
+    KeyRegisteredAt: z.date().nullable().describe(`
+        * * Field Name: KeyRegisteredAt
+        * * Display Name: Key Registered At
+        * * SQL Data Type: datetimeoffset
+        * * Description: When the receiver accepted the first package with the key.`),
+    ConsentChangedAt: z.date().nullable().describe(`
+        * * Field Name: ConsentChangedAt
+        * * Display Name: Consent Changed At
+        * * SQL Data Type: datetimeoffset
+        * * Description: When and by whom the consent tier was last changed.`),
+    ConsentChangedByUserID: z.string().nullable().describe(`
+        * * Field Name: ConsentChangedByUserID
+        * * Display Name: Consent Changed By User
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: When and by whom the consent tier was last changed.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    SigningKeyCredential: z.string().nullable().describe(`
+        * * Field Name: SigningKeyCredential
+        * * Display Name: Signing Key Credential Details
+        * * SQL Data Type: nvarchar(200)`),
+    ConsentChangedByUser: z.string().nullable().describe(`
+        * * Field Name: ConsentChangedByUser
+        * * Display Name: Consent Changed By User Details
+        * * SQL Data Type: nvarchar(100)`),
+});
+
+export type MJTelemetryConfigEntityType = z.infer<typeof MJTelemetryConfigSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Telemetry Outbound Queues
+ */
+export const MJTelemetryOutboundQueueSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    SinkKey: z.string().describe(`
+        * * Field Name: SinkKey
+        * * Display Name: Sink Key
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Key of the sink that sends this package.`),
+    ConsentTier: z.union([z.literal('HealthAndAggregatedUsage'), z.literal('HealthAndMetadataEvents'), z.literal('HealthOnly')]).describe(`
+        * * Field Name: ConsentTier
+        * * Display Name: Consent Tier
+        * * SQL Data Type: nvarchar(50)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * HealthAndAggregatedUsage
+    *   * HealthAndMetadataEvents
+    *   * HealthOnly
+        * * Description: Consent tier the package was built for.`),
+    PayloadJSON: z.string().describe(`
+        * * Field Name: PayloadJSON
+        * * Display Name: Payload JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: The exact document sent.`),
+    PayloadHash: z.string().describe(`
+        * * Field Name: PayloadHash
+        * * Display Name: Payload Hash
+        * * SQL Data Type: nvarchar(64)
+        * * Description: SHA-256 of PayloadJSON, hex.`),
+    WindowEnd: z.date().describe(`
+        * * Field Name: WindowEnd
+        * * Display Name: Window End
+        * * SQL Data Type: datetimeoffset
+        * * Description: End of the time window the package covers.`),
+    Status: z.union([z.literal('DeadLetter'), z.literal('Delivered'), z.literal('Pending')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Pending
+    * * Value List Type: List
+    * * Possible Values 
+    *   * DeadLetter
+    *   * Delivered
+    *   * Pending
+        * * Description: Delivery state of the package: Pending, Delivered or DeadLetter.`),
+    AttemptCount: z.number().describe(`
+        * * Field Name: AttemptCount
+        * * Display Name: Attempt Count
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Number of delivery attempts made.`),
+    NextAttemptAt: z.date().describe(`
+        * * Field Name: NextAttemptAt
+        * * Display Name: Next Attempt At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Earliest time of the next delivery attempt.`),
+    DeliveredAt: z.date().nullable().describe(`
+        * * Field Name: DeliveredAt
+        * * Display Name: Delivered At
+        * * SQL Data Type: datetimeoffset
+        * * Description: When the sink accepted the package.`),
+    LastError: z.string().nullable().describe(`
+        * * Field Name: LastError
+        * * Display Name: Last Error
+        * * SQL Data Type: nvarchar(1000)
+        * * Description: Error of the last failed delivery attempt.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+});
+
+export type MJTelemetryOutboundQueueEntityType = z.infer<typeof MJTelemetryOutboundQueueSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Telemetry Watermarks
+ */
+export const MJTelemetryWatermarkSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    SectionKey: z.string().describe(`
+        * * Field Name: SectionKey
+        * * Display Name: Section Key
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Payload section key, or Core for the health and usage sections.`),
+    LastSentThrough: z.date().describe(`
+        * * Field Name: LastSentThrough
+        * * Display Name: Last Sent Through
+        * * SQL Data Type: datetimeoffset
+        * * Description: Rows before this time have been queued.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+});
+
+export type MJTelemetryWatermarkEntityType = z.infer<typeof MJTelemetryWatermarkSchema>;
+
+/**
  * zod schema definition for the entity MJ: Template Categories
  */
 export const MJTemplateCategorySchema = z.object({

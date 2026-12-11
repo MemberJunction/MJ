@@ -491,6 +491,10 @@ import { MJTaggedItemFormComponent } from "./Entities/MJTaggedItem/mjtaggeditem.
 import { MJTaskDependencyFormComponent } from "./Entities/MJTaskDependency/mjtaskdependency.form.component";
 import { MJTaskFormComponent } from "./Entities/MJTask/mjtask.form.component";
 import { MJTaskTypeFormComponent } from "./Entities/MJTaskType/mjtasktype.form.component";
+import { MJTelemetryAuditLogFormComponent } from "./Entities/MJTelemetryAuditLog/mjtelemetryauditlog.form.component";
+import { MJTelemetryConfigFormComponent } from "./Entities/MJTelemetryConfig/mjtelemetryconfig.form.component";
+import { MJTelemetryOutboundQueueFormComponent } from "./Entities/MJTelemetryOutboundQueue/mjtelemetryoutboundqueue.form.component";
+import { MJTelemetryWatermarkFormComponent } from "./Entities/MJTelemetryWatermark/mjtelemetrywatermark.form.component";
 import { MJTemplateCategoryFormComponent } from "./Entities/MJTemplateCategory/mjtemplatecategory.form.component";
 import { MJTemplateContentFormComponent } from "./Entities/MJTemplateContent/mjtemplatecontent.form.component";
 import { MJTemplateContentTypeFormComponent } from "./Entities/MJTemplateContentType/mjtemplatecontenttype.form.component";
@@ -571,6 +575,7 @@ declarations: [
     MJRubricScaleFormComponent,
     MJRubricScaleLevelFormComponent,
     MJStateProvinceFormComponent,
+    MJTelemetryConfigFormComponent,
     MJViewTypeFormComponent,
     MJWorkQueueSubscriptionFormComponent,
     MJWorkQueueTransportFormComponent
@@ -670,6 +675,7 @@ declarations: [
     MJRubricCriterionFormComponent,
     MJSearchScopeFormComponent,
     MJSearchScopeStorageAccountFormComponent,
+    MJTelemetryAuditLogFormComponent,
     MJUserNotificationTypeFormComponent,
     MJUserWorkSurfacePreferenceFormComponent
 ],
@@ -998,7 +1004,8 @@ declarations: [
     MJInteractionOfferFormComponent,
     MJMagicLinkInviteAllowedDomainFormComponent,
     MJRowLevelSecurityFilterFormComponent,
-    MJSignatureRequestRecipientFormComponent
+    MJSignatureRequestRecipientFormComponent,
+    MJTelemetryOutboundQueueFormComponent
 ],
 imports: [
     CommonModule,
@@ -1033,6 +1040,7 @@ declarations: [
     MJSchemaInfoFormComponent,
     MJSignatureProviderFormComponent,
     MJTaggedItemFormComponent,
+    MJTelemetryWatermarkFormComponent,
     MJUserFormComponent,
     MJWebSearchProviderFormComponent
 ],

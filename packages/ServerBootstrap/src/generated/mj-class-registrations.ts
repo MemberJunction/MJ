@@ -250,7 +250,7 @@ import {
     WorkOSProvider,
 } from '@memberjunction/auth-providers';
 
-// @memberjunction/core-entities (611 classes)
+// @memberjunction/core-entities (615 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -785,6 +785,10 @@ import {
     MJTaskDependencyEntity,
     MJTaskEntity,
     MJTaskTypeEntity,
+    MJTelemetryAuditLogEntity,
+    MJTelemetryConfigEntity,
+    MJTelemetryOutboundQueueEntity,
+    MJTelemetryWatermarkEntity,
     MJTemplateCategoryEntity,
     MJTemplateContentEntity,
     MJTemplateContentTypeEntity,
@@ -2895,6 +2899,10 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJTaskDependencyEntity,
     MJTaskEntity,
     MJTaskTypeEntity,
+    MJTelemetryAuditLogEntity,
+    MJTelemetryConfigEntity,
+    MJTelemetryOutboundQueueEntity,
+    MJTelemetryWatermarkEntity,
     MJTemplateCategoryEntity,
     MJTemplateContentEntity,
     MJTemplateContentTypeEntity,
@@ -3079,14 +3087,14 @@ const CLASS_REGISTRATIONS_3: any[] = [
     BufferReorderQueueAction,
     BufferSearchPostsAction,
     CreateVideoPostAction,
-    FacebookBoostPostAction,
-    FacebookCreateAlbumAction,
-    FacebookCreatePostAction,
-    FacebookGetPageInsightsAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    FacebookBoostPostAction,
+    FacebookCreateAlbumAction,
+    FacebookCreatePostAction,
+    FacebookGetPageInsightsAction,
     FacebookGetPagePostsAction,
     FacebookGetPostInsightsAction,
     FacebookRespondToCommentsAction,
@@ -3283,14 +3291,14 @@ const CLASS_REGISTRATIONS_4: any[] = [
     AutotagWebsite,
     AgentRubricEvaluator,
     CreateRubricDraftAction,
-    DecisionRubricEvaluator,
-    DecisionThenLLMRubricEvaluator,
-    DeterministicRubricEvaluator,
-    EvaluateRecordAgainstRubricAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    DecisionRubricEvaluator,
+    DecisionThenLLMRubricEvaluator,
+    DeterministicRubricEvaluator,
+    EvaluateRecordAgainstRubricAction,
     GetRubricAction,
     GetRubricConsensusAction,
     GetRubricSubjectAction,
@@ -3487,14 +3495,14 @@ const CLASS_REGISTRATIONS_5: any[] = [
     WorkSurfacePollScheduledJob,
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
-    FieldSuggestionCommentDriver,
-    GraphAcknowledgeMetricTriggerEventServerOperation,
-    GraphFindPathServerOperation,
-    MJAIAgentActionEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    FieldSuggestionCommentDriver,
+    GraphAcknowledgeMetricTriggerEventServerOperation,
+    GraphFindPathServerOperation,
+    MJAIAgentActionEntityServer,
     MJAIAgentCategoryEntityServer,
     MJAIAgentClientToolEntityServer,
     MJAIAgentCoAgentEntityServer,
@@ -3691,14 +3699,14 @@ const CLASS_REGISTRATIONS_6: any[] = [
     PredictiveStudioScoreRecordSetServerOperation,
     PredictiveStudioSignOffModelServerOperation,
     PredictiveStudioStartExperimentSessionServerOperation,
-    PredictiveStudioTrainModelAction,
-    PredictiveStudioTrainModelServerOperation,
-    PredictiveStudioWithdrawScoringBindingServerOperation,
-    ProfilePredictionTargetAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    PredictiveStudioTrainModelAction,
+    PredictiveStudioTrainModelServerOperation,
+    PredictiveStudioWithdrawScoringBindingServerOperation,
+    ProfilePredictionTargetAction,
     IntegrationTestDriver,
     DockerRenderDriver,
     LocalWorkerRenderDriver,
@@ -3895,14 +3903,14 @@ const CLASS_REGISTRATIONS_7: any[] = [
     ReplyInAgentChannelAction,
     ReplyToInboundMessageAction,
     ResolveAudienceAction,
-    RetryAction,
-    ReverseGeocodeAction,
-    RevertInteractiveFormAction,
-    ReviewCanonProposalsAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    RetryAction,
+    ReverseGeocodeAction,
+    RevertInteractiveFormAction,
+    ReviewCanonProposalsAction,
     RevokeListInvitationAction,
     RunAdhocQueryAction,
     RunCanonDreamingCycleAction,
@@ -4029,7 +4037,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1707;
+export const CLASS_REGISTRATIONS_COUNT = 1711;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
