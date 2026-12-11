@@ -50,6 +50,29 @@
               </button>
             }
           }
+          <!-- Row Density Selector (Compact / Comfortable / Spacious) -->
+          @if (ShowDensitySelector) {
+            <div
+              class="grid-density-segmented"
+              role="group"
+              aria-label="Row density"
+              data-testid="grid-density-selector">
+              @for (opt of DensityOptions; track opt.Mode) {
+                <button
+                  type="button"
+                  class="grid-density-btn"
+                  [class.active]="Density === opt.Mode"
+                  [attr.aria-pressed]="Density === opt.Mode"
+                  [attr.data-density]="opt.Mode"
+                  [title]="opt.Label + ' row density'"
+                  [attr.aria-label]="opt.Label + ' row density'"
+                  (click)="OnDensitySelected(opt.Mode)">
+                  <span class="density-label-full">{{ opt.Label }}</span>
+                  <span class="density-label-compact" aria-hidden="true">{{ opt.ShortLabel }}</span>
+                </button>
+              }
+            </div>
+          }
         </div>
         <div class="toolbar-center">
           <!-- Row Count -->

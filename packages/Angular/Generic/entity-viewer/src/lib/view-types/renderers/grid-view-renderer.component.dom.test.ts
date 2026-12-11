@@ -6,14 +6,21 @@
  * all, what it refuses, and what it sends to `MergeRecords`. The grid and the merge panel are
  * stubbed — this is about the wrapper's own logic.
  */
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { Component, Input, Output, EventEmitter } from '@angular/core';
 import { By } from '@angular/platform-browser';
 import { renderComponentFixture, query, text, createFakeProvider } from '@memberjunction/ng-test-utils';
 import { EntityInfo, type IMetadataProvider, type RecordMergeRequest } from '@memberjunction/core';
+import { UserInfoEngine } from '@memberjunction/core-entities';
+import {
+  CancelDataExplorerLayoutPrefs,
+  DATA_EXPLORER_LAYOUT_PREFS_KEY,
+  GRID_DENSITY_ROW_HEIGHT,
+  type GridDensityMode,
+} from '@memberjunction/viewing-core';
 import { RecordComparisonService } from '@memberjunction/ng-record-merge';
 import { MJButtonDirective, MJDialogComponent } from '@memberjunction/ng-ui-components';
-import { GridViewRendererComponent } from './grid-view-renderer.component';
+import { GridViewRendererComponent, type GridViewConfig } from './grid-view-renderer.component';
 
 @Component({ standalone: true, selector: 'mj-entity-data-grid', template: '' })
 class GridStub {
@@ -23,8 +30,10 @@ class GridStub {
   @Input() ShowNewButton = true; @Input() ShowRefreshButton = true; @Input() ShowRecycleBin = true;
   @Input() ToolbarConfig: unknown; @Input() SelectionMode = 'single'; @Input() ShowAddToListButton = false;
   @Input() ShowPager = false; @Input() PageSize = 100; @Input() TotalRowCount = 0; @Input() PagerPageNumber = 1;
-  @Input() RowHeight = 40; @Input() AllowCellFocus = false; @Input() EnableInlineEdit = false; @Input() ShowBulkActionBar = false;
+  @Input() RowHeight = 40; @Input() Density: GridDensityMode = 'comfortable'; @Input() ShowDensitySelector = false;
+  @Input() AllowCellFocus = false; @Input() EnableInlineEdit = false; @Input() ShowBulkActionBar = false;
   @Input() ShowMergeButton = false; @Input() SavedViewID: string | null = null;
+  @Output() DensityChange = new EventEmitter<GridDensityMode>();
   @Output() MergeRecordsRequested = new EventEmitter<unknown>();
 }
 
@@ -403,5 +412,58 @@ describe('GridViewRendererComponent merge wiring', () => {
     f.componentRef.setInput('SavedViewID', '9CB0CCEC-6A37-EF11-86D4-000D3A4E707E');
     f.detectChanges();
     expect(gridStub.SavedViewID).toBe('9CB0CCEC-6A37-EF11-86D4-000D3A4E707E');
+  });
+
+  describe('grid density wiring', () => {
+    afterEach(() => {
+      CancelDataExplorerLayoutPrefs();
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    });
+
+    it('enables the grid density selector by default when toolbar is visible and respects showToolbar/showDensitySelector overrides', () => {
+      const f = render(partyEntity(), provider());
+      const gridStub = f.debugElement.query(By.directive(GridStub)).componentInstance as GridStub;
+      expect(gridStub.ShowDensitySelector).toBe(true);
+      expect(gridStub.Density).toBe('comfortable');
+
+      f.componentRef.setInput('config', { showToolbar: false } satisfies GridViewConfig);
+      f.detectChanges();
+      expect(gridStub.ShowDensitySelector).toBe(false);
+
+      f.componentRef.setInput('config', { showToolbar: true, showDensitySelector: false } satisfies GridViewConfig);
+      f.detectChanges();
+      expect(gridStub.ShowDensitySelector).toBe(false);
+    });
+
+    it('updates config.density + config.rowHeight, emits configChanged, and persists density via UserInfoEngine when DensityChange fires', async () => {
+      vi.useFakeTimers();
+      const settingsStore = new Map<string, string>();
+      const mockEngine = Object.create(UserInfoEngine.prototype) as UserInfoEngine;
+      mockEngine.GetSetting = (k: string) => settingsStore.get(k);
+      mockEngine.SetSetting = async (k: string, v: string) => {
+        settingsStore.set(k, v);
+        return true;
+      };
+      vi.spyOn(UserInfoEngine, 'Instance', 'get').mockReturnValue(mockEngine);
+
+      const f = render(partyEntity(), provider());
+      const emitted: GridViewConfig[] = [];
+      f.componentInstance.configChanged.subscribe((cfg: GridViewConfig) => emitted.push(cfg));
+
+      const gridStub = f.debugElement.query(By.directive(GridStub)).componentInstance as GridStub;
+      gridStub.DensityChange.emit('compact');
+      f.detectChanges();
+
+      expect(f.componentInstance.EffectiveDensity).toBe('compact');
+      expect(f.componentInstance.EffectiveRowHeight).toBe(GRID_DENSITY_ROW_HEIGHT.compact);
+      expect(emitted).toHaveLength(1);
+      expect(emitted[0].density).toBe('compact');
+      expect(emitted[0].rowHeight).toBe(GRID_DENSITY_ROW_HEIGHT.compact);
+
+      await vi.advanceTimersByTimeAsync(450);
+      const persisted = JSON.parse(settingsStore.get(DATA_EXPLORER_LAYOUT_PREFS_KEY) ?? '{}');
+      expect(persisted.density).toBe('compact');
+    });
   });
 });

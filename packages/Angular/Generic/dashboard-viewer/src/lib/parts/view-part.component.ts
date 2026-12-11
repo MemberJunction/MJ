@@ -2,8 +2,8 @@ import { Component, ChangeDetectorRef, AfterViewInit, OnDestroy } from '@angular
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { BaseDashboardPart } from './base-dashboard-part';
 import { PanelConfig } from '../models/dashboard-types';
-import { EntityInfo, PropertyValue } from '@memberjunction/core';
-import { MJUserViewEntityExtended } from '@memberjunction/core-entities';
+import { EntityInfo, IMetadataProvider, PropertyValue } from '@memberjunction/core';
+import { MJUserViewEntityExtended, UserViewEngine } from '@memberjunction/core-entities';
 import { RecordSelectedEvent, RecordOpenedEvent, ViewRelatedRecordNavigation } from '@memberjunction/ng-entity-viewer';
 import { PartInputProblemMessage, PartInputResolution, RECORD_SELECTED_EVENT } from '../models/dashboard-properties';
 import { ViewPartInterface } from '../models/dashboard-part-interfaces';
@@ -197,14 +197,18 @@ export class ViewPartComponent extends BaseDashboardPart implements AfterViewIni
             const p = this.ProviderToUse;
 
             if (viewId) {
-                // Load saved view by ID
-                const viewEntity = await p.GetEntityObject<MJUserViewEntityExtended>('MJ: User Views', p.CurrentUser);
-                const loaded = await viewEntity.Load(viewId);
-                this.ViewEntity = viewEntity; // IMPORTANT - only set this.viewEntity AFTER we have it loaded in the above
-
-                if (!loaded) {
-                    throw new Error('View not found');
+                // Check provider-scoped UserViewEngine cache first to avoid redundant per-panel Load() roundtrips
+                let viewEntity = await this.tryLoadViewFromEngine(p, viewId);
+                if (!viewEntity) {
+                    // Cache miss (e.g., freshly created view not yet in UserViewEngine) — fall back to direct Load
+                    const loadedEntity = await p.GetEntityObject<MJUserViewEntityExtended>('MJ: User Views', p.CurrentUser);
+                    const loaded = await loadedEntity.Load(viewId);
+                    if (!loaded) {
+                        throw new Error('View not found');
+                    }
+                    viewEntity = loadedEntity;
                 }
+                this.ViewEntity = viewEntity; // IMPORTANT - only set this.ViewEntity AFTER we have it loaded in the above
 
                 // Get entity info from the view - prefer ViewEntityInfo if available (set by MJUserViewEntityExtended.Load)
                 // Fall back to looking up by Entity name (virtual field) or EntityID
@@ -238,6 +242,23 @@ export class ViewPartComponent extends BaseDashboardPart implements AfterViewIni
         } catch (error) {
             this.showingInputProblem = false;
             this.setError(error instanceof Error ? error.message : 'Failed to load view');
+        }
+    }
+
+    /**
+     * Attempts to resolve a saved view from the provider-scoped UserViewEngine cache before
+     * issuing an individual entity.Load() roundtrip. Returns null on cache miss or failure.
+     */
+    private async tryLoadViewFromEngine(
+        provider: IMetadataProvider,
+        viewId: string
+    ): Promise<MJUserViewEntityExtended | null> {
+        try {
+            const engine = UserViewEngine.GetProviderInstance<UserViewEngine>(provider, UserViewEngine) as UserViewEngine;
+            await engine.Config(false, provider.CurrentUser, provider);
+            return engine.AllViews.find(v => UUIDsEqual(v.ID, viewId)) ?? null;
+        } catch {
+            return null;
         }
     }
 

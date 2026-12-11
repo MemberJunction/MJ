@@ -176,6 +176,7 @@ import { RLSSecurityPenTestChecks } from '../checks/rls-security-pentest.checks'
 import { RLSTransactionPerfGuardChecks } from '../checks/rls-transaction-perf-guards.checks';
 import { MessagingAdaptersChecks } from '../checks/messaging-adapters.checks';
 import { UserViewsPlatformChecks } from '../checks/user-views-platform.checks';
+import { ListsAndViewsGraphQLChecks } from '../checks/lists-and-views-graphql.checks';
 
 const makeCheck = (id: string): NamedCheck => ({ Id: id, Name: id, Fn: async () => { /* pass */ } });
 
@@ -417,6 +418,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['rls-transaction-perf-guards', RLSTransactionPerfGuardChecks, 6], // TPG1-TPG6 Live dual-DB RLS transaction-speed, I/O, plan-cache reuse & cold-compile regression guards (IT233)
         ['messaging-adapters', MessagingAdaptersChecks, 6], // MA1-MA6 UserCache singleton integrity, fail-closed sender resolution, IsDirectlyDiscoverable, AllowedAgentIDs, and live RBAC on @mention & thread affinity (IT236)
         ['user-views-platform', UserViewsPlatformChecks, 6], // UVP1-UVP6 PR #7533 ViewTypes & ViewTypeRegistryCore, consolidated apps & UserInfoEngine prefs, FLS pill suppression & SQL gate, Create/List/Update User View CoreActions, ViewerQueryPlanner + GridEditSessionCore, and viewing ComponentSpecs (IT237)
+        ['lists-and-views-graphql', ListsAndViewsGraphQLChecks, 6], // LVG1-LVG6 Full-stack GraphQL Lists & User Views: multi-entity view CRUD + RunView + UserViewEngine, Lists/Categories CRUD, List Details management, ComposeLists set ops, MaterializeFromView/ApproveSource rehydration, and cross-user sharing + RLS (IT238)
     ];
 
     for (const [prefix, checks, expectedCount] of bundles) {
@@ -599,6 +601,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'list-from-query': 5,
         'list-refresh': 7,
         'lists': 4,
+        'lists-and-views-graphql': 6,
         'lists-members-client': 1,
         'livekit-room': 1,
         'materialized-entity-read': 2,
@@ -836,7 +839,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(349);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(350);
     });
 });
 

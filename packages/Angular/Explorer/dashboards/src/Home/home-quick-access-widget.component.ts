@@ -93,7 +93,7 @@ function resolveUserInfoEngine(provider?: IMetadataProvider | null): UserInfoEng
  * Compiled Angular default widget for Core Home rendering the user's accessible applications
  * and recent shortcuts with instant first paint and zero React or BizApps dependencies (P13).
  */
-@RegisterClass(BaseDashboardPart, HOME_QUICK_ACCESS_WIDGET_CLASS)
+@RegisterClass(BaseDashboardPart, 'HomeQuickAccessWidget')
 @Component({
     standalone: false,
     selector: 'mj-home-quick-access-widget',

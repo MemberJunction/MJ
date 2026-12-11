@@ -219,6 +219,77 @@
 }
 
 /* ========================================
+   Row Density Segmented Control (Grid Toolbar)
+   ======================================== */
+
+.grid-density-segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  background: var(--mj-bg-surface-sunken);
+  border: 1px solid var(--mj-border-default);
+  border-radius: 7px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.grid-density-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 9px;
+  min-block-size: 24px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--mj-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.2;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.grid-density-btn:hover:not(.active) {
+  color: var(--mj-text-primary);
+  background: var(--mj-bg-surface-hover);
+}
+
+.grid-density-btn.active {
+  background: var(--mj-bg-surface);
+  color: var(--mj-brand-primary);
+  border-color: var(--mj-border-subtle);
+  box-shadow: var(--mj-shadow-xs);
+  font-weight: 600;
+}
+
+.grid-density-btn:focus-visible {
+  outline: 2px solid var(--mj-border-focus);
+  outline-offset: 1px;
+}
+
+.density-label-compact {
+  display: none;
+}
+
+@container grid-toolbar (max-width: 860px) {
+  .density-label-full {
+    display: none;
+  }
+
+  .density-label-compact {
+    display: inline;
+  }
+
+  .grid-density-btn {
+    padding: 4px 7px;
+    min-inline-size: 24px;
+  }
+}
+
+/* ========================================
    Grid Content
    ======================================== */
 
@@ -548,6 +619,12 @@
   .toolbar-button .button-text,
   .excel-menu-caret {
     display: none;
+  }
+
+  .grid-density-btn {
+    padding: 3px 6px;
+    min-inline-size: 22px;
+    font-size: 11px;
   }
 }
 

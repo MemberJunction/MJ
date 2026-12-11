@@ -31,6 +31,7 @@ import {
   EntityFieldEditEligibilityCache,
   ExportColumnTypeForSQLType,
   FieldFormatterCore,
+  GRID_DENSITY_ROW_HEIGHT,
   GridMutationProvider,
   HighlightUtil,
   IsEligibilityCacheValidFor,
@@ -39,6 +40,7 @@ import {
   ResolvePolymorphicTargetEntity,
   SaveInlineCellEdit,
   ViewerQueryPlanner,
+  type GridDensityMode,
 } from '@memberjunction/viewing-core';
 import { LogError, LogStatus, RunView, RunViewParams, Metadata, EntityInfo, EntityFieldInfo, AggregateResult, AggregateValue, AggregateExpression, CoerceImageSrc, ParseCssHexColor, CompositeKey, IsDateOnlySQLType, FormatDateOnly, EntityFieldTSType, BaseEntity, BaseEntityEvent, UserViewRequiresRuntimeFilterCompilation } from '@memberjunction/core';
 import { UUIDsEqual, MJGlobal, MJEvent } from '@memberjunction/global';
@@ -763,11 +765,56 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
     return typeof this._height === 'number' ? 'inline' : 'default';
   }
 
+  private _density: GridDensityMode = 'comfortable';
+  /**
+   * Grid row density mode (`'compact' | 'comfortable' | 'spacious'`).
+   * Updating Density automatically adjusts {@link RowHeight} via `GRID_DENSITY_ROW_HEIGHT`.
+   */
+  @Input()
+  set Density(value: GridDensityMode) {
+    if (value && value !== this._density) {
+      this._density = value;
+      this.RowHeight = GRID_DENSITY_ROW_HEIGHT[value];
+    }
+  }
+  get Density(): GridDensityMode {
+    return this._density;
+  }
+
+  /**
+   * Whether to render the Compact / Comfortable / Spacious density segmented control inside the grid toolbar.
+   * Defaults to `false` for standalone/embedded grids; enabled by default inside `GridViewRendererComponent`.
+   */
+  @Input() ShowDensitySelector: boolean = false;
+
+  /** Emitted when the user picks a row density mode from the grid toolbar segmented control. */
+  @Output() DensityChange = new EventEmitter<GridDensityMode>();
+
+  /** Ordered row density choices rendered in the grid toolbar segmented control. */
+  public readonly DensityOptions: ReadonlyArray<{ Mode: GridDensityMode; Label: string; ShortLabel: string }> = [
+    { Mode: 'compact', Label: 'Compact', ShortLabel: 'S' },
+    { Mode: 'comfortable', Label: 'Comfortable', ShortLabel: 'M' },
+    { Mode: 'spacious', Label: 'Spacious', ShortLabel: 'L' },
+  ];
+
+  /** Updates row density & row height immediately and emits {@link DensityChange}. */
+  public OnDensitySelected(mode: GridDensityMode): void {
+    const targetRowHeight = GRID_DENSITY_ROW_HEIGHT[mode];
+    if (this._density === mode && this._rowHeight === targetRowHeight) {
+      return;
+    }
+    this._density = mode;
+    this.RowHeight = targetRowHeight;
+    this.DensityChange.emit(mode);
+    this.cdr.markForCheck();
+  }
+
   private _rowHeight: number = 40;
   @Input()
   set RowHeight(value: number) {
     if (this._rowHeight !== value) {
       this._rowHeight = value;
+      this.gridApi?.setGridOption('rowHeight', value);
       this.gridApi?.resetRowHeights();
     }
   }

@@ -1,135 +1,379 @@
-<div class="navigation-panel-container" [class.collapsed]="collapsed">
+<div class="navigation-panel-container" [class.collapsed]="Collapsed">
   <!-- Collapse Toggle -->
-  <button class="collapse-toggle" (click)="onToggleCollapse()" [title]="collapsed ? 'Expand' : 'Collapse'">
-    <i class="fa-solid" [class.fa-chevron-right]="collapsed" [class.fa-chevron-left]="!collapsed"></i>
+  <button
+    class="collapse-toggle"
+    type="button"
+    (click)="OnToggleCollapse()"
+    [title]="Collapsed ? 'Expand navigation rail' : 'Collapse navigation rail'"
+    [attr.aria-label]="Collapsed ? 'Expand navigation rail' : 'Collapse navigation rail'">
+    <i class="fa-solid" [class.fa-angles-right]="Collapsed" [class.fa-angles-left]="!Collapsed" aria-hidden="true"></i>
   </button>
 
-  @if (!collapsed) {
+  @if (!Collapsed) {
     <div class="panel-content">
-      <!-- Favorites Section -->
-      <mj-accordion-panel class="nav-accordion" Size="sm"
-        [Expanded]="favoritesSectionExpanded" (ExpandedChange)="onSectionToggle('favorites')">
-        <ng-template mjAccordionTitle>
-          <i class="fa-solid fa-star section-icon"></i>
-          <span class="section-title">Favorites</span>
-          @if (favoriteRecords.length + favoriteEntities.length > 0) {
-            <span class="mj-accordion-badge mj-accordion-badge--right">{{ favoriteRecords.length + favoriteEntities.length }}</span>
-          }
-        </ng-template>
-
-        @if (favoriteRecords.length + favoriteEntities.length === 0) {
-          <mj-empty-state class="empty-section" Size="compact"
-            Icon="" Title="No favorites yet" />
-        } @else {
-          <div class="nav-scroll">
-            @for (favorite of favoriteEntities; track favorite.entityName) {
-              <div class="nav-item" role="button" tabindex="0" data-testid="nav-favorite-entity" (click)="onFavoriteClick(favorite)" (keydown.enter)="onFavoriteClick(favorite)" (keydown.space)="onFavoriteClick(favorite); $event.preventDefault()" [title]="favorite.entityName ? getEntityDisplayName(favorite.entityName) + ' - ' + favorite.displayName : favorite.displayName">
-                <i [class]="getFavoriteIcon(favorite)"></i>
-                <span class="nav-item-label">{{ favorite.displayName }}</span>
-              </div>
-            }
-            @for (favorite of favoriteRecords; track favorite.entityName + '|' + favorite.compositeKeyString) {
-              <div class="nav-item" role="button" tabindex="0" data-testid="nav-favorite-record" (click)="onFavoriteClick(favorite)" (keydown.enter)="onFavoriteClick(favorite)" (keydown.space)="onFavoriteClick(favorite); $event.preventDefault()" [title]="favorite.entityName ? getEntityDisplayName(favorite.entityName) + ' - ' + favorite.displayName : favorite.displayName">
-                <i [class]="getFavoriteIcon(favorite)"></i>
-                <span class="nav-item-label">{{ favorite.displayName }}</span>
-              </div>
-            }
-          </div>
-        }
-      </mj-accordion-panel>
-
-      <!-- Recent Items Section -->
-      <mj-accordion-panel class="nav-accordion" Size="sm"
-        [Expanded]="recentSectionExpanded" (ExpandedChange)="onSectionToggle('recent')">
-        <ng-template mjAccordionTitle>
-          <i class="fa-solid fa-clock section-icon"></i>
-          <span class="section-title">Recent</span>
-          @if (filteredRecentItems.length > 0) {
-            <span class="mj-accordion-badge mj-accordion-badge--right">{{ filteredRecentItems.length }}</span>
-          }
-        </ng-template>
-
-        @if (filteredRecentItems.length === 0) {
-          <mj-empty-state class="empty-section" Size="compact"
-            Icon="" Title="No recent items" />
-        } @else {
-          <div class="nav-scroll">
-            @for (item of filteredRecentItems; track item.entityName + '|' + item.compositeKeyString) {
-              <div class="nav-item" role="button" tabindex="0" data-testid="nav-recent-item" (click)="onRecentClick(item)" (keydown.enter)="onRecentClick(item)" (keydown.space)="onRecentClick(item); $event.preventDefault()" [title]="getEntityDisplayName(item.entityName) + ' - ' + item.displayName">
-                <i [class]="getRecentItemIcon(item)"></i>
-                <div class="nav-item-content">
-                  <span class="nav-item-label">{{ item.displayName }}</span>
-                  <span class="nav-item-meta">{{ formatTimestamp(item.timestamp) }}</span>
-                </div>
-              </div>
-            }
-          </div>
-        }
-      </mj-accordion-panel>
-
-      <!-- Entities Section (ng-tree) — Fill so the tree owns the leftover rail height -->
-      <mj-accordion-panel class="nav-accordion nav-accordion--entities" Size="sm" [Fill]="true" [FlushBody]="true"
-        [Expanded]="entitiesSectionExpanded" (ExpandedChange)="onSectionToggle('entities')">
-        <ng-template mjAccordionTitle>
-          <i class="fa-solid fa-database section-icon"></i>
-          <span class="section-title">Record Types</span>
-          <span class="mj-accordion-badge mj-accordion-badge--right">{{ entities.length }}</span>
-        </ng-template>
-
-        <div class="entity-tree-container">
-          <!-- Entity Search -->
-          <div class="entity-search">
-            <i class="fa-solid fa-search search-icon"></i>
+      @if (ShowWorkspaceNav) {
+        <!-- Command Studio Top Rail Header: Instant Search + Mode Toggle -->
+        <div class="rail-studio-header">
+          <div class="entity-search rail-studio-search">
+            <i class="fa-solid fa-filter search-icon" aria-hidden="true"></i>
             <input
               type="text"
               class="search-input"
-              placeholder="Search record types..."
-              [(ngModel)]="entitySearchTerm"
-              (ngModelChange)="onEntitySearchChanged()"
+              data-testid="rail-entity-search"
+              [placeholder]="'Filter ' + Entities.length + ' entities or views...'"
+              [(ngModel)]="EntitySearchTerm"
+              (ngModelChange)="OnEntitySearchChanged()"
             />
-            @if (entitySearchTerm) {
-              <button class="clear-search" (click)="clearEntitySearch()">
-                <i class="fa-solid fa-times"></i>
+            @if (EntitySearchTerm) {
+              <button type="button" class="clear-search" (click)="ClearEntitySearch()" aria-label="Clear filter">
+                <i class="fa-solid fa-times" aria-hidden="true"></i>
               </button>
             }
           </div>
 
-          <!-- Entity Tree -->
-          <mj-tree
-            #entityTree
-            [BranchConfig]="treeBranchConfig"
-            [LeafConfig]="treeLeafConfig"
-            [SelectionMode]="'single'"
-            [SelectableTypes]="'leaf'"
-            [SelectedIDs]="selectedEntityIds"
-            [ShowIcons]="true"
-            [ShowExpandCollapseAll]="false"
-            [AnimateExpandCollapse]="true"
-            [EmptyMessage]="entitySearchTerm ? 'No matches for: ' + entitySearchTerm : 'No entities available'"
-            [EmptyIcon]="'fa-solid fa-database'"
-            (SelectionChange)="onTreeEntitySelected($event)">
-          </mj-tree>
+          <div class="rail-mode-row">
+            <div class="rail-mode-segmented" role="group" aria-label="Entity list grouping">
+              <button
+                type="button"
+                class="rail-mode-btn"
+                data-testid="rail-mode-apps"
+                [class.active]="RailMode === 'apps'"
+                (click)="SelectRailMode('apps')">
+                By App
+              </button>
+              <button
+                type="button"
+                class="rail-mode-btn"
+                data-testid="rail-mode-favs"
+                [class.active]="RailMode === 'favs'"
+                (click)="SelectRailMode('favs')">
+                Favs
+              </button>
+              <button
+                type="button"
+                class="rail-mode-btn"
+                data-testid="rail-mode-flat"
+                [class.active]="RailMode === 'flat'"
+                (click)="SelectRailMode('flat')">
+                A–Z
+              </button>
+            </div>
+            @if (RailMode === 'apps' && AppEntityGroups.length > 0) {
+              <button
+                mjButton
+                type="button"
+                variant="flat"
+                size="sm"
+                title="Expand or collapse all applications"
+                aria-label="Expand or collapse all applications"
+                (click)="ToggleAllRailAppGroups()">
+                <i class="fa-solid fa-folder-tree" aria-hidden="true"></i>
+              </button>
+            }
+          </div>
         </div>
-      </mj-accordion-panel>
+
+        <!-- Command Studio Workspace Shortcuts -->
+        <div class="rail-section" data-testid="rail-workspace-section">
+          <div class="rail-section-label"><span>Workspace</span></div>
+          <div
+            class="rail-shortcut-item"
+            role="button"
+            tabindex="0"
+            data-testid="rail-overview-btn"
+            [class.active]="!SelectedEntityName"
+            (click)="OnRailOverviewClick()"
+            (keydown.enter)="OnRailOverviewClick()"
+            (keydown.space)="OnRailOverviewClick(); $event.preventDefault()">
+            <i class="fa-solid fa-house ri-icon" aria-hidden="true"></i>
+            <span class="ri-label">Overview</span>
+          </div>
+          <div
+            class="rail-shortcut-item"
+            role="button"
+            tabindex="0"
+            data-testid="rail-favorites-views-btn"
+            (click)="OnRailViewsShortcutClick('favorites')"
+            (keydown.enter)="OnRailViewsShortcutClick('favorites')"
+            (keydown.space)="OnRailViewsShortcutClick('favorites'); $event.preventDefault()">
+            <i class="fa-solid fa-star ri-icon ri-icon--warning" aria-hidden="true"></i>
+            <span class="ri-label">Pinned Views</span>
+            @if (PinnedViews.length > 0) {
+              <span class="ri-meta">{{ PinnedViews.length }}</span>
+            }
+          </div>
+          <div
+            class="rail-shortcut-item"
+            role="button"
+            tabindex="0"
+            data-testid="rail-shared-views-btn"
+            (click)="OnRailViewsShortcutClick('shared')"
+            (keydown.enter)="OnRailViewsShortcutClick('shared')"
+            (keydown.space)="OnRailViewsShortcutClick('shared'); $event.preventDefault()">
+            <i class="fa-solid fa-users ri-icon" aria-hidden="true"></i>
+            <span class="ri-label">Shared with Me</span>
+            @if (SharedViewsCount > 0) {
+              <span class="ri-meta">{{ SharedViewsCount }}</span>
+            }
+          </div>
+        </div>
+
+        <!-- Pinned Saved Views Section -->
+        @if (FilteredPinnedViews.length > 0) {
+          <div class="rail-section" data-testid="rail-pinned-views-section">
+            <div class="rail-section-label">
+              <span>Pinned Views</span>
+              <span>{{ FilteredPinnedViews.length }}</span>
+            </div>
+            @for (view of FilteredPinnedViews; track view.ID) {
+              <div
+                class="rail-view-item"
+                role="button"
+                tabindex="0"
+                data-testid="rail-pinned-view-item"
+                [class.active]="IsSavedViewActive(view)"
+                [title]="view.Name + ' — ' + view.EntityDisplayName"
+                (click)="OnRailSavedViewClick(view)"
+                (keydown.enter)="OnRailSavedViewClick(view)"
+                (keydown.space)="OnRailSavedViewClick(view); $event.preventDefault()">
+                <i [class]="view.ViewTypeIcon + ' ri-icon'" aria-hidden="true"></i>
+                <span class="ri-label">{{ view.Name }}</span>
+                <span class="ri-meta">{{ view.ViewTypeLabel }}</span>
+              </div>
+            }
+          </div>
+        }
+      } @else {
+        <!-- Legacy Accordions (when used outside Command Studio shell) -->
+        <mj-accordion-panel class="nav-accordion" Size="sm"
+          [Expanded]="FavoritesSectionExpanded" (ExpandedChange)="OnSectionToggle('favorites')">
+          <ng-template mjAccordionTitle>
+            <i class="fa-solid fa-star section-icon"></i>
+            <span class="section-title">Favorites</span>
+            @if (FavoriteRecords.length + FavoriteEntities.length > 0) {
+              <span class="mj-accordion-badge mj-accordion-badge--right">{{ FavoriteRecords.length + FavoriteEntities.length }}</span>
+            }
+          </ng-template>
+
+          @if (FavoriteRecords.length + FavoriteEntities.length === 0) {
+            <mj-empty-state class="empty-section" Size="compact"
+              Icon="" Title="No favorites yet" />
+          } @else {
+            <div class="nav-scroll">
+              @for (favorite of FavoriteEntities; track favorite.entityName) {
+                <div class="nav-item" role="button" tabindex="0" data-testid="nav-favorite-entity" (click)="OnFavoriteClick(favorite)" (keydown.enter)="OnFavoriteClick(favorite)" (keydown.space)="OnFavoriteClick(favorite); $event.preventDefault()" [title]="favorite.entityName ? GetEntityDisplayName(favorite.entityName) + ' - ' + favorite.displayName : favorite.displayName">
+                  <i [class]="GetFavoriteIcon(favorite)"></i>
+                  <span class="nav-item-label">{{ favorite.displayName }}</span>
+                </div>
+              }
+              @for (favorite of FavoriteRecords; track favorite.entityName + '|' + favorite.compositeKeyString) {
+                <div class="nav-item" role="button" tabindex="0" data-testid="nav-favorite-record" (click)="OnFavoriteClick(favorite)" (keydown.enter)="OnFavoriteClick(favorite)" (keydown.space)="OnFavoriteClick(favorite); $event.preventDefault()" [title]="favorite.entityName ? GetEntityDisplayName(favorite.entityName) + ' - ' + favorite.displayName : favorite.displayName">
+                  <i [class]="GetFavoriteIcon(favorite)"></i>
+                  <span class="nav-item-label">{{ favorite.displayName }}</span>
+                </div>
+              }
+            </div>
+          }
+        </mj-accordion-panel>
+
+        <mj-accordion-panel class="nav-accordion" Size="sm"
+          [Expanded]="RecentSectionExpanded" (ExpandedChange)="OnSectionToggle('recent')">
+          <ng-template mjAccordionTitle>
+            <i class="fa-solid fa-clock section-icon"></i>
+            <span class="section-title">Recent</span>
+            @if (FilteredRecentItems.length > 0) {
+              <span class="mj-accordion-badge mj-accordion-badge--right">{{ FilteredRecentItems.length }}</span>
+            }
+          </ng-template>
+
+          @if (FilteredRecentItems.length === 0) {
+            <mj-empty-state class="empty-section" Size="compact"
+              Icon="" Title="No recent items" />
+          } @else {
+            <div class="nav-scroll">
+              @for (item of FilteredRecentItems; track item.entityName + '|' + item.compositeKeyString) {
+                <div class="nav-item" role="button" tabindex="0" data-testid="nav-recent-item" (click)="OnRecentClick(item)" (keydown.enter)="OnRecentClick(item)" (keydown.space)="OnRecentClick(item); $event.preventDefault()" [title]="GetEntityDisplayName(item.entityName) + ' - ' + item.displayName">
+                  <i [class]="GetRecentItemIcon(item)"></i>
+                  <div class="nav-item-content">
+                    <span class="nav-item-label">{{ item.displayName }}</span>
+                    <span class="nav-item-meta">{{ FormatTimestamp(item.timestamp) }}</span>
+                  </div>
+                </div>
+              }
+            </div>
+          }
+        </mj-accordion-panel>
+      }
+
+      <!-- Entities Directory -->
+      @if (UseCommandStudioEntityList) {
+        <div class="rail-entities-container">
+          <div class="rail-section-label">
+            <span>Entities</span>
+            <span>{{ FilteredRailEntities.length }}</span>
+          </div>
+
+          <div class="rail-entities-scroll" data-testid="rail-entities-list">
+            @if (FilteredRailEntities.length === 0) {
+              <div class="rail-empty-state">
+                <span>{{ RailMode === 'favs' ? 'No favorite entities yet.' : 'No matching entities.' }}</span>
+                @if (EntitySearchTerm) {
+                  <button mjButton type="button" variant="outline" size="sm" (click)="ClearEntitySearch()">
+                    Reset filter
+                  </button>
+                }
+              </div>
+            } @else if (RailMode === 'apps' && AppEntityGroups.length > 0) {
+              @for (group of FilteredRailAppGroups; track group.applicationId) {
+                <div class="nav-app-group">
+                  <div
+                    class="nav-app-group-header"
+                    role="button"
+                    tabindex="0"
+                    (click)="ToggleRailAppGroup(group.applicationId)"
+                    (keydown.enter)="ToggleRailAppGroup(group.applicationId)"
+                    (keydown.space)="ToggleRailAppGroup(group.applicationId); $event.preventDefault()">
+                    <i
+                      class="fa-solid nav-app-group-chevron"
+                      [class.fa-chevron-down]="group.isExpanded"
+                      [class.fa-chevron-right]="!group.isExpanded"
+                      aria-hidden="true"></i>
+                    <i [class]="(group.applicationIcon || 'fa-solid fa-folder') + ' nav-app-group-icon'" aria-hidden="true"></i>
+                    <span class="nav-app-group-name">{{ group.applicationName }}</span>
+                    <span class="nav-app-group-count">{{ group.entities.length }}</span>
+                  </div>
+                  @if (group.isExpanded) {
+                    <div class="nav-app-group-entities">
+                      @for (entity of group.entities; track entity.ID) {
+                        <div
+                          class="rail-entity-item"
+                          role="button"
+                          tabindex="0"
+                          data-testid="rail-entity-row"
+                          [class.active]="IsEntitySelected(entity)"
+                          [title]="entity.Description || entity.DisplayNameOrName"
+                          (click)="OnEntityClick(entity)"
+                          (keydown.enter)="OnEntityClick(entity)"
+                          (keydown.space)="OnEntityClick(entity); $event.preventDefault()">
+                          <i [class]="GetEntityIcon(entity) + ' ri-icon'" aria-hidden="true"></i>
+                          <span class="ri-label">{{ entity.DisplayNameOrName }}</span>
+                          <button
+                            type="button"
+                            class="ri-star-btn"
+                            [class.fav]="IsEntityFavoritedInRail(entity)"
+                            [title]="IsEntityFavoritedInRail(entity) ? 'Remove from favorites' : 'Add to favorites'"
+                            [attr.aria-label]="IsEntityFavoritedInRail(entity) ? 'Remove from favorites' : 'Add to favorites'"
+                            (click)="OnToggleRailEntityFavorite(entity, $event)">
+                            <i [class]="IsEntityFavoritedInRail(entity) ? 'fa-solid fa-star' : 'fa-regular fa-star'" aria-hidden="true"></i>
+                          </button>
+                          @if (GetEntityViewCount(entity) > 0) {
+                            <span class="ri-meta" [title]="GetEntityViewCount(entity) + ' saved views'">{{ GetEntityViewCount(entity) }}</span>
+                          }
+                        </div>
+                      }
+                    </div>
+                  }
+                </div>
+              }
+            } @else {
+              @for (entity of FilteredRailEntities; track entity.ID) {
+                <div
+                  class="rail-entity-item"
+                  role="button"
+                  tabindex="0"
+                  data-testid="rail-entity-row"
+                  [class.active]="IsEntitySelected(entity)"
+                  [title]="entity.Description || entity.DisplayNameOrName"
+                  (click)="OnEntityClick(entity)"
+                  (keydown.enter)="OnEntityClick(entity)"
+                  (keydown.space)="OnEntityClick(entity); $event.preventDefault()">
+                  <i [class]="GetEntityIcon(entity) + ' ri-icon'" aria-hidden="true"></i>
+                  <span class="ri-label">{{ entity.DisplayNameOrName }}</span>
+                  <button
+                    type="button"
+                    class="ri-star-btn"
+                    [class.fav]="IsEntityFavoritedInRail(entity)"
+                    [title]="IsEntityFavoritedInRail(entity) ? 'Remove from favorites' : 'Add to favorites'"
+                    [attr.aria-label]="IsEntityFavoritedInRail(entity) ? 'Remove from favorites' : 'Add to favorites'"
+                    (click)="OnToggleRailEntityFavorite(entity, $event)">
+                    <i [class]="IsEntityFavoritedInRail(entity) ? 'fa-solid fa-star' : 'fa-regular fa-star'" aria-hidden="true"></i>
+                  </button>
+                  @if (GetEntityViewCount(entity) > 0) {
+                    <span class="ri-meta" [title]="GetEntityViewCount(entity) + ' saved views'">{{ GetEntityViewCount(entity) }}</span>
+                  }
+                </div>
+              }
+            }
+          </div>
+        </div>
+      } @else {
+        <!-- Fallback ng-tree when used standalone without AppEntityGroups -->
+        <mj-accordion-panel class="nav-accordion nav-accordion--entities" Size="sm" [Fill]="true" [FlushBody]="true"
+          [Expanded]="EntitiesSectionExpanded" (ExpandedChange)="OnSectionToggle('entities')">
+          <ng-template mjAccordionTitle>
+            <i class="fa-solid fa-database section-icon"></i>
+            <span class="section-title">Entities</span>
+            <span class="mj-accordion-badge mj-accordion-badge--right">{{ Entities.length }}</span>
+          </ng-template>
+
+          <div class="entity-tree-container">
+            <div class="entity-search">
+              <i class="fa-solid fa-search search-icon"></i>
+              <input
+                type="text"
+                class="search-input"
+                placeholder="Search entities..."
+                [(ngModel)]="EntitySearchTerm"
+                (ngModelChange)="OnEntitySearchChanged()"
+              />
+              @if (EntitySearchTerm) {
+                <button type="button" class="clear-search" (click)="ClearEntitySearch()">
+                  <i class="fa-solid fa-times"></i>
+                </button>
+              }
+            </div>
+
+            <mj-tree
+              #entityTree
+              [BranchConfig]="TreeBranchConfig"
+              [LeafConfig]="TreeLeafConfig"
+              [SelectionMode]="'single'"
+              [SelectableTypes]="'leaf'"
+              [SelectedIDs]="SelectedEntityIds"
+              [ShowIcons]="true"
+              [ShowExpandCollapseAll]="false"
+              [AnimateExpandCollapse]="true"
+              [EmptyMessage]="EntitySearchTerm ? 'No matches for: ' + EntitySearchTerm : 'No entities available'"
+              [EmptyIcon]="'fa-solid fa-database'"
+              (SelectionChange)="OnTreeEntitySelected($event)">
+            </mj-tree>
+          </div>
+        </mj-accordion-panel>
+      }
     </div>
   } @else {
     <!-- Collapsed State - Show Icons Only -->
     <div class="collapsed-icons">
-      <button class="icon-btn" title="Favorites" (click)="onCollapsedIconClick('favorites')">
-        <i class="fa-solid fa-star"></i>
-        @if (favoriteRecords.length + favoriteEntities.length > 0) {
-          <span class="collapsed-badge">{{ favoriteRecords.length + favoriteEntities.length }}</span>
+      @if (ShowWorkspaceNav) {
+        <button type="button" class="icon-btn" title="Overview" (click)="OnRailOverviewClick()">
+          <i class="fa-solid fa-house" aria-hidden="true"></i>
+        </button>
+      }
+      <button type="button" class="icon-btn" title="Favorites" (click)="OnCollapsedIconClick('favorites')">
+        <i class="fa-solid fa-star" aria-hidden="true"></i>
+        @if (FavoriteRecords.length + FavoriteEntities.length > 0) {
+          <span class="collapsed-badge">{{ FavoriteRecords.length + FavoriteEntities.length }}</span>
         }
       </button>
-      <button class="icon-btn" title="Recent" (click)="onCollapsedIconClick('recent')">
-        <i class="fa-solid fa-clock"></i>
-        @if (filteredRecentItems.length > 0) {
-          <span class="collapsed-badge">{{ filteredRecentItems.length }}</span>
+      <button type="button" class="icon-btn" title="Recent" (click)="OnCollapsedIconClick('recent')">
+        <i class="fa-solid fa-clock" aria-hidden="true"></i>
+        @if (FilteredRecentItems.length > 0) {
+          <span class="collapsed-badge">{{ FilteredRecentItems.length }}</span>
         }
       </button>
-      <button class="icon-btn" title="Entities" (click)="onCollapsedIconClick('entities')">
-        <i class="fa-solid fa-database"></i>
-        <span class="collapsed-badge">{{ entities.length }}</span>
+      <button type="button" class="icon-btn" title="Entities" (click)="OnCollapsedIconClick('entities')">
+        <i class="fa-solid fa-database" aria-hidden="true"></i>
+        <span class="collapsed-badge">{{ Entities.length }}</span>
       </button>
     </div>
   }

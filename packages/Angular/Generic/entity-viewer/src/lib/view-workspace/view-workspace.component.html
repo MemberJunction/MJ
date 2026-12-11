@@ -21,6 +21,24 @@
       (RevertRequested)="onRevertView()">
     </mj-view-selector>
 
+    @if (ShowFavoriteButton && HasSavedViewSelected && CurrentViewEntity) {
+      <button
+        mjButton
+        type="button"
+        Variant="flat"
+        Size="sm"
+        [Toggleable]="true"
+        [Selected]="IsCurrentViewFavorited"
+        class="workspace-favorite-btn"
+        data-testid="workspace-favorite-view-btn"
+        [class.is-favorited]="IsCurrentViewFavorited"
+        [title]="IsCurrentViewFavorited ? 'Remove view from favorites' : 'Add view to favorites'"
+        [AriaLabel]="IsCurrentViewFavorited ? 'Remove view from favorites' : 'Add view to favorites'"
+        (click)="OnToggleFavoriteView()">
+        <i [class]="IsCurrentViewFavorited ? 'fa-solid fa-star' : 'fa-regular fa-star'" aria-hidden="true"></i>
+      </button>
+    }
+
     <span class="workspace-toolbar-spacer"></span>
 
     <ng-content select="[workspaceActions]"></ng-content>
@@ -50,23 +68,6 @@
         <i class="fa-solid fa-plus" aria-hidden="true"></i>
         <span>New in Standard Form</span>
       </button>
-    }
-
-    @if (ShowDensitySelector) {
-      <div class="workspace-density-group" role="group" aria-label="Grid density">
-        @for (opt of DensityOptions; track opt.mode) {
-          <button
-            mjButton
-            type="button"
-            size="sm"
-            [variant]="Density === opt.mode ? 'primary' : 'outline'"
-            [attr.aria-pressed]="Density === opt.mode"
-            [attr.data-density]="opt.mode"
-            (click)="OnDensityChanged(opt.mode)">
-            {{ opt.label }}
-          </button>
-        }
-      </div>
     }
 
     @if (UsableAlternateBaseViews.length > 0) {

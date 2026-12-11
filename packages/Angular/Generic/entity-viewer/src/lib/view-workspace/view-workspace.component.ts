@@ -72,6 +72,10 @@ import {
   ReadDataExplorerLayoutPrefs,
   WriteDataExplorerLayoutPrefsDebounced,
 } from '@memberjunction/viewing-core';
+import {
+  ReadFavoriteViewIdsFromUserSettings,
+  SaveFavoriteViewIdsToUserSettings,
+} from './pinned-views.helper';
 
 const PERSONAL_VIEW_AUTO_SAVE_SETTING_KEY = 'mj.view.autoSavePersonalViews';
 const PERSONAL_VIEW_AUTO_SAVE_DEBOUNCE_MS = 1200;
@@ -113,6 +117,17 @@ export interface ViewDeleteOperation {
   ViewID: string;
   /** The name of the deleted view (captured before deletion). */
   ViewName: string;
+}
+
+/**
+ * Payload emitted via {@link ViewWorkspaceComponent.FavoriteViewToggled} when the user stars or
+ * unstars the active saved view from the workspace toolbar.
+ */
+export interface WorkspaceFavoriteViewToggledEvent {
+  /** The `MJ: User Views` row ID that was favorited or unfavorited. */
+  ViewID: string;
+  /** True when the view was added to favorites; false when it was removed. */
+  IsFavorited: boolean;
 }
 
 /**
@@ -187,6 +202,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
       // and re-parse its GridState now that Entity metadata is available.
       this.SelectedViewId = this.CurrentViewEntity.ID ?? null;
       this.CurrentGridState = this.parseViewGridState(this.CurrentViewEntity);
+      this.syncCurrentViewFavoriteState();
       if (this._initialized) {
         this.resetDraftState();
         this.cdr.markForCheck();
@@ -258,6 +274,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     this.cancelPendingPersonalAutoSave();
     this.CurrentViewEntity = value;
     this.SelectedViewId = value?.ID ?? null;
+    this.syncCurrentViewFavoriteState();
     this.CurrentGridState = value ? this.parseViewGridState(value) : this.loadUserDefaultGridState();
     this.ViewModified = false;
     this.PersonalAutoSaveStatus = 'idle';
@@ -356,14 +373,17 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     this.syncDrawerDriver();
   }
 
-  /** Current grid density mode reflected in toolbar pills and `<mj-entity-data-grid>` `[RowHeight]`. */
+  /** Current grid density mode forwarded to Grid view renderers via {@link InnerViewerConfig}. */
   @Input() Density: GridDensityMode = 'comfortable';
 
   /** Width of the right-side record detail drawer in pixels. */
   @Input() DetailWidth: number = DEFAULT_DETAIL_DRAWER_WIDTH;
 
-  /** Shows the Compact/Comfortable/Spacious density pill selector in the workspace toolbar. */
+  /** Controls whether Grid view renderers display the Compact/Comfortable/Spacious density selector in the grid toolbar. */
   @Input() ShowDensitySelector: boolean = true;
+
+  /** Shows a Favorite / Unfavorite star button next to the view selector whenever a saved view is active. */
+  @Input() ShowFavoriteButton: boolean = true;
 
   /** Shows a "Save as List" button in the workspace toolbar when a saved view is active. */
   @Input() ShowSaveAsListButton: boolean = false;
@@ -499,8 +519,11 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
   /** Emitted when the detail drawer opens or collapses. */
   @Output() DetailPanelOpenChange = new EventEmitter<boolean>();
 
-  /** Emitted when the user switches the toolbar grid density pill. */
+  /** Emitted when the user switches the grid density mode. */
   @Output() DensityChange = new EventEmitter<GridDensityMode>();
+
+  /** Emitted when the user toggles the Favorite star button on an active saved view. */
+  @Output() FavoriteViewToggled = new EventEmitter<WorkspaceFavoriteViewToggledEvent>();
 
   /** Emitted when the right record detail drawer width changes. */
   @Output() DetailWidthChange = new EventEmitter<number>();
@@ -555,11 +578,8 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     });
   }
 
-  public readonly DensityOptions: ReadonlyArray<{ mode: GridDensityMode; label: string }> = [
-    { mode: 'compact', label: 'Compact' },
-    { mode: 'comfortable', label: 'Comfortable' },
-    { mode: 'spacious', label: 'Spacious' },
-  ];
+  /** Whether the currently selected saved view is in the user's favorited / pinned views setting. */
+  public IsCurrentViewFavorited: boolean = false;
 
   public get HasCustomDrawerDriver(): boolean {
     return this.customDrawerRef !== null;
@@ -922,6 +942,14 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
    * `DisplayState.viewTypeConfigs`.
    */
   public OnAfterViewTypeConfigChange(event: ViewTypeConfigChangeEventArgs): void {
+    const density = event?.Config?.['density'] as GridDensityMode | undefined;
+    if (density && density !== this.Density) {
+      this.Density = density;
+      this.DensityChange.emit(density);
+      this.persistWorkspaceLayoutPrefs({ density });
+      this.cdr.markForCheck();
+      return;
+    }
     const gridState = event?.Config?.['gridState'] as ViewGridState | undefined;
     if (gridState) {
       this.CurrentGridState = gridState;
@@ -1084,6 +1112,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
         this.CurrentGridState = this.loadUserDefaultGridState();
       }
     }
+    this.syncCurrentViewFavoriteState();
   }
 
   ngOnDestroy(): void {
@@ -1098,6 +1127,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     this.cancelPendingPersonalAutoSave();
     this.CurrentViewEntity = null;
     this.SelectedViewId = null;
+    this.IsCurrentViewFavorited = false;
     this.ViewModified = false;
     this.PersonalAutoSaveStatus = 'idle';
     this.selectedRecordId = null;
@@ -1165,6 +1195,8 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     return {
       ...(this.ViewerConfig ?? {}),
       showViewModeToggle: false,
+      gridDensity: this.ViewerConfig?.gridDensity ?? this.Density,
+      gridShowDensitySelector: this.ViewerConfig?.gridShowDensitySelector ?? this.ShowDensitySelector,
       gridRowHeight: this.ViewerConfig?.gridRowHeight ?? GRID_DENSITY_ROW_HEIGHT[this.Density],
       gridAllowCellFocus: this.ViewerConfig?.gridAllowCellFocus ?? this.AllowCellFocus,
       gridEnableInlineEdit: this.ViewerConfig?.gridEnableInlineEdit ?? this.EnableInlineEdit,
@@ -1192,6 +1224,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
 
     this.CurrentViewEntity = event.View;
     this.SelectedViewId = event.ViewID;
+    this.syncCurrentViewFavoriteState();
     this.ViewModified = false;
     this.filterText = '';
     this.FilterDialogState = null;
@@ -1220,6 +1253,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     if (this.SelectedViewId || this.CurrentViewEntity) {
       this.CurrentViewEntity = null;
       this.SelectedViewId = null;
+      this.IsCurrentViewFavorited = false;
       this.ViewModified = false;
       this.filterText = '';
       this.FilterDialogState = null;
@@ -1323,6 +1357,46 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     this.DensityChange.emit(density);
     this.persistWorkspaceLayoutPrefs({ density });
     this.cdr.markForCheck();
+  }
+
+  /**
+   * Toggles whether the active saved view is favorited in `'DataExplorer.PinnedViews.v1'` via
+   * `UserInfoEngine.Instance`. Updates UI optimistically and rolls back cleanly on persistence error.
+   */
+  public async OnToggleFavoriteView(): Promise<void> {
+    const viewId = this.CurrentViewEntity?.ID ?? this.SelectedViewId;
+    if (!viewId) {
+      return;
+    }
+    const previousState = this.IsCurrentViewFavorited;
+    const favoriteIds = ReadFavoriteViewIdsFromUserSettings();
+    const nextState = !favoriteIds.Has(viewId);
+    if (nextState) {
+      favoriteIds.Add(viewId);
+    } else {
+      favoriteIds.Delete(viewId);
+    }
+
+    this.IsCurrentViewFavorited = nextState;
+    this.cdr.detectChanges();
+
+    const saved = await SaveFavoriteViewIdsToUserSettings(favoriteIds);
+    if (!saved) {
+      this.IsCurrentViewFavorited = previousState;
+      this.cdr.detectChanges();
+      return;
+    }
+
+    this.FavoriteViewToggled.emit({ ViewID: viewId, IsFavorited: nextState });
+  }
+
+  private syncCurrentViewFavoriteState(): void {
+    const viewId = this.CurrentViewEntity?.ID ?? this.SelectedViewId;
+    if (!viewId) {
+      this.IsCurrentViewFavorited = false;
+      return;
+    }
+    this.IsCurrentViewFavorited = ReadFavoriteViewIdsFromUserSettings().Has(viewId);
   }
 
   public OnDetailWidthSaved(width: number): void {
@@ -1644,6 +1718,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     if (this.CurrentViewEntity || this.SelectedViewId) {
       this.CurrentViewEntity = null;
       this.SelectedViewId = null;
+      this.IsCurrentViewFavorited = false;
       this.ViewModified = false;
       this.ViewSelected.emit(null);
       this.SelectedViewChange.emit(null);
@@ -2719,6 +2794,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
 
     this.CurrentViewEntity = newView;
     this.SelectedViewId = newView.ID;
+    this.syncCurrentViewFavoriteState();
     this._alternateBaseView = null;
     this.ViewModified = false;
     this.CurrentGridState = this.parseViewGridState(newView);
@@ -3103,6 +3179,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     this.PersonalAutoSaveStatus = 'idle';
     this.CurrentViewEntity = null;
     this.SelectedViewId = null;
+    this.IsCurrentViewFavorited = false;
     this.ViewModified = false;
     this.IsConfigPanelOpen = false;
     this.CurrentGridState = this.loadUserDefaultGridState();

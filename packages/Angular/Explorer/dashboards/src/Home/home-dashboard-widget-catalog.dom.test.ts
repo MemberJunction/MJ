@@ -200,12 +200,15 @@ class CatalogTestDashboardViewerStub {
         return this._userOverrides;
     }
     @Input() WidgetSurface: WidgetSurface = 'home';
+    @Input() EditingLayerScope: 'user' | 'global' | 'role' = 'user';
     @Input() IsEditing = false;
+    @Input() CanEdit = false;
     @Input() ShowToolbar = false;
     @Input() ShowBreadcrumb = false;
     @Input() ShowEditButton = false;
     @Input() HideFloatingBarOnMobile = false;
     @Input() ShowCardGridPropertiesButton = false;
+    @Output() DashboardSaved = new EventEmitter<MJDashboardEntity>();
     @Output() NavigationRequested = new EventEmitter<DashboardNavRequestEvent>();
     @Output() PanelInteraction = new EventEmitter<PanelInteractionEvent>();
     @Output() configChanged = new EventEmitter<DashboardConfigChangedEvent>();
@@ -614,7 +617,9 @@ describe('HomeDashboardComponent Widget Catalog Picker & End-to-End Persistence 
         const firstSession = await renderHomeWithCatalog(persistedSettings, persistedUserStates);
         const f1 = firstSession.fixture;
 
-        Click(f1, '.home-card-grid-customize-btn');
+        Click(f1, '.home-gear-btn');
+        f1.detectChanges();
+        Click(f1, '.gear-customize');
         f1.detectChanges();
 
         const addPartBtn = Query(f1, 'button.customize-add-widget-btn') as HTMLButtonElement | null;
@@ -747,7 +752,9 @@ describe('HomeDashboardComponent Widget Catalog Picker & End-to-End Persistence 
         expect(reloadedRuntimeItem?.getAttribute('data-component-name')).toBe('RevenuePulseWidget');
 
         // 4. Enter Customize mode and remove the runtime widget via direct card remove interaction
-        Click(f2, '.home-card-grid-customize-btn');
+        Click(f2, '.home-gear-btn');
+        f2.detectChanges();
+        Click(f2, '.gear-customize');
         f2.detectChanges();
         f2.componentInstance.OnHomeCardGridPanelInteraction({
             panelId: runtimePlacementId,

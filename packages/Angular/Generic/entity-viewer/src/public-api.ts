@@ -59,6 +59,7 @@ export * from './lib/view-selector/view-selector.component';
 
 // View Workspace (composite: browse an entity's data across saved views)
 export * from './lib/view-workspace/view-workspace.component';
+export * from './lib/view-workspace/pinned-views.helper';
 export * from './lib/view-workspace/filter-builder-dialog/filter-builder-dialog.component';
 export * from './lib/view-workspace/filter-pill-bar/filter-pill-bar.component';
 export * from './lib/view-workspace/ai-filter-bar/ai-filter-bar.component';

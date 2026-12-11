@@ -4,6 +4,7 @@ import { renderComponentFixture, query, text, capture, StubEmptyStateComponent, 
 import { EntityInfo } from '@memberjunction/core';
 import type { IMetadataProvider } from '@memberjunction/core';
 import { EntityDataGridComponent } from './entity-data-grid.component';
+import { GRID_DENSITY_ROW_HEIGHT, type GridDensityMode } from '@memberjunction/viewing-core';
 import { MJButtonDirective } from '@memberjunction/ng-ui-components';
 import { GridContextMenuComponent } from './grid-context-menu/grid-context-menu.component';
 import { GridBulkActionBarComponent } from './grid-bulk-action-bar/grid-bulk-action-bar.component';
@@ -353,5 +354,51 @@ describe('EntityDataGridComponent (DOM) — Unified Export & Open in Excel toolb
     expect(newBtn?.getAttribute('aria-label')).toBe('Create new record');
     const secondaryBtns = f.nativeElement.querySelectorAll('.toolbar-btn-secondary');
     expect(secondaryBtns.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('hides the row density selector in the grid toolbar by default', () => {
+    const hidden = render({ ShowToolbar: true });
+    expect(query(hidden, '[data-testid="grid-density-selector"]')).toBeNull();
+  });
+
+  it('renders the row density selector in the grid toolbar when ShowDensitySelector is true', () => {
+    const shown = render({ ShowToolbar: true, ShowDensitySelector: true, Density: 'comfortable' });
+    const selector = query(shown, '.mj-grid-toolbar [data-testid="grid-density-selector"]');
+    expect(selector).not.toBeNull();
+    expect(shown.nativeElement.querySelectorAll('[data-testid="grid-density-selector"] [data-density]').length).toBe(3);
+    expect(query(shown, '[data-density="comfortable"]')?.getAttribute('aria-pressed')).toBe('true');
+    expect(query(shown, '[data-density="compact"]')?.getAttribute('aria-pressed')).toBe('false');
+  });
+
+  it('updates Density, RowHeight, and emits DensityChange when a grid toolbar density button is clicked', () => {
+    const f = render({ ShowToolbar: true, ShowDensitySelector: true, Density: 'comfortable' });
+    const comp = f.componentInstance;
+    const densityChanges = capture<GridDensityMode>(comp.DensityChange);
+    const setGridOption = vi.fn();
+    const resetRowHeights = vi.fn();
+    (comp as unknown as { gridApi: { setGridOption: typeof setGridOption; resetRowHeights: typeof resetRowHeights } }).gridApi = {
+      setGridOption,
+      resetRowHeights,
+    };
+
+    const compactBtn = query(f, '[data-testid="grid-density-selector"] [data-density="compact"]') as HTMLButtonElement;
+    compactBtn.click();
+    f.detectChanges();
+
+    expect(comp.Density).toBe('compact');
+    expect(comp.RowHeight).toBe(GRID_DENSITY_ROW_HEIGHT.compact);
+    expect(densityChanges).toEqual(['compact']);
+    expect(setGridOption).toHaveBeenCalledWith('rowHeight', GRID_DENSITY_ROW_HEIGHT.compact);
+    expect(resetRowHeights).toHaveBeenCalledTimes(1);
+    expect(compactBtn.getAttribute('aria-pressed')).toBe('true');
+
+    const spaciousBtn = query(f, '[data-testid="grid-density-selector"] [data-density="spacious"]') as HTMLButtonElement;
+    spaciousBtn.click();
+    f.detectChanges();
+
+    expect(comp.Density).toBe('spacious');
+    expect(comp.RowHeight).toBe(GRID_DENSITY_ROW_HEIGHT.spacious);
+    expect(densityChanges).toEqual(['compact', 'spacious']);
+    expect(spaciousBtn.getAttribute('aria-pressed')).toBe('true');
   });
 });

@@ -3,7 +3,7 @@
     <div class="dx-bootstrap-loading" data-testid="dx-bootstrap-loading" role="status" aria-live="polite">
       <mj-loading [text]="BootstrapLoadingText" size="medium"></mj-loading>
     </div>
-  } @else if (!IsAtHomeLevel) {
+  } @else {
     <mj-split-pane
       Direction="horizontal"
       PrimaryPane="first"
@@ -17,8 +17,10 @@
       (PrimarySizeChange)="OnNavWidthChanged($event)"
       (ResizeEnd)="OnNavWidthSaved($event)"
       (CollapsedChange)="OnNavCollapsedChanged($event)">
+      <!-- Persistent Command Studio Left Rail -->
       <div paneFirst class="navigation-panel" [@slideInLeft]>
         <mj-explorer-navigation-panel
+          [ShowWorkspaceNav]="true"
           [entities]="Entities"
           [appEntityGroups]="AppEntityGroups"
           [selectedEntityName]="State.selectedEntityName"
@@ -30,407 +32,579 @@
           [recentSectionExpanded]="State.recentSectionExpanded"
           [entitiesSectionExpanded]="State.entitiesSectionExpanded"
           [viewsSectionExpanded]="State.viewsSectionExpanded"
+          [PinnedViews]="RailPinnedViews"
+          [ActiveViewId]="State.selectedViewId"
+          [EntityViewCounts]="EntityViewCounts"
+          [FavoriteEntityIds]="FavoriteEntityIdSet"
+          [SharedViewsCount]="SavedViewCounts.Shared"
+          [RailMode]="RailMode"
           (entitySelected)="OnEntitySelected($event)"
           (toggleCollapse)="ToggleNavigationPanel()"
           (sectionToggled)="StateService.toggleSection($event)"
           (openRecord)="OnOpenRecordFromNav($event)"
           (selectRecord)="OnSelectRecordFromNav($event)"
-          (expandAndFocus)="OnExpandAndFocus($event)">
+          (expandAndFocus)="OnExpandAndFocus($event)"
+          (AppGroupToggled)="ToggleAppGroup($event)"
+          (OverviewSelected)="OnOverviewSelected()"
+          (SavedViewSelected)="OnSavedViewCardSelected($event)"
+          (ViewsLibraryRequested)="OpenViewsLibrary($event)"
+          (EntityFavoriteToggled)="ToggleEntityFavorite($event.Entity, $event.Event)"
+          (RailModeChanged)="OnRailModeChanged($event)">
         </mj-explorer-navigation-panel>
       </div>
+
+      <!-- Main Right Canvas: Live Workspace (Entity Selected) OR Command Studio Home -->
       <div paneSecond class="content-area">
-        @if (Breadcrumbs.length > 0) {
-          <div class="breadcrumb-bar">
-            @for (crumb of Breadcrumbs; track crumb.label; let i = $index; let last = $last) {
-              <span
-                class="breadcrumb-item"
-                [class.clickable]="!last"
-                [class.current]="last"
-                (click)="OnBreadcrumbClick(crumb, i)"
-                [title]="crumb.label">
-                @if (crumb.icon) {
-                  <i [class]="crumb.icon" class="breadcrumb-icon"></i>
-                }
-                <span class="breadcrumb-label">{{ crumb.label }}</span>
-              </span>
-              @if (!last) {
-                <i class="fa-solid fa-chevron-right breadcrumb-separator"></i>
+        @if (!IsAtHomeLevel) {
+          <!-- Consolidated Context Strip (Breadcrumbs + Entity Title + Count + Quick Filter) -->
+          <div class="content-header ws-context-strip" data-testid="ws-context-strip">
+            <div class="header-left">
+              @if (State.navigationPanelCollapsed) {
+                <button
+                  mjButton
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  aria-label="Expand navigation panel"
+                  title="Expand navigation panel"
+                  (click)="ToggleNavigationPanel()">
+                  <i class="fa-solid fa-angles-right" aria-hidden="true"></i>
+                </button>
               }
-            }
-          </div>
-        }
-
-        <div class="content-header">
-          <div class="header-left">
-            @if (State.navigationPanelCollapsed) {
-              <button
-                mjButton
-                type="button"
-                variant="outline"
-                size="sm"
-                aria-label="Expand navigation panel"
-                title="Expand navigation panel"
-                (click)="ToggleNavigationPanel()">
-                <i class="fa-solid fa-angles-right" aria-hidden="true"></i>
-              </button>
-            }
-            @if (SelectedEntity) {
-              <i [class]="GetEntityIcon(SelectedEntity)" class="entity-icon"></i>
-              <h2 class="entity-title">{{ SelectedEntity.DisplayNameOrName }}</h2>
-              @if (DebouncedFilterText && FilteredRecordCount !== totalRecordCount) {
-                <mj-badge class="record-count" Tone="info" Variant="subtle" Size="sm" Pill>{{ FilteredRecordCount | number }} of {{ totalRecordCount | number }} records</mj-badge>
-              } @else {
-                <mj-badge class="record-count" Tone="neutral" Variant="subtle" Size="sm" Pill>{{ totalRecordCount | number }} records</mj-badge>
+              @if (Breadcrumbs.length > 0) {
+                <nav class="ws-crumbs" aria-label="Breadcrumb">
+                  @for (crumb of Breadcrumbs; track crumb.label; let i = $index; let last = $last) {
+                    @if (!last) {
+                      <button
+                        type="button"
+                        class="ws-crumb-link"
+                        (click)="OnBreadcrumbClick(crumb, i)"
+                        [title]="crumb.label">
+                        @if (crumb.icon) {
+                          <i [class]="crumb.icon" aria-hidden="true"></i>
+                        }
+                        <span>{{ crumb.label }}</span>
+                      </button>
+                      <i class="fa-solid fa-chevron-right ws-crumb-sep" aria-hidden="true"></i>
+                    }
+                  }
+                </nav>
               }
-            }
-          </div>
-
-          <div class="header-center">
-            @if (SelectedEntity) {
-              <div class="smart-filter-container">
-                <i class="fa-solid fa-search filter-icon"></i>
-                <input
-                  #filterInput
-                  type="text"
-                  class="smart-filter-input"
-                  placeholder="Filter records... (press / to focus)"
-                  [value]="LiveFilterText"
-                  (input)="OnFilterInputChanged(filterInput.value)"
-                />
-                @if (LiveFilterText) {
-                  <button class="clear-filter-btn" (click)="ClearRecordFilter()">
-                    <i class="fa-solid fa-times"></i>
-                  </button>
+              @if (SelectedEntity) {
+                <i [class]="GetEntityIcon(SelectedEntity)" class="entity-icon" aria-hidden="true"></i>
+                <h2 class="entity-title">{{ SelectedEntity.DisplayNameOrName }}</h2>
+                @if (DebouncedFilterText && FilteredRecordCount !== totalRecordCount) {
+                  <mj-badge class="record-count" Tone="info" Variant="subtle" Size="sm" Pill>{{ FilteredRecordCount | number }} of {{ totalRecordCount | number }} records</mj-badge>
+                } @else {
+                  <mj-badge class="record-count" Tone="neutral" Variant="subtle" Size="sm" Pill>{{ totalRecordCount | number }} records</mj-badge>
                 }
-              </div>
-            }
-          </div>
-
-          <div class="header-right"></div>
-        </div>
-
-        @if (ShowDashboardsMovedBanner) {
-          <div class="dx-moved-banner" role="status">
-            <i class="fa-solid fa-gauge-high" aria-hidden="true"></i>
-            <span><b>Dashboards moved.</b> They now live in the Dashboards app.</span>
-            <button mjButton size="sm" (click)="OpenDashboardsApp()">Open Dashboards</button>
-            <button mjButton size="sm" variant="flat" (click)="DismissDashboardsMovedBanner()">Got it</button>
-          </div>
-        }
-
-        <div class="content-body">
-          <mj-view-workspace
-            class="explorer-view-workspace"
-            [Provider]="Provider"
-            [Entity]="SelectedEntity"
-            [AutoSaveView]="true"
-            [SelectedView]="SelectedViewEntity"
-            [AlternateBaseView]="SelectedAlternateBaseView"
-            [FilterText]="DebouncedFilterText"
-            [SelectedRecordId]="State.selectedRecordId"
-            [EnableDetailDrawer]="true"
-            [DetailPanelOpen]="State.detailPanelOpen"
-            [SelectedRecord]="SelectedRecord"
-            [ViewerConfig]="ViewerConfig"
-            (DetailPanelOpenChange)="OnWorkspaceDetailOpenChanged($event)"
-            (SelectedViewChange)="OnWorkspaceViewSelected($event)"
-            (AlternateBaseViewChange)="OnWorkspaceAlternateBaseViewChanged($event)"
-            (OpenViewInTabRequested)="OnOpenInTabRequested($event)"
-            (OpenRecordRequested)="OnWorkspaceOpenRecord($event)"
-            (OpenRelatedRecordRequested)="OnOpenRelatedRecordRequested($event)"
-            (OpenForeignKeyRecordRequested)="OnOpenForeignKeyRecord($event)"
-            (NavigateToRelatedRequested)="OnNavigateToRelated($event)"
-            (CreateNewRecordRequested)="OnCreateNewRecordRequested($event)"
-            (RecordSelected)="OnViewerRecordSelected($event)"
-            (AfterViewSave)="OnWorkspaceViewSaved()"
-            (AfterViewDelete)="OnWorkspaceViewSaved()"
-            (FilterTextChanged)="OnFilterTextChanged($event)"
-            (DataLoaded)="OnDataLoaded($event)"
-            (FilteredCountChanged)="OnFilteredCountChanged($event)">
-          </mj-view-workspace>
-        </div>
-      </div>
-    </mj-split-pane>
-  } @else {
-  <!-- Main Content Area (Home Entity Browser) -->
-  <div class="content-area">
-    <!-- Header -->
-    <div class="content-header home-header">
-      <div class="header-left">
-        @if (DisplayIcon) {
-          <i [class]="DisplayIcon" class="entity-icon"></i>
-        }
-        <h2 class="entity-title">{{ DisplayTitle }}</h2>
-        <mj-badge class="record-count" Tone="neutral" Variant="subtle" Size="sm" Pill>{{ Entities.length }} record types available</mj-badge>
-      </div>
-
-      <div class="header-center"></div>
-
-      <div class="header-right">
-        <button
-          class="header-action-btn"
-          [class.active]="State.quickAccessPanelOpen"
-          (click)="ToggleQuickAccessPanel()"
-          title="Recents & Favorites">
-          <i class="fa-solid fa-clock-rotate-left"></i>
-          @if (RecentRecords.length + FavoriteRecords.length > 0) {
-            <mj-badge class="qa-badge" Tone="info" Variant="subtle" Size="xs" Pill>{{ RecentRecords.length + FavoriteRecords.length }}</mj-badge>
-          }
-        </button>
-      </div>
-    </div>
-
-    <!-- Dashboards moved banner: shows with or without a selected entity.
-         panel-open makes room for the Quick Access panel, which shows only on the loaded home view. -->
-    @if (ShowDashboardsMovedBanner) {
-      <div class="dx-moved-banner" role="status"
-        [class.panel-open]="State.quickAccessPanelOpen && !SelectedEntity && !IsLoadingEntities">
-        <i class="fa-solid fa-gauge-high" aria-hidden="true"></i>
-        <span><b>Dashboards moved.</b> They now live in the Dashboards app.</span>
-        <button mjButton size="sm" (click)="OpenDashboardsApp()">Open Dashboards</button>
-        <button mjButton size="sm" variant="flat" (click)="DismissDashboardsMovedBanner()">Got it</button>
-      </div>
-    }
-
-    <!-- Content Body - Using mj-entity-viewer composite -->
-    <div class="content-body" [class.home-content]="IsAtHomeLevel">
-      @if (!SelectedEntity) {
-        <!-- Concept D: Application Groups + Search-First Home View -->
-        <div class="home-view-concept-d">
-          @if (IsLoadingEntities) {
-            <div class="loading-state">
-              <mj-loading text="Loading your data..." size="medium"></mj-loading>
+              }
             </div>
-          } @else {
-            <div class="home-main-area" [class.panel-open]="State.quickAccessPanelOpen">
-              <!-- Search Hero -->
-              <mj-surface class="search-hero" Level="bare" [Frameless]="true" Padding="none">
-                <div class="search-hero-container">
-                  <i class="fa-solid fa-magnifying-glass search-hero-icon"></i>
+
+            <div class="header-center">
+              @if (SelectedEntity) {
+                <div class="smart-filter-container">
+                  <i class="fa-solid fa-search filter-icon" aria-hidden="true"></i>
                   <input
                     #filterInput
                     type="text"
-                    class="search-hero-input"
-                    placeholder="Search your data..."
-                    [(ngModel)]="EntityFilterText"
+                    class="smart-filter-input"
+                    placeholder="Quick filter rows... (press / to focus)"
+                    [value]="LiveFilterText"
+                    (input)="OnFilterInputChanged(filterInput.value)"
                   />
-                  @if (EntityFilterText) {
-                    <button class="search-hero-clear" (click)="EntityFilterText = ''">
-                      <i class="fa-solid fa-times"></i>
+                  @if (LiveFilterText) {
+                    <button type="button" class="clear-filter-btn" (click)="ClearRecordFilter()" aria-label="Clear quick filter">
+                      <i class="fa-solid fa-times" aria-hidden="true"></i>
                     </button>
-                  } @else {
-                    <span class="search-hero-shortcut">/</span>
                   }
                 </div>
+              }
+            </div>
 
-                <!-- Meta row: entity count + All/Favorites pills -->
-                <div class="search-meta-row">
-                  <mj-badge class="search-entity-count" Tone="neutral" Variant="subtle" Size="sm" Pill>
-                    {{ FilteredEntityCount }} record types
-                    @if (ApplicationCount > 0) {
-                      across {{ ApplicationCount }} apps
-                    }
-                  </mj-badge>
-                  <div class="pill-toggle">
-                    <button
-                      class="pill-btn"
-                      [class.active]="State.homeViewMode === 'all'"
-                      (click)="SetHomeViewMode('all')">
-                      All Data
-                    </button>
-                    <button
-                      class="pill-btn"
-                      [class.active]="State.homeViewMode === 'favorites'"
-                      (click)="SetHomeViewMode('favorites')">
-                      <i class="fa-solid fa-star"></i> My Favorites
-                    </button>
-                  </div>
+            <div class="header-right"></div>
+          </div>
+
+          @if (ShowDashboardsMovedBanner) {
+            <div class="dx-moved-banner" role="status">
+              <i class="fa-solid fa-gauge-high" aria-hidden="true"></i>
+              <span><b>Dashboards moved.</b> They now live in the Dashboards app.</span>
+              <button mjButton size="sm" (click)="OpenDashboardsApp()">Open Dashboards</button>
+              <button mjButton size="sm" variant="flat" (click)="DismissDashboardsMovedBanner()">Got it</button>
+            </div>
+          }
+
+          <div class="content-body">
+            <mj-view-workspace
+              class="explorer-view-workspace"
+              [Provider]="Provider"
+              [Entity]="SelectedEntity"
+              [AutoSaveView]="true"
+              [SelectedView]="SelectedViewEntity"
+              [AlternateBaseView]="SelectedAlternateBaseView"
+              [FilterText]="DebouncedFilterText"
+              [SelectedRecordId]="State.selectedRecordId"
+              [EnableDetailDrawer]="true"
+              [DetailPanelOpen]="State.detailPanelOpen"
+              [SelectedRecord]="SelectedRecord"
+              [ViewerConfig]="ViewerConfig"
+              (DetailPanelOpenChange)="OnWorkspaceDetailOpenChanged($event)"
+              (SelectedViewChange)="OnWorkspaceViewSelected($event)"
+              (AlternateBaseViewChange)="OnWorkspaceAlternateBaseViewChanged($event)"
+              (OpenViewInTabRequested)="OnOpenInTabRequested($event)"
+              (OpenRecordRequested)="OnWorkspaceOpenRecord($event)"
+              (OpenRelatedRecordRequested)="OnOpenRelatedRecordRequested($event)"
+              (OpenForeignKeyRecordRequested)="OnOpenForeignKeyRecord($event)"
+              (NavigateToRelatedRequested)="OnNavigateToRelated($event)"
+              (CreateNewRecordRequested)="OnCreateNewRecordRequested($event)"
+              (RecordSelected)="OnViewerRecordSelected($event)"
+              (AfterViewSave)="OnWorkspaceViewSaved()"
+              (AfterViewDelete)="OnWorkspaceViewSaved()"
+              (FavoriteViewToggled)="OnWorkspaceViewFavoriteToggled($event)"
+              (FilterTextChanged)="OnFilterTextChanged($event)"
+              (DataLoaded)="OnDataLoaded($event)"
+              (FilteredCountChanged)="OnFilteredCountChanged($event)">
+            </mj-view-workspace>
+          </div>
+        } @else {
+          <!-- Command Studio Home Header -->
+          <div class="content-header home-header">
+            <div class="header-left">
+              @if (State.navigationPanelCollapsed) {
+                <button
+                  mjButton
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  aria-label="Expand navigation panel"
+                  title="Expand navigation panel"
+                  (click)="ToggleNavigationPanel()">
+                  <i class="fa-solid fa-angles-right" aria-hidden="true"></i>
+                </button>
+              }
+              @if (DisplayIcon) {
+                <i [class]="DisplayIcon" class="entity-icon" aria-hidden="true"></i>
+              }
+              <h2 class="entity-title">{{ DisplayTitle }}</h2>
+              @if (EntityFilter?.applicationId) {
+                <mj-badge Tone="success" Variant="subtle" Size="sm" Pill>Scoped</mj-badge>
+              }
+              <mj-badge class="record-count" Tone="neutral" Variant="subtle" Size="sm" Pill>{{ Entities.length }} entities available</mj-badge>
+            </div>
+
+            <div class="header-center"></div>
+
+            <div class="header-right">
+              @if (!EntityFilter?.applicationId) {
+                <button mjButton type="button" variant="outline" size="sm" data-testid="studio-all-views-btn" (click)="OpenViewsLibrary('all')">
+                  <i class="fa-solid fa-table-columns" aria-hidden="true"></i>
+                  <span>All Views ({{ SavedViewCounts.All }})</span>
+                </button>
+              }
+              <button
+                type="button"
+                class="header-action-btn"
+                [class.active]="State.quickAccessPanelOpen"
+                (click)="ToggleQuickAccessPanel()"
+                title="Recents & Favorites"
+                aria-label="Recents & Favorites">
+                <i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i>
+                @if (RecentRecords.length + FavoriteRecords.length > 0) {
+                  <mj-badge class="qa-badge" Tone="info" Variant="subtle" Size="xs" Pill>{{ RecentRecords.length + FavoriteRecords.length }}</mj-badge>
+                }
+              </button>
+            </div>
+          </div>
+
+          @if (ShowDashboardsMovedBanner) {
+            <div class="dx-moved-banner" role="status"
+              [class.panel-open]="State.quickAccessPanelOpen && !SelectedEntity && !IsLoadingEntities">
+              <i class="fa-solid fa-gauge-high" aria-hidden="true"></i>
+              <span><b>Dashboards moved.</b> They now live in the Dashboards app.</span>
+              <button mjButton size="sm" (click)="OpenDashboardsApp()">Open Dashboards</button>
+              <button mjButton size="sm" variant="flat" (click)="DismissDashboardsMovedBanner()">Got it</button>
+            </div>
+          }
+
+          <!-- Command Studio Home Body (Pure Option A — NO AI Spotlight Omnibox) -->
+          <div class="content-body home-content">
+            <div class="home-view-concept-d">
+              @if (IsLoadingEntities) {
+                <div class="loading-state">
+                  <mj-loading text="Loading your data..." size="medium"></mj-loading>
                 </div>
-              </mj-surface>
-
-              <!-- Entity Groups Area -->
-              <div class="entity-groups-area">
-                @if (EntityFilter?.applicationId) {
-                  <!-- Single-app mode: flat entity grid (no grouping) -->
-                  <div class="entity-item-grid">
-                    @for (entity of FlatFilteredEntities; track entity.ID) {
-                      <mj-card
-                        class="entity-item"
-                        Level="base"
-                        Elevation="none"
-                        Padding="sm"
-                        Gap="xs"
-                        (click)="OnEntitySelected(entity)"
-                        [title]="entity.Description || entity.DisplayNameOrName">
-                        <div class="entity-item-icon">
-                          <i [class]="GetEntityIcon(entity)"></i>
-                        </div>
-                        <div class="entity-item-text">
-                          <span class="entity-item-name">{{ entity.DisplayNameOrName }}</span>
-                          @if (entity.Description) {
-                            <span class="entity-item-desc">{{ entity.Description }}</span>
-                          }
-                        </div>
-                        <button
-                          class="entity-item-fav"
-                          [class.favorited]="IsEntityFavorited(entity)"
-                          (click)="ToggleEntityFavorite(entity, $event)"
-                          [title]="IsEntityFavorited(entity) ? 'Remove from favorites' : 'Add to favorites'">
-                          <i [class]="IsEntityFavorited(entity) ? 'fa-solid fa-star' : 'fa-regular fa-star'"></i>
-                        </button>
-                      </mj-card>
-                    }
-                  </div>
-                } @else {
-                  <!-- Multi-app mode: grouped by application -->
-                  @for (group of FilteredAppEntityGroups; track group.applicationId) {
-                    <mj-card class="app-group" Level="elevated" Elevation="sm" Padding="none" Gap="none">
-                      <div class="app-group-header" (click)="ToggleAppGroup(group.applicationId)">
-                        <div
-                          class="app-group-icon"
-                          [style.background]="group.applicationColor ? group.applicationColor + '15' : null"
-                          [style.color]="group.applicationColor || null">
-                          <i [class]="group.applicationIcon || 'fa-solid fa-folder'"></i>
-                        </div>
-                        <span class="app-group-name">{{ group.applicationName }}</span>
-                        <mj-badge class="app-group-count" Tone="neutral" Variant="subtle" Size="xs" Pill>{{ group.entities.length }}</mj-badge>
-                        <i class="fa-solid fa-chevron-right app-group-chevron"
-                           [class.expanded]="group.isExpanded"></i>
+              } @else {
+                <div class="home-main-area" [class.panel-open]="State.quickAccessPanelOpen">
+                  <div class="studio-canvas-inner">
+                    <!-- Compact KPI Summary Strip -->
+                    <mj-surface class="studio-kpi-strip" Level="base" Padding="sm" Radius="surface" data-testid="studio-kpi-strip" aria-label="Workspace summary">
+                      <div class="studio-kpi-grid">
+                        <mj-stat-tile
+                          Label="Accessible Entities"
+                          [Value]="Entities.length"
+                          IconName="database"
+                          IconTone="info"
+                          Size="sm"
+                          Level="elevated"
+                          Elevation="sm"
+                          [BadgeText]="ApplicationCount > 0 ? (ApplicationCount + ' apps') : (SchemaCount + ' schemas')"
+                          BadgeTone="neutral"
+                          BadgeVariant="subtle" />
+                        <mj-stat-tile
+                          Label="Saved Views"
+                          [Value]="SavedViewCounts.All"
+                          IconName="layers"
+                          IconTone="info"
+                          Size="sm"
+                          Level="elevated"
+                          Elevation="sm"
+                          [BadgeText]="SavedViewCounts.Mine + ' mine'"
+                          BadgeTone="neutral"
+                          BadgeVariant="subtle" />
+                        <mj-stat-tile
+                          Label="Shared Views"
+                          [Value]="SavedViewCounts.Shared"
+                          IconName="users"
+                          IconTone="success"
+                          Size="sm"
+                          Level="elevated"
+                          Elevation="sm"
+                          [BadgeText]="SavedViewCounts.Favorites + ' pinned'"
+                          BadgeTone="neutral"
+                          BadgeVariant="subtle" />
+                        <mj-stat-tile
+                          Label="Favorites & Recents"
+                          [Value]="FavoriteEntities.length + RecentRecords.length"
+                          IconName="star"
+                          IconTone="warning"
+                          Size="sm"
+                          Level="elevated"
+                          Elevation="sm"
+                          [BadgeText]="FavoriteEntities.length + ' starred'"
+                          BadgeTone="neutral"
+                          BadgeVariant="subtle" />
                       </div>
-                      @if (group.isExpanded) {
-                        <div class="app-group-entities">
-                          <div class="entity-item-grid">
-                            @for (entity of group.entities; track entity.ID) {
+                    </mj-surface>
+
+                    <!-- Jump Back In — Saved Views (or First-Time Onboarding) -->
+                    @if (AccessibleSavedViews.length > 0) {
+                      <section class="studio-section" data-testid="studio-saved-views-section">
+                        <div class="studio-section-head">
+                          <h3 class="studio-section-title">
+                            <i class="fa-solid fa-table-columns" aria-hidden="true"></i>
+                            <span>Jump Back In — Saved Views</span>
+                          </h3>
+                          <div class="studio-filter-pills" role="group" aria-label="Filter saved views">
+                            <button type="button" class="studio-pill" [class.active]="HomeViewsScope === 'all'" (click)="SetHomeViewsScope('all')">
+                              All ({{ SavedViewCounts.All }})
+                            </button>
+                            <button type="button" class="studio-pill" [class.active]="HomeViewsScope === 'mine'" (click)="SetHomeViewsScope('mine')">
+                              My Views ({{ SavedViewCounts.Mine }})
+                            </button>
+                            <button type="button" class="studio-pill" [class.active]="HomeViewsScope === 'shared'" (click)="SetHomeViewsScope('shared')">
+                              Shared ({{ SavedViewCounts.Shared }})
+                            </button>
+                            <button type="button" class="studio-pill" [class.active]="HomeViewsScope === 'favorites'" (click)="SetHomeViewsScope('favorites')">
+                              Pinned ({{ SavedViewCounts.Favorites }})
+                            </button>
+                          </div>
+                        </div>
+
+                        @if (HomeSpotlightViews.length > 0) {
+                          <div class="studio-views-grid">
+                            @for (view of HomeSpotlightViews; track view.ID) {
                               <mj-card
-                                class="entity-item"
-                                Level="base"
-                                Elevation="none"
-                                Padding="sm"
-                                Gap="xs"
-                                (click)="OnEntitySelected(entity)"
-                                [title]="entity.Description || entity.DisplayNameOrName">
-                                <div class="entity-item-icon">
-                                  <i [class]="GetEntityIcon(entity)"></i>
-                                </div>
-                                <div class="entity-item-text">
-                                  <span class="entity-item-name">{{ entity.DisplayNameOrName }}</span>
-                                  @if (entity.Description) {
-                                    <span class="entity-item-desc">{{ entity.Description }}</span>
+                                class="studio-view-card"
+                                data-testid="studio-view-card"
+                                Level="elevated"
+                                Elevation="sm"
+                                Padding="none"
+                                Gap="none"
+                                (click)="OnSavedViewCardSelected(view)">
+                                <div class="svc-preview" [attr.data-view-kind]="view.ViewTypeKind">
+                                  <mj-badge class="svc-type-badge" Tone="neutral" Variant="subtle" Size="xs" Pill>
+                                    <i [class]="view.ViewTypeIcon" aria-hidden="true"></i>
+                                    {{ view.ViewTypeLabel }}
+                                  </mj-badge>
+                                  @if (view.IsShared && !view.IsOwnedByCurrentUser) {
+                                    <mj-badge class="svc-shared-badge" Tone="info" Variant="subtle" Size="xs" Pill>
+                                      <i class="fa-solid fa-users" aria-hidden="true"></i> Shared
+                                    </mj-badge>
                                   }
+                                  <div class="svc-motif" aria-hidden="true">
+                                    @switch (view.ViewTypeKind) {
+                                      @case ('kanban') {
+                                        <div class="motif-kanban">
+                                          <div class="mk-col"><span class="mk-bar mk-bar--success"></span><span class="mk-bar"></span></div>
+                                          <div class="mk-col"><span class="mk-bar mk-bar--brand"></span><span class="mk-bar"></span></div>
+                                          <div class="mk-col"><span class="mk-bar mk-bar--warning"></span><span class="mk-bar"></span></div>
+                                        </div>
+                                      }
+                                      @case ('chart') {
+                                        <div class="motif-chart">
+                                          <span class="mc-bar mc-bar--1"></span>
+                                          <span class="mc-bar mc-bar--2"></span>
+                                          <span class="mc-bar mc-bar--3"></span>
+                                          <span class="mc-bar mc-bar--4"></span>
+                                        </div>
+                                      }
+                                      @case ('pivot') {
+                                        <div class="motif-pivot">
+                                          <span class="mp-cell mp-cell--hdr"></span><span class="mp-cell mp-cell--hdr"></span><span class="mp-cell mp-cell--hdr"></span>
+                                          <span class="mp-cell"></span><span class="mp-cell mp-cell--hi"></span><span class="mp-cell"></span>
+                                          <span class="mp-cell"></span><span class="mp-cell"></span><span class="mp-cell mp-cell--hi"></span>
+                                        </div>
+                                      }
+                                      @default {
+                                        <div class="motif-grid">
+                                          <div class="mg-row"><span class="mg-cell mg-cell--hdr"></span><span class="mg-cell mg-cell--hdr"></span><span class="mg-cell mg-cell--hdr"></span></div>
+                                          <div class="mg-row"><span class="mg-cell"></span><span class="mg-cell"></span><span class="mg-pill"></span></div>
+                                          <div class="mg-row"><span class="mg-cell"></span><span class="mg-cell"></span><span class="mg-pill"></span></div>
+                                        </div>
+                                      }
+                                    }
+                                  </div>
                                 </div>
-                                <button
-                                  class="entity-item-fav"
-                                  [class.favorited]="IsEntityFavorited(entity)"
-                                  (click)="ToggleEntityFavorite(entity, $event)"
-                                  [title]="IsEntityFavorited(entity) ? 'Remove from favorites' : 'Add to favorites'">
-                                  <i [class]="IsEntityFavorited(entity) ? 'fa-solid fa-star' : 'fa-regular fa-star'"></i>
-                                </button>
+                                <div class="svc-body">
+                                  <div class="svc-title-row">
+                                    <span class="svc-title" [title]="view.Name">{{ view.Name }}</span>
+                                    <button
+                                      type="button"
+                                      class="svc-pin-btn"
+                                      [class.pinned]="view.IsPinned"
+                                      [title]="view.IsPinned ? 'Unpin view' : 'Pin view'"
+                                      [attr.aria-label]="view.IsPinned ? 'Unpin view' : 'Pin view'"
+                                      (click)="OnToggleSavedViewPin(view, $event)">
+                                      <i [class]="view.IsPinned ? 'fa-solid fa-star' : 'fa-regular fa-star'" aria-hidden="true"></i>
+                                    </button>
+                                  </div>
+                                  <div class="svc-sub">
+                                    <i [class]="view.EntityIcon" aria-hidden="true"></i>
+                                    <span>{{ view.EntityDisplayName }}</span>
+                                    <span class="svc-dot">·</span>
+                                    <span>{{ view.CategoryName }}</span>
+                                  </div>
+                                  <div class="svc-footer">
+                                    <span>{{ view.HasSmartFilter ? 'Smart Filter' : (view.ColumnCount > 0 ? (view.ColumnCount + ' columns') : 'Standard layout') }}</span>
+                                    <span>{{ view.UpdatedRelativeLabel }}</span>
+                                  </div>
+                                </div>
                               </mj-card>
                             }
                           </div>
+                        } @else {
+                          <mj-empty-state Size="compact" Icon="fa-solid fa-table-columns" Title="No views in this scope" Message="Switch scope or open any entity to save a new view." />
+                        }
+                      </section>
+                    } @else if (Entities.length > 0) {
+                      <!-- First-Time / Day-0 Guided Onboarding Strip (when no saved views exist yet) -->
+                      <section class="studio-section" data-testid="studio-onboarding-section">
+                        <div class="studio-onboarding-grid">
+                          <mj-card class="onboard-card" Level="base" Padding="md" Gap="sm">
+                            <div class="onboard-icon"><i class="fa-solid fa-compass" aria-hidden="true"></i></div>
+                            <div class="onboard-title">1. Open an Entity</div>
+                            <div class="onboard-desc">Pick any of the {{ Entities.length }} accessible entities from the left rail to open its live workspace.</div>
+                            <button mjButton type="button" variant="outline" size="sm" (click)="OnEntitySelected(Entities[0])">
+                              Explore {{ Entities[0].DisplayNameOrName }}
+                            </button>
+                          </mj-card>
+                          <mj-card class="onboard-card" Level="base" Padding="md" Gap="sm">
+                            <div class="onboard-icon"><i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i></div>
+                            <div class="onboard-title">2. Reshape Data with Just Ask</div>
+                            <div class="onboard-desc">Inside any entity workspace, use Just Ask to filter, sort, group into Kanban, pivot, or visualize via natural language.</div>
+                            <button mjButton type="button" variant="outline" size="sm" (click)="OnEntitySelected(Entities[0])">
+                              Open Workspace
+                            </button>
+                          </mj-card>
+                          <mj-card class="onboard-card" Level="base" Padding="md" Gap="sm">
+                            <div class="onboard-icon"><i class="fa-solid fa-terminal" aria-hidden="true"></i></div>
+                            <div class="onboard-title">3. Run Governed SQL Queries</div>
+                            <div class="onboard-desc">Switch to the Queries tab to run approved parameterized SQL reports with clickable composition drill-ins.</div>
+                            <button mjButton type="button" variant="outline" size="sm" (click)="OpenQueriesTab()">
+                              Browse Queries
+                            </button>
+                          </mj-card>
                         </div>
+                      </section>
+                    }
+
+                    <!-- Workbench Activity Card (Recent Records / Recent Entities / Favorite Records) -->
+                    @if (RecentRecords.length > 0 || RecentEntities.length > 0 || FavoriteRecords.length > 0) {
+                      <section class="studio-section" data-testid="studio-workbench-section">
+                        <mj-card class="studio-workbench-card" Level="base" Padding="none" Gap="none">
+                          <div class="wb-tabs-header">
+                            <div class="wb-tab-list" role="tablist">
+                              <button
+                                type="button"
+                                role="tab"
+                                class="wb-tab"
+                                [class.active]="HomeWorkbenchTab === 'recentRecords'"
+                                [attr.aria-selected]="HomeWorkbenchTab === 'recentRecords'"
+                                (click)="SetHomeWorkbenchTab('recentRecords')">
+                                <i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i>
+                                <span>Recent Records ({{ RecentRecords.length }})</span>
+                              </button>
+                              <button
+                                type="button"
+                                role="tab"
+                                class="wb-tab"
+                                [class.active]="HomeWorkbenchTab === 'recentEntities'"
+                                [attr.aria-selected]="HomeWorkbenchTab === 'recentEntities'"
+                                (click)="SetHomeWorkbenchTab('recentEntities')">
+                                <i class="fa-solid fa-table" aria-hidden="true"></i>
+                                <span>Recent Entities ({{ RecentEntities.length }})</span>
+                              </button>
+                              <button
+                                type="button"
+                                role="tab"
+                                class="wb-tab"
+                                [class.active]="HomeWorkbenchTab === 'favoriteRecords'"
+                                [attr.aria-selected]="HomeWorkbenchTab === 'favoriteRecords'"
+                                (click)="SetHomeWorkbenchTab('favoriteRecords')">
+                                <i class="fa-solid fa-star" aria-hidden="true"></i>
+                                <span>Favorite Records ({{ FavoriteRecords.length }})</span>
+                              </button>
+                            </div>
+                          </div>
+                          <div class="wb-tab-body">
+                            @switch (HomeWorkbenchTab) {
+                              @case ('recentRecords') {
+                                @for (record of RecentRecords.slice(0, 6); track record.entityId + '|' + record.recordId) {
+                                  <mj-row class="wb-activity-row" Density="sm" [Interactive]="true" (AfterSelect)="OnRecentRecordClick(record)">
+                                    <span mjRowLeading class="qa-item-icon"><i [class]="GetEntityIconById(record.entityId)" aria-hidden="true"></i></span>
+                                    <span mjRowContent class="wb-row-content">
+                                      <span class="wb-row-title">{{ record.recordName || record.recordId }}</span>
+                                      <mj-badge Tone="neutral" Variant="subtle" Size="xs" Pill>{{ GetEntityDisplayName(record.entityName) }}</mj-badge>
+                                    </span>
+                                    <span mjRowTrailing class="qa-item-time">{{ record.relativeTime }}</span>
+                                  </mj-row>
+                                } @empty {
+                                  <div class="qa-empty">No recently viewed records yet.</div>
+                                }
+                              }
+                              @case ('recentEntities') {
+                                @for (entity of RecentEntities; track entity.ID) {
+                                  <mj-row class="wb-activity-row" Density="sm" [Interactive]="true" (AfterSelect)="OnEntitySelected(entity)">
+                                    <span mjRowLeading class="qa-item-icon"><i [class]="GetEntityIcon(entity)" aria-hidden="true"></i></span>
+                                    <span mjRowContent class="wb-row-content">
+                                      <span class="wb-row-title">{{ entity.DisplayNameOrName }}</span>
+                                      <mj-badge Tone="neutral" Variant="subtle" Size="xs" Pill>{{ entity.SchemaName }}</mj-badge>
+                                    </span>
+                                  </mj-row>
+                                } @empty {
+                                  <div class="qa-empty">No recently opened entities yet.</div>
+                                }
+                              }
+                              @case ('favoriteRecords') {
+                                @for (record of FavoriteRecords.slice(0, 6); track record.userFavoriteId) {
+                                  <mj-row class="wb-activity-row" Density="sm" [Interactive]="true" (AfterSelect)="OnFavoriteRecordClick(record)">
+                                    <span mjRowLeading class="qa-item-icon"><i [class]="GetEntityIconById(record.entityId)" aria-hidden="true"></i></span>
+                                    <span mjRowContent class="wb-row-content">
+                                      <span class="wb-row-title">{{ record.recordName || record.recordId }}</span>
+                                      <mj-badge Tone="neutral" Variant="subtle" Size="xs" Pill>{{ GetEntityDisplayName(record.entityName) }}</mj-badge>
+                                    </span>
+                                  </mj-row>
+                                } @empty {
+                                  <div class="qa-empty">No favorite records yet.</div>
+                                }
+                              }
+                            }
+                          </div>
+                        </mj-card>
+                      </section>
+                    }
+
+                    @if (Entities.length === 0) {
+                      <section class="studio-section">
+                        <mj-empty-state Icon="fa-solid fa-database"
+                          Title="Nothing here yet"
+                          Message="This app doesn't have any data set up yet. An administrator can add data for you to explore here." />
+                      </section>
+                    }
+                  </div>
+                </div>
+
+                <!-- Quick Access Panel (right slide-in) -->
+                <div class="quick-access-panel" [class.open]="State.quickAccessPanelOpen">
+                  <div class="qa-header">
+                    <h3>Quick Access</h3>
+                    <button type="button" class="qa-close-btn" (click)="ToggleQuickAccessPanel()" aria-label="Close Quick Access">
+                      <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                    </button>
+                  </div>
+                  <div class="qa-body">
+                    <mj-accordion-panel [Expanded]="IsQuickAccessSectionExpanded('recentRecords')" (ExpandedChange)="ToggleQuickAccessSection('recentRecords')">
+                      <ng-template mjAccordionTitle>
+                        <i class="fa-solid fa-clock-rotate-left qa-section-icon" aria-hidden="true"></i>
+                        <span>Recent Records</span>
+                        <span class="mj-accordion-badge mj-accordion-badge--right">{{ QuickAccessRecentRecords.length }}</span>
+                      </ng-template>
+                      @for (record of QuickAccessRecentRecords; track record.entityId + '|' + record.recordId) {
+                        <mj-row class="qa-item" Density="sm" [Interactive]="true" (AfterSelect)="OnRecentRecordClick(record)">
+                          <span mjRowLeading class="qa-item-icon">
+                            <i [class]="GetEntityIconById(record.entityId)" aria-hidden="true"></i>
+                          </span>
+                          <span mjRowContent class="qa-item-info">
+                            <div class="qa-item-name">{{ record.recordName || record.recordId }}</div>
+                            <div class="qa-item-meta">{{ GetEntityDisplayName(record.entityName) }}</div>
+                          </span>
+                          <span mjRowTrailing class="qa-item-time">{{ record.relativeTime }}</span>
+                        </mj-row>
                       }
-                    </mj-card>
-                  }
-                }
+                      @if (QuickAccessRecentRecords.length === 0) {
+                        <div class="qa-empty">No recent records</div>
+                      }
+                    </mj-accordion-panel>
 
-                <!-- No results -->
-                @if (FilteredEntityCount === 0 && Entities.length > 0) {
-                  <mj-empty-state Variant="no-results"
-                    Title="No matches found"
-                    [Message]="NoEntityResultsMessage" />
-                }
-                @if (Entities.length === 0) {
-                  <mj-empty-state Icon="fa-solid fa-database"
-                    Title="Nothing here yet"
-                    Message="This app doesn't have any data set up yet. An administrator can add data for you to explore here." />
-                }
-              </div>
+                    <mj-accordion-panel [Expanded]="IsQuickAccessSectionExpanded('recentEntities')" (ExpandedChange)="ToggleQuickAccessSection('recentEntities')">
+                      <ng-template mjAccordionTitle>
+                        <i class="fa-solid fa-table qa-section-icon" aria-hidden="true"></i>
+                        <span>Recent Entities</span>
+                        <span class="mj-accordion-badge mj-accordion-badge--right">{{ QuickAccessRecentEntities.length }}</span>
+                      </ng-template>
+                      @for (entity of QuickAccessRecentEntities; track entity.ID) {
+                        <mj-row class="qa-item" Density="sm" [Interactive]="true" (AfterSelect)="OnEntitySelected(entity)">
+                          <span mjRowLeading class="qa-item-icon">
+                            <i [class]="GetEntityIcon(entity)" aria-hidden="true"></i>
+                          </span>
+                          <span mjRowContent class="qa-item-info">
+                            <div class="qa-item-name">{{ entity.DisplayNameOrName }}</div>
+                          </span>
+                        </mj-row>
+                      }
+                      @if (QuickAccessRecentEntities.length === 0) {
+                        <div class="qa-empty">No recent entities</div>
+                      }
+                    </mj-accordion-panel>
+
+                    <mj-accordion-panel [Expanded]="IsQuickAccessSectionExpanded('favoriteRecords')" (ExpandedChange)="ToggleQuickAccessSection('favoriteRecords')">
+                      <ng-template mjAccordionTitle>
+                        <i class="fa-solid fa-star qa-section-icon qa-section-icon--warning" aria-hidden="true"></i>
+                        <span>Favorite Records</span>
+                        <span class="mj-accordion-badge mj-accordion-badge--right">{{ QuickAccessFavoriteRecords.length }}</span>
+                      </ng-template>
+                      @for (record of QuickAccessFavoriteRecords; track record.userFavoriteId) {
+                        <mj-row class="qa-item" Density="sm" [Interactive]="true" (AfterSelect)="OnFavoriteRecordClick(record)">
+                          <span mjRowLeading class="qa-item-icon">
+                            <i [class]="GetEntityIconById(record.entityId)" aria-hidden="true"></i>
+                          </span>
+                          <span mjRowContent class="qa-item-info">
+                            <div class="qa-item-name">{{ record.recordName || record.recordId }}</div>
+                            <div class="qa-item-meta">{{ GetEntityDisplayName(record.entityName) }}</div>
+                          </span>
+                        </mj-row>
+                      }
+                      @if (QuickAccessFavoriteRecords.length === 0) {
+                        <div class="qa-empty">No favorite records</div>
+                      }
+                    </mj-accordion-panel>
+                  </div>
+                </div>
+              }
             </div>
-
-            <!-- Quick Access Panel (right slide-in) -->
-            <div class="quick-access-panel" [class.open]="State.quickAccessPanelOpen">
-              <div class="qa-header">
-                <h3>Quick Access</h3>
-                <button class="qa-close-btn" (click)="ToggleQuickAccessPanel()">
-                  <i class="fa-solid fa-xmark"></i>
-                </button>
-              </div>
-              <div class="qa-body">
-                <!-- Recent Records (max 3) -->
-                <mj-accordion-panel [Expanded]="IsQuickAccessSectionExpanded('recentRecords')" (ExpandedChange)="ToggleQuickAccessSection('recentRecords')">
-                  <ng-template mjAccordionTitle>
-                    <i class="fa-solid fa-clock-rotate-left qa-section-icon"></i>
-                    <span>Recent Records</span>
-                    <span class="mj-accordion-badge mj-accordion-badge--right">{{ QuickAccessRecentRecords.length }}</span>
-                  </ng-template>
-                  @for (record of QuickAccessRecentRecords; track record.entityId + '|' + record.recordId) {
-                    <mj-row class="qa-item" Density="sm" [Interactive]="true" (AfterSelect)="OnRecentRecordClick(record)">
-                      <span mjRowLeading class="qa-item-icon">
-                        <i [class]="GetEntityIconById(record.entityId)"></i>
-                      </span>
-                      <span mjRowContent class="qa-item-info">
-                        <div class="qa-item-name">{{ record.recordName || record.recordId }}</div>
-                        <div class="qa-item-meta">{{ GetEntityDisplayName(record.entityName) }}</div>
-                      </span>
-                      <span mjRowTrailing class="qa-item-time">{{ record.relativeTime }}</span>
-                    </mj-row>
-                  }
-                  @if (QuickAccessRecentRecords.length === 0) {
-                    <div class="qa-empty">No recent records</div>
-                  }
-                </mj-accordion-panel>
-
-                <!-- Recent Entities (max 3) -->
-                <mj-accordion-panel [Expanded]="IsQuickAccessSectionExpanded('recentEntities')" (ExpandedChange)="ToggleQuickAccessSection('recentEntities')">
-                  <ng-template mjAccordionTitle>
-                    <i class="fa-solid fa-table qa-section-icon"></i>
-                    <span>Recent Record Types</span>
-                    <span class="mj-accordion-badge mj-accordion-badge--right">{{ QuickAccessRecentEntities.length }}</span>
-                  </ng-template>
-                  @for (entity of QuickAccessRecentEntities; track entity.ID) {
-                    <mj-row class="qa-item" Density="sm" [Interactive]="true" (AfterSelect)="OnEntitySelected(entity)">
-                      <span mjRowLeading class="qa-item-icon">
-                        <i [class]="GetEntityIcon(entity)"></i>
-                      </span>
-                      <span mjRowContent class="qa-item-info">
-                        <div class="qa-item-name">{{ entity.DisplayNameOrName }}</div>
-                      </span>
-                    </mj-row>
-                  }
-                  @if (QuickAccessRecentEntities.length === 0) {
-                    <div class="qa-empty">No recent record types</div>
-                  }
-                </mj-accordion-panel>
-
-                <!-- Favorite Records (max 3) -->
-                <mj-accordion-panel [Expanded]="IsQuickAccessSectionExpanded('favoriteRecords')" (ExpandedChange)="ToggleQuickAccessSection('favoriteRecords')">
-                  <ng-template mjAccordionTitle>
-                    <i class="fa-solid fa-star qa-section-icon" style="color: var(--mj-status-warning);"></i>
-                    <span>Favorite Records</span>
-                    <span class="mj-accordion-badge mj-accordion-badge--right">{{ QuickAccessFavoriteRecords.length }}</span>
-                  </ng-template>
-                  @for (record of QuickAccessFavoriteRecords; track record.userFavoriteId) {
-                    <mj-row class="qa-item" Density="sm" [Interactive]="true" (AfterSelect)="OnFavoriteRecordClick(record)">
-                      <span mjRowLeading class="qa-item-icon">
-                        <i [class]="GetEntityIconById(record.entityId)"></i>
-                      </span>
-                      <span mjRowContent class="qa-item-info">
-                        <div class="qa-item-name">{{ record.recordName || record.recordId }}</div>
-                        <div class="qa-item-meta">{{ GetEntityDisplayName(record.entityName) }}</div>
-                      </span>
-                    </mj-row>
-                  }
-                  @if (QuickAccessFavoriteRecords.length === 0) {
-                    <div class="qa-empty">No favorite records</div>
-                  }
-                </mj-accordion-panel>
-              </div>
-            </div>
-          }
-        </div>
-      }
-    </div>
-  </div>
+          </div>
+        }
+      </div>
+    </mj-split-pane>
   }
 </div>
