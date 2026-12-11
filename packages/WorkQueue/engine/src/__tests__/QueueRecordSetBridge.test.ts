@@ -410,7 +410,7 @@ describe('S6 end-to-end proof: QueueRecordSetSource + QueueAwareProcessRunTracke
             await resolved!.Source.Close?.();
             await direct.Source.Close?.();
         } finally {
-            RecordProcessorRegistry.Instance.UnregisterScope('Queue');
+            RegisterQueueScope();
         }
     });
 
@@ -545,7 +545,7 @@ describe('S6 end-to-end proof: QueueRecordSetSource + QueueAwareProcessRunTracke
             expect(resolved).not.toBeNull();
             await resolved!.Source.Close?.();
         } finally {
-            RecordProcessorRegistry.Instance.UnregisterScope('Queue');
+            RegisterQueueScope();
         }
     });
 });

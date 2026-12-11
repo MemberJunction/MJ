@@ -390,6 +390,9 @@ export class RecordSetProcessor extends BaseSingleton<RecordSetProcessor> {
                     continue; // the stop came before the processor reached it; it is still ready for the next run
                 }
                 let result = batchResults.get(lookupKey) ?? { Status: 'Failed', ErrorMessage: 'No result returned from batch processor' };
+                if (options.Signal?.aborted && result.Status !== 'Succeeded' && result.Status !== 'Skipped') {
+                    continue; // run-level stop before settling: leave delivery unsettled so source.Close() releases it cleanly
+                }
                 const perRecordAborted = record.Signal?.aborted === true && !options.Signal?.aborted;
                 if (perRecordAborted && result.Status === 'Failed') {
                     // Per-record lease loss or operator cancellation is not a processor defect; settle without tripping ErrorThresholdPercent.

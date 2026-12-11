@@ -508,4 +508,60 @@ describe('RecordSetProcessor S0–S2 & N4 substrate', () => {
             { DeliveryID: 'del-B', Status: 'Failed' },
         ]);
     });
+
+    it('batch graceful shutdown (options.Signal.aborted) skips RecordResult on suppressed failures so source.Close() releases deliveries', async () => {
+        const runController = new AbortController();
+        const recorded: RecordResult[] = [];
+        const closeSpy = vi.fn(async () => {});
+        let emitted = false;
+
+        const source: IRecordSetSource = {
+            Describe(): SourceDescriptor {
+                return { SourceType: 'Queue', EntityID: 'ent-1' };
+            },
+            async NextBatch(): Promise<RecordBatch> {
+                if (emitted) return { Records: [], Exhausted: true };
+                emitted = true;
+                return {
+                    Records: [
+                        { EntityID: 'ent-1', RecordID: 'r1', DeliveryID: 'del-1' },
+                        { EntityID: 'ent-1', RecordID: 'r2', DeliveryID: 'del-2' },
+                    ],
+                    Exhausted: true,
+                };
+            },
+            Close: closeSpy,
+        };
+
+        const processor: IRecordProcessor = {
+            async ProcessRecord(): Promise<RecordResult> {
+                return { Status: 'Succeeded', AttemptCount: 1 };
+            },
+            async ProcessBatch(): Promise<Map<string, RecordResult>> {
+                // Simulate run-level shutdown firing mid-batch: r1 succeeded before stop, r2 returned suppressed Transient Failed
+                runController.abort('Shutdown');
+                return new Map<string, RecordResult>([
+                    ['del-1', { Status: 'Succeeded', AttemptCount: 1, DeliveryID: 'del-1' }],
+                    ['del-2', { Status: 'Failed', FailureKind: 'Transient', ErrorMessage: 'stopped: Shutdown', DeliveryID: 'del-2' }],
+                ]);
+            },
+        };
+
+        const runResult = await RecordSetProcessor.Instance.Process({
+            Source: source,
+            Processor: processor,
+            Tracker: makeCapturingTracker(recorded),
+            BatchSize: 5,
+            Signal: runController.signal,
+            ContextUser: FAKE_USER,
+            Provider: FAKE_PROVIDER,
+        });
+
+        expect(runResult.Error).toBe(0);
+        expect(runResult.Success).toBe(1);
+        expect(recorded.map((r) => ({ DeliveryID: r.DeliveryID, Status: r.Status }))).toEqual([
+            { DeliveryID: 'del-1', Status: 'Succeeded' },
+        ]);
+        expect(closeSpy).toHaveBeenCalledTimes(1);
+    });
 });

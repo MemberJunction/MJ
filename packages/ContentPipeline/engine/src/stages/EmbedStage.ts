@@ -375,6 +375,9 @@ export abstract class BaseEmbedStage extends BasePipelineStage {
                     return ToEmbeddingContentBlocks([block], text);
                 }
                 const loaded = await loader.LoadFromFileID(fileID, context.Provider, context.ContextUser);
+                if (!this.areMediaBlocksSupported([loaded], caps)) {
+                    return null;
+                }
                 return ToEmbeddingContentBlocks([loaded], text);
             }
         }
