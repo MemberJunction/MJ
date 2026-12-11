@@ -537,7 +537,7 @@ describe('HomeDashboardSwitcherComponent (DOM)', () => {
       expect(Query(f, '.gear-menu')).toBeNull();
     });
 
-    it('opens the Switch Dashboard flyout submenu, filters across Pinned and All Dashboards, supports Escape layering, and emits Pick', () => {
+    it('opens the Switch Dashboard icon-tile flyout, filters across Pinned and All Dashboards, supports Escape layering, and emits Pick', () => {
       const f = renderGear();
       const picks = Capture(f.componentInstance.Pick);
 
@@ -549,14 +549,14 @@ describe('HomeDashboardSwitcherComponent (DOM)', () => {
       f.detectChanges();
       expect(Query(f, '.gear-submenu')).not.toBeNull();
       expect(texts(f, '.gear-submenu .switcher-section-label')).toEqual(['Pinned', 'All Dashboards']);
-      expect(texts(f, '.gear-submenu .switcher-dashboard')).toEqual(['Revenue', 'Quota']);
-      expect(texts(f, '.gear-submenu .switcher-other-dashboard')).toEqual(['Ops Health']);
+      expect(texts(f, '.gear-submenu .switcher-dashboard .tile-title')).toEqual(['Revenue', 'Quota']);
+      expect(texts(f, '.gear-submenu .switcher-other-dashboard .tile-title')).toEqual(['Ops Health']);
 
       // Search filters across both pinned and other accessible dashboards
       TypeInto(f, '.gear-submenu mj-page-search input', 'ops');
       f.detectChanges();
       expect(texts(f, '.gear-submenu .switcher-dashboard')).toEqual([]);
-      expect(texts(f, '.gear-submenu .switcher-other-dashboard')).toEqual(['Ops Health']);
+      expect(texts(f, '.gear-submenu .switcher-other-dashboard .tile-title')).toEqual(['Ops Health']);
 
       // First Escape closes only the submenu and focuses Switch Dashboard row; second Escape closes gear menu
       pressOnFocused('Escape');
@@ -575,6 +575,50 @@ describe('HomeDashboardSwitcherComponent (DOM)', () => {
       expect(picks).toEqual([OPS.ID]);
       expect(Query(f, '.gear-menu')).toBeNull();
       expect(Query(f, '.gear-submenu')).toBeNull();
+    });
+
+    it('switches to inline drill-in panel with a Back button on mobile viewports instead of an overlapping side flyout', () => {
+      const originalWidth = window.innerWidth;
+      Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true });
+      onTestFinished(() => Object.defineProperty(window, 'innerWidth', { value: originalWidth, configurable: true }));
+
+      const f = renderGear({ ShowOpenInDashboards: true, CanCustomize: false });
+      const openedInApp = Capture(f.componentInstance.OpenInDashboards);
+      const picks = Capture(f.componentInstance.Pick);
+
+      Click(f, '.home-gear-btn');
+      f.detectChanges();
+      expect(Query(f, '.gear-menu .gear-customize')).toBeNull();
+      expect(Query(f, '.gear-menu .gear-open-dashboards')).not.toBeNull();
+
+      // Clicking Switch Dashboard on mobile drills inline (no separate .gear-submenu flyout)
+      Click(f, '.gear-menu .gear-switch-dashboard');
+      f.detectChanges();
+      expect(Query(f, '.gear-submenu')).toBeNull();
+      expect(Query(f, '.gear-menu--drillin')).not.toBeNull();
+      expect(Query(f, '.gear-drillin-back')).not.toBeNull();
+      expect(texts(f, '.gear-menu--drillin .switcher-dashboard .tile-title')).toEqual(['Revenue', 'Quota']);
+
+      // Clicking Back returns to primary gear menu
+      Click(f, '.gear-drillin-back');
+      f.detectChanges();
+      expect(Query(f, '.gear-menu--drillin')).toBeNull();
+      expect(Query(f, '.gear-menu .gear-open-dashboards')).not.toBeNull();
+
+      // Open in Dashboards emits cleanly
+      Click(f, '.gear-menu .gear-open-dashboards');
+      f.detectChanges();
+      expect(openedInApp).toHaveLength(1);
+      expect(Query(f, '.gear-menu')).toBeNull();
+
+      // Re-open, drill in, and pick Default Home (null)
+      Click(f, '.home-gear-btn');
+      f.detectChanges();
+      Click(f, '.gear-menu .gear-switch-dashboard');
+      f.detectChanges();
+      Click(f, '.gear-menu--drillin .switcher-home');
+      f.detectChanges();
+      expect(picks).toEqual([null]);
     });
   });
 });

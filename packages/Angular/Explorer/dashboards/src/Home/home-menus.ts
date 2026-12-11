@@ -23,7 +23,12 @@ export interface MenuPlacement {
   Top: number;
   /** The tallest the menu can be: the room on its side of the trigger, and never less than 120px. */
   MaxHeight: number;
+  /** Optional clamped width when a menu or submenu adapts to narrow/mobile viewports. */
+  Width?: number;
 }
+
+/** Viewport width threshold below which a flyout submenu switches to inline drill-in mode. */
+export const COMPACT_SUBMENU_BREAKPOINT_PX = 760;
 
 const MENU_GAP = 4;
 const VIEWPORT_MARGIN = 8;
@@ -43,40 +48,39 @@ export function MenuAnchorOf(element: Element): MenuAnchor {
  * room on the side the menu opens to: down to the bottom margin, or up to the top margin.
  */
 export function PlaceMenu(anchor: MenuAnchor, width: number, height: number, align: 'left' | 'right', viewport: MenuViewport): MenuPlacement {
-  let left = align === 'right' ? anchor.Right - width : anchor.Left;
+  const effectiveWidth = Math.min(width, Math.max(200, viewport.Width - VIEWPORT_MARGIN * 2));
+  let left = align === 'right' ? anchor.Right - effectiveWidth : anchor.Left;
   if (align === 'right' && left < VIEWPORT_MARGIN) {
     left = anchor.Left;
   }
-  left = Math.max(VIEWPORT_MARGIN, Math.min(left, viewport.Width - width - VIEWPORT_MARGIN));
+  left = Math.max(VIEWPORT_MARGIN, Math.min(left, viewport.Width - effectiveWidth - VIEWPORT_MARGIN));
   const below = anchor.Bottom + MENU_GAP;
   const above = anchor.Top - MENU_GAP - height;
   const opensAbove = height > 0 && below + height > viewport.Height - VIEWPORT_MARGIN && above >= VIEWPORT_MARGIN;
   const room = opensAbove ? anchor.Top - MENU_GAP - VIEWPORT_MARGIN : viewport.Height - VIEWPORT_MARGIN - below;
-  return { Left: left, Top: opensAbove ? above : below, MaxHeight: Math.max(MENU_MIN_MAX_HEIGHT, room) };
+  return { Left: left, Top: opensAbove ? above : below, MaxHeight: Math.max(MENU_MIN_MAX_HEIGHT, room), Width: effectiveWidth };
 }
 
 /**
- * Places a flyout submenu beside its parent menu item. Prefers opening to the left of the parent menu when the
- * parent is on the right half of the viewport (such as the Home header gear menu), flipping to the right when room
- * on the left runs out, and clamping inside the viewport margins.
+ * Places a flyout submenu beside its parent menu item, automatically shrinking width to fit the available side
+ * room while staying inside viewport margins.
  */
 export function PlaceSubmenu(
   rowAnchor: MenuAnchor,
   parentMenuAnchor: MenuAnchor,
-  width: number,
+  preferredWidth: number,
   height: number,
   viewport: MenuViewport
 ): MenuPlacement {
-  const leftSide = parentMenuAnchor.Left - width - MENU_GAP;
-  const rightSide = parentMenuAnchor.Right + MENU_GAP;
-  const preferLeft = parentMenuAnchor.Left >= viewport.Width - parentMenuAnchor.Right;
+  const roomLeft = parentMenuAnchor.Left - MENU_GAP - VIEWPORT_MARGIN;
+  const roomRight = viewport.Width - parentMenuAnchor.Right - MENU_GAP - VIEWPORT_MARGIN;
+  const openLeft = roomLeft >= roomRight;
+  const availableWidth = Math.max(240, openLeft ? roomLeft : roomRight);
+  const width = Math.min(preferredWidth, availableWidth, viewport.Width - VIEWPORT_MARGIN * 2);
 
-  let left: number;
-  if (preferLeft) {
-    left = leftSide >= VIEWPORT_MARGIN ? leftSide : rightSide;
-  } else {
-    left = rightSide + width <= viewport.Width - VIEWPORT_MARGIN ? rightSide : leftSide;
-  }
+  let left = openLeft
+    ? parentMenuAnchor.Left - width - MENU_GAP
+    : parentMenuAnchor.Right + MENU_GAP;
   left = Math.max(VIEWPORT_MARGIN, Math.min(left, viewport.Width - width - VIEWPORT_MARGIN));
 
   const maxHeight = Math.max(MENU_MIN_MAX_HEIGHT, viewport.Height - VIEWPORT_MARGIN * 2);
@@ -87,7 +91,7 @@ export function PlaceSubmenu(
   }
   top = Math.max(VIEWPORT_MARGIN, top);
 
-  return { Left: left, Top: top, MaxHeight: Math.max(MENU_MIN_MAX_HEIGHT, viewport.Height - VIEWPORT_MARGIN - top) };
+  return { Left: left, Top: top, MaxHeight: Math.max(MENU_MIN_MAX_HEIGHT, viewport.Height - VIEWPORT_MARGIN - top), Width: width };
 }
 
 /**

@@ -3246,7 +3246,7 @@ describe('HomeDashboardComponent (DOM)', () => {
       ]);
     });
 
-    it('preserves ?dashboard= switching from Card Grid mode', async () => {
+    it('preserves ?dashboard= switching in-place inside Home from Card Grid mode', async () => {
       const { fixture, navigation } = await renderHome({
         useCardGridLayout: true,
         pins: [REVENUE_PIN],
@@ -3257,13 +3257,18 @@ describe('HomeDashboardComponent (DOM)', () => {
       await fixture.componentInstance.OpenDashboardInHome(REVENUE.ID);
       await settleAndRender(fixture);
 
-      expect(editor(fixture)?.Id).toBe(REVENUE.ID);
+      // Stays right inside Home (no <mj-dashboard-editor> swap!), swapping the viewer's Dashboard in-place
+      expect(editor(fixture)).toBeNull();
+      expect(Query(fixture, '.home-overview--card-grid')).not.toBeNull();
+      expect(fixture.componentInstance.DisplayedHomeDashboardEntity?.ID).toBe(REVENUE.ID);
+      expect(Text(fixture, '.home-active-dash-badge')).toBe('Revenue');
       expect(navigation.TabParams()).toEqual({ dashboard: REVENUE.ID });
-      expect(Query(fixture, '.home-overview--card-grid')).toBeNull();
 
       await fixture.componentInstance.GoHome();
       await settleAndRender(fixture);
       expect(Query(fixture, '.home-overview--card-grid')).not.toBeNull();
+      expect(Query(fixture, '.home-active-dash-badge')).toBeNull();
+      expect(fixture.componentInstance.CurrentDashboardId).toBeNull();
     });
 
     it('renders the compact Layer Status bar in Customize mode showing Base (Org Default vs Role), customization count, and Reset', async () => {
@@ -3438,14 +3443,14 @@ describe('HomeDashboardComponent (DOM)', () => {
       expect(Text(fixture, '.gear-menu .gear-submenu-count')).toBe('3');
       expect(texts(fixture, '.gear-menu .switcher-new, .gear-menu .switcher-manage')).toEqual(['New dashboard', 'Manage pins']);
 
-      // Opening Switch Dashboard submenu lists Home (current), Pinned (Revenue, Quota), and Other accessible (Ops Health)
+      // Opening Switch Dashboard submenu lists Default Home (current), Pinned (Revenue, Quota), and Other accessible (Ops Health)
       Click(fixture, '.gear-menu .gear-switch-dashboard');
       fixture.detectChanges();
       expect(Query(fixture, '.gear-submenu')).not.toBeNull();
-      expect(Text(fixture, '.gear-submenu .switcher-item.current')).toBe('Home');
+      expect(Text(fixture, '.gear-submenu .switcher-item.current .tile-title')).toBe('Default Home');
       expect(texts(fixture, '.gear-submenu .switcher-section-label')).toEqual(['Pinned', 'All Dashboards']);
-      expect(texts(fixture, '.gear-submenu .switcher-dashboard')).toEqual(['Revenue', 'Quota']);
-      expect(texts(fixture, '.gear-submenu .switcher-other-dashboard')).toEqual(['Ops Health']);
+      expect(texts(fixture, '.gear-submenu .switcher-dashboard .tile-title')).toEqual(['Revenue', 'Quota']);
+      expect(texts(fixture, '.gear-submenu .switcher-other-dashboard .tile-title')).toEqual(['Ops Health']);
 
       // Entering Customize mode via gear menu hides the gear menu and reveals Customize controls
       Click(fixture, '.gear-menu .gear-customize');
@@ -3459,74 +3464,73 @@ describe('HomeDashboardComponent (DOM)', () => {
       expect(Query(fixture, '.home-header--card-grid .home-header-controls .home-gear-btn')).not.toBeNull();
     });
 
-    it('switches smoothly between Card Grid Home, pinned dashboards, and other accessible dashboards via the gear submenu and breadcrumb, preserving focus', async () => {
-      const { fixture, navigation, recentAccess } = await renderHome({
+    it('switches Home canvas in-place across pinned & accessible dashboards, persists HomeApp.ActiveDashboardID, and keeps Home chrome intact', async () => {
+      const { fixture, navigation, recentAccess, userInfo } = await renderHome({
         useCardGridLayout: true,
         pins: [REVENUE_PIN, QUOTA_PIN],
       });
 
-      // 1. Open gear menu -> Switch Dashboard submenu and pick pinned Revenue
+      // 1. Open gear menu -> Switch Dashboard submenu and pick pinned Revenue -> swaps canvas IN-PLACE under Home header
       Click(fixture, '.home-header-controls .home-gear-btn');
       fixture.detectChanges();
       Click(fixture, '.gear-menu .gear-switch-dashboard');
       fixture.detectChanges();
-      clickByText(fixture, '.gear-submenu .switcher-dashboard', 'Revenue');
+      clickByText(fixture, '.gear-submenu .switcher-dashboard .tile-title', 'Revenue');
       await settleAndRender(fixture);
 
-      expect(Query(fixture, '.home-overview--card-grid')).toBeNull();
-      expect(shownEditor(fixture).Id).toBe(REVENUE.ID);
-      expect(Text(fixture, DASHBOARD_TITLE)).toBe('Revenue');
-      expect(texts(fixture, '.dashboard-title .dashboard-crumb > *')).toEqual(['Home', '/', 'Pinned dashboards']);
+      expect(editor(fixture)).toBeNull();
+      expect(Query(fixture, '.home-overview--card-grid')).not.toBeNull();
+      expect(fixture.componentInstance.DisplayedHomeDashboardEntity?.ID).toBe(REVENUE.ID);
+      expect(Text(fixture, '.home-active-dash-badge')).toBe('Revenue');
       expect(navigation.TabParams()).toEqual({ dashboard: REVENUE.ID });
       expect(recentAccess.LogAccess).toHaveBeenCalledWith('MJ: Dashboards', REVENUE.ID, 'dashboard');
       expect(navigation.OpenDashboard).not.toHaveBeenCalled();
+      expect(userInfo.SetSettingDebounced).toHaveBeenCalledWith('HomeApp.ActiveDashboardID', REVENUE.ID);
+      expect(document.activeElement).toBe(Query(fixture, '.home-header-controls .home-gear-btn'));
 
-      // Once editor loads, focus moves to the dashboard title switcher
-      shownEditor(fixture).Loaded.emit(REVENUE);
-      expect(document.activeElement).toBe(Query(fixture, DASHBOARD_TITLE));
-
-      // 2. Switch in-place from Revenue to unpinned accessible Ops Health via the title dropdown
-      openTitleSwitcher(fixture);
-      expect(Text(fixture, '.switcher-menu .switcher-item.current')).toBe('Revenue');
-      expect(texts(fixture, '.switcher-menu .switcher-dashboard')).toEqual(['Revenue', 'Quota']);
-      expect(texts(fixture, '.switcher-menu .switcher-other-dashboard')).toEqual(['Ops Health']);
-      clickByText(fixture, '.switcher-menu .switcher-other-dashboard', 'Ops Health');
-      await settleAndRender(fixture);
-
-      expect(shownEditor(fixture).Id).toBe(OPS_HEALTH.ID);
-      expect(Text(fixture, DASHBOARD_TITLE)).toBe('Ops Health');
-      expect(texts(fixture, '.dashboard-title .dashboard-crumb > *')).toEqual(['Home', '/', 'Dashboards']);
-      expect(navigation.TabParams()).toEqual({ dashboard: OPS_HEALTH.ID });
-      expect(navigation.OpenDashboard).not.toHaveBeenCalled();
-      shownEditor(fixture).Loaded.emit(OPS_HEALTH);
-      expect(document.activeElement).toBe(Query(fixture, DASHBOARD_TITLE));
-
-      // 3. Pick Home from the title dropdown -> returns cleanly to Card Grid Home and focuses its gear button
-      openTitleSwitcher(fixture);
-      Click(fixture, '.switcher-menu .switcher-home');
+      // 2. Gear menu now shows Open in Dashboards (and hides Customize Home) and switches to unpinned Ops Health in-place
+      Click(fixture, '.home-header-controls .home-gear-btn');
+      fixture.detectChanges();
+      expect(Query(fixture, '.gear-menu .gear-customize')).toBeNull();
+      expect(Query(fixture, '.gear-menu .gear-open-dashboards')).not.toBeNull();
+      Click(fixture, '.gear-menu .gear-switch-dashboard');
+      fixture.detectChanges();
+      expect(Text(fixture, '.gear-submenu .switcher-item.current .tile-title')).toBe('Revenue');
+      clickByText(fixture, '.gear-submenu .switcher-other-dashboard .tile-title', 'Ops Health');
       await settleAndRender(fixture);
 
       expect(editor(fixture)).toBeNull();
-      expect(Query(fixture, '.home-overview--card-grid')).not.toBeNull();
-      expect(navigation.TabParams()).toEqual({});
-      expect(document.activeElement).toBe(Query(fixture, '.home-header-controls .home-gear-btn'));
+      expect(fixture.componentInstance.DisplayedHomeDashboardEntity?.ID).toBe(OPS_HEALTH.ID);
+      expect(Text(fixture, '.home-active-dash-badge')).toBe('Ops Health');
+      expect(userInfo.SetSettingDebounced).toHaveBeenCalledWith('HomeApp.ActiveDashboardID', OPS_HEALTH.ID);
 
-      // 4. Open unpinned Ops Health directly from gear submenu and return via breadcrumb Home
+      // 3. Pick Default Home -> returns cleanly to Default Home and clears persisted HomeApp.ActiveDashboardID
       Click(fixture, '.home-header-controls .home-gear-btn');
       fixture.detectChanges();
       Click(fixture, '.gear-menu .gear-switch-dashboard');
       fixture.detectChanges();
-      clickByText(fixture, '.gear-submenu .switcher-other-dashboard', 'Ops Health');
-      await settleAndRender(fixture);
-      expect(shownEditor(fixture).Id).toBe(OPS_HEALTH.ID);
-
-      Click(fixture, CRUMB_HOME);
+      Click(fixture, '.gear-submenu .switcher-home');
       await settleAndRender(fixture);
 
       expect(editor(fixture)).toBeNull();
       expect(Query(fixture, '.home-overview--card-grid')).not.toBeNull();
+      expect(Query(fixture, '.home-active-dash-badge')).toBeNull();
       expect(navigation.TabParams()).toEqual({});
+      expect(userInfo.SetSettingDebounced).toHaveBeenCalledWith('HomeApp.ActiveDashboardID', '');
       expect(document.activeElement).toBe(Query(fixture, '.home-header-controls .home-gear-btn'));
+    });
+
+    it('restores the persisted HomeApp.ActiveDashboardID automatically when Home opens without a ?dashboard= param', async () => {
+      const { fixture } = await renderHome({
+        useCardGridLayout: true,
+        pins: [REVENUE_PIN],
+        settings: { 'HomeApp.ActiveDashboardID': OPS_HEALTH.ID },
+      });
+
+      expect(editor(fixture)).toBeNull();
+      expect(Query(fixture, '.home-overview--card-grid')).not.toBeNull();
+      expect(fixture.componentInstance.DisplayedHomeDashboardEntity?.ID).toBe(OPS_HEALTH.ID);
+      expect(Text(fixture, '.home-active-dash-badge')).toBe('Ops Health');
     });
 
     it('offers accessible dashboards, New dashboard, and Manage pins directly from Card Grid Home gear menu even with no pinned dashboards', async () => {
@@ -3543,7 +3547,7 @@ describe('HomeDashboardComponent (DOM)', () => {
       fixture.detectChanges();
       Click(fixture, '.gear-menu .gear-switch-dashboard');
       fixture.detectChanges();
-      expect(texts(fixture, '.gear-submenu .switcher-other-dashboard')).toEqual(['Ops Health', 'Quota', 'Revenue']);
+      expect(texts(fixture, '.gear-submenu .switcher-other-dashboard .tile-title')).toEqual(['Ops Health', 'Quota', 'Revenue']);
 
       // New dashboard opens the name dialog
       Click(fixture, '.gear-menu .switcher-new');
@@ -3563,8 +3567,8 @@ describe('HomeDashboardComponent (DOM)', () => {
       expect(Query(fixture, '.slide-panel')).not.toBeNull();
     });
 
-    it('switches in-place inside Home when clicking a pinned Config dashboard in HomePinnedShortcutsWidget, and opens Code dashboards in a tab', async () => {
-      const { fixture, navigation } = await renderHome({
+    it('switches Home canvas in-place when clicking a pinned Config dashboard in HomePinnedShortcutsWidget, and opens Code dashboards in a tab', async () => {
+      const { fixture, navigation, userInfo } = await renderHome({
         useCardGridLayout: true,
         pins: [REVENUE_PIN, QUOTA_PIN],
       });
@@ -3573,24 +3577,29 @@ describe('HomeDashboardComponent (DOM)', () => {
       expect(viewerDebugEl).not.toBeNull();
       const viewerStub = viewerDebugEl.componentInstance as HomeDashboardViewerStub;
 
-      // Config dashboard emitted by HomePinnedShortcutsWidget switches in-place via OnSwitcherPick
+      // Config dashboard emitted by HomePinnedShortcutsWidget switches Home in-place and saves as new Home default
       viewerStub.NavigationRequested.emit({
         request: { type: 'OpenDashboard', sourcePanelId: 'home-pinned-shortcuts', dashboardId: REVENUE.ID },
         panel: PANEL,
       });
       await settleAndRender(fixture);
 
-      expect(Query(fixture, '.home-overview--card-grid')).toBeNull();
-      expect(shownEditor(fixture).Id).toBe(REVENUE.ID);
-      expect(navigation.TabParams()).toEqual({ dashboard: REVENUE.ID });
-      expect(navigation.OpenDashboard).not.toHaveBeenCalled();
-      shownEditor(fixture).Loaded.emit(REVENUE);
-      expect(document.activeElement).toBe(Query(fixture, DASHBOARD_TITLE));
-
-      // Return to Card Grid Home
-      Click(fixture, CRUMB_HOME);
-      await settleAndRender(fixture);
+      expect(editor(fixture)).toBeNull();
       expect(Query(fixture, '.home-overview--card-grid')).not.toBeNull();
+      expect(fixture.componentInstance.DisplayedHomeDashboardEntity?.ID).toBe(REVENUE.ID);
+      expect(Text(fixture, '.home-active-dash-badge')).toBe('Revenue');
+      expect(navigation.TabParams()).toEqual({ dashboard: REVENUE.ID });
+      expect(userInfo.SetSettingDebounced).toHaveBeenCalledWith('HomeApp.ActiveDashboardID', REVENUE.ID);
+      expect(navigation.OpenDashboard).not.toHaveBeenCalled();
+
+      // Return to Default Home via gear menu
+      Click(fixture, '.home-header-controls .home-gear-btn');
+      fixture.detectChanges();
+      Click(fixture, '.gear-menu .gear-switch-dashboard');
+      fixture.detectChanges();
+      Click(fixture, '.gear-submenu .switcher-home');
+      await settleAndRender(fixture);
+      expect(Query(fixture, '.home-active-dash-badge')).toBeNull();
 
       // Code dashboard emitted from Card Grid falls back to opening in a tab
       const returnedViewerStub = fixture.debugElement.query(By.directive(HomeDashboardViewerStub)).componentInstance as HomeDashboardViewerStub;

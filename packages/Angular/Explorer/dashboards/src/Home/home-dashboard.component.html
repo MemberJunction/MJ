@@ -224,25 +224,36 @@
       </div>
     }
 
-    <!-- Core Home layered Card Grid mode: Classic Quiet Home visuals powered by pluggable direct-manipulation Card Grid -->
-    @if (ShowCardGridView && HomeCardGridDashboardEntity) {
+    <!-- Core Home layered Card Grid / In-Place Active Dashboard mode: Quiet Home header + live dashboard canvas -->
+    @if (ShowCardGridView && DisplayedHomeDashboardEntity) {
       <div class="home-overview home-overview--card-grid"
            [class.home-overview--customizing]="IsCardGridCustomizing"
            [class.home-overview--full-width]="HomeEffectiveLayoutWidth === 'full'"
-           [attr.data-layout-width]="HomeEffectiveLayoutWidth">
-        <!-- Classic Quiet Home Greeting Header with whisper-quiet Customize trigger -->
+           [class.home-overview--golden-layout]="IsDisplayedHomeDashboardGoldenLayout"
+           [attr.data-layout-width]="HomeEffectiveLayoutWidth"
+           [attr.data-active-dashboard-id]="CurrentDashboardId || ''">
+        <!-- Classic Quiet Home Greeting Header with single whisper-quiet gear icon -->
         <div class="home-header home-header--card-grid">
           <div class="greeting-section">
             <h1>{{ Greeting }}, {{ GreetingName }}</h1>
-            <p class="date">{{ FormattedDate }}</p>
+            <p class="date">
+              <span>{{ FormattedDate }}</span>
+              @if (IsShowingSelectedHomeDashboard && CurrentDashboard) {
+                <span class="home-active-dash-sep" aria-hidden="true">·</span>
+                <span class="home-active-dash-badge">
+                  <i [class]="ActiveHomeDashboardIcon" aria-hidden="true"></i>
+                  <span>{{ CurrentDashboard.Name }}</span>
+                </span>
+              }
+            </p>
           </div>
           <div class="home-header-controls">
-            @if (ResolvedHomeCardGrid?.WinningScope === 'role') {
+            @if (!IsShowingSelectedHomeDashboard && ResolvedHomeCardGrid?.WinningScope === 'role') {
               <mj-badge class="home-card-grid-pill home-card-grid-pill--role" Tone="info" Variant="subtle" Size="xs" Pill>
                 <i class="fa-solid fa-user-shield" aria-hidden="true"></i> Role layout
               </mj-badge>
             }
-            @if (HomeCardGridUsedFallback) {
+            @if (!IsShowingSelectedHomeDashboard && HomeCardGridUsedFallback) {
               <mj-badge class="home-card-grid-pill home-card-grid-pill--fallback" Tone="warning" Variant="subtle" Size="xs" Pill>
                 <i class="fa-solid fa-shield-halved" aria-hidden="true"></i> Default fallback
               </mj-badge>
@@ -254,11 +265,14 @@
                 Align="right"
                 [Dashboards]="PinnedDashboards"
                 [OtherDashboards]="OtherAccessibleDashboards"
-                [CurrentId]="null"
-                [HasCustomizations]="HomeLayerOverrideBreakdown.HasCustomizations"
-                [CustomizationCount]="HomeLayerOverrideBreakdown.TotalCount"
-                [Tooltip]="HomeCustomizeButtonTooltip"
+                [CurrentId]="CurrentDashboardId"
+                [CanCustomize]="!IsShowingSelectedHomeDashboard"
+                [ShowOpenInDashboards]="IsShowingSelectedHomeDashboard"
+                [HasCustomizations]="!IsShowingSelectedHomeDashboard && HomeLayerOverrideBreakdown.HasCustomizations"
+                [CustomizationCount]="!IsShowingSelectedHomeDashboard ? HomeLayerOverrideBreakdown.TotalCount : 0"
+                [Tooltip]="HomeHeaderGearTooltip"
                 (Customize)="ToggleCardGridCustomize()"
+                (OpenInDashboards)="OpenCurrentDashboardInDashboardsApp()"
                 (Pick)="OnSwitcherPick($event)"
                 (New)="OpenNewDashboardDialog()"
                 (ManagePins)="ManagePins()">
@@ -601,18 +615,19 @@
           </div>
         }
 
-        <div class="home-card-grid-viewer-wrap">
+        <div class="home-card-grid-viewer-wrap"
+             [class.home-card-grid-viewer-wrap--golden-layout]="IsDisplayedHomeDashboardGoldenLayout">
           <mj-dashboard-viewer #homeCardGridViewer
             [Provider]="Provider"
-            [Dashboard]="HomeCardGridDashboardEntity"
+            [Dashboard]="DisplayedHomeDashboardEntity"
             [UserRoleIds]="EffectiveUserRoleIds"
-            [UserOverrides]="HomeCardGridOverrides"
-            [WidgetSurface]="'home'"
-            [IsEditing]="IsCardGridCustomizing"
+            [UserOverrides]="IsShowingSelectedHomeDashboard ? null : HomeCardGridOverrides"
+            [WidgetSurface]="IsShowingSelectedHomeDashboard ? 'dashboard' : 'home'"
+            [IsEditing]="!IsShowingSelectedHomeDashboard && IsCardGridCustomizing"
             [ShowToolbar]="false"
             [ShowBreadcrumb]="false"
             [ShowEditButton]="false"
-            [ShowCardGridPropertiesButton]="true"
+            [ShowCardGridPropertiesButton]="!IsShowingSelectedHomeDashboard"
             [HideFloatingBarOnMobile]="true"
             (NavigationRequested)="OnHomeCardGridNavigationRequested($event)"
             (PanelInteraction)="OnHomeCardGridPanelInteraction($event)"
