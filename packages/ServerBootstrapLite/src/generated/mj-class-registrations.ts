@@ -1085,7 +1085,7 @@ import {
     DatabaseWellKnownUserSource,
 } from '@memberjunction/generic-database-provider';
 
-// @memberjunction/health (15 classes)
+// @memberjunction/health (17 classes)
 import {
     AiProviderReadinessProbe,
     DbConnectivityProbe,
@@ -1102,6 +1102,8 @@ import {
     OpenAppFleetStatusProbe,
     QueueWorkerHeartbeatProbe,
     SchemaMigrationParityProbe,
+    TelemetryGetConsentServerOperation,
+    TelemetrySetConsentServerOperation,
 } from '@memberjunction/health';
 
 // @memberjunction/integration-engine (2 classes)
@@ -2786,6 +2788,8 @@ const CLASS_REGISTRATIONS_4: any[] = [
     OpenAppFleetStatusProbe,
     QueueWorkerHeartbeatProbe,
     SchemaMigrationParityProbe,
+    TelemetryGetConsentServerOperation,
+    TelemetrySetConsentServerOperation,
     ConnectorRunsTelemetryProvider,
     MemberJunctionConnector,
     CreateBusinessCentralJournalEntryAction,
@@ -2919,12 +2923,12 @@ const CLASS_REGISTRATIONS_4: any[] = [
     NotetakerAttachLiveAgentSessionOperation,
     NotetakerFinalizeAndTranscribeOperation,
     NotetakerGenerateEnhancedNotesOperation,
-    NotetakerIngestShardOperation,
-    NotetakerPublishNoteToArtifactOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    NotetakerIngestShardOperation,
+    NotetakerPublishNoteToArtifactOperation,
     NotetakerStartSessionOperation,
     PDFToolLibrary,
     PlanStepHandler,
@@ -3123,12 +3127,12 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJRubricBandEntityServer,
     MJRubricCriterionEntityServer,
     MJRubricCriterionLevelEntityServer,
-    MJRubricEvaluationEntityServer,
-    MJRubricEvaluationScoreEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    MJRubricEvaluationEntityServer,
+    MJRubricEvaluationScoreEntityServer,
     MJRubricScaleEntityServer,
     MJRubricScaleLevelEntityServer,
     MJRubricVersionEntityServer,
@@ -3327,12 +3331,12 @@ const CLASS_REGISTRATIONS_6: any[] = [
     ProposeCanonRetrospectivesAction,
     QRCodeAction,
     ReadConnectedChatMessagesAction,
-    ReadRSSFeedAction,
-    ReembedLocalVectorsAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    ReadRSSFeedAction,
+    ReembedLocalVectorsAction,
     RefreshAndSnapshotArtifactAction,
     RefreshListFromSourceAction,
     RejectFieldSuggestionAction,
@@ -3484,7 +3488,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1533;
+export const CLASS_REGISTRATIONS_COUNT = 1535;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

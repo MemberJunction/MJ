@@ -2,7 +2,7 @@ import { RegisterClass } from '@memberjunction/global';
 import { BaseRemotableOperation, RemoteOperationError, type IMetadataProvider, type RemoteOpServerContext, type UserInfo } from '@memberjunction/core';
 import { ShareLayerPackager, SectionRowCounts, StartOfCurrentUTCHour } from '../telemetry/ShareLayerPackager';
 import { ValidateTelemetrySchemaAllowlist } from '../telemetry/TelemetrySchemaDsl';
-import { LocalTelemetrySignalBridge } from '../telemetry/LocalTelemetrySignalBridge';
+import { DatabaseTelemetrySendPorts } from '../telemetry/DatabaseTelemetrySendPorts';
 import type { ConsentTier } from '../telemetry/BaseTelemetrySink';
 import type { HealthPreviewSharePackageInput, HealthPreviewSharePackageOutput } from './types';
 import { AuthorizeHealthOperation } from './auth-helper';
@@ -40,13 +40,13 @@ export class HealthPreviewSharePackageOperation extends BaseRemotableOperation<H
             throw new RemoteOperationError('INVALID_CONSENT_TIER', 'Cannot preview share package for consent tier "Off".');
         }
 
+        // Builds what the next hourly send would send: same window end and stored watermarks.
+        const ports = new DatabaseTelemetrySendPorts(user, provider);
+        const pkg = await ports.BuildPackage(input.ConsentTier as ConsentTier, {
+            ToExclusive: StartOfCurrentUTCHour(),
+            FromExclusiveBySection: await ports.GetWatermarks(),
+        });
         const packager = ShareLayerPackager.Instance;
-        const bridge = LocalTelemetrySignalBridge.Instance;
-        const pkg = await packager.BuildPackageWithSectionsAsync(
-            input.ConsentTier as ConsentTier,
-            { ToExclusive: StartOfCurrentUTCHour(), FromExclusiveBySection: {}, ContextUser: user, Provider: provider },
-            bridge,
-        );
         const allowlistCompliant = packager
             .GetPayloadProviders()
             .every((p) => Object.values(p.Tables).every((t) => ValidateTelemetrySchemaAllowlist(t).Valid));

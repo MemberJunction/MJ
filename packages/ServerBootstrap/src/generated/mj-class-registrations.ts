@@ -1215,7 +1215,7 @@ import {
     HereGeocodingProvider,
 } from '@memberjunction/geo-core';
 
-// @memberjunction/health (15 classes)
+// @memberjunction/health (17 classes)
 import {
     AiProviderReadinessProbe,
     DbConnectivityProbe,
@@ -1232,6 +1232,8 @@ import {
     OpenAppFleetStatusProbe,
     QueueWorkerHeartbeatProbe,
     SchemaMigrationParityProbe,
+    TelemetryGetConsentServerOperation,
+    TelemetrySetConsentServerOperation,
 } from '@memberjunction/health';
 
 // @memberjunction/integration-engine (2 classes)
@@ -3196,6 +3198,8 @@ const CLASS_REGISTRATIONS_4: any[] = [
     OpenAppFleetStatusProbe,
     QueueWorkerHeartbeatProbe,
     SchemaMigrationParityProbe,
+    TelemetryGetConsentServerOperation,
+    TelemetrySetConsentServerOperation,
     ConnectorRunsTelemetryProvider,
     MemberJunctionConnector,
     CreateBusinessCentralJournalEntryAction,
@@ -3291,12 +3295,12 @@ const CLASS_REGISTRATIONS_4: any[] = [
     AutotagRSSFeed,
     AutotagUpload,
     AutotagWebsite,
-    AgentRubricEvaluator,
-    CreateRubricDraftAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    AgentRubricEvaluator,
+    CreateRubricDraftAction,
     DecisionRubricEvaluator,
     DecisionThenLLMRubricEvaluator,
     DeterministicRubricEvaluator,
@@ -3495,12 +3499,12 @@ const CLASS_REGISTRATIONS_5: any[] = [
     ScheduledJobEngineTelemetryStatus,
     TelemetryShareScheduledJobDriver,
     UserRoutineDispatcherDriver,
-    WorkActivityAttentionPassDriver,
-    WorkSurfacePollScheduledJob,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    WorkActivityAttentionPassDriver,
+    WorkSurfacePollScheduledJob,
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
     FieldSuggestionCommentDriver,
@@ -3699,12 +3703,12 @@ const CLASS_REGISTRATIONS_6: any[] = [
     PredictiveStudioRunFeaturePipelineServerOperation,
     PredictiveStudioRunModelMonitoringServerOperation,
     PredictiveStudioScheduleModelScoringAction,
-    PredictiveStudioScoreRecordSetAction,
-    PredictiveStudioScoreRecordSetServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    PredictiveStudioScoreRecordSetAction,
+    PredictiveStudioScoreRecordSetServerOperation,
     PredictiveStudioSignOffModelServerOperation,
     PredictiveStudioStartExperimentSessionServerOperation,
     PredictiveStudioTrainModelAction,
@@ -3903,12 +3907,12 @@ const CLASS_REGISTRATIONS_7: any[] = [
     RejectFieldSuggestionAction,
     RejectSuggestionGroupAction,
     RemoveRecordsFromListAction,
-    RenderArchitectureDiagramAction,
-    ReplyInAgentChannelAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    RenderArchitectureDiagramAction,
+    ReplyInAgentChannelAction,
     ReplyToInboundMessageAction,
     ResolveAudienceAction,
     RetryAction,
@@ -4041,7 +4045,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1713;
+export const CLASS_REGISTRATIONS_COUNT = 1715;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

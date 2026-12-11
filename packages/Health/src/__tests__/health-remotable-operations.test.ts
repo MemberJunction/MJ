@@ -9,7 +9,9 @@ import {
     HealthRecentRingBufferEventsOperation,
     HealthOtelStatusOperation,
     HealthPreviewSharePackageOperation,
+    AuthorizeHealthOperation,
 } from '../operations/index';
+import { DatabaseTelemetrySendPorts } from '../telemetry/DatabaseTelemetrySendPorts';
 import { MJHealthEngine } from '../MJHealthEngine';
 import { LocalTelemetrySignalBridge } from '../telemetry/LocalTelemetrySignalBridge';
 import { OtelMetrics } from '../otel/OtelMetrics';
@@ -152,6 +154,11 @@ describe('Health Remotable Operations & Agent Tool Discovery (@memberjunction/he
             expect(runCheckSpy).toHaveBeenCalledWith('passive', expect.objectContaining({ AppFilter: 'Core' }));
             expect(recordBridgeSpy).toHaveBeenCalledWith(mockReport);
             expect(recordOtelSpy).toHaveBeenCalledWith(mockReport);
+        });
+
+        it('refuses a call with no user', async () => {
+            const provider = { Authorizations: [] } as unknown as IMetadataProvider;
+            await expect(AuthorizeHealthOperation(undefined, provider)).resolves.toBe(false);
         });
 
         it('rejects unauthorized non-owner callers lacking Diagnostics permission', async () => {
@@ -348,6 +355,10 @@ describe('Health Remotable Operations & Agent Tool Discovery (@memberjunction/he
     });
 
     describe('8. HealthPreviewSharePackageOperation', () => {
+        beforeEach(() => {
+            vi.spyOn(DatabaseTelemetrySendPorts.prototype, 'GetWatermarks').mockResolvedValue({});
+        });
+
         it('returns deterministic preview package without transmission', async () => {
             const mockPkg: TelemetryPackage = {
                 Payload: {
@@ -384,6 +395,23 @@ describe('Health Remotable Operations & Agent Tool Discovery (@memberjunction/he
             expect(res.Success).toBe(true);
             expect(res.Output?.SectionRowCounts).toEqual({ OpTestSection: 2 });
             expect(res.Output?.PayloadJson).toContain('"Sections"');
+        });
+
+        it('passes the stored watermarks to the build', async () => {
+            const connectorWatermark = new Date('2026-12-10T00:00:00.000Z');
+            vi.spyOn(DatabaseTelemetrySendPorts.prototype, 'GetWatermarks').mockResolvedValue({ ConnectorRuns: connectorWatermark });
+            const buildSpy = vi.spyOn(ShareLayerPackager.Instance, 'BuildPackageWithSectionsAsync');
+
+            const op = new HealthPreviewSharePackageOperation();
+            const res = await op.ExecuteServer({ ConsentTier: 'HealthAndAggregatedUsage' }, createMockServerContext('Owner'));
+
+            expect(res.Success).toBe(true);
+            expect(buildSpy).toHaveBeenCalledWith(
+                'HealthAndAggregatedUsage',
+                expect.objectContaining({ FromExclusiveBySection: { ConnectorRuns: connectorWatermark } }),
+                expect.anything(),
+                expect.anything(),
+            );
         });
 
         it('rejects preview request when consent tier is Off', async () => {
