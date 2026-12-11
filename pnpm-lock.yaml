@@ -16277,6 +16277,9 @@ importers:
       '@memberjunction/global':
         specifier: 6.3.0-edge.4
         version: link:../../MJGlobal
+      '@memberjunction/health':
+        specifier: 6.3.0-edge.4
+        version: link:../../Health
       '@memberjunction/integration-engine':
         specifier: 6.3.0-edge.4
         version: link:../../Integration/engine

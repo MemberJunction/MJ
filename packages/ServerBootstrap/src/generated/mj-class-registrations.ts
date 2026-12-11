@@ -1667,7 +1667,7 @@ import {
     TeamsMessagingExtension,
 } from '@memberjunction/messaging-adapters';
 
-// @memberjunction/scheduling-engine (14 classes)
+// @memberjunction/scheduling-engine (16 classes)
 import {
     ActionLogRetentionScheduledJobDriver,
     ActionScheduledJobDriver,
@@ -1680,6 +1680,8 @@ import {
     NotetakerAudioRetentionJanitorDriver,
     RecordProcessScheduledJobDriver,
     RunUserRoutineNowAction,
+    ScheduledJobEngineTelemetryStatus,
+    TelemetryShareScheduledJobDriver,
     UserRoutineDispatcherDriver,
     WorkActivityAttentionPassDriver,
     WorkSurfacePollScheduledJob,
@@ -3490,15 +3492,17 @@ const CLASS_REGISTRATIONS_5: any[] = [
     NotetakerAudioRetentionJanitorDriver,
     RecordProcessScheduledJobDriver,
     RunUserRoutineNowAction,
+    ScheduledJobEngineTelemetryStatus,
+    TelemetryShareScheduledJobDriver,
     UserRoutineDispatcherDriver,
     WorkActivityAttentionPassDriver,
     WorkSurfacePollScheduledJob,
-    AgentChannelConversationDriver,
-    CanonFingerprintRecorderServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    AgentChannelConversationDriver,
+    CanonFingerprintRecorderServer,
     FieldSuggestionCommentDriver,
     GraphAcknowledgeMetricTriggerEventServerOperation,
     GraphFindPathServerOperation,
@@ -3697,12 +3701,12 @@ const CLASS_REGISTRATIONS_6: any[] = [
     PredictiveStudioScheduleModelScoringAction,
     PredictiveStudioScoreRecordSetAction,
     PredictiveStudioScoreRecordSetServerOperation,
-    PredictiveStudioSignOffModelServerOperation,
-    PredictiveStudioStartExperimentSessionServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    PredictiveStudioSignOffModelServerOperation,
+    PredictiveStudioStartExperimentSessionServerOperation,
     PredictiveStudioTrainModelAction,
     PredictiveStudioTrainModelServerOperation,
     PredictiveStudioWithdrawScoringBindingServerOperation,
@@ -3901,12 +3905,12 @@ const CLASS_REGISTRATIONS_7: any[] = [
     RemoveRecordsFromListAction,
     RenderArchitectureDiagramAction,
     ReplyInAgentChannelAction,
-    ReplyToInboundMessageAction,
-    ResolveAudienceAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    ReplyToInboundMessageAction,
+    ResolveAudienceAction,
     RetryAction,
     ReverseGeocodeAction,
     RevertInteractiveFormAction,
@@ -4037,7 +4041,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1711;
+export const CLASS_REGISTRATIONS_COUNT = 1713;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

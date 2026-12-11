@@ -12,6 +12,7 @@
 "@memberjunction/ng-bootstrap-lite": minor
 "@memberjunction/server-bootstrap": minor
 "@memberjunction/server-bootstrap-lite": minor
+"@memberjunction/scheduling-engine": minor
 ---
 
 Record what a connector did during each sync run and store it on the run row.
