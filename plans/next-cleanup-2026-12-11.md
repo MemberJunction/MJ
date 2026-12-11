@@ -101,7 +101,7 @@ These need renumbering before merge: #6107 (1204), #6297 (1207), #6327 (1105), #
   - `guides/USER_CONNECTED_ACCOUNTS_GUIDE.md:176`
 - `plans/mj-core-record-access-framework.md` still reads "Prepared for Sponsor & Architecture Review", although slices 0–4 merged (#7326, #7343, #7359, #7405). Add a status line and progress.
 - `plans/metadata-overrides-and-agent-instantiation.md` still reads "Approved … Plan", although slices 0–6 merged. Add a status line and progress.
-- Eight files under `plans/` link to `guides/COMMUNICATIONS_V2_GUIDE.md`, which #7584 renamed to `guides/COMMUNICATIONS_GUIDE.md`. Fix the links.
+- Seven files under `plans/comms-v2/` link to `guides/COMMUNICATIONS_V2_GUIDE.md`, which #7584 renamed to `guides/COMMUNICATIONS_GUIDE.md`. Fix the links.
 - #7584 renamed exported symbols and environment variables under a `minor` bump. Add a "renamed in 6.3" table to the 6.3 release notes so edge users can follow.
 
 **Done when** each of the above is fixed in one docs PR.
