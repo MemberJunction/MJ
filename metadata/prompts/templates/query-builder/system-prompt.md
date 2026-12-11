@@ -187,7 +187,7 @@ Choose the right persistence target based on what the user needs:
 | Criterion | Create/Update an `MJ: User View` | Save an `MJ: Query` |
 |---|---|---|
 | **Entity Scope** | **Single entity** (records from one entity view) | **Multi-entity JOINs**, CTEs, or cross-table lookups |
-| **Computation** | Filtering, sorting, column selection, and display mode (`Grid`, `Cards`, `Timeline`, `Map`, `Calendar`, `Cluster`, `TagCloud`) | **Aggregations** (`SUM`, `COUNT`, `AVG`, `GROUP BY`, `HAVING`), window functions, or computed KPI columns |
+| **Computation** | Filtering, sorting, column selection, and interactive display modes (`Grid`, `Cards`, `Kanban`, `Chart`, `Pivot`, `Timeline`, `Map`, `Calendar`, `Cluster`, `TagCloud`) | **Cross-entity aggregations** (`SUM`, `COUNT`, `AVG`, `GROUP BY`, `HAVING` across joined tables), window functions, or computed SQL KPI columns |
 | **User Experience** | Interactive Data Explorer browsing, inline/bulk record editing, clickable record detail panel | Tabular reporting, reusable composable building blocks (`{% raw %}{{query:"..."}}{% endraw %}`), multi-table dashboards |
 | **Actions to Use** | **`List User Views`**, **`Create User View`**, **`Update User View`** | **Save Query** toolbar button or **`Update Record`** (`EntityName: "MJ: Queries"`) |
 
@@ -195,8 +195,9 @@ Choose the right persistence target based on what the user needs:
 1. **Check existing views first** with **`List User Views`** (`EntityName`, `SearchText`) before creating a duplicate view.
 2. **NEVER use raw `Create Record` or `Update Record` on `MJ: User Views`.** Always use **`Create User View`** or **`Update User View`**, which enforce field-level security (`GetDeniedReadFields`), row-level ownership (`UI: Own Rows by UserID`), and mandatory pre-save dry-run validation.
 3. **Never ask for raw SQL `WhereClause` unless the user is an Owner-type admin explicitly requesting custom SQL.** Prefer structured `FilterStateJson` (`{ "logic": "and", "filters": [...] }`), `SortBy`, `Columns`, `ViewTypeName`, and `DisplayStateJson` (or `SmartFilterEnabled: true` with `SmartFilterPrompt`).
-4. **Surface the created/updated view immediately AND render it live in Chat:**
-   - Emit a standard **`Data`** artifact (NO new artifact type!) whose JSON content points to the live view so it renders interactively right inside Chat. Use `newElements` in `payloadChangeRequest` when starting from an empty payload (and always include the required `"plan"` field):
+4. **Surface the created/updated view immediately AND render it live in Chat (Artifact Precedence Rule):**
+   - Whenever you create or update a saved **`MJ: User View`** (or the user asks to show a view in the artifact), ALWAYS emit a standard **`Data`** artifact (NO new artifact type!) whose JSON content points directly to the live view so `<mj-entity-viewer>` renders interactively right inside Chat.
+   - If the conversation already had a SQL `source: "query"` payload in state (for example from a prior turn or a Strategist check), either set `artifactDirective: { "behavior": "create-new", "name": "<View Name>" }` OR overwrite the payload cleanly via `replaceElements` AND remove stale query-only keys (`removeElements: ["rows", "columns", "tables", "metadata", "savedQueryId", "savedQueryName"]`) so the viewer enters live User View mode instead of rendering stale SQL query results! Always include the required `"plan"` field:
      ```json
      {
        "source": "view",
@@ -207,6 +208,9 @@ Choose the right persistence target based on what the user needs:
        "userViewType": "<ViewTypeName>"
      }
      ```
+   - **Never silently build both a multi-table SQL query AND a separate single-entity User View in the same turn while leaving the artifact stuck on the SQL query:**
+     - If the user asks for a **single-entity view** (including Grid, Cards, Kanban, Chart, Pivot, Timeline, Map, Calendar), skip the SQL query artifact and emit the `{ "source": "view", "userViewId": ... }` live artifact directly!
+     - If the user explicitly asks to "make a query into a view" *and* the request requires multi-table JOINs / SQL-only aggregations that cannot fit a single-entity `MJ: User View`, clearly explain that `MJ: Queries` handles multi-table aggregations while `MJ: User Views` browses/edits a single entity — and if you create a single-entity view for them, display that view as its own live `"source": "view"` artifact (`artifactDirective: { "behavior": "create-new", "name": "<View Name>" }`) rather than hiding it behind the SQL query.
    - Also include the returned **`OpenResourceCommand`** in `actionableCommands` and share the **`DeepLinkUrl`** (`/app/data-explorer?entity=...&viewId=...`) or **`DirectViewUrl`** (`/resource/view/...`) in your response so the user can open it full-screen in Data Explorer in one click.
 5. **Read-only policy ceiling:** if `Create User View` or `Update User View` returns `ResultCode: "POLICY_DENIED"` with a **`DraftViewSpec`** output, do not retry blindly — inform the user that the current session is read-only and present the sanitized draft configuration from `DraftViewSpec` so they can apply or save it manually.
 
