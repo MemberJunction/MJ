@@ -118,6 +118,7 @@ import { CreateAdhocSQLAuthorizer } from './resolvers/AdhocQueryResolver.js';
 import { CacheManagerConfigFromSettings, CreateSharedCacheFromEnvironment, PublishEntityInvalidationToPeers, StartEngineSweeper, StartMetadataSweep, StartUserCacheChecks, WarmupLeaseMsFromSettings, WireEntityInvalidationFanOut, WirePushStatusFanOut, WireSharedCacheEvents, WrapSharedCacheWithL1 } from './sharedCache.js';
 import { PubSubManager } from './generic/PubSubManager.js';
 import { RegisterUserNotificationPushBridge } from './generic/UserNotificationPushBridge.js';
+import { ConfigureListDeltaSecret } from './listDeltaSecret.js';
 import { StartOrphanedConversationDetailReconciler } from './generic/OrphanedConversationDetailReconciler.js';
 import {
   HANDOFF_OFFER_FANOUT_CHANNEL,
@@ -654,6 +655,9 @@ const serveBehindStartupGate = async (
   // service; register the engine-backed one before any search configures its providers (GraphEngine
   // itself loads lazily on first use).
   RegisterSemanticGraphExpansionService();
+  // Configure HMAC signing secret for Lists delta previews & set-operation commits (explicit env var
+  // in production, ephemeral per-process secret in single-instance dev/CI).
+  ConfigureListDeltaSecret();
   // Level-gated startup logger. Resolves verbosity from telemetry.level (single
   // operator knob). At `standard` (default), per-phase timings are collapsed into
   // the one-line summary; at `verbose`+ each phase prints inline as before.
