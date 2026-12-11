@@ -420,6 +420,28 @@ Because `GraphStage` and `GraphEvidenceRetractor` execute under the pipeline cal
 3. **Strict Validation & Proposed Governance (`ValidateModelExtractionOutput`)**:
    - Strips any prompt-injected status or approval overrides and enforces `Status = 'Proposed'` on every newly extracted concept and edge pending steward review (leaving existing `Approved`/`Deprecated` concepts untouched).
    - Rejects malformed JSON entries, self-loops, unknown edge types, and edges violating `MJ: Graph Edge Type Endpoints` rules before writing.
+4. **Evidence Grounding (`EvidenceAligner`)**: the prompt asks for a verbatim `evidenceQuote` on every concept and edge, and the validator locates each quote in the section text without an LLM. This is the approach of Google's LangExtract resolver.
+   - **How a quote is located**, in three tiers:
+     - `Exact` — found character for character.
+     - `Normalized` — found after case, whitespace, curly quotes, dashes and markdown emphasis are normalized.
+     - `Fuzzy` — at least 75% of the quote's words are found, in order, inside a span where at least a third of the words match.
+     - A quote that cannot be located is `NotFound`. One the model left out is `NotProvided`. A media section with no text is `NotApplicable`.
+   - **Where the result is stored**: on the `SourcedFrom` edge's `Attributes`, as `{ "Evidence": { Status, Quote, SourceText, StartOffset, EndOffset, Coverage } }`. An edge that carries its own quote stores its own evidence the same way.
+     - The offsets point into the cited chunk's `Text`. They are left `null` for a combined timed-media transcript.
+     - The citation excerpt, and so the `SourcedFrom` edge `Description`, is now the located source passage. It is no longer the start of the model's own description.
+   - **Effect on confidence**:
+     - A quote that is not found caps the item's confidence at `0.5`.
+     - When the model gives no confidence, the default follows the evidence: `0.85` verbatim, `0.7` fuzzy, `0.4` not found.
+     - To reject ungrounded items instead, set `GraphRejectUngroundedEvidence: true` in the stage configuration (default `false`, because rejection lowers recall).
+   - **Where reviewers see it**: the Steward Review Queue shows the supporting passage with the quote highlighted, and the graph explorer shows it for each `SourcedFrom` chunk.
+5. **Multi-Pass Extraction (`MultiPassGraphExtractor`)**: set `GraphExtractionPasses` in the stage configuration (integer `1`–`3`, default `1`) to read each text section more than once. This is LangExtract's `extraction_passes`, extended so that each later pass is shown what earlier passes found and asked only for what they missed.
+   - Passes are merged with earlier items winning. Passes stop as soon as one adds nothing new.
+   - A failed later pass keeps what the earlier passes found.
+   - Media sections are extracted once.
+   - Every pass is a full model call, so spend rises with the count. `MaxCostPerRunUSD` is checked before each section, not between its passes.
+   - The pass count is part of the section hash, so changing it re-extracts the affected sections.
+6. **Worked Examples**: the extraction prompt carries two few-shot examples from a fictional cheese-making domain: one section with a policy, term, process and metric, and one with nothing to extract.
+   - `GraphConceptExtractionPromptExamples.test.ts` lints them against the production validator: verbatim quotes, order of appearance, nothing rejected, and no overlap with the gold set.
 
 #### Single-Source vs. Multi-Source Shared Graphs
 
@@ -808,6 +830,9 @@ Read these before turning anything on. Each is recorded as an open item in the C
 - **Usage-driven `Measures` proposals** count a query run only when that run was audited in `MJ: Audit Logs` (`AuditLogType = 'Run Query'`), which happens only for queries with `AuditQueryRuns` set (or run with `ForceAuditLog = true`); `MJ: Query Execution Logs` does not exist in MJ's schema.
 - **Scorecards.** Answer accuracy, win and loss rate, visibility leaks and the load-time measures are filled only from measurements passed in by the caller. A scheduled or on-demand run supplies none, reports those measures as not measured, and is never Green while a merge-holding measure is unmeasured.
 - **Extraction evaluation runs** are saved only by the integration suite today. No production path writes one.
+- **Evidence grounding, extra passes and prompt examples are not yet measured on the gold set.** Before turning on `GraphExtractionPasses` or `GraphRejectUngroundedEvidence` for a source, re-run the Wave 1b strong-tier baseline and record the effect on concept and edge recall and on judged precision.
+  - The evidence grounding (including the Review Queue highlight) applies only to concepts and edges extracted after this change. Existing edges carry no `Evidence` attribute until their sections are re-extracted.
+  - Changing the prompt template changes the prompt fingerprint, so the next run re-extracts every section.
 - **Metric triggers.** A breach writes an event row and nothing else. `NotifyUserID`, `NotifyRoleID` and `ActionID` on a trigger are stored and not yet acted on. A trigger is not yet required to sit on a `Metric` concept.
 - **Skip.** The core side of the Skip context bridge is in place. Nothing calls it until the Skip client and Skip-Brain changes merge.
 - **Scale.** Measured against live databases at 250,000 concepts and 2,000,000 edges (Slice 7, `canon-punch-list.md` B11; reproducible benchmark in `plans/complete/canon/benchmarks/d38-real-db-scale-benchmark.mjs` & `d38-real-db-scale-results.json`, re-measured at `a3c5d511bf`) using `AfterKey` keyset paging, joinless preload edge reads, ranked hop-visibility batching, and live per-provider human-approved Canon visibility resolution: PostgreSQL 16 first load `18.98 s` (`102.65 ms` 2-hop expand p95, `52.33 ms` path p95); SQL Server 2022 first load `16.09 s` (`118.74 ms` 2-hop expand p95, `123.86 ms` path p95), with unrequested graphs remaining unloaded (`false`). Hosts preloading a 2M-edge graph should budget ~2–5 GB of Node.js heap for the process holding that graph. Note that `FindPath` adaptive hop-visibility batching stops resolving trailing candidate batches once `StopAtKey` is admitted, emitting fewer visibility-audit decisions than resolving every unreachable candidate in that hop.
