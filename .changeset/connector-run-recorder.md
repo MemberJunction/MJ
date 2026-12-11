@@ -8,6 +8,7 @@
 "@memberjunction/ng-dashboards": minor
 "@memberjunction/ng-explorer-core": minor
 "@memberjunction/ng-bootstrap": minor
+"@memberjunction/health": minor
 ---
 
 Record what a connector did during each sync run and store it on the run row.
@@ -18,3 +19,4 @@ Record what a connector did during each sync run and store it on the run row.
 - New column `CompanyIntegrationRun.AnalyticsJSON` (typed as `IConnectorRunAnalytics`) holds the summary. The engine writes it when the run ends, and when the run fails, with the cause of the failure. It holds no URL, no record ID, no query text and no record data. The summary is not sent anywhere.
 - New package `@memberjunction/ng-integration-analytics`: functions that turn `AnalyticsJSON` into table rows and totals, the access rule, and two widgets (`mj-connector-run-table`, `mj-connector-run-detail`).
 - New "Connector analytics" page in the Integrations app. It shows the runs that have a summary, with filters for integration and date range, the connector success rate, and the detail of one run (HTTP status counts, retries, response times, one row for each object, undeclared fields and objects). Only Owner users and users with the `Diagnostics: Run Sessions` or `System Administrator` authorization see the runs.
+- Shared telemetry can carry the metadata IDs of integrations, integration objects and integration object fields, and the new `Integration` telemetry category.

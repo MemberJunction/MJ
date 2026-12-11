@@ -107,7 +107,10 @@ export type SafeEntityType =
   | 'Query'             // Saved catalog Query metadata definition (never parameter values or ad-hoc SQL)
   | 'Application'       // Registered Explorer Application metadata definition
   | 'OpenApp'           // Installed OpenApp catalog definition
-  | 'Dashboard';        // Registered Dashboard metadata definition
+  | 'Dashboard'         // Registered Dashboard metadata definition
+  | 'Integration'       // Connector (integration) definition
+  | 'IntegrationObject' // Object a connector declares (e.g. Contacts, Invoices)
+  | 'IntegrationObjectField'; // Field a connector declares on one of its objects
 ```
 
 Every entity in `SafeEntityType` represents an immutable configuration definition shipped with the platform or established during system provisioning.
