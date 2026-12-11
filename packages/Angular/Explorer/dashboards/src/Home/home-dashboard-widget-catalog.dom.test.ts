@@ -200,12 +200,15 @@ class CatalogTestDashboardViewerStub {
         return this._userOverrides;
     }
     @Input() WidgetSurface: WidgetSurface = 'home';
+    @Input() EditingLayerScope: 'user' | 'global' | 'role' = 'user';
     @Input() IsEditing = false;
+    @Input() CanEdit = false;
     @Input() ShowToolbar = false;
     @Input() ShowBreadcrumb = false;
     @Input() ShowEditButton = false;
     @Input() HideFloatingBarOnMobile = false;
     @Input() ShowCardGridPropertiesButton = false;
+    @Output() DashboardSaved = new EventEmitter<MJDashboardEntity>();
     @Output() NavigationRequested = new EventEmitter<DashboardNavRequestEvent>();
     @Output() PanelInteraction = new EventEmitter<PanelInteractionEvent>();
     @Output() configChanged = new EventEmitter<DashboardConfigChangedEvent>();

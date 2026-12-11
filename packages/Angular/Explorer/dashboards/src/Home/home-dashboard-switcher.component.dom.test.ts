@@ -620,5 +620,41 @@ describe('HomeDashboardSwitcherComponent (DOM)', () => {
       f.detectChanges();
       expect(picks).toEqual([null]);
     });
+
+    it('shows Edit Dashboard in the gear menu right below Switch Dashboard when CanEditDashboard is true, emits EditDashboard, and hides it when false', () => {
+      const f = renderGear({
+        CanCustomize: false,
+        CanEditDashboard: true,
+        ShowOpenInDashboards: true,
+        CurrentId: REVENUE.ID,
+      });
+      const editRequested = Capture(f.componentInstance.EditDashboard);
+
+      Click(f, '.home-gear-btn');
+      f.detectChanges();
+
+      expect(texts(f, '.gear-menu > button[role="menuitem"] .switcher-item-name')).toEqual([
+        'Switch Dashboard',
+        'Edit Dashboard',
+        'Open in Dashboards',
+        'New dashboard',
+        'Manage pins',
+      ]);
+      const editRow = find(f, '.gear-menu .gear-edit-dashboard', HTMLButtonElement);
+      expect(editRow.querySelector('.fa-pen-to-square')).not.toBeNull();
+
+      editRow.click();
+      f.detectChanges();
+      expect(editRequested).toHaveLength(1);
+      expect(Query(f, '.gear-menu')).toBeNull();
+
+      // Read-only shared dashboard: CanEditDashboard=false hides Edit Dashboard while keeping Open in Dashboards
+      f.componentRef.setInput('CanEditDashboard', false);
+      f.detectChanges();
+      Click(f, '.home-gear-btn');
+      f.detectChanges();
+      expect(Query(f, '.gear-menu .gear-edit-dashboard')).toBeNull();
+      expect(Query(f, '.gear-menu .gear-open-dashboards')).not.toBeNull();
+    });
   });
 });

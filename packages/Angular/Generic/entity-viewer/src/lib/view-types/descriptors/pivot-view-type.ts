@@ -18,6 +18,8 @@ export class PivotViewType extends BaseViewTypeDescriptor {
   readonly Icon = 'fa-solid fa-table-cells';
   readonly RendererComponent: BaseViewTypeDescriptor['RendererComponent'] = PivotViewRendererComponent;
   override readonly PropSheetComponent: NonNullable<BaseViewTypeDescriptor['PropSheetComponent']> = PivotViewPropSheetComponent;
+  /** Pivots cross-tabulate across the full dataset; load all records on the very first RunView. */
+  override readonly RequiresAllRecords = true;
 
   override IsAvailableFor(entity: EntityInfo, _provider?: IMetadataProvider): boolean {
     if (!entity) {

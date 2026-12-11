@@ -46,6 +46,15 @@ export interface IViewTypeDescriptor extends IViewTypeMetadataDescriptor {
    * options.
    */
   readonly PropSheetComponent?: Type<unknown>;
+
+  /**
+   * Optional: when true, the container's very first `RunView` for this view type fetches the
+   * full record set (bounded by `EntityViewerComponent.LOAD_ALL_MAX_RECORDS`) instead of fetching
+   * a single page first and waiting for the mounted renderer to emit `dataRequest({ loadAll: true })`.
+   * Used by analytical view types (e.g., Chart, Pivot) to eliminate the cold-load double-fetch
+   * waterfall and transient empty-state flash.
+   */
+  readonly RequiresAllRecords?: boolean;
 }
 
 /**
@@ -290,6 +299,13 @@ export abstract class BaseViewTypeDescriptor implements IViewTypeDescriptor {
    * {@link IViewTypeDescriptor.ProvidesOwnExport}).
    */
   readonly ProvidesOwnExport: boolean = false;
+
+  /**
+   * Default: this view type supports server-side pagination (Grid, Cards, Timeline, Kanban).
+   * Override to `true` in analytical view types (e.g. Chart, Pivot) that aggregate over the
+   * full record set (see {@link IViewTypeDescriptor.RequiresAllRecords}).
+   */
+  readonly RequiresAllRecords: boolean = false;
 
   /**
    * Default availability: available for every entity. Override in subclasses that have

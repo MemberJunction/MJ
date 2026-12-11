@@ -18,6 +18,8 @@ export class ChartViewType extends BaseViewTypeDescriptor {
   readonly Icon = 'fa-solid fa-chart-column';
   readonly RendererComponent: BaseViewTypeDescriptor['RendererComponent'] = ChartViewRendererComponent;
   override readonly PropSheetComponent: NonNullable<BaseViewTypeDescriptor['PropSheetComponent']> = ChartViewPropSheetComponent;
+  /** Charts aggregate across the full dataset; load all records on the very first RunView. */
+  override readonly RequiresAllRecords = true;
 
   override IsAvailableFor(entity: EntityInfo, _provider?: IMetadataProvider): boolean {
     if (!entity) {

@@ -227,7 +227,8 @@
     <!-- Core Home layered Card Grid / In-Place Active Dashboard mode: Quiet Home header + live dashboard canvas -->
     @if (ShowCardGridView && DisplayedHomeDashboardEntity) {
       <div class="home-overview home-overview--card-grid"
-           [class.home-overview--customizing]="IsCardGridCustomizing"
+           [class.home-overview--customizing]="IsCardGridCustomizing || (IsEditingSelectedHomeDashboard && !IsDisplayedHomeDashboardGoldenLayout)"
+           [class.home-overview--editing-dashboard]="IsEditingSelectedHomeDashboard"
            [class.home-overview--full-width]="HomeEffectiveLayoutWidth === 'full'"
            [class.home-overview--golden-layout]="IsDisplayedHomeDashboardGoldenLayout"
            [attr.data-layout-width]="HomeEffectiveLayoutWidth"
@@ -258,7 +259,51 @@
                 <i class="fa-solid fa-shield-halved" aria-hidden="true"></i> Default fallback
               </mj-badge>
             }
-            @if (!IsCardGridCustomizing) {
+            @if (IsEditingSelectedHomeDashboard) {
+              <button
+                type="button"
+                mjButton
+                Variant="secondary"
+                Size="sm"
+                class="selected-dash-add-part-btn"
+                [disabled]="IsSavingSelectedHomeDashboard"
+                (click)="OpenSelectedDashboardAddPartDialog()">
+                + Add Part
+              </button>
+              <button
+                type="button"
+                mjButton
+                Variant="secondary"
+                Size="sm"
+                class="selected-dash-properties-btn"
+                title="Configure dashboard properties and event wires"
+                [disabled]="IsSavingSelectedHomeDashboard"
+                (click)="OpenHomePropertiesDialog()">
+                <i class="fa-solid fa-diagram-project" aria-hidden="true"></i>
+                Properties
+              </button>
+              <button
+                type="button"
+                mjButton
+                Variant="flat"
+                Size="sm"
+                class="selected-dash-cancel-btn"
+                [disabled]="IsSavingSelectedHomeDashboard"
+                (click)="CancelEditingSelectedHomeDashboard()">
+                Cancel
+              </button>
+              <button
+                type="button"
+                mjButton
+                Variant="primary"
+                Size="sm"
+                class="selected-dash-save-btn"
+                [disabled]="IsSavingSelectedHomeDashboard"
+                (click)="SaveSelectedHomeDashboard()">
+                <i [class]="IsSavingSelectedHomeDashboard ? 'fa-solid fa-spinner fa-spin' : 'fa-solid fa-check'" aria-hidden="true"></i>
+                {{ IsSavingSelectedHomeDashboard ? 'Saving...' : 'Save' }}
+              </button>
+            } @else if (!IsCardGridCustomizing) {
               <mj-home-dashboard-switcher
                 class="home-card-grid-gear-menu"
                 Look="gear"
@@ -267,11 +312,13 @@
                 [OtherDashboards]="OtherAccessibleDashboards"
                 [CurrentId]="CurrentDashboardId"
                 [CanCustomize]="!IsShowingSelectedHomeDashboard"
+                [CanEditDashboard]="CanEditCurrentHomeDashboard"
                 [ShowOpenInDashboards]="IsShowingSelectedHomeDashboard"
                 [HasCustomizations]="!IsShowingSelectedHomeDashboard && HomeLayerOverrideBreakdown.HasCustomizations"
                 [CustomizationCount]="!IsShowingSelectedHomeDashboard ? HomeLayerOverrideBreakdown.TotalCount : 0"
                 [Tooltip]="HomeHeaderGearTooltip"
                 (Customize)="ToggleCardGridCustomize()"
+                (EditDashboard)="StartEditingSelectedHomeDashboard()"
                 (OpenInDashboards)="OpenCurrentDashboardInDashboardsApp()"
                 (Pick)="OnSwitcherPick($event)"
                 (New)="OpenNewDashboardDialog()"
@@ -620,28 +667,31 @@
           <mj-dashboard-viewer #homeCardGridViewer
             [Provider]="Provider"
             [Dashboard]="DisplayedHomeDashboardEntity"
-            [UserRoleIds]="EffectiveUserRoleIds"
-            [UserOverrides]="IsShowingSelectedHomeDashboard ? null : HomeCardGridOverrides"
+            [UserRoleIds]="HomeViewerUserRoleIds"
+            [UserOverrides]="HomeViewerUserOverrides"
+            [EditingLayerScope]="IsEditingSelectedHomeDashboard ? 'global' : 'user'"
             [WidgetSurface]="IsShowingSelectedHomeDashboard ? 'dashboard' : 'home'"
-            [IsEditing]="!IsShowingSelectedHomeDashboard && IsCardGridCustomizing"
+            [IsEditing]="IsEditingSelectedHomeDashboard || (!IsShowingSelectedHomeDashboard && IsCardGridCustomizing)"
+            [CanEdit]="CanEditCurrentHomeDashboard"
             [ShowToolbar]="false"
             [ShowBreadcrumb]="false"
             [ShowEditButton]="false"
-            [ShowCardGridPropertiesButton]="!IsShowingSelectedHomeDashboard"
+            [ShowCardGridPropertiesButton]="!IsShowingSelectedHomeDashboard || IsEditingSelectedHomeDashboard"
             [HideFloatingBarOnMobile]="true"
+            (DashboardSaved)="OnHomeViewerDashboardSaved($event)"
             (NavigationRequested)="OnHomeCardGridNavigationRequested($event)"
             (PanelInteraction)="OnHomeCardGridPanelInteraction($event)"
             (CardGridPlacementReordered)="OnCardGridPlacementReordered($event)"
             (CardGridPlacementResized)="OnCardGridPlacementResized($event)"
-            (CardGridAddWidgetRequested)="ToggleWidgetCatalog()"
+            (CardGridAddWidgetRequested)="OnHomeViewerAddPartRequested()"
             (CardGridPropertiesRequested)="OpenHomePropertiesDialog()"
             (CardGridResetRequested)="OnHomeCardGridResetRequested()"
-            (CardGridDoneCustomizing)="ToggleCardGridCustomize()"
+            (CardGridDoneCustomizing)="OnHomeViewerDoneCustomizing()"
             (CardGridWidgetDropped)="OnCardGridWidgetDropped($event)">
           </mj-dashboard-viewer>
         </div>
 
-        <!-- Unified Part Configuration Dialog for Core Home Card Grid -->
+        <!-- Unified Part Configuration Dialog for Core Home & In-Place Selected Dashboard -->
         @if (HomePartDialogMode) {
           <mj-dashboard-part-dialog
             [Visible]="true"
@@ -650,18 +700,18 @@
             [Panel]="HomeEditPartPanel"
             [InitialPartTypeName]="HomeInitialPartTypeName"
             [Provider]="Provider"
-            [DashboardProperties]="HomeCardGridProperties"
+            [DashboardProperties]="ActiveHomeDialogProperties"
             (Saved)="OnHomePartDialogSaved($event)"
             (Cancelled)="CloseHomePartDialogs()">
           </mj-dashboard-part-dialog>
         }
 
-        <!-- Unified Properties & Event Wires Dialog for Core Home Card Grid -->
+        <!-- Unified Properties & Event Wires Dialog for Core Home & In-Place Selected Dashboard -->
         @if (HomePropertiesDialogOpen) {
           <mj-dashboard-properties-dialog
             [Visible]="true"
-            [Properties]="HomeCardGridProperties"
-            [Wires]="HomeCardGridWires"
+            [Properties]="ActiveHomeDialogProperties"
+            [Wires]="ActiveHomeDialogWires"
             [Panels]="HomePropertiesDialogPanels"
             [Provider]="Provider"
             (Saved)="OnHomePropertiesDialogSaved($event)"

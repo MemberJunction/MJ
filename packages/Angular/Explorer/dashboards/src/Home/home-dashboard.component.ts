@@ -8,7 +8,7 @@ import { ResourceData, MJUserNotificationEntity, UserInfoEngine, DashboardEngine
 import type { MJDashboardEntity, MJDashboardPartTypeEntity } from '@memberjunction/core-entities';
 import { ActionEngineBase } from '@memberjunction/actions-base';
 import { ApplicationManager, BaseApplication } from '@memberjunction/ng-base-application';
-import { BaseDashboardPart, DASHBOARD_NAME_MAX_LENGTH, DEFAULT_CARD_GRID_LAYOUT_WIDTH, DiscoverCompiledWidgets, DiscoverPluggableWidgets } from '@memberjunction/ng-dashboard-viewer';
+import { BaseDashboardPart, DASHBOARD_NAME_MAX_LENGTH, DEFAULT_CARD_GRID_LAYOUT_WIDTH, DiscoverCompiledWidgets, DiscoverPluggableWidgets, RemovePartConfirmOptions } from '@memberjunction/ng-dashboard-viewer';
 import type {
   CardGridLayoutConfig,
   CardGridLayoutWidth,
@@ -36,9 +36,16 @@ import { MJConfirmService } from '@memberjunction/ng-ui-components';
 import type { DashboardEditorComponent } from '../DashboardEditor/dashboard-editor.component';
 import type { ConfirmResetOverridesEvent, DashboardLayerBarComponent } from '../DashboardEditor/dashboard-layer-bar.component';
 import {
+  AddPartToBaseLayout,
   ComputeOverrideBreakdown,
   EMPTY_OVERRIDE_BREAKDOWN,
+  EnsureCardGridGlobalLayout,
+  GLOBAL_LAYER_PREVIEW_SENTINEL_ROLE_ID,
+  RemoveBasePlacement,
+  ReorderBasePlacements,
+  ResizeBasePlacement,
   ResolveWinningRoleName,
+  UpdateBasePlacementConfig,
 } from '../DashboardEditor/dashboard-layer-state';
 import type {
   DashboardLayerPlacementItem,
@@ -138,6 +145,13 @@ const HOME_OVERVIEW_NAME = 'Home';
 
 /** Width of the pin options menu, in pixels. */
 const PIN_MENU_WIDTH = 220;
+
+/** Stable empty arrays for OnPush dialog bindings when a selected dashboard has no properties or wires. */
+const EMPTY_DASHBOARD_PROPERTIES: DashboardProperty[] = [];
+const EMPTY_DASHBOARD_WIRES: DashboardWire[] = [];
+
+/** Stable role-ID sentinel array used when editing a selected Card Grid dashboard's Org Default layout in-place. */
+const GLOBAL_PREVIEW_ROLE_IDS: string[] = [GLOBAL_LAYER_PREVIEW_SENTINEL_ROLE_ID];
 
 /** Process-wide counter for the ids that label each Home's pin menu groups. */
 let nextPinMenuUid = 0;
@@ -449,6 +463,16 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
   // Core Home layered Card Grid state
   public IsCardGridActive = false;
   public IsCardGridCustomizing = false;
+  /** True while editing a selected dashboard in-place directly on Home (both Card Grid and Golden Layout). */
+  public IsEditingSelectedHomeDashboard = false;
+  /** True while saving an in-place edit to the currently selected Home dashboard. */
+  public IsSavingSelectedHomeDashboard = false;
+  /** In-memory Card Grid draft mutated while editing a selected Card Grid dashboard in-place on Home. */
+  private selectedDashboardDraftCardGrid: CardGridLayoutConfig | null = null;
+  /** True when the selected Card Grid dashboard draft has unsaved layout/part mutations. */
+  private hasSelectedDashboardDraftChanges = false;
+  /** Stable empty overrides object reassigned only when pushing a mutated draft back to `<mj-dashboard-viewer>`. */
+  private selectedDashboardUserOverrides: CardGridUserOverrides = { placements: {} };
   public HomeCardGridOverrides: CardGridUserOverrides = { placements: {} };
   public ResolvedHomeCardGrid: ResolvedCardGridLayout | null = null;
   public HomeCardGridValidation: CardGridValidationResult | null = null;
@@ -521,6 +545,59 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
   /** True when Card Grid Home is currently displaying a user-selected dashboard in-place beneath the Home header. */
   public get IsShowingSelectedHomeDashboard(): boolean {
     return this.IsCardGridActive && this.CurrentDashboard !== null && !this.ShowDashboardView;
+  }
+
+  /** True when Home shows a selected dashboard in-place and the current user has edit or ownership rights on it. */
+  public get CanEditCurrentHomeDashboard(): boolean {
+    if (!this.IsShowingSelectedHomeDashboard || !this.CurrentDashboard) return false;
+    const userId = this.ProviderToUse?.CurrentUser?.ID;
+    if (!userId) return false;
+    try {
+      return DashboardEngine.Instance.CanUserEditDashboard(this.CurrentDashboard.ID, userId);
+    } catch {
+      return false;
+    }
+  }
+
+  /** True when the selected in-place Home dashboard uses Card Grid Canvas mode (rather than Golden Layout). */
+  public get IsSelectedHomeDashboardCardGrid(): boolean {
+    return this.IsShowingSelectedHomeDashboard && this.CurrentDashboard !== null && !this.IsDisplayedHomeDashboardGoldenLayout;
+  }
+
+  /** Role IDs passed to Home's `<mj-dashboard-viewer>` (isolates Org Default when editing a selected Card Grid dashboard). */
+  public get HomeViewerUserRoleIds(): string[] {
+    if (this.IsEditingSelectedHomeDashboard && this.IsSelectedHomeDashboardCardGrid) {
+      return GLOBAL_PREVIEW_ROLE_IDS;
+    }
+    return this.EffectiveUserRoleIds;
+  }
+
+  /** User overrides passed to Home's `<mj-dashboard-viewer>` (personal overlay on Default Home, draft refresh handle in selected edit mode). */
+  public get HomeViewerUserOverrides(): CardGridUserOverrides | null {
+    if (!this.IsShowingSelectedHomeDashboard) {
+      return this.HomeCardGridOverrides;
+    }
+    return this.IsEditingSelectedHomeDashboard ? this.selectedDashboardUserOverrides : null;
+  }
+
+  /** Dashboard properties passed to `<mj-dashboard-part-dialog>` and `<mj-dashboard-properties-dialog>`. */
+  public get ActiveHomeDialogProperties(): DashboardProperty[] {
+    if (this.IsEditingSelectedHomeDashboard) {
+      return typeof this.homeCardGridViewer?.GetDashboardProperties === 'function'
+        ? this.homeCardGridViewer.GetDashboardProperties()
+        : EMPTY_DASHBOARD_PROPERTIES;
+    }
+    return this.HomeCardGridProperties;
+  }
+
+  /** Dashboard event wires passed to `<mj-dashboard-properties-dialog>`. */
+  public get ActiveHomeDialogWires(): DashboardWire[] {
+    if (this.IsEditingSelectedHomeDashboard) {
+      return typeof this.homeCardGridViewer?.GetWires === 'function'
+        ? this.homeCardGridViewer.GetWires()
+        : EMPTY_DASHBOARD_WIRES;
+    }
+    return this.HomeCardGridWires;
   }
 
   /** The dashboard entity currently rendered inside Home's `<mj-dashboard-viewer>` (selected dashboard or Default Home). */
@@ -617,7 +694,7 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
 
   /** True while the dashboard Home shows is in edit mode (see BaseResourceComponent.IsEditing). */
   public override IsEditing(): boolean {
-    return this.IsDashboardEditing;
+    return this.IsDashboardEditing || this.IsEditingSelectedHomeDashboard;
   }
 
   constructor(
@@ -806,7 +883,7 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
       PinnedCollapsed: !this.PinnedExpanded,
       CurrentDashboardName: this.CurrentDashboardName,
       CurrentDashboardID: this.CurrentDashboardId,
-      IsEditingDashboard: this.IsDashboardEditing,
+      IsEditingDashboard: this.IsDashboardEditing || this.IsEditingSelectedHomeDashboard,
       PinnedDashboardNames: this.PinnedDashboards.map(d => d.Name),
     });
     this.navigationService.SetAgentContext(this, context);
@@ -1438,6 +1515,9 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     );
     if (!next) {
       this.IsCardGridCustomizing = false;
+      this.IsEditingSelectedHomeDashboard = false;
+      this.selectedDashboardDraftCardGrid = null;
+      this.hasSelectedDashboardDraftChanges = false;
     }
     this.RefreshHomeCardGridState();
   }
@@ -1463,6 +1543,330 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
       this.CloseHomePartDialogs();
     }
     this.refreshCustomizablePlacements();
+    SafeDetectChanges(this.cdr);
+  }
+
+  // =============================================
+  // IN-PLACE EDITING FOR SELECTED HOME DASHBOARD
+  // =============================================
+
+  /** Enters in-place edit mode on the currently selected Home dashboard (works for both Card Grid and Golden Layout). */
+  public StartEditingSelectedHomeDashboard(): void {
+    if (!this.CanEditCurrentHomeDashboard || this.IsSavingSelectedHomeDashboard || this.IsEditingSelectedHomeDashboard) {
+      return;
+    }
+    this.IsCardGridCustomizing = false;
+    this.WidgetCatalogOpen = false;
+    this.CloseHomePartDialogs();
+    this.IsEditingSelectedHomeDashboard = true;
+    this.hasSelectedDashboardDraftChanges = false;
+    if (this.homeCardGridViewer) {
+      this.homeCardGridViewer.HasUnsavedChanges = false;
+    }
+    this.selectedDashboardDraftCardGrid = this.IsSelectedHomeDashboardCardGrid
+      ? EnsureCardGridGlobalLayout(this.readSelectedDashboardCardGridConfig())
+      : null;
+    this.publishAgentContext();
+    SafeDetectChanges(this.cdr);
+  }
+
+  /** Opens `<mj-dashboard-part-dialog Mode="add">` for the currently selected Home dashboard in edit mode. */
+  public OpenSelectedDashboardAddPartDialog(): void {
+    if (!this.IsEditingSelectedHomeDashboard || this.IsSavingSelectedHomeDashboard) return;
+    this.WidgetCatalogOpen = false;
+    this.HomeEditPartPanel = null;
+    this.HomeInitialPartTypeName = null;
+    this.HomePartDialogMode = 'add';
+    SafeDetectChanges(this.cdr);
+  }
+
+  /** Saves in-place edits on the currently selected Home dashboard via `<mj-dashboard-viewer>` and exits edit mode. */
+  public async SaveSelectedHomeDashboard(): Promise<void> {
+    if (!this.IsEditingSelectedHomeDashboard || !this.CurrentDashboard || this.IsSavingSelectedHomeDashboard) {
+      return;
+    }
+    const viewer = this.homeCardGridViewer;
+    const dashboard = this.CurrentDashboard;
+    if (!viewer) return;
+
+    this.IsSavingSelectedHomeDashboard = true;
+    SafeDetectChanges(this.cdr);
+    try {
+      this.syncSelectedDashboardDraftIntoViewer(viewer);
+      const saved = await viewer.save();
+      if (!saved) {
+        this.handleSelectedDashboardSaveFailure(dashboard);
+        return;
+      }
+      this.IsEditingSelectedHomeDashboard = false;
+      this.selectedDashboardDraftCardGrid = null;
+      this.hasSelectedDashboardDraftChanges = false;
+      this.CloseHomePartDialogs();
+      this.refreshPinnedDashboards();
+      MJNotificationService.Instance.CreateSimpleNotification(`Saved "${dashboard.Name}"`, 'success', 2500);
+      this.publishAgentContext();
+    } catch (error) {
+      this.handleSelectedDashboardSaveFailure(dashboard, error);
+    } finally {
+      this.IsSavingSelectedHomeDashboard = false;
+      SafeDetectChanges(this.cdr);
+    }
+  }
+
+  /** Cancels in-place editing on the currently selected Home dashboard, asking to confirm when there are unsaved changes. */
+  public async CancelEditingSelectedHomeDashboard(): Promise<void> {
+    if (!this.IsEditingSelectedHomeDashboard || this.IsSavingSelectedHomeDashboard) return;
+    if (this.hasUnsavedSelectedHomeDashboardChanges() && !(await this.confirmDiscardDashboardChanges())) {
+      return;
+    }
+    this.discardSelectedHomeDashboardEdit();
+  }
+
+  /** Handles `(DashboardSaved)` emitted by Home's `<mj-dashboard-viewer>`. */
+  public OnHomeViewerDashboardSaved(_dashboard: MJDashboardEntity): void {
+    this.OnDashboardSaved();
+  }
+
+  /** Routes `+ Add Part` from `<mj-dashboard-viewer>`'s Card Grid floating bar to the active editing flow. */
+  public OnHomeViewerAddPartRequested(): void {
+    if (this.IsEditingSelectedHomeDashboard) {
+      this.OpenSelectedDashboardAddPartDialog();
+      return;
+    }
+    void this.ToggleWidgetCatalog();
+  }
+
+  /** Routes `Done` from `<mj-dashboard-viewer>`'s Card Grid floating bar to the active editing flow. */
+  public OnHomeViewerDoneCustomizing(): void {
+    if (this.IsEditingSelectedHomeDashboard) {
+      if (this.hasUnsavedSelectedHomeDashboardChanges()) {
+        void this.SaveSelectedHomeDashboard();
+      } else {
+        void this.CancelEditingSelectedHomeDashboard();
+      }
+      return;
+    }
+    this.ToggleCardGridCustomize();
+  }
+
+  /** Discards in-place edits on the selected Home dashboard and reloads the saved layout on the viewer. */
+  private discardSelectedHomeDashboardEdit(): void {
+    this.IsEditingSelectedHomeDashboard = false;
+    this.selectedDashboardDraftCardGrid = null;
+    this.hasSelectedDashboardDraftChanges = false;
+    this.CloseHomePartDialogs();
+    const viewer = this.homeCardGridViewer;
+    if (viewer) {
+      if (typeof viewer.ReloadFromSaved === 'function') {
+        void viewer.ReloadFromSaved(this.CurrentDashboard).catch((error: unknown) => {
+          LogError(`Home: could not reload the saved dashboard: ${errorMessage(error)}`);
+        });
+      } else {
+        viewer.HasUnsavedChanges = false;
+      }
+    }
+    this.publishAgentContext();
+    SafeDetectChanges(this.cdr);
+  }
+
+  /** Pushes the mutated Card Grid base draft into `viewer.getConfig()` right before `viewer.save()`. */
+  private syncSelectedDashboardDraftIntoViewer(viewer: DashboardViewerComponent): void {
+    if (!this.IsSelectedHomeDashboardCardGrid || !this.selectedDashboardDraftCardGrid) return;
+    const cfg = typeof viewer.getConfig === 'function' ? viewer.getConfig() : null;
+    if (cfg) {
+      cfg.layoutMode = 'card-grid';
+      cfg.cardGrid = this.selectedDashboardDraftCardGrid;
+    }
+  }
+
+  /** Reverts the dashboard entity on save failure, notifies the user, and keeps edit mode open so work is preserved. */
+  private handleSelectedDashboardSaveFailure(dashboard: MJDashboardEntity, error?: unknown): void {
+    const reason = this.selectedDashboardSaveFailureReason(dashboard, error);
+    if (typeof dashboard.Revert === 'function') {
+      dashboard.Revert();
+    }
+    LogError(`Home: could not save "${dashboard.Name}": ${reason || 'no reason given'}`);
+    const message = reason
+      ? `Could not save "${dashboard.Name}": ${reason}`
+      : `Could not save "${dashboard.Name}"`;
+    MJNotificationService.Instance.CreateSimpleNotification(message, 'error', 5000);
+  }
+
+  /** Extracts the most specific error reason for a failed in-place dashboard save. */
+  private selectedDashboardSaveFailureReason(dashboard: MJDashboardEntity, error?: unknown): string {
+    if (error !== undefined) return errorMessage(error);
+    if (this.homeCardGridViewer?.LastSaveError) return this.homeCardGridViewer.LastSaveError;
+    const latest = dashboard.LatestResult;
+    return latest && !latest.Success ? latest.CompleteMessage : '';
+  }
+
+  /** Reads the selected dashboard's current `cardGrid` config from the viewer (falling back to `UIConfigDetails`). */
+  private readSelectedDashboardCardGridConfig(): CardGridLayoutConfig | undefined {
+    const viewerCfg = typeof this.homeCardGridViewer?.getConfig === 'function'
+      ? this.homeCardGridViewer.getConfig()?.cardGrid
+      : undefined;
+    if (viewerCfg) return viewerCfg;
+    if (!this.CurrentDashboard?.UIConfigDetails) return undefined;
+    try {
+      const parsed = JSON.parse(this.CurrentDashboard.UIConfigDetails) as { cardGrid?: CardGridLayoutConfig };
+      return parsed.cardGrid;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Returns the active in-memory Card Grid draft for the selected Home dashboard in edit mode. */
+  private activeSelectedDashboardCardGridConfig(): CardGridLayoutConfig | null {
+    if (this.selectedDashboardDraftCardGrid) return this.selectedDashboardDraftCardGrid;
+    const base = this.readSelectedDashboardCardGridConfig();
+    return base ? EnsureCardGridGlobalLayout(base) : null;
+  }
+
+  /** Commits an immutable Card Grid mutation to the selected dashboard's draft and refreshes the viewer live. */
+  private commitSelectedDashboardCardGridDraft(nextCardGrid: CardGridLayoutConfig): void {
+    this.selectedDashboardDraftCardGrid = nextCardGrid;
+    this.hasSelectedDashboardDraftChanges = true;
+    const viewer = this.homeCardGridViewer;
+    if (viewer) {
+      const cfg = typeof viewer.getConfig === 'function' ? viewer.getConfig() : null;
+      if (cfg) {
+        cfg.layoutMode = 'card-grid';
+        cfg.cardGrid = nextCardGrid;
+      }
+      viewer.HasUnsavedChanges = true;
+    }
+    this.selectedDashboardUserOverrides = { placements: {} };
+    SafeDetectChanges(this.cdr);
+  }
+
+  /** Opens `<mj-dashboard-part-dialog Mode="edit">` for a panel/placement on the selected Home dashboard. */
+  private openSelectedDashboardEditPartDialog(panelId: string): void {
+    if (!this.IsEditingSelectedHomeDashboard || this.IsSavingSelectedHomeDashboard) return;
+    const panel = typeof this.homeCardGridViewer?.GetPanel === 'function'
+      ? this.homeCardGridViewer.GetPanel(panelId)
+      : null;
+    if (!panel) return;
+    this.WidgetCatalogOpen = false;
+    this.HomeInitialPartTypeName = null;
+    this.HomeEditPartPanel = panel;
+    this.HomePartDialogMode = 'edit';
+    SafeDetectChanges(this.cdr);
+  }
+
+  /** Applies `<mj-dashboard-part-dialog>` results to the selected Home dashboard (Card Grid or Golden Layout). */
+  private async applySelectedDashboardPartDialogResult(
+    mode: DashboardPartDialogMode | null,
+    panel: DashboardPanel | null,
+    result: DashboardPartDialogResult,
+  ): Promise<void> {
+    if (this.IsSelectedHomeDashboardCardGrid) {
+      this.applySelectedDashboardCardGridPart(mode, panel, result);
+      return;
+    }
+    await this.applySelectedDashboardGoldenLayoutPart(mode, panel, result);
+  }
+
+  /** Applies a part add/edit result to the selected Card Grid dashboard's Org Default draft. */
+  private applySelectedDashboardCardGridPart(
+    mode: DashboardPartDialogMode | null,
+    panel: DashboardPanel | null,
+    result: DashboardPartDialogResult,
+  ): void {
+    const cardGrid = this.activeSelectedDashboardCardGridConfig();
+    if (!cardGrid) return;
+    const placementConfig = JSON.parse(JSON.stringify(result.Config)) as CardGridPlacementConfig;
+    if (mode === 'add') {
+      const added = AddPartToBaseLayout(cardGrid, 'global', null, {
+        PartTypeName: result.PartType.Name,
+        Title: result.Title,
+        Icon: result.Icon,
+        Config: placementConfig,
+      });
+      if (added.Placement) {
+        this.commitSelectedDashboardCardGridDraft(added.CardGrid);
+      }
+      return;
+    }
+    if (mode === 'edit' && panel) {
+      const nextCardGrid = UpdateBasePlacementConfig(cardGrid, 'global', null, panel.id, {
+        Config: placementConfig,
+        Title: result.Title,
+        Icon: result.Icon,
+      });
+      this.commitSelectedDashboardCardGridDraft(nextCardGrid);
+    }
+  }
+
+  /** Applies a part add/edit result to the selected Golden Layout dashboard via `<mj-dashboard-viewer>`. */
+  private async applySelectedDashboardGoldenLayoutPart(
+    mode: DashboardPartDialogMode | null,
+    panel: DashboardPanel | null,
+    result: DashboardPartDialogResult,
+  ): Promise<void> {
+    const viewer = this.homeCardGridViewer;
+    if (!viewer || this.IsSavingSelectedHomeDashboard) return;
+    try {
+      if (mode === 'add') {
+        await viewer.AddPanel(result.PartType.ID, result.Config, result.Title, result.Icon);
+      } else if (mode === 'edit' && panel) {
+        await viewer.UpdatePanelConfig(panel.id, result.Config, result.Title, result.Icon);
+      }
+    } catch (error) {
+      const actionLabel = mode === 'add' ? 'add' : 'update';
+      LogError(`Home: could not ${actionLabel} dashboard part: ${errorMessage(error)}`);
+      MJNotificationService.Instance.CreateSimpleNotification(`Could not ${actionLabel} the part`, 'error', 3000);
+    }
+    SafeDetectChanges(this.cdr);
+  }
+
+  /** Handles add/configure/remove panel interactions emitted by `<mj-dashboard-viewer>` for a selected dashboard. */
+  private handleSelectedDashboardPanelInteraction(event: PanelInteractionEvent): boolean {
+    const action = event.payload?.['action'];
+    if (action === 'add-panel-requested') {
+      if (!this.IsEditingSelectedHomeDashboard) {
+        if (!this.CanEditCurrentHomeDashboard) return true;
+        this.StartEditingSelectedHomeDashboard();
+      }
+      this.OpenSelectedDashboardAddPartDialog();
+      return true;
+    }
+    if ((action === 'configure-part-requested' || action === 'configure-part') && event.panelId) {
+      if (this.IsEditingSelectedHomeDashboard) {
+        this.openSelectedDashboardEditPartDialog(event.panelId);
+      }
+      return true;
+    }
+    if (action === 'remove-part-requested' && event.panelId) {
+      if (!this.IsEditingSelectedHomeDashboard) return true;
+      if (this.IsSelectedHomeDashboardCardGrid) {
+        const cardGrid = this.activeSelectedDashboardCardGridConfig();
+        if (cardGrid) {
+          this.commitSelectedDashboardCardGridDraft(RemoveBasePlacement(cardGrid, 'global', null, event.panelId));
+        }
+      } else {
+        void this.confirmRemoveSelectedDashboardPanel(event.panelId);
+      }
+      return true;
+    }
+    return false;
+  }
+
+  /** Confirms and removes a Golden Layout panel from the selected Home dashboard in edit mode. */
+  private async confirmRemoveSelectedDashboardPanel(panelId: string): Promise<void> {
+    const viewer = this.homeCardGridViewer;
+    const panel = typeof viewer?.GetPanel === 'function' ? viewer.GetPanel(panelId) : null;
+    if (!viewer || !panel) return;
+    const partTypeName = typeof viewer.GetPartTypeForPanel === 'function'
+      ? viewer.GetPartTypeForPanel(panelId)?.Name
+      : undefined;
+    const confirmed = await this.confirmService.ConfirmDelete(RemovePartConfirmOptions(panel.title, partTypeName));
+    if (!confirmed || !this.IsEditingSelectedHomeDashboard || viewer !== this.homeCardGridViewer) return;
+    try {
+      viewer.ConfirmRemovePanel(panelId);
+    } catch (error) {
+      LogError(`Home: could not remove dashboard part: ${errorMessage(error)}`);
+      MJNotificationService.Instance.CreateSimpleNotification('Could not remove the part', 'error', 3000);
+    }
     SafeDetectChanges(this.cdr);
   }
 
@@ -1578,11 +1982,16 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     SafeDetectChanges(this.cdr);
   }
 
-  /** Saves a newly added or edited part from `<mj-dashboard-part-dialog>` to Core Home's personal layer in `MJ: Dashboard User States`. */
+  /** Saves a newly added or edited part from `<mj-dashboard-part-dialog>` to the selected dashboard or Core Home's personal layer. */
   public OnHomePartDialogSaved(result: DashboardPartDialogResult): void {
     const mode = this.HomePartDialogMode;
     const panel = this.HomeEditPartPanel;
     this.CloseHomePartDialogs();
+
+    if (this.IsEditingSelectedHomeDashboard) {
+      void this.applySelectedDashboardPartDialogResult(mode, panel, result);
+      return;
+    }
 
     const activeConfig = this.HomeCardGridValidation?.Valid
       ? this.resolveCandidateCardGridConfig()
@@ -1641,18 +2050,33 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     }
   }
 
-  /** Opens `<mj-dashboard-properties-dialog>` for Core Home's Card Grid dashboard. */
+  /** Opens `<mj-dashboard-properties-dialog>` for Core Home or the active selected Home dashboard. */
   public OpenHomePropertiesDialog(): void {
-    if (!this.IsCardGridActive) return;
+    if (!this.IsCardGridActive || this.IsSavingSelectedHomeDashboard) return;
     this.WidgetCatalogOpen = false;
-    this.HomePropertiesDialogPanels = this.homeCardGridViewer?.GetAllPanels() ?? [];
+    this.HomePropertiesDialogPanels = typeof this.homeCardGridViewer?.GetAllPanels === 'function'
+      ? this.homeCardGridViewer.GetAllPanels()
+      : [];
     this.HomePropertiesDialogOpen = true;
     SafeDetectChanges(this.cdr);
   }
 
-  /** Persists Core Home Properties & Event Wires to `MJ: Dashboard User States` and updates the live viewer immediately. */
+  /** Persists Properties & Event Wires to the selected dashboard draft (in edit mode) or Core Home's personal layer. */
   public async OnHomePropertiesDialogSaved(result: DashboardPropertiesDialogResult): Promise<void> {
     this.CloseHomePartDialogs();
+    if (this.IsEditingSelectedHomeDashboard) {
+      const viewer = this.homeCardGridViewer;
+      if (viewer) {
+        try {
+          await viewer.SetPropertiesAndWires(result.Properties, result.Wires);
+        } catch (error) {
+          LogError(`Home: could not update dashboard properties: ${errorMessage(error)}`);
+          MJNotificationService.Instance.CreateSimpleNotification('Could not update the properties', 'error', 3000);
+        }
+      }
+      SafeDetectChanges(this.cdr);
+      return;
+    }
     this.HomeCardGridProperties = result.Properties;
     this.HomeCardGridWires = result.Wires;
     if (this.homeCardGridViewer) {
@@ -1990,6 +2414,21 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     startNewRowOverrides?: Record<string, boolean>;
     colSpanOverrides?: Record<string, number>;
   }): void {
+    if (this.IsEditingSelectedHomeDashboard) {
+      const cardGrid = this.activeSelectedDashboardCardGridConfig();
+      if (!cardGrid) return;
+      const nextCardGrid = ReorderBasePlacements(
+        cardGrid,
+        'global',
+        null,
+        event.orderedIds,
+        event.startNewRowOverrides,
+        event.colSpanOverrides,
+      );
+      this.commitSelectedDashboardCardGridDraft(nextCardGrid);
+      return;
+    }
+    if (this.IsShowingSelectedHomeDashboard) return;
     const activeConfig = this.HomeCardGridValidation?.Valid
       ? this.resolveCandidateCardGridConfig()
       : BuildDefaultHomeCardGridConfig();
@@ -2029,6 +2468,22 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     rowSpan?: number;
     heightPx?: number | null;
   }): void {
+    if (this.IsEditingSelectedHomeDashboard) {
+      const cardGrid = this.activeSelectedDashboardCardGridConfig();
+      if (!cardGrid) return;
+      const nextCardGrid = ResizeBasePlacement(
+        cardGrid,
+        'global',
+        null,
+        event.placementId,
+        event.colSpan,
+        event.rowSpan,
+        event.heightPx,
+      );
+      this.commitSelectedDashboardCardGridDraft(nextCardGrid);
+      return;
+    }
+    if (this.IsShowingSelectedHomeDashboard) return;
     this.ResizeCardGridPlacement(event.placementId, event.colSpan, event.rowSpan, event.heightPx);
   }
 
@@ -2050,6 +2505,9 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
 
   /** Handles panel remove/configure and custom widget actions bubbled from `<mj-dashboard-viewer>` in Card Grid mode. */
   public OnHomeCardGridPanelInteraction(event: PanelInteractionEvent): void {
+    if (this.IsShowingSelectedHomeDashboard && this.handleSelectedDashboardPanelInteraction(event)) {
+      return;
+    }
     const action = event.payload?.['action'];
     if (action === 'remove-part-requested' && event.panelId) {
       const isUserAdded = this.CustomizableCardGridPlacements.some(
@@ -2519,6 +2977,10 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     this.CurrentDashboardId = dashboard?.ID ?? null;
     this.DashboardStartsInEditMode = dashboard !== null && startInEditMode;
     this.IsDashboardEditing = false;
+    this.IsEditingSelectedHomeDashboard = false;
+    this.IsSavingSelectedHomeDashboard = false;
+    this.selectedDashboardDraftCardGrid = null;
+    this.hasSelectedDashboardDraftChanges = false;
     this.focusTitleOnLoad = null;
     this.urlShownDashboardId = null;
     this.EditingPinId = null;
@@ -2539,16 +3001,30 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     return dashboard && CanShowInHome(dashboard) ? dashboard : null;
   }
 
-  /** True while the open dashboard is in edit mode with changes the editor has not saved. */
+  /** True while the open dashboard is in edit mode with changes the editor or in-place viewer has not saved. */
   private hasUnsavedDashboardChanges(): boolean {
-    return this.IsDashboardEditing && (this.dashboardEditor?.HasUnsavedChanges ?? false);
+    return (this.IsDashboardEditing && (this.dashboardEditor?.HasUnsavedChanges ?? false))
+      || this.hasUnsavedSelectedHomeDashboardChanges();
+  }
+
+  /** True while an in-place edit on the selected Home dashboard has unsaved layout or property changes. */
+  private hasUnsavedSelectedHomeDashboardChanges(): boolean {
+    return this.IsEditingSelectedHomeDashboard
+      && ((this.homeCardGridViewer?.HasUnsavedChanges ?? false) || this.hasSelectedDashboardDraftChanges);
   }
 
   /**
    * True when Home may leave the open dashboard: it is not being edited, its changes are saved, or the user chose to
-   * discard them (the editor then cancels its edit). False when the user keeps editing.
+   * discard them (the editor or in-place viewer then cancels its edit). False when the user keeps editing.
    */
   private async confirmLeaveDashboard(): Promise<boolean> {
+    if (this.IsEditingSelectedHomeDashboard) {
+      if (this.hasUnsavedSelectedHomeDashboardChanges() && !(await this.confirmDiscardDashboardChanges())) {
+        return false;
+      }
+      this.discardSelectedHomeDashboardEdit();
+      return true;
+    }
     const editor = this.dashboardEditor;
     if (!editor || !this.IsDashboardEditing) return true;
     if (editor.HasUnsavedChanges && !(await this.confirmDiscardDashboardChanges())) return false;
@@ -2623,7 +3099,11 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     if (this.ShowDashboardView) {
       this.focusInHome(DASHBOARD_TITLE_SELECTOR);
     } else if (this.IsCardGridActive) {
-      this.focusInHome(this.IsCardGridCustomizing ? '.home-card-grid-customize-btn' : '.home-header-controls .home-gear-btn');
+      if (this.IsEditingSelectedHomeDashboard) {
+        this.focusInHome('.selected-dash-save-btn');
+      } else {
+        this.focusInHome(this.IsCardGridCustomizing ? '.home-card-grid-customize-btn' : '.home-header-controls .home-gear-btn');
+      }
     } else {
       this.focusInHome(this.EditMode ? '.pinned-actions > button' : '.pinned-actions .switcher-button');
     }

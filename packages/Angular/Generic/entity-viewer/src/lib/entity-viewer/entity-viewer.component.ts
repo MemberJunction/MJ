@@ -184,6 +184,13 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
   private _reloadDeferred = false;
 
   /**
+   * Tracks the initial `ensureViewTypesLoaded()` promise started in `ngOnInit()` so the first
+   * `deferReload()` waits for view-type resolution before firing `LoadData()`. Ensures Chart/Pivot
+   * views start their very first `RunView` with `LoadAll: true` and full fields (zero double-fetch).
+   */
+  private _viewTypesResolutionPromise: Promise<void> | null = null;
+
+  /**
    * The entity to display records for
    */
   @Input()
@@ -271,6 +278,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
         if (activeOption) {
           this.ActiveViewTypeKey = activeOption.key;
           this.ActiveDynamicOption = activeOption;
+          this._loadAllRecords = activeOption.descriptor.RequiresAllRecords === true;
           this.selectDynamicRenderer(activeOption);
         }
       }
@@ -589,6 +597,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
       if (activeOption) {
         this.ActiveViewTypeKey = activeOption.key;
         this.ActiveDynamicOption = activeOption;
+        this._loadAllRecords = activeOption.descriptor.RequiresAllRecords === true;
         this.selectDynamicRenderer(activeOption);
       }
     }
@@ -834,6 +843,15 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
    * saved Chart/Kanban/Pivot view mounts.
    */
   public IsResolvingViewType: boolean = false;
+
+  /**
+   * True between `ensureViewTypesLoaded()` completing and the queued initial `LoadData()` starting.
+   * Keeps the loading container visible and dynamic host hidden across that single microtask so
+   * analytical renderers (Chart/Pivot) never flash an empty state before the first RunView begins.
+   */
+  public get IsInitialLoadPending(): boolean {
+    return this._reloadDeferred && this.isInitialLoad && !this._records && !!this.EffectiveEntity;
+  }
 
   /**
    * The currently-active view type's stable key (descriptor Name). Null until the registry resolves.
@@ -1258,7 +1276,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     // Set IsResolvingViewType synchronously before the first template check so frame 1 shows
     // the loading state instead of flashing a fallback Grid before Chart/Kanban/Pivot resolves.
     this.IsResolvingViewType = true;
-    void this.ensureViewTypesLoaded();
+    this._viewTypesResolutionPromise = this.ensureViewTypesLoaded();
 
     // If viewEntity was set before initialization, extract its sort state now.
     // The viewEntity setter skips this when _initialized is false.
@@ -1267,7 +1285,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     }
 
     // If entity was set before initialization, load data now.
-    // Use deferReload so all inputs are settled before the first RunView.
+    // Use deferReload so all inputs and initial view-type resolution settle before the first RunView.
     if (this._entity && !this._records) {
       this.deferReload();
     }
@@ -1284,6 +1302,12 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     }
     this._reloadDeferred = true;
     Promise.resolve().then(async () => {
+      // Await initial view-type resolution so the very first RunView already knows
+      // the active descriptor's RequiresAllRecords & field requirements (eliminates
+      // the Chart/Pivot paged-then-loadAll double-fetch waterfall).
+      if (this._viewTypesResolutionPromise) {
+        await this._viewTypesResolutionPromise;
+      }
       // Clear BEFORE awaiting LoadData() so any view switch that arrives while the network
       // RunView is in flight can still enqueue into LoadData()'s _loadSequence / _pendingReload
       // machinery instead of being silently dropped.
@@ -1677,6 +1701,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
         ? this.effectiveRendererConfig(this.ActiveDynamicOption)
         : undefined;
 
+      const effectiveLoadAll = this._loadAllRecords || this.ActiveDynamicOption?.descriptor?.RequiresAllRecords === true;
       const planned = PlanEntityViewerQuery({
         EntityInfo: entity,
         User: this.ProviderToUse?.CurrentUser ?? null,
@@ -1695,7 +1720,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
         OrderBy: orderBy,
         PageIndex: this.Pagination.currentPage,
         PageSize: config.pageSize,
-        LoadAll: this._loadAllRecords,
+        LoadAll: effectiveLoadAll,
         LoadAllMaxRows: EntityViewerComponent.LOAD_ALL_MAX_RECORDS,
         State: this.queryCursorState,
       });
@@ -1728,7 +1753,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
           Planned: planned,
           OrderBy: orderBy,
           PageIndex: this.Pagination.currentPage,
-          LoadAll: this._loadAllRecords,
+          LoadAll: effectiveLoadAll,
           Records: this.InternalRecords,
           TotalRowCount: total,
         });
@@ -2009,17 +2034,24 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
       ]);
       // Let plug-in descriptors (e.g. Cluster) preload availability data before predicates run.
       await ViewTypeEngine.Instance.EnsureAvailabilityData(provider ?? undefined);
-      this.IsResolvingViewType = false;
-      this.refreshAvailableViewTypes(true);
+      this.ngZone.run(() => {
+        this.IsResolvingViewType = false;
+        this.refreshAvailableViewTypes(true);
+      });
     } catch {
       // Engine unavailable / not seeded — leave the switcher empty.
-      this.ViewTypesFromRegistry = false;
-      this.IsResolvingViewType = false;
-      this.cdr.markForCheck();
-    } finally {
-      if (this.IsResolvingViewType) {
+      this.ngZone.run(() => {
+        this.ViewTypesFromRegistry = false;
         this.IsResolvingViewType = false;
         this.cdr.markForCheck();
+      });
+    } finally {
+      this._viewTypesResolutionPromise = null;
+      if (this.IsResolvingViewType) {
+        this.ngZone.run(() => {
+          this.IsResolvingViewType = false;
+          this.cdr.markForCheck();
+        });
       }
     }
   }
@@ -2276,9 +2308,15 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     }
 
     const prevFieldsSig = this.queryCursorState.LastFieldsSignature;
+    const prevLoadAll = this._loadAllRecords;
+    const nextLoadAll = option.descriptor.RequiresAllRecords === true;
     const typeChanged = this.ActiveViewTypeKey !== option.key;
     this.ActiveViewTypeKey = option.key;
     this.ActiveDynamicOption = option;
+    // Set _loadAllRecords BEFORE mounting the renderer so descriptors that declare
+    // RequiresAllRecords (Chart, Pivot) suppress a duplicate dataRequest({ loadAll: true })
+    // reload and execute their very first RunView with LoadAll: true.
+    this._loadAllRecords = nextLoadAll;
     this.selectDynamicRenderer(option);
 
     const entity = this.EffectiveEntity;
@@ -2296,13 +2334,14 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
       : null;
 
     const fieldsChanged = Boolean(prevFieldsSig && nextFieldsSig && prevFieldsSig !== nextFieldsSig);
+    const loadAllChanged = prevLoadAll !== this._loadAllRecords;
 
-    // On a real type switch, drop any prior load-all mode and reload when loadAll was active
+    // On a real type switch, reload when load-all mode changed (e.g. Grid <-> Chart/Pivot)
     // OR when the newly selected renderer requires a different set of fields than already loaded.
-    if (typeChanged && previousViewTypeId !== null && !this._records && (this._loadAllRecords || fieldsChanged)) {
-      this._loadAllRecords = false;
+    // Use deferReload() so view-entity switches collapse with the ViewEntity setter's own deferReload().
+    if (typeChanged && previousViewTypeId !== null && !this._records && (loadAllChanged || fieldsChanged)) {
       this.resetPaginationState(false);
-      this.LoadData();
+      this.deferReload();
     }
 
     if (typeChanged) {
@@ -2832,13 +2871,17 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     if (req.loadAll === true && !this._loadAllRecords) {
       this._loadAllRecords = true;
       this.resetPaginationState(false);
-      this.LoadData();
+      if (!this._reloadDeferred) {
+        this.LoadData();
+      }
       return;
     }
     if (req.loadAll === false && this._loadAllRecords) {
       this._loadAllRecords = false;
       this.resetPaginationState(false);
-      this.LoadData();
+      if (!this._reloadDeferred) {
+        this.LoadData();
+      }
       return;
     }
 

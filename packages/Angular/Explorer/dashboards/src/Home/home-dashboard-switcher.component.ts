@@ -42,7 +42,8 @@ function isInside(container: Element | undefined, target: EventTarget | null): b
  * - `Look="gear"`: the whisper-quiet single gear icon on Card Grid Home, opening a compact menu with:
  *   - `Switch Dashboard` -> rich responsive visual icon-tile picker (wide 2-column flyout on desktop,
  *     inline drill-in panel with a Back button on tablet/mobile so it never overflows or clips).
- *   - `Customize Home` (when on Default Home) or `Open in Dashboards` (when viewing another dashboard).
+ *   - `Edit Dashboard` (when viewing an editable dashboard in-place), `Customize Home` (when on Default Home),
+ *     and `Open in Dashboards` (when viewing another dashboard).
  *   - `New dashboard` and `Manage pins`.
  */
 @Component({
@@ -157,6 +158,13 @@ function isInside(container: Element | undefined, target: EventTarget | null): b
             }
             <i class="fa-solid fa-chevron-right gear-submenu-chevron" aria-hidden="true"></i>
           </button>
+          @if (CanEditDashboard) {
+            <button type="button" role="menuitem" class="switcher-item gear-edit-dashboard"
+              (mouseenter)="ScheduleSubmenuClose()" (click)="ChooseEditDashboard()">
+              <i class="fa-solid fa-pen-to-square" aria-hidden="true"></i>
+              <span class="switcher-item-name">Edit Dashboard</span>
+            </button>
+          }
           @if (CanCustomize) {
             <button type="button" role="menuitem" class="switcher-item gear-customize"
               (mouseenter)="ScheduleSubmenuClose()" (click)="ChooseCustomize()">
@@ -533,6 +541,8 @@ export class HomeDashboardSwitcherComponent implements OnDestroy {
   @Input() Tooltip = 'Home options';
   /** For Look="gear": shows Customize Home option (true on Default Home). */
   @Input() CanCustomize = true;
+  /** For Look="gear": shows Edit Dashboard option (true when viewing an editable dashboard in-place on Home). */
+  @Input() CanEditDashboard = false;
   /** For Look="gear": shows Open in Dashboards option (true when viewing a non-default dashboard in Home). */
   @Input() ShowOpenInDashboards = false;
   /** Emits the dashboard the user picks, or null for Default Home. */
@@ -543,6 +553,8 @@ export class HomeDashboardSwitcherComponent implements OnDestroy {
   @Output() ManagePins = new EventEmitter<void>();
   /** Emits when the user picks Customize Home from the gear menu. */
   @Output() Customize = new EventEmitter<void>();
+  /** Emits when the user picks Edit Dashboard from the gear menu. */
+  @Output() EditDashboard = new EventEmitter<void>();
   /** Emits when the user picks Open in Dashboards from the gear menu. */
   @Output() OpenInDashboards = new EventEmitter<void>();
 
@@ -821,6 +833,12 @@ export class HomeDashboardSwitcherComponent implements OnDestroy {
   public ChooseCustomize(): void {
     this.Close();
     this.Customize.emit();
+  }
+
+  /** Closes the menu and emits EditDashboard. */
+  public ChooseEditDashboard(): void {
+    this.Close();
+    this.EditDashboard.emit();
   }
 
   /** Closes the menu and emits OpenInDashboards. */

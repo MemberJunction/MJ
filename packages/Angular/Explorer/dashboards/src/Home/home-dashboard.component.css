@@ -1748,7 +1748,11 @@
   }
 
   .customize-add-widget-btn,
-  .home-card-grid-customize-btn {
+  .home-card-grid-customize-btn,
+  .selected-dash-add-part-btn,
+  .selected-dash-properties-btn,
+  .selected-dash-cancel-btn,
+  .selected-dash-save-btn {
     min-height: 44px;
   }
 

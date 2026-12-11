@@ -7,7 +7,10 @@ import {
     OnDestroy,
     ChangeDetectorRef,
     ChangeDetectionStrategy,
-    ViewChild
+    ViewChild,
+    NgZone,
+    Optional,
+    inject
 } from '@angular/core';
 import { Subject } from 'rxjs';
 import { takeUntil } from 'rxjs/operators';
@@ -236,15 +239,51 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
     public CurrentPageNumber: number = 1;
 
     private destroy$ = new Subject<void>();
+    private destroyed = false;
     private userInfoEngine = UserInfoEngine.Instance;
+    private readonly ngZone: NgZone | null;
 
-    constructor(private cdr: ChangeDetectorRef) { super(); }
+    constructor(private cdr: ChangeDetectorRef, @Optional() ngZone?: NgZone) {
+        super();
+        this.ngZone = ngZone ?? tryInjectNgZone();
+    }
 
     ngOnInit(): void {}
 
     ngOnDestroy(): void {
+        this.destroyed = true;
         this.destroy$.next();
         this.destroy$.complete();
+    }
+
+    /**
+     * Runs post-await state mutations inside Angular's zone (when available) so OnPush views
+     * always flush change detection even when native ES2022 async/await resumes outside NgZone.
+     */
+    private runInZoneAndMarkForCheck(fn: () => void): void {
+        const execute = (): void => {
+            fn();
+            if (!this.destroyed) {
+                this.cdr?.markForCheck?.();
+                this.safeDetectChanges();
+            }
+        };
+        if (this.ngZone) {
+            this.ngZone.run(execute);
+        } else {
+            execute();
+        }
+    }
+
+    private safeDetectChanges(): void {
+        if (this.destroyed) {
+            return;
+        }
+        try {
+            this.cdr.detectChanges();
+        } catch {
+            // Guard against destroyed views or minimal test ChangeDetectorRef doubles
+        }
     }
 
     // ========================================
@@ -279,24 +318,39 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
 
         // Load query info from metadata, through the passed-in provider when there is one
         const queryId = this._queryId;
+        const awaitedProviderEngine = Boolean(this.Provider);
         const engine = this.Provider ? await this.loadProviderQueryEngine(this.Provider) : QueryEngine.Instance;
-        if (!UUIDsEqual(queryId, this._queryId)) {
+        if (this.destroyed || !UUIDsEqual(queryId, this._queryId)) {
             return; // a newer QueryId arrived while the provider's engine loaded; that run takes over
         }
-        this.QueryInfo = engine.Queries.find(q => UUIDsEqual(q.ID, queryId)) || null;
+        const foundQuery = engine.Queries.find(q => UUIDsEqual(q.ID, queryId)) || null;
+        if (awaitedProviderEngine) {
+            this.runInZoneAndMarkForCheck(() => {
+                this.QueryInfo = foundQuery;
+                if (!this.QueryInfo) {
+                    this.LastError = `Query with ID ${this._queryId} not found`;
+                }
+            });
+        } else {
+            this.QueryInfo = foundQuery;
+            if (!this.QueryInfo) {
+                this.LastError = `Query with ID ${this._queryId} not found`;
+                this.cdr.markForCheck();
+            }
+        }
 
         if (!this.QueryInfo) {
-            this.LastError = `Query with ID ${this._queryId} not found`;
-            this.cdr.markForCheck();
             return;
         }
 
         // Load saved state from User Settings
         await this.loadSavedState();
+        if (this.destroyed || !UUIDsEqual(queryId, this._queryId)) {
+            return;
+        }
 
         // Determine if we should show params or auto-run
         const hasParams = this.QueryInfo.QueryParameters && this.QueryInfo.QueryParameters.length > 0;
-        const hasRequiredParams = hasParams && this.QueryInfo.QueryParameters.some(p => p.IsRequired);
 
         if (hasParams) {
             // Check if all required params have saved values
@@ -307,14 +361,18 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
                 await this.RunQuery(this.SavedParams);
             } else {
                 // Show parameter panel
-                this.ShowParamsPanel = true;
+                this.runInZoneAndMarkForCheck(() => {
+                    this.ShowParamsPanel = true;
+                });
             }
         } else {
             // No parameters - auto-run immediately
             await this.RunQuery({});
         }
 
-        this.cdr.markForCheck();
+        this.runInZoneAndMarkForCheck(() => {
+            // Ensure OnPush view reflects final post-await query load state
+        });
     }
 
     private canAutoRunWithSavedParams(): boolean {
@@ -350,7 +408,10 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
                 const gridStateKey = GetQueryGridStateKey(this._queryId);
                 const gridStateSetting = await this.getUserSetting(gridStateKey);
                 if (gridStateSetting) {
-                    this.SavedGridState = JSON.parse(gridStateSetting) as QueryGridState;
+                    const parsedGridState = JSON.parse(gridStateSetting) as QueryGridState;
+                    this.runInZoneAndMarkForCheck(() => {
+                        this.SavedGridState = parsedGridState;
+                    });
                 }
             }
 
@@ -359,7 +420,10 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
                 const paramsKey = GetQueryParamsKey(this._queryId);
                 const paramsSetting = await this.getUserSetting(paramsKey);
                 if (paramsSetting) {
-                    this.SavedParams = JSON.parse(paramsSetting) as QueryParameterValues;
+                    const parsedParams = JSON.parse(paramsSetting) as QueryParameterValues;
+                    this.runInZoneAndMarkForCheck(() => {
+                        this.SavedParams = parsedParams;
+                    });
                 }
             }
         } catch (error) {
@@ -414,9 +478,12 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
         this.QueryStart.emit();
         this.cdr.markForCheck();
 
-        // Save normalized parameters for next time; mapped values are never saved into the user's set
+        // Save normalized parameters for next time; mapped values are never saved into the user's set.
+        // Fire-and-forget so server query execution starts immediately without blocking on User Settings I/O.
         this.SavedParams = this.withoutMappedParameters(normalizedParams);
-        await this.saveParameters(this.SavedParams);
+        void this.saveParameters(this.SavedParams).catch((error: unknown) => {
+            console.warn('Error saving parameters:', error);
+        });
 
         const startTime = performance.now();
 
@@ -436,41 +503,46 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
 
             const result = await runQuery.RunQuery(runParams);
 
-            this.ExecutionTimeMs = Math.round(performance.now() - startTime);
+            this.runInZoneAndMarkForCheck(() => {
+                this.ExecutionTimeMs = Math.round(performance.now() - startTime);
 
-            if (result.Success) {
-                this.QueryData = result.Results || [];
-                this.LastRunParameters = runValues;
-                this.HasRun = true;
-                this.ShowParamsPanel = false;
+                if (result.Success) {
+                    this.QueryData = result.Results || [];
+                    this.LastRunParameters = runValues;
+                    this.HasRun = true;
+                    this.ShowParamsPanel = false;
 
-                // Update paging state from result
-                this.QueryTotalRowCount = result.TotalRowCount;
-                this.CurrentPageNumber = result.PageNumber ?? pageNumber;
+                    // Update paging state from result
+                    this.QueryTotalRowCount = result.TotalRowCount;
+                    this.CurrentPageNumber = result.PageNumber ?? pageNumber;
 
-                this.QueryComplete.emit(result);
-            } else {
-                this.LastError = result.ErrorMessage || 'Query execution failed';
-                this.QueryError.emit(new Error(this.LastError));
+                    this.QueryComplete.emit(result);
+                } else {
+                    this.LastError = result.ErrorMessage || 'Query execution failed';
+                    this.QueryError.emit(new Error(this.LastError));
+                    MJNotificationService.Instance.CreateSimpleNotification(
+                        this.LastError,
+                        'error',
+                        5000
+                    );
+                }
+            });
+        } catch (error) {
+            this.runInZoneAndMarkForCheck(() => {
+                this.ExecutionTimeMs = Math.round(performance.now() - startTime);
+                const errorMessage = error instanceof Error ? error.message : 'Unknown error';
+                this.LastError = errorMessage;
+                this.QueryError.emit(error instanceof Error ? error : new Error(errorMessage));
                 MJNotificationService.Instance.CreateSimpleNotification(
-                    this.LastError,
+                    `Error running query: ${errorMessage}`,
                     'error',
                     5000
                 );
-            }
-        } catch (error) {
-            this.ExecutionTimeMs = Math.round(performance.now() - startTime);
-            const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-            this.LastError = errorMessage;
-            this.QueryError.emit(error instanceof Error ? error : new Error(errorMessage));
-            MJNotificationService.Instance.CreateSimpleNotification(
-                `Error running query: ${errorMessage}`,
-                'error',
-                5000
-            );
+            });
         } finally {
-            this.IsLoading = false;
-            this.cdr.markForCheck();
+            this.runInZoneAndMarkForCheck(() => {
+                this.IsLoading = false;
+            });
         }
     }
 
@@ -672,5 +744,17 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
             }
         }
         return result;
+    }
+}
+
+/**
+ * Resolves Angular's NgZone when constructed inside an injection context, returning null
+ * when instantiated directly in stripped class-level unit tests (`new QueryViewerComponent(cdr)`).
+ */
+function tryInjectNgZone(): NgZone | null {
+    try {
+        return inject(NgZone, { optional: true });
+    } catch {
+        return null;
     }
 }
