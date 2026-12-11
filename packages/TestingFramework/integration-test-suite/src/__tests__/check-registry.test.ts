@@ -591,6 +591,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'gemini-decisions': 8,
         'graph-runtime': 9,
         'integration-schema-pipeline': 5,
+        'isa-soft-delete': 4,
         'jsontype-live-sync': 9,
         'jsontype-live-sync-client': 9,
         'layered-base-views': 6,
@@ -833,7 +834,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(348);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(349);
     });
 });
 

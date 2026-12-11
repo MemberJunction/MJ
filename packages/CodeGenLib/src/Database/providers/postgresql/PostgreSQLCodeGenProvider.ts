@@ -321,7 +321,7 @@ WHERE con.contype = 'f'
         // column added by a custom layer comes back on create/update like any other.
         const viewName = entity.GeneratedViewName;
         const alias = entity.BaseTableCodeName.charAt(0).toLowerCase();
-        const whereClause = this.buildSoftDeleteWhereClause(entity, alias);
+        const whereClause = this.buildSoftDeleteWhereClause(entity, alias, Boolean(context.parentJoins));
 
         const selectParts = this.buildBaseViewSelectParts(context, alias);
         const fromParts = this.buildBaseViewFromParts(context, entity, alias);
@@ -617,7 +617,26 @@ EXCEPTION WHEN invalid_table_definition THEN
   DROP TABLE _vw_regen_dep_oids;
   DROP TABLE _vw_regen_fn_deps;
 END $vw_regen$;
-`;
+${this.generateISAChildIncludeDeletedViewSQL(entity)}`;
+    }
+
+    /**
+     * For IS-A child entities in a soft-delete hierarchy, emits a PK-only view
+     * (`<BaseView>_IncludeDeleted`) so view-only runtime accounts can probe soft-deleted
+     * subtype rows without requiring table-level SELECT grants. Drops the view when the
+     * entity is no longer in a soft-delete hierarchy.
+     */
+    private generateISAChildIncludeDeletedViewSQL(entity: EntityInfo): string {
+        if (!entity.IsChildType || entity.PrimaryKeys.length === 0) {
+            return '';
+        }
+        const allViewName = entity.ISAChildIncludeDeletedViewName;
+        const quotedAllView = pgDialect.QuoteSchema(entity.SchemaName, allViewName);
+        if (!entity.HasSoftDeleteInHierarchy) {
+            return `DROP VIEW IF EXISTS ${quotedAllView};\n`;
+        }
+        const pkCols = entity.PrimaryKeys.map((pk: EntityFieldInfo) => pgDialect.QuoteIdentifier(pk.Name)).join(', ');
+        return `\nCREATE OR REPLACE VIEW ${quotedAllView}\nAS\nSELECT\n    ${pkCols}\nFROM\n    ${pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable)};\n`;
     }
 
     // ─── MATERIALIZATION ─────────────────────────────────────────────────
@@ -2068,7 +2087,14 @@ $$ LANGUAGE sql STABLE;
     /** @inheritdoc */
     generateViewPermissions(entity: EntityInfo): string {
         const viewName = this.getBaseViewName(entity);
-        return this.GenerateViewPermissionsForTarget(entity, entity.SchemaName, viewName);
+        let out = this.GenerateViewPermissionsForTarget(entity, entity.SchemaName, viewName);
+        if (entity.IsChildType && entity.HasSoftDeleteInHierarchy && entity.PrimaryKeys.length > 0) {
+            const extra = this.GenerateViewPermissionsForTarget(entity, entity.SchemaName, entity.ISAChildIncludeDeletedViewName);
+            if (extra) {
+                out = out ? `${out}\n${extra}` : extra;
+            }
+        }
+        return out;
     }
 
     /**
@@ -3317,14 +3343,6 @@ ORDER BY n.nspname, t.relname, i.relname, k.ord;`;
     /** Gets the base view name for an entity */
     private getBaseViewName(entity: EntityInfo): string {
         return entity.BaseView || `vw_${this.toSnakeCase(entity.CodeName)}`;
-    }
-
-    /** Builds the WHERE clause for soft-delete filtering */
-    private buildSoftDeleteWhereClause(entity: EntityInfo, alias: string): string {
-        if (entity.DeleteType === 'Soft') {
-            return `WHERE\n    ${alias}.${pgDialect.QuoteIdentifier(EntityInfo.DeletedAtFieldName)} IS NULL\n`;
-        }
-        return '';
     }
 
     /** Assembles the SELECT parts for a base view */

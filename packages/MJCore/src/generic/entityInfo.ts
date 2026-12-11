@@ -3478,6 +3478,26 @@ export class EntityInfo extends BaseInfo {
     }
 
     /**
+     * True when this entity's base view has a soft-delete `WHERE` filter — either because
+     * the entity itself uses `DeleteType === 'Soft'`, or because it is an IS-A child with
+     * at least one soft-delete ancestor in its `ParentChain`.
+     */
+    get HasSoftDeleteInHierarchy(): boolean {
+        if (this.DeleteType === 'Soft') return true;
+        return this.IsChildType && this.ParentChain.some(p => p.DeleteType === 'Soft');
+    }
+
+    /**
+     * Name of the CodeGen-generated PK-only view (`<BaseView>_IncludeDeleted`) used by
+     * view-only runtime database accounts to probe soft-deleted IS-A subtype rows without
+     * requiring direct `SELECT` permissions on the underlying base table.
+     */
+    get ISAChildIncludeDeletedViewName(): string {
+        const base = this.BaseView ? this.BaseView : `vw${this.CodeName}`;
+        return `${base}_IncludeDeleted`;
+    }
+
+    /**
      * True when this entity has a generated inner view with an application-owned `BaseView` on top.
      *
      * In that arrangement CodeGen still generates everything — related-entity display fields, geo

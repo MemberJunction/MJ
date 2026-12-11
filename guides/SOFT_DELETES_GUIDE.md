@@ -100,6 +100,10 @@ The Entity metadata enforces this rule via [`ValidateAllowRecordMergeForSoftDele
 
 This is because merging needs to preserve the "merged-away" record for audit / reference purposes, which soft delete provides naturally.
 
+### IS-A (Table-Per-Type) inheritance and soft deletes
+- **Ancestor filtering in child base views**: When any ancestor in an IS-A child's `ParentChain` has `DeleteType = 'Soft'`, CodeGen appends `__mj_isa_p<N>.[__mj_DeletedAt] IS NULL` (SQL Server) / `__mj_isa_p<N>."__mj_DeletedAt" IS NULL` (PostgreSQL) to the child's base view `WHERE` clause. Soft-deleting an IS-A parent therefore hides all of its descendants from their base views, even if the child entity itself is `DeleteType = 'Hard'`.
+- **Structural integrity checks see soft-deleted subtype rows (view-only safe)**: For IS-A child entities in a soft-delete hierarchy, CodeGen emits a lightweight PK-only view (`<BaseView>_IncludeDeleted`) with `SELECT` grants to the entity's read roles. Parent-delete protection for Hard parents (`BaseEntity.Delete()`), disjoint sibling enforcement (`BaseEntity.EnforceDisjointSubtype()`), Hard overlapping-parent preservation (`shouldDeleteParentAfterChildDelete()`), and `DatabaseProviderBase.MergeRecords()` probe `<BaseView>_IncludeDeleted` (`FindISAChildEntity` / `FindISAChildEntities` with `{ includeDeleted: true }`, forwarded over GraphQL via `ISAEntityResolver`) without ever requiring table-level `SELECT` grants. Normal `Load()` subtype discovery and Soft-parent sibling checks continue reading `BaseView` so soft-deleted subtypes are not treated as live children.
+
 ---
 
 ## When to choose soft delete

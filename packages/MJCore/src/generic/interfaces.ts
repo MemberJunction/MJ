@@ -293,6 +293,20 @@ export class PotentialDuplicateResponse {
 }
 
 /**
+ * Options for IS-A child discovery (`FindISAChildEntity` / `FindISAChildEntities`).
+ */
+export interface FindISAChildOptions {
+    /**
+     * When `true`, probes each soft-delete IS-A child's CodeGen-generated PK-only
+     * `<BaseView>_IncludeDeleted` view (and `BaseView` for hard-delete hierarchies)
+     * so soft-deleted subtype rows hidden by `BaseView` are still seen by structural
+     * integrity checks (parent-delete protection, disjoint sibling checks, merge refusal)
+     * without requiring direct `SELECT` permissions on base tables.
+     */
+    includeDeleted?: boolean;
+}
+
+/**
  * Interface for entity data providers.
  * Defines core CRUD operations and record change tracking.
  * Implementations handle database-specific operations for entity persistence.
@@ -319,7 +333,12 @@ export interface IEntityDataProvider {
      * @param contextUser Optional context user for server-side operations
      * @returns The child entity name if found, or null if no child record exists
      */
-    FindISAChildEntity?(entityInfo: EntityInfo, recordPKValue: string, contextUser?: UserInfo): Promise<{ ChildEntityName: string } | null>;
+    FindISAChildEntity?(
+        entityInfo: EntityInfo,
+        recordPKValue: string,
+        contextUser?: UserInfo,
+        options?: FindISAChildOptions
+    ): Promise<{ ChildEntityName: string } | null>;
 
     /**
      * Discovers ALL IS-A child entities that have records with the given primary key.
@@ -329,9 +348,15 @@ export interface IEntityDataProvider {
      * @param entityInfo The parent entity's EntityInfo (to find its child entity types)
      * @param recordPKValue The primary key value to search for in child tables
      * @param contextUser Optional context user for server-side operations
+     * @param options Optional lookup options (`includeDeleted: true` queries each child's `BaseTable` so soft-deleted subtype rows are still seen)
      * @returns Array of child entity names found (empty if none)
      */
-    FindISAChildEntities?(entityInfo: EntityInfo, recordPKValue: string, contextUser?: UserInfo): Promise<{ ChildEntityName: string }[]>;
+    FindISAChildEntities?(
+        entityInfo: EntityInfo,
+        recordPKValue: string,
+        contextUser?: UserInfo,
+        options?: FindISAChildOptions
+    ): Promise<{ ChildEntityName: string }[]>;
 
     /**
      * Batch-discovers IS-A child entity types for multiple parent primary keys in a single

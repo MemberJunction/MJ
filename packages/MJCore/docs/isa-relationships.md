@@ -1071,6 +1071,15 @@ class BaseEntity {
 }
 ```
 
+## Soft Deletes Across an IS-A Chain
+
+- **Ancestor base-view filtering**: Every IS-A child base view joins each ancestor's base table as `__mj_isa_p1`, `__mj_isa_p2`, etc. For every ancestor with `DeleteType = 'Soft'`, CodeGen emits `__mj_isa_p<N>.__mj_DeletedAt IS NULL` in the child base view's `WHERE` clause (in addition to the child's own `__mj_DeletedAt IS NULL` if the child is also `Soft`). Soft-deleting any ancestor hides all of its descendants from normal queries.
+- **Structural checks include soft-deleted subtype rows**: `FindISAChildEntity` and `FindISAChildEntities` accept `{ includeDeleted?: boolean }`. When `includeDeleted: true`, database providers query each child's `BaseTable` instead of `BaseView`:
+  - **Parent-delete protection** (`CheckForChildRecords({ includeDeleted: true })`): deleting a parent is blocked even when its only subtype row is soft-deleted.
+  - **Disjoint sibling check** (`EnforceDisjointSubtype()`): creating a sibling subtype for a parent PK is blocked even when the conflicting sibling row is soft-deleted.
+  - **Record merge refusal** (`MergeRecords()`): merging a parent record is refused even when its only subtype row is soft-deleted.
+  - **Normal `Load()` subtype discovery** omits `includeDeleted` (defaults to `false`) so soft-deleted subtype rows are not hydrated as live child entities.
+
 ## Troubleshooting
 
 | Issue | Cause | Solution |

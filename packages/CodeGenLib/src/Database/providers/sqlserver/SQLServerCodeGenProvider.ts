@@ -214,9 +214,7 @@ WHERE (${tableFilter})
         const entity = context.entity;
         const viewName = entity.GeneratedViewName;
         const alias = entity.BaseTableCodeName.charAt(0).toLowerCase();
-        const whereClause = entity.DeleteType === 'Soft'
-            ? `WHERE\n    ${alias}.[${EntityInfo.DeletedAtFieldName}] IS NULL\n`
-            : '';
+        const whereClause = this.buildSoftDeleteWhereClause(entity, alias, Boolean(context.parentJoins));
         // `alias.*` unless this entity has a configured base-view column exclusion, in which case the
         // base-table columns are enumerated instead. See baseTableSelectList / ExcludedBaseViewFieldNames.
         const baseTableSelect = this.baseTableSelectList(
@@ -224,6 +222,8 @@ WHERE (${tableFilter})
             alias,
             ExcludedBaseViewFieldNames(entity.Name, configInfo?.baseViewExcludedFields ?? [])
         );
+
+        const includeDeletedViewSQL = this.generateISAChildIncludeDeletedViewSQL(entity);
 
         return `
 ------------------------------------------------------------
@@ -242,7 +242,25 @@ SELECT
     ${baseTableSelect}${context.parentFieldsSelect}${context.relatedFieldsSelect.length > 0 ? ',' : ''}${context.relatedFieldsSelect}${context.rootFieldsSelect}
 FROM
     [${entity.SchemaName}].[${entity.BaseTable}] AS ${alias}${context.parentJoins ? '\n' + context.parentJoins : ''}${context.relatedFieldsJoins ? '\n' + context.relatedFieldsJoins : ''}${context.rootJoins}
-${whereClause}GO`;
+${whereClause}GO${includeDeletedViewSQL}`;
+    }
+
+    /**
+     * For IS-A child entities in a soft-delete hierarchy, emits a PK-only view
+     * (`<BaseView>_IncludeDeleted`) so view-only runtime accounts can probe soft-deleted
+     * subtype rows without requiring table-level SELECT grants. Drops the view when the
+     * entity is no longer in a soft-delete hierarchy (e.g. parent switched Soft -> Hard).
+     */
+    private generateISAChildIncludeDeletedViewSQL(entity: EntityInfo): string {
+        if (!entity.IsChildType || entity.PrimaryKeys.length === 0) {
+            return '';
+        }
+        const allViewName = entity.ISAChildIncludeDeletedViewName;
+        if (!entity.HasSoftDeleteInHierarchy) {
+            return `\nIF OBJECT_ID('[${entity.SchemaName}].[${allViewName}]', 'V') IS NOT NULL\n    DROP VIEW [${entity.SchemaName}].[${allViewName}];\nGO`;
+        }
+        const pkCols = entity.PrimaryKeys.map(pk => `[${pk.Name}]`).join(', ');
+        return `\n\nIF OBJECT_ID('[${entity.SchemaName}].[${allViewName}]', 'V') IS NOT NULL\n    DROP VIEW [${entity.SchemaName}].[${allViewName}];\nGO\n\nCREATE VIEW [${entity.SchemaName}].[${allViewName}]\nAS\nSELECT\n    ${pkCols}\nFROM\n    [${entity.SchemaName}].[${entity.BaseTable}]\nGO`;
     }
 
     // ─── MATERIALIZATION ─────────────────────────────────────────────────
@@ -1495,7 +1513,14 @@ GO
 
     /** @inheritdoc */
     generateViewPermissions(entity: EntityInfo): string {
-        return this.GenerateViewPermissionsForTarget(entity, entity.SchemaName, entity.BaseView);
+        let out = this.GenerateViewPermissionsForTarget(entity, entity.SchemaName, entity.BaseView);
+        if (entity.IsChildType && entity.HasSoftDeleteInHierarchy && entity.PrimaryKeys.length > 0) {
+            const extra = this.GenerateViewPermissionsForTarget(entity, entity.SchemaName, entity.ISAChildIncludeDeletedViewName);
+            if (extra) {
+                out = out ? `${out}\n${extra}` : extra;
+            }
+        }
+        return out;
     }
 
     /**

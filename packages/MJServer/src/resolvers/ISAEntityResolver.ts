@@ -59,7 +59,8 @@ export class ISAEntityResolver {
     async FindISAChildEntity(
         @Arg('EntityName', () => String) EntityName: string,
         @Arg('RecordID', () => String) RecordID: string,
-        @Ctx() { providers, userPayload }: AppContext
+        @Ctx() { providers, userPayload }: AppContext,
+        @Arg('IncludeDeleted', () => Boolean, { nullable: true }) IncludeDeleted?: boolean
     ): Promise<ISAChildEntityResult> {
         try {
             const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
@@ -88,7 +89,8 @@ export class ISAEntityResolver {
             const result = await entityProvider.FindISAChildEntity(
                 entityInfo,
                 RecordID,
-                userPayload?.userRecord
+                userPayload?.userRecord,
+                IncludeDeleted ? { includeDeleted: true } : undefined
             );
 
             if (result) {
@@ -122,7 +124,8 @@ export class ISAEntityResolver {
     async FindISAChildEntities(
         @Arg('EntityName', () => String) EntityName: string,
         @Arg('RecordID', () => String) RecordID: string,
-        @Ctx() { providers, userPayload }: AppContext
+        @Ctx() { providers, userPayload }: AppContext,
+        @Arg('IncludeDeleted', () => Boolean, { nullable: true }) IncludeDeleted?: boolean
     ): Promise<ISAChildEntitiesResult> {
         try {
             const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
@@ -150,7 +153,8 @@ export class ISAEntityResolver {
             const results = await entityProvider.FindISAChildEntities(
                 entityInfo,
                 RecordID,
-                userPayload?.userRecord
+                userPayload?.userRecord,
+                IncludeDeleted ? { includeDeleted: true } : undefined
             );
 
             return {
