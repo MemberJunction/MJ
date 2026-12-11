@@ -2,10 +2,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WellKnownUserSource, type UserInfo } from '@memberjunction/core';
 import { DatabaseTelemetrySendPorts, RunTelemetrySendJob } from '../../telemetry/DatabaseTelemetrySendPorts';
 import { TELEMETRY_ENDPOINT_ENV } from '../../telemetry/TelemetryEndpoint';
+import type { TelemetryPackage } from '../../telemetry/ShareLayerPackager';
 import { FakeTelemetryDB } from './fake-telemetry-db';
 
 const SYSTEM = { ID: 'ECAFCCEC-6A37-EF11-86D4-000D3A4E707E' } as UserInfo;
 const CONFIG = 'MJ: Telemetry Configs';
+const WATERMARK = 'MJ: Telemetry Watermarks';
 
 function seededDB(): FakeTelemetryDB {
     const db = new FakeTelemetryDB();
@@ -44,5 +46,18 @@ describe('RunTelemetrySendJob', () => {
         const db = seededDB();
         await expect(RunTelemetrySendJob(db.Provider, new Date('2026-12-11T10:23:00.000Z'))).rejects.toThrow(/system user/);
         expect(db.RunViews).toEqual([]);
+    });
+});
+
+describe('DatabaseTelemetrySendPorts Enqueue', () => {
+    it('never moves a watermark backward', async () => {
+        const db = seededDB();
+        const consentAt = new Date('2026-12-11T10:23:00.000Z');
+        db.Seed(WATERMARK, [{ ID: 'W1', SectionKey: 'ConnectorRuns', LastSentThrough: consentAt }, { ID: 'W2', SectionKey: 'Core', LastSentThrough: new Date('2026-12-10T00:00:00.000Z') }]);
+        const windowEnd = new Date('2026-12-11T10:00:00.000Z');
+        const pkg = { Payload: { ConsentTier: 'HealthAndAggregatedUsage', GeneratedAtIso: windowEnd.toISOString() }, PayloadJson: '{}', PayloadHashHex: 'aa' } as unknown as TelemetryPackage;
+        await new DatabaseTelemetrySendPorts(SYSTEM, db.Provider).Enqueue(pkg, windowEnd, 'mj', ['Core', 'ConnectorRuns']);
+        const marks = Object.fromEntries(db.Table(WATERMARK).map((r) => [r.SectionKey, (r.LastSentThrough as Date).toISOString()]));
+        expect(marks).toEqual({ ConnectorRuns: consentAt.toISOString(), Core: windowEnd.toISOString() });
     });
 });

@@ -1406,7 +1406,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (154 classes)
+// @memberjunction/core-entities-server (158 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1542,6 +1542,10 @@ import {
     MJTagScopeEntityServer,
     MJTaskDependencyEntityServer,
     MJTaskEntityServer,
+    MJTelemetryAuditLogEntityServer,
+    MJTelemetryConfigEntityServer,
+    MJTelemetryOutboundQueueEntityServer,
+    MJTelemetryWatermarkEntityServer,
     MJTemplateContentEntityServer,
     MJTranscriptEntityServer,
     MJUserConnectedAccountBindingEntityServer,
@@ -3144,6 +3148,10 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJTagScopeEntityServer,
     MJTaskDependencyEntityServer,
     MJTaskEntityServer,
+    MJTelemetryAuditLogEntityServer,
+    MJTelemetryConfigEntityServer,
+    MJTelemetryOutboundQueueEntityServer,
+    MJTelemetryWatermarkEntityServer,
     MJTemplateContentEntityServer,
     MJTranscriptEntityServer,
     MJUserConnectedAccountBindingEntityServer,
@@ -3327,14 +3335,14 @@ const CLASS_REGISTRATIONS_6: any[] = [
     PostalCodeLookupAction,
     PrepareOutboundCallBriefAction,
     PreviewDocumentAction,
-    ProposeCanonDomainsAction,
-    ProposeCanonRetrospectivesAction,
-    QRCodeAction,
-    ReadConnectedChatMessagesAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    ProposeCanonDomainsAction,
+    ProposeCanonRetrospectivesAction,
+    QRCodeAction,
+    ReadConnectedChatMessagesAction,
     ReadRSSFeedAction,
     ReembedLocalVectorsAction,
     RefreshAndSnapshotArtifactAction,
@@ -3488,7 +3496,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1535;
+export const CLASS_REGISTRATIONS_COUNT = 1539;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

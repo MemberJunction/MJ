@@ -1689,7 +1689,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (154 classes)
+// @memberjunction/core-entities-server (158 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1825,6 +1825,10 @@ import {
     MJTagScopeEntityServer,
     MJTaskDependencyEntityServer,
     MJTaskEntityServer,
+    MJTelemetryAuditLogEntityServer,
+    MJTelemetryConfigEntityServer,
+    MJTelemetryOutboundQueueEntityServer,
+    MJTelemetryWatermarkEntityServer,
     MJTemplateContentEntityServer,
     MJTranscriptEntityServer,
     MJUserConnectedAccountBindingEntityServer,
@@ -3639,6 +3643,10 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJTagScopeEntityServer,
     MJTaskDependencyEntityServer,
     MJTaskEntityServer,
+    MJTelemetryAuditLogEntityServer,
+    MJTelemetryConfigEntityServer,
+    MJTelemetryOutboundQueueEntityServer,
+    MJTelemetryWatermarkEntityServer,
     MJTemplateContentEntityServer,
     MJTranscriptEntityServer,
     MJUserConnectedAccountBindingEntityServer,
@@ -3699,14 +3707,14 @@ const CLASS_REGISTRATIONS_6: any[] = [
     PredictiveStudioPromoteModelServerOperation,
     PredictiveStudioPromptHelper,
     PredictiveStudioRegistryCheckJobDriver,
-    PredictiveStudioRunExperimentAction,
-    PredictiveStudioRunFeaturePipelineServerOperation,
-    PredictiveStudioRunModelMonitoringServerOperation,
-    PredictiveStudioScheduleModelScoringAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    PredictiveStudioRunExperimentAction,
+    PredictiveStudioRunFeaturePipelineServerOperation,
+    PredictiveStudioRunModelMonitoringServerOperation,
+    PredictiveStudioScheduleModelScoringAction,
     PredictiveStudioScoreRecordSetAction,
     PredictiveStudioScoreRecordSetServerOperation,
     PredictiveStudioSignOffModelServerOperation,
@@ -3903,14 +3911,14 @@ const CLASS_REGISTRATIONS_7: any[] = [
     ReadRSSFeedAction,
     ReembedLocalVectorsAction,
     RefreshAndSnapshotArtifactAction,
-    RefreshListFromSourceAction,
-    RejectFieldSuggestionAction,
-    RejectSuggestionGroupAction,
-    RemoveRecordsFromListAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    RefreshListFromSourceAction,
+    RejectFieldSuggestionAction,
+    RejectSuggestionGroupAction,
+    RemoveRecordsFromListAction,
     RenderArchitectureDiagramAction,
     ReplyInAgentChannelAction,
     ReplyToInboundMessageAction,
@@ -4045,7 +4053,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1715;
+export const CLASS_REGISTRATIONS_COUNT = 1719;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

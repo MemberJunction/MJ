@@ -1,10 +1,43 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import type { UserInfo } from '@memberjunction/core';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { WellKnownUserSource, type UserInfo } from '@memberjunction/core';
+import { RegisterClass } from '@memberjunction/global';
+import { BaseTelemetryPayloadProvider, type TelemetryRow } from '../../telemetry/BaseTelemetryPayloadProvider';
+import { TelemetryConsentStartup } from '../../telemetry/TelemetryConsentStartup';
 import { GenerateSigningKeyHex, JobStatusForTier, ReadEnvironmentConsent, TelemetryConsentStore, TELEMETRY_ENV } from '../../telemetry/TelemetryConsentStore';
 import { TELEMETRY_ENDPOINT_ENV } from '../../telemetry/TelemetryEndpoint';
 import { FakeTelemetryDB } from './fake-telemetry-db';
 
+@RegisterClass(BaseTelemetryPayloadProvider, 'StoreUsageSection')
+class _StoreUsageSection extends BaseTelemetryPayloadProvider {
+    public readonly SectionKey = 'StoreUsageSection';
+    public readonly SchemaVersion = 1;
+    public readonly RequiredConsentTier = 'HealthAndAggregatedUsage' as const;
+    public readonly Tables = { Runs: { RunNumber: { kind: 'count' } } } as const;
+    public async CollectRows(): Promise<Record<string, TelemetryRow[]>> {
+        return { Runs: [] };
+    }
+}
+
+@RegisterClass(BaseTelemetryPayloadProvider, 'StoreEventSection')
+class _StoreEventSection extends BaseTelemetryPayloadProvider {
+    public readonly SectionKey = 'StoreEventSection';
+    public readonly SchemaVersion = 1;
+    public readonly RequiredConsentTier = 'HealthAndMetadataEvents' as const;
+    public readonly Tables = { Runs: { RunNumber: { kind: 'count' } } } as const;
+    public async CollectRows(): Promise<Record<string, TelemetryRow[]>> {
+        return { Runs: [] };
+    }
+}
+
 const KEY = 'ab'.repeat(32);
+const WATERMARK = 'MJ: Telemetry Watermarks';
+const CONSENT_AT = new Date('2026-12-11T10:23:00.000Z');
+const OLD_MARK = new Date('2026-01-01T00:00:00.000Z');
+
+/** The stored watermarks by section key. */
+function watermarksOf(db: FakeTelemetryDB): Record<string, string> {
+    return Object.fromEntries(db.Table(WATERMARK).map((r) => [r.SectionKey as string, (r.LastSentThrough as Date).toISOString()]));
+}
 const INSTALL = '3F2504E0-4F89-11D3-9A0C-0305E82C3301';
 const SYSTEM = { ID: 'ECAFCCEC-6A37-EF11-86D4-000D3A4E707E' } as UserInfo;
 const CALLER = { ID: 'A0000000-0000-0000-0000-00000000000A' } as UserInfo;
@@ -102,5 +135,55 @@ describe('TelemetryConsentStore GetState', () => {
         const db = consentDB();
         await TelemetryConsentStore.Instance.GetState(SYSTEM, db.Provider);
         expect(db.RunViews.filter((r) => r.Params.EntityName === CONFIG).map((r) => r.Params.BypassCache)).toEqual([true]);
+    });
+});
+
+describe('TelemetryConsentStore watermarks when the tier rises', () => {
+    beforeEach(() => { vi.useFakeTimers({ now: CONSENT_AT, toFake: ['Date'] }); });
+    afterEach(() => { vi.useRealTimers(); });
+
+    it('starts each section the new tier includes at the consent time, and Core at the next UTC day', async () => {
+        const db = consentDB();
+        db.Seed(WATERMARK, [{ ID: 'W1', SectionKey: 'Core', LastSentThrough: OLD_MARK }, { ID: 'W2', SectionKey: 'StoreUsageSection', LastSentThrough: OLD_MARK }]);
+        await TelemetryConsentStore.Instance.SetConsentTier('HealthAndAggregatedUsage', CALLER, SYSTEM, db.Provider);
+        expect(watermarksOf(db)).toEqual({ Core: '2026-12-12T00:00:00.000Z', StoreUsageSection: CONSENT_AT.toISOString() });
+        expect(db.Saves.filter((s) => s.EntityName === WATERMARK).every((s) => s.InTransaction && s.UserID === SYSTEM.ID)).toBe(true);
+    });
+
+    it('keeps the watermark of a section the old tier already included', async () => {
+        const db = consentDB();
+        db.Seed(CONFIG, [{ ...ROW, ConsentTier: 'HealthAndAggregatedUsage' }]);
+        db.Seed(WATERMARK, [{ ID: 'W1', SectionKey: 'Core', LastSentThrough: OLD_MARK }, { ID: 'W2', SectionKey: 'StoreUsageSection', LastSentThrough: OLD_MARK }]);
+        await TelemetryConsentStore.Instance.SetConsentTier('HealthAndMetadataEvents', CALLER, SYSTEM, db.Provider);
+        expect(watermarksOf(db)).toEqual({
+            Core: '2026-12-12T00:00:00.000Z',
+            StoreUsageSection: OLD_MARK.toISOString(),
+            StoreEventSection: CONSENT_AT.toISOString(),
+        });
+    });
+});
+
+describe('TelemetryConsentStartup', () => {
+    beforeEach(() => {
+        vi.useFakeTimers({ now: CONSENT_AT, toFake: ['Date'] });
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(SYSTEM);
+    });
+    afterEach(() => {
+        vi.useRealTimers();
+        vi.restoreAllMocks();
+        delete process.env[TELEMETRY_ENV.Tier]; delete process.env[TELEMETRY_ENV.InstallID]; delete process.env[TELEMETRY_ENV.SigningKey];
+    });
+
+    it('turns the send job on for the tier MJ Central set and starts the newly included sections at start time', async () => {
+        process.env[TELEMETRY_ENV.Tier] = 'HealthAndAggregatedUsage';
+        process.env[TELEMETRY_ENV.InstallID] = INSTALL;
+        process.env[TELEMETRY_ENV.SigningKey] = KEY;
+        const db = consentDB();
+        await TelemetryConsentStartup.Instance.HandleStartup(undefined, db.Provider);
+        expect(db.Table(JOB)[0].Status).toBe('Active');
+        expect(db.Table(CONFIG)[0].ConsentTier).toBe('HealthAndAggregatedUsage');
+        expect(watermarksOf(db)).toEqual({ Core: '2026-12-12T00:00:00.000Z', StoreUsageSection: CONSENT_AT.toISOString() });
+        expect(new Set(db.Saves.map((s) => s.UserID))).toEqual(new Set([SYSTEM.ID]));
+        expect(db.Transactions).toBe(1);
     });
 });

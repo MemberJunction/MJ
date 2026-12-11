@@ -8,6 +8,7 @@ import { TelemetryConsentStore, type TelemetryConsentState } from './TelemetryCo
 import { CORE_SECTION_KEY, CoreWatermarkDate, RunTelemetrySend, type QueueAttemptResult, type TelemetryQueueItem, type TelemetrySendPorts, type TelemetrySendSummary } from './TelemetrySendRunner';
 import { SaveOrThrow, TransactionProviderOf } from './TelemetryDbSupport';
 import { ResolveTelemetrySystemUser } from './TelemetrySystemUser';
+import { LoadWatermarkRows, SaveWatermarkForward } from './TelemetryWatermarks';
 
 const WATERMARK_ENTITY = 'MJ: Telemetry Watermarks';
 const QUEUE_ENTITY = 'MJ: Telemetry Outbound Queues';
@@ -74,7 +75,7 @@ export class DatabaseTelemetrySendPorts implements TelemetrySendPorts {
     public async Enqueue(pkg: TelemetryPackage, windowEnd: Date, sinkKey: string, sectionKeys: string[]): Promise<void> {
         const tier = pkg.Payload.ConsentTier;
         if (tier === 'Off') throw new Error('A telemetry package at tier Off cannot be queued.');
-        const existing = await this.loadWatermarkRows();
+        const existing = await LoadWatermarkRows(this.user, this.provider);
         await RunInEntityTransaction(TransactionProviderOf(this.provider), async () => {
             const row = await this.provider.GetEntityObject<MJTelemetryOutboundQueueEntity>(QUEUE_ENTITY, this.user);
             row.NewRecord();
@@ -87,7 +88,7 @@ export class DatabaseTelemetrySendPorts implements TelemetrySendPorts {
             row.AttemptCount = 0;
             row.NextAttemptAt = windowEnd;
             await SaveOrThrow(row, 'telemetry queue item');
-            for (const key of sectionKeys) await this.saveWatermark(existing.get(key), key, windowEnd);
+            for (const key of sectionKeys) await SaveWatermarkForward(existing.get(key), key, windowEnd, this.user, this.provider);
         });
     }
 
@@ -135,27 +136,6 @@ export class DatabaseTelemetrySendPorts implements TelemetrySendPorts {
         audit.StatusCode = ack.StatusCode;
         audit.Success = ack.Success;
         await SaveOrThrow(audit, 'telemetry audit log');
-    }
-
-    private async loadWatermarkRows(): Promise<Map<string, MJTelemetryWatermarkEntity>> {
-        const rv = RunView.FromMetadataProvider(this.provider);
-        const result = await rv.RunView<MJTelemetryWatermarkEntity>({
-            EntityName: WATERMARK_ENTITY,
-            ResultType: 'entity_object',
-            BypassCache: true,
-        }, this.user);
-        if (!result.Success) throw new Error(`Could not load the telemetry watermarks: ${result.ErrorMessage}`);
-        return new Map(result.Results.map((row) => [row.SectionKey, row]));
-    }
-
-    private async saveWatermark(existing: MJTelemetryWatermarkEntity | undefined, sectionKey: string, windowEnd: Date): Promise<void> {
-        const row = existing ?? await this.provider.GetEntityObject<MJTelemetryWatermarkEntity>(WATERMARK_ENTITY, this.user);
-        if (!existing) {
-            row.NewRecord();
-            row.SectionKey = sectionKey;
-        }
-        row.LastSentThrough = windowEnd;
-        await SaveOrThrow(row, 'telemetry watermark');
     }
 }
 

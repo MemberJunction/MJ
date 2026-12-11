@@ -6,6 +6,8 @@ import type { MJScheduledJobEntity, MJTelemetryConfigEntity } from '@memberjunct
 import { CONSENT_TIER_RANK, type ConsentTier } from './BaseTelemetrySink';
 import { EffectiveTelemetryEndpointURL } from './TelemetryEndpoint';
 import { SaveOrThrow, TransactionProviderOf } from './TelemetryDbSupport';
+import { ShareLayerPackager } from './ShareLayerPackager';
+import { ConsentStartWatermarks, MoveWatermarksForward } from './TelemetryWatermarks';
 
 export const TELEMETRY_SHARE_JOB_ID = 'AD2B8341-0F32-422D-BF48-F137FAE85FC1';
 export const TELEMETRY_SIGNING_KEY_CREDENTIAL_TYPE = 'Telemetry Signing Key';
@@ -82,6 +84,7 @@ export class TelemetryConsentStore extends BaseSingleton<TelemetryConsentStore> 
 
     /**
      * Saves a new tier and turns the send job on or off to match, in one transaction, as the system user.
+     * When the tier rises, each newly included section starts at the consent time (see `ConsentStartWatermarks`).
      * `changedBy` is the user who chose the tier. Throws when MJ Central manages the tier.
      */
     public async SetConsentTier(tier: ConsentTier, changedBy: UserInfo, systemUser: UserInfo, provider?: IMetadataProvider): Promise<TelemetryConsentState> {
@@ -89,14 +92,30 @@ export class TelemetryConsentStore extends BaseSingleton<TelemetryConsentStore> 
         const md = provider ?? Metadata.Provider;
         const row = await RunInEntityTransaction(TransactionProviderOf(md), async () => {
             const config = await this.loadOrCreateRow(systemUser, md);
-            config.ConsentTier = tier;
-            config.ConsentChangedAt = new Date();
-            config.ConsentChangedByUserID = changedBy.ID;
-            await SaveOrThrow(config, 'telemetry consent');
+            await this.saveTier(config, tier, changedBy, systemUser, md);
             await this.setJobStatus(tier, systemUser, md);
             return config;
         });
         return this.toState(row, null);
+    }
+
+    /**
+     * Applies the consent that MJ Central sets through environment variables, in one transaction, as
+     * the system user: saves the tier on the config row when it differs (newly included sections then
+     * start now) and sets the send job status to match. Gives null and does nothing when the variables
+     * are not set.
+     */
+    public async ApplyEnvironmentConsent(systemUser: UserInfo, provider?: IMetadataProvider): Promise<TelemetryConsentState | null> {
+        const envConsent = ReadEnvironmentConsent(process.env);
+        if (!envConsent) return null;
+        const md = provider ?? Metadata.Provider;
+        const row = await RunInEntityTransaction(TransactionProviderOf(md), async () => {
+            const config = await this.loadOrCreateRow(systemUser, md);
+            if (config.ConsentTier !== envConsent.ConsentTier) await this.saveTier(config, envConsent.ConsentTier, systemUser, systemUser, md);
+            await this.setJobStatus(envConsent.ConsentTier, systemUser, md);
+            return config;
+        });
+        return this.toState(row, envConsent);
     }
 
     /** The hex key this install signs packages with. Creates and stores one the first time. */
@@ -135,6 +154,18 @@ export class TelemetryConsentStore extends BaseSingleton<TelemetryConsentStore> 
         row.ConsentTier = 'Off';
         await SaveOrThrow(row, 'telemetry config');
         return row;
+    }
+
+    /** Saves the tier on the config row and starts each section the tier newly includes at the consent time. */
+    private async saveTier(config: MJTelemetryConfigEntity, tier: ConsentTier, changedBy: UserInfo, systemUser: UserInfo, md: IMetadataProvider): Promise<void> {
+        const consentAt = new Date();
+        const oldTier = config.ConsentTier;
+        config.ConsentTier = tier;
+        config.ConsentChangedAt = consentAt;
+        config.ConsentChangedByUserID = changedBy.ID;
+        await SaveOrThrow(config, 'telemetry consent');
+        const starts = ConsentStartWatermarks(oldTier, tier, consentAt, ShareLayerPackager.Instance.GetPayloadProviders());
+        await MoveWatermarksForward(starts, systemUser, md);
     }
 
     /** Builds the public state. Environment values win for the tier and install ID. */
