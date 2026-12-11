@@ -486,6 +486,111 @@ Emitted to track host runtime health.
 }
 ```
 
+### 5.8 Connector runs (`ConnectorRuns` Section)
+
+The `ConnectorRuns` section tells how connector sync runs work on an install. It does not contain the run summary (`CompanyIntegrationRun.AnalyticsJSON`). The summary stays on the install. The section contains rows that the share layer makes from the summary.
+
+The provider is `ConnectorRunsTelemetryProvider`. The tables are `CONNECTOR_RUN_TABLES` in `packages/Integration/engine/src/telemetry/ConnectorRunShareRows.ts`. The section has schema version 1.
+
+#### Consent
+
+| Tier | What the send job does |
+|---|---|
+| `Off` | Nothing. The send job builds no package and makes no network call. The `Telemetry Share` scheduled job is `Disabled`. |
+| `HealthOnly` | Sends the health sections. It does not send `ConnectorRuns`. |
+| `HealthAndAggregatedUsage` | Also sends `ConnectorRuns`. This is the lowest tier that sends this section. |
+| `HealthAndMetadataEvents` | Also sends `ConnectorRuns`. |
+
+- `Off` is the default. An install starts at `Off`.
+- An administrator selects the tier on the "Telemetry sharing" page in Admin > Monitoring. A tier other than `Off` sets the `Telemetry Share` job to `Active`. `Off` sets it to `Disabled`.
+- When the environment variable `MJ_TELEMETRY_SHARE_TIER` is set, it gives the tier and the tier cannot be changed on the install. `MJ_TELEMETRY_INSTALL_ID` and `MJ_TELEMETRY_SIGNING_KEY` must then also be set.
+
+#### Which runs are included
+
+- The send job runs each hour. Each package covers one window. The window ends at the start of the current UTC hour. It starts after the end of the last window that was sent for the section.
+- A run is included when all of these are true:
+  - It has a summary (`AnalyticsJSON` is not null).
+  - Its status is `Success`, `Failed` or `Cancelled`.
+  - Its end time is in the window.
+- The runs are taken oldest first. One window holds a maximum of 5,000 runs. The other runs of that window are not sent.
+- A run is left out when:
+  - its connector version is not known,
+  - its company integration or its start time is not found,
+  - its summary cannot be read or does not have the expected shape, or
+  - any one of its rows fails its table schema.
+- When a run is left out, none of its rows is sent. A part of a run is never sent.
+
+#### Rules for the values
+
+- `RunNumber` is a number from 1 in each package. It links the `Objects` and `MissingFields` rows to their `Runs` row. It is not the ID of the run record. A run that is left out takes no number.
+- The start time is sent only as its hour (`StartHour`). The exact start time and the end time are not sent.
+- The section holds no names, no error text, no URLs, no record IDs and no query text.
+- An ID is sent only for a metadata row that the connector declares (`MetadataSource` is `Declared`). These IDs are the same on every install.
+  - An object without a declared row gets no `Objects` row and is not counted in `ObjectCount`. It is counted only in `UndeclaredObjectCount`.
+  - A field without a declared row is counted only in `UndeclaredFieldCount`. It gets no `MissingFields` row.
+- `ResponseTimeP50Ms` and `ResponseTimeP95Ms` are 0 when the run made no HTTP calls.
+- `FailureCause` is `none` when the run or object had no failure. `Trigger` is `Unknown` when the run did not record a trigger. `PagingType` is `Unknown` when the object does not declare one of the other values.
+- `DurationMs` of a run is its end time minus its start time.
+
+#### `Runs` table
+
+One row for each run.
+
+| Field | Kind | Type |
+|---|---|---|
+| `RunNumber` | `count` | |
+| `IntegrationID` | `metadata_uuid` | `Integration` |
+| `ConnectorVersion` | `version_string` | |
+| `MJVersion` | `version_string` | |
+| `DatabaseType` | `enum` | `SQLServer`, `PostgreSQL` |
+| `StartHour` | `date_bucket` | granularity `hour` |
+| `Trigger` | `enum` | `Scheduled`, `Manual`, `Webhook`, `Unknown` |
+| `Status` | `enum` | `Success`, `Failed`, `Cancelled` |
+| `DurationMs` | `duration_ms` | |
+| `HTTPCalls` | `count` | |
+| `Retries` | `count` | |
+| `RateLimitHits` | `count` | |
+| `RetryAfterSeen` | `count` | |
+| `AuthFailures` | `count` | |
+| `ResponseTimeP50Ms` | `duration_ms` | |
+| `ResponseTimeP95Ms` | `duration_ms` | |
+| `StatusCodes` | `histogram` | bucket key `status_code` |
+| `FailureCause` | `enum` | `credential`, `vendor`, `configuration`, `platform`, `connector`, `unknown`, `none` |
+| `ObjectCount` | `count` | |
+| `UndeclaredObjectCount` | `count` | |
+| `UndeclaredFieldCount` | `count` | |
+
+#### `Objects` table
+
+One row for each result of a declared object in a run. An object that a run pulls and pushes has two rows.
+
+| Field | Kind | Type |
+|---|---|---|
+| `RunNumber` | `count` | |
+| `IntegrationObjectID` | `metadata_uuid` | `IntegrationObject` |
+| `PagingType` | `enum` | `Cursor`, `None`, `Offset`, `PageNumber`, `Unknown` |
+| `Mode` | `enum` | `Full`, `Incremental` |
+| `Direction` | `enum` | `Pull`, `Push` |
+| `DurationMs` | `duration_ms` | |
+| `RecordsCreated` | `count` | |
+| `RecordsUpdated` | `count` | |
+| `RecordsDeleted` | `count` | |
+| `RecordsSkipped` | `count` | |
+| `RecordsErrored` | `count` | |
+| `Incomplete` | `boolean` | |
+| `ErrorClasses` | `histogram` | bucket key `error_class` |
+| `FailureCause` | `enum` | `credential`, `vendor`, `configuration`, `platform`, `connector`, `unknown`, `none` |
+
+#### `MissingFields` table
+
+One row for each declared field that a run did not see on an object it pulled. A run records missing fields for an object only when it read records of that object and saw fewer than 10,000 field names.
+
+| Field | Kind | Type |
+|---|---|---|
+| `RunNumber` | `count` | |
+| `IntegrationObjectID` | `metadata_uuid` | `IntegrationObject` |
+| `IntegrationObjectFieldID` | `metadata_uuid` | `IntegrationObjectField` |
+
 ---
 
 ## 6. Verification & Auditing Mechanics
