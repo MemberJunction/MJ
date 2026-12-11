@@ -126,7 +126,7 @@ export type MJEmptyStateAlign = 'center' | 'start';
 
     .mj-empty-state__title {
       margin: 0;
-      font-family: var(--mj-empty-state-title-font-family, inherit);
+      font-family: var(--mj-empty-state-title-font-family, var(--mj-font-family-display, inherit));
       font-size: var(--mj-empty-state-title-font-size, var(--_mj-empty-state-title-font-size));
       font-weight: var(--mj-empty-state-title-font-weight, var(--_mj-empty-state-title-font-weight));
       color: var(--mj-empty-state-title-text, var(--mj-text-primary));

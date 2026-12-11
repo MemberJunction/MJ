@@ -123,6 +123,10 @@ describe('ui-components stylesheets: empty-state.component.ts contract', () => {
     expect(uncommented).toContain('margin: var(--mj-empty-state-gap, var(--mj-space-2)) 0 0;');
     expect(uncommented).toContain('margin-top: var(--mj-empty-state-gap, var(--mj-space-6));');
     expect(uncommented).toContain('max-width: var(--mj-empty-state-message-max-width, 420px);');
+    // The title is an <h3>: its fallback must keep the theme's display heading font.
+    expect(uncommented).toContain(
+      'font-family: var(--mj-empty-state-title-font-family, var(--mj-font-family-display, inherit));'
+    );
     expect(uncommented).toContain(
       'font-weight: var(--mj-empty-state-title-font-weight, var(--_mj-empty-state-title-font-weight));'
     );
