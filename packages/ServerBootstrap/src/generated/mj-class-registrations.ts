@@ -1230,8 +1230,9 @@ import {
     SchemaMigrationParityProbe,
 } from '@memberjunction/health';
 
-// @memberjunction/integration-engine (1 classes)
+// @memberjunction/integration-engine (2 classes)
 import {
+    ConnectorRunsTelemetryProvider,
     MemberJunctionConnector,
 } from '@memberjunction/integration-engine';
 
@@ -3185,6 +3186,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
     OpenAppFleetStatusProbe,
     QueueWorkerHeartbeatProbe,
     SchemaMigrationParityProbe,
+    ConnectorRunsTelemetryProvider,
     MemberJunctionConnector,
     CreateBusinessCentralJournalEntryAction,
     CreateJournalEntryAction,
@@ -3285,11 +3287,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     DecisionThenLLMRubricEvaluator,
     DeterministicRubricEvaluator,
     EvaluateRecordAgainstRubricAction,
-    GetRubricAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    GetRubricAction,
     GetRubricConsensusAction,
     GetRubricSubjectAction,
     HumanRubricEvaluator,
@@ -3489,11 +3491,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     GraphAcknowledgeMetricTriggerEventServerOperation,
     GraphFindPathServerOperation,
     MJAIAgentActionEntityServer,
-    MJAIAgentCategoryEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    MJAIAgentCategoryEntityServer,
     MJAIAgentClientToolEntityServer,
     MJAIAgentCoAgentEntityServer,
     MJAIAgentContextItemEntityServer,
@@ -3693,11 +3695,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     PredictiveStudioTrainModelServerOperation,
     PredictiveStudioWithdrawScoringBindingServerOperation,
     ProfilePredictionTargetAction,
-    IntegrationTestDriver,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    IntegrationTestDriver,
     DockerRenderDriver,
     LocalWorkerRenderDriver,
     ProduceVideoAction,
@@ -3897,11 +3899,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     ReverseGeocodeAction,
     RevertInteractiveFormAction,
     ReviewCanonProposalsAction,
-    RevokeListInvitationAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    RevokeListInvitationAction,
     RunAdhocQueryAction,
     RunCanonDreamingCycleAction,
     RunCanonHarnessRefinerAction,
@@ -4027,7 +4029,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1706;
+export const CLASS_REGISTRATIONS_COUNT = 1707;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

@@ -17062,6 +17062,9 @@ importers:
       '@memberjunction/geo-core':
         specifier: 6.3.0-edge.4
         version: link:../geo/geo-core
+      '@memberjunction/health':
+        specifier: 6.3.0-edge.4
+        version: link:../Health
       '@memberjunction/integration-engine':
         specifier: 6.3.0-edge.4
         version: link:../Integration/engine
