@@ -20,7 +20,7 @@
               type="text"
               class="search-input"
               data-testid="rail-entity-search"
-              [placeholder]="'Filter ' + Entities.length + ' record types or views...'"
+              [placeholder]="'Filter ' + Entities.length + ' entities or views...'"
               [(ngModel)]="EntitySearchTerm"
               (ngModelChange)="OnEntitySearchChanged()"
             />
@@ -209,14 +209,14 @@
       @if (UseCommandStudioEntityList) {
         <div class="rail-entities-container">
           <div class="rail-section-label">
-            <span>Record Types</span>
+            <span>Entities</span>
             <span>{{ FilteredRailEntities.length }}</span>
           </div>
 
           <div class="rail-entities-scroll" data-testid="rail-entities-list">
             @if (FilteredRailEntities.length === 0) {
               <div class="rail-empty-state">
-                <span>{{ RailMode === 'favs' ? 'No favorite record types yet.' : 'No matching record types.' }}</span>
+                <span>{{ RailMode === 'favs' ? 'No favorite entities yet.' : 'No matching entities.' }}</span>
                 @if (EntitySearchTerm) {
                   <button mjButton type="button" variant="outline" size="sm" (click)="ClearEntitySearch()">
                     Reset filter
@@ -312,7 +312,7 @@
           [Expanded]="EntitiesSectionExpanded" (ExpandedChange)="OnSectionToggle('entities')">
           <ng-template mjAccordionTitle>
             <i class="fa-solid fa-database section-icon"></i>
-            <span class="section-title">Record Types</span>
+            <span class="section-title">Entities</span>
             <span class="mj-accordion-badge mj-accordion-badge--right">{{ Entities.length }}</span>
           </ng-template>
 
@@ -322,7 +322,7 @@
               <input
                 type="text"
                 class="search-input"
-                placeholder="Search record types..."
+                placeholder="Search entities..."
                 [(ngModel)]="EntitySearchTerm"
                 (ngModelChange)="OnEntitySearchChanged()"
               />

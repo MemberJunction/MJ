@@ -413,14 +413,16 @@ describe('DataExplorerDashboardComponent: Dashboards moved banner (DOM)', () => 
     const { fixture } = await renderExplorer({ entityFilter: { applicationId: 'A0000000-0000-4000-8000-0000000000c1', applicationName: 'CRM' } });
 
     expect(Text(fixture, '.entity-title')).toBe('CRM');
-    expect(Query(fixture, '.search-hero')).not.toBeNull();
+    expect(Query(fixture, '[data-testid="studio-kpi-strip"]')).not.toBeNull();
+    expect(Query(fixture, '[data-testid="studio-entity-directory"]')).toBeNull();
     expect(Query(fixture, '.dx-moved-banner')).toBeNull();
   });
 
   it('stays hidden for a user who dismissed it, reading the setting after the user settings load', async () => {
     const { fixture, settings } = await renderExplorer({ settings: { saved: { [BANNER_SETTING]: 'dismissed' } } });
 
-    expect(Query(fixture, '.search-hero')).not.toBeNull();
+    expect(Query(fixture, '[data-testid="studio-kpi-strip"]')).not.toBeNull();
+    expect(Query(fixture, '[data-testid="studio-entity-directory"]')).toBeNull();
     expect(Query(fixture, '.dx-moved-banner')).toBeNull();
     expect(settings.GetSetting).toHaveBeenCalledWith(BANNER_SETTING);
   });
@@ -429,7 +431,8 @@ describe('DataExplorerDashboardComponent: Dashboards moved banner (DOM)', () => 
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const { fixture } = await renderExplorer({ settings: { unreadable: true } });
 
-    expect(Query(fixture, '.search-hero')).not.toBeNull();
+    expect(Query(fixture, '[data-testid="studio-kpi-strip"]')).not.toBeNull();
+    expect(Query(fixture, '[data-testid="studio-entity-directory"]')).toBeNull();
     expect(Query(fixture, '.dx-moved-banner')).toBeNull();
   });
 

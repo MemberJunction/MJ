@@ -189,7 +189,7 @@
               @if (EntityFilter?.applicationId) {
                 <mj-badge Tone="success" Variant="subtle" Size="sm" Pill>Scoped</mj-badge>
               }
-              <mj-badge class="record-count" Tone="neutral" Variant="subtle" Size="sm" Pill>{{ Entities.length }} record types available</mj-badge>
+              <mj-badge class="record-count" Tone="neutral" Variant="subtle" Size="sm" Pill>{{ Entities.length }} entities available</mj-badge>
             </div>
 
             <div class="header-center"></div>
@@ -393,7 +393,7 @@
                             }
                           </div>
                         } @else {
-                          <mj-empty-state Size="compact" Icon="fa-solid fa-table-columns" Title="No views in this scope" Message="Switch scope or open any record type to save a new view." />
+                          <mj-empty-state Size="compact" Icon="fa-solid fa-table-columns" Title="No views in this scope" Message="Switch scope or open any entity to save a new view." />
                         }
                       </section>
                     } @else if (Entities.length > 0) {
@@ -402,8 +402,8 @@
                         <div class="studio-onboarding-grid">
                           <mj-card class="onboard-card" Level="base" Padding="md" Gap="sm">
                             <div class="onboard-icon"><i class="fa-solid fa-compass" aria-hidden="true"></i></div>
-                            <div class="onboard-title">1. Open a Record Type</div>
-                            <div class="onboard-desc">Pick any of the {{ Entities.length }} accessible record types from the left rail or directory below to open its live workspace.</div>
+                            <div class="onboard-title">1. Open an Entity</div>
+                            <div class="onboard-desc">Pick any of the {{ Entities.length }} accessible entities from the left rail to open its live workspace.</div>
                             <button mjButton type="button" variant="outline" size="sm" (click)="OnEntitySelected(Entities[0])">
                               Explore {{ Entities[0].DisplayNameOrName }}
                             </button>
@@ -428,7 +428,7 @@
                       </section>
                     }
 
-                    <!-- Workbench Activity Card (Recent Records / Recent Record Types / Favorite Records) -->
+                    <!-- Workbench Activity Card (Recent Records / Recent Entities / Favorite Records) -->
                     @if (RecentRecords.length > 0 || RecentEntities.length > 0 || FavoriteRecords.length > 0) {
                       <section class="studio-section" data-testid="studio-workbench-section">
                         <mj-card class="studio-workbench-card" Level="base" Padding="none" Gap="none">
@@ -452,7 +452,7 @@
                                 [attr.aria-selected]="HomeWorkbenchTab === 'recentEntities'"
                                 (click)="SetHomeWorkbenchTab('recentEntities')">
                                 <i class="fa-solid fa-table" aria-hidden="true"></i>
-                                <span>Recent Record Types ({{ RecentEntities.length }})</span>
+                                <span>Recent Entities ({{ RecentEntities.length }})</span>
                               </button>
                               <button
                                 type="button"
@@ -492,7 +492,7 @@
                                     </span>
                                   </mj-row>
                                 } @empty {
-                                  <div class="qa-empty">No recently opened record types yet.</div>
+                                  <div class="qa-empty">No recently opened entities yet.</div>
                                 }
                               }
                               @case ('favoriteRecords') {
@@ -514,151 +514,13 @@
                       </section>
                     }
 
-                    <!-- Entity Directory & Instant Filter -->
-                    <section class="studio-section" data-testid="studio-entity-directory">
-                      <mj-surface class="search-hero" Level="bare" [Frameless]="true" Padding="none">
-                        <div class="studio-directory-bar">
-                          <div class="search-hero-container">
-                            <i class="fa-solid fa-magnifying-glass search-hero-icon" aria-hidden="true"></i>
-                            <input
-                              #filterInput
-                              type="text"
-                              class="search-hero-input"
-                              placeholder="Filter record types by name, schema, or description..."
-                              [(ngModel)]="EntityFilterText"
-                            />
-                            @if (EntityFilterText) {
-                              <button type="button" class="search-hero-clear" (click)="EntityFilterText = ''" aria-label="Clear search">
-                                <i class="fa-solid fa-times" aria-hidden="true"></i>
-                              </button>
-                            } @else {
-                              <span class="search-hero-shortcut">/</span>
-                            }
-                          </div>
-
-                          <div class="search-meta-row">
-                            <mj-badge class="search-entity-count" Tone="neutral" Variant="subtle" Size="sm" Pill>
-                              {{ FilteredEntityCount }} record types
-                              @if (ApplicationCount > 0) {
-                                across {{ ApplicationCount }} apps
-                              }
-                            </mj-badge>
-                            <div class="pill-toggle">
-                              <button
-                                type="button"
-                                class="pill-btn"
-                                [class.active]="State.homeViewMode === 'all'"
-                                (click)="SetHomeViewMode('all')">
-                                All Data
-                              </button>
-                              <button
-                                type="button"
-                                class="pill-btn"
-                                [class.active]="State.homeViewMode === 'favorites'"
-                                (click)="SetHomeViewMode('favorites')">
-                                <i class="fa-solid fa-star" aria-hidden="true"></i> My Favorites
-                              </button>
-                            </div>
-                          </div>
-                        </div>
-                      </mj-surface>
-
-                      <!-- Entity Groups Area -->
-                      <div class="entity-groups-area">
-                        @if (EntityFilter?.applicationId) {
-                          <div class="entity-item-grid">
-                            @for (entity of FlatFilteredEntities; track entity.ID) {
-                              <mj-card
-                                class="entity-item"
-                                Level="base"
-                                Elevation="none"
-                                Padding="sm"
-                                Gap="xs"
-                                (click)="OnEntitySelected(entity)"
-                                [title]="entity.Description || entity.DisplayNameOrName">
-                                <div class="entity-item-icon">
-                                  <i [class]="GetEntityIcon(entity)" aria-hidden="true"></i>
-                                </div>
-                                <div class="entity-item-text">
-                                  <span class="entity-item-name">{{ entity.DisplayNameOrName }}</span>
-                                  @if (entity.Description) {
-                                    <span class="entity-item-desc">{{ entity.Description }}</span>
-                                  }
-                                </div>
-                                <button
-                                  type="button"
-                                  class="entity-item-fav"
-                                  [class.favorited]="IsEntityFavorited(entity)"
-                                  (click)="ToggleEntityFavorite(entity, $event)"
-                                  [title]="IsEntityFavorited(entity) ? 'Remove from favorites' : 'Add to favorites'"
-                                  [attr.aria-label]="IsEntityFavorited(entity) ? 'Remove from favorites' : 'Add to favorites'">
-                                  <i [class]="IsEntityFavorited(entity) ? 'fa-solid fa-star' : 'fa-regular fa-star'" aria-hidden="true"></i>
-                                </button>
-                              </mj-card>
-                            }
-                          </div>
-                        } @else {
-                          @for (group of FilteredAppEntityGroups; track group.applicationId) {
-                            <mj-card class="app-group" Level="elevated" Elevation="sm" Padding="none" Gap="none">
-                              <div class="app-group-header" (click)="ToggleAppGroup(group.applicationId)">
-                                <div class="app-group-icon">
-                                  <i [class]="group.applicationIcon || 'fa-solid fa-folder'" aria-hidden="true"></i>
-                                </div>
-                                <span class="app-group-name">{{ group.applicationName }}</span>
-                                <mj-badge class="app-group-count" Tone="neutral" Variant="subtle" Size="xs" Pill>{{ group.entities.length }}</mj-badge>
-                                <i class="fa-solid fa-chevron-right app-group-chevron" [class.expanded]="group.isExpanded" aria-hidden="true"></i>
-                              </div>
-                              @if (group.isExpanded) {
-                                <div class="app-group-entities">
-                                  <div class="entity-item-grid">
-                                    @for (entity of group.entities; track entity.ID) {
-                                      <mj-card
-                                        class="entity-item"
-                                        Level="base"
-                                        Elevation="none"
-                                        Padding="sm"
-                                        Gap="xs"
-                                        (click)="OnEntitySelected(entity)"
-                                        [title]="entity.Description || entity.DisplayNameOrName">
-                                        <div class="entity-item-icon">
-                                          <i [class]="GetEntityIcon(entity)" aria-hidden="true"></i>
-                                        </div>
-                                        <div class="entity-item-text">
-                                          <span class="entity-item-name">{{ entity.DisplayNameOrName }}</span>
-                                          @if (entity.Description) {
-                                            <span class="entity-item-desc">{{ entity.Description }}</span>
-                                          }
-                                        </div>
-                                        <button
-                                          type="button"
-                                          class="entity-item-fav"
-                                          [class.favorited]="IsEntityFavorited(entity)"
-                                          (click)="ToggleEntityFavorite(entity, $event)"
-                                          [title]="IsEntityFavorited(entity) ? 'Remove from favorites' : 'Add to favorites'"
-                                          [attr.aria-label]="IsEntityFavorited(entity) ? 'Remove from favorites' : 'Add to favorites'">
-                                          <i [class]="IsEntityFavorited(entity) ? 'fa-solid fa-star' : 'fa-regular fa-star'" aria-hidden="true"></i>
-                                        </button>
-                                      </mj-card>
-                                    }
-                                  </div>
-                                </div>
-                              }
-                            </mj-card>
-                          }
-                        }
-
-                        @if (FilteredEntityCount === 0 && Entities.length > 0) {
-                          <mj-empty-state Variant="no-results"
-                            Title="No matches found"
-                            [Message]="NoEntityResultsMessage" />
-                        }
-                        @if (Entities.length === 0) {
-                          <mj-empty-state Icon="fa-solid fa-database"
-                            Title="Nothing here yet"
-                            Message="This app doesn't have any data set up yet. An administrator can add data for you to explore here." />
-                        }
-                      </div>
-                    </section>
+                    @if (Entities.length === 0) {
+                      <section class="studio-section">
+                        <mj-empty-state Icon="fa-solid fa-database"
+                          Title="Nothing here yet"
+                          Message="This app doesn't have any data set up yet. An administrator can add data for you to explore here." />
+                      </section>
+                    }
                   </div>
                 </div>
 
@@ -697,7 +559,7 @@
                     <mj-accordion-panel [Expanded]="IsQuickAccessSectionExpanded('recentEntities')" (ExpandedChange)="ToggleQuickAccessSection('recentEntities')">
                       <ng-template mjAccordionTitle>
                         <i class="fa-solid fa-table qa-section-icon" aria-hidden="true"></i>
-                        <span>Recent Record Types</span>
+                        <span>Recent Entities</span>
                         <span class="mj-accordion-badge mj-accordion-badge--right">{{ QuickAccessRecentEntities.length }}</span>
                       </ng-template>
                       @for (entity of QuickAccessRecentEntities; track entity.ID) {
@@ -711,7 +573,7 @@
                         </mj-row>
                       }
                       @if (QuickAccessRecentEntities.length === 0) {
-                        <div class="qa-empty">No recent record types</div>
+                        <div class="qa-empty">No recent entities</div>
                       }
                     </mj-accordion-panel>
 
