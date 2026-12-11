@@ -158,7 +158,10 @@ export class ConnectorRunRecorder {
     private readonly drift: ConnectorObjectDrift[] = [];
     private readonly undeclaredObjectNames: string[] = [];
     private runFailureCause: FailureCause | null = null;
+    /** Most undeclared field names kept for one object. */
     private static readonly MAX_FIELD_NAMES = 500;
+    /** Most distinct field names observed for one object. Past this, missing fields are not reported. */
+    private static readonly MAX_OBSERVED_FIELD_NAMES = 10_000;
     private readonly observedFields = new Map<string, Set<string>>();
     private readonly observedRecordCount = new Map<string, number>();
 
@@ -203,7 +206,7 @@ export class ConnectorRunRecorder {
         const names = this.observedFields.get(objectName) ?? new Set<string>();
         for (const record of records) {
             for (const name of Object.keys(record.Fields)) {
-                if (names.size >= ConnectorRunRecorder.MAX_FIELD_NAMES) break;
+                if (names.size >= ConnectorRunRecorder.MAX_OBSERVED_FIELD_NAMES) break;
                 names.add(name);
             }
         }
@@ -211,16 +214,29 @@ export class ConnectorRunRecorder {
         this.observedRecordCount.set(objectName, (this.observedRecordCount.get(objectName) ?? 0) + records.length);
     }
 
-    /** Compares the observed fields of one object with its declared fields and records the drift. */
+    /**
+     * Compares the observed fields of one object with its declared fields and records the drift.
+     * Clears the observed fields of the object, so a later pull of the same object starts again.
+     */
     public CompleteObjectDrift(objectName: string, objectID: string | null, declaredFields: readonly DeclaredDriftField[]): void {
         const observed = this.observedFields.get(objectName);
-        if (!objectID || !observed || (this.observedRecordCount.get(objectName) ?? 0) === 0) return;
+        const recordCount = this.observedRecordCount.get(objectName) ?? 0;
+        this.observedFields.delete(objectName);
+        this.observedRecordCount.delete(objectName);
+        if (!objectID || !observed || recordCount === 0) return;
         const declaredNames = new Set(declaredFields.map(f => f.Name));
         const undeclared = [...observed].filter(name => !declaredNames.has(name)).sort();
-        const missing = declaredFields.flatMap(f =>
-            f.SharedFieldID !== null && !observed.has(f.Name) ? [f.SharedFieldID] : []);
+        const observedAll = observed.size < ConnectorRunRecorder.MAX_OBSERVED_FIELD_NAMES;
+        const missing = observedAll
+            ? declaredFields.flatMap(f => f.SharedFieldID !== null && !observed.has(f.Name) ? [f.SharedFieldID] : [])
+            : [];
         if (undeclared.length === 0 && missing.length === 0) return;
-        this.RecordDrift({ ObjectID: objectID, UndeclaredFieldNames: undeclared, MissingDeclaredFieldIDs: missing });
+        this.drift.push({
+            ObjectID: objectID,
+            UndeclaredFieldNames: undeclared.slice(0, ConnectorRunRecorder.MAX_FIELD_NAMES),
+            UndeclaredFieldCount: undeclared.length,
+            MissingDeclaredFieldIDs: missing,
+        });
     }
 
     /** Returns a copy of the summary. Later recording does not change it. */

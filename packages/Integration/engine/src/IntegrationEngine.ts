@@ -2919,8 +2919,9 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
     ): Promise<SyncResult> {
         const startedAt = Date.now();
         const identity = this.objectOutcomeIdentity(config, entityMap, direction);
+        let result: SyncResult;
         try {
-            const result = await syncObject();
+            result = await syncObject();
             config.recorder?.RecordObjectOutcome({
                 ...identity,
                 DurationMs: Date.now() - startedAt,
@@ -2933,8 +2934,6 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
                 ErrorCodes: result.Errors.map(e => e.ErrorCode),
                 FailureHTTPStatus: HTTPStatusFromError(result.Errors[0]?.ErrorMessage),
             });
-            if (direction === 'Pull') this.completeObjectDrift(config, identity);
-            return result;
         } catch (err) {
             config.recorder?.RecordObjectOutcome({
                 ...identity,
@@ -2944,22 +2943,49 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
                 ErrorCodes: [ClassifyError(err).Code],
                 FailureHTTPStatus: HTTPStatusFromError(err),
             });
+            // Discards the fields seen before the failure; a partial pull gives no drift.
+            if (direction === 'Pull') this.completeObjectDrift(config, { ObjectName: identity.ObjectName, ObjectID: null });
             throw err;
         }
+        if (direction === 'Pull') this.completeObjectDrift(config, identity);
+        return result;
     }
 
-    /** Compares the fields seen for a declared object with its declared fields and records the drift. */
+    /**
+     * Compares the fields seen for a declared object with its declared fields and records the drift.
+     * An error is logged and not thrown, so recording never changes the sync result.
+     */
     private completeObjectDrift(
         config: RunConfiguration,
         identity: Pick<ConnectorObjectOutcome, 'ObjectName' | 'ObjectID'>
     ): void {
-        if (!config.recorder || !identity.ObjectID) return;
-        const scopedObject = this.GetIntegrationObject(config.companyIntegration.IntegrationID, identity.ObjectName);
-        config.recorder.CompleteObjectDrift(
-            identity.ObjectName,
-            identity.ObjectID,
-            scopedObject ? this.GetDeclaredFieldsForDrift(scopedObject.ID) : []
-        );
+        if (!config.recorder) return;
+        try {
+            const scopedObject = identity.ObjectID
+                ? this.GetIntegrationObject(config.companyIntegration.IntegrationID, identity.ObjectName)
+                : undefined;
+            config.recorder.CompleteObjectDrift(
+                identity.ObjectName,
+                identity.ObjectID,
+                scopedObject ? this.GetDeclaredFieldsForDrift(scopedObject.ID) : []
+            );
+        } catch (err) {
+            LogError(`[IntegrationEngine] Drift recording failed for '${identity.ObjectName}': ${err instanceof Error ? err.message : String(err)}`);
+        }
+    }
+
+    /** Notes the source fields of a fetched page for the run recorder. An error is logged and not thrown. */
+    private observeSourceFields(
+        config: RunConfiguration,
+        entityMap: ICompanyIntegrationEntityMap,
+        records: ReadonlyArray<{ Fields: Record<string, unknown> }>
+    ): void {
+        if (!config.recorder) return;
+        try {
+            config.recorder.ObserveSourceFields(this.recorderObjectName(entityMap), records);
+        } catch (err) {
+            LogError(`[IntegrationEngine] Field observation failed for '${this.recorderObjectName(entityMap)}': ${err instanceof Error ? err.message : String(err)}`);
+        }
     }
 
     /** The name of an object in the run recorder. */
@@ -3414,7 +3440,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
                 if (batch.Records.length > 0) {
                     batch.Records = batch.Records.map(r => config.connector.PostProcessRecord(r));
                 }
-                config.recorder?.ObserveSourceFields(this.recorderObjectName(entityMap), batch.Records);
+                this.observeSourceFields(config, entityMap, batch.Records);
                 // Pipelined prefetch (cursor-paged connectors): the next cursor is known the
                 // moment a page arrives, so start downloading page N+1 while page N is mapped and
                 // written — the shorter leg hides under the longer (~20-30% cycle reduction

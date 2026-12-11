@@ -11,6 +11,7 @@ import type {
 import type { BaseIntegrationConnector, FetchBatchResult } from '../BaseIntegrationConnector.js';
 import type { ExternalRecord } from '../types.js';
 import { IntegrationEngine } from '../IntegrationEngine.js';
+import { ConnectorRunRecorder } from '../ConnectorRunRecorder.js';
 
 /** A valid ISO watermark the fake connector reports on its single page. */
 const PAGE_WATERMARK = '2024-06-15T12:00:00.000Z';
@@ -415,6 +416,47 @@ describe('IntegrationEngine — connector run summary', () => {
         const run = mockEntityInstances.get('MJ: Company Integration Runs');
         const analytics = JSON.parse(run?._data['AnalyticsJSON'] as string);
         expect(analytics.Drift).toMatchObject([{ ObjectID: 'obj-shared-1', UndeclaredFieldNames: ['nickname'] }]);
+    });
+
+    it('keeps the object successful when the drift step throws', async () => {
+        const base = IntegrationEngineBase.Instance;
+        const spies = [
+            vi.spyOn(base, 'GetSharedIntegrationObjectID').mockReturnValue('obj-shared-1'),
+            vi.spyOn(base, 'GetIntegrationObject').mockImplementation((_id: string, name: string) =>
+                name === 'contacts' ? ({ ID: 'obj-scoped-1' } as MJIntegrationObjectEntity) : undefined),
+            vi.spyOn(base, 'GetDeclaredFieldsForDrift').mockImplementation(() => { throw new Error('drift lookup failed'); }),
+        ];
+        const connector = singlePageConnector([rec('ext-1', 'A')]);
+        wireRun();
+
+        let result: Awaited<ReturnType<IntegrationEngine['RunSync']>> | undefined;
+        try {
+            result = await withEntityBehaviour({}, connector, () =>
+                engine.RunSync('ci-1', contextUser, 'Manual', undefined, undefined, { FullSync: false }));
+        } finally {
+            spies.forEach(s => s.mockRestore());
+        }
+
+        expect(result?.Analytics?.Objects).toHaveLength(1);
+        expect(result?.Analytics?.Objects[0]).toMatchObject({ RecordsCreated: 1, RecordsErrored: 0, Incomplete: false });
+    });
+
+    it('keeps the object successful when observing source fields throws', async () => {
+        const spy = vi.spyOn(ConnectorRunRecorder.prototype, 'ObserveSourceFields')
+            .mockImplementation(() => { throw new Error('observe failed'); });
+        const connector = singlePageConnector([rec('ext-1', 'A')]);
+        wireRun();
+
+        let result: Awaited<ReturnType<IntegrationEngine['RunSync']>> | undefined;
+        try {
+            result = await withEntityBehaviour({}, connector, () =>
+                engine.RunSync('ci-1', contextUser, 'Manual', undefined, undefined, { FullSync: false }));
+        } finally {
+            spy.mockRestore();
+        }
+
+        expect(result?.Analytics?.Objects).toHaveLength(1);
+        expect(result?.Analytics?.Objects[0]).toMatchObject({ RecordsCreated: 1, RecordsErrored: 0, Incomplete: false });
     });
 
     it('stores the summary with the run failure cause when the run fails', async () => {

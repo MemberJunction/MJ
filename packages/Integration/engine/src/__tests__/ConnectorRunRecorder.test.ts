@@ -223,13 +223,35 @@ describe('ConnectorRunRecorder drift', () => {
         expect(recorder.BuildSummary().Drift).toEqual([]);
     });
 
-    it('keeps at most 500 field names for one object', () => {
+    it('keeps at most 500 undeclared field names and counts all of them', () => {
         const recorder = new ConnectorRunRecorder();
         const fields: Record<string, unknown> = {};
         for (let i = 0; i < 600; i++) fields[`f${i}`] = i;
         recorder.ObserveSourceFields('wide', [{ Fields: fields }]);
         recorder.CompleteObjectDrift('wide', objectID, []);
-        expect(recorder.BuildSummary().Drift[0].UndeclaredFieldCount).toBe(500);
+        const drift = recorder.BuildSummary().Drift[0];
+        expect(drift.UndeclaredFieldNames).toHaveLength(500);
+        expect(drift.UndeclaredFieldCount).toBe(600);
+    });
+
+    it('does not report a declared field as missing when it is the 600th key of a record', () => {
+        const recorder = new ConnectorRunRecorder();
+        const fields: Record<string, unknown> = {};
+        for (let i = 0; i < 599; i++) fields[`f${i}`] = i;
+        fields['email'] = 'x';
+        recorder.ObserveSourceFields('wide', [{ Fields: fields }]);
+        recorder.CompleteObjectDrift('wide', objectID, [declared[0]]);
+        expect(recorder.BuildSummary().Drift[0].MissingDeclaredFieldIDs).toEqual([]);
+    });
+
+    it('records each pull of the same object with only its own fields', () => {
+        const recorder = new ConnectorRunRecorder();
+        recorder.ObserveSourceFields('contacts', [{ Fields: { email: 'x', first_name: 'a', nickname: 'y' } }]);
+        recorder.CompleteObjectDrift('contacts', objectID, declared);
+        recorder.ObserveSourceFields('contacts', [{ Fields: { email: 'z', first_name: 'b', score: 1 } }]);
+        recorder.CompleteObjectDrift('contacts', objectID, declared);
+        const drift = recorder.BuildSummary().Drift;
+        expect(drift.map(d => d.UndeclaredFieldNames)).toEqual([['nickname'], ['score']]);
     });
 
     it('counts a synced object with no fixed ID as an undeclared object, one time', () => {
