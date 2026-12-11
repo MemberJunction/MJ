@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { EntityInfo, EntityPermissionInfo, RowLevelSecurityFilterInfo, UserInfo } from '@memberjunction/core';
 import { SQLServerDialect } from '@memberjunction/sql-dialect';
-import { GenericDatabaseProvider, type RLSLiveEnforcementState } from '../GenericDatabaseProvider';
+import { AssertRLSEnforcementStartupHealth, GenericDatabaseProvider, type RLSLiveEnforcementState } from '../GenericDatabaseProvider';
+import { BuildRLSFilterCatalogFromMetadata, CompileRLSEntityEnforcementRules, ComputeRLSEntityRuleHash } from '../rlsEnforcementDriver';
 
 class StartupSafetyTestProvider extends GenericDatabaseProvider {
     public LiveState: RLSLiveEnforcementState = {
@@ -136,5 +137,179 @@ describe('VerifyRLSEnforcementRuntimeHealth startup safety guards (#7528)', () =
         expect(report.ElevatedDDLPrivilegeReason).toContain('db_owner');
         expect(report.Status).not.toBe('healthy');
         expect(report.Warnings.some((w) => w.includes("login 'dbo'") && w.includes('db_owner'))).toBe(true);
+    });
+
+    it('allows startup when mode=off has an entityOverride=on (stamping active and policy exists)', async () => {
+        const provider = new StartupSafetyTestProvider();
+        const { entity, filter } = makeSensitiveConversationEntity();
+        provider.SetTestMetadata([entity], [filter]);
+        provider.ConfigureRLSEnforcementRollout({
+            Mode: 'off',
+            EntityOverrides: { 'MJ: Conversations': 'on' },
+        });
+        expect(provider.EnableRLSSessionStamping).toBe(true);
+        provider.LiveState = {
+            LoginName: 'MJ_Connect',
+            LoginExempt: false,
+            ActivePolicyCount: 1,
+            PolicyHashes: new Map([['__mj.conversation', null]]),
+            ViewHashes: new Map(),
+            ExistingIndexSignatures: new Set(),
+        };
+
+        const report = await provider.VerifyRLSEnforcementRuntimeHealth();
+        expect(report.ActivePolicyCount).toBe(1);
+        expect(report.UnexpectedPolicyTables).toEqual([]);
+        expect(() =>
+            AssertRLSEnforcementStartupHealth(report, {
+                Mode: 'off',
+                EnableRLSSessionStamping: provider.EnableRLSSessionStamping,
+                StrictStartupCheck: true,
+                BypassRoleName: 'mj_rls_bypass',
+            })
+        ).not.toThrow();
+    });
+
+    it('throws FATAL when active policies exist and EnableRLSSessionStamping is false even if Mode=sensitive', () => {
+        const logError = vi.fn();
+        expect(() =>
+            AssertRLSEnforcementStartupHealth(
+                {
+                    Status: 'misconfigured',
+                    Mode: 'sensitive',
+                    ActivePolicyCount: 3,
+                    MissingEntities: [],
+                    UnexpectedPolicyTables: [],
+                    DriftedEntities: [],
+                    LoginName: 'MJ_Connect',
+                    LoginExempt: false,
+                    UnstampedProbeRan: false,
+                    UnstampedProbePassed: false,
+                    UnstampedProbeStatus: 'skipped',
+                    Errors: ['3 active policies'],
+                    Warnings: [],
+                },
+                {
+                    Mode: 'sensitive',
+                    EnableRLSSessionStamping: false,
+                    StrictStartupCheck: false,
+                    BypassRoleName: 'mj_rls_bypass',
+                },
+                logError
+            )
+        ).toThrow(/FATAL regardless of strictStartupCheck[\s\S]*3 active MJ RLS polic\(ies\)/);
+    });
+
+    it('refuses startup on CatalogWarning under StrictStartupCheck=true and warns when StrictStartupCheck=false', () => {
+        const report = {
+            Status: 'degraded' as const,
+            Mode: 'sensitive' as const,
+            ActivePolicyCount: 0,
+            MissingEntities: [],
+            UnexpectedPolicyTables: [],
+            DriftedEntities: [],
+            LoginName: 'MJ_Connect',
+            LoginExempt: false,
+            UnstampedProbeRan: false,
+            UnstampedProbePassed: false,
+            UnstampedProbeStatus: 'skipped' as const,
+            Errors: [],
+            Warnings: ['lacks VIEW DEFINITION on [__mj]'],
+            CatalogWarning: "SQL Server login 'MJ_Connect' lacks VIEW DEFINITION on schema(s) [__mj].",
+            FixHint: 'Run `GRANT VIEW DEFINITION ON SCHEMA::[__mj] TO [MJ_Connect];`',
+        };
+
+        expect(() =>
+            AssertRLSEnforcementStartupHealth(report, {
+                Mode: 'sensitive',
+                EnableRLSSessionStamping: true,
+                StrictStartupCheck: true,
+                BypassRoleName: 'mj_rls_bypass',
+            })
+        ).toThrow(/MJAPI startup refused: RLS catalog inspection cannot verify database security policies[\s\S]*VIEW DEFINITION/);
+
+        const logError = vi.fn();
+        expect(() =>
+            AssertRLSEnforcementStartupHealth(
+                report,
+                {
+                    Mode: 'sensitive',
+                    EnableRLSSessionStamping: true,
+                    StrictStartupCheck: false,
+                    BypassRoleName: 'mj_rls_bypass',
+                },
+                logError
+            )
+        ).not.toThrow();
+        expect(logError).toHaveBeenCalledTimes(1);
+        expect(logError.mock.calls[0][0]).toContain('CRITICAL WARNING');
+        expect(logError.mock.calls[0][0]).toContain('VIEW DEFINITION');
+    });
+
+    it('reports unreadable non-core schema visibility explicitly instead of blaming MissingEntities / mj rls reconcile', async () => {
+        const provider = new StartupSafetyTestProvider();
+        const { entity: convEntity, filter } = makeSensitiveConversationEntity();
+        const customEntityId = 'dddddddd-4444-4444-8444-444444444444';
+        const customEntity = new EntityInfo({
+            ID: customEntityId,
+            Name: 'Tickets',
+            SchemaName: 'acme',
+            BaseTable: 'Ticket',
+            BaseView: 'vwTickets',
+        });
+        Object.defineProperty(customEntity, 'Fields', {
+            value: [
+                { Name: 'ID', IsVirtual: false, IsPrimaryKey: true, SQLFullType: 'UNIQUEIDENTIFIER', Type: 'uniqueidentifier' },
+                { Name: 'UserID', IsVirtual: false, IsPrimaryKey: false, SQLFullType: 'UNIQUEIDENTIFIER', Type: 'uniqueidentifier' },
+            ],
+            configurable: true,
+        });
+        Object.defineProperty(customEntity, 'Permissions', {
+            value: [
+                new EntityPermissionInfo({
+                    EntityID: customEntityId,
+                    RoleID: 'bbbbbbbb-2222-4222-8222-222222222222',
+                    CanRead: true,
+                    ReadRLSFilterID: filter.ID,
+                }),
+            ],
+            configurable: true,
+        });
+
+        const catalog = BuildRLSFilterCatalogFromMetadata([convEntity, customEntity]);
+        const filtersById = new Map([[filter.ID.toLowerCase(), filter]]);
+        const convRules = CompileRLSEntityEnforcementRules(
+            convEntity,
+            convEntity.Permissions,
+            filtersById,
+            catalog,
+            'sqlserver',
+            [convEntity, customEntity]
+        );
+        const convHash = ComputeRLSEntityRuleHash(convRules, 'mj_rls_bypass');
+
+        provider.SetTestMetadata([convEntity, customEntity], [filter]);
+        provider.ConfigureRLSEnforcementRollout({
+            Mode: 'sensitive',
+            EntityOverrides: { Tickets: 'on' },
+        });
+        provider.LiveState = {
+            LoginName: 'MJ_Connect',
+            LoginExempt: false,
+            ActivePolicyCount: 1,
+            PolicyHashes: new Map([['__mj.conversation', convHash]]),
+            ViewHashes: new Map(),
+            ExistingIndexSignatures: new Set(),
+            UnreadableSchemas: ['acme'],
+            CatalogWarning: "SQL Server login 'MJ_Connect' lacks VIEW DEFINITION on schema(s) [acme].",
+        };
+
+        const report = await provider.VerifyRLSEnforcementRuntimeHealth();
+        expect(report.Status).toBe('misconfigured');
+        expect(report.MissingEntities).toEqual([]);
+        expect(report.DriftedEntities).toEqual([]);
+        expect(report.Errors.some((e) => e.includes('schema(s) [acme]') && e.includes('Tickets') && e.includes('VIEW DEFINITION'))).toBe(true);
+        expect(report.FixHint).toContain('GRANT VIEW DEFINITION ON SCHEMA::[acme] TO [MJ_Connect];');
+        expect(report.FixHint).not.toContain('mj rls reconcile');
     });
 });

@@ -46,4 +46,83 @@ describe('SQLServerDataProvider db_owner / sysadmin elevated privilege detection
         expect(leastPrivState.ElevatedDDLPrivilegeReason).toBeUndefined();
         expect(leastPrivState.LoginExempt).toBe(false);
     });
+
+    it('detects missing VIEW DEFINITION on core and non-core TargetSchemas even when core policies are visible', async () => {
+        const makeRunnerWithSchemas = (opts: {
+            coreCanViewDef: number;
+            extraSchemaCanViewDef: Record<string, number>;
+            visiblePolicyTables: Array<{ schema_name: string; table_name: string }>;
+        }) => {
+            return async <T extends Record<string, unknown>>(sqlText: string): Promise<T[]> => {
+                if (sqlText.includes('current_user_name')) {
+                    return [
+                        {
+                            current_user_name: 'MJ_Connect',
+                            is_exempt: 0,
+                            is_db_owner: 0,
+                            is_sysadmin: 0,
+                            can_view_def: opts.coreCanViewDef,
+                            active_policy_count: opts.visiblePolicyTables.length,
+                        },
+                    ] as unknown as T[];
+                }
+                if (sqlText.includes('FROM (VALUES')) {
+                    return Object.entries(opts.extraSchemaCanViewDef).map(([schema_name, can_view_def]) => ({
+                        schema_name,
+                        can_view_def,
+                    })) as unknown as T[];
+                }
+                if (sqlText.includes('target_policies')) {
+                    return opts.visiblePolicyTables.map((t) => ({
+                        schema_name: t.schema_name,
+                        table_name: t.table_name,
+                        policy_name: `sp_rls_${t.table_name}`,
+                        is_enabled: 1,
+                        is_schema_bound: 1,
+                        fn_definition: null,
+                    })) as unknown as T[];
+                }
+                return [] as T[];
+            };
+        };
+
+        const partialCustomSchema = await SQLServerDataProvider.IntrospectLiveRLSEnforcementStateWithRunner(
+            makeRunnerWithSchemas({
+                coreCanViewDef: 1,
+                extraSchemaCanViewDef: { acme: 0 },
+                visiblePolicyTables: [{ schema_name: '__mj', table_name: 'Conversation' }],
+            }),
+            'mj_rls_bypass',
+            '__mj',
+            { TargetSchemas: ['__mj', 'acme'] }
+        );
+        expect(partialCustomSchema.UnreadableSchemas).toEqual(['acme']);
+        expect(partialCustomSchema.CatalogWarning).toContain('[acme]');
+        expect(partialCustomSchema.CatalogWarning).toContain('GRANT VIEW DEFINITION ON SCHEMA::[acme] TO [MJ_Connect]');
+
+        const unreadableCore = await SQLServerDataProvider.IntrospectLiveRLSEnforcementStateWithRunner(
+            makeRunnerWithSchemas({
+                coreCanViewDef: 0,
+                extraSchemaCanViewDef: {},
+                visiblePolicyTables: [],
+            }),
+            'mj_rls_bypass',
+            '__mj'
+        );
+        expect(unreadableCore.UnreadableSchemas).toEqual(['__mj']);
+        expect(unreadableCore.CatalogWarning).toContain('[__mj]');
+
+        const allReadable = await SQLServerDataProvider.IntrospectLiveRLSEnforcementStateWithRunner(
+            makeRunnerWithSchemas({
+                coreCanViewDef: 1,
+                extraSchemaCanViewDef: { acme: 1 },
+                visiblePolicyTables: [{ schema_name: '__mj', table_name: 'Conversation' }],
+            }),
+            'mj_rls_bypass',
+            '__mj',
+            { TargetSchemas: ['__mj', 'acme'] }
+        );
+        expect(allReadable.UnreadableSchemas).toBeUndefined();
+        expect(allReadable.CatalogWarning).toBeUndefined();
+    });
 });

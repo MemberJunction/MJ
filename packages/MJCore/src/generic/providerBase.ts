@@ -3730,95 +3730,19 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         );
     }
 
-    private queryInfoFamilyNeedsRLSScope(queryId: string): boolean {
-        const entities = this.Entities ?? [];
-        const entitiesById = IndexByUUID(entities);
-        const queriesById = IndexByUUID(this.Queries);
-        const queryEntitiesByQueryId = new Map<string, QueryEntityInfo[]>();
-        for (const qe of this.QueryEntities) {
-            if (!qe.QueryID) continue;
-            const key = NormalizeUUID(qe.QueryID);
-            let list = queryEntitiesByQueryId.get(key);
-            if (!list) {
-                list = [];
-                queryEntitiesByQueryId.set(key, list);
-            }
-            list.push(qe);
-        }
-        const sqlsByQueryId = new Map<string, string[]>();
-        for (const s of this.QuerySQLs) {
-            if (!s.QueryID || !s.SQL) continue;
-            const key = NormalizeUUID(s.QueryID);
-            let list = sqlsByQueryId.get(key);
-            if (!list) {
-                list = [];
-                sqlsByQueryId.set(key, list);
-            }
-            list.push(s.SQL);
-        }
-        const depsByQueryId = new Map<string, string[]>();
-        for (const dep of this.QueryDependencies) {
-            if (!dep.QueryID || !dep.DependsOnQueryID) continue;
-            const key = NormalizeUUID(dep.QueryID);
-            let list = depsByQueryId.get(key);
-            if (!list) {
-                list = [];
-                depsByQueryId.set(key, list);
-            }
-            list.push(dep.DependsOnQueryID);
-        }
-
-        const visited = new Set<string>();
-        const pending = [queryId];
-        while (pending.length > 0) {
-            const currentId = pending.pop()!;
-            const normId = NormalizeUUID(currentId);
-            if (visited.has(normId)) {
-                continue;
-            }
-            visited.add(normId);
-
-            const qInfo = queriesById.Get(currentId);
-            if (!qInfo) {
-                return true;
-            }
-            for (const qe of queryEntitiesByQueryId.get(normId) ?? []) {
-                const matched = qe.EntityID
-                    ? entitiesById.Get(qe.EntityID)
-                    : entities.find((e) => e.Name === qe.Entity);
-                if (this.entityHasRowLevelSecurity(matched)) {
-                    return true;
-                }
-            }
-            const sqlTexts = [qInfo.SQL, ...(sqlsByQueryId.get(normId) ?? [])];
-            for (const sqlText of sqlTexts) {
-                if (!sqlText || sqlText.trim().length === 0) {
-                    continue;
-                }
-                const relations = FieldSecuritySQLGate.RelationEntities(sqlText, entities, this.PlatformKey);
-                if (relations === null) {
-                    if (entities.some((e) => this.entityHasRowLevelSecurity(e)) || entities.length === 0) {
-                        return true;
-                    }
-                } else if (relations.some((ent) => this.entityHasRowLevelSecurity(ent))) {
-                    return true;
-                }
-            }
-            for (const depId of depsByQueryId.get(normId) ?? []) {
-                pending.push(depId);
-            }
-        }
-        return false;
-    }
-
     /**
      * Canonical predicate deciding whether a `RunQuery` cache fingerprint requires caller/RLS
-     * scope partitioning. Subclasses (such as `GenericDatabaseProvider`) override to share the
-     * exact same rollout/SQL/entity check used for external and server-side query result caches.
+     * scope partitioning. Browser clients (single-user sessions without an explicit `contextUser`)
+     * keep unsuffixed fingerprints for local storage compatibility. On server-side providers, queries
+     * against the MJ database always partition by caller identity because even an unprotected entity
+     * base view (such as `vwAPIKeyScopes`) or stored view can join an RLS-protected table; shared
+     * slots are kept only for external data sources (`IsExternalQuery`) when the caller carries no
+     * session-narrowing claims. Subclasses (such as `GenericDatabaseProvider`) override to also
+     * reflect whether native database RLS session stamping is enabled.
      */
     protected QueryRequiresCallerRLSCacheScope(
-        _params: RunQueryParams,
-        auth: QueryCacheAuthorization,
+        params: RunQueryParams,
+        _auth: QueryCacheAuthorization,
         callerUser: UserInfo | undefined,
         hasExplicitContextUser: boolean
     ): boolean {
@@ -3828,13 +3752,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         if (this.isCallerNarrowedForRLSCache(callerUser)) {
             return true;
         }
-        if (!auth.resolvable) {
-            return true;
-        }
-        if (!this.LoadsQueryMetadata || !auth.queryId) {
-            return true;
-        }
-        return this.queryInfoFamilyNeedsRLSScope(auth.queryId);
+        return !this.IsExternalQuery(params);
     }
 
     public async RunQuery(params: RunQueryParams, contextUser?: UserInfo): Promise<RunQueryResult> {
@@ -3956,37 +3874,33 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                     // authorizes with the proper error message. Query metadata missing from the
                     // provider cache ⇒ ALSO fall through (never serve rows we cannot authorize);
                     // that costs one query run, not correctness.
-                    if (cached && serveFromSlot) {
-                        if (executionUser) {
-                            if (queryAuth.resolvable) {
-                                // Metadata can answer — enforce it. `authorized` comes from the
-                                // provider's STRONGEST available check (B45): the base enforces
-                                // roles-only QueryInfo.UserCanRun; GenericDatabaseProvider's
-                                // override enforces the full MJQueryEntityExtended.UserCanRun
-                                // (roles + entity CanRead + recursive composition) — the identical
-                                // check ValidateQueryForExecution applies on the miss path, so a
-                                // hit is never easier to read than a miss.
-                                if (queryAuth.authorized) {
-                                    return serveFromSlot();
-                                }
-                                LogStatusEx({ message: `RunQuery cache: user '${executionUser.Email}' lacks run permission on '${queryAuth.queryName ?? params.QueryName ?? params.QueryID}' — falling through to authorized execution.`, verboseOnly: true });
-                            } else if (cached.warmedForUserID && UUIDsEqual(cached.warmedForUserID, executionUser.ID)) {
-                                // Metadata CANNOT answer — runtime-created queries never appear in the
-                                // provider's Queries cache (it does not refresh in-process; verified:
-                                // a saved Query stays invisible, 21 -> 21). But a slot only exists
-                                // because its WARMER executed the fully-authorized miss path — so the
-                                // warmer's own permission is already proven. Serve the warmer;
-                                // anyone ELSE falls through and pays one authorized execution.
-                                //
-                                // The first version of this gate failed closed on unresolvable
-                                // metadata, which silently disabled TTL caching for every
-                                // runtime-created query — caught by Q2/Q5/Q10 going red.
+                    if (cached && serveFromSlot && executionUser) {
+                        if (queryAuth.resolvable) {
+                            // Metadata can answer — enforce it. `authorized` comes from the
+                            // provider's STRONGEST available check (B45): the base enforces
+                            // roles-only QueryInfo.UserCanRun; GenericDatabaseProvider's
+                            // override enforces the full MJQueryEntityExtended.UserCanRun
+                            // (roles + entity CanRead + recursive composition) — the identical
+                            // check ValidateQueryForExecution applies on the miss path, so a
+                            // hit is never easier to read than a miss.
+                            if (queryAuth.authorized) {
                                 return serveFromSlot();
-                            } else {
-                                LogStatusEx({ message: `RunQuery cache: '${params.QueryID ?? params.QueryName}' not in cached metadata and requester is not the slot's warmer — falling through to authorized execution.`, verboseOnly: true });
                             }
-                        } else {
+                            LogStatusEx({ message: `RunQuery cache: user '${executionUser.Email}' lacks run permission on '${queryAuth.queryName ?? params.QueryName ?? params.QueryID}' — falling through to authorized execution.`, verboseOnly: true });
+                        } else if (cached.warmedForUserID && UUIDsEqual(cached.warmedForUserID, executionUser.ID)) {
+                            // Metadata CANNOT answer — runtime-created queries never appear in the
+                            // provider's Queries cache (it does not refresh in-process; verified:
+                            // a saved Query stays invisible, 21 -> 21). But a slot only exists
+                            // because its WARMER executed the fully-authorized miss path — so the
+                            // warmer's own permission is already proven. Serve the warmer;
+                            // anyone ELSE falls through and pays one authorized execution.
+                            //
+                            // The first version of this gate failed closed on unresolvable
+                            // metadata, which silently disabled TTL caching for every
+                            // runtime-created query — caught by Q2/Q5/Q10 going red.
                             return serveFromSlot();
+                        } else {
+                            LogStatusEx({ message: `RunQuery cache: '${params.QueryID ?? params.QueryName}' not in cached metadata and requester is not the slot's warmer — falling through to authorized execution.`, verboseOnly: true });
                         }
                     }
                 } else {
@@ -4053,8 +3967,10 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             }
         }
 
+        const effectiveRunUser = serverSideExecution ? executionUser : contextUser;
+
         // Pre-processing: telemetry, cache check
-        const preResult = await this.PreRunQuery(params, contextUser);
+        const preResult = await this.PreRunQuery(params, effectiveRunUser);
 
         // Check for cached result - end telemetry with cache hit info
         if (preResult.cachedResult) {
@@ -4067,10 +3983,10 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         }
 
         // Execute the internal implementation
-        const result = await this.InternalRunQuery(params, contextUser);
+        const result = await this.InternalRunQuery(params, effectiveRunUser);
 
         // Post-processing: cache storage, telemetry end
-        await this.PostRunQuery(result, params, preResult, contextUser);
+        await this.PostRunQuery(result, params, preResult, effectiveRunUser);
 
         // Store in the RunQuery cache on success (fire-and-forget; TTL per CacheLocalTTL
         // or the LocalCacheManager default). maxUpdatedAt is unknown for a plain run —
@@ -4079,7 +3995,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             LocalCacheManager.Instance.SetRunQueryResult(
                 queryFingerprint, result.QueryName, result.Results,
                 '', result.TotalRowCount, result.QueryID, params.CacheLocalTTL,
-                executionUser?.ID ?? contextUser?.ID, queryDefinition
+                effectiveRunUser?.ID ?? contextUser?.ID, queryDefinition
             ).catch(e => LogError(`RunQuery cache write failed: ${e}`));
         }
 
@@ -4095,7 +4011,11 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
      * @returns Query results including data rows and execution metadata
      */
     public async ExecuteQueryFromSpec(spec: QueryExecutionSpec, contextUser?: UserInfo): Promise<RunQueryResult> {
-        return this.InternalExecuteQueryFromSpec(spec, contextUser);
+        const serverSideExecution = this.ProviderType !== ProviderType.Network || this.TrustLocalCacheCompletely;
+        const effectiveRunUser = serverSideExecution
+            ? (RLSSessionContext.Instance.ResolveExecutionUser(contextUser)?.User ?? undefined)
+            : contextUser;
+        return this.InternalExecuteQueryFromSpec(spec, effectiveRunUser);
     }
 
     /**
@@ -4112,8 +4032,13 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
      * @returns Array of query results
      */
     public async RunQueries(params: RunQueryParams[], contextUser?: UserInfo): Promise<RunQueryResult[]> {
+        const serverSideExecution = this.ProviderType !== ProviderType.Network || this.TrustLocalCacheCompletely;
+        const effectiveRunUser = serverSideExecution
+            ? (RLSSessionContext.Instance.ResolveExecutionUser(contextUser)?.User ?? undefined)
+            : contextUser;
+
         // Pre-processing for batch
-        const preResult = await this.PreRunQueries(params, contextUser);
+        const preResult = await this.PreRunQueries(params, effectiveRunUser);
 
         // Check for cached results - if all are cached, end telemetry and return early
         if (preResult.allCached && preResult.cachedResults) {
@@ -4128,7 +4053,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         }
 
         // Execute the internal implementation for non-cached items
-        const results = await this.InternalRunQueries(preResult.uncachedParams || params, contextUser);
+        const results = await this.InternalRunQueries(preResult.uncachedParams || params, effectiveRunUser);
 
         // Merge cached and fresh results if needed
         const finalResults = preResult.cachedResults
@@ -4136,7 +4061,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             : results;
 
         // Post-processing for batch
-        await this.PostRunQueries(finalResults, params, preResult, contextUser);
+        await this.PostRunQueries(finalResults, params, preResult, effectiveRunUser);
 
         return finalResults;
     }

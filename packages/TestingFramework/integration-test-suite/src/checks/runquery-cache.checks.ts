@@ -14,8 +14,9 @@
  * always run when the runquery-cache bundle is selected. Static RunView/RunQuery
  * imports replace the original in-function `await import(...)` (MJ rule: no dynamic import).
  */
-import { RunView, RunQuery, Metadata, UserInfo, LocalCacheManager } from '@memberjunction/core';
+import { RunView, RunQuery, Metadata, UserInfo, LocalCacheManager, RLSSessionContext } from '@memberjunction/core';
 import type { IRunQueryProvider, RunQueryResult, DatabaseProviderBase } from '@memberjunction/core';
+import { GenericDatabaseProvider } from '@memberjunction/generic-database-provider';
 import { QueryEngine } from '@memberjunction/core-entities';
 import type { MJQueryCategoryEntity, MJQueryEntity, MJQueryEntityEntity, MJQueryParameterEntity, MJQuerySQLEntity, MJUserSettingEntity } from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
@@ -875,10 +876,12 @@ export const RunQueryCacheChecks: NamedCheck[] = [
     },
     {
         Id: 'runquery-cache.Q22',
-        Name: 'Q22: BREAK ATTEMPT (#7528 §8) — distinct users with different RLS identities must never share a CacheLocal RunQuery slot',
+        Name: 'Q22: BREAK ATTEMPT (#7528) — cross-table view CacheLocal isolation, ambient user, no-user TTL close, and ambient permission check',
         Fn: async (ctx): Promise<void> => {
-            const { TtlQuery } = requireFixtures(ctx);
+            const { Category } = requireFixtures(ctx);
+            const md = new Metadata(); // global-provider-ok: integration test script — single-provider process by design
             const rq = new RunQuery();
+            const schema = ctx.Schema ?? '__mj';
             const user1 = ctx.User;
             const user2Id = '22222222-2222-4222-8222-222222222222';
             const user2 = new UserInfo(ctx.Provider, {
@@ -894,39 +897,97 @@ export const RunQueryCacheChecks: NamedCheck[] = [
                 })),
             });
 
-            const queryParams = { QueryID: TtlQuery.ID, CacheLocal: true, Parameters: { scope: 'q22-cross-user-rls' } };
-            const fp1 = LocalCacheManager.Instance.GenerateRunQueryFingerprint(
-                TtlQuery.ID,
-                TtlQuery.Name,
-                queryParams.Parameters,
-                undefined,
-                undefined,
-                user1.ID
-            );
-            const fp2 = LocalCacheManager.Instance.GenerateRunQueryFingerprint(
-                TtlQuery.ID,
-                TtlQuery.Name,
-                queryParams.Parameters,
-                undefined,
-                undefined,
-                user2.ID
-            );
-            Assert(fp1 !== fp2, 'Q22: RunQuery cache fingerprints for User 1 and User 2 must never collide');
+            const gdpProvider = ctx.Provider instanceof GenericDatabaseProvider ? ctx.Provider : null;
+            const prevStamping = gdpProvider ? gdpProvider.EnableRLSSessionStamping : undefined;
+            if (gdpProvider) {
+                gdpProvider.EnableRLSSessionStamping = true;
+            }
 
-            // Warm as User 1 and confirm repeat hit for User 1.
-            const warm1 = await rq.RunQuery({ ...queryParams }, user1);
-            Assert(warm1.Success, `Q22 warm1 failed: ${warm1.ErrorMessage}`);
-            await Sleep(100);
-            const hit1 = await rq.RunQuery({ ...queryParams }, user1);
-            Assert(hit1.Success && hit1.CacheHit === true, 'Q22 precondition: User 1 must hit its own warmed slot');
+            let scopesQuery: MJQueryEntity | undefined;
+            let permQuery: MJQueryEntity | undefined;
+            let bridge: MJQueryEntityEntity | undefined;
+            try {
+                // 1. Unprotected entity base view joining an RLS-protected table (vwAPIKeyScopes -> APIKey):
+                // Query-declared entities have no RLS filters themselves, so CacheLocal MUST still split per caller.
+                scopesQuery = await md.GetEntityObject<MJQueryEntity>('MJ: Queries', user1);
+                scopesQuery.Name = `CacheTest UnprotectedJoinRLS ${Date.now()}`;
+                scopesQuery.CategoryID = Category.ID;
+                scopesQuery.SQL = `SELECT COUNT(*) AS ScopeCount FROM ${schema}.vwAPIKeyScopes`;
+                scopesQuery.Status = 'Approved';
+                Assert(await scopesQuery.Save(FixtureQuerySaveOptions()), `Q22 scopesQuery save failed: ${scopesQuery.LatestResult?.CompleteMessage}`);
+                await QueryEngine.Instance.Config(true, user1);
+                await ctx.Provider.Refresh();
 
-            // User 2 executes the identical query/params — MUST miss (cannot inherit User 1's cached rows).
-            const first2 = await rq.RunQuery({ ...queryParams }, user2);
-            Assert(first2.Success, `Q22 first2 failed: ${first2.ErrorMessage}`);
-            Assert(first2.CacheHit !== true, 'SECURITY (#7528 §8): User 2 served User 1 cached RunQuery slot!');
-            await Sleep(100);
-            const hit2 = await rq.RunQuery({ ...queryParams }, user2);
-            Assert(hit2.Success && hit2.CacheHit === true, 'Q22: User 2 must hit its own distinct slot on repeat');
+                const scopesParams = { QueryID: scopesQuery.ID, CacheLocal: true, Parameters: { scope: 'q22-vw-api-key-scopes' } };
+                await Sleep(DEFINITION_SETTLE_MS);
+
+                // Warm as ambient User 1 (no explicit contextUser — uses RLSSessionContext.RunWithUser).
+                const warm1 = await RLSSessionContext.Instance.RunWithUser(user1, () => rq.RunQuery({ ...scopesParams }));
+                Assert(warm1.Success, `Q22 warm1 failed: ${warm1.ErrorMessage}`);
+                const hit1 = await RLSSessionContext.Instance.RunWithUser(user1, () => rq.RunQuery({ ...scopesParams }));
+                Assert(hit1.Success && hit1.CacheHit === true, 'Q22 precondition: ambient User 1 must hit its own warmed slot');
+
+                // Ambient User 2 (no explicit contextUser) MUST miss — never share a 'shared' slot across users on MJ DB.
+                const first2 = await RLSSessionContext.Instance.RunWithUser(user2, () => rq.RunQuery({ ...scopesParams }));
+                Assert(first2.Success, `Q22 first2 failed: ${first2.ErrorMessage}`);
+                Assert(first2.CacheHit !== true, 'SECURITY (#7528): ambient User 2 served User 1 cached CacheLocal slot over vwAPIKeyScopes!');
+                const hit2 = await RLSSessionContext.Instance.RunWithUser(user2, () => rq.RunQuery({ ...scopesParams }));
+                Assert(hit2.Success && hit2.CacheHit === true, 'Q22: ambient User 2 must hit its own distinct slot on repeat');
+
+                // Explicit blank-ID contextUser inside ambient User 2 must resolve to User 2's slot, not an 'unstamped' slot or User 1.
+                const blankIdUser = new UserInfo(ctx.Provider, { ID: '', Name: '', Email: '', Type: 'User', IsActive: true, UserRoles: [] });
+                const blankIdHit = await RLSSessionContext.Instance.RunWithUser(user2, () => rq.RunQuery({ ...scopesParams }, blankIdUser));
+                Assert(blankIdHit.Success && blankIdHit.CacheHit === true, 'Q22: blank-ID contextUser inside ambient User 2 must resolve to User 2 cache identity');
+
+                // Unstamped RunWithoutUser with no contextUser must NEVER fall back to CurrentUser (user1) or hit a TTL slot without permission check.
+                const unstampedRes = await RLSSessionContext.Instance.RunWithoutUser(() => rq.RunQuery({ ...scopesParams }));
+                Assert(unstampedRes.CacheHit !== true, 'SECURITY (#7528): unstamped RunQuery (RunWithoutUser) hit a warmed CacheLocal slot!');
+
+                // 2. Ambient-user permission parity (ResolveExecutionUser in ValidateQueryForExecution):
+                // A query over an entity that noGrant cannot read must be denied when executed under RunWithUser(noGrant) with contextUser omitted.
+                const noGrant = await loadNoGrantUser(ctx);
+                if (noGrant) {
+                    const settingsEntity = md.EntityByName('MJ: User Settings');
+                    Assert(!!settingsEntity, "Q22: entity 'MJ: User Settings' must exist");
+                    permQuery = await md.GetEntityObject<MJQueryEntity>('MJ: Queries', user1);
+                    permQuery.Name = `CacheTest AmbientPerm ${Date.now()}`;
+                    permQuery.CategoryID = Category.ID;
+                    permQuery.SQL = `SELECT COUNT(*) AS SettingCount FROM ${schema}.vwUserSettings WHERE Setting LIKE '${RUNQUERY_SETTING_PREFIX}%'`;
+                    permQuery.Status = 'Approved';
+                    Assert(await permQuery.Save(FixtureQuerySaveOptions()), `Q22 permQuery save failed: ${permQuery.LatestResult?.CompleteMessage}`);
+
+                    bridge = await md.GetEntityObject<MJQueryEntityEntity>('MJ: Query Entities', user1);
+                    bridge.QueryID = permQuery.ID;
+                    bridge.EntityID = settingsEntity!.ID;
+                    Assert(await bridge.Save(), `Q22 bridge save failed: ${bridge.LatestResult?.CompleteMessage}`);
+
+                    await QueryEngine.Instance.Config(true, user1);
+                    await ctx.Provider.Refresh();
+                    await Sleep(DEFINITION_SETTLE_MS);
+
+                    const adminWarm = await RLSSessionContext.Instance.RunWithUser(user1, () => rq.RunQuery({ QueryID: permQuery!.ID, CacheLocal: true }));
+                    Assert(adminWarm.Success, `Q22 adminWarm failed: ${adminWarm.ErrorMessage}`);
+
+                    let ambientDenied: RunQueryResult | undefined;
+                    let threw = false;
+                    try {
+                        ambientDenied = await RLSSessionContext.Instance.RunWithUser(noGrant, () => rq.RunQuery({ QueryID: permQuery!.ID, CacheLocal: true }));
+                    } catch {
+                        threw = true;
+                    }
+                    if (!threw) {
+                        Assert(ambientDenied!.CacheHit !== true, 'SECURITY (#7528): ambient noGrant user served cached slot');
+                        AssertEqual(ambientDenied!.Success, false, 'SECURITY (#7528): ambient noGrant user bypassed ValidateQueryForExecution via CurrentUser');
+                    }
+                }
+            } finally {
+                if (gdpProvider && prevStamping !== undefined) {
+                    gdpProvider.EnableRLSSessionStamping = prevStamping;
+                }
+                await deleteQuietly(bridge);
+                await deleteQuietly(permQuery);
+                await deleteQuietly(scopesQuery);
+            }
         }
     }
 ];

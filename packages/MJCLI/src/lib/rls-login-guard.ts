@@ -22,6 +22,8 @@ export interface RLSLegacyLoginCheckResult {
   readonly IsLoginExempt: boolean;
   readonly CurrentLoginName: string;
   readonly BypassRoleName: string;
+  readonly CouldNotVerify?: boolean;
+  readonly CatalogWarning?: string;
   readonly ErrorMessage?: string;
 }
 
@@ -41,11 +43,47 @@ export interface CLIRLSLoginCheckCredentials {
   readonly DbTrustServerCertificate?: boolean;
   readonly DbInstanceName?: string;
   readonly CoreSchema?: string;
+  readonly CommandKind?: 'migrate' | 'sync-push';
+}
+
+function formatSyncPushLoginRefusalError(
+  loginName: string,
+  activePolicyCount: number,
+  bypassRoleName: string
+): string {
+  return (
+    `Database login '${loginName}' is NOT exempt from Row-Level Security while ${activePolicyCount} MJ RLS polic(ies) are active. ` +
+    `\`mj sync push\` connects with MetadataSync credentials (\`DB_USERNAME\` / \`DB_PASSWORD\` or \`dbUsername\` / \`dbPassword\` in \`mj.config.cjs\`) ` +
+    `and must run using your dedicated CodeGen ('${bypassRoleName}') login — never add a runtime MJAPI login to '${bypassRoleName}' ` +
+    `(doing so makes MJAPI refuse startup). ` +
+    `Point \`mj sync push\` at your bypass login for this command (for example: \`DB_USERNAME="$CODEGEN_DB_USERNAME" DB_PASSWORD="$CODEGEN_DB_PASSWORD" mj sync push ...\`, ` +
+    `or point \`MJ_CONFIG_FILE\` at a bypass-login config), or drop RLS policies first with \`mj rls reconcile --mode off\`.`
+  );
+}
+
+function formatUnverifiableCatalogError(
+  loginName: string,
+  coreSchema: string,
+  catalogWarning: string,
+  bypassRoleName: string,
+  commandKind: 'migrate' | 'sync-push'
+): string {
+  const remediation =
+    commandKind === 'sync-push'
+      ? `Run \`mj sync push\` with your dedicated CodeGen ('${bypassRoleName}') login by setting \`DB_USERNAME\` and \`DB_PASSWORD\` ` +
+        `(for example: \`DB_USERNAME="$CODEGEN_DB_USERNAME" DB_PASSWORD="$CODEGEN_DB_PASSWORD" mj sync push ...\`), ` +
+        `or grant \`GRANT VIEW DEFINITION ON SCHEMA::[${coreSchema}] TO [${loginName}];\` so policy checks can inspect \`sys.security_policies\`.`
+      : `Run \`mj migrate\` using a '${bypassRoleName}' login that holds VIEW DEFINITION on [${coreSchema}] ` +
+        `(check \`CODEGEN_DB_USERNAME\` / \`CODEGEN_DB_PASSWORD\` or run \`GRANT VIEW DEFINITION ON SCHEMA::[${coreSchema}] TO [${loginName}];\`).`;
+  return (
+    `Could not verify active Row-Level Security policies as login '${loginName}' (${catalogWarning}). ` +
+    `Refusing \`mj ${commandKind === 'sync-push' ? 'sync push' : 'migrate'}\` fail-closed. ${remediation}`
+  );
 }
 
 /**
  * Dedicated error thrown when a CLI command refuses execution because active database RLS
- * policies exist and the command's configured login lacks bypass exemption.
+ * policies exist (or cannot be verified) and the command's configured login lacks bypass exemption.
  */
 export class RLSLoginExemptionError extends Error {
   constructor(message: string) {
@@ -63,6 +101,8 @@ export async function CheckCredentialsRLSExemption(
 ): Promise<RLSLegacyLoginCheckResult> {
   const isPG = String(creds.DbPlatform ?? 'sqlserver').toLowerCase() === 'postgresql';
   const platform: 'sqlserver' | 'postgresql' = isPG ? 'postgresql' : 'sqlserver';
+  const commandKind = creds.CommandKind ?? 'migrate';
+  const coreSchema = creds.CoreSchema || '__mj';
   const params: DbConnectionParams = {
     Dialect: isPG ? 'postgres' : 'mssql',
     Host: creds.DbHost,
@@ -85,18 +125,41 @@ export async function CheckCredentialsRLSExemption(
       : await SQLServerDataProvider.IntrospectLiveRLSEnforcementStateWithRunner(
           queryRunner,
           bypassRoleName,
-          creds.CoreSchema || '__mj'
+          coreSchema
         );
 
     const hasActivePolicies = state.ActivePolicyCount > 0;
+    if (state.CatalogWarning) {
+      return {
+        HasActivePolicies: hasActivePolicies,
+        ActivePolicyCount: state.ActivePolicyCount,
+        IsLoginExempt: state.LoginExempt,
+        CurrentLoginName: state.LoginName,
+        BypassRoleName: bypassRoleName,
+        CouldNotVerify: true,
+        CatalogWarning: state.CatalogWarning,
+        ErrorMessage: formatUnverifiableCatalogError(
+          state.LoginName,
+          coreSchema,
+          state.CatalogWarning,
+          bypassRoleName,
+          commandKind
+        ),
+      };
+    }
+
     if (hasActivePolicies && !state.LoginExempt) {
+      const errorMessage =
+        commandKind === 'sync-push'
+          ? formatSyncPushLoginRefusalError(state.LoginName, state.ActivePolicyCount, bypassRoleName)
+          : FormatRLSLoginExemptionError(state, platform, bypassRoleName, 'active-policies');
       return {
         HasActivePolicies: true,
         ActivePolicyCount: state.ActivePolicyCount,
         IsLoginExempt: false,
         CurrentLoginName: state.LoginName,
         BypassRoleName: bypassRoleName,
-        ErrorMessage: FormatRLSLoginExemptionError(state, platform, bypassRoleName, 'active-policies'),
+        ErrorMessage: errorMessage,
       };
     }
 
@@ -133,6 +196,7 @@ export async function CheckCLILoginRLSExemption(
       DbEncrypt: config.dbEncrypt,
       DbTrustServerCertificate: config.dbTrustServerCertificate,
       CoreSchema: config.coreSchema,
+      CommandKind: 'migrate',
     },
     bypassRoleName
   );
@@ -161,6 +225,7 @@ export async function CheckSyncPushLoginRLSExemption(
         User: syncConfig.dbUsername,
         Password: syncConfig.dbPassword,
         CoreSchema: syncConfig.mjCoreSchema,
+        CommandKind: 'sync-push',
       },
       bypassRoleName
     );
@@ -179,6 +244,7 @@ export async function CheckSyncPushLoginRLSExemption(
       DbTrustServerCertificate: mssqlConfig.options?.trustServerCertificate,
       DbInstanceName: mssqlConfig.options?.instanceName,
       CoreSchema: syncConfig.mjCoreSchema,
+      CommandKind: 'sync-push',
     },
     bypassRoleName
   );

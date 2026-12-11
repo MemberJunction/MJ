@@ -20,7 +20,12 @@ vi.mock('@memberjunction/generic-database-provider', () => ({
   }),
 }));
 vi.mock('../../util.js', () => ({ GetReadOnlyDataSource: vi.fn(), GetReadOnlyProvider: vi.fn() }));
-vi.mock('../../auth/index.js', () => ({ GetSystemUser: vi.fn(),
+const mockSystemUser = {
+  ID: 'ecafccac-69b1-48ed-9c12-b570f4f5c762',
+  Name: 'System',
+  Email: 'system@memberjunction.org',
+};
+vi.mock('../../auth/index.js', () => ({ GetSystemUser: vi.fn(async () => mockSystemUser),
     get getSystemUser() { return this.GetSystemUser; } }));
 vi.mock('@memberjunction/sqlserver-dataprovider', () => ({
   SQLServerDataProvider: {
@@ -219,6 +224,7 @@ describe('GetDataResolver access-token lifecycle', () => {
     const output = await resolver.GetData(input, { dataSources: [fakeDataSource] } as Partial<AppContext> as AppContext);
     expect(output.Success).toBe(true);
     expect(output.Results).toHaveLength(1);
+    expect(mockExec).toHaveBeenCalledWith(fakeDataSource, 'SELECT ID, Payload FROM SomeTable', undefined, mockSystemUser);
 
     const uses = GetTokenUsesForTest(token);
     expect(uses).toBeDefined();

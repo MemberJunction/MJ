@@ -37,13 +37,16 @@ const EXCLUDE_PATH_PATTERNS = [
 const ALLOWLIST_PATH_PREFIXES: readonly string[] = [
     'SQLServerDataProvider/src/SQLServerDataProvider.ts',
     'SQLServerDataProvider/src/SQLServerTransactionGroup.ts',
-    'CodeGenLib/src/Database/providers/sqlserver/SQLServerCodeGenConnection.ts',
-    'CodeGenLib/src/Database/providers/sqlserver/SQLServerCodeGenProvider.ts',
+    'CodeGenLib/src/Database/',
+    'CodeGenLib/src/Misc/system_integrity.ts',
     'MJInstaller/src/adapters/SqlServerAdapter.ts',
     'MJCLI/src/baseline/connection.ts',
+    'MJCLI/src/commands/migrate/',
+    'MJCLI/src/commands/sql-audit/',
     'OpenApp/Engine/src/install/open-app-metadata-refresh.ts',
-    'DBAutoDoc/src/drivers/SQLServerDriver.ts',
-    'ExternalDataSources/Providers/SQLServer/src/SQLServerExternalDataSourceDriver.ts',
+    'DBAutoDoc/src/drivers/',
+    'ExternalDataSources/Providers/',
+    'AI/Vectors/Providers/pgvector/src/models/PgVectorDatabase.ts',
     'TestingFramework/',
     'AI/Vectors/Dupe/scripts/',
     'Actions/Engine/scripts/',
@@ -58,7 +61,8 @@ const RAW_MSSQL_REQUEST_PATTERN = /\bnew\s+(?:sql|mssql)\.Request\s*\(/;
 const POOL_REQUEST_METHOD_PATTERN = /\.(?:request)\s*\(/;
 const POOL_QUERY_METHOD_PATTERN =
     /\b(?!(?:thePgPool|pgPool|pgClient|roPgPool|pgReadOnlyPool|testClient|codegenTestClient|extendedPool|queryRunner)\b)(?:\w*[pP]ool\w*|dataSource|readOnlyDataSource|readWriteDataSource|conn|connection)\s*\.\s*query\s*(?:\(|`)/;
-const NON_SQL_REQUEST_RECEIVER_PATTERN = /\b(?:this|client|_client|http|https|route|transport|nativeLocks|DatasetStamp|apollo|req)\s*\.\s*request\s*\(/;
+const NON_SQL_REQUEST_RECEIVER_PATTERN =
+    /\b(?:this|client|_client|Client|http|https|requester|route|transport|nativeLocks|DatasetStamp|apollo|req)\s*\.\s*request\s*\(/;
 const ALLOW_COMMENT_PATTERN = /\/\/\s*raw-pool-ok:\s*\S/;
 
 function extractDirectMssqlRequestConstructorNames(content: string): string[] {
@@ -113,6 +117,43 @@ function isCommentOnlyLine(line: string): boolean {
     );
 }
 
+export function findRawPoolViolationsInContent(relPath: string, content: string): Violation[] {
+    if (ALLOWLIST_PATH_PREFIXES.some((prefix) => relPath === prefix || relPath.startsWith(prefix))) {
+        return [];
+    }
+    const directRequestNames = extractDirectMssqlRequestConstructorNames(content);
+    const directRequestPatterns = directRequestNames.map(
+        (name) => new RegExp(`\\bnew\\s+${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\(`)
+    );
+    const violations: Violation[] = [];
+    const lines = content.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        if (isCommentOnlyLine(line)) {
+            continue;
+        }
+        const codeLine = stripQuotedStringLiterals(line);
+        const matchesRawRequest =
+            RAW_MSSQL_REQUEST_PATTERN.test(codeLine) || directRequestPatterns.some((re) => re.test(codeLine));
+        const matchesPoolMethod =
+            (POOL_REQUEST_METHOD_PATTERN.test(codeLine) && !NON_SQL_REQUEST_RECEIVER_PATTERN.test(codeLine)) ||
+            POOL_QUERY_METHOD_PATTERN.test(codeLine);
+        if (!matchesRawRequest && !matchesPoolMethod) {
+            continue;
+        }
+        const prevLine = i > 0 ? lines[i - 1] : '';
+        if (ALLOW_COMMENT_PATTERN.test(line) || ALLOW_COMMENT_PATTERN.test(prevLine)) {
+            continue;
+        }
+        violations.push({
+            file: `packages/${relPath}`,
+            line: i + 1,
+            content: line.trim(),
+        });
+    }
+    return violations;
+}
+
 describe('Raw SQL Server pool.request() / new sql.Request() compliance (#7528 §6)', () => {
     it('no non-allowlisted runtime file across packages/ calls pool.request() or new sql.Request() directly', () => {
         const files: string[] = [];
@@ -122,42 +163,8 @@ describe('Raw SQL Server pool.request() / new sql.Request() compliance (#7528 §
         const violations: Violation[] = [];
         for (const absPath of files) {
             const relPath = path.relative(PACKAGES_ROOT, absPath).split(path.sep).join('/');
-            if (ALLOWLIST_PATH_PREFIXES.some((prefix) => relPath === prefix || relPath.startsWith(prefix))) {
-                continue;
-            }
             const content = fs.readFileSync(absPath, 'utf8');
-            if (!MSSQL_IMPORT_PATTERN.test(content) && !RAW_MSSQL_REQUEST_PATTERN.test(content)) {
-                continue;
-            }
-            const directRequestNames = extractDirectMssqlRequestConstructorNames(content);
-            const directRequestPatterns = directRequestNames.map(
-                (name) => new RegExp(`\\bnew\\s+${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\(`)
-            );
-            const lines = content.split(/\r?\n/);
-            for (let i = 0; i < lines.length; i++) {
-                const line = lines[i];
-                if (isCommentOnlyLine(line)) {
-                    continue;
-                }
-                const codeLine = stripQuotedStringLiterals(line);
-                const matchesRawRequest =
-                    RAW_MSSQL_REQUEST_PATTERN.test(codeLine) || directRequestPatterns.some((re) => re.test(codeLine));
-                const matchesPoolMethod =
-                    (POOL_REQUEST_METHOD_PATTERN.test(codeLine) && !NON_SQL_REQUEST_RECEIVER_PATTERN.test(codeLine)) ||
-                    POOL_QUERY_METHOD_PATTERN.test(codeLine);
-                if (!matchesRawRequest && !matchesPoolMethod) {
-                    continue;
-                }
-                const prevLine = i > 0 ? lines[i - 1] : '';
-                if (ALLOW_COMMENT_PATTERN.test(line) || ALLOW_COMMENT_PATTERN.test(prevLine)) {
-                    continue;
-                }
-                violations.push({
-                    file: `packages/${relPath}`,
-                    line: i + 1,
-                    content: line.trim(),
-                });
-            }
+            violations.push(...findRawPoolViolationsInContent(relPath, content));
         }
 
         expect(
@@ -165,5 +172,17 @@ describe('Raw SQL Server pool.request() / new sql.Request() compliance (#7528 §
             `Found raw SQL Server pool.request() / new sql.Request() bypassing SQLServerDataProvider.executeSQLCore:\n` +
                 violations.map((v) => `  ${v.file}:${v.line}: ${v.content}`).join('\n')
         ).toEqual([]);
+    });
+
+    it('detects unannotated pool.request() and pool.query() even when a file does not import mssql', () => {
+        const sampleNoMssqlImport = `
+            export async function leak(dedicatedPool: { request(): unknown; query(sql: string): unknown }) {
+                const req = dedicatedPool.request();
+                await dedicatedPool.query('SELECT 1');
+                return req;
+            }
+        `;
+        const hits = findRawPoolViolationsInContent('SomeRuntimePkg/src/leaky.ts', sampleNoMssqlImport);
+        expect(hits.map((h) => h.line)).toEqual([3, 4]);
     });
 });

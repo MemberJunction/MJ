@@ -232,9 +232,9 @@ Check if there are any pending metadata changes (new/updated records in `metadat
            GRANT VIEW DEFINITION ON SCHEMA::[__mj] TO [MJ_Connect];"'
    ```
    > **BREAKING UPGRADE NOTICE & RLS login hygiene:**
-   > - **Existing installs using `MJ_Connect` in `db_owner` will now refuse MJAPI startup under strict RLS checks:** SQL Server `db_owner` / `sysadmin` can alter or disable native Row-Level Security policies (`sp_rls_*`) and PostgreSQL `SUPERUSER` implicitly bypasses them, so connecting MJAPI with any of those roles triggers `MJAPI startup refused` (`HasElevatedDDLPrivilege`). Remove `MJ_Connect` from `db_owner` and `mj_rls_bypass` and grant only `db_datareader`, `db_datawriter`, `cdp_UI`, `EXECUTE`, and `VIEW DEFINITION ON SCHEMA::[__mj]` (only set `strictStartupCheck: false` in explicit local dev). On strict least-privilege deployments that replace `db_datareader`/`db_datawriter` with `cdp_UI` only, re-apply `VIEW DEFINITION ON SCHEMA::[__mj]` plus explicit `SELECT`/`EXECUTE` grants for `[__mj].[UserEffectivePrincipal]`, `[__mj].[spRefreshUserEffectivePrincipals]`, `[__mj].[fn_mj_rls_user_effective_principals]`, and system-only entities (`NotetakerRecordingShard`, `UserConnectedAccountToken`, `CommunicationSubscription`, `RecordAccessGrant` views & CRUD procedures) after `mj migrate`.
+   > - **Existing installs using `MJ_Connect` in `db_owner` will now refuse MJAPI startup under strict RLS checks (`strictStartupCheck`, enabled by default when RLS session stamping is active):** SQL Server `db_owner` / `sysadmin` can alter or disable native Row-Level Security policies (`sp_rls_*`) and PostgreSQL `SUPERUSER` or table ownership implicitly bypasses or can disable them, so connecting MJAPI with any of those roles triggers `MJAPI startup refused` (`HasElevatedDDLPrivilege`) when `strictStartupCheck` is true (downgraded to a critical warning only if `strictStartupCheck: false`). Remove `MJ_Connect` from `db_owner` and `mj_rls_bypass` and grant only `db_datareader`, `db_datawriter`, `cdp_UI`, and `EXECUTE`, plus the **required upgrade grant** `GRANT VIEW DEFINITION ON SCHEMA::[__mj] TO [MJ_Connect];` (and `GRANT VIEW DEFINITION ON SCHEMA::[<custom_schema>] TO [MJ_Connect];` for any non-`__mj` schema hosting RLS-enforced entities). Under `strictStartupCheck: true` (the default when RLS stamping is active), MJAPI refuses to boot if any target schema lacks `VIEW DEFINITION` (`CatalogWarning`); if `strictStartupCheck` is `false` or catalog visibility is missing under `mode: 'off'`, MJAPI logs a warning instead. On strict least-privilege deployments that replace `db_datareader`/`db_datawriter` with `cdp_UI` only, re-apply `VIEW DEFINITION` plus explicit `SELECT`/`EXECUTE` grants for `[__mj].[UserEffectivePrincipal]`, `[__mj].[spRefreshUserEffectivePrincipals]`, `[__mj].[fn_mj_rls_user_effective_principals]`, and system-only entities (`NotetakerRecordingShard`, `UserConnectedAccountToken`, `CommunicationSubscription`, `RecordAccessGrant` views & CRUD procedures) after `mj migrate`.
    > - **`sa` / `dbo` limitation:** SQL Server does not permit adding the built-in `dbo` database user (`sa`) to user-defined roles (`ALTER ROLE [mj_rls_bypass] ADD MEMBER [dbo]` fails). Use dedicated logins (`MJ_CodeGen` for migrations/codegen/sync, `MJ_Connect` for runtime MJAPI).
-   > - **Opting out of native RLS cleanly:** To disable native DB RLS on a database that already has `sp_rls_*` / `pol_rls_*` policies, set `rlsEnforcement: { mode: 'off' }` in `mj.config.cjs` AND run `mj rls reconcile --mode off` with a bypass login before starting MJAPI (startup refuses to boot while policies are active and stamping is `'off'`).
+   > - **Opting out of native RLS cleanly:** To disable native DB RLS on a database that already has `sp_rls_*` / `pol_rls_*` policies, set `rlsEnforcement: { mode: 'off' }` in `mj.config.cjs` AND run `mj rls reconcile --mode off` with a bypass login before starting MJAPI (startup refuses regardless of `strictStartupCheck` whenever active policies are visible while session stamping is disabled — make sure `MJ_Connect` holds `VIEW DEFINITION` so those policies are visible).
 3. **Update local `.env`** to point to this fresh database (back up your `.env` first — `cp .env .env.release-backup` — and restore it when done)
 4. **Run migrations** to bring it to the latest version:
    ```bash
@@ -245,9 +245,9 @@ Check if there are any pending metadata changes (new/updated records in `metadat
    - **Set `MJ_MIGRATION_REQUEST_TIMEOUT` (30 min shown) in the same shell.** The default request timeout is 300s and at least one baseline batch exceeds it on a busy machine — the failure mode is `Timeout: Request failed to complete in 300000ms`, or the uglier `Failed to cancel request in 5000ms` → `Requests can only be made in the LoggedIn state` cascade, which leaves the DB half-applied (drop + recreate before retrying).
    - **Don't run probe/status queries against the DB while migrate is executing.** They queue behind DDL locks, get chosen as deadlock victims, and add contention. Wait for the CLI to report.
    - **Check for CPU-hungry Docker containers competing with your SQL Server.** An unrelated hot container on the same Docker VM starved the server badly enough to masquerade as migration timeouts (a clean run takes ~1 min; the starved runs died for over an hour). `docker stats --no-stream` before you start.
-5. **Push metadata** to the fresh database:
+5. **Push metadata** to the fresh database using your bypass login (`MJ_CodeGen`). Because `mj sync push` reads `DB_USERNAME` / `DB_PASSWORD` (MetadataSync config, not `CODEGEN_DB_USERNAME`), in a two-login `.env` where `DB_USERNAME=MJ_Connect`, pass your CodeGen credentials inline (NEVER add `MJ_Connect` to `mj_rls_bypass`):
    ```bash
-   mj sync push --dir ./metadata
+   DB_USERNAME="$CODEGEN_DB_USERNAME" DB_PASSWORD="$CODEGEN_DB_PASSWORD" mj sync push --dir ./metadata
    ```
    > This push includes the inert **"Integration Test" TestType** (it lives in the normal
    > `metadata/test-types/` tree) — that's fine, it's just a type definition. But **do NOT push
@@ -393,6 +393,8 @@ There are **two runnable suites**, and one `mj test suite` invocation runs exact
 ```bash
 # AFTER Step 3's `mj migrate` + `mj sync push --dir ./metadata` — order matters, the IT
 # records @lookup the "Integration Test" TestType and AI models from the base metadata.
+# If .env sets DB_USERNAME to the runtime login (MJ_Connect), prefix with
+# DB_USERNAME="$CODEGEN_DB_USERNAME" DB_PASSWORD="$CODEGEN_DB_PASSWORD".
 pnpm mj sync push --dir ./metadata-optional/integration-test --ci
 ```
 
@@ -1098,8 +1100,8 @@ mj version
 # Run database migrations
 mj migrate
 
-# Push metadata to database
-mj sync push --dir ./metadata
+# Push metadata to database (point DB_USERNAME/DB_PASSWORD at your CodeGen bypass login in two-login installs)
+DB_USERNAME="$CODEGEN_DB_USERNAME" DB_PASSWORD="$CODEGEN_DB_PASSWORD" mj sync push --dir ./metadata
 
 # Seed the integration metadata — REQUIRED before Step 4 (IT01-IT66 Tests, the two tier suites,
 # the RLS principals, and the IT agent/prompt/skill/search fixtures; the TestType itself lives in

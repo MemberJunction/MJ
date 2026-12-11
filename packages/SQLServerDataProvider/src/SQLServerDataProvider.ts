@@ -139,7 +139,7 @@ import { DuplicateRecordDetector } from '@memberjunction/ai-vector-dupe';
 import type { IColocatedVectorHost } from '@memberjunction/ai-vectordb';
 import type { DatabasePlatform } from '@memberjunction/sql-dialect';
 
-import { EscapeSQLString, IsByteArray, IsValidUUID, TryBase64ToBytes, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, GetGlobalObjectStore, IsByteArray, IsValidUUID, TryBase64ToBytes, UUIDsEqual } from '@memberjunction/global';
 import { SQLServerDialect, SQLDialect } from '@memberjunction/sql-dialect';
 import { RewriteEffectivePrincipalsViewToMSTVF, SQLSERVER_MSTVF_NAME, SQLSERVER_SESSION_USER_ID_EXPR } from './rlsEnforcementDriver.js';
 import { ExecuteWithDeadlockRetry } from './deadlockRetry';
@@ -1206,6 +1206,30 @@ export class SQLServerDataProvider
       : undefined;
     const canViewDef = Number(loginRows?.[0]?.can_view_def ?? 1) === 1;
     const activePolicyCount = Number(loginRows?.[0]?.active_policy_count ?? 0);
+    const unreadableSchemas: string[] = [];
+    if (!canViewDef) {
+      unreadableSchemas.push(coreSchemaName);
+    }
+    const extraTargetSchemas = [
+      ...new Set(
+        (options?.TargetSchemas ?? [])
+          .map((s) => s.trim())
+          .filter((s) => s.length > 0 && s.toLowerCase() !== coreSchemaName.toLowerCase())
+      ),
+    ];
+    if (extraTargetSchemas.length > 0) {
+      const valuesClause = extraTargetSchemas.map((s) => `(N'${s.replace(/'/g, "''")}')`).join(', ');
+      const extraVisRows = await queryRunner<{ schema_name?: string; can_view_def?: number }>(
+        `SELECT v.schema_name,
+                ISNULL(HAS_PERMS_BY_NAME(v.schema_name, N'SCHEMA', N'VIEW DEFINITION'), 0) AS can_view_def
+         FROM (VALUES ${valuesClause}) AS v(schema_name)`
+      );
+      for (const row of extraVisRows ?? []) {
+        if (row.schema_name && Number(row.can_view_def ?? 1) !== 1) {
+          unreadableSchemas.push(row.schema_name);
+        }
+      }
+    }
 
     const polRows = await queryRunner<{
       schema_name: string;
@@ -1407,8 +1431,8 @@ export class SQLServerDataProvider
     }
 
     const catalogWarning =
-      !canViewDef && policyHashes.size === 0
-        ? `SQL Server login '${loginName}' lacks VIEW DEFINITION on schema [${coreSchemaName}]; grant \`GRANT VIEW DEFINITION ON SCHEMA::[${coreSchemaName}] TO [${loginName}]\` so RLS parity and rule-hash drift checks can inspect sys.security_policies.`
+      unreadableSchemas.length > 0
+        ? `SQL Server login '${loginName}' lacks VIEW DEFINITION on schema(s) ${unreadableSchemas.map((s) => `[${s}]`).join(', ')}; grant ${unreadableSchemas.map((s) => `\`GRANT VIEW DEFINITION ON SCHEMA::[${s}] TO [${loginName}]\``).join(' and ')} so RLS parity and rule-hash drift checks can inspect sys.security_policies.`
         : undefined;
 
     const grantBypassHint =
@@ -1428,6 +1452,7 @@ export class SQLServerDataProvider
       HasElevatedDDLPrivilege: hasElevatedDDLPrivilege,
       ...(elevatedDDLPrivilegeReason ? { ElevatedDDLPrivilegeReason: elevatedDDLPrivilegeReason } : {}),
       ...(catalogWarning ? { CatalogWarning: catalogWarning } : {}),
+      ...(unreadableSchemas.length > 0 ? { UnreadableSchemas: unreadableSchemas.map((s) => s.toLowerCase()) } : {}),
     };
   }
 
@@ -1454,6 +1479,19 @@ export class SQLServerDataProvider
   public async Config(configData: SQLServerProviderConfigData, providerToUse?: IMetadataProvider): Promise<boolean> {
     try {
       this._pool = configData.ConnectionPool; // Now expects a ConnectionPool instead of DataSource
+
+      // Register the RLS-aware pool.query() executor during provider setup so hosts that do not
+      // boot via MJServer.serve() still get working ExtendConnectionPoolWithQuery() pools
+      // without requiring a module-load side effect or circular util import.
+      const globalStore = GetGlobalObjectStore();
+      if (globalStore && !globalStore['___MJ_SQLSERVER_EXECUTE_WITH_POOL___']) {
+        globalStore['___MJ_SQLSERVER_EXECUTE_WITH_POOL___'] = (
+          pool: sql.ConnectionPool,
+          query: string,
+          parameters?: unknown[]
+        ): Promise<Array<Record<string, unknown>>> =>
+          SQLServerDataProvider.ExecuteSQLWithPool(pool, query, parameters) as Promise<Array<Record<string, unknown>>>;
+      }
 
       const configured = await super.Config(configData, providerToUse); // now parent class can do it's config
       if (configured) {

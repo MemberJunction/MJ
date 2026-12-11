@@ -151,13 +151,19 @@ export async function sendPostRequest(url: string, payload: any, useCompression:
 }
 
 
+  export type PoolQueryParameters = unknown[];
+  export type PoolQueryResultRows = Record<string, unknown>[];
+  export type QueryEnabledConnectionPool = sql.ConnectionPool & {
+    query: (sql: string, params?: PoolQueryParameters) => Promise<PoolQueryResultRows>; // case-violation-ok-legacy-back-compat: preserves TypeORM-compatible query method contract expected by external callers
+  };
+
   /**
    * Returns the read-only data source if it exists, otherwise returns the read-write data source if options is not provided or if options.allowFallbackToReadWrite is true.
    * @param dataSources 
    * @param options 
    * @returns 
    */
-  export function GetReadOnlyDataSource(dataSources: DataSourceInfo[], options?: {allowFallbackToReadWrite: boolean}): sql.ConnectionPool & { query: (sql: string, params?: any) => Promise<any[]> } {
+  export function GetReadOnlyDataSource(dataSources: DataSourceInfo[], options?: {allowFallbackToReadWrite: boolean}): QueryEnabledConnectionPool {
     const readOnlyDataSource = dataSources.find((ds) => ds.type === 'Read-Only');
     if (readOnlyDataSource) {
       return ExtendConnectionPoolWithQuery(readOnlyDataSource.dataSource);
@@ -238,7 +244,7 @@ export async function sendPostRequest(url: string, payload: any, useCompression:
    * @param dataSources 
    * @returns 
    */
-  export function GetReadWriteDataSource(dataSources: DataSourceInfo[]): sql.ConnectionPool & { query: (sql: string, params?: any) => Promise<any[]> } {
+  export function GetReadWriteDataSource(dataSources: DataSourceInfo[]): QueryEnabledConnectionPool {
     const readWriteDataSource = dataSources.find((ds) => ds.type === 'Read-Write');
     if (readWriteDataSource) {
       return ExtendConnectionPoolWithQuery(readWriteDataSource.dataSource);
@@ -246,13 +252,13 @@ export async function sendPostRequest(url: string, payload: any, useCompression:
     throw new Error('No suitable read-write data source found');
   }
 
-  export type PoolQueryExecutor = (pool: sql.ConnectionPool, query: string, parameters?: unknown[]) => Promise<unknown[]>;
+  export type PoolQueryExecutor = (pool: sql.ConnectionPool, query: string, parameters?: PoolQueryParameters) => Promise<PoolQueryResultRows>;
   const POOL_QUERY_EXECUTOR_STORE_KEY = '___MJ_SQLSERVER_EXECUTE_WITH_POOL___';
 
   /**
    * Registers the SQL pool query executor used by {@link ExtendConnectionPoolWithQuery} so
    * `pool.query()` routes through `SQLServerDataProvider.ExecuteSQLWithPool` (with native RLS
-   * session stamping) without requiring `util.ts` to eagerly import `@memberjunction/sqlserver-dataprovider`.
+   * session stamping). Invoked by `MJServer.serve()` and during `SQLServerDataProvider.Config()`.
    */
   export function RegisterPoolQueryExecutor(executor: PoolQueryExecutor): void {
     GetGlobalObjectStore()[POOL_QUERY_EXECUTOR_STORE_KEY] = executor;
@@ -262,13 +268,13 @@ export async function sendPostRequest(url: string, payload: any, useCompression:
    * Extends a ConnectionPool with a query method that returns results in the format expected by generated code
    * This provides backwards compatibility with code that expects TypeORM-style query results
    */
-  export function ExtendConnectionPoolWithQuery(pool: sql.ConnectionPool): sql.ConnectionPool & { query: (sql: string, params?: any) => Promise<any[]> } {
-    const extendedPool = pool as sql.ConnectionPool & { query: (sql: string, params?: any) => Promise<any[]> };
-    extendedPool.query = async (sqlQuery: string, parameters?: any): Promise<any[]> => {
+  export function ExtendConnectionPoolWithQuery(pool: sql.ConnectionPool): QueryEnabledConnectionPool {
+    const extendedPool = pool as QueryEnabledConnectionPool;
+    extendedPool.query = async (sqlQuery: string, parameters?: PoolQueryParameters): Promise<PoolQueryResultRows> => {
       const executor = GetGlobalObjectStore()[POOL_QUERY_EXECUTOR_STORE_KEY] as PoolQueryExecutor | undefined;
       if (!executor) {
         throw new Error(
-          'ExtendConnectionPoolWithQuery requires RegisterPoolQueryExecutor to be initialized before calling pool.query().'
+          'ExtendConnectionPoolWithQuery requires SQLServerDataProvider.Config(), serve(), or RegisterPoolQueryExecutor() to initialize before calling pool.query().'
         );
       }
       return executor(pool, sqlQuery, Array.isArray(parameters) ? parameters : undefined);
@@ -277,6 +283,6 @@ export async function sendPostRequest(url: string, payload: any, useCompression:
   }
 
 /** @deprecated Use {@link ExtendConnectionPoolWithQuery}. */
-export function extendConnectionPoolWithQuery(pool: sql.ConnectionPool): sql.ConnectionPool & { query: (sql: string, params?: any) => Promise<any[]> } {
+export function extendConnectionPoolWithQuery(pool: sql.ConnectionPool): QueryEnabledConnectionPool {
   return ExtendConnectionPoolWithQuery(pool);
 }

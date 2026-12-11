@@ -2,6 +2,7 @@ import { Command, Flags } from '@oclif/core';
 import ora from 'ora-classic';
 import sql from 'mssql';
 import { ArtifactMetadataEngine } from '@memberjunction/core-entities';
+import { IsAzureSqlHostName } from '@memberjunction/metadata-sync';
 import { ResolveStartupMode, RunView, LogStatus, SetProductionStatus } from '@memberjunction/core';
 import { IndexByUUID, UUIDsEqual } from '@memberjunction/global';
 import { setupSQLServerClient, SQLServerProviderConfigData } from '@memberjunction/sqlserver-dataprovider';
@@ -53,7 +54,7 @@ export default class ArtifactsReclassify extends Command {
             password: config.codeGenPassword,
             database: config.dbDatabase,
             options: {
-                encrypt: config.dbHost.includes('.database.windows.net'),
+                encrypt: IsAzureSqlHostName(config.dbHost),
                 trustServerCertificate: config.dbTrustServerCertificate ?? true,
             },
         });

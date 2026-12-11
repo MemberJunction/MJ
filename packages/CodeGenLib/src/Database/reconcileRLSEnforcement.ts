@@ -418,6 +418,8 @@ export async function ReconcileRLSEnforcement(
     const policiesApplied: string[] = [];
     const policiesSkippedUnchanged: string[] = [];
     const policiesDropped: string[] = [];
+    const coreSchema = MjCoreSchema() || '__mj';
+    const reconciledNonCoreSchemas = new Set<string>();
 
     const liveState: LiveRLSEnforcementDBState | null = conn
         ? await LoadLiveRLSEnforcementState(conn, activePlatform, effectiveConfig.bypassRoleName)
@@ -661,6 +663,9 @@ export async function ReconcileRLSEnforcement(
                 }
 
                 plansGenerated.push(plan);
+                if (combinedDDL.length > 0 && entity.SchemaName.trim().toLowerCase() !== coreSchema.toLowerCase()) {
+                    reconciledNonCoreSchemas.add(entity.SchemaName.trim());
+                }
 
                 if (combinedDDL.length > 0 && sqlOutputDir) {
                     const schemaDir = path.join(sqlOutputDir, entity.SchemaName);
@@ -696,7 +701,6 @@ export async function ReconcileRLSEnforcement(
                 (e.Fields ?? []).some((f) => f.ConfigurationObject?.Hierarchy?.MaintainClosure === true)
         );
     if (effectiveConfig && options?.ReconcileDeclarativeTriggers !== false && hasClosureOrPolicyMetadata) {
-        const coreSchema = MjCoreSchema() || '__mj';
         const { Policies: loadedPolicies, Errors: loadErrors } = await loadActiveEntityAccessPoliciesForReconcile(
             conn ?? null,
             activePlatform,
@@ -741,6 +745,16 @@ export async function ReconcileRLSEnforcement(
                 );
             }
         }
+    }
+
+    if (activePlatform === 'sqlserver' && reconciledNonCoreSchemas.size > 0) {
+        const schemaGrants = [...reconciledNonCoreSchemas]
+            .sort()
+            .map((schemaName) => `GRANT VIEW DEFINITION ON SCHEMA::[${schemaName}] TO [<runtime-login>];`)
+            .join(' ');
+        logStatus(
+            `   Note: Applied SQL Server RLS policies outside [${coreSchema}]. Grant catalog visibility to your MJAPI runtime login so startup health checks can inspect them: ${schemaGrants}`
+        );
     }
 
     if (

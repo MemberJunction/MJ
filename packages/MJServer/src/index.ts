@@ -763,7 +763,7 @@ function configureRLSEnforcementOnServerProvider(provider: GenericDatabaseProvid
 async function verifyRLSEnforcementRuntimeHealthAtStartup(provider: GenericDatabaseProvider): Promise<void> {
   const rlsCfg = configInfo.rlsEnforcement;
   const effectiveMode = rlsCfg?.mode ?? 'sensitive';
-  const strictStartup = rlsCfg?.strictStartupCheck ?? effectiveMode !== 'off';
+  const strictStartup = rlsCfg?.strictStartupCheck ?? provider.EnableRLSSessionStamping;
   const bypassRoleName = rlsCfg?.bypassRoleName ?? 'mj_rls_bypass';
   const report = await provider.VerifyRLSEnforcementRuntimeHealth(bypassRoleName);
   AssertRLSEnforcementStartupHealth(report, {
@@ -819,7 +819,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   };
 }
 
-  RegisterPoolQueryExecutor((p, q, params) => SQLServerDataProvider.ExecuteSQLWithPool(p, q, params));
+  RegisterPoolQueryExecutor((p, q, params) => SQLServerDataProvider.ExecuteSQLWithPool(p, q, params) as Promise<Record<string, unknown>[]>);
 
   if (dbType === 'postgresql') {
     // ─── PostgreSQL Path ───────────────────────────────────────────

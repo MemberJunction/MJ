@@ -347,60 +347,116 @@ describe('RunQuery CacheLocal / Redis caller isolation (#7528 §8)', () => {
         expect(blankWhileAliceAmbient.Results).toEqual([{ OwnerID: ALICE_ID, Secret: 'secret-for-alice@example.com' }]);
     });
 
-    it('shares non-row-scoped config query CacheLocal slots across callers while isolating row-scoped queries', async () => {
-        const CONFIG_QUERY_ID = 'CCCCCCCC-0000-0000-0000-000000000001';
-        const CONFIG_ENTITY_ID = 'DDDDDDDD-0000-0000-0000-000000000001';
-        const configEntity = new EntityInfo({
-            ID: CONFIG_ENTITY_ID,
-            Name: 'App Configs',
-            BaseTable: 'AppConfig',
-            BaseView: 'vwAppConfigs',
-            Permissions: [{ EntityID: CONFIG_ENTITY_ID, RoleID: ROLE_USER, Type: 'Allow', CanRead: true }],
+    it('isolates CacheLocal hits across same-role callers even for queries over unprotected views (e.g. vwAPIKeyScopes joining APIKey), while external data sources can share slots', async () => {
+        const API_KEY_SCOPES_QUERY_ID = 'CCCCCCCC-0000-0000-0000-000000000001';
+        const API_KEY_SCOPES_ENTITY_ID = 'DDDDDDDD-0000-0000-0000-000000000001';
+        const EXT_QUERY_ID = 'EEEEEEEE-0000-0000-0000-000000000001';
+        // vwAPIKeyScopes itself has NO entity-level RLS filter/policy, yet its SQL view joins APIKey (which HAS RLS).
+        const apiKeyScopesEntity = new EntityInfo({
+            ID: API_KEY_SCOPES_ENTITY_ID,
+            Name: 'MJ: API Key Scopes',
+            BaseTable: 'APIKeyScope',
+            BaseView: 'vwAPIKeyScopes',
+            Permissions: [{ EntityID: API_KEY_SCOPES_ENTITY_ID, RoleID: ROLE_USER, Type: 'Allow', CanRead: true }],
         });
-        const configQuery = new QueryInfo({
-            ID: CONFIG_QUERY_ID,
-            Name: 'ConfigLookup',
-            CategoryPath: '/Config',
-            SQL: 'SELECT ConfigKey, ConfigValue FROM vwAppConfigs',
+        const apiKeyScopesQuery = new QueryInfo({
+            ID: API_KEY_SCOPES_QUERY_ID,
+            Name: 'APIKeyScopesLookup',
+            CategoryPath: '/Security',
+            SQL: 'SELECT ID, APIKeyLabel FROM vwAPIKeyScopes',
             Status: 'Approved',
         });
 
-        class ConfigCatalogProvider extends ServerIsolationTestProvider {
+        class CatalogProbeProvider extends ServerIsolationTestProvider {
             public override get LoadsQueryMetadata(): boolean {
                 return true;
             }
             public override get Entities(): EntityInfo[] {
-                return [configEntity];
+                return [apiKeyScopesEntity];
             }
             public override get Queries(): QueryInfo[] {
-                return [configQuery];
+                return [apiKeyScopesQuery];
             }
             public override get QueryEntities(): QueryEntityInfo[] {
-                return [new QueryEntityInfo({ QueryID: CONFIG_QUERY_ID, EntityID: CONFIG_ENTITY_ID, Entity: 'App Configs' })];
+                return [new QueryEntityInfo({ QueryID: API_KEY_SCOPES_QUERY_ID, EntityID: API_KEY_SCOPES_ENTITY_ID, Entity: 'MJ: API Key Scopes' })];
+            }
+            protected override IsExternalQuery(params: RunQueryParams): boolean {
+                return params.QueryID === EXT_QUERY_ID;
+            }
+            public ProbeRequiresCallerScope(params: RunQueryParams, callerUser: UserInfo | undefined): boolean {
+                return this.QueryRequiresCallerRLSCacheScope(
+                    params,
+                    { resolvable: true, authorized: true, queryId: params.QueryID },
+                    callerUser,
+                    callerUser != null
+                );
             }
             protected override ResolveQueryCacheAuthorization(params: RunQueryParams, user?: UserInfo): QueryCacheAuthorization {
-                if (params.QueryID === CONFIG_QUERY_ID) {
+                if (params.QueryID === API_KEY_SCOPES_QUERY_ID) {
                     return {
                         resolvable: true,
                         authorized: !user || user.UserRoles.length > 0,
-                        categoryPath: '/Config',
-                        queryName: 'ConfigLookup',
-                        queryId: CONFIG_QUERY_ID,
+                        categoryPath: '/Security',
+                        queryName: 'APIKeyScopesLookup',
+                        queryId: API_KEY_SCOPES_QUERY_ID,
                     };
                 }
                 return super.ResolveQueryCacheAuthorization(params, user);
             }
         }
 
-        const provider = new ConfigCatalogProvider('prod-db');
+        const provider = new CatalogProbeProvider('prod-db');
         const alice = makeUser(ALICE_ID, 'alice@example.com', [ROLE_USER]);
         const bob = makeUser(BOB_ID, 'bob@example.com', [ROLE_USER]);
 
-        await provider.RunQuery({ QueryID: CONFIG_QUERY_ID, CacheLocal: true }, alice);
+        // Unprotected view on MJ DB: MUST partition by caller scope (never share Alice's rows with Bob)
+        const aliceRes = await provider.RunQuery({ QueryID: API_KEY_SCOPES_QUERY_ID, CacheLocal: true }, alice);
         await flushCacheWrites();
-        const bobHit = await provider.RunQuery({ QueryID: CONFIG_QUERY_ID, CacheLocal: true }, bob);
+        const aliceHit = await provider.RunQuery({ QueryID: API_KEY_SCOPES_QUERY_ID, CacheLocal: true }, alice);
+        expect(aliceHit.CacheHit).toBe(true);
+
+        const bobRes = await provider.RunQuery({ QueryID: API_KEY_SCOPES_QUERY_ID, CacheLocal: true }, bob);
+        await flushCacheWrites();
+        expect(bobRes.CacheHit).not.toBe(true);
+        expect(aliceRes.Results).not.toEqual(bobRes.Results);
+
+        const bobHit = await provider.RunQuery({ QueryID: API_KEY_SCOPES_QUERY_ID, CacheLocal: true }, bob);
         expect(bobHit.CacheHit).toBe(true);
-        expect(bobHit.CacheKey).not.toContain('|rls:');
+        expect(aliceHit.CacheKey).toContain('|rls:');
+        expect(bobHit.CacheKey).toContain('|rls:');
+        expect(aliceHit.CacheKey).not.toBe(bobHit.CacheKey);
+        expect(provider.Executions).toHaveLength(2);
+
+        // External data source queries share slots for un-narrowed callers, while narrowed callers still isolate
+        expect(provider.ProbeRequiresCallerScope({ QueryID: EXT_QUERY_ID }, alice)).toBe(false);
+        const scopedAlice = makeUser(ALICE_ID, 'alice@example.com', [ROLE_USER], (u) => {
+            u.TenantContext = { TenantID: 't-1' };
+        });
+        expect(provider.ProbeRequiresCallerScope({ QueryID: EXT_QUERY_ID }, scopedAlice)).toBe(true);
+    });
+
+    it('never serves a TTL cache hit without a resolved caller identity (closes no-user TTL bypass)', async () => {
+        const provider = new ServerIsolationTestProvider('prod-db');
+        const unstampedFp = LocalCacheManager.Instance.GenerateRunQueryFingerprint(
+            QUERY_ID,
+            QUERY_NAME,
+            { __maxRows: -1, __startRow: 0 },
+            'prod-db',
+            '/Analytics',
+            'unstamped'
+        );
+        await LocalCacheManager.Instance.SetRunQueryResult(
+            unstampedFp,
+            QUERY_NAME,
+            [{ Secret: 'leaked-slot-without-auth' }],
+            '',
+            1,
+            QUERY_ID
+        );
+
+        const res = await provider.RunQuery({ QueryID: QUERY_ID, CacheLocal: true });
+        expect(res.CacheHit).not.toBe(true);
+        expect(res.Results).toEqual([{ OwnerID: 'unstamped', Secret: 'secret-for-none' }]);
         expect(provider.Executions).toHaveLength(1);
     });
 });

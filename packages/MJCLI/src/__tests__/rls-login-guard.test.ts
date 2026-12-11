@@ -28,11 +28,13 @@ vi.mock('@memberjunction/metadata-sync', async (importOriginal) => {
   };
 });
 
+const mockHostLog = vi.fn();
+
 vi.mock('@memberjunction/metadata-sync/plugins', () => ({
   SyncPushPlugin: class MockSyncPushPlugin {
     static flags = {};
     static Usage = { domain: 'sync', command: 'sync:push', summary: 'push', description: 'push', flags: [], examples: [] };
-    protected Host = { Log: vi.fn(), Format: 'text' };
+    protected Host = { Log: mockHostLog, Format: 'text' };
     protected GetFlags<T>(): T {
       return {} as T;
     }
@@ -74,6 +76,7 @@ function createSQLServerMockConn(opts: {
   loginName: string;
   isExempt: boolean;
   activePolicyCount: number;
+  canViewDef?: boolean;
 }) {
   return {
     query: vi.fn(async (sql: string) => {
@@ -84,7 +87,7 @@ function createSQLServerMockConn(opts: {
             is_exempt: opts.isExempt ? 1 : 0,
             is_db_owner: 0,
             is_sysadmin: 0,
-            can_view_def: 1,
+            can_view_def: opts.canViewDef === false ? 0 : 1,
             active_policy_count: opts.activePolicyCount,
           },
         ];
@@ -220,6 +223,94 @@ describe('rls-login-guard (#7509)', () => {
     await expect(cmd.RunExecute()).rejects.toThrow(RLSLoginExemptionError);
     expect(mockGetValidatedConfig).not.toHaveBeenCalled();
     expect(mockSuperExecute).not.toHaveBeenCalled();
+  });
+
+  it('SyncPush refusal instructs using the CodeGen bypass login and NEVER suggests adding MJ_Connect to mj_rls_bypass', async () => {
+    mockLoadMJConfig.mockReturnValue({
+      dbPlatform: 'sqlserver',
+      dbHost: 'localhost',
+      dbPort: 1433,
+      dbDatabase: 'MJ',
+      dbUsername: 'MJ_Connect',
+      dbPassword: 'connect-pw',
+      mjCoreSchema: '__mj',
+    });
+    mockOpenConnection.mockResolvedValueOnce(
+      createSQLServerMockConn({ loginName: 'MJ_Connect', isExempt: false, activePolicyCount: 68 })
+    );
+
+    const cmd = new TestableSyncPush([], new Config({ root: process.cwd() }));
+    let caught: Error | undefined;
+    try {
+      await cmd.RunExecute();
+    } catch (err) {
+      caught = err as Error;
+    }
+    expect(caught).toBeInstanceOf(RLSLoginExemptionError);
+    expect(caught?.message).toContain('CODEGEN_DB_USERNAME');
+    expect(caught?.message).toContain('DB_USERNAME');
+    expect(caught?.message).not.toMatch(/ALTER ROLE\s+\[?mj_rls_bypass\]?\s+ADD MEMBER\s+\[?MJ_Connect\]?/i);
+    expect(mockSuperExecute).not.toHaveBeenCalled();
+  });
+
+  it('CheckCredentialsRLSExemption and SyncPush fail closed when VIEW DEFINITION is missing (CatalogWarning)', async () => {
+    // SQL Server hides sys.security_policies when VIEW DEFINITION is absent, so active_policy_count=0.
+    mockOpenConnection.mockResolvedValueOnce(
+      createSQLServerMockConn({ loginName: 'MJ_Connect', isExempt: false, activePolicyCount: 0, canViewDef: false })
+    );
+
+    const migrateRes = await CheckCLILoginRLSExemption({
+      dbPlatform: 'sqlserver',
+      dbHost: 'localhost',
+      dbPort: 1433,
+      dbDatabase: 'MJ',
+      codeGenLogin: 'MJ_Connect',
+      codeGenPassword: 'pw',
+      dbEncrypt: false,
+      dbTrustServerCertificate: true,
+      coreSchema: '__mj',
+    });
+    expect(migrateRes.CouldNotVerify).toBe(true);
+    expect(migrateRes.CatalogWarning).toContain('VIEW DEFINITION');
+    expect(migrateRes.ErrorMessage).toContain('Could not verify');
+    expect(migrateRes.ErrorMessage).toContain('mj migrate');
+
+    mockLoadMJConfig.mockReturnValue({
+      dbPlatform: 'sqlserver',
+      dbHost: 'localhost',
+      dbPort: 1433,
+      dbDatabase: 'MJ',
+      dbUsername: 'MJ_Connect',
+      dbPassword: 'pw',
+      mjCoreSchema: '__mj',
+    });
+    mockOpenConnection.mockResolvedValueOnce(
+      createSQLServerMockConn({ loginName: 'MJ_Connect', isExempt: false, activePolicyCount: 0, canViewDef: false })
+    );
+
+    const cmd = new TestableSyncPush([], new Config({ root: process.cwd() }));
+    await expect(cmd.RunExecute()).rejects.toThrow(/Could not verify active Row-Level Security policies/);
+    expect(mockSuperExecute).not.toHaveBeenCalled();
+  });
+
+  it('SyncPush logs a warning when MetadataSync config omits dbUsername', async () => {
+    mockLoadMJConfig.mockReturnValue({
+      dbPlatform: 'sqlserver',
+      dbHost: 'localhost',
+      dbPort: 1433,
+      dbDatabase: 'MJ',
+      dbUsername: '',
+      dbPassword: '',
+      mjCoreSchema: '__mj',
+    });
+
+    const cmd = new TestableSyncPush([], new Config({ root: process.cwd() }));
+    const res = await cmd.RunExecute();
+    expect(res.success).toBe(true);
+    expect(mockHostLog).toHaveBeenCalledWith(
+      expect.stringMatching(/RLS login preflight skipped.*dbUsername/i),
+      'warn'
+    );
   });
 
   it('IsAzureSqlHostName uses exact hostname suffix matching instead of substring search', () => {

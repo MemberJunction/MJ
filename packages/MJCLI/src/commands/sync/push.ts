@@ -47,9 +47,11 @@ export default class SyncPush extends SyncPushPlugin {
     const preFlags = this.GetFlags<SyncPushCacheFlags>();
     if (!preFlags['dry-run']) {
       let syncConfig: ReturnType<typeof LoadMJConfig> = null;
+      let configLoadFailed = false;
       try {
         syncConfig = LoadMJConfig();
       } catch (configError: unknown) {
+        configLoadFailed = true;
         this.Host.Log(
           `Warning: RLS login preflight could not load MetadataSync configuration (${configError instanceof Error ? configError.message : String(configError)}).`,
           'warn'
@@ -65,12 +67,23 @@ export default class SyncPush extends SyncPushPlugin {
             { cause: connError }
           );
         }
-        if (rlsExemption.HasActivePolicies && !rlsExemption.IsLoginExempt) {
+        if (rlsExemption.CouldNotVerify || (rlsExemption.HasActivePolicies && !rlsExemption.IsLoginExempt) || rlsExemption.ErrorMessage) {
           throw new RLSLoginExemptionError(
             rlsExemption.ErrorMessage ??
-              `Metadata sync login '${syncConfig.dbUsername}' is not exempt from active Row-Level Security policies.`
+              `Metadata sync login '${syncConfig.dbUsername}' cannot safely push against active Row-Level Security policies. Override DB_USERNAME/DB_PASSWORD with your CodeGen bypass login.`
           );
         }
+      } else if (!configLoadFailed) {
+        const missingFields = [
+          !syncConfig?.dbHost ? 'dbHost' : null,
+          !syncConfig?.dbDatabase ? 'dbDatabase' : null,
+          !syncConfig?.dbUsername ? 'dbUsername' : null,
+        ].filter((field): field is string => field !== null);
+        this.Host.Log(
+          `Warning: RLS login preflight skipped because MetadataSync configuration is missing ${missingFields.join(', ')}. ` +
+            `Set DB_USERNAME/DB_PASSWORD to your CodeGen (mj_rls_bypass) login before pushing to an RLS-enabled database.`,
+          'warn'
+        );
       }
     }
     let result: MJCLIResult;
