@@ -16,6 +16,7 @@ export * from './telemetry/LocalTelemetrySignalBridge';
 export * from './telemetry/BaseTelemetrySink';
 export * from './telemetry/ShareLayerPackager';
 export * from './telemetry/BaseTelemetryPayloadProvider';
+export * from './telemetry/TelemetryConsentStore';
 export * from './otel/index';
 export * from './operations/index';
 
