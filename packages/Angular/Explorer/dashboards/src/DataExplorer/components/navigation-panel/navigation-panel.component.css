@@ -463,9 +463,11 @@
 }
 
 .nav-app-group-entities {
-  padding-left: 12px;
-  margin-top: 1px;
-  margin-bottom: 4px;
+  margin-left: 13px;
+  padding-left: 14px;
+  border-left: 1px solid var(--mj-border-subtle);
+  margin-top: 2px;
+  margin-bottom: 6px;
 }
 
 /* Collapsed State */
