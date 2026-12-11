@@ -66,7 +66,7 @@ export interface ConnectorHTTPCall {
 export interface ConnectorObjectOutcome {
     /** Name of the object in the source system. */
     ObjectName: string;
-    /** ID of the `MJ: Integration Objects` record, or null when the connector does not declare the object. */
+    /** Fixed ID of the declared `MJ: Integration Objects` record, the same on every install. Null when the connector does not declare the object. */
     ObjectID: string | null;
     Mode: 'Full' | 'Incremental';
     Direction: 'Pull' | 'Push';

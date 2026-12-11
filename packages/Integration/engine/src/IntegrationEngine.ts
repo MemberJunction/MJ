@@ -2956,7 +2956,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         const objectName = entityMap.ExternalObjectName ?? entityMap.ID;
         return {
             ObjectName: objectName,
-            ObjectID: this.GetIntegrationObject(config.companyIntegration.IntegrationID, objectName)?.ID ?? null,
+            ObjectID: this.GetSharedIntegrationObjectID(config.companyIntegration.IntegrationID, objectName),
             Mode: config.fullSync ? 'Full' : 'Incremental',
             Direction: direction,
         };
@@ -7729,6 +7729,11 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
 
     public GetIntegrationObject(integrationID: string, objectName: string): MJIntegrationObjectEntity | undefined {
         return this.Base.GetIntegrationObject(integrationID, objectName);
+    }
+
+    /** See {@link IntegrationEngineBase.GetSharedIntegrationObjectID}. */
+    public GetSharedIntegrationObjectID(integrationID: string, objectName: string): string | null {
+        return this.Base.GetSharedIntegrationObjectID(integrationID, objectName);
     }
 
     public GetIntegrationObjectByID(objectID: string): MJIntegrationObjectEntity | undefined {
