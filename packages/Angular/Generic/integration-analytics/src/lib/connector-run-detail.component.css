@@ -104,6 +104,11 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Only the table scrolls sideways; the header and the other sections stay in place. */
+.objects-scroll {
+  overflow-x: auto;
+}
+
 .objects-table {
   width: 100%;
   border-collapse: collapse;
@@ -126,6 +131,7 @@
 .objects-table .numeric {
   text-align: right;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .incomplete-flag {

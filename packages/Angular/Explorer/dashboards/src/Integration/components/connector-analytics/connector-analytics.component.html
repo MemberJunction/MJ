@@ -9,15 +9,18 @@
       <div meta>
         <mj-stat-badge [Count]="SuccessRateLabel" Label="connector success"></mj-stat-badge>
         @if (Summary.ConnectorFailureCount > 0) {
-          <mj-stat-badge [Count]="Summary.ConnectorFailureCount" Label="connector failures" Variant="error"></mj-stat-badge>
+          <mj-stat-badge [Count]="Summary.ConnectorFailureCount" [Label]="Summary.ConnectorFailureCount === 1 ? 'connector failure' : 'connector failures'" Variant="error"></mj-stat-badge>
         }
         <mj-stat-badge [Count]="Summary.HTTPCallCount | number" Label="HTTP calls"></mj-stat-badge>
       </div>
     }
+    <!-- Each @if has one root element: a block with more than one root is not projected into a named slot. -->
     @if (HasAccess) {
       <div actions>
         <mj-refresh-button [Loading]="IsLoading" (Clicked)="Refresh()"></mj-refresh-button>
       </div>
+    }
+    @if (HasAccess) {
       <div toolbar>
         <mj-filter-popover
           [ActiveCount]="ActiveFilterCount"

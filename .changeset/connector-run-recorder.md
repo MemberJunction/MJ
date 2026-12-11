@@ -7,6 +7,7 @@
 "@memberjunction/ng-integration-analytics": minor
 "@memberjunction/ng-dashboards": minor
 "@memberjunction/ng-explorer-core": minor
+"@memberjunction/ng-bootstrap": minor
 ---
 
 Record what a connector did during each sync run and store it on the run row.

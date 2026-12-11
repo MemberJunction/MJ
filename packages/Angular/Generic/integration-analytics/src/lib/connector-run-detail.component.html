@@ -40,6 +40,7 @@
       @if (analytics.Objects.length === 0) {
         <div class="section-empty">The run synced no objects.</div>
       } @else {
+        <div class="objects-scroll">
         <table class="objects-table">
           <thead>
             <tr>
@@ -77,6 +78,7 @@
             }
           </tbody>
         </table>
+        </div>
       }
     </section>
 
@@ -93,11 +95,11 @@
           <div class="drift-line">
             <strong>{{ drift.ObjectName }}</strong>:
             @if (drift.UndeclaredFieldCount > 0) {
-              {{ drift.UndeclaredFieldCount | number }} source fields not declared
+              {{ drift.UndeclaredFieldCount | number }} {{ drift.UndeclaredFieldCount === 1 ? 'source field' : 'source fields' }} not declared
               (<span class="names">{{ drift.UndeclaredFieldNames.join(', ') }}</span>)
             }
             @if (drift.MissingDeclaredFieldCount > 0) {
-              <span class="missing">{{ drift.MissingDeclaredFieldCount | number }} declared fields not returned</span>
+              <span class="missing">{{ drift.MissingDeclaredFieldCount | number }} {{ drift.MissingDeclaredFieldCount === 1 ? 'declared field' : 'declared fields' }} not returned</span>
             }
           </div>
         }

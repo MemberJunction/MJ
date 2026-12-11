@@ -1,0 +1,139 @@
+import { describe, it, expect, vi } from 'vitest';
+import { Component, Input } from '@angular/core';
+import { CommonModule } from '@angular/common';
+import { of, Subject } from 'rxjs';
+import { ResourceData } from '@memberjunction/core-entities';
+import { NavigationService } from '@memberjunction/ng-shared';
+import {
+  MJEmptyStateComponent,
+  MJFilterPanelComponent,
+  MJFilterPopoverComponent,
+  MJPageBodyComponent,
+  MJPageHeaderComponent,
+  MJPageLayoutComponent,
+  MJRefreshButtonComponent,
+  MJStatBadgeComponent,
+} from '@memberjunction/ng-ui-components';
+import { ConnectorRunDetailComponent, ConnectorRunTableComponent, type ConnectorRunRecord } from '@memberjunction/ng-integration-analytics';
+import { RenderComponentFixture, CreateFakeProvider, Query, QueryAll } from '@memberjunction/ng-test-utils';
+import { IntegrationDataService } from '../../services/integration-data.service';
+import { ConnectorAnalyticsComponent } from './connector-analytics.component';
+
+/**
+ * DOM coverage for the Connector analytics page (<app-integration-connector-analytics>). The page
+ * chrome and the analytics widgets are real; navigation, the integration data service and the
+ * provider are doubles. The current user is an Owner, so the page has access.
+ */
+
+@Component({ standalone: true, selector: 'mj-loading', template: '' })
+class LoadingStub {
+  @Input() text = '';
+  @Input() size = '';
+}
+
+const HOUR = 3600_000;
+
+function analyticsJSON(failureCause: string | null, calls: number): string {
+  return JSON.stringify({
+    Http: { Calls: calls, StatusCodes: { '200': calls }, Retries: 0, RateLimitHits: 0, RetryAfterSeen: 0, AuthFailures: 0, ResponseTimeP50Ms: 10, ResponseTimeP95Ms: 20 },
+    Objects: [],
+    FailureCause: failureCause,
+    Drift: [],
+    UndeclaredObjectNames: [],
+    UndeclaredObjectCount: 0,
+  });
+}
+
+function run(ID: string, hoursAgo: number, failureCause: string | null): ConnectorRunRecord {
+  return {
+    ID,
+    CompanyIntegrationID: 'C1000000-0000-4000-8000-000000000001',
+    Integration: 'Apollo',
+    Status: failureCause ? 'Failed' : 'Success',
+    StartedAt: new Date(Date.now() - hoursAgo * HOUR).toISOString(),
+    AnalyticsJSON: analyticsJSON(failureCause, 5),
+  };
+}
+
+/** One connector failure and one success in the last 30 days. */
+const RUNS: ConnectorRunRecord[] = [
+  run('R1000000-0000-4000-8000-000000000001', 1, null),
+  run('R1000000-0000-4000-8000-000000000002', 2, 'connector'),
+];
+
+function fakeNavigation() {
+  return {
+    QueryParamChanged$: new Subject<never>(),
+    ObserveTabQueryParams: () => of({}),
+    UpdateTabQueryParams: vi.fn(),
+    SetAgentContext: vi.fn(),
+    SetAgentClientTools: vi.fn(),
+  };
+}
+
+function fakeDataService() {
+  return {
+    Provider: null,
+    LoadIntegrationSummaries: vi.fn(async () => []),
+    ComputeKPIs: vi.fn(() => ({ TotalIntegrations: 0, ActiveSyncs: 0, RecordsSyncedToday: 0, ErrorRate: 0 })),
+    ComputeRelativeTime: vi.fn(() => ''),
+  };
+}
+
+const settle = (): Promise<void> => new Promise(resolve => setTimeout(resolve, 0));
+
+async function renderLoaded(runs: ConnectorRunRecord[] = RUNS) {
+  const provider = CreateFakeProvider<ConnectorRunRecord>({ currentUser: { Type: 'Owner' }, runViewResults: runs });
+  const fixture = RenderComponentFixture(ConnectorAnalyticsComponent, {
+    imports: [
+      CommonModule,
+      MJPageLayoutComponent,
+      MJPageHeaderComponent,
+      MJPageBodyComponent,
+      MJStatBadgeComponent,
+      MJRefreshButtonComponent,
+      MJFilterPopoverComponent,
+      MJFilterPanelComponent,
+      MJEmptyStateComponent,
+      ConnectorRunTableComponent,
+      ConnectorRunDetailComponent,
+      LoadingStub,
+    ],
+    declarations: [ConnectorAnalyticsComponent],
+    providers: [
+      { provide: NavigationService, useValue: fakeNavigation() },
+      { provide: IntegrationDataService, useValue: fakeDataService() },
+    ],
+    setup: instance => {
+      instance.Provider = provider;
+      instance.Data = new ResourceData({
+        Configuration: { tabId: 'connector-analytics-tab', resourceType: 'Custom', driverClass: 'IntegrationConnectorAnalytics', navItemName: 'Connector analytics' },
+      });
+      instance.LoadCompleteEvent = vi.fn();
+    },
+  });
+  await settle();
+  fixture.detectChanges();
+  return fixture;
+}
+
+/** Each header badge as "<count> <label>". */
+const badgeTexts = (fixture: Awaited<ReturnType<typeof renderLoaded>>): string[] =>
+  QueryAll(fixture, '.mj-page-header-meta mj-stat-badge').map(el => {
+    const count = el.querySelector('strong')?.textContent?.trim() ?? '';
+    const label = el.querySelector('.mj-stat-badge-label')?.textContent?.trim() ?? '';
+    return `${count} ${label}`;
+  });
+
+describe('ConnectorAnalyticsComponent (DOM)', () => {
+  it('shows the Refresh button in the header actions and the Filter button in the header toolbar', async () => {
+    const fixture = await renderLoaded();
+    expect(Query(fixture, '.mj-page-header-actions mj-refresh-button')).not.toBeNull();
+    expect(Query(fixture, '.mj-page-header-row--toolbar mj-filter-popover')).not.toBeNull();
+  });
+
+  it('says "1 connector failure" when one run failed because of the connector', async () => {
+    const fixture = await renderLoaded();
+    expect(badgeTexts(fixture)).toContain('1 connector failure');
+  });
+});

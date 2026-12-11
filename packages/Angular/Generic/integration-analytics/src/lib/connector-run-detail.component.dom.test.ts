@@ -59,6 +59,20 @@ describe('ConnectorRunDetailComponent (DOM)', () => {
         expect(drift).toContain('Badges');
     });
 
+    it('uses the singular label for one undeclared field and one missing field', () => {
+        const summary = JSON.parse(SUMMARY);
+        summary.Drift = [{ ObjectID: OBJECT_ID, UndeclaredFieldNames: ['nickname'], UndeclaredFieldCount: 1, MissingDeclaredFieldIDs: ['F1'] }];
+        const { host } = render(JSON.stringify(summary));
+        const drift = text(host.querySelector('.drift-section'));
+        expect(drift).toContain('1 source field not declared');
+        expect(drift).toContain('1 declared field not returned');
+    });
+
+    it('puts the objects table in its own horizontal scroll area', () => {
+        const { host } = render(SUMMARY);
+        expect(host.querySelector('.objects-scroll > .objects-table')).not.toBeNull();
+    });
+
     it('says so when the run has no summary', () => {
         const { host } = render(null);
         expect(text(host.querySelector('.no-summary'))).toBe('This run has no connector summary.');
