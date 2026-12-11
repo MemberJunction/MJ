@@ -188,3 +188,61 @@ describe('ConnectorRunRecorder', () => {
         expect(first.Http.StatusCodes).toEqual({ '200': 1 });
     });
 });
+
+describe('ConnectorRunRecorder drift', () => {
+    const objectID = '0A0A0A0A-0000-4000-8000-000000000001';
+    const declared = [
+        { Name: 'email', SharedFieldID: '0B0B0B0B-0000-4000-8000-000000000001' },
+        { Name: 'first_name', SharedFieldID: '0B0B0B0B-0000-4000-8000-000000000002' },
+        { Name: 'hs_object_id', SharedFieldID: null },
+    ];
+
+    it('records undeclared and missing fields from the observed records', () => {
+        const recorder = new ConnectorRunRecorder();
+        recorder.ObserveSourceFields('contacts', [{ Fields: { email: 'x', nickname: 'y' } }, { Fields: { email: 'z', score: 1 } }]);
+        recorder.CompleteObjectDrift('contacts', objectID, declared);
+        const drift = recorder.BuildSummary().Drift;
+        expect(drift).toEqual([{
+            ObjectID: objectID,
+            UndeclaredFieldNames: ['nickname', 'score'],
+            UndeclaredFieldCount: 2,
+            MissingDeclaredFieldIDs: ['0B0B0B0B-0000-4000-8000-000000000002'],
+        }]);
+    });
+
+    it('records no drift when no record was seen', () => {
+        const recorder = new ConnectorRunRecorder();
+        recorder.CompleteObjectDrift('contacts', objectID, declared);
+        expect(recorder.BuildSummary().Drift).toEqual([]);
+    });
+
+    it('records no drift for an object with no fixed ID', () => {
+        const recorder = new ConnectorRunRecorder();
+        recorder.ObserveSourceFields('custom_thing', [{ Fields: { a: 1 } }]);
+        recorder.CompleteObjectDrift('custom_thing', null, []);
+        expect(recorder.BuildSummary().Drift).toEqual([]);
+    });
+
+    it('keeps at most 500 field names for one object', () => {
+        const recorder = new ConnectorRunRecorder();
+        const fields: Record<string, unknown> = {};
+        for (let i = 0; i < 600; i++) fields[`f${i}`] = i;
+        recorder.ObserveSourceFields('wide', [{ Fields: fields }]);
+        recorder.CompleteObjectDrift('wide', objectID, []);
+        expect(recorder.BuildSummary().Drift[0].UndeclaredFieldCount).toBe(500);
+    });
+
+    it('counts a synced object with no fixed ID as an undeclared object, one time', () => {
+        const recorder = new ConnectorRunRecorder();
+        const outcome = {
+            ObjectName: 'custom_thing', ObjectID: null, Mode: 'Full' as const, Direction: 'Pull' as const, DurationMs: 1,
+            RecordsCreated: 0, RecordsUpdated: 0, RecordsDeleted: 0, RecordsSkipped: 0, RecordsErrored: 0,
+            Incomplete: false, ErrorCodes: [],
+        };
+        recorder.RecordObjectOutcome(outcome);
+        recorder.RecordObjectOutcome({ ...outcome, Direction: 'Push' });
+        const summary = recorder.BuildSummary();
+        expect(summary.UndeclaredObjectNames).toEqual(['custom_thing']);
+        expect(summary.UndeclaredObjectCount).toBe(1);
+    });
+});

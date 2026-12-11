@@ -1,7 +1,8 @@
 /** Tests that a sync run reports what the connector did for each object. */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { UserInfo } from '@memberjunction/core';
-import type { MJCompanyIntegrationEntity, MJIntegrationEntity } from '@memberjunction/core-entities';
+import type { MJCompanyIntegrationEntity, MJIntegrationEntity, MJIntegrationObjectEntity } from '@memberjunction/core-entities';
+import { IntegrationEngineBase } from '@memberjunction/integration-engine-base';
 import type {
     ICompanyIntegrationEntityMap,
     ICompanyIntegrationFieldMap,
@@ -389,6 +390,31 @@ describe('IntegrationEngine — connector run summary', () => {
 
         const run = mockEntityInstances.get('MJ: Company Integration Runs');
         expect(JSON.parse(run?._data['AnalyticsJSON'] as string)).toEqual(result.Analytics);
+    });
+
+    it('reports the undeclared source fields of a declared object as drift', async () => {
+        const base = IntegrationEngineBase.Instance;
+        const spies = [
+            vi.spyOn(base, 'GetSharedIntegrationObjectID').mockReturnValue('obj-shared-1'),
+            vi.spyOn(base, 'GetIntegrationObject').mockImplementation((_id: string, name: string) =>
+                name === 'contacts' ? ({ ID: 'obj-scoped-1' } as MJIntegrationObjectEntity) : undefined),
+            vi.spyOn(base, 'GetDeclaredFieldsForDrift').mockImplementation((objectID: string) =>
+                objectID === 'obj-scoped-1' ? [{ Name: 'Name', SharedFieldID: 'field-shared-1' }] : []),
+        ];
+        const record: ExternalRecord = { ...rec('ext-1', 'A'), Fields: { Name: 'A', nickname: 'Al' } };
+        const connector = singlePageConnector([record]);
+        wireRun();
+
+        try {
+            await withEntityBehaviour({}, connector, () =>
+                engine.RunSync('ci-1', contextUser, 'Manual', undefined, undefined, { FullSync: false }));
+        } finally {
+            spies.forEach(s => s.mockRestore());
+        }
+
+        const run = mockEntityInstances.get('MJ: Company Integration Runs');
+        const analytics = JSON.parse(run?._data['AnalyticsJSON'] as string);
+        expect(analytics.Drift).toMatchObject([{ ObjectID: 'obj-shared-1', UndeclaredFieldNames: ['nickname'] }]);
     });
 
     it('stores the summary with the run failure cause when the run fails', async () => {

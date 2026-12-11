@@ -1,3 +1,4 @@
+import type { DeclaredDriftField } from '@memberjunction/integration-engine-base';
 import type { SyncErrorCode } from './types.js';
 
 /** Who is responsible for a failure. Only `connector` counts against the connector. */
@@ -157,6 +158,9 @@ export class ConnectorRunRecorder {
     private readonly drift: ConnectorObjectDrift[] = [];
     private readonly undeclaredObjectNames: string[] = [];
     private runFailureCause: FailureCause | null = null;
+    private static readonly MAX_FIELD_NAMES = 500;
+    private readonly observedFields = new Map<string, Set<string>>();
+    private readonly observedRecordCount = new Map<string, number>();
 
     public RecordHTTPCall(call: ConnectorHTTPCall): void {
         const key = String(call.Status);
@@ -193,6 +197,32 @@ export class ConnectorRunRecorder {
         this.undeclaredObjectNames.push(...names);
     }
 
+    /** Notes the source field names of records read for one object. */
+    public ObserveSourceFields(objectName: string, records: ReadonlyArray<{ Fields: Record<string, unknown> }>): void {
+        if (records.length === 0) return;
+        const names = this.observedFields.get(objectName) ?? new Set<string>();
+        for (const record of records) {
+            for (const name of Object.keys(record.Fields)) {
+                if (names.size >= ConnectorRunRecorder.MAX_FIELD_NAMES) break;
+                names.add(name);
+            }
+        }
+        this.observedFields.set(objectName, names);
+        this.observedRecordCount.set(objectName, (this.observedRecordCount.get(objectName) ?? 0) + records.length);
+    }
+
+    /** Compares the observed fields of one object with its declared fields and records the drift. */
+    public CompleteObjectDrift(objectName: string, objectID: string | null, declaredFields: readonly DeclaredDriftField[]): void {
+        const observed = this.observedFields.get(objectName);
+        if (!objectID || !observed || (this.observedRecordCount.get(objectName) ?? 0) === 0) return;
+        const declaredNames = new Set(declaredFields.map(f => f.Name));
+        const undeclared = [...observed].filter(name => !declaredNames.has(name)).sort();
+        const missing = declaredFields.flatMap(f =>
+            f.SharedFieldID !== null && !observed.has(f.Name) ? [f.SharedFieldID] : []);
+        if (undeclared.length === 0 && missing.length === 0) return;
+        this.RecordDrift({ ObjectID: objectID, UndeclaredFieldNames: undeclared, MissingDeclaredFieldIDs: missing });
+    }
+
     /** Returns a copy of the summary. Later recording does not change it. */
     public BuildSummary(): ConnectorRunSummary {
         return {
@@ -204,8 +234,8 @@ export class ConnectorRunRecorder {
                 UndeclaredFieldNames: [...d.UndeclaredFieldNames],
                 MissingDeclaredFieldIDs: [...d.MissingDeclaredFieldIDs],
             })),
-            UndeclaredObjectNames: [...this.undeclaredObjectNames],
-            UndeclaredObjectCount: this.undeclaredObjectNames.length,
+            UndeclaredObjectNames: this.undeclaredObjects(),
+            UndeclaredObjectCount: this.undeclaredObjects().length,
         };
     }
 
@@ -221,6 +251,15 @@ export class ConnectorRunRecorder {
             ResponseTimeP50Ms: percentile(sorted, 50),
             ResponseTimeP95Ms: percentile(sorted, 95),
         };
+    }
+
+    /** Names given by the connector plus synced objects with no fixed ID, each one time. */
+    private undeclaredObjects(): string[] {
+        const names = new Set(this.undeclaredObjectNames);
+        for (const o of this.objects) {
+            if (o.ObjectID === null) names.add(o.ObjectName);
+        }
+        return [...names];
     }
 
     private firstObjectFailureCause(): FailureCause | null {

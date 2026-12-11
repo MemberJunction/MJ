@@ -3,7 +3,7 @@ import { RefreshCatalogScope, RunInWarmedCatalogScope, UnpinCatalogObjects, Warm
 import { CompositeKey, DatabaseProviderBase, IMetadataProvider, LogError, LogStatusEx, Metadata, RunView, type UserInfo, TransactionGroupBase, BaseEntity, EntitySaveOptions, EntityDeleteOptions } from '@memberjunction/core';
 import { RunOwnershipLostError, RunOwnershipService, type TerminalRunStatus } from './RunOwnershipService.js';
 import { BaseSingleton, EscapeSQLString, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
-import { IntegrationEngineBase } from '@memberjunction/integration-engine-base';
+import { IntegrationEngineBase, type DeclaredDriftField } from '@memberjunction/integration-engine-base';
 import type {
     MJCompanyIntegrationEntity,
     MJCompanyIntegrationEntityMapEntity,
@@ -2933,6 +2933,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
                 ErrorCodes: result.Errors.map(e => e.ErrorCode),
                 FailureHTTPStatus: HTTPStatusFromError(result.Errors[0]?.ErrorMessage),
             });
+            if (direction === 'Pull') this.completeObjectDrift(config, identity);
             return result;
         } catch (err) {
             config.recorder?.RecordObjectOutcome({
@@ -2947,13 +2948,32 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         }
     }
 
+    /** Compares the fields seen for a declared object with its declared fields and records the drift. */
+    private completeObjectDrift(
+        config: RunConfiguration,
+        identity: Pick<ConnectorObjectOutcome, 'ObjectName' | 'ObjectID'>
+    ): void {
+        if (!config.recorder || !identity.ObjectID) return;
+        const scopedObject = this.GetIntegrationObject(config.companyIntegration.IntegrationID, identity.ObjectName);
+        config.recorder.CompleteObjectDrift(
+            identity.ObjectName,
+            identity.ObjectID,
+            scopedObject ? this.GetDeclaredFieldsForDrift(scopedObject.ID) : []
+        );
+    }
+
+    /** The name of an object in the run recorder. */
+    private recorderObjectName(entityMap: ICompanyIntegrationEntityMap): string {
+        return entityMap.ExternalObjectName ?? entityMap.ID;
+    }
+
     /** The fields that name an object and how it was synced, for the run recorder. */
     private objectOutcomeIdentity(
         config: RunConfiguration,
         entityMap: ICompanyIntegrationEntityMap,
         direction: 'Pull' | 'Push'
     ): Pick<ConnectorObjectOutcome, 'ObjectName' | 'ObjectID' | 'Mode' | 'Direction'> {
-        const objectName = entityMap.ExternalObjectName ?? entityMap.ID;
+        const objectName = this.recorderObjectName(entityMap);
         return {
             ObjectName: objectName,
             ObjectID: this.GetSharedIntegrationObjectID(config.companyIntegration.IntegrationID, objectName),
@@ -3394,6 +3414,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
                 if (batch.Records.length > 0) {
                     batch.Records = batch.Records.map(r => config.connector.PostProcessRecord(r));
                 }
+                config.recorder?.ObserveSourceFields(this.recorderObjectName(entityMap), batch.Records);
                 // Pipelined prefetch (cursor-paged connectors): the next cursor is known the
                 // moment a page arrives, so start downloading page N+1 while page N is mapped and
                 // written — the shorter leg hides under the longer (~20-30% cycle reduction
@@ -7734,6 +7755,11 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
     /** See {@link IntegrationEngineBase.GetSharedIntegrationObjectID}. */
     public GetSharedIntegrationObjectID(integrationID: string, objectName: string): string | null {
         return this.Base.GetSharedIntegrationObjectID(integrationID, objectName);
+    }
+
+    /** See {@link IntegrationEngineBase.GetDeclaredFieldsForDrift}. */
+    public GetDeclaredFieldsForDrift(objectID: string): DeclaredDriftField[] {
+        return this.Base.GetDeclaredFieldsForDrift(objectID);
     }
 
     public GetIntegrationObjectByID(objectID: string): MJIntegrationObjectEntity | undefined {
