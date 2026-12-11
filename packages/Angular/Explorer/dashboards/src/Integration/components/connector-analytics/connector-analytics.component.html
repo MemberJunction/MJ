@@ -67,15 +67,22 @@
           <div class="run-detail share-preview-area">
             @if (SharePreviewError) {
               <div class="share-preview-error">
-                <i class="fa-solid fa-circle-exclamation"></i>
-                The preview could not be built: {{ SharePreviewError }}
+                <span class="share-preview-error-text">
+                  <i class="fa-solid fa-circle-exclamation"></i>
+                  The preview could not be built: {{ SharePreviewError }}
+                </span>
+                <button mjButton Variant="icon" type="button" data-action="close-share-preview"
+                  AriaLabel="Close" title="Close" (click)="CloseSharePreview()">
+                  <i class="fa-solid fa-xmark"></i>
+                </button>
               </div>
+            } @else {
+              <mj-connector-share-preview
+                [PayloadJson]="SharePreviewJson"
+                [IsLoading]="IsSharePreviewLoading"
+                (CloseRequested)="CloseSharePreview()">
+              </mj-connector-share-preview>
             }
-            <mj-connector-share-preview
-              [PayloadJson]="SharePreviewJson"
-              [IsLoading]="IsSharePreviewLoading"
-              (CloseRequested)="CloseSharePreview()">
-            </mj-connector-share-preview>
           </div>
         } @else if (SelectedRow; as row) {
           <mj-connector-run-detail

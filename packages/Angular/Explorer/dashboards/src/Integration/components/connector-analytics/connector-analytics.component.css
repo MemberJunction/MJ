@@ -48,4 +48,8 @@
   background: var(--mj-status-error-bg);
   color: var(--mj-status-error-text);
   font-size: 13px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
 }

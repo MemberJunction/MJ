@@ -11,7 +11,7 @@
   </div>
 } @else if (Section; as section) {
   @if (section.WindowEndIso) {
-    <div class="window-end">Window ends: {{ section.WindowEndIso | date: 'd MMM y, HH:mm' }}</div>
+    <div class="window-end">Window ends: {{ section.WindowEndIso | date: 'd MMM y, HH:mm' : 'UTC' }} UTC</div>
   }
   <div class="table-counts">
     @for (table of TableCounts; track table.Name) {

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { Component, Input } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { of, Subject } from 'rxjs';
@@ -141,6 +141,10 @@ const badgeTexts = (fixture: Awaited<ReturnType<typeof renderLoaded>>): string[]
   });
 
 describe('ConnectorAnalyticsComponent (DOM)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
   it('shows the Refresh button in the header actions and the Filter button in the header toolbar', async () => {
     const fixture = await renderLoaded();
     expect(Query(fixture, '.mj-page-header-actions mj-refresh-button')).not.toBeNull();
@@ -174,5 +178,7 @@ describe('ConnectorAnalyticsComponent (DOM)', () => {
     await settle();
     fixture.detectChanges();
     expect(Query(fixture, '.share-preview-error')?.textContent).toContain('Not allowed');
+    expect(fixture.nativeElement.textContent).not.toContain('No connector runs would be sent');
+    expect(Query(fixture, '.share-preview-error [data-action="close-share-preview"]')).not.toBeNull();
   });
 });
