@@ -1,12 +1,9 @@
-# Getting More Out of LiveKit — Plan
+# Getting More Out of LiveKit — Phase 0 Protocol & Defect Spec
 
-**Status:** Plan, no code. Written 2026-11-29 against `next` at `4e832001f`.
-**Scope:** the MJ-native LiveKit room (Meet), the agent bot that joins it, LiveKit SIP calls, and the
-Contact Center app that is built on them.
-**Related:** [`livekit-recording-governance.md`](livekit-recording-governance.md) (recording policy and
-consent — this plan does not repeat it), [`livekit-worker-model-transport.md`](livekit-worker-model-transport.md),
-[`channels-v2/`](channels-v2/), [`realtime-session-lifecycle-and-followups.md`](realtime-session-lifecycle-and-followups.md),
-[`guides/REALTIME_BRIDGES_GUIDE.md`](../../guides/REALTIME_BRIDGES_GUIDE.md) §9.
+**Status:** Phase 0 Technical Spec for PR [`#7041`](https://github.com/MemberJunction/MJ/pull/7041) (Audited 2026-12-10 against `origin/next` at `dea38d449a`; originally drafted 2026-11-29 against `4e832001f`).  
+**Master Program Plan:** **[`mj-meet-zoom-parity-plan.md`](mj-meet-zoom-parity-plan.md)** — End-to-end architectural & SWF roadmap for turning MJ Meet into a regular **Zoom Meetings replacement (excluding Webinars)**. Read that doc first for Pre-Join, External Guests, Waiting Room, Adaptive A/V, Screen Annotations, Explorer Floating PiP, Unified Replay Hub, Calendar/`.ics`/`MJMeetProvider`, and Native Live Call Agent / Notetaker Studio integration.  
+**Scope of This Doc:** the wire protocol, LiveKit SDK seams (`@memberjunction/livekit-room-core`, `@memberjunction/livekit-room-server`, `@memberjunction/ai-bridge-livekit-native`), room defects, Contact Center recording/barge, and rejected LiveKit features.  
+**Related:** [`livekit-recording-governance.md`](livekit-recording-governance.md) (recording policy and consent), [`livekit-worker-model-transport.md`](livekit-worker-model-transport.md), [`channels-v2/`](channels-v2/), [`realtime-session-lifecycle-and-followups.md`](realtime-session-lifecycle-and-followups.md), [`../../guides/REALTIME_BRIDGES_GUIDE.md`](../../guides/REALTIME_BRIDGES_GUIDE.md) §9.
 
 ---
 
@@ -46,7 +43,7 @@ stale (§5.0).
 | `@memberjunction/livekit-room-core` | `livekit-client`: room state, devices, active speaker, Krisp noise filter, background effects, E2EE, `publishData` with topics |
 | `@memberjunction/ng-livekit-room` | Generic Angular room UI: grid/spotlight, controls, chat (`lk-chat`), whiteboard (`lk-whiteboard`), device pickers |
 | `@memberjunction/ng-mj-livekit-room` | MJ binding: tokens and agent sessions over GraphQL, turn-state poller, recording toggle |
-| `@memberjunction/livekit-room-server` | `livekit-server-sdk`: `AccessToken`, `EgressClient` (room composite only), `RoomServiceClient` (`updateParticipant`, `listParticipants`, `removeParticipant`), `SipClient`, `WebhookReceiver`; agent room coordinator, room handoff, hold audio |
+| `@memberjunction/livekit-room-server` | `livekit-server-sdk`: `AccessToken`, `EgressClient` (room composite -> MJ Storage via `MJ_MEETING_RECORDING_STORAGE_PROVIDER`), `RoomServiceClient` (`updateParticipant`, `listParticipants`, `removeParticipant`), `SipClient`, `WebhookReceiver`; agent room coordinator, room handoff, hold audio, `MeetingDialInService` |
 | `@memberjunction/ai-bridge-livekit` / `-livekit-native` | The agent joins as a bot via `@livekit/rtc-node`, inside the MJAPI process (optionally a worker thread): hears each participant on their own track, speaks, publishes avatar video |
 | `@memberjunction/telephony-adapters` | LiveKit SIP inbound/outbound calls, transfers |
 | `bizapps-contact-center` | Queues, offers, transfers, hold, callbacks on top of the above |
@@ -83,8 +80,8 @@ code but has not been reproduced — each inferred item gets a failing test befo
 |---|---|---|---|
 | F10 | Rooms have **no live captions**. Captions exist only for 1:1 voice (`RealtimeSessionRuntime.Captions$`) | Confirmed | `RealtimeSessionRuntime.ts:231, 758` |
 | F11 | The engine drops every partial transcript; only finals are persisted | Confirmed | `ai-bridge-engine.ts:1928` |
-| F12 | The engine ignores `ReplacesPrevious`, `Kind:'narration'` and `IsThought`, so Grok's growing re-sends may persist as duplicate lines and Gemini thoughts as spoken lines | Inferred | no match in `RealtimeBridge/Server/src` |
-| F13 | Room transcript rows carry **no timing**, so they cannot be aligned with a recording | Confirmed | `bridge-room-transcript-sink.ts:153-252` |
+| F12 | The bridge engine still ignores `ReplacesPrevious`, `Kind:'narration'` and `IsThought` in `AIBridgeEngine` (partially wired in 1:1 client sessions, missing in bridge rooms) | Confirmed | `packages/AI/RealtimeBridge/Server/src/ai-bridge-engine.ts` |
+| F13 | Room transcript rows carry **no timing**, so they cannot be aligned with a recording | Confirmed | `packages/AI/Agents/src/realtime/bridge-room-transcript-sink.ts:153-252` |
 | F14 | Human lines are attributed to the *most recent* inbound speaker — a stated single-speaker approximation — and the row never gets a `UserID` | Confirmed | `ai-bridge-engine.ts:1316-1322, 2780` |
 | F15 | A room with no agent gets no transcript at all | Confirmed | the scribe is always an agent session |
 
@@ -93,7 +90,7 @@ code but has not been reproduced — each inferred item gets a failing test befo
 | # | Finding | Status | Where |
 |---|---|---|---|
 | F16 | **The only LiveKit webhook route is mounted by the SIP extension**, so a Meet-only deployment has none; and it acts on three events only (SIP join/leave, `room_finished`) | Confirmed | `TelephonyAdapters/.../LiveKitSipExtension.ts:77`; `LiveKitSipTelephonyService.ts:183-222` |
-| F17 | Recording registration needs the file location at **stop** time, but LiveKit finishes the file asynchronously, so `fileResults` is often empty at stop and registration returns "nothing to register". Nothing listens for `egress_ended` to retry | Inferred | `livekit-egress-service.ts:131-143`; `meetingRecordingRegistration.ts:116-121` |
+| F17 | Recording storage wiring (`MJ_MEETING_RECORDING_STORAGE_PROVIDER` + auto-start on `StartMeeting`) landed in `#7091`, **but** registration still runs only inside `StopLiveKitRecording`, so async egress finalization (`fileResults` empty at stop time) and host tab-close fail to register. Nothing listens for `egress_ended` to retry | Confirmed | `livekit-egress-service.ts`; `meetingRecordingStorage.ts`; `meetingRecordingRegistration.ts` |
 | F18 | Only room-composite egress is used (one MP4) | Confirmed | `livekit-egress-service.ts` |
 | F19 | Contact Center "recording" only sets `Interaction.RecordingEnabled`; no egress is started | Confirmed | `TelephonyAdapters/.../interactionLifecycle.ts:286-305` |
 | F20 | No supervisor listen / whisper / barge for Contact Center | Confirmed | none in code or docs |
@@ -116,9 +113,8 @@ The agent bot runs **inside** whichever MJAPI served the GraphQL call. Several t
   limit of 15 KiB** (`MAX_V1_PAYLOAD_BYTES = 15360`) until rtc-node is verified (§5.0).
 - **LiveKit reserves the `lk.` prefix** for its own topics and attributes. MJ's existing topics use
   `lk-` (hyphen), which does not collide, but is confusingly close. New MJ names use `mj.` (§4).
-- **The bot's token cannot update its own attributes.** Every MJ token is minted without
-  `canUpdateOwnMetadata`, so today the server sets bot attributes through `RoomServiceClient`
-  (`livekit-token-service.ts:136-158`). This matters for §5.1.3.
+- **Every MJ token omits `canUpdateOwnMetadata`.** `LiveKitTokenService.buildGrant()` (`packages/LiveKitRoomServer/src/livekit-token-service.ts`) mints tokens with `roomJoin`, `room`, `canPublish`, `canSubscribe`, `canPublishData` only — including `MintBotToken()`. Today the server sets `mj.agentAvatar`, `mj.agentCanSee`, and `mj.agentWatches` through `LiveKitParticipantService` (`RoomServiceClient.updateParticipant`). This matters for `lk.agent.state` in §5.1.3.
+- **Worker thread IPC seam (`MJ_LIVEKIT_WORKER_MEDIA=on`).** `LiveKitWorkerRoomClient` (`packages/AI/RealtimeBridge/Providers/LiveKitNative/src/livekit-worker-room-client.ts`) delegates WebRTC to a worker thread via `MediaWorkerCommand`/`MediaWorkerEvent` (`media-worker-types.ts`), falling back to in-process. Every new seam primitive must extend both `NativeRoomModule` and the worker IPC union.
 - **E2EE rooms.** The browser supports E2EE with a passphrase; the bot is given no key, so in an E2EE room
   the agent cannot hear, captions cannot be produced server-side, and composite egress records noise.
   Every feature here must state its E2EE behaviour (§6.3).
@@ -165,10 +161,7 @@ The agent bot runs **inside** whichever MJAPI served the GraphQL call. Several t
    - `NativeRoomModule` / `livekit-rtc-node-room.ts`: add the hand-written interfaces for RPC, text and
      byte streams, `setAttributes`, and an inbound `DataReceived` event. These interfaces are already
      marked "VERIFY" against the real package; check each new one against the 0.13.29 `.d.ts`.
-   - **Worker mode** (`MJ_LIVEKIT_WORKER_MEDIA=on`): the rtc-node room lives in a worker thread, so every
-     new call and event must cross the worker IPC (`media-worker-types.ts`). RPC handlers registered in
-     the worker forward the invocation to the main thread and wait for the answer; the forwarding must
-     honour the RPC response timeout. Add these to the IPC protocol in one change, with tests.
+   - **Worker mode** (`MJ_LIVEKIT_WORKER_MEDIA=on`): `LiveKitWorkerRoomClient` runs the rtc-node room in a `worker_threads.Worker`, so every new call and event must cross `MediaWorkerCommand` / `MediaWorkerEvent` in `packages/AI/RealtimeBridge/Providers/LiveKitNative/src/media-worker-types.ts`. RPC handlers registered in the worker forward the invocation to the main thread and wait for the correlated answer honoring the RPC response timeout. Add these to the IPC protocol in one change, with tests.
    - `ILiveKitRoomSdk` and `FakeLiveKitRoomSdk`: the same primitives, so bridge features stay testable
      without a network.
    - `LiveKitRoomController` (browser): `RegisterRpcMethod`, `PerformRpc`, `SendText`, `StreamText`,
@@ -200,12 +193,7 @@ Each item starts with a failing test that reproduces the finding.
    compact snapshot as an attribute (`mj.turn`) whenever it changes. The browser reads the attribute and
    stops polling. Keep `GetLiveKitRoomTurnState` for one release for non-room callers. Fixes the
    multi-instance `null` and removes one GraphQL request per second per viewer.
-5. **Generic webhook route (F16, F21).** Move the webhook out of the SIP extension into
-   `livekit-room-server`: one route mounted through `ApiRoute()` whenever LiveKit is configured, signature
-   checked with `WebhookReceiver` as today, answer 200 at once, then dispatch the event to registered
-   handlers. SIP becomes one handler. Handlers must be **idempotent**, because LiveKit retries and any
-   MJAPI instance may receive any event. Add a `webhook:` block to `docker/livekit/livekit.yaml` and a
-   setup note for LiveKit Cloud.
+5. **Generic webhook route (F16, F21).** Move the webhook out of `LiveKitSipExtension` into `@memberjunction/livekit-room-server` / `@memberjunction/server`: mount one route exclusively via `ApiRoute('/livekit/webhook')` (`check:api-root` compliant — never `app.use('/x')`) whenever LiveKit is configured, signature checked with `WebhookReceiver`, answer 200 immediately, then dispatch idempotently to registered handlers. SIP becomes one handler. Handlers must be **idempotent**, because LiveKit retries and any MJAPI instance may receive any event. Add Redis, Egress, and a `webhook:` block to `docker/livekit/{docker-compose.yml,livekit.yaml}` plus a setup note for LiveKit Cloud.
 6. **Register recordings when they are actually done (F17).** On `egress_ended`, look up the room's
    Conversation by `EgressID` and call `RegisterMeetingRecordingFile` if it has not run. Keep the
    stop-time attempt for deployments without webhooks, and make registration idempotent on `EgressID`.
@@ -290,7 +278,7 @@ works the way it does in 1:1 voice.
 4. **Security — the important part.** In a room, **the agent's audience is everyone in the room.** A
    client tool runs with *its* user's permissions, and the model may speak the result aloud. A tool in
    Alice's browser that reads Alice's data could therefore disclose it to Bob, which breaks the
-   field-security principal rule (`guides/FIELD_LEVEL_SECURITY_GUIDE.md`). So:
+   field-security principal rule ([`../../guides/FIELD_LEVEL_SECURITY_GUIDE.md`](../../guides/FIELD_LEVEL_SECURITY_GUIDE.md)). So:
    - Phase 3a: client tools are enabled **only while the room has exactly one human** (and the agent
      withdraws them when a second human joins, telling the user why).
    - Phase 3b, only after design review: a tool can be declared `RoomSafe` (acts on shared state such as
@@ -365,10 +353,14 @@ captions/recording are unavailable, and the server must refuse to start an agent
 marked E2EE rather than fail silently. Giving the bot the key is a separate security design and is out of
 scope.
 
-### 6.4 Schema and metadata
-Nothing in Phases 1–4 needs a migration. The only candidate is D2 (a captions file link). Any metadata
-(e.g. a new authorization for supervisor monitoring) is JSON under `metadata/` and ships in the release
-`Metadata_Sync`, per `metadata/CLAUDE.md`.
+### 6.4 Schema, metadata, and master program mapping
+Nothing in core protocol fixes (Phases 0-A..0-C) requires a schema migration aside from `LiveKitRoomRegistry` (`P0-D`) and recording/captions linkage (`CaptionsFileID` or `MeetingRecordingSegment`). Dual-DB migrations (`migrations/v6/` + `pg-migrate-v2` `migrations-pg/v6/`) and declarative JSON metadata under `metadata/` ship cleanly with `minor` changesets; pure code PRs ship with `patch`.
+
+**Master Roadmap Alignment ([`mj-meet-zoom-parity-plan.md`](mj-meet-zoom-parity-plan.md)):**
+- §5.0 + §5.1 here map to **Phase 0 (`P0-A`–`P0-D`)** — Tier 1 Prerequisite.
+- §5.2 (`lk.transcription` captions & VTT) maps to **Slices `P2-D` & `P4-B`** (with human-only room STT addressed via [`mj-meet-zoom-parity-plan.md` Open Decision D6](mj-meet-zoom-parity-plan.md#6-explicit-open-decisions--architectural-tradeoffs)).
+- §5.4 (`mj.chat`, `mj.whiteboard`, `mj.vision.attachment` streams) feeds **Slices `P2-C` & `P2-D`**.
+- §5.3 (`RoomCall` client tools) & §5.5 (Contact Center audio egress & supervisor barge) map to **Tier 2 Slice `P5-D`**.
 
 ### 6.5 Compatibility
 `ng-livekit-room` is documented as usable in any Angular app, so third parties may depend on the `lk-*`

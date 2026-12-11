@@ -2,13 +2,14 @@
 
 This folder holds the **forward-looking** realtime plans. Everything that has shipped has been moved to [`../complete/realtime/`](../complete/realtime/) so this folder stays a clean "what to do next."
 
-_Last curated: 2026-06-21._
+_Last curated: 2026-12-10._
 
 ---
 
 ## 👉 Start here
 
-**[`realtime-session-lifecycle-and-followups.md`](realtime-session-lifecycle-and-followups.md)** is the canonical **current-state + next-steps** roadmap. It tracks what's shipped and what's left, in priority order.
+- **[`mj-meet-zoom-parity-plan.md`](mj-meet-zoom-parity-plan.md)** — **Master SWF Plan (PR `#7041`):** turning **MJ Meet** into a world-class daily-driver replacement for regular **Zoom Meetings** (excluding Webinars), covering LiveKit Protocol Foundation (`Phase 0`), Adaptive A/V & Explorer Floating PiP (`Phase 1`), Screen Share Annotations/Chat/Captions (`Phase 2`), External Guests/Waiting Room/Host Security/Calendar & `MJMeetProvider` (`Phase 3`), Multi-Segment Egress Recording & Replay Hub (`Phase 4`), and Native Live Call Agent / Notetaker Bridge + Polls/Breakout Rooms (`Phase 5`).
+- **[`realtime-session-lifecycle-and-followups.md`](realtime-session-lifecycle-and-followups.md)** — canonical co-agent lifecycle status + remaining multi-agent echo damper (`3+` agents) and Gemini live-validation follow-ups.
 
 ### Current state, in one paragraph
 The realtime co-agent stack (1:1 voice + server-bridged meetings) is shipped and live-tested on LiveKit. Multi-agent rooms run **free-for-all** (every agent hears the room and self-organizes via VAD + auto-response + barge-in); an optional LLM **turn moderator** exists but is **OFF by default** (`MJ_REALTIME_MODERATOR_MODE=on`). The Meet app has a landing (new/join/history), Zoom-style **End vs. Leave**, server-side room teardown, a diarization-aware cost-leak fix (no stranded billable sessions), and verbose-gated diagnostics.
@@ -29,7 +30,8 @@ The realtime co-agent stack (1:1 voice + server-bridged meetings) is shipped and
 | [`multi-party-and-meeting-bridge.md`](multi-party-and-meeting-bridge.md) | Proposal: meeting platforms as the shared media plane (future). |
 | [`native-marketplace-apps.md`](native-marketplace-apps.md) | Phase 9 design — per-platform marketplace shims (future, no engine code). |
 | [`livekit-worker-model-transport.md`](livekit-worker-model-transport.md) | Deferred Phase 2 design: model WebSocket transport in the media worker. Build only if Meet telemetry shows inbound gaps over 30 ms. |
-| [`livekit-capability-adoption.md`](livekit-capability-adoption.md) | **Getting more out of LiveKit** — defects found in room messaging, recording registration and multi-instance rooms, plus a phased plan for agent state, live captions (`lk.transcription`), client tools over RPC, text/byte streams, Contact Center recording and supervisor monitoring; and what we chose not to adopt (Agents framework, dispatch, Ingress) with reasons. |
+| [`mj-meet-zoom-parity-plan.md`](mj-meet-zoom-parity-plan.md) | **MJ Meet — Regular Zoom Meetings Replacement (Master SWF Plan, PR `#7041`)** — full reality audit against `next`, L0–L3 UI architecture, guest/Waiting Room security model, dual-DB schema plan, dependency-ordered Phases 0–5 (`Tier 1 MVP` vs `Tier 2`), and open tradeoff recommendations. |
+| [`livekit-capability-adoption.md`](livekit-capability-adoption.md) | **Phase 0 Technical Spec: Getting More Out of LiveKit** — verified `next` protocol/multi-instance/webhook/control defects (`F1`–`F24`), `lk.*`/`mj.*` wire registry, `rtc-node` + worker IPC seams, `lk.transcription`/`lk.agent.state`, Contact Center audio egress & supervisor barge, and rejected LiveKit features. |
 | [`livekit-recording-governance.md`](livekit-recording-governance.md) | Governed recording roadmap (basic control shipped; governance future). |
 | [`gemini-meeting-live-test-runbook.md`](gemini-meeting-live-test-runbook.md) | Runbook for the pending Gemini meeting-mode live validation (Next steps → 2). |
 | [`channels-v2/`](channels-v2/) | Build plan: the full channel (widget) contract, channel scoping, unified `ContextTool` dispatch, the Interactive Component (ComponentSpec) channel, multi-source visual perception with an "agent can see" chip, generic session events + mid-session identity verification, and the embeddable `<mj-realtime-widget>` element. |
