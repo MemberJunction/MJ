@@ -13,6 +13,9 @@
     <div class="detail-meta">
       <span>Status: <strong>{{ Row.Status }}</strong></span>
       <span>Cause: <strong [class.cause-connector]="Row.FailureCause === 'connector'">{{ CauseLabel(Row.FailureCause) }}</strong></span>
+      @if (analytics.ConnectorVersion) {
+        <span data-meta="version">Version: <strong>{{ analytics.ConnectorVersion }}</strong></span>
+      }
     </div>
 
     <section class="detail-section">

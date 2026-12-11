@@ -268,3 +268,19 @@ describe('ConnectorRunRecorder drift', () => {
         expect(summary.UndeclaredObjectCount).toBe(1);
     });
 });
+
+describe('ConnectorRunRecorder run context', () => {
+    it('puts the run context in the summary', () => {
+        const recorder = new ConnectorRunRecorder();
+        recorder.SetRunContext({ ConnectorVersion: '1.1.7', Trigger: 'Scheduled' });
+        const summary = recorder.BuildSummary();
+        expect(summary.ConnectorVersion).toBe('1.1.7');
+        expect(summary.Trigger).toBe('Scheduled');
+    });
+
+    it('gives null run context when none was set', () => {
+        const summary = new ConnectorRunRecorder().BuildSummary();
+        expect(summary.ConnectorVersion).toBeNull();
+        expect(summary.Trigger).toBeNull();
+    });
+});

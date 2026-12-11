@@ -44,6 +44,7 @@ import { WithTimeout, OperationTimeoutError, DEFAULT_OPERATION_TIMEOUTS } from '
 import { ConnectorFactory } from './ConnectorFactory.js';
 import { ConnectorRunRecorder, HTTPStatusFromError, type ConnectorObjectOutcome } from './ConnectorRunRecorder.js';
 import { BaseRESTIntegrationConnector } from './BaseRESTIntegrationConnector.js';
+import { ResolveConnectorVersion, ResolvePackageVersion } from './ConnectorVersion.js';
 import { FieldMappingEngine } from './FieldMappingEngine.js';
 import { ComputeThreeWayFieldMerge, ValuesEqual } from './ThreeWayMerge.js';
 import { MatchEngine } from './MatchEngine.js';
@@ -1547,7 +1548,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         logger.emit('sync.connector.built', {
             connectorClass: config.connector?.constructor?.name ?? null,
         });
-        this.startRunRecorder(config);
+        this.startRunRecorder(config, triggerType);
 
         // IsActive gate (single authoritative engine-level enforcement). A deactivated
         // CompanyIntegration must not sync regardless of which path triggered it — the GQL
@@ -2899,9 +2900,13 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         run.AnalyticsJSON = JSON.stringify(config.recorder.BuildSummary());
     }
 
-    /** Makes the recorder of a run and connects it to the HTTP calls of a REST connector. */
-    private startRunRecorder(config: RunConfiguration): void {
+    /** Makes the recorder of a run, sets its connector version and trigger, and connects it to the HTTP calls of a REST connector. */
+    private startRunRecorder(config: RunConfiguration, triggerType: SyncTriggerType): void {
         config.recorder = new ConnectorRunRecorder();
+        config.recorder.SetRunContext({
+            ConnectorVersion: ResolveConnectorVersion(config.integration?.ImportPath ?? null, ResolvePackageVersion('@memberjunction/core')),
+            Trigger: triggerType,
+        });
         if (config.connector instanceof BaseRESTIntegrationConnector) {
             config.connector.AttachRunRecorder(config.recorder);
         }

@@ -1,5 +1,5 @@
 import type { DeclaredDriftField } from '@memberjunction/integration-engine-base';
-import type { SyncErrorCode } from './types.js';
+import type { SyncErrorCode, SyncTriggerType } from './types.js';
 
 /** Who is responsible for a failure. Only `connector` counts against the connector. */
 export type FailureCause = 'credential' | 'vendor' | 'configuration' | 'platform' | 'connector' | 'unknown';
@@ -128,6 +128,10 @@ export interface ConnectorRunSummary {
     /** Names of source objects that the connector does not declare. These stay in the install. */
     UndeclaredObjectNames: string[];
     UndeclaredObjectCount: number;
+    /** Version of the connector package that ran. Null when it cannot be read. */
+    ConnectorVersion: string | null;
+    /** What started the run. */
+    Trigger: SyncTriggerType | null;
 }
 
 /** Nearest-rank percentile of a sorted list. */
@@ -158,12 +162,20 @@ export class ConnectorRunRecorder {
     private readonly drift: ConnectorObjectDrift[] = [];
     private readonly undeclaredObjectNames: string[] = [];
     private runFailureCause: FailureCause | null = null;
+    private connectorVersion: string | null = null;
+    private trigger: SyncTriggerType | null = null;
     /** Most undeclared field names kept for one object. */
     private static readonly MAX_FIELD_NAMES = 500;
     /** Most distinct field names observed for one object. Past this, missing fields are not reported. */
     private static readonly MAX_OBSERVED_FIELD_NAMES = 10_000;
     private readonly observedFields = new Map<string, Set<string>>();
     private readonly observedRecordCount = new Map<string, number>();
+
+    /** Sets the connector version and the trigger of the run. */
+    public SetRunContext(context: { ConnectorVersion: string | null; Trigger: SyncTriggerType | null }): void {
+        this.connectorVersion = context.ConnectorVersion;
+        this.trigger = context.Trigger;
+    }
 
     public RecordHTTPCall(call: ConnectorHTTPCall): void {
         const key = String(call.Status);
@@ -252,6 +264,8 @@ export class ConnectorRunRecorder {
             })),
             UndeclaredObjectNames: this.undeclaredObjects(),
             UndeclaredObjectCount: this.undeclaredObjects().length,
+            ConnectorVersion: this.connectorVersion,
+            Trigger: this.trigger,
         };
     }
 

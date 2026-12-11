@@ -55167,6 +55167,10 @@ export interface MJCompanyIntegrationRunEntity_IConnectorRunAnalytics {
     /** Names of source objects that the connector does not declare. */
     UndeclaredObjectNames: string[];
     UndeclaredObjectCount: number;
+    /** Version of the connector package that ran. Null when it cannot be read. */
+    ConnectorVersion: string | null;
+    /** What started the run. */
+    Trigger: 'Scheduled' | 'Manual' | 'Webhook' | null;
 }
 
 /** Who is responsible for a failure. Only `connector` counts against the connector. */

@@ -82,7 +82,8 @@ function parseJSON(json: string): unknown {
 
 /**
  * Reads the `AnalyticsJSON` value of a run. Returns null when the value is empty, is not JSON,
- * or has no `Http` object or `Objects` list. Missing drift and undeclared-object lists are empty.
+ * or has no `Http` object or `Objects` list. Missing drift and undeclared-object lists are empty,
+ * and a missing connector version or trigger is null.
  */
 export function ParseConnectorRunAnalytics(json: string | null | undefined): MJCompanyIntegrationRunEntity_IConnectorRunAnalytics | null {
     if (!json) return null;
@@ -97,6 +98,8 @@ export function ParseConnectorRunAnalytics(json: string | null | undefined): MJC
         Drift: value.Drift ?? [],
         UndeclaredObjectNames: value.UndeclaredObjectNames ?? [],
         UndeclaredObjectCount: value.UndeclaredObjectCount ?? 0,
+        ConnectorVersion: value.ConnectorVersion ?? null,
+        Trigger: value.Trigger ?? null,
     };
 }
 

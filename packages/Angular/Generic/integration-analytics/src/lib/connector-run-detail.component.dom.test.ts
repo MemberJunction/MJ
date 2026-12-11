@@ -15,6 +15,8 @@ const SUMMARY = JSON.stringify({
     Drift: [{ ObjectID: OBJECT_ID, UndeclaredFieldNames: ['nickname', 'pronouns'], UndeclaredFieldCount: 2, MissingDeclaredFieldIDs: ['F1'] }],
     UndeclaredObjectNames: ['Badges'],
     UndeclaredObjectCount: 1,
+    ConnectorVersion: null,
+    Trigger: null,
 });
 
 function render(analyticsJSON: string | null) {
@@ -71,6 +73,11 @@ describe('ConnectorRunDetailComponent (DOM)', () => {
     it('puts the objects table in its own horizontal scroll area', () => {
         const { host } = render(SUMMARY);
         expect(host.querySelector('.objects-scroll > .objects-table')).not.toBeNull();
+    });
+
+    it('shows the connector version', () => {
+        const { host } = render(JSON.stringify({ ...JSON.parse(SUMMARY), ConnectorVersion: '1.1.7', Trigger: 'Scheduled' }));
+        expect(text(host.querySelector('[data-meta="version"]'))).toContain('1.1.7');
     });
 
     it('says so when the run has no summary', () => {
