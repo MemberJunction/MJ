@@ -1,4 +1,4 @@
-import { RunView, type UserInfo } from '@memberjunction/core';
+import { Metadata, RunView, type UserInfo } from '@memberjunction/core';
 import { IndexByUUID, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import type { MJCompanyIntegrationEntity, MJIntegrationObjectEntity, MJIntegrationObjectFieldEntity } from '@memberjunction/core-entities';
 import { IntegrationEngineBase } from '@memberjunction/integration-engine-base';
@@ -1126,7 +1126,7 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
         }
         // No hot/cold parent filter at inner levels: it is written for the outermost parent's entity,
         // and every inner level is already reached only through a parent that passed it.
-        const parentIDs = await this.loadParentIDs(res.parentObjectID, ctx.ContextUser, filters);
+        const parentIDs = await this.loadParentIDs(res.parentObjectID, ctx.ContextUser, filters, undefined, ctx);
 
         for (const parentID of parentIDs) {
             const nextPath = this.substituteTemplateVars(path, res.templateVar, parentID);
@@ -1341,11 +1341,16 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
         const pkField = parentFields.find(f => f.IsPrimaryKey);
         const pkFieldName = pkField ? pkField.Name : 'ID';
 
-        // Query the parent object's corresponding MJ entity for synced records
+        // Query the parent object's corresponding MJ entity for synced records, scoped to this connection
         const rv = new RunView();
+        const escapedParentName = parentObj.Name.replace(/'/g, "''");
+        const companyIntegrationID = ctx?.CompanyIntegration?.ID;
+        const entityMapFilter = companyIntegrationID
+            ? `CompanyIntegrationID='${companyIntegrationID.replace(/'/g, "''")}' AND ExternalObjectName='${escapedParentName}' AND SyncEnabled=1`
+            : `ExternalObjectName='${escapedParentName}' AND SyncEnabled=1`;
         const entityMapResult = await rv.RunView<{ EntityID: string; Entity: string }>({
             EntityName: 'MJ: Company Integration Entity Maps',
-            ExtraFilter: `ExternalObjectName='${parentObj.Name}' AND SyncEnabled=1`,
+            ExtraFilter: entityMapFilter,
             Fields: ['EntityID', 'Entity'],
             MaxRows: 1,
             SkipTotalRowCount: true,
@@ -1357,9 +1362,19 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
         }
 
         const entityName = entityMapResult.Results[0].Entity;
-        // Constrain to the rows satisfying every prior-layer FK (AND) plus any hot/cold parent filter.
-        // Bare identifiers → the PG provider auto-quotes them; values are single-quote-escaped.
+        // Constrain to the rows satisfying every prior-layer FK (AND) plus any hot/cold parent filter,
+        // and isolate by __mj_integration_InstanceCode on shared multi-instance tables.
         const clauses: string[] = [];
+        const instanceCode = ctx?.CompanyIntegration?.InstanceCode?.trim();
+        if (instanceCode) {
+            const parentEntityInfo = Metadata.Provider?.EntityByName(entityName);
+            const hasInstanceCol = parentEntityInfo?.Fields.some(
+                f => !f.IsVirtual && f.Name.toLowerCase() === '__mj_integration_instancecode'
+            );
+            if (hasInstanceCol) {
+                clauses.push(`__mj_integration_InstanceCode='${instanceCode.replace(/'/g, "''")}'`);
+            }
+        }
         if (filters && filters.length > 0) {
             clauses.push(...filters.map(f => `${f.column}='${String(f.value).replace(/'/g, "''")}'`));
         }

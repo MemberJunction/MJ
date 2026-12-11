@@ -54,13 +54,15 @@ export function GlobalCatalogSourceOverride(): CatalogSource | undefined {
 export function ResolveCatalogSource(companyIntegration: MJCompanyIntegrationEntity): CatalogSource {
     const override = GlobalCatalogSourceOverride();
     if (override) return override;
+    const defaultSource: CatalogSource =
+        (companyIntegration.InstanceCode ?? '').trim().length > 0 ? 'PerConnection' : 'Shared';
     const raw = companyIntegration.Configuration;
-    if (!raw) return 'Shared';
+    if (!raw) return defaultSource;
     try {
         const parsed = JSON.parse(raw) as Record<string, unknown>;
-        return normalise(parsed?.[CONFIG_KEY]) ?? 'Shared';
+        return normalise(parsed?.[CONFIG_KEY]) ?? defaultSource;
     } catch {
-        return 'Shared';
+        return defaultSource;
     }
 }
 

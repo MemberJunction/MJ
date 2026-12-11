@@ -4346,13 +4346,19 @@ export class ManageMetadataBase {
       // Only single-column keys are offered as FK targets: an MJ foreign key references exactly one
       // column (RelatedEntityFieldName), so a composite-key entity cannot be the target of a soft FK.
       const availableEntities = md.Entities
-         .filter(e => !e.VirtualEntity && e.PrimaryKeys.length === 1)
-         .map(e => ({
-            Name: e.Name,
-            SchemaName: e.SchemaName,
-            BaseTable: e.BaseTable,
-            PrimaryKeyField: e.FirstPrimaryKey.Name // first-pk-ok: filtered to PrimaryKeys.length === 1 above; this is the FK target column offered to the LLM
-         }));
+         .filter(e => !e.VirtualEntity && (
+            e.PrimaryKeys.length === 1 ||
+            (e.PrimaryKeys.length === 2 && e.PrimaryKeys.some(pk => pk.Name.toLowerCase() === '__mj_integration_instancecode'))
+         ))
+         .map(e => {
+            const pkField = e.PrimaryKeys.find(pk => pk.Name.toLowerCase() !== '__mj_integration_instancecode') ?? e.FirstPrimaryKey;
+            return {
+               Name: e.Name,
+               SchemaName: e.SchemaName,
+               BaseTable: e.BaseTable,
+               PrimaryKeyField: pkField.Name
+            };
+         });
 
       logStatus(`   Decorating virtual entity fields with LLM (${virtualEntities.length} entities)...`);
       let decoratedCount = 0;
@@ -6227,19 +6233,32 @@ export class ManageMetadataBase {
    }
 
    /**
-    * Checks a soft FK's target column against the related entity's fields. The name matches
-    * case-sensitively on PostgreSQL, where `ID` and `id` are different identifiers, and
-    * case-insensitively on SQL Server. A column of a multi-column primary key is not unique on its
-    * own, so a join on it alone can return several rows. That is decided before `IsUnique` is read:
-    * on a live SQL Server run, both columns of a two-column primary key carried `IsUnique = 1`.
+    * Checks a soft FK's target column against the related entity's fields. Matches case-sensitively
+    * on PostgreSQL and case-insensitively on SQL Server. A column of a composite PK is not unique
+    * alone unless it is a two-column key paired with `__mj_integration_InstanceCode` and the
+    * referencing table also carries `__mj_integration_InstanceCode` (base-view joins scope on both).
     */
-   protected checkSoftFKTarget(relatedFields: SoftFKTargetField[], relatedField: string, caseSensitive: boolean): SoftFKTargetCheck {
+   protected checkSoftFKTarget(
+      relatedFields: SoftFKTargetField[],
+      relatedField: string,
+      caseSensitive: boolean,
+      sourceHasInstanceCode: boolean = false
+   ): SoftFKTargetCheck {
       const target = relatedFields.find(f => caseSensitive ? f.Name === relatedField : f.Name.toLowerCase() === relatedField.toLowerCase());
       if (!target) {
          return { ResolvedName: null, IsUnique: false };
       }
-      const pkCount = relatedFields.filter(f => f.IsPrimaryKey).length;
+      const pkFields = relatedFields.filter(f => f.IsPrimaryKey);
+      const pkCount = pkFields.length;
       if (target.IsPrimaryKey && pkCount > 1) {
+         const isInstanceScopedPair =
+            sourceHasInstanceCode &&
+            pkCount === 2 &&
+            target.Name.toLowerCase() !== '__mj_integration_instancecode' &&
+            pkFields.some(f => f.Name.toLowerCase() === '__mj_integration_instancecode');
+         if (isInstanceScopedPair) {
+            return { ResolvedName: target.Name, IsUnique: true };
+         }
          return { ResolvedName: target.Name, IsUnique: false, NotUniqueReason: `it is one column of a ${pkCount}-column primary key` };
       }
       if (target.IsPrimaryKey) {
@@ -6402,8 +6421,17 @@ export class ManageMetadataBase {
    protected async applySoftForeignKeys(pool: CodeGenConnection, table: SoftPKFKTableConfig, entityId: string, skipFields: ReadonlySet<string> = new Set()): Promise<number> {
       const schema = MjCoreSchema();
       let written = 0;
+      const foreignKeys = table.ForeignKeys || [];
+      let sourceHasInstanceCode = false;
+      if (foreignKeys.length > 0) {
+         const instanceColSQL = `SELECT ${this.qi('Name')}, ${this.qi('IsVirtual')}
+                                 FROM ${this.qs(schema, 'EntityField')}
+                                 WHERE ${this.qi('EntityID')} = '${entityId}' AND ${this.qi('Name')} = '__mj_integration_InstanceCode'`;
+         const instanceColRes = await this.runQuery(pool, instanceColSQL);
+         sourceHasInstanceCode = instanceColRes.recordset.some(r => !this.isFlagSet(r.IsVirtual));
+      }
 
-      for (const fk of table.ForeignKeys || []) {
+      for (const fk of foreignKeys) {
          if (skipFields.has(this.softFKFieldKey(table.SchemaName, table.TableName, fk.FieldName))) {
             continue; // conflicting declarations, reported once by applySoftKeysToTables
          }
@@ -6429,7 +6457,8 @@ export class ManageMetadataBase {
          const flagCheck = this.checkSoftFKTarget(
             targetFieldsRes.recordset.map(r => ({ Name: String(r.Name), IsPrimaryKey: this.isFlagSet(r.IsPrimaryKey), IsUnique: this.isFlagSet(r.IsUnique) })),
             fk.RelatedField,
-            DbPlatform() === 'postgresql'
+            DbPlatform() === 'postgresql',
+            sourceHasInstanceCode
          );
          const target = await this.confirmSoftFKTargetUnique(pool, fkSchema, fk.RelatedTable, flagCheck);
          if (target.ResolvedName === null) {

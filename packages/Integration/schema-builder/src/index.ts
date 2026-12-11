@@ -26,6 +26,8 @@ export type {
 export { TypeMapper } from './TypeMapper.js';
 export {
     DDLGenerator,
+    INSTANCE_CODE_COLUMN,
+    OrderSoftPrimaryKeyIndexColumns,
     STANDARD_COLUMN_DESCRIPTIONS,
     ValidateIdentifier,
     type StandardIntegrationColumnName,

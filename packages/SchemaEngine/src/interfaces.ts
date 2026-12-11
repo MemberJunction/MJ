@@ -53,10 +53,15 @@ export interface TableDefinition {
     PrimaryKeyColumns?: string[];
 
     /**
-     * Column names that form the soft primary key (UNIQUE constraint only).
-     * No DB-level PK is created — the unique constraint serves as the natural key.
+     * Column names that form the soft primary key (non-unique index and metadata PK).
      */
     SoftPrimaryKeys?: string[];
+
+    /**
+     * Optional column ordering for the soft PK index (`IX_{Schema}_{Table}_PK`).
+     * Defaults to `SoftPrimaryKeys` order when omitted.
+     */
+    SoftPrimaryKeyIndexColumns?: string[];
 
     /** Foreign key relationships (soft or hard). */
     ForeignKeys?: ForeignKeyDefinition[];

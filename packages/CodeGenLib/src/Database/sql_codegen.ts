@@ -4040,6 +4040,33 @@ export class SQLCodeGenBase {
         return this._dbProvider.generateIfViewExistsSQL(entity.SchemaName, entity.BaseView, sql);
     }
 
+    /**
+     * Returns true when both the source entity and the related entity carry a non-virtual
+     * `__mj_integration_InstanceCode` column and the related entity includes it in its primary key.
+     */
+    protected shouldScopeJoinByInstanceCode(entity: EntityInfo, relatedEntityID: string): boolean {
+        const hasSourceCol = entity.Fields.some(
+            f => !f.IsVirtual && f.Name.toLowerCase() === '__mj_integration_instancecode'
+        );
+        if (!hasSourceCol) {
+            return false;
+        }
+        const provider = Metadata.Provider;
+        if (!provider) {
+            return false;
+        }
+        const related =
+            typeof provider.EntityByID === 'function'
+                ? provider.EntityByID(relatedEntityID)
+                : provider.Entities?.find(e => e.ID.toLowerCase() === relatedEntityID.toLowerCase());
+        if (!related) {
+            return false;
+        }
+        return related.PrimaryKeys.some(
+            pk => !pk.IsVirtual && pk.Name.toLowerCase() === '__mj_integration_instancecode'
+        );
+    }
+
     protected generateBaseViewJoins(entity: EntityInfo, entityFields: EntityFieldInfo[]): string {
         let sOutput: string = '';
         const classNameFirstChar: string = entity.BaseTableCodeName.charAt(0).toLowerCase();
@@ -4061,9 +4088,12 @@ export class SQLCodeGenBase {
                 // sidesteps the self-reference problem when the FK is a self-FK.
                 const useView = ef._RelatedEntityNameFieldIsVirtual && !ef._RelatedEntityNameFieldIsComputed;
                 const relatedTable = useView ? ef.RelatedEntityBaseView : ef.RelatedEntityBaseTable;
+                const instanceScopeClause = this.shouldScopeJoinByInstanceCode(entity, ef.RelatedEntityID)
+                    ? `\n    AND ${qi(classNameFirstChar)}.${qi('__mj_integration_InstanceCode')} = ${ef._RelatedEntityTableAlias}.${qi('__mj_integration_InstanceCode')}`
+                    : '';
                 // Always LEFT OUTER (#4533): this join only fetches a display label, so a
                 // missing or unmatched related row must yield a NULL label, never drop the row.
-                sOutput += `LEFT OUTER JOIN\n    ${qs(ef.RelatedEntitySchemaName, relatedTable)} AS ${ef._RelatedEntityTableAlias}\n  ON\n    ${qi(classNameFirstChar)}.${qi(ef.Name)} = ${ef._RelatedEntityTableAlias}.${qi(ef.RelatedEntityFieldName)}`;
+                sOutput += `LEFT OUTER JOIN\n    ${qs(ef.RelatedEntitySchemaName, relatedTable)} AS ${ef._RelatedEntityTableAlias}\n  ON\n    ${qi(classNameFirstChar)}.${qi(ef.Name)} = ${ef._RelatedEntityTableAlias}.${qi(ef.RelatedEntityFieldName)}${instanceScopeClause}`;
             }
         }
 
@@ -4155,8 +4185,12 @@ export class SQLCodeGenBase {
             const alias = `__mj_emb_${spec.foreignKeyField}`;
             const schema = spec.relatedSchemaName || related.SchemaName;
             const table = spec.relatedBaseTable || related.BaseTable;
+            const instanceScopeClause = this.shouldScopeJoinByInstanceCode(entity, related.ID)
+                ? `\n    AND ${qi(classNameFirstChar)}.${qi('__mj_integration_InstanceCode')} = ${alias}.${qi('__mj_integration_InstanceCode')}`
+                : '';
+            const relatedPkField = related.PrimaryKeys.find(pk => pk.Name.toLowerCase() !== '__mj_integration_instancecode') ?? related.FirstPrimaryKey;
             // Display-only join: LEFT OUTER so an unmatched related row never drops the parent row (#4533).
-            joins.push(`LEFT OUTER JOIN\n    ${qs(schema, table)} AS ${alias}\n  ON\n    ${qi(classNameFirstChar)}.${qi(spec.foreignKeyField)} = ${alias}.${qi(related.FirstPrimaryKey.Name)}`); // first-pk-ok: FK target — a single FK column joins to the related entity's single key
+            joins.push(`LEFT OUTER JOIN\n    ${qs(schema, table)} AS ${alias}\n  ON\n    ${qi(classNameFirstChar)}.${qi(spec.foreignKeyField)} = ${alias}.${qi(relatedPkField.Name)}${instanceScopeClause}`);
             selects.push(`    ${alias}.${qi(latF.Name)} AS ${qi(spec.lat)},\n    ${alias}.${qi(lngF.Name)} AS ${qi(spec.lng)}`);
         }
         return { select: selects.join(',\n'), joins: joins.join('\n') };

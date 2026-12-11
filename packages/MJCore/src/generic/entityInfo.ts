@@ -6197,6 +6197,14 @@ export class EntityInfo extends BaseInfo {
         if (relationship.Type.trim().toLowerCase() === 'one to many') {
             // one to many
             params.ExtraFilter = `[${relationship.RelatedEntityJoinField}] = ${quotes}${keyValue}${quotes}`;
+            const instanceClause = EntityInfo.buildInstanceCodeRelationshipClause(
+                record,
+                relationship.RelatedEntityID,
+                relationship.RelatedEntity,
+            );
+            if (instanceClause) {
+                params.ExtraFilter = `${params.ExtraFilter} AND ${instanceClause}`;
+            }
         }
         else {
             // many to many
@@ -6243,10 +6251,38 @@ export class EntityInfo extends BaseInfo {
         const keyValue = firstKey.Value;
         const quotes = keyValue && firstKey.NeedsQuotes ? "'" : '';
         const clauses = fields.map((field) => `[${field}] = ${quotes}${keyValue}${quotes}`);
+        let extraFilter = clauses.join(' OR ');
+        const instanceClause = EntityInfo.buildInstanceCodeRelationshipClause(record, null, relatedEntityName);
+        if (instanceClause) {
+            extraFilter = `(${extraFilter}) AND ${instanceClause}`;
+        }
         return {
             EntityName: relatedEntityName,
-            ExtraFilter: clauses.join(' OR '),
+            ExtraFilter: extraFilter,
         };
+    }
+
+    private static buildInstanceCodeRelationshipClause(
+        record: BaseEntity,
+        relatedEntityID: string | null | undefined,
+        relatedEntityName: string | null | undefined,
+    ): string | null {
+        const INSTANCE_COL = '__mj_integration_InstanceCode';
+        const parentField = record.EntityInfo?.FieldByName?.(INSTANCE_COL);
+        if (!parentField || parentField.IsVirtual) return null;
+
+        const instanceVal = record.Get(INSTANCE_COL);
+        if (instanceVal == null || String(instanceVal).trim().length === 0) return null;
+
+        const provider = Metadata.Provider;
+        const relatedEntity =
+            (relatedEntityID ? provider?.EntityByID?.(relatedEntityID) : undefined) ??
+            (relatedEntityName ? provider?.EntityByName?.(relatedEntityName) : undefined);
+        const relatedField = relatedEntity?.FieldByName?.(INSTANCE_COL);
+        if (!relatedField || relatedField.IsVirtual) return null;
+
+        const escaped = String(instanceVal).replace(/'/g, "''");
+        return `[${INSTANCE_COL}] = '${escaped}'`;
     }
     
     /**

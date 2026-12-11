@@ -30,6 +30,7 @@ import { MetadataEmitter } from './MetadataEmitter.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { SchemaEvolution } from './SchemaEvolution.js';
 import {
+    OrderSoftPrimaryKeyIndexColumns,
     STANDARD_COLUMN_DESCRIPTIONS,
     type StandardIntegrationColumnName,
 } from './DDLGenerator.js';
@@ -80,6 +81,10 @@ export class SchemaBuilder {
         const schemasToCreate = this.getUniqueSchemas(newConfigs);
         for (const schemaName of schemasToCreate) {
             ddlParts.push(this.engine.GenerateCreateSchema(schemaName, input.Platform));
+            const prefix = this.resolveSchemaInfoPrefix(input.SchemaInfoPrefixes, schemaName);
+            if (prefix) {
+                ddlParts.push(this.generateSchemaInfoPrefixSQL(schemaName, prefix, input.Platform));
+            }
             ddlParts.push(''); // blank line separator
         }
 
@@ -302,6 +307,7 @@ export class SchemaBuilder {
      * Adds integration-specific sync columns via AdditionalColumns.
      */
     private convertToTableDefinition(config: TargetTableConfig, platform: DatabasePlatform): TableDefinition {
+        const softPKIndexCols = OrderSoftPrimaryKeyIndexColumns(config.PrimaryKeyFields);
         return {
             SchemaName: config.SchemaName,
             TableName: config.TableName,
@@ -309,6 +315,7 @@ export class SchemaBuilder {
             Description: config.Description,
             Columns: config.Columns.map(c => this.convertColumn(c)),
             SoftPrimaryKeys: config.PrimaryKeyFields,
+            SoftPrimaryKeyIndexColumns: softPKIndexCols,
             ForeignKeys: (config.SoftForeignKeys ?? []).map(fk => ({
                 ColumnName: fk.FieldName,
                 ReferencedSchema: fk.TargetSchemaName,
@@ -319,6 +326,47 @@ export class SchemaBuilder {
             OrganicKeys: config.OrganicKeyFields,
             AdditionalColumns: this.integrationSyncColumns(platform),
         };
+    }
+
+    private resolveSchemaInfoPrefix(
+        prefixes: Record<string, string> | undefined,
+        schemaName: string
+    ): string | null {
+        if (!prefixes) return null;
+        if (prefixes[schemaName]) return prefixes[schemaName];
+        const lower = schemaName.toLowerCase();
+        for (const [k, v] of Object.entries(prefixes)) {
+            if (k.toLowerCase() === lower && v) {
+                return v;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Generates an idempotent `__mj.SchemaInfo` insert so CodeGen applies the prefix
+     * when generating entities for a dedicated PerInstance schema.
+     */
+    private generateSchemaInfoPrefixSQL(
+        schemaName: string,
+        rawPrefix: string,
+        platform: DatabasePlatform
+    ): string {
+        const cappedPrefix = rawPrefix.trimStart().slice(0, 25);
+        const escapedSchema = schemaName.replace(/'/g, "''");
+        const escapedPrefix = cappedPrefix.replace(/'/g, "''");
+        if (platform === 'sqlserver') {
+            return (
+                `IF NOT EXISTS (SELECT 1 FROM [__mj].[SchemaInfo] WHERE [SchemaName] = N'${escapedSchema}')\n` +
+                `    INSERT INTO [__mj].[SchemaInfo] ([ID], [SchemaName], [EntityIDMin], [EntityIDMax], [EntityNamePrefix])\n` +
+                `    VALUES (NEWID(), N'${escapedSchema}', 1, 999999, N'${escapedPrefix}');`
+            );
+        }
+        return (
+            `INSERT INTO __mj."SchemaInfo" ("ID", "SchemaName", "EntityIDMin", "EntityIDMax", "EntityNamePrefix")\n` +
+            `VALUES (gen_random_uuid(), '${escapedSchema}', 1, 999999, '${escapedPrefix}')\n` +
+            `ON CONFLICT ("SchemaName") DO NOTHING;`
+        );
     }
 
     /**
@@ -457,6 +505,12 @@ export class SchemaBuilder {
     /** Integration-specific sync columns added to every integration table. */
     private integrationSyncColumns(platform: DatabasePlatform): ColumnDefinition[] {
         const columns: Array<ColumnDefinition & { Name: StandardIntegrationColumnName }> = [
+            {
+                Name: '__mj_integration_InstanceCode',
+                Type: 'string' as SchemaFieldType,
+                RawSqlType: platform === 'sqlserver' ? 'NVARCHAR(50)' : 'VARCHAR(50)',
+                IsNullable: true,
+            },
             {
                 Name: '__mj_integration_SyncStatus',
                 Type: 'string' as SchemaFieldType,

@@ -58,7 +58,19 @@
 
               <!-- Card body -->
               <div class="card-body">
-              <div class="card-name">{{ summary.Integration.Name }}</div>
+              <div class="card-name">
+                {{ summary.Integration.Name }}
+                @if (summary.Integration.InstanceCode) {
+                  <span class="instance-code-badge" [title]="'Instance: ' + summary.Integration.InstanceCode">
+                    {{ summary.Integration.InstanceCode }}
+                  </span>
+                }
+                @if (summary.Integration.StorageMode === 'PerInstance') {
+                  <span class="storage-mode-badge" title="Dedicated schema per instance">
+                    Per-Instance
+                  </span>
+                }
+              </div>
               <div class="card-company">{{ summary.Integration.Company }}</div>
               <div class="card-meta">
                 <span class="meta-label">{{ GetSourceTypeLabel(summary) }}</span>
@@ -767,7 +779,31 @@
                      type="text"
                      class="form-input"
                      placeholder="e.g. Production HubSpot"
-                     [(ngModel)]="ConnectionName" />
+                     [ngModel]="ConnectionName"
+                     (ngModelChange)="OnConnectionNameChange($event)" />
+            </div>
+
+            <div class="form-group">
+              <label class="form-label" for="connectionInstanceCode">Instance Code</label>
+              <input id="connectionInstanceCode"
+                     type="text"
+                     class="form-input"
+                     placeholder="e.g. sidecar, bluecypress, pushingsend"
+                     [ngModel]="ConnectionInstanceCode"
+                     (ngModelChange)="OnInstanceCodeChange($event)" />
+              @if (ConnectionInstanceCode.trim() && !IsInstanceCodeValid(ConnectionInstanceCode.trim())) {
+                <div class="form-error">Use lowercase letters, numbers, and underscores only (max 32 chars, starting with a letter or number).</div>
+              } @else {
+                <div class="form-hint">SQL-safe identifier for this connection instance. Target schema: <code>{{ GetDerivedSchemaPreview(SelectedIntegration?.Name || '', ConnectionInstanceCode, ConnectionStorageMode) }}</code></div>
+              }
+            </div>
+
+            <div class="form-group">
+              <label class="form-label" for="connectionStorageMode">Storage Mode</label>
+              <select id="connectionStorageMode" class="form-input" [(ngModel)]="ConnectionStorageMode">
+                <option value="Shared">Shared schema (recommended — rows isolated by instance code)</option>
+                <option value="PerInstance">Dedicated schema per instance (separate tables per account)</option>
+              </select>
             </div>
 
             <div class="form-group">
@@ -959,6 +995,31 @@
         </div>
 
         <div class="edit-form-group">
+          <label class="edit-form-label">Instance Code</label>
+          <input type="text"
+                 class="edit-form-input"
+                 [(ngModel)]="EditInstanceCode"
+                 [disabled]="IsEditMultiInstanceLocked"
+                 placeholder="e.g. sidecar, bluecypress" />
+          @if (!IsEditMultiInstanceLocked && EditInstanceCode.trim() && !IsInstanceCodeValid(EditInstanceCode.trim())) {
+            <div class="form-error">Lowercase letters, numbers, and underscores only (max 32 chars).</div>
+          } @else if (IsEditMultiInstanceLocked) {
+            <div class="form-hint">Locked while entity maps exist.</div>
+          }
+        </div>
+
+        <div class="edit-form-group">
+          <label class="edit-form-label">Storage Mode</label>
+          <select class="edit-form-input"
+                  [(ngModel)]="EditStorageMode"
+                  [disabled]="IsEditMultiInstanceLocked">
+            <option value="Shared">Shared schema</option>
+            <option value="PerInstance">Dedicated schema per instance</option>
+          </select>
+          <div class="form-hint">Target schema: <code>{{ GetDerivedSchemaPreview(EditingSummary.Integration.Integration, EditInstanceCode, EditStorageMode) }}</code></div>
+        </div>
+
+        <div class="edit-form-group">
           <label class="edit-form-label">Status</label>
           <div class="edit-toggle-row">
             <label class="toggle-switch">
@@ -1021,7 +1082,7 @@
       <div class="edit-panel-footer">
         <button mjButton
                 variant="primary"
-                [disabled]="IsEditSaving || !EditName.trim()"
+                [disabled]="IsEditSaveDisabled"
                 (click)="SaveEditChanges()">
           @if (IsEditSaving) {
             <i class="fa-solid fa-spinner fa-spin"></i> Saving...

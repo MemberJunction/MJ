@@ -56051,6 +56051,37 @@ export class MJCompanyIntegrationEntity extends BaseEntity<MJCompanyIntegrationE
     }
 
     /**
+    * * Field Name: InstanceCode
+    * * Display Name: Instance Code
+    * * SQL Data Type: nvarchar(50)
+    * * Description: Optional SQL-safe lowercase slug identifying this connector instance within its Integration (e.g., sidecar, bluecypress, pushingsend). Unique per IntegrationID when set.
+    */
+    get InstanceCode(): string | null {
+        return this.Get('InstanceCode');
+    }
+    set InstanceCode(value: string | null) {
+        this.Set('InstanceCode', value);
+    }
+
+    /**
+    * * Field Name: StorageMode
+    * * Display Name: Storage Mode
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Shared
+    * * Value List Type: List
+    * * Possible Values 
+    *   * PerInstance
+    *   * Shared
+    * * Description: Controls mirror-table isolation for multi-instance connectors: Shared writes all instances to one schema with __mj_integration_InstanceCode in the composite Soft PK; PerInstance creates a dedicated <integration>_<instanceCode> schema.
+    */
+    get StorageMode(): 'PerInstance' | 'Shared' {
+        return this.Get('StorageMode');
+    }
+    set StorageMode(value: 'PerInstance' | 'Shared') {
+        this.Set('StorageMode', value);
+    }
+
+    /**
     * * Field Name: Company
     * * Display Name: Company Name
     * * SQL Data Type: nvarchar(50)

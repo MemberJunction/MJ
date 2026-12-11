@@ -5,6 +5,9 @@ import {
     LogStatus,
     Metadata,
     RunView,
+    ValidationErrorInfo,
+    ValidationErrorType,
+    ValidationResult,
     type UserInfo,
     type IMetadataProvider,
 } from '@memberjunction/core';
@@ -15,6 +18,11 @@ import {
     ConnectorFactory,
 } from '@memberjunction/integration-engine';
 import { BuildIntegrationLLMPKCallback } from './IntegrationLLMPKCallback';
+import {
+    INSTANCE_CODE_COLUMN_NAME,
+    ValidateCompanyIntegrationMultiInstance,
+    type CompanyIntegrationStorageMode,
+} from './CompanyIntegrationMultiInstance';
 
 /**
  * Server-side extension of MJCompanyIntegrationEntity that exposes
@@ -113,6 +121,119 @@ import { BuildIntegrationLLMPKCallback } from './IntegrationLLMPKCallback';
  */
 @RegisterClass(BaseEntity, 'MJ: Company Integrations')
 export class MJCompanyIntegrationEntityServer extends MJCompanyIntegrationEntity {
+    public override async ValidateAsync(): Promise<ValidationResult> {
+        const result = await super.ValidateAsync();
+        const hasInstanceFields =
+            this.Fields.some(f => f.Name === 'InstanceCode') &&
+            this.Fields.some(f => f.Name === 'StorageMode');
+        if (hasInstanceFields && this.ContextCurrentUser) {
+            const errors = await this.validateAndResolveMultiInstanceFields(this.ContextCurrentUser);
+            for (const msg of errors) {
+                result.Success = false;
+                result.Errors.push(
+                    new ValidationErrorInfo('InstanceCode', msg, this.InstanceCode, ValidationErrorType.Failure)
+                );
+            }
+        }
+        return result;
+    }
+
+    private async validateAndResolveMultiInstanceFields(user: UserInfo): Promise<string[]> {
+        const provider = (this.ProviderToUse as unknown as IMetadataProvider | undefined) ?? Metadata.Provider;
+        const rv = new RunView();
+        const isNew = !this.IsSaved;
+        const integrationID = this.IntegrationID;
+        const safeIntegrationID = String(integrationID ?? '').replace(/'/g, "''");
+        const safeSelfID = String(this.ID ?? '').replace(/'/g, "''");
+
+        const [siblingsRes, integrationRes, mapsRes] = await Promise.all([
+            rv.RunView<{ ID: string; InstanceCode: string | null }>({
+                EntityName: 'MJ: Company Integrations',
+                ExtraFilter: isNew
+                    ? `IntegrationID='${safeIntegrationID}'`
+                    : `IntegrationID='${safeIntegrationID}' AND ID<>'${safeSelfID}'`,
+                Fields: ['ID', 'InstanceCode'],
+                ResultType: 'simple',
+                BypassCache: true,
+                IgnoreMaxRows: true,
+            }, user),
+            this.Integration
+                ? Promise.resolve(null)
+                : rv.RunView<{ Name: string }>({
+                    EntityName: 'MJ: Integrations',
+                    ExtraFilter: `ID='${safeIntegrationID}'`,
+                    Fields: ['Name'],
+                    MaxRows: 1,
+                    SkipTotalRowCount: true,
+                    ResultType: 'simple',
+                }, user),
+            isNew
+                ? Promise.resolve(null)
+                : rv.RunView<{ EntityID: string }>({
+                    EntityName: 'MJ: Company Integration Entity Maps',
+                    ExtraFilter: `CompanyIntegrationID='${safeSelfID}'`,
+                    Fields: ['EntityID'],
+                    ResultType: 'simple',
+                    BypassCache: true,
+                    IgnoreMaxRows: true,
+                }, user),
+        ]);
+
+        const integrationName =
+            this.Integration ||
+            (integrationRes?.Success && integrationRes.Results.length > 0 ? integrationRes.Results[0].Name : 'integration');
+        const siblingCodes = (siblingsRes.Success ? siblingsRes.Results : [])
+            .map(r => r.InstanceCode)
+            .filter((c): c is string => typeof c === 'string' && c.length > 0);
+
+        const mappedEntitySchemas: string[] = [];
+        let allHaveInstanceCodePK = true;
+        if (mapsRes?.Success && mapsRes.Results.length > 0) {
+            for (const m of mapsRes.Results) {
+                const entity = provider?.EntityByID(m.EntityID);
+                if (!entity) continue;
+                mappedEntitySchemas.push(entity.SchemaName);
+                const hasPK = entity.PrimaryKeys.some(
+                    pk => pk.Name.toLowerCase() === INSTANCE_CODE_COLUMN_NAME.toLowerCase(),
+                );
+                if (!hasPK) allHaveInstanceCodePK = false;
+            }
+        } else {
+            allHaveInstanceCodePK = false;
+        }
+
+        const instanceField = this.Fields.find(f => f.Name === 'InstanceCode');
+        const modeField = this.Fields.find(f => f.Name === 'StorageMode');
+        const prevCode = isNew ? null : ((instanceField?.OldValue as string | null | undefined) ?? null);
+        const prevMode = isNew ? 'Shared' : ((modeField?.OldValue as CompanyIntegrationStorageMode | undefined) ?? 'Shared');
+
+        const validation = ValidateCompanyIntegrationMultiInstance({
+            IsNewRecord: isNew,
+            IntegrationName: integrationName,
+            ConnectionName: this.Name ?? '',
+            InstanceCode: this.InstanceCode,
+            StorageMode: this.StorageMode ?? 'Shared',
+            PreviousInstanceCode: prevCode,
+            PreviousStorageMode: prevMode,
+            SiblingInstanceCodes: siblingCodes,
+            MappedEntitySchemas: mappedEntitySchemas,
+            MappedEntitiesHaveInstanceCodePK: allHaveInstanceCodePK,
+        });
+
+        if (!validation.Valid) {
+            LogError(`[MJCompanyIntegrationEntityServer] ${validation.Errors.join(' ')}`);
+            return validation.Errors;
+        }
+
+        if (validation.ResolvedInstanceCode !== this.InstanceCode) {
+            this.InstanceCode = validation.ResolvedInstanceCode;
+        }
+        if (validation.ResolvedStorageMode !== this.StorageMode) {
+            this.StorageMode = validation.ResolvedStorageMode;
+        }
+        return [];
+    }
+
     /**
      * Resolves the registered connector for this CompanyIntegration, runs the
      * Phase 0 v5.39.x pipeline, and refreshes the in-memory caches so the next

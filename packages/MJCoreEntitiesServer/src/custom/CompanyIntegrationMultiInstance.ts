@@ -1,0 +1,169 @@
+export type CompanyIntegrationStorageMode = 'Shared' | 'PerInstance';
+
+export const INSTANCE_CODE_COLUMN_NAME = '__mj_integration_InstanceCode';
+
+const INSTANCE_CODE_RE = /^[a-z0-9][a-z0-9_]{0,31}$/;
+
+/**
+ * Returns true when `code` is a valid SQL-safe lowercase instance slug (1-32 chars, no `|`).
+ */
+export function IsValidInstanceCode(code: string | null | undefined): boolean {
+    if (!code) return false;
+    return INSTANCE_CODE_RE.test(code);
+}
+
+/**
+ * Derives a SQL-safe lowercase instance slug from a human-readable connection name.
+ */
+export function DeriveInstanceCodeSlug(name: string | null | undefined): string {
+    const cleaned = (name ?? '')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, 32)
+        .replace(/_+$/g, '');
+    return cleaned.length > 0 ? cleaned : 'default';
+}
+
+/**
+ * Derives the database schema name for an integration connection based on storage mode.
+ */
+export function DeriveIntegrationSchemaName(
+    integrationName: string | null | undefined,
+    instanceCode?: string | null,
+    storageMode: CompanyIntegrationStorageMode = 'Shared',
+): string {
+    const base = (integrationName || 'integration').toLowerCase().replace(/[^a-z0-9_]/g, '_');
+    if (storageMode === 'PerInstance' && instanceCode) {
+        return `${base}_${instanceCode}`;
+    }
+    return base;
+}
+
+export interface MultiInstanceValidationInput {
+    IsNewRecord: boolean;
+    IntegrationName: string;
+    ConnectionName: string;
+    InstanceCode: string | null | undefined;
+    StorageMode: CompanyIntegrationStorageMode | string | null | undefined;
+    PreviousInstanceCode: string | null | undefined;
+    PreviousStorageMode: CompanyIntegrationStorageMode | string | null | undefined;
+    SiblingInstanceCodes: readonly string[];
+    MappedEntitySchemas: readonly string[];
+    MappedEntitiesHaveInstanceCodePK: boolean;
+}
+
+export interface MultiInstanceValidationResult {
+    Valid: boolean;
+    ResolvedInstanceCode: string | null;
+    ResolvedStorageMode: CompanyIntegrationStorageMode;
+    Errors: string[];
+}
+
+function resolveUniqueSlug(baseSlug: string, takenLower: ReadonlySet<string>): string {
+    if (!takenLower.has(baseSlug.toLowerCase())) {
+        return baseSlug;
+    }
+    for (let i = 2; i < 1000; i++) {
+        const suffix = `_${i}`;
+        const candidate = `${baseSlug.slice(0, 32 - suffix.length)}${suffix}`;
+        if (!takenLower.has(candidate.toLowerCase())) {
+            return candidate;
+        }
+    }
+    return baseSlug;
+}
+
+/**
+ * Validates and resolves `InstanceCode` and `StorageMode` for a CompanyIntegration save,
+ * including immutability once mapped and in-place adoption for legacy NULL-code connections.
+ */
+export function ValidateCompanyIntegrationMultiInstance(
+    input: MultiInstanceValidationInput,
+): MultiInstanceValidationResult {
+    const errors: string[] = [];
+    const rawMode = (input.StorageMode ?? 'Shared') as string;
+    if (rawMode !== 'Shared' && rawMode !== 'PerInstance') {
+        return {
+            Valid: false,
+            ResolvedInstanceCode: input.InstanceCode ?? null,
+            ResolvedStorageMode: 'Shared',
+            Errors: [`StorageMode must be 'Shared' or 'PerInstance' (received '${rawMode}').`],
+        };
+    }
+    const mode: CompanyIntegrationStorageMode = rawMode;
+    const prevMode: CompanyIntegrationStorageMode =
+        input.PreviousStorageMode === 'PerInstance' ? 'PerInstance' : 'Shared';
+
+    const takenLower = new Set(
+        input.SiblingInstanceCodes.filter(Boolean).map(c => c.toLowerCase()),
+    );
+
+    let resolvedCode: string | null =
+        input.InstanceCode != null && input.InstanceCode.trim().length > 0
+            ? input.InstanceCode.trim()
+            : null;
+
+    if (input.IsNewRecord && resolvedCode === null) {
+        const preferred = takenLower.size === 0 ? 'default' : DeriveInstanceCodeSlug(input.ConnectionName);
+        resolvedCode = resolveUniqueSlug(preferred, takenLower);
+    }
+
+    if (mode === 'PerInstance' && !resolvedCode) {
+        errors.push('InstanceCode is required when StorageMode is PerInstance.');
+    }
+
+    if (resolvedCode !== null && !IsValidInstanceCode(resolvedCode)) {
+        errors.push(
+            `InstanceCode '${resolvedCode}' must be 1-32 lowercase alphanumeric or underscore characters starting with a letter or digit.`,
+        );
+    }
+
+    if (resolvedCode !== null && takenLower.has(resolvedCode.toLowerCase())) {
+        errors.push(
+            `InstanceCode '${resolvedCode}' is already in use by another connection for integration '${input.IntegrationName}'.`,
+        );
+    }
+
+    const prevCode =
+        input.PreviousInstanceCode != null && input.PreviousInstanceCode.trim().length > 0
+            ? input.PreviousInstanceCode.trim()
+            : null;
+    const hasMaps = input.MappedEntitySchemas.length > 0;
+
+    if (!input.IsNewRecord && hasMaps) {
+        const codeChanged = (resolvedCode ?? '') !== (prevCode ?? '');
+        const modeChanged = mode !== prevMode;
+
+        if (codeChanged || modeChanged) {
+            if (prevCode !== null) {
+                errors.push(
+                    `InstanceCode and StorageMode cannot be changed after entity maps exist for this connection (current: ${prevCode}, ${prevMode}).`,
+                );
+            } else if (resolvedCode !== null) {
+                // In-place adoption of a legacy connection (NULL -> code): allowed only when all
+                // existing mapped entities already match the derived target schema and PK shape.
+                const targetSchema = DeriveIntegrationSchemaName(input.IntegrationName, resolvedCode, mode).toLowerCase();
+                const mismatched = input.MappedEntitySchemas.filter(s => s.toLowerCase() !== targetSchema);
+                if (mismatched.length > 0) {
+                    const unique = Array.from(new Set(mismatched)).join(', ');
+                    errors.push(
+                        `Cannot adopt connection as '${resolvedCode}' (${mode}): existing entity maps point to schema(s) [${unique}], expected '${targetSchema}'.`,
+                    );
+                } else if (mode === 'Shared' && !input.MappedEntitiesHaveInstanceCodePK) {
+                    errors.push(
+                        `Cannot adopt connection into Shared mode with InstanceCode '${resolvedCode}': existing mapped tables do not include '${INSTANCE_CODE_COLUMN_NAME}' in their primary key. Backfill the tables first or use PerInstance mode.`,
+                    );
+                }
+            }
+        }
+    }
+
+    return {
+        Valid: errors.length === 0,
+        ResolvedInstanceCode: resolvedCode,
+        ResolvedStorageMode: mode,
+        Errors: errors,
+    };
+}

@@ -148,9 +148,11 @@ export class SoftFKConfigEmitter {
                 const columnConfig = targetConfig.Columns.find(c => c.SourceFieldName === rel.FieldName);
                 const columnName = columnConfig ? columnConfig.TargetColumnName : rel.FieldName;
 
-                // FK points to the natural PK field on the target table
-                const targetPKField = targetOfFK.PrimaryKeyFields[0];
-                if (!targetPKField) continue; // Target has no PK — skip FK
+                // FK points to the natural PK field on the target table (never __mj_integration_InstanceCode)
+                const targetPKField = targetOfFK.PrimaryKeyFields.find(
+                    f => f.toLowerCase() !== '__mj_integration_instancecode'
+                );
+                if (!targetPKField) continue; // Target has no natural PK — skip FK
 
                 const entry: SoftFKEntry = {
                     SchemaName: targetConfig.SchemaName,

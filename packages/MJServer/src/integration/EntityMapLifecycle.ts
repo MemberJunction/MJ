@@ -379,9 +379,11 @@ export interface KeyCandidateField {
  * its order is not the order `ToExternalRecord` joins in, and comparing against it would miss a
  * reorder and could invent one.
  */
+const INSTANCE_CODE_COLUMN = '__mj_integration_InstanceCode';
+
 export function IdentityKeyFields(fields: ReadonlyArray<KeyCandidateField>): string[] {
     return fields
-        .filter(f => f.IsPrimaryKey === true)
+        .filter(f => f.IsPrimaryKey === true && f.Name.toLowerCase() !== INSTANCE_CODE_COLUMN.toLowerCase())
         .slice()
         .sort((a, b) => (a.Sequence ?? 0) - (b.Sequence ?? 0))
         .map(f => f.Name);
@@ -476,6 +478,7 @@ export async function ClearRekeyedObjectData(
     contextUser: UserInfo,
     provider: DatabaseProviderBase,
     chunkSize = REKEY_CLEAR_CHUNK,
+    instanceCode?: string | null,
 ): Promise<string[]> {
     const cleared: string[] = [];
     if (targets.length === 0) return cleared;
@@ -492,11 +495,21 @@ export async function ClearRekeyedObjectData(
     const literal = (value: string) => d.QuoteStringLiteral(value);
 
     for (const t of targets) {
-        const key = t.EntityID ? provider.EntityByID(t.EntityID)?.PrimaryKeys ?? [] : [];
+        const entityInfo = t.EntityID ? provider.EntityByID(t.EntityID) : undefined;
+        const key = entityInfo?.PrimaryKeys ?? [];
         if (!t.SchemaName || !t.BaseTable || key.length === 0) {
             LogError(`[EntityMapLifecycle] Skipping re-key clear for ${t.ExternalObjectName}: no resolved table or key`);
             continue;
         }
+        const trimmedInstanceCode = instanceCode?.trim() || null;
+        const hasInstanceCol =
+            trimmedInstanceCode !== null &&
+            (entityInfo?.Fields?.some(
+                f => !f.IsVirtual && f.Name.toLowerCase() === INSTANCE_CODE_COLUMN.toLowerCase()
+            ) ?? false);
+        const instancePredicate = hasInstanceCol
+            ? ` AND ${d.QuoteIdentifier(INSTANCE_CODE_COLUMN)}=${literal(trimmedInstanceCode!)}`
+            : '';
         const table = `${d.QuoteIdentifier(t.SchemaName)}.${d.QuoteIdentifier(t.BaseTable)}`;
         const scope = `CompanyIntegrationID='${EscapeSQLString(companyIntegrationID)}' AND EntityID='${EscapeSQLString(t.EntityID)}'`;
         const mapScope = `${d.QuoteIdentifier('CompanyIntegrationID')}=${literal(companyIntegrationID)} ` +
@@ -529,9 +542,10 @@ export async function ClearRekeyedObjectData(
                         : matched
                             .map(m => `(${key.map((k, i) => `${d.QuoteIdentifier(k.Name)}=${literal(m.Values[i])}`).join(' AND ')})`)
                             .join(' OR ');
+                    const deleteWhere = instancePredicate ? `(${rows})${instancePredicate}` : rows;
                     await provider.BeginTransaction();
                     try {
-                        await provider.ExecuteSQL(`DELETE FROM ${table} WHERE ${rows}`, undefined, undefined, contextUser);
+                        await provider.ExecuteSQL(`DELETE FROM ${table} WHERE ${deleteWhere}`, undefined, undefined, contextUser);
                         await provider.ExecuteSQL(
                             `DELETE FROM ${recordMaps} WHERE ${mapScope} AND ${d.QuoteIdentifier('ID')} IN (${matched.map(m => literal(m.MapID)).join(',')})`,
                             undefined, undefined, contextUser
@@ -550,6 +564,14 @@ export async function ClearRekeyedObjectData(
                     `whose id does not name one row of its ${key.length}-column key; those rows were kept`
                 );
                 continue;
+            }
+            // When the table carries __mj_integration_InstanceCode and instanceCode is known, also remove
+            // any archived/unmapped rows owned exclusively by this instance so no stale-PK rows remain.
+            if (hasInstanceCol && trimmedInstanceCode) {
+                await provider.ExecuteSQL(
+                    `DELETE FROM ${table} WHERE ${d.QuoteIdentifier(INSTANCE_CODE_COLUMN)}=${literal(trimmedInstanceCode)}`,
+                    undefined, undefined, contextUser
+                );
             }
             cleared.push(t.ExternalObjectName);
         } catch (err) {

@@ -15,6 +15,7 @@ import type {
 } from './interfaces.js';
 import {
     DDLGenerator,
+    OrderSoftPrimaryKeyIndexColumns,
     STANDARD_COLUMN_DESCRIPTIONS,
     ValidateIdentifier,
     type StandardIntegrationColumnName,
@@ -93,10 +94,16 @@ export class SchemaEvolution {
                         );
                         continue;
                     }
+                    const typeWidens = this.isWideningTypeChange(existingCol.SqlType, col.TargetSqlType, existingFamily);
+                    const nullabilityChanged = existingCol.IsNullable !== col.IsNullable;
+                    if (!typeWidens && !nullabilityChanged) {
+                        // Monotonic (widen-only) type evolution: never narrow a column type on an existing table.
+                        continue;
+                    }
                     modified.push({
                         ColumnName: col.TargetColumnName,
                         OldType: existingCol.SqlType,
-                        NewType: col.TargetSqlType,
+                        NewType: typeWidens ? col.TargetSqlType : existingCol.SqlType,
                         OldNullable: existingCol.IsNullable,
                         NewNullable: col.IsNullable,
                     });
@@ -119,10 +126,14 @@ export class SchemaEvolution {
         // engine's writes to a missing column silently no-op (hasField guard).
         added.push(...this.ensureStandardColumns(existing, platform));
 
+        // Enforce dialect row-size and column-count budgets on ALTER TABLE additions so shared-table
+        // evolution across multiple instances cannot push a table over SQL Server's ~8060-byte limit.
+        const cappedAdded = this.capAddedColumnsForRowSize(added, existing, targetConfig, platform, warnings);
+
         const addedIndexes = this.computeAddedIndexes(source, targetConfig, existing, modified);
 
         return {
-            AddedColumns: added,
+            AddedColumns: cappedAdded,
             ModifiedColumns: modified,
             RemovedColumns: removed,
             Warnings: warnings,
@@ -169,7 +180,7 @@ export class SchemaEvolution {
         if (targetConfig.PrimaryKeyFields && targetConfig.PrimaryKeyFields.length > 0) {
             addCandidate(
                 `IX_${targetConfig.SchemaName}_${targetConfig.TableName}_PK`,
-                targetConfig.PrimaryKeyFields
+                OrderSoftPrimaryKeyIndexColumns(targetConfig.PrimaryKeyFields)
             );
         }
 
@@ -213,6 +224,7 @@ export class SchemaEvolution {
         const have = new Set(existing.Columns.map(c => c.Name.toLowerCase()));
         const isSql = platform === 'sqlserver';
         const std: Array<TargetColumnConfig & { TargetColumnName: StandardIntegrationColumnName }> = [
+            { SourceFieldName: '__mj_integration_InstanceCode', TargetColumnName: '__mj_integration_InstanceCode', TargetSqlType: isSql ? 'NVARCHAR(50)' : 'VARCHAR(50)', IsNullable: true, MaxLength: 50, Precision: null, Scale: null, DefaultValue: null },
             { SourceFieldName: '__mj_integration_SyncStatus', TargetColumnName: '__mj_integration_SyncStatus', TargetSqlType: isSql ? 'NVARCHAR(50)' : 'VARCHAR(50)', IsNullable: false, MaxLength: 50, Precision: null, Scale: null, DefaultValue: "'Active'" },
             { SourceFieldName: '__mj_integration_LastSyncedAt', TargetColumnName: '__mj_integration_LastSyncedAt', TargetSqlType: isSql ? 'DATETIMEOFFSET' : 'TIMESTAMPTZ', IsNullable: true, MaxLength: null, Precision: null, Scale: null, DefaultValue: null },
             { SourceFieldName: '__mj_integration_LastSyncedSnapshot', TargetColumnName: '__mj_integration_LastSyncedSnapshot', TargetSqlType: isSql ? 'NVARCHAR(MAX)' : 'TEXT', IsNullable: true, MaxLength: null, Precision: null, Scale: null, DefaultValue: null },
@@ -322,6 +334,143 @@ export class SchemaEvolution {
         if (normalizedExisting !== normalizedTarget) return true;
         if (existing.IsNullable !== target.IsNullable) return true;
         return false;
+    }
+
+    /**
+     * Returns true only when `targetSqlType` strictly widens `existingSqlType` within the same
+     * type family. Narrowing changes (e.g., NVARCHAR(500) → NVARCHAR(100), BIGINT → INT) return false.
+     */
+    private isWideningTypeChange(existingSqlType: string, targetSqlType: string, family: string): boolean {
+        const normExisting = existingSqlType.toLowerCase().replace(/\s+/g, '');
+        const normTarget = targetSqlType.toLowerCase().replace(/\s+/g, '');
+        if (normExisting === normTarget) return false;
+
+        if (family === 'string') {
+            const existingLen = this.parseStringCapacity(normExisting);
+            const targetLen = this.parseStringCapacity(normTarget);
+            return targetLen > existingLen;
+        }
+        if (family === 'integer') {
+            const rank = (t: string): number => {
+                const base = t.split('(')[0];
+                if (base === 'tinyint') return 1;
+                if (base === 'smallint') return 2;
+                if (base === 'int' || base === 'integer') return 3;
+                if (base === 'bigint') return 4;
+                return 0;
+            };
+            return rank(normTarget) > rank(normExisting);
+        }
+        if (family === 'float') {
+            const rank = (t: string): number => {
+                const base = t.split('(')[0];
+                if (base === 'real') return 1;
+                if (base === 'float' || base === 'double' || base === 'doubleprecision') return 2;
+                return 0;
+            };
+            return rank(normTarget) > rank(normExisting);
+        }
+        if (family === 'decimal') {
+            const parseDec = (t: string): { p: number; s: number } | null => {
+                const m = t.match(/\((\d+)(?:,(\d+))?\)/);
+                if (!m) return null;
+                return { p: Number(m[1]), s: m[2] ? Number(m[2]) : 0 };
+            };
+            const ex = parseDec(normExisting);
+            const tg = parseDec(normTarget);
+            if (!ex || !tg) return false;
+            const exIntDigits = ex.p - ex.s;
+            const tgIntDigits = tg.p - tg.s;
+            return tg.s >= ex.s && tgIntDigits >= exIntDigits && (tg.p > ex.p || tg.s > ex.s);
+        }
+        if (family === 'datetime') {
+            const rank = (t: string): number => {
+                const base = t.split('(')[0];
+                if (base === 'smalldatetime') return 1;
+                if (base === 'datetime' || base === 'timestamp' || base === 'timestampwithouttimezone') return 2;
+                if (base === 'datetime2') return 3;
+                if (base === 'datetimeoffset' || base === 'timestamptz' || base === 'timestampwithtimezone') return 4;
+                return 0;
+            };
+            return rank(normTarget) > rank(normExisting);
+        }
+        return false;
+    }
+
+    private parseStringCapacity(normalizedType: string): number {
+        if (normalizedType.includes('(max)') || normalizedType === 'text' || normalizedType === 'ntext') {
+            return Number.POSITIVE_INFINITY;
+        }
+        const m = normalizedType.match(/\((\d+)\)/);
+        return m ? Number(m[1]) : Number.POSITIVE_INFINITY;
+    }
+
+    /**
+     * Caps newly added non-PK, non-standard columns so ALTER TABLE evolution cannot push an existing
+     * table past the dialect's in-row byte budget or column-count limit. Deferred fields remain synced
+     * via `__mj_integration_CustomOverflow`.
+     */
+    private capAddedColumnsForRowSize(
+        added: TargetColumnConfig[],
+        existing: ExistingTableInfo,
+        targetConfig: TargetTableConfig,
+        platform: DatabasePlatform,
+        warnings: string[]
+    ): TargetColumnConfig[] {
+        if (added.length === 0) return added;
+
+        const dialect = GetDialect(platform);
+        const maxRowBytes = dialect.MaxInRowSizeBytes;
+        const maxCols = dialect.MaxColumnCount;
+        if (maxRowBytes == null && maxCols == null) return added;
+
+        const pkSet = new Set((targetConfig.PrimaryKeyFields ?? []).map(p => p.toLowerCase()));
+        const stdSet = new Set(Object.keys(STANDARD_COLUMN_DESCRIPTIONS).map(c => c.toLowerCase()));
+
+        let usedBytes = existing.Columns.reduce(
+            (sum, col) => sum + dialect.EstimateInRowBytes(col.SqlType),
+            0
+        );
+        let colCount = existing.Columns.length;
+        const byteBudget = maxRowBytes != null ? maxRowBytes - 60 : Number.POSITIVE_INFINITY;
+        const colBudget = maxCols != null ? maxCols : Number.POSITIVE_INFINITY;
+
+        const kept: TargetColumnConfig[] = [];
+        const deferred: string[] = [];
+
+        // Pass 1: always keep PK and standard integration columns
+        for (const col of added) {
+            const lower = col.TargetColumnName.toLowerCase();
+            if (pkSet.has(lower) || stdSet.has(lower)) {
+                kept.push(col);
+                usedBytes += dialect.EstimateInRowBytes(col.TargetSqlType);
+                colCount++;
+            }
+        }
+
+        // Pass 2: add remaining columns while within row-size and column-count budgets
+        for (const col of added) {
+            const lower = col.TargetColumnName.toLowerCase();
+            if (pkSet.has(lower) || stdSet.has(lower)) continue;
+            const w = dialect.EstimateInRowBytes(col.TargetSqlType);
+            if (usedBytes + w <= byteBudget && colCount + 1 <= colBudget) {
+                kept.push(col);
+                usedBytes += w;
+                colCount++;
+            } else {
+                deferred.push(col.TargetColumnName);
+            }
+        }
+
+        if (deferred.length > 0) {
+            const sample = deferred.slice(0, 20).join(', ');
+            const more = deferred.length > 20 ? `, … (+${deferred.length - 20} more)` : '';
+            warnings.push(
+                `Table ${targetConfig.SchemaName}.${targetConfig.TableName}: deferred ${deferred.length} added column(s) during evolution to stay within the ${maxRowBytes ?? maxCols} row/column budget; deferred values will be captured in __mj_integration_CustomOverflow. Deferred: ${sample}${more}.`
+            );
+        }
+
+        return kept;
     }
 
     /**
