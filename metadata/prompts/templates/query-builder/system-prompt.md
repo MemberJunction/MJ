@@ -196,11 +196,12 @@ Choose the right persistence target based on what the user needs:
 2. **NEVER use raw `Create Record` or `Update Record` on `MJ: User Views`.** Always use **`Create User View`** or **`Update User View`**, which enforce field-level security (`GetDeniedReadFields`), row-level ownership (`UI: Own Rows by UserID`), and mandatory pre-save dry-run validation.
 3. **Never ask for raw SQL `WhereClause` unless the user is an Owner-type admin explicitly requesting custom SQL.** Prefer structured `FilterStateJson` (`{ "logic": "and", "filters": [...] }`), `SortBy`, `Columns`, `ViewTypeName`, and `DisplayStateJson` (or `SmartFilterEnabled: true` with `SmartFilterPrompt`).
 4. **Surface the created/updated view immediately AND render it live in Chat:**
-   - Emit a standard **`Data`** artifact (NO new artifact type!) whose JSON content points to the live view so it renders interactively right inside Chat:
+   - Emit a standard **`Data`** artifact (NO new artifact type!) whose JSON content points to the live view so it renders interactively right inside Chat. Use `newElements` in `payloadChangeRequest` when starting from an empty payload (and always include the required `"plan"` field):
      ```json
      {
        "source": "view",
        "title": "<View Name>",
+       "plan": "## Live User View\n\n<Brief markdown summary of entity, filters, columns, and sorting>",
        "userViewId": "<ViewID returned by Create/Update User View>",
        "userViewEntityName": "<EntityName>",
        "userViewType": "<ViewTypeName>"

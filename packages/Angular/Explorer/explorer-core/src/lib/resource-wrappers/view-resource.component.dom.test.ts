@@ -214,11 +214,13 @@ describe('UserViewResource (DOM)', () => {
       },
     });
 
-    const pinBtn = query(f, '[data-testid="view-resource-pin-home-btn"]') as HTMLButtonElement;
-    expect(pinBtn).not.toBeNull();
-    pinBtn.click();
-    await Promise.resolve();
+    // Decluttered toolbar: Pin to Home and Add to Dashboard buttons are removed from UserViewResource
+    // (global avatar menu handles pinning; Dashboard editing handles embedding views).
+    expect(query(f, '[data-testid="view-resource-pin-home-btn"]')).toBeNull();
+    expect(query(f, '[data-testid="view-resource-add-dashboard-btn"]')).toBeNull();
 
+    // Agent/programmatic PinToHome() helper remains intact on the component
+    await f.componentInstance.PinToHome();
     expect(homePinsStub.LoadPins).toHaveBeenCalledTimes(1);
     expect(homePinsStub.AddPin).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -232,11 +234,5 @@ describe('UserViewResource (DOM)', () => {
         },
       })
     );
-
-    const addBtn = query(f, '[data-testid="view-resource-add-dashboard-btn"]') as HTMLButtonElement;
-    expect(addBtn).not.toBeNull();
-    addBtn.click();
-    f.detectChanges();
-    expect(f.componentInstance.ShowAddToDashboardDialog).toBe(true);
   });
 });

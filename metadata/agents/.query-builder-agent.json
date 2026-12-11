@@ -20,6 +20,10 @@
         "source",
         "title",
         "plan",
+        "userViewId",
+        "userViewEntityName",
+        "userViewExtraFilter",
+        "userViewType",
         "columns.*",
         "rows.*",
         "metadata.*",
@@ -604,8 +608,8 @@
             "ID": "17E1C958-909C-41B2-8B52-138AED224108"
           },
           "sync": {
-            "lastModified": "2026-06-16T01:17:22.155Z",
-            "checksum": "52f1b3b936097da7463a314d31b5d523d478023a6a87ceb3c68ac8bca2356d27"
+            "lastModified": "2026-12-11T03:14:15.972Z",
+            "checksum": "c6a64e4ac245da11b0b26d9b094ded8aff0c31cbc5de2868db1700d45b7cdce0"
           }
         }
       ],
@@ -657,8 +661,8 @@
       "ID": "204FF1D6-A807-4278-B71A-9D692F19E808"
     },
     "sync": {
-      "lastModified": "2026-11-24T20:27:43.879Z",
-      "checksum": "76f148110afcb81a42de0171faba0790a0c65e5a38a90e42d8811280875a7531"
+      "lastModified": "2026-12-11T03:14:15.880Z",
+      "checksum": "f81d3666c0e06c9fc88ba4d2907ccfc0af374df71edad0f883177874a4ed9701"
     }
   }
 ]

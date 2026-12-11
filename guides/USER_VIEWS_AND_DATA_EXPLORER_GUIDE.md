@@ -326,6 +326,8 @@ Query Builder pairs these actions with standard **`Data`** artifacts carrying:
 
 `DataArtifactViewerComponent` renders live views inline via `<mj-entity-viewer [ExtraFilter]="InlineViewExtraFilter">` — applying `userViewExtraFilter` additively without mutating the saved `MJ: User Views` record — alongside a **Refresh** control and an **"Open in Data Explorer"** button (no new artifact type required).
 
+![Query Builder creating a saved MJ: User View and rendering the live view inline inside DataArtifactViewerComponent in Chat](images/user-views/query-builder-view-artifact.png)
+
 ### Shared SQL Viewer (`<mj-query-sql-viewer>`) with `{{query:"..."}}` Composition Links
 
 For composite SQL queries containing `{{query:"..."}}` references (including category paths and parameterized calls such as `Name(Term=a)`), the shared `<mj-query-sql-viewer>` (`@memberjunction/ng-query-viewer`) highlights and hyperlinks every composition token uniformly across **Query Browser**, **Query Form**, **Query Info Panels**, and **Data / Query Artifacts**:

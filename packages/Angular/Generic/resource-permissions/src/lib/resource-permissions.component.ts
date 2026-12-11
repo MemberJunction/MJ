@@ -1,4 +1,4 @@
-import { AfterViewInit, Component, Input } from '@angular/core';
+import { AfterViewInit, ChangeDetectorRef, Component, inject, Input } from '@angular/core';
 import { LogError, RoleInfo, RunView } from '@memberjunction/core';
 import { ResourcePermissionEngine, MJResourcePermissionEntity, MJUserEntity } from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
@@ -16,6 +16,7 @@ import { MJNotificationService } from '@memberjunction/ng-notifications';
   styleUrls: ['./resource-permissions.component.css']
 })
 export class ResourcePermissionsComponent extends BaseAngularComponent implements AfterViewInit {
+  private readonly cdr = inject(ChangeDetectorRef, { optional: true });
   /**
    * Required: the ID of the resource type record for the specified resource that the permissions are being set for.
    */
@@ -118,32 +119,36 @@ export class ResourcePermissionsComponent extends BaseAngularComponent implement
     }
 
     this.Loading = true;
-    // load up the current permissions for the specified ResourceTypeID and ResourceRecordID
-    const engine = this.GetEngine();
-    await engine.Config(false, this.ProviderToUse.CurrentUser, this.ProviderToUse);
-    // now we can get the permissions for the specified resource
-    const allResourcePermissions = engine.GetResourcePermissions(this.ResourceTypeID, this.ResourceRecordID);
-    this.ResourcePermissions = allResourcePermissions.filter((p) => p.Status === 'Approved'); // only include approved permissions in the UI, we don't show requested, rejected, revoked permissions here, just suppress them.
-    
-    const p = this.ProviderToUse;
-    const rv = RunView.FromMetadataProvider(p)
-    const result = await rv.RunView<MJUserEntity>({
-      EntityName: "MJ: Users",
-      ResultType: "entity_object",
-      OrderBy: "Name",
-      ExtraFilter: "IsActive=1"
-    });
-    // filter out any users that are in the ExcludedUserEmails list
-    this.AllUsers = result.Results.filter((u) => !this.ExcludedUserEmails.includes(u.Email));
-    // filter out any roles that are in the ExcludedRoleNames list
-    this.AllRoles = p.Roles.filter((r) => !this.ExcludedRoleNames.includes(r.Name));
+    this.cdr?.markForCheck();
+    try {
+      // load up the current permissions for the specified ResourceTypeID and ResourceRecordID
+      const engine = this.GetEngine();
+      await engine.Config(false, this.ProviderToUse.CurrentUser, this.ProviderToUse);
+      // now we can get the permissions for the specified resource
+      const allResourcePermissions = engine.GetResourcePermissions(this.ResourceTypeID, this.ResourceRecordID);
+      this.ResourcePermissions = allResourcePermissions.filter((p) => p.Status === 'Approved'); // only include approved permissions in the UI, we don't show requested, rejected, revoked permissions here, just suppress them.
+      
+      const p = this.ProviderToUse;
+      const rv = RunView.FromMetadataProvider(p)
+      const result = await rv.RunView<MJUserEntity>({
+        EntityName: "MJ: Users",
+        ResultType: "entity_object",
+        OrderBy: "Name",
+        ExtraFilter: "IsActive=1"
+      });
+      // filter out any users that are in the ExcludedUserEmails list
+      this.AllUsers = result.Results.filter((u) => !this.ExcludedUserEmails.includes(u.Email));
+      // filter out any roles that are in the ExcludedRoleNames list
+      this.AllRoles = p.Roles.filter((r) => !this.ExcludedRoleNames.includes(r.Name));
 
-    if (this.AllUsers.length > 0)
-      this.SelectedUser = this.AllUsers[0];
-    if (this.AllRoles.length > 0)
-      this.SelectedRole = this.AllRoles[0];
-
-    this.Loading = false;
+      if (this.AllUsers.length > 0)
+        this.SelectedUser = this.AllUsers[0];
+      if (this.AllRoles.length > 0)
+        this.SelectedRole = this.AllRoles[0];
+    } finally {
+      this.Loading = false;
+      this.cdr?.markForCheck();
+    }
   }
 
   private _pendingDeletes: MJResourcePermissionEntity[] = [];

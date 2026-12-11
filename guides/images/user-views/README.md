@@ -14,7 +14,8 @@ High-DPI (`deviceScaleFactor: 2`) screenshot targets for [`USER_VIEWS_AND_DATA_E
 | `chart-view-type.png` | Pluggable Chart renderer showcasing Pie Chart with Top-N + `"Other"` rollup, tight right-side legend, and color-matched multi-tab `<mj-entity-data-grid>` drill-down beneath a draggable vertical `<mj-split-pane>` |
 | `pivot-view-type.png` | Pluggable Pivot two-dimensional cross-tabulation renderer with searchable `<mj-dropdown [Filterable]="true">` pickers and multi-tab drill-down grid |
 | `sharing-and-categories.png` | Unified View Studio (`<mj-view-config-panel>`) Sharing tab with `<mj-view-sharing-panel>`, granular `MJ: Resource Permissions`, Share with UI Role, and User View Categories |
-| `user-view-resource.png` | Direct `/resource/view/:viewId` (`UserViewResource`) tab hosting `<mj-view-workspace>` |
+| `user-view-resource.png` | Direct `/resource/view/:viewId` (`UserViewResource`) tab hosting `<mj-view-workspace>` with decluttered toolbar |
+| `query-builder-view-artifact.png` | Live Query Builder Chat run creating a saved `MJ: User Views` record (`Active LLM Models by Vendor`) and rendering the live view inline inside `DataArtifactViewerComponent` (`source: "view"`) |
 
 ## Capturing Locally
 
