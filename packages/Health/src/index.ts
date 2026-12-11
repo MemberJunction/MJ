@@ -14,6 +14,7 @@ export * from './telemetry/TelemetrySchemaDsl';
 export * from './telemetry/RouteScrubber';
 export * from './telemetry/LocalTelemetrySignalBridge';
 export * from './telemetry/BaseTelemetrySink';
+export * from './telemetry/BlueCypressProductSink';
 export * from './telemetry/ShareLayerPackager';
 export * from './telemetry/BaseTelemetryPayloadProvider';
 export * from './telemetry/TelemetryConsentStore';
