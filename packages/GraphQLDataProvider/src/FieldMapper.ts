@@ -38,6 +38,39 @@ export class FieldMapper {
   }
 
   /**
+   * Returns a NEW object holding `obj`'s own enumerable fields with every name mapped for
+   * GraphQL transport (see {@link MapFieldName}). `obj` itself is never modified, so this is
+   * safe on frozen or cache-shared rows.
+   *
+   * The result is the same as `MapFields({ ...obj })` (same keys, same values, same key order),
+   * but it is built without `delete`. Deleting a property pushes a V8 object into dictionary
+   * mode: slower property access and more memory for the rest of its life. The server maps
+   * every row of every RunView response this way, so the difference is per row.
+   *
+   * Key order matches the in-place version: fields whose name is unchanged keep their original
+   * order, then the renamed fields follow in the order they appear in `obj`.
+   * @param obj The source object; left untouched.
+   * @returns A new object with transport field names.
+   */
+  public MapFieldsToCopy(obj: Readonly<Record<string, unknown>>): Record<string, unknown> {
+    const copy: Record<string, unknown> = {};
+    let renamed: string[] | null = null;
+    for (const key of Object.keys(obj)) {
+      if (this.MapFieldName(key) === key) {
+        copy[key] = obj[key];
+      } else {
+        (renamed ??= []).push(key);
+      }
+    }
+    if (renamed) {
+      for (const key of renamed) {
+        copy[this.MapFieldName(key)] = obj[key];
+      }
+    }
+    return copy;
+  }
+
+  /**
    * Maps a field name for GraphQL transport. Fields starting with `__mj_` are
    * transformed to `_mj__` because GraphQL reserves the `__` prefix.
    * @param fieldName The field name to map.
