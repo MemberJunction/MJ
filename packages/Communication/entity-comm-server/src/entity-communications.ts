@@ -409,9 +409,9 @@ export class EntityCommunicationsEngine extends EntityCommunicationsEngineBase {
     }
 
     /**
-     * Routes V1 `RunEntityCommunication()` through the V2 pipeline, preserving V1's
+     * Routes `RunEntityCommunication()` through the compliance-gated send pipeline, preserving the
      * `EntityCommunicationResult` shape. The envelope uses the default sender (`IsDefault = 1`),
-     * `MessageClass = 'Operational'`, no preference, and the provider named in the V1 params.
+     * `MessageClass = 'Operational'`, no preference, and the provider named in `params`.
      * Messages without templates go straight to `CommunicationEngine.Send()`; templated messages go
      * through `TemplatedCommunicationService` with `AutoAppendComplianceFooter = true`.
      */
@@ -548,7 +548,7 @@ export class EntityCommunicationsEngine extends EntityCommunicationsEngineBase {
                     };
                 }),
             ];
-            // Mirror V1: a recipient whose message could not be built keeps its result item and its
+            // Mirror direct-send semantics: a recipient whose message could not be built keeps its result item and its
             // error, and fails the run; recipients that were skipped do not.
             const renderFailures = preview.Rendered.filter((r) => r.RenderError !== undefined);
             for (const r of renderFailures) {
@@ -578,7 +578,7 @@ export class EntityCommunicationsEngine extends EntityCommunicationsEngineBase {
     }
 
     /**
-     * Maps a V2 send result onto V1's `EntityCommunicationResult`, with V1's failure semantics:
+     * Maps a `CommunicationSendResult` onto `EntityCommunicationResult` with direct-send failure semantics:
      * `Blocked` and `Deferred` recipients are skipped; a `Failed` recipient keeps its result item,
      * adds its error to `ErrorMessage` and makes the whole result unsuccessful, as a failed send
      * does in `SendToRecipients`.
@@ -596,7 +596,7 @@ export class EntityCommunicationsEngine extends EntityCommunicationsEngineBase {
                 results.push({ RecipientData: { To: to, ContextData: {} }, Message: undefined, Skipped: true, SkipReason: o.Reason ?? o.Status });
                 continue;
             }
-            // 'Sent' and 'DryRun' are successes (a V1 dry run also reports a successful result with
+            // 'Sent' and 'DryRun' are successes (a direct dry run also reports a successful result with
             // its message); 'Failed', including 'OutcomeUnknown', is a failure.
             const msg = new ProcessedMessageServer(params.Message);
             msg.To = to ?? '';

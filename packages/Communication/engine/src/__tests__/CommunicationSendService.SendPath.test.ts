@@ -22,7 +22,7 @@ import {
 import { FakeCommsDb, FakeRow } from './helpers/FakeCommsDb';
 
 /**
- * End-to-end tests of the V2 send path: `CommunicationSendService.Send` runs for real — sender and permission
+ * End-to-end tests of the compliance send path: `CommunicationSendService.Send` runs for real — sender and permission
  * resolution, the compliance gate, log claim / dedupe, compliance injection, tracking and provider
  * dispatch — against {@link FakeCommsDb} (real RunView / Save / constraint semantics) and a provider
  * fake. Nothing inside `CommunicationSendService` is stubbed.
@@ -952,7 +952,7 @@ describe('CommunicationSendService.Send — Save() failures', () => {
 });
 
 describe('CommunicationSendService.CheckComplianceGate', () => {
-  it('blocks a V1 send to an address whose principal unsubscribed, not only an address-level suppression', async () => {
+  it('blocks a direct send to an address whose principal unsubscribed, not only an address-level suppression', async () => {
     const alice = SeedEndpoint(db, 'alice@example.com');
     db.Seed('MJ: Communication Endpoint Principals', {
       CommunicationEndpointID: alice.ID,

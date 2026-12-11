@@ -803,7 +803,7 @@ describe('TemplatedCommunicationService', () => {
   });
 });
 
-describe('EntityCommunicationsEngine — V1 Compatibility via V2 pipeline', () => {
+describe('EntityCommunicationsEngine — Compliance Pipeline Routing', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     callOrder.length = 0;
@@ -853,7 +853,7 @@ describe('EntityCommunicationsEngine — V1 Compatibility via V2 pipeline', () =
     };
   });
 
-  it('routes V1 RunEntityCommunication through EvaluateEligibility + TemplatedCommunicationService with Operational/footer defaults', async () => {
+  it('routes RunEntityCommunication through EvaluateEligibility + TemplatedCommunicationService with Operational/footer defaults', async () => {
     const engine = new EntityCommunicationsEngine();
     const v1Params = {
       EntityID: 'ent-customers',
@@ -884,7 +884,7 @@ describe('EntityCommunicationsEngine — V1 Compatibility via V2 pipeline', () =
     expect(capturedSendCalls[0].Recipients[0].PayloadOverride?.HTMLBody).toContain('data-mj-compliance-footer="true"');
   });
 
-  it('forwards literal Subject/Body/HTMLBody and DryRun for non-templated V1 RunEntityCommunication calls', async () => {
+  it('forwards literal Subject/Body/HTMLBody and DryRun for non-templated RunEntityCommunication calls', async () => {
     const engine = new EntityCommunicationsEngine();
     const v1Params = {
       EntityID: 'ent-customers',
@@ -915,7 +915,7 @@ describe('EntityCommunicationsEngine — V1 Compatibility via V2 pipeline', () =
     });
   });
 
-  it('supports V1 PreviewOnly without calling CommunicationEngine.Send and returns ProcessedMessage', async () => {
+  it('supports PreviewOnly without calling CommunicationEngine.Send and returns ProcessedMessage', async () => {
     const engine = new EntityCommunicationsEngine();
     const v1Params = {
       EntityID: 'ent-customers',
@@ -941,7 +941,7 @@ describe('EntityCommunicationsEngine — V1 Compatibility via V2 pipeline', () =
     expect(capturedSendCalls).toHaveLength(0);
   });
 
-  it('keeps V1 RunEntityCommunication on the V1 path by default when UseCompliancePipeline is not set', async () => {
+  it('keeps RunEntityCommunication on the direct send path by default when UseCompliancePipeline is not set', async () => {
     const engine = new EntityCommunicationsEngine();
     const v1Params = {
       EntityID: 'ent-customers',
@@ -960,7 +960,7 @@ describe('EntityCommunicationsEngine — V1 Compatibility via V2 pipeline', () =
     await engine.RunEntityCommunication(v1Params);
     expect(capturedSendCalls).toHaveLength(0);
   });
-  it('reports a Failed V2 outcome as a V1 failure: the item is kept, the error is surfaced, Success is false', async () => {
+  it('reports a Failed compliance outcome as a failure: the item is kept, the error is surfaced, Success is false', async () => {
     state.sendFailFor = 'alice@example.com';
     const engine = new EntityCommunicationsEngine();
     const result = await engine.RunEntityCommunication({
@@ -982,7 +982,7 @@ describe('EntityCommunicationsEngine — V1 Compatibility via V2 pipeline', () =
     expect(result.ErrorMessage).toContain('mailbox full');
   });
 
-  it('reports a Failed V2 outcome as a failure on the non-templated path too', async () => {
+  it('reports a Failed compliance outcome as a failure on the non-templated path too', async () => {
     state.sendFailFor = 'alice@example.com';
     const { CommunicationEngine } = await import('@memberjunction/communication-engine');
     const engine = new EntityCommunicationsEngine();
@@ -1022,7 +1022,7 @@ describe('EntityCommunicationsEngine — V1 Compatibility via V2 pipeline', () =
     expect(result.Results?.[0].Message).toBeUndefined();
     expect(result.ErrorMessage).toContain('unknown filter');
   });
-  it('reports a DryRun V2 send as a successful V1 result, as a V1 dry run does', async () => {
+  it('reports a DryRun compliance send as a successful result, as a direct dry run does', async () => {
     state.dryRun = true;
     const engine = new EntityCommunicationsEngine();
     const result = await engine.RunEntityCommunication({
@@ -1042,7 +1042,7 @@ describe('EntityCommunicationsEngine — V1 Compatibility via V2 pipeline', () =
     expect(result.Results?.[0].Message).toBeDefined();
   });
 
-  it('reports an OutcomeUnknown V2 outcome as a V1 failure', async () => {
+  it('reports an OutcomeUnknown compliance outcome as a failure', async () => {
     state.sendFailFor = 'alice@example.com';
     state.sendFailReason = 'OutcomeUnknown';
     const engine = new EntityCommunicationsEngine();
@@ -1059,5 +1059,22 @@ describe('EntityCommunicationsEngine — V1 Compatibility via V2 pipeline', () =
 
     expect(result.Success).toBe(false);
     expect(result.ErrorMessage).toContain('OutcomeUnknown');
+  });
+
+  it('opts into the compliance pipeline via Message.ContextData.UseCompliancePipeline when params.UseCompliancePipeline is omitted', async () => {
+    const engine = new EntityCommunicationsEngine();
+    const result = await engine.RunEntityCommunication({
+      EntityID: 'ent-customers',
+      RunViewParams: { ViewID: 'view-1' },
+      ProviderName: 'SendGrid',
+      ProviderMessageTypeName: 'Email',
+      Message: { Subject: 'Context opt-in', Body: 'Body', ContextData: { UseCompliancePipeline: true } },
+      PreviewOnly: false,
+      ContextUser: MOCK_USER,
+    } as unknown as EntityCommunicationParams);
+
+    expect(result.Success).toBe(true);
+    expect(capturedSendCalls).toHaveLength(1);
+    expect(capturedSendCalls[0].Payload.Subject).toBe('Context opt-in');
   });
 });

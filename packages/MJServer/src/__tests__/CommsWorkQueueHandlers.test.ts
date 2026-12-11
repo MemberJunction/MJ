@@ -20,7 +20,7 @@ import type {
   DelegatedSenderTokenResolver,
   NormalizedActivityEvent,
   SendingEnvelope,
-  SendResult,
+  CommunicationSendResult,
 } from '@memberjunction/communication-types';
 import { DefaultUserDelegatedOAuthTokenResolver } from '@memberjunction/core-actions';
 import type { RenderBatchPayload } from '@memberjunction/entity-communications-server';
@@ -307,7 +307,7 @@ describe('CommsDispatchWorkHandler (comms.dispatch)', () => {
   });
 
   it('completes when the send started but individual recipients were blocked or failed', async () => {
-    // SendResult.Success is false only when the send could not start; per-recipient failures
+    // CommunicationSendResult.Success is false only when the send could not start; per-recipient failures
     // are counts and Outcomes. The handler does not look at them, so the chunk is not retried.
     state.sendImpl = async () => sendResult({ Success: true, QueuedCount: 0, BlockedCount: 1, Outcomes: [] });
 

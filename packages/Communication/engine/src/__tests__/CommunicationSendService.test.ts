@@ -16,7 +16,7 @@ import {
   VerifyTrackingSignature,
 } from '../CommunicationSendService';
 
-describe('V2 Endpoint Normalization & Tracking Primitives', () => {
+describe('Endpoint Normalization & Tracking Primitives', () => {
   it('normalizes email & phone addresses and computes deterministic SHA-256 ValueHash', () => {
     const email = NormalizeEndpointAddress('  Alice.Smith+Tag@Example.COM  ', 'Email');
     expect(email).not.toBeNull();
@@ -199,7 +199,7 @@ describe('CommunicationSendService chunk fan-out', () => {
     expect(run.Save).toHaveBeenCalledTimes(1);
   });
 
-  it('fails closed on preference lookup error, enforces sender permissions, and blocks Operational on User Unsubscribe in V1 gate', async () => {
+  it('fails closed on preference lookup error, enforces sender permissions, and blocks Operational on User Unsubscribe in compliance gate', async () => {
     const { RunView } = await import('@memberjunction/core');
     const service = new CommunicationSendService();
     const svcInternal = service as unknown as {
@@ -242,7 +242,7 @@ describe('CommunicationSendService chunk fan-out', () => {
     const allowed = await svcInternal.checkSenderPermission(testSender, { ID: 'user-1', UserRoles: [{ RoleID: 'role-comms' }] });
     expect(allowed.Allowed).toBe(true);
 
-    // V1 compliance gate blocks Operational on User Unsubscribe
+    // Direct-send compliance gate blocks Operational on User Unsubscribe
     vi.spyOn(RunView.prototype, 'RunView')
       .mockResolvedValueOnce({
         Success: true,
