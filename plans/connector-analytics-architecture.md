@@ -1,6 +1,6 @@
 # Connector Analytics Architecture
 
-- **Status:** Draft for review
+- **Status:** Approved
 - **Date:** December 1, 2026
 - **Depends on:** the telemetry share layer in `@memberjunction/health` ([mj-health-signals-and-openapp-live-probes.md](mj-health-signals-and-openapp-live-probes.md))
 - **Repos:** MJ (recorder, share layer payload), Integrations (connector catalog, change records, docs generator), MJ Central (consent step, setup wizard), the telemetry receiver
@@ -41,7 +41,7 @@ flowchart LR
   GATE -- "only after consent" --> RCV["MJ telemetry receiver<br/>one address"]
   CAT["Connector catalog<br/>Integrations repo"] --> RCV
   RCV --> LAND[("Landing bucket<br/>files as received")]
-  LAND -- "scheduled load" --> STORE[("AIDP Next<br/>proposed store")]
+  LAND -- "scheduled load" --> STORE[("AIDP Next<br/>store")]
   STORE --> AGG["Daily aggregate"]
   AGG --> GEN{{"Docs generator<br/>Integrations repo"}}
   CS["Changeset in a PR<br/>what changed and why"] --> HIST[("Change records")]
@@ -162,9 +162,9 @@ Each connector, object and declared field has a fixed ID in the connector metada
 
 A run gives one run row and one row for each object it touched. The rows of one run share an ID that is made for the package and is not the run ID in the database.
 
-## Suggestion for the MJ share layer
+## Additions to the MJ share layer
 
-The share layer has the local recording, the schema, the package builder with a preview, the signature and three sinks: MJ Central, federated peer and OTLP. The Blue Cypress product sink, the receiver, the consent tables and the scheduled send are not built. This section is one proposal for those open items, so that they are decided one time for all MJ telemetry.
+The share layer has the local recording, the schema, the package builder with a preview, the signature and three sinks: MJ Central, federated peer and OTLP. The Blue Cypress product sink, the receiver, the consent tables and the scheduled send are not built. This section gives the answers for those items. The answers apply to all MJ telemetry.
 
 ### Used as it is
 
@@ -186,18 +186,16 @@ The share layer has the local recording, the schema, the package builder with a 
 
 ### One row for each run
 
-The share layer sends daily rollups at the main tier and keeps single events for its highest tier, which is not built. This plan asks for connector runs to be sent as one row for each run at the main tier.
+The share layer sends daily rollups at the main tier and keeps single events for its highest tier, which is not built. Connector runs are sent as one row for each run at the main tier.
 
 - **A run is not a person's action.** It is a scheduled system job. The reason to roll up usage is to hide what a person did, and that reason does not apply.
 - **The volume is small.** A connector runs from 1 to 24 times each day.
 - **A rollup loses the links we need.** Which object failed in the same run as a rate limit. Which version a run used on the day of an upgrade. Whether failures come one after the other or are spread out.
 - **The limits stay.** The row has the hour of the run and not the time, and an ID made for the package.
 
-If this is refused, the fallback is one rollup each day for each connector and version. The docs still get rates and counts. They lose the check of a fix by version on the day of an upgrade and the split of failures inside one run.
+### Answers to the open items
 
-### Proposed answers to the open items
-
-| Open item | Proposal |
+| Open item | Answer |
 |---|---|
 | Address | One address: `telemetry.memberjunction.org`, as in the share layer plan and the config table default. No sink defaults to an MJ address. The MJ Central sink requires an address, and the OTLP sink defaults to a local collector. |
 | Sink for the connector payload | The Blue Cypress product sink, which is not built. It sends to the one address. An MJ Central environment uses the same sink, so the connector payload has one path for all installs. |
@@ -210,13 +208,13 @@ If this is refused, the fallback is one rollup each day for each connector and v
 | Hosting limits | The receiver has its own account with a budget alert. Rate limits are in front of the function and not only inside it. |
 | Small groups | A number about a connector is shown outside staff only with 5 or more verified installs. One install has one vote. |
 
-### For the security and consent review
+### Approved in the security and consent review
 
 - The three record types added to the safe list for metadata IDs.
 - One row for each run at the main tier.
 - Counts of undeclared fields and objects.
 - The setup record: time on each step and the one-tap answer.
-- Who can read the stored rows, and who can connect an install key to a customer. See "Access to the rows".
+- The access rules for the stored rows. See "Access to the rows".
 - Not in this release: a channel for comments that people write in setup. The schema refuses free text, so a comment needs its own reviewed path.
 
 ## What the receiver and the store need for connectors
@@ -419,12 +417,12 @@ When 5 or more verified installs report that a declared field is no longer retur
 | Default | Self-hosted installs share nothing until an admin opts in. MJ Central environments default to on after the customer's admin affirms it. |
 | Before consent | No call of any kind leaves the install. |
 | Where the recording is | In the base connector classes and the sync engine. One optional method for connector-specific facts. Recording is local and does not depend on consent. |
-| Unit of data | One row for each run, with one row for each object. Proposed to the share layer, with a daily rollup as the fallback. |
+| Unit of data | One row for each run, with one row for each object, at the main tier. |
 | Names | Connectors, objects and declared fields travel as metadata IDs. Names the connector does not declare stay local, and only their count is shared. |
 | Free text | None. No error text, no error pattern hash and no setup comment in this release. |
 | Failure cause | Each error has one cause, so rates can show what the connector is responsible for. |
 | Receiver | The MJ telemetry receiver, one for all MJ telemetry, at one address. It is not in the Integrations repo and not in MJ Central. |
-| Store | Proposed: AIDP Next on AWS, behind a landing bucket. AIDP Next pulls from the bucket, and the receiver has no access to AIDP Next. |
+| Store | AIDP Next on AWS, behind a landing bucket. AIDP Next pulls from the bucket, and the receiver has no access to AIDP Next. |
 | Trust | Two levels. Verified installs have a key that MJ Central registered. All other installs are anonymous. Numbers outside staff use verified installs only. |
 | Small groups | 5 or more verified installs before a number leaves the staff level. One install, one vote. Medians, not averages. |
 | Audience | Every docs section starts at the staff level. Three levels stay in the design, and a section opens with a setting when it meets written criteria. |
@@ -434,22 +432,21 @@ When 5 or more verified installs report that a declared field is no longer retur
 
 ## Build order
 
-Phases A and F need no agreement on the share layer and can start now. Phases B, C and G wait until the suggestion for the share layer is agreed.
+Phases A, F, B, C and G can start now. Phase D waits for B and C, and phase E waits for D.
 
 | Phase | What ships | Repo | Can start |
 |---|---|---|---|
 | A | The recorder, the failure cause, the `AnalyticsJSON` column on the run table with its migration for SQL Server and PostgreSQL, and the "Connector analytics" view in the Integration dashboard. Nothing is shared. | MJ | Now |
 | F | The changeset block, its CI check, the release script that writes `docs/changes.json`, the install notes file, and a staff build of the docs with "What changed", "Known defects" and "Before you install". | Integrations | Now |
-| B | The connector payload on the share layer: the provider, its schema, the `Integration` category, the safe-list additions and the preview. The Blue Cypress product sink. The scheduled job that builds, signs and queues the package. The consent tables, with their migration for SQL Server and PostgreSQL. The consent step in MJ Explorer and in MJ Central. | MJ, MJ Central | After agreement |
-| C | The connector needs of the receiver: the catalog build script, the checks against the catalog, the trust level, the landing bucket, the load job and the daily aggregate. | Integrations, receiver repo, AIDP Next | After agreement |
-| G | The wizard writes the setup record and shows the one-tap prompt. | MJ Central, MJ | After agreement |
+| B | The connector payload on the share layer: the provider, its schema, the `Integration` category, the safe-list additions and the preview. The Blue Cypress product sink. The scheduled job that builds, signs and queues the package. The consent tables, with their migration for SQL Server and PostgreSQL. The consent step in MJ Explorer and in MJ Central. | MJ, MJ Central | Now |
+| C | The connector needs of the receiver: the catalog build script, the checks against the catalog, the trust level, the landing bucket, the load job and the daily aggregate. | Integrations, receiver repo, AIDP Next | Now |
+| G | The wizard writes the setup record and shows the one-tap prompt. | MJ Central, MJ | Now |
 | D | The docs generator reads the aggregate and writes the six analytics sections: objects proven, results in the field, vendor API behavior, fixes checked, setup and schema drift. All at the staff level. | Integrations | After B and C |
 | E | The setting that opens a section, the check of the criteria, and the drift follow-up issues. | Integrations | After D |
 
 ## Open points
 
-- **The suggestion for the share layer is not agreed.** It needs the owners of the share layer and the security and consent review.
-- **AIDP Next as the store is not agreed with its owner.** The row volume is not estimated, and telemetry tables add load to a database that runs company operations.
+- **Row volume in AIDP Next.** The row volume is not estimated, and telemetry tables add load to a database that runs company operations.
 - **AIDP Next as an install.** Check that its MJ version has the share layer before it can report its own connectors.
 - **Fixed IDs for objects and fields.** The metadata files give a fixed ID to each record. Confirm for every connector that object and field IDs are the same on all installs, and that a connector which finds its objects at run time still has IDs for the declared ones.
 - **The failure cause mapping** is a first proposal. A rate limit can be a vendor limit or a connector that does not wait, and the rule to tell them apart is not written.
