@@ -199,6 +199,8 @@ describe('Multi-instance schema-builder & SchemaEngine DDL', () => {
 
         const diff = evo.DiffSchema(src, target, existing, 'sqlserver');
         expect(diff.ModifiedColumns).toEqual([]);
+        expect(diff.Warnings.length).toBe(3);
+        expect(diff.Warnings.every(w => /narrow/i.test(w))).toBe(true);
     });
 
     it('SchemaEvolution caps added non-PK columns when SQL Server in-row byte budget would overflow', () => {

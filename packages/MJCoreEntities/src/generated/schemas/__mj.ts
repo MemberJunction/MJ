@@ -18321,16 +18321,16 @@ export const MJCompanyIntegrationSchema = z.object({
         * * Display Name: Instance Code
         * * SQL Data Type: nvarchar(50)
         * * Description: Optional SQL-safe lowercase slug identifying this connector instance within its Integration (e.g., sidecar, bluecypress, pushingsend). Unique per IntegrationID when set.`),
-    StorageMode: z.union([z.literal('PerInstance'), z.literal('Shared')]).describe(`
+    StorageMode: z.union([z.literal('Per Instance'), z.literal('Shared')]).describe(`
         * * Field Name: StorageMode
         * * Display Name: Storage Mode
         * * SQL Data Type: nvarchar(20)
         * * Default Value: Shared
     * * Value List Type: List
     * * Possible Values 
-    *   * PerInstance
+    *   * Per Instance
     *   * Shared
-        * * Description: Controls mirror-table isolation for multi-instance connectors: Shared writes all instances to one schema with __mj_integration_InstanceCode in the composite Soft PK; PerInstance creates a dedicated <integration>_<instanceCode> schema.`),
+        * * Description: Controls mirror-table isolation for multi-instance connectors: Shared writes all instances to one schema with __mj_integration_InstanceCode in the composite Soft PK; Per Instance creates a dedicated <integration>_<instanceCode> schema.`),
     Company: z.string().describe(`
         * * Field Name: Company
         * * Display Name: Company Name

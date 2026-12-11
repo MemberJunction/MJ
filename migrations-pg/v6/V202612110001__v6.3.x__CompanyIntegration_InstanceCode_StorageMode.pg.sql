@@ -18,7 +18,7 @@ ALTER TABLE __mj."CompanyIntegration"
  /* Multi-instance connector support: add first-class InstanceCode and StorageMode columns to CompanyIntegration. */ /* Existing connections keep InstanceCode = NULL and StorageMode = 'Shared' so legacy single-PK tables are untouched. */;
 
 ALTER TABLE __mj."CompanyIntegration"
-  ADD CONSTRAINT "CK_CompanyIntegration_StorageMode" CHECK ("StorageMode" IN ('Shared', 'PerInstance'));
+  ADD CONSTRAINT "CK_CompanyIntegration_StorageMode" CHECK ("StorageMode" IN ('Shared', 'Per Instance'));
 
 CREATE UNIQUE INDEX "UQ_CompanyIntegration_IntegrationID_InstanceCode" ON __mj."CompanyIntegration"("IntegrationID", "InstanceCode") NULLS NOT DISTINCT
 WHERE
@@ -26,7 +26,7 @@ WHERE
 
 COMMENT ON COLUMN __mj."CompanyIntegration"."InstanceCode" IS 'Optional SQL-safe lowercase slug identifying this connector instance within its Integration (e.g., sidecar, bluecypress, pushingsend). Unique per IntegrationID when set.';
 
-COMMENT ON COLUMN __mj."CompanyIntegration"."StorageMode" IS 'Controls mirror-table isolation for multi-instance connectors: Shared writes all instances to one schema with __mj_integration_InstanceCode in the composite Soft PK; PerInstance creates a dedicated <integration>_<instanceCode> schema.';
+COMMENT ON COLUMN __mj."CompanyIntegration"."StorageMode" IS 'Controls mirror-table isolation for multi-instance connectors: Shared writes all instances to one schema with __mj_integration_InstanceCode in the composite Soft PK; Per Instance creates a dedicated <integration>_<instanceCode> schema.';
 
 DO $$
 BEGIN
@@ -38,7 +38,7 @@ END $$;
 DO $$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '7ab2d9d4-3c12-4245-9717-ad0cab98b123' OR ("EntityID" = 'DE238F34-2837-EF11-86D4-6045BDEE16E6' AND "Name" = 'StorageMode')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('7ab2d9d4-3c12-4245-9717-ad0cab98b123', 'DE238F34-2837-EF11-86D4-6045BDEE16E6' /* Entity: MJ: Company Integrations */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'DE238F34-2837-EF11-86D4-6045BDEE16E6'), 'StorageMode', 'Storage Mode', 'Controls mirror-table isolation for multi-instance connectors: Shared writes all instances to one schema with __mj_integration_InstanceCode in the composite Soft PK; PerInstance creates a dedicated <integration>_<instanceCode> schema.', 'nvarchar', 40, 0, 0, FALSE, 'Shared', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('7ab2d9d4-3c12-4245-9717-ad0cab98b123', 'DE238F34-2837-EF11-86D4-6045BDEE16E6' /* Entity: MJ: Company Integrations */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'DE238F34-2837-EF11-86D4-6045BDEE16E6'), 'StorageMode', 'Storage Mode', 'Controls mirror-table isolation for multi-instance connectors: Shared writes all instances to one schema with __mj_integration_InstanceCode in the composite Soft PK; Per Instance creates a dedicated <integration>_<instanceCode> schema.', 'nvarchar', 40, 0, 0, FALSE, 'Shared', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
@@ -171,8 +171,8 @@ VALUES
     'd667049d-eaf5-49a2-aec1-97b46dce41ef',
     '7AB2D9D4-3C12-4245-9717-AD0CAB98B123',
     1,
-    'PerInstance',
-    'PerInstance',
+    'Per Instance',
+    'Per Instance',
     'Check',
     NOW(),
     NOW()

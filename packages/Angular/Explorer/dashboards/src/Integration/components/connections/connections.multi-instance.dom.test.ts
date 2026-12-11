@@ -1,23 +1,37 @@
 import { describe, it, expect, vi } from 'vitest';
+import type { ChangeDetectorRef } from '@angular/core';
+import type { MJIntegrationEntity } from '@memberjunction/core-entities';
 import { ConnectionsComponent } from './connections.component';
+import type { IntegrationSummary } from '../../services/integration-data.service';
 
 type MultiInstanceComponent = ConnectionsComponent & {
     OnConnectionNameChange(name: string): void;
     OnInstanceCodeChange(code: string): void;
     IsInstanceCodeValid(code: string): boolean;
-    GetDerivedSchemaPreview(integrationName: string, instanceCode: string, storageMode: 'Shared' | 'PerInstance'): string;
+    GetDerivedSchemaPreview(integrationName: string, instanceCode: string, storageMode: 'Shared' | 'Per Instance'): string;
     IsEditMultiInstanceLocked: boolean;
     ConnectionInstanceCode: string;
-    ConnectionStorageMode: 'Shared' | 'PerInstance';
+    ConnectionStorageMode: 'Shared' | 'Per Instance';
     EditInstanceCode: string;
-    EditStorageMode: 'Shared' | 'PerInstance';
+    EditStorageMode: 'Shared' | 'Per Instance';
     EditOriginalInstanceCode: string | null;
 };
+
+function createStubCdr(): ChangeDetectorRef {
+    return {
+        detectChanges: vi.fn(),
+        markForCheck: vi.fn(),
+        detach: vi.fn(),
+        checkNoChanges: vi.fn(),
+        reattach: vi.fn(),
+    };
+}
 
 function createComponent(): MultiInstanceComponent {
     const c = Object.create(ConnectionsComponent.prototype) as MultiInstanceComponent & Record<string, unknown>;
     c.WizardStep = 2;
-    c.SelectedIntegration = { ID: 'int-rasa', Name: 'rasa' } as never;
+    const integrationStub: Partial<MJIntegrationEntity> = { ID: 'int-rasa', Name: 'rasa' };
+    c.SelectedIntegration = integrationStub as MJIntegrationEntity;
     c.SelectedCompanyID = 'co-1';
     c.ConnectionName = '';
     c.ConnectionInstanceCode = '';
@@ -29,7 +43,7 @@ function createComponent(): MultiInstanceComponent {
     c.EditInstanceCode = '';
     c.EditStorageMode = 'Shared';
     c.EditOriginalInstanceCode = null;
-    c['cdr'] = { detectChanges: vi.fn() } as never;
+    c['cdr'] = createStubCdr();
     return c;
 }
 
@@ -44,14 +58,14 @@ describe('ConnectionsComponent — multi-instance fields', () => {
         expect(c.ConnectionInstanceCode).toBe('bluecypress');
     });
 
-    it('blocks advancing from Step 2 when InstanceCode is invalid or empty in PerInstance mode', () => {
+    it('blocks advancing from Step 2 when InstanceCode is invalid or empty in Per Instance mode', () => {
         const c = createComponent();
         c.ConnectionName = 'Blue Cypress';
         c.ConnectionInstanceCode = 'Invalid-Slug|1';
         expect(c.IsInstanceCodeValid(c.ConnectionInstanceCode)).toBe(false);
         expect(c.IsNextDisabled).toBe(true);
 
-        c.ConnectionStorageMode = 'PerInstance';
+        c.ConnectionStorageMode = 'Per Instance';
         c.ConnectionInstanceCode = '';
         expect(c.IsNextDisabled).toBe(true);
 
@@ -60,15 +74,18 @@ describe('ConnectionsComponent — multi-instance fields', () => {
         expect(c.IsNextDisabled).toBe(false);
     });
 
-    it('computes derived schema preview for Shared vs PerInstance storage modes', () => {
+    it('computes derived schema preview for Shared vs Per Instance storage modes', () => {
         const c = createComponent();
         expect(c.GetDerivedSchemaPreview('rasa', 'sidecar', 'Shared')).toBe('rasa');
-        expect(c.GetDerivedSchemaPreview('rasa', 'bluecypress', 'PerInstance')).toBe('rasa_bluecypress');
+        expect(c.GetDerivedSchemaPreview('rasa', 'bluecypress', 'Per Instance')).toBe('rasa_bluecypress');
     });
 
     it('locks InstanceCode and StorageMode in Edit panel once mapped and previously set, but allows legacy NULL adoption', () => {
         const c = createComponent();
-        c.EditingSummary = { Integration: { ID: 'ci-1' } } as never;
+        const summaryStub: Pick<IntegrationSummary, 'Integration'> = {
+            Integration: { ID: 'ci-1' } as IntegrationSummary['Integration'],
+        };
+        c.EditingSummary = summaryStub as IntegrationSummary;
         c.EntityMapCounts.set('ci-1', 25);
 
         // Legacy connection with InstanceCode = null: unlocked for in-place adoption

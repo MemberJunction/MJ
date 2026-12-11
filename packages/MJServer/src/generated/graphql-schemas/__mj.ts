@@ -35017,7 +35017,7 @@ export class MJCompanyIntegration_ {
     @MaxLength(50)
     InstanceCode?: string;
         
-    @Field({nullable: true, description: "Controls mirror-table isolation for multi-instance connectors: Shared writes all instances to one schema with __mj_integration_InstanceCode in the composite Soft PK; PerInstance creates a dedicated <integration>_<instanceCode> schema."}) 
+    @Field({nullable: true, description: "Controls mirror-table isolation for multi-instance connectors: Shared writes all instances to one schema with __mj_integration_InstanceCode in the composite Soft PK; Per Instance creates a dedicated <integration>_<instanceCode> schema."}) 
     @MaxLength(20)
     StorageMode?: string;
         

@@ -98,6 +98,9 @@ export class SchemaEvolution {
                     const nullabilityChanged = existingCol.IsNullable !== col.IsNullable;
                     if (!typeWidens && !nullabilityChanged) {
                         // Monotonic (widen-only) type evolution: never narrow a column type on an existing table.
+                        warnings.push(
+                            `Column '${col.TargetColumnName}' narrowed from ${existingCol.SqlType} to ${col.TargetSqlType} — skipped to preserve widen-only evolution`
+                        );
                         continue;
                     }
                     modified.push({

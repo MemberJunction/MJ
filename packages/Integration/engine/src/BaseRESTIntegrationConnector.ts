@@ -1,4 +1,4 @@
-import { Metadata, RunView, type UserInfo } from '@memberjunction/core';
+import { Metadata, RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { IndexByUUID, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import type { MJCompanyIntegrationEntity, MJIntegrationObjectEntity, MJIntegrationObjectFieldEntity } from '@memberjunction/core-entities';
 import { IntegrationEngineBase } from '@memberjunction/integration-engine-base';
@@ -1367,7 +1367,10 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
         const clauses: string[] = [];
         const instanceCode = ctx?.CompanyIntegration?.InstanceCode?.trim();
         if (instanceCode) {
-            const parentEntityInfo = Metadata.Provider?.EntityByName(entityName);
+            const metaProvider =
+                (ctx?.CompanyIntegration?.ProviderToUse as unknown as IMetadataProvider | undefined) ??
+                IntegrationEngineBase.Instance.ProviderToUse;
+            const parentEntityInfo = metaProvider?.EntityByName?.(entityName);
             const hasInstanceCol = parentEntityInfo?.Fields.some(
                 f => !f.IsVirtual && f.Name.toLowerCase() === '__mj_integration_instancecode'
             );

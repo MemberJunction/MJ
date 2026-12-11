@@ -23,8 +23,9 @@ import { CatalogWriter, PerConnectionCatalogWriter, SharedCatalogWriter } from '
  *     it is the only lever that does not require reaching a connection's Configuration through a
  *     workspace that may be the thing that is broken. Keep it after the fleet cuts over.
  *
- * Default is 'Shared'. The tables can therefore exist, be backfilled and be verified against live
- * traffic before anything reads or writes them.
+ * Default is 'Shared' so existing and single-instance connectors cut over one at a time.
+ * Connections in 'Per Instance' storage mode default to 'PerConnection' because each instance
+ * owns an isolated schema and catalog unless overridden via Configuration or the env lever.
  */
 export type CatalogSource = 'Shared' | 'PerConnection';
 
@@ -54,8 +55,8 @@ export function GlobalCatalogSourceOverride(): CatalogSource | undefined {
 export function ResolveCatalogSource(companyIntegration: MJCompanyIntegrationEntity): CatalogSource {
     const override = GlobalCatalogSourceOverride();
     if (override) return override;
-    const defaultSource: CatalogSource =
-        (companyIntegration.InstanceCode ?? '').trim().length > 0 ? 'PerConnection' : 'Shared';
+    const storageMode = (companyIntegration.StorageMode ?? 'Shared').trim();
+    const defaultSource: CatalogSource = storageMode === 'Per Instance' ? 'PerConnection' : 'Shared';
     const raw = companyIntegration.Configuration;
     if (!raw) return defaultSource;
     try {

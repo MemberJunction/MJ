@@ -1,8 +1,9 @@
-export type CompanyIntegrationStorageMode = 'Shared' | 'PerInstance';
+export type CompanyIntegrationStorageMode = 'Shared' | 'Per Instance';
 
 export const INSTANCE_CODE_COLUMN_NAME = '__mj_integration_InstanceCode';
 
 const INSTANCE_CODE_RE = /^[a-z0-9][a-z0-9_]{0,31}$/;
+const MAX_PG_IDENTIFIER_BYTES = 63; // PostgreSQL NAMEDATALEN (64) minus 1 null-terminator byte
 
 /**
  * Returns true when `code` is a valid SQL-safe lowercase instance slug (1-32 chars, no `|`).
@@ -38,8 +39,9 @@ export function DeriveIntegrationSchemaName(
     storageMode: CompanyIntegrationStorageMode = 'Shared',
 ): string {
     const base = (integrationName || 'integration').toLowerCase().replace(/[^a-z0-9_]/g, '_');
-    if (storageMode === 'PerInstance' && instanceCode) {
-        return `${base}_${instanceCode}`;
+    const slug = (instanceCode ?? '').trim().toLowerCase();
+    if (storageMode === 'Per Instance' && slug.length > 0) {
+        return `${base}_${slug}`;
     }
     return base;
 }
@@ -80,24 +82,25 @@ function resolveUniqueSlug(baseSlug: string, takenLower: ReadonlySet<string>): s
 
 /**
  * Validates and resolves `InstanceCode` and `StorageMode` for a CompanyIntegration save,
- * including immutability once mapped and in-place adoption for legacy NULL-code connections.
+ * including immutability once mapped, PostgreSQL 63-byte schema length enforcement,
+ * and in-place adoption for legacy NULL-code connections.
  */
 export function ValidateCompanyIntegrationMultiInstance(
     input: MultiInstanceValidationInput,
 ): MultiInstanceValidationResult {
     const errors: string[] = [];
     const rawMode = (input.StorageMode ?? 'Shared') as string;
-    if (rawMode !== 'Shared' && rawMode !== 'PerInstance') {
+    if (rawMode !== 'Shared' && rawMode !== 'Per Instance') {
         return {
             Valid: false,
             ResolvedInstanceCode: input.InstanceCode ?? null,
             ResolvedStorageMode: 'Shared',
-            Errors: [`StorageMode must be 'Shared' or 'PerInstance' (received '${rawMode}').`],
+            Errors: [`StorageMode must be 'Shared' or 'Per Instance' (received '${rawMode}').`],
         };
     }
     const mode: CompanyIntegrationStorageMode = rawMode;
     const prevMode: CompanyIntegrationStorageMode =
-        input.PreviousStorageMode === 'PerInstance' ? 'PerInstance' : 'Shared';
+        input.PreviousStorageMode === 'Per Instance' ? 'Per Instance' : 'Shared';
 
     const takenLower = new Set(
         input.SiblingInstanceCodes.filter(Boolean).map(c => c.toLowerCase()),
@@ -113,14 +116,23 @@ export function ValidateCompanyIntegrationMultiInstance(
         resolvedCode = resolveUniqueSlug(preferred, takenLower);
     }
 
-    if (mode === 'PerInstance' && !resolvedCode) {
-        errors.push('InstanceCode is required when StorageMode is PerInstance.');
+    if (mode === 'Per Instance' && !resolvedCode) {
+        errors.push("InstanceCode is required when StorageMode is 'Per Instance'.");
     }
 
     if (resolvedCode !== null && !IsValidInstanceCode(resolvedCode)) {
         errors.push(
             `InstanceCode '${resolvedCode}' must be 1-32 lowercase alphanumeric or underscore characters starting with a letter or digit.`,
         );
+    }
+
+    if (mode === 'Per Instance' && resolvedCode !== null) {
+        const derivedSchema = DeriveIntegrationSchemaName(input.IntegrationName, resolvedCode, mode);
+        if (derivedSchema.length > MAX_PG_IDENTIFIER_BYTES) {
+            errors.push(
+                `Derived schema name '${derivedSchema}' is ${derivedSchema.length} characters, exceeding PostgreSQL's ${MAX_PG_IDENTIFIER_BYTES}-byte identifier limit. Use a shorter InstanceCode.`,
+            );
+        }
     }
 
     if (resolvedCode !== null && takenLower.has(resolvedCode.toLowerCase())) {
@@ -156,7 +168,7 @@ export function ValidateCompanyIntegrationMultiInstance(
                     );
                 } else if (mode === 'Shared' && !input.MappedEntitiesHaveInstanceCodePK) {
                     errors.push(
-                        `Cannot adopt connection into Shared mode with InstanceCode '${resolvedCode}': existing mapped tables do not include '${INSTANCE_CODE_COLUMN_NAME}' in their primary key. Backfill the tables first or use PerInstance mode.`,
+                        `Cannot adopt connection into Shared mode with InstanceCode '${resolvedCode}': existing mapped tables do not include '${INSTANCE_CODE_COLUMN_NAME}' in their primary key. Backfill the tables first or use 'Per Instance' mode.`,
                     );
                 }
             }

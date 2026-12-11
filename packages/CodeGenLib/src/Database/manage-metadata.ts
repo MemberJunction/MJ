@@ -4343,8 +4343,8 @@ export class ManageMetadataBase {
       }
 
       // Pre-build available entities list once (shared across all virtual entity decorations).
-      // Only single-column keys are offered as FK targets: an MJ foreign key references exactly one
-      // column (RelatedEntityFieldName), so a composite-key entity cannot be the target of a soft FK.
+      // Single-column PKs are offered to every virtual entity; two-column (natural, __mj_integration_InstanceCode)
+      // shared integration tables are only offered when the source virtual entity also carries __mj_integration_InstanceCode.
       const availableEntities = md.Entities
          .filter(e => !e.VirtualEntity && (
             e.PrimaryKeys.length === 1 ||
@@ -4356,7 +4356,8 @@ export class ManageMetadataBase {
                Name: e.Name,
                SchemaName: e.SchemaName,
                BaseTable: e.BaseTable,
-               PrimaryKeyField: pkField.Name
+               PrimaryKeyField: pkField.Name,
+               RequiresInstanceCode: e.PrimaryKeys.length === 2,
             };
          });
 
@@ -4369,7 +4370,15 @@ export class ManageMetadataBase {
       for (let i = 0; i < virtualEntities.length; i += batchSize) {
          const batch = virtualEntities.slice(i, i + batchSize);
          const results = await Promise.all(
-            batch.map(entity => this.decorateSingleVirtualEntityWithLLM(pool, entity, ag, currentUser, availableEntities))
+            batch.map(entity => {
+               const sourceHasInstanceCode = entity.Fields.some(
+                  f => !f.IsVirtual && f.Name.toLowerCase() === '__mj_integration_instancecode'
+               );
+               const scopedAvailable = availableEntities
+                  .filter(c => !c.RequiresInstanceCode || sourceHasInstanceCode)
+                  .map(({ Name, SchemaName, BaseTable, PrimaryKeyField }) => ({ Name, SchemaName, BaseTable, PrimaryKeyField }));
+               return this.decorateSingleVirtualEntityWithLLM(pool, entity, ag, currentUser, scopedAvailable);
+            })
          );
          for (const result of results) {
             if (result.decorated) {
@@ -4686,6 +4695,15 @@ export class ManageMetadataBase {
          const relatedEntity = md.EntityByName(fk.relatedEntityName);
          if (!relatedEntity) {
             logStatus(`         ⚠️  LLM FK: related entity '${fk.relatedEntityName}' not found for ${entity.Name}.${fk.fieldName}`);
+            continue;
+         }
+
+         const sourceHasInstanceCode = entity.Fields.some(
+            f => !f.IsVirtual && f.Name.toLowerCase() === '__mj_integration_instancecode'
+         );
+         const targetCheck = this.checkSoftFKTarget(relatedEntity.Fields, fk.relatedFieldName, false, sourceHasInstanceCode);
+         if (!targetCheck.ResolvedName || !targetCheck.IsUnique) {
+            logStatus(`         ⚠️  LLM FK: skipping ${entity.Name}.${fk.fieldName} → ${fk.relatedEntityName}.${fk.relatedFieldName} (target is not unique for this source entity)`);
             continue;
          }
 

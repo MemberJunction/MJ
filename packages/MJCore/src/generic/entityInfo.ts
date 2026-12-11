@@ -6274,7 +6274,10 @@ export class EntityInfo extends BaseInfo {
         const instanceVal = record.Get(INSTANCE_COL);
         if (instanceVal == null || String(instanceVal).trim().length === 0) return null;
 
-        const provider = Metadata.Provider;
+        const provider = record.ProviderToUse as unknown as {
+            EntityByID?: (id: string) => EntityInfo | undefined;
+            EntityByName?: (name: string) => EntityInfo | undefined;
+        } | undefined;
         const relatedEntity =
             (relatedEntityID ? provider?.EntityByID?.(relatedEntityID) : undefined) ??
             (relatedEntityName ? provider?.EntityByName?.(relatedEntityName) : undefined);

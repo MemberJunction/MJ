@@ -672,7 +672,7 @@ class CreateConnectionInput {
     @Field({ nullable: true }) ExternalSystemID?: string;
     @Field({ nullable: true }) Configuration?: string;
     @Field({ nullable: true, description: "Optional SQL-safe instance slug (e.g., sidecar, bluecypress) identifying this connection instance." }) InstanceCode?: string;
-    @Field({ nullable: true, description: "Storage layout mode: 'Shared' (default) or 'PerInstance'." }) StorageMode?: string;
+    @Field({ nullable: true, description: "Storage layout mode: 'Shared' (default) or 'Per Instance'." }) StorageMode?: string;
 }
 
 @ObjectType()
@@ -3309,7 +3309,7 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
             if (input.ExternalSystemID) ci.ExternalSystemID = input.ExternalSystemID;
             if (input.Configuration) ci.Configuration = input.Configuration;
             if (input.InstanceCode !== undefined) ci.InstanceCode = input.InstanceCode;
-            if (input.StorageMode !== undefined) ci.StorageMode = input.StorageMode as 'Shared' | 'PerInstance';
+            if (input.StorageMode !== undefined) ci.StorageMode = input.StorageMode as 'Shared' | 'Per Instance';
 
             // Whether the refresh runs detached (this resolver owns it and returns a tailable RunID)
             // or inline below. No save-side refresh exists to coordinate with any more — #3738 removed
@@ -3443,7 +3443,7 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
             if (configuration !== undefined && configuration !== null) { ci.Configuration = configuration; dirty = true; }
             if (externalSystemID !== undefined && externalSystemID !== null) { ci.ExternalSystemID = externalSystemID; dirty = true; }
             if (instanceCode !== undefined) { ci.InstanceCode = instanceCode; dirty = true; }
-            if (storageMode !== undefined && storageMode !== null) { ci.StorageMode = storageMode as 'Shared' | 'PerInstance'; dirty = true; }
+            if (storageMode !== undefined && storageMode !== null) { ci.StorageMode = storageMode as 'Shared' | 'Per Instance'; dirty = true; }
 
             if (dirty && !await ci.Save()) return { Success: false, Message: ci.LatestResult?.CompleteMessage || ci.LatestResult?.Message || 'Failed to save CompanyIntegration' };
 
@@ -4562,12 +4562,14 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
         const otherActiveEntityIDs = new Set<string>(
             (otherMaps.Success ? otherMaps.Results : []).map(r => String(r.EntityID).toLowerCase())
         );
+        const derivedSchemaName = this.deriveSchemaName(companyIntegration);
         const conflictMsg = CheckLegacySharedTableOverwriteConflict(
             companyIntegration.ID,
             companyIntegration.StorageMode,
             targetConfigs,
             existingByKey,
-            otherActiveEntityIDs
+            otherActiveEntityIDs,
+            derivedSchemaName
         );
         if (conflictMsg) {
             throw new Error(conflictMsg);
@@ -4765,6 +4767,14 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
                 }
                 const destName = field.Name.replace(/[^A-Za-z0-9_]/g, '_');
                 const existingCol = physicalColByName.get(destName.toLowerCase());
+                if (physicalColByName.size > 0 && !existingCol) {
+                    LogStatus(
+                        `[IntegrationApplyAll] Skipping field map '${field.Name}' (${field.DataType}) on ${sourceObjectName}: ` +
+                        `destination column '${destName}' was omitted from the physical table (e.g. row-size cap); ` +
+                        `values will route to __mj_integration_CustomOverflow.`
+                    );
+                    continue;
+                }
                 if (existingCol && IsTypeFamilyConflict(field.DataType, existingCol.SQLFullType || existingCol.Type)) {
                     LogStatus(
                         `[IntegrationApplyAll] Skipping field map '${field.Name}' (${field.DataType}) on ${sourceObjectName}: ` +
@@ -5001,10 +5011,15 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
 
         const drops = NewTargetConfigDrops();
         const existingByKey = this.buildExistingEntitiesByKey(provider);
-        const rawTargetConfigs = this.buildTargetConfigs(objects, filteredSchema, platform, connector, drops);
-        AssertTargetConfigs(objects, rawTargetConfigs, companyIntegration.Integration, drops);
-        await this.assertNoLegacySharedTableConflict(companyIntegration, rawTargetConfigs, existingByKey, user);
-        const targetConfigs = ApplyMultiInstancePrimaryKeys(rawTargetConfigs, companyIntegration.StorageMode, existingByKey);
+        let targetConfigs = this.buildTargetConfigs(objects, filteredSchema, platform, connector, drops);
+        AssertTargetConfigs(objects, targetConfigs, companyIntegration.Integration, drops);
+        await this.assertNoLegacySharedTableConflict(companyIntegration, targetConfigs, existingByKey, user);
+        targetConfigs = ApplyMultiInstancePrimaryKeys(
+            targetConfigs,
+            companyIntegration.StorageMode,
+            existingByKey,
+            companyIntegration.InstanceCode
+        );
         const derivedSchemaName = this.deriveSchemaName(companyIntegration);
         const schemaInfoPrefixes = BuildSchemaInfoPrefixForConnection(
             companyIntegration.Integration,
@@ -7488,15 +7503,20 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
             // Build target configs and SchemaBuilder input with ExistingTables
             const drops = NewTargetConfigDrops();
             const existingByKey = this.buildExistingEntitiesByKey(md);
-            const rawTargetConfigs = this.buildTargetConfigs(objects, filteredSchema, validatedPlatform, connector, drops);
+            let targetConfigs = this.buildTargetConfigs(objects, filteredSchema, validatedPlatform, connector, drops);
             // By here Phase 1 has persisted the re-resolved catalog and Phase 3 has disabled the removed
             // objects' maps, so "Nothing was applied" would be untrue. Failing is still right: Phase 6
             // would otherwise reconcile field maps against an empty resolution.
-            AssertTargetConfigs(objects, rawTargetConfigs, companyIntegration.Integration, drops,
+            AssertTargetConfigs(objects, targetConfigs, companyIntegration.Integration, drops,
                 `The refreshed catalog had already been saved and the removed objects' entity maps disabled; ` +
                 `no table was built and no migration ran.`);
-            await this.assertNoLegacySharedTableConflict(companyIntegration, rawTargetConfigs, existingByKey, user);
-            const targetConfigs = ApplyMultiInstancePrimaryKeys(rawTargetConfigs, companyIntegration.StorageMode, existingByKey);
+            await this.assertNoLegacySharedTableConflict(companyIntegration, targetConfigs, existingByKey, user);
+            targetConfigs = ApplyMultiInstancePrimaryKeys(
+                targetConfigs,
+                companyIntegration.StorageMode,
+                existingByKey,
+                companyIntegration.InstanceCode
+            );
             const schemaInfoPrefixes = BuildSchemaInfoPrefixForConnection(
                 companyIntegration.Integration,
                 companyIntegration.InstanceCode,
@@ -7948,6 +7968,14 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
             if (!field) continue;
             const destName = field.Name.replace(/[^A-Za-z0-9_]/g, '_');
             const existingCol = physicalColByName.get(destName.toLowerCase());
+            if (physicalColByName.size > 0 && !existingCol) {
+                LogStatus(
+                    `[IntegrationSchemaEvolution] Skipping field map '${field.Name}' (${field.Type}) on ${em.ExternalObjectName}: ` +
+                    `destination column '${destName}' was omitted from the physical table (e.g. row-size cap); ` +
+                    `values will route to __mj_integration_CustomOverflow.`
+                );
+                continue;
+            }
             if (existingCol && IsTypeFamilyConflict(field.Type, existingCol.SQLFullType || existingCol.Type)) {
                 LogStatus(
                     `[IntegrationSchemaEvolution] Skipping field map '${field.Name}' (${field.Type}) on ${em.ExternalObjectName}: ` +

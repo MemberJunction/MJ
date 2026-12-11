@@ -565,8 +565,7 @@ export async function ClearRekeyedObjectData(
                 );
                 continue;
             }
-            // When the table carries __mj_integration_InstanceCode and instanceCode is known, also remove
-            // any archived/unmapped rows owned exclusively by this instance so no stale-PK rows remain.
+            // Delete all remaining rows owned by this instance so no stale-PK or archived rows survive a re-key.
             if (hasInstanceCol && trimmedInstanceCode) {
                 await provider.ExecuteSQL(
                     `DELETE FROM ${table} WHERE ${d.QuoteIdentifier(INSTANCE_CODE_COLUMN)}=${literal(trimmedInstanceCode)}`,

@@ -86,13 +86,21 @@ import { ClearRekeyedObjectData, DecideRekeyed, IdentityKeyFields } from '../int
 const RUN = process.env.RUN_MULTI_INSTANCE_SQL_INTEGRATION === '1';
 const describeIfLive = describe.skipIf(!RUN);
 
-const DB_HOST = process.env.DB_HOST ?? '127.0.0.1';
-const DB_PORT = Number(process.env.DB_PORT ?? 14338);
-const DB_DATABASE = process.env.DB_DATABASE ?? 'MJ_MultiInstance';
-const DB_USERNAME = process.env.DB_USERNAME ?? 'MJ_Connect';
-const DB_PASSWORD = process.env.DB_PASSWORD ?? 'MjStress!2026Test';
-const CODEGEN_DB_USERNAME = process.env.CODEGEN_DB_USERNAME ?? 'MJ_CodeGen';
-const CODEGEN_DB_PASSWORD = process.env.CODEGEN_DB_PASSWORD ?? 'MjStress!2026Test';
+function requireTestEnv(name: string): string {
+    const val = process.env[name]?.trim();
+    if (!val && RUN) {
+        throw new Error(`MultiInstanceSQLServer.integration.test requires dedicated env var ${name} when RUN_MULTI_INSTANCE_SQL_INTEGRATION=1.`);
+    }
+    return val ?? '';
+}
+
+const DB_HOST = process.env.MULTI_INSTANCE_TEST_DB_HOST ?? '127.0.0.1';
+const DB_PORT = Number(process.env.MULTI_INSTANCE_TEST_DB_PORT ?? 14338);
+const DB_DATABASE = requireTestEnv('MULTI_INSTANCE_TEST_DB_DATABASE');
+const DB_USERNAME = process.env.MULTI_INSTANCE_TEST_DB_USERNAME ?? 'MJ_Connect';
+const DB_PASSWORD = requireTestEnv('MULTI_INSTANCE_TEST_DB_PASSWORD');
+const CODEGEN_DB_USERNAME = process.env.MULTI_INSTANCE_TEST_CODEGEN_DB_USERNAME ?? 'MJ_CodeGen';
+const CODEGEN_DB_PASSWORD = requireTestEnv('MULTI_INSTANCE_TEST_CODEGEN_DB_PASSWORD');
 
 const REPO_ROOT = path.resolve(process.cwd(), '../..');
 const CLI_ENTRY = path.join(REPO_ROOT, 'packages/MJCLI/bin/run.js');
@@ -314,7 +322,7 @@ function mapSqlToGenericType(sqlType: string): string {
 function buildTargetConfigsFromSource(
     schemaName: string,
     sourceSchema: SourceSchemaInfo,
-    storageMode: 'Shared' | 'PerInstance',
+    storageMode: 'Shared' | 'Per Instance',
     existingEntitiesByKey: ReadonlyMap<string, { PrimaryKeys: ReadonlyArray<{ Name: string }> }>
 ): TargetTableConfig[] {
     const mapper = new TypeMapper();
@@ -339,7 +347,7 @@ function buildTargetConfigsFromSource(
             SoftForeignKeys: [],
         };
     });
-    return ApplyMultiInstancePrimaryKeys(raw, storageMode, existingEntitiesByKey);
+    return ApplyMultiInstancePrimaryKeys(raw, storageMode, existingEntitiesByKey, storageMode === 'Shared' ? 'alpha' : null);
 }
 
 /** Splits T-SQL migration scripts on standalone GO lines and executes each batch. */
@@ -414,15 +422,15 @@ describeIfLive('Multi-Instance Connectors — Live SQL Server End-to-End & Stres
     let ciPushingSend!: MJCompanyIntegrationEntity;
 
     const sharedSchema = DeriveConnectionSchemaName('SQLSharedTest', 'alpha', 'Shared'); // 'sqlsharedtest'
-    const bcSchema = DeriveConnectionSchemaName('SQLIsoTest', 'bluecypress', 'PerInstance'); // 'sqlisotest_bluecypress'
-    const psSchema = DeriveConnectionSchemaName('SQLIsoTest', 'pushingsend', 'PerInstance'); // 'sqlisotest_pushingsend'
+    const bcSchema = DeriveConnectionSchemaName('SQLIsoTest', 'bluecypress', 'Per Instance'); // 'sqlisotest_bluecypress'
+    const psSchema = DeriveConnectionSchemaName('SQLIsoTest', 'pushingsend', 'Per Instance'); // 'sqlisotest_pushingsend'
     const legacySchema = 'sqllegacytest';
 
     async function createCompanyIntegration(params: {
         integrationID: string;
         name: string;
         instanceCode: string | null;
-        storageMode: 'Shared' | 'PerInstance';
+        storageMode: 'Shared' | 'Per Instance';
         sourceDatabase: string;
     }): Promise<MJCompanyIntegrationEntity> {
         const ci = await provider.GetEntityObject<MJCompanyIntegrationEntity>('MJ: Company Integrations', systemUser);
@@ -685,14 +693,14 @@ describeIfLive('Multi-Instance Connectors — Live SQL Server End-to-End & Stres
             integrationID: isoIntegrationID,
             name: 'Blue Cypress',
             instanceCode: 'bluecypress',
-            storageMode: 'PerInstance',
+            storageMode: 'Per Instance',
             sourceDatabase: SOURCE_DBS.bluecypress,
         });
         ciPushingSend = await createCompanyIntegration({
             integrationID: isoIntegrationID,
             name: 'Pushing Send',
             instanceCode: 'pushingsend',
-            storageMode: 'PerInstance',
+            storageMode: 'Per Instance',
             sourceDatabase: SOURCE_DBS.pushingsend,
         });
 
@@ -722,7 +730,7 @@ describeIfLive('Multi-Instance Connectors — Live SQL Server End-to-End & Stres
         writeFileSync(TEMP_ADDITIONAL_SCHEMA_PATH, sharedOut.AdditionalSchemaInfoUpdate!.Content, 'utf-8');
 
         // 2) PerInstance BlueCypress DDL (+ SchemaInfo prefix)
-        const bcConfigs = buildTargetConfigsFromSource(bcSchema, bcSourceSchema, 'PerInstance', emptyMap);
+        const bcConfigs = buildTargetConfigsFromSource(bcSchema, bcSourceSchema, 'Per Instance', emptyMap);
         const bcOut = builder.BuildSchema({
             SourceSchema: bcSourceSchema,
             TargetConfigs: bcConfigs,
@@ -734,13 +742,13 @@ describeIfLive('Multi-Instance Connectors — Live SQL Server End-to-End & Stres
             MetadataDir: '/tmp/mj-meta',
             ExistingTables: [],
             EntitySettingsForTargets: {},
-            SchemaInfoPrefixes: BuildSchemaInfoPrefixForConnection('SQLIsoTest', 'bluecypress', 'PerInstance', bcSchema),
+            SchemaInfoPrefixes: BuildSchemaInfoPrefixForConnection('SQLIsoTest', 'bluecypress', 'Per Instance', bcSchema),
         });
         expect(bcOut.Errors).toEqual([]);
         writeFileSync(TEMP_ADDITIONAL_SCHEMA_PATH, bcOut.AdditionalSchemaInfoUpdate!.Content, 'utf-8');
 
         // 3) PerInstance PushingSend DDL (+ SchemaInfo prefix)
-        const psConfigs = buildTargetConfigsFromSource(psSchema, psSourceSchema, 'PerInstance', emptyMap);
+        const psConfigs = buildTargetConfigsFromSource(psSchema, psSourceSchema, 'Per Instance', emptyMap);
         const psOut = builder.BuildSchema({
             SourceSchema: psSourceSchema,
             TargetConfigs: psConfigs,
@@ -752,7 +760,7 @@ describeIfLive('Multi-Instance Connectors — Live SQL Server End-to-End & Stres
             MetadataDir: '/tmp/mj-meta',
             ExistingTables: [],
             EntitySettingsForTargets: {},
-            SchemaInfoPrefixes: BuildSchemaInfoPrefixForConnection('SQLIsoTest', 'pushingsend', 'PerInstance', psSchema),
+            SchemaInfoPrefixes: BuildSchemaInfoPrefixForConnection('SQLIsoTest', 'pushingsend', 'Per Instance', psSchema),
         });
         expect(psOut.Errors).toEqual([]);
         writeFileSync(TEMP_ADDITIONAL_SCHEMA_PATH, psOut.AdditionalSchemaInfoUpdate!.Content, 'utf-8');
@@ -770,7 +778,7 @@ describeIfLive('Multi-Instance Connectors — Live SQL Server End-to-End & Stres
                 ],
             }],
         };
-        const legacyConfigs = buildTargetConfigsFromSource(legacySchema, legacySource, 'PerInstance', emptyMap);
+        const legacyConfigs = buildTargetConfigsFromSource(legacySchema, legacySource, 'Per Instance', emptyMap);
         const legacyOut = builder.BuildSchema({
             SourceSchema: legacySource,
             TargetConfigs: legacyConfigs,
@@ -1366,7 +1374,7 @@ describeIfLive('Multi-Instance Connectors — Live SQL Server End-to-End & Stres
         // Reload as a legacy NULL connection; adopting with wrong slug must fail
         const reloadAdopt = await provider.GetEntityObject<MJCompanyIntegrationEntity>('MJ: Company Integrations', systemUser);
         expect(await reloadAdopt.Load(adoptConn.ID)).toBe(true);
-        reloadAdopt.StorageMode = 'PerInstance';
+        reloadAdopt.StorageMode = 'Per Instance';
         reloadAdopt.InstanceCode = 'wrongslug';
         expect(await reloadAdopt.Save()).toBe(false);
 
@@ -1377,7 +1385,7 @@ describeIfLive('Multi-Instance Connectors — Live SQL Server End-to-End & Stres
 
         const reloadAdopt2 = await provider.GetEntityObject<MJCompanyIntegrationEntity>('MJ: Company Integrations', systemUser);
         expect(await reloadAdopt2.Load(adoptConn.ID)).toBe(true);
-        reloadAdopt2.StorageMode = 'PerInstance';
+        reloadAdopt2.StorageMode = 'Per Instance';
         reloadAdopt2.InstanceCode = 'bluecypress';
         expect(await reloadAdopt2.Save()).toBe(true);
     });

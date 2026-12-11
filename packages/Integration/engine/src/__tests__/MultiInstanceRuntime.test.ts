@@ -259,12 +259,112 @@ describe('Multi-instance runtime isolation', () => {
 
         const connector = new TestConnector();
         const ids = await connector.callLoadParentIDs({
-            CompanyIntegration: { ID: 'ci-sidecar', InstanceCode: 'sidecar' },
+            CompanyIntegration: { ID: 'ci-sidecar', InstanceCode: 'sidecar', ProviderToUse: provider },
             ContextUser: mockUser,
         });
 
         expect(ids).toEqual(['144']);
         expect(capturedCalls[0].extraFilter).toContain("CompanyIntegrationID='ci-sidecar'");
         expect(capturedCalls[1].extraFilter).toContain("__mj_integration_InstanceCode='sidecar'");
+    });
+
+    it('MatchEngine scopes legacy NULL-code lookups with IS NULL on composite-PK tables so named instances are never overwritten', async () => {
+        const shared = makeSharedBlastEntity();
+        const provider = {
+            Entities: [shared],
+            EntityByName: () => shared,
+            EntityByID: () => shared,
+        } as unknown as IMetadataProvider;
+
+        const capturedFilters: string[] = [];
+        vi.spyOn(RunView.prototype, 'RunViews').mockImplementation(async (params) => {
+            return params.map(p => {
+                if (p.EntityName === 'Rasa Blasts' && p.ExtraFilter) {
+                    capturedFilters.push(p.ExtraFilter);
+                }
+                return { Success: true, Results: [] } as unknown as Awaited<ReturnType<RunView['RunView']>>;
+            });
+        });
+
+        const matchEngine = new MatchEngine();
+        const record: MappedRecord = {
+            ExternalRecord: { ExternalID: '144', ObjectType: 'Blast', Fields: { id: 144 }, IsDeleted: false },
+            MJEntityName: 'Rasa Blasts',
+            MappedFields: { id: 144 },
+            ChangeType: 'Create',
+        };
+        const entityMap = {
+            ID: 'em-legacy',
+            CompanyIntegrationID: 'ci-legacy-null',
+            EntityID: shared.ID,
+            Entity: shared.Name,
+            ExternalObjectName: 'Blast',
+            ConflictResolution: 'SourceWins',
+        } as ICompanyIntegrationEntityMap;
+
+        await matchEngine.Resolve([record], entityMap, [], mockUser, provider, null);
+
+        expect(capturedFilters.length).toBeGreaterThan(0);
+        expect(capturedFilters[0]).toMatch(/"__mj_integration_InstanceCode"\s+IS\s+NULL/i);
+    });
+
+    it('IntegrationEngine stampInstanceCodeOnMappedRecords stamps __mj_integration_InstanceCode onto mapped records', () => {
+        const shared = makeSharedBlastEntity();
+        const provider = {
+            Entities: [shared],
+            EntityByName: () => shared,
+            EntityByID: () => shared,
+        } as unknown as IMetadataProvider;
+        vi.spyOn(Metadata, 'Provider', 'get').mockReturnValue(provider);
+
+        const engine = new IntegrationEngine();
+        const ci = { ID: 'ci-sidecar', InstanceCode: 'sidecar', StorageMode: 'Shared' } as MJCompanyIntegrationEntity;
+        const entityMap = { ID: 'em-1', EntityID: shared.ID, Entity: shared.Name } as ICompanyIntegrationEntityMap;
+        const records: MappedRecord[] = [{
+            ExternalRecord: { ExternalID: '144', ObjectType: 'Blast', Fields: { id: 144 }, IsDeleted: false },
+            MJEntityName: shared.Name,
+            MappedFields: { id: 144 },
+            ChangeType: 'Create',
+        }];
+
+        (engine as unknown as {
+            stampInstanceCodeOnMappedRecords: (r: MappedRecord[], c: MJCompanyIntegrationEntity, m: ICompanyIntegrationEntityMap) => void;
+        }).stampInstanceCodeOnMappedRecords(records, ci, entityMap);
+
+        expect(records[0].MappedFields[INSTANCE_CODE_COLUMN]).toBe('sidecar');
+    });
+
+    it('IntegrationEngine legacy guard ignores shared target entities outside the connection derived schema (cross-integration)', async () => {
+        const coreContacts = new EntityInfo({
+            ID: 'ent-core-contact',
+            Name: 'Contacts',
+            SchemaName: 'dbo',
+            BaseTable: 'Contact',
+            BaseView: 'vwContacts',
+            EntityFields: [
+                { ID: 'f-1', Name: 'ID', Type: 'uniqueidentifier', Sequence: 1, IsPrimaryKey: true, IsVirtual: false },
+            ],
+        });
+        const provider = {
+            Entities: [coreContacts],
+            EntityByName: () => coreContacts,
+            EntityByID: () => coreContacts,
+        } as unknown as IMetadataProvider;
+        vi.spyOn(Metadata, 'Provider', 'get').mockReturnValue(provider);
+
+        vi.spyOn(RunView.prototype, 'RunView').mockResolvedValue({
+            Success: true,
+            Results: [{ CompanyIntegrationID: 'ci-hubspot', EntityID: coreContacts.ID }],
+        } as unknown as Awaited<ReturnType<RunView['RunView']>>);
+
+        const engine = new IntegrationEngine();
+        const ci = { ID: 'ci-rasa', Integration: 'rasa', InstanceCode: 'sidecar', StorageMode: 'Shared' } as MJCompanyIntegrationEntity;
+        const maps = [{ ID: 'em-2', CompanyIntegrationID: 'ci-rasa', EntityID: coreContacts.ID, Entity: coreContacts.Name }] as ICompanyIntegrationEntityMap[];
+
+        await expect(
+            (engine as unknown as {
+                validateSharedSchemaSafety: (ci: MJCompanyIntegrationEntity, maps: ICompanyIntegrationEntityMap[], user: UserInfo) => Promise<void>;
+            }).validateSharedSchemaSafety(ci, maps, mockUser)
+        ).resolves.toBeUndefined();
     });
 });

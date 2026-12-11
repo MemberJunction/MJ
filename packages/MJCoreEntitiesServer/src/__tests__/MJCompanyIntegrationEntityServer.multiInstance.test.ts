@@ -42,9 +42,9 @@ describe('CompanyIntegration multi-instance validation helpers', () => {
         });
 
         it('appends instanceCode in PerInstance mode', () => {
-            expect(DeriveIntegrationSchemaName('rasa', 'bluecypress', 'PerInstance')).toBe('rasa_bluecypress');
-            expect(DeriveIntegrationSchemaName('rasa', 'pushingsend', 'PerInstance')).toBe('rasa_pushingsend');
-            expect(DeriveIntegrationSchemaName('HubSpot CRM', 'eu_west', 'PerInstance')).toBe('hubspot_crm_eu_west');
+            expect(DeriveIntegrationSchemaName('rasa', 'bluecypress', 'Per Instance')).toBe('rasa_bluecypress');
+            expect(DeriveIntegrationSchemaName('rasa', 'pushingsend', 'Per Instance')).toBe('rasa_pushingsend');
+            expect(DeriveIntegrationSchemaName('HubSpot CRM', 'eu_west', 'Per Instance')).toBe('hubspot_crm_eu_west');
         });
     });
 
@@ -86,7 +86,7 @@ describe('CompanyIntegration multi-instance validation helpers', () => {
             const res = ValidateCompanyIntegrationMultiInstance(baseInput({
                 IsNewRecord: false,
                 InstanceCode: null,
-                StorageMode: 'PerInstance',
+                StorageMode: 'Per Instance',
             }));
             expect(res.Valid).toBe(false);
             expect(res.Errors[0]).toMatch(/InstanceCode/i);
@@ -109,6 +109,16 @@ describe('CompanyIntegration multi-instance validation helpers', () => {
             expect(res.Errors[0]).toMatch(/already in use/i);
         });
 
+        it('rejects Per Instance schema names exceeding PostgreSQL 63-byte identifier limit', () => {
+            const res = ValidateCompanyIntegrationMultiInstance(baseInput({
+                IntegrationName: 'very_long_enterprise_integration_platform_name',
+                InstanceCode: 'north_america_production_01',
+                StorageMode: 'Per Instance',
+            }));
+            expect(res.Valid).toBe(false);
+            expect(res.Errors.some(e => /63/.test(e))).toBe(true);
+        });
+
         it('blocks changing a previously set InstanceCode or StorageMode once entity maps exist', () => {
             const changeCode = ValidateCompanyIntegrationMultiInstance(baseInput({
                 IsNewRecord: false,
@@ -125,7 +135,7 @@ describe('CompanyIntegration multi-instance validation helpers', () => {
                 IsNewRecord: false,
                 InstanceCode: 'sidecar',
                 PreviousInstanceCode: 'sidecar',
-                StorageMode: 'PerInstance',
+                StorageMode: 'Per Instance',
                 PreviousStorageMode: 'Shared',
                 MappedEntitySchemas: ['rasa'],
             }));
@@ -138,7 +148,7 @@ describe('CompanyIntegration multi-instance validation helpers', () => {
                 IsNewRecord: false,
                 InstanceCode: 'bluecypress',
                 PreviousInstanceCode: null,
-                StorageMode: 'PerInstance',
+                StorageMode: 'Per Instance',
                 PreviousStorageMode: 'Shared',
                 MappedEntitySchemas: ['rasa_bluecypress', 'rasa_bluecypress'],
             }));
@@ -151,7 +161,7 @@ describe('CompanyIntegration multi-instance validation helpers', () => {
                 IsNewRecord: false,
                 InstanceCode: 'bluecypress',
                 PreviousInstanceCode: null,
-                StorageMode: 'PerInstance',
+                StorageMode: 'Per Instance',
                 PreviousStorageMode: 'Shared',
                 MappedEntitySchemas: ['rasa'],
             }));

@@ -41,7 +41,7 @@ export type StandardIntegrationColumnName =
 
 /** Standard descriptions for the `__mj_integration_*` tracking columns on every integration table. */
 export const STANDARD_COLUMN_DESCRIPTIONS: Readonly<Record<StandardIntegrationColumnName, string>> = Object.freeze({
-    '__mj_integration_InstanceCode': 'Instance code of the CompanyIntegration connection that owns this row (e.g., sidecar, bluecypress, pushingsend). Part of the composite Soft PK in Shared storage mode; tracking column in PerInstance mode.',
+    '__mj_integration_InstanceCode': 'Instance code of the CompanyIntegration connection that owns this row (e.g., sidecar, bluecypress, pushingsend). Part of the composite Soft PK in Shared storage mode; tracking column in Per Instance mode.',
     '__mj_integration_SyncStatus': 'Current per-record sync status: Active, Archived, Error, or Conflict (both sides changed the same field; the record awaits resolution per the entity map ConflictResolution policy).',
     '__mj_integration_LastSyncedAt': 'Timestamp of the last successful sync for this record',
     '__mj_integration_LastSyncedSnapshot': 'The external record values as of the last successful sync, serialized as JSON. The last-known external state, kept independent of local edits, used to detect changes without a watermark and as the common ancestor for field-level merge (combine) on bidirectional push.',

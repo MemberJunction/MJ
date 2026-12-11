@@ -102,7 +102,7 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
   // Step 2
   ConnectionName = '';
   ConnectionInstanceCode = '';
-  ConnectionStorageMode: 'Shared' | 'PerInstance' = 'Shared';
+  ConnectionStorageMode: 'Shared' | 'Per Instance' = 'Shared';
   private instanceCodeManuallyEdited = false;
   SelectedCompanyID: string | null = null;
   ConnectionDescription = '';
@@ -132,7 +132,7 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
   EditName = '';
   EditDescription = '';
   EditInstanceCode = '';
-  EditStorageMode: 'Shared' | 'PerInstance' = 'Shared';
+  EditStorageMode: 'Shared' | 'Per Instance' = 'Shared';
   EditOriginalInstanceCode: string | null = null;
   EditCredentialID: string | null = null;
   EditCredential: MJCredentialEntity | null = null;
@@ -593,7 +593,7 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
     this.EditName = summary.Integration.Name;
     this.EditDescription = '';
     this.EditInstanceCode = summary.Integration.InstanceCode ?? '';
-    this.EditStorageMode = (summary.Integration.StorageMode === 'PerInstance' ? 'PerInstance' : 'Shared');
+    this.EditStorageMode = (summary.Integration.StorageMode === 'Per Instance' ? 'Per Instance' : 'Shared');
     this.EditOriginalInstanceCode = summary.Integration.InstanceCode ?? null;
     this.EditIsActive = summary.Integration.IsActive === true;
     this.EditCredentialID = null;
@@ -611,7 +611,7 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
       this.EditEntity = ci;
       this.EditName = ci.Name;
       this.EditInstanceCode = ci.InstanceCode ?? '';
-      this.EditStorageMode = ci.StorageMode === 'PerInstance' ? 'PerInstance' : 'Shared';
+      this.EditStorageMode = ci.StorageMode === 'Per Instance' ? 'Per Instance' : 'Shared';
       this.EditOriginalInstanceCode = ci.InstanceCode ?? null;
       this.EditIsActive = ci.IsActive === true;
       if (ci.CredentialID) {
@@ -1326,7 +1326,7 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
     if (this.WizardStep === 2) {
       if (!this.ConnectionName.trim() || !this.SelectedCompanyID) return true;
       const code = this.ConnectionInstanceCode.trim();
-      if (this.ConnectionStorageMode === 'PerInstance' && !code) return true;
+      if (this.ConnectionStorageMode === 'Per Instance' && !code) return true;
       if (code && !this.IsInstanceCodeValid(code)) return true;
       return false;
     }
@@ -1347,7 +1347,7 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
     if (this.IsEditSaving || !this.EditName.trim()) return true;
     if (!this.IsEditMultiInstanceLocked) {
       const code = this.EditInstanceCode.trim();
-      if (this.EditStorageMode === 'PerInstance' && !code) return true;
+      if (this.EditStorageMode === 'Per Instance' && !code) return true;
       if (code && !this.IsInstanceCodeValid(code)) return true;
     }
     return false;
@@ -1376,11 +1376,11 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
   GetDerivedSchemaPreview(
     integrationName: string,
     instanceCode: string,
-    storageMode: 'Shared' | 'PerInstance'
+    storageMode: 'Shared' | 'Per Instance'
   ): string {
     const base = (integrationName || 'integration').toLowerCase().replace(/[^a-z0-9_]/g, '_');
     const slug = (instanceCode || '').trim().toLowerCase();
-    if (storageMode === 'PerInstance' && slug) {
+    if (storageMode === 'Per Instance' && slug) {
       return `${base}_${slug}`;
     }
     return base;

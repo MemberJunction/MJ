@@ -126,8 +126,10 @@ export class MJCompanyIntegrationEntityServer extends MJCompanyIntegrationEntity
         const hasInstanceFields =
             this.Fields.some(f => f.Name === 'InstanceCode') &&
             this.Fields.some(f => f.Name === 'StorageMode');
-        if (hasInstanceFields && this.ContextCurrentUser) {
-            const errors = await this.validateAndResolveMultiInstanceFields(this.ContextCurrentUser);
+        if (hasInstanceFields) {
+            const errors = this.ContextCurrentUser
+                ? await this.validateAndResolveMultiInstanceFields(this.ContextCurrentUser)
+                : this.validateOfflineMultiInstanceFields();
             for (const msg of errors) {
                 result.Success = false;
                 result.Errors.push(
@@ -136,6 +138,27 @@ export class MJCompanyIntegrationEntityServer extends MJCompanyIntegrationEntity
             }
         }
         return result;
+    }
+
+    private validateOfflineMultiInstanceFields(): string[] {
+        const isNew = !this.IsSaved;
+        const instanceField = this.Fields.find(f => f.Name === 'InstanceCode');
+        const modeField = this.Fields.find(f => f.Name === 'StorageMode');
+        const prevCode = isNew ? null : ((instanceField?.OldValue as string | null | undefined) ?? null);
+        const prevMode = isNew ? 'Shared' : ((modeField?.OldValue as CompanyIntegrationStorageMode | undefined) ?? 'Shared');
+        const validation = ValidateCompanyIntegrationMultiInstance({
+            IsNewRecord: isNew,
+            IntegrationName: this.Integration || 'integration',
+            ConnectionName: this.Name ?? '',
+            InstanceCode: this.InstanceCode,
+            StorageMode: this.StorageMode ?? 'Shared',
+            PreviousInstanceCode: prevCode,
+            PreviousStorageMode: prevMode,
+            SiblingInstanceCodes: [],
+            MappedEntitySchemas: [],
+            MappedEntitiesHaveInstanceCodePK: false,
+        });
+        return validation.Valid ? [] : validation.Errors;
     }
 
     private async validateAndResolveMultiInstanceFields(user: UserInfo): Promise<string[]> {
@@ -179,10 +202,27 @@ export class MJCompanyIntegrationEntityServer extends MJCompanyIntegrationEntity
                 }, user),
         ]);
 
+        const instanceField = this.Fields.find(f => f.Name === 'InstanceCode');
+        const modeField = this.Fields.find(f => f.Name === 'StorageMode');
+        const prevCode = isNew ? null : ((instanceField?.OldValue as string | null | undefined) ?? null);
+        const prevMode = isNew ? 'Shared' : ((modeField?.OldValue as CompanyIntegrationStorageMode | undefined) ?? 'Shared');
+        const codeOrModeChanging =
+            !isNew &&
+            ((this.InstanceCode ?? '').trim() !== (prevCode ?? '').trim() ||
+                (this.StorageMode ?? 'Shared') !== prevMode);
+
+        // Fail closed when immutability or uniqueness lookups cannot be verified.
+        if (!siblingsRes.Success) {
+            return [`Unable to verify InstanceCode uniqueness for this integration: ${siblingsRes.ErrorMessage || 'query failed'}`];
+        }
+        if (mapsRes && !mapsRes.Success && codeOrModeChanging) {
+            return [`Unable to verify existing entity maps before changing InstanceCode or StorageMode: ${mapsRes.ErrorMessage || 'query failed'}`];
+        }
+
         const integrationName =
             this.Integration ||
             (integrationRes?.Success && integrationRes.Results.length > 0 ? integrationRes.Results[0].Name : 'integration');
-        const siblingCodes = (siblingsRes.Success ? siblingsRes.Results : [])
+        const siblingCodes = siblingsRes.Results
             .map(r => r.InstanceCode)
             .filter((c): c is string => typeof c === 'string' && c.length > 0);
 
@@ -191,7 +231,12 @@ export class MJCompanyIntegrationEntityServer extends MJCompanyIntegrationEntity
         if (mapsRes?.Success && mapsRes.Results.length > 0) {
             for (const m of mapsRes.Results) {
                 const entity = provider?.EntityByID(m.EntityID);
-                if (!entity) continue;
+                if (!entity) {
+                    // Fail closed if a mapped entity is missing from metadata while mutating identity fields.
+                    mappedEntitySchemas.push('<unknown>');
+                    allHaveInstanceCodePK = false;
+                    continue;
+                }
                 mappedEntitySchemas.push(entity.SchemaName);
                 const hasPK = entity.PrimaryKeys.some(
                     pk => pk.Name.toLowerCase() === INSTANCE_CODE_COLUMN_NAME.toLowerCase(),
@@ -201,11 +246,6 @@ export class MJCompanyIntegrationEntityServer extends MJCompanyIntegrationEntity
         } else {
             allHaveInstanceCodePK = false;
         }
-
-        const instanceField = this.Fields.find(f => f.Name === 'InstanceCode');
-        const modeField = this.Fields.find(f => f.Name === 'StorageMode');
-        const prevCode = isNew ? null : ((instanceField?.OldValue as string | null | undefined) ?? null);
-        const prevMode = isNew ? 'Shared' : ((modeField?.OldValue as CompanyIntegrationStorageMode | undefined) ?? 'Shared');
 
         const validation = ValidateCompanyIntegrationMultiInstance({
             IsNewRecord: isNew,

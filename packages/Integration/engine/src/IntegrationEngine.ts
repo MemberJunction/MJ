@@ -1935,11 +1935,19 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         if (storageMode !== 'Shared' || entityMaps.length === 0) {
             return;
         }
+        const derivedSchema = companyIntegration.Integration
+            ? companyIntegration.Integration.toLowerCase().replace(/[^a-z0-9_]/g, '_')
+            : null;
 
         const legacyEntities: Array<{ EntityID: string; SchemaName: string; BaseTable: string; Name: string }> = [];
         for (const em of entityMaps) {
             const info = this.lookupEntityInfo(em.EntityID, em.Entity);
             if (!info || !Array.isArray(info.PrimaryKeys) || info.PrimaryKeys.length === 0) continue;
+            // Only guard mirror tables inside this integration's own derived schema so
+            // cross-integration mappings onto shared target entities (e.g. dbo.Contact) are unaffected.
+            if (derivedSchema && info.SchemaName && info.SchemaName.toLowerCase() !== derivedSchema) {
+                continue;
+            }
             const hasInstanceCodeInPK = info.PrimaryKeys.some(
                 pk => pk.Name.toLowerCase() === INSTANCE_CODE_COLUMN.toLowerCase()
             );
@@ -1979,7 +1987,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             throw new Error(
                 `LEGACY_SHARED_TABLE_CONFLICT: Cannot sync connection '${companyIntegration.ID}' in Shared storage mode ` +
                 `because table ${conflict.SchemaName}.${conflict.BaseTable} (${conflict.Name}) is already mapped by another active connection ` +
-                `and does not include ${INSTANCE_CODE_COLUMN} in its primary key. Use StorageMode='PerInstance' or migrate the table to a composite key first.`
+                `and does not include ${INSTANCE_CODE_COLUMN} in its primary key. Use StorageMode='Per Instance' or migrate the table to a composite key first.`
             );
         }
     }

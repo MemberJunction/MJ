@@ -65,7 +65,7 @@
                     {{ summary.Integration.InstanceCode }}
                   </span>
                 }
-                @if (summary.Integration.StorageMode === 'PerInstance') {
+                @if (summary.Integration.StorageMode === 'Per Instance') {
                   <span class="storage-mode-badge" title="Dedicated schema per instance">
                     Per-Instance
                   </span>
@@ -802,7 +802,7 @@
               <label class="form-label" for="connectionStorageMode">Storage Mode</label>
               <select id="connectionStorageMode" class="form-input" [(ngModel)]="ConnectionStorageMode">
                 <option value="Shared">Shared schema (recommended — rows isolated by instance code)</option>
-                <option value="PerInstance">Dedicated schema per instance (separate tables per account)</option>
+                <option value="Per Instance">Dedicated schema per instance (separate tables per account)</option>
               </select>
             </div>
 
@@ -1014,7 +1014,7 @@
                   [(ngModel)]="EditStorageMode"
                   [disabled]="IsEditMultiInstanceLocked">
             <option value="Shared">Shared schema</option>
-            <option value="PerInstance">Dedicated schema per instance</option>
+            <option value="Per Instance">Dedicated schema per instance</option>
           </select>
           <div class="form-hint">Target schema: <code>{{ GetDerivedSchemaPreview(EditingSummary.Integration.Integration, EditInstanceCode, EditStorageMode) }}</code></div>
         </div>

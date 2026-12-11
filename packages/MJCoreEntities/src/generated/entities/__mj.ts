@@ -56070,14 +56070,14 @@ export class MJCompanyIntegrationEntity extends BaseEntity<MJCompanyIntegrationE
     * * Default Value: Shared
     * * Value List Type: List
     * * Possible Values 
-    *   * PerInstance
+    *   * Per Instance
     *   * Shared
-    * * Description: Controls mirror-table isolation for multi-instance connectors: Shared writes all instances to one schema with __mj_integration_InstanceCode in the composite Soft PK; PerInstance creates a dedicated <integration>_<instanceCode> schema.
+    * * Description: Controls mirror-table isolation for multi-instance connectors: Shared writes all instances to one schema with __mj_integration_InstanceCode in the composite Soft PK; Per Instance creates a dedicated <integration>_<instanceCode> schema.
     */
-    get StorageMode(): 'PerInstance' | 'Shared' {
+    get StorageMode(): 'Per Instance' | 'Shared' {
         return this.Get('StorageMode');
     }
-    set StorageMode(value: 'PerInstance' | 'Shared') {
+    set StorageMode(value: 'Per Instance' | 'Shared') {
         this.Set('StorageMode', value);
     }
 

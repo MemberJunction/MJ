@@ -9,7 +9,7 @@ GO
 
 ALTER TABLE [${flyway:defaultSchema}].[CompanyIntegration]
     ADD CONSTRAINT [CK_CompanyIntegration_StorageMode]
-        CHECK ([StorageMode] IN ('Shared', 'PerInstance'));
+        CHECK ([StorageMode] IN ('Shared', 'Per Instance'));
 GO
 
 CREATE UNIQUE NONCLUSTERED INDEX [UQ_CompanyIntegration_IntegrationID_InstanceCode]
@@ -27,7 +27,7 @@ GO
 
 EXEC sp_addextendedproperty
     @name = N'MS_Description',
-    @value = N'Controls mirror-table isolation for multi-instance connectors: Shared writes all instances to one schema with __mj_integration_InstanceCode in the composite Soft PK; PerInstance creates a dedicated <integration>_<instanceCode> schema.',
+    @value = N'Controls mirror-table isolation for multi-instance connectors: Shared writes all instances to one schema with __mj_integration_InstanceCode in the composite Soft PK; Per Instance creates a dedicated <integration>_<instanceCode> schema.',
     @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',
     @level1type = N'TABLE',  @level1name = N'CompanyIntegration',
     @level2type = N'COLUMN', @level2name = N'StorageMode';
@@ -203,7 +203,7 @@ GO
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'DE238F34-2837-EF11-86D4-6045BDEE16E6'),
             'StorageMode',
             'Storage Mode',
-            'Controls mirror-table isolation for multi-instance connectors: Shared writes all instances to one schema with __mj_integration_InstanceCode in the composite Soft PK; PerInstance creates a dedicated <integration>_<instanceCode> schema.',
+            'Controls mirror-table isolation for multi-instance connectors: Shared writes all instances to one schema with __mj_integration_InstanceCode in the composite Soft PK; Per Instance creates a dedicated <integration>_<instanceCode> schema.',
             'nvarchar',
             40,
             0,
@@ -240,7 +240,7 @@ INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID],
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('d667049d-eaf5-49a2-aec1-97b46dce41ef', '7AB2D9D4-3C12-4245-9717-AD0CAB98B123', 1, 'PerInstance', 'PerInstance', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('d667049d-eaf5-49a2-aec1-97b46dce41ef', '7AB2D9D4-3C12-4245-9717-AD0CAB98B123', 1, 'Per Instance', 'Per Instance', 'Check', GETUTCDATE(), GETUTCDATE());
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES

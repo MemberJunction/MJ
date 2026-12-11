@@ -4051,7 +4051,7 @@ export class SQLCodeGenBase {
         if (!hasSourceCol) {
             return false;
         }
-        const provider = Metadata.Provider;
+        const provider = Metadata.Provider; // global-provider-ok: codegen runs offline against a single provider
         if (!provider) {
             return false;
         }
