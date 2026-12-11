@@ -1,6 +1,7 @@
 import { RegisterClass } from '@memberjunction/global';
 import { BaseRemotableOperation, RemoteOperationError, type IMetadataProvider, type RemoteOpServerContext, type UserInfo } from '@memberjunction/core';
-import { ShareLayerPackager } from '../telemetry/ShareLayerPackager';
+import { ShareLayerPackager, SectionRowCounts, StartOfCurrentUTCHour } from '../telemetry/ShareLayerPackager';
+import { ValidateTelemetrySchemaAllowlist } from '../telemetry/TelemetrySchemaDsl';
 import { LocalTelemetrySignalBridge } from '../telemetry/LocalTelemetrySignalBridge';
 import type { ConsentTier } from '../telemetry/BaseTelemetrySink';
 import type { HealthPreviewSharePackageInput, HealthPreviewSharePackageOutput } from './types';
@@ -31,8 +32,8 @@ export class HealthPreviewSharePackageOperation extends BaseRemotableOperation<H
 
     protected override async InternalExecute(
         input: HealthPreviewSharePackageInput,
-        _provider: IMetadataProvider,
-        _user: UserInfo,
+        provider: IMetadataProvider,
+        user: UserInfo,
         _context: RemoteOpServerContext,
     ): Promise<HealthPreviewSharePackageOutput> {
         if (!input?.ConsentTier || input.ConsentTier === 'Off') {
@@ -41,7 +42,14 @@ export class HealthPreviewSharePackageOperation extends BaseRemotableOperation<H
 
         const packager = ShareLayerPackager.Instance;
         const bridge = LocalTelemetrySignalBridge.Instance;
-        const pkg = packager.PreviewNextPackage(input.ConsentTier as ConsentTier, bridge);
+        const pkg = await packager.BuildPackageWithSectionsAsync(
+            input.ConsentTier as ConsentTier,
+            { ToExclusive: StartOfCurrentUTCHour(), FromExclusiveBySection: {}, ContextUser: user, Provider: provider },
+            bridge,
+        );
+        const allowlistCompliant = packager
+            .GetPayloadProviders()
+            .every((p) => Object.values(p.Tables).every((t) => ValidateTelemetrySchemaAllowlist(t).Valid));
 
         return {
             ConsentTier: pkg.Payload.ConsentTier,
@@ -51,7 +59,8 @@ export class HealthPreviewSharePackageOperation extends BaseRemotableOperation<H
             HealthSignalsCount: pkg.Payload.HealthSignals?.Buckets?.length ?? 0,
             AggregatedUsageCount: pkg.Payload.AggregatedUsage?.Buckets?.length ?? 0,
             FeatureUsageCount: pkg.Payload.FeatureUsage?.DailyBuckets?.length ?? 0,
-            AllowlistCompliant: true,
+            SectionRowCounts: SectionRowCounts(pkg),
+            AllowlistCompliant: allowlistCompliant,
         };
     }
 }

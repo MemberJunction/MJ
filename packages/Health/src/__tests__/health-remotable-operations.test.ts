@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { BaseRemotableOperation, DatabaseProviderBase, type IMetadataProvider, type RemoteOpServerContext, UserInfo } from '@memberjunction/core';
-import { MJGlobal } from '@memberjunction/global';
+import { MJGlobal, RegisterClass } from '@memberjunction/global';
 import {
     HealthRunCheckOperation,
     HealthLiveCrudVerificationOperation,
@@ -17,6 +17,18 @@ import { OtelSdk } from '../otel/OtelSdk';
 import { ShareLayerPackager } from '../telemetry/ShareLayerPackager';
 import { TelemetryManager } from '@memberjunction/core';
 import type { InstanceHealthReport, TelemetryPackage } from '../types';
+import { BaseTelemetryPayloadProvider, type TelemetryRow } from '../telemetry/BaseTelemetryPayloadProvider';
+
+@RegisterClass(BaseTelemetryPayloadProvider, 'OpTestSection')
+class _OpTestProvider extends BaseTelemetryPayloadProvider {
+    public readonly SectionKey = 'OpTestSection';
+    public readonly SchemaVersion = 1;
+    public readonly RequiredConsentTier = 'HealthAndAggregatedUsage' as const;
+    public readonly Tables = { Runs: { Count: { kind: 'count' } } } as const;
+    public async CollectRows(): Promise<Record<string, TelemetryRow[]>> {
+        return { Runs: [{ Count: 2 }, { Count: 5 }, { Count: -1 }] };
+    }
+}
 
 describe('Health Remotable Operations & Agent Tool Discovery (@memberjunction/health)', () => {
     function createMockServerContext(userType: 'Owner' | 'User' = 'Owner', hasDiagAuth: boolean = true): RemoteOpServerContext {
@@ -352,7 +364,7 @@ describe('Health Remotable Operations & Agent Tool Discovery (@memberjunction/he
                 PayloadJson: '{"test":true}',
             };
 
-            vi.spyOn(ShareLayerPackager.Instance, 'PreviewNextPackage').mockReturnValue(mockPkg);
+            vi.spyOn(ShareLayerPackager.Instance, 'BuildPackageWithSectionsAsync').mockResolvedValue(mockPkg);
 
             const op = new HealthPreviewSharePackageOperation();
             const ctx = createMockServerContext('Owner');
@@ -363,6 +375,15 @@ describe('Health Remotable Operations & Agent Tool Discovery (@memberjunction/he
             expect(res.Output?.ConsentTier).toBe('HealthAndAggregatedUsage');
             expect(res.Output?.PayloadHashHex).toBe('deadbeef12345678');
             expect(res.Output?.AllowlistCompliant).toBe(true);
+        });
+
+        it('includes provider sections and their row counts', async () => {
+            const op = new HealthPreviewSharePackageOperation();
+            const res = await op.ExecuteServer({ ConsentTier: 'HealthAndAggregatedUsage' }, createMockServerContext('Owner'));
+
+            expect(res.Success).toBe(true);
+            expect(res.Output?.SectionRowCounts).toEqual({ OpTestSection: 2 });
+            expect(res.Output?.PayloadJson).toContain('"Sections"');
         });
 
         it('rejects preview request when consent tier is Off', async () => {
