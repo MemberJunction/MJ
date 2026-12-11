@@ -612,7 +612,7 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
     // configuration emission.
     const nextRecordId = (config['recordId'] as string) || tab.resourceRecordId || '';
     const changed =
-      (existing.ResourceRecordID || '') !== nextRecordId ||
+      !TabContainerComponent.IsSameRecordId(existing.ResourceRecordID, nextRecordId) ||
       (existingConfig['Entity'] as string | undefined) !== (config['Entity'] as string | undefined) ||
       (existingConfig['applicationId'] as string | undefined) !== tab.applicationId;
     if (!changed) {
@@ -2377,8 +2377,10 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
       const manager = tab && this.isRecordTab(tab) ? this.recordsLayoutManager : this.layoutManager;
       manager.UpdateTabStyle(tabId, { title: displayName });
 
-      // Update the tab title in workspace configuration for persistence
-      this.workspaceManager.UpdateTabTitle(tabId, displayName);
+      // Update the tab title in workspace configuration for persistence only when it actually changed
+      if (!tab || tab.title !== displayName) {
+        this.workspaceManager.UpdateTabTitle(tabId, displayName);
+      }
 
     } catch (error) {
       console.error('[TabContainer.updateTabTitleFromResource] Error updating tab title:', error);
@@ -2511,8 +2513,8 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
    * two ids that both contain '|' are compared as they are.
    */
   public static IsSameRecordId(a: string | null | undefined, b: string | null | undefined): boolean {
-    const left = (a ?? '').trim();
-    const right = (b ?? '').trim();
+    const left = (a ?? '').trim().toLowerCase();
+    const right = (b ?? '').trim().toLowerCase();
     const bareValue = (id: string): string => SINGLE_FIELD_URL_SEGMENT.exec(id)?.[1] ?? id;
     return left === right || bareValue(left) === right || left === bareValue(right);
   }
