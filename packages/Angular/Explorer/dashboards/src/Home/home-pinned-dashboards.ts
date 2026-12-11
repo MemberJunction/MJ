@@ -3,7 +3,7 @@
  * names dashboard pins show, and the list, filter and lookup of the Dashboards switcher.
  */
 import type { MJDashboardEntity } from '@memberjunction/core-entities';
-import { UUIDsEqual } from '@memberjunction/global';
+import { UUIDsEqual, UUIDSet } from '@memberjunction/global';
 import type { HomeAppPinnedItem } from '@memberjunction/ng-shared';
 import { ResolveNamedRecord } from './home-agent-context';
 
@@ -71,6 +71,30 @@ export function BuildPinnedDashboards(pins: readonly HomeAppPinnedItem[], dashbo
     }
   }
   return result;
+}
+
+/**
+ * Other accessible Config dashboards the user can open in Home that are not already pinned (and not excluded, such as
+ * Home's own internal Card Grid record), sorted alphabetically by name.
+ */
+export function BuildOtherAccessibleDashboards(
+  pinnedDashboards: readonly HomeSwitcherDashboard[],
+  dashboards: readonly MJDashboardEntity[],
+  excludeIds: readonly string[] = []
+): HomeSwitcherDashboard[] {
+  const excluded = new UUIDSet([
+    ...pinnedDashboards.map(d => d.ID),
+    ...excludeIds,
+  ]);
+  const seen = new UUIDSet();
+  const result: HomeSwitcherDashboard[] = [];
+  for (const dashboard of dashboards) {
+    if (!CanShowInHome(dashboard)) continue;
+    if (excluded.Has(dashboard.ID) || seen.Has(dashboard.ID)) continue;
+    seen.Add(dashboard.ID);
+    result.push({ ID: dashboard.ID, Name: dashboard.Name });
+  }
+  return result.sort((a, b) => a.Name.localeCompare(b.Name));
 }
 
 /** The dashboards whose name contains `query` (case-insensitive). An empty query keeps them all. */

@@ -497,4 +497,84 @@ describe('HomeDashboardSwitcherComponent (DOM)', () => {
       expect([menuOf(f).style.top, menuOf(f).style.maxHeight]).toEqual(['96px', '488px']);
     });
   });
+
+  describe('gear menu and accessible dashboards submenu (Look="gear")', () => {
+    const OPS: HomeSwitcherDashboard = { ID: 'D1000000-0000-4000-8000-000000000003', Name: 'Ops Health' };
+
+    function renderGear(overrides: Partial<HomeDashboardSwitcherComponent> = {}): Fixture {
+      return RenderComponentFixture(HomeDashboardSwitcherComponent, {
+        imports: [NgTemplateOutlet, MJButtonDirective, MJPageSearchComponent],
+        declarations: [HomeDashboardSwitcherComponent],
+        inputs: {
+          Look: 'gear',
+          Dashboards: [REVENUE, QUOTA],
+          OtherDashboards: [OPS],
+          HasCustomizations: true,
+          CustomizationCount: 2,
+          Tooltip: 'Home options',
+          ...overrides,
+        },
+      });
+    }
+
+    it('renders a quiet gear trigger with customization badge and opens a menu with Customize Home, Switch Dashboard submenu, New dashboard, and Manage pins', () => {
+      const f = renderGear();
+      const gearBtn = find(f, '.home-gear-btn', HTMLButtonElement);
+      expect(gearBtn.querySelector('.fa-gear')).not.toBeNull();
+      expect(gearBtn.querySelector('.gear-active-dot')).not.toBeNull();
+      expect(Text(f, '.gear-count-pill')).toBe('2');
+
+      const customize = Capture(f.componentInstance.Customize);
+      gearBtn.click();
+      f.detectChanges();
+
+      expect(Query(f, '.gear-menu')).not.toBeNull();
+      expect(Text(f, '.gear-menu .gear-submenu-count')).toBe('3');
+
+      Click(f, '.gear-menu .gear-customize');
+      f.detectChanges();
+      expect(customize).toHaveLength(1);
+      expect(Query(f, '.gear-menu')).toBeNull();
+    });
+
+    it('opens the Switch Dashboard flyout submenu, filters across Pinned and All Dashboards, supports Escape layering, and emits Pick', () => {
+      const f = renderGear();
+      const picks = Capture(f.componentInstance.Pick);
+
+      Click(f, '.home-gear-btn');
+      f.detectChanges();
+
+      // Open submenu by clicking Switch Dashboard
+      Click(f, '.gear-menu .gear-switch-dashboard');
+      f.detectChanges();
+      expect(Query(f, '.gear-submenu')).not.toBeNull();
+      expect(texts(f, '.gear-submenu .switcher-section-label')).toEqual(['Pinned', 'All Dashboards']);
+      expect(texts(f, '.gear-submenu .switcher-dashboard')).toEqual(['Revenue', 'Quota']);
+      expect(texts(f, '.gear-submenu .switcher-other-dashboard')).toEqual(['Ops Health']);
+
+      // Search filters across both pinned and other accessible dashboards
+      TypeInto(f, '.gear-submenu mj-page-search input', 'ops');
+      f.detectChanges();
+      expect(texts(f, '.gear-submenu .switcher-dashboard')).toEqual([]);
+      expect(texts(f, '.gear-submenu .switcher-other-dashboard')).toEqual(['Ops Health']);
+
+      // First Escape closes only the submenu and focuses Switch Dashboard row; second Escape closes gear menu
+      pressOnFocused('Escape');
+      f.detectChanges();
+      expect(Query(f, '.gear-submenu')).toBeNull();
+      expect(Query(f, '.gear-menu')).not.toBeNull();
+      expect(document.activeElement).toBe(Query(f, '.gear-menu .gear-switch-dashboard'));
+
+      // ArrowRight re-opens the submenu and picks Ops Health
+      pressOnFocused('ArrowRight');
+      f.detectChanges();
+      expect(Query(f, '.gear-submenu')).not.toBeNull();
+      Click(f, '.gear-submenu .switcher-other-dashboard');
+      f.detectChanges();
+
+      expect(picks).toEqual([OPS.ID]);
+      expect(Query(f, '.gear-menu')).toBeNull();
+      expect(Query(f, '.gear-submenu')).toBeNull();
+    });
+  });
 });

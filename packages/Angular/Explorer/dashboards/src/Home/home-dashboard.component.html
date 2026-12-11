@@ -249,18 +249,21 @@
             }
             @if (!IsCardGridCustomizing) {
               <mj-home-dashboard-switcher
-                class="home-card-grid-switcher"
-                Look="button"
+                class="home-card-grid-gear-menu"
+                Look="gear"
                 Align="right"
-                Label="Dashboards"
                 [Dashboards]="PinnedDashboards"
+                [OtherDashboards]="OtherAccessibleDashboards"
                 [CurrentId]="null"
+                [HasCustomizations]="HomeLayerOverrideBreakdown.HasCustomizations"
+                [CustomizationCount]="HomeLayerOverrideBreakdown.TotalCount"
+                [Tooltip]="HomeCustomizeButtonTooltip"
+                (Customize)="ToggleCardGridCustomize()"
                 (Pick)="OnSwitcherPick($event)"
                 (New)="OpenNewDashboardDialog()"
                 (ManagePins)="ManagePins()">
               </mj-home-dashboard-switcher>
-            }
-            @if (IsCardGridCustomizing) {
+            } @else {
               <button
                 type="button"
                 mjButton
@@ -285,34 +288,19 @@
                 <i class="fa-solid fa-diagram-project" aria-hidden="true"></i>
                 Properties
               </button>
-            }
-            <button
-              type="button"
-              mjButton
-              [Variant]="IsCardGridCustomizing ? 'primary' : 'flat'"
-              Size="sm"
-              class="home-card-grid-customize-btn"
-              [class.home-card-grid-customize-btn--active]="IsCardGridCustomizing"
-              [class.home-card-grid-customize-btn--icon-only]="!IsCardGridCustomizing"
-              [class.has-overrides]="!IsCardGridCustomizing && HomeLayerOverrideBreakdown.HasCustomizations"
-              [title]="HomeCustomizeButtonTooltip"
-              [attr.aria-label]="HomeCustomizeButtonTooltip"
-              (click)="ToggleCardGridCustomize()">
-              @if (IsCardGridCustomizing) {
+              <button
+                type="button"
+                mjButton
+                Variant="primary"
+                Size="sm"
+                class="home-card-grid-customize-btn home-card-grid-customize-btn--active"
+                [title]="HomeCustomizeButtonTooltip"
+                [attr.aria-label]="HomeCustomizeButtonTooltip"
+                (click)="ToggleCardGridCustomize()">
                 <i class="fa-solid fa-check" aria-hidden="true"></i>
                 <span>Done</span>
-              } @else {
-                <span class="customize-icon-wrap" aria-hidden="true">
-                  <i class="fa-solid fa-gear"></i>
-                  @if (HomeLayerOverrideBreakdown.HasCustomizations) {
-                    <span class="customize-active-dot"></span>
-                  }
-                </span>
-                @if (HomeLayerOverrideBreakdown.HasCustomizations) {
-                  <span class="customize-count-pill">{{ HomeLayerOverrideBreakdown.TotalCount }}</span>
-                }
-              }
-            </button>
+              </button>
+            }
           </div>
         </div>
 
@@ -688,10 +676,10 @@
         <nav class="dashboard-crumb" aria-label="Breadcrumb">
           <button type="button" class="crumb-home" (click)="OnSwitcherPick(null)"><i class="fa-solid fa-house" aria-hidden="true"></i> Home</button>
           <span aria-hidden="true">/</span>
-          <span>Pinned dashboards</span>
+          <span>{{ IsCurrentDashboardPinned ? 'Pinned dashboards' : 'Dashboards' }}</span>
         </nav>
         <mj-home-dashboard-switcher Look="title" Align="left" [HeadingLevel]="1" [Label]="dashboard.Name"
-            [Dashboards]="PinnedDashboards" [CurrentId]="dashboard.ID"
+            [Dashboards]="PinnedDashboards" [OtherDashboards]="OtherAccessibleDashboards" [CurrentId]="dashboard.ID"
             (Pick)="OnSwitcherPick($event)" (New)="OpenNewDashboardDialog()" (ManagePins)="ManagePins()">
         </mj-home-dashboard-switcher>
       </div>

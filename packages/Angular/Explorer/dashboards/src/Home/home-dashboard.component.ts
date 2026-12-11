@@ -102,6 +102,7 @@ import { LoadHomePinnedShortcutsWidget } from './home-pinned-shortcuts-widget.co
 import { LoadHomeQuickAccessWidget, IsApplicationAccessibleForUser } from './home-quick-access-widget.component';
 import { MenuAnchor, MenuAnchorOf, NextMenuFocusIndex, PlaceMenu } from './home-menus';
 import {
+  BuildOtherAccessibleDashboards,
   BuildPinDashboardNames,
   BuildPinnedDashboards,
   CanShowInHome,
@@ -383,6 +384,13 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
   public IsDashboardEditing = false;
   /** The pinned Config dashboards, in pin order, for the Dashboards switcher. */
   public PinnedDashboards: HomeSwitcherDashboard[] = [];
+  /** Additional accessible Config dashboards the user can open in Home that are not pinned. */
+  public OtherAccessibleDashboards: HomeSwitcherDashboard[] = [];
+
+  /** True when the currently shown dashboard is among the user's pinned dashboards. */
+  public get IsCurrentDashboardPinned(): boolean {
+    return !!this.CurrentDashboardId && !!FindDashboard(this.PinnedDashboards, this.CurrentDashboardId);
+  }
 
   /** Total dashboards accessible to the current user (used by Card Grid KPI strip). */
   public ActiveDashboardsCount = 0;
@@ -1310,6 +1318,8 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     const dashboards = this.accessibleDashboards();
     this.ActiveDashboardsCount = dashboards.length;
     this.PinnedDashboards = BuildPinnedDashboards(this.PinnedItems, dashboards);
+    const excludeIds = this.HomeCardGridDashboardEntity?.ID ? [this.HomeCardGridDashboardEntity.ID] : [];
+    this.OtherAccessibleDashboards = BuildOtherAccessibleDashboards(this.PinnedDashboards, dashboards, excludeIds);
     this.pinDashboardNames = BuildPinDashboardNames(this.PinnedItems, dashboards);
     this.syncCurrentDashboard(dashboards);
     this.publishAgentContext();
@@ -2500,7 +2510,7 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     if (this.CurrentDashboardId) {
       this.focusInHome(DASHBOARD_TITLE_SELECTOR);
     } else if (this.IsCardGridActive) {
-      this.focusInHome(this.IsCardGridCustomizing ? '.home-card-grid-customize-btn' : '.home-header-controls .switcher-button');
+      this.focusInHome(this.IsCardGridCustomizing ? '.home-card-grid-customize-btn' : '.home-header-controls .home-gear-btn');
     } else {
       this.focusInHome(this.EditMode ? '.pinned-actions > button' : '.pinned-actions .switcher-button');
     }

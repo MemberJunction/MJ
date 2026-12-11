@@ -56,6 +56,41 @@ export function PlaceMenu(anchor: MenuAnchor, width: number, height: number, ali
 }
 
 /**
+ * Places a flyout submenu beside its parent menu item. Prefers opening to the left of the parent menu when the
+ * parent is on the right half of the viewport (such as the Home header gear menu), flipping to the right when room
+ * on the left runs out, and clamping inside the viewport margins.
+ */
+export function PlaceSubmenu(
+  rowAnchor: MenuAnchor,
+  parentMenuAnchor: MenuAnchor,
+  width: number,
+  height: number,
+  viewport: MenuViewport
+): MenuPlacement {
+  const leftSide = parentMenuAnchor.Left - width - MENU_GAP;
+  const rightSide = parentMenuAnchor.Right + MENU_GAP;
+  const preferLeft = parentMenuAnchor.Left >= viewport.Width - parentMenuAnchor.Right;
+
+  let left: number;
+  if (preferLeft) {
+    left = leftSide >= VIEWPORT_MARGIN ? leftSide : rightSide;
+  } else {
+    left = rightSide + width <= viewport.Width - VIEWPORT_MARGIN ? rightSide : leftSide;
+  }
+  left = Math.max(VIEWPORT_MARGIN, Math.min(left, viewport.Width - width - VIEWPORT_MARGIN));
+
+  const maxHeight = Math.max(MENU_MIN_MAX_HEIGHT, viewport.Height - VIEWPORT_MARGIN * 2);
+  const effectiveHeight = height > 0 ? Math.min(height, maxHeight) : 0;
+  let top = rowAnchor.Top - 6;
+  if (effectiveHeight > 0 && top + effectiveHeight > viewport.Height - VIEWPORT_MARGIN) {
+    top = viewport.Height - VIEWPORT_MARGIN - effectiveHeight;
+  }
+  top = Math.max(VIEWPORT_MARGIN, top);
+
+  return { Left: left, Top: top, MaxHeight: Math.max(MENU_MIN_MAX_HEIGHT, viewport.Height - VIEWPORT_MARGIN - top) };
+}
+
+/**
  * The menu row to focus for ArrowDown, ArrowUp, Home or End. `current` is the focused row, or -1 when focus is outside
  * the rows (the filter box). Home and End only act on a row, so they still move the caret in the filter box.
  */
