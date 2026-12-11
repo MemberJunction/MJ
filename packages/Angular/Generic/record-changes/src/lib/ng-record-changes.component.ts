@@ -191,7 +191,37 @@ export class RecordChangesComponent extends BaseAngularComponent implements OnIn
    * initialise in order, and the other way round this captures undefined.
    */
   @Output() dialogClosed = this.DialogClosed;
-  @Input() record!: BaseEntity;
+
+  /**
+   * When true, omits the outer `<mj-slide-panel>` overlay wrapper and renders the timeline body
+   * directly inline so host drawers/tabs avoid nested slide-panels.
+   */
+  @Input() Embedded: boolean = false;
+
+  private _record!: BaseEntity;
+  @Input()
+  get record(): BaseEntity {
+    return this._record;
+  }
+  set record(value: BaseEntity) {
+    const prevKey = this._record?.PrimaryKey?.ToConcatenatedString?.();
+    this._record = value;
+    const nextKey = value?.PrimaryKey?.ToConcatenatedString?.();
+    if (this._initialized && value && prevKey !== nextKey) {
+      this.subscribeToRecordSaves();
+      this.Refresh();
+      void this.LoadRecordLabels();
+    }
+  }
+
+  /** PascalCase alias for {@link record}. */
+  @Input()
+  get Record(): BaseEntity {
+    return this._record;
+  }
+  set Record(value: BaseEntity) {
+    this.record = value;
+  }
 
   /** Whether to show a "Restore" button on each historical version row. Default false. */
   @Input() AllowRestore = false;
@@ -368,7 +398,10 @@ export class RecordChangesComponent extends BaseAngularComponent implements OnIn
     private sanitizer: DomSanitizer,
   ) { super(); }
 
+  private _initialized = false;
+
   ngOnInit(): void {
+    this._initialized = true;
     if (this.record) {
       this.IsLoading = true;
       this.IsVisible = true;

@@ -35,9 +35,20 @@
       <mj-empty-state Icon="fa-solid fa-palette" Title="No default theme"
                       Message="The sign-in page is designed on the default theme. Set one in Theme Studio, under Manage Themes."></mj-empty-state>
     } @else {
-      <div class="ls" cdkDropListGroup>
-        <!-- PALETTE -->
-        <aside class="ls__palette" aria-label="Blocks">
+      <mj-split-pane
+        class="ls"
+        cdkDropListGroup
+        Direction="horizontal"
+        PrimaryPane="second"
+        [PrimarySize]="InspectorWidth"
+        [DefaultSize]="320"
+        [MinSize]="260"
+        [MaxSize]="480"
+        AriaLabel="Resize sign-in page inspector"
+        (ResizeEnd)="OnInspectorResizeEnd($event)">
+        <div paneFirst class="ls__canvas">
+          <!-- PALETTE -->
+          <aside class="ls__palette" aria-label="Blocks">
           <h2 class="ls__heading">Blocks</h2>
           <p class="ls__hint">Drag a block onto the page, or click one to add it after the selected block.</p>
           <div class="ls__palette-list" cdkDropList [cdkDropListData]="PaletteListID" cdkDropListSortingDisabled
@@ -100,8 +111,9 @@
           </div>
         </section>
 
+        </div>
         <!-- INSPECTOR -->
-        <aside class="ls__side" aria-label="Settings">
+        <aside paneSecond class="ls__side" aria-label="Settings">
           <div class="ls__side-head">
             <i [class]="SideIcon" aria-hidden="true"></i>
             <h2 class="ls__side-title">{{ SideTitle }}</h2>
@@ -116,7 +128,7 @@
                                      (EditRequested)="ApplyEdit($event)" (CommandRequested)="OnCommand($event)"
                                      (StockPageRequested)="UseStockPage()" (SurfaceSelectRequested)="SelectSurface($event)"></mj-login-studio-inspector>
         </aside>
-      </div>
+      </mj-split-pane>
     }
   </mj-page-body>
 </mj-page-layout>

@@ -727,11 +727,35 @@ export class AIAnalyticsResourceComponent extends BaseResourceComponent implemen
         }
         this.recomputeOptionLists();
         await this.loadUserSettings();
+        this.applyQueryParams(this.GetQueryParams());
         // Final rebuild: covers both the initial section and any section restored
         // from user settings, now that the option lists are populated.
         this.recomputeFilterFields();
         this.cdr.detectChanges();
         this.NotifyLoadComplete();
+    }
+
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        this.applyQueryParams(params);
+        this.cdr.detectChanges();
+    }
+
+    private applyQueryParams(params: Record<string, string>): void {
+        const section = params['section'];
+        if (section && !section.startsWith('divider') && this.NavItems.some(i => i.Key === section)) {
+            this.ActiveSection = section;
+        }
+        const range = params['range'];
+        if (range) {
+            this.CurrentTimeRange = range;
+        }
+    }
+
+    private syncQueryParams(): void {
+        this.UpdateQueryParams({
+            section: this.ActiveSection !== 'overview' ? this.ActiveSection : null,
+            range: this.CurrentTimeRange !== '7d' ? this.CurrentTimeRange : null,
+        });
     }
 
     public ngAfterViewInit(): void {
@@ -760,6 +784,7 @@ export class AIAnalyticsResourceComponent extends BaseResourceComponent implemen
         }
         this.ActiveSection = key;
         this.saveUserSettings();
+        this.syncQueryParams();
         this.publishAgentContext();
         this.cdr.detectChanges();
     }
@@ -768,6 +793,7 @@ export class AIAnalyticsResourceComponent extends BaseResourceComponent implemen
     public OnTimeRangeChange(range: string): void {
         this.CurrentTimeRange = range;
         this.saveUserSettings();
+        this.syncQueryParams();
         this.publishAgentContext();
         this.cdr.detectChanges();
     }

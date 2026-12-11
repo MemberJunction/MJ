@@ -149,9 +149,80 @@ describe('AutoParameterizeLiteralUUIDs', () => {
     const pgDialect = new PostgreSQLDialect();
 
     describe('SQL Server dialect', () => {
-        it('rewrites UUID IN and NOT IN lists to OPENJSON(@mj_pN) AS [__mj_oj] with nvarchar(max) JSON array parameter', () => {
+        it('rewrites single-UUID IN and NOT IN to scalar = / <> @mj_pN uniqueidentifier parameters', () => {
             const res = AutoParameterizeLiteralUUIDs(
-                [`ConversationDetailID IN ('${UUID_1}', '${UUID_2}') AND ArtifactVersionID NOT IN ('${UUID_3}')`],
+                [`ConversationDetailID IN ('${UUID_1}') AND ArtifactVersionID NOT IN ('${UUID_3}')`],
+                detailArtifactEntity,
+                allEntities,
+                ssDialect,
+                0
+            );
+
+            expect(res.RewroteAny).toBe(true);
+            expect(res.Clauses[0]).toBe('ConversationDetailID = @mj_p0 AND ArtifactVersionID <> @mj_p1');
+            expect(res.Parameters).toHaveLength(2);
+            expect(res.Parameters[0]).toBeInstanceOf(TypedQueryParameter);
+            expect((res.Parameters[0] as TypedQueryParameter).Name).toBe('mj_p0');
+            expect((res.Parameters[0] as TypedQueryParameter).SQLType).toBe('uniqueidentifier');
+            expect((res.Parameters[0] as TypedQueryParameter).Value).toBe(UUID_1);
+            expect((res.Parameters[1] as TypedQueryParameter).Name).toBe('mj_p1');
+            expect((res.Parameters[1] as TypedQueryParameter).SQLType).toBe('uniqueidentifier');
+            expect((res.Parameters[1] as TypedQueryParameter).Value).toBe(UUID_3);
+        });
+
+        it('rewrites 2..32 distinct UUID IN / NOT IN lists into power-of-2 padded scalar IN lists while deduplicating case-insensitively', () => {
+            const upper1 = UUID_1.toUpperCase();
+            const res2 = AutoParameterizeLiteralUUIDs(
+                [`ConversationDetailID IN ('${UUID_1}', '${upper1}', '${UUID_2}')`],
+                detailArtifactEntity,
+                allEntities,
+                ssDialect,
+                0
+            );
+            expect(res2.RewroteAny).toBe(true);
+            expect(res2.Clauses[0]).toBe('ConversationDetailID IN (@mj_p0, @mj_p1)');
+            expect(res2.Parameters).toHaveLength(2);
+            expect(res2.Parameters.map(p => (p as TypedQueryParameter).SQLType)).toEqual([
+                'uniqueidentifier',
+                'uniqueidentifier',
+            ]);
+            expect(res2.Parameters.map(p => p.Value)).toEqual([UUID_1, UUID_2]);
+
+            // 3 distinct UUIDs pad to bucket 4 by repeating the final distinct UUID
+            const res3 = AutoParameterizeLiteralUUIDs(
+                [`ConversationDetailID IN ('${UUID_1}', '${UUID_2}', '${UUID_3}')`],
+                detailArtifactEntity,
+                allEntities,
+                ssDialect,
+                0
+            );
+            expect(res3.Clauses[0]).toBe('ConversationDetailID IN (@mj_p0, @mj_p1, @mj_p2, @mj_p3)');
+            expect(res3.Parameters.map(p => p.Value)).toEqual([UUID_1, UUID_2, UUID_3, UUID_3]);
+
+            // 5 distinct UUIDs pad to bucket 8 for NOT IN too
+            const u4 = 'aaaaaaaa-1111-4111-8111-111111111114';
+            const u5 = 'bbbbbbbb-1111-4111-8111-111111111115';
+            const res5NotIn = AutoParameterizeLiteralUUIDs(
+                [`ArtifactVersionID NOT IN ('${UUID_1}', '${UUID_2}', '${UUID_3}', '${u4}', '${u5}')`],
+                detailArtifactEntity,
+                allEntities,
+                ssDialect,
+                0
+            );
+            expect(res5NotIn.Clauses[0]).toBe(
+                'ArtifactVersionID NOT IN (@mj_p0, @mj_p1, @mj_p2, @mj_p3, @mj_p4, @mj_p5, @mj_p6, @mj_p7)'
+            );
+            expect(res5NotIn.Parameters).toHaveLength(8);
+            expect(res5NotIn.Parameters.slice(5).map(p => p.Value)).toEqual([u5, u5, u5]);
+        });
+
+        it('falls back to OPENJSON(@mj_pN) AS [__mj_oj] when > 32 distinct UUIDs appear in IN / NOT IN', () => {
+            const uuids33 = Array.from(
+                { length: 33 },
+                (_, i) => `'66666666-6666-4666-8666-${(i + 1).toString(16).padStart(12, '0')}'`
+            );
+            const res = AutoParameterizeLiteralUUIDs(
+                [`ConversationDetailID IN (${uuids33.join(', ')})`],
                 detailArtifactEntity,
                 allEntities,
                 ssDialect,
@@ -160,21 +231,20 @@ describe('AutoParameterizeLiteralUUIDs', () => {
 
             expect(res.RewroteAny).toBe(true);
             expect(res.Clauses[0]).toBe(
-                'ConversationDetailID IN (SELECT CAST([__mj_oj].[value] AS UNIQUEIDENTIFIER) FROM OPENJSON(@mj_p0) AS [__mj_oj]) ' +
-                'AND ArtifactVersionID NOT IN (SELECT CAST([__mj_oj].[value] AS UNIQUEIDENTIFIER) FROM OPENJSON(@mj_p1) AS [__mj_oj])'
+                'ConversationDetailID IN (SELECT CAST([__mj_oj].[value] AS UNIQUEIDENTIFIER) FROM OPENJSON(@mj_p0) AS [__mj_oj])'
             );
-            expect(res.Parameters).toHaveLength(2);
-            expect(res.Parameters[0]).toBeInstanceOf(TypedQueryParameter);
-            expect((res.Parameters[0] as TypedQueryParameter).Name).toBe('mj_p0');
+            expect(res.Parameters).toHaveLength(1);
             expect((res.Parameters[0] as TypedQueryParameter).SQLType).toBe('nvarchar(max)');
-            expect((res.Parameters[0] as TypedQueryParameter).Value).toBe(JSON.stringify([UUID_1, UUID_2]));
-            expect((res.Parameters[1] as TypedQueryParameter).Name).toBe('mj_p1');
-            expect((res.Parameters[1] as TypedQueryParameter).Value).toBe(JSON.stringify([UUID_3]));
+            expect(JSON.parse(String(res.Parameters[0].Value))).toHaveLength(33);
         });
 
-        it('rewrites =, <>, and != literal UUID comparisons on UUID columns to @mj_pN uniqueidentifier parameters', () => {
+        it('rewrites forward, reversed, and explicit CAST/CONVERT UUID comparisons to @mj_pN uniqueidentifier parameters', () => {
             const res = AutoParameterizeLiteralUUIDs(
-                [`[ConversationID] = N'${UUID_1}' AND ID <> '${UUID_2}' AND ArtifactID != '${UUID_3}'`],
+                [
+                    `[ConversationID] = N'${UUID_1}' AND '${UUID_2}' <> ID ` +
+                    `AND ArtifactID = CAST('${UUID_3}' AS UNIQUEIDENTIFIER) ` +
+                    `AND CONVERT(UNIQUEIDENTIFIER, '${UUID_1}') != ConversationID`,
+                ],
                 conversationDetailEntity,
                 allEntities,
                 ssDialect,
@@ -182,15 +252,17 @@ describe('AutoParameterizeLiteralUUIDs', () => {
             );
 
             expect(res.RewroteAny).toBe(true);
-            expect(res.Clauses[0]).toBe('[ConversationID] = @mj_p2 AND ID <> @mj_p3 AND ArtifactID != @mj_p4');
-            expect(res.Parameters).toHaveLength(3);
-            for (let idx = 0; idx < 3; idx++) {
+            expect(res.Clauses[0]).toBe(
+                '[ConversationID] = @mj_p2 AND @mj_p3 <> ID AND ArtifactID = @mj_p4 AND @mj_p5 != ConversationID'
+            );
+            expect(res.Parameters).toHaveLength(4);
+            for (let idx = 0; idx < 4; idx++) {
                 const p = res.Parameters[idx] as TypedQueryParameter;
                 expect(p).toBeInstanceOf(TypedQueryParameter);
                 expect(p.SQLType).toBe('uniqueidentifier');
                 expect(p.Name).toBe(`mj_p${idx + 2}`);
             }
-            expect(res.Parameters.map(p => p.Value)).toEqual([UUID_1, UUID_2, UUID_3]);
+            expect(res.Parameters.map(p => p.Value)).toEqual([UUID_1, UUID_2, UUID_3, UUID_1]);
         });
     });
 
@@ -230,8 +302,10 @@ describe('AutoParameterizeLiteralUUIDs', () => {
 
             expect(res.RewroteAny).toBe(true);
             expect(res.Clauses[0]).toContain('WHERE cd.ConversationID = @mj_p0');
-            expect(res.Clauses[0]).toContain('c.UserID IN (SELECT CAST([__mj_oj].[value] AS UNIQUEIDENTIFIER) FROM OPENJSON(@mj_p1) AS [__mj_oj])');
+            expect(res.Clauses[0]).toContain('c.UserID = @mj_p1');
             expect(res.Parameters).toHaveLength(2);
+            expect((res.Parameters[1] as TypedQueryParameter).SQLType).toBe('uniqueidentifier');
+            expect(res.Parameters[1].Value).toBe(UUID_2);
         });
 
         it('leaves NVARCHAR columns (e.g. LinkedRecordID), virtual non-computed columns, and unknown aliases untouched', () => {
@@ -246,9 +320,12 @@ describe('AutoParameterizeLiteralUUIDs', () => {
             expect(res.Parameters).toHaveLength(0);
         });
 
-        it('leaves string concatenations, explicit casts, and non-UUID / mixed IN lists untouched', () => {
+        it('leaves string concatenations, non-UUID casts, comments/strings, and mixed IN lists untouched', () => {
             const clause =
-                `ID IN ('${UUID_1}', 'not-a-uuid') AND ID = '${UUID_2}'::text AND ID = '${UUID_3}' + ''`;
+                `ID IN ('${UUID_1}', 'not-a-uuid') AND ID = '${UUID_2}'::text AND ID = '${UUID_3}' + '' ` +
+                `AND 'abc' + '${UUID_1}' = ID AND CAST('${UUID_2}' AS NVARCHAR(50)) = ID ` +
+                `AND ID = CAST('${UUID_3}' AS UNIQUEIDENTIFIER) + '' ` +
+                `-- ID = '${UUID_1}'`;
 
             const res = AutoParameterizeLiteralUUIDs([clause], conversationEntity, allEntities, pgDialect, 0);
 
@@ -282,24 +359,33 @@ describe('AutoParameterizeLiteralUUIDs', () => {
 
             expect(provider.CapturedCalls.length).toBeGreaterThanOrEqual(1);
             const dataCall = provider.CapturedCalls[0];
-            // Caller ExtraFilter is parameterized via OPENJSON(@mj_p0)
-            expect(dataCall.sql).toContain('FROM OPENJSON(@mj_p0) AS [__mj_oj]');
+            // Caller ExtraFilter is parameterized via scalar IN (@mj_p0, @mj_p1)
+            expect(dataCall.sql).toContain('ConversationDetailID IN (@mj_p0, @mj_p1)');
             // ServerSecurityPredicate remains untouched verbatim
             expect(dataCall.sql).toContain(`ID = '${UUID_3}'`);
             const boundParams = dataCall.params as TypedQueryParameter[];
             expect(Array.isArray(boundParams)).toBe(true);
-            expect(boundParams).toHaveLength(1);
+            expect(boundParams).toHaveLength(2);
             expect(boundParams[0].Name).toBe('mj_p0');
-            expect(boundParams[0].Value).toBe(JSON.stringify([UUID_1, UUID_2]));
+            expect(boundParams[0].Value).toBe(UUID_1);
+            expect(boundParams[1].Name).toBe('mj_p1');
+            expect(boundParams[1].Value).toBe(UUID_2);
         });
 
-        it('CanCountFromBaseTable accepts auto-parameterized OPENJSON and @mj_p0 predicates on physical columns', () => {
+        it('CanCountFromBaseTable accepts scalar =, padded IN (@mj_p0..), and OPENJSON predicates on physical columns', () => {
             const provider = new TestUUIDProvider();
 
             expect(
                 provider.CanCountFromBaseTable(
                     conversationDetailEntity,
                     '([ConversationID] = @mj_p0)'
+                )
+            ).toBe(true);
+
+            expect(
+                provider.CanCountFromBaseTable(
+                    detailArtifactEntity,
+                    '(ConversationDetailID IN (@mj_p0, @mj_p1))'
                 )
             ).toBe(true);
 

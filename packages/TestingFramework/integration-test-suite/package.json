@@ -115,7 +115,8 @@
     "ioredis": "^5.6.1",
     "mssql": "^12.2.0",
     "reflect-metadata": "^0.2.2",
-    "typescript": "^5.9.3"
+    "typescript": "^5.9.3",
+    "@memberjunction/viewing-core": "6.3.0-edge.4"
   },
   "devDependencies": {
     "@types/express": "^5.0.6",

@@ -1,4 +1,4 @@
-import { AfterViewInit, Component, Input } from '@angular/core';
+import { AfterViewInit, ChangeDetectorRef, Component, EventEmitter, inject, Input, Output } from '@angular/core';
 import { LogError, RoleInfo, RunView } from '@memberjunction/core';
 import { ResourcePermissionEngine, MJResourcePermissionEntity, MJUserEntity } from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
@@ -16,6 +16,7 @@ import { MJNotificationService } from '@memberjunction/ng-notifications';
   styleUrls: ['./resource-permissions.component.css']
 })
 export class ResourcePermissionsComponent extends BaseAngularComponent implements AfterViewInit {
+  private readonly cdr = inject(ChangeDetectorRef, { optional: true });
   /**
    * Required: the ID of the resource type record for the specified resource that the permissions are being set for.
    */
@@ -75,6 +76,11 @@ export class ResourcePermissionsComponent extends BaseAngularComponent implement
    */
   @Input() ExcludedUserEmails: string[] = [];
 
+  /**
+   * Emitted whenever local unsaved permission changes (add, edit, delete, or save reset) change dirty state.
+   */
+  @Output() DirtyChange = new EventEmitter<boolean>();
+
   public AllUsers: MJUserEntity[] = [];
   public AllRoles: RoleInfo[] = [];
 
@@ -84,6 +90,15 @@ export class ResourcePermissionsComponent extends BaseAngularComponent implement
   public SelectedPermissionLevel: 'View' | 'Edit' | 'Owner' = 'View';
 
   public Loading: boolean = false;
+
+  private _hasUnsavedEdits: boolean = false;
+
+  /**
+   * True when the user has staged permission additions, edits, or deletions not yet persisted via {@link SavePermissions}.
+   */
+  public get HasUnsavedChanges(): boolean {
+    return this._hasUnsavedEdits || this._pendingDeletes.length > 0;
+  }
 
   /** @deprecated Use {@link Loading}. */
   public get _Loading(): boolean {
@@ -117,44 +132,55 @@ export class ResourcePermissionsComponent extends BaseAngularComponent implement
       throw new Error('ResourceTypeID and ResourceRecordID must be set');
     }
 
+    // Yield one microtask so toggling Loading during ngAfterViewInit never triggers NG0100.
+    await Promise.resolve();
     this.Loading = true;
-    // load up the current permissions for the specified ResourceTypeID and ResourceRecordID
-    const engine = this.GetEngine();
-    await engine.Config(false, this.ProviderToUse.CurrentUser, this.ProviderToUse);
-    // now we can get the permissions for the specified resource
-    const allResourcePermissions = engine.GetResourcePermissions(this.ResourceTypeID, this.ResourceRecordID);
-    this.ResourcePermissions = allResourcePermissions.filter((p) => p.Status === 'Approved'); // only include approved permissions in the UI, we don't show requested, rejected, revoked permissions here, just suppress them.
-    
-    const p = this.ProviderToUse;
-    const rv = RunView.FromMetadataProvider(p)
-    const result = await rv.RunView<MJUserEntity>({
-      EntityName: "MJ: Users",
-      ResultType: "entity_object",
-      OrderBy: "Name",
-      ExtraFilter: "IsActive=1"
-    });
-    // filter out any users that are in the ExcludedUserEmails list
-    this.AllUsers = result.Results.filter((u) => !this.ExcludedUserEmails.includes(u.Email));
-    // filter out any roles that are in the ExcludedRoleNames list
-    this.AllRoles = p.Roles.filter((r) => !this.ExcludedRoleNames.includes(r.Name));
+    this.cdr?.markForCheck();
+    try {
+      // load up the current permissions for the specified ResourceTypeID and ResourceRecordID
+      const engine = this.GetEngine();
+      await engine.Config(false, this.ProviderToUse.CurrentUser, this.ProviderToUse);
+      // now we can get the permissions for the specified resource
+      const allResourcePermissions = engine.GetResourcePermissions(this.ResourceTypeID, this.ResourceRecordID);
+      this.ResourcePermissions = allResourcePermissions.filter((p) => p.Status === 'Approved'); // only include approved permissions in the UI, we don't show requested, rejected, revoked permissions here, just suppress them.
+      
+      const p = this.ProviderToUse;
+      const rv = RunView.FromMetadataProvider(p)
+      const result = await rv.RunView<MJUserEntity>({
+        EntityName: "MJ: Users",
+        ResultType: "entity_object",
+        OrderBy: "Name",
+        ExtraFilter: "IsActive=1"
+      });
+      // filter out any users that are in the ExcludedUserEmails list
+      this.AllUsers = result.Results.filter((u) => !this.ExcludedUserEmails.includes(u.Email));
+      // filter out any roles that are in the ExcludedRoleNames list
+      this.AllRoles = p.Roles.filter((r) => !this.ExcludedRoleNames.includes(r.Name));
 
-    if (this.AllUsers.length > 0)
-      this.SelectedUser = this.AllUsers[0];
-    if (this.AllRoles.length > 0)
-      this.SelectedRole = this.AllRoles[0];
-
-    this.Loading = false;
+      if (this.AllUsers.length > 0)
+        this.SelectedUser = this.AllUsers[0];
+      if (this.AllRoles.length > 0)
+        this.SelectedRole = this.AllRoles[0];
+    } finally {
+      this.Loading = false;
+      this.cdr?.markForCheck();
+    }
   }
 
   private _pendingDeletes: MJResourcePermissionEntity[] = [];
   public DeletePermission(permission: MJResourcePermissionEntity) {
     this._pendingDeletes.push(permission);
     this.ResourcePermissions = this.ResourcePermissions.filter((p) => p !== permission);
+    this.markDirty();
   }
 
   /** @deprecated Use {@link DeletePermission}. */
   public deletePermission(permission: MJResourcePermissionEntity) {
     return this.DeletePermission(permission);
+  }
+
+  public OnPermissionLevelChanged(): void {
+    this.markDirty();
   }
 
   private _pendingAdds: MJResourcePermissionEntity[] = [];
@@ -178,7 +204,8 @@ export class ResourcePermissionsComponent extends BaseAngularComponent implement
       LogError('Invalid permission type or missing user/role');
       return;
     }
-    this.ResourcePermissions.push(permission);
+    this.ResourcePermissions = [...this.ResourcePermissions, permission];
+    this.markDirty();
   }
 
   /** @deprecated Use {@link AddPermission}. */
@@ -210,75 +237,80 @@ export class ResourcePermissionsComponent extends BaseAngularComponent implement
   }
 
   public async SavePermissions(): Promise<boolean> {
-    // first delete any permissions that were marked for deletion
     this.Loading = true;
-    const p = this.ProviderToUse;
-    const tg = await p.CreateTransactionGroup();
-    for (const permission of this._pendingDeletes) {
-      if (permission.IsSaved) {
-        // only delete records previously saved, sometimes a user adds a new permission and deletes it before saving it
-        permission.TransactionGroup = tg;
-        if (!await permission.Delete()) { // we use await here because the promise will resolve before the actual save occurs --- the internals will not call the network until tg.Submit() below
-          // validation errors come back here
-          if (this.ShowUserErrorMessages)
-            MJNotificationService.Instance.CreateSimpleNotification('Error saving permissions', 'error', 2500);
+    this.cdr?.markForCheck();
+    try {
+      const p = this.ProviderToUse;
+      const tg = await p.CreateTransactionGroup();
+      for (const permission of this._pendingDeletes) {
+        if (permission.IsSaved) {
+          // only delete records previously saved, sometimes a user adds a new permission and deletes it before saving it
+          permission.TransactionGroup = tg;
+          if (!await permission.Delete()) { // we use await here because the promise will resolve before the actual save occurs --- the internals will not call the network until tg.Submit() below
+            if (this.ShowUserErrorMessages)
+              MJNotificationService.Instance.CreateSimpleNotification('Error saving permissions', 'error', 2500);
 
-          LogError('Error deleting permission record in the transaction group: ' + permission.LatestResult.CompleteMessage);
-          return false;
-        }  
-      }      
-    }
-
-    // next add new permissions by saving them in the transaction group
-    for (const permission of this._pendingAdds) {
-      if (this._pendingDeletes.includes(permission)) {
-        // don't save a permission record that is new, if it was also marked for deletion
-        permission.TransactionGroup = tg;
-        if (!await permission.Save()) { 
-          // validation errors come back here
-          if (this.ShowUserErrorMessages)
-            MJNotificationService.Instance.CreateSimpleNotification('Error saving permissions', 'error', 2500);
-
-          LogError('Error saving permission record in the transaction group: ' + permission.LatestResult.CompleteMessage);          
-          return false;
+            LogError('Error deleting permission record in the transaction group: ' + permission.LatestResult.CompleteMessage);
+            return false;
+          }
         }
       }
-    }
 
-    // now save the existing permissions
-    for (const permission of this.ResourcePermissions) {
-      // make sure not in the delete array
-      if (!this._pendingDeletes.includes(permission)) {
-        permission.TransactionGroup = tg;
-        if (!await permission.Save()) {  
-          // validation errors come back here
-          if (this.ShowUserErrorMessages)
-            MJNotificationService.Instance.CreateSimpleNotification('Error saving permissions', 'error', 2500);
+      // next add new permissions by saving them in the transaction group
+      for (const permission of this._pendingAdds) {
+        if (this._pendingDeletes.includes(permission)) {
+          permission.TransactionGroup = tg;
+          if (!await permission.Save()) {
+            if (this.ShowUserErrorMessages)
+              MJNotificationService.Instance.CreateSimpleNotification('Error saving permissions', 'error', 2500);
 
-          LogError('Error saving permission record in the transaction group: ' + permission.LatestResult.CompleteMessage);
-          return false;
+            LogError('Error saving permission record in the transaction group: ' + permission.LatestResult.CompleteMessage);
+            return false;
+          }
         }
       }
-    }
 
-    // now save the changes
-    if (await tg.Submit()) {
+      // now save the existing permissions
+      for (const permission of this.ResourcePermissions) {
+        if (!this._pendingDeletes.includes(permission)) {
+          permission.TransactionGroup = tg;
+          if (!await permission.Save()) {
+            if (this.ShowUserErrorMessages)
+              MJNotificationService.Instance.CreateSimpleNotification('Error saving permissions', 'error', 2500);
+
+            LogError('Error saving permission record in the transaction group: ' + permission.LatestResult.CompleteMessage);
+            return false;
+          }
+        }
+      }
+
+      // now save the changes
+      if (await tg.Submit()) {
+        this._pendingDeletes = [];
+        this._pendingAdds = [];
+        this._hasUnsavedEdits = false;
+        this.DirtyChange.emit(false);
+        const engine = this.GetEngine();
+        await engine.RefreshAllItems(); // refresh the permissions cache
+        return true;
+      }
+      else {
+        if (this.ShowUserErrorMessages)
+          MJNotificationService.Instance.CreateSimpleNotification('Error saving permissions', 'error', 2500);
+
+        LogError('Error saving permissions in the transaction group');
+        return false;
+      }
+    } finally {
       this.Loading = false;
-      this._pendingDeletes = [];
-      this._pendingAdds = [];
-      const engine = this.GetEngine();
-      await engine.RefreshAllItems(); // refresh the permissions cache
-      return true;
+      this.cdr?.markForCheck();
     }
-    else {
-      // we had an error, show the user via SharedService
-      this.Loading = false;
-      if (this.ShowUserErrorMessages)
-        MJNotificationService.Instance.CreateSimpleNotification('Error saving permissions', 'error', );
-  
-      LogError('Error saving permissions in the transaction group');
-      return false;
-    }
+  }
+
+  private markDirty(): void {
+    this._hasUnsavedEdits = true;
+    this.DirtyChange.emit(true);
+    this.cdr?.markForCheck();
   }
 
   protected GetEngine(): ResourcePermissionEngine {

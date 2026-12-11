@@ -88,6 +88,8 @@
                 <div class="actions" role="group" aria-label="Save or cancel changes">
                     <button class="btn btn-secondary"
                             type="button"
+                            mjButton
+                            variant="outline"
                             (click)="cancel()"
                             [disabled]="saving"
                             [attr.aria-busy]="saving">
@@ -95,6 +97,8 @@
                     </button>
                     <button class="btn btn-primary"
                             type="button"
+                            mjButton
+                            variant="primary"
                             (click)="save()"
                             [disabled]="saving"
                             [attr.aria-busy]="saving">

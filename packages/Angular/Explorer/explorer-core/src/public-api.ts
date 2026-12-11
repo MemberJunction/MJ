@@ -87,3 +87,4 @@ export * from './module';
 // Unified Ctrl+K command palette (OmnibarProvider registry + palette component)
 export * from './lib/omnibar/index';
 export * from './lib/public-guest/public-artifact-guest.component';
+export * from './lib/resource-wrappers/file-browser-resource.component';

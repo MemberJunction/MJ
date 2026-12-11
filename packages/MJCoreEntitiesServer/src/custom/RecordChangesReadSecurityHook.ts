@@ -31,6 +31,7 @@ import {
     EntityPermissionType,
     GetEntitySingleRecordReadChecker,
     IMetadataProvider,
+    IsHardcodedRowRestrictedEntity,
     IsPostRunViewProtectedEntity,
     LogError,
     RecordChangeFieldSecurityProjector,
@@ -70,23 +71,6 @@ export const RECORD_CHANGE_UNIVERSAL_REQUIRED_FIELDS = ['ID', 'EntityID', 'Recor
 
 /** Maximum target-entity primary keys verified per batched `RunView` chunk (keeps SQL `IN`/disjunction predicates well below engine parameter/plan limits). */
 export const RECORD_CHANGE_TARGET_VERIFY_CHUNK_SIZE = 200;
-
-/**
- * Entities gated directly in `ResolverBase.canMapEntityRecordForUser` or restricted to System-only
- * access; always treated as row-restricted even when declarative RLS metadata is absent.
- */
-const HARDCODED_ROW_RESTRICTED_ENTITIES_LOWER: ReadonlySet<string> = new Set<string>([
-    'mj: artifacts',
-    'mj: artifact versions',
-    'mj: artifact version attributes',
-    'mj: artifact permissions',
-    'mj: artifact working states',
-    'mj: artifact guest share links',
-    'mj: collections',
-    'mj: collection permissions',
-    'mj: collection artifacts',
-    'mj: user connected account tokens',
-]);
 
 /** Optional single-row graph visibility evaluator callback injected by `GraphRecordChangesReadSecurityHook`. */
 export type GraphRecordChangeSingleRowEvaluator = (
@@ -190,7 +174,7 @@ export function TargetEntityRequiresRowVerification(
         if (GetEntitySingleRecordReadChecker(cursor.Name) !== null) {
             return true;
         }
-        if (HARDCODED_ROW_RESTRICTED_ENTITIES_LOWER.has(cursor.Name.trim().toLowerCase())) {
+        if (IsHardcodedRowRestrictedEntity(cursor.Name)) {
             return true;
         }
         if (

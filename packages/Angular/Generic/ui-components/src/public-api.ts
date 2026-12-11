@@ -17,6 +17,7 @@ export * from './lib/progress-bar/progress-bar.component';
 export * from './lib/calendar/calendar-utils';
 export * from './lib/datepicker/datepicker.component';
 export * from './lib/splitter/splitter.component';
+export * from './lib/split-pane/split-pane.component';
 export * from './lib/accordion/accordion.component';
 export * from './lib/alert/alert.component';
 export * from './lib/window/window.component';

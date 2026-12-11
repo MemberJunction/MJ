@@ -1,0 +1,80 @@
+<div class="query-sql-viewer">
+  <div class="query-sql-editor-pane">
+    <mj-code-editor
+      [value]="SQL"
+      [language]="'sql'"
+      [readonly]="Readonly"
+      [lineWrapping]="LineWrapping"
+      (CompositionTokenClick)="OnTokenClicked($event)"
+      style="width: 100%; height: 100%;">
+    </mj-code-editor>
+  </div>
+
+  @if (ResolutionNotice) {
+    <div class="query-sql-notice" role="status" data-query-sql-notice="true">
+      <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+      <span>{{ ResolutionNotice }}</span>
+      <button type="button" class="query-sql-icon-btn" title="Dismiss" aria-label="Dismiss notice" (click)="OnDismissNotice()">
+        <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+      </button>
+    </div>
+  }
+
+  @if (ActiveInspectedQuery; as inspected) {
+    <div class="query-sql-inspector" data-query-sql-inspector="true">
+      <div class="query-sql-inspector-header">
+        <div class="query-sql-breadcrumbs" aria-label="Referenced query stack">
+          <i class="fa-solid fa-diagram-project query-sql-inspector-icon" aria-hidden="true"></i>
+          @for (crumb of InspectionStack; track crumb.ID; let i = $index; let last = $last) {
+            @if (i > 0) {
+              <i class="fa-solid fa-chevron-right query-sql-crumb-sep" aria-hidden="true"></i>
+            }
+            <button
+              type="button"
+              class="query-sql-crumb"
+              [class.active]="last"
+              [attr.data-query-crumb]="crumb.Name"
+              (click)="OnSelectBreadcrumb(i)">
+              {{ crumb.CategoryPath ? crumb.CategoryPath + '/' + crumb.Name : crumb.Name }}
+            </button>
+          }
+        </div>
+        <div class="query-sql-inspector-actions">
+          <button
+            type="button"
+            class="query-sql-open-btn"
+            data-query-sql-open-record="true"
+            title="Open full MJ: Queries record"
+            (click)="OnOpenInspectedQueryRecord()">
+            <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i>
+            <span>Open Query Record</span>
+          </button>
+          <button
+            type="button"
+            class="query-sql-icon-btn"
+            data-query-sql-close-inspector="true"
+            title="Close referenced query preview"
+            aria-label="Close referenced query preview"
+            (click)="OnCloseInspector()">
+            <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+          </button>
+        </div>
+      </div>
+
+      @if (inspected.Description) {
+        <div class="query-sql-inspector-desc">{{ inspected.Description }}</div>
+      }
+
+      <div class="query-sql-inspector-code">
+        <mj-code-editor
+          [value]="inspected.SQL || ''"
+          [language]="'sql'"
+          [readonly]="true"
+          [lineWrapping]="LineWrapping"
+          (CompositionTokenClick)="OnTokenClicked($event)"
+          style="width: 100%; height: 100%;">
+        </mj-code-editor>
+      </div>
+    </div>
+  }
+</div>

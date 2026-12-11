@@ -9,7 +9,7 @@
             <p>{{ errorMessage }}</p>
         </div>
     } @else if (entityInfo) {
-        <!-- Header with title and action buttons -->
+        <!-- Header with title -->
         <div class="view-header">
             <div class="header-left">
                 <h2 class="view-title">{{ viewEntity?.Name || entityInfo.Name }}</h2>
@@ -17,77 +17,64 @@
                     <p class="view-description">{{ viewEntity!.Description }}</p>
                 }
             </div>
-            <div class="header-right">
-                <!-- Create New Record Button -->
+        </div>
+
+        <!-- View Workspace (toolbar + entity-viewer + split-pane detail drawer) -->
+        <mj-view-workspace
+            #viewWorkspace
+            [Provider]="Provider"
+            [Entity]="entityInfo"
+            [SelectedView]="viewEntity"
+            [AlternateBaseView]="AlternateBaseView"
+            [AutoSaveView]="true"
+            [ShowSaveAsListButton]="!!viewEntity?.ID"
+            [ShowNewInStandardFormButton]="ShowNewInStandardForm"
+            [SelectedRecord]="SelectedRecord"
+            [SelectedRecordId]="SelectedRecordId"
+            [DetailPanelOpen]="DetailPanelOpen"
+            (DetailPanelOpenChange)="OnWorkspaceDetailPanelOpenChange($event)"
+            (RecordSelected)="OnWorkspaceRecordSelected($event)"
+            (OpenRecordRequested)="OnWorkspaceOpenRecordRequested($event)"
+            (CreateNewRecordRequested)="onCreateNewRecord()"
+            (CreateNewRecordInStandardFormRequested)="OnCreateNewRecordInStandardForm()"
+            (OpenRelatedRecordRequested)="onOpenRelatedRecord($event)"
+            (OpenForeignKeyRecordRequested)="OnWorkspaceOpenForeignKeyRecord($event)"
+            (NavigateToRelatedRequested)="OnWorkspaceNavigateToRelated($event)"
+            (SaveAsListRequested)="onSaveAsList()"
+            (OpenViewInTabRequested)="OnOpenViewInTabRequested($event)"
+            (ViewSelected)="OnWorkspaceViewSelected($event)"
+            (ActiveViewTypeResolved)="OnViewTypeChanged()"
+            (DataLoaded)="onDataLoaded($event)">
+            <div workspaceActions class="view-resource-extra-actions">
                 <button
-                    class="action-button create-button"
+                    mjButton
+                    type="button"
+                    variant="primary"
+                    size="sm"
                     (click)="onCreateNewRecord()"
                     title="Create new {{ entityInfo.Name }} record">
-                    <i class="fa-solid fa-plus"></i>
+                    <i class="fa-solid fa-plus" aria-hidden="true"></i>
                     <span>New Record</span>
                 </button>
-
-                <!-- A custom form hides the CodeGen form for this entity (MJ#4755). -->
-                @if (ShowNewInStandardForm) {
-                    <button mjButton Variant="outline" type="button" class="action-button"
-                        (click)="OnCreateNewRecordInStandardForm()"
-                        title="Create a new {{ entityInfo.Name }} record in the standard form (all form fields)">
-                        <i class="fa-solid fa-table-list" aria-hidden="true"></i>
-                        <span>New in standard form</span>
-                    </button>
-                }
-
-                <!-- Save as List Button — only meaningful for saved (non-dynamic) views. -->
-                @if (viewEntity?.ID) {
-                    <button
-                        class="action-button save-as-list-button"
-                        (click)="onSaveAsList()"
-                        [disabled]="isSavingAsList"
-                        title="Materialize these results as a static List">
-                        @if (isSavingAsList) {
-                            <i class="fa-solid fa-spinner fa-spin"></i>
-                        } @else {
-                            <i class="fa-solid fa-floppy-disk"></i>
-                        }
-                        <span>{{ isSavingAsList ? 'Saving...' : 'Save as List' }}</span>
-                    </button>
-                }
-                <!-- Fallback Export button. Shown ONLY for view types that lack their own export UI
-                     (Cards / Map / Timeline). The Grid renderer has its own in-toolbar Export (full
-                     result set + format/sampling dialog), so this is suppressed there to avoid a
-                     duplicate/confusing second button. -->
                 @if (showFallbackExportButton) {
                     <button
-                        class="action-button export-button"
+                        mjButton
+                        type="button"
+                        variant="outline"
+                        size="sm"
                         (click)="onExport()"
                         [disabled]="isExporting"
                         title="Export">
                         @if (isExporting) {
-                            <i class="fa-solid fa-spinner fa-spin"></i>
+                            <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
                         } @else {
-                            <i class="fa-solid fa-file-excel"></i>
+                            <i class="fa-solid fa-file-excel" aria-hidden="true"></i>
                         }
                         <span>{{ isExporting ? 'Exporting...' : 'Export' }}</span>
                     </button>
                 }
             </div>
-        </div>
-
-        <!-- Entity Viewer -->
-        <mj-entity-viewer
-            #entityViewer
-            [Entity]="entityInfo"
-            [Provider]="Provider"
-            [ViewEntity]="viewEntity"
-            [AlternateBaseView]="AlternateBaseView"
-            [GridState]="gridState"
-            [AutoSaveView]="true"
-            (RecordOpened)="onRecordOpened($any($event))"
-            (OpenRelatedRecordRequested)="onOpenRelatedRecord($event)"
-            (AfterViewTypeChange)="onViewTypeChanged()"
-            (ActiveViewTypeResolved)="OnViewTypeChanged()"
-            (DataLoaded)="onDataLoaded()">
-        </mj-entity-viewer>
+        </mj-view-workspace>
 
         <!-- Save-as-List dialog -->
         <mj-save-view-as-list-dialog
@@ -99,5 +86,15 @@
             (Save)="onSaveAsListSubmit($event)"
             (Cancel)="onSaveAsListCancelled()">
         </mj-save-view-as-list-dialog>
+
+        @if (ShowAddToDashboardDialog && viewEntity?.ID) {
+            <mj-add-view-to-dashboard-dialog
+                [Provider]="ProviderToUse"
+                [Visible]="ShowAddToDashboardDialog"
+                [ViewEntity]="viewEntity"
+                [Entity]="entityInfo"
+                (Closed)="OnAddViewToDashboardClosed()">
+            </mj-add-view-to-dashboard-dialog>
+        }
     }
 </div>

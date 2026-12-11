@@ -1076,7 +1076,7 @@ describe('PostgreSQLDataProvider', () => {
             const entity = new PgTestEntity(entityInfo);
             const testUser = { ID: 'u-1', Name: 'Tester', Email: 't@example.com' } as unknown as UserInfo;
             entity.ContextCurrentUser = testUser;
-            entity.SetMany({ ID: 'w-1', Name: 'Initial Name' }, false, true, true);
+            entity.SetMany({ ID: 'a1b2c3d4-0000-4000-8000-000000000001', Name: 'Initial Name' }, false, true, true);
             entity.Set('Name', 'Caller New Name');
 
             const executedCalls: Array<{ sql: string; params: unknown[] | undefined }> = [];
@@ -1097,7 +1097,7 @@ describe('PostgreSQLDataProvider', () => {
             expect(executedCalls[0].sql).toBe(`SELECT "Name" FROM "public"."Widget" WHERE "ID"=$1::UUID FOR UPDATE`);
             expect(executedCalls[0].params).toHaveLength(1);
             expect(executedCalls[0].params![0]).toBeInstanceOf(TypedQueryParameter);
-            expect((executedCalls[0].params![0] as TypedQueryParameter).Value).toBe('w-1');
+            expect((executedCalls[0].params![0] as TypedQueryParameter).Value).toBe('a1b2c3d4-0000-4000-8000-000000000001');
         });
 
         it('prepares a queued-update check only when checking is on, capturing the values at queue time', async () => {
@@ -1122,7 +1122,7 @@ describe('PostgreSQLDataProvider', () => {
             const entity = new PgQueuedEntity(entityInfo);
             const testUser = { ID: 'u-1', Name: 'Tester', Email: 't@example.com' } as unknown as UserInfo;
             entity.ContextCurrentUser = testUser;
-            entity.SetMany({ ID: 'w-1', Name: 'Initial Name', Notes: null }, false, true, true);
+            entity.SetMany({ ID: 'a1b2c3d4-0000-4000-8000-000000000001', Name: 'Initial Name', Notes: null }, false, true, true);
             entity.Set('Name', 'Caller New Name');
 
             const executedCalls: Array<{ sql: string; params: unknown[] | undefined }> = [];
@@ -1147,7 +1147,7 @@ describe('PostgreSQLDataProvider', () => {
             expect(executedCalls).toHaveLength(1);
             expect(executedCalls[0].sql).toBe(`SELECT "Name" FROM "public"."Widget" WHERE "ID"=$1::UUID FOR UPDATE`);
             expect(executedCalls[0].params).toHaveLength(1);
-            expect((executedCalls[0].params![0] as TypedQueryParameter).Value).toBe('w-1');
+            expect((executedCalls[0].params![0] as TypedQueryParameter).Value).toBe('a1b2c3d4-0000-4000-8000-000000000001');
         });
 
         it('defaults ConcurrencyCheck to "off" and DeltaUpdates to true on a fresh PostgreSQLDataProvider instance', () => {

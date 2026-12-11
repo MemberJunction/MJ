@@ -9,7 +9,7 @@ import { TreeBranchConfig } from '@memberjunction/ng-trees';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { CodeEditorComponent, CompositionTokenClickEvent } from '@memberjunction/ng-code-editor';
 import { EditorMarkersFor, ExtractionSeverityOf, HideUnreadableFieldRows, SaveRefusalOf } from './query-form-logic';
-import type { QueryRefreshScope } from '@memberjunction/ng-query-viewer';
+import { ResolveQueryByCompositionPath, type QueryRefreshScope } from '@memberjunction/ng-query-viewer';
 import { NavigationService } from '@memberjunction/ng-shared';
 import { MJConfirmService } from '@memberjunction/ng-ui-components';
 import { Subject } from 'rxjs';
@@ -1227,25 +1227,7 @@ export class MJQueryFormComponentExtended extends MJQueryFormComponent implement
      * Handle composition token click — navigate to the referenced query
      */
     OnCompositionTokenClick(event: CompositionTokenClickEvent): void {
-        const allQueries = QueryEngine.Instance.Queries;
-        const segments = event.FullPath.split('/').map(s => s.trim()).filter(s => s.length > 0);
-        if (segments.length === 0) return;
-
-        const queryName = segments[segments.length - 1];
-        const categorySegments = segments.slice(0, -1);
-
-        // First try: exact match on Name + CategoryPath
-        let targetQuery = allQueries.find(q => {
-            if (q.Name !== queryName) return false;
-            if (categorySegments.length === 0) return true;
-            const expectedPath = categorySegments.join('/');
-            return q.CategoryPath === expectedPath;
-        });
-
-        // Fallback: match on Name alone
-        if (!targetQuery) {
-            targetQuery = allQueries.find(q => q.Name === queryName);
-        }
+        const targetQuery = ResolveQueryByCompositionPath(event.FullPath || event.QueryName, QueryEngine.Instance.Queries);
 
         if (targetQuery) {
             this.navigationService.OpenEntityRecord('MJ: Queries', CompositeKey.FromID(targetQuery.ID));

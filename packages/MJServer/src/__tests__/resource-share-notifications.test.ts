@@ -1001,4 +1001,36 @@ describe('Epic 4a Slice 3 (AC-4): Unified CreateShareNotification & Email Delive
         expect(notifications).toHaveLength(0);
         expect(sentEmails).toHaveLength(0);
     });
+
+    it('creates an MJ: User Notifications row and /resource/view/:viewId link when sharing a User View', async () => {
+        const sharedViewId = 'ffffffff-1111-4111-8111-111111111111';
+        await CreateShareNotification({
+            Provider: provider,
+            ContextUser: ownerUser,
+            GrantorUserID: OWNER_ID,
+            GranteeUserID: RECIPIENT_ID,
+            ResourceTypeLabel: 'View',
+            ResourceTypeName: 'User Views',
+            ResourceName: 'Active Agents Kanban',
+            ResourceRecordID: sharedViewId,
+            PermissionLevel: 'View',
+            ExtraConfiguration: {
+                type: 'user-view',
+                viewId: sharedViewId,
+                PermissionLevel: 'View',
+            },
+        });
+
+        await vi.waitFor(() => expect(notifications).toHaveLength(1));
+        expect(notifications[0].UserID).toBe(RECIPIENT_ID);
+        expect(notifications[0].ResourceRecordID).toBe(sharedViewId);
+        expect(notifications[0].Message).toContain('Active Agents Kanban');
+        expect(notifications[0].ResourceConfiguration).toContain('"type":"user-view"');
+        expect(notifications[0].ResourceConfiguration).toContain(sharedViewId);
+
+        await vi.waitFor(() => expect(sentEmails).toHaveLength(1));
+        expect(sentEmails[0].ContextData['resourceUrl']).toBe(
+            `https://explorer.example.com/resource/view/${sharedViewId}`
+        );
+    });
 });

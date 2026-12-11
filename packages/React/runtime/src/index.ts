@@ -14,10 +14,11 @@ import { ComponentManager } from './component-manager';
 export * from './types';
 
 // Export compiler APIs
-export { ComponentCompiler } from './compiler';
+export { ComponentCompiler, UTILITY_MODULE_MARKER } from './compiler';
 export {
   DEFAULT_PRESETS,
   TSX_BABEL_PRESET,
+  TS_BABEL_PRESET,
   DEFAULT_PLUGINS,
   PRODUCTION_CONFIG,
   DEVELOPMENT_CONFIG,
@@ -72,6 +73,17 @@ export {
   extractPropPaths,
   PropBuilderOptions
 } from './runtime';
+
+export {
+  BuildPureViewingUtilities,
+  CreateInRealmViewingTransport,
+  CreateViewingUtilities,
+  SerializeUserViewEntity,
+  StripDeniedFieldsFromUserViewInfo,
+  type PureViewingUtilities,
+  type ViewingHostTransport,
+  type ViewingUserViewSource,
+} from './utilities';
 
 export {
   ComponentHierarchyRegistrar,

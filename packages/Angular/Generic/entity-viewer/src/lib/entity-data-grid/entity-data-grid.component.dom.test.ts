@@ -4,6 +4,10 @@ import { renderComponentFixture, query, text, capture, StubEmptyStateComponent, 
 import { EntityInfo } from '@memberjunction/core';
 import type { IMetadataProvider } from '@memberjunction/core';
 import { EntityDataGridComponent } from './entity-data-grid.component';
+import { MJButtonDirective } from '@memberjunction/ng-ui-components';
+import { GridContextMenuComponent } from './grid-context-menu/grid-context-menu.component';
+import { GridBulkActionBarComponent } from './grid-bulk-action-bar/grid-bulk-action-bar.component';
+import { GridBulkEditDialogComponent } from './grid-bulk-edit-dialog/grid-bulk-edit-dialog.component';
 import { ExportService } from '@memberjunction/ng-export-service';
 import { ExcelAddinClient } from '@memberjunction/excel-addin';
 
@@ -39,7 +43,19 @@ class RecycleChipStub { @Input() Provider: unknown; @Input() EntityName: string 
 @Component({ standalone: true, selector: 'mj-entity-action-ux-host', template: '' })
 class ActionHostStub { @Input() Context: unknown; @Input() DriverClass = ''; }
 
-const CHILDREN = [AgGridStub, PaginationStub, ExportDialogStub, RecycleChipStub, ActionHostStub, StubEmptyStateComponent, StubLoadingComponent];
+const CHILDREN = [
+  AgGridStub,
+  PaginationStub,
+  ExportDialogStub,
+  RecycleChipStub,
+  ActionHostStub,
+  StubEmptyStateComponent,
+  StubLoadingComponent,
+  MJButtonDirective,
+  GridContextMenuComponent,
+  GridBulkActionBarComponent,
+  GridBulkEditDialogComponent,
+];
 type RefreshProto = { Refresh: () => Promise<void> };
 
 function render(inputs: Record<string, unknown> = {}, rowCount = 0, entityInfo: EntityInfo | null = null) {
@@ -317,5 +333,25 @@ describe('EntityDataGridComponent (DOM) — Unified Export & Open in Excel toolb
     const f = renderForExcel(SAVED_VIEW_ID, true, { ShowExportButton: false });
     expect(query(f, '.excel-menu-trigger')).toBeNull();
     expect(query(f, '.open-in-excel-button')).not.toBeNull();
+  });
+
+  it('wraps the toolbar in a container-query host with semantic toolbar ARIA and primary/secondary responsive classes', () => {
+    const f = render({
+      ShowToolbar: true,
+      ShowNewButton: true,
+      ShowRefreshButton: true,
+      ShowExportButton: true,
+      ShowAddToListButton: true,
+    });
+    const host = query(f, '.mj-grid-toolbar-host');
+    const toolbar = query(f, '.mj-grid-toolbar-host > .mj-grid-toolbar');
+    expect(host).not.toBeNull();
+    expect(toolbar?.getAttribute('role')).toBe('toolbar');
+    expect(toolbar?.getAttribute('aria-label')).toBe('Grid actions');
+
+    const newBtn = query(f, '.toolbar-btn-primary');
+    expect(newBtn?.getAttribute('aria-label')).toBe('Create new record');
+    const secondaryBtns = f.nativeElement.querySelectorAll('.toolbar-btn-secondary');
+    expect(secondaryBtns.length).toBeGreaterThanOrEqual(3);
   });
 });
