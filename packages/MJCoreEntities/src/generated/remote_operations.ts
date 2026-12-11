@@ -2593,7 +2593,7 @@ export class CommunicationsRevokeSuppressionOperation extends BaseRemotableOpera
 // ============================================================
 /**
  * Simulate Communications Compliance Gate
- * Runs the Communications V2 ComplianceGate in dry-run simulation mode for a sender, optional principal, preference, message class, and jurisdiction.
+ * Runs the Communications ComplianceGate in dry-run simulation mode for a sender, optional principal, preference, message class, and jurisdiction.
  * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
  * under 'Communications.SimulateComplianceGate'. This generated base provides the typed contract only (client-safe).
  */

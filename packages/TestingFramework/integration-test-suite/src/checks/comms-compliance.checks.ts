@@ -1,15 +1,15 @@
 /**
- * comms-v2-compliance.checks.ts — the 'comms-v2-compliance' bundle (CV2G1–CV2G4):
+ * comms-compliance.checks.ts — the 'comms-compliance' bundle (CV2G1–CV2G4):
  * Exercises ComplianceGate + JurisdictionResolver + CommunicationSenderPermission
  * against live database entities.
  *
  * TRANSPORT: server, in-process, on purpose. CV2G1, CV2G3 and CV2G4 evaluate the gate and the
  * resolver over entity objects that are never saved, to pin single rules (an expired suppression,
  * the jurisdiction rollup, Shadow mode) with inputs no request can dictate. The gate's verdict as
- * a caller sees it is asserted over GraphQL by comms-v2-wire.CV2W5.
+ * a caller sees it is asserted over GraphQL by comms-wire.CV2W5.
  *
  * Only CV2G2 writes rows. They are named per run, and its teardown never throws; see
- * comms-v2-fixtures.ts.
+ * comms-fixtures.ts.
  */
 import { randomUUID } from 'node:crypto';
 import { RunView } from '@memberjunction/core';
@@ -34,11 +34,11 @@ import {
   IntegrationCheckRegistry,
   NamedCheck,
 } from '@memberjunction/testing-integration';
-import { COMMS_IT_TAG, CommsCleanup, NewCommsRunTag } from './comms-v2-fixtures';
+import { COMMS_IT_TAG, CommsCleanup, NewCommsRunTag } from './comms-fixtures';
 
-export const CommsV2ComplianceChecks: NamedCheck[] = [
+export const CommsComplianceChecks: NamedCheck[] = [
   {
-    Id: 'comms-v2-compliance.CV2G1',
+    Id: 'comms-compliance.CV2G1',
     Name: 'CV2G1: Active suppression blocks while expired suppression allows',
     Fn: async (ctx: IntegrationCheckContext) => {
       const rv = new RunView();
@@ -109,7 +109,7 @@ export const CommsV2ComplianceChecks: NamedCheck[] = [
     },
   },
   {
-    Id: 'comms-v2-compliance.CV2G2',
+    Id: 'comms-compliance.CV2G2',
     Name: 'CV2G2: Sender permission hierarchy persists parent Manage and child View',
     Fn: async (ctx: IntegrationCheckContext) => {
       const rv = new RunView();
@@ -174,7 +174,7 @@ export const CommsV2ComplianceChecks: NamedCheck[] = [
         Assert(await childPerm.Save(), `Failed saving child View permission: ${childPerm.LatestResult?.Message}`);
         AssertEqual(childPerm.PermissionLevel, 'View', 'Child View permission persisted');
       } finally {
-        const cleanup = new CommsCleanup('comms-v2-compliance', ctx.User);
+        const cleanup = new CommsCleanup('comms-compliance', ctx.User);
         await cleanup.Delete(childPerm, 'CV2G2 child permission');
         await cleanup.Delete(parentPerm, 'CV2G2 parent permission');
         await cleanup.Delete(childSender, 'CV2G2 child sender');
@@ -184,7 +184,7 @@ export const CommsV2ComplianceChecks: NamedCheck[] = [
     },
   },
   {
-    Id: 'comms-v2-compliance.CV2G3',
+    Id: 'comms-compliance.CV2G3',
     Name: 'CV2G3: JurisdictionResolver expands US-CA into US parent jurisdiction',
     Fn: async (ctx: IntegrationCheckContext) => {
       const rv = new RunView();
@@ -218,7 +218,7 @@ export const CommsV2ComplianceChecks: NamedCheck[] = [
     },
   },
   {
-    Id: 'comms-v2-compliance.CV2G4',
+    Id: 'comms-compliance.CV2G4',
     Name: 'CV2G4: ComplianceGate Shadow mode populates AuditSnapshot and starter GDPR regime defaults to Disabled',
     Fn: async (ctx: IntegrationCheckContext) => {
       const rv = new RunView();
@@ -280,6 +280,6 @@ export const CommsV2ComplianceChecks: NamedCheck[] = [
   },
 ];
 
-for (const check of CommsV2ComplianceChecks) {
+for (const check of CommsComplianceChecks) {
   IntegrationCheckRegistry.Instance.Register(check);
 }

@@ -1,5 +1,5 @@
 /**
- * comms-v2-fixtures.ts — shared by the Comms V2 bundles (comms-v2-core / -compliance / -send /
+ * comms-fixtures.ts — shared by the Communications bundles (comms-core / -compliance / -send /
  * -activity / -wire): how their test data is named and tagged, and a teardown that never throws.
  *
  * NAMING. Every run takes its own tag (NewCommsRunTag), and every address and name a check creates

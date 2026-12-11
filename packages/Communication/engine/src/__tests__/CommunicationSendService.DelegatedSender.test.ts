@@ -9,7 +9,7 @@ import type {
   SendingEnvelope,
 } from '@memberjunction/communication-types';
 import { CredentialEngine } from '@memberjunction/credentials';
-import { V2SendService } from '../V2SendService';
+import { CommunicationSendService } from '../CommunicationSendService';
 import {
   ENTITY,
   FakeSendProvider,
@@ -19,7 +19,7 @@ import {
   SeedEndpoint,
   SeedRun,
   SeedSender,
-} from './helpers/CommsV2Harness';
+} from './helpers/CommsDispatchHarness';
 import { FakeCommsDb, FakeRow } from './helpers/FakeCommsDb';
 
 const PAYLOAD: MessagePayload = {
@@ -50,17 +50,17 @@ function registerSystemUserSource(systemUser: UserInfo): () => void {
   };
 }
 
-describe('V2SendService DelegatedSender', () => {
+describe('CommunicationSendService DelegatedSender', () => {
   let db: FakeCommsDb;
   let provider: FakeSendProvider;
-  let service: V2SendService;
+  let service: CommunicationSendService;
   let users: InstalledEngine;
   let restoreWellKnown: (() => void) | undefined;
 
   function setup(): void {
     db = new FakeCommsDb();
     provider = new FakeSendProvider();
-    service = new V2SendService();
+    service = new CommunicationSendService();
     users = InstallCommsEngine(db);
     SeedSender(db);
     restoreWellKnown = registerSystemUserSource(users.SystemUser);
@@ -492,7 +492,7 @@ describe('V2SendService DelegatedSender', () => {
     expect(provider.Attempts).toHaveLength(0);
 
     // 3. ResolveDeliveryGuarantee always forces At Most Once for DelegatedSender
-    const senderEntity = db.Rows(ENTITY.Senders)[0] as unknown as Parameters<V2SendService['ResolveDeliveryGuarantee']>[2];
+    const senderEntity = db.Rows(ENTITY.Senders)[0] as unknown as Parameters<CommunicationSendService['ResolveDeliveryGuarantee']>[2];
     const guarantee = await service.ResolveDeliveryGuarantee(
       baseEnvelope({ DeliveryGuarantee: 'At Least Once', DelegatedSender: { UserID: users.CallerUser.ID } }),
       String(run.ID),

@@ -8,14 +8,14 @@ import type {
 import {
   ComputeTrackingSignature,
   RewriteLinksForTracking,
-  V2SendService,
+  CommunicationSendService,
   VerifyTrackingSignature,
-} from '../V2SendService';
+} from '../CommunicationSendService';
 import { CommsActivityWorker } from '../CommsActivityWorker';
 import { ComplianceGate } from '../compliance/ComplianceGate';
 import { QuietHoursRuleDriver } from '../compliance/rules/QuietHoursRuleDriver';
 
-describe('Comms V2 Security & Correctness Regression Tests', () => {
+describe('Communications Security & Correctness Regression Tests', () => {
   it('decodes &amp; in multi-query-param URLs before signing click tracking links', () => {
     const secret = 'test-secret-key-32-chars-minimum!';
     const token = 'tok-multi-param';
@@ -153,8 +153,8 @@ describe('Comms V2 Security & Correctness Regression Tests', () => {
     expect(filter).toContain("ProviderMessageID='14c5d75ce93.dfd.64b469'");
   });
 
-  it('V2SendService validates body obligations and detects tampered protected elements', () => {
-    const svc = new V2SendService() as unknown as {
+  it('CommunicationSendService validates body obligations and detects tampered protected elements', () => {
+    const svc = new CommunicationSendService() as unknown as {
       validateBodyObligations(
         payload: { Body?: string; HTMLBody?: string; Headers: Record<string, string> },
         obligations: Record<string, unknown>,

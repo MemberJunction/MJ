@@ -9,7 +9,7 @@ import type {
   PrincipalRecordRef,
   ResolvedEndpoint,
   SendingEnvelope,
-} from './V2Types';
+} from './DispatchTypes';
 
 /**
  * Controlled message context passed to PreProcess and PostProcess hooks.

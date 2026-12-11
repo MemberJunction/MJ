@@ -242,4 +242,4 @@ sequenceDiagram
 - **[Parent Actions README](../README.md)** — Framework overview and generated actions guide
 - **[Parent Actions CLAUDE.md](../CLAUDE.md)** — Design philosophy ("Actions are boundaries, not internal APIs")
 - **[Keyset Pagination Guide](../../../guides/KEYSET_PAGINATION_GUIDE.md)** — Seek pagination used by `Scheduled Geocoding`
-- **[Communications V2 Guide](../../../guides/COMMUNICATIONS_V2_GUIDE.md)** — Suppression and compliance enforcement in email actions
+- **[Communications Guide](../../../guides/COMMUNICATIONS_GUIDE.md)** — Suppression and compliance enforcement in email actions
