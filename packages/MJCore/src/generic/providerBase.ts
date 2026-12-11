@@ -33,7 +33,7 @@ import { FindQueryContextTokens, QueryContextCacheValues } from "./queryTemplate
 import { CompositeFilterSQLCompiler } from "./filters/compositeFilterSQL";
 import { RequiresRuntimeFilterCompilation, UserViewRequiresRuntimeFilterCompilation, type RuntimeFilterUserViewLike } from "./filters/filter.types";
 import { WellKnownUserSource } from "./wellKnownUserSource";
-import { RLSSessionContext } from "./rlsSessionIdentity";
+import { ComputeRunQueryRLSScopeKey, RLSSessionContext } from "./rlsSessionIdentity";
 
 
 
@@ -3683,13 +3683,76 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         if (tokens.length > 0) {
             // A browser's server works out dates in the zone the browser sends; a server run uses its own TimeZone or UTC.
             const timeZone = params.TimeZone ?? (this.ProviderType === ProviderType.Network ? GetLocalTimeZone() : undefined);
-            const values = QueryContextCacheValues(tokens, { User: contextUser ?? this.CurrentUser, TimeZone: timeZone });
+            const effectiveUser =
+                this.ProviderType === ProviderType.Network && !this.TrustLocalCacheCompletely
+                    ? (contextUser ?? RLSSessionContext.Instance.GetAmbientUser() ?? this.CurrentUser)
+                    : contextUser;
+            const values = QueryContextCacheValues(tokens, { User: effectiveUser, TimeZone: timeZone });
             if (values === null) {
                 return null;
             }
             segment.__context = values;
         }
         return segment;
+    }
+
+    /** Returns true when `user` carries request-specific session-narrowing claims requiring isolated cache slots. */
+    protected isCallerNarrowedForRLSCache(user: UserInfo | undefined): boolean {
+        return Boolean(
+            user &&
+            (user.APIKeyRowFilters?.length ||
+                user.IsMagicLinkAnonymous === true ||
+                user.WidgetGuestContext ||
+                user.TenantContext ||
+                user.SupportAccessScope)
+        );
+    }
+
+    /** Returns true when `entity` participates in row-level governance and therefore requires per-caller cache slots. */
+    protected entityHasRowLevelSecurity(entity: EntityInfo | undefined): boolean {
+        if (!entity) {
+            return false;
+        }
+        if (
+            IsPostRunViewProtectedEntity(entity.Name) ||
+            entity.RecordAccessModel === 'RecordGrant' ||
+            entity.RecordAccessModel === 'LegacyRowFilter'
+        ) {
+            return true;
+        }
+        return (entity.Permissions ?? []).some(
+            (p) =>
+                !p.IsDeny &&
+                (Boolean(p.ReadRLSFilterID) ||
+                    Boolean(p.CreateRLSFilterID) ||
+                    Boolean(p.UpdateRLSFilterID) ||
+                    Boolean(p.DeleteRLSFilterID))
+        );
+    }
+
+    /**
+     * Canonical predicate deciding whether a `RunQuery` cache fingerprint requires caller/RLS
+     * scope partitioning. Browser clients (single-user sessions without an explicit `contextUser`)
+     * keep unsuffixed fingerprints for local storage compatibility. On server-side providers, queries
+     * against the MJ database always partition by caller identity because even an unprotected entity
+     * base view (such as `vwAPIKeyScopes`) or stored view can join an RLS-protected table; shared
+     * slots are kept only for external data sources (`IsExternalQuery`) when the caller carries no
+     * session-narrowing claims. Subclasses (such as `GenericDatabaseProvider`) override to also
+     * reflect whether native database RLS session stamping is enabled.
+     */
+    protected QueryRequiresCallerRLSCacheScope(
+        params: RunQueryParams,
+        _auth: QueryCacheAuthorization,
+        callerUser: UserInfo | undefined,
+        hasExplicitContextUser: boolean
+    ): boolean {
+        if (this.ProviderType === ProviderType.Network && !this.TrustLocalCacheCompletely && !hasExplicitContextUser) {
+            return false;
+        }
+        if (this.isCallerNarrowedForRLSCache(callerUser)) {
+            return true;
+        }
+        return !this.IsExternalQuery(params);
     }
 
     public async RunQuery(params: RunQueryParams, contextUser?: UserInfo): Promise<RunQueryResult> {
@@ -3726,17 +3789,24 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             && LocalCacheManager.Instance.IsInitialized;
         let queryFingerprint: string | undefined;
         let queryDefinition: QueryDefinitionSignature | undefined;
+        const serverSideExecution = this.ProviderType !== ProviderType.Network || this.TrustLocalCacheCompletely;
+        const executionUser = serverSideExecution
+            ? (RLSSessionContext.Instance.ResolveExecutionUser(contextUser)?.User ?? undefined)
+            : (contextUser != null
+                ? (RLSSessionContext.Instance.ResolveExecutionUser(contextUser, false)?.User ?? undefined)
+                : undefined);
+        const contextEvaluationUser = serverSideExecution ? executionUser : (executionUser ?? contextUser);
         if (queryCacheEngaged) {
             // Resolve + authorize ONCE, BEFORE fingerprinting (B45/B46 seam). The resolved
             // category feeds the fingerprint below, and the same result drives the permission
             // gate on a hit — so the slot key and the authorization decision can never disagree
             // about WHICH query they are talking about.
-            const queryAuth = this.ResolveQueryCacheAuthorization(params, contextUser);
+            const queryAuth = this.ResolveQueryCacheAuthorization(params, executionUser);
             // MaxRows/StartRow shape the result set — they MUST distinguish cache slots,
             // so fold them into the parameters portion of the fingerprint.
             // Server-set values (ServerParameters, the Context.* values the query reads) shape the
             // result too, so one user's slot never answers another user or another day.
-            const serverSegment = this.queryCacheServerSegment(params, contextUser, queryAuth);
+            const serverSegment = this.queryCacheServerSegment(params, contextEvaluationUser, queryAuth);
             const fingerprintParams: Record<string, unknown> = {
                 ...(params.Parameters ?? {}),
                 __maxRows: params.MaxRows ?? -1,
@@ -3745,6 +3815,13 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                 ...(queryAuth.fieldSecurityKey ? { __fieldSecurity: queryAuth.fieldSecurityKey } : {})
             };
             if (serverSegment !== null) {
+                const useCallerRLSScope = this.QueryRequiresCallerRLSCacheScope(
+                    params,
+                    queryAuth,
+                    executionUser,
+                    contextUser != null
+                );
+                const callerScope = useCallerRLSScope ? ComputeRunQueryRLSScopeKey(executionUser) : undefined;
                 queryFingerprint = LocalCacheManager.Instance.GenerateRunQueryFingerprint(
                     // The RESOLVED identity when metadata resolves, so a request by ID, by name, or by
                     // both shares one slot (and a query's slots can be found by its ID). The caller's
@@ -3756,7 +3833,8 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                     // path when metadata resolves; the caller-stated path otherwise (runtime-created
                     // queries) — either way, same-named queries in different categories get
                     // different slots.
-                    queryAuth.resolvable ? queryAuth.categoryPath : params.CategoryPath
+                    queryAuth.resolvable ? queryAuth.categoryPath : params.CategoryPath,
+                    callerScope
                 );
             }
             queryDefinition = queryAuth.definition;
@@ -3796,37 +3874,33 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                     // authorizes with the proper error message. Query metadata missing from the
                     // provider cache ⇒ ALSO fall through (never serve rows we cannot authorize);
                     // that costs one query run, not correctness.
-                    if (cached && serveFromSlot) {
-                        if (contextUser) {
-                            if (queryAuth.resolvable) {
-                                // Metadata can answer — enforce it. `authorized` comes from the
-                                // provider's STRONGEST available check (B45): the base enforces
-                                // roles-only QueryInfo.UserCanRun; GenericDatabaseProvider's
-                                // override enforces the full MJQueryEntityExtended.UserCanRun
-                                // (roles + entity CanRead + recursive composition) — the identical
-                                // check ValidateQueryForExecution applies on the miss path, so a
-                                // hit is never easier to read than a miss.
-                                if (queryAuth.authorized) {
-                                    return serveFromSlot();
-                                }
-                                LogStatusEx({ message: `RunQuery cache: user '${contextUser.Email}' lacks run permission on '${queryAuth.queryName ?? params.QueryName ?? params.QueryID}' — falling through to authorized execution.`, verboseOnly: true });
-                            } else if (cached.warmedForUserID && UUIDsEqual(cached.warmedForUserID, contextUser.ID)) {
-                                // Metadata CANNOT answer — runtime-created queries never appear in the
-                                // provider's Queries cache (it does not refresh in-process; verified:
-                                // a saved Query stays invisible, 21 -> 21). But a slot only exists
-                                // because its WARMER executed the fully-authorized miss path — so the
-                                // warmer's own permission is already proven. Serve the warmer;
-                                // anyone ELSE falls through and pays one authorized execution.
-                                //
-                                // The first version of this gate failed closed on unresolvable
-                                // metadata, which silently disabled TTL caching for every
-                                // runtime-created query — caught by Q2/Q5/Q10 going red.
+                    if (cached && serveFromSlot && executionUser) {
+                        if (queryAuth.resolvable) {
+                            // Metadata can answer — enforce it. `authorized` comes from the
+                            // provider's STRONGEST available check (B45): the base enforces
+                            // roles-only QueryInfo.UserCanRun; GenericDatabaseProvider's
+                            // override enforces the full MJQueryEntityExtended.UserCanRun
+                            // (roles + entity CanRead + recursive composition) — the identical
+                            // check ValidateQueryForExecution applies on the miss path, so a
+                            // hit is never easier to read than a miss.
+                            if (queryAuth.authorized) {
                                 return serveFromSlot();
-                            } else {
-                                LogStatusEx({ message: `RunQuery cache: '${params.QueryID ?? params.QueryName}' not in cached metadata and requester is not the slot's warmer — falling through to authorized execution.`, verboseOnly: true });
                             }
-                        } else {
+                            LogStatusEx({ message: `RunQuery cache: user '${executionUser.Email}' lacks run permission on '${queryAuth.queryName ?? params.QueryName ?? params.QueryID}' — falling through to authorized execution.`, verboseOnly: true });
+                        } else if (cached.warmedForUserID && UUIDsEqual(cached.warmedForUserID, executionUser.ID)) {
+                            // Metadata CANNOT answer — runtime-created queries never appear in the
+                            // provider's Queries cache (it does not refresh in-process; verified:
+                            // a saved Query stays invisible, 21 -> 21). But a slot only exists
+                            // because its WARMER executed the fully-authorized miss path — so the
+                            // warmer's own permission is already proven. Serve the warmer;
+                            // anyone ELSE falls through and pays one authorized execution.
+                            //
+                            // The first version of this gate failed closed on unresolvable
+                            // metadata, which silently disabled TTL caching for every
+                            // runtime-created query — caught by Q2/Q5/Q10 going red.
                             return serveFromSlot();
+                        } else {
+                            LogStatusEx({ message: `RunQuery cache: '${params.QueryID ?? params.QueryName}' not in cached metadata and requester is not the slot's warmer — falling through to authorized execution.`, verboseOnly: true });
                         }
                     }
                 } else {
@@ -3860,7 +3934,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                             LocalCacheManager.Instance.SetRunQueryResult(
                                 queryFingerprint, params.QueryName ?? '', freshRows,
                                 check.maxUpdatedAt ?? '', check.rowCount, check.queryId, params.CacheLocalTTL,
-                                contextUser?.ID,
+                                executionUser?.ID ?? contextUser?.ID,
                                 check.definitionHash ? { QueryID: check.queryId, Hash: check.definitionHash } : undefined
                             ).catch(e => LogError(`RunQuery cache rewrite failed: ${e}`));
                             return {
@@ -3893,8 +3967,10 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             }
         }
 
+        const effectiveRunUser = serverSideExecution ? executionUser : contextUser;
+
         // Pre-processing: telemetry, cache check
-        const preResult = await this.PreRunQuery(params, contextUser);
+        const preResult = await this.PreRunQuery(params, effectiveRunUser);
 
         // Check for cached result - end telemetry with cache hit info
         if (preResult.cachedResult) {
@@ -3907,10 +3983,10 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         }
 
         // Execute the internal implementation
-        const result = await this.InternalRunQuery(params, contextUser);
+        const result = await this.InternalRunQuery(params, effectiveRunUser);
 
         // Post-processing: cache storage, telemetry end
-        await this.PostRunQuery(result, params, preResult, contextUser);
+        await this.PostRunQuery(result, params, preResult, effectiveRunUser);
 
         // Store in the RunQuery cache on success (fire-and-forget; TTL per CacheLocalTTL
         // or the LocalCacheManager default). maxUpdatedAt is unknown for a plain run —
@@ -3919,7 +3995,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             LocalCacheManager.Instance.SetRunQueryResult(
                 queryFingerprint, result.QueryName, result.Results,
                 '', result.TotalRowCount, result.QueryID, params.CacheLocalTTL,
-                contextUser?.ID, queryDefinition
+                effectiveRunUser?.ID ?? contextUser?.ID, queryDefinition
             ).catch(e => LogError(`RunQuery cache write failed: ${e}`));
         }
 
@@ -3935,7 +4011,11 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
      * @returns Query results including data rows and execution metadata
      */
     public async ExecuteQueryFromSpec(spec: QueryExecutionSpec, contextUser?: UserInfo): Promise<RunQueryResult> {
-        return this.InternalExecuteQueryFromSpec(spec, contextUser);
+        const serverSideExecution = this.ProviderType !== ProviderType.Network || this.TrustLocalCacheCompletely;
+        const effectiveRunUser = serverSideExecution
+            ? (RLSSessionContext.Instance.ResolveExecutionUser(contextUser)?.User ?? undefined)
+            : contextUser;
+        return this.InternalExecuteQueryFromSpec(spec, effectiveRunUser);
     }
 
     /**
@@ -3952,8 +4032,13 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
      * @returns Array of query results
      */
     public async RunQueries(params: RunQueryParams[], contextUser?: UserInfo): Promise<RunQueryResult[]> {
+        const serverSideExecution = this.ProviderType !== ProviderType.Network || this.TrustLocalCacheCompletely;
+        const effectiveRunUser = serverSideExecution
+            ? (RLSSessionContext.Instance.ResolveExecutionUser(contextUser)?.User ?? undefined)
+            : contextUser;
+
         // Pre-processing for batch
-        const preResult = await this.PreRunQueries(params, contextUser);
+        const preResult = await this.PreRunQueries(params, effectiveRunUser);
 
         // Check for cached results - if all are cached, end telemetry and return early
         if (preResult.allCached && preResult.cachedResults) {
@@ -3968,7 +4053,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         }
 
         // Execute the internal implementation for non-cached items
-        const results = await this.InternalRunQueries(preResult.uncachedParams || params, contextUser);
+        const results = await this.InternalRunQueries(preResult.uncachedParams || params, effectiveRunUser);
 
         // Merge cached and fresh results if needed
         const finalResults = preResult.cachedResults
@@ -3976,7 +4061,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             : results;
 
         // Post-processing for batch
-        await this.PostRunQueries(finalResults, params, preResult, contextUser);
+        await this.PostRunQueries(finalResults, params, preResult, effectiveRunUser);
 
         return finalResults;
     }

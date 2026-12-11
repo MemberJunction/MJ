@@ -4,13 +4,15 @@ MemberJunction supports a defense-in-depth Row-Level Security architecture that 
 
 **Companion Guides:** [MemberJunction Chief of Staff Guide](CHIEF_OF_STAFF_GUIDE.md) · [Notetaker, Transcript & Meeting Provider Architecture Guide](NOTETAKER_AND_TRANSCRIPT_ARCHITECTURE_GUIDE.md) · [Agent Instances, Multi-Level Prototype Inheritance & Permissions Guide](AGENT_PERMISSIONS_AND_INHERITANCE_GUIDE.md).
 
-> **Default Configuration (`rlsEnforcement.mode`):** The native database RLS enforcement layer — deterministic SQL-parser classification (`Native` / `View` / `Application`), `IRowLevelSecurityEnforcementDriver` for SQL Server and PostgreSQL, CodeGen reconciliation, save-hook re-classification, UI enforcement badges, immutable ownership triggers, dual-DB parity harness (`IT217` `NRP1`–`NRP11`), and the `MJ_RLS_STAMPING_CENSUS=1` CI gate — supports `'sensitive'` (**default**, enforcing all 57 core sensitive entities in `SENSITIVE_RLS_ENTITY_NAMES`), `'all'`, and `'off'` (explicit opt-out). When `mode = 'off'` (`GenericDatabaseProvider.EnableRLSSessionStamping = false`), SQL execution incurs zero extra statements, parameters, or round-trips.
+> **Default Configuration (`rlsEnforcement.mode`):** The native database RLS enforcement layer — deterministic SQL-parser classification (`Native` / `View` / `Application`), `IRowLevelSecurityEnforcementDriver` for SQL Server and PostgreSQL, CodeGen reconciliation, save-hook re-classification, UI enforcement badges, immutable ownership triggers, dual-DB parity harness (`IT217` `NRP1`–`NRP11`), and the `MJ_RLS_STAMPING_CENSUS=1` CI gate — supports `'sensitive'` (**default**, enforcing all 67 core sensitive entities in `SENSITIVE_RLS_ENTITY_NAMES`), `'all'`, and `'off'` (explicit opt-out; if policies exist in the DB, drop them with `mj rls reconcile --mode off` because MJAPI refuses to boot regardless of `strictStartupCheck` whenever active policies are visible while stamping is off — ensure `MJ_Connect` holds `VIEW DEFINITION` so policies are not hidden from inspection). When `mode = 'off'` (with no `entityOverrides` set to `'on'`, so `GenericDatabaseProvider.EnableRLSSessionStamping = false`) and no active policies exist, SQL execution incurs zero extra statements, parameters, or round-trips.
+>
+> **Breaking Upgrade Notice (`db_owner` / `sysadmin` / `SUPERUSER` / Table-Owner & `VIEW DEFINITION` Startup Checks):** Starting MJAPI under strict RLS startup checks (`strictStartupCheck`, enabled by default whenever RLS session stamping is active) now **refuses startup** whenever its runtime login holds SQL Server `db_owner` / `sysadmin` (which can alter or disable native policies) or PostgreSQL `SUPERUSER` / non-system table ownership (`HasElevatedDDLPrivilege`), **or** when SQL Server `VIEW DEFINITION` is missing on `__mj` or any custom schema hosting RLS-enforced entities (`CatalogWarning`). Under `strictStartupCheck: false` (or when `mode = 'off'` with unreadable catalog), MJAPI logs a critical warning instead of aborting startup. Existing deployments that previously placed `MJ_Connect` in `db_owner` (per older `DEPLOYMENT.md` setup instructions) **will fail to start** until `MJ_Connect` is transitioned to least-privilege grants plus the **required upgrade step** `GRANT VIEW DEFINITION ON SCHEMA::[__mj] TO [MJ_Connect];` (and `GRANT VIEW DEFINITION ON SCHEMA::[<custom_schema>] TO [MJ_Connect];` for any custom schema with enforced entities) — or `strictStartupCheck: false` is set explicitly for non-production development.
 
 ---
 
 ## 1. Why Native Database RLS Matters
 
-Application-layer `WHERE` injection protects `RunView`, `BaseEntity.Load`, and `RunQuery` paths that travel through `GenericDatabaseProvider`, but leaves structural exposure wherever SQL executes outside the entity view builder:
+Application-layer `WHERE` injection protects `RunView` and `BaseEntity.Load` paths that travel through `GenericDatabaseProvider` (while saved `RunQuery` runs are gated by role/relation/draft authorization, optional `RowFilterBroad` materialization, and per-caller cache segmentation rather than general filter `WHERE` rewriting), leaving structural exposure wherever SQL executes outside the entity view builder:
 
 - Direct SQL statements against base tables (`__mj.Conversation`, custom app tables, ad-hoc reporting queries)
 - Custom stored procedures, database functions, or server extensions that forget to pass `contextUser`
@@ -37,12 +39,12 @@ sequenceDiagram
     Server->>ALS: RLSSessionContext.Instance.RunWithUser(user, next)
     Server->>GDP: RunView / Save / ExecuteSQL / ExecuteSQLBatch(sql, params, options, contextUser?)
     GDP->>ALS: ResolveStampForExecution(explicitUser, options)
-    ALS-->>GDP: Immutable RLSSessionStamp (8 mj.* keys or EMPTY fail-closed stamp)
+    ALS-->>GDP: Immutable RLSSessionStamp (11 mj.* keys or EMPTY fail-closed stamp)
     alt SQL Server (EnableRLSSessionStamping = true)
-        GDP->>DB: Same batch: 8x EXEC sp_set_session_context (@read_only=0, NVARCHAR(4000)) + SQL
+        GDP->>DB: Same batch: 11x EXEC sp_set_session_context (@read_only=0, NVARCHAR(4000)) + SQL
         DB->>DB: Evaluate SCHEMABINDING FILTER & BLOCK predicates via SESSION_CONTEXT()
     else PostgreSQL (EnableRLSSessionStamping = true)
-        GDP->>DB: Checkout PoolClient -> Folded 1-RTT: BEGIN + SELECT set_config(8 keys, true)
+        GDP->>DB: Checkout PoolClient -> Folded 1-RTT: BEGIN + SELECT set_config(11 keys, true)
         GDP->>DB: Execute statement (or all N statements in ExecuteSQLBatch)
         DB->>DB: Evaluate ENABLE + FORCE RLS policies via NULLIF(current_setting(), '')
         GDP->>DB: COMMIT (or ROLLBACK on error) -> settings auto-cleared -> release PoolClient
@@ -58,13 +60,13 @@ flowchart TD
     B -- No --> Z["Legacy Unstamped Execution (Zero Overhead)"]
     B -- Yes --> S{"Internal Symbol Skip Mode Set?"}
     S -- "tx-control or batch-first DDL" --> SK["Skip Prefix (No User Data Read)"]
-    S -- "clear-only or non-DDL" --> CL["SQL Server: Wipe All 8 Keys via EMPTY_RLS_SESSION_STAMP"]
+    S -- "clear-only or non-DDL" --> CL["SQL Server: Wipe All 11 Keys via EMPTY_RLS_SESSION_STAMP"]
     S -- None --> C{"Explicit contextUser with non-empty ID?"}
     C -- Yes --> D["BuildRLSSessionStamp(explicitUser, 'explicit')"]
     C -- No --> E{"Ambient AsyncLocalStorage User Bound?"}
     E -- Yes --> F["BuildRLSSessionStamp(ambientUser, 'ambient-request')"]
-    E -- No --> G["EMPTY_RLS_SESSION_STAMP (All 8 Keys Cleared) + OnUnstampedRLSStatement"]
-    D --> H["Stamp All 8 mj.* Keys on Connection"]
+    E -- No --> G["EMPTY_RLS_SESSION_STAMP (All 11 Keys Cleared) + OnUnstampedRLSStatement"]
+    D --> H["Stamp All 11 mj.* Keys on Connection"]
     F --> H
     G --> H
     CL --> H
@@ -88,16 +90,16 @@ flowchart LR
         Table["Protected Base Tables & Views"]
     end
 
-    Svc -->|"Every statement stamped with 8 mj.* keys"| Pol
+    Svc -->|"Every statement stamped with 11 mj.* keys"| Pol
     Pol -->|"Filtered / write-guarded"| Table
-    Ops -->|"SQL Server bypass role / PG BYPASSRLS"| Table
+    Ops -->|"SQL Server mj_rls_bypass / PG mj_rls_bypass or BYPASSRLS"| Table
 ```
 
 ---
 
-## 3. Canonical 8-Key Session Contract (`RLS_SESSION_KEYS`)
+## 3. Canonical 11-Key Session Contract (`RLS_SESSION_KEYS`)
 
-Every stamped database execution writes **all 8 canonical keys** defined in `RLS_SESSION_KEYS` (`@memberjunction/core`), explicitly overwriting absent keys with `NULL` (SQL Server) or `''` (PostgreSQL) so a pooled connection can never inherit state from a previous borrower.
+Every stamped database execution writes **all 11 canonical keys** defined in `RLS_SESSION_KEYS` (`@memberjunction/core`), explicitly overwriting absent keys with `NULL` (SQL Server) or `''` (PostgreSQL) so a pooled connection can never inherit state from a previous borrower.
 
 | Session Key | `RLSSessionStamp` Field | Source on `UserInfo` | Normalization & Fail-Closed Behavior |
 | --- | --- | --- | --- |
@@ -109,6 +111,9 @@ Every stamped database execution writes **all 8 canonical keys** defined in `RLS
 | `mj.acting_organization_id` | `ActingOrganizationID` | `user.APIKeyActingContext?.ActingOrganizationID` | Organization scope for scoped API keys |
 | `mj.acting_person_id` | `ActingPersonID` | `user.APIKeyActingContext?.ActingPersonID` | Person scope for scoped API keys |
 | `mj.acting_scope_id` | `ActingScopeID` | `user.APIKeyActingContext?.ActingScopeID` | Additional scope identifier for scoped API keys |
+| `mj.support_scope_user_id` | `SupportScopeUserID` | `user.SupportAccessScope?.UserID` | Audited target user UUID for time-bounded Support & Compliance read grants |
+| `mj.support_scope_conversation_id` | `SupportScopeConversationID` | `user.SupportAccessScope?.ConversationID` | Optional audited target conversation UUID scoping a Support & Compliance grant |
+| `mj.is_anonymous` | `IsAnonymous` | `user.IsMagicLinkAnonymous \|\| user.WidgetGuestContext != null` | Encoded as `'1'` / `'0'` (`NULL` / `''` when unstamped); fails closed for non-guest sessions |
 
 ### System User Exemption Rule (Role-Based, Never a Magic Flag)
 
@@ -132,7 +137,7 @@ There is **no public `skipRLSSessionStamp` flag** on `ExecuteSQLOptions` or `Exe
 - **SQL Server clear-on-skip guarantee (`ApplySQLServerSessionStampForSkipMode`):** Because SQL Server `SESSION_CONTEXT` persists on a pooled connection until overwritten, SQL Server skips prepending ONLY when:
   1. `mode === 'tx-control'` AND `IsSQLServerTransactionControlSQL(sql)` matches strict `SAVE TRANSACTION` / `ROLLBACK TRANSACTION` syntax, OR
   2. `mode === 'ddl-or-non-tx'` AND `IsSQLServerBatchFirstDDL(sql)` confirms the batch genuinely starts with batch-first DDL (`CREATE/ALTER VIEW|PROCEDURE|FUNCTION|TRIGGER|SCHEMA|SECURITY POLICY` or `SET SHOWPLAN_*`).
-- For **any other** skipped statement (including `'clear-only'` or any non-DDL `SELECT`/DML), SQL Server **still prepends an explicit 8-key wipe (`EMPTY_RLS_SESSION_STAMP`)** so a pooled connection can never inherit the previous borrower's `SESSION_CONTEXT` (verified live in `NRP2`).
+- For **any other** skipped statement (including `'clear-only'` or any non-DDL `SELECT`/DML), SQL Server **still prepends an explicit 11-key wipe (`EMPTY_RLS_SESSION_STAMP`)** so a pooled connection can never inherit the previous borrower's `SESSION_CONTEXT` (verified live in `NRP2`).
 
 ### Critical Engine-Specific Quirks
 
@@ -142,7 +147,7 @@ There is **no public `skipRLSSessionStamp` flag** on `ExecuteSQLOptions` or `Exe
    - **Every PostgreSQL RLS policy MUST read keys through `NULLIF(current_setting('mj.<key>', true), '')`** — never bare `current_setting(...) IS NULL`.
 2. **SQL Server `sql_variant` 8,000-Byte / ~108-Role Ceiling:**
    SQL Server's `sys.sp_set_session_context` stores values as `sql_variant` (maximum 8,000 bytes = **4,000** `NVARCHAR` UTF-16 code units, `MAX_SQLSERVER_SESSION_CONTEXT_CHARS = 4000`). Passing `NVARCHAR(MAX)` throws a runtime type clash.
-   - `ApplySQLServerSessionStamp` binds all 8 `@__mj_rls_*` parameters as fixed **`sql.NVarChar(4000)`**, which both respects the `sql_variant` limit and guarantees **100% SQL Server plan-cache reuse** across users (`sp_executesql` parameter signatures never vary by string length).
+   - `ApplySQLServerSessionStamp` binds all 11 `@__mj_rls_*` parameters as fixed **`sql.NVarChar(4000)`**, which both respects the `sql_variant` limit and guarantees **100% SQL Server plan-cache reuse** across users (`sp_executesql` parameter signatures never vary by string length).
    - **Role-count cap:** Each lowercase UUID is 36 characters plus 1 comma separator = 37 characters (`floor(4000 / 37) = 108` roles; 108 UUIDs = 3,995 characters, 109 UUIDs = 4,032 characters). If a user exceeds `4000` characters on `mj.role_ids` (more than ~108 assigned roles), `ApplySQLServerSessionStamp` **fails closed** with an actionable error naming the exact user (`userId`, `email`), key, character length, and ceiling — never silently truncating role membership.
 3. **SQL Server Batch-First DDL & Reserved Parameter Prefix:**
    SQL Server forbids statements before `CREATE/ALTER VIEW | PROCEDURE | FUNCTION | TRIGGER | SCHEMA | SECURITY POLICY` and `SET SHOWPLAN_*`. `IsSQLServerBatchFirstDDL` strips leading whitespace, `--` comments, and nested `/* ... */` comments, and `ApplySQLServerSessionStamp` **fails closed (throws)** rather than silently running unstamped. Non-batch-first `SET` options (`SET NOEXEC`, `SET FMTONLY`) are always stamped normally, and any caller parameter colliding case-insensitively with the reserved `@__mj_rls_*` prefix is rejected.
@@ -164,13 +169,14 @@ There is **no public `skipRLSSessionStamp` flag** on `ExecuteSQLOptions` or `Exe
 Neither `mssql` (Tedious) nor `pg-pool` automatically resets session-level variables (`SESSION_CONTEXT` / custom GUCs) when returning a connection to the pool. MemberJunction enforces strict pool hygiene on both engines:
 
 - **SQL Server (`packages/SQLServerDataProvider/src/rlsSessionStamping.ts`):**
-  - Prepends 8 semicolon-terminated `EXEC sys.sp_set_session_context @key = N'...', @value = @__mj_rls_..., @read_only = 0;` statements to the **same T-SQL batch** — **0 extra network round-trips**.
+  - Prepends 11 semicolon-terminated `EXEC sys.sp_set_session_context @key = N'...', @value = @__mj_rls_..., @read_only = 0;` statements to the **same T-SQL batch** — **0 extra network round-trips**.
+  - On any mid-batch failure or cancellation after stamping on a pooled connection, `executeSQLCore` pins the physical connection and explicitly wipes all 11 `mj.*` keys back to `NULL` before returning it to the pool (or evicts the connection via `hasError = true` on cleanup failure / timeout cancellation).
   - Semicolon termination ensures queries starting with `WITH cte AS (...) SELECT ...` compile cleanly.
   - Because `sp_set_session_context` emits no result sets, `result.recordset` and `result.recordsets` are unaffected.
-  - Multi-statement batches (`ExecuteSQLBatch`, `ExecuteSQLBatchWithSharedParameters`) stamp **once** at the top of the batch for all statements.
+  - Multi-statement batches (`ExecuteSQLBatch`, `ExecuteSQLBatchWithSharedParameters`, `ExecuteSQLBatchStatic`) stamp **once** at the top of the batch for all statements.
 - **PostgreSQL (`packages/PostgreSQLDataProvider/src/rlsSessionStamping.ts`):**
-  - **Folded 1-RTT `BEGIN` + 8-key `set_config` (`BuildFoldedPostgreSQLBeginAndStampSQL` / `BeginAndApplyPostgreSQLSessionStamp`):** Outside an ambient transaction, PostgreSQL checks out a `PoolClient`, sends `BEGIN [READ ONLY]; [SET LOCAL statement_timeout = ...;] SELECT set_config(...8 keys..., true);` in **one simple-protocol multi-statement round-trip** (using `client.escapeLiteral` with automatic fallback to sequential parameterized `set_config`), runs the caller query (or all N statements in `ExecuteSQLBatch`), and executes `COMMIT` (or `ROLLBACK` on error, discarding the client if `ROLLBACK` fails). That reduces a stamped standalone pool query from **4 RTTs to 3 RTTs** (cutting loopback stamping overhead in half) and amortizes `ExecuteSQLBatch` to `2 + N` RTTs (1 folded `BEGIN; set_config` + N statements + 1 `COMMIT`). Because `is_local = true` has `SET LOCAL` semantics, PostgreSQL automatically clears every GUC when the transaction ends.
-  - Inside an ambient transaction (`BeginEntityTransaction()`): runs the single parameterized 8-key `SELECT set_config(..., true)` on the active transaction client without opening a nested `BEGIN`.
+  - **Folded 1-RTT `BEGIN` + 11-key `set_config` (`BuildFoldedPostgreSQLBeginAndStampSQL` / `BeginAndApplyPostgreSQLSessionStamp`):** Outside an ambient transaction, PostgreSQL checks out a `PoolClient`, sends `BEGIN [READ ONLY]; [SET LOCAL statement_timeout = ...;] SELECT set_config(...11 keys..., true);` in **one simple-protocol multi-statement round-trip** (using `client.escapeLiteral` with automatic fallback to sequential parameterized `set_config`), runs the caller query (or all N statements in `ExecuteSQLBatch`), and executes `COMMIT` (or `ROLLBACK` on error, discarding the client if `ROLLBACK` fails). That reduces a stamped standalone pool query from **4 RTTs to 3 RTTs** (cutting loopback stamping overhead in half) and amortizes `ExecuteSQLBatch` to `2 + N` RTTs (1 folded `BEGIN; set_config` + N statements + 1 `COMMIT`). Because `is_local = true` has `SET LOCAL` semantics, PostgreSQL automatically clears every GUC when the transaction ends.
+  - Inside an ambient transaction (`BeginEntityTransaction()`): runs the single parameterized 11-key `SELECT set_config(..., true)` on the active transaction client without opening a nested `BEGIN`.
   - `DescribeStatement` (`SELECT * FROM (<sql>) _q LIMIT 0`) uses the same folded `BEGIN READ ONLY; SELECT set_config(...);` path when `EnableRLSSessionStamping` is enabled.
 
 ### Async Entry Points & Post-Commit Context Propagation
@@ -190,7 +196,7 @@ Every server entry point binds its resolved user into `RLSSessionContext.Instanc
 
 | Location | Usage | RLS Impact & Disposition |
 | --- | --- | --- |
-| `packages/SQLServerDataProvider/src/SQLServerDataProvider.ts` (`ExecuteSQLWithPool`) | Legacy static pool execution helper on SQL Server | Inherits `EnableRLSSessionStamping` and `resolveRLSSessionStamp` from `Metadata.Provider` when active so static callers stamp `contextUser` (or clear all 8 keys fail-closed). |
+| `packages/SQLServerDataProvider/src/SQLServerDataProvider.ts` (`ExecuteSQLWithPool`) | Legacy static pool execution helper on SQL Server | Inherits `EnableRLSSessionStamping` and `resolveRLSSessionStamp` from `Metadata.Provider` when active so static callers stamp `contextUser` (or clear all 11 keys fail-closed). Direct `pool.request()` / `new sql.Request()` calls outside core/allowlisted harnesses are blocked by CI (`RawSqlPoolCompliance`). |
 | `packages/MJServer/src/index.ts` (`SQLServerDataProvider.ExecuteSQLWithPool` PG shim) | Compatibility monkey-patch for legacy pool callers under PostgreSQL | When `EnableRLSSessionStamping` is enabled on the active `PostgreSQLDataProvider`, routes through `pgProvider.ExecuteSQL(..., contextUser)` so every statement is stamped. |
 | `packages/MJServer/src/index.ts` (startup connectivity probes) | `SELECT 1` health check on pool creation | Reads no entity tables; no RLS exposure. |
 | `packages/MJServer/src/pgCompatPool.ts` (`createMSSQLCompatPool`) | Legacy SQL-Server-shaped pool wrapper for PostgreSQL | Only wraps startup/health/legacy compatibility; entity reads/writes flow through `PostgreSQLDataProvider`. |
@@ -291,7 +297,7 @@ Turning on RLS means the rule is enforced by the **database** where it can be (`
 
 | Enforcement Layer | Meaning | Database Mechanism | UI Badge |
 | --- | --- | --- | --- |
-| **`Native`** | Every column exists on the base table (or an IS-A parent table); every referenced object is a known entity base table, a verified schema-bound helper view (such as `__mj.vwUserHeldAuthorizations`), a safe built-in function, or a `vw*` base view deterministically rewritable to its base table; all `{{Token}}` placeholders map to the 8 canonical `RLS_SESSION_KEYS` with compatible column types. | **SQL Server:** `WITH SCHEMABINDING` inline TVFs + `CREATE SECURITY POLICY` (`FILTER` + 4 `BLOCK` predicates with 3VL-safe `CASE WHEN`). **PostgreSQL:** `ENABLE` + `FORCE ROW LEVEL SECURITY`, per-command `CREATE POLICY`, optional `SECURITY DEFINER` helper owned by `mj_rls_bypass` for self-references, and `security_invoker = true, security_barrier = true` on the entity's own view and every dependent joining view (`pg_depend`). | Green badge (`Native DB RLS`) |
+| **`Native`** | Every column exists on the base table (or an IS-A parent table); every referenced object is a known entity base table, a verified schema-bound helper view (such as `__mj.vwUserHeldAuthorizations`), a safe built-in function, or a `vw*` base view deterministically rewritable to its base table; all `{{Token}}` placeholders map to the 11 canonical `RLS_SESSION_KEYS` with compatible column types. | **SQL Server:** `WITH SCHEMABINDING` inline TVFs + `CREATE SECURITY POLICY` (`FILTER` + 4 `BLOCK` predicates with 3VL-safe `CASE WHEN`). **PostgreSQL:** `ENABLE` + `FORCE ROW LEVEL SECURITY`, per-command `CREATE POLICY`, optional `SECURITY DEFINER` helper owned by `mj_rls_bypass` for self-references, and `security_invoker = true, security_barrier = true` on the entity's own view and every dependent joining view (`pg_depend`). | Green badge (`Native DB RLS`) |
 | **`View`** | Filter reads view-only / virtual columns, references an unverified view or non-built-in function, or self-references the protected table on SQL Server (error 33503). | CodeGen emits `vwX_Unfiltered` plus filtered public `vwX` (`WITH (security_barrier = true)` on PostgreSQL) reading `vwX_Unfiltered`. **Per-operation native retention:** any operation (`Create`, `Update`, `Delete`) whose own filters classify `Native` still receives native base-table write policies! Operations without native write policies remain **application-layer enforced** (noted plainly in the UI badge panel). Caller-SQL screens (`FindForbiddenRLSObjectReferences`) refuse `*_Unfiltered` and enforced base tables on both dialects. | Blue info badge (`Filtered View Wrapper`) + plain write-scope note |
 | **`Application`** | Filter is unbound (unverified), cannot be parsed cleanly on the active platform (e.g., missing PostgreSQL `PlatformVariants` on T-SQL bracket syntax), uses unmapped tokens (e.g. `{{ActingCompanyIDs}}`), compares a token to an incompatible column type, or invokes forbidden functions. | Enforced by MJ's server only; **never** silently called database RLS. Enabling `entityOverrides: { '<Entity>': 'on' }` for an `Application`-layer entity logs a startup warning via `ValidateRLSRolloutAtStartup` as well as in CodeGen. | Amber warning badge + alert banner (`Application-Only (Warning)`) |
 
@@ -299,7 +305,7 @@ Turning on RLS means the rule is enforced by the **database** where it can be (`
 
 1. **Deny Rows Always Subtract (`EntityPermissionInfo.IsDeny`):** `CompileRLSEntityEnforcementRules` partitions `Allow` and `Deny` permission rows strictly. A `Deny` row (with or without an RLS filter) **never** adds a role to `ExemptRoleIDs` or `FilteredRoles`; instead its `RoleID` is added to `DeniedRoleIDs` and compiled into a top-level `NOT hasAnyRole(DeniedRoleIDs)` guard in `BuildRLSAllowedExpression`, mirroring `EntityInfo.GetUserPermisions` and `UserExemptFromRowLevelSecurity`.
 2. **Unified Empty-Identity `NULL` Semantics:** Both MJ's application layer (`RowLevelSecurityFilterInfo.MarkupFilterText` / `MarkupFilterParameterized`) and the native database layer (`NULLIF(..., '')`) evaluate empty or absent `User*`, `ScopeResourceID`, and `ScopeResourceType` identity attributes as SQL **`NULL`** (never empty string `''`) in whole-literal token placements. Consequently, negative predicates like `Email <> '{{UserEmail}}'` evaluate to SQL `UNKNOWN` (fail-closed, 0 rows) on both layers when `UserEmail` is empty. (For API-key `Acting*` tokens, an absent acting context leaves the token unresolved, which `unresolvedBehavior: 'match-nothing'` collapses to `(1=0)` fail-closed in the app layer and `NULLIF(..., '')` evaluates as SQL `NULL` natively.)
-3. **PostgreSQL Self-Reference Helper Ownership & Caller-SQL Refusal:** When a PostgreSQL policy self-references its own protected table, `PostgreSQLRLSEnforcementDriver` generates `fn_rls_<table>_<op>_check(...)` with `SECURITY DEFINER SET search_path = pg_catalog, "<schema>", pg_temp` and runs `ALTER FUNCTION ... OWNER TO "<bypassRole>"` (`mj_rls_bypass`). Because the helper executes as `mj_rls_bypass` (a plain non-superuser role with no `BYPASSRLS` privilege), `pg_has_role(current_user, 'mj_rls_bypass', 'MEMBER')` is true inside the helper, immediately short-circuiting the outer `FORCE ROW LEVEL SECURITY` policy with **zero infinite recursion** — even when the base table is owned by the non-bypass service login (`NRP11`). Both `SQL_SERVER_GRAMMAR` and `POSTGRESQL_GRAMMAR` forbid calling `fn_rls_*` from caller SQL so untrusted queries cannot invoke generated helpers with arbitrary arguments.
+3. **PostgreSQL Self-Reference Helper Ownership & Caller-SQL Refusal:** When a PostgreSQL policy self-references its own protected table, `PostgreSQLRLSEnforcementDriver` generates `fn_rls_<table>_<op>_check(...)` with `SECURITY DEFINER SET search_path = pg_catalog, "<schema>", pg_temp` and runs `ALTER FUNCTION ... OWNER TO "<bypassRole>"` (`mj_rls_bypass`). Because the helper executes as `mj_rls_bypass` (a plain `NOLOGIN` role with no `BYPASSRLS` attribute; human maintenance logins receive `GRANT "mj_rls_bypass" TO <login>` and/or `BYPASSRLS`), `pg_has_role(current_user, 'mj_rls_bypass', 'MEMBER')` is true inside the helper, immediately short-circuiting the outer `FORCE ROW LEVEL SECURITY` policy with **zero infinite recursion** — even when the base table is owned by the non-bypass service login (`NRP11`). Both `SQL_SERVER_GRAMMAR` and `POSTGRESQL_GRAMMAR` forbid calling `fn_rls_*` from caller SQL so untrusted queries cannot invoke generated helpers with arbitrary arguments.
 4. **PostgreSQL Dependent Joining Views (`pg_depend`):** Enabling RLS on a PostgreSQL base table sets `security_invoker = true, security_barrier = true` on the entity's own base view, its usable alternate base views, every joining entity view discovered from metadata (`FindDependentViewsForEntity`), **and** dynamically propagates `security_invoker = true, security_barrier = true` to every dependent view in `pg_depend` / `pg_rewrite` (recursive CTE `DO $$` block) so cross-entity views owned by the migration login cannot bypass table RLS (`NRP11`).
 5. **Write-Path Identity Requirements:** When write policies are enabled on an entity, any operation (`Create`, `Update`, `Delete`) with no matching `Allow` grant permits **only** the bypass role. Every server path that writes to an enforced table — CRUD saves, cascade procedures, triggers, record-change/audit loggers, and post-commit jobs — must carry an identity whose roles hold the corresponding operation grant (or run under the dedicated maintenance bypass connection for schema/migration operations).
 6. **Cross-Table Enforced Policy Composition (Policy A Reading Enforced Table B):**
@@ -319,7 +325,7 @@ Turning on RLS means the rule is enforced by the **database** where it can be (`
 
 ### Sensitive Entity Set (`SENSITIVE_RLS_ENTITY_NAMES`) & Immutable Ownership Triggers
 
-When `rlsEnforcement.mode = 'sensitive'` (the default), native database RLS is enforced across all **57 core sensitive entities** defined in `SENSITIVE_RLS_ENTITY_NAMES` (`packages/GenericDatabaseProvider/src/rlsEnforcementDriver.ts`):
+When `rlsEnforcement.mode = 'sensitive'` (the default), native database RLS is enforced across all **67 core sensitive entities** defined in `SENSITIVE_RLS_ENTITY_NAMES` (`packages/GenericDatabaseProvider/src/rlsEnforcementDriver.ts`):
 
 | Domain | Entities Enrolled (`SENSITIVE_RLS_ENTITY_NAMES`) |
 | --- | --- |
@@ -329,6 +335,7 @@ When `rlsEnforcement.mode = 'sensitive'` (the default), native database RLS is e
 | **Connected Accounts & Work Surfaces** | `MJ: User Connected Accounts`, `MJ: User Connected Account Bindings`, `MJ: User Connected Account Tokens`, `MJ: User Work Surface Preferences`, `MJ: Work Activities` |
 | **User Notifications, Settings & Routines** | `MJ: User Notifications`, `MJ: User Notification Preferences`, `MJ: User Settings`, `MJ: User Routines`, `MJ: User Routine Runs`, `MJ: User Routine Recipients` |
 | **Operational Logs, Comms, Auth & Diagnostics** | `MJ: Action Execution Logs`, `MJ: Communication Runs`, `MJ: Communication Logs`, `MJ: Communication Subscriptions`, `MJ: Diagnostic Sessions`, `MJ: Diagnostic Bundles`, `MJ: Magic Link Invites`, `MJ: O Auth Authorization States`, `MJ: Audit Logs`, `MJ: MCP Tool Execution Logs`, `MJ: Search Execution Logs`, `MJ: User Record Logs`, `MJ: User View Runs`, `MJ: User View Run Details`, `MJ: API Keys` |
+| **Containers, Artifacts & Files** | `MJ: Collections`, `MJ: Collection Permissions`, `MJ: Collection Artifacts`, `MJ: Artifacts`, `MJ: Artifact Versions`, `MJ: Artifact Version Attributes`, `MJ: Artifact Permissions`, `MJ: Record Artifacts`, `MJ: File Entity Record Links`, `MJ: Files` |
 
 Additional database-level hardening on the sensitive set:
 
@@ -370,10 +377,11 @@ Setting `MJ_RLS_STAMPING_CENSUS=1` on server integration runs arms `EnableRLSSes
 5. **Use `RLSSessionContext.Instance.RunWithoutUser(fn)`** whenever a nested block must explicitly mask an outer user context.
 6. **Enable `LogUnstampedRLSStatements = true` (or attach `OnUnstampedRLSStatement`)** during staging/pre-rollout testing to surface any missed caller path by exact label before enabling enforcement.
 
-### When Authoring Native RLS Policies
+### When Authoring Native RLS Policies & Operating CLI Tools
 1. **SQL Server:** Always use inline table-valued functions with `WITH SCHEMABINDING`, exact comma-delimited role matching (`CHARINDEX(',' + LOWER(...) + ',', ',' + LOWER(...) + ',') > 0`), and all four write `BLOCK PREDICATE` clauses (`AFTER INSERT`, `BEFORE UPDATE`, `AFTER UPDATE`, `BEFORE DELETE`).
 2. **PostgreSQL:** Always enable **both** `ENABLE ROW LEVEL SECURITY` and `FORCE ROW LEVEL SECURITY`, wrap every `current_setting('mj.*', true)` in `NULLIF(..., '')`, and declare entity base views `WITH (security_invoker = true, security_barrier = true)`.
-3. **Verify zero bypass on MJAPI login:** Confirm the runtime MJAPI login is NOT `sysadmin`/`db_owner`/member of the bypass role on SQL Server, and has `NOSUPERUSER NOBYPASSRLS` on PostgreSQL.
+3. **Verify zero bypass on MJAPI login & SQL Server `VIEW DEFINITION` grant:** Confirm the runtime MJAPI login (`MJ_Connect`) is NOT `sysadmin`/`db_owner`/member of `mj_rls_bypass` on SQL Server and holds `VIEW DEFINITION` on `[__mj]` **plus every custom schema hosting RLS-enforced entities** (e.g., `GRANT VIEW DEFINITION ON SCHEMA::[acme] TO [MJ_Connect];` after running `mj rls reconcile` for custom schemas), and on PostgreSQL has `NOSUPERUSER NOBYPASSRLS`, no `mj_rls_bypass` membership, and does not own MJ/app tables. Without `VIEW DEFINITION` on a schema, SQL Server hides `sys.security_policies` in that schema and MJAPI refuses startup under strict checks (`strictStartupCheck`, enabled by default when session stamping is on; warns only if `strictStartupCheck: false` or when `mode: 'off'` leaves catalog visibility off). To opt out cleanly (`mode: 'off'`), always run `mj rls reconcile --mode off` with a bypass login before restarting MJAPI (`MJAPI` refuses startup regardless of `strictStartupCheck` whenever visible DB policies remain while session stamping is disabled).
+4. **Point `mj sync push` at your CodeGen (bypass) login:** On a two-login install where `.env` sets `DB_USERNAME=MJ_Connect` for MJAPI and `CODEGEN_DB_USERNAME=MJ_CodeGen` for migrations/CodeGen, `mj sync push` connects with `DB_USERNAME` / `DB_PASSWORD` (MetadataSync config, not `CODEGEN_DB_USERNAME`), so its RLS preflight refuses running as `MJ_Connect` (and fails closed if `VIEW DEFINITION` is missing). Run sync pushes with your bypass login inline — `DB_USERNAME="$CODEGEN_DB_USERNAME" DB_PASSWORD="$CODEGEN_DB_PASSWORD" mj sync push --dir ./metadata` (or set `MJ_CONFIG_FILE`) — and **never** add `MJ_Connect` to `mj_rls_bypass`.
 
 ---
 
