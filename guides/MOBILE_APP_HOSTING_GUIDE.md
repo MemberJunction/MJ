@@ -6,13 +6,13 @@ the mobile app and without maintaining a second navigation model.
 **Audience:** any team shipping an application on MJ/MJE that wants a mobile presence.
 **Prerequisite:** your application already exists as an `MJ: Applications` row with nav items —
 i.e. it runs in MJ Explorer.
-**Worked example in the repo:** `packages/MobileApp/src/sample-app/FieldNotesResource.tsx`.
+**Worked example in the repo:** `packages/MobileApp/src/sample-app/FieldNotesResource.tsx` with optional application metadata in `metadata-optional/mobile-app-sample/` (install via `npx mj sync push --dir=metadata-optional/mobile-app-sample`).
 
 ---
 
 ## 1. The one idea
 
-**MJ Explorer is not a product. It is a host.** A stock install has 27 `MJ: Applications` rows;
+**MJ Explorer is not a product. It is a host.** A stock install ships core `MJ: Applications` rows;
 each declares nav items that name a `DriverClass`, resolved at runtime through
 `MJGlobal.ClassFactory` against `BaseResourceComponent`. Chat, Data Explorer, Actions, AI — all
 hosted applications, not hard-coded screens.

@@ -1,6 +1,6 @@
 import { Component, ViewEncapsulation, ChangeDetectorRef, OnDestroy } from '@angular/core';
 import { RegisterClass , UUIDsEqual } from '@memberjunction/global';
-import { BaseResourceComponent } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { ResourceData, MJListCategoryEntity, MJListEntity } from '@memberjunction/core-entities';
 import { Metadata, RunView } from '@memberjunction/core';
 import { Subject } from 'rxjs';
@@ -965,12 +965,34 @@ export class ListsCategoriesResource extends BaseResourceComponent implements On
   async ngOnInit() {
     super.ngOnInit();
     await this.loadData();
+    this.restoreSelectedCategory();
     this.registerAgentTools();
     this.publishAgentContext();
     this.NotifyLoadComplete();
   }
 
+  protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+    const categoryId = params['categoryId']?.trim();
+    if (categoryId && !UUIDsEqual(this.SelectedCategory?.ID, categoryId)) {
+      const cat = this.categoryMap.get(categoryId) ?? this.Categories.find(c => UUIDsEqual(c.ID, categoryId));
+      if (cat) this.SelectCategory(cat);
+    }
+  }
+
+  private restoreSelectedCategory(): void {
+    const prefs = ReadUserJsonSetting<{ SelectedCategoryId?: string }>('mj.lists.categories.prefs.v1', {});
+    const targetId = this.GetQueryParams()['categoryId']?.trim() || prefs.SelectedCategoryId;
+    if (targetId) {
+      const cat = this.categoryMap.get(targetId) ?? this.Categories.find(c => UUIDsEqual(c.ID, targetId));
+      if (cat) {
+        this.SelectedCategory = cat;
+        this.SelectedCategoryLists = this.listsByCategoryId.get(cat.ID) || [];
+      }
+    }
+  }
+
   ngOnDestroy() {
+    FlushPendingUserJsonSetting('mj.lists.categories.prefs.v1');
     super.ngOnDestroy();
     this.destroy$.next();
     this.destroy$.complete();
@@ -1260,6 +1282,8 @@ export class ListsCategoriesResource extends BaseResourceComponent implements On
   SelectCategory(category: MJListCategoryEntity) {
     this.SelectedCategory = category;
     this.SelectedCategoryLists = this.listsByCategoryId.get(category.ID) || [];
+    WriteUserJsonSettingDebounced('mj.lists.categories.prefs.v1', { SelectedCategoryId: category.ID });
+    this.UpdateQueryParams({ categoryId: category.ID });
     this.publishAgentContext();
   }
 

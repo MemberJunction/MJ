@@ -13,7 +13,7 @@ import {
   HostListener,
 } from '@angular/core';
 import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser';
-import { BaseAngularComponent } from '@memberjunction/ng-base-types';
+import { BaseAngularComponent, RecordNavigationAdapter } from '@memberjunction/ng-base-types';
 import { BaseEntity, RunView, CompositeKey } from '@memberjunction/core';
 import {
   MJFileEntity,
@@ -26,7 +26,6 @@ import {
 } from '@memberjunction/core-entities';
 import { GraphQLDataProvider, gql } from '@memberjunction/graphql-dataprovider';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
-import { NavigationService, SharedService } from '@memberjunction/ng-shared';
 import { UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
 import { z } from 'zod';
 import {
@@ -351,7 +350,6 @@ export class RecordAttachmentsComponent extends BaseAngularComponent implements 
 
   /** Replace Target */
   private pendingReplaceItem: RecordAttachmentItem | null = null;
-  private navigationService = inject(NavigationService, { optional: true });
   private mediaLoadedTimer?: ReturnType<typeof setTimeout>;
 
   /** Edit Metadata Dialog */
@@ -1190,11 +1188,7 @@ export class RecordAttachmentsComponent extends BaseAngularComponent implements 
   public OpenAttachmentRecord(attachment: RecordAttachmentItem): void {
     if (attachment.FileID) {
       const pkey = CompositeKey.FromID(attachment.FileID); // first-pk-ok: FileID is the FK to MJ: Files (opened two lines below) — core entity keyed by ID
-      if (this.navigationService) {
-        this.navigationService.OpenEntityRecord('MJ: Files', pkey);
-      } else {
-        SharedService.Instance.OpenEntityRecord('MJ: Files', pkey);
-      }
+      RecordNavigationAdapter.OpenEntityRecord('MJ: Files', pkey);
       this.ClosePanel();
       this.ClosePreviewModal();
     } else {

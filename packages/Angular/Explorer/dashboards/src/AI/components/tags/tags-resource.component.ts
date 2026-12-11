@@ -1090,6 +1090,7 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
         ]);
         this.loadClassifyPreferences();
         this.applyIncomingConfiguration();
+        this.applyQueryParams(this.GetQueryParams());
         // Restoring a non-default saved tab here changes ActiveTab (and the derived
         // header subtitle) after the first render already checked the default 'tags'.
         // Flush it in its own pass so the bindings don't trip NG0100.
@@ -1394,10 +1395,32 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
         return this.OnNavItemClicked(item);
     }
 
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        const tab = params['tab'] as TabName | undefined;
+        if (tab && IsValidTagsTab(tab) && tab !== this.ActiveTab) {
+            void this.SwitchTab(tab);
+        }
+        if (typeof params['q'] === 'string') {
+            this.TagSearchQuery = params['q'];
+            this.FilterTags();
+        }
+    }
+
+    private applyQueryParams(params: Record<string, string>): void {
+        const tab = params['tab'] as TabName | undefined;
+        if (tab && IsValidTagsTab(tab)) {
+            this.ActiveTab = tab;
+        }
+        if (typeof params['q'] === 'string') {
+            this.TagSearchQuery = params['q'];
+        }
+    }
+
     public async SwitchTab(tab: TabName): Promise<void> {
         if (tab === this.ActiveTab) return;
         this.ActiveTab = tab;
         this.persistClassifyPreferences();
+        this.UpdateQueryParams({ tab: tab !== 'tags' ? tab : null });
         this.emitAgentContext();
         this.cdr.detectChanges();
 

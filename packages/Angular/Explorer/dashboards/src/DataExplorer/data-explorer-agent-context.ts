@@ -8,10 +8,63 @@
  * co-agent via `NavigationService.SetAgentContext`.
  */
 
-import { DataExplorerViewMode } from './models/explorer-state.interface';
+import { EntityFieldTSType, EntityInfo, IMetadataProvider } from '@memberjunction/core';
+import { MJUserViewEntityExtended, UserViewEngine } from '@memberjunction/core-entities';
+import { UUIDsEqual } from '@memberjunction/global';
+import { ViewTypeEngine } from '@memberjunction/ng-entity-viewer';
+import { AppEntityGroup, DataExplorerState, DataExplorerViewMode } from './models/explorer-state.interface';
+import { ResolveRecordDisplayName } from './data-explorer-navigation.helper';
 
-/** The four record-view modes the Data Explorer supports. */
-const VALID_VIEW_MODES: readonly DataExplorerViewMode[] = ['grid', 'cards', 'timeline', 'map'] as const;
+/** Fallback view modes when ViewTypeEngine metadata has not been loaded yet (for example in offline unit tests). */
+const FALLBACK_VIEW_MODES: readonly DataExplorerViewMode[] = ['grid', 'cards', 'timeline', 'map'] as const;
+
+function normalizeDescriptorToModeKey(displayName?: string | null, viewTypeName?: string | null, driverClass?: string | null): string {
+  const raw = (displayName || viewTypeName || (driverClass ?? '').replace(/ViewType$/, '')).trim().toLowerCase();
+  return raw;
+}
+
+/**
+ * Dynamically discovers the view modes available for `entity` using {@link ViewTypeEngine.Instance.GetAvailableViewTypeRows}.
+ * Falls back to structural metadata capabilities only when `ViewTypeEngine` has no registered rows loaded yet.
+ */
+export function GetAvailableViewModesForEntity(
+  entity: EntityInfo | null,
+  provider?: IMetadataProvider
+): string[] {
+  if (!entity) {
+    return [];
+  }
+
+  try {
+    const engine = ViewTypeEngine.Instance;
+    const rows = engine.GetAvailableViewTypeRows(entity, provider);
+    if (rows.length > 0) {
+      const seen = new Set<string>();
+      const modes: string[] = [];
+      for (const row of rows) {
+        const key = normalizeDescriptorToModeKey(row.Descriptor?.DisplayName, row.ViewType?.Name, row.Descriptor?.Name);
+        if (key && !seen.has(key)) {
+          seen.add(key);
+          modes.push(key);
+        }
+      }
+      if (modes.length > 0) {
+        return modes;
+      }
+    }
+  } catch {
+    // ViewTypeEngine not yet configured in headless unit tests — fall through to structural capability check.
+  }
+
+  const fallback: DataExplorerViewMode[] = ['grid', 'cards'];
+  if (entity.Fields?.some(f => f.TSType === EntityFieldTSType.Date)) {
+    fallback.push('timeline');
+  }
+  if (entity.SupportsGeoCoding) {
+    fallback.push('map');
+  }
+  return fallback;
+}
 
 /** The two entity-browser modes the home screen supports (All Entities vs My Favorites). */
 export const VALID_ENTITY_BROWSER_MODES: readonly ('all' | 'favorites')[] = ['all', 'favorites'] as const;
@@ -252,13 +305,27 @@ function capNames(names: readonly string[]): string[] {
  * @param mode - candidate mode string (may be anything the agent passes)
  * @returns true when `mode` is one of grid | cards | timeline | map
  */
-export function IsValidViewMode(mode: unknown): mode is DataExplorerViewMode {
-    return typeof mode === 'string' && (VALID_VIEW_MODES as readonly string[]).includes(mode);
+export function IsValidViewMode(mode: unknown, availableModes?: readonly string[]): mode is DataExplorerViewMode {
+    if (typeof mode !== 'string' || mode.length === 0) {
+        return false;
+    }
+    if (availableModes && availableModes.includes(mode)) {
+        return true;
+    }
+    if ((FALLBACK_VIEW_MODES as readonly string[]).includes(mode)) {
+        return true;
+    }
+    try {
+        const dynamicTypes = ViewTypeEngine.Instance.ViewTypes;
+        return dynamicTypes.some((t) => normalizeDescriptorToModeKey(t.Name, t.Name, t.DriverClass) === mode);
+    } catch {
+        return false;
+    }
 }
 
 /** @deprecated Use {@link IsValidViewMode}. */
-export function isValidViewMode(mode: unknown): mode is DataExplorerViewMode {
-    return IsValidViewMode(mode);
+export function isValidViewMode(mode: unknown, availableModes?: readonly string[]): mode is DataExplorerViewMode {
+    return IsValidViewMode(mode, availableModes);
 }
 
 /**
@@ -306,7 +373,7 @@ export interface DataExplorerAgentContextInput {
      * when the entity supports geocoding, 'timeline' only when it has date fields).
      * Lets the co-agent avoid requesting an unsupported view type. Empty at home level.
      */
-    AvailableViewTypes: DataExplorerViewMode[];
+    AvailableViewTypes: string[];
     /** ID of the currently selected saved view, or null. */
     ActiveViewId: string | null;
     /**
@@ -539,4 +606,93 @@ export function BuildDataExplorerAgentContext(input: DataExplorerAgentContextInp
 /** @deprecated Use {@link BuildDataExplorerAgentContext}. */
 export function buildDataExplorerAgentContext(input: DataExplorerAgentContextInput): Record<string, unknown> {
     return BuildDataExplorerAgentContext(input);
+}
+
+/** Builds a complete agent context payload directly from live Data Explorer dashboard state. */
+export function BuildDashboardAgentContextFromLiveState(params: {
+    SelectedEntity: EntityInfo | null;
+    Provider: IMetadataProvider;
+    State: DataExplorerState;
+    SelectedViewEntity: MJUserViewEntityExtended | null;
+    DebouncedFilterText: string;
+    TotalRecordCount: number;
+    FilteredRecordCount: number;
+    PageSize: number;
+    GridState: {
+        CurrentPage?: number | null;
+        TotalPages?: number | null;
+        Sort?: { field?: string | null; direction?: 'asc' | 'desc' | null } | null;
+    } | null;
+    LoadedRecords: Record<string, unknown>[];
+    EntityFilterText: string;
+    FilteredEntityCount: number;
+    Entities: EntityInfo[];
+    IncludeAppGroups: boolean;
+    FilteredAppEntityGroups: AppEntityGroup[];
+}): Record<string, unknown> {
+    const entity = params.SelectedEntity;
+    const accessibleViews = entity
+        ? UserViewEngine.Instance.GetAccessibleViewsForEntity(entity.ID)
+        : [];
+    const activeViewId = params.State.selectedViewId;
+    let activeViewName: string | null = null;
+    if (activeViewId) {
+        if (params.SelectedViewEntity && UUIDsEqual(params.SelectedViewEntity.ID, activeViewId)) {
+            activeViewName = params.SelectedViewEntity.Name;
+        } else {
+            activeViewName =
+                accessibleViews.find(v => UUIDsEqual(v.ID, activeViewId))?.Name ??
+                UserViewEngine.Instance.GetViewById(activeViewId)?.Name ??
+                null;
+        }
+    }
+
+    const inViewFields = entity ? entity.Fields.filter(f => f.DefaultInView) : [];
+    const displayFields = entity ? (inViewFields.length > 0 ? inViewFields : entity.Fields) : [];
+    const relatedNames: string[] = [];
+    if (entity) {
+        const seen = new Set<string>();
+        for (const rel of entity.RelatedEntities) {
+            if (rel.RelatedEntity && !seen.has(rel.RelatedEntity)) {
+                seen.add(rel.RelatedEntity);
+                relatedNames.push(rel.RelatedEntity);
+            }
+        }
+    }
+
+    const sortDir = params.GridState?.Sort?.direction;
+    return BuildDataExplorerAgentContext({
+        SelectedEntityName: entity?.Name ?? null,
+        ViewMode: params.State.viewMode,
+        AvailableViewTypes: GetAvailableViewModesForEntity(entity, params.Provider),
+        ActiveViewId: activeViewId,
+        ActiveViewName: activeViewName,
+        AvailableViewNames: accessibleViews.map(v => v.Name),
+        VisibleColumnNames: displayFields.map(f => f.DisplayNameOrName),
+        FilterText: params.DebouncedFilterText,
+        TotalRecordCount: params.TotalRecordCount,
+        FilteredRecordCount: params.FilteredRecordCount,
+        PageSize: params.PageSize,
+        CurrentPage: params.GridState?.CurrentPage ?? null,
+        TotalPages: params.GridState?.TotalPages ?? null,
+        SortColumn: params.GridState?.Sort?.field ?? null,
+        SortDirection: sortDir === 'asc' || sortDir === 'desc' ? sortDir : null,
+        RelatedEntityNames: relatedNames,
+        SelectedRecordName: params.State.selectedRecordName,
+        DetailPanelOpen: params.State.detailPanelOpen,
+        VisibleRecordNames: entity ? params.LoadedRecords.map(r => ResolveRecordDisplayName(r, entity)) : [],
+        LoadedRecordCount: params.LoadedRecords.length,
+        HomeViewMode: params.State.homeViewMode,
+        EntitySearchText: params.EntityFilterText,
+        VisibleEntityCount: params.FilteredEntityCount,
+        FavoriteEntityCount: params.State.favoriteEntities.length,
+        AvailableEntityNames: params.Entities.map(e => EntityDisplayName(e.Name, e.DisplayName)),
+        AppGroups: params.IncludeAppGroups
+            ? params.FilteredAppEntityGroups.map(g => ({
+                Name: g.applicationName,
+                EntityCount: g.entities.length,
+                Expanded: g.isExpanded,
+            }))
+            : [],
+    });
 }

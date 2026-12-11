@@ -26,6 +26,8 @@ vi.mock('@memberjunction/ng-shared', () => ({
     public Data: ResourceData | null = null;
     public ProviderToUse = { CurrentUser: { ID: 'USER-HOST' } };
     protected NotifyLoadComplete(): void {}
+    protected GetQueryParams(): Record<string, string> { return {}; }
+    protected UpdateQueryParams(_params: Record<string, string | null>): void {}
     public ngOnInit(): void {}
   },
 }));

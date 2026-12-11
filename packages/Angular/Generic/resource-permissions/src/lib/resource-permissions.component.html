@@ -1,90 +1,159 @@
-<div class="container">
-  @if(_Loading) {
-    <mj-loading [showText]="false" size="medium"></mj-loading>
+<div class="container rp-container">
+  @if (Loading) {
+    <div class="rp-loading-overlay">
+      <mj-loading [showText]="false" size="medium"></mj-loading>
+    </div>
   }
-  @if(ShowSaveButton) {
-    <button mjButton (click)="SavePermissions()">Save</button>
+  @if (ShowSaveButton) {
+    <div class="rp-top-actions">
+      <button mjButton type="button" variant="primary" size="sm" (click)="SavePermissions()" [disabled]="Loading">
+        <i class="fa-solid fa-check" aria-hidden="true"></i>
+        <span>Save</span>
+      </button>
+    </div>
   }
-  <div class="table-container">
-    @if(AllowAddPermissions) {
-      <div class="add-permission-section">
-        <span class="add-permission-label">Add Permission</span>
-        <mj-dropdown
-          [Data]="PermissionTypes"
-          [(ngModel)]="SelectedType"
-          style="width: 100px;">
-        </mj-dropdown>
-        @if (SelectedType === 'User') {
-          <mj-dropdown
-            [Data]="AllUsers"
-            [(ngModel)]="SelectedUser"
-            TextField="Name"
-            ValueField="ID"
-            style="width: 225px;">
-          </mj-dropdown>
-        }
-        @else if (SelectedType === 'Role') {
-          <mj-dropdown
-            [Data]="AllRoles"
-            [(ngModel)]="SelectedRole"
-            TextField="Name"
-            ValueField="ID"
-            style="width: 150px;">
-          </mj-dropdown>
-        }
-        @else {
-          SelectedType: {{ SelectedType }}
-        }
-        @if (ShowPermissionLevels) {
-          <mj-dropdown
-            [Data]="PermissionLevels"
-            [(ngModel)]="SelectedPermissionLevel"
-            style="width: 100px;">
-          </mj-dropdown>
-        }
-        <button mjButton (click)="addPermission()" [disabled]="permissionAlreadyExists()" [title]="permissionAlreadyExists() ? 'This combination of Type/User/Role already exists below' : ''" >Add</button>
+  <div class="table-container rp-card">
+    @if (AllowAddPermissions) {
+      <div class="add-permission-section" data-testid="add-permission-bar">
+        <div class="add-permission-header">
+          <i class="fa-solid fa-user-plus" aria-hidden="true"></i>
+          <span class="add-permission-label">Add Permission</span>
+        </div>
+        <div class="add-permission-controls" [class.no-levels]="!ShowPermissionLevels">
+          <div class="rp-control-field rp-control-type">
+            <mj-dropdown
+              [Data]="PermissionTypes"
+              [(ngModel)]="SelectedType"
+              AriaLabel="Permission principal type">
+            </mj-dropdown>
+          </div>
+          <div class="rp-control-field rp-control-target">
+            @if (SelectedType === 'User') {
+              <mj-dropdown
+                [Data]="AllUsers"
+                [(ngModel)]="SelectedUser"
+                TextField="Name"
+                ValueField="ID"
+                [Filterable]="true"
+                Placeholder="Select a user..."
+                AriaLabel="Select user">
+              </mj-dropdown>
+            } @else if (SelectedType === 'Role') {
+              <mj-dropdown
+                [Data]="AllRoles"
+                [(ngModel)]="SelectedRole"
+                TextField="Name"
+                ValueField="ID"
+                [Filterable]="true"
+                Placeholder="Select a role..."
+                AriaLabel="Select role">
+              </mj-dropdown>
+            }
+          </div>
+          @if (ShowPermissionLevels) {
+            <div class="rp-control-field rp-control-level">
+              <mj-dropdown
+                [Data]="PermissionLevels"
+                [(ngModel)]="SelectedPermissionLevel"
+                AriaLabel="Access level">
+              </mj-dropdown>
+            </div>
+          }
+          <div class="rp-control-action">
+            <button
+              mjButton
+              type="button"
+              variant="primary"
+              size="sm"
+              data-testid="add-permission-btn"
+              (click)="AddPermission()"
+              [disabled]="PermissionAlreadyExists() || (SelectedType === 'User' ? !SelectedUser : !SelectedRole)"
+              [title]="PermissionAlreadyExists() ? 'This combination of Type/User/Role already exists below' : 'Add permission grant'">
+              <i class="fa-solid fa-plus" aria-hidden="true"></i>
+              <span>Add</span>
+            </button>
+          </div>
+        </div>
       </div>
     }
-    <table class="resource-table">
-      <thead>
-        <tr>
-          <th>Type</th>
-          <th>Name</th>
-          @if (ShowPermissionLevels) {
-            <th>Level</th>
-          }
-          @if(AllowDeletePermissions) {
-            <th>Actions</th>
-          }
-        </tr>
-      </thead>
-      <tbody>
-        @for (p of resourcePermissions; track p) {
-          <tr>
-            <td>{{ p.Type }}</td>
-            <td>{{ p.Type === 'User' ? p.User : p.Role }}</td>
-            @if (ShowPermissionLevels) {
-              <td>
-                @if (AllowEditPermissions) {
-                  <mj-dropdown
-                    [(ngModel)]="p.PermissionLevel"
-                    [Data]="PermissionLevels"
-                    style="width: 100px;">
-                  </mj-dropdown>
+
+    @if (ResourcePermissions.length > 0) {
+      <div class="rp-table-wrap">
+        <table class="resource-table">
+          <thead>
+            <tr>
+              <th class="rp-col-type">Type</th>
+              <th class="rp-col-name">User or Role</th>
+              @if (ShowPermissionLevels) {
+                <th class="rp-col-level">Access Level</th>
+              }
+              @if (AllowDeletePermissions) {
+                <th class="rp-col-actions">Actions</th>
+              }
+            </tr>
+          </thead>
+          <tbody>
+            @for (p of ResourcePermissions; track p) {
+              <tr>
+                <td class="rp-col-type">
+                  <span class="rp-type-pill" [class.rp-type-role]="p.Type === 'Role'" [class.rp-type-user]="p.Type === 'User'">
+                    <i [class]="p.Type === 'Role' ? 'fa-solid fa-users' : 'fa-solid fa-user'" aria-hidden="true"></i>
+                    <span>{{ p.Type }}</span>
+                  </span>
+                </td>
+                <td class="rp-col-name">
+                  <span class="rp-principal-name">{{ p.Type === 'User' ? p.User : p.Role }}</span>
+                </td>
+                @if (ShowPermissionLevels) {
+                  <td class="rp-col-level">
+                    @if (AllowEditPermissions) {
+                      <div class="rp-level-dropdown">
+                        <mj-dropdown
+                          [(ngModel)]="p.PermissionLevel"
+                          [Data]="PermissionLevels"
+                          AriaLabel="Edit access level"
+                          (ValueChange)="OnPermissionLevelChanged()">
+                        </mj-dropdown>
+                      </div>
+                    } @else {
+                      <span
+                        class="rp-level-pill"
+                        [class.rp-level-owner]="p.PermissionLevel === 'Owner'"
+                        [class.rp-level-edit]="p.PermissionLevel === 'Edit'">
+                        {{ p.PermissionLevel }}
+                      </span>
+                    }
+                  </td>
                 }
-                @else {
-                  {{ p.PermissionLevel }}
+                @if (AllowDeletePermissions) {
+                  <td class="rp-col-actions">
+                    <button
+                      mjButton
+                      type="button"
+                      variant="icon"
+                      size="sm"
+                      aria-label="Delete permission"
+                      title="Delete permission"
+                      (click)="DeletePermission(p)">
+                      <i class="fa-regular fa-trash-can" aria-hidden="true"></i>
+                    </button>
+                  </td>
                 }
-              </td>
+              </tr>
             }
-            @if(AllowDeletePermissions) {
-              <td>
-                <button mjButton aria-label="Delete permission" title="Delete permission" (click)="deletePermission(p)"><span class="fa-solid fa-trash-can"></span></button>
-              </td>
-            }
-          </tr>  
-        }
-      </tbody>
-    </table>
+          </tbody>
+        </table>
+      </div>
+    } @else if (!Loading) {
+      <div class="rp-empty-state" data-testid="rp-empty-state">
+        <div class="rp-empty-icon">
+          <i class="fa-solid fa-shield-halved" aria-hidden="true"></i>
+        </div>
+        <div class="rp-empty-title">No explicit permissions yet</div>
+        <p class="rp-empty-subtitle">
+          Add a user or role above, or use Share with UI Role to grant workspace-wide access.
+        </p>
+      </div>
+    }
   </div>
 </div>

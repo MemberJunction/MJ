@@ -1,6 +1,6 @@
 import { Component, ViewEncapsulation, ChangeDetectorRef, OnDestroy, ElementRef, HostListener } from '@angular/core';
 import { RegisterClass , UUIDsEqual, MJGlobal, IndexByUUID } from '@memberjunction/global';
-import { BaseResourceComponent } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { ResourceData, MJListCategoryEntity } from '@memberjunction/core-entities';
 import { MJListEntity, MJListEntityExtended, MJUserFavoriteEntity, UserInfoEngine } from '@memberjunction/core-entities';
 import { BaseEntity, BaseEntityEvent, Metadata, RunView } from '@memberjunction/core';
@@ -2433,11 +2433,62 @@ export class ListsBrowseResource extends BaseResourceComponent implements OnDest
     this.ShowOnlyFavorites = UserInfoEngine.Instance.GetSetting(
       ListsBrowseResource.FAVORITES_FILTER_PREF_KEY,
     ) === 'true';
+    this.restoreBrowsePreferences();
+    this.applyQueryParams(this.GetQueryParams());
     this.subscribeToCategoryChanges();
     await this.loadData();
     this.registerAgentTools();
     this.publishAgentContext();
     this.NotifyLoadComplete();
+  }
+
+  protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+    this.applyQueryParams(params);
+    this.applyFilters();
+    this.buildCategoryTree();
+    this.publishAgentContext();
+  }
+
+  private restoreBrowsePreferences(): void {
+    const prefs = ReadUserJsonSetting<{ ViewMode?: ViewMode; Owner?: string; Entity?: string; Refresh?: ListRefreshFilter }>(
+      'mj.lists.browse.prefs.v1',
+      {},
+    );
+    if (prefs.ViewMode === 'table' || prefs.ViewMode === 'card' || prefs.ViewMode === 'hierarchy') {
+      this.ViewMode = prefs.ViewMode;
+    }
+    if (prefs.Owner) this.SelectedOwner = prefs.Owner;
+    if (prefs.Entity) this.SelectedEntity = prefs.Entity;
+    if (prefs.Refresh) this.RefreshFilter = toRefreshFilter(prefs.Refresh);
+  }
+
+  private applyQueryParams(params: Record<string, string>): void {
+    const view = params['view'] as ViewMode | undefined;
+    if (view === 'table' || view === 'card' || view === 'hierarchy') {
+      this.ViewMode = view;
+    }
+    if (typeof params['owner'] === 'string' && params['owner']) this.SelectedOwner = params['owner'];
+    if (typeof params['entity'] === 'string' && params['entity']) this.SelectedEntity = params['entity'];
+    if (typeof params['favorites'] === 'string') this.ShowOnlyFavorites = params['favorites'] === 'true' || params['favorites'] === 'favorites';
+    if (typeof params['refresh'] === 'string' && params['refresh']) this.RefreshFilter = toRefreshFilter(params['refresh']);
+    if (typeof params['q'] === 'string') this.SearchTerm = params['q'];
+  }
+
+  private syncBrowseState(): void {
+    WriteUserJsonSettingDebounced('mj.lists.browse.prefs.v1', {
+      ViewMode: this.ViewMode,
+      Owner: this.SelectedOwner,
+      Entity: this.SelectedEntity,
+      Refresh: this.RefreshFilter,
+    });
+    this.UpdateQueryParams({
+      view: this.ViewMode !== 'table' ? this.ViewMode : null,
+      owner: this.SelectedOwner !== 'mine' ? this.SelectedOwner : null,
+      entity: this.SelectedEntity !== 'all' ? this.SelectedEntity : null,
+      favorites: this.ShowOnlyFavorites ? 'favorites' : null,
+      refresh: this.RefreshFilter !== 'all' ? this.RefreshFilter : null,
+      q: this.SearchTerm.trim() ? this.SearchTerm : null,
+    });
   }
 
   // ================================================================
@@ -2640,6 +2691,7 @@ export class ListsBrowseResource extends BaseResourceComponent implements OnDest
   }
 
   ngOnDestroy() {
+    FlushPendingUserJsonSetting('mj.lists.browse.prefs.v1');
     super.ngOnDestroy();
     this.destroy$.next();
     this.destroy$.complete();
@@ -2834,6 +2886,7 @@ export class ListsBrowseResource extends BaseResourceComponent implements OnDest
 
   SetViewMode(mode: ViewMode) {
     this.ViewMode = mode;
+    this.syncBrowseState();
     this.publishAgentContext();
   }
 
@@ -2922,6 +2975,7 @@ export class ListsBrowseResource extends BaseResourceComponent implements OnDest
     this.ShowOnlyFavorites = values['favorites'] === 'favorites';
     this.RefreshFilter = toRefreshFilter(values['refresh']);
     this.persistFavoritesFilter();
+    this.syncBrowseState();
     this.applyFilters();
     this.buildCategoryTree();
     this.publishAgentContext();
@@ -2982,6 +3036,7 @@ export class ListsBrowseResource extends BaseResourceComponent implements OnDest
 
   OnSearchChange(term: string) {
     this.SearchTerm = term;
+    this.syncBrowseState();
     this.applyFilters();
     this.buildCategoryTree();
     this.publishAgentContext();
@@ -3044,6 +3099,7 @@ export class ListsBrowseResource extends BaseResourceComponent implements OnDest
     this.ShowOnlyFavorites = false;
     this.RefreshFilter = 'all';
     this.persistFavoritesFilter();
+    this.syncBrowseState();
     this.TagFilters = [];
     void this.recomputeTagMembership(); // empty tagFilters → clears tagFilteredListIds + re-applies
     this.buildCategoryTree();

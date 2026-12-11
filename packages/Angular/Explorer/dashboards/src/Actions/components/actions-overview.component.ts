@@ -2,7 +2,7 @@ import { Component, OnInit, OnDestroy, ChangeDetectorRef } from '@angular/core';
 import { CompositeKey, RunView, LogError } from '@memberjunction/core';
 import { MJActionEntity, MJActionCategoryEntity, MJActionExecutionLogEntity, ResourceData } from '@memberjunction/core-entities';
 import { GroupByUUID, IndexByUUID, RegisterClass } from '@memberjunction/global';
-import { BaseResourceComponent, NavigationService } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, FlushPendingUserJsonSetting, NavigationService, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { FilterFieldConfig } from '@memberjunction/ng-ui-components';
 import { Subject, BehaviorSubject, combineLatest } from 'rxjs';
 import { debounceTime, takeUntil, distinctUntilChanged } from 'rxjs/operators';
@@ -157,6 +157,9 @@ export class ActionsOverviewComponent extends BaseResourceComponent implements O
   /** Allowed sort directions. */
   private readonly sortDirectionValues = ['asc', 'desc'] as const;
 
+  private static readonly PREFS_KEY = 'mj.actions.overview.prefs.v1';
+  private _hydrated = false;
+
   protected override destroy$ = new Subject<void>();
 
   constructor(private cdr: ChangeDetectorRef ) {
@@ -165,15 +168,71 @@ export class ActionsOverviewComponent extends BaseResourceComponent implements O
 
   ngOnInit(): void {
     super.ngOnInit();
+    this.restorePreferences();
+    this.applyQueryParams(this.GetQueryParams());
+    this._hydrated = true;
     this.setupFilters();
     this.registerAgentTools();
     this.loadData();
   }
 
   ngOnDestroy(): void {
+    FlushPendingUserJsonSetting(ActionsOverviewComponent.PREFS_KEY);
     super.ngOnDestroy();
     this.destroy$.next();
     this.destroy$.complete();
+  }
+
+  protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+    this.applyQueryParams(params);
+  }
+
+  private restorePreferences(): void {
+    const prefs = ReadUserJsonSetting<{ Status?: string; Type?: string; Search?: string }>(
+      ActionsOverviewComponent.PREFS_KEY,
+      {}
+    );
+    if (prefs.Status && this.statusFilterValues.includes(prefs.Status as typeof this.statusFilterValues[number])) {
+      this.SelectedStatus$.next(prefs.Status);
+    }
+    if (prefs.Type && this.typeFilterValues.includes(prefs.Type as typeof this.typeFilterValues[number])) {
+      this.SelectedType$.next(prefs.Type);
+    }
+    if (typeof prefs.Search === 'string') {
+      this.SearchTerm$.next(prefs.Search);
+    }
+  }
+
+  private applyQueryParams(params: Record<string, string>): void {
+    const status = params['status'];
+    if (status && this.statusFilterValues.includes(status as typeof this.statusFilterValues[number])) {
+      this.SelectedStatus$.next(status);
+    } else if (!('status' in params)) {
+      // Keep preference value on initial empty load; reset only if explicitly cleared in popstate
+    }
+    const type = params['type'];
+    if (type && this.typeFilterValues.includes(type as typeof this.typeFilterValues[number])) {
+      this.SelectedType$.next(type);
+    }
+    if (typeof params['q'] === 'string') {
+      this.SearchTerm$.next(params['q']);
+    }
+  }
+
+  private persistPreferencesAndUrl(): void {
+    const status = this.SelectedStatus$.value;
+    const type = this.SelectedType$.value;
+    const search = this.SearchTerm$.value;
+    WriteUserJsonSettingDebounced(ActionsOverviewComponent.PREFS_KEY, {
+      Status: status,
+      Type: type,
+      Search: search
+    });
+    this.UpdateQueryParams({
+      status: status !== 'all' ? status : null,
+      type: type !== 'all' ? type : null,
+      q: search.trim() ? search : null
+    });
   }
 
   private setupFilters(): void {
@@ -184,6 +243,9 @@ export class ActionsOverviewComponent extends BaseResourceComponent implements O
     ]).pipe(
       takeUntil(this.destroy$)
     ).subscribe(() => {
+      if (this._hydrated) {
+        this.persistPreferencesAndUrl();
+      }
       this.loadFilteredData();
       this.publishAgentContext();
     });

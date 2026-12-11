@@ -1020,7 +1020,7 @@ export class ProfileDialogComponent extends BaseAngularComponent implements OnIn
             const ids = this.themeService.GetStarredThemeIds();
             if (ids.length) {
                 const idList = ids.map((id) => `'${id.replace(/'/g, "''")}'`).join(', ');
-                const rv = new RunView();
+                const rv = RunView.FromMetadataProvider(this.ProviderToUse);
                 const result = await rv.RunView<MJThemeEntity>({
                     EntityName: 'MJ: Themes',
                     ExtraFilter: `ID IN (${idList}) AND Status = 'Active'`,

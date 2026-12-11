@@ -255,15 +255,15 @@ async function checkDsl1MetadataAndAppWiring(ctx: IntegrationCheckContext): Prom
         libraryNav.some((item) => item.DriverClass === 'LibraryResource'),
         'Library DefaultNavItems must register LibraryResource',
     );
+    Assert(
+        libraryNav.some((item) => item.DriverClass === 'FileBrowserResource'),
+        'Library DefaultNavItems must include consolidated FileBrowserResource',
+    );
 
     const fileBrowserApp = appsRes.Results.find((a) => UUIDsEqual(a.ID, 'EB07016C-AE35-4EF9-804B-91563529A08A'));
     Assert(fileBrowserApp !== undefined, 'File Browser application (EB07016C-AE35-4EF9-804B-91563529A08A) must remain intact');
     AssertEqual(fileBrowserApp!.Name, 'File Browser', 'File Browser application Name preserved');
-    const fbNav = parseNavItems(fileBrowserApp!.DefaultNavItems);
-    Assert(
-        fbNav.some((item) => item.DriverClass === 'FileBrowserResource'),
-        'File Browser DefaultNavItems must retain FileBrowserResource for T118 compatibility',
-    );
+    AssertEqual(fileBrowserApp!.Status, 'Deprecated', 'File Browser application consolidated into Library (Status=Deprecated)');
 
     const chatApp = appsRes.Results.find((a) => UUIDsEqual(a.ID, '7A873E1A-692E-43FA-97F8-57D8161A985C'));
     Assert(chatApp !== undefined, 'Chat application (7A873E1A-692E-43FA-97F8-57D8161A985C) must exist');

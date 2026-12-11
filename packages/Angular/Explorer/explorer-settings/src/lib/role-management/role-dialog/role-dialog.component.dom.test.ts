@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { Component, Input } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule, ReactiveFormsModule } from '@angular/forms';
+import { MJButtonDirective } from '@memberjunction/ng-ui-components';
 import { renderComponentFixture, query, queryAll, text, capture } from '@memberjunction/ng-test-utils';
 import { RoleDialogComponent, RoleDialogData } from './role-dialog.component';
 
@@ -32,7 +33,7 @@ const CREATE: RoleDialogData = { mode: 'create' };
 
 const render = (data: RoleDialogData = CREATE, visible = true) =>
   renderComponentFixture(RoleDialogComponent, {
-    imports: [CommonModule, FormsModule, ReactiveFormsModule, StubAlert],
+    imports: [CommonModule, FormsModule, ReactiveFormsModule, MJButtonDirective, StubAlert],
     declarations: [RoleDialogComponent],
     inputs: { data, visible },
   });

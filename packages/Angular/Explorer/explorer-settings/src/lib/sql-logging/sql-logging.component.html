@@ -294,6 +294,9 @@
           </h3>
           <div class="modal-header-actions">
             <button
+              mjButton
+              variant="icon"
+              size="sm"
               class="modal-action-btn"
               (click)="toggleStartDialogFullscreen()"
               [attr.aria-label]="isStartDialogFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'"
@@ -301,7 +304,7 @@
             >
               <i class="fa-solid" [class.fa-compress]="isStartDialogFullscreen" [class.fa-expand]="!isStartDialogFullscreen" aria-hidden="true"></i>
             </button>
-            <button class="modal-close" (click)="showStartSessionDialog = false" aria-label="Close dialog">
+            <button type="button" mjButton variant="icon" size="sm" class="modal-close" (click)="showStartSessionDialog = false" aria-label="Close dialog">
               <i class="fa-solid fa-times" aria-hidden="true"></i>
             </button>
           </div>
