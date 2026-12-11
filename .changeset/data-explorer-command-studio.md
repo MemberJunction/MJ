@@ -3,6 +3,7 @@
 "@memberjunction/ng-dashboards": minor
 "@memberjunction/ng-explorer-core": minor
 "@memberjunction/ng-bootstrap": minor
+"@memberjunction/ui-primitives-core": minor
 ---
 
 Implement the Data Explorer Command Studio (Option A) top-level experience:

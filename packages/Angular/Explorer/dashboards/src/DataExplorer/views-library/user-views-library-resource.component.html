@@ -16,86 +16,91 @@
       </button>
     </div>
 
-    <div toolbar class="views-toolbar">
-      <mj-page-search
-        Placeholder="Search views by name, entity, category, or owner..."
-        [Value]="SearchText"
-        (ValueChange)="OnSearchChanged($event)">
-      </mj-page-search>
+    <div toolbar>
+      <div class="views-toolbar">
+        <div class="views-toolbar-left">
+          <mj-page-search
+            class="views-search-box"
+            Placeholder="Search views by name, entity, category, or owner..."
+            [Value]="SearchText"
+            (ValueChange)="OnSearchChanged($event)">
+          </mj-page-search>
 
-      <div class="views-scope-group" role="group" aria-label="Filter views by scope">
-        <button type="button" class="scope-pill" data-testid="scope-all" [class.active]="ActiveScope === 'all'" (click)="SetScope('all')">
-          All ({{ ScopeCounts.All }})
-        </button>
-        <button type="button" class="scope-pill" data-testid="scope-mine" [class.active]="ActiveScope === 'mine'" (click)="SetScope('mine')">
-          My Views ({{ ScopeCounts.Mine }})
-        </button>
-        <button type="button" class="scope-pill" data-testid="scope-shared" [class.active]="ActiveScope === 'shared'" (click)="SetScope('shared')">
-          Shared With Me ({{ ScopeCounts.Shared }})
-        </button>
-        <button type="button" class="scope-pill" data-testid="scope-favorites" [class.active]="ActiveScope === 'favorites'" (click)="SetScope('favorites')">
-          <i class="fa-solid fa-star" aria-hidden="true"></i> Favorites ({{ ScopeCounts.Favorites }})
-        </button>
-      </div>
+          <div class="views-scope-group" role="group" aria-label="Filter views by scope">
+            <button type="button" class="scope-pill" data-testid="scope-all" [class.active]="ActiveScope === 'all'" (click)="SetScope('all')">
+              All ({{ ScopeCounts.All }})
+            </button>
+            <button type="button" class="scope-pill" data-testid="scope-mine" [class.active]="ActiveScope === 'mine'" (click)="SetScope('mine')">
+              My Views ({{ ScopeCounts.Mine }})
+            </button>
+            <button type="button" class="scope-pill" data-testid="scope-shared" [class.active]="ActiveScope === 'shared'" (click)="SetScope('shared')">
+              Shared With Me ({{ ScopeCounts.Shared }})
+            </button>
+            <button type="button" class="scope-pill" data-testid="scope-favorites" [class.active]="ActiveScope === 'favorites'" (click)="SetScope('favorites')">
+              <i class="fa-solid fa-star" aria-hidden="true"></i> Favorites ({{ ScopeCounts.Favorites }})
+            </button>
+          </div>
+        </div>
 
-      <div class="views-filter-selects">
-        <mj-dropdown
-          class="views-filter-dropdown"
-          AriaLabel="Filter by entity"
-          [Data]="EntityFilterOptions"
-          TextField="Label"
-          ValueField="Value"
-          [ValuePrimitive]="true"
-          [Filterable]="true"
-          [ngModel]="SelectedEntityId"
-          (ValueChange)="OnEntityFilterChanged($event)">
-        </mj-dropdown>
+        <div class="views-filter-selects">
+          <mj-dropdown
+            class="views-filter-dropdown"
+            AriaLabel="Filter by entity"
+            [Data]="EntityFilterOptions"
+            TextField="Label"
+            ValueField="Value"
+            [ValuePrimitive]="true"
+            [Filterable]="true"
+            [ngModel]="SelectedEntityId"
+            (ValueChange)="OnEntityFilterChanged($event)">
+          </mj-dropdown>
 
-        <mj-dropdown
-          class="views-filter-dropdown"
-          AriaLabel="Filter by category"
-          [Data]="CategoryFilterOptions"
-          TextField="Label"
-          ValueField="Value"
-          [ValuePrimitive]="true"
-          [Filterable]="true"
-          [ngModel]="SelectedCategoryId"
-          (ValueChange)="OnCategoryFilterChanged($event)">
-        </mj-dropdown>
+          <mj-dropdown
+            class="views-filter-dropdown"
+            AriaLabel="Filter by category"
+            [Data]="CategoryFilterOptions"
+            TextField="Label"
+            ValueField="Value"
+            [ValuePrimitive]="true"
+            [Filterable]="true"
+            [ngModel]="SelectedCategoryId"
+            (ValueChange)="OnCategoryFilterChanged($event)">
+          </mj-dropdown>
 
-        <mj-dropdown
-          class="views-filter-dropdown views-filter-dropdown--compact"
-          AriaLabel="Filter by view type"
-          [Data]="ViewTypeOptions"
-          TextField="Label"
-          ValueField="Value"
-          [ValuePrimitive]="true"
-          [ngModel]="SelectedViewType"
-          (ValueChange)="OnViewTypeFilterChanged($event)">
-        </mj-dropdown>
+          <mj-dropdown
+            class="views-filter-dropdown views-filter-dropdown--compact"
+            AriaLabel="Filter by view type"
+            [Data]="ViewTypeOptions"
+            TextField="Label"
+            ValueField="Value"
+            [ValuePrimitive]="true"
+            [ngModel]="SelectedViewType"
+            (ValueChange)="OnViewTypeFilterChanged($event)">
+          </mj-dropdown>
 
-        <mj-dropdown
-          class="views-filter-dropdown views-filter-dropdown--compact"
-          AriaLabel="Sort views"
-          [Data]="SortOptions"
-          TextField="Label"
-          ValueField="Value"
-          [ValuePrimitive]="true"
-          [ngModel]="SortBy"
-          (ValueChange)="OnSortChanged($event)">
-        </mj-dropdown>
+          <mj-dropdown
+            class="views-filter-dropdown views-filter-dropdown--compact"
+            AriaLabel="Sort views"
+            [Data]="SortOptions"
+            TextField="Label"
+            ValueField="Value"
+            [ValuePrimitive]="true"
+            [ngModel]="SortBy"
+            (ValueChange)="OnSortChanged($event)">
+          </mj-dropdown>
 
-        @if (HasActiveFilters) {
-          <button mjButton type="button" variant="flat" size="sm" data-testid="views-reset-filters-btn" (click)="ResetFilters()">
-            Reset
-          </button>
-        }
+          @if (HasActiveFilters) {
+            <button mjButton type="button" variant="flat" size="sm" data-testid="views-reset-filters-btn" (click)="ResetFilters()">
+              Reset
+            </button>
+          }
 
-        <mj-view-toggle
-          [Options]="DisplayModeToggleOptions"
-          [ActiveKey]="DisplayMode"
-          (KeyChange)="OnDisplayModeChanged($event)">
-        </mj-view-toggle>
+          <mj-view-toggle
+            [Options]="DisplayModeToggleOptions"
+            [ActiveKey]="DisplayMode"
+            (KeyChange)="OnDisplayModeChanged($event)">
+          </mj-view-toggle>
+        </div>
       </div>
     </div>
   </mj-page-header>

@@ -56,6 +56,9 @@ describe('ComputeIconProps', () => {
 
   it('resolves SVG paths for built-in icon slugs and falls back cleanly for unknown slugs', () => {
     expect(ResolveIconSvgPaths('check')).toEqual(['M5 13l4 4L19 7']);
+    for (const slug of ['database', 'layers', 'users', 'star']) {
+      expect(ResolveIconSvgPaths(slug)).not.toEqual(ResolveIconSvgPaths('circle'));
+    }
     expect(ResolveIconSvgPaths('unknown-custom-icon')).toEqual(ResolveIconSvgPaths('circle'));
   });
 });

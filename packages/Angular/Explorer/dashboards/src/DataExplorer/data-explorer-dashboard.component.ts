@@ -1854,7 +1854,10 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
   /** Loads accessible saved views and optional categories to populate Command Studio Home & Left Rail. */
   private async loadAccessibleSavedViews(forceRefresh = false): Promise<void> {
     try {
-      await UserViewEngine.Instance.Config(forceRefresh, this.metadata.CurrentUser, this.ProviderToUse);
+      await Promise.all([
+        UserViewEngine.Instance.Config(forceRefresh, this.metadata.CurrentUser, this.ProviderToUse),
+        this.configureViewTypeEngineSafely(forceRefresh),
+      ]);
       if (this.viewCategories.length === 0 || forceRefresh) {
         const rv = RunView.FromMetadataProvider(this.ProviderToUse);
         const catResult = await rv.RunView<MJUserViewCategoryEntity>({
@@ -1869,6 +1872,14 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
       this.rebuildAccessibleSavedViewModels();
     } catch {
       // Offline or constrained permissions — keep Home usable with empty saved views list
+    }
+  }
+
+  private async configureViewTypeEngineSafely(forceRefresh: boolean): Promise<void> {
+    try {
+      await ViewTypeEngine.Instance.Config(forceRefresh, this.metadata.CurrentUser, this.ProviderToUse);
+    } catch {
+      // Optional when ViewTypeEngine metadata is unavailable (e.g., offline unit tests)
     }
   }
 

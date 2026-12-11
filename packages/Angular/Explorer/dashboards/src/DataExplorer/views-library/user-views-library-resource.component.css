@@ -8,9 +8,24 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 10px 14px;
   flex-wrap: wrap;
   width: 100%;
+  padding-top: 12px;
+}
+
+.views-toolbar-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.views-search-box {
+  width: 260px;
+  flex: 0 1 260px;
+  min-width: 200px;
 }
 
 .views-scope-group {
@@ -54,11 +69,14 @@
 }
 
 .views-filter-dropdown {
-  min-width: 170px;
+  display: block;
+  width: 164px;
+  flex: 0 0 164px;
 }
 
 .views-filter-dropdown--compact {
-  min-width: 138px;
+  width: 142px;
+  flex: 0 0 142px;
 }
 
 /* Split Canvas + Preview Drawer */
@@ -330,7 +348,7 @@
 .vpd-body {
   flex: 1;
   overflow-y: auto;
-  padding: 14px 16px 20px;
+  padding: 14px 16px 64px;
   display: flex;
   flex-direction: column;
   gap: 16px;
