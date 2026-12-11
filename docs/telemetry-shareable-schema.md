@@ -19,7 +19,7 @@ In MemberJunction, **privacy is guaranteed by architecture, not by policy**. The
 2. **Zero Personal Identifiers:** User IDs, full names, email addresses, IP addresses, and user session tokens are strictly absent.
 3. **Zero Record Primary Keys:** Business record primary keys (`RecordID`), customer transaction IDs, and entity row identifiers cannot be represented in shareable payloads.
 4. **Coarse Temporal Granularity:** High-resolution timestamps are forbidden; temporal observations are grouped into minimum one-minute intervals (`date_bucket`).
-5. **Radical Transparency:** The complete payload for any outbound transmission can be previewed locally using `PreviewNextPackage()` before transmission, and all outbound dispatches are logged to an append-only local table (`__mj.TelemetryAuditLog`).
+5. **Radical Transparency:** An administrator can see the complete package that the next send would send before consent is given (§6.2). The preview sends nothing. Each delivery attempt writes one row to the local table `__mj.TelemetryAuditLog`, which no user can change or delete (§6.3).
 
 ---
 
@@ -502,16 +502,17 @@ The provider is `ConnectorRunsTelemetryProvider`. The tables are `CONNECTOR_RUN_
 | `HealthAndMetadataEvents` | Also sends `ConnectorRuns`. |
 
 - `Off` is the default. An install starts at `Off`.
-- An administrator selects the tier on the "Telemetry sharing" page in Admin > Monitoring. A tier other than `Off` sets the `Telemetry Share` job to `Active`. `Off` sets it to `Disabled`.
-- When the environment variable `MJ_TELEMETRY_SHARE_TIER` is set, it gives the tier and the tier cannot be changed on the install. `MJ_TELEMETRY_INSTALL_ID` and `MJ_TELEMETRY_SIGNING_KEY` must then also be set.
+- An administrator selects the tier on the "Telemetry sharing" page in Admin > Monitoring. A tier other than `Off` sets the `Telemetry Share` job to `Active`. `Off` sets it to `Disabled`. The tier and the job status are saved in one transaction. `ConsentChangedByUserID` holds the user who chose the tier.
+- When the environment variable `MJ_TELEMETRY_SHARE_TIER` is set, it gives the tier, and the tier cannot be set on the install. `MJ_TELEMETRY_INSTALL_ID` and `MJ_TELEMETRY_SIGNING_KEY` must then also be set. At server start, the server saves that tier on the config row and sets the `Telemetry Share` job to match it, as the system user.
+- Sending starts at consent time. When the tier rises (also from `Off`), each section that the new tier includes and the old tier did not starts at the time of the change. The core health and usage data is sent as whole UTC days, so it starts at the next UTC day. Runs recorded before the change are not sent.
 
 #### Which runs are included
 
-- The send job runs each hour. Each package covers one window. The window ends at the start of the current UTC hour. It starts after the end of the last window that was sent for the section.
+- The send job runs each hour. Each package covers one window. The window ends at the start of the current UTC hour. It starts at the watermark of the section: the end of the last window that was queued, or the consent time (see "Consent"). A watermark never moves backward.
 - A run is included when all of these are true:
   - It has a summary (`AnalyticsJSON` is not null).
   - Its status is `Success`, `Failed` or `Cancelled`.
-  - Its end time is in the window.
+  - Its end time is in the window: at or after the window start, and before the window end.
 - The runs are taken oldest first. One window holds a maximum of 5,000 runs. The other runs of that window are not sent.
 - A run is left out when:
   - its connector version is not known,
@@ -531,6 +532,7 @@ The provider is `ConnectorRunsTelemetryProvider`. The tables are `CONNECTOR_RUN_
 - `ResponseTimeP50Ms` and `ResponseTimeP95Ms` are 0 when the run made no HTTP calls.
 - `FailureCause` is `none` when the run or object had no failure. `Trigger` is `Unknown` when the run did not record a trigger. `PagingType` is `Unknown` when the object does not declare one of the other values.
 - `DurationMs` of a run is its end time minus its start time.
+- `ConnectorVersion` holds only the major.minor.patch part of the version. A prerelease or build part (for example `-acme.1` or `+build.5`) is not sent, because it can carry a name. A run whose version has no major.minor.patch part is left out.
 
 #### `Runs` table
 
@@ -597,42 +599,56 @@ One row for each declared field that a run did not see on an object it pulled. A
 
 Security auditors and deployment engineers have multiple deterministic mechanisms to verify compliance before and during operation.
 
-### 6.1 The CI Static Allowlist Gate Test
+### 6.1 Schema Allowlist Checks
 
-The test suite in `packages/Telemetry/src/__tests__/schema-ci-gate.test.ts` executes on every pull request and build:
-1. **AST Scan:** Discovers all classes decorated with `@RegisterClass(BaseTelemetryProvider, ...)`.
-2. **Type Allowlist Check:** Verifies that every field type maps strictly to the `TelemetryFieldType` union.
-3. **Entity Allowlist Check:** Verifies that every `{ kind: 'metadata_uuid' }` references an entity present in `SafeEntityType`.
-4. **Pattern Deny-List Check:** Rejects any provider declaring field names containing forbidden substrings (regardless of casing):
-   `Content`, `PromptText`, `CompletionText`, `Message`, `User`, `Email`, `Secret`, `Token`, `Password`, `RecordID`, `PrimaryValue`.
+Three checks keep each shared value inside its declared schema:
 
-If any provider violates these constraints, **the build fails immediately**, preventing publication to npm.
+1. **Unit tests.** `packages/Health/src/__tests__/telemetry/TelemetrySchemaDsl.test.ts` and `packages/Integration/engine/src/__tests__/ConnectorRunShareRows.test.ts` run `CheckTelemetrySchemaAllowlist` (from `@memberjunction/health`) on the shared schemas. A violation fails the test run.
+2. **Package build.** Before a payload provider (a subclass of `BaseTelemetryPayloadProvider`) collects rows, `ShareLayerPackager` runs `AssertTelemetrySchemaAllowlist` on each of its tables. A table that fails stops the build, so no package is queued. Each row is then checked with `ValidateTelemetryRecord`. A row that fails is not sent and is counted in `DroppedRowCount`.
+3. **Send time.** Before the send job signs a queued package, it checks the package again (`CheckStoredPackage`). The JSON must match the SHA-256 stored on the queue row, the package tier must be the tier of the queue row, and each part must pass the schema it was built with. A package that fails gets the status `DeadLetter` and is not sent.
 
-### 6.2 Administrator Local Preview (`PreviewNextPackage()`)
+`CheckTelemetrySchemaAllowlist` refuses:
 
-Administrators can inspect telemetry payloads locally via the MJ Explorer administrative console or the CLI:
+- a field name that contains, in any casing, one of the `FORBIDDEN_FIELD_NAME_SUBSTRINGS`: `content`, `prompttext`, `completiontext`, `text`, `message`, `body`, `user`, `conversation`, `email`, `secret`, `token`, `password`, `recordid`, `primaryvalue`, `ipaddress`, `clientip`, or a standalone `ip`. A `tokens` field whose name ends in `Tokens` or `TokenCount` may contain `token`.
+- a field name longer than 256 characters.
+- a `metadata_uuid` field whose entity is not in `SafeEntityType`.
+- a `histogram` field whose bucket key is not in `SafeBucketKey`.
 
-```bash
-# Execute local preview via MJ CLI
-mj telemetry preview --tier HealthAndAggregatedUsage
-```
+### 6.2 Preview Before Consent
 
-This invokes `ShareLayerPackager.Instance.PreviewNextPackage()`, executing the extraction queries, applying Zod schema validation, and rendering the exact JSON output in the console without establishing network connections or writing to outbound queues.
+An administrator can see the package that the next send would send, before a tier is saved:
+
+- In MJ Explorer, open the "Telemetry sharing" page in Admin > Monitoring, select a tier and click **Preview**. The page shows the row count of each section and the package JSON. The Health Observatory and the Connector analytics page show the same preview.
+- These pages call the `Health.PreviewSharePackage` remote operation (`HealthPreviewSharePackageOperation` in `@memberjunction/health`). It builds the package with `ShareLayerPackager.Instance.BuildPackageWithSectionsAsync`, with the same window end (the start of the current UTC hour), the same stored watermarks and the same user (the system user) as the send job. It does not sign the package, does not queue it and makes no network call.
+- The operation is allowed for an Owner user and for a user who has the `Diagnostics: Run Sessions`, `System Administrator` or `Telemetry: Manage Consent` authorization.
 
 ### 6.3 Local Audit Log (`__mj.TelemetryAuditLog`)
 
-Every payload dispatched to an external sink writes an immutable record to the local database:
+Each delivery attempt writes one row to `__mj.TelemetryAuditLog` (entity `MJ: Telemetry Audit Logs`):
 
 ```sql
-SELECT 
-    AuditID,
+SELECT
+    ID,
+    OutboundQueueID,
     SinkKey,
     ConsentTier,
+    PayloadHash,
+    ManifestJSON,
     DispatchedAt,
     StatusCode,
-    PackageManifestJson
+    Success
 FROM __mj.TelemetryAuditLog
 ORDER BY DispatchedAt DESC;
 ```
 
-The manifest includes payload byte lengths, provider row counts, schema versions, and cryptographic hashes (SHA-256), providing a full verifiable audit trail of all outbound activity.
+- `PayloadHash` is the SHA-256 of the package JSON. The package is in `__mj.TelemetryOutboundQueue.PayloadJSON`, on the queue row that `OutboundQueueID` names.
+- `ManifestJSON` holds the consent tier and the row counts of the package: `HealthSignals`, `AggregatedUsage`, `FeatureUsage`, and one count for each provider section in `Sections`. It holds no row values.
+- `StatusCode` is the HTTP status that the receiver gave. `Success` tells whether the receiver accepted the package.
+
+### 6.4 Telemetry Tables and Receiver Address
+
+- Only the server's own telemetry code writes the four telemetry tables (`TelemetryConfig`, `TelemetryWatermark`, `TelemetryOutboundQueue` and `TelemetryAuditLog`), as the system user. The server entity classes in `@memberjunction/core-entities-server` refuse a create, update or delete by any other user.
+- No user can update or delete an audit row. This includes the system user.
+- Only one `TelemetryConfig` row can exist.
+- The `UI` role cannot read the config, queue or audit log rows. The consent page gets the consent state and the queue counts through the `Telemetry.GetConsent` remote operation, which reads as the system user after it checks the caller.
+- The receiver address is `TelemetryConfig.EndpointURL`, or the environment variable `MJ_TELEMETRY_ENDPOINT_URL` when it is set. The address must be `https`. `http` is allowed only for `localhost`, `127.0.0.1` and `::1`. With any other address, the send job sends nothing.
