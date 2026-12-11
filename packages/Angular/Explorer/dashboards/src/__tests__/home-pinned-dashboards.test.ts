@@ -99,32 +99,40 @@ describe('DashboardIdOfPin', () => {
 });
 
 describe('BuildPinnedDashboards', () => {
+  const expectedItem = (ID: string, Name: string): HomeSwitcherDashboard => ({
+    ID,
+    Name,
+    Description: undefined,
+    Icon: 'fa-solid fa-table-columns',
+    LayoutMode: 'golden-layout',
+  });
+
   it('lists the pinned dashboards in pin order', () => {
     const pins = [dashboardPin('P-1', QUOTA_ID), dashboardPin('P-2', REVENUE_ID)];
     expect(BuildPinnedDashboards(pins, CACHE)).toEqual([
-      { ID: QUOTA_ID, Name: 'Quota' },
-      { ID: REVENUE_ID, Name: 'Revenue' },
+      expectedItem(QUOTA_ID, 'Quota'),
+      expectedItem(REVENUE_ID, 'Revenue'),
     ]);
   });
 
   it('lists only Config dashboards', () => {
     const pins = [dashboardPin('P-1', CODE_ID), dashboardPin('P-2', REVENUE_ID), dashboardPin('P-3', DYNAMIC_ID)];
-    expect(BuildPinnedDashboards(pins, CACHE)).toEqual([{ ID: REVENUE_ID, Name: 'Revenue' }]);
+    expect(BuildPinnedDashboards(pins, CACHE)).toEqual([expectedItem(REVENUE_ID, 'Revenue')]);
   });
 
   it('lists a dashboard pinned twice once', () => {
     const pins = [dashboardPin('P-1', REVENUE_ID), appDefaultPin('P-2', REVENUE_ID.toLowerCase())];
-    expect(BuildPinnedDashboards(pins, CACHE)).toEqual([{ ID: REVENUE_ID, Name: 'Revenue' }]);
+    expect(BuildPinnedDashboards(pins, CACHE)).toEqual([expectedItem(REVENUE_ID, 'Revenue')]);
   });
 
   it('leaves out pins whose dashboard is not in the cache', () => {
     const pins = [dashboardPin('P-1', DELETED_ID), QUERY_PIN, dashboardPin('P-2', REVENUE_ID)];
-    expect(BuildPinnedDashboards(pins, CACHE)).toEqual([{ ID: REVENUE_ID, Name: 'Revenue' }]);
+    expect(BuildPinnedDashboards(pins, CACHE)).toEqual([expectedItem(REVENUE_ID, 'Revenue')]);
   });
 
   it('names each dashboard as the cache names it now, not as its pin stored it', () => {
     const renamed = dashboard(REVENUE_ID, 'Revenue FY27');
-    expect(BuildPinnedDashboards([dashboardPin('P-1', REVENUE_ID, 'Revenue')], [renamed])).toEqual([{ ID: REVENUE_ID, Name: 'Revenue FY27' }]);
+    expect(BuildPinnedDashboards([dashboardPin('P-1', REVENUE_ID, 'Revenue')], [renamed])).toEqual([expectedItem(REVENUE_ID, 'Revenue FY27')]);
   });
 });
 
