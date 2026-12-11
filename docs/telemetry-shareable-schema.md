@@ -504,11 +504,12 @@ The provider is `ConnectorRunsTelemetryProvider`. The tables are `CONNECTOR_RUN_
 - `Off` is the default. An install starts at `Off`.
 - An administrator selects the tier on the "Telemetry sharing" page in Admin > Monitoring. A tier other than `Off` sets the `Telemetry Share` job to `Active`. `Off` sets it to `Disabled`. The tier and the job status are saved in one transaction. `ConsentChangedByUserID` holds the user who chose the tier.
 - When the environment variable `MJ_TELEMETRY_SHARE_TIER` is set, it gives the tier, and the tier cannot be set on the install. `MJ_TELEMETRY_INSTALL_ID` and `MJ_TELEMETRY_SIGNING_KEY` must then also be set. At server start, the server saves that tier on the config row and sets the `Telemetry Share` job to match it, as the system user.
+- When the `MJ_TELEMETRY_*` environment variables are removed, the config row keeps the last tier they gave and the job status. The install is then managed on the install, from that tier. To withdraw consent, set `MJ_TELEMETRY_SHARE_TIER=Off`.
 - Sending starts at consent time. When the tier rises (also from `Off`), each section that the new tier includes and the old tier did not starts at the time of the change. The core health and usage data is sent as whole UTC days, so it starts at the next UTC day. Runs recorded before the change are not sent.
 
 #### Which runs are included
 
-- The send job runs each hour. Each package covers one window. The window ends at the start of the current UTC hour. It starts at the watermark of the section: the end of the last window that was queued, or the consent time (see "Consent"). A watermark never moves backward.
+- The send job runs each hour. Each package covers one window. The window ends at the start of the current UTC hour. It starts at the watermark of the section: the end of the last window that was queued, or the consent time (see "Consent"). A section that the tier includes but that has no watermark (for example, a provider that an upgrade adds) starts when the send job first builds it. The send job saves that watermark before it builds the window. A watermark never moves backward.
 - A run is included when all of these are true:
   - It has a summary (`AnalyticsJSON` is not null).
   - Its status is `Success`, `Failed` or `Cancelled`.
@@ -619,7 +620,7 @@ Three checks keep each shared value inside its declared schema:
 An administrator can see the package that the next send would send, before a tier is saved:
 
 - In MJ Explorer, open the "Telemetry sharing" page in Admin > Monitoring, select a tier and click **Preview**. The page shows the row count of each section and the package JSON. The Health Observatory and the Connector analytics page show the same preview.
-- These pages call the `Health.PreviewSharePackage` remote operation (`HealthPreviewSharePackageOperation` in `@memberjunction/health`). It builds the package with `ShareLayerPackager.Instance.BuildPackageWithSectionsAsync`, with the same window end (the start of the current UTC hour), the same stored watermarks and the same user (the system user) as the send job. It does not sign the package, does not queue it and makes no network call.
+- These pages call the `Health.PreviewSharePackage` remote operation (`HealthPreviewSharePackageOperation` in `@memberjunction/health`). It builds the package with `ShareLayerPackager.Instance.BuildPackageWithSectionsAsync`, with the same window end (the start of the current UTC hour) and the same user (the system user) as the send job. It starts from the stored watermarks. Each section that the selected tier includes and the saved tier does not starts at the preview time (the core data at the next UTC day), as it will after consent. A section with no watermark starts at the preview time. A stored watermark never moves backward, and the preview saves no watermark. It does not sign the package, does not queue it and makes no network call.
 - The operation is allowed for an Owner user and for a user who has the `Diagnostics: Run Sessions`, `System Administrator` or `Telemetry: Manage Consent` authorization.
 
 ### 6.3 Local Audit Log (`__mj.TelemetryAuditLog`)
