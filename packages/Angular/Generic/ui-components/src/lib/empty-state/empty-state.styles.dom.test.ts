@@ -61,10 +61,8 @@ const EXPECTED_EMPTY_STATE_TOKENS = [
   '--mj-empty-state-bg',
   '--mj-empty-state-border',
   '--mj-empty-state-border-width',
-  '--mj-empty-state-gap',
   '--mj-empty-state-icon-size',
   '--mj-empty-state-icon-text',
-  '--mj-empty-state-max-width',
   '--mj-empty-state-message-font-size',
   '--mj-empty-state-message-max-width',
   '--mj-empty-state-message-text',
@@ -119,9 +117,9 @@ describe('ui-components stylesheets: empty-state.component.ts contract', () => {
     expect(uncommented).toContain('padding: var(--mj-empty-state-padding, var(--_mj-empty-state-padding));');
     expect(uncommented).toContain('--_mj-empty-state-icon-size: 3rem;');
     expect(uncommented).toContain('font-size: var(--mj-empty-state-icon-size, var(--_mj-empty-state-icon-size));');
-    expect(uncommented).toContain('margin-bottom: var(--mj-empty-state-gap, var(--_mj-empty-state-icon-gap));');
-    expect(uncommented).toContain('margin: var(--mj-empty-state-gap, var(--mj-space-2)) 0 0;');
-    expect(uncommented).toContain('margin-top: var(--mj-empty-state-gap, var(--mj-space-6));');
+    expect(uncommented).toContain('margin-bottom: var(--_mj-empty-state-icon-gap);');
+    expect(uncommented).toContain('margin: var(--mj-space-2) 0 0;');
+    expect(uncommented).toContain('margin-top: var(--mj-space-6);');
     expect(uncommented).toContain('max-width: var(--mj-empty-state-message-max-width, 420px);');
     // The title is an <h3>: its fallback must keep the theme's display heading font.
     expect(uncommented).toContain(

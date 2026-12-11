@@ -108,7 +108,6 @@ export type MJEmptyStateAlign = 'center' | 'start';
       justify-content: center;
       text-align: center;
       box-sizing: border-box;
-      max-width: var(--mj-empty-state-max-width, none);
       padding: var(--mj-empty-state-padding, var(--_mj-empty-state-padding));
       background: var(--mj-empty-state-bg, transparent);
       border: var(--mj-empty-state-border-width, 0) solid var(--mj-empty-state-border, transparent);
@@ -120,7 +119,7 @@ export type MJEmptyStateAlign = 'center' | 'start';
     .mj-empty-state__icon {
       font-size: var(--mj-empty-state-icon-size, var(--_mj-empty-state-icon-size));
       line-height: 1;
-      margin-bottom: var(--mj-empty-state-gap, var(--_mj-empty-state-icon-gap));
+      margin-bottom: var(--_mj-empty-state-icon-gap);
       color: var(--mj-empty-state-icon-text, var(--mj-text-disabled));
     }
 
@@ -133,7 +132,7 @@ export type MJEmptyStateAlign = 'center' | 'start';
     }
 
     .mj-empty-state__message {
-      margin: var(--mj-empty-state-gap, var(--mj-space-2)) 0 0;
+      margin: var(--mj-space-2) 0 0;
       font-size: var(--mj-empty-state-message-font-size, var(--mj-text-sm));
       color: var(--mj-empty-state-message-text, var(--mj-text-muted));
       max-width: var(--mj-empty-state-message-max-width, 420px);
@@ -145,7 +144,7 @@ export type MJEmptyStateAlign = 'center' | 'start';
       align-items: center;
       justify-content: center;
       gap: var(--mj-empty-state-actions-gap, var(--mj-space-2));
-      margin-top: var(--mj-empty-state-gap, var(--mj-space-6));
+      margin-top: var(--mj-space-6);
     }
     /* Collapse the actions row entirely when no CTA is rendered (modern browsers
        treat an element containing only Angular's @if comment-anchors as :empty). */

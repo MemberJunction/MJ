@@ -397,8 +397,8 @@ Placeholder for empty, error, and no-results states. Inputs: `Variant: 'empty'|'
 
 Themeable via unset Tier 3 CSS custom properties (a set token wins at every `Size`):
 
-- **Host**: `--mj-empty-state-padding`, `--mj-empty-state-gap`, `--mj-empty-state-max-width`, `--mj-empty-state-bg`, `--mj-empty-state-border`, `--mj-empty-state-border-width`, `--mj-empty-state-radius`, `--mj-empty-state-shadow`, `--mj-empty-state-text`, `--mj-empty-state-icon-size`
-- **Icon**: `--mj-empty-state-icon-text` (ignored on `success`, `warning`, and `error` variants so status color stays intact)
+- **Host**: `--mj-empty-state-padding`, `--mj-empty-state-bg`, `--mj-empty-state-border`, `--mj-empty-state-border-width`, `--mj-empty-state-radius`, `--mj-empty-state-shadow`, `--mj-empty-state-text`
+- **Icon**: `--mj-empty-state-icon-size`, `--mj-empty-state-icon-text` (ignored on `success`, `warning`, and `error` variants so status color stays intact)
 - **Title**: `--mj-empty-state-title-font-family`, `--mj-empty-state-title-font-size`, `--mj-empty-state-title-font-weight`, `--mj-empty-state-title-text`
 - **Message**: `--mj-empty-state-message-font-size`, `--mj-empty-state-message-text`, `--mj-empty-state-message-max-width`
 - **Actions**: `--mj-empty-state-actions-gap`
