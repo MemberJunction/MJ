@@ -1922,10 +1922,8 @@ export interface TaskGraphSubmitOutput {
 
 export type TelemetryConsentTier = 'Off' | 'HealthOnly' | 'HealthAndAggregatedUsage' | 'HealthAndMetadataEvents';
 
-export interface TelemetryGetConsentInput {
-    /** Unused. The operation reads the consent of this install. */
-    IncludeQueue?: boolean;
-}
+/** The operation takes no input: it reads the consent of this install. */
+export interface TelemetryGetConsentInput {}
 
 export interface TelemetrySetConsentInput {
     ConsentTier: TelemetryConsentTier;
@@ -3472,7 +3470,7 @@ export class TelemetryGetConsentOperation extends BaseRemotableOperation<Telemet
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiredScope = "telemetry:manage";
     public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_9f504938f6b4bbfd";
+    public readonly ContractFingerprint = "ro_fp_4ebbb644b120e769";
 }
 
 // ============================================================
@@ -3489,7 +3487,7 @@ export class TelemetrySetConsentOperation extends BaseRemotableOperation<Telemet
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiredScope = "telemetry:manage";
     public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_1335f668dcf70f0d";
+    public readonly ContractFingerprint = "ro_fp_2089ec34e4eaf5f9";
 }
 
 // ============================================================

@@ -432,7 +432,7 @@ describe('Health Remotable Operations & Agent Tool Discovery (@memberjunction/he
             expect(res.Success).toBe(true);
             expect(buildSpy).toHaveBeenCalledWith(
                 'HealthAndAggregatedUsage',
-                expect.objectContaining({ FromExclusiveBySection: { ConnectorRuns: connectorWatermark } }),
+                expect.objectContaining({ FromBySection: { ConnectorRuns: connectorWatermark } }),
                 expect.anything(),
                 expect.anything(),
             );

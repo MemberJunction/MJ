@@ -63,12 +63,12 @@ export class DatabaseTelemetrySendPorts implements TelemetrySendPorts {
         return watermarks;
     }
 
-    public async BuildPackage(tier: ConsentTier, request: { ToExclusive: Date; FromExclusiveBySection: Record<string, Date | null> }): Promise<TelemetryPackage> {
+    public async BuildPackage(tier: ConsentTier, request: { ToExclusive: Date; FromBySection: Record<string, Date | null> }): Promise<TelemetryPackage> {
         return ShareLayerPackager.Instance.BuildPackageWithSectionsAsync(
             tier,
             { ...request, ContextUser: this.user, Provider: this.provider },
             LocalTelemetrySignalBridge.Instance,
-            { CompletedDaysOnly: true, WatermarkDate: CoreWatermarkDate(request.FromExclusiveBySection[CORE_SECTION_KEY] ?? null), Now: request.ToExclusive },
+            { CompletedDaysOnly: true, WatermarkDate: CoreWatermarkDate(request.FromBySection[CORE_SECTION_KEY] ?? null), Now: request.ToExclusive },
         );
     }
 

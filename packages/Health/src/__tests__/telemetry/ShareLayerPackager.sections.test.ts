@@ -25,7 +25,7 @@ describe('ShareLayerPackager sections', () => {
     it('adds a provider section at a tier that allows it and drops invalid rows', async () => {
         const pkg = await ShareLayerPackager.Instance.BuildPackageWithSectionsAsync(
             'HealthAndAggregatedUsage',
-            { ToExclusive: HOUR, FromExclusiveBySection: { TestSection: new Date('2026-12-11T09:00:00.000Z') }, ContextUser: USER },
+            { ToExclusive: HOUR, FromBySection: { TestSection: new Date('2026-12-11T09:00:00.000Z') }, ContextUser: USER },
             EMPTY_SOURCE,
         );
         expect(pkg.Payload.Sections?.TestSection).toEqual({
@@ -34,20 +34,20 @@ describe('ShareLayerPackager sections', () => {
             Tables: { Runs: [{ Count: 3 }] },
             DroppedRowCount: 1,
         });
-        expect(TestProvider.LastRequest?.FromExclusive?.toISOString()).toBe('2026-12-11T09:00:00.000Z');
+        expect(TestProvider.LastRequest?.From?.toISOString()).toBe('2026-12-11T09:00:00.000Z');
         expect(JSON.parse(pkg.PayloadJson).Sections.TestSection.Tables.Runs).toEqual([{ Count: 3 }]);
     });
 
     it('leaves the section out at a lower tier', async () => {
         const pkg = await ShareLayerPackager.Instance.BuildPackageWithSectionsAsync(
-            'HealthOnly', { ToExclusive: HOUR, FromExclusiveBySection: {}, ContextUser: USER }, EMPTY_SOURCE,
+            'HealthOnly', { ToExclusive: HOUR, FromBySection: {}, ContextUser: USER }, EMPTY_SOURCE,
         );
         expect(pkg.Payload.Sections?.TestSection).toBeUndefined();
     });
 
     it('refuses tier Off', async () => {
         await expect(ShareLayerPackager.Instance.BuildPackageWithSectionsAsync(
-            'Off', { ToExclusive: HOUR, FromExclusiveBySection: {}, ContextUser: USER }, EMPTY_SOURCE,
+            'Off', { ToExclusive: HOUR, FromBySection: {}, ContextUser: USER }, EMPTY_SOURCE,
         )).rejects.toThrow(/Off/);
     });
 

@@ -41,12 +41,15 @@ const PREVIEW: ShareLayerPreviewModel = {
 
 let consent: TelemetryConsentOutput = CONSENT;
 let preview: ShareLayerPreviewModel = PREVIEW;
+let previewCall: () => Promise<ShareLayerPreviewModel> = async () => preview;
+let getConsentError: Error | null = null;
 let setConsentCalls: TelemetrySetConsentInput[] = [];
 
 vi.mock('@memberjunction/core-entities', async importOriginal => {
   const original = await importOriginal<typeof import('@memberjunction/core-entities')>();
   class TelemetryGetConsentOperation {
     async Execute() {
+      if (getConsentError) throw getConsentError;
       return { Success: true, Output: consent };
     }
   }
@@ -84,7 +87,7 @@ async function render() {
     declarations: [TelemetrySharingComponent],
     providers: [
       { provide: NavigationService, useValue: fakeNavigation() },
-      { provide: HealthObservatoryService, useValue: { PreviewSharePackage: vi.fn(async () => preview) } },
+      { provide: HealthObservatoryService, useValue: { PreviewSharePackage: vi.fn(() => previewCall()) } },
     ],
     setup: instance => {
       instance.Provider = provider;
@@ -103,6 +106,8 @@ describe('TelemetrySharingComponent', () => {
   beforeEach(() => {
     consent = CONSENT;
     preview = PREVIEW;
+    previewCall = async () => preview;
+    getConsentError = null;
     setConsentCalls = [];
   });
 
@@ -136,5 +141,28 @@ describe('TelemetrySharingComponent', () => {
     (Query(fixture, '[data-action="preview"]') as HTMLButtonElement).click();
     await fixture.whenStable(); await settle(); fixture.detectChanges();
     expect(Query(fixture, '[data-section="ConnectorRuns"]')?.textContent).toContain('7');
+  });
+
+  it('does not show a preview that finishes after another tier is selected', async () => {
+    let finish: (value: ShareLayerPreviewModel) => void = () => undefined;
+    previewCall = () => new Promise(resolve => { finish = resolve; });
+    const fixture = await render();
+    (Query(fixture, 'input[value="HealthOnly"]') as HTMLInputElement).click();
+    fixture.detectChanges();
+    (Query(fixture, '[data-action="preview"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    (Query(fixture, 'input[value="HealthAndAggregatedUsage"]') as HTMLInputElement).click();
+    fixture.detectChanges();
+    finish({ ...PREVIEW, consentTier: 'HealthOnly', sectionRowCounts: { ConnectorRuns: 7 } });
+    await settle(); fixture.detectChanges();
+    expect(Query(fixture, '[data-section="ConnectorRuns"]')).toBeNull();
+  });
+
+  it('shows the error and ends loading when the consent cannot be read', async () => {
+    getConsentError = new Error('The server is not reachable.');
+    const fixture = await render();
+    expect(Query(fixture, '[data-notice="error"]')?.textContent).toContain('The server is not reachable.');
+    expect(Query(fixture, 'mj-loading')).toBeNull();
+    expect(fixture.componentInstance.LoadCompleteEvent).toHaveBeenCalled();
   });
 });

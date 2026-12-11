@@ -200,14 +200,7 @@ export class TelemetryConsentStore extends BaseSingleton<TelemetryConsentStore> 
     private async readOrCreateKey(row: MJTelemetryConfigEntity, user: UserInfo, provider?: IMetadataProvider): Promise<string> {
         const engine = CredentialEngine.Instance;
         await engine.Config(false, user, provider);
-        if (row.SigningKeyCredentialID) {
-            const resolved = await engine.GetCredential<{ keyHex: string }>(TELEMETRY_SIGNING_KEY_CREDENTIAL_TYPE, {
-                credentialId: row.SigningKeyCredentialID,
-                contextUser: user,
-                subsystem: CREDENTIAL_SUBSYSTEM
-            });
-            return resolved.values.keyHex;
-        }
+        if (row.SigningKeyCredentialID) return this.readKey(row.SigningKeyCredentialID, user, provider);
         const keyHex = GenerateSigningKeyHex();
         const credential = await engine.StoreCredential(
             TELEMETRY_SIGNING_KEY_CREDENTIAL_TYPE,
@@ -219,5 +212,20 @@ export class TelemetryConsentStore extends BaseSingleton<TelemetryConsentStore> 
         row.SigningKeyCredentialID = credential.ID;
         await SaveOrThrow(row, 'telemetry signing key reference');
         return keyHex;
+    }
+
+    /**
+     * Reads the signing key from its credential. When the credential cache of this server does not
+     * hold it (another server instance stored it), reloads the cache once first.
+     */
+    private async readKey(credentialID: string, user: UserInfo, provider?: IMetadataProvider): Promise<string> {
+        const engine = CredentialEngine.Instance;
+        if (!engine.GetCredentialById(credentialID)) await engine.Config(true, user, provider);
+        const resolved = await engine.GetCredential<{ keyHex: string }>(TELEMETRY_SIGNING_KEY_CREDENTIAL_TYPE, {
+            credentialId: credentialID,
+            contextUser: user,
+            subsystem: CREDENTIAL_SUBSYSTEM
+        });
+        return resolved.values.keyHex;
     }
 }

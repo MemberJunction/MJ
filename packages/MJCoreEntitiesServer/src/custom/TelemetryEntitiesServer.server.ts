@@ -8,7 +8,7 @@ import {
 } from '@memberjunction/core-entities';
 
 const SYSTEM_WRITE_MESSAGE = "Only the server's own telemetry code writes these rows.";
-const AUDIT_IMMUTABLE_MESSAGE = 'Telemetry audit log rows cannot be changed or deleted.';
+const AUDIT_IMMUTABLE_MESSAGE = 'Telemetry audit log rows cannot be updated or deleted.';
 const ONE_CONFIG_ROW_MESSAGE = 'Only one telemetry config row may exist.';
 
 function isWrite(type: EntityPermissionType): boolean {

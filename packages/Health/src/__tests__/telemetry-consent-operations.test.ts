@@ -47,7 +47,7 @@ describe('telemetry consent operations', () => {
         expect(new Set(db.RunViews.map((r) => r.UserID))).toEqual(new Set([SYSTEM.ID]));
     });
 
-    it('saves the tier as the system user and records the caller as the one who changed it', async () => {
+    it('saves the tier as the system user and records the caller as the user who chose the tier', async () => {
         const res = await new TelemetrySetConsentServerOperation().ExecuteServer({ ConsentTier: 'HealthOnly' }, context());
         expect(res.Success).toBe(true);
         expect(res.Output?.ConsentTier).toBe('HealthOnly');

@@ -1,9 +1,7 @@
 export type TelemetryConsentTier = 'Off' | 'HealthOnly' | 'HealthAndAggregatedUsage' | 'HealthAndMetadataEvents';
 
-export interface TelemetryGetConsentInput {
-    /** Unused. The operation reads the consent of this install. */
-    IncludeQueue?: boolean;
-}
+/** The operation takes no input: it reads the consent of this install. */
+export interface TelemetryGetConsentInput {}
 
 export interface TelemetrySetConsentInput {
     ConsentTier: TelemetryConsentTier;

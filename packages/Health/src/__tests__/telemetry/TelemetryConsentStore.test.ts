@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WellKnownUserSource, type UserInfo } from '@memberjunction/core';
 import { RegisterClass } from '@memberjunction/global';
+import { CredentialEngine, CredentialNotFoundError, type ResolvedCredential } from '@memberjunction/credentials';
+import type { MJCredentialEntity } from '@memberjunction/core-entities';
 import { BaseTelemetryPayloadProvider, type TelemetryRow } from '../../telemetry/BaseTelemetryPayloadProvider';
 import { TelemetryConsentStartup } from '../../telemetry/TelemetryConsentStartup';
 import { GenerateSigningKeyHex, JobStatusForTier, ReadEnvironmentConsent, TelemetryConsentStore, TELEMETRY_ENV } from '../../telemetry/TelemetryConsentStore';
@@ -111,7 +113,7 @@ describe('TelemetryConsentStore endpoint', () => {
 });
 
 describe('TelemetryConsentStore SetConsentTier', () => {
-    it('saves the tier and the job status as the system user in one transaction, with the caller as the one who changed it', async () => {
+    it('saves the tier and the job status as the system user in one transaction, with the caller as the user who chose the tier', async () => {
         const db = consentDB();
         const state = await TelemetryConsentStore.Instance.SetConsentTier('HealthOnly', CALLER, SYSTEM, db.Provider);
         expect(state.ConsentTier).toBe('HealthOnly');
@@ -185,5 +187,25 @@ describe('TelemetryConsentStartup', () => {
         expect(watermarksOf(db)).toEqual({ Core: '2026-12-12T00:00:00.000Z', StoreUsageSection: CONSENT_AT.toISOString() });
         expect(new Set(db.Saves.map((s) => s.UserID))).toEqual(new Set([SYSTEM.ID]));
         expect(db.Transactions).toBe(1);
+    });
+});
+
+describe('TelemetryConsentStore signing key', () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    it('reloads the credential cache once when the signing key is not in it', async () => {
+        const db = consentDB();
+        db.Seed(CONFIG, [{ ...ROW, SigningKeyCredentialID: 'K1' }]);
+        const engine = CredentialEngine.Instance;
+        let loaded = false;
+        const config = vi.spyOn(engine, 'Config').mockImplementation(async (forceRefresh?: boolean) => { if (forceRefresh) loaded = true; });
+        vi.spyOn(engine, 'GetCredentialById').mockImplementation(() => (loaded ? ({ ID: 'K1' } as MJCredentialEntity) : undefined));
+        vi.spyOn(engine, 'GetCredential').mockImplementation(async () => {
+            if (!loaded) throw new CredentialNotFoundError('Telemetry Signing Key');
+            return { values: { keyHex: KEY } } as unknown as ResolvedCredential<Record<string, string>>;
+        });
+        const provider = db.Provider;
+        expect(await TelemetryConsentStore.Instance.GetSigningKeyHex(SYSTEM, provider)).toBe(KEY);
+        expect(config).toHaveBeenCalledWith(true, SYSTEM, provider);
     });
 });

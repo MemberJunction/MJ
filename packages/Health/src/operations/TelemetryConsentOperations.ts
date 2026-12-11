@@ -70,7 +70,7 @@ export class TelemetryGetConsentServerOperation extends TelemetryGetConsentOpera
 
 /**
  * Sets the telemetry consent tier of this install. After the caller is authorized, saves as the
- * system user and records the caller as the one who changed the tier.
+ * system user and records the caller as the user who chose the tier.
  */
 @RegisterClass(BaseRemotableOperation, 'Telemetry.SetConsent')
 export class TelemetrySetConsentServerOperation extends TelemetrySetConsentOperation {

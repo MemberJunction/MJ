@@ -152,11 +152,21 @@ function allRowsValid(rows: ConnectorRunShareRows): boolean {
 }
 
 /**
+ * The major.minor.patch part of a connector version, or null when it has none. The prerelease and
+ * build parts are not shared because they can carry a name.
+ */
+export function SharedConnectorVersion(version: string | null | undefined): string | null {
+    const match = /^(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/.exec(version?.trim() ?? '');
+    return match ? `${match[1]}.${match[2]}.${match[3]}` : null;
+}
+
+/**
  * The shared rows of one run, or null when the run cannot be shared: unknown connector version,
- * a summary without the expected shape, or any row that fails its table schema.
+ * a summary without the expected shape, or any row that fails its table schema. Only the
+ * major.minor.patch part of the connector version is shared.
  */
 export function BuildConnectorRunShareRows(input: ConnectorRunShareInput): ConnectorRunShareRows | null {
-    const version = input.Analytics.ConnectorVersion;
+    const version = SharedConnectorVersion(input.Analytics.ConnectorVersion);
     if (!version || !hasSummaryShape(input.Analytics)) return null;
     const rows = { Runs: [runRow(input, version)], Objects: objectRows(input), MissingFields: missingFieldRows(input) };
     return allRowsValid(rows) ? rows : null;

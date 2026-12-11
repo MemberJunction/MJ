@@ -10,8 +10,8 @@ export type TelemetryRow = Readonly<Record<string, TelemetryFieldValue>>;
 
 /** The time window and identity a provider collects rows for. */
 export interface TelemetryCollectionRequest {
-    /** Rows strictly after this time. Null on the first send. */
-    FromExclusive: Date | null;
+    /** Rows at or after this time: the section's watermark. Null when the section has no watermark. */
+    From: Date | null;
     /** Rows strictly before this time. The send job uses the start of the current UTC hour. */
     ToExclusive: Date;
     ContextUser: UserInfo;

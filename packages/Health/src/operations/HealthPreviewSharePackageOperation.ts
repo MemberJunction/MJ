@@ -47,7 +47,7 @@ export class HealthPreviewSharePackageOperation extends BaseRemotableOperation<H
         const ports = new DatabaseTelemetrySendPorts(await ResolveTelemetrySystemUser(provider), provider);
         const pkg = await ports.BuildPackage(input.ConsentTier as ConsentTier, {
             ToExclusive: StartOfCurrentUTCHour(),
-            FromExclusiveBySection: await ports.GetWatermarks(),
+            FromBySection: await ports.GetWatermarks(),
         });
         const packager = ShareLayerPackager.Instance;
         const allowlistCompliant = packager

@@ -88,7 +88,7 @@ export const SAFE_BUCKET_KEYS: ReadonlySet<SafeBucketKey> = new Set<SafeBucketKe
 
 /**
  * Field-name substrings that, regardless of casing, are never permitted on a shareable schema —
- * matches `docs/telemetry-shareable-schema.md` §6.1's CI allowlist gate. A field named
+ * the list in `docs/telemetry-shareable-schema.md` §6.1. A field named
  * `PromptText`, `UserID`, or `RecordID` describes exactly what the DSL's missing `string`/`uuid`
  * types exist to prevent, so this denylist catches someone trying to work around that at the
  * field-name level even if the field's declared `TelemetryFieldType` were otherwise valid.

@@ -72,7 +72,15 @@ describe('BuildConnectorRunShareRows', () => {
     });
 
     it('shares no row of a run when one of its rows fails the schema', () => {
-        expect(BuildConnectorRunShareRows({ ...INPUT, Analytics: { ...ANALYTICS, ConnectorVersion: '1.0.0+build' } })).toBeNull();
+        const objects = [{ ...ANALYTICS.Objects[0], ObjectID: 'not-a-uuid' }];
+        expect(BuildConnectorRunShareRows({ ...INPUT, Analytics: { ...ANALYTICS, Objects: objects } })).toBeNull();
+    });
+
+    it('sends only major.minor.patch of the connector version', () => {
+        for (const version of ['1.2.3-acme.1', '1.2.3+build.5', '1.2.3-acme.1+build.5']) {
+            const rows = BuildConnectorRunShareRows({ ...INPUT, Analytics: { ...ANALYTICS, ConnectorVersion: version } });
+            expect(rows?.Runs[0].ConnectorVersion).toBe('1.2.3');
+        }
     });
 
     it('does not share a summary that has no Drift array', () => {

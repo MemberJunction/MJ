@@ -49,8 +49,8 @@ export interface TelemetryPackagePayload {
 /** The window and identity used to build the provider sections of a package. */
 export interface BuildSectionsRequest {
   ToExclusive: Date;
-  /** Watermark of each section key; a missing key means the section has never been sent. */
-  FromExclusiveBySection: Readonly<Record<string, Date | null>>;
+  /** Watermark of each section key, where the section's next window starts (inclusive); a missing key means the section has none. */
+  FromBySection: Readonly<Record<string, Date | null>>;
   ContextUser: UserInfo;
   Provider?: IMetadataProvider;
 }
@@ -344,7 +344,7 @@ export class ShareLayerPackager extends BaseSingleton<ShareLayerPackager> {
     let rows: Record<string, TelemetryRow[]>;
     try {
       rows = await provider.CollectRows({
-        FromExclusive: request.FromExclusiveBySection[provider.SectionKey] ?? null,
+        From: request.FromBySection[provider.SectionKey] ?? null,
         ToExclusive: request.ToExclusive,
         ContextUser: request.ContextUser,
         Provider: request.Provider,
@@ -370,10 +370,10 @@ export class ShareLayerPackager extends BaseSingleton<ShareLayerPackager> {
   }
 
   /**
-   * Administrator-facing inspection: builds the exact package that would be sent at `tier`,
-   * without signing or dispatching it. This is `mj telemetry preview`'s underlying call —
-   * identical to {@link BuildPackage}, named separately so call sites read as "I am only looking,
-   * not sending" (see `docs/telemetry-shareable-schema.md` §6.2).
+   * Builds the core package that would be sent at `tier`, without signing or dispatching it.
+   * Identical to {@link BuildPackage}, named so that call sites read as "only looking, not sending".
+   * The administrator preview (`Health.PreviewSharePackage`, see `docs/telemetry-shareable-schema.md`
+   * §6.2) uses {@link BuildPackageWithSectionsAsync}, which adds the provider sections.
    */
   public PreviewNextPackage(
     tier: ConsentTier,

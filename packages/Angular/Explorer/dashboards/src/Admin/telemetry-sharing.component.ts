@@ -60,6 +60,8 @@ export class TelemetrySharingComponent extends BaseResourceComponent implements 
     private readonly cdr = inject(ChangeDetectorRef, { optional: true });
     private isDestroyed = false;
     private loadNotified = false;
+    /** Counts preview requests; a result whose request is no longer the latest is dropped. */
+    private previewRequest = 0;
 
     /** True when MJ Central sets the tier of this install. */
     public get IsManaged(): boolean {
@@ -135,20 +137,24 @@ export class TelemetrySharingComponent extends BaseResourceComponent implements 
         this.render();
     }
 
-    /** Builds the package the next send would send at the selected tier. */
+    /**
+     * Builds the package the next send would send at the selected tier. A result that arrives after
+     * another tier is selected is dropped, so the page never shows a preview of a different tier.
+     */
     public async BuildPreview(): Promise<void> {
         if (!this.CanPreview) return;
+        const request = ++this.previewRequest;
         this.IsPreviewing = true;
         this.ErrorMessage = null;
         this.CopyState = 'idle';
         this.render();
         try {
             const preview = await this.previewService.PreviewSharePackage(this.SelectedTier, this.ProviderToUse);
-            if (this.isDestroyed) return;
+            if (!this.isCurrentPreview(request)) return;
             this.Preview = preview;
             this.PreviewSections = Object.entries(preview.sectionRowCounts).map(([Name, Count]) => ({ Name, Count }));
         } catch (error) {
-            if (this.isDestroyed) return;
+            if (!this.isCurrentPreview(request)) return;
             this.ErrorMessage = error instanceof Error ? error.message : String(error);
         }
         this.IsPreviewing = false;
@@ -168,19 +174,25 @@ export class TelemetrySharingComponent extends BaseResourceComponent implements 
         this.render();
     }
 
+    /** Loads the consent state. Ends the loading state and shows the error when the call fails or throws. */
     private async loadConsent(): Promise<void> {
         this.IsLoading = true;
         this.ErrorMessage = null;
         this.publishAgentContext();
         this.render();
-        const result = await new TelemetryGetConsentOperation().Execute({}, { provider: this.ProviderToUse });
-        if (this.isDestroyed) return;
-        this.IsLoading = false;
-        if (result.Success && result.Output) {
-            this.applyConsent(result.Output);
-        } else {
-            this.ErrorMessage = result.ErrorMessage ?? 'The consent state was not loaded.';
+        try {
+            const result = await new TelemetryGetConsentOperation().Execute({}, { provider: this.ProviderToUse });
+            if (this.isDestroyed) return;
+            if (result.Success && result.Output) {
+                this.applyConsent(result.Output);
+            } else {
+                this.ErrorMessage = result.ErrorMessage ?? 'The consent state was not loaded.';
+            }
+        } catch (error) {
+            if (this.isDestroyed) return;
+            this.ErrorMessage = error instanceof Error ? error.message : String(error);
         }
+        this.IsLoading = false;
         this.notifyFirstLoad();
         this.publishAgentContext();
         this.render();
@@ -192,10 +204,18 @@ export class TelemetrySharingComponent extends BaseResourceComponent implements 
         this.clearPreview();
     }
 
+    /** Removes the preview and drops any preview request still running. */
     private clearPreview(): void {
+        this.previewRequest++;
+        this.IsPreviewing = false;
         this.Preview = null;
         this.PreviewSections = [];
         this.CopyState = 'idle';
+    }
+
+    /** True when the component is alive and `request` is the latest preview request. */
+    private isCurrentPreview(request: number): boolean {
+        return !this.isDestroyed && request === this.previewRequest;
     }
 
     private notifyFirstLoad(): void {

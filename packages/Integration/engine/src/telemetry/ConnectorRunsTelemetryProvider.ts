@@ -1,5 +1,5 @@
 import { EscapeSQLString, RegisterClass, UUIDMap, UUIDSet } from '@memberjunction/global';
-import { DatabaseProviderBase, LogError, LogStatus, Metadata, ProviderBase, RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { DatabaseProviderBase, LogError, LogStatus, Metadata, RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { BaseTelemetryPayloadProvider, type TelemetryCollectionRequest, type TelemetryRow } from '@memberjunction/health';
 import type { MJCompanyIntegrationRunEntity, MJCompanyIntegrationRunEntity_IConnectorRunAnalytics } from '@memberjunction/core-entities';
 import { IntegrationEngineBase } from '@memberjunction/integration-engine-base';
@@ -25,11 +25,6 @@ function readAnalytics(run: MJCompanyIntegrationRunEntity): MJCompanyIntegration
     }
 }
 
-/** A RunView bound to the provider when it can run views, else to the default provider. */
-function runViewFor(provider: IMetadataProvider): RunView {
-    return new RunView(provider instanceof ProviderBase ? provider : undefined);
-}
-
 /** Adds the completed connector runs of the window to the shared package. */
 @RegisterClass(BaseTelemetryPayloadProvider, CONNECTOR_RUNS_SECTION_KEY)
 export class ConnectorRunsTelemetryProvider extends BaseTelemetryPayloadProvider {
@@ -46,10 +41,13 @@ export class ConnectorRunsTelemetryProvider extends BaseTelemetryPayloadProvider
         return this.buildRows(runs, integrationIDs, provider);
     }
 
-    /** Completed runs with a summary that ended inside the window, oldest first, capped at MAX_RUNS_PER_WINDOW. */
+    /**
+     * Completed runs with a summary that ended inside the window (at or after its start, before its
+     * end), oldest first, capped at MAX_RUNS_PER_WINDOW.
+     */
     private async loadRuns(request: TelemetryCollectionRequest, provider: IMetadataProvider): Promise<MJCompanyIntegrationRunEntity[]> {
-        const from = request.FromExclusive ? ` AND EndedAt > '${request.FromExclusive.toISOString()}'` : '';
-        const result = await runViewFor(provider).RunView<MJCompanyIntegrationRunEntity>({
+        const from = request.From ? ` AND EndedAt >= '${request.From.toISOString()}'` : '';
+        const result = await RunView.FromMetadataProvider(provider).RunView<MJCompanyIntegrationRunEntity>({
             EntityName: 'MJ: Company Integration Runs',
             ExtraFilter: `AnalyticsJSON IS NOT NULL AND Status IN ('Success','Failed','Cancelled') AND EndedAt IS NOT NULL AND EndedAt < '${request.ToExclusive.toISOString()}'${from}`,
             OrderBy: 'EndedAt ASC',
@@ -68,7 +66,7 @@ export class ConnectorRunsTelemetryProvider extends BaseTelemetryPayloadProvider
         const map = new UUIDMap<string>();
         if (runs.length === 0) return map;
         const ids = [...new UUIDSet(runs.map(r => r.CompanyIntegrationID))].map(id => `'${EscapeSQLString(id)}'`).join(',');
-        const result = await runViewFor(provider).RunView<{ ID: string; IntegrationID: string }>({
+        const result = await RunView.FromMetadataProvider(provider).RunView<{ ID: string; IntegrationID: string }>({
             EntityName: 'MJ: Company Integrations',
             Fields: ['ID', 'IntegrationID'],
             ExtraFilter: `ID IN (${ids})`,

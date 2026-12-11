@@ -36,7 +36,7 @@ export interface TelemetrySendPorts {
     GetConsent(): Promise<TelemetryConsentState>;
     GetSigningKeyHex(): Promise<string>;
     GetWatermarks(): Promise<Record<string, Date | null>>;
-    BuildPackage(tier: ConsentTier, request: { ToExclusive: Date; FromExclusiveBySection: Record<string, Date | null> }): Promise<TelemetryPackage>;
+    BuildPackage(tier: ConsentTier, request: { ToExclusive: Date; FromBySection: Record<string, Date | null> }): Promise<TelemetryPackage>;
     /** Queues the package and moves the watermarks of its sections to windowEnd, in one transaction. */
     Enqueue(pkg: TelemetryPackage, windowEnd: Date, sinkKey: string, sectionKeys: string[]): Promise<void>;
     DueItems(now: Date): Promise<TelemetryQueueItem[]>;
@@ -103,7 +103,7 @@ export function CoreWatermarkDate(core: Date | null): string | undefined {
 
 async function queueNewPackage(ports: TelemetrySendPorts, tier: ConsentTier, now: Date): Promise<boolean> {
     const windowEnd = StartOfCurrentUTCHour(now);
-    const pkg = await ports.BuildPackage(tier, { ToExclusive: windowEnd, FromExclusiveBySection: await ports.GetWatermarks() });
+    const pkg = await ports.BuildPackage(tier, { ToExclusive: windowEnd, FromBySection: await ports.GetWatermarks() });
     if (!PackageHasRows(pkg)) return false;
     await ports.Enqueue(pkg, windowEnd, ports.Sink.SinkKey, [CORE_SECTION_KEY, ...Object.keys(pkg.Payload.Sections ?? {})]);
     return true;
