@@ -15,10 +15,24 @@
         "isDefault": true
       },
       {
+        "Label": "Views",
+        "Icon": "fa-solid fa-table-columns",
+        "ResourceType": "Custom",
+        "DriverClass": "UserViewsLibraryResource",
+        "isDefault": false
+      },
+      {
         "Label": "Queries",
-        "Icon": "fa-solid fa-database",
+        "Icon": "fa-solid fa-terminal",
         "ResourceType": "Custom",
         "DriverClass": "QueryBrowserResource",
+        "isDefault": false
+      },
+      {
+        "Label": "Lists",
+        "Icon": "fa-solid fa-list-check",
+        "ResourceType": "Custom",
+        "DriverClass": "ListsBrowseResource",
         "isDefault": false
       }
     ]

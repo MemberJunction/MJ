@@ -898,7 +898,7 @@ import {
     TagEngineBase,
 } from '@memberjunction/tag-engine-base';
 
-// @memberjunction/ng-dashboards (139 classes)
+// @memberjunction/ng-dashboards (140 classes)
 import {
     AIAgentActivityWidgetComponent,
     AIAnalyticsResourceComponent,
@@ -1026,6 +1026,7 @@ import {
     ThemeStudioDashboardComponent,
     ThemeStudioResourceComponent,
     UserRoutinesResourceComponent,
+    UserViewsLibraryResourceComponent,
     VectorManagementResourceComponent,
     VersionHistoryDiffResourceComponent,
     VersionHistoryGraphResourceComponent,
@@ -2007,6 +2008,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
     ThemeStudioDashboardComponent,
     ThemeStudioResourceComponent,
     UserRoutinesResourceComponent,
+    UserViewsLibraryResourceComponent,
     VectorManagementResourceComponent,
     VersionHistoryDiffResourceComponent,
     VersionHistoryGraphResourceComponent,
@@ -2047,7 +2049,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 950;
+export const CLASS_REGISTRATIONS_COUNT = 951;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

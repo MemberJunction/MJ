@@ -266,6 +266,12 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
         return UserCanApproveQueries(this.metadata.CurrentUser, this.metadata);
     }
 
+    /** True when hosted inside another resource shell (e.g. AdminDataSchema) so we avoid a doubled page header. */
+    public get IsEmbeddedInAdminShell(): boolean {
+        const driver = this.Data?.Configuration?.['driverClass'];
+        return typeof driver === 'string' && driver.length > 0 && driver !== 'QueryBrowserResource';
+    }
+
     private initialDrawerSnapshot = '';
 
     /** The category ID of the most recently interacted-with folder in the tree */

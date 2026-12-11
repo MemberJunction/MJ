@@ -1,0 +1,448 @@
+<mj-page-layout>
+  <mj-page-header Title="Saved Views" Icon="fa-solid fa-table-columns" [Subtitle]="LibrarySubtitle">
+    <div meta>
+      <mj-stat-badge
+        [Count]="FilteredViews.length"
+        [Total]="AllViews.length"
+        Label="views">
+      </mj-stat-badge>
+    </div>
+
+    <div actions>
+      <mj-refresh-button [Loading]="IsLoading" (Clicked)="Refresh()"></mj-refresh-button>
+      <button mjButton type="button" variant="primary" size="sm" data-testid="views-new-btn" (click)="OpenNewViewDialog()">
+        <i class="fa-solid fa-plus" aria-hidden="true"></i>
+        <span>New View</span>
+      </button>
+    </div>
+
+    <div toolbar class="views-toolbar">
+      <mj-page-search
+        Placeholder="Search views by name, entity, category, or owner..."
+        [Value]="SearchText"
+        (ValueChange)="OnSearchChanged($event)">
+      </mj-page-search>
+
+      <div class="views-scope-group" role="group" aria-label="Filter views by scope">
+        <button type="button" class="scope-pill" data-testid="scope-all" [class.active]="ActiveScope === 'all'" (click)="SetScope('all')">
+          All ({{ ScopeCounts.All }})
+        </button>
+        <button type="button" class="scope-pill" data-testid="scope-mine" [class.active]="ActiveScope === 'mine'" (click)="SetScope('mine')">
+          My Views ({{ ScopeCounts.Mine }})
+        </button>
+        <button type="button" class="scope-pill" data-testid="scope-shared" [class.active]="ActiveScope === 'shared'" (click)="SetScope('shared')">
+          Shared With Me ({{ ScopeCounts.Shared }})
+        </button>
+        <button type="button" class="scope-pill" data-testid="scope-favorites" [class.active]="ActiveScope === 'favorites'" (click)="SetScope('favorites')">
+          <i class="fa-solid fa-star" aria-hidden="true"></i> Favorites ({{ ScopeCounts.Favorites }})
+        </button>
+      </div>
+
+      <div class="views-filter-selects">
+        <mj-dropdown
+          class="views-filter-dropdown"
+          AriaLabel="Filter by entity"
+          [Data]="EntityFilterOptions"
+          TextField="Label"
+          ValueField="Value"
+          [ValuePrimitive]="true"
+          [Filterable]="true"
+          [ngModel]="SelectedEntityId"
+          (ValueChange)="OnEntityFilterChanged($event)">
+        </mj-dropdown>
+
+        <mj-dropdown
+          class="views-filter-dropdown"
+          AriaLabel="Filter by category"
+          [Data]="CategoryFilterOptions"
+          TextField="Label"
+          ValueField="Value"
+          [ValuePrimitive]="true"
+          [Filterable]="true"
+          [ngModel]="SelectedCategoryId"
+          (ValueChange)="OnCategoryFilterChanged($event)">
+        </mj-dropdown>
+
+        <mj-dropdown
+          class="views-filter-dropdown views-filter-dropdown--compact"
+          AriaLabel="Filter by view type"
+          [Data]="ViewTypeOptions"
+          TextField="Label"
+          ValueField="Value"
+          [ValuePrimitive]="true"
+          [ngModel]="SelectedViewType"
+          (ValueChange)="OnViewTypeFilterChanged($event)">
+        </mj-dropdown>
+
+        <mj-dropdown
+          class="views-filter-dropdown views-filter-dropdown--compact"
+          AriaLabel="Sort views"
+          [Data]="SortOptions"
+          TextField="Label"
+          ValueField="Value"
+          [ValuePrimitive]="true"
+          [ngModel]="SortBy"
+          (ValueChange)="OnSortChanged($event)">
+        </mj-dropdown>
+
+        @if (HasActiveFilters) {
+          <button mjButton type="button" variant="flat" size="sm" data-testid="views-reset-filters-btn" (click)="ResetFilters()">
+            Reset
+          </button>
+        }
+
+        <mj-view-toggle
+          [Options]="DisplayModeToggleOptions"
+          [ActiveKey]="DisplayMode"
+          (KeyChange)="OnDisplayModeChanged($event)">
+        </mj-view-toggle>
+      </div>
+    </div>
+  </mj-page-header>
+
+  <mj-page-body [Flex]="true" [Padding]="false" Direction="row">
+    <div class="views-body-split">
+      <!-- Main Views Canvas -->
+      <div class="views-canvas-scroll">
+        @if (IsLoading) {
+          <div class="views-loading-state">
+            <mj-loading text="Loading saved views..." size="medium"></mj-loading>
+          </div>
+        } @else if (AllViews.length === 0) {
+          <mj-empty-state
+            Size="large"
+            Icon="fa-solid fa-table-columns"
+            Title="No Saved Views Yet"
+            Message="Create a saved view on any entity in Data Explorer to reuse custom columns, filters, and visualizations."
+            ActionText="Create Your First View"
+            ActionIcon="fa-solid fa-plus"
+            (Action)="OpenNewViewDialog()">
+          </mj-empty-state>
+        } @else if (FilteredViews.length === 0) {
+          <mj-empty-state
+            Variant="no-results"
+            Icon="fa-solid fa-filter-circle-xmark"
+            Title="No Views Match Current Filters"
+            Message="Try broadening your search or resetting the active scope, entity, category, or view-type filters."
+            ActionText="Reset Filters"
+            ActionIcon="fa-solid fa-rotate-left"
+            (Action)="ResetFilters()">
+          </mj-empty-state>
+        } @else if (DisplayMode === 'cards') {
+          <div class="views-cards-grid" data-testid="views-cards-grid">
+            @for (view of FilteredViews; track view.ID) {
+              <mj-card
+                class="view-library-card"
+                data-testid="view-library-card"
+                [class.selected]="IsViewPreviewed(view)"
+                Level="elevated"
+                Elevation="sm"
+                Padding="none"
+                Gap="none"
+                (click)="SelectViewForPreview(view)">
+                <div class="vlc-header">
+                  <mj-badge Tone="info" Variant="subtle" Size="xs" Pill>
+                    <i [class]="view.ViewTypeIcon" aria-hidden="true"></i>
+                    {{ view.ViewTypeLabel }}
+                  </mj-badge>
+                  <div class="vlc-header-right">
+                    @if (view.HasSmartFilter) {
+                      <mj-badge Tone="info" Variant="outline" Size="xs" Pill title="Uses Just Ask / Smart Filter">
+                        <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i> AI
+                      </mj-badge>
+                    }
+                    <button
+                      type="button"
+                      class="vlc-star-btn"
+                      data-testid="view-pin-btn"
+                      [class.pinned]="view.IsPinned"
+                      [title]="view.IsPinned ? 'Remove from favorites' : 'Add to favorites'"
+                      [attr.aria-label]="view.IsPinned ? 'Remove from favorites' : 'Add to favorites'"
+                      (click)="TogglePinView(view, $event)">
+                      <i [class]="view.IsPinned ? 'fa-solid fa-star' : 'fa-regular fa-star'" aria-hidden="true"></i>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="vlc-body">
+                  <div class="vlc-title" [title]="view.Name">{{ view.Name }}</div>
+                  @if (view.Description) {
+                    <div class="vlc-desc">{{ view.Description }}</div>
+                  }
+                  <div class="vlc-meta-pills">
+                    <mj-badge Tone="neutral" Variant="subtle" Size="xs" Pill>
+                      <i [class]="view.EntityIcon" aria-hidden="true"></i>
+                      {{ view.EntityDisplayName }}
+                    </mj-badge>
+                    <mj-badge Tone="neutral" Variant="outline" Size="xs" Pill>{{ view.CategoryName }}</mj-badge>
+                    @if (view.IsShared) {
+                      <mj-badge Tone="success" Variant="subtle" Size="xs" Pill>
+                        <i class="fa-solid fa-users" aria-hidden="true"></i> Shared
+                      </mj-badge>
+                    }
+                  </div>
+                </div>
+
+                <div class="vlc-footer">
+                  <span class="vlc-owner">{{ view.OwnerName }}@if (view.UpdatedRelativeLabel) { · {{ view.UpdatedRelativeLabel }} }</span>
+                  <div class="vlc-card-actions" (click)="$event.stopPropagation()">
+                    <button mjButton type="button" variant="primary" size="sm" data-testid="view-open-explorer-btn" (click)="OpenInDataExplorer(view, $event)">
+                      Open
+                    </button>
+                    <button
+                      mjButton
+                      type="button"
+                      variant="flat"
+                      size="sm"
+                      title="Open in standalone tab"
+                      aria-label="Open in standalone tab"
+                      (click)="OpenInStandaloneTab(view, $event)">
+                      <i class="fa-solid fa-up-right-from-square" aria-hidden="true"></i>
+                    </button>
+                    <button
+                      mjButton
+                      type="button"
+                      variant="flat"
+                      size="sm"
+                      title="Duplicate view"
+                      aria-label="Duplicate view"
+                      [disabled]="IsMutating"
+                      (click)="DuplicateView(view, $event)">
+                      <i class="fa-regular fa-copy" aria-hidden="true"></i>
+                    </button>
+                    @if (view.UserCanDelete) {
+                      <button
+                        mjButton
+                        type="button"
+                        variant="flat"
+                        size="sm"
+                        data-testid="view-delete-btn"
+                        title="Delete view"
+                        aria-label="Delete view"
+                        [disabled]="IsMutating"
+                        (click)="DeleteView(view, $event)">
+                        <i class="fa-regular fa-trash-can" aria-hidden="true"></i>
+                      </button>
+                    }
+                  </div>
+                </div>
+              </mj-card>
+            }
+          </div>
+        } @else {
+          <!-- Compact Table Display -->
+          <mj-card class="views-table-card" Level="base" Padding="none" Gap="none" data-testid="views-table">
+            <table class="views-table" role="grid" aria-label="Saved views">
+              <thead>
+                <tr>
+                  <th scope="col" class="col-pin"></th>
+                  <th scope="col">View Name</th>
+                  <th scope="col">Entity</th>
+                  <th scope="col">Type</th>
+                  <th scope="col">Category</th>
+                  <th scope="col">Access</th>
+                  <th scope="col">Updated</th>
+                  <th scope="col" class="col-actions">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (view of FilteredViews; track view.ID) {
+                  <tr
+                    class="views-table-row"
+                    [class.selected]="IsViewPreviewed(view)"
+                    (click)="SelectViewForPreview(view)">
+                    <td class="col-pin">
+                      <button
+                        type="button"
+                        class="vlc-star-btn"
+                        [class.pinned]="view.IsPinned"
+                        [title]="view.IsPinned ? 'Remove from favorites' : 'Add to favorites'"
+                        [attr.aria-label]="view.IsPinned ? 'Remove from favorites' : 'Add to favorites'"
+                        (click)="TogglePinView(view, $event)">
+                        <i [class]="view.IsPinned ? 'fa-solid fa-star' : 'fa-regular fa-star'" aria-hidden="true"></i>
+                      </button>
+                    </td>
+                    <td>
+                      <div class="vt-name-cell">
+                        <span class="vt-name">{{ view.Name }}</span>
+                        @if (view.HasSmartFilter) {
+                          <mj-badge Tone="info" Variant="outline" Size="xs" Pill>
+                            <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i> Smart Filter
+                          </mj-badge>
+                        }
+                      </div>
+                    </td>
+                    <td>
+                      <mj-badge Tone="neutral" Variant="subtle" Size="xs" Pill>
+                        <i [class]="view.EntityIcon" aria-hidden="true"></i>
+                        {{ view.EntityDisplayName }}
+                      </mj-badge>
+                    </td>
+                    <td>
+                      <mj-badge Tone="info" Variant="subtle" Size="xs" Pill>{{ view.ViewTypeLabel }}</mj-badge>
+                    </td>
+                    <td class="vt-muted">{{ view.CategoryName }}</td>
+                    <td class="vt-muted">{{ view.IsShared ? 'Shared' : 'Personal' }}</td>
+                    <td class="vt-muted">{{ view.UpdatedRelativeLabel }}</td>
+                    <td class="col-actions" (click)="$event.stopPropagation()">
+                      <div class="vt-row-actions">
+                        <button mjButton type="button" variant="outline" size="sm" (click)="OpenInDataExplorer(view, $event)">
+                          Open
+                        </button>
+                        <button
+                          mjButton
+                          type="button"
+                          variant="flat"
+                          size="sm"
+                          title="Open in standalone tab"
+                          aria-label="Open in standalone tab"
+                          (click)="OpenInStandaloneTab(view, $event)">
+                          <i class="fa-solid fa-up-right-from-square" aria-hidden="true"></i>
+                        </button>
+                        @if (view.UserCanDelete) {
+                          <button
+                            mjButton
+                            type="button"
+                            variant="flat"
+                            size="sm"
+                            title="Delete view"
+                            aria-label="Delete view"
+                            [disabled]="IsMutating"
+                            (click)="DeleteView(view, $event)">
+                            <i class="fa-regular fa-trash-can" aria-hidden="true"></i>
+                          </button>
+                        }
+                      </div>
+                    </td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </mj-card>
+        }
+      </div>
+
+      <!-- Right-Side Preview & Details Drawer -->
+      @if (PreviewedView; as pv) {
+        <aside class="views-preview-drawer" data-testid="views-preview-drawer" aria-label="View details">
+          <div class="vpd-head">
+            <div class="vpd-head-title">
+              <span class="vpd-entity">
+                <i [class]="pv.EntityIcon" aria-hidden="true"></i>
+                {{ pv.EntityDisplayName }}
+              </span>
+              <h3 class="vpd-name">{{ pv.Name }}</h3>
+            </div>
+            <button mjButton type="button" variant="flat" size="sm" aria-label="Close preview" (click)="ClosePreviewDrawer()">
+              <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+            </button>
+          </div>
+
+          <div class="vpd-body">
+            @if (pv.Description) {
+              <p class="vpd-description">{{ pv.Description }}</p>
+            }
+
+            <div class="vpd-section">
+              <div class="vpd-section-title">Configuration</div>
+              <div class="vpd-field">
+                <span class="vpd-field-label">View Type</span>
+                <mj-badge Tone="info" Variant="subtle" Size="xs" Pill>
+                  <i [class]="pv.ViewTypeIcon" aria-hidden="true"></i>
+                  {{ pv.ViewTypeLabel }}
+                </mj-badge>
+              </div>
+              <div class="vpd-field">
+                <span class="vpd-field-label">Category</span>
+                <span class="vpd-field-val">{{ pv.CategoryName }}</span>
+              </div>
+              <div class="vpd-field">
+                <span class="vpd-field-label">Owner</span>
+                <span class="vpd-field-val">{{ pv.OwnerName }}</span>
+              </div>
+              <div class="vpd-field">
+                <span class="vpd-field-label">Visibility</span>
+                <span class="vpd-field-val">{{ pv.IsShared ? 'Shared view' : 'Personal view' }}</span>
+              </div>
+              @if (pv.ColumnNames.length > 0) {
+                <div class="vpd-field vpd-field--stacked">
+                  <span class="vpd-field-label">Visible Columns ({{ pv.ColumnCount }})</span>
+                  <span class="vpd-field-val vpd-columns">{{ pv.ColumnNames.join(', ') }}</span>
+                </div>
+              }
+              @if (pv.HasSmartFilter) {
+                <div class="vpd-field vpd-field--stacked">
+                  <span class="vpd-field-label">Smart Filter Prompt</span>
+                  <span class="vpd-smart-filter">
+                    <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
+                    {{ pv.SmartFilterPrompt }}
+                  </span>
+                </div>
+              }
+            </div>
+
+            <div class="vpd-actions">
+              <button mjButton type="button" variant="primary" size="sm" (click)="OpenInDataExplorer(pv)">
+                <i class="fa-solid fa-compass" aria-hidden="true"></i>
+                <span>Open in Data Explorer</span>
+              </button>
+              <button mjButton type="button" variant="outline" size="sm" (click)="OpenInStandaloneTab(pv)">
+                <i class="fa-solid fa-up-right-from-square" aria-hidden="true"></i>
+                <span>Open Standalone Tab</span>
+              </button>
+              <button mjButton type="button" variant="outline" size="sm" [disabled]="IsMutating" (click)="DuplicateView(pv)">
+                <i class="fa-regular fa-copy" aria-hidden="true"></i>
+                <span>Duplicate</span>
+              </button>
+              @if (pv.UserCanEdit) {
+                <button mjButton type="button" variant="outline" size="sm" (click)="OpenViewRecord(pv)">
+                  <i class="fa-solid fa-sliders" aria-hidden="true"></i>
+                  <span>Share &amp; Configure</span>
+                </button>
+              }
+              @if (pv.UserCanDelete) {
+                <button mjButton type="button" variant="danger" size="sm" [disabled]="IsMutating" (click)="DeleteView(pv)">
+                  <i class="fa-regular fa-trash-can" aria-hidden="true"></i>
+                  <span>Delete View</span>
+                </button>
+              }
+            </div>
+          </div>
+        </aside>
+      }
+    </div>
+  </mj-page-body>
+</mj-page-layout>
+
+<!-- + New View Entity Picker Dialog (Confirm on LEFT, Cancel on RIGHT per MJ convention) -->
+<mj-dialog
+  [Visible]="ShowNewViewDialog"
+  Title="Create New View"
+  [Width]="460"
+  (Close)="CloseNewViewDialog()">
+  <div class="new-view-dialog-body">
+    <p class="new-view-dialog-hint">
+      Choose the entity you want to explore. Data Explorer will open on that entity so you can customize columns, filters, and view type, then save your view.
+    </p>
+    <label class="new-view-dialog-label" for="new-view-entity-picker">Entity</label>
+    <mj-dropdown
+      id="new-view-entity-picker"
+      AriaLabel="Select entity for new view"
+      [Data]="NewViewEntityOptions"
+      TextField="Label"
+      ValueField="Value"
+      [ValuePrimitive]="true"
+      [Filterable]="true"
+      [(ngModel)]="NewViewSelectedEntityName">
+    </mj-dropdown>
+  </div>
+  <mj-dialog-actions>
+    <button mjButton type="button" variant="primary" size="sm" [disabled]="!NewViewSelectedEntityName" (click)="ConfirmNewView()">
+      <i class="fa-solid fa-compass" aria-hidden="true"></i>
+      <span>Open in Data Explorer</span>
+    </button>
+    <button mjButton type="button" variant="outline" size="sm" (click)="CloseNewViewDialog()">
+      Cancel
+    </button>
+  </mj-dialog-actions>
+</mj-dialog>

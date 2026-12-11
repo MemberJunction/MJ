@@ -101,7 +101,7 @@ const loadNgDashboardsCredentialsDashboardsModule = {
   load: () => import('@memberjunction/ng-dashboards/credentials-dashboards.module').then(() => {})
 };
 
-// --- @memberjunction/ng-dashboards → ./data-explorer-dashboards.module (2 entries) ---
+// --- @memberjunction/ng-dashboards → ./data-explorer-dashboards.module (3 entries) ---
 const loadNgDashboardsDataExplorerDashboardsModule = {
   chunkId: '@memberjunction/ng-dashboards/data-explorer-dashboards.module',
   load: () => import('@memberjunction/ng-dashboards/data-explorer-dashboards.module').then(() => {})
@@ -324,6 +324,7 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
   // @memberjunction/ng-dashboards → ./data-explorer-dashboards.module
   'BaseDashboard::DataExplorer': loadNgDashboardsDataExplorerDashboardsModule,
   'BaseResourceComponent::DataExplorerResource': loadNgDashboardsDataExplorerDashboardsModule,
+  'BaseResourceComponent::UserViewsLibraryResource': loadNgDashboardsDataExplorerDashboardsModule,
 
   // @memberjunction/ng-dashboards → ./integration.module
   'BaseResourceComponent::IntegrationActivity': loadNgDashboardsIntegrationModule,
@@ -405,4 +406,4 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
 
 };
 
-export const LAZY_FEATURE_CONFIG_COUNT = 157;
+export const LAZY_FEATURE_CONFIG_COUNT = 158;
