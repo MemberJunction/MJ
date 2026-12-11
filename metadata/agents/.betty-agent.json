@@ -3,9 +3,9 @@
     "fields": {
       "Name": "Betty",
       "CategoryID": "@lookup:MJ: AI Agent Categories.Name=Assistant",
-      "Description": "Dedicated knowledge base assistant agent that provides direct access to Betty Bot. Betty is trained on your organization's knowledge base and can answer questions about company policies, procedures, documentation, and institutional knowledge. This agent provides deterministic, single-step execution by forwarding queries directly to Betty and returning responses with optional reference links.",
+      "Description": "Disabled in MemberJunction core. Install the standalone Betty Local Open App (`mj app install https://github.com/BlueCypress/betty-open-app`) to enable Betty as a local Loop agent.",
       "TypeID": "@lookup:MJ: AI Agent Types.Name=Flow",
-      "Status": "Active",
+      "Status": "Disabled",
       "ExecutionOrder": 0,
       "ExposeAsAction": true,
       "IconClass": "fa-solid fa-book-open",
@@ -21,7 +21,7 @@
           "fields": {
             "AgentID": "@parent:ID",
             "ActionID": "@lookup:MJ: Actions.Name=Betty",
-            "Status": "Active",
+            "Status": "Revoked",
             "ResultExpirationMode": "None"
           },
           "primaryKey": {
@@ -49,7 +49,7 @@
               "FormattedResponse": "$message",
               "BettyReferences": "references"
             },
-            "Status": "Active",
+            "Status": "Disabled",
             "PromptID": null,
             "SubAgentID": null,
             "Configuration": null,

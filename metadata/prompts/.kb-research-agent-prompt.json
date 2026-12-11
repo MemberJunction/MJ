@@ -2,7 +2,7 @@
   {
     "fields": {
       "Name": "Knowledge Base Research Agent Prompt",
-      "Description": "System prompt for the Knowledge Base Research Agent sub-agent. Guides the agent in formulating knowledge base queries, leveraging conversation context, and extracting relevant information from organizational knowledge systems like Betty.",
+      "Description": "System prompt for the Knowledge Base Research Agent sub-agent. Guides the agent in formulating knowledge base queries, leveraging conversation context, and extracting relevant information from Scoped Search and configured organizational knowledge systems.",
       "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System",
       "PromptRole": "System",
       "TemplateText": "@file:templates/research-agent/kb-research-agent.md",
