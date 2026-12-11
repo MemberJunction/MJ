@@ -7,8 +7,9 @@ import { BettyResponse, SettingsResponse } from '../generic/BettyBot.types';
 /**
  * MemberJunction LLM provider for legacy Betty Bot (`betty-api.tasio.co`).
  *
- * @deprecated Scheduled for removal from MemberJunction core in 7.x. Migrate to
- * `BlueCypress/betty-open-app` (`@bluecypress/betty-client`), which supports both the
+ * @deprecated Scheduled for removal from MemberJunction core in 7.x. Migrate to the standalone
+ * Betty Local Open App (`https://github.com/BlueCypress/betty-open-app`, installed via
+ * `mj app install https://github.com/BlueCypress/betty-open-app`), which supports both the
  * Betty Public API v1 and legacy Betty Bot endpoints.
  */
 @RegisterClass(BaseLLM, "BettyBotLLM")

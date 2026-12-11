@@ -50,7 +50,8 @@ const BETTY_REQUEST_TIMEOUT_MS = 120_000;
  * three-turn exchange it sends the opening question and silently discards the follow-up.
  *
  * @deprecated Scheduled for removal from MemberJunction core in 7.x. Migrate to the standalone
- * `@bluecypress/betty-client` package / `BlueCypress/betty-open-app` Open App.
+ * Betty Local Open App (`https://github.com/BlueCypress/betty-open-app`, installed via
+ * `mj app install https://github.com/BlueCypress/betty-open-app`).
  */
 @RegisterClass(BaseLLM, 'BettyLLM')
 export class BettyLLM extends BaseLLM {
