@@ -391,3 +391,38 @@ describe('ArtifactViewerPanelComponent — collection and link rows by version I
     expect(childReads(Singles).map((p) => p.ExtraFilter)).toEqual([ID_LIST, ID_LIST, ID_LIST]);
   });
 });
+
+describe('ArtifactViewerPanelComponent (DOM) — print fallback', () => {
+  afterEach(() => {
+    document.querySelectorAll('iframe[sandbox]').forEach((frame) => frame.remove());
+  });
+
+  it('prints extracted HTML in a sandboxed frame, never in a new window', () => {
+    const openSpy = vi.spyOn(window, 'open').mockReturnValue(null);
+    const f = render();
+    f.componentInstance.DisplayHtml = '<p>Body</p><script>alert(1)</script><img src=x onerror="alert(2)">';
+
+    f.componentInstance.OnPrintDisplayContent();
+
+    expect(openSpy).not.toHaveBeenCalled();
+    const frame = document.querySelector<HTMLIFrameElement>('iframe[sandbox]');
+    expect(frame).not.toBeNull();
+    expect(frame!.getAttribute('sandbox')).not.toContain('allow-same-origin');
+    expect(frame!.srcdoc).toContain('<p>Body</p>');
+    expect(frame!.srcdoc).not.toContain('alert(1)');
+    expect(frame!.srcdoc).not.toContain('onerror');
+  });
+
+  it('escapes extracted markdown before printing it', () => {
+    const openSpy = vi.spyOn(window, 'open').mockReturnValue(null);
+    const f = render();
+    f.componentInstance.DisplayHtml = null;
+    f.componentInstance.DisplayMarkdown = '# Title <img src=x onerror=alert(1)>';
+
+    f.componentInstance.OnPrintDisplayContent();
+
+    expect(openSpy).not.toHaveBeenCalled();
+    const frame = document.querySelector<HTMLIFrameElement>('iframe[sandbox]');
+    expect(frame!.srcdoc).toContain('&lt;img src=x onerror=alert(1)&gt;');
+  });
+});

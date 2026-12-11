@@ -6721,6 +6721,9 @@ importers:
       ag-grid-community:
         specifier: ^35.0.1
         version: 35.0.1
+      dompurify:
+        specifier: ^3.3.0
+        version: 3.3.1
       mammoth:
         specifier: ^1.8.0
         version: 1.11.0
