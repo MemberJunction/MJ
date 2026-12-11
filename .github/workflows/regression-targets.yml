@@ -1,0 +1,291 @@
+name: Regression targets
+
+on:
+  schedule:
+    - cron: '0 6 * * 1-6'   # next, Monday to Saturday
+    - cron: '0 6 * * 0'     # next, edge and lts, Sunday
+  workflow_dispatch:
+    inputs:
+      targets:
+        description: 'next, edge or lts, separated by spaces'
+        default: 'next'
+        required: true
+      lanes:
+        description: 'script,llm or script or llm'
+        default: 'script,llm'
+        required: true
+  # Temporary pre-merge test trigger on CB-azure-regression-runner; remove before merging to next.
+  push:
+    branches:
+      - CB-azure-regression-runner
+    paths:
+      - docker/regression/azure/.workflow-test-trigger
+
+permissions:
+  contents: read
+  # id-token: write is granted only to the Prepare and Stop jobs.
+  actions: read
+
+concurrency:
+  group: mj-regression-vm
+  cancel-in-progress: false
+
+env:
+  RUNNER_NAME: mj-regression-${{ github.run_id }}-${{ github.run_attempt }}
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    environment: regression
+    outputs:
+      targets: ${{ steps.plan.outputs.targets }}
+      lanes: ${{ steps.plan.outputs.lanes }}
+    permissions:
+      id-token: write
+      contents: read
+      actions: read
+    steps:
+      - id: plan
+        name: Plan targets and lanes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_SCHEDULE: ${{ github.event.schedule }}
+          INPUT_TARGETS: ${{ inputs.targets }}
+          INPUT_LANES: ${{ inputs.lanes }}
+        run: |
+          set -euo pipefail
+          targets="$INPUT_TARGETS"
+          lanes="${INPUT_LANES:-script,llm}"
+          if [ "$EVENT_NAME" = schedule ]; then
+            targets=next
+            lanes=script,llm
+            [ "$EVENT_SCHEDULE" = '0 6 * * 0' ] && targets="next edge lts"
+            last="$(gh run list -R "$GITHUB_REPOSITORY" -w regression-targets.yml -e schedule \
+              -s success -L 1 --json headSha -q '.[0].headSha // empty')"
+            [ "$last" = "$GITHUB_SHA" ] && targets="${targets/next/}"
+          elif [ "$EVENT_NAME" = push ]; then
+            targets=next
+            lanes=script
+          fi
+          targets="$(echo "$targets" | tr ',' ' ' | tr -s ' ' | sed 's/^ //; s/ $//')"
+          for t in $targets; do
+            case "$t" in
+              next | edge | lts) ;;
+              *) echo "::error::Unknown target: $t"; exit 1 ;;
+            esac
+          done
+          case "$lanes" in
+            script | llm | script,llm | llm,script | none) ;;
+            *) echo "::error::Invalid lanes: $lanes"; exit 1 ;;
+          esac
+          echo "targets=$targets" >> "$GITHUB_OUTPUT"
+          echo "lanes=$lanes" >> "$GITHUB_OUTPUT"
+
+      - if: steps.plan.outputs.targets != ''
+        name: Sign in to Azure with OIDC
+        uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6 # v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - if: steps.plan.outputs.targets != ''
+        name: Start regression VM
+        env:
+          AZURE_RG: ${{ vars.AZURE_RG }}
+          AZURE_VM: ${{ vars.AZURE_VM }}
+        run: az vm start -g "$AZURE_RG" -n "$AZURE_VM"
+
+      - if: steps.plan.outputs.targets != ''
+        id: app
+        name: Create GitHub App token
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+        with:
+          app-id: ${{ vars.RUNNER_APP_ID }}
+          private-key: ${{ secrets.RUNNER_APP_KEY }}
+          owner: ${{ github.repository_owner }}
+
+      - if: steps.plan.outputs.targets != ''
+        name: Start one-time runner on VM
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          RUNNER_GROUP_ID: ${{ vars.RUNNER_GROUP_ID }}
+          AZURE_RG: ${{ vars.AZURE_RG }}
+          AZURE_VM: ${{ vars.AZURE_VM }}
+        run: |
+          set -euo pipefail
+          jit="$(gh api -X POST "orgs/$GITHUB_REPOSITORY_OWNER/actions/runners/generate-jitconfig" \
+            -f "name=$RUNNER_NAME" \
+            -F "runner_group_id=$RUNNER_GROUP_ID" \
+            -f "labels[]=$RUNNER_NAME" \
+            --jq .encoded_jit_config)"
+          echo "::add-mask::$jit"
+
+          started=false
+          for i in $(seq 1 10); do
+            if out="$(az vm run-command invoke -g "$AZURE_RG" -n "$AZURE_VM" \
+              --command-id RunShellScript \
+              --scripts "/usr/local/bin/start-runner.sh '$jit'" \
+              --query 'value[0].message' -o tsv 2>&1)"; then
+              if grep -qx 'MJ_OK' <<< "$out"; then
+                printf '%s\n' "$out" | grep -v '^MJ_OK$' || true
+                started=true
+                break
+              fi
+              echo "Attempt $i: start-runner.sh did not finish with MJ_OK:"
+              printf '%s\n' "$out"
+            else
+              echo "Attempt $i: Run Command failed (VM agent may still be starting)"
+            fi
+            sleep 20
+          done
+          if [ "$started" != true ]; then
+            echo "::error::Failed to start the one-time runner on $AZURE_VM"
+            exit 1
+          fi
+
+          for i in $(seq 1 120); do
+            status="$(gh api --paginate "orgs/$GITHUB_REPOSITORY_OWNER/actions/runners" \
+              --jq ".runners[] | select(.name == \"$RUNNER_NAME\") | .status" | head -n 1)"
+            if [ "$status" = online ]; then
+              echo "Runner $RUNNER_NAME is online."
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::The runner $RUNNER_NAME did not come online in 20 minutes"
+          exit 1
+
+  run:
+    needs: prepare
+    if: needs.prepare.outputs.targets != ''
+    runs-on:
+      group: mj-regression-test
+      labels:
+        - mj-regression-${{ github.run_id }}-${{ github.run_attempt }}
+    environment: regression
+    timeout-minutes: 1200
+    outputs:
+      finished: ${{ steps.done.outputs.finished }}
+    env:
+      REGRESSION_TARGETS_DIR: /data/targets
+      RESULTS: /data/results/${{ github.run_id }}
+      TARGETS: ${{ needs.prepare.outputs.targets }}
+      LANES: ${{ needs.prepare.outputs.lanes }}
+    steps:
+      - id: checkout
+        name: Move permanent clone to target ref
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF_NAME" = next ]; then
+            git -C /data/repo fetch --quiet --prune --tags origin
+            git -C /data/repo checkout --quiet --force --detach origin/next
+            echo "source_is_repo=false" >> "$GITHUB_OUTPUT"
+          else
+            git -C /data/repo fetch --quiet --prune --tags origin
+            git -C /data/repo fetch --quiet origin "$GITHUB_SHA"
+            git -C /data/repo checkout --quiet --force --detach FETCH_HEAD
+            echo "source_is_repo=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "Checked out $(git -C /data/repo rev-parse HEAD) (source_is_repo=$([ "$GITHUB_REF_NAME" = next ] && echo false || echo true))"
+
+      - name: Place stack settings from Key Vault
+        run: |
+          set -euo pipefail
+          umask 077
+          [ -f /run/mj-regression/env.test ] || { echo "::error::Missing /run/mj-regression/env.test"; exit 1; }
+          rm -f /data/repo/docker/regression/.env.test "$REGRESSION_TARGETS_DIR"/*/docker/regression/.env.test
+          mv -f /run/mj-regression/env.test /data/repo/docker/regression/.env.test
+          chmod 600 /data/repo/docker/regression/.env.test
+
+      - name: Run regression targets
+        env:
+          SOURCE_IS_REPO: ${{ steps.checkout.outputs.source_is_repo }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RESULTS"
+          bash /data/repo/docker/regression/azure/run-suite.sh "$RESULTS" "$TARGETS" "$LANES" "$SOURCE_IS_REPO"
+
+      - if: always()
+        name: Write job summary
+        run: |
+          if [ -s "$RESULTS/summary.md" ]; then
+            cat "$RESULTS/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          elif [ -d "$RESULTS" ]; then
+            node /data/repo/docker/regression/lanes/run-target.mjs summary --dir "$RESULTS" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - if: always()
+        id: upload
+        name: Upload results artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: regression-${{ github.run_id }}
+          path: /data/results
+          retention-days: 30
+          if-no-files-found: warn
+
+      - if: always()
+        name: Clean up VM settings, old results, and Docker cache
+        env:
+          UPLOAD_OUTCOME: ${{ steps.upload.outcome }}
+        run: |
+          set -uo pipefail
+          rm -f /run/mj-regression/env.test /run/mj-regression/jit.config \
+            /data/repo/docker/regression/.env.test \
+            "$REGRESSION_TARGETS_DIR"/*/docker/regression/.env.test
+
+          if [ "$UPLOAD_OUTCOME" = success ]; then
+            find /data/results -mindepth 1 -maxdepth 1 -type d -regextype posix-extended -regex '.*/[0-9]+' \
+              -exec rm -rf {} + 2>/dev/null || true
+          else
+            find /data/results -mindepth 1 -maxdepth 1 -type d -regextype posix-extended -regex '.*/[0-9]+' \
+              -mtime +14 -exec rm -rf {} + 2>/dev/null || true
+          fi
+
+          find "$REGRESSION_TARGETS_DIR"/*/docker/regression/test-results/run-* \
+            "$REGRESSION_TARGETS_DIR"/*/docker/regression/test-results/lanes/* \
+            -maxdepth 0 -mtime +14 -exec rm -rf {} + 2>/dev/null || true
+
+          docker builder prune --force --filter until=168h || true
+          docker image prune --force || true
+
+          used_pct="$(df --output=pcent /data | tail -n 1 | tr -dc '0-9')"
+          if [ -n "$used_pct" ] && [ "$used_pct" -ge 80 ]; then
+            echo "Data disk is at ${used_pct}%; running tighter Docker cleanup."
+            docker builder prune --force --filter until=24h || true
+            docker image prune --all --force || true
+          fi
+          df -h /data
+
+      - id: done
+        if: always()
+        name: Mark Run job finished
+        run: echo "finished=true" >> "$GITHUB_OUTPUT"
+
+  stop:
+    needs: [prepare, run]
+    if: always() && needs.prepare.outputs.targets != ''
+    permissions:
+      id-token: write
+    runs-on: ubuntu-latest
+    environment: regression
+    steps:
+      - name: Sign in to Azure with OIDC
+        uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6 # v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Deallocate regression VM
+        env:
+          AZURE_RG: ${{ vars.AZURE_RG }}
+          AZURE_VM: ${{ vars.AZURE_VM }}
+        run: az vm deallocate -g "$AZURE_RG" -n "$AZURE_VM"
+
+      - if: always() && needs.run.outputs.finished != 'true'
+        name: Report infrastructure failure
+        run: |
+          echo "**Infrastructure failure.** The Run job did not finish: the runner did not start or the VM was lost. This is not a test failure." >> "$GITHUB_STEP_SUMMARY"

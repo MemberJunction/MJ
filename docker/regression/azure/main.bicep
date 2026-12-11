@@ -1,6 +1,7 @@
 // The Azure resources of the regression runner: one Linux VM in an availability zone with a
 // Premium SSD v2 data disk, a Key Vault for the stack settings, a network with no inbound port,
-// a daily auto-shutdown and a monthly budget.
+// a daily auto-shutdown, a monthly budget, and an optional OIDC managed identity with a custom
+// VM role for GitHub Actions.
 // Deploy at resource group scope with docker/regression/azure/manual.sh deploy.
 targetScope = 'resourceGroup'
 
@@ -10,7 +11,7 @@ param location string = resourceGroup().location
 @description('Name of the VM. The other resource names come from it.')
 @minLength(1)
 @maxLength(40)
-param vmName string = 'vm-mj-regression'
+param vmName string = 'vm-mj-regression-test'
 
 @description('VM size. The default needs regular-price quota for the Dasv7 family in the region.')
 param vmSize string = 'Standard_D8as_v7'
@@ -63,6 +64,15 @@ param budgetStartDate string = utcNow('yyyy-MM-01')
 @description('Time of the daily auto-shutdown (HHmm, UTC).')
 param autoShutdownTime string = '0400'
 
+@description('True to create the GitHub Actions OIDC managed identity, custom VM role, and role assignment. Requires Owner rights.')
+param deployWorkflowIdentity bool = true
+
+@description('GitHub repository allowed to sign in through OIDC (owner/repo).')
+param githubRepository string = 'MemberJunction/MJ'
+
+@description('GitHub environment allowed to sign in through OIDC.')
+param githubEnvironment string = 'regression'
+
 var keyVaultName = take('kv-mjreg-${uniqueString(resourceGroup().id)}', 24)
 var settingsFile = join([
   'KEY_VAULT_NAME=${keyVaultName}'
@@ -89,6 +99,11 @@ var cloudInit = join([
   '    permissions: \'0700\''
   '    encoding: b64'
   '    content: ${loadFileAsBase64('write-env.sh')}'
+  '  - path: ${scriptsDir}/start-runner.sh'
+  '    owner: root:root'
+  '    permissions: \'0700\''
+  '    encoding: b64'
+  '    content: ${loadFileAsBase64('start-runner.sh')}'
   'runcmd:'
   '  - [bash, ${scriptsDir}/setup-vm.sh]'
   ''
@@ -350,6 +365,59 @@ resource budget 'Microsoft.Consumption/budgets@2023-11-01' = {
   }
 }
 
+resource workflowIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = if (deployWorkflowIdentity) {
+  name: 'id-${vmName}'
+  location: location
+}
+
+resource workflowFederatedCredential 'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials@2023-01-31' = if (deployWorkflowIdentity) {
+  parent: workflowIdentity
+  name: 'github-${githubEnvironment}'
+  properties: {
+    issuer: 'https://token.actions.githubusercontent.com'
+    subject: 'repo:${githubRepository}:environment:${githubEnvironment}'
+    audiences: [
+      'api://AzureADTokenExchange'
+    ]
+  }
+}
+
+resource workflowRole 'Microsoft.Authorization/roleDefinitions@2022-04-01' = if (deployWorkflowIdentity) {
+  name: guid(resourceGroup().id, vmName, 'workflow-runner-role')
+  properties: {
+    roleName: 'Regression Runner VM Operator (${resourceGroup().name}/${vmName})'
+    description: 'Lets the GitHub Actions regression workflow read, start, deallocate, and invoke Run Command on the regression VM.'
+    type: 'CustomRole'
+    permissions: [
+      {
+        actions: [
+          'Microsoft.Compute/virtualMachines/read'
+          'Microsoft.Compute/virtualMachines/start/action'
+          'Microsoft.Compute/virtualMachines/deallocate/action'
+          'Microsoft.Compute/virtualMachines/runCommand/action'
+        ]
+        notActions: []
+        dataActions: []
+        notDataActions: []
+      }
+    ]
+    assignableScopes: [
+      resourceGroup().id
+    ]
+  }
+}
+
+resource workflowRoleAssignment 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (deployWorkflowIdentity) {
+  name: guid(vm.id, workflowIdentity.id, 'workflow-runner-role')
+  scope: vm
+  properties: {
+    principalId: workflowIdentity!.properties.principalId
+    principalType: 'ServicePrincipal'
+    roleDefinitionId: workflowRole.id
+  }
+}
+
 output vmName string = vm.name
 output keyVaultName string = keyVault.name
 output publicIp string = publicIp.properties.ipAddress
+output workflowIdentityClientId string = deployWorkflowIdentity ? workflowIdentity!.properties.clientId : ''

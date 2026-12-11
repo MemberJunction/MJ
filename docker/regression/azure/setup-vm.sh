@@ -3,7 +3,8 @@
 # `manual.sh setup`. Each step checks what is there first, so a second run is safe.
 #
 # Reads /etc/mj-regression/settings.env (KEY_VAULT_NAME, REPO_URL, INITIAL_REF) and expects
-# write-env.sh in the folder of this script. Writes /var/lib/mj-regression/setup-done at the end.
+# write-env.sh and start-runner.sh in the folder of this script. Writes
+# /var/lib/mj-regression/setup-done at the end.
 #
 #   /data                 the data disk (LUN 0), ext4, label mjdata
 #   /data/docker          the Docker data root
@@ -294,6 +295,12 @@ install_write_env() {
     install -o root -g root -m 0700 "$HERE/write-env.sh" /usr/local/sbin/mj-write-env
 }
 
+install_start_runner() {
+    step "Installing /usr/local/bin/start-runner.sh"
+    [ -f "$HERE/start-runner.sh" ] || { echo "ERROR: no start-runner.sh in $HERE" >&2; exit 1; }
+    install -o root -g root -m 0700 "$HERE/start-runner.sh" /usr/local/bin/start-runner.sh
+}
+
 [ -f "$SETTINGS" ] || { echo "ERROR: no $SETTINGS" >&2; exit 1; }
 step "Setup of the regression VM (key vault $(setting KEY_VAULT_NAME))"
 rm -f "$DONE"
@@ -307,6 +314,7 @@ clone_repo
 install_actions_runner
 block_metadata_service
 install_write_env
+install_start_runner
 mkdir -p "$(dirname "$DONE")"
 date -u +%Y-%m-%dT%H:%M:%SZ > "$DONE"
 step "Setup done: $(df -h --output=used,size "$DATA" | tail -n 1 | tr -s ' ') used on $DATA"

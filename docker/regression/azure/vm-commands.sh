@@ -8,8 +8,8 @@
 #       run-suite.sh as runner in the transient unit mj-regression-<stamp>. Returns at once.
 #   status [stamp]                 the state of a run (default: the newest)
 #   measure-disk                   a short fio test of /data
-#   setup <base64 of setup-vm.sh> <base64 of write-env.sh>
-#                                  installs the two scripts and runs the setup again
+#   setup <base64 of setup-vm.sh> <base64 of write-env.sh> <base64 of start-runner.sh>
+#                                  installs the scripts and runs the setup again
 #   shell <base64 of a command>    runs the command with bash and prints its output
 set -uo pipefail
 cd /
@@ -149,13 +149,14 @@ cmd_measure_disk() {
 }
 
 cmd_setup() {
-    local setup="$1" write_env="$2" code=0
+    local setup="$1" write_env="$2" start_runner="$3" code=0
     cloud-init status --wait > /dev/null 2>&1 || code=$?
     [ "$code" -eq 0 ] || echo "Note: cloud-init ended with code $code; the setup runs again."
     install -d -m 0700 "$SCRIPTS_DIR"
     printf '%s' "$setup" | base64 -d > "$SCRIPTS_DIR/setup-vm.sh"
     printf '%s' "$write_env" | base64 -d > "$SCRIPTS_DIR/write-env.sh"
-    chmod 0700 "$SCRIPTS_DIR/setup-vm.sh" "$SCRIPTS_DIR/write-env.sh"
+    printf '%s' "$start_runner" | base64 -d > "$SCRIPTS_DIR/start-runner.sh"
+    chmod 0700 "$SCRIPTS_DIR/setup-vm.sh" "$SCRIPTS_DIR/write-env.sh" "$SCRIPTS_DIR/start-runner.sh"
     bash "$SCRIPTS_DIR/setup-vm.sh" > /tmp/mj-setup.out 2>&1
     code=$?
     tail -n 30 /tmp/mj-setup.out | cut -c1-160
@@ -182,7 +183,7 @@ case "$command" in
     run) [ $# -eq 6 ] || fail "run needs 6 arguments"; cmd_run "$@" ;;
     status) cmd_status "$@" ;;
     measure-disk) cmd_measure_disk ;;
-    setup) [ $# -eq 2 ] || fail "setup needs 2 arguments"; cmd_setup "$@" ;;
+    setup) [ $# -eq 3 ] || fail "setup needs 3 arguments"; cmd_setup "$@" ;;
     shell) [ $# -eq 1 ] || fail "shell needs 1 argument"; cmd_shell "$@" ;;
     *) fail "unknown command: $command" ;;
 esac

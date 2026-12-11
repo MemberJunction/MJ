@@ -1,12 +1,13 @@
-# Azure regression runner (manual)
+# Azure regression runner
 
-These files make one Azure VM that runs the two-lane regression suite (`docker/regression/lanes/run-target.sh`). In this phase you control the VM from your own machine with your own `az login`. The GitHub workflow is not built yet.
+These files provision and run one Azure VM for the two-lane regression suite (`docker/regression/lanes/run-target.sh`). The GitHub Actions workflow `.github/workflows/regression-targets.yml` starts the VM, runs one job on a one-time self-hosted runner, uploads the results, and deallocates the VM. You can also control the VM from your machine with `manual.sh`.
 
 | File | What it does |
 |---|---|
-| `main.bicep` | The resources in one resource group: VM, data disk, network, Key Vault, auto-shutdown, budget |
+| `main.bicep` | The resources in one resource group: VM, data disk, network, Key Vault, auto-shutdown, budget, OIDC managed identity, and custom VM role |
 | `setup-vm.sh` | Sets up the VM. cloud-init runs it when the VM is made; `manual.sh setup` runs it again |
 | `write-env.sh` | On the VM (`/usr/local/sbin/mj-write-env`): writes `.env.test` from the Key Vault |
+| `start-runner.sh` | On the VM (`/usr/local/bin/start-runner.sh`): installs security updates, updates the Actions runner, writes `.env.test` to `/run/mj-regression/env.test`, and starts the one-time runner |
 | `run-suite.sh` | On the VM: runs the targets one after the other and keeps the results and measurements |
 | `vm-commands.sh` | On the VM: the commands that `manual.sh` sends through Run Command |
 | `manual.sh` | On your machine: deploy, load secrets, start a run, read its status, start and stop the VM |
@@ -14,7 +15,7 @@ These files make one Azure VM that runs the two-lane regression suite (`docker/r
 ## Before you start
 
 - Azure CLI with Bicep (`az bicep install`), and `az login`.
-- Contributor on the subscription `MJ_Central_Testing`. No role assignment is made: the Key Vault uses access policies.
+- Owner on the subscription `MJ_Regression_Test_Runner` (needed to create the custom VM role and role assignment; set `MJ_REGRESSION_DEPLOY_WORKFLOW_IDENTITY=false` on Contributor-only subscriptions).
 - Regular-price quota for the VM size in East US. The default is `Standard_D8as_v7` (8 vCPU). Set `MJ_REGRESSION_VM_SIZE` to use another size.
 - A filled `docker/regression/.env.test` (see `.env.test.example`).
 
@@ -95,16 +96,12 @@ Stop the VM after each run. The disks stay, so the next image build uses the Doc
 ## Security
 
 - The VM has no inbound port. Administration is through Run Command only.
+- The workflow logs in to Azure with OIDC through a user-assigned managed identity whose custom role allows only `read`, `start`, `deallocate`, and `runCommand` on this VM. Only the Prepare and Stop jobs request an OIDC token.
 - The secrets are in the Key Vault. The VM identity can read them; only root on the VM can get its token, because the metadata service is blocked for other users and for containers.
-- `.env.test` on the VM is owned by `runner`, mode 600. `run` deletes the old copies in the target worktrees before it writes a new one.
-
-## Not built yet
-
-- The GitHub workflow (`.github/workflows/regression-targets.yml`) and its access: OIDC login, the custom Azure role, the GitHub App, the runner group and `start-runner.sh`.
-- The cleanup of old results, old images and the build cache.
-- A copy of the results to your machine or to GitHub.
+- `.env.test` on the VM is owned by `runner`, mode 600, and deleted at the end of a workflow run. `mj-write-env` deletes old copies in the target worktrees before writing a new file.
 
 ## Notes
 
-- The Key Vault keeps a deleted vault for 7 days. To make the resource group again in that time, purge the vault first: `az keyvault purge --name <vault> --subscription MJ_Central_Testing`.
+- The Key Vault keeps a deleted vault for 7 days. To make the resource group again in that time, purge the vault first: `az keyvault purge --name <vault> --subscription MJ_Regression_Test_Runner`.
 - The budget sends its alerts to the Owners of the resource group.
+- `manual.sh deploy` prints `azureClientId`, which goes into the GitHub `regression` environment variable `AZURE_CLIENT_ID`.

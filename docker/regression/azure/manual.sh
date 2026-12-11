@@ -6,7 +6,7 @@
 #
 #   deploy                      make or update the resources of main.bicep
 #   what-if                     show what deploy would change
-#   setup                       send setup-vm.sh and write-env.sh to the VM and run the setup again
+#   setup                       send setup-vm.sh, write-env.sh, and start-runner.sh to the VM and run setup again
 #   secrets [path] [--with-github-token]
 #                               put each NAME=value line of a .env.test into the Key Vault
 #                               (default docker/regression/.env.test; GITHUB_TOKEN only with the flag)
@@ -20,21 +20,23 @@
 #   ssh-free-shell <command>    run one command as root on the VM and print its output
 #
 # Environment (default):
-#   MJ_REGRESSION_SUBSCRIPTION          MJ_Central_Testing
-#   MJ_REGRESSION_RG                    rg-mj-regression
+#   MJ_REGRESSION_SUBSCRIPTION          MJ_Regression_Test_Runner
+#   MJ_REGRESSION_RG                    rg-mj-regression-test
 #   MJ_REGRESSION_LOCATION              eastus
-#   MJ_REGRESSION_VM                    vm-mj-regression
+#   MJ_REGRESSION_VM                    vm-mj-regression-test
 #   MJ_REGRESSION_VM_SIZE               the default of main.bicep
 #   MJ_REGRESSION_DEPLOYER_OBJECT_ID    the object ID of the signed-in user in the tenant of the subscription
 #   MJ_REGRESSION_KEY_VAULT             the Key Vault of the resource group
+#   MJ_REGRESSION_DEPLOY_WORKFLOW_IDENTITY
+#                                       true (set false on Contributor-only subscriptions)
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$HERE/../../.." && pwd)"
-SUBSCRIPTION="${MJ_REGRESSION_SUBSCRIPTION:-MJ_Central_Testing}"
-RG="${MJ_REGRESSION_RG:-rg-mj-regression}"
+SUBSCRIPTION="${MJ_REGRESSION_SUBSCRIPTION:-MJ_Regression_Test_Runner}"
+RG="${MJ_REGRESSION_RG:-rg-mj-regression-test}"
 LOCATION="${MJ_REGRESSION_LOCATION:-eastus}"
-VM="${MJ_REGRESSION_VM:-vm-mj-regression}"
+VM="${MJ_REGRESSION_VM:-vm-mj-regression-test}"
 WORK=""
 NAME_PATTERN='^[A-Za-z0-9][A-Za-z0-9_.-]*$'
 OBJECT_ID_PATTERN='^[0-9a-fA-F-]{36}$'
@@ -156,6 +158,9 @@ deployment_parameters_file() {
         if [ -n "${MJ_REGRESSION_VM_SIZE:-}" ]; then
             printf '    "vmSize": { "value": "%s" },\n' "$MJ_REGRESSION_VM_SIZE"
         fi
+        if [ -n "${MJ_REGRESSION_DEPLOY_WORKFLOW_IDENTITY:-}" ]; then
+            printf '    "deployWorkflowIdentity": { "value": %s },\n' "$MJ_REGRESSION_DEPLOY_WORKFLOW_IDENTITY"
+        fi
         printf '    "vmExists": { "value": %s }\n  }\n}\n' "$exists"
     } > "$file"
     echo "$file"
@@ -187,7 +192,7 @@ cmd_deploy() {
     name="mj-regression-$(date -u +%Y%m%d-%H%M%S)"
     if [ "$mode" = deploy ]; then
         azs deployment group create -g "$RG" -n "$name" --template-file "$HERE/main.bicep" --parameters "@$params" \
-            --query 'properties.outputs.{vm: vmName.value, keyVault: keyVaultName.value, publicIp: publicIp.value}' -o table
+            --query 'properties.outputs.{vm: vmName.value, keyVault: keyVaultName.value, publicIp: publicIp.value, azureClientId: workflowIdentityClientId.value}' -o table
         $exists || echo "The VM runs its setup now (10 to 20 minutes). 'manual.sh run' waits for it."
     else
         azs deployment group what-if -g "$RG" -n "$name" --template-file "$HERE/main.bicep" --parameters "@$params"
@@ -292,6 +297,10 @@ check_settings() {
     [[ "$VM" =~ $NAME_PATTERN ]] || die "not a VM name: $VM"
     [[ "$RG" =~ $NAME_PATTERN ]] || die "not a resource group name: $RG"
     [ -z "${MJ_REGRESSION_VM_SIZE:-}" ] || [[ "$MJ_REGRESSION_VM_SIZE" =~ $NAME_PATTERN ]] || die "not a VM size: $MJ_REGRESSION_VM_SIZE"
+    case "${MJ_REGRESSION_DEPLOY_WORKFLOW_IDENTITY:-}" in
+        "" | true | false) ;;
+        *) die "MJ_REGRESSION_DEPLOY_WORKFLOW_IDENTITY must be true or false" ;;
+    esac
 }
 
 main() {
@@ -304,7 +313,7 @@ main() {
         setup)
             need_az
             require_running
-            vm_command setup "$(b64_file "$HERE/setup-vm.sh")" "$(b64_file "$HERE/write-env.sh")"
+            vm_command setup "$(b64_file "$HERE/setup-vm.sh")" "$(b64_file "$HERE/write-env.sh")" "$(b64_file "$HERE/start-runner.sh")"
             ;;
         secrets) cmd_secrets "$@" ;;
         run) cmd_run "$@" ;;

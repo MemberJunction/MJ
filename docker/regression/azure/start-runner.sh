@@ -1,0 +1,156 @@
+#!/usr/bin/env bash
+# Prepares the regression VM for one GitHub Actions job and starts a one-time runner.
+# Installed as /usr/local/bin/start-runner.sh. Runs as root via Azure Run Command from the
+# workflow's Prepare job.
+#
+# Usage: start-runner.sh <encoded_jit_config>
+#
+# Steps:
+#   1. Verifies VM setup finished, /data is mounted, and no other run is active.
+#   2. Installs Ubuntu security updates and confirms Docker and IMDS blocking are active.
+#   3. Updates /opt/actions-runner when GitHub has a newer release (verified by SHA-256).
+#   4. Writes the stack settings from Key Vault into /run/mj-regression/env.test (tmpfs, mode 600,
+#      owned by runner).
+#   5. Starts /opt/actions-runner/run.sh --jitconfig as user runner in a transient systemd unit
+#      so Azure Run Command returns immediately. Prints MJ_OK as its last line on success.
+set -euo pipefail
+umask 077
+
+LOG=/var/log/mj-regression-start-runner.log
+RUNNER_LOG=/var/log/mj-regression-runner.log
+DONE=/var/lib/mj-regression/setup-done
+RUNNER_USER=runner
+RUNNER_DIR=/opt/actions-runner
+STAGE_DIR=/run/mj-regression
+DATA=/data
+REPO=/data/repo
+APT=(apt-get -y -q -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confold)
+export DEBIAN_FRONTEND=noninteractive
+
+step() { echo "== $(date -u +%H:%M:%S) $*"; }
+fail() { echo "ERROR: $*" >&2; exit 1; }
+
+[ "$(id -u)" -eq 0 ] || fail "start-runner.sh runs as root only"
+[ $# -eq 1 ] || fail "Usage: start-runner.sh <encoded_jit_config>"
+JIT="$1"
+[[ "$JIT" =~ ^[A-Za-z0-9+/=]+$ ]] || fail "encoded JIT config is not valid base64"
+
+exec > >(tee -a "$LOG") 2>&1
+cd /
+
+check_ready() {
+    cloud-init status --wait > /dev/null 2>&1 || true
+    [ -f "$DONE" ] || fail "VM setup did not finish (missing $DONE)"
+    mountpoint -q "$DATA" || fail "$DATA is not mounted"
+    local active
+    active="$(systemctl list-units --type=service --state=active,activating --no-legend --plain \
+        'mj-actions-runner-*' 'mj-regression-*' | awk '{ print $1 }')"
+    [ -z "$active" ] || fail "another run is active: $active"
+}
+
+install_security_updates() {
+    step "Installing security updates"
+    "${APT[@]}" update
+    if command -v unattended-upgrade > /dev/null; then
+        unattended-upgrade || step "Note: unattended-upgrade exited non-zero; continuing"
+    else
+        "${APT[@]}" upgrade
+    fi
+    systemctl is-active --quiet docker.service || systemctl start docker.service
+    systemctl is-active --quiet mj-block-imds.service || systemctl start mj-block-imds.service
+}
+
+update_actions_runner() {
+    local arch version sha url tmp current=""
+    case "$(dpkg --print-architecture)" in
+        amd64) arch=x64 ;;
+        arm64) arch=arm64 ;;
+        *) fail "no GitHub Actions runner for $(dpkg --print-architecture)" ;;
+    esac
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "$tmp"' RETURN
+
+    if ! curl -fsSL --connect-timeout 10 --max-time 30 --retry 3 \
+        https://api.github.com/repos/actions/runner/releases/latest -o "$tmp/release.json"; then
+        [ -x "$RUNNER_DIR/run.sh" ] || fail "could not download runner release and $RUNNER_DIR/run.sh is missing"
+        step "Note: could not query latest runner release; keeping installed runner"
+        return 0
+    fi
+
+    version="$(jq -r '.tag_name // empty' "$tmp/release.json")"
+    version="${version#v}"
+    if [ -z "$version" ]; then
+        [ -x "$RUNNER_DIR/run.sh" ] || fail "empty runner release version and $RUNNER_DIR/run.sh is missing"
+        step "Note: empty runner release version; keeping installed runner"
+        return 0
+    fi
+
+    [ -x "$RUNNER_DIR/bin/Runner.Listener" ] && current="$("$RUNNER_DIR/bin/Runner.Listener" --version 2> /dev/null || true)"
+    if [ "$current" = "$version" ]; then
+        step "GitHub Actions runner $version is current"
+        return 0
+    fi
+    if [ -f "$RUNNER_DIR/.runner" ]; then
+        step "Runner in $RUNNER_DIR is registered; skipping update"
+        return 0
+    fi
+
+    step "Updating GitHub Actions runner from ${current:-none} to $version"
+    sha="$(jq -r '.body // empty' "$tmp/release.json" | sed -n "s/.*<!-- BEGIN SHA linux-$arch -->\([0-9a-f]\{64\}\)<!-- END SHA linux-$arch -->.*/\1/p" | head -n 1)"
+    [ -n "$sha" ] || fail "no SHA-256 for linux-$arch in runner release $version"
+    url="https://github.com/actions/runner/releases/download/v$version/actions-runner-linux-$arch-$version.tar.gz"
+    curl -fsSL --connect-timeout 15 --max-time 180 --retry 3 "$url" -o "$tmp/runner.tar.gz"
+    echo "$sha  $tmp/runner.tar.gz" | sha256sum -c --quiet - || fail "runner package does not match its SHA-256"
+
+    install -d -o "$RUNNER_USER" -g "$RUNNER_USER" -m 0755 "$tmp/unpacked"
+    tar -xzf "$tmp/runner.tar.gz" -C "$tmp/unpacked"
+    chown -R "$RUNNER_USER:$RUNNER_USER" "$tmp/unpacked"
+    rm -rf "$RUNNER_DIR"
+    mv "$tmp/unpacked" "$RUNNER_DIR"
+    "$RUNNER_DIR/bin/installdependencies.sh" > /dev/null
+    step "Updated GitHub Actions runner to $version"
+}
+
+stage_env_file() {
+    step "Writing stack settings from Key Vault to $STAGE_DIR/env.test"
+    rm -f "$REPO/docker/regression/.env.test"
+    install -d -o "$RUNNER_USER" -g "$RUNNER_USER" -m 0700 "$STAGE_DIR"
+    /usr/local/sbin/mj-write-env "$STAGE_DIR/env.test" || fail "mj-write-env failed"
+}
+
+launch_runner() {
+    local stamp unit jit_file
+    stamp="$(date -u +%Y%m%d-%H%M%S)"
+    unit="mj-actions-runner-$stamp"
+    jit_file="$STAGE_DIR/jit.config"
+
+    printf '%s' "$JIT" > "$jit_file"
+    chown "$RUNNER_USER:$RUNNER_USER" "$jit_file"
+    chmod 600 "$jit_file"
+
+    touch "$RUNNER_LOG"
+    chown "$RUNNER_USER:$RUNNER_USER" "$RUNNER_LOG"
+    chmod 640 "$RUNNER_LOG"
+
+    step "Starting one-time runner unit $unit"
+    systemd-run --quiet --unit "$unit" --uid "$RUNNER_USER" --gid "$RUNNER_USER" \
+        --property "WorkingDirectory=$RUNNER_DIR" \
+        --property "StandardOutput=append:$RUNNER_LOG" \
+        --property "StandardError=append:$RUNNER_LOG" \
+        /bin/bash -c "set -euo pipefail; jit=\"\$(cat '$jit_file')\"; rm -f '$jit_file'; exec '$RUNNER_DIR/run.sh' --jitconfig \"\$jit\"" \
+        || { rm -f "$jit_file"; fail "systemd-run failed"; }
+
+    sleep 2
+    if systemctl is-failed --quiet "$unit"; then
+        rm -f "$jit_file"
+        fail "runner unit $unit failed immediately (see $RUNNER_LOG)"
+    fi
+    step "Runner unit $unit started"
+}
+
+check_ready
+install_security_updates
+update_actions_runner
+stage_env_file
+launch_runner
+echo MJ_OK
