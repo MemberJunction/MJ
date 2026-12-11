@@ -802,14 +802,14 @@
             @if (HasUnsavedChanges) {
                 <div class="config-save-bar">
                     <span class="config-save-text">You have unsaved changes</span>
-                    <button class="config-save-btn" (click)="SaveConfiguration()" [disabled]="IsSaving">
+                    <button type="button" mjButton variant="primary" class="config-save-btn" (click)="SaveConfiguration()" [disabled]="IsSaving">
                         @if (IsSaving) {
                             <i class="fa-solid fa-spinner fa-spin"></i> Saving...
                         } @else {
                             <i class="fa-solid fa-save"></i> Save Changes
                         }
                     </button>
-                    <button class="config-reset-btn" (click)="ResetConfiguration()" [disabled]="IsSaving">
+                    <button type="button" mjButton variant="outline" class="config-reset-btn" (click)="ResetConfiguration()" [disabled]="IsSaving">
                         Reset
                     </button>
                 </div>

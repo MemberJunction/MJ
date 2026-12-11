@@ -74,6 +74,16 @@ import {
   type SheetsContextMenuTarget,
 } from './context-menus/sheets-context-menu.helper';
 import {
+  AutoCloseFormulaParentheses,
+  BuildPointedRangeHighlight,
+  CycleFormulaReferenceAbsoluteAtCaret,
+  InsertOrReplaceFormulaReference,
+  IsFormulaPointingTriggerPosition,
+  type FormulaCellCoords,
+  type FormulaPointedRangeHighlight,
+  type FormulaTextSpan,
+} from './spreadsheet-formula-pointing.helper';
+import {
   ArtifactNavigationAnchor,
   ArtifactViewerViewMode,
   BaseArtifactViewerPluginComponent,
@@ -769,13 +779,14 @@ export interface ResolvedSheetsToolbarItem {
           <span class="mj-sheets-fx-label">fx</span>
           <div class="mj-sheets-formula-input-wrap">
             <input
+              #formulaBarInput
               type="text"
               class="mj-sheets-formula-input"
               [(ngModel)]="FormulaBarInput"
               (ngModelChange)="OnFormulaBarInputChange($event)"
               [readonly]="!CanEdit"
+              (focus)="OnFormulaBarFocus()"
               (keydown)="OnFormulaBarKeyDown($event)"
-              (keydown.enter)="CommitFormulaBarInput()"
               (blur)="OnFormulaBarBlur()"
               placeholder="Enter value, formula (=SUM(B2:B9), =SPARKLINE(B2:E2)), or =MJ.QUERY(&quot;Query Name&quot;, param)"
               aria-label="Formula Bar Input"
@@ -802,6 +813,7 @@ export interface ResolvedSheetsToolbarItem {
             <button
               type="button"
               class="mj-sheets-tool-btn mj-sheets-apply-btn"
+              (mousedown)="$event.preventDefault()"
               (click)="CommitFormulaBarInput()"
               data-testid="sheet-formula-apply-btn"
             >
@@ -1004,6 +1016,7 @@ export interface ResolvedSheetsToolbarItem {
                         @let peerColor = GetCellCollaboratorBorderColor(row.Index, col.Index);
                         @let peerBadge = GetCellPrimaryCollaboratorBadge(row.Index, col.Index);
                         @let cellComments = GetCellCommentThreads(row.Index, col.Index);
+                        @let isPointed = IsCellInFormulaPointedRange(row.Index, col.Index);
                         <td
                           class="mj-sheets-cell"
                           [attr.colspan]="mergeSpan.colspan > 1 ? mergeSpan.colspan : null"
@@ -1011,6 +1024,12 @@ export interface ResolvedSheetsToolbarItem {
                           [class.merged]="mergeSpan.colspan > 1 || mergeSpan.rowspan > 1"
                           [class.active]="addr === ActiveCellAddress"
                           [class.in-range]="IsAddressInSelectedRange(row.Index, col.Index)"
+                          [class.formula-pointed]="isPointed"
+                          [class.formula-pointed-top]="isPointed && row.Index === FormulaPointedRange?.MinRow"
+                          [class.formula-pointed-bottom]="isPointed && row.Index === FormulaPointedRange?.MaxRow"
+                          [class.formula-pointed-left]="isPointed && col.Index === FormulaPointedRange?.MinCol"
+                          [class.formula-pointed-right]="isPointed && col.Index === FormulaPointedRange?.MaxCol"
+                          [attr.data-formula-pointed]="isPointed ? 'true' : null"
                           [class.mj-sheets-frozen-col]="col.Index <= ActiveSheet.FrozenColumns"
                           [style.left.px]="col.Index <= ActiveSheet.FrozenColumns ? GetFrozenColumnLeftPx(col.Index) : null"
                           [style.top.px]="row.Index <= ActiveSheet.FrozenRows ? GetFrozenRowTopPx(row.Index) : null"
@@ -1056,18 +1075,18 @@ export interface ResolvedSheetsToolbarItem {
                               }
                             </span>
                           }
-                          @if (InlineEditingAddress === addr && CanEdit) {
+                          @if (InlineEditingAddress === addr && (!FormulaEditOriginSheetID || ActiveSheet.SheetID === FormulaEditOriginSheetID) && CanEdit) {
                             <input
+                              #inlineCellInput
                               type="text"
                               class="mj-sheets-inline-cell-input"
                               [(ngModel)]="InlineEditValue"
+                              (ngModelChange)="OnInlineEditValueChange($event)"
                               (mousedown)="$event.stopPropagation()"
                               (click)="$event.stopPropagation()"
                               (dblclick)="$event.stopPropagation()"
-                              (blur)="CommitInlineCellEdit()"
-                              (keydown.enter)="CommitInlineCellEdit()"
-                              (keydown.tab)="OnInlineEditTab($event)"
-                              (keydown.escape)="CancelInlineCellEdit()"
+                              (blur)="OnInlineCellBlur()"
+                              (keydown)="OnInlineEditKeyDown($event)"
                               data-testid="sheet-inline-cell-input"
                             />
                           } @else {
@@ -1501,6 +1520,7 @@ export interface ResolvedSheetsToolbarItem {
                   <div
                     class="mj-sheets-tab-pill"
                     [class.active]="ws.SheetID === ActiveSheet.SheetID"
+                    (mousedown)="OnWorksheetTabMouseDown(ws.SheetID, $event)"
                     (click)="SelectWorksheet(ws.SheetID)"
                     (dblclick)="BeginRenameWorksheetTab(ws.SheetID, $event)"
                     (contextmenu)="OnWorksheetTabContextMenu($event, ws)"
@@ -3805,6 +3825,37 @@ export interface ResolvedSheetsToolbarItem {
         z-index: 1;
       }
 
+      .mj-sheets-cell.formula-pointed {
+        background: color-mix(in srgb, var(--mj-status-info) 12%, var(--mj-bg-surface));
+      }
+
+      .mj-sheets-cell.formula-pointed::after {
+        content: '';
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        z-index: 3;
+        border-style: dashed;
+        border-color: var(--mj-status-info);
+        border-width: 0;
+      }
+
+      .mj-sheets-cell.formula-pointed-top::after {
+        border-top-width: 2px;
+      }
+
+      .mj-sheets-cell.formula-pointed-bottom::after {
+        border-bottom-width: 2px;
+      }
+
+      .mj-sheets-cell.formula-pointed-left::after {
+        border-left-width: 2px;
+      }
+
+      .mj-sheets-cell.formula-pointed-right::after {
+        border-right-width: 2px;
+      }
+
       .mj-sheets-cell.is-bold .mj-sheets-cell-text {
         font-weight: 700;
       }
@@ -5040,6 +5091,8 @@ export class SpreadsheetArtifactViewerComponent
   @ViewChild('moreToolsAnchor') private moreToolsAnchorRef?: ElementRef<HTMLElement>;
   @ViewChild('moreToolsPanel') private moreToolsPanelRef?: ElementRef<HTMLElement>;
   @ViewChild('sheetsGridContainer') private sheetsGridContainerRef?: ElementRef<HTMLElement>;
+  @ViewChild('formulaBarInput') private formulaBarInputRef?: ElementRef<HTMLInputElement>;
+  @ViewChild('inlineCellInput') private inlineCellInputRef?: ElementRef<HTMLInputElement>;
 
   public readonly MaxPinnedToolbarActions = 4;
   public ShowCommandPalette = false;
@@ -5072,6 +5125,22 @@ export class SpreadsheetArtifactViewerComponent
   public ShowFreezePanesMenu = false;
   public InlineEditingAddress: string | null = null;
   public InlineEditValue = '';
+  public IsFormulaBarFocused = false;
+  public FormulaPointedRange: FormulaPointedRangeHighlight | null = null;
+  public FormulaEditOriginSheetID: string | null = null;
+  public FormulaEditOriginAddress: string | null = null;
+
+  private formulaEditOriginRowIndex: number | null = null;
+  private formulaEditOriginColIndex: number | null = null;
+  private activeFormulaEditorSource: 'inline' | 'formula-bar' | null = null;
+  private activeFormulaPickedSpan: FormulaTextSpan | null = null;
+  private isDraggingFormulaReference = false;
+  private formulaDragAnchorCoords: FormulaCellCoords | null = null;
+  private lastFormulaHoverCoords: FormulaCellCoords | null = null;
+  private suppressNextFormulaBarBlur = false;
+  private suppressNextInlineBlur = false;
+  private suppressNextCellClickForFormulaPointing = false;
+  private isSwitchingSheetForFormulaPointing = false;
 
   public SourceJsonText = '';
   public InitialSerializedWorkbook = '';
@@ -5209,6 +5278,12 @@ export class SpreadsheetArtifactViewerComponent
     if (this.RenamingSheetID) {
       return true;
     }
+    if (
+      this.WorkspaceMode === 'grid' &&
+      (this.FormulaEditOriginSheetID !== null && this.FormulaEditOriginSheetID !== this.ActiveSheet.SheetID)
+    ) {
+      return true;
+    }
     if (this.WorkspaceMode === 'grid' && this.FormulaBarInput !== this.getExpectedFormulaBarValueForActiveCell()) {
       return true;
     }
@@ -5229,16 +5304,21 @@ export class SpreadsheetArtifactViewerComponent
   public FlushPendingEdits(): boolean {
     if (!this.CanEdit) return true;
     if (this.InlineEditingAddress) {
-      this.CommitInlineCellEdit();
+      this.commitInlineCellEditInternal({ rowDelta: 0, colDelta: 0, focusGrid: false });
     }
     if (this.RenamingSheetID) {
       this.CommitRenameWorksheetTab();
     }
-    if (
+    const hasCrossSheetFormulaDraft =
       this.WorkspaceMode === 'grid' &&
-      this.FormulaBarInput !== this.getExpectedFormulaBarValueForActiveCell()
+      this.FormulaEditOriginSheetID !== null &&
+      this.FormulaEditOriginSheetID !== this.ActiveSheet.SheetID;
+    if (
+      hasCrossSheetFormulaDraft ||
+      (this.WorkspaceMode === 'grid' &&
+        this.FormulaBarInput !== this.getExpectedFormulaBarValueForActiveCell())
     ) {
-      this.CommitFormulaBarInput();
+      this.commitFormulaBarInternal({ blurAndFocusGrid: false, rowDelta: 0, colDelta: 0 });
     }
     if (
       this.WorkspaceMode === 'source' &&
@@ -5545,15 +5625,19 @@ export class SpreadsheetArtifactViewerComponent
   /**
    * Delegate cell hover outside Angular's zone so moving the pointer across
    * hundreds of cells does not trigger change-detection ticks unless a drag
-   * range selection is actively in progress.
+   * range selection, fill-handle drag, or formula-reference drag is active.
    */
   private bindDelegatedCellMouseOver(): void {
     const host = this.hostElementRef?.nativeElement;
     if (!host || this.delegatedMouseOverCleanup) {
       return;
     }
-    const onMouseOver = (event: MouseEvent): void => {
-      if (!this.IsDraggingSelection || !this.DragAnchorAddress) {
+    const onCellHoverEvent = (event: MouseEvent): void => {
+      const hasActiveDrag =
+        (this.IsDraggingSelection && Boolean(this.DragAnchorAddress)) ||
+        (this.isDraggingFormulaReference && Boolean(this.formulaDragAnchorCoords)) ||
+        this.IsDraggingFillHandle;
+      if (!hasActiveDrag) {
         return;
       }
       const target = event.target as HTMLElement | null;
@@ -5572,15 +5656,18 @@ export class SpreadsheetArtifactViewerComponent
         this.OnCellMouseEnter(parsed.row, parsed.col);
       }
     };
+    const attach = (): void => {
+      host.addEventListener('mouseover', onCellHoverEvent);
+      host.addEventListener('mouseenter', onCellHoverEvent, true);
+    };
     if (this.ngZone) {
-      this.ngZone.runOutsideAngular(() => {
-        host.addEventListener('mouseover', onMouseOver);
-      });
+      this.ngZone.runOutsideAngular(attach);
     } else {
-      host.addEventListener('mouseover', onMouseOver);
+      attach();
     }
     this.delegatedMouseOverCleanup = () => {
-      host.removeEventListener('mouseover', onMouseOver);
+      host.removeEventListener('mouseover', onCellHoverEvent);
+      host.removeEventListener('mouseenter', onCellHoverEvent, true);
     };
   }
 
@@ -6163,6 +6250,7 @@ export class SpreadsheetArtifactViewerComponent
     if (nextAddr !== this.ActiveCellAddress) {
       this.FlushPendingEdits();
     }
+    this.clearFormulaPointingState();
 
     if (event?.metaKey || event?.ctrlKey) {
       const existingIdx = this.SelectedRanges.indexOf(nextAddr);
@@ -6205,6 +6293,10 @@ export class SpreadsheetArtifactViewerComponent
 
   public OnCellMouseDown(rowIndex: number, colIndex: number, event?: MouseEvent): void {
     if (event && event.button !== 0) return;
+    if (this.tryBeginFormulaReferencePointing(rowIndex, colIndex, event)) {
+      return;
+    }
+    this.suppressNextCellClickForFormulaPointing = false;
     if (this.InlineEditingAddress) return;
     this.lastMouseDownTimestamp = Date.now();
     this.lastMouseDownCell = FormatCellAddress(rowIndex, colIndex);
@@ -6215,6 +6307,10 @@ export class SpreadsheetArtifactViewerComponent
   }
 
   public OnCellMouseEnter(rowIndex: number, colIndex: number): void {
+    if (this.isDraggingFormulaReference && this.formulaDragAnchorCoords) {
+      this.updateFormulaReferenceDrag(rowIndex, colIndex);
+      return;
+    }
     if (this.IsDraggingFillHandle) {
       this.updateFillHandleTarget(rowIndex, colIndex);
       return;
@@ -6236,6 +6332,10 @@ export class SpreadsheetArtifactViewerComponent
   }
 
   public OnCellMouseUp(): void {
+    if (this.isDraggingFormulaReference) {
+      this.finishFormulaReferenceDrag();
+      return;
+    }
     if (this.IsDraggingFillHandle) {
       this.commitFillHandleDrag();
     }
@@ -6247,6 +6347,10 @@ export class SpreadsheetArtifactViewerComponent
   }
 
   public OnCellClick(rowIndex: number, colIndex: number, event?: MouseEvent): void {
+    if (this.isDraggingFormulaReference || this.suppressNextCellClickForFormulaPointing) {
+      this.suppressNextCellClickForFormulaPointing = false;
+      return;
+    }
     if (this.InlineEditingAddress) return;
     const now = Date.now();
     const addr = FormatCellAddress(rowIndex, colIndex);
@@ -6360,9 +6464,12 @@ export class SpreadsheetArtifactViewerComponent
   public OnInlineEditTab(event: Event): void {
     const kb = event as KeyboardEvent;
     kb.preventDefault();
-    this.CommitInlineCellEdit();
-    this.MoveActiveCell(0, kb.shiftKey ? -1 : 1, false);
-    this.focusGridContainer();
+    kb.stopPropagation();
+    this.commitInlineCellEditInternal({
+      rowDelta: 0,
+      colDelta: kb.shiftKey ? -1 : 1,
+      focusGrid: true,
+    });
   }
 
   public OnGridKeydown(event: KeyboardEvent): void {
@@ -7568,26 +7675,25 @@ export class SpreadsheetArtifactViewerComponent
     if (!this.CanEdit) return;
     this.IsDraggingSelection = false;
     this.isCtrlMultiSelectDrag = false;
+    this.clearFormulaPointingState();
     this.ActiveRowIndex = rowIndex;
     this.ActiveColumnIndex = colIndex;
     const addr = FormatCellAddress(rowIndex, colIndex);
     this.InlineEditingAddress = addr;
+    this.activeFormulaEditorSource = 'inline';
+    this.captureFormulaEditOrigin(this.ActiveSheet.SheetID, addr, rowIndex, colIndex);
     const existing = this.ActiveSheet.Cells[addr];
     this.InlineEditValue = existing?.Formula
       ? existing.Formula
       : existing?.RawValue !== null && existing?.RawValue !== undefined
         ? String(existing.RawValue)
         : '';
+    this.FormulaBarInput = this.InlineEditValue;
     this.cdr.markForCheck();
     if (typeof document !== 'undefined') {
       this.scheduleManagedTimeout(() => {
         if (this.InlineEditingAddress !== addr || this.isComponentDestroyed) return;
-        const hostEl =
-          this.hostElementRef?.nativeElement instanceof HTMLElement
-            ? this.hostElementRef.nativeElement
-            : null;
-        const inputEl =
-          hostEl?.querySelector<HTMLInputElement>('[data-testid="sheet-inline-cell-input"]') ?? null;
+        const inputEl = this.getInlineCellInputElement();
         if (inputEl) {
           inputEl.focus();
           const len = inputEl.value.length;
@@ -7597,29 +7703,517 @@ export class SpreadsheetArtifactViewerComponent
     }
   }
 
-  public CommitInlineCellEdit(): void {
-    if (!this.InlineEditingAddress || !this.CanEdit) return;
-    const addr = this.InlineEditingAddress;
-    const valueStr = this.InlineEditValue;
-    this.InlineEditingAddress = null;
-    this.FormulaBarInput = valueStr;
-    this.writeCellAndBroadcast(addr, valueStr);
-  }
-
-  public CancelInlineCellEdit(): void {
-    this.InlineEditingAddress = null;
+  public OnInlineEditValueChange(value: string): void {
+    this.FormulaBarInput = value;
+    this.activeFormulaPickedSpan = null;
+    this.FormulaPointedRange = null;
     this.cdr.markForCheck();
   }
 
-  public CommitFormulaBarInput(): void {
+  public OnInlineEditKeyDown(event: KeyboardEvent): void {
+    if (event.key === 'Enter') {
+      this.CommitInlineCellEdit(event);
+      return;
+    }
+    if (event.key === 'Tab') {
+      this.OnInlineEditTab(event);
+      return;
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      this.CancelInlineCellEdit();
+      return;
+    }
+    if (event.key === 'F4' && this.InlineEditValue.trimStart().startsWith('=')) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.cycleFormulaAbsoluteReferenceAtCaret();
+    }
+  }
+
+  public OnInlineCellBlur(): void {
+    if (
+      this.suppressNextInlineBlur ||
+      this.isDraggingFormulaReference ||
+      this.isSwitchingSheetForFormulaPointing ||
+      !this.InlineEditingAddress
+    ) {
+      return;
+    }
+    this.commitInlineCellEditInternal({ rowDelta: 0, colDelta: 0, focusGrid: false });
+  }
+
+  public CommitInlineCellEdit(event?: KeyboardEvent): void {
+    if (!this.InlineEditingAddress || !this.CanEdit) return;
+    if (event) {
+      event.preventDefault();
+      event.stopPropagation();
+      const rowDelta = event.ctrlKey || event.metaKey ? 0 : event.shiftKey ? -1 : 1;
+      this.commitInlineCellEditInternal({ rowDelta, colDelta: 0, focusGrid: true });
+      return;
+    }
+    this.commitInlineCellEditInternal({ rowDelta: 0, colDelta: 0, focusGrid: false });
+  }
+
+  public CancelInlineCellEdit(): void {
+    const origin = this.consumeFormulaEditOrigin();
+    this.suppressNextInlineBlur = true;
+    this.InlineEditingAddress = null;
+    this.clearFormulaPointingState();
+    this.restoreFormulaEditOriginSelection(origin);
+    this.syncFormulaBarFromActiveCell();
+    this.focusGridContainer();
+    this.suppressNextInlineBlur = false;
+    this.cdr.markForCheck();
+  }
+
+  public OnFormulaBarFocus(): void {
     if (!this.CanEdit) return;
-    this.writeCellAndBroadcast(this.ActiveCellAddress, this.FormulaBarInput);
+    this.IsFormulaBarFocused = true;
+    this.activeFormulaEditorSource = 'formula-bar';
+    if (!this.FormulaEditOriginSheetID) {
+      this.captureFormulaEditOrigin(
+        this.ActiveSheet.SheetID,
+        this.ActiveCellAddress,
+        this.ActiveRowIndex,
+        this.ActiveColumnIndex,
+      );
+    }
+  }
+
+  public CommitFormulaBarInput(event?: KeyboardEvent): void {
+    if (!this.CanEdit) return;
+    if (event) {
+      event.preventDefault();
+      event.stopPropagation();
+      const rowDelta = event.ctrlKey || event.metaKey ? 0 : event.shiftKey ? -1 : 1;
+      this.commitFormulaBarInternal({ blurAndFocusGrid: true, rowDelta, colDelta: 0 });
+      return;
+    }
+    this.commitFormulaBarInternal({ blurAndFocusGrid: true, rowDelta: 0, colDelta: 0 });
+  }
+
+  public CancelFormulaBarEdit(): void {
+    const origin = this.consumeFormulaEditOrigin();
+    this.suppressNextInlineBlur = true;
+    this.InlineEditingAddress = null;
+    this.ShowFormulaAutocomplete = false;
+    this.FormulaAutocompleteSuggestions = [];
+    this.clearFormulaPointingState();
+    this.restoreFormulaEditOriginSelection(origin);
+    this.syncFormulaBarFromActiveCell();
+    this.blurFormulaBarInputSafely();
+    this.focusGridContainer();
+    this.suppressNextInlineBlur = false;
+    this.cdr.markForCheck();
   }
 
   public OnFormulaBarBlur(): void {
+    if (
+      this.suppressNextFormulaBarBlur ||
+      this.isDraggingFormulaReference ||
+      this.isSwitchingSheetForFormulaPointing
+    ) {
+      return;
+    }
+    this.IsFormulaBarFocused = false;
+    this.ShowFormulaAutocomplete = false;
+    this.FormulaAutocompleteSuggestions = [];
+    if (!this.CanEdit) {
+      this.clearFormulaPointingState();
+      return;
+    }
+    const hasCrossSheetDraft =
+      this.FormulaEditOriginSheetID !== null &&
+      this.FormulaEditOriginSheetID !== this.ActiveSheet.SheetID;
+    if (hasCrossSheetDraft || this.FormulaBarInput !== this.getExpectedFormulaBarValueForActiveCell()) {
+      this.commitFormulaBarInternal({ blurAndFocusGrid: false, rowDelta: 0, colDelta: 0 });
+    } else {
+      this.clearFormulaPointingState();
+      this.cdr.markForCheck();
+    }
+  }
+
+  public IsCellInFormulaPointedRange(rowIndex: number, colIndex: number): boolean {
+    const range = this.FormulaPointedRange;
+    if (!range || range.SheetID !== this.ActiveSheet.SheetID) {
+      return false;
+    }
+    return (
+      rowIndex >= range.MinRow &&
+      rowIndex <= range.MaxRow &&
+      colIndex >= range.MinCol &&
+      colIndex <= range.MaxCol
+    );
+  }
+
+  public IsFormulaPointingActive(): boolean {
+    const ctx = this.getActiveFormulaEditorContext();
+    if (!ctx) {
+      return false;
+    }
+    return IsFormulaPointingTriggerPosition(
+      ctx.draftText,
+      ctx.selectionStart,
+      ctx.selectionEnd,
+      this.activeFormulaPickedSpan,
+    );
+  }
+
+  public OnWorksheetTabMouseDown(sheetId: string, event: MouseEvent): void {
+    if (sheetId === this.ActiveSheet.SheetID || !this.CanEdit) {
+      return;
+    }
+    if (this.IsFormulaPointingActive()) {
+      event.preventDefault();
+    }
+  }
+
+  private commitInlineCellEditInternal(options: {
+    rowDelta: number;
+    colDelta: number;
+    focusGrid: boolean;
+  }): void {
+    if (!this.InlineEditingAddress || !this.CanEdit) return;
+    const origin = this.consumeFormulaEditOrigin();
+    const targetAddr = origin?.address ?? this.InlineEditingAddress;
+    const finalValue = AutoCloseFormulaParentheses(this.InlineEditValue);
+
+    this.suppressNextInlineBlur = true;
+    this.InlineEditingAddress = null;
+    this.clearFormulaPointingState();
+    this.restoreFormulaEditOriginSelection(origin);
+    this.FormulaBarInput = finalValue;
+    this.writeCellAndBroadcast(targetAddr, finalValue);
+
+    if (options.rowDelta !== 0 || options.colDelta !== 0) {
+      this.MoveActiveCell(options.rowDelta, options.colDelta, false);
+    }
+    if (options.focusGrid) {
+      this.focusGridContainer();
+    }
+    this.suppressNextInlineBlur = false;
+    this.cdr.markForCheck();
+  }
+
+  private commitFormulaBarInternal(options: {
+    blurAndFocusGrid: boolean;
+    rowDelta: number;
+    colDelta: number;
+  }): void {
     if (!this.CanEdit) return;
-    if (this.FormulaBarInput !== this.getExpectedFormulaBarValueForActiveCell()) {
-      this.CommitFormulaBarInput();
+    const origin = this.consumeFormulaEditOrigin();
+    const targetAddr = origin?.address ?? this.ActiveCellAddress;
+    const finalValue = AutoCloseFormulaParentheses(this.FormulaBarInput);
+
+    this.suppressNextInlineBlur = this.InlineEditingAddress !== null;
+    this.InlineEditingAddress = null;
+    this.ShowFormulaAutocomplete = false;
+    this.FormulaAutocompleteSuggestions = [];
+    this.clearFormulaPointingState();
+    this.restoreFormulaEditOriginSelection(origin);
+    this.writeCellAndBroadcast(targetAddr, finalValue);
+
+    if (options.blurAndFocusGrid) {
+      this.blurFormulaBarInputSafely();
+    }
+    if (options.rowDelta !== 0 || options.colDelta !== 0) {
+      this.MoveActiveCell(options.rowDelta, options.colDelta, false);
+    }
+    if (options.blurAndFocusGrid) {
+      this.focusGridContainer();
+    }
+    this.suppressNextInlineBlur = false;
+    this.cdr.markForCheck();
+  }
+
+  private blurFormulaBarInputSafely(): void {
+    const inputEl = this.getFormulaBarInputElement();
+    this.IsFormulaBarFocused = false;
+    if (!inputEl || typeof inputEl.blur !== 'function') {
+      return;
+    }
+    this.suppressNextFormulaBarBlur = true;
+    try {
+      inputEl.blur();
+    } finally {
+      this.suppressNextFormulaBarBlur = false;
+    }
+  }
+
+  private captureFormulaEditOrigin(
+    sheetID: string,
+    address: string,
+    rowIndex: number,
+    colIndex: number,
+  ): void {
+    this.FormulaEditOriginSheetID = sheetID;
+    this.FormulaEditOriginAddress = address;
+    this.formulaEditOriginRowIndex = rowIndex;
+    this.formulaEditOriginColIndex = colIndex;
+  }
+
+  private consumeFormulaEditOrigin(): {
+    sheetID: string;
+    address: string;
+    rowIndex: number;
+    colIndex: number;
+  } | null {
+    if (!this.FormulaEditOriginSheetID || !this.FormulaEditOriginAddress) {
+      return null;
+    }
+    const origin = {
+      sheetID: this.FormulaEditOriginSheetID,
+      address: this.FormulaEditOriginAddress,
+      rowIndex: this.formulaEditOriginRowIndex ?? this.ActiveRowIndex,
+      colIndex: this.formulaEditOriginColIndex ?? this.ActiveColumnIndex,
+    };
+    this.FormulaEditOriginSheetID = null;
+    this.FormulaEditOriginAddress = null;
+    this.formulaEditOriginRowIndex = null;
+    this.formulaEditOriginColIndex = null;
+    return origin;
+  }
+
+  private restoreFormulaEditOriginSelection(
+    origin: { sheetID: string; address: string; rowIndex: number; colIndex: number } | null,
+  ): void {
+    if (!origin) return;
+    if (this.Workbook.ActiveSheetID !== origin.sheetID) {
+      this.Workbook.ActiveSheetID = origin.sheetID;
+    }
+    this.ActiveRowIndex = origin.rowIndex;
+    this.ActiveColumnIndex = origin.colIndex;
+    this.DragAnchorAddress = origin.address;
+    this.SelectedRange = origin.address;
+    this.SelectedRanges = [origin.address];
+  }
+
+  private clearFormulaPointingState(): void {
+    this.activeFormulaEditorSource = null;
+    this.activeFormulaPickedSpan = null;
+    this.FormulaPointedRange = null;
+    this.isDraggingFormulaReference = false;
+    this.formulaDragAnchorCoords = null;
+    this.lastFormulaHoverCoords = null;
+    this.suppressNextCellClickForFormulaPointing = false;
+    this.FormulaEditOriginSheetID = null;
+    this.FormulaEditOriginAddress = null;
+    this.formulaEditOriginRowIndex = null;
+    this.formulaEditOriginColIndex = null;
+  }
+
+  private getFormulaBarInputElement(): HTMLInputElement | null {
+    return (
+      this.formulaBarInputRef?.nativeElement ??
+      (this.hostElementRef?.nativeElement?.querySelector?.(
+        '[data-testid="sheet-formula-input"]',
+      ) as HTMLInputElement | null) ??
+      null
+    );
+  }
+
+  private getInlineCellInputElement(): HTMLInputElement | null {
+    return (
+      this.inlineCellInputRef?.nativeElement ??
+      (this.hostElementRef?.nativeElement?.querySelector?.(
+        '[data-testid="sheet-inline-cell-input"]',
+      ) as HTMLInputElement | null) ??
+      null
+    );
+  }
+
+  private getActiveFormulaEditorContext(): {
+    source: 'inline' | 'formula-bar';
+    inputEl: HTMLInputElement | null;
+    draftText: string;
+    selectionStart: number;
+    selectionEnd: number;
+  } | null {
+    if (!this.CanEdit || this.WorkspaceMode !== 'grid') {
+      return null;
+    }
+    const formulaEl = this.getFormulaBarInputElement();
+    const inlineEl = this.getInlineCellInputElement();
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+
+    let source: 'inline' | 'formula-bar' | null = null;
+    if (formulaEl && activeEl === formulaEl) {
+      source = 'formula-bar';
+    } else if (inlineEl && activeEl === inlineEl) {
+      source = 'inline';
+    } else if (this.activeFormulaEditorSource === 'formula-bar' && this.IsFormulaBarFocused) {
+      source = 'formula-bar';
+    } else if (this.InlineEditingAddress) {
+      source = 'inline';
+    } else if (this.IsFormulaBarFocused) {
+      source = 'formula-bar';
+    }
+    if (!source) {
+      return null;
+    }
+
+    const inputEl = source === 'inline' ? inlineEl : formulaEl;
+    const draftText = source === 'inline' ? this.InlineEditValue : this.FormulaBarInput;
+    const hasSyncedDomSelection =
+      inputEl !== null && inputEl.value === draftText && inputEl.selectionStart !== null;
+    const selectionStart = hasSyncedDomSelection ? (inputEl.selectionStart as number) : draftText.length;
+    const selectionEnd = hasSyncedDomSelection
+      ? (inputEl.selectionEnd ?? selectionStart)
+      : draftText.length;
+
+    return { source, inputEl, draftText, selectionStart, selectionEnd };
+  }
+
+  private tryBeginFormulaReferencePointing(
+    rowIndex: number,
+    colIndex: number,
+    event?: MouseEvent,
+  ): boolean {
+    const ctx = this.getActiveFormulaEditorContext();
+    if (!ctx) {
+      return false;
+    }
+    const canPoint = IsFormulaPointingTriggerPosition(
+      ctx.draftText,
+      ctx.selectionStart,
+      ctx.selectionEnd,
+      this.activeFormulaPickedSpan,
+    );
+    if (!canPoint) {
+      return false;
+    }
+
+    event?.preventDefault();
+    event?.stopPropagation();
+    if (!this.FormulaEditOriginSheetID) {
+      this.captureFormulaEditOrigin(
+        this.ActiveSheet.SheetID,
+        this.InlineEditingAddress ?? this.ActiveCellAddress,
+        this.ActiveRowIndex,
+        this.ActiveColumnIndex,
+      );
+    }
+
+    const anchor: FormulaCellCoords = { Row: rowIndex, Col: colIndex };
+    this.isDraggingFormulaReference = true;
+    this.formulaDragAnchorCoords = anchor;
+    this.lastFormulaHoverCoords = anchor;
+    this.suppressNextCellClickForFormulaPointing = true;
+    this.ShowFormulaAutocomplete = false;
+    this.FormulaAutocompleteSuggestions = [];
+
+    this.applyFormulaPointedRange(ctx, anchor, anchor);
+    return true;
+  }
+
+  private updateFormulaReferenceDrag(rowIndex: number, colIndex: number): void {
+    const anchor = this.formulaDragAnchorCoords;
+    if (!anchor) return;
+    if (
+      this.lastFormulaHoverCoords &&
+      this.lastFormulaHoverCoords.Row === rowIndex &&
+      this.lastFormulaHoverCoords.Col === colIndex
+    ) {
+      return;
+    }
+    const ctx = this.getActiveFormulaEditorContext();
+    if (!ctx) return;
+    const target: FormulaCellCoords = { Row: rowIndex, Col: colIndex };
+    this.lastFormulaHoverCoords = target;
+    this.applyFormulaPointedRange(ctx, anchor, target);
+  }
+
+  private applyFormulaPointedRange(
+    ctx: {
+      source: 'inline' | 'formula-bar';
+      inputEl: HTMLInputElement | null;
+      draftText: string;
+      selectionStart: number;
+      selectionEnd: number;
+    },
+    anchor: FormulaCellCoords,
+    target: FormulaCellCoords,
+  ): void {
+    const crossSheetName =
+      this.FormulaEditOriginSheetID && this.ActiveSheet.SheetID !== this.FormulaEditOriginSheetID
+        ? this.ActiveSheet.Name
+        : null;
+    const inserted = InsertOrReplaceFormulaReference({
+      Formula: ctx.draftText,
+      SelectionStart: ctx.selectionStart,
+      SelectionEnd: ctx.selectionEnd,
+      ActivePickedSpan: this.activeFormulaPickedSpan,
+      Anchor: anchor,
+      Target: target,
+      CrossSheetName: crossSheetName,
+    });
+
+    this.activeFormulaPickedSpan = inserted.TokenSpan;
+    this.FormulaPointedRange = BuildPointedRangeHighlight(this.ActiveSheet.SheetID, anchor, target);
+    this.syncFormulaEditorValueAndCaret(ctx.inputEl, inserted.Formula, inserted.CaretPosition);
+    this.cdr.markForCheck();
+  }
+
+  private finishFormulaReferenceDrag(): void {
+    this.isDraggingFormulaReference = false;
+    this.formulaDragAnchorCoords = null;
+    this.lastFormulaHoverCoords = null;
+    const ctx = this.getActiveFormulaEditorContext();
+    if (ctx?.inputEl && this.activeFormulaPickedSpan) {
+      const caret = Math.min(this.activeFormulaPickedSpan.End, ctx.draftText.length);
+      this.keepFormulaEditorFocusedAtCaret(ctx.inputEl, ctx.draftText, caret);
+    }
+    this.cdr.markForCheck();
+  }
+
+  private cycleFormulaAbsoluteReferenceAtCaret(): void {
+    const ctx = this.getActiveFormulaEditorContext();
+    if (!ctx) return;
+    const cycled = CycleFormulaReferenceAbsoluteAtCaret(ctx.draftText, ctx.selectionEnd);
+    if (!cycled.Changed) return;
+    if (this.activeFormulaPickedSpan) {
+      this.activeFormulaPickedSpan = cycled.TokenSpan;
+    }
+    this.syncFormulaEditorValueAndCaret(ctx.inputEl, cycled.Formula, cycled.CaretPosition);
+    this.cdr.markForCheck();
+  }
+
+  private syncFormulaEditorValueAndCaret(
+    inputEl: HTMLInputElement | null,
+    nextFormula: string,
+    caretPosition: number,
+  ): void {
+    this.FormulaBarInput = nextFormula;
+    if (this.InlineEditingAddress !== null) {
+      this.InlineEditValue = nextFormula;
+    }
+    if (inputEl) {
+      inputEl.value = nextFormula;
+      this.keepFormulaEditorFocusedAtCaret(inputEl, nextFormula, caretPosition);
+    }
+  }
+
+  private keepFormulaEditorFocusedAtCaret(
+    inputEl: HTMLInputElement,
+    expectedValue: string,
+    caretPosition: number,
+  ): void {
+    if (typeof document !== 'undefined' && document.activeElement !== inputEl) {
+      inputEl.focus({ preventScroll: true });
+    }
+    if (typeof inputEl.setSelectionRange === 'function') {
+      inputEl.setSelectionRange(caretPosition, caretPosition);
+      queueMicrotask(() => {
+        if (
+          !this.isComponentDestroyed &&
+          inputEl.value === expectedValue &&
+          (typeof document === 'undefined' || document.activeElement === inputEl)
+        ) {
+          inputEl.setSelectionRange(caretPosition, caretPosition);
+        }
+      });
     }
   }
 
@@ -7958,6 +8552,11 @@ export class SpreadsheetArtifactViewerComponent
   }
 
   public OnFormulaBarInputChange(val: string): void {
+    if (this.InlineEditingAddress !== null) {
+      this.InlineEditValue = val;
+    }
+    this.activeFormulaPickedSpan = null;
+    this.FormulaPointedRange = null;
     const trimmed = (val ?? '').trimStart();
     if (!trimmed.startsWith('=')) {
       this.ShowFormulaAutocomplete = false;
@@ -7979,29 +8578,64 @@ export class SpreadsheetArtifactViewerComponent
   }
 
   public OnFormulaBarKeyDown(event: KeyboardEvent): void {
-    if (!this.ShowFormulaAutocomplete || this.FormulaAutocompleteSuggestions.length === 0) {
+    const autocompleteOpen =
+      this.ShowFormulaAutocomplete && this.FormulaAutocompleteSuggestions.length > 0;
+
+    if (autocompleteOpen) {
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        this.FormulaAutocompleteSelectedIndex =
+          (this.FormulaAutocompleteSelectedIndex + 1) % this.FormulaAutocompleteSuggestions.length;
+        this.cdr.markForCheck();
+        return;
+      }
+      if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        const len = this.FormulaAutocompleteSuggestions.length;
+        this.FormulaAutocompleteSelectedIndex = (this.FormulaAutocompleteSelectedIndex - 1 + len) % len;
+        this.cdr.markForCheck();
+        return;
+      }
+      if (event.key === 'Tab') {
+        event.preventDefault();
+        const chosen = this.FormulaAutocompleteSuggestions[this.FormulaAutocompleteSelectedIndex];
+        if (chosen) {
+          this.ApplyFormulaAutocomplete(chosen);
+        }
+        return;
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        this.ShowFormulaAutocomplete = false;
+        this.cdr.markForCheck();
+        return;
+      }
+    }
+
+    if (event.key === 'Enter') {
+      this.CommitFormulaBarInput(event);
       return;
     }
-    if (event.key === 'ArrowDown') {
+    if (event.key === 'Escape') {
       event.preventDefault();
-      this.FormulaAutocompleteSelectedIndex =
-        (this.FormulaAutocompleteSelectedIndex + 1) % this.FormulaAutocompleteSuggestions.length;
-      this.cdr.markForCheck();
-    } else if (event.key === 'ArrowUp') {
+      event.stopPropagation();
+      this.CancelFormulaBarEdit();
+      return;
+    }
+    if (event.key === 'Tab') {
       event.preventDefault();
-      const len = this.FormulaAutocompleteSuggestions.length;
-      this.FormulaAutocompleteSelectedIndex = (this.FormulaAutocompleteSelectedIndex - 1 + len) % len;
-      this.cdr.markForCheck();
-    } else if (event.key === 'Tab') {
+      event.stopPropagation();
+      this.commitFormulaBarInternal({
+        blurAndFocusGrid: true,
+        rowDelta: 0,
+        colDelta: event.shiftKey ? -1 : 1,
+      });
+      return;
+    }
+    if (event.key === 'F4' && this.FormulaBarInput.trimStart().startsWith('=')) {
       event.preventDefault();
-      const chosen = this.FormulaAutocompleteSuggestions[this.FormulaAutocompleteSelectedIndex];
-      if (chosen) {
-        this.ApplyFormulaAutocomplete(chosen);
-      }
-    } else if (event.key === 'Escape') {
-      event.preventDefault();
-      this.ShowFormulaAutocomplete = false;
-      this.cdr.markForCheck();
+      event.stopPropagation();
+      this.cycleFormulaAbsoluteReferenceAtCaret();
     }
   }
 
@@ -8009,9 +8643,19 @@ export class SpreadsheetArtifactViewerComponent
     const current = this.FormulaBarInput ?? '';
     const tokenStart = findTrailingFormulaIdentifierStart(current);
     const replaced = tokenStart >= 0 ? `${current.slice(0, tokenStart)}${item.Name}(` : current;
-    this.FormulaBarInput = replaced.startsWith('=') ? replaced : `=${item.Name}(`;
+    const nextValue = replaced.startsWith('=') ? replaced : `=${item.Name}(`;
+    this.FormulaBarInput = nextValue;
+    if (this.InlineEditingAddress !== null) {
+      this.InlineEditValue = nextValue;
+    }
+    this.activeFormulaPickedSpan = null;
     this.ShowFormulaAutocomplete = false;
     this.FormulaAutocompleteSuggestions = [];
+    const formulaEl = this.getFormulaBarInputElement();
+    if (formulaEl && (this.IsFormulaBarFocused || (typeof document !== 'undefined' && document.activeElement === formulaEl))) {
+      formulaEl.value = nextValue;
+      this.keepFormulaEditorFocusedAtCaret(formulaEl, nextValue, nextValue.length);
+    }
     this.cdr.markForCheck();
   }
 
@@ -8020,6 +8664,10 @@ export class SpreadsheetArtifactViewerComponent
   // ---------------------------------------------------------------------------
 
   public SelectWorksheet(sheetId: string): void {
+    if (this.Workbook.ActiveSheetID !== sheetId && this.CanEdit && this.IsFormulaPointingActive()) {
+      this.switchWorksheetDuringFormulaPointing(sheetId);
+      return;
+    }
     if (this.Workbook.ActiveSheetID !== sheetId) {
       this.FlushPendingEdits();
     }
@@ -8035,6 +8683,40 @@ export class SpreadsheetArtifactViewerComponent
       range: this.SelectedRange,
     });
     this.cdr.markForCheck();
+  }
+
+  private switchWorksheetDuringFormulaPointing(sheetId: string): void {
+    const ctx = this.getActiveFormulaEditorContext();
+    if (!ctx) return;
+    if (!this.FormulaEditOriginSheetID) {
+      this.captureFormulaEditOrigin(
+        this.ActiveSheet.SheetID,
+        this.InlineEditingAddress ?? this.ActiveCellAddress,
+        this.ActiveRowIndex,
+        this.ActiveColumnIndex,
+      );
+    }
+    this.isSwitchingSheetForFormulaPointing = true;
+    this.suppressNextInlineBlur = true;
+    try {
+      this.Workbook.ActiveSheetID = sheetId;
+      this.FormulaPointedRange = null;
+      this.FormulaBarInput = ctx.draftText;
+      if (ctx.source === 'inline') {
+        this.InlineEditingAddress = null;
+        this.activeFormulaEditorSource = 'formula-bar';
+        this.IsFormulaBarFocused = true;
+      }
+      this.cdr.detectChanges();
+      const formulaEl = this.getFormulaBarInputElement();
+      if (formulaEl) {
+        formulaEl.value = ctx.draftText;
+        this.keepFormulaEditorFocusedAtCaret(formulaEl, ctx.draftText, ctx.selectionEnd);
+      }
+    } finally {
+      this.suppressNextInlineBlur = false;
+      this.isSwitchingSheetForFormulaPointing = false;
+    }
   }
 
   public AddNewWorksheetTab(): void {

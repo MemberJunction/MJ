@@ -1,0 +1,1108 @@
+[
+  {
+    "fields": {
+      "Name": "Create User View",
+      "Config": {
+        "sideEffectLevel": "write-recoverable"
+      },
+      "Description": "Creates a saved MJ: User Views record for an entity after enforcing ContextUser, entity CanRead, MJ: User Views CanCreate, UI: Own Rows by UserID ownership, owner-only CustomWhereClause, FLS field scrubbing/blocking, read-only policy ceiling safety, and a mandatory dry-run RunView validation. Emits DeepLinkUrl, DirectViewUrl, and OpenResourceCommand.",
+      "DriverClass": "Create User View",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-table-columns",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Data"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EntityName",
+            "Type": "Both",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Exact MJ entity name for the view (e.g. 'MJ: Companies', 'Contacts'). Either EntityName or EntityID is required.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "6905C0A8-9A28-4C7E-9591-89B80FCBAE12"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EntityID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Entity UUID for the view. Either EntityName or EntityID is required.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "AEC6C0C3-7413-46DE-AE83-568BE7000993"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Name",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Display name for the new User View.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "D05BA77F-ABAB-4330-903D-60AE7AF2BC19"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Description",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional description of what the view displays.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "261F369A-3BFD-42E5-BE83-09D643B3D0A5"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CategoryID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional User View Category ID.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "BBFE3901-9CA5-4A44-8072-AA91D835346A"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Columns",
+            "Type": "Input",
+            "ValueType": "Other",
+            "IsArray": false,
+            "Description": "Optional array of field names or column setting objects ({ Name, width, hidden, pinned, format }). Defaults to readable DefaultInView fields when omitted.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "76D77F75-92E2-419A-81AD-0A0EE6FAE8ED"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SortBy",
+            "Type": "Input",
+            "ValueType": "Other",
+            "IsArray": false,
+            "Description": "Optional sort configuration as [{ field, direction: 'asc' | 'desc' }] or SQL sort string (e.g. 'Name ASC, CreatedAt DESC').",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "30480919-81D8-4A8A-9C63-74EB5A100E0E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "FilterStateJson",
+            "Type": "Input",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Optional structured composite filter tree ({ logic: 'and' | 'or', filters: [...] }) as JSON object or JSON string.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "857753FB-0545-4763-A0CF-A8A604F7D2CC"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "WhereClause",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional custom SQL WHERE clause (Owner-type users only, requires CustomWhereClause=true).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "AC4F4ABC-D4B4-4E4D-A831-7FE8F444AD9D"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CustomWhereClause",
+            "DefaultValue": "false",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Whether the view uses a raw SQL WhereClause (Owner-type users only). Default: false.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "3C5E25F3-8762-444B-B26A-7B1E683390C2"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SmartFilterEnabled",
+            "DefaultValue": "false",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Whether AI-powered smart filtering is enabled for this view.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "47424641-AE35-45AA-ADE4-CF304AE9739A"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SmartFilterPrompt",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Natural language prompt used to generate the view's smart filter when SmartFilterEnabled=true.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "97F5EE4A-4682-448E-B6B3-898F76F56C2D"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DisplayStateJson",
+            "Type": "Input",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Optional display state JSON ({ defaultMode, enabledModes, timeline, cards, grid, alternateBaseView, viewTypeConfigs }).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "7CC4C21E-B24D-4F35-AA27-A86BE58D183A"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ViewTypeName",
+            "Type": "Both",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional MJ: View Types name (e.g. 'Grid', 'Cards', 'Timeline', 'Map', 'Calendar', 'Cluster', 'TagCloud'). Defaults to 'Grid'; returns the resolved View Type name on output.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "2BB60D28-EA5C-49A8-BA2E-B7A43C45BA8C"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ViewTypeID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional MJ: View Types UUID.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "2FAF3132-5E5B-4D12-98D2-70160BA26181"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "IsShared",
+            "DefaultValue": "false",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Whether the view is shared with other users. Default: false.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "2971458C-05ED-48AC-BAA1-55191F2C7A61"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "IsDefault",
+            "DefaultValue": "false",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Whether this is the caller's default view for the entity. Default: false.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "67C4C96B-BB67-4704-84A4-714A68224EB7"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ViewID",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the newly created User View.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "BDF827E7-6586-404E-ACA9-C177CDC19CBE"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ViewName",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Name of the created User View.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "EF749355-022F-47DB-BFB6-D2DF29F06EEC"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SampleTotalRowCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Total matching row count observed during the mandatory pre-save dry-run RunView probe.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "3B99A447-7945-4F0C-B718-E64E8E23BF87"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DeepLinkUrl",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Data Explorer deep-link URL (/app/data-explorer?entity=...&viewId=...).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "D31E16F6-07AD-4DE5-9F4A-D767B9B0FB84"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DirectViewUrl",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Direct resource route URL (/resource/view/...).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "6396D527-3940-44ED-9CF9-533CF3E51811"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "OpenResourceCommand",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Structured OpenResourceCommand UI payload for opening the created view.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "97325545-9112-442F-B3BE-5269607FE828"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DraftViewSpec",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Sanitized draft view specification emitted when persistence is blocked by a read-only agent policy ceiling.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "7FC9D79C-534B-4C2E-8595-D470CB38C574"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "User View validated via dry-run and saved successfully."
+          },
+          "primaryKey": {
+            "ID": "7BD04EA0-A59C-4D17-A2A0-8A5C6B341A21"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_CONTEXT_USER",
+            "IsSuccess": false,
+            "Description": "Authenticated ContextUser is required."
+          },
+          "primaryKey": {
+            "ID": "40BC5248-827F-420F-AB8F-891E5783C427"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_PARAMETER",
+            "IsSuccess": false,
+            "Description": "Required input parameter (Name, EntityName/EntityID, or SmartFilterPrompt) is missing."
+          },
+          "primaryKey": {
+            "ID": "1C67702A-D082-4601-89FE-0F0FD16C13FA"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "ENTITY_NOT_FOUND",
+            "IsSuccess": false,
+            "Description": "Target entity could not be resolved in metadata."
+          },
+          "primaryKey": {
+            "ID": "94CAAFD5-7E0E-463D-B5EC-EA34D4A524D0"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "VIEW_TYPE_NOT_FOUND",
+            "IsSuccess": false,
+            "Description": "Requested ViewTypeName or ViewTypeID was not found among active MJ: View Types."
+          },
+          "primaryKey": {
+            "ID": "A936D8FA-F1B3-4311-917C-66FB8E29BB91"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "PERMISSION_DENIED",
+            "IsSuccess": false,
+            "Description": "Caller lacks entity CanRead/CanCreate permission, owner rights for CustomWhereClause, or FLS read access on referenced field(s)."
+          },
+          "primaryKey": {
+            "ID": "D4F58C95-C452-47F9-A164-01A53FB0D7E7"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "POLICY_DENIED",
+            "IsSuccess": false,
+            "Description": "Active agent user policy or read-only ToolPolicy ceiling blocked persistence (DraftViewSpec emitted when read-only)."
+          },
+          "primaryKey": {
+            "ID": "9DBD2BCE-A2CB-4FA1-81C3-6054E34243D5"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_FILTER",
+            "IsSuccess": false,
+            "Description": "FilterStateJson, SortBy, DisplayStateJson, or dry-run RunView validation failed; .Save() aborted."
+          },
+          "primaryKey": {
+            "ID": "99ABA111-EEF3-4A9A-B12D-8C3996B3F37D"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SAVE_FAILED",
+            "IsSuccess": false,
+            "Description": "Persisting the MJ: User Views record failed."
+          },
+          "primaryKey": {
+            "ID": "5279DEA2-E586-4EDD-85CA-9BAE4A87A9F7"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "127B6AE6-7C09-463B-B64B-D2BD3117776E"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Update User View",
+      "Config": {
+        "sideEffectLevel": "write-recoverable"
+      },
+      "Description": "Updates an existing MJ: User Views record owned by ContextUser after enforcing ContextUser, MJ: User Views CanUpdate, UI: Own Rows by UserID ownership, target entity CanRead, owner-only CustomWhereClause, FLS field scrubbing/blocking, read-only policy ceiling safety, and mandatory dry-run RunView validation.",
+      "DriverClass": "Update User View",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-pen-to-square",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Data"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ViewID",
+            "Type": "Both",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "UUID of the existing MJ: User Views record to update.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "450F7A89-3263-4C73-9853-8EBE4789291A"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Name",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional updated name for the User View.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "0986F386-5D87-42EB-8495-7E3C5E30E802"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Description",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional updated description.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "412EC59A-F22D-489D-8276-23497A15658B"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CategoryID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional updated User View Category ID.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "824E7D33-E5A6-4445-9CA7-5B16070D5F7F"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Columns",
+            "Type": "Input",
+            "ValueType": "Other",
+            "IsArray": false,
+            "Description": "Optional updated array of field names or column setting objects.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "E4FCE121-E940-484F-B880-E8555CB2EDB2"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SortBy",
+            "Type": "Input",
+            "ValueType": "Other",
+            "IsArray": false,
+            "Description": "Optional updated sort configuration as [{ field, direction }] or SQL sort string.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "6E91CD32-5773-4513-AD45-4EF41BBA7263"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "FilterStateJson",
+            "Type": "Input",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Optional updated structured composite filter tree ({ logic: 'and' | 'or', filters: [...] }).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "BCFEFAFA-F8C0-44E8-B73C-1AB8CB933E01"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "WhereClause",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional custom SQL WHERE clause (Owner-type users only, requires CustomWhereClause=true).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "046D24A1-08D3-4B1C-BAF8-86B3EE41548E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CustomWhereClause",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional flag toggling custom SQL WHERE clause mode (Owner-type users only).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "CBB574A3-C595-4973-9D61-37419A37567A"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SmartFilterEnabled",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional flag enabling/disabling AI smart filtering.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "FFD638E9-43A0-4370-8562-304F02FC9653"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SmartFilterPrompt",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional updated natural language prompt for AI smart filtering.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "88A2825A-AF91-4530-A2EA-6322CE927378"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DisplayStateJson",
+            "Type": "Input",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Optional updated display state JSON.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B63F316D-16D1-49E6-BE74-C3A70A56CBD0"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ViewTypeName",
+            "Type": "Both",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional updated MJ: View Types name (e.g. 'Grid', 'Cards', 'Timeline'); returns the resolved View Type name on output.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "73639A7C-FFFE-49A0-9913-401B147E701C"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ViewTypeID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional updated MJ: View Types UUID.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "D1F83BE6-8B22-4D50-A58A-4138CC0A93D1"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "IsShared",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional flag controlling whether the view is shared.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "C573B9D3-6789-412B-80F1-B33F83B82192"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "IsDefault",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional flag controlling whether this is the default view.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "2B16CCE5-89A0-451C-9A05-234709D63549"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ViewName",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Updated view name.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "EF777980-7DA3-42A2-B871-21B5AB6A6677"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EntityName",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Entity name targeted by the view.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "00C76364-7204-4F9A-9748-91D9EAA59CBC"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SampleTotalRowCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Total matching row count observed during the mandatory pre-save dry-run RunView probe.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "7A74F269-9FEB-46B6-8D5F-D04F890DFEDE"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DeepLinkUrl",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Data Explorer deep-link URL (/app/data-explorer?entity=...&viewId=...).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "CB3CB97B-C03F-4468-8E69-DCAEE2D2D56F"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DirectViewUrl",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Direct resource route URL (/resource/view/...).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "840215A2-B3C5-4C1F-9A38-A9654013423D"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "OpenResourceCommand",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Structured OpenResourceCommand UI payload for opening the updated view.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "D45F16C5-9896-4915-9FBD-9F5A3EB928CA"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DraftViewSpec",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Sanitized draft view specification emitted when persistence is blocked by a read-only agent policy ceiling.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F7A00037-0337-44F3-BE77-68FD28D878DF"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "User View validated via dry-run and updated successfully."
+          },
+          "primaryKey": {
+            "ID": "B842ECB5-BA3B-4FD4-988C-4F2E110A757A"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_CONTEXT_USER",
+            "IsSuccess": false,
+            "Description": "Authenticated ContextUser is required."
+          },
+          "primaryKey": {
+            "ID": "1B11B3CE-23EF-44B3-947A-5818101EFFDB"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_PARAMETER",
+            "IsSuccess": false,
+            "Description": "Required input parameter (ViewID or SmartFilterPrompt) is missing."
+          },
+          "primaryKey": {
+            "ID": "5E4CD550-3CE1-4763-BA4A-573A0702FD19"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "VIEW_NOT_FOUND",
+            "IsSuccess": false,
+            "Description": "Target MJ: User Views record was not found."
+          },
+          "primaryKey": {
+            "ID": "0982553B-1094-4709-BD32-EE77BBEC431A"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "ENTITY_NOT_FOUND",
+            "IsSuccess": false,
+            "Description": "Target entity referenced by the view could not be resolved."
+          },
+          "primaryKey": {
+            "ID": "382AF900-72F5-4F7C-B3FB-320335C94319"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "VIEW_TYPE_NOT_FOUND",
+            "IsSuccess": false,
+            "Description": "Requested ViewTypeName or ViewTypeID was not found among active MJ: View Types."
+          },
+          "primaryKey": {
+            "ID": "0A20F6F3-EBA2-4A8B-8803-C763463C2935"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "PERMISSION_DENIED",
+            "IsSuccess": false,
+            "Description": "Caller lacks view ownership (UI: Own Rows by UserID), CanUpdate/CanRead permissions, owner rights for CustomWhereClause, or FLS read access."
+          },
+          "primaryKey": {
+            "ID": "8EB00EBF-78D5-4F74-AFCE-462B984F76E3"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "POLICY_DENIED",
+            "IsSuccess": false,
+            "Description": "Active agent user policy or read-only ToolPolicy ceiling blocked persistence (DraftViewSpec emitted when read-only)."
+          },
+          "primaryKey": {
+            "ID": "CF355B46-D9B7-4793-BE81-BAE27BC6487D"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_FILTER",
+            "IsSuccess": false,
+            "Description": "FilterStateJson, SortBy, DisplayStateJson, or dry-run RunView validation failed; .Save() aborted."
+          },
+          "primaryKey": {
+            "ID": "394C1993-C210-4516-ABA0-C282530BEE97"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SAVE_FAILED",
+            "IsSuccess": false,
+            "Description": "Persisting the updated MJ: User Views record failed."
+          },
+          "primaryKey": {
+            "ID": "E62CC10E-FE09-40F1-B2B6-EAEDD429452E"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "C6FF2DE3-D0C8-4B9A-8168-3393A61C12E4"
+    }
+  },
+  {
+    "fields": {
+      "Name": "List User Views",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
+      "Description": "Lists saved MJ: User Views accessible to ContextUser, optionally filtered by EntityName/EntityID and SearchText, enforcing entity CanRead, UI: Own or Shared User Views RLS, agent read policy narrowing, and FLS field scrubbing.",
+      "DriverClass": "List User Views",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-list-ul",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Data"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EntityName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional exact MJ entity name to filter views by.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "84AF2619-AB57-43B7-ADAD-BDC35AD82B16"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EntityID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional entity UUID to filter views by.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "18D0FD5D-A2BC-4948-8A51-42E2CD4AAE5F"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "IncludeShared",
+            "DefaultValue": "true",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Whether to include shared views owned by other users. Default: true.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "BB84E161-C89F-499A-B639-88E260E471EA"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SearchText",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional case-insensitive substring filter over view Name and Description.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "19B14BA5-7F46-413E-871A-FC4B99C4E189"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MaxRows",
+            "DefaultValue": "50",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Maximum number of views to return (1-500). Default: 50.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "DFA0F3BD-560F-441D-9FB7-691D539AC407"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Views",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": true,
+            "Description": "Array of FLS-scrubbed User View summaries including DeepLinkUrl, DirectViewUrl, and OpenResourceCommand.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "DF5AF6BF-76CC-4E3B-88BF-4F95799268E8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TotalCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Total number of accessible views returned.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "9F232CC8-2F39-4953-A4F3-75BAC66D5384"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Accessible User Views retrieved and projected safely."
+          },
+          "primaryKey": {
+            "ID": "D6F039A7-D566-4376-B807-4B3F8FBAFD51"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_CONTEXT_USER",
+            "IsSuccess": false,
+            "Description": "Authenticated ContextUser is required."
+          },
+          "primaryKey": {
+            "ID": "A3A59F27-7ABF-4DBB-A8A9-4AC303FD2DC8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "ENTITY_NOT_FOUND",
+            "IsSuccess": false,
+            "Description": "Filtered EntityName or EntityID was not found in metadata."
+          },
+          "primaryKey": {
+            "ID": "37C706AA-7DCC-4BEB-891D-3859F9BFCD7C"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "PERMISSION_DENIED",
+            "IsSuccess": false,
+            "Description": "Caller lacks CanRead permission on MJ: User Views or the filtered target entity."
+          },
+          "primaryKey": {
+            "ID": "A1B37868-8726-4AF8-AED6-103AFEA64324"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "POLICY_DENIED",
+            "IsSuccess": false,
+            "Description": "Active agent user policy denied read access."
+          },
+          "primaryKey": {
+            "ID": "F3D0F053-42FB-4ECB-A991-F133C9654BF7"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "LIST_FAILED",
+            "IsSuccess": false,
+            "Description": "Querying MJ: User Views failed."
+          },
+          "primaryKey": {
+            "ID": "3D05181F-5787-4B8E-AF00-AF92D1F25DDE"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "5ECA7621-5A5A-4508-A1DD-9B20110C2086"
+    }
+  }
+]

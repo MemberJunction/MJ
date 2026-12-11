@@ -20,8 +20,10 @@ class GridStub {
   @Input() Provider: unknown; @Input() Data: unknown; @Input() ExportDataProvider: unknown; @Input() Params: unknown;
   @Input() FilterText = ''; @Input() GridState: unknown; @Input() Height = ''; @Input() AllowLoad = false;
   @Input() AutoLoadEntityActions = false; @Input() ShowToolbar = false; @Input() ShowSearch = false;
+  @Input() ShowNewButton = true; @Input() ShowRefreshButton = true; @Input() ShowRecycleBin = true;
   @Input() ToolbarConfig: unknown; @Input() SelectionMode = 'single'; @Input() ShowAddToListButton = false;
   @Input() ShowPager = false; @Input() PageSize = 100; @Input() TotalRowCount = 0; @Input() PagerPageNumber = 1;
+  @Input() RowHeight = 40; @Input() AllowCellFocus = false; @Input() EnableInlineEdit = false; @Input() ShowBulkActionBar = false;
   @Input() ShowMergeButton = false; @Input() SavedViewID: string | null = null;
   @Output() MergeRecordsRequested = new EventEmitter<unknown>();
 }

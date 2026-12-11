@@ -20,7 +20,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import type { EntityInfo, EntityFieldInfo } from '@memberjunction/core';
-import { buildPkString, BuildUsablePkString } from '../lib/utils/record.util';
+import { buildPkString, BuildUsablePkString } from '@memberjunction/viewing-core';
 import { EntityDataGridComponent } from '../lib/entity-data-grid/entity-data-grid.component';
 
 function field(name: string, isPrimaryKey: boolean): EntityFieldInfo {

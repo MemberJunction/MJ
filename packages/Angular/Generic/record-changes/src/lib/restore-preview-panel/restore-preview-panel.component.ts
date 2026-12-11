@@ -13,6 +13,7 @@ import {
   EntityFieldInfo,
   EntityInfo,
 } from '@memberjunction/core';
+import { ENCRYPTED_SENTINEL } from '@memberjunction/global';
 import { MJRecordChangeEntity } from '@memberjunction/core-entities';
 import { ChangeValuesMatch, FormatChangeValue } from '../format-change-value';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
@@ -56,6 +57,8 @@ export interface RestoreFieldRow {
   IsFKMissing: boolean;
   /** True when the field is read-only / system / PK and cannot be restored. */
   IsImmutable: boolean;
+  /** True when the snapshot holds the encrypted sentinel for an encrypted field and cannot be restored. */
+  IsEncryptedMasked?: boolean;
 }
 
 /**
@@ -269,6 +272,8 @@ export class RestorePreviewPanelComponent extends BaseAngularComponent implement
   public SelectedCount = 0;
   /** Number of rows the schema has dropped or renamed since the snapshot. */
   public DriftCount = 0;
+  /** Number of encrypted fields whose snapshot value is masked and cannot be restored. */
+  public EncryptedMaskedCount = 0;
 
   private isInitialized = false;
   private resolvedEntityInfo: EntityInfo | null = null;
@@ -303,18 +308,18 @@ export class RestorePreviewPanelComponent extends BaseAngularComponent implement
    * SelectedCount in real time so the primary button label reflects it.
    */
   public ToggleRow(row: RestoreFieldRow): void {
-    if (row.IsImmutable || row.IsMissingInSchema) return;
+    if (row.IsImmutable || row.IsMissingInSchema || row.IsEncryptedMasked) return;
     row.Selected = !row.Selected;
     this.recountSelected();
     this.cdr.markForCheck();
   }
 
   /**
-   * Selects every row that can be selected (skips immutable / drifted).
+   * Selects every row that can be selected (skips immutable / drifted / masked encrypted).
    */
   public SelectAll(): void {
     for (const row of this.Rows) {
-      if (!row.IsImmutable && !row.IsMissingInSchema) row.Selected = true;
+      if (!row.IsImmutable && !row.IsMissingInSchema && !row.IsEncryptedMasked) row.Selected = true;
     }
     this.recountSelected();
     this.cdr.markForCheck();
@@ -337,7 +342,7 @@ export class RestorePreviewPanelComponent extends BaseAngularComponent implement
     if (!this._recordChange) return;
     if (this.IsRestoreDisabled) return;
 
-    const selected = this.Rows.filter(r => r.Selected && !r.IsMissingInSchema && !r.IsImmutable);
+    const selected = this.Rows.filter(r => r.Selected && !r.IsMissingInSchema && !r.IsImmutable && !r.IsEncryptedMasked);
     const reason = this.Reason.trim() ? this.Reason.trim() : null;
 
     const beforeEvent: BeforeRestoreCommitEvent = {
@@ -426,6 +431,7 @@ export class RestorePreviewPanelComponent extends BaseAngularComponent implement
     this.ChangedCount = 0;
     this.SelectedCount = 0;
     this.DriftCount = 0;
+    this.EncryptedMaskedCount = 0;
 
     if (!this._recordChange) {
       this.cdr.markForCheck();
@@ -462,6 +468,7 @@ export class RestorePreviewPanelComponent extends BaseAngularComponent implement
 
     this.ChangedCount = this.Rows.filter(r => r.IsChanged).length;
     this.DriftCount = this.Rows.filter(r => r.IsMissingInSchema).length;
+    this.EncryptedMaskedCount = this.Rows.filter(r => r.IsEncryptedMasked).length;
     this.recountSelected();
     this.cdr.markForCheck();
   }
@@ -480,6 +487,7 @@ export class RestorePreviewPanelComponent extends BaseAngularComponent implement
 
     const isImmutable = !!field && (field.ReadOnly || field.IsPrimaryKey);
     const isMissingInSchema = !field;
+    const isEncryptedMasked = Boolean(field?.Encrypt) && snapshotValue === ENCRYPTED_SENTINEL;
     const formattedRestore = FormatChangeValue(snapshotValue, field);
     const formattedCurrent = this.Mode === 'undelete'
       ? ''
@@ -492,7 +500,7 @@ export class RestorePreviewPanelComponent extends BaseAngularComponent implement
       : !ChangeValuesMatch(this.getCurrentRawValue(fieldName), snapshotValue, field);
 
     // Default selection: pre-check changed rows that we can actually apply.
-    const selected = isChanged && !isImmutable && !isMissingInSchema;
+    const selected = isChanged && !isImmutable && !isMissingInSchema && !isEncryptedMasked;
 
     return {
       FieldName: fieldName,
@@ -505,6 +513,7 @@ export class RestorePreviewPanelComponent extends BaseAngularComponent implement
       IsMissingInSchema: isMissingInSchema,
       IsFKMissing: false, // Reserved for future FK-existence check
       IsImmutable: isImmutable,
+      IsEncryptedMasked: isEncryptedMasked,
     };
   }
 

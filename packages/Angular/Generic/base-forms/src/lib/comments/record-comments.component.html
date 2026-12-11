@@ -1,47 +1,4 @@
-@if (Mode === 'drawer' && IsOpen) {
-    <div class="mj-record-comments-backdrop" (click)="OnClose()"></div>
-    <aside
-        class="mj-record-comments-drawer"
-        [class.mj-record-comments-drawer--resizing]="IsResizingDrawer"
-        [style.width.px]="EffectiveDrawerWidthPx"
-        role="complementary"
-        aria-label="Notes and suggestions">
-        <div
-            class="mj-record-comments-drawer__resize-handle"
-            title="Drag to resize notes and suggestions panel"
-            (mousedown)="OnDrawerResizeStart($event)"></div>
-        <!-- Header -->
-        <header class="mj-record-comments__header">
-            <div class="mj-record-comments__title-group">
-                <i class="fa-regular fa-comment-dots mj-record-comments__title-icon" aria-hidden="true"></i>
-                <h3 class="mj-record-comments__title">Notes &amp; suggestions</h3>
-                @if (OpenCount > 0) {
-                    <span class="mj-record-comments__count-badge" [attr.aria-label]="OpenCount + ' open items'">
-                        {{ OpenCount }}
-                    </span>
-                }
-            </div>
-            <div class="mj-record-comments__header-actions">
-                <button
-                    type="button"
-                    class="mj-record-comments__icon-btn"
-                    title="Refresh notes and suggestions"
-                    aria-label="Refresh notes and suggestions"
-                    [disabled]="IsLoading"
-                    (click)="OnRefresh()">
-                    <i class="fa-solid fa-arrows-rotate" [class.fa-spin]="IsLoading" aria-hidden="true"></i>
-                </button>
-                <button
-                    type="button"
-                    class="mj-record-comments__icon-btn"
-                    title="Close notes and suggestions"
-                    aria-label="Close notes and suggestions"
-                    (click)="OnClose()">
-                    <i class="fa-solid fa-xmark" aria-hidden="true"></i>
-                </button>
-            </div>
-        </header>
-
+<ng-template #commentsInlineAndDrawerBody>
         <!-- Filter Bar -->
         <div class="mj-record-comments__filters">
             <div class="mj-record-comments__status-tabs" role="tablist" aria-label="Filter by status">
@@ -425,6 +382,57 @@
                 }
             }
         </div>
+</ng-template>
+
+@if (Mode === 'inline') {
+    <div class="mj-record-comments-inline" data-inline-comments="true" role="region" aria-label="Notes and suggestions">
+        <ng-container *ngTemplateOutlet="commentsInlineAndDrawerBody"></ng-container>
+    </div>
+} @else if (Mode === 'drawer' && IsOpen) {
+    <div class="mj-record-comments-backdrop" (click)="OnClose()"></div>
+    <aside
+        class="mj-record-comments-drawer"
+        [class.mj-record-comments-drawer--resizing]="IsResizingDrawer"
+        [style.width.px]="EffectiveDrawerWidthPx"
+        role="complementary"
+        aria-label="Notes and suggestions">
+        <div
+            class="mj-record-comments-drawer__resize-handle"
+            title="Drag to resize notes and suggestions panel"
+            (mousedown)="OnDrawerResizeStart($event)"></div>
+        <!-- Header -->
+        <header class="mj-record-comments__header">
+            <div class="mj-record-comments__title-group">
+                <i class="fa-regular fa-comment-dots mj-record-comments__title-icon" aria-hidden="true"></i>
+                <h3 class="mj-record-comments__title">Notes &amp; suggestions</h3>
+                @if (OpenCount > 0) {
+                    <span class="mj-record-comments__count-badge" [attr.aria-label]="OpenCount + ' open items'">
+                        {{ OpenCount }}
+                    </span>
+                }
+            </div>
+            <div class="mj-record-comments__header-actions">
+                <button
+                    type="button"
+                    class="mj-record-comments__icon-btn"
+                    title="Refresh notes and suggestions"
+                    aria-label="Refresh notes and suggestions"
+                    [disabled]="IsLoading"
+                    (click)="OnRefresh()">
+                    <i class="fa-solid fa-arrows-rotate" [class.fa-spin]="IsLoading" aria-hidden="true"></i>
+                </button>
+                <button
+                    type="button"
+                    class="mj-record-comments__icon-btn"
+                    title="Close notes and suggestions"
+                    aria-label="Close notes and suggestions"
+                    (click)="OnClose()">
+                    <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                </button>
+            </div>
+        </header>
+
+        <ng-container *ngTemplateOutlet="commentsInlineAndDrawerBody"></ng-container>
     </aside>
 }
 

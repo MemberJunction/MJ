@@ -185,12 +185,6 @@ const loadNgExplorerSettingsSettingsModule = {
   load: () => import('@memberjunction/ng-explorer-settings/settings.module').then(() => {})
 };
 
-// --- @memberjunction/ng-file-storage → ./file-storage.module (1 entries) ---
-const loadNgFileStorageFileStorageModule = {
-  chunkId: '@memberjunction/ng-file-storage/file-storage.module',
-  load: () => import('@memberjunction/ng-file-storage/file-storage.module').then(() => {})
-};
-
 /**
  * Complete mapping of compound keys (BaseClassName::Key) to their chunk descriptor.
  * Covers all @RegisterClass decorated classes in lazy-loaded packages.
@@ -409,9 +403,6 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
   'BaseDashboard::UserManagement': loadNgExplorerSettingsSettingsModule,
   'BaseNavigationComponent::Settings': loadNgExplorerSettingsSettingsModule,
 
-  // @memberjunction/ng-file-storage → ./file-storage.module
-  'BaseResourceComponent::FileBrowserResource': loadNgFileStorageFileStorageModule,
-
 };
 
-export const LAZY_FEATURE_CONFIG_COUNT = 158;
+export const LAZY_FEATURE_CONFIG_COUNT = 157;

@@ -111,9 +111,9 @@ vi.mock('@memberjunction/auth-providers', async (importOriginal) => {
         ...actual,
         TokenExpiredError: MockTokenExpiredError,
         AuthProviderFactory: {
-            getInstance: () => ({ getByIssuer: mockGetByIssuer }),
+            getInstance: () => ({ getByIssuer: mockGetByIssuer, getAllByIssuer: () => [] }),
             get Instance() {
-                return { getByIssuer: mockGetByIssuer };
+                return { getByIssuer: mockGetByIssuer, getAllByIssuer: () => [] };
             },
         },
     };

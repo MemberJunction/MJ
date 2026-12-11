@@ -2,6 +2,7 @@ import {
   AggregateExpression,
   AssertClientInputWritableForUser,
   BaseEntity,
+  BaseEntityResult,
   BaseEntityEvent,
   CompositeFilterDescriptor,
   CompositeKey,
@@ -26,6 +27,10 @@ import {
   ReadableFieldsTransportKey,
   RecordChangeFieldSecurityProjector,
   RecordChangePayloadFields,
+  RecordPassesReadHooks,
+  RowsPassingReadHooks,
+  LoadRecordPassingReadHooks,
+  IsPostRunViewProtectedEntity,
   RunView,
   RunViewParameters,
   RunViewParams,
@@ -121,6 +126,13 @@ const SharedFieldMapper = new FieldMapper();
  * `OldValue` in `MJCommentEntityServer` and `MJFieldSuggestionEntityServer`, so the baseline must
  * always come from the stored row rather than client-supplied `OldValues___`.
  *
+ * `mj: resource permissions` is refused a change to its grant fields (status, level, grantee, resource, grantor,
+ * time window) without grant rights, a rule that decides on `Dirty` and reads the stored grantee and grantor, so
+ * the baseline must be the stored row.
+ *
+ * `mj: user routines` is refused a save by anyone but an Owner-type user unless both the stored and the new
+ * `UserID` are the caller, a rule that reads the stored owner, so the baseline must be the stored row.
+ *
  * `mj: files`: its server entity guards the storage location fields of an existing row with a rule that decides on
  * `Dirty`, so the baseline must be the stored row.
  */
@@ -154,6 +166,8 @@ const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: communication logs',
   'mj: communication endpoint principals',
   'mj: metadata overrides',
+  'mj: resource permissions',
+  'mj: user routines',
   'mj: files',
 ]);
 
@@ -342,6 +356,7 @@ export class ResolverBase {
 
   /**
    * Decrypts or masks encrypted fields on a mapped row when `plan.encryptedFields.length > 0`.
+   * A value not in the encrypted format gets the same rule as {@link FilterEncryptedFieldsForAPI}.
    */
   private async decryptRowEncryptedFields(
     row: Record<string, unknown>,
@@ -377,7 +392,30 @@ export class ResolverBase {
         } else if (!field.SendEncryptedValue) {
           row[fieldName] = ENCRYPTED_SENTINEL;
         }
+      } else {
+        row[fieldName] = await this.apiValueForClearEncryptedField(field, value, fieldName, contextUser);
       }
+    }
+  }
+
+  /**
+   * The value an API caller gets for an encrypted field whose value is not in the encrypted
+   * format: the value itself when the field allows decryption in the API, its ciphertext when the
+   * field sends encrypted values, else the sentinel. Encryption failure gives the sentinel.
+   */
+  private async apiValueForClearEncryptedField(
+    field: EntityFieldInfo,
+    value: unknown,
+    fieldName: string,
+    contextUser?: UserInfo
+  ): Promise<unknown> {
+    if (field.AllowDecryptInAPI) return value;
+    if (!field.SendEncryptedValue || typeof value !== 'string' || !field.EncryptionKeyID) return ENCRYPTED_SENTINEL;
+    try {
+      return await EncryptionEngine.Instance.Encrypt(value, field.EncryptionKeyID, contextUser);
+    } catch (err) {
+      LogError(`Failed to re-encrypt field ${fieldName} for API response: ${err}`);
+      return ENCRYPTED_SENTINEL;
     }
   }
 
@@ -684,6 +722,9 @@ export class ResolverBase {
     if (!(await this.canMapEntityRecordForUser(entityName, dataObject, contextUser, provider))) {
       return null;
     }
+    if (!(await RecordPassesReadHooks(entityName, dataObject as Record<string, unknown>, contextUser, provider))) {
+      return null;
+    }
     const plan = this.buildFieldMappingPlan(entityName, contextUser, provider, deniedReadFields, recordChangeProjector);
     const mapped = this.mapRowSynchronously(dataObject as Record<string, unknown>, plan);
     if (mapped && plan.encryptedFields.length > 0) {
@@ -833,6 +874,10 @@ export class ResolverBase {
         sourceRows = permitted;
       }
     }
+    sourceRows = await RowsPassingReadHooks(entityName, sourceRows as Record<string, unknown>[], contextUser, provider);
+    if (sourceRows.length === 0) {
+      return [];
+    }
     // Precompute the entity lookup, FieldMapper plan, denied-fields set, readable-fields list,
     // and Record Changes projector ONCE for the whole array rather than per row.
     const plan = this.buildFieldMappingPlan(entityName, contextUser, provider);
@@ -961,20 +1006,9 @@ export class ResolverBase {
       const engine = EncryptionEngine.Instance;
       await engine.Config(false, contextUser);
       const keyMarker = field.EncryptionKeyID ? engine.GetKeyByID(field.EncryptionKeyID)?.Marker : undefined;
-      // Only encrypt if the value is not already encrypted (PreserveRestrictedApiCiphertext keeps DB/cache ciphertext intact)
-      if (typeof value === 'string' && !IsValueEncrypted(value, keyMarker)) {
-        try {
-          const encryptedValue = await engine.Encrypt(
-            value,
-            field.EncryptionKeyID as string,
-            contextUser
-          );
-          dataObject[fieldName] = encryptedValue;
-        } catch (err) {
-          // If re-encryption fails, use sentinel for safety
-          LogError(`Failed to re-encrypt field ${fieldName} for API response: ${err}`);
-          dataObject[fieldName] = ENCRYPTED_SENTINEL;
-        }
+      // Ciphertext passes as it is (PreserveRestrictedApiCiphertext keeps DB/cache ciphertext intact)
+      if (typeof value !== 'string' || !IsValueEncrypted(value, keyMarker)) {
+        dataObject[fieldName] = await this.apiValueForClearEncryptedField(field, value, fieldName, contextUser);
       }
     }
 
@@ -2681,7 +2715,7 @@ export class ResolverBase {
           })
         );
 
-        if (await entityObject.InnerLoad(cKey)) {
+        if (await LoadRecordPassingReadHooks(entityObject, cKey, userInfo)) {
           // load worked, now, only IF we have OldValues, we need to check them against the values in the DB we just loaded.
           if (input.OldValues___) {
             // we DO have OldValues, so we need to do a more in depth analysis
@@ -2840,6 +2874,8 @@ export class ResolverBase {
    * moved the row outside the caller's scope without the check ever running. Evaluated last: it
    * builds the filter clause, and only callers with such a filter pay for the load. A missing user
    * (a user-cache miss) also loads: with no user the filter can't be ruled out.
+   *
+   * An entity guarded by read hooks always loads, so the hooks decide whether the caller may see the record.
    */
   protected MustLoadTruthFromDatabase(
     entityInfo: EntityInfo,
@@ -2856,6 +2892,7 @@ export class ResolverBase {
       hasDeniedReadFields ||
       hasNarrowedAuditPayload ||
       entityInfo.FieldLevelSecurityApplies ||
+      IsPostRunViewProtectedEntity(entityInfo.Name) ||
       !user ||
       entityInfo.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Update, '').length > 0
     );
@@ -3140,6 +3177,35 @@ export class ResolverBase {
     }
   }
 
+  /**
+   * Loads `entity` by `key` through the read hooks of its entity for `user`. Returns 'refused'
+   * when the record exists but the hooks remove it for `user`: the entity is then reset to a new
+   * record, so it holds no stored value, and holds a failed result with the not-found message.
+   * Returns 'loaded' when the record loads and passes, and 'missing' when there is no record.
+   */
+  protected async LoadRecordForWrite(
+    entity: BaseEntity,
+    key: CompositeKey,
+    user: UserInfo,
+    operation: 'update' | 'delete'
+  ): Promise<'loaded' | 'missing' | 'refused'> {
+    if (await LoadRecordPassingReadHooks(entity, key, user)) {
+      return 'loaded';
+    }
+    if (!entity.IsSaved) {
+      return 'missing';
+    }
+    entity.NewRecord();
+    const result = new BaseEntityResult();
+    result.Success = false;
+    result.Type = operation;
+    result.Message = 'Record not found or access denied';
+    result.StartedAt = new Date();
+    result.EndedAt = new Date();
+    entity.RegisterResultHistoryEntry(result);
+    return 'refused';
+  }
+
   protected async DeleteRecord(
     entityName: string,
     key: CompositeKey,
@@ -3159,7 +3225,7 @@ export class ResolverBase {
     if (await this.BeforeDelete(provider, key)) {
       // fire event and proceed if it wasn't cancelled
       const entityObject = await provider.GetEntityObject(entityName, this.GetUserFromPayload(userPayload));
-      const loadSuccess = await entityObject.InnerLoad(key);
+      const loadSuccess = await LoadRecordPassingReadHooks(entityObject, key, this.GetUserFromPayload(userPayload));
       if (!loadSuccess) {
         // Use a generic message to avoid leaking whether a record exists — distinguishing
         // "not found" from "access denied" would let an attacker enumerate valid record IDs.

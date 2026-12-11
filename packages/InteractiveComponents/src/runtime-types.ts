@@ -1,6 +1,22 @@
 import { CompositeKey, DataSnapshot } from "@memberjunction/core";
 import { BaseEventArgs } from "./component-events";
 import { SimpleAITools, SimpleDataContext, SimpleGeoDataEngine, SimpleMetadata, SimpleMLTools, SimpleRunQuery, SimpleRunView, SimpleSearch } from "./shared";
+import { SimpleViewingUtilities } from "./viewing-types";
+
+/**
+ * Parameters passed to {@link ComponentCallbacks.OpenUserView} when a component requests
+ * the host application to open a saved or entity view.
+ */
+export interface OpenUserViewOptions {
+    /** Optional `MJ: User Views.ID` to open. */
+    viewId?: string;
+    /** Optional `MJ: User Views.Name` to open. */
+    viewName?: string;
+    /** Optional entity name scoping `viewName` or opening a default entity grid view. */
+    entityName?: string;
+    /** Optional hint requesting the container to open the view in a new tab/workspace pane. */
+    openInNewTab?: boolean;
+}
 
 /**
  * Callbacks a component can use.
@@ -35,6 +51,11 @@ export interface ComponentCallbacks {
      * before the await resolves.
      */
     NotifyEvent?: (eventName: string, args: BaseEventArgs) => Promise<void>;
+
+    /**
+     * Requests the containing UI to open a saved MemberJunction User View or entity view.
+     */
+    OpenUserView?: (options: OpenUserViewOptions) => void;
 }
  
 /**
@@ -324,5 +345,10 @@ export interface ComponentUtilities {
      * to the server's Predictive Studio engine; no training machinery runs in the browser.
      * This will not always be available — ensure component code has fallbacks when undefined.
      */
-    ml?: SimpleMLTools
+    ml?: SimpleMLTools,
+    /**
+     * Access to host-mediated MemberJunction User View discovery, execution, and `@memberjunction/viewing-core`
+     * projection/formatting helpers. May be undefined in minimal containers that do not expose viewing utilities.
+     */
+    views?: SimpleViewingUtilities
 }

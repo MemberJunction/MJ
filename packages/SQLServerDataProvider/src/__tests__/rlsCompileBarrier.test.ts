@@ -155,7 +155,7 @@ describe('SQL Server RLS Compile Barriers (rlsCompileBarrier.ts)', () => {
         expect(res.HelperNames).toHaveLength(0);
     });
 
-    it('decomposes wrapper EXISTS into inline 1-hop fast path + 3VL-safe CASE WHEN calling SCHEMABINDING WHILE-guarded barrier UDF', () => {
+    it('keeps compact (< 6 SELECT) wrapper EXISTS cleanly inline inside a single EXISTS without calling a scalar barrier UDF', () => {
         const catalog = BuildRLSFilterCatalogFromMetadata(allEntities);
         const filter = new RowLevelSecurityFilterInfo({
             ID: 'f-wrapper',
@@ -170,11 +170,65 @@ describe('SQL Server RLS Compile Barriers (rlsCompileBarrier.ts)', () => {
             'sqlserver'
         );
 
-        const wrapperSQL =
+        const compactWrapperSQL =
             `EXISTS (SELECT 1 FROM [__mj].[Conversation] AS [c] WHERE [c].[ID] = @ConversationID AND (` +
             `[c].[UserID] = TRY_CONVERT(UNIQUEIDENTIFIER, SESSION_CONTEXT(N'mj.user_id')) ` +
             `OR EXISTS (SELECT 1 FROM [__mj].[RecordAccessGrant] AS [rag] WHERE [rag].[RecordUUID] = [c].[ID] AND [rag].[CanRead] = 1) ` +
             `OR EXISTS (SELECT 1 FROM [__mj].[RecordAccessGrant] AS [rag2] WHERE [rag2].[RecordUUID] = [c].[ID] AND [rag2].[CanRead] = 1)` +
+            `))`;
+
+        const res = BuildSQLServerCompiledBranchWithBarriers(
+            {
+                Entity: convDetailEntity,
+                Rules: rules,
+                OperationRule: rules.Operations.Read,
+                BranchIndex: 0,
+                RoleMatchExpr: `CHARINDEX(N',${ROLE_UI},', x) > 0`,
+                StartupGuardExpr: `IS_MEMBER(N'mj_rls_bypass') = 0`,
+                FilterSQL: compactWrapperSQL,
+            },
+            {
+                Operation: 'Read',
+                OpSuffix: 'read',
+                SchemaName: '__mj',
+                TableName: 'ConversationDetail',
+                RuleHash: 'hash-wrapper-compact',
+                AllEntities: allEntities,
+                RewriteMSTVF: sql => RewriteEffectivePrincipalsViewToMSTVF(sql, '[__mj]'),
+                InjectStartupGuard: InjectSQLServerSubqueryStartupGuard,
+            }
+        );
+
+        expect(res.BranchExpr).not.toBeNull();
+        expect(res.BranchExpr).toContain('EXISTS (SELECT 1 FROM [__mj].[Conversation] AS [c]');
+        expect(res.BranchExpr).toContain("[c].[UserID] = TRY_CONVERT(UNIQUEIDENTIFIER, SESSION_CONTEXT(N'mj.user_id'))");
+        expect(res.BranchExpr).not.toContain('fn_rls_h_');
+        expect(res.HelperNames).toHaveLength(0);
+    });
+
+    it('decomposes wrapper EXISTS with heavy (>= 6 SELECT) cold disjunct into ONE unified EXISTS with compact fast arms + 3VL-safe CASE WHEN barrier UDF', () => {
+        const catalog = BuildRLSFilterCatalogFromMetadata(allEntities);
+        const filter = new RowLevelSecurityFilterInfo({
+            ID: 'f-wrapper-heavy',
+            Name: 'Detail Heavy Wrapper',
+            FilterText: "ConversationID IN (SELECT ID FROM __mj.Conversation WHERE UserID = '{{UserID}}')",
+        });
+        const rules = CompileRLSEntityEnforcementRules(
+            convDetailEntity,
+            [new EntityPermissionInfo({ EntityID: convDetailEntity.ID, RoleID: ROLE_UI, CanRead: true, ReadRLSFilterID: filter.ID })],
+            new Map([[filter.ID, filter]]),
+            catalog,
+            'sqlserver'
+        );
+
+        const sixColdSubqueries = Array.from({ length: 6 }, (_, i) =>
+            `EXISTS (SELECT 1 FROM [__mj].[RecordAccessGrant] AS [rc${i}] WHERE [rc${i}].[RecordUUID] = [c].[ID] AND [rc${i}].[CanRead] = 1)`
+        ).join(' OR ');
+        const wrapperSQL =
+            `EXISTS (SELECT 1 FROM [__mj].[Conversation] AS [c] WHERE [c].[ID] = @ConversationID AND (` +
+            `[c].[UserID] = TRY_CONVERT(UNIQUEIDENTIFIER, SESSION_CONTEXT(N'mj.user_id')) ` +
+            `OR EXISTS (SELECT 1 FROM [__mj].[RecordAccessGrant] AS [rag] WHERE [rag].[RecordUUID] = [c].[ID] AND [rag].[CanRead] = 1) ` +
+            `OR (@LinkedEntityID IS NOT NULL AND (${sixColdSubqueries}))` +
             `))`;
 
         const res = BuildSQLServerCompiledBranchWithBarriers(
@@ -200,17 +254,99 @@ describe('SQL Server RLS Compile Barriers (rlsCompileBarrier.ts)', () => {
         );
 
         expect(res.BranchExpr).not.toBeNull();
-        // 1-hop fast path stays inline & SARGable
+        // Wrapper joins Conversation ONCE with both fast owner check and compact 1-SELECT RAG arm inline
         expect(res.BranchExpr).toContain('EXISTS (SELECT 1 FROM [__mj].[Conversation] AS [c]');
         expect(res.BranchExpr).toContain("[c].[UserID] = TRY_CONVERT(UNIQUEIDENTIFIER, SESSION_CONTEXT(N'mj.user_id'))");
-        // 3VL-safe CASE WHEN suppresses cold barrier UDF on fast-path hits AND honors startup guard
-        expect(res.BranchExpr).toMatch(/CASE\s+WHEN \([\s\S]*?\) THEN CAST\(0 AS BIT\)\s+WHEN \(IS_MEMBER\(N'mj_rls_bypass'\) = 0\) THEN \[__mj\]\.\[fn_rls_h_ConversationDetail_read_b0\]\(@ConversationID\)/);
-        expect(res.HelperNames).toEqual(['fn_rls_h_ConversationDetail_read_b0']);
-        expect(res.HelperDefinitions).toHaveLength(1);
-        expect(res.HelperDefinitions[0]).toContain('RETURNS BIT');
-        expect(res.HelperDefinitions[0]).toContain('WITH SCHEMABINDING');
-        expect(res.HelperDefinitions[0]).toContain('DECLARE @__mj_nb TINYINT = 0;');
-        expect(res.HelperDefinitions[0]).toContain('WHILE @__mj_nb = 1 SET @__mj_nb = 0;');
+        expect(res.BranchExpr).toContain('[__mj].[RecordAccessGrant] AS [rag]');
+        // 3VL-safe CASE WHEN suppresses cold barrier UDF on fast-path hits, hoists cold scalar precheck, AND honors startup guard
+        expect(res.BranchExpr).toMatch(/CASE\s+WHEN \([\s\S]*?\) THEN CAST\(0 AS BIT\)\s+WHEN \(IS_MEMBER\(N'mj_rls_bypass'\) = 0 AND \(\(@LinkedEntityID IS NOT NULL\)\)\) THEN \[__mj\]\.\[fn_rls_h_ConversationDetail_read_b0\]\(/);
+        expect(res.HelperNames).toEqual([
+            'fn_rls_h_ConversationDetail_read_b0_l0',
+            'fn_rls_h_ConversationDetail_read_b0',
+        ]);
+        const parentDDL = res.HelperDefinitions[1];
+        expect(parentDDL).toContain('RETURNS BIT');
+        expect(parentDDL).toContain('WITH SCHEMABINDING');
+        expect(parentDDL).toContain('DECLARE @__mj_nb TINYINT = 0;');
+        expect(parentDDL).toContain('WHILE @__mj_nb = 1 SET @__mj_nb = 0;');
+    });
+
+    it('forces branches referencing fn_mj_rls_user_effective_principals into a RoleMatch-guarded barrier UDF even when 1 SELECT', () => {
+        const catalog = BuildRLSFilterCatalogFromMetadata(allEntities);
+        const filter = new RowLevelSecurityFilterInfo({
+            ID: 'f-mstvf-role',
+            Name: 'Collaboration Member Filter',
+            FilterText: 'ID IN (SELECT RecordID FROM __mj.vwUserEffectivePrincipals)',
+        });
+        const rules = CompileRLSEntityEnforcementRules(
+            convEntity,
+            [new EntityPermissionInfo({ EntityID: convEntity.ID, RoleID: ROLE_UI, CanRead: true, ReadRLSFilterID: filter.ID })],
+            new Map([[filter.ID, filter]]),
+            catalog,
+            'sqlserver'
+        );
+
+        const roleMatchExpr = `CHARINDEX(N',${ROLE_UI},', x) > 0`;
+        const mstvfSQL = `@ID IN (SELECT [ep].[PrincipalID] FROM [__mj].[vwUserEffectivePrincipals] [ep] WHERE [ep].[UserID] = @ID)`;
+        const res = BuildSQLServerCompiledBranchWithBarriers(
+            {
+                Entity: convEntity,
+                Rules: rules,
+                OperationRule: rules.Operations.Read,
+                BranchIndex: 0,
+                RoleMatchExpr: roleMatchExpr,
+                StartupGuardExpr: `${roleMatchExpr} AND (IS_MEMBER(N'mj_rls_bypass') = 0)`,
+                FilterSQL: mstvfSQL,
+            },
+            {
+                Operation: 'Read',
+                OpSuffix: 'read',
+                SchemaName: '__mj',
+                TableName: 'Conversation',
+                RuleHash: 'hash-mstvf',
+                AllEntities: allEntities,
+                RewriteMSTVF: sql => RewriteEffectivePrincipalsViewToMSTVF(sql, '[__mj]'),
+                InjectStartupGuard: InjectSQLServerSubqueryStartupGuard,
+            }
+        );
+
+        expect(res.BranchExpr).not.toBeNull();
+        expect(res.BranchExpr).toMatch(new RegExp(`CASE\\s+WHEN \\(CHARINDEX\\(N',${ROLE_UI},', x\\) > 0 AND \\(IS_MEMBER\\(N'mj_rls_bypass'\\) = 0\\)\\) THEN \\[__mj\\]\\.\\[fn_rls_h_Conversation_read_b0\\]\\(`));
+        expect(res.HelperNames).toEqual(['fn_rls_h_Conversation_read_b0']);
+        expect(res.HelperDefinitions[0]).toContain('fn_mj_rls_user_effective_principals');
+
+        // Also cover Collaboration's real pattern: vwUserEffectivePrincipals inside FROM/JOIN with OR in WHERE (ExpiresAt IS NULL OR ...)
+        const joinWrapperMstvfSQL =
+            `EXISTS (SELECT 1 FROM [__mj].[RecordAccessGrant] AS [rag] ` +
+            `INNER JOIN [__mj].[vwUserEffectivePrincipals] AS [uep] ON [uep].[PrincipalID] = [rag].[PrincipalID] ` +
+            `WHERE [rag].[RecordUUID] = @ID AND ([rag].[ExpiresAt] IS NULL OR [rag].[ExpiresAt] > GETUTCDATE()) AND ([rag].[InheritUpHierarchy] = 1 OR [uep].[ViaHierarchy] = 0))`;
+        const joinWrapperRes = BuildSQLServerCompiledBranchWithBarriers(
+            {
+                Entity: convEntity,
+                Rules: rules,
+                OperationRule: rules.Operations.Read,
+                BranchIndex: 3,
+                RoleMatchExpr: roleMatchExpr,
+                StartupGuardExpr: `${roleMatchExpr} AND (IS_MEMBER(N'mj_rls_bypass') = 0)`,
+                FilterSQL: joinWrapperMstvfSQL,
+            },
+            {
+                Operation: 'Read',
+                OpSuffix: 'read',
+                SchemaName: '__mj',
+                TableName: 'Conversation',
+                RuleHash: 'hash-mstvf-join-wrapper',
+                AllEntities: allEntities,
+                RewriteMSTVF: sql => RewriteEffectivePrincipalsViewToMSTVF(sql, '[__mj]'),
+                InjectStartupGuard: InjectSQLServerSubqueryStartupGuard,
+            }
+        );
+
+        expect(joinWrapperRes.BranchExpr).not.toBeNull();
+        expect(joinWrapperRes.BranchExpr).not.toContain('fn_mj_rls_user_effective_principals');
+        expect(joinWrapperRes.BranchExpr).toContain('[__mj].[fn_rls_h_Conversation_read_b3](@ID)');
+        expect(joinWrapperRes.HelperNames).toEqual(['fn_rls_h_Conversation_read_b3']);
+        expect(joinWrapperRes.HelperDefinitions[0]).toContain('fn_mj_rls_user_effective_principals');
     });
 
     it('extracts heavy (>= 6 SELECT) disjuncts into nested _l* / _s* UDFs in bottom-up (leaf-first) DDL order with precheck short-circuit', () => {
@@ -265,9 +401,10 @@ describe('SQL Server RLS Compile Barriers (rlsCompileBarrier.ts)', () => {
         ]);
         expect(res.HelperDefinitions).toHaveLength(2);
         expect(res.HelperDefinitions[0]).toContain('[__mj].[fn_rls_h_Conversation_read_b0_l0]');
-        // Parent checks scalar precheck `@LinkedEntityID IS NOT NULL` BEFORE invoking `_b0_l0`
-        expect(res.HelperDefinitions[1]).toContain('IF ((@LinkedEntityID IS NOT NULL))');
-        expect(res.HelperDefinitions[1]).toContain('[__mj].[fn_rls_h_Conversation_read_b0_l0](@ID) = 1');
+        // Both inline caller guard AND parent _b0 check `@LinkedEntityID IS NOT NULL` BEFORE invoking `_b0_l0`
+        expect(res.BranchExpr).toContain('(@LinkedEntityID IS NOT NULL)');
+        expect(res.HelperDefinitions[1]).toContain('@LinkedEntityID IS NOT NULL');
+        expect(res.HelperDefinitions[1]).toContain('[__mj].[fn_rls_h_Conversation_read_b0_l0](@ID)');
     });
 
     it('BuildSQLServerBarrierHelperName preserves exact table+op prefix and bounds long names to <= 120 chars', () => {
@@ -280,7 +417,7 @@ describe('SQL Server RLS Compile Barriers (rlsCompileBarrier.ts)', () => {
         expect(longName.startsWith(`fn_rls_h_${longTable}_update_`)).toBe(true);
     });
 
-    it('extracts leading FROM/JOIN wrapper aliases ([a], [te]) into nested _l0/_s0 barrier UDF parameters with zero unbound identifiers', () => {
+    it('extracts leading FROM/JOIN wrapper aliases ([a], [te]) into nested _b0/_l0 barrier UDF parameters with zero unbound identifiers', () => {
         const entityMetaEntity = makeEntity({
             ID: '66666666-6666-4666-8666-666666666666',
             Name: 'MJ: Entities',
@@ -353,8 +490,9 @@ describe('SQL Server RLS Compile Barriers (rlsCompileBarrier.ts)', () => {
             }
         );
 
-        expect(res.HelperNames).toContain('fn_rls_h_ArtifactVersion_read_b0_l0_s0');
-        const leafDDL = res.HelperDefinitions.find(d => d.includes('[fn_rls_h_ArtifactVersion_read_b0_l0_s0]'))!;
+        // Unified single EXISTS avoids redundant extra Artifact wrapper hop; [te] sits in _b0 and sixInnerArms sits in _b0_l0
+        expect(res.HelperNames).toContain('fn_rls_h_ArtifactVersion_read_b0_l0');
+        const leafDDL = res.HelperDefinitions.find(d => d.includes('[fn_rls_h_ArtifactVersion_read_b0_l0]'))!;
         expect(leafDDL).toBeDefined();
         // Neither `[a].[DelegateRecordUUID]` nor `[te].[ID]` may leak unbound into the leaf UDF!
         expect(leafDDL).not.toContain('[a].[DelegateRecordUUID]');

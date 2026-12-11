@@ -2293,9 +2293,27 @@ export class ListsOperationsResource extends BaseResourceComponent implements On
     this.setOperationsService.Provider = this.ProviderToUse;
     await this.LoadAvailableLists();
     await this.loadSavedState();
+    this.applyQueryParams(this.GetQueryParams());
     this.registerAgentTools();
     this.publishAgentContext();
     this.NotifyLoadComplete();
+  }
+
+  protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+    this.applyQueryParams(params);
+    this.FilterAvailableLists();
+    this.FilterAvailableViews();
+    this.publishAgentContext();
+    this.cdr.detectChanges();
+  }
+
+  private applyQueryParams(params: Record<string, string>): void {
+    if (typeof params['entity'] === 'string') {
+      this.SelectedEntityId = params['entity'];
+    }
+    if (typeof params['q'] === 'string') {
+      this.ListSearchTerm = params['q'];
+    }
   }
 
   // ================================================================
@@ -2610,6 +2628,7 @@ export class ListsOperationsResource extends BaseResourceComponent implements On
     }
     this.FilterAvailableLists();
     this.FilterAvailableViews();
+    this.UpdateQueryParams({ entity: this.SelectedEntityId || null });
     this.saveState();
     this.publishAgentContext();
   }
