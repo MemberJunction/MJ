@@ -274,6 +274,27 @@ describe('DeleteRecordAction', () => {
             expect(r.Message).toMatch(/referenced by other records/);
         });
 
+        it('maps a delete the database refused on a reference to REFERENCE_CONSTRAINT from the typed violation, whatever the sentence names', async () => {
+            const entity = new FakeEntity(['Name'], { ID: '1' });
+            entity.deleteResult = false;
+            // The provider's sentence names the referencing entity, here one whose name contains "Permissions".
+            entity.latestCompleteMessage = "This Widget can't be deleted because other records still reference it (Entity Permissions via Widget).";
+            entity.latestConstraintViolation = { Kind: 'referenced', EntityName: 'Widgets', FieldNames: [], RelatedEntityName: 'Entity Permissions' };
+            const provider = makeProvider({ entityInfo: makeEntityInfo(['Name']), entity });
+            const params = makeParams(
+                [
+                    { Name: 'EntityName', Value: 'Widgets' },
+                    { Name: 'PrimaryKey', Value: { ID: '1' } },
+                ],
+                provider
+            );
+
+            const r = await action.InternalRunAction(params);
+
+            expect(r.ResultCode).toBe('REFERENCE_CONSTRAINT');
+            expect(r.Message).toMatch(/referenced by other records/);
+        });
+
         it('maps a cascade-flavored delete failure to CASCADE_CONSTRAINT', async () => {
             const entity = new FakeEntity(['Name'], { ID: '1' });
             entity.deleteResult = false;

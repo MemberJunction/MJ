@@ -1,5 +1,6 @@
 import { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { RegisterClass } from '@memberjunction/global';
+import { IsConstraintViolation } from '@memberjunction/core';
 import { BaseAction } from '@memberjunction/actions';
 import { BaseJobAction } from './BaseJobAction';
 
@@ -58,8 +59,10 @@ export class DeleteScheduledJobAction extends BaseJobAction {
             if (!deleteResult) {
                 const errorMsg = job.LatestResult?.Message || 'Unknown error';
 
-                // Check for cascade/reference errors
-                if (errorMsg.toLowerCase().includes('reference') ||
+                // Check for cascade/reference errors: the typed violation for a delete the database
+                // refused, the wording for refusals from elsewhere
+                if (IsConstraintViolation(job.LatestResult, 'referenced') ||
+                    errorMsg.toLowerCase().includes('reference') ||
                     errorMsg.toLowerCase().includes('constraint') ||
                     errorMsg.toLowerCase().includes('foreign key')) {
                     return {

@@ -19,6 +19,7 @@ import { TransactionGroupBase } from './transactionGroup';
 import { LogDebug, LogError, LogStatus, LogStatusEx, LogWarning } from './logging';
 import { TelemetryManager } from './telemetryManager';
 import { CompositeKey, FieldValueCollection, KeyValuePair } from './compositeKey';
+import { ReadConstraintViolation, type WriteConstraintViolation } from './constraintViolationMessages';
 import { RelatedRecordCollection, RelatedRecordCollectionOptions } from './relatedRecordCollection';
 import { COMPANION_PAYLOAD_KEY, EntityCompanion, EntityCompanionDeserializeMode, EntityCompanionPayload } from './entityCompanion';
 import { EmbeddedRecord, type EmbeddedRecordOptions } from './embeddedRecord';
@@ -1007,6 +1008,16 @@ export class BaseEntityResult {
     ConcurrencyConflict?: {
         ConflictingFields: string[];
     };
+
+    /**
+     * Set when a save or delete failed because it broke a unique-key or foreign-key constraint; null
+     * or absent otherwise. `Message` says the same thing in words for a person; code that reacts to
+     * the violation (a concurrent insert of the same key, a delete blocked by references) checks this
+     * instead, through `IsUniqueViolation()` / `IsConstraintViolation()`. It carries no constraint
+     * name, value or SQL, and it travels with the result to a client: in a transaction group's
+     * serialized result and, for a single save or delete, in the GraphQL error's extensions.
+     */
+    ConstraintViolation?: WriteConstraintViolation | null;
 
     constructor(success?: boolean, message?: string, type? : 'create' | 'update' | 'delete') {
         this.Success = success === undefined ? false : success;
@@ -3910,7 +3921,7 @@ export abstract class BaseEntity<T = unknown> {
                 // The structured refusal rides alongside the prose so a form can paint the fields a
                 // server-side ValidateAsync named — the same thing a plain save gets from the
                 // GraphQL error's `extensions.validationErrors`.
-                this.registerGraphFailure(detail, 'save', result.Output?.ValidationErrors);
+                this.registerGraphFailure(detail, 'save', result.Output?.ValidationErrors, result.Output?.ConstraintViolation);
                 this.RaiseEvent('graph_save', { Success: false, NodeCount: plan.NodeCount, Error: detail });
                 return false;
             }
@@ -4492,8 +4503,16 @@ export abstract class BaseEntity<T = unknown> {
      * failure handling in `_InnerSave`.
      *
      * @param message - The failure detail.
+     * @param operation - The graph operation that failed.
+     * @param validationErrors - The serialized field errors the server sent, if any.
+     * @param constraintViolation - The server's typed constraint violation, if any (wire data).
      */
-    private registerGraphFailure(message: string | undefined, operation: 'save' | 'delete' = 'save', validationErrors?: unknown): void {
+    private registerGraphFailure(
+        message: string | undefined,
+        operation: 'save' | 'delete' = 'save',
+        validationErrors?: unknown,
+        constraintViolation?: unknown,
+    ): void {
         const result = new BaseEntityResult();
         result.Success = false;
         result.Type = operation === 'delete' ? 'delete' : this.IsSaved ? 'update' : 'create';
@@ -4503,6 +4522,7 @@ export abstract class BaseEntity<T = unknown> {
         result.Errors = DeserializeValidationErrors(validationErrors);
         // `message` is the server's CompleteMessage — the same errors, already joined — so say so.
         result.MessageIncludesErrors = result.Errors.length > 0 && !!message;
+        result.ConstraintViolation = ReadConstraintViolation(constraintViolation);
         result.StartedAt = new Date();
         result.EndedAt = new Date();
         result.OriginalValues = this.Fields.map(f => ({ FieldName: f.CodeName, Value: f.OldValue }));
@@ -6502,6 +6522,9 @@ export abstract class BaseEntity<T = unknown> {
                         if (parentLatest?.ConcurrencyConflict) {
                             newResult.ConcurrencyConflict = parentLatest.ConcurrencyConflict;
                         }
+                        if (parentLatest?.ConstraintViolation) {
+                            newResult.ConstraintViolation = parentLatest.ConstraintViolation;
+                        }
                         // When `detail` was built from `parentErrors` (no parent Message), `Message` already renders
                         // them — say so, or CompleteMessage repeats every one.
                         newResult.MessageIncludesErrors = !parentLatest?.Message && parentErrors.length > 0;
@@ -7050,6 +7073,7 @@ export abstract class BaseEntity<T = unknown> {
         entry.Message = detail;
         entry.Errors = source.Errors ? [...source.Errors] : [];
         entry.MessageIncludesErrors = !source.Message && entry.Errors.length > 0;
+        entry.ConstraintViolation = source.ConstraintViolation ?? null;
         entry.OriginalValues = this.Fields.map(f => ({ FieldName: f.CodeName, Value: f.OldValue }));
         this.RegisterResultHistoryEntry(entry);
     }

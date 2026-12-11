@@ -1,5 +1,6 @@
 import {
     type IMetadataProvider,
+    IsUniqueViolation,
     LogError,
     Metadata,
     RunView,
@@ -149,6 +150,12 @@ const RESERVED_TOKEN_ENVELOPE_KEYS: ReadonlySet<string> = new Set([
     'scope',
 ]);
 
+/**
+ * True when an error THROWN out of a save reads as a unique-key violation. A save that returns
+ * false reports a violation through `LatestResult.ConstraintViolation` instead (see
+ * `IsUniqueViolation`), because the provider gives `LatestResult` a caller-facing sentence, not the
+ * driver's text. A thrown error never went through that rewrite, so its text is matched here.
+ */
 function isUniqueConstraintError(message: string): boolean {
     return /unique key|unique constraint|duplicate key|cannot insert duplicate|duplicate entry|2627|2601|23505/i.test(
         message
@@ -620,8 +627,8 @@ export class DefaultUserConnectedAccountOAuthStore implements IUserConnectedAcco
                     IdentityChanged: initialMeta.IdentityChanged,
                 };
             }
-            const msg = initialAccount.LatestResult?.CompleteMessage ?? 'unknown error';
-            if (initialWasSaved || !isUniqueConstraintError(msg)) {
+            if (initialWasSaved || !IsUniqueViolation(initialAccount.LatestResult)) {
+                const msg = initialAccount.LatestResult?.CompleteMessage ?? 'unknown error';
                 throw new Error(`Failed to save MJ: User Connected Accounts: ${msg}`);
             }
         } catch (err) {
@@ -815,8 +822,8 @@ export class DefaultUserConnectedAccountOAuthStore implements IUserConnectedAcco
             if (saved) {
                 return;
             }
-            const msg = initial.entity.LatestResult?.CompleteMessage ?? 'unknown error';
-            if (initial.isExisting || !isUniqueConstraintError(msg)) {
+            if (initial.isExisting || !IsUniqueViolation(initial.entity.LatestResult)) {
+                const msg = initial.entity.LatestResult?.CompleteMessage ?? 'unknown error';
                 throw new Error(`Failed to save MJ: User Connected Account Tokens: ${msg}`);
             }
         } catch (err) {

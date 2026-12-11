@@ -35,6 +35,7 @@ export * from "./generic/recordReadability";
 export * from "./generic/entityValueFieldSecurity";
 export * from "./generic/indexRestrictedFields";
 export * from "./generic/constraintErrorRedaction";
+export * from "./generic/constraintViolationMessages";
 export * from "./generic/fieldSecuritySQLGate";
 export * from "./generic/baseRemotableOperation";
 export * from "./generic/remoteOperationDispatch";
