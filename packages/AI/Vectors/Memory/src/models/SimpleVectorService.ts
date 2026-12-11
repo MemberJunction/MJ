@@ -1419,6 +1419,21 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
     metric: DistanceMetric = 'euclidean',
     tolerance: number = 0.0001
   ): ClusterResult<TMetadata> {
+    return this.runKMeans(k, maxIterations, metric, tolerance, true);
+  }
+
+  /**
+   * The K-Means run behind {@link KMeansCluster}. `computeSilhouette` controls the only O(n²)
+   * step: {@link ElbowMethod} reads inertia alone, so it passes `false` and its result has no
+   * `silhouetteScore`.
+   */
+  private runKMeans(
+    k: number,
+    maxIterations: number,
+    metric: DistanceMetric,
+    tolerance: number,
+    computeSilhouette: boolean
+  ): ClusterResult<TMetadata> {
     if (k <= 0 || k > this.store.Size) {
       throw new Error(`Invalid k: ${k}. Must be between 1 and ${this.store.Size}`);
     }
@@ -1453,10 +1468,13 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
       iterations++;
     }
 
-    return this.buildKMeansResult(rows, assignments ?? this.assignToNearestCentroid(rows, centroids, scorer), centroids, k, metric, iterations, scorer);
+    return this.buildKMeansResult(rows, assignments ?? this.assignToNearestCentroid(rows, centroids, scorer), centroids, k, metric, iterations, scorer, computeSilhouette);
   }
 
-  /** Assembles the K-Means result: members per cluster in insertion order, inertia, silhouette. */
+  /**
+   * Assembles the K-Means result: members per cluster in insertion order, inertia, and (when
+   * `computeSilhouette`) the silhouette score.
+   */
   private buildKMeansResult(
     rows: Int32Array,
     assignments: Int32Array,
@@ -1464,7 +1482,8 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
     k: number,
     metric: DistanceMetric,
     iterations: number,
-    scorer: MetricScorer
+    scorer: MetricScorer,
+    computeSilhouette: boolean
   ): ClusterResult<TMetadata> {
     const clusters = new Map<number, string[]>();
     for (let i = 0; i < k; i++) {
@@ -1490,7 +1509,7 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
         metric,
         iterations,
         inertia,
-        silhouetteScore: this.SilhouetteScore({ clusters, centroids: publicCentroids }, metric)
+        silhouetteScore: computeSilhouette ? this.SilhouetteScore({ clusters, centroids: publicCentroids }, metric) : undefined
       }
     };
   }
@@ -2156,8 +2175,10 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
 
     const results = new Map<number, number>();
     
+    // Only inertia is read here, so skip the silhouette score: it is O(n²·d) per k, and this
+    // loop runs synchronously on the calling thread.
     for (let k = minK; k <= maxK; k++) {
-      const clusterResult = this.KMeansCluster(k, 100, metric);
+      const clusterResult = this.runKMeans(k, 100, metric, 0.0001, false);
       results.set(k, clusterResult.metadata?.inertia || 0);
     }
     
