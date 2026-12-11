@@ -18238,6 +18238,9 @@ importers:
       '@memberjunction/global':
         specifier: 6.3.0-edge.4
         version: link:../../MJGlobal
+      '@memberjunction/record-set-processor-base':
+        specifier: 6.3.0-edge.4
+        version: link:../../RecordSetProcessor/base
       '@memberjunction/sql-dialect':
         specifier: 6.3.0-edge.4
         version: link:../../SQLDialect

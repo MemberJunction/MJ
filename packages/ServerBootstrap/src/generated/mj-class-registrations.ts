@@ -1604,7 +1604,7 @@ import {
     RecordProcessRunNowServerOperation,
 } from '@memberjunction/record-set-processor';
 
-// @memberjunction/content-pipeline (26 classes)
+// @memberjunction/content-pipeline (29 classes)
 import {
     ArchiveExtractor,
     BrowserLoginAccessDriver,
@@ -1617,6 +1617,7 @@ import {
     EmbedContentItemStage,
     EmbedStage,
     ExtractStage,
+    FfmpegMediaClipProcessor,
     FormLoginAccessDriver,
     GraphStage,
     HeadlessPageRenderer,
@@ -1627,11 +1628,13 @@ import {
     NoOpStage,
     PdfExtractor,
     PlainTextExtractor,
+    PresentationExtractor,
     SegmentStage,
     SettleItemEmbeddingStage,
     SpreadsheetExtractor,
     TagStage,
     WordExtractor,
+    XmlExtractor,
 } from '@memberjunction/content-pipeline';
 
 // @memberjunction/task-graph (17 classes)
@@ -3437,6 +3440,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     EmbedContentItemStage,
     EmbedStage,
     ExtractStage,
+    FfmpegMediaClipProcessor,
     FormLoginAccessDriver,
     GraphStage,
     HeadlessPageRenderer,
@@ -3447,11 +3451,13 @@ const CLASS_REGISTRATIONS_5: any[] = [
     NoOpStage,
     PdfExtractor,
     PlainTextExtractor,
+    PresentationExtractor,
     SegmentStage,
     SettleItemEmbeddingStage,
     SpreadsheetExtractor,
     TagStage,
     WordExtractor,
+    XmlExtractor,
     DurableTaskGraphSubmitter,
     TaskGraphCancelServerOperation,
     TaskGraphCompleteWaitingStepServerOperation,
@@ -3490,13 +3496,13 @@ const CLASS_REGISTRATIONS_5: any[] = [
     CanonFingerprintRecorderServer,
     FieldSuggestionCommentDriver,
     GraphAcknowledgeMetricTriggerEventServerOperation,
-    GraphFindPathServerOperation,
-    MJAIAgentActionEntityServer,
-    MJAIAgentCategoryEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    GraphFindPathServerOperation,
+    MJAIAgentActionEntityServer,
+    MJAIAgentCategoryEntityServer,
     MJAIAgentClientToolEntityServer,
     MJAIAgentCoAgentEntityServer,
     MJAIAgentContextItemEntityServer,
@@ -3694,13 +3700,13 @@ const CLASS_REGISTRATIONS_6: any[] = [
     PredictiveStudioStartExperimentSessionServerOperation,
     PredictiveStudioTrainModelAction,
     PredictiveStudioTrainModelServerOperation,
-    PredictiveStudioWithdrawScoringBindingServerOperation,
-    ProfilePredictionTargetAction,
-    IntegrationTestDriver,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    PredictiveStudioWithdrawScoringBindingServerOperation,
+    ProfilePredictionTargetAction,
+    IntegrationTestDriver,
     DockerRenderDriver,
     LocalWorkerRenderDriver,
     ProduceVideoAction,
@@ -3898,13 +3904,13 @@ const CLASS_REGISTRATIONS_7: any[] = [
     ReplyInAgentChannelAction,
     ReplyToInboundMessageAction,
     ResolveAudienceAction,
-    RetryAction,
-    ReverseGeocodeAction,
-    RevertInteractiveFormAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    RetryAction,
+    ReverseGeocodeAction,
+    RevertInteractiveFormAction,
     ReviewCanonProposalsAction,
     RevokeListInvitationAction,
     RunAdhocQueryAction,
@@ -4033,7 +4039,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1709;
+export const CLASS_REGISTRATIONS_COUNT = 1712;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

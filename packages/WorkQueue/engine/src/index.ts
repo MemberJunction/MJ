@@ -48,3 +48,9 @@ export * from './operations/WorkQueueOperatorService';
 export * from './operations/operatorAuthorization';
 export * from './operations/WorkQueueOperations';
 export * from './topology/ManifestEnricherRegistry';
+export * from './recordProcess/QueueRecordSetBridge';
+
+import { RegisterQueueScope } from './recordProcess/QueueRecordSetBridge';
+
+// Wire the 'Queue' RecordProcess scope into RecordProcessorRegistry whenever WorkQueue loads on the server.
+RegisterQueueScope();

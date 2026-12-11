@@ -119,7 +119,7 @@ export class DiscoverStage extends BasePipelineStage {
             throw new FatalStageError('Discover was handed a Content Source that has not been persisted');
         }
         const isSync = IsSyncMode(context.Configuration);
-        const { resolved, driver, isPushOnly } = await this.resolveWalkSource(contentSourceID, isSync, context);
+        const { resolved, driver, isPushOnly } = await this.ResolveWalkSource(contentSourceID, isSync, context);
         if (isPushOnly) {
             const stampedAt = new Date();
             record.SetExtension(
@@ -214,7 +214,11 @@ export class DiscoverStage extends BasePipelineStage {
         return Outcome.Complete(`found ${walk.Found} item(s)${removed}; ${itemsFound} so far, the walk carries on next run`);
     }
 
-    private async resolveWalkSource(
+    /**
+     * Resolves the Content Source configuration and Discover driver. Protected so subclasses
+     * can customize source resolution or driver selection without reimplementing {@link Run}.
+     */
+    protected async ResolveWalkSource(
         contentSourceID: string,
         isSync: boolean,
         context: StageContext,

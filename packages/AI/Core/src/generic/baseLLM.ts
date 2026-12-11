@@ -69,6 +69,10 @@ export interface FileCapabilities {
     MaxFilesPerRequest: number;
     /** Whether this driver has a separate file upload API (e.g. Gemini Files API) vs inline base64 */
     HasFileAPI: boolean;
+    /** Optional maximum single video clip duration in seconds (e.g. 120s for Gemini Embedding 2). */
+    MaxVideoDurationSeconds?: number;
+    /** Optional maximum single audio clip duration in seconds (e.g. 80s for Gemini Embedding 2). */
+    MaxAudioDurationSeconds?: number;
 }
 
 /**
