@@ -3,7 +3,7 @@ import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { EscapeSQLString, RegisterClass } from '@memberjunction/global';
 import { DataSnapshot, DataTable, DataComputation, MJColumnDescriptor, NormalizeToTables, Metadata, RunQuery, RunView, CompositeKey, EntityInfo } from '@memberjunction/core';
 import { QueryEngine, ArtifactMetadataEngine, ParseQuerySaveMessage, MJUserViewEntityExtended } from '@memberjunction/core-entities';
-import { RecordOpenedEvent } from '@memberjunction/ng-entity-viewer';
+import { DataLoadedEvent, EntityViewerComponent, EntityViewerConfig, RecordOpenedEvent } from '@memberjunction/ng-entity-viewer';
 import type { MJArtifactVersionEntity, MJQueryEntity, MJQueryParameterEntity, QueryDiagnosticLine } from '@memberjunction/core-entities';
 import { ExcelAddinClient } from '@memberjunction/excel-addin';
 import {
@@ -142,6 +142,9 @@ export class DataArtifactViewerComponent extends BaseArtifactViewerPluginCompone
   /** The grid showing the active table. The Export menu exports through it. */
   @ViewChild(QueryDataGridComponent) public ResultsGrid?: QueryDataGridComponent;
 
+  /** Embedded EntityViewer hosting an inline live MJ: User View artifact. */
+  @ViewChild(EntityViewerComponent) public InlineEntityViewer?: EntityViewerComponent;
+
   /** Most rows one export fetches, so a very large result cannot exhaust the browser. Same cap as the Query Viewer. */
   private static readonly EXPORT_MAX_ROWS = 100000;
 
@@ -167,6 +170,25 @@ export class DataArtifactViewerComponent extends BaseArtifactViewerPluginCompone
   public InlineViewEntity: MJUserViewEntityExtended | null = null;
   public InlineViewEntityInfo: EntityInfo | null = null;
   public InlineViewRowCount: number | null = null;
+
+  /**
+   * Compact, deduplicated EntityViewer config for inline live User View artifacts.
+   * Keeps quick search, view-type switching, and pagination while hiding redundant
+   * grid toolbar controls (Recycle Bin, Refresh, Row Count, + New) already owned by
+   * the artifact header bar.
+   */
+  public readonly InlineViewConfig: Partial<EntityViewerConfig> = {
+    showFilter: true,
+    showViewModeToggle: true,
+    showRecordCount: false,
+    showPagination: true,
+    gridShowToolbar: false,
+    gridShowRecycleBin: false,
+    gridShowNewButton: false,
+    gridShowRefreshButton: false,
+    gridShowAddToListButton: false,
+    gridSelectionMode: 'none',
+  };
 
   public get IsUserViewArtifact(): boolean {
     if (!this.spec) {
@@ -465,11 +487,19 @@ export class DataArtifactViewerComponent extends BaseArtifactViewerPluginCompone
    */
   public async OnRefresh(): Promise<void> {
     if (this.IsUserViewArtifact) {
-      await this.loadInlineUserView();
+      if (this.InlineEntityViewer && this.InlineViewEntityInfo) {
+        await this.InlineEntityViewer.Refresh();
+      } else {
+        await this.loadInlineUserView();
+      }
       return;
     }
     this.tableDataCache.delete(this.ActiveTableIndex);
     await this.loadTableData(this.ActiveTableIndex);
+  }
+
+  public async OnInlineViewExport(): Promise<void> {
+    await this.InlineEntityViewer?.ExportRecords();
   }
 
   public OnOpenInDataExplorer(): void {
@@ -505,10 +535,14 @@ export class DataArtifactViewerComponent extends BaseArtifactViewerPluginCompone
     });
   }
 
-  public OnInlineViewDataLoaded(event: { totalCount?: number; records?: unknown[] }): void {
-    this.InlineViewRowCount = typeof event?.totalCount === 'number'
-      ? event.totalCount
-      : (Array.isArray(event?.records) ? event.records.length : null);
+  public OnInlineViewDataLoaded(event: DataLoadedEvent | { totalRowCount?: number; totalCount?: number; records?: unknown[] }): void {
+    const totalRowCount = (event as { totalRowCount?: number })?.totalRowCount;
+    const totalCount = (event as { totalCount?: number })?.totalCount;
+    this.InlineViewRowCount = typeof totalRowCount === 'number'
+      ? totalRowCount
+      : typeof totalCount === 'number'
+        ? totalCount
+        : (Array.isArray(event?.records) ? event.records.length : null);
     this.cdr.markForCheck();
   }
 

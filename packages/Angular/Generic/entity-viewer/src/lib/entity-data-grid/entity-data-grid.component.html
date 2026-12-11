@@ -6,366 +6,410 @@
 
   <!-- Toolbar -->
   @if (ShowToolbar) {
-    <div class="mj-grid-toolbar">
-      <div class="toolbar-left">
-        <!-- Search -->
-        @if (ShowSearch) {
-          <div class="toolbar-search">
-            <i class="fa-solid fa-search search-icon"></i>
-            <input
-              type="text"
-              class="search-input"
-              [placeholder]="ToolbarConfig.searchPlaceholder || 'Search...'"
-              [value]="FilterText"
-              (input)="FilterText = $any($event.target).value" />
-            @if (FilterText) {
+    <div class="mj-grid-toolbar-host">
+      <div class="mj-grid-toolbar" role="toolbar" aria-label="Grid actions">
+        <div class="toolbar-left">
+          <!-- Search -->
+          @if (ShowSearch) {
+            <div class="toolbar-search">
+              <i class="fa-solid fa-search search-icon"></i>
+              <input
+                type="text"
+                class="search-input"
+                [placeholder]="ToolbarConfig.searchPlaceholder || 'Search...'"
+                [value]="FilterText"
+                (input)="FilterText = $any($event.target).value" />
+              @if (FilterText) {
+                <button
+                  type="button"
+                  class="search-clear"
+                  (click)="FilterText = ''"
+                  aria-label="Clear search">
+                  <i class="fa-solid fa-times"></i>
+                </button>
+              }
+            </div>
+          }
+          <!-- Custom Left Buttons -->
+          @for (button of ToolbarConfig.customButtons; track button) {
+            @if (button.position !== 'right' && isButtonVisible(button)) {
               <button
-                class="search-clear"
-                (click)="FilterText = ''"
-                aria-label="Clear search">
-                <i class="fa-solid fa-times"></i>
+                type="button"
+                class="toolbar-button toolbar-btn-secondary"
+                [class]="button.cssClass"
+                [disabled]="isButtonDisabled(button)"
+                [title]="button.tooltip || button.text || ''"
+                [attr.aria-label]="button.tooltip || button.text || 'Action'"
+                (click)="onToolbarButtonClick(button)">
+                @if (button.icon) {
+                  <i [class]="button.icon" aria-hidden="true"></i>
+                }
+                @if (button.text) {
+                  <span class="button-text">{{ button.text }}</span>
+                }
               </button>
             }
-          </div>
-        }
-        <!-- Custom Left Buttons -->
-        @for (button of ToolbarConfig.customButtons; track button) {
-          @if (button.position !== 'right' && isButtonVisible(button)) {
-            <button
-              class="toolbar-button"
-              [class]="button.cssClass"
-              [disabled]="isButtonDisabled(button)"
-              [title]="button.tooltip || ''"
-              (click)="onToolbarButtonClick(button)">
-              @if (button.icon) {
-                <i [class]="button.icon"></i>
-              }
-              @if (button.text) {
-                <span>{{ button.text }}</span>
-              }
-            </button>
           }
-        }
-      </div>
-      <div class="toolbar-center">
-        <!-- Row Count -->
-        @if (ToolbarConfig.showRowCount !== false) {
-          <span class="row-count">
-            {{ totalRowCount }} {{ totalRowCount === 1 ? 'row' : 'rows' }}
-          </span>
-        }
-        <!-- Selection Count -->
-        @if (ToolbarConfig.showSelectionCount && SelectedKeys.length > 0) {
-          <span class="selection-count">
-            ({{ SelectedKeys.length }} selected)
-          </span>
-        }
-      </div>
-      <div class="toolbar-right">
-        <!-- Recycle Bin chip — auto-hides when no deleted records, no tracking,
-             or user lacks Delete permission. -->
-        @if (ShowRecycleBin) {
-          <mj-recycle-bin-chip [Provider]="Provider" [EntityName]="entityInfoName"></mj-recycle-bin-chip>
-        }
-        <!-- New/Add Button (predefined) -->
-        @if (ShowNewButton) {
-          <button
-            class="toolbar-button"
-            title="Create new record"
-            (click)="onAddClick()">
-            <i class="fa-solid fa-plus"></i>
-            <span class="button-text">New</span>
-          </button>
-        }
-        <!-- Refresh Button (predefined) -->
-        @if (ShowRefreshButton) {
-          <button
-            class="toolbar-button"
-            title="Refresh data"
-            [disabled]="loading"
-            (click)="onRefreshClick()">
-            <i class="fa-solid fa-arrows-rotate" [class.fa-spin]="loading"></i>
-            <span class="button-text">Refresh</span>
-          </button>
-        }
-        <!-- Unified Excel / Export Toolbar Control (predefined) -->
-        @if (ShowExportButton && CanOpenInExcel) {
-          <div
-            class="toolbar-excel-dropdown"
-            (click)="$event.stopPropagation()"
-            (keydown.escape)="OnExcelMenuEscape($event)">
+        </div>
+        <div class="toolbar-center">
+          <!-- Row Count -->
+          @if (ToolbarConfig.showRowCount !== false) {
+            <span class="row-count">
+              {{ totalRowCount }} {{ totalRowCount === 1 ? 'row' : 'rows' }}
+            </span>
+          }
+          <!-- Selection Count -->
+          @if (ToolbarConfig.showSelectionCount && SelectedKeys.length > 0) {
+            <span class="selection-count">
+              ({{ SelectedKeys.length }} selected)
+            </span>
+          }
+        </div>
+        <div class="toolbar-right">
+          <!-- Recycle Bin chip — auto-hides when no deleted records, no tracking,
+               or user lacks Delete permission. -->
+          @if (ShowRecycleBin) {
+            <mj-recycle-bin-chip [Provider]="Provider" [EntityName]="entityInfoName"></mj-recycle-bin-chip>
+          }
+          <!-- New/Add Button (predefined) -->
+          @if (ShowNewButton) {
             <button
-              #excelMenuTrigger
               type="button"
-              class="toolbar-button excel-menu-trigger"
-              [class.active]="ShowExcelMenu"
-              title="Excel &amp; export options"
-              [disabled]="IsPreparingExport || IsOpeningInExcel"
-              [attr.aria-expanded]="ShowExcelMenu"
-              [attr.aria-controls]="ExcelMenuId"
-              (click)="ToggleExcelMenu()">
-              <i
-                class="fa-solid"
-                [class.fa-file-excel]="!IsPreparingExport && !IsOpeningInExcel"
-                [class.fa-spinner]="IsPreparingExport || IsOpeningInExcel"
-                [class.fa-spin]="IsPreparingExport || IsOpeningInExcel"></i>
-              <span class="button-text">Export</span>
-              <i class="fa-solid fa-chevron-down excel-menu-caret" [class.rotated]="ShowExcelMenu"></i>
-            </button>
-            @if (ShowExcelMenu) {
-              <div class="excel-action-menu" [id]="ExcelMenuId">
-                <button
-                  type="button"
-                  class="excel-action-item open-in-excel-button"
-                  [title]="OpenInExcelTooltip"
-                  [disabled]="IsOpeningInExcel"
-                  (click)="OnOpenInExcelFromMenu()">
-                  <span class="excel-action-icon excel-action-icon-live">
-                    <i class="fa-solid fa-table-cells"></i>
-                  </span>
-                  <span class="excel-action-copy">
-                    <span class="excel-action-title">
-                      <span>Open in Excel</span>
-                      <span class="excel-live-pill">Live</span>
-                    </span>
-                    <span class="excel-action-desc">{{ OpenInExcelDescription }}</span>
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  class="excel-action-item export-snapshot-button"
-                  title="Download a static Excel, CSV, or JSON file"
-                  [disabled]="IsPreparingExport"
-                  (click)="OnExportSnapshotFromMenu()">
-                  <span class="excel-action-icon">
-                    <i class="fa-solid fa-file-arrow-down"></i>
-                  </span>
-                  <span class="excel-action-copy">
-                    <span class="excel-action-title">Export Snapshot…</span>
-                    <span class="excel-action-desc">Download a static Excel, CSV, or JSON file</span>
-                  </span>
-                </button>
-              </div>
-            }
-          </div>
-        } @else if (ShowExportButton) {
-          <button
-            type="button"
-            class="toolbar-button export-snapshot-button"
-            title="Export"
-            [disabled]="IsPreparingExport"
-            (click)="onExportClick()">
-            <i class="fa-solid" [class.fa-file-excel]="!IsPreparingExport" [class.fa-spinner]="IsPreparingExport" [class.fa-spin]="IsPreparingExport"></i>
-            <span class="button-text">Export</span>
-          </button>
-        } @else if (CanOpenInExcel && !showExportInOverflow) {
-          <button
-            type="button"
-            class="toolbar-button open-in-excel-button"
-            [title]="OpenInExcelTooltip"
-            [disabled]="IsOpeningInExcel"
-            (click)="OnOpenInExcelClick()">
-            <i class="fa-solid" [class.fa-file-excel]="!IsOpeningInExcel" [class.fa-spinner]="IsOpeningInExcel" [class.fa-spin]="IsOpeningInExcel"></i>
-            <span class="button-text">Open in Excel</span>
-          </button>
-        }
-        <!-- Delete Button (predefined) -->
-        @if (ShowDeleteButton && HasSelection) {
-          <button
-            class="toolbar-button toolbar-button-danger"
-            title="Delete selected records"
-            (click)="onDeleteClick()">
-            <i class="fa-solid fa-trash"></i>
-            <span class="button-text">Delete</span>
-          </button>
-        }
-        <!-- Compare Button (predefined) -->
-        @if (ShowCompareButton) {
-          <button
-            class="toolbar-button"
-            title="Compare selected records"
-            [disabled]="!HasMultipleSelection"
-            (click)="onCompareClick()">
-            <i class="fa-solid fa-code-compare"></i>
-            <span class="button-text">Compare</span>
-          </button>
-        }
-        <!-- Merge Button (predefined) -->
-        @if (ShowMergeButton) {
-          <button
-            class="toolbar-button"
-            title="Merge selected records"
-            [disabled]="!HasMultipleSelection"
-            (click)="onMergeClick()">
-            <i class="fa-solid fa-code-merge"></i>
-            <span class="button-text">Merge</span>
-          </button>
-        }
-        <!-- Add to List Button (predefined) -->
-        @if (ShowAddToListButton) {
-          <button
-            class="toolbar-button"
-            [title]="HasSelection ? 'Add selected records to a list' : 'Add all matching records to a list'"
-            [disabled]="(!HasSelection && !ExportDataProvider) || IsPreparingAddToList"
-            (click)="onAddToListClick()">
-            <i class="fa-solid" [class.fa-list-check]="!IsPreparingAddToList" [class.fa-spinner]="IsPreparingAddToList" [class.fa-spin]="IsPreparingAddToList"></i>
-            <span class="button-text">Add to List</span>
-          </button>
-        }
-        <!-- Search for Duplicates Button (predefined) -->
-        @if (ShowDuplicateSearchButton) {
-          <button
-            class="toolbar-button"
-            title="Search for duplicate records"
-            [disabled]="!HasMultipleSelection"
-            (click)="onDuplicateSearchClick()">
-            <i class="fa-solid fa-magnifying-glass-plus"></i>
-            <span class="button-text">Find Duplicates</span>
-          </button>
-        }
-        <!-- Communication Button (predefined) -->
-        @if (ShowCommunicationButton && EntitySupportsCommunication) {
-          <button
-            class="toolbar-button"
-            title="Send message to selected records"
-            [disabled]="!HasSelection"
-            (click)="onCommunicationClick()">
-            <i class="fa-solid fa-envelope"></i>
-            <span class="button-text">Send Message</span>
-          </button>
-        }
-        <!-- Legacy ToolbarConfig buttons -->
-        <!-- Add Button (legacy) -->
-        @if (ToolbarConfig.showAdd && AllowAdd && !ShowNewButton) {
-          <button
-            class="toolbar-button"
-            title="Add New"
-            (click)="onAddClick()">
-            <i class="fa-solid fa-plus"></i>
-          </button>
-        }
-        <!-- Refresh Button (legacy) -->
-        @if (ToolbarConfig.showRefresh !== false && !ShowRefreshButton) {
-          <button
-            class="toolbar-button"
-            title="Refresh"
-            [disabled]="loading"
-            (click)="onRefreshClick()">
-            <i class="fa-solid fa-refresh" [class.fa-spin]="loading"></i>
-          </button>
-        }
-        <!-- Delete Button (legacy) -->
-        @if (ToolbarConfig.showDelete && AllowDelete && HasSelection && !ShowDeleteButton) {
-          <button
-            class="toolbar-button toolbar-button-danger"
-            title="Delete Selected"
-            (click)="onDeleteClick()">
-            <i class="fa-solid fa-trash"></i>
-          </button>
-        }
-        <!-- Export Button (legacy) -->
-        @if (ToolbarConfig.showExport && !ShowExportButton) {
-          <button
-            class="toolbar-button"
-            title="Export"
-            (click)="onExportClick()">
-            <i class="fa-solid fa-download"></i>
-          </button>
-        }
-        <!-- Column Chooser Button -->
-        @if (ToolbarConfig.showColumnChooser && AllowColumnToggle) {
-          <button
-            class="toolbar-button"
-            title="Column Chooser"
-            (click)="onColumnChooserClick()">
-            <i class="fa-solid fa-columns"></i>
-          </button>
-        }
-        <!-- Custom Right Buttons -->
-        @for (button of ToolbarConfig.customButtons; track button) {
-          @if (button.position === 'right' && isButtonVisible(button)) {
-            <button
-              class="toolbar-button"
-              [class]="button.cssClass"
-              [disabled]="isButtonDisabled(button)"
-              [title]="button.tooltip || ''"
-              (click)="onToolbarButtonClick(button)">
-              @if (button.icon) {
-                <i [class]="button.icon"></i>
-              }
-              @if (button.text) {
-                <span>{{ button.text }}</span>
-              }
+              class="toolbar-button toolbar-btn-primary"
+              title="Create new record"
+              aria-label="Create new record"
+              (click)="onAddClick()">
+              <i class="fa-solid fa-plus" aria-hidden="true"></i>
+              <span class="button-text">New</span>
             </button>
           }
-        }
-        <!-- Overflow Menu -->
-        @if (hasOverflowMenuItems) {
-          <div class="toolbar-overflow" (click)="$event.stopPropagation()">
+          <!-- Refresh Button (predefined) -->
+          @if (ShowRefreshButton) {
             <button
-              class="toolbar-button overflow-trigger"
-              title="More actions"
-              (click)="toggleOverflowMenu()">
-              <i class="fa-solid fa-ellipsis-vertical"></i>
+              type="button"
+              class="toolbar-button toolbar-btn-secondary"
+              title="Refresh data"
+              aria-label="Refresh data"
+              [disabled]="loading"
+              (click)="onRefreshClick()">
+              <i class="fa-solid fa-arrows-rotate" [class.fa-spin]="loading" aria-hidden="true"></i>
+              <span class="button-text">Refresh</span>
             </button>
-            @if (showOverflowMenu) {
-              <div class="overflow-menu" [@fadeIn]>
-                <!-- Export / Open in Excel (if in overflow) -->
-                @if (showExportInOverflow) {
-                  @if (CanOpenInExcel) {
-                    <button
-                      type="button"
-                      class="overflow-item open-in-excel-button"
-                      [disabled]="IsOpeningInExcel"
-                      [title]="OpenInExcelTooltip"
-                      (click)="OnOpenInExcelClick(); closeOverflowMenu()">
+          }
+          <!-- Unified Excel / Export Toolbar Control (predefined) -->
+          @if (ShowExportButton && CanOpenInExcel) {
+            <div
+              class="toolbar-excel-dropdown"
+              (click)="$event.stopPropagation()"
+              (keydown.escape)="OnExcelMenuEscape($event)">
+              <button
+                #excelMenuTrigger
+                type="button"
+                class="toolbar-button toolbar-btn-secondary excel-menu-trigger"
+                [class.active]="ShowExcelMenu"
+                title="Excel &amp; export options"
+                aria-label="Excel and export options"
+                [disabled]="IsPreparingExport || IsOpeningInExcel"
+                [attr.aria-expanded]="ShowExcelMenu"
+                [attr.aria-controls]="ExcelMenuId"
+                (click)="ToggleExcelMenu()">
+                <i
+                  class="fa-solid"
+                  [class.fa-file-excel]="!IsPreparingExport && !IsOpeningInExcel"
+                  [class.fa-spinner]="IsPreparingExport || IsOpeningInExcel"
+                  [class.fa-spin]="IsPreparingExport || IsOpeningInExcel"
+                  aria-hidden="true"></i>
+                <span class="button-text">Export</span>
+                <i class="fa-solid fa-chevron-down excel-menu-caret" [class.rotated]="ShowExcelMenu" aria-hidden="true"></i>
+              </button>
+              @if (ShowExcelMenu) {
+                <div class="excel-action-menu" [id]="ExcelMenuId">
+                  <button
+                    type="button"
+                    class="excel-action-item open-in-excel-button"
+                    [title]="OpenInExcelTooltip"
+                    [disabled]="IsOpeningInExcel"
+                    (click)="OnOpenInExcelFromMenu()">
+                    <span class="excel-action-icon excel-action-icon-live">
                       <i class="fa-solid fa-table-cells"></i>
-                      <span>Open in Excel</span>
-                    </button>
-                  }
-                  <button type="button" class="overflow-item" (click)="onExportClick(); closeOverflowMenu()">
-                    <i class="fa-solid fa-file-excel"></i>
-                    <span>Export Snapshot…</span>
+                    </span>
+                    <span class="excel-action-copy">
+                      <span class="excel-action-title">
+                        <span>Open in Excel</span>
+                        <span class="excel-live-pill">Live</span>
+                      </span>
+                      <span class="excel-action-desc">{{ OpenInExcelDescription }}</span>
+                    </span>
                   </button>
-                }
-                <!-- Entity Actions -->
-                @if (ShowEntityActionButtons && EntityActions.length > 0) {
-                  <div class="overflow-divider"></div>
-                  <div class="overflow-section-label">Actions</div>
-                  @for (action of EntityActions; track action) {
-                    <button
-                      class="overflow-item"
-                      [disabled]="!isEntityActionEnabled(action)"
-                      (click)="onEntityActionClick(action); closeOverflowMenu()">
-                      <i [class]="action.icon || 'fa-solid fa-bolt'"></i>
-                      <span>{{ action.name }}</span>
-                    </button>
-                  }
-                }
-                <!-- Column Chooser (if in overflow) -->
-                @if (showColumnChooserInOverflow) {
-                  <div class="overflow-divider"></div>
-                }
-                @if (showColumnChooserInOverflow) {
-                  <button class="overflow-item" (click)="onColumnChooserClick(); closeOverflowMenu()">
-                    <i class="fa-solid fa-columns"></i>
-                    <span>Manage Columns</span>
+                  <button
+                    type="button"
+                    class="excel-action-item export-snapshot-button"
+                    title="Download a static Excel, CSV, or JSON file"
+                    [disabled]="IsPreparingExport"
+                    (click)="OnExportSnapshotFromMenu()">
+                    <span class="excel-action-icon">
+                      <i class="fa-solid fa-file-arrow-down"></i>
+                    </span>
+                    <span class="excel-action-copy">
+                      <span class="excel-action-title">Export Snapshot…</span>
+                      <span class="excel-action-desc">Download a static Excel, CSV, or JSON file</span>
+                    </span>
                   </button>
+                </div>
+              }
+            </div>
+          } @else if (ShowExportButton) {
+            <button
+              type="button"
+              class="toolbar-button toolbar-btn-secondary export-snapshot-button"
+              title="Export"
+              aria-label="Export"
+              [disabled]="IsPreparingExport"
+              (click)="onExportClick()">
+              <i class="fa-solid" [class.fa-file-excel]="!IsPreparingExport" [class.fa-spinner]="IsPreparingExport" [class.fa-spin]="IsPreparingExport" aria-hidden="true"></i>
+              <span class="button-text">Export</span>
+            </button>
+          } @else if (CanOpenInExcel && !showExportInOverflow) {
+            <button
+              type="button"
+              class="toolbar-button toolbar-btn-secondary open-in-excel-button"
+              [title]="OpenInExcelTooltip"
+              [attr.aria-label]="OpenInExcelTooltip"
+              [disabled]="IsOpeningInExcel"
+              (click)="OnOpenInExcelClick()">
+              <i class="fa-solid" [class.fa-file-excel]="!IsOpeningInExcel" [class.fa-spinner]="IsOpeningInExcel" [class.fa-spin]="IsOpeningInExcel" aria-hidden="true"></i>
+              <span class="button-text">Open in Excel</span>
+            </button>
+          }
+          <!-- Delete Button (predefined) -->
+          @if (ShowDeleteButton && HasSelection) {
+            <button
+              type="button"
+              class="toolbar-button toolbar-btn-secondary toolbar-button-danger"
+              title="Delete selected records"
+              aria-label="Delete selected records"
+              (click)="onDeleteClick()">
+              <i class="fa-solid fa-trash" aria-hidden="true"></i>
+              <span class="button-text">Delete</span>
+            </button>
+          }
+          <!-- Compare Button (predefined) -->
+          @if (ShowCompareButton) {
+            <button
+              type="button"
+              class="toolbar-button toolbar-btn-secondary"
+              title="Compare selected records"
+              aria-label="Compare selected records"
+              [disabled]="!HasMultipleSelection"
+              (click)="onCompareClick()">
+              <i class="fa-solid fa-code-compare" aria-hidden="true"></i>
+              <span class="button-text">Compare</span>
+            </button>
+          }
+          <!-- Merge Button (predefined) -->
+          @if (ShowMergeButton) {
+            <button
+              type="button"
+              class="toolbar-button toolbar-btn-secondary"
+              title="Merge selected records"
+              aria-label="Merge selected records"
+              [disabled]="!HasMultipleSelection"
+              (click)="onMergeClick()">
+              <i class="fa-solid fa-code-merge" aria-hidden="true"></i>
+              <span class="button-text">Merge</span>
+            </button>
+          }
+          <!-- Add to List Button (predefined) -->
+          @if (ShowAddToListButton) {
+            <button
+              type="button"
+              class="toolbar-button toolbar-btn-secondary"
+              [title]="HasSelection ? 'Add selected records to a list' : 'Add all matching records to a list'"
+              [attr.aria-label]="HasSelection ? 'Add selected records to a list' : 'Add all matching records to a list'"
+              [disabled]="(!HasSelection && !ExportDataProvider) || IsPreparingAddToList"
+              (click)="onAddToListClick()">
+              <i class="fa-solid" [class.fa-list-check]="!IsPreparingAddToList" [class.fa-spinner]="IsPreparingAddToList" [class.fa-spin]="IsPreparingAddToList" aria-hidden="true"></i>
+              <span class="button-text">Add to List</span>
+            </button>
+          }
+          <!-- Search for Duplicates Button (predefined) -->
+          @if (ShowDuplicateSearchButton) {
+            <button
+              type="button"
+              class="toolbar-button toolbar-btn-secondary"
+              title="Search for duplicate records"
+              aria-label="Search for duplicate records"
+              [disabled]="!HasMultipleSelection"
+              (click)="onDuplicateSearchClick()">
+              <i class="fa-solid fa-magnifying-glass-plus" aria-hidden="true"></i>
+              <span class="button-text">Find Duplicates</span>
+            </button>
+          }
+          <!-- Communication Button (predefined) -->
+          @if (ShowCommunicationButton && EntitySupportsCommunication) {
+            <button
+              type="button"
+              class="toolbar-button toolbar-btn-secondary"
+              title="Send message to selected records"
+              aria-label="Send message to selected records"
+              [disabled]="!HasSelection"
+              (click)="onCommunicationClick()">
+              <i class="fa-solid fa-envelope" aria-hidden="true"></i>
+              <span class="button-text">Send Message</span>
+            </button>
+          }
+          <!-- Legacy ToolbarConfig buttons -->
+          <!-- Add Button (legacy) -->
+          @if (ToolbarConfig.showAdd && AllowAdd && !ShowNewButton) {
+            <button
+              type="button"
+              class="toolbar-button"
+              title="Add New"
+              aria-label="Add New"
+              (click)="onAddClick()">
+              <i class="fa-solid fa-plus" aria-hidden="true"></i>
+            </button>
+          }
+          <!-- Refresh Button (legacy) -->
+          @if (ToolbarConfig.showRefresh !== false && !ShowRefreshButton) {
+            <button
+              type="button"
+              class="toolbar-button"
+              title="Refresh"
+              aria-label="Refresh"
+              [disabled]="loading"
+              (click)="onRefreshClick()">
+              <i class="fa-solid fa-refresh" [class.fa-spin]="loading" aria-hidden="true"></i>
+            </button>
+          }
+          <!-- Delete Button (legacy) -->
+          @if (ToolbarConfig.showDelete && AllowDelete && HasSelection && !ShowDeleteButton) {
+            <button
+              type="button"
+              class="toolbar-button toolbar-button-danger"
+              title="Delete Selected"
+              aria-label="Delete Selected"
+              (click)="onDeleteClick()">
+              <i class="fa-solid fa-trash" aria-hidden="true"></i>
+            </button>
+          }
+          <!-- Export Button (legacy) -->
+          @if (ToolbarConfig.showExport && !ShowExportButton) {
+            <button
+              type="button"
+              class="toolbar-button"
+              title="Export"
+              aria-label="Export"
+              (click)="onExportClick()">
+              <i class="fa-solid fa-download" aria-hidden="true"></i>
+            </button>
+          }
+          <!-- Column Chooser Button -->
+          @if (ToolbarConfig.showColumnChooser && AllowColumnToggle) {
+            <button
+              type="button"
+              class="toolbar-button"
+              title="Column Chooser"
+              aria-label="Column Chooser"
+              (click)="onColumnChooserClick()">
+              <i class="fa-solid fa-columns" aria-hidden="true"></i>
+            </button>
+          }
+          <!-- Custom Right Buttons -->
+          @for (button of ToolbarConfig.customButtons; track button) {
+            @if (button.position === 'right' && isButtonVisible(button)) {
+              <button
+                type="button"
+                class="toolbar-button toolbar-btn-secondary"
+                [class]="button.cssClass"
+                [disabled]="isButtonDisabled(button)"
+                [title]="button.tooltip || button.text || ''"
+                [attr.aria-label]="button.tooltip || button.text || 'Action'"
+                (click)="onToolbarButtonClick(button)">
+                @if (button.icon) {
+                  <i [class]="button.icon" aria-hidden="true"></i>
                 }
-                <!-- Selection-dependent actions in overflow -->
-                @if (HasSelection && hasSelectionDependentOverflowActions) {
-                  <div class="overflow-divider"></div>
-                  @if (showCommunicationInOverflow) {
-                    <button class="overflow-item" (click)="onCommunicationClick(); closeOverflowMenu()">
-                      <i class="fa-solid fa-envelope"></i>
-                      <span>Send Message</span>
-                    </button>
-                  }
+                @if (button.text) {
+                  <span class="button-text">{{ button.text }}</span>
                 }
-              </div>
+              </button>
             }
-          </div>
-        }
+          }
+          <!-- Overflow Menu -->
+          @if (hasOverflowMenuItems) {
+            <div class="toolbar-overflow" (click)="$event.stopPropagation()">
+              <button
+                type="button"
+                class="toolbar-button overflow-trigger"
+                title="More actions"
+                aria-label="More actions"
+                aria-haspopup="menu"
+                [attr.aria-expanded]="showOverflowMenu"
+                (click)="toggleOverflowMenu()">
+                <i class="fa-solid fa-ellipsis-vertical" aria-hidden="true"></i>
+              </button>
+              @if (showOverflowMenu) {
+                <div class="overflow-menu" role="menu" [@fadeIn]>
+                  <!-- Export / Open in Excel (if in overflow) -->
+                  @if (showExportInOverflow) {
+                    @if (CanOpenInExcel) {
+                      <button
+                        type="button"
+                        role="menuitem"
+                        class="overflow-item open-in-excel-button"
+                        [disabled]="IsOpeningInExcel"
+                        [title]="OpenInExcelTooltip"
+                        (click)="OnOpenInExcelClick(); closeOverflowMenu()">
+                        <i class="fa-solid fa-table-cells" aria-hidden="true"></i>
+                        <span>Open in Excel</span>
+                      </button>
+                    }
+                    <button type="button" role="menuitem" class="overflow-item" (click)="onExportClick(); closeOverflowMenu()">
+                      <i class="fa-solid fa-file-excel" aria-hidden="true"></i>
+                      <span>Export Snapshot…</span>
+                    </button>
+                  }
+                  <!-- Entity Actions -->
+                  @if (ShowEntityActionButtons && EntityActions.length > 0) {
+                    <div class="overflow-divider"></div>
+                    <div class="overflow-section-label">Actions</div>
+                    @for (action of EntityActions; track action) {
+                      <button
+                        type="button"
+                        role="menuitem"
+                        class="overflow-item"
+                        [disabled]="!isEntityActionEnabled(action)"
+                        (click)="onEntityActionClick(action); closeOverflowMenu()">
+                        <i [class]="action.icon || 'fa-solid fa-bolt'" aria-hidden="true"></i>
+                        <span>{{ action.name }}</span>
+                      </button>
+                    }
+                  }
+                  <!-- Column Chooser (if in overflow) -->
+                  @if (showColumnChooserInOverflow) {
+                    <div class="overflow-divider"></div>
+                  }
+                  @if (showColumnChooserInOverflow) {
+                    <button type="button" role="menuitem" class="overflow-item" (click)="onColumnChooserClick(); closeOverflowMenu()">
+                      <i class="fa-solid fa-columns" aria-hidden="true"></i>
+                      <span>Manage Columns</span>
+                    </button>
+                  }
+                  <!-- Selection-dependent actions in overflow -->
+                  @if (HasSelection && hasSelectionDependentOverflowActions) {
+                    <div class="overflow-divider"></div>
+                    @if (showCommunicationInOverflow) {
+                      <button type="button" role="menuitem" class="overflow-item" (click)="onCommunicationClick(); closeOverflowMenu()">
+                        <i class="fa-solid fa-envelope" aria-hidden="true"></i>
+                        <span>Send Message</span>
+                      </button>
+                    }
+                  }
+                </div>
+              }
+            </div>
+          }
+        </div>
       </div>
     </div>
   }
