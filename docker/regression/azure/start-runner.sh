@@ -7,7 +7,9 @@
 #
 # Steps:
 #   1. Verifies VM setup finished, /data is mounted, and no other run is active.
-#   2. Installs Ubuntu security updates and confirms Docker and IMDS blocking are active.
+#   2. Installs package updates with apt-get (bounded timeout; never runs unattended-upgrade,
+#      which can deadlock on Python 3.12 fork in Ubuntu 24.04) and confirms Docker and IMDS
+#      blocking are active.
 #   3. Updates /opt/actions-runner when GitHub has a newer release (verified by SHA-256).
 #   4. Writes the stack settings from Key Vault into /run/mj-regression/env.test (tmpfs, mode 600,
 #      owned by runner).
@@ -24,18 +26,28 @@ RUNNER_DIR=/opt/actions-runner
 STAGE_DIR=/run/mj-regression
 DATA=/data
 REPO=/data/repo
-APT=(apt-get -y -q -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confold)
+APT=(apt-get -y -q -o DPkg::Lock::Timeout=120 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
 export DEBIAN_FRONTEND=noninteractive
+export NEEDRESTART_MODE=l
 
-step() { echo "== $(date -u +%H:%M:%S) $*"; }
-fail() { echo "ERROR: $*" >&2; exit 1; }
+step() {
+    local msg="== $(date -u +%H:%M:%S) $*"
+    echo "$msg"
+    echo "$msg" >> "$LOG"
+}
+
+fail() {
+    local msg="ERROR: $*"
+    echo "$msg" >&2
+    echo "$msg" >> "$LOG"
+    exit 1
+}
 
 [ "$(id -u)" -eq 0 ] || fail "start-runner.sh runs as root only"
 [ $# -eq 1 ] || fail "Usage: start-runner.sh <encoded_jit_config>"
 JIT="$1"
 [[ "$JIT" =~ ^[A-Za-z0-9+/=]+$ ]] || fail "encoded JIT config is not valid base64"
 
-exec > >(tee -a "$LOG") 2>&1
 cd /
 
 check_ready() {
@@ -49,12 +61,13 @@ check_ready() {
 }
 
 install_security_updates() {
-    step "Installing security updates"
-    "${APT[@]}" update
-    if command -v unattended-upgrade > /dev/null; then
-        unattended-upgrade || step "Note: unattended-upgrade exited non-zero; continuing"
-    else
-        "${APT[@]}" upgrade
+    step "Installing security and package updates"
+    # Hold walinuxagent so apt-get upgrade cannot restart the Azure VM agent during Run Command.
+    apt-mark hold walinuxagent >> "$LOG" 2>&1 || true
+    if ! timeout 120 "${APT[@]}" update < /dev/null >> "$LOG" 2>&1; then
+        step "Note: apt-get update failed or timed out; continuing"
+    elif ! timeout 300 "${APT[@]}" upgrade < /dev/null >> "$LOG" 2>&1; then
+        step "Note: apt-get upgrade failed or timed out; continuing"
     fi
     systemctl is-active --quiet docker.service || systemctl start docker.service
     systemctl is-active --quiet mj-block-imds.service || systemctl start mj-block-imds.service
@@ -107,7 +120,7 @@ update_actions_runner() {
     chown -R "$RUNNER_USER:$RUNNER_USER" "$tmp/unpacked"
     rm -rf "$RUNNER_DIR"
     mv "$tmp/unpacked" "$RUNNER_DIR"
-    "$RUNNER_DIR/bin/installdependencies.sh" > /dev/null
+    "$RUNNER_DIR/bin/installdependencies.sh" >> "$LOG" 2>&1
     step "Updated GitHub Actions runner to $version"
 }
 
@@ -115,7 +128,7 @@ stage_env_file() {
     step "Writing stack settings from Key Vault to $STAGE_DIR/env.test"
     rm -f "$REPO/docker/regression/.env.test"
     install -d -o "$RUNNER_USER" -g "$RUNNER_USER" -m 0700 "$STAGE_DIR"
-    /usr/local/sbin/mj-write-env "$STAGE_DIR/env.test" || fail "mj-write-env failed"
+    /usr/local/sbin/mj-write-env "$STAGE_DIR/env.test" >> "$LOG" 2>&1 || fail "mj-write-env failed"
 }
 
 launch_runner() {
@@ -138,6 +151,7 @@ launch_runner() {
         --property "StandardOutput=append:$RUNNER_LOG" \
         --property "StandardError=append:$RUNNER_LOG" \
         /bin/bash -c "set -euo pipefail; jit=\"\$(cat '$jit_file')\"; rm -f '$jit_file'; exec '$RUNNER_DIR/run.sh' --jitconfig \"\$jit\"" \
+        >> "$LOG" 2>&1 \
         || { rm -f "$jit_file"; fail "systemd-run failed"; }
 
     sleep 2
