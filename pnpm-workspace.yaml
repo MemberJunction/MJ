@@ -43,6 +43,24 @@ onlyBuiltDependencies:
   - sharp
   - tesseract.js
 
+# Supply-chain guard: a version resolves only once it has been on the registry for three days
+# (4320 minutes). Compromised releases are usually found and pulled within that window, so a
+# `pnpm add`, a `pnpm update` or Renovate's weekly lockfile refresh cannot pick one up. A frozen
+# install (CI, Docker) re-resolves nothing and is unaffected. Measured on pnpm 10.28: when the
+# newest matching version is younger than the window, pnpm takes the newest one old enough, with
+# no warning; when no version in range is old enough it stops with
+# ERR_PNPM_NO_MATURE_MATCHING_VERSION. For a same-day security fix, add that one package name to
+# minimumReleaseAgeExclude in the same PR. Renovate waits the same three days before proposing an update
+# (renovate/default.json), and the Dependency PR gate fails a lockfile change in any repository
+# that does not set this. Our own scopes are exempt: they are published by our own pipelines
+# and consumed the same day. Policy: guides/DEPENDENCY_SECURITY_GUIDE.md.
+minimumReleaseAge: 4320
+minimumReleaseAgeExclude:
+  - '@memberjunction/*'
+  - '@mj-biz-apps/*'
+  - '@bluecypress/*'
+  - '@askskip/*'
+
 packages:
   - 'packages/*'
   - 'packages/Actions/*'

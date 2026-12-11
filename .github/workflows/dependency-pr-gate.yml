@@ -1,0 +1,110 @@
+# .github/workflows/dependency-pr-gate.yml
+#
+# The check that decides whether a Renovate pull request may merge itself. Renovate is set to
+# merge Tier 0 PRs (lockfile refreshes, dev dependencies, Actions digests) only when EVERY check
+# on the branch is green (`platformAutomerge: false` in renovate/default.json), so this check
+# failing is what hands a PR to a person. It fails when the PR's lockfile change:
+#
+#   - moves a governed package (@memberjunction/*, @mj-biz-apps/*, Angular, …), which changes
+#     through the pinning model, never as a side effect of a refresh;
+#   - adds a package name the lockfile has never had (the event-stream / flatmap-stream shape);
+#   - lands in a repository whose package manager sets no release-age wait, so the refresh can
+#     resolve a version published minutes ago.
+#
+# A person who has looked adds the `deps:reviewed` label; the check re-runs and passes. Rules and
+# reasons: .github/scripts/dependency-security.mjs and guides/DEPENDENCY_SECURITY_GUIDE.md.
+#
+# REUSABLE, like the weekly report:
+#
+#   on:
+#     pull_request:
+#       types: [opened, synchronize, reopened, labeled, unlabeled]
+#       paths: ['pnpm-lock.yaml', 'package-lock.json', '**/pnpm-lock.yaml', '**/package-lock.json']
+#   jobs:
+#     gate:
+#       uses: MemberJunction/MJ/.github/workflows/dependency-pr-gate.yml@next
+#
+# Not a required status check: a branch that is not Renovate's skips the job, and only Renovate
+# reads the result.
+
+name: Dependency PR gate
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+    paths:
+      - 'pnpm-lock.yaml'
+      - 'package-lock.json'
+      - '**/pnpm-lock.yaml'
+      - '**/package-lock.json'
+  workflow_call:
+    inputs:
+      tool-ref:
+        description: 'The MJ ref to take the gate tool from.'
+        type: string
+        default: next
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    name: Dependency PR gate
+    if: startsWith(github.head_ref, 'renovate/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # A pull_request run checks out the merge commit; its first parent is the base branch tip,
+      # so depth 2 is enough to diff every lockfile against what the PR would replace.
+      - name: Checkout repo
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Check out the gate tool
+        uses: actions/checkout@v7
+        with:
+          repository: MemberJunction/MJ
+          ref: ${{ github.repository == 'MemberJunction/MJ' && github.event.pull_request.base.sha || inputs.tool-ref || 'next' }}
+          path: .mj-dependency-security
+          sparse-checkout: .github/scripts/dependency-security.mjs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Set up node
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Compare lockfiles
+        env:
+          REVIEWED: ${{ contains(github.event.pull_request.labels.*.name, 'deps:reviewed') }}
+        run: |
+          tool=.mj-dependency-security/.github/scripts/dependency-security.mjs
+          mapfile -t lockfiles < <(git diff --name-only HEAD^1 HEAD -- 'pnpm-lock.yaml' 'package-lock.json' '**/pnpm-lock.yaml' '**/package-lock.json')
+          if [ "${#lockfiles[@]}" -eq 0 ]; then
+            echo "No lockfile changed in this pull request." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          failed=0
+          for lock in "${lockfiles[@]}"; do
+            dir=$(dirname "$lock")
+            # The release-age setting is read from the workspace root that owns this lockfile.
+            if [ "$(basename "$lock")" = pnpm-lock.yaml ]; then config="$dir/pnpm-workspace.yaml"; else config="$dir/.npmrc"; fi
+            base="$RUNNER_TEMP/base-$(echo "$lock" | tr '/' '_')"
+            # A lockfile the base branch does not have yet compares against an empty one, so
+            # every package in it is new and a person looks.
+            git show "HEAD^1:$lock" > "$base" 2>/dev/null || : > "$base"
+            [ -s "$base" ] || { if [ "$(basename "$lock")" = pnpm-lock.yaml ]; then printf 'packages:\n' > "$base"; else echo '{"packages":{}}' > "$base"; fi; }
+            args=(--base "$base" --head "$lock" --name "$lock" --release-age-config "$config" --markdown "$RUNNER_TEMP/gate.md")
+            if [ "$REVIEWED" = true ]; then args+=(--allow-reviewed); fi
+            set +e
+            node "$tool" lockfile-diff "${args[@]}"
+            status=$?
+            set -e
+            cat "$RUNNER_TEMP/gate.md" >> "$GITHUB_STEP_SUMMARY"
+            if [ "$status" -ne 0 ]; then failed=$status; fi
+          done
+          exit "$failed"
