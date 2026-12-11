@@ -444,14 +444,13 @@ export class DataArtifactViewerComponent extends BaseArtifactViewerPluginCompone
         this.IsLoading = true;
       }
 
-      // Load cached metadata and resolve query sync state
-      await this.initQuerySyncState();
+      // Overlap query sync state resolution with live SQL execution for the active table
+      const syncPromise = this.initQuerySyncState();
       void this.resolveExcelAddinAvailability();
-
-      // Load data for the first (active) table
-      if (this.ResolvedTables.length > 0) {
-        await this.loadTableData(0);
-      }
+      const dataPromise = this.ResolvedTables.length > 0
+        ? this.loadTableData(0)
+        : Promise.resolve();
+      await Promise.all([syncPromise, dataPromise]);
 
       // Signal parent that tabs/display content may have changed after async load
       this.tabsChanged.emit();
@@ -767,10 +766,13 @@ export class DataArtifactViewerComponent extends BaseArtifactViewerPluginCompone
     // Ensure the artifact-type registry is loaded (not registered for startup).
     await this.artifactMetadataEngine.Config(false, currentUser);
 
-    // Load THIS artifact's versions on demand (including Content, which
-    // resolveEffectiveSavedAtVersion parses). Versions are no longer bulk-loaded
-    // at boot — the payload here is bounded to a single artifact's versions.
-    if (this.artifactVersion?.ArtifactID) {
+    // Skip loading full Content of every version when the panel already passed visible version
+    // numbers AND there is no savedQueryId that requires scanning older versions' savedAtVersionNumber.
+    const needsVersionFetch =
+      Boolean(this.artifactVersion?.ArtifactID) &&
+      (Boolean(this.spec?.savedQueryId) ||
+        !(this.VisibleVersionNumbers && this.VisibleVersionNumbers.length > 0));
+    if (needsVersionFetch && this.artifactVersion?.ArtifactID) {
       await this.artifactMetadataEngine.LoadVersionsForArtifact(
         this.artifactVersion.ArtifactID,
         currentUser,
@@ -782,7 +784,7 @@ export class DataArtifactViewerComponent extends BaseArtifactViewerPluginCompone
 
     // If the loaded versions don't yet include the one we're viewing (a newer
     // version was created after we first loaded), force a re-fetch and re-resolve.
-    if (this.LatestVersionNumber < this.CurrentVersionNumber && this.artifactVersion?.ArtifactID) {
+    if (needsVersionFetch && this.LatestVersionNumber < this.CurrentVersionNumber && this.artifactVersion?.ArtifactID) {
       await this.artifactMetadataEngine.LoadVersionsForArtifact(
         this.artifactVersion.ArtifactID,
         currentUser,

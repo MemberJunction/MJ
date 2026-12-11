@@ -75,6 +75,58 @@ WHERE cd.ConversationID = {{ ConversationID | sqlString }}
   AND (
       conv.UserID = {{ Context.UserID | sqlString }}
       OR (
+          (conv.AnchorType IS NULL OR conv.LinkedEntityID IS NULL OR conv.LinkedRecordID IS NULL)
+          AND (conv.TypeID IS NULL OR conv.TypeID <> '09E7A069-DB29-4329-BB29-4DF8CB998D94')
+          AND (
+              EXISTS (
+                  SELECT 1
+                  FROM [__mj].[vwResourcePermissions] rp_conv
+                  WHERE rp_conv.ResourceTypeID = '81D4BC3D-9FEB-EF11-B01A-286B35C04427'
+                    AND LOWER(rp_conv.ResourceRecordID) = LOWER(CAST(conv.ID AS NVARCHAR(36)))
+                    AND rp_conv.Status = 'Approved'
+                    AND (rp_conv.StartSharingAt IS NULL OR rp_conv.StartSharingAt <= GETUTCDATE())
+                    AND (rp_conv.EndSharingAt IS NULL OR rp_conv.EndSharingAt > GETUTCDATE())
+                    AND (
+                        (rp_conv.Type = 'User' AND rp_conv.UserID = {{ Context.UserID | sqlString }})
+                        OR (rp_conv.Type = 'Role' AND EXISTS (
+                            SELECT 1 FROM [__mj].[vwUserRoles] ur_conv
+                            WHERE ur_conv.UserID = {{ Context.UserID | sqlString }} AND ur_conv.RoleID = rp_conv.RoleID
+                        ))
+                    )
+              )
+              OR (
+                  conv.ParentID IS NULL
+                  AND conv.ProjectID IS NOT NULL
+                  AND (LOWER(conv.AdditionalData) LIKE '%"inheritfolderaccess":true%' OR LOWER(conv.AdditionalData) LIKE '%"inheritfolderaccess": true%')
+                  AND EXISTS (
+                      SELECT 1
+                      FROM [__mj].[vwProjects] p_conv
+                      WHERE p_conv.ID = conv.ProjectID
+                        AND (
+                            p_conv.OwnerUserID IS NULL
+                            OR p_conv.OwnerUserID = {{ Context.UserID | sqlString }}
+                            OR EXISTS (
+                                SELECT 1
+                                FROM [__mj].[vwResourcePermissions] rp_folder
+                                WHERE rp_folder.ResourceTypeID = '88D0DF27-AF8F-43AC-9EC4-2AC314F49355'
+                                  AND LOWER(rp_folder.ResourceRecordID) = LOWER(CAST(p_conv.ID AS NVARCHAR(36)))
+                                  AND rp_folder.Status = 'Approved'
+                                  AND (rp_folder.StartSharingAt IS NULL OR rp_folder.StartSharingAt <= GETUTCDATE())
+                                  AND (rp_folder.EndSharingAt IS NULL OR rp_folder.EndSharingAt > GETUTCDATE())
+                                  AND (
+                                      (rp_folder.Type = 'User' AND rp_folder.UserID = {{ Context.UserID | sqlString }})
+                                      OR (rp_folder.Type = 'Role' AND EXISTS (
+                                          SELECT 1 FROM [__mj].[vwUserRoles] ur_folder
+                                          WHERE ur_folder.UserID = {{ Context.UserID | sqlString }} AND ur_folder.RoleID = rp_folder.RoleID
+                                      ))
+                                  )
+                            )
+                        )
+                  )
+              )
+          )
+      )
+      OR (
           conv.AnchorType IS NOT NULL
           AND (
               EXISTS (
