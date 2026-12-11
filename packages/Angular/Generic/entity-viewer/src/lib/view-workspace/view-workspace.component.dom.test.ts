@@ -13,8 +13,10 @@ import {
 import {
   CancelDataExplorerLayoutPrefs,
   DATA_EXPLORER_LAYOUT_PREFS_KEY,
+  GRID_DENSITY_ROW_HEIGHT,
 } from '@memberjunction/viewing-core';
-import { ViewWorkspaceComponent } from './view-workspace.component';
+import { WORKSPACE_FAVORITE_VIEWS_SETTING_KEY } from './pinned-views.helper';
+import { ViewWorkspaceComponent, type WorkspaceFavoriteViewToggledEvent } from './view-workspace.component';
 
 @Component({
   standalone: true,
@@ -83,25 +85,42 @@ describe('ViewWorkspaceComponent (DOM)', () => {
     const comp = f.componentInstance as ViewWorkspaceComponent;
     expect(comp.Density).toBe('spacious');
     expect(comp.DetailWidth).toBe(510);
+    expect(comp.InnerViewerConfig.gridDensity).toBe('spacious');
+    expect(comp.InnerViewerConfig.gridShowDensitySelector).toBe(true);
     expect(comp.InnerViewerConfig.gridRowHeight).toBe(52);
   });
 
-  it('switches grid density via toolbar pill buttons and persists debounced layout settings to UserInfoEngine', async () => {
+  it('does NOT render density buttons in the outer workspace toolbar and syncs Grid plugin density changes via OnAfterViewTypeConfigChange', async () => {
+    const entity = makeEntity();
+    const savedView = {
+      ID: '12345678-1234-4123-8123-1234567890ab',
+      EntityID: entity.ID,
+      Name: 'Grid View',
+      UserCanEdit: true,
+    } as unknown as MJUserViewEntityExtended;
     const f = renderComponentFixture(ViewWorkspaceComponent, {
       imports: [EntityViewerModule],
-      inputs: { Entity: makeEntity(), Density: 'comfortable', Provider: createFakeProvider() },
+      inputs: { Entity: entity, SelectedView: savedView, Density: 'comfortable', Provider: createFakeProvider() },
     });
     const comp = f.componentInstance as ViewWorkspaceComponent;
     const densityChanges = capture(comp.DensityChange);
 
-    const compactBtn = query(f, '[data-density="compact"]') as HTMLButtonElement;
-    expect(compactBtn).not.toBeNull();
-    compactBtn.click();
+    // Outer workspace toolbar must NOT contain grid density controls
+    expect(query(f, '.workspace-toolbar .workspace-density-group')).toBeNull();
+    expect(query(f, '.workspace-toolbar [data-density]')).toBeNull();
+
+    // Grid plugin renderer emits configChanged with density + rowHeight -> workspace syncs without dirtying saved view
+    comp.OnAfterViewTypeConfigChange({
+      ViewTypeID: 'grid-type-id',
+      Config: { density: 'compact', rowHeight: GRID_DENSITY_ROW_HEIGHT.compact },
+    });
     f.detectChanges(false);
 
     expect(comp.Density).toBe('compact');
+    expect(comp.InnerViewerConfig.gridDensity).toBe('compact');
     expect(comp.InnerViewerConfig.gridRowHeight).toBe(28);
     expect(densityChanges).toEqual(['compact']);
+    expect(comp.ViewModified).toBe(false);
 
     await vi.advanceTimersByTimeAsync(450);
     const saved = JSON.parse(settingsStore.get(DATA_EXPLORER_LAYOUT_PREFS_KEY) ?? '{}');
@@ -155,7 +174,7 @@ describe('ViewWorkspaceComponent (DOM)', () => {
     newBtn.click();
     expect(saveAsListSpy.length).toBe(1);
     expect(newStdSpy.length).toBe(1);
-    expect(queryAll(f, '.workspace-density-group button').length).toBe(3);
+    expect(query(f, '.workspace-toolbar .workspace-density-group')).toBeNull();
   });
 
   it('handles Just Ask AddColumns, RemoveColumns, ClearFilter, OrderBy, and Chart/Pivot GroupBy while preserving existing filters', () => {
@@ -1745,5 +1764,85 @@ describe('ViewWorkspaceComponent (DOM)', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('renders the Favorite View star button only for saved views, persists DataExplorer.PinnedViews.v1, emits FavoriteViewToggled, and rolls back on failure', async () => {
+    const entity = makeEntity();
+    const viewId = 'F1111111-1111-4111-8111-111111111111';
+    const savedView = {
+      ID: viewId,
+      EntityID: entity.ID,
+      Name: 'Quarterly Revenue Chart',
+      UserCanEdit: true,
+    } as unknown as MJUserViewEntityExtended;
+
+    // 1. Default (unsaved) view hides the favorite star button
+    const f = renderComponentFixture(ViewWorkspaceComponent, {
+      imports: [EntityViewerModule],
+      inputs: { Entity: entity, Provider: createFakeProvider() },
+    });
+    const comp = f.componentInstance as ViewWorkspaceComponent;
+    expect(query(f, '[data-testid="workspace-favorite-view-btn"]')).toBeNull();
+
+    // 2. Selecting a saved view renders the star button in unfavorited state
+    comp.SelectedView = savedView;
+    f.detectChanges(false);
+
+    const favBtn = query(f, '[data-testid="workspace-favorite-view-btn"]') as HTMLButtonElement | null;
+    expect(favBtn).not.toBeNull();
+    expect(favBtn!.getAttribute('aria-pressed')).toBe('false');
+    expect(favBtn!.classList.contains('is-favorited')).toBe(false);
+
+    // 3. Clicking favorite persists to UserInfoEngine ('DataExplorer.PinnedViews.v1') and emits FavoriteViewToggled
+    const events = capture<WorkspaceFavoriteViewToggledEvent>(comp.FavoriteViewToggled);
+    favBtn!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    f.detectChanges(false);
+
+    expect(comp.IsCurrentViewFavorited).toBe(true);
+    expect(favBtn!.getAttribute('aria-pressed')).toBe('true');
+    expect(favBtn!.classList.contains('is-favorited')).toBe(true);
+    expect(JSON.parse(settingsStore.get(WORKSPACE_FAVORITE_VIEWS_SETTING_KEY) ?? '[]')).toEqual([viewId.toLowerCase()]);
+    expect(events).toEqual([{ ViewID: viewId, IsFavorited: true }]);
+
+    // 4. Case-insensitive UUID check on reload/re-selection restores favorited state
+    settingsStore.set(WORKSPACE_FAVORITE_VIEWS_SETTING_KEY, JSON.stringify([viewId.toLowerCase()]));
+    comp.SelectedView = null;
+    f.detectChanges(false);
+    expect(query(f, '[data-testid="workspace-favorite-view-btn"]')).toBeNull();
+    comp.SelectedView = { ...savedView, ID: viewId.toUpperCase() } as unknown as MJUserViewEntityExtended;
+    f.detectChanges(false);
+    expect(comp.IsCurrentViewFavorited).toBe(true);
+
+    // 5. Clicking again unfavorites cleanly
+    const favBtn2 = query(f, '[data-testid="workspace-favorite-view-btn"]') as HTMLButtonElement;
+    favBtn2.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    f.detectChanges(false);
+
+    expect(comp.IsCurrentViewFavorited).toBe(false);
+    expect(favBtn2.getAttribute('aria-pressed')).toBe('false');
+    expect(JSON.parse(settingsStore.get(WORKSPACE_FAVORITE_VIEWS_SETTING_KEY) ?? '[]')).toEqual([]);
+    expect(events).toEqual([
+      { ViewID: viewId, IsFavorited: true },
+      { ViewID: viewId.toUpperCase(), IsFavorited: false },
+    ]);
+
+    // 6. Persistence failure rolls back optimistic state and does not emit FavoriteViewToggled
+    vi.spyOn(UserInfoEngine.Instance, 'SetSetting').mockResolvedValueOnce(false);
+    favBtn2.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    f.detectChanges(false);
+
+    expect(comp.IsCurrentViewFavorited).toBe(false);
+    expect(events).toHaveLength(2);
+
+    // 7. ShowFavoriteButton=false hides the button even for a saved view
+    f.componentRef.setInput('ShowFavoriteButton', false);
+    f.detectChanges(false);
+    expect(query(f, '[data-testid="workspace-favorite-view-btn"]')).toBeNull();
   });
 });

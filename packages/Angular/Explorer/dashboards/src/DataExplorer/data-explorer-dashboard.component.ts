@@ -30,6 +30,7 @@ import {
   ViewWorkspaceComponent,
   ViewRelatedRecordNavigation,
   ViewTypeEngine,
+  type WorkspaceFavoriteViewToggledEvent,
 } from '@memberjunction/ng-entity-viewer';
 import {
   DATA_EXPLORER_LAYOUT_PREFS_KEY,
@@ -1947,6 +1948,18 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
     }
     this.rebuildAccessibleSavedViewModels();
     await SavePinnedViewIdsToUserSettings(this.pinnedViewIds);
+  }
+
+  /**
+   * Synchronizes the persistent left rail's Pinned Views list and badge count immediately when the
+   * user toggles the favorite star button inside `<mj-view-workspace>`.
+   */
+  public OnWorkspaceViewFavoriteToggled(event: WorkspaceFavoriteViewToggledEvent): void {
+    this.pinnedViewIds = ReadPinnedViewIdsFromUserSettings();
+    this.rebuildAccessibleSavedViewModels();
+    if (event.IsFavorited && !this.AccessibleSavedViews.some(v => UUIDsEqual(v.ID, event.ViewID))) {
+      void this.loadAccessibleSavedViews(true);
+    }
   }
 
   /** Switches the scope filter on the Command Studio Home saved views section. */

@@ -2698,7 +2698,14 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
           ? false
           : undefined;
     const gridInteractionOverrides: Record<string, unknown> = {
-      rowHeight: this.EffectiveConfig.gridRowHeight,
+      rowHeight:
+        this.EffectiveConfig.gridDensity != null
+          ? this.EffectiveConfig.gridRowHeight
+          : (seeded['rowHeight'] as number | undefined) ?? this.EffectiveConfig.gridRowHeight,
+      ...(this.EffectiveConfig.gridDensity != null ? { density: this.EffectiveConfig.gridDensity } : {}),
+      ...(this.EffectiveConfig.gridShowDensitySelector != null
+        ? { showDensitySelector: this.EffectiveConfig.gridShowDensitySelector }
+        : {}),
       allowCellFocus: this.EffectiveConfig.gridAllowCellFocus,
       enableInlineEdit: this.EffectiveConfig.gridEnableInlineEdit,
       showBulkActionBar: this.EffectiveConfig.gridShowBulkActionBar,

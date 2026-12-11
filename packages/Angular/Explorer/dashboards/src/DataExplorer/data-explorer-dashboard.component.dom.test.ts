@@ -20,6 +20,7 @@ import type {
   ViewDeleteOperation,
   ViewRelatedRecordNavigation,
   ViewSaveOperation,
+  WorkspaceFavoriteViewToggledEvent,
 } from '@memberjunction/ng-entity-viewer';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { FlushPendingUserJsonSetting, NavigationService } from '@memberjunction/ng-shared';
@@ -117,6 +118,7 @@ class ViewWorkspaceStub {
   @Output() RecordSelected = new EventEmitter<RecordSelectedEvent>();
   @Output() AfterViewSave = new EventEmitter<ViewSaveOperation>();
   @Output() AfterViewDelete = new EventEmitter<ViewDeleteOperation>();
+  @Output() FavoriteViewToggled = new EventEmitter<WorkspaceFavoriteViewToggledEvent>();
   @Output() FilterTextChanged = new EventEmitter<string>();
   @Output() DataLoaded = new EventEmitter<DataLoadedEvent>();
   @Output() FilteredCountChanged = new EventEmitter<FilteredCountChangedEvent>();
@@ -779,5 +781,25 @@ describe('DataExplorerDashboardComponent: Dashboards moved banner (DOM)', () => 
     expect(Query(fixture, '[data-testid="ws-context-strip"]')).not.toBeNull();
     expect(fixture.componentInstance.SelectedEntity?.Name).toBe('Accounts');
     expect(fixture.componentInstance.SelectedViewEntity?.ID).toBe(firstCard.ID);
+
+    // Toggling the Favorite star inside <mj-view-workspace> immediately syncs RailPinnedViews & SavedViewCounts.Favorites
+    const targetViewId = sharedView.ID;
+    expect(fixture.componentInstance.RailPinnedViews.some(v => v.ID === targetViewId)).toBe(false);
+
+    // Simulate workspace persisting the newly favorited view into UserInfoEngine and emitting FavoriteViewToggled
+    await settings.SetSetting('DataExplorer.PinnedViews.v1', JSON.stringify([firstCard.ID, targetViewId]));
+    fixture.componentInstance.OnWorkspaceViewFavoriteToggled({ ViewID: targetViewId, IsFavorited: true });
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance.RailPinnedViews.some(v => v.ID === targetViewId)).toBe(true);
+    expect(fixture.componentInstance.SavedViewCounts.Favorites).toBe(2);
+
+    // Unfavoriting from workspace removes it from RailPinnedViews immediately
+    await settings.SetSetting('DataExplorer.PinnedViews.v1', JSON.stringify([firstCard.ID]));
+    fixture.componentInstance.OnWorkspaceViewFavoriteToggled({ ViewID: targetViewId, IsFavorited: false });
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance.RailPinnedViews.some(v => v.ID === targetViewId)).toBe(false);
+    expect(fixture.componentInstance.SavedViewCounts.Favorites).toBe(1);
   });
 });

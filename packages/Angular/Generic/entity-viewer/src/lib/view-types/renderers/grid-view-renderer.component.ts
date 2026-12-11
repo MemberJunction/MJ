@@ -16,7 +16,15 @@ import { ViewGridState } from '../../types';
 import { GridSelectionMode, GridToolbarConfig, ForeignKeyClickEvent } from '../../entity-data-grid/models/grid-types';
 import { AfterRowClickEventArgs, AfterRowDoubleClickEventArgs, AfterSortEventArgs } from '../../entity-data-grid/events/grid-events';
 import { GridStateChangedEvent } from '../../types';
-import { BuildPkString, BuildCompositeKey, ComputeFieldsList } from '@memberjunction/viewing-core';
+import {
+  BuildPkString,
+  BuildCompositeKey,
+  ComputeFieldsList,
+  GRID_DENSITY_ROW_HEIGHT,
+  ReadDataExplorerLayoutPrefs,
+  WriteDataExplorerLayoutPrefsDebounced,
+  type GridDensityMode,
+} from '@memberjunction/viewing-core';
 import { EntityDataGridComponent } from '../../entity-data-grid/entity-data-grid.component';
 
 /**
@@ -54,6 +62,10 @@ export interface GridViewConfig {
   params?: RunViewParams;
   /** Row height in pixels bound to `[RowHeight]`. */
   rowHeight?: number;
+  /** Row density mode (`'compact' | 'comfortable' | 'spacious'`) bound to `[Density]`. */
+  density?: GridDensityMode;
+  /** Whether the grid toolbar renders the Compact/Comfortable/Spacious density selector. */
+  showDensitySelector?: boolean;
   /** Enables cell focus & keyboard navigation on `[AllowCellFocus]`. */
   allowCellFocus?: boolean;
   /** Enables FLS-gated inline cell editing on `[EnableInlineEdit]`. */
@@ -154,10 +166,13 @@ export interface GridViewConfig {
       [PageSize]="effectivePageSize"
       [TotalRowCount]="totalRecordCount ?? 0"
       [PagerPageNumber]="page ?? 1"
+      [Density]="EffectiveDensity"
+      [ShowDensitySelector]="EffectiveShowDensitySelector"
       [RowHeight]="EffectiveRowHeight"
       [AllowCellFocus]="EffectiveAllowCellFocus"
       [EnableInlineEdit]="EffectiveEnableInlineEdit"
       [ShowBulkActionBar]="EffectiveShowBulkActionBar"
+      (DensityChange)="OnDensityChanged($event)"
       (AfterRowClick)="onAfterRowClick($event)"
       (AfterRowDoubleClick)="onAfterRowDoubleClick($event)"
       (AfterSort)="onAfterSort($event)"
@@ -548,9 +563,22 @@ export class GridViewRendererComponent extends BaseAngularComponent implements I
     return this.config.pageSize ?? this.pageSize ?? 100;
   }
 
-  /** Effective row height in pixels — defaults to comfortable 40px when not overridden. */
+  /** Cached user density preference loaded from `UserInfoEngine.Instance` when config doesn't specify one. */
+  private persistedDensity: GridDensityMode = ReadDataExplorerLayoutPrefs().density;
+
+  /** Effective row density mode — config wins, else user's persisted layout preference. */
+  get EffectiveDensity(): GridDensityMode {
+    return this.config.density ?? this.persistedDensity;
+  }
+
+  /** Effective density selector visibility — defaults to showing whenever the grid toolbar is shown. */
+  get EffectiveShowDensitySelector(): boolean {
+    return this.config.showDensitySelector ?? this.EffectiveShowToolbar;
+  }
+
+  /** Effective row height in pixels — config wins, else derived from {@link EffectiveDensity}. */
   get EffectiveRowHeight(): number {
-    return this.config.rowHeight ?? 40;
+    return this.config.rowHeight ?? GRID_DENSITY_ROW_HEIGHT[this.EffectiveDensity];
   }
 
   /** Effective cell focus setting — enables keyboard nav when explicitly enabled by host config. */
@@ -678,6 +706,29 @@ export class GridViewRendererComponent extends BaseAngularComponent implements I
   /** @deprecated Use {@link OnGridStateChanged}. */
   onGridStateChanged(event: GridStateChangedEvent): void {
     return this.OnGridStateChanged(event);
+  }
+
+  /**
+   * Density change from `<mj-entity-data-grid>`'s toolbar segmented control:
+   * updates `config.density` and `config.rowHeight`, persists the user's density preference via
+   * `UserInfoEngine.Instance`, and emits {@link configChanged} so any outer host stays in sync.
+   */
+  public OnDensityChanged(density: GridDensityMode): void {
+    this.persistedDensity = density;
+    const rowHeight = GRID_DENSITY_ROW_HEIGHT[density];
+    this.config = { ...this.config, density, rowHeight };
+    this.persistDensityPreference(density);
+    this.configChanged.emit(this.config);
+    this.cdr.markForCheck();
+  }
+
+  private persistDensityPreference(density: GridDensityMode): void {
+    const current = ReadDataExplorerLayoutPrefs();
+    WriteDataExplorerLayoutPrefsDebounced({
+      ...current,
+      version: 1,
+      density,
+    });
   }
 
   /**
