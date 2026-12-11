@@ -56,12 +56,17 @@ const UI_ROLE_NAME = 'UI';
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="view-sharing-panel" data-testid="view-sharing-panel">
-      <div class="sharing-summary-card">
+      <div class="sharing-summary-card" [class.sharing-summary-card--shared]="IsShared">
         <div class="sharing-summary-header">
+          <div class="sharing-icon-badge" [class.shared]="IsShared">
+            <i [class]="IsShared ? 'fa-solid fa-users' : 'fa-solid fa-lock'" aria-hidden="true"></i>
+          </div>
           <div class="sharing-summary-copy">
             <h4 class="sharing-title">
-              <i [class]="IsShared ? 'fa-solid fa-users' : 'fa-solid fa-lock'" aria-hidden="true"></i>
               <span>{{ IsShared ? 'Shared View Visibility Enabled' : 'Private View' }}</span>
+              @if (ApprovedGrantCount > 0) {
+                <span class="sharing-count-pill">{{ ApprovedGrantCount }} {{ ApprovedGrantCount === 1 ? 'grant' : 'grants' }}</span>
+              }
             </h4>
             <p class="sharing-subtitle">
               @if (ApprovedGrantCount > 0) {
@@ -129,11 +134,16 @@ const UI_ROLE_NAME = 'UI';
             [ShowSaveButton]="false"
             [AllowAddPermissions]="CanEdit"
             [AllowEditPermissions]="CanEdit"
-            [AllowDeletePermissions]="CanEdit">
+            [AllowDeletePermissions]="CanEdit"
+            (DirtyChange)="OnResourcePermissionsDirtyChange($event)">
           </mj-resource-permissions>
 
-          @if (CanEdit) {
-            <div class="sharing-persist-bar">
+          @if (CanEdit && HasPendingAccessChanges) {
+            <div class="sharing-persist-bar" role="status">
+              <span class="sharing-persist-hint">
+                <i class="fa-solid fa-circle-dot" aria-hidden="true"></i>
+                <span>Unsaved permission changes — apply now or click <strong>Save Changes</strong> below.</span>
+              </span>
               <button
                 mjButton
                 type="button"
@@ -159,49 +169,92 @@ const UI_ROLE_NAME = 'UI';
     .view-sharing-panel {
       display: flex;
       flex-direction: column;
-      gap: 12px;
+      gap: 16px;
     }
     .sharing-summary-card {
-      padding: 12px 14px;
+      padding: 14px 16px;
       border: 1px solid var(--mj-border-default);
-      border-radius: 8px;
+      border-radius: 10px;
       background: var(--mj-bg-surface-card);
+    }
+    .sharing-summary-card--shared {
+      border-color: color-mix(in srgb, var(--mj-brand-primary) 30%, var(--mj-border-default));
+      background: color-mix(in srgb, var(--mj-brand-primary) 4%, var(--mj-bg-surface-card));
     }
     .sharing-summary-header {
       display: flex;
       align-items: center;
-      justify-content: space-between;
       gap: 12px;
       flex-wrap: wrap;
     }
+    .sharing-icon-badge {
+      width: 36px;
+      height: 36px;
+      border-radius: 9px;
+      background: var(--mj-bg-surface-sunken);
+      border: 1px solid var(--mj-border-default);
+      color: var(--mj-text-secondary);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 14px;
+      flex-shrink: 0;
+    }
+    .sharing-icon-badge.shared {
+      background: color-mix(in srgb, var(--mj-brand-primary) 14%, var(--mj-bg-surface));
+      border-color: color-mix(in srgb, var(--mj-brand-primary) 30%, var(--mj-border-default));
+      color: var(--mj-brand-primary);
+    }
     .sharing-summary-copy {
       flex: 1 1 240px;
+      min-width: 0;
     }
     .sharing-title {
-      margin: 0 0 4px 0;
+      margin: 0 0 3px 0;
       font-size: 14px;
       font-weight: 600;
       color: var(--mj-text-primary);
       display: flex;
       align-items: center;
       gap: 8px;
+      flex-wrap: wrap;
+    }
+    .sharing-count-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      background: color-mix(in srgb, var(--mj-brand-primary) 12%, var(--mj-bg-surface));
+      color: var(--mj-brand-primary);
     }
     .sharing-subtitle {
       margin: 0;
-      font-size: 12px;
-      color: var(--mj-text-secondary);
-      line-height: 1.4;
+      font-size: 12.5px;
+      color: var(--mj-text-muted);
+      line-height: 1.45;
+    }
+    .sharing-quick-actions {
+      display: flex;
+      align-items: center;
+      flex-shrink: 0;
+      margin-left: auto;
     }
     .sharing-presave-banner {
       display: flex;
       align-items: center;
-      gap: 8px;
-      padding: 10px 12px;
-      border-radius: 8px;
+      gap: 10px;
+      padding: 12px 14px;
+      border-radius: 10px;
       border: 1px solid var(--mj-border-default);
       background: var(--mj-bg-surface-sunken);
       color: var(--mj-text-secondary);
       font-size: 13px;
+    }
+    .sharing-presave-banner i {
+      color: var(--mj-status-info);
+      flex-shrink: 0;
     }
     .staged-grants-list {
       display: flex;
@@ -222,14 +275,32 @@ const UI_ROLE_NAME = 'UI';
     .resource-permissions-host {
       display: flex;
       flex-direction: column;
-      gap: 10px;
+      gap: 12px;
     }
     .sharing-persist-bar {
       display: flex;
-      justify-content: flex-end;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding: 10px 14px;
+      border-radius: 8px;
+      border: 1px solid color-mix(in srgb, var(--mj-brand-primary) 30%, var(--mj-border-default));
+      background: color-mix(in srgb, var(--mj-brand-primary) 6%, var(--mj-bg-surface-card));
+    }
+    .sharing-persist-hint {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12.5px;
+      color: var(--mj-text-secondary);
+    }
+    .sharing-persist-hint i {
+      color: var(--mj-brand-primary);
+      font-size: 10px;
     }
     .sharing-loading-state {
-      padding: 16px;
+      padding: 20px;
       display: flex;
       justify-content: center;
     }
@@ -276,6 +347,14 @@ export class ViewSharingPanelComponent extends BaseAngularComponent implements O
   /** Busy state during async role resolution or save calls. */
   public IsWorking = false;
 
+  /** True when `<mj-resource-permissions>` has local unsaved permission edits. */
+  public HasPendingAccessChanges = false;
+
+  public OnResourcePermissionsDirtyChange(isDirty: boolean): void {
+    this.HasPendingAccessChanges = isDirty;
+    this.cdr.markForCheck();
+  }
+
   async ngOnInit(): Promise<void> {
     await this.loadMetadataAndSync();
   }
@@ -293,6 +372,7 @@ export class ViewSharingPanelComponent extends BaseAngularComponent implements O
         this.StagedGrants = [];
         this.HasUiRoleGrant = false;
         this.ApprovedGrantCount = 0;
+        this.HasPendingAccessChanges = false;
         this.StagedGrantsChange.emit([]);
       }
     }
@@ -388,6 +468,7 @@ export class ViewSharingPanelComponent extends BaseAngularComponent implements O
         ok = await this.resourcePermissionsRef.SavePermissions();
       }
       if (ok) {
+        this.HasPendingAccessChanges = false;
         await this.refreshApprovedGrantsState(this.ViewEntity.ID);
         this.PermissionsChanged.emit();
       }

@@ -2649,11 +2649,26 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     }
     const gridState = this.resolveCanonicalGridState(seeded);
     const targetParams = this.EffectiveEntity ? this.BuildViewTargetParams(this.EffectiveEntity) : undefined;
+    const headerShowsRecycleBin =
+      this.ShowRecycleBin &&
+      (this.EffectiveConfig.showFilter || this.EffectiveConfig.showViewModeToggle || this.EffectiveConfig.showRecordCount);
+    const effectiveGridShowRecycleBin =
+      this.EffectiveConfig.gridShowRecycleBin != null
+        ? this.EffectiveConfig.gridShowRecycleBin
+        : headerShowsRecycleBin
+          ? false
+          : undefined;
     const gridInteractionOverrides: Record<string, unknown> = {
       rowHeight: this.EffectiveConfig.gridRowHeight,
       allowCellFocus: this.EffectiveConfig.gridAllowCellFocus,
       enableInlineEdit: this.EffectiveConfig.gridEnableInlineEdit,
       showBulkActionBar: this.EffectiveConfig.gridShowBulkActionBar,
+      ...(this.EffectiveConfig.gridShowToolbar != null ? { showToolbar: this.EffectiveConfig.gridShowToolbar } : {}),
+      ...(this.EffectiveConfig.gridShowNewButton != null ? { showNewButton: this.EffectiveConfig.gridShowNewButton } : {}),
+      ...(this.EffectiveConfig.gridShowRefreshButton != null ? { showRefreshButton: this.EffectiveConfig.gridShowRefreshButton } : {}),
+      ...(this.EffectiveConfig.gridShowAddToListButton != null ? { showAddToListButton: this.EffectiveConfig.gridShowAddToListButton } : {}),
+      ...(this.EffectiveConfig.gridSelectionMode != null ? { selectionMode: this.EffectiveConfig.gridSelectionMode } : {}),
+      ...(effectiveGridShowRecycleBin !== undefined ? { showRecycleBin: effectiveGridShowRecycleBin } : {}),
       ...(targetParams ? { params: targetParams } : {}),
     };
     return gridState
