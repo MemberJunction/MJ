@@ -21,6 +21,7 @@ export { NewExtractionRunState, type ExtractionRunState } from './GraphStageRunS
 export * from './GraphStagePromptFingerprint.js';
 export * from './GraphStageMultiTarget.js';
 export * from './GraphStageSectionPersister.js';
+export * from './MultiPassGraphExtractor.js';
 export * from './GraphExtractionCostTracker.js';
 export * from './GraphPromptCandidates.js';
 export * from './GraphStageConceptWriter.js';

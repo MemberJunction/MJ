@@ -205,6 +205,22 @@ export interface GraphExtractionSectionInput {
     readonly MediaContentTag?: string | null;
 }
 
+/**
+ * What earlier extraction passes over the same section already found, supplied on passes 2 and later when a
+ * content source sets `GraphExtractionPasses` above 1. An extractor shows it to the model and asks only for what
+ * was missed, which raises recall on long or dense sections.
+ */
+export interface GraphExtractionPriorPass {
+    /** 1-based number of the pass being run (always 2 or more when this is set). */
+    readonly PassNumber: number;
+    /** Total passes configured for the section. */
+    readonly TotalPasses: number;
+    /** Concepts already extracted, by name and type. */
+    readonly Concepts: readonly { readonly Name: string; readonly ConceptType: string }[];
+    /** Edges already extracted, as `source --EdgeType--> target` names. */
+    readonly Edges: readonly string[];
+}
+
 /** Request payload for {@link IGraphModelExtractor.ExtractSection}. */
 export interface ExtractSectionConceptsRequest {
     readonly GraphID: string;
@@ -238,6 +254,8 @@ export interface ExtractSectionConceptsRequest {
     readonly Provider: IMetadataProvider;
     readonly Signal: AbortSignal;
     readonly ReportProgress: (message: string) => void;
+    /** Set on passes 2 and later of a multi-pass extraction; absent on the first (or only) pass. */
+    readonly PriorPass?: GraphExtractionPriorPass;
 }
 
 /** Result returned by {@link IGraphModelExtractor.ExtractSection}. */
