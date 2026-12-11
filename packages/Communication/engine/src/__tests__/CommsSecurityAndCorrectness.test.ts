@@ -15,7 +15,7 @@ import { CommsActivityWorker } from '../CommsActivityWorker';
 import { ComplianceGate } from '../compliance/ComplianceGate';
 import { QuietHoursRuleDriver } from '../compliance/rules/QuietHoursRuleDriver';
 
-describe('Comms V2 Security & Correctness Regression Tests', () => {
+describe('Communications Security & Correctness Regression Tests', () => {
   it('decodes &amp; in multi-query-param URLs before signing click tracking links', () => {
     const secret = 'test-secret-key-32-chars-minimum!';
     const token = 'tok-multi-param';

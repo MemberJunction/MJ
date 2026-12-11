@@ -1,6 +1,6 @@
 /**
  * comms-core.checks.ts — the 'comms-core' bundle (CV2C1–CV2C3):
- * Verifies the Communications V2 schema, starter metadata seeds, and
+ * Verifies the Communications schema, starter metadata seeds, and
  * endpoint resolution/deduplication against the live database.
  *
  * TRANSPORT: server, in-process, on purpose. CV2C1 and CV2C2 read metadata and seed rows.
