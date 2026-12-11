@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import type {
     ExtractSectionConceptsRequest,
     ExtractSectionConceptsResult,
+    GraphExtractionMediaBlock,
     IGraphModelExtractor,
     SynthesizedGraphConcept,
     SynthesizedGraphEdge,
@@ -62,13 +63,23 @@ class ScriptedExtractor implements IGraphModelExtractor {
     }
 }
 
-function request(overrides: Partial<ExtractSectionConceptsRequest> = {}): ExtractSectionConceptsRequest {
-    return {
-        Section: { SectionID: 'sec-1', Text: 'text', MediaBlocks: [] },
-        Signal: new AbortController().signal,
-        ...overrides,
-    } as ExtractSectionConceptsRequest;
+/**
+ * The wrapper reads only `Section.MediaBlocks` and `Signal` and passes the request through untouched, so the
+ * fixture fills just those; the remaining fields are irrelevant to it.
+ */
+function request(mediaBlocks: GraphExtractionMediaBlock[] = []): ExtractSectionConceptsRequest {
+    const section = { SectionID: 'sec-1', Text: mediaBlocks.length > 0 ? '' : 'text', MediaBlocks: mediaBlocks } as Partial<
+        ExtractSectionConceptsRequest['Section']
+    >;
+    return { Section: section, Signal: new AbortController().signal } as ExtractSectionConceptsRequest;
 }
+
+const IMAGE_BLOCK: GraphExtractionMediaBlock = {
+    Type: 'image_url',
+    MimeType: 'image/png',
+    Content: 'data:image/png;base64,AAAA',
+    ContentSHA256: '0'.repeat(64),
+};
 
 describe('MultiPassGraphExtractor', () => {
     it('adds what a later pass found and tells it what earlier passes found', async () => {
@@ -112,9 +123,7 @@ describe('MultiPassGraphExtractor', () => {
         expect(failed.Requests).toHaveLength(1);
 
         const media = new ScriptedExtractor([result([concept('Alpha')])]);
-        await new MultiPassGraphExtractor(media, 3).ExtractSection(
-            request({ Section: { SectionID: 's', Text: '', MediaBlocks: [{}] } } as Partial<ExtractSectionConceptsRequest>),
-        );
+        await new MultiPassGraphExtractor(media, 3).ExtractSection(request([IMAGE_BLOCK]));
         expect(media.Requests).toHaveLength(1);
     });
 
