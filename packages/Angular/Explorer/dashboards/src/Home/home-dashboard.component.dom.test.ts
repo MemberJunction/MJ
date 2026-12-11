@@ -3866,8 +3866,8 @@ describe('HomeDashboardComponent (DOM)', () => {
 
         const viewerStub = fixture.debugElement.query(By.directive(HomeDashboardViewerStub)).componentInstance as HomeDashboardViewerStub;
         expect(viewerStub.HasUnsavedChanges).toBe(true);
-        expect(viewerStub.Config?.cardGrid?.globalLayout.placements[0].colSpan).toBe(12);
-        expect(viewerStub.Config?.cardGrid?.globalLayout.placements[0].rowSpan).toBe(3);
+        expect(viewerStub.Config?.cardGrid?.globalLayout?.placements[0].colSpan).toBe(12);
+        expect(viewerStub.Config?.cardGrid?.globalLayout?.placements[0].rowSpan).toBe(3);
 
         // Save persists updated UIConfigDetails and exits edit mode
         Click(fixture, '.selected-dash-save-btn');
@@ -3876,8 +3876,8 @@ describe('HomeDashboardComponent (DOM)', () => {
         expect(viewerStub.save).toHaveBeenCalledTimes(1);
         expect(fixture.componentInstance.IsEditingSelectedHomeDashboard).toBe(false);
         const persisted = JSON.parse(cardGridBoard.UIConfigDetails ?? '{}') as DashboardConfig;
-        expect(persisted.cardGrid?.globalLayout.placements[0].colSpan).toBe(12);
-        expect(persisted.cardGrid?.globalLayout.placements[0].rowSpan).toBe(3);
+        expect(persisted.cardGrid?.globalLayout?.placements[0].colSpan).toBe(12);
+        expect(persisted.cardGrid?.globalLayout?.placements[0].rowSpan).toBe(3);
       });
     });
   });

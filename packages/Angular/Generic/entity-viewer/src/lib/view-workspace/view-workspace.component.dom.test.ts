@@ -113,6 +113,7 @@ describe('ViewWorkspaceComponent (DOM)', () => {
     comp.OnAfterViewTypeConfigChange({
       ViewTypeID: 'grid-type-id',
       Config: { density: 'compact', rowHeight: GRID_DENSITY_ROW_HEIGHT.compact },
+      Cancel: false,
     });
     f.detectChanges(false);
 

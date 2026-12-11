@@ -580,7 +580,9 @@ describe('HomeDashboardSwitcherComponent (DOM)', () => {
     it('switches to inline drill-in panel with a Back button on mobile viewports instead of an overlapping side flyout', () => {
       const originalWidth = window.innerWidth;
       Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true });
-      onTestFinished(() => Object.defineProperty(window, 'innerWidth', { value: originalWidth, configurable: true }));
+      onTestFinished(() => {
+        Object.defineProperty(window, 'innerWidth', { value: originalWidth, configurable: true });
+      });
 
       const f = renderGear({ ShowOpenInDashboards: true, CanCustomize: false });
       const openedInApp = Capture(f.componentInstance.OpenInDashboards);
