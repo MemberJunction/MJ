@@ -31,7 +31,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  RUNNER_NAME: mj-regression-${{ github.run_id }}-${{ github.run_attempt }}
+  VM_RUNNER_NAME: mj-regression-${{ github.run_id }}-${{ github.run_attempt }}
 
 jobs:
   prepare:
@@ -116,9 +116,9 @@ jobs:
         run: |
           set -euo pipefail
           jit="$(gh api -X POST "orgs/$GITHUB_REPOSITORY_OWNER/actions/runners/generate-jitconfig" \
-            -f "name=$RUNNER_NAME" \
+            -f "name=$VM_RUNNER_NAME" \
             -F "runner_group_id=$RUNNER_GROUP_ID" \
-            -f "labels[]=$RUNNER_NAME" \
+            -f "labels[]=$VM_RUNNER_NAME" \
             --jq .encoded_jit_config)"
           echo "::add-mask::$jit"
 
@@ -147,14 +147,14 @@ jobs:
 
           for i in $(seq 1 120); do
             status="$(gh api --paginate "orgs/$GITHUB_REPOSITORY_OWNER/actions/runners" \
-              --jq ".runners[] | select(.name == \"$RUNNER_NAME\") | .status" | head -n 1)"
+              --jq ".runners[] | select(.name == \"$VM_RUNNER_NAME\") | .status" | head -n 1)"
             if [ "$status" = online ]; then
-              echo "Runner $RUNNER_NAME is online."
+              echo "Runner $VM_RUNNER_NAME is online."
               exit 0
             fi
             sleep 10
           done
-          echo "::error::The runner $RUNNER_NAME did not come online in 20 minutes"
+          echo "::error::The runner $VM_RUNNER_NAME did not come online in 20 minutes"
           exit 1
 
   run:
