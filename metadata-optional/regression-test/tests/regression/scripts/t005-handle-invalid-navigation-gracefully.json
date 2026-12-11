@@ -1,0 +1,43 @@
+{
+  "TestId": "F41D1D9B-73B1-499A-841C-E4A6E2C08FB3",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "4f5f8916",
+  "RecordedAt": "2026-12-05T15:00:28.491Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword",
+    "baseUrl",
+    "apiUrl",
+    "authStateFile"
+  ],
+  "Steps": [
+    {
+      "Instruction": "The app is currently running on %baseUrl%/. I will navigate to %baseUrl%/app/nonexistent/invalid-path to test how the app handles an invalid route.",
+      "UrlBefore": "%baseUrl%/",
+      "Action": {
+        "Method": "navigate",
+        "Url": "%baseUrl%/app/nonexistent/invalid-path"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "%baseUrl%/"
+      },
+      "Postcondition": {
+        "UrlPattern": "%baseUrl%/app/nonexistent/invalid-path"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "%baseUrl%/app/home/Home",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

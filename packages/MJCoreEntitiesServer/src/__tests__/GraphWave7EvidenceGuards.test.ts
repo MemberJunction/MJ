@@ -5,6 +5,7 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import {
+    DatabaseProviderBase,
     EntityPermissionType,
     ServerOperationScopeManager,
     WellKnownUserSource,
@@ -23,6 +24,7 @@ import {
     GRAPH_SCORECARD_EVAL_RUN_MISMATCH_MESSAGE,
     GRAPH_SCORECARD_MEASURES_ENTITY,
     GRAPH_SCORECARD_RUNS_ENTITY,
+    MJGraphExtractionEvaluationRunEntityServer,
     MJGraphScorecardRunEntityServer,
 } from '../custom/GraphWave7EvidenceGuards.server';
 import {
@@ -222,6 +224,69 @@ describe('GraphWave7EvidenceGuards & ReadSecurityHooks (A55, A62, Slice 7.1)', (
             const scFiltered = await GraphScorecardRunPostRunViewHook(scParams, scRaw, uiUser, mockProvider);
             expect(scFiltered.Results).toHaveLength(1);
             expect((scFiltered.Results[0] as { ID: string }).ID).toBe('sc-a');
+        } finally {
+            sysSpy.mockRestore();
+        }
+    });
+
+    it('clears GraphScorecardRun.ExtractionEvaluationRunID before deleting an evaluation run (Decision S20)', async () => {
+        const sysUser = { ID: 'u-sys', Type: 'Owner', UserRoles: [] } as unknown as UserInfo;
+        const executedSql: Array<{ Sql: string; Params: unknown[] }> = [];
+
+        const dbProvider = Object.create(DatabaseProviderBase.prototype) as DatabaseProviderBase;
+        Object.defineProperty(dbProvider, 'ProviderType', { value: 'Database' });
+        Object.defineProperty(dbProvider, 'ConfigData', { value: { MJCoreSchemaName: '__mj' } });
+        Object.defineProperty(dbProvider, 'EntityByName', { value: () => ({ ID: 'ent-eval' }) });
+        Object.defineProperty(dbProvider, 'QuoteSchemaAndView', {
+            value: (schema: string, name: string) => `[${schema}].[${name}]`,
+        });
+        Object.defineProperty(dbProvider, 'QuoteIdentifier', {
+            value: (name: string) => `[${name}]`,
+        });
+        Object.defineProperty(dbProvider, 'BuildParameterPlaceholder', {
+            value: (idx: number) => `@p${idx}`,
+        });
+        Object.defineProperty(dbProvider, 'ExecuteSQL', {
+            value: vi.fn(async (sql: string, params: unknown[]) => {
+                executedSql.push({ Sql: sql, Params: params });
+                return [];
+            }),
+        });
+        Object.defineProperty(dbProvider, 'BeginTransaction', { value: vi.fn(async () => undefined) });
+        Object.defineProperty(dbProvider, 'CommitTransaction', { value: vi.fn(async () => undefined) });
+        Object.defineProperty(dbProvider, 'RollbackTransaction', { value: vi.fn(async () => undefined) });
+
+        const entity = Object.create(
+            MJGraphExtractionEvaluationRunEntityServer.prototype,
+        ) as MJGraphExtractionEvaluationRunEntityServer;
+        Object.defineProperty(entity, 'ResultHistory', { value: [], writable: true });
+        Object.defineProperty(entity, 'IsSaved', { value: true, writable: true });
+        Object.defineProperty(entity, 'ContextCurrentUser', { value: sysUser, writable: true });
+        Object.defineProperty(entity, 'ProviderToUse', { value: dbProvider, writable: true });
+        Object.defineProperty(entity, 'EntityInfo', {
+            value: { Name: GRAPH_EXTRACTION_EVAL_RUNS_ENTITY, BaseTable: 'GraphExtractionEvaluationRun' },
+        });
+        Object.defineProperty(entity, 'Fields', {
+            value: [{ Name: 'ID', Value: EVAL_RUN_A }],
+        });
+
+        const sysSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+        try {
+            const deleted = await ServerOperationScopeManager.Instance.RunWithAuthority(
+                {
+                    operationKey: GRAPH_EXTRACTION_EVAL_WRITE_OPERATION,
+                    allowedEntities: [GRAPH_EXTRACTION_EVAL_RUNS_ENTITY],
+                    source: 'ServerEngine',
+                    userId: sysUser.ID,
+                },
+                async () => entity.Delete(),
+            );
+            expect(deleted).toBe(true);
+            expect(executedSql).toHaveLength(2);
+            expect(executedSql[0].Sql).toContain('UPDATE [__mj].[GraphScorecardRun] SET [ExtractionEvaluationRunID] = NULL WHERE [ExtractionEvaluationRunID] = @p0');
+            expect(executedSql[0].Params).toEqual([EVAL_RUN_A]);
+            expect(executedSql[1].Sql).toContain('DELETE FROM [__mj].[GraphExtractionEvaluationRun] WHERE [ID] = @p0');
+            expect(executedSql[1].Params).toEqual([EVAL_RUN_A]);
         } finally {
             sysSpy.mockRestore();
         }

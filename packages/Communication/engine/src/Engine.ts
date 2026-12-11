@@ -296,7 +296,7 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
         credentials?: ProviderCredentialsBase,
         contextUser?: UserInfo
      ): Promise<MessageResult[]> {
-        const run = await this.base.StartRun();
+        const run = await this.base.StartRun(contextUser);
         if (!run)
             throw new Error(`Failed to start communication run.`);
 
@@ -374,7 +374,7 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
                 return { Success: true, Error: '', Message: processedMessage };
             }
             else {
-                const log = await this.base.StartLog(processedMessage, run);
+                const log = await this.base.StartLog(processedMessage, run, contextUser);
                 if (log) {
                     const effectiveUser = contextUser ?? this.ContextUser;
                     const channelID = message.MessageType?.CommunicationBaseMessageTypeID;

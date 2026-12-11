@@ -10,6 +10,7 @@ export * from './module';
 
 // Types and Interfaces
 export * from './lib/types';
+export * from './lib/entity-record-detail-panel/record-drawer-driver';
 
 // Components
 export * from './lib/entity-cards/entity-cards.component';
@@ -22,9 +23,14 @@ export * from './lib/pill/pill.component';
 export * from './lib/entity-data-grid/entity-data-grid.component';
 export * from './lib/entity-data-grid/models/grid-types';
 export * from './lib/entity-data-grid/events/grid-events';
+export * from './lib/entity-data-grid/grid-context-menu/grid-context-menu.component';
+export * from './lib/entity-data-grid/grid-fk-cell-editor/grid-fk-cell-editor.component';
+export * from './lib/entity-data-grid/grid-bulk-action-bar/grid-bulk-action-bar.component';
+export * from './lib/entity-data-grid/grid-bulk-edit-dialog/grid-bulk-edit-dialog.component';
 
 // View Config Panel (sliding panel for view configuration)
 export * from './lib/view-config-panel/view-config-panel.component';
+export * from './lib/view-config-panel/view-sharing-panel/view-sharing-panel.component';
 export * from './lib/view-properties-editor/view-properties-editor.component';
 
 // Aggregate Panel (card-based aggregate display)
@@ -53,6 +59,9 @@ export * from './lib/view-selector/view-selector.component';
 
 // View Workspace (composite: browse an entity's data across saved views)
 export * from './lib/view-workspace/view-workspace.component';
+export * from './lib/view-workspace/filter-builder-dialog/filter-builder-dialog.component';
+export * from './lib/view-workspace/filter-pill-bar/filter-pill-bar.component';
+export * from './lib/view-workspace/ai-filter-bar/ai-filter-bar.component';
 
 // View Type Switcher (reusable dropdown for switching the active view type)
 export * from './lib/view-type-switcher/view-type-switcher.component';
@@ -61,12 +70,6 @@ export * from './lib/view-type-switcher/view-type-switcher.component';
 export * from './lib/recycle-bin/recycle-bin.component';
 export * from './lib/recycle-bin/recycle-bin-chip.component';
 export * from './lib/recycle-bin/events/recycle-bin-events';
-
-// Utilities
-export * from './lib/utils/highlight.util';
-export * from './lib/utils/record.util';
-export * from './lib/utils/aggregate-field.util';
-export * from './lib/utils/export-column.util';
 
 // View-Type Plugin Architecture (contracts, engine, built-in descriptors)
 export * from './lib/view-types';
@@ -79,7 +82,17 @@ export * from './lib/view-types/renderers/timeline-view-renderer.component';
 export * from './lib/view-types/renderers/map-view-renderer.component';
 export * from './lib/view-types/renderers/calendar-view-renderer.component';
 export * from './lib/view-types/renderers/calendar-view-prop-sheet.component';
-export * from './lib/view-types/renderers/calendar-placement';
+export * from './lib/view-types/renderers/kanban-view-renderer.component';
+export * from './lib/view-types/renderers/kanban-view-prop-sheet.component';
+export * from './lib/view-types/renderers/chart-view-renderer.component';
+export * from './lib/view-types/renderers/chart-view-prop-sheet.component';
+export * from './lib/view-types/renderers/pivot-view-renderer.component';
+export * from './lib/view-types/renderers/pivot-view-prop-sheet.component';
+export * from './lib/view-types/renderers/drilldown-tabs.helper';
+export * from './lib/view-types/renderers/drilldown-tabs-pane.component';
+
+// Wire-level query planner helper
+export * from './lib/entity-viewer/viewer-query-planner.util';
 
 // Geo support exports
 export const ENTITY_VIEWER_GEO_VERSION = 1;

@@ -19,10 +19,13 @@ import {
     GraphEngine,
     IsRangeComparisonOperator,
     MAX_CANON_IMPORT_PAYLOAD_BYTES,
+    NeutralGraphNodeLabel,
+    PROPOSAL_LEDGER_ENTITY,
     RunCanonTaxonomyImport,
     SkosCanonImporter,
 } from '../../graph';
-import { RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import * as CoreModule from '@memberjunction/core';
+import { RunView, WellKnownUserSource, type IMetadataProvider, type RunViewParams, type UserInfo } from '@memberjunction/core';
 
 describe('Wave 8 Slice 8.1 & 8.4: Taxonomy Importers (SKOS, Portable Bundle, Apache Ossie 0.1.1)', () => {
     it('parses W3C SKOS JSON-LD and RDF/XML into concepts, synonyms, Subsets, and RelatedTo edges', () => {
@@ -394,5 +397,640 @@ describe('Wave 8 Slice 8.2: EvaluateMetricThreshold', () => {
         expect(IsRangeComparisonOperator('Inside Range')).toBe(true);
         expect(IsRangeComparisonOperator('Outside Range')).toBe(true);
         expect(IsRangeComparisonOperator('Greater Than')).toBe(false);
+    });
+});
+
+describe('Slice 5: Taxonomy import permissions, Q3 tier exclusion, open ClaimHash dedup, and hidden-concept zero-leak', () => {
+    it('allows DryRun for Read users, refuses DryRun=false without Use, ignores file AuthorityTierName (Q3), skips duplicate open ClaimHashes, and never leaks hidden/redacted concepts', async () => {
+        const graphId = '11111111-1111-4111-8111-111111111111';
+        const conceptTypeTermId = '22222222-2222-4222-8222-222222222201';
+        const broaderThanTypeId = '33333333-3333-4333-8333-333333333301';
+        const conceptsEntityId = '44444444-4444-4444-8444-444444444401';
+        const hiddenConceptId = '55555555-5555-4555-8555-555555555501';
+        const redactedConceptId = '55555555-5555-4555-8555-555555555502';
+        const systemUser = { ID: '99999999-9999-4999-8999-999999999900', Name: 'System', Type: 'Owner' } as unknown as UserInfo;
+        const readerUser = { ID: '99999999-9999-4999-8999-999999999901', Name: 'Reader', Type: 'User' } as unknown as UserInfo;
+        const useUserA = { ID: '99999999-9999-4999-8999-999999999902', Name: 'ImporterA', Type: 'User' } as unknown as UserInfo;
+        const useUserB = { ID: '99999999-9999-4999-8999-999999999903', Name: 'ImporterB', Type: 'User' } as unknown as UserInfo;
+        const secretConceptName = 'Confidential Acquisitions Formula';
+        const redactedConceptName = 'Redacted Board Metric';
+
+        interface StoredProposalRow {
+            ID: string;
+            ClaimHash: string;
+            Status: 'Draft' | 'Verifying' | 'Awaiting Approval' | 'Approved' | 'Rejected';
+            UserID: string;
+            ProposedPayload: string;
+        }
+        const storedLedger: StoredProposalRow[] = [];
+
+        const mockProvider = {
+            ProviderType: 'Database',
+            SupportsEntityTransactions: false,
+            EntityByName: (name: string) =>
+                name === 'MJ: Graph Concepts'
+                    ? { ID: conceptsEntityId, Name: 'MJ: Graph Concepts' }
+                    : name === 'MJ: Graphs'
+                      ? { ID: '44444444-4444-4444-8444-444444444402', Name: 'MJ: Graphs' }
+                      : name === 'MJ: Graph Concept Types'
+                        ? { ID: '44444444-4444-4444-8444-444444444403', Name: 'MJ: Graph Concept Types' }
+                        : name === PROPOSAL_LEDGER_ENTITY
+                          ? { ID: '44444444-4444-4444-8444-444444444404', Name: PROPOSAL_LEDGER_ENTITY }
+                          : undefined,
+            GetEntityObject: async () => {
+                const obj: Record<string, unknown> = {
+                    ID: `prop-${storedLedger.length + 1}`,
+                    NewRecord: () => undefined,
+                    Save: async () => {
+                        storedLedger.push({
+                            ID: String(obj.ID),
+                            ClaimHash: String(obj.ClaimHash ?? ''),
+                            Status: (obj.Status as StoredProposalRow['Status']) ?? 'Awaiting Approval',
+                            UserID: String(obj.UserID ?? ''),
+                            ProposedPayload: String(obj.ProposedPayload ?? '{}'),
+                        });
+                        return true;
+                    },
+                };
+                return obj;
+            },
+        } as unknown as IMetadataProvider;
+
+        const cfgSpy = vi.spyOn(GraphEngine.Instance, 'Config').mockResolvedValue();
+        const edgeTypesSpy = vi.spyOn(GraphEngine.Instance, 'EdgeTypes', 'get').mockReturnValue([
+            { ID: broaderThanTypeId, Name: 'BroaderThan', AllowStored: true },
+        ] as unknown as typeof GraphEngine.Instance.EdgeTypes);
+        const validateEndpointSpy = vi.spyOn(GraphEngine.Instance, 'ValidateEdgeEndpoint').mockReturnValue(true);
+        const getGraphSpy = vi
+            .spyOn(GraphEngine.Instance, 'GetGraphForUser')
+            .mockImplementation(async (_ref, user, _aud, _prov, perm) => {
+                if (user.ID === readerUser.ID && perm === 'Execute') {
+                    return null;
+                }
+                return { ID: graphId, Name: 'Slice 5 Graph' } as unknown as Awaited<ReturnType<typeof GraphEngine.Instance.GetGraphForUser>>;
+            });
+        const sysSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(systemUser);
+        const rvSpy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: async (params: RunViewParams, user: UserInfo) => {
+                if (params.EntityName === 'MJ: Graph Concepts') {
+                    if (user.ID === systemUser.ID) {
+                        return {
+                            Success: true,
+                            Results: [
+                                { ID: hiddenConceptId, Name: secretConceptName, Status: 'Rejected' },
+                                { ID: redactedConceptId, Name: redactedConceptName, Status: 'Approved' },
+                            ],
+                        };
+                    }
+                    // Caller sees neither hiddenConceptId (dropped) nor real name of redactedConceptId (neutralized)
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: redactedConceptId,
+                                Name: NeutralGraphNodeLabel('MJ: Graph Concepts', redactedConceptId),
+                                Status: 'Approved',
+                            },
+                        ],
+                    };
+                }
+                if (params.EntityName === 'MJ: Graph Concept Types') {
+                    return { Success: true, Results: [{ ID: conceptTypeTermId, Name: 'Term' }] };
+                }
+                if (params.EntityName === PROPOSAL_LEDGER_ENTITY) {
+                    const filter = String(params.ExtraFilter ?? '');
+                    const matching = storedLedger.filter((row) => filter.toLowerCase().includes(row.ClaimHash.toLowerCase()) || filter.toLowerCase().includes(row.ID.toLowerCase()));
+                    // Simulate CanonProposalReadSecurityHook: non-proposer Use-only userB cannot read useUserA's unlinked proposals
+                    const visible = user.ID === systemUser.ID
+                        ? matching
+                        : matching.filter((row) => row.UserID === user.ID);
+                    return { Success: true, Results: visible };
+                }
+                return { Success: true, Results: [] };
+            },
+        } as unknown as RunView);
+
+        try {
+            const importer = new CanonBundleImporter();
+            const bundleWithHiddenAndTier = {
+                BundleFormat: CANON_BUNDLE_FORMAT,
+                SchemaVersion: CANON_BUNDLE_SCHEMA_VERSION,
+                ExportedAt: '2026-12-06T00:00:00.000Z',
+                SourceGraphName: 'External Bundle',
+                Concepts: [
+                    { Name: secretConceptName, ConceptType: 'Term', AuthorityTierName: 'Bylaws' },
+                    { Name: redactedConceptName, ConceptType: 'Metric', AuthorityTierName: 'Bylaws' },
+                    { Name: 'Clean Imported Concept', ConceptType: 'Term', AuthorityTierName: 'Bylaws' },
+                ],
+                Edges: [
+                    {
+                        EdgeTypeName: 'BroaderThan',
+                        SourceConceptName: secretConceptName,
+                        TargetConceptName: 'Clean Imported Concept',
+                    },
+                ],
+            };
+
+            // 1. Reader (Read only) DryRun succeeds cleanly, skips hidden & redacted without name/status leak, plans Clean Imported Concept
+            const readerDryRun = await RunCanonTaxonomyImport(
+                importer,
+                bundleWithHiddenAndTier,
+                { TargetGraphNameOrID: graphId, DryRun: true },
+                readerUser,
+                mockProvider,
+            );
+            expect(readerDryRun.Success).toBe(true);
+            expect(readerDryRun.DryRun).toBe(true);
+            expect(readerDryRun.WrittenProposalCount).toBe(0);
+            expect(readerDryRun.PlannedProposalCount).toBe(1);
+            expect(readerDryRun.SkippedCount).toBe(3);
+            expect(readerDryRun.ConceptOutcomes[0]).toMatchObject({
+                Name: '[Not Visible]',
+                Status: 'SkippedExisting',
+                Reason: 'Concept exists, not visible to you.',
+            });
+            expect(readerDryRun.ConceptOutcomes[1]).toMatchObject({
+                Name: '[Not Visible]',
+                Status: 'SkippedExisting',
+                Reason: 'Concept exists, not visible to you.',
+            });
+            expect(readerDryRun.EdgeOutcomes[0]).toMatchObject({
+                SourceLabel: 'Concept:[Not Visible]',
+                Status: 'SkippedUnresolvedEndpoint',
+                ProposalID: null,
+                Reason: 'Edge or endpoint exists, not visible to you.',
+            });
+            const dryRunSerialized = JSON.stringify(readerDryRun);
+            expect(dryRunSerialized).not.toContain(secretConceptName);
+            expect(dryRunSerialized).not.toContain(redactedConceptName);
+            expect(dryRunSerialized).not.toContain('Rejected');
+
+            // 2. Reader (Read without Use) DryRun=false is REFUSED
+            const readerWriteRefused = await RunCanonTaxonomyImport(
+                importer,
+                bundleWithHiddenAndTier,
+                { TargetGraphNameOrID: graphId, DryRun: false },
+                readerUser,
+                mockProvider,
+            );
+            expect(readerWriteRefused.Success).toBe(false);
+            expect(readerWriteRefused.WrittenProposalCount).toBe(0);
+            expect(readerWriteRefused.ErrorMessage).toMatch(/hold Use permission/i);
+
+            // 3. Use user writes open proposal without copying file AuthorityTierName (Q3 warning emitted, authorityTierId === null)
+            const firstWrite = await RunCanonTaxonomyImport(
+                importer,
+                {
+                    BundleFormat: CANON_BUNDLE_FORMAT,
+                    SchemaVersion: CANON_BUNDLE_SCHEMA_VERSION,
+                    ExportedAt: '2026-12-06T00:00:00.000Z',
+                    SourceGraphName: 'External Bundle',
+                    Concepts: [{ Name: 'Open Concept A', ConceptType: 'Term', AuthorityTierName: 'Bylaws' }],
+                    Edges: [],
+                },
+                { TargetGraphNameOrID: graphId, DryRun: false },
+                useUserA,
+                mockProvider,
+            );
+            expect(firstWrite.Success).toBe(true);
+            expect(firstWrite.WrittenProposalCount).toBe(1);
+            expect(firstWrite.Warnings.join(' ')).toMatch(/Ignored file-supplied AuthorityTierName 'Bylaws'.*Q3/i);
+            const savedPayload = JSON.parse(storedLedger[0].ProposedPayload) as Record<string, unknown>;
+            expect(savedPayload.authorityTierId).toBeNull();
+            expect(savedPayload.sourceAuthorityTierName).toBeUndefined();
+
+            // 4. Same Use user re-importing BEFORE approval gets SkippedOpenProposal (0 written, 0 planned)
+            const secondSameUser = await RunCanonTaxonomyImport(
+                importer,
+                {
+                    BundleFormat: CANON_BUNDLE_FORMAT,
+                    SchemaVersion: CANON_BUNDLE_SCHEMA_VERSION,
+                    ExportedAt: '2026-12-06T00:00:00.000Z',
+                    SourceGraphName: 'External Bundle',
+                    Concepts: [{ Name: 'Open Concept A', ConceptType: 'Term' }],
+                    Edges: [],
+                },
+                { TargetGraphNameOrID: graphId, DryRun: false },
+                useUserA,
+                mockProvider,
+            );
+            expect(secondSameUser.Success).toBe(true);
+            expect(secondSameUser.WrittenProposalCount).toBe(0);
+            expect(secondSameUser.PlannedProposalCount).toBe(0);
+            expect(secondSameUser.SkippedCount).toBe(1);
+            expect(secondSameUser.ConceptOutcomes[0].Status).toBe('SkippedOpenProposal');
+            expect(secondSameUser.ConceptOutcomes[0].ProposalID).toBe(storedLedger[0].ID);
+
+            // 5. Different Use user who cannot see user A's unlinked proposal gets unified zero-oracle SkippedExisting without ProposalID/status leak
+            const secondOtherUser = await RunCanonTaxonomyImport(
+                importer,
+                {
+                    BundleFormat: CANON_BUNDLE_FORMAT,
+                    SchemaVersion: CANON_BUNDLE_SCHEMA_VERSION,
+                    ExportedAt: '2026-12-06T00:00:00.000Z',
+                    SourceGraphName: 'External Bundle',
+                    Concepts: [{ Name: 'Open Concept A', ConceptType: 'Term' }],
+                    Edges: [],
+                },
+                { TargetGraphNameOrID: graphId, DryRun: false },
+                useUserB,
+                mockProvider,
+            );
+            expect(secondOtherUser.WrittenProposalCount).toBe(0);
+            expect(secondOtherUser.ConceptOutcomes[0]).toMatchObject({
+                Name: '[Not Visible]',
+                Status: 'SkippedExisting',
+                ProposalID: null,
+                Reason: 'Concept exists, not visible to you.',
+            });
+            expect(storedLedger).toHaveLength(1);
+        } finally {
+            cfgSpy.mockRestore();
+            edgeTypesSpy.mockRestore();
+            validateEndpointSpy.mockRestore();
+            getGraphSpy.mockRestore();
+            sysSpy.mockRestore();
+            rvSpy.mockRestore();
+        }
+    });
+
+    it('enforces H3/H4/C2: ClaimHash graph-rename invariance, undirected RelatedTo & DB-edge dedup, invisible outcome indistinguishability, and monotonic format SourceTrustCeiling clamp', async () => {
+        const graphId = '11111111-1111-4111-8111-111111111111';
+        const conceptsEntityId = '44444444-4444-4444-8444-444444444401';
+        const conceptTermId = '22222222-2222-4222-8222-222222222201';
+        const relatedTypeId = '33333333-3333-4333-8333-333333333302';
+        const broaderTypeId = '33333333-3333-4333-8333-333333333301';
+        const chunkEntityId = '44444444-4444-4444-8444-444444444409';
+        const chunkId = '66666666-6666-4666-8666-666666666601';
+        const systemUser = { ID: '99999999-9999-4999-8999-999999999900', Name: 'System', Type: 'Owner' } as unknown as UserInfo;
+        const userA = { ID: '99999999-9999-4999-8999-999999999901', Name: 'UserA', Type: 'User' } as unknown as UserInfo;
+        const userB = { ID: '99999999-9999-4999-8999-999999999902', Name: 'UserB', Type: 'User' } as unknown as UserInfo;
+
+        const storedLedger: Array<{
+            ID: string;
+            ClaimHash: string;
+            Status: 'Draft' | 'Verifying' | 'Awaiting Approval' | 'Approved' | 'Rejected' | 'Applied';
+            UserID: string;
+            SourceTrustCeiling: string;
+            ProposedPayload: string;
+        }> = [];
+        let graphDisplayName = 'Graph Name v1';
+        const conceptAlphaId = '55555555-5555-4555-8555-555555555511';
+        const conceptBetaId = '55555555-5555-4555-8555-555555555512';
+        const hiddenConceptId = '55555555-5555-4555-8555-555555555513';
+        const rejectedRecordConceptId = '55555555-5555-4555-8555-555555555514';
+        const deprecatedRecordConceptId = '55555555-5555-4555-8555-555555555515';
+        const absentRecordConceptId = '55555555-5555-4555-8555-555555555516';
+        let includeNonActiveRecordConcepts = false;
+        let forceFailNextCreate = false;
+
+        const mockProvider = {
+            ProviderType: 'Database',
+            SupportsEntityTransactions: false,
+            EntityByName: (name: string) =>
+                name === 'MJ: Graph Concepts'
+                    ? { ID: conceptsEntityId, Name: 'MJ: Graph Concepts' }
+                    : name === 'MJ: Graph Edges'
+                      ? { ID: '44444444-4444-4444-8444-444444444405', Name: 'MJ: Graph Edges' }
+                      : name === 'MJ: Graphs'
+                        ? { ID: '44444444-4444-4444-8444-444444444402', Name: 'MJ: Graphs' }
+                        : name === 'MJ: Graph Concept Types'
+                          ? { ID: '44444444-4444-4444-8444-444444444403', Name: 'MJ: Graph Concept Types' }
+                          : name === PROPOSAL_LEDGER_ENTITY
+                            ? { ID: '44444444-4444-4444-8444-444444444404', Name: PROPOSAL_LEDGER_ENTITY }
+                            : name === 'MJ: Content Item Chunks'
+                              ? { ID: chunkEntityId, Name: 'MJ: Content Item Chunks' }
+                              : name === 'MJ: Content Items'
+                                ? { ID: '44444444-4444-4444-8444-444444444410', Name: 'MJ: Content Items' }
+                                : name === 'MJ: Content Sources'
+                                  ? { ID: '44444444-4444-4444-8444-444444444411', Name: 'MJ: Content Sources' }
+                                  : undefined,
+            GetEntityObject: async (name: string) => {
+                if (name === PROPOSAL_LEDGER_ENTITY) {
+                    const obj: Record<string, unknown> = {
+                        ID: `prop-h3-${storedLedger.length + 1}`,
+                        NewRecord: () => undefined,
+                        Save: async () => {
+                            if (forceFailNextCreate) {
+                                obj.LatestResult = { CompleteMessage: 'Injected secret hidden-concept-name failure' };
+                                return false;
+                            }
+                            storedLedger.push({
+                                ID: String(obj.ID),
+                                ClaimHash: String(obj.ClaimHash ?? ''),
+                                Status: (obj.Status as 'Awaiting Approval') ?? 'Awaiting Approval',
+                                UserID: String(obj.UserID ?? ''),
+                                SourceTrustCeiling: String(obj.SourceTrustCeiling ?? ''),
+                                ProposedPayload: String(obj.ProposedPayload ?? '{}'),
+                            });
+                            return true;
+                        },
+                    };
+                    return obj;
+                }
+                return { NewRecord: () => undefined, Save: async () => true };
+            },
+        } as unknown as IMetadataProvider;
+
+        const cfgSpy = vi.spyOn(GraphEngine.Instance, 'Config').mockResolvedValue();
+        const edgeTypesSpy = vi.spyOn(GraphEngine.Instance, 'EdgeTypes', 'get').mockReturnValue([
+            { ID: broaderTypeId, Name: 'BroaderThan', AllowStored: true, IsDirected: true },
+            { ID: relatedTypeId, Name: 'RelatedTo', AllowStored: true, IsDirected: false },
+        ] as unknown as typeof GraphEngine.Instance.EdgeTypes);
+        const validateSpy = vi.spyOn(GraphEngine.Instance, 'ValidateEdgeEndpoint').mockReturnValue(true);
+        const getGraphSpy = vi.spyOn(GraphEngine.Instance, 'GetGraphForUser').mockImplementation(async () => ({
+            ID: graphId,
+            Name: graphDisplayName,
+        }) as unknown as Awaited<ReturnType<typeof GraphEngine.Instance.GetGraphForUser>>);
+        const sysSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(systemUser);
+        const rvSpy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: async (params: RunViewParams, user: UserInfo) => {
+                const filter = String(params.ExtraFilter ?? '').toLowerCase();
+                if (params.EntityName === 'MJ: Graph Concepts') {
+                    const baseRows = [
+                        { ID: conceptAlphaId, Name: 'Alpha Concept', Status: 'Approved' },
+                        { ID: conceptBetaId, Name: 'Beta Concept', Status: 'Approved' },
+                        { ID: hiddenConceptId, Name: 'Hidden Concept Z', Status: 'Proposed' },
+                    ];
+                    const extras = includeNonActiveRecordConcepts
+                        ? [
+                              { ID: rejectedRecordConceptId, Name: 'Rejected Concept Record', Status: 'Rejected' },
+                              { ID: deprecatedRecordConceptId, Name: 'Deprecated Concept Record', Status: 'Deprecated' },
+                          ]
+                        : [];
+                    const visible = baseRows.slice(0, 2).concat(extras);
+                    return {
+                        Success: true,
+                        Results: user.ID === systemUser.ID ? baseRows.concat(extras) : visible,
+                    };
+                }
+                if (params.EntityName === 'MJ: Graph Concept Types') {
+                    return { Success: true, Results: [{ ID: conceptTermId, Name: 'Term' }] };
+                }
+                if (params.EntityName === 'MJ: Graph Edges') {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: 'existing-edge-1',
+                                EdgeTypeID: relatedTypeId,
+                                SourceEntityID: conceptsEntityId,
+                                SourceRecordID: conceptBetaId,
+                                TargetEntityID: conceptsEntityId,
+                                TargetRecordID: conceptAlphaId,
+                                Status: 'Approved',
+                            },
+                        ],
+                    };
+                }
+                if (params.EntityName === PROPOSAL_LEDGER_ENTITY) {
+                    const matched = storedLedger.filter((row) => {
+                        const hashMatch = filter.includes(row.ClaimHash.toLowerCase()) || filter.includes(row.ID.toLowerCase());
+                        if (!hashMatch) {
+                            return false;
+                        }
+                        if (filter.includes("'rejected'") && !filter.includes("'awaiting approval'")) {
+                            return row.Status === 'Rejected';
+                        }
+                        if (!filter.includes("'rejected'") && filter.includes("'awaiting approval'")) {
+                            return row.Status === 'Awaiting Approval' || row.Status === 'Approved';
+                        }
+                        return true;
+                    });
+                    const visible = user.ID === systemUser.ID ? matched : matched.filter((r) => r.UserID === user.ID);
+                    return { Success: true, Results: visible };
+                }
+                if (params.EntityName === 'MJ: Content Item Chunks') {
+                    return { Success: true, Results: [{ ID: chunkId, ContentItemID: 'item-v' }] };
+                }
+                if (params.EntityName === 'MJ: Content Items') {
+                    return { Success: true, Results: [{ ID: 'item-v', ContentSourceID: 'cs-v' }] };
+                }
+                if (params.EntityName === 'MJ: Content Sources') {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: 'cs-v',
+                                GraphID: graphId,
+                                Configuration: JSON.stringify({
+                                    GraphOverlay: { Enabled: true, SourceKind: 'GeneralReference', SourceTrustTier: 'Verified Active' },
+                                }),
+                            },
+                        ],
+                    };
+                }
+                return { Success: true, Results: [] };
+            },
+        } as unknown as RunView);
+
+        try {
+            const skos = new SkosCanonImporter();
+            // (a) Verified Active Content Source still clamps SKOS proposal SourceTrustCeiling monotonically to 'Untrusted External' (C2)
+            const c2Res = await RunCanonTaxonomyImport(
+                skos,
+                {
+                    '@graph': [
+                        { '@id': 'urn:c1', '@type': 'skos:Concept', 'skos:prefLabel': 'Backed Skos C1', 'skos:related': { '@id': 'urn:c2' } },
+                        { '@id': 'urn:c2', '@type': 'skos:Concept', 'skos:prefLabel': 'Backed Skos C2', 'skos:related': { '@id': 'urn:c1' } },
+                    ],
+                },
+                {
+                    TargetGraphNameOrID: graphId,
+                    DryRun: false,
+                    Sources: [{ Kind: 'Record', EntityID: chunkEntityId, RecordID: chunkId, Role: 'Other', TrustTier: 'Verified Active' }],
+                },
+                userA,
+                mockProvider,
+            );
+            expect(c2Res.Success).toBe(true);
+            expect(c2Res.WrittenProposalCount).toBe(3);
+            expect(storedLedger.every((r) => r.SourceTrustCeiling === 'Untrusted External')).toBe(true);
+
+            // (b) Graph rename invariance + existing RelatedTo DB edge suppression + reversed RelatedTo open proposal suppression (H3)
+            graphDisplayName = 'Graph Name v2';
+            const dupAfterRename = await RunCanonTaxonomyImport(
+                new CanonBundleImporter(),
+                {
+                    BundleFormat: CANON_BUNDLE_FORMAT,
+                    SchemaVersion: CANON_BUNDLE_SCHEMA_VERSION,
+                    ExportedAt: '2026-12-06T00:00:00.000Z',
+                    SourceGraphName: 'Renamed',
+                    Concepts: [
+                        { Name: 'Backed   Skos   C1', ConceptType: 'Term' },
+                        { Name: 'Backed Skos C2', ConceptType: 'Term' },
+                    ],
+                    Edges: [
+                        { EdgeTypeName: 'RelatedTo', SourceConceptName: 'Backed  Skos C2', TargetConceptName: 'Backed Skos C1', Description: null, Weight: null },
+                        { EdgeTypeName: 'RelatedTo', SourceConceptName: 'Alpha Concept', TargetConceptName: 'Beta Concept', Description: null, Weight: null },
+                    ],
+                },
+                { TargetGraphNameOrID: graphId, DryRun: true },
+                userA,
+                mockProvider,
+            );
+            expect(dupAfterRename.ConceptOutcomes.every((c) => c.Status === 'SkippedOpenProposal')).toBe(true);
+            expect(dupAfterRename.EdgeOutcomes[0].Status).toBe('SkippedOpenProposal');
+            expect(dupAfterRename.EdgeOutcomes[1].Status).toBe('SkippedExisting');
+
+            // (c) H4 Indistinguishability across userB: HiddenConcept vs invisible OpenProposal vs invisible RejectedProposal
+            storedLedger[1].Status = 'Rejected';
+            const oracleCheck = await RunCanonTaxonomyImport(
+                new CanonBundleImporter(),
+                {
+                    BundleFormat: CANON_BUNDLE_FORMAT,
+                    SchemaVersion: CANON_BUNDLE_SCHEMA_VERSION,
+                    ExportedAt: '2026-12-06T00:00:00.000Z',
+                    SourceGraphName: 'Oracle Test',
+                    Concepts: [
+                        { Name: 'Hidden Concept Z', ConceptType: 'Term' },
+                        { Name: 'Backed Skos C1', ConceptType: 'Term' },
+                        { Name: 'Backed Skos C2', ConceptType: 'Term' },
+                    ],
+                    Edges: [
+                        { EdgeTypeName: 'BroaderThan', SourceConceptName: 'Backed Skos C2', TargetConceptName: 'Alpha Concept', Description: null, Weight: null },
+                    ],
+                },
+                { TargetGraphNameOrID: graphId, DryRun: true },
+                userB,
+                mockProvider,
+            );
+            expect(oracleCheck.ConceptOutcomes[0]).toEqual(oracleCheck.ConceptOutcomes[1]);
+            expect(oracleCheck.ConceptOutcomes[1]).toEqual(oracleCheck.ConceptOutcomes[2]);
+            expect(oracleCheck.ConceptOutcomes[0]).toEqual({
+                Name: '[Not Visible]',
+                ConceptType: 'Term',
+                Status: 'SkippedExisting',
+                ProposalID: null,
+                Reason: 'Concept exists, not visible to you.',
+            });
+            expect(oracleCheck.EdgeOutcomes[0]).toEqual({
+                EdgeTypeName: 'BroaderThan',
+                SourceLabel: 'Concept:[Not Visible]',
+                TargetLabel: 'Concept:Alpha Concept',
+                Status: 'SkippedUnresolvedEndpoint',
+                ProposalID: null,
+                Reason: 'Edge or endpoint exists, not visible to you.',
+            });
+
+            // (d) Failed concept proposal creation logs server error, masks raw error message (1334),
+            //     and MUST NOT allow downstream edge targeting it to proceed
+            const errLogSpy = vi.spyOn(CoreModule, 'LogError').mockImplementation(() => undefined);
+            forceFailNextCreate = true;
+            const failedConceptRes = await RunCanonTaxonomyImport(
+                new CanonBundleImporter(),
+                {
+                    BundleFormat: CANON_BUNDLE_FORMAT,
+                    SchemaVersion: CANON_BUNDLE_SCHEMA_VERSION,
+                    ExportedAt: '2026-12-06T00:00:00.000Z',
+                    SourceGraphName: 'Failure Isolation',
+                    Concepts: [{ Name: 'Will Fail Concept', ConceptType: 'Term' }],
+                    Edges: [{ EdgeTypeName: 'BroaderThan', SourceConceptName: 'Will Fail Concept', TargetConceptName: 'Alpha Concept', Description: null, Weight: null }],
+                },
+                { TargetGraphNameOrID: graphId, DryRun: false },
+                userA,
+                mockProvider,
+            );
+            forceFailNextCreate = false;
+            expect(failedConceptRes.Success).toBe(false);
+            expect(failedConceptRes.ConceptOutcomes[0].Status).toBe('Error');
+            expect(failedConceptRes.ConceptOutcomes[0].Reason).toBe('Failed recording concept proposal; see server logs for details.');
+            expect(failedConceptRes.ConceptOutcomes[0].Reason).not.toContain('secret hidden-concept-name');
+            expect(errLogSpy).toHaveBeenCalledWith(expect.stringContaining('Injected secret hidden-concept-name failure'));
+            errLogSpy.mockRestore();
+            expect(failedConceptRes.EdgeOutcomes[0].Status).toBe('SkippedUnresolvedEndpoint');
+
+            // (e) Finding #6 (Slice 5): Kind='Record' endpoint targeting a hidden MJ: Graph Concepts UUID masks
+            //     label & suppresses without WouldPropose leak; failed ConceptTypes query fails cleanly.
+            const customRecordImporter = {
+                Format: 'Custom-Record-Test',
+                SpecVersion: '1.0.0',
+                DefaultTrustCeiling: 'Untrusted External' as const,
+                ParseAndValidate: () => ({
+                    Format: 'Custom-Record-Test',
+                    SpecVersion: '1.0.0',
+                    Concepts: [{ Name: 'Alpha Concept', ConceptType: 'Term' as const }],
+                    Edges: [
+                        {
+                            EdgeTypeName: 'BroaderThan',
+                            Source: { Kind: 'Concept' as const, ConceptName: 'Alpha Concept' },
+                            Target: { Kind: 'Record' as const, EntityName: 'MJ: Graph Concepts', RecordID: hiddenConceptId },
+                        },
+                    ],
+                    Warnings: [],
+                    ValidationErrors: [],
+                }),
+            };
+            const hiddenRecordRes = await RunCanonTaxonomyImport(
+                customRecordImporter,
+                {},
+                { TargetGraphNameOrID: graphId, DryRun: true },
+                userB,
+                mockProvider,
+            );
+            expect(hiddenRecordRes.EdgeOutcomes[0]).toEqual({
+                EdgeTypeName: 'BroaderThan',
+                SourceLabel: 'Concept:Alpha Concept',
+                TargetLabel: 'Concept:[Not Visible]',
+                Status: 'SkippedUnresolvedEndpoint',
+                ProposalID: null,
+                Reason: 'Edge or endpoint exists, not visible to you.',
+            });
+
+            // (f) Adversarial Issue #3 (Slice 5): Kind='Record' targeting visible Rejected/Deprecated/absent MJ: Graph Concepts fails endpoint validation cleanly
+            includeNonActiveRecordConcepts = true;
+            const nonActiveRecordImporter = {
+                Format: 'Custom-Record-Status-Test',
+                SpecVersion: '1.0.0',
+                DefaultTrustCeiling: 'Untrusted External' as const,
+                ParseAndValidate: () => ({
+                    Format: 'Custom-Record-Status-Test',
+                    SpecVersion: '1.0.0',
+                    Concepts: [{ Name: 'Alpha Concept', ConceptType: 'Term' as const }],
+                    Edges: [
+                        {
+                            EdgeTypeName: 'BroaderThan',
+                            Source: { Kind: 'Concept' as const, ConceptName: 'Alpha Concept' },
+                            Target: { Kind: 'Record' as const, EntityName: 'MJ: Graph Concepts', RecordID: rejectedRecordConceptId },
+                        },
+                        {
+                            EdgeTypeName: 'BroaderThan',
+                            Source: { Kind: 'Concept' as const, ConceptName: 'Alpha Concept' },
+                            Target: { Kind: 'Record' as const, EntityName: 'MJ: Graph Concepts', RecordID: deprecatedRecordConceptId },
+                        },
+                        {
+                            EdgeTypeName: 'BroaderThan',
+                            Source: { Kind: 'Concept' as const, ConceptName: 'Alpha Concept' },
+                            Target: { Kind: 'Record' as const, EntityName: 'MJ: Graph Concepts', RecordID: absentRecordConceptId },
+                        },
+                    ],
+                    Warnings: [],
+                    ValidationErrors: [],
+                }),
+            };
+            const nonActiveRecordRes = await RunCanonTaxonomyImport(
+                nonActiveRecordImporter,
+                {},
+                { TargetGraphNameOrID: graphId, DryRun: true },
+                userA,
+                mockProvider,
+            );
+            expect(nonActiveRecordRes.PlannedProposalCount).toBe(0);
+            expect(nonActiveRecordRes.EdgeOutcomes.map((o) => o.Status)).toEqual([
+                'SkippedUnresolvedEndpoint',
+                'SkippedUnresolvedEndpoint',
+                'SkippedUnresolvedEndpoint',
+            ]);
+            expect(nonActiveRecordRes.EdgeOutcomes[0].Reason).toMatch(/Rejected \(D68\)/i);
+            expect(nonActiveRecordRes.EdgeOutcomes[1].Reason).toMatch(/Deprecated/i);
+            expect(nonActiveRecordRes.EdgeOutcomes[2].Reason).toMatch(/not found in target graph/i);
+        } finally {
+            cfgSpy.mockRestore();
+            edgeTypesSpy.mockRestore();
+            validateSpy.mockRestore();
+            getGraphSpy.mockRestore();
+            sysSpy.mockRestore();
+            rvSpy.mockRestore();
+        }
     });
 });

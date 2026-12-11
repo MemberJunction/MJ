@@ -25,6 +25,7 @@ import {
     EntityPermissionType,
     EntitySaveOptions,
     LogError,
+    RunInEntityTransaction,
     RunView,
     ServerOperationScopeManager,
     ValidationErrorInfo,
@@ -291,8 +292,18 @@ async function deleteEvidenceEntityDirectly(
         }
         const systemUser =
             (await WellKnownUserSource.Instance.GetSystemUser(dbProvider)) ?? entity.ContextCurrentUser;
-        const sql = `DELETE FROM ${tableRef} WHERE ${colId} = ${dbProvider.BuildParameterPlaceholder(0)}`;
-        await dbProvider.ExecuteSQL(sql, [recordId], { isMutation: true }, systemUser);
+        await RunInEntityTransaction(dbProvider, async () => {
+            if (entityInfo.Name === GRAPH_EXTRACTION_EVAL_RUNS_ENTITY) {
+                // Decision S20 / A59: GraphScorecardRun.ExtractionEvaluationRunID is a NO ACTION FK
+                // to avoid multiple cascade paths from Graph; clear referencing scorecards before delete.
+                const scorecardTableRef = dbProvider.QuoteSchemaAndView(schema, 'GraphScorecardRun');
+                const colEvalRunId = dbProvider.QuoteIdentifier('ExtractionEvaluationRunID');
+                const clearSql = `UPDATE ${scorecardTableRef} SET ${colEvalRunId} = NULL WHERE ${colEvalRunId} = ${dbProvider.BuildParameterPlaceholder(0)}`;
+                await dbProvider.ExecuteSQL(clearSql, [recordId], { isMutation: true }, systemUser);
+            }
+            const sql = `DELETE FROM ${tableRef} WHERE ${colId} = ${dbProvider.BuildParameterPlaceholder(0)}`;
+            await dbProvider.ExecuteSQL(sql, [recordId], { isMutation: true }, systemUser);
+        });
         res.Success = true;
         res.EndedAt = new Date();
         entity.ResultHistory.push(res);

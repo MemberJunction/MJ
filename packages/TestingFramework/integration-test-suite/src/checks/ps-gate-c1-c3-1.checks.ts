@@ -11,7 +11,8 @@
  *  2. **A priced build:** with a compute rate set (`PS_COMPUTE_USD_PER_SECOND`, in this process only), a presented plan
  *     approved by the person builds → every training run of the build stores `ComputeCost > 0` beside its proper
  *     score (the trainer's holdout primary score), `TokensUsed` 0 or unset (no strategist or derivation call ran for it); the
- *     build's `report` row records the `RunCost` whose training parts equal the stored sums; the delivered ML Experiment
+ *     build's `report` row records the `RunCost` whose training parts equal the stored sums and whose prompt tokens are
+ *     at most the run's final total (0 when the approval turn built before its first prompt call); the delivered ML Experiment
  *     Results report shows the run's stored cost line beside its primary metric (D5-A6-4, D5-A6-5); and `RunCostReport.Of`
  *     of the build run equals the stored sums: tokens = the root's `TotalTokensUsed` + the runs' `TokensUsed`, usd =
  *     the root's `TotalCost` + the runs' `ComputeCost`.
@@ -130,7 +131,9 @@ class PsGateC1C31Steps {
       runCostEqualsStored: cost.tokens === storedTokens && near(cost.usd, storedUsd) && Math.abs(cost.computeSeconds - storedSeconds) < 1e-9,
       reportComputeSeconds: report.ComputeSeconds, reportComputeUsd: report.ComputeUsd, reportPromptTokens: report.PromptTokens,
       reportEqualsStored: report.ComputeSeconds !== null && Math.abs(report.ComputeSeconds - storedSeconds) < 1e-9 && near(report.ComputeUsd, storedComputeUsd)
-        && report.PromptTokens !== null && report.PromptTokens > 0 && report.PromptTokens <= (root.TotalTokensUsed || 0),
+        // the approval turn builds before any prompt call (866411bfc4), so the report's prompt tokens may be 0; they can
+        // never exceed what the run's tree spent in all
+        && report.PromptTokens !== null && report.PromptTokens >= 0 && report.PromptTokens <= (root.TotalTokensUsed || 0),
       artifactCostLine: artifactLine, expectedCostLine: expectedLine,
       artifactShowsStoredCost: expectedLine !== null && artifactLine === expectedLine,
     };

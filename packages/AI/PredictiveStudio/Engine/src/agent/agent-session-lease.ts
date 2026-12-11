@@ -34,6 +34,14 @@ export interface SessionLockOptions {
   readonly SessionRunIDs: readonly string[];
   /** The clock the lock wait sleeps on (tests pass a fake); liveness never reads it. */
   readonly Clock?: GateClock;
+  /**
+   * The conversation of the run taking the turn. With {@link AgentID}, the agent's `Running` runs in it count as
+   * siblings too: a chat turn has no `LastRunID`, so a live claiming chat turn, or a concurrent chat turn, is reached
+   * only through the conversation (F-002).
+   */
+  readonly ConversationID?: string | null;
+  /** The agent whose runs in {@link ConversationID} are siblings. */
+  readonly AgentID?: string;
 }
 
 /** Thrown when the session lock is not acquired within the lock wait. */
@@ -101,13 +109,19 @@ export class AgentSessionLease {
     return earlier[0]?.ID ?? null;
   }
 
-  /** The session's `Running` runs: its runs and the runs continuing any of them (read under the lock, not cached). */
+  /**
+   * The session's `Running` runs: its runs, the runs continuing any of them and, when the options name a conversation
+   * and agent, that agent's runs in the conversation (read under the lock, not cached).
+   */
   private static async runningSiblings(options: SessionLockOptions, ctx: RegistryContext): Promise<SiblingRow[]> {
     const ids = [...new UUIDSet([...options.SessionRunIDs, options.CurrentRunID])].map((id) => `'${EscapeSQLString(id)}'`).join(', ');
     const provider: IMetadataProvider = ctx.Provider;
+    const conversation = options.ConversationID && options.AgentID
+      ? ` OR (ConversationID='${EscapeSQLString(options.ConversationID)}' AND AgentID='${EscapeSQLString(options.AgentID)}')`
+      : '';
     const result = await RunView.FromMetadataProvider(provider).RunView<SiblingRow>({
       EntityName: 'MJ: AI Agent Runs',
-      ExtraFilter: `Status='Running' AND (ID IN (${ids}) OR LastRunID IN (${ids}))`,
+      ExtraFilter: `Status='Running' AND (ID IN (${ids}) OR LastRunID IN (${ids})${conversation})`,
       Fields: ['ID', 'Status', 'StartedAt', 'LastHeartbeatAt'],
       ResultType: 'simple',
       BypassCache: true,

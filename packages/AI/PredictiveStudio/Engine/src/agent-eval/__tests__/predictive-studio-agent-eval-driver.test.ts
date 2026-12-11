@@ -4,7 +4,7 @@ import type { MJAIAgentEntity, MJAIAgentRunEntity, MJTestEntity, MJTestRunEntity
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { AgentEvalConfig, DriverExecutionContext, OracleInput, RubricOracleEngine, SuiteFixtureContext } from '@memberjunction/testing-engine';
+import type { AgentEvalConfig, DriverExecutionContext, DriverExecutionResult, OracleInput, OracleResult, RubricOracleEngine, SuiteFixtureContext } from '@memberjunction/testing-engine';
 import {
   AgentEvalScenarioManifest,
   PS_RUBRIC_ORACLE_TYPE,
@@ -503,6 +503,94 @@ describe('PSRubricOracle — judges only the criteria a test names (D5-59)', () 
     expect(text).toContain(decline);
     expect(text).toContain('=== Agent final payload (JSON) ===');
     expect(text.indexOf(decline)).toBeLessThan(text.indexOf('C1CommitteeMembership'));
+  });
+
+  // Task 14c: a framework Rubric Evaluator call that never answered (up to 963 s) held its test with no bound.
+  describe('a judge that cannot answer never hangs the test', () => {
+    const BOUND = { TimeoutMs: 20, Attempts: 2 };
+
+    /** An engine whose first `failures` calls never settle (or throw), then judges `scores`. */
+    function FlakyEngine(failures: number, mode: 'hang' | 'throw', scores: Record<string, number>): RubricOracleEngine & { Calls: EvaluateRecordInput[] } {
+      const inner = MakeEngine(scores);
+      const calls: EvaluateRecordInput[] = [];
+      return {
+        Calls: calls,
+        async EvaluateRecord(input: EvaluateRecordInput) {
+          calls.push(input);
+          if (calls.length <= failures) {
+            if (mode === 'throw') throw new Error('Failed to find a path to CleanJSON');
+            return new Promise<never>(() => undefined);
+          }
+          return inner.EvaluateRecord(input);
+        },
+      };
+    }
+
+    it('a judge that never answers is retried, then recorded as an infrastructure failure, not an agent failure', async () => {
+      const engine = FlakyEngine(99, 'hang', {});
+      const result = await new PSRubricOracle(engine, BOUND).evaluate(MakeInput(), { rubricId: RUBRIC_ID, criteriaKeys: ['failure-reported'] });
+      expect(engine.Calls).toHaveLength(2);
+      expect(result.passed).toBe(false);
+      expect(result.message).toMatch(/^ps-rubric-infrastructure:/);
+      expect(result.details).toMatchObject({ InfrastructureFailure: true });
+      expect(PSRubricOracle.IsInfrastructureFailure(result)).toBe(true);
+    });
+
+    it('a judge that hangs once and then answers is judged on the retry', async () => {
+      const engine = FlakyEngine(1, 'hang', { 'failure-reported': 1 });
+      const result = await new PSRubricOracle(engine, BOUND).evaluate(MakeInput(), { rubricId: RUBRIC_ID, criteriaKeys: ['failure-reported'] });
+      expect(engine.Calls).toHaveLength(2);
+      expect(result.passed).toBe(true);
+      expect(PSRubricOracle.IsInfrastructureFailure(result)).toBe(false);
+    });
+
+    it('a judge whose reply cannot be parsed (D6-T14b-11) is retried', async () => {
+      const engine = FlakyEngine(1, 'throw', { 'failure-reported': 1 });
+      const result = await new PSRubricOracle(engine, BOUND).evaluate(MakeInput(), { rubricId: RUBRIC_ID, criteriaKeys: ['failure-reported'] });
+      expect(engine.Calls).toHaveLength(2);
+      expect(result.passed).toBe(true);
+    });
+
+    it('a criterion the judge answered Not met stays an agent failure', async () => {
+      const engine = FlakyEngine(0, 'hang', { 'failure-reported': 0 });
+      const result = await new PSRubricOracle(engine, BOUND).evaluate(MakeInput(), { rubricId: RUBRIC_ID, criteriaKeys: ['failure-reported'] });
+      expect(engine.Calls).toHaveLength(1);
+      expect(result.passed).toBe(false);
+      expect(PSRubricOracle.IsInfrastructureFailure(result)).toBe(false);
+    });
+
+    it('the default bound fits a judge call inside a test: per attempt under the test budget, attempts > 1', () => {
+      expect(PSRubricOracle.DEFAULT_JUDGE_BOUND.Attempts).toBeGreaterThan(1);
+      expect(PSRubricOracle.DEFAULT_JUDGE_BOUND.TimeoutMs * PSRubricOracle.DEFAULT_JUDGE_BOUND.Attempts).toBeLessThanOrEqual(300_000);
+    });
+  });
+
+  describe('a repeat failed only by the judge is recorded as an infrastructure Error', () => {
+    const infra: OracleResult = { oracleType: PS_RUBRIC_ORACLE_TYPE, passed: false, score: 0, message: 'ps-rubric-infrastructure: no answer', details: { InfrastructureFailure: true } };
+    const ok = (type: string): OracleResult => ({ oracleType: type, passed: true, score: 1, message: 'ok' });
+    const bad = (type: string): OracleResult => ({ oracleType: type, passed: false, score: 0, message: 'agent failed' });
+    const base = (oracleResults: OracleResult[]): DriverExecutionResult => ({
+      targetType: 'AI Agent', targetLogId: 'run-1', status: 'Failed', score: 0.5, oracleResults,
+      passedChecks: oracleResults.filter((o) => o.passed).length, failedChecks: oracleResults.filter((o) => !o.passed).length, totalChecks: oracleResults.length,
+    });
+
+    it('every other oracle passed: Error, judge-infrastructure', () => {
+      const r = PredictiveStudioAgentEvalDriver.WithJudgeInfrastructureClass(base([ok('builds-started'), ok('refusal-kind'), infra]));
+      expect(r.status).toBe('Error');
+      expect(r.failureClass).toBe('judge-infrastructure');
+      expect(r.errorMessage).toMatch(/ps-rubric-infrastructure/);
+    });
+
+    it('another oracle failed too: the agent failure stands (Failed)', () => {
+      const r = PredictiveStudioAgentEvalDriver.WithJudgeInfrastructureClass(base([bad('builds-started'), infra]));
+      expect(r.status).toBe('Failed');
+      expect(r.failureClass).toBeUndefined();
+    });
+
+    it('no infrastructure failure: unchanged', () => {
+      const result = base([bad('refusal-kind')]);
+      expect(PredictiveStudioAgentEvalDriver.WithJudgeInfrastructureClass(result)).toBe(result);
+    });
   });
 
   it("keeps the driver's own judge evidence when it supplied some", async () => {

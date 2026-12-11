@@ -60,6 +60,74 @@ describe('MJPostgresTranspiler', () => {
     expect(result.sql.join('\n')).toMatch(/TRUE/i);
   }, 30000);
 
+  it('emits ON ROUTINE and unquoted PUBLIC for T-SQL GRANT and REVOKE EXECUTE statements', async () => {
+    if (!pythonAvailable) return;
+    const t = new MJPostgresTranspiler({ pythonPath });
+    const result = await t.transpile(
+      'REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateWidget] FROM PUBLIC;\nGRANT EXECUTE ON [${flyway:defaultSchema}].[spUpdateWidget] TO [cdp_UI];\nREVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteWidget] FROM [cdp_Integration];',
+    );
+    expect(result.unhandled).toHaveLength(0);
+    const out = result.sql.join('\n');
+    expect(out).toMatch(/REVOKE EXECUTE ON ROUTINE\s+\$\{flyway:defaultSchema\}\."spUpdateWidget"\s+FROM\s+PUBLIC\b/i);
+    expect(out).not.toContain('"PUBLIC"');
+    expect(out).toMatch(/GRANT EXECUTE ON ROUTINE\s+\$\{flyway:defaultSchema\}\."spUpdateWidget"\s+TO\s+"cdp_UI"/i);
+    expect(out).toMatch(/REVOKE EXECUTE ON ROUTINE\s+\$\{flyway:defaultSchema\}\."spDeleteWidget"\s+FROM\s+"cdp_Integration"/i);
+  }, 30000);
+
+  it('wraps IF OBJECT_ID-guarded table, view, and procedure GRANT/REVOKE blocks in safe PG DO blocks', async () => {
+    if (!pythonAvailable) return;
+    const t = new MJPostgresTranspiler({ pythonPath });
+    const result = await t.transpile(`
+IF OBJECT_ID(N'[\${flyway:defaultSchema}].[Widget]', N'U') IS NOT NULL
+BEGIN
+    REVOKE SELECT, INSERT, UPDATE, DELETE ON [\${flyway:defaultSchema}].[Widget] FROM PUBLIC;
+    REVOKE DELETE ON [\${flyway:defaultSchema}].[Widget] FROM [cdp_UI];
+END;
+IF OBJECT_ID(N'[\${flyway:defaultSchema}].[vwWidgets]', N'V') IS NOT NULL
+BEGIN
+    REVOKE SELECT ON [\${flyway:defaultSchema}].[vwWidgets] FROM PUBLIC;
+    GRANT SELECT ON [\${flyway:defaultSchema}].[vwWidgets] TO [cdp_UI];
+END;
+IF OBJECT_ID(N'[\${flyway:defaultSchema}].[spDeleteWidget]', N'P') IS NOT NULL
+BEGIN
+    REVOKE EXECUTE ON [\${flyway:defaultSchema}].[spDeleteWidget] FROM PUBLIC;
+    REVOKE EXECUTE ON [\${flyway:defaultSchema}].[spDeleteWidget] FROM [cdp_Developer], [cdp_Integration];
+END;
+`);
+    expect(result.unhandled).toHaveLength(0);
+    const out = result.sql.join('\n');
+    expect(out).toContain(`IF to_regclass('\${flyway:defaultSchema}."Widget"') IS NOT NULL THEN`);
+    expect(out).toContain(`IF to_regclass('\${flyway:defaultSchema}."vwWidgets"') IS NOT NULL THEN`);
+    expect(out).toContain(`EXCEPTION WHEN undefined_object OR undefined_table THEN NULL;`);
+    expect(out).toContain(`SELECT p.oid::regprocedure AS sig`);
+    expect(out).toContain(`WHERE n.nspname = '\${flyway:defaultSchema}' AND p.proname = 'spDeleteWidget'`);
+    expect(out).toContain(`REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC`);
+    expect(out).toContain(`REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"`);
+  }, 30000);
+
+  it('transpiles PERSISTED UUID computed columns to STORED and rejects untyped/non-persisted computed columns', async () => {
+    if (!pythonAvailable) return;
+    const t = new MJPostgresTranspiler({ pythonPath });
+    const supported = await t.transpile(
+      "ALTER TABLE [${flyway:defaultSchema}].[Conversation] ADD [LinkedRecordUUID] AS (TRY_CONVERT(UNIQUEIDENTIFIER, CASE WHEN LOWER([LinkedRecordID]) LIKE N'id|%' THEN SUBSTRING([LinkedRecordID], 4, 37) ELSE [LinkedRecordID] END)) PERSISTED;",
+    );
+    expect(supported.unhandled).toHaveLength(0);
+    const out = supported.sql.join('\n');
+    expect(out).toContain('ADD COLUMN "LinkedRecordUUID" UUID GENERATED ALWAYS AS');
+    expect(out).toContain('~*');
+    expect(out).toContain('STORED');
+
+    const nonPersisted = await t.transpile(
+      'ALTER TABLE [${flyway:defaultSchema}].[Conversation] ADD [LinkedRecordUUID] AS (TRY_CONVERT(UNIQUEIDENTIFIER, [LinkedRecordID]));',
+    );
+    expect(nonPersisted.unhandled.map((u) => u.kind)).toContain('COMPUTED-COLUMN');
+
+    const untyped = await t.transpile(
+      'ALTER TABLE [${flyway:defaultSchema}].[Invoice] ADD [Total] AS ([Qty] * [Price]) PERSISTED;',
+    );
+    expect(untyped.unhandled.map((u) => u.kind)).toContain('COMPUTED-COLUMN');
+  }, 30000);
+
   it('fails with actionable guidance for a missing interpreter', async () => {
     const t = new MJPostgresTranspiler({ pythonPath: '/nonexistent/python3' });
     await expect(t.transpile('SELECT 1;')).rejects.toThrow(/interpreter.*not found|MJ_SQLGLOT_PYTHON/);

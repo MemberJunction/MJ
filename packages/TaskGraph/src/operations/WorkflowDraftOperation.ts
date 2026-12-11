@@ -35,6 +35,7 @@ import {
 } from '@memberjunction/ai-core-plus';
 import { AIEngine } from '@memberjunction/aiengine';
 import { AIPromptRunner } from '@memberjunction/ai-prompts';
+import { NormalizeForEachCollectionPath } from '../TaskGraphService';
 
 /** The seeded prompt that does the drafting. */
 export const WORKFLOW_DRAFTING_PROMPT = 'Workflow Drafting';
@@ -179,7 +180,7 @@ function toDraftOutputTask(task: TaskGraphSpecNode): DraftOutputTask {
         case 'Action': return { ...base, kind: 'Action', configuration: ConfigOf(task, 'Action')! };
         case 'Human': return { ...base, kind: 'Human', configuration: ConfigOf(task, 'Human')! };
         case 'Prompt': return { ...base, kind: 'Prompt', configuration: ConfigOf(task, 'Prompt')! };
-        case 'ForEach': return { ...base, kind: 'ForEach', configuration: ConfigOf(task, 'ForEach')! };
+        case 'ForEach': return { ...base, kind: 'ForEach', configuration: NormalizeForEachCollectionPath(ConfigOf(task, 'ForEach')!) };
         case 'While': return { ...base, kind: 'While', configuration: ConfigOf(task, 'While')! };
         case 'External': return { ...base, kind: 'External', configuration: ConfigOf(task, 'External')! };
         case 'Wait': return { ...base, kind: 'Wait', configuration: ConfigOf(task, 'Wait')! };

@@ -36,7 +36,7 @@ const TITLE_MENU_VERTICAL_GAP_PX = 6; // Visual clearance below Pinned title dro
 const TITLE_MENU_ESTIMATED_WIDTH_PX = 232; // Matches min-width: 224px plus 8px safety buffer for narrow sidebars
 
 /** Approximate height of the Pinned title dropdown menu used to flip above when near viewport bottom. */
-const TITLE_MENU_ESTIMATED_HEIGHT_PX = 290; // Fits 2 actions + 3 layout modes + collapse toggle without viewport clipping
+const TITLE_MENU_ESTIMATED_HEIGHT_PX = 324; // Fits 3 actions + 3 layout modes + collapse toggle without viewport clipping
 
 /** Minimum edge margin in pixels keeping the floating Pinned dropdown menu inside the viewport. */
 const TITLE_MENU_VIEWPORT_MARGIN_PX = 8; // Standard 8px viewport safe inset (--mj-space-2)
@@ -154,6 +154,7 @@ export class HomePinnedShortcutsWidgetComponent extends BaseDashboardPart {
     public PinnedExpanded = true;
     public TitleMenuOpen = false;
     public TitleMenuFixedStyle: PinnedMenuPositionStyle | null = null;
+    public EditPinsMode = false;
 
     private rawPins: HomeAppPinnedItem[] = [];
     private selectedFilterKind: 'all' | 'dashboards' | 'other' = 'all';
@@ -202,6 +203,10 @@ export class HomePinnedShortcutsWidgetComponent extends BaseDashboardPart {
     public OnEscapeKey(): void {
         if (this.TitleMenuOpen) {
             this.CloseTitleMenu();
+            return;
+        }
+        if (this.EditPinsMode) {
+            this.ToggleEditPinsMode(false);
         }
     }
 
@@ -298,6 +303,22 @@ export class HomePinnedShortcutsWidgetComponent extends BaseDashboardPart {
     public OnMenuAddPin(): void {
         this.CloseTitleMenu();
         this.RequestAddPin();
+    }
+
+    public OnMenuToggleEditPins(): void {
+        this.CloseTitleMenu();
+        this.ToggleEditPinsMode(!this.EditPinsMode);
+    }
+
+    public ToggleEditPinsMode(enabled?: boolean): void {
+        const next = enabled !== undefined ? enabled : !this.EditPinsMode;
+        this.EditPinsMode = next && this.TotalPinCount > 0;
+        this.cdr.markForCheck();
+    }
+
+    public OnUnpinShortcut(shortcut: HomePinnedShortcutSummary, event: Event): void {
+        event.stopPropagation();
+        this.pinService?.RemovePin(shortcut.Id);
     }
 
     public OnMenuOpenDashboards(): void {
@@ -521,6 +542,9 @@ export class HomePinnedShortcutsWidgetComponent extends BaseDashboardPart {
         this.TotalPinCount = mapped.length;
         this.DashboardPinCount = dashboardCount;
         this.GroupCount = groups.size;
+        if (this.TotalPinCount === 0 && this.EditPinsMode) {
+            this.EditPinsMode = false;
+        }
 
         const kind = this.FilterKind;
         const filtered = mapped.filter((item) => {

@@ -23,6 +23,13 @@ export interface SweepCanonContradictionsFailedGraph {
 export interface SweepCanonContradictionsActionResult extends ActionResultSimple {
     GraphsSweptCount?: number;
     CandidatePairsJudged?: number;
+    SkippedUnchangedVerdictPairs?: number;
+    NewVerdictsPersistedCount?: number;
+    UpdatedVerdictsCount?: number;
+    TotalOverlappingNeighborPairs?: number;
+    CoveredNeighborPairsCount?: number;
+    UncoveredNeighborPairsCount?: number;
+    NeighborPairCoverageRatio?: number;
     ContradictionsFound?: number;
     TotalCostUSD?: number;
     RunMaxTotalCostUSD?: number;
@@ -80,6 +87,12 @@ export class SweepCanonContradictionsAction extends BaseAction {
             const graphResults: CanonContradictionSweepResult[] = [];
             const failedGraphs: SweepCanonContradictionsFailedGraph[] = [];
             let totalJudged = 0;
+            let skippedUnchangedVerdictPairs = 0;
+            let newVerdictsPersistedCount = 0;
+            let updatedVerdictsCount = 0;
+            let totalOverlappingNeighborPairs = 0;
+            let coveredNeighborPairsCount = 0;
+            let uncoveredNeighborPairsCount = 0;
             let totalFound = 0;
             let totalCostUSD = 0;
             let stoppedByCostCapCount = 0;
@@ -105,6 +118,12 @@ export class SweepCanonContradictionsAction extends BaseAction {
                     });
                     graphResults.push(res);
                     totalJudged += res.CandidatePairsEvaluated;
+                    skippedUnchangedVerdictPairs += res.SkippedUnchangedVerdictPairs;
+                    newVerdictsPersistedCount += res.NewVerdictsPersistedCount;
+                    updatedVerdictsCount += res.UpdatedVerdictsCount;
+                    totalOverlappingNeighborPairs += res.TotalOverlappingNeighborPairs;
+                    coveredNeighborPairsCount += res.CoveredNeighborPairsCount;
+                    uncoveredNeighborPairsCount += res.UncoveredNeighborPairsCount;
                     totalFound += res.ContradictionsFound;
                     totalCostUSD = Number((totalCostUSD + res.TotalCostUSD).toFixed(6));
                     if (res.StoppedByCostCap) stoppedByCostCapCount++;
@@ -127,6 +146,11 @@ export class SweepCanonContradictionsAction extends BaseAction {
             setOutputParam(params, 'ContradictionsFound', totalFound);
             setOutputParam(params, 'TotalCostUSD', totalCostUSD);
 
+            const neighborPairCoverageRatio =
+                totalOverlappingNeighborPairs > 0
+                    ? Number(Math.min(1, coveredNeighborPairsCount / totalOverlappingNeighborPairs).toFixed(4))
+                    : 1;
+
             // Findings 1211, 1212, 1213: report PARTIAL_FAILURE on cost-cap stops, unknown-cost stops,
             // malformed replies, isolated pair failures, or failed graphs so action status matches audit rows.
             const hasPartialFailure =
@@ -140,8 +164,9 @@ export class SweepCanonContradictionsAction extends BaseAction {
                 Success: !hasPartialFailure,
                 ResultCode: hasPartialFailure ? 'PARTIAL_FAILURE' : 'SUCCESS',
                 Message:
-                    `Swept ${graphResults.length} graph(s): judged ${totalJudged} pair(s), proposed ${totalFound} contradiction(s), ` +
-                    `total spend $${totalCostUSD.toFixed(6)} (run cap $${runCap.MaxTotalCostUSD.toFixed(2)})` +
+                    `Swept ${graphResults.length} graph(s): judged ${totalJudged} pair(s) (skipped ${skippedUnchangedVerdictPairs} cached verdict(s)), ` +
+                    `covered ${coveredNeighborPairsCount}/${totalOverlappingNeighborPairs} overlapping pair(s) (${(neighborPairCoverageRatio * 100).toFixed(1)}%), ` +
+                    `proposed ${totalFound} contradiction(s), total spend $${totalCostUSD.toFixed(6)} (run cap $${runCap.MaxTotalCostUSD.toFixed(2)})` +
                     (hasPartialFailure
                         ? ` (${stoppedByCostCapCount} graph cost-cap stop(s), runCostCap=${stoppedByRunCostCap}, ` +
                           `${stoppedByUnknownCostCount} unknown-cost stop(s), ${malformedReplyCount} malformed reply(ies), ` +
@@ -149,6 +174,13 @@ export class SweepCanonContradictionsAction extends BaseAction {
                         : '.'),
                 GraphsSweptCount: graphResults.length,
                 CandidatePairsJudged: totalJudged,
+                SkippedUnchangedVerdictPairs: skippedUnchangedVerdictPairs,
+                NewVerdictsPersistedCount: newVerdictsPersistedCount,
+                UpdatedVerdictsCount: updatedVerdictsCount,
+                TotalOverlappingNeighborPairs: totalOverlappingNeighborPairs,
+                CoveredNeighborPairsCount: coveredNeighborPairsCount,
+                UncoveredNeighborPairsCount: uncoveredNeighborPairsCount,
+                NeighborPairCoverageRatio: neighborPairCoverageRatio,
                 ContradictionsFound: totalFound,
                 TotalCostUSD: totalCostUSD,
                 RunMaxTotalCostUSD: runCap.MaxTotalCostUSD,

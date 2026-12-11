@@ -1,7 +1,7 @@
 import { Component, OnInit, OnDestroy, ChangeDetectorRef, ChangeDetectionStrategy, ViewChild } from '@angular/core';
 import { ResourceData, MJCredentialCategoryEntity, MJCredentialTypeEntity } from '@memberjunction/core-entities';
 import { RegisterClass , UUIDsEqual } from '@memberjunction/global';
-import { BaseResourceComponent, NavigationService } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, FlushPendingUserJsonSetting, NavigationService, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { RunView, Metadata } from '@memberjunction/core';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { MJConfirmService } from '@memberjunction/ng-ui-components';
@@ -23,6 +23,11 @@ interface CategoryNode {
     changeDetection: ChangeDetectionStrategy.OnPush
 })
 export class CredentialsCategoriesResourceComponent extends BaseResourceComponent implements OnInit, OnDestroy {
+    private static readonly PREFS_SETTING = 'mj.credentials.categories.prefs.v1';
+
+    public DetailWidth = 380;
+    private pendingCategoryParam: string | null = null;
+
     public isLoading = true;
     public Categories: MJCredentialCategoryEntity[] = [];
 
@@ -98,12 +103,34 @@ export class CredentialsCategoriesResourceComponent extends BaseResourceComponen
 
     ngOnInit(): void {
         super.ngOnInit();
+        this.loadPreferences();
+        this.applyQueryParams(this.GetQueryParams());
+        this.registerAgentClientTools();
+        this.publishAgentContext();
         this.loadData();
     }
 
     ngOnDestroy(): void {
+        void FlushPendingUserJsonSetting(CredentialsCategoriesResourceComponent.PREFS_SETTING);
         super.ngOnDestroy();
         // Cleanup if needed
+    }
+
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        this.applyQueryParams(params);
+        if (this.pendingCategoryParam) {
+            const match = this.findNodeByCategoryId(this.CategoryTree, this.pendingCategoryParam);
+            if (match) {
+                this.SelectedNode = match;
+            }
+        }
+        this.cdr.markForCheck();
+    }
+
+    public OnDetailResizeEnd(width: number): void {
+        this.DetailWidth = Math.min(560, Math.max(300, Math.round(width)));
+        this.savePreferences();
+        this.cdr.markForCheck();
     }
 
     async GetResourceDisplayName(data: ResourceData): Promise<string> {
@@ -193,9 +220,43 @@ export class CredentialsCategoriesResourceComponent extends BaseResourceComponen
             MJNotificationService.Instance.CreateSimpleNotification('Error loading categories', 'error', 3000);
         } finally {
             this.isLoading = false;
+            this.publishAgentContext();
             this.NotifyLoadComplete();
             this.cdr.markForCheck();
         }
+    }
+
+    private publishAgentContext(): void {
+        if (!this.navigationService?.SetAgentContext) {
+            return;
+        }
+        this.navigationService.SetAgentContext(this, {
+            ApplicationName: 'Credentials',
+            Surface: 'Credential Categories',
+            CategoryCount: this.Categories.length,
+            TypeCount: this.Types.length,
+            SelectedCategoryID: this.SelectedNode?.category?.ID ?? null,
+            SelectedCategoryName: this.SelectedNode?.category?.Name ?? null,
+            DetailWidth: this.DetailWidth,
+            IsLoading: this.isLoading,
+        });
+    }
+
+    private registerAgentClientTools(): void {
+        if (!this.navigationService?.SetAgentClientTools) {
+            return;
+        }
+        this.navigationService.SetAgentClientTools(this, [
+            {
+                Name: 'refresh_credential_categories',
+                Description: 'Reload the credential categories tree (metadata-only).',
+                ParameterSchema: { type: 'object', properties: {} },
+                Handler: async () => {
+                    await this.loadData();
+                    return { Success: true, Data: { CategoryCount: this.Categories.length } };
+                },
+            },
+        ]);
     }
 
     private buildTree(): void {
@@ -240,6 +301,12 @@ export class CredentialsCategoriesResourceComponent extends BaseResourceComponen
         sortNodes(roots);
 
         this.CategoryTree = roots;
+        if (this.pendingCategoryParam) {
+            const match = this.findNodeByCategoryId(roots, this.pendingCategoryParam);
+            if (match) {
+                this.SelectedNode = match;
+            }
+        }
     }
 
     // === CRUD Operations ===
@@ -380,6 +447,9 @@ export class CredentialsCategoriesResourceComponent extends BaseResourceComponen
 
     public SelectNode(node: CategoryNode): void {
         this.SelectedNode = UUIDsEqual(this.SelectedNode?.category.ID, node.category.ID) ? null : node;
+        this.pendingCategoryParam = this.SelectedNode?.category.ID ?? null;
+        this.savePreferences();
+        this.syncQueryParams();
         this.cdr.markForCheck();
     }
 
@@ -408,6 +478,7 @@ export class CredentialsCategoriesResourceComponent extends BaseResourceComponen
         if (value) {
             this.ExpandAll();
         }
+        this.syncQueryParams();
         this.cdr.markForCheck();
     }
 
@@ -418,6 +489,7 @@ export class CredentialsCategoriesResourceComponent extends BaseResourceComponen
 
     public ClearSearch(): void {
         this.SearchText = '';
+        this.syncQueryParams();
         this.cdr.markForCheck();
     }
 
@@ -588,5 +660,54 @@ export class CredentialsCategoriesResourceComponent extends BaseResourceComponen
     /** @deprecated Use {@link Refresh}. */
     public refresh(): void {
       return this.Refresh();
+    }
+
+    private loadPreferences(): void {
+        const prefs = ReadUserJsonSetting<{ DetailWidth?: number; SelectedCategoryId?: string }>(
+            CredentialsCategoriesResourceComponent.PREFS_SETTING,
+            {},
+            (obj) => {
+                const out: { DetailWidth?: number; SelectedCategoryId?: string } = {};
+                if (typeof obj['DetailWidth'] === 'number' && Number.isFinite(obj['DetailWidth'])) {
+                    out.DetailWidth = Math.min(560, Math.max(300, Math.round(obj['DetailWidth'])));
+                }
+                if (typeof obj['SelectedCategoryId'] === 'string' && obj['SelectedCategoryId'].length > 0) {
+                    out.SelectedCategoryId = obj['SelectedCategoryId'];
+                }
+                return out;
+            },
+        );
+        if (prefs.DetailWidth) this.DetailWidth = prefs.DetailWidth;
+        if (prefs.SelectedCategoryId && !this.pendingCategoryParam) {
+            this.pendingCategoryParam = prefs.SelectedCategoryId;
+        }
+    }
+
+    private savePreferences(): void {
+        WriteUserJsonSettingDebounced(CredentialsCategoriesResourceComponent.PREFS_SETTING, {
+            DetailWidth: this.DetailWidth,
+            SelectedCategoryId: this.SelectedNode?.category.ID ?? undefined,
+        });
+    }
+
+    private applyQueryParams(params: Record<string, string>): void {
+        if ('q' in params) this.SearchText = params['q'] ?? '';
+        if ('categoryId' in params) this.pendingCategoryParam = params['categoryId'] || null;
+    }
+
+    private syncQueryParams(): void {
+        this.UpdateQueryParams({
+            q: this.SearchText.trim() ? this.SearchText : null,
+            categoryId: this.SelectedNode?.category.ID ?? null,
+        });
+    }
+
+    private findNodeByCategoryId(nodes: CategoryNode[], categoryId: string): CategoryNode | null {
+        for (const node of nodes) {
+            if (UUIDsEqual(node.category.ID, categoryId)) return node;
+            const nested = this.findNodeByCategoryId(node.children, categoryId);
+            if (nested) return nested;
+        }
+        return null;
     }
 }

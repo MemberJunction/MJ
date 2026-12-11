@@ -449,6 +449,14 @@ export class ActionExecutionResult {
     public Action: BrowserAction;
     public Error?: string;
     public DurationMs: number = 0;
+    /**
+     * DOM element resolved at the target point right before executing an
+     * ungrounded coordinate click. Gives trace recording a durable selector,
+     * role, name, and scope even when the controller emitted raw coordinates
+     * instead of a `ClickElement` index. Undefined for already-grounded actions
+     * or clicks on empty/non-interactive space.
+     */
+    public GroundedElement?: InteractiveElement;
 
     constructor(action: BrowserAction) {
         this.Action = action;

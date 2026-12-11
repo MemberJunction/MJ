@@ -69,6 +69,70 @@
   },
   {
     "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Meeting Provider Accounts",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Meeting Provider Accounts&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Meeting Provider Accounts",
+      "RoleID": "@lookup:MJ: Roles.Name=Developer",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Meeting Provider Accounts&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow?create"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Meeting Provider Accounts",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Meeting Provider Accounts&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:18.784Z",
+      "checksum": "c37d9aec4f0c783a3731320066d1ddfbcf6e7e3a5cfb8126cf28e29782a8b0a1"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Meeting Provider Accounts",
+      "RoleID": "@lookup:MJ: Roles.Name=System",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true
+    },
+    "primaryKey": {
+      "ID": "E829BB16-F82B-4537-A747-04BED53F16A4"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:18.799Z",
+      "checksum": "c41bce87f55d900c5f641587f9fa5149db2e2ec8c78f9a9d6bdfcc03c9436379"
+    }
+  },
+  {
+    "fields": {
       "EntityID": "@lookup:MJ: Entities.Name=MJ: User Connected Accounts",
       "RoleID": "@lookup:MJ: Roles.Name=UI",
       "Type": "Allow",
@@ -213,6 +277,122 @@
     "sync": {
       "lastModified": "2026-12-04T21:12:12.392Z",
       "checksum": "ec901a74712a5e809ee7b7dccc813aab9f12f25db37c431f79d027b0cf2175f2"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: User Connected Account Types",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: User Connected Account Types&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: User Connected Account Types",
+      "RoleID": "@lookup:MJ: Roles.Name=Developer",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: User Connected Account Types&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow?create"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: User Connected Account Types",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: User Connected Account Types&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow?create"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: User Connected Account Types",
+      "RoleID": "@lookup:MJ: Roles.Name=System",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true
+    },
+    "primaryKey": {
+      "ID": "734599EE-8323-4564-AE32-7AF2E3AD1074"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: User Connected Account Bindings",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: User Connected Account Bindings - Owner Rows",
+      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: User Connected Account Bindings - Owner Rows",
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: User Connected Account Bindings - Owner Rows",
+      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: User Connected Account Bindings - Owner Rows"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: User Connected Account Bindings&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: User Connected Account Bindings",
+      "RoleID": "@lookup:MJ: Roles.Name=Developer",
+      "Type": "Allow",
+      "CanRead": false,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: User Connected Account Bindings&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow?create"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: User Connected Account Bindings",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration",
+      "Type": "Allow",
+      "CanRead": false,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: User Connected Account Bindings&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow?create"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: User Connected Account Bindings",
+      "RoleID": "@lookup:MJ: Roles.Name=System",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true
+    },
+    "primaryKey": {
+      "ID": "0B440393-3ADE-4BB3-BE78-DC231EAC17F0"
     }
   }
 ]

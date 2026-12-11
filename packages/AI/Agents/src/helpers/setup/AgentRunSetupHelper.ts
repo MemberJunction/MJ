@@ -61,6 +61,10 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
      */
     private resetPerRunState(ctx: AgentRunContext, params: ExecuteAgentParams): void {
         ctx.TreeBudget = undefined;
+        ctx.TreePersistence = null;
+        ctx.OwnsTreePersistence = false;
+        ctx.RunInsertQueued = false;
+        ctx.RunFinalized = false;
         ctx.AgentRun = null;
         ctx.PausedRunOutcome = null;
         if (!params.resumeCheckpointRunId) {
@@ -91,6 +95,8 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
         ctx.ExecutionCounts.clear();
         ctx.FileOutputs.length = 0;
         ctx.MediaOutputs = [];
+        ctx.QueuedActionableCommands = [];
+        ctx.QueuedAutomaticCommands = [];
         ctx.FeedbackRequestId = undefined;
         ctx.ExecuteParams = undefined;
         ctx.MessageLifecycleCallback = undefined;
@@ -148,10 +154,12 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
         ctx.EffectiveActions = [];
         ctx.EffectiveSubAgents = [];
         ctx.EffectiveCatalogComputed = false;
+        ctx.ActiveToolPolicy = params.ToolPolicy;
         ctx.DynamicActionLimits = {};
         ctx.TaintedSources = [];
         ctx.CatalogNarrowing = undefined;
         ctx.OpeningRequest = '';
+        ctx.RawOpeningRequest = '';
         ctx.RunExecutionScope = undefined;
         ctx.IsOpeningTurn = false;
         ctx.ValidationRetryCount = 0;
@@ -322,6 +330,7 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
             ctx.RunScope = undefined;
             ctx.Hooks.ResetActionCircuitBreaker();
 
+            ctx.RawOpeningRequest = OpeningRequestText(params.conversationMessages);
             if (params.convertUIMarkupToPlainText !== false) {
                 ctx.Hooks.ConvertUIMarkupInMessages(wrappedParams.conversationMessages);
             }
@@ -329,6 +338,8 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
             ctx.ScratchpadManager.Clear();
             ctx.ArtifactToolManager.Clear();
             ctx.MemoryWriteManager.Clear();
+            ctx.QueuedActionableCommands = [];
+            ctx.QueuedAutomaticCommands = [];
 
             ctx.ConversationBranches =
                 wrappedParams.conversationId && wrappedParams.ConversationBranchID
@@ -348,23 +359,7 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
             );
             ctx.ConversationToolManager.SetSummaryHost(ctx.Hooks.BuildConversationSummaryHost(wrappedParams));
 
-            const inputArtifacts: InputArtifact[] | undefined = wrappedParams.inputArtifacts;
-            ctx.ArtifactToolManager.Initialize(inputArtifacts ?? [], {
-                contextUser: params.contextUser,
-                provider: ctx.ProviderToUse,
-                getAgentRun: () => ctx.AgentRun,
-                agentName: params.agent?.Name ?? undefined,
-                workspaceEnabled: true,
-            });
-            if (inputArtifacts?.length) {
-                ctx.Hooks.LogStatus(
-                    `[ArtifactTools] Initialized with ${inputArtifacts.length} artifact(s): ${inputArtifacts.map((a) => `${a.typeName}:"${a.name}"`).join(', ')}`,
-                    true,
-                    params
-                );
-            } else {
-                ctx.Hooks.LogStatus(`[ArtifactTools] Workspace enabled with 0 initial input artifacts`, true, params);
-            }
+            this._init.InitializeArtifactToolWorkspace(ctx, wrappedParams);
 
             await ctx.Hooks.InitializeStartingPayload(wrappedParams);
 
@@ -406,9 +401,7 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
             if (bindingError) {
                 ctx.Hooks.LogStatus(`🚫 ${bindingError}`, false, params);
                 if (ctx.AgentRun) {
-                    ctx.AgentRun.Status = 'Failed';
-                    ctx.AgentRun.ErrorMessage = bindingError;
-                    this.ReleaseFinishedRun(ctx, await ctx.AgentRun.Save());
+                    this.ReleaseFinishedRun(ctx, await this._finalization.PersistEarlyRunFailure(ctx, bindingError));
                 }
                 throw new Error(bindingError);
             }
@@ -430,10 +423,7 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
             ctx.ResolvedHandoffTarget = null;
             ctx.LastSubAgentArtifactDirective = undefined;
             ctx.LastSubAgentPayloadArtifactTypeID = undefined;
-            ctx.TaintedSources = [];
-            ctx.ActionSpilloverManager.Clear();
-            ctx.Hooks.SeedTaintFromSecurityEnvelope(params);
-            ctx.Hooks.SeedTaintFromParentRun(params);
+            this._init.SyncTaintAndArtifactTrustState(ctx, wrappedParams);
             ctx.MessageLifecycleCallback = params.onMessageLifecycle;
             ctx.CatalogNarrowing = undefined;
             ctx.OpeningRequest = OpeningRequestText(params.conversationMessages);
@@ -744,6 +734,7 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
             });
         }
         await ctx.Hooks.FinalizeRun(this.DeriveRunOutcome(ctx));
+        await this._finalization.ReleaseTreePersistence(ctx);
         this.ClearRunBoundState(ctx);
     }
 
@@ -753,11 +744,7 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
         params: ExecuteAgentParams
     ): Promise<never> {
         ctx.Hooks.LogStatus(`🚫 ${errorMessage}`, false, params);
-        if (ctx.AgentRun) {
-            ctx.AgentRun.Status = 'Failed';
-            ctx.AgentRun.ErrorMessage = errorMessage;
-            await ctx.AgentRun.Save({ SaveReturnMode: 'datestamps_only' });
-        }
+        await this._finalization.PersistEarlyRunFailure(ctx, errorMessage, true);
         throw new Error(errorMessage);
     }
 

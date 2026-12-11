@@ -762,10 +762,13 @@ export class UserCache extends BaseSingleton<UserCache> {
      * A single process with a private cache has no peer whose notice it can miss, so it issues no
      * query — which keeps a serverless database free to pause.
      *
+     * @param force - check even when neither situation holds. For a host that knows users are
+     *                written by a process it shares no cache with, and so hears nothing from: the
+     *                MCP server beside MJAPI. That host decides when the query is worth its cost.
      * @returns true when the cache was reloaded.
      */
-    public async RefreshIfChangedInDatabase(): Promise<boolean> {
-      if (!this._provider || !this.stalenessCheckWarranted()) {
+    public async RefreshIfChangedInDatabase(force: boolean = false): Promise<boolean> {
+      if (!this._provider || (!force && !this.stalenessCheckWarranted())) {
         return false;
       }
       try {

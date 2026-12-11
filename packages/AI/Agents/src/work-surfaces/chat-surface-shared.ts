@@ -1,6 +1,6 @@
 import { timingSafeEqual } from 'crypto';
 import type { MJUserWorkSurfacePreferenceEntity } from '@memberjunction/core-entities';
-import { ParseWorkSurfaceExclusionRules } from './work-surface-types';
+import { ExtractSafeHttpErrorCode, ParseWorkSurfaceExclusionRules } from './work-surface-types';
 
 /** Per-request HTTP timeout (15s) for external chat work-surface API calls. */
 export const CHAT_HTTP_TIMEOUT_MS = 15000;
@@ -51,7 +51,9 @@ export class ChatSurfaceHttpError extends Error {
     public readonly StatusCode: number;
 
     constructor(label: string, statusCode: number, detail: string) {
-        super(`${label} failed (${statusCode}): ${detail.slice(0, CHAT_ERROR_DETAIL_MAX_CHARS)}`);
+        // F13: never embed raw upstream response bodies in error messages; extract at most a safe error code.
+        const safeCode = ExtractSafeHttpErrorCode(detail);
+        super(safeCode ? `${label} failed (HTTP ${statusCode}: ${safeCode})` : `${label} failed (HTTP ${statusCode})`);
         this.name = 'ChatSurfaceHttpError';
         this.StatusCode = statusCode;
     }

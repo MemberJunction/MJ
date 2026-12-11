@@ -656,6 +656,26 @@ export abstract class BaseFormComponent extends BaseRecordComponent implements A
     return event;
   }
 
+  private _beforeSaveInterceptor: (() => boolean) | null = null;
+
+  /**
+   * Registers a synchronous pre-save gate invoked inside {@link SaveRecord} after validation
+   * succeeds and before {@link InternalSaveRecord}. Returning `true` pauses the save (for
+   * example, while `<mj-record-form-container>` prompts for Decision 3 Metadata Override confirmation)
+   * so overlays (`MjFormDialogComponent`, `MjFormWindowComponent`, `MjFormSlideInComponent`)
+   * and full-page forms enforce the exact same guard.
+   */
+  public RegisterBeforeSaveInterceptor(interceptor: () => boolean): void {
+    this._beforeSaveInterceptor = interceptor;
+  }
+
+  /** Clears a previously registered pre-save gate if it is still the active interceptor. */
+  public ClearBeforeSaveInterceptor(interceptor: () => boolean): void {
+    if (this._beforeSaveInterceptor === interceptor) {
+      this._beforeSaveInterceptor = null;
+    }
+  }
+
   public async SaveRecord(StopEditModeAfterSave: boolean): Promise<boolean> {
     try {
       try {
@@ -679,6 +699,10 @@ export abstract class BaseFormComponent extends BaseRecordComponent implements A
       const valResults = await this.ValidateAsync();
       if (!valResults.Success) {
         this.publishValidationFailure(valResults.Errors);
+        return false;
+      }
+
+      if (this._beforeSaveInterceptor && this._beforeSaveInterceptor()) {
         return false;
       }
 

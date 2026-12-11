@@ -172,7 +172,9 @@ jobs:
   build:
     name: Build ${{ matrix.id }} (${{ matrix.ref }})
     needs: resolve
-    timeout-minutes: 45
+    # The v6 (main) build runs 40-41 min and hit a 45-min cap on 2 of 4 runs
+    # (Dec 9), and one timed-out line cancels the deploy for every line.
+    timeout-minutes: 75
     runs-on: ubuntu-latest
     strategy:
       matrix:

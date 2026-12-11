@@ -7,6 +7,7 @@
  *     `MJEntityEntity.EnableFieldLevelSecurity` and `MJEntityFieldPermissionEntity`, with complete
  *     teardown on both SQL Server and PostgreSQL.
  */
+import { randomUUID } from 'node:crypto';
 import { CompositeKey, FlushPendingVisibilityAuditWrites, RunView, UserInfo, UserRoleInfo } from '@memberjunction/core';
 import {
     MJEntityFieldPermissionEntity,
@@ -98,6 +99,154 @@ export async function DeleteRecordChangesForEntityRecord(
     );
 }
 
+export interface TemporaryEntityPermissionGrant {
+    readonly EntityName: string;
+    readonly CanRead: boolean;
+    readonly CanCreate?: boolean;
+    readonly CanUpdate?: boolean;
+    readonly CanDelete?: boolean;
+    readonly ReadRLSFilterID?: string;
+    readonly CreateRLSFilterID?: string;
+    readonly UpdateRLSFilterID?: string;
+    readonly DeleteRLSFilterID?: string;
+}
+
+export interface GrantTemporaryEntityPermissionsOptions {
+    readonly RoleName?: string;
+    /**
+     * When true (default), grants carrying any RLS filter ID fall back to the ORM path so
+     * GenericDatabaseProvider records RLS drift metadata. Checks whose entities are only bound
+     * to app-layer RLS filters and immediately followed by `ctx.Provider.Refresh()` can set
+     * `false` to batch all non-FLS grants in a single SQL statement.
+     */
+    readonly UseOrmForRlsFiltered?: boolean;
+}
+
+/**
+ * Grants temporary `MJ: Entity Permissions` rows to `roleId` and registers reverse-order teardown.
+ * Uses the ORM path whenever an entity has FLS enabled (so `MJEntityPermissionEntityServer`
+ * reconciles `EntityFieldPermission` rows) or, when `UseOrmForRlsFiltered` is true, when an RLS
+ * filter is attached. All other grants are batch-inserted in one cross-DB SQL `INSERT` and removed
+ * in teardown with one exact-ID `DELETE`, avoiding dozens of overlapping full `MJ_Metadata` reloads
+ * on contended PostgreSQL CI runners.
+ */
+export async function GrantTemporaryEntityPermissions(
+    ctx: IntegrationCheckContext,
+    cleanups: SecurityCleanupFn[],
+    roleId: string,
+    grants: readonly TemporaryEntityPermissionGrant[],
+    options: GrantTemporaryEntityPermissionsOptions = {},
+): Promise<void> {
+    const roleLabel = options.RoleName ?? roleId;
+    const useOrmForRls = options.UseOrmForRlsFiltered ?? true;
+    const batchedPerms: Array<{
+        readonly ID: string;
+        readonly EntityID: string;
+        readonly CanCreate: boolean;
+        readonly CanRead: boolean;
+        readonly CanUpdate: boolean;
+        readonly CanDelete: boolean;
+        readonly ReadRLSFilterID: string | null;
+        readonly CreateRLSFilterID: string | null;
+        readonly UpdateRLSFilterID: string | null;
+        readonly DeleteRLSFilterID: string | null;
+    }> = [];
+
+    for (const grant of grants) {
+        const entityInfo = ctx.Provider.EntityByName(grant.EntityName);
+        Assert(entityInfo != null, `Entity '${grant.EntityName}' not found in provider metadata`);
+        const hasRls =
+            Boolean(grant.ReadRLSFilterID) ||
+            Boolean(grant.CreateRLSFilterID) ||
+            Boolean(grant.UpdateRLSFilterID) ||
+            Boolean(grant.DeleteRLSFilterID);
+
+        if (entityInfo!.EnableFieldLevelSecurity || (useOrmForRls && hasRls)) {
+            const perm = await ctx.Provider.GetEntityObject<MJEntityPermissionEntity>('MJ: Entity Permissions', ctx.User);
+            perm.NewRecord();
+            perm.EntityID = entityInfo!.ID;
+            perm.RoleID = roleId;
+            perm.CanRead = grant.CanRead;
+            perm.CanCreate = grant.CanCreate ?? false;
+            perm.CanUpdate = grant.CanUpdate ?? false;
+            perm.CanDelete = grant.CanDelete ?? false;
+            if (grant.ReadRLSFilterID) {
+                perm.ReadRLSFilterID = grant.ReadRLSFilterID;
+            }
+            if (grant.CreateRLSFilterID) {
+                perm.CreateRLSFilterID = grant.CreateRLSFilterID;
+            }
+            if (grant.UpdateRLSFilterID) {
+                perm.UpdateRLSFilterID = grant.UpdateRLSFilterID;
+            }
+            if (grant.DeleteRLSFilterID) {
+                perm.DeleteRLSFilterID = grant.DeleteRLSFilterID;
+            }
+            Assert(
+                await perm.Save(),
+                `Failed granting permissions on '${grant.EntityName}' to '${roleLabel}': ${perm.LatestResult?.CompleteMessage}`,
+            );
+            cleanups.push(async () => {
+                await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Entity Permissions', perm.ID);
+                await deleteOrThrow(perm, `MJ: Entity Permissions '${grant.EntityName}' (${perm.ID})`);
+            });
+        } else {
+            batchedPerms.push({
+                ID: randomUUID().toUpperCase(),
+                EntityID: entityInfo!.ID,
+                CanCreate: grant.CanCreate ?? false,
+                CanRead: grant.CanRead,
+                CanUpdate: grant.CanUpdate ?? false,
+                CanDelete: grant.CanDelete ?? false,
+                ReadRLSFilterID: grant.ReadRLSFilterID ?? null,
+                CreateRLSFilterID: grant.CreateRLSFilterID ?? null,
+                UpdateRLSFilterID: grant.UpdateRLSFilterID ?? null,
+                DeleteRLSFilterID: grant.DeleteRLSFilterID ?? null,
+            });
+        }
+    }
+
+    if (batchedPerms.length === 0) {
+        return;
+    }
+
+    const epTable = QuoteTable(ctx, 'EntityPermission');
+    const idCol = QuoteIdent(ctx, 'ID');
+    const entityIdCol = QuoteIdent(ctx, 'EntityID');
+    const roleIdCol = QuoteIdent(ctx, 'RoleID');
+    const canCreateCol = QuoteIdent(ctx, 'CanCreate');
+    const canReadCol = QuoteIdent(ctx, 'CanRead');
+    const canUpdateCol = QuoteIdent(ctx, 'CanUpdate');
+    const canDeleteCol = QuoteIdent(ctx, 'CanDelete');
+    const readRlsCol = QuoteIdent(ctx, 'ReadRLSFilterID');
+    const createRlsCol = QuoteIdent(ctx, 'CreateRLSFilterID');
+    const updateRlsCol = QuoteIdent(ctx, 'UpdateRLSFilterID');
+    const deleteRlsCol = QuoteIdent(ctx, 'DeleteRLSFilterID');
+    const typeCol = QuoteIdent(ctx, 'Type');
+    const boolSql = (v: boolean): string => (IsPostgresProvider(ctx) ? (v ? 'TRUE' : 'FALSE') : v ? '1' : '0');
+    const nullableUuidSql = (v: string | null): string => (v ? `'${EscapeSQLString(v)}'` : 'NULL');
+    const safeRoleId = EscapeSQLString(roleId);
+
+    const valuesSql = batchedPerms
+        .map(
+            (p) =>
+                `('${EscapeSQLString(p.ID)}', '${EscapeSQLString(p.EntityID)}', '${safeRoleId}', ` +
+                `${boolSql(p.CanCreate)}, ${boolSql(p.CanRead)}, ${boolSql(p.CanUpdate)}, ${boolSql(p.CanDelete)}, ` +
+                `${nullableUuidSql(p.ReadRLSFilterID)}, ${nullableUuidSql(p.CreateRLSFilterID)}, ` +
+                `${nullableUuidSql(p.UpdateRLSFilterID)}, ${nullableUuidSql(p.DeleteRLSFilterID)}, 'Allow')`,
+        )
+        .join(',\n');
+
+    await ExecDialectSQL(
+        ctx,
+        `INSERT INTO ${epTable} (${idCol}, ${entityIdCol}, ${roleIdCol}, ${canCreateCol}, ${canReadCol}, ${canUpdateCol}, ${canDeleteCol}, ${readRlsCol}, ${createRlsCol}, ${updateRlsCol}, ${deleteRlsCol}, ${typeCol}) VALUES\n${valuesSql}`,
+    );
+    const idList = batchedPerms.map((p) => `'${EscapeSQLString(p.ID)}'`).join(', ');
+    cleanups.push(async () => {
+        await ExecDialectSQL(ctx, `DELETE FROM ${epTable} WHERE ${idCol} IN (${idList})`);
+    });
+}
+
 export interface RestrictedPrincipalOptions {
     readonly Tag: string;
     readonly ReadEntities: readonly string[];
@@ -156,30 +305,17 @@ export async function CreateRestrictedRoleAndUser(
         }
     }
 
-    for (const entityName of options.ReadEntities) {
-        const entityInfo = ctx.Provider.EntityByName(entityName);
-        Assert(entityInfo != null, `Entity '${entityName}' not found in provider metadata`);
-        const perm = await ctx.Provider.GetEntityObject<MJEntityPermissionEntity>('MJ: Entity Permissions', ctx.User);
-        perm.NewRecord();
-        perm.EntityID = entityInfo!.ID;
-        perm.RoleID = role.ID;
-        perm.CanRead = true;
-        perm.CanCreate = false;
-        perm.CanUpdate = false;
-        perm.CanDelete = false;
-        const rlsId = rlsFilterIdsByEntity.get(entityName.toLowerCase());
-        if (rlsId) {
-            perm.ReadRLSFilterID = rlsId;
-        }
-        Assert(
-            await perm.Save(),
-            `Failed granting Read on '${entityName}' to '${role.Name}': ${perm.LatestResult?.CompleteMessage}`,
-        );
-        cleanups.push(async () => {
-            await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Entity Permissions', perm.ID);
-            await deleteOrThrow(perm, `MJ: Entity Permissions '${entityName}' (${perm.ID})`);
-        });
-    }
+    await GrantTemporaryEntityPermissions(
+        ctx,
+        cleanups,
+        role.ID,
+        options.ReadEntities.map((entityName) => ({
+            EntityName: entityName,
+            CanRead: true,
+            ReadRLSFilterID: rlsFilterIdsByEntity.get(entityName.toLowerCase()),
+        })),
+        { RoleName: role.Name, UseOrmForRlsFiltered: true },
+    );
 
     const userRec = await ctx.Provider.GetEntityObject<MJUserEntity>('MJ: Users', ctx.User);
     userRec.NewRecord();

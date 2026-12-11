@@ -16,9 +16,16 @@
  * trade-off: a lock query that fails for another reason is also retried until the 30 s deadline and then reported as
  * `publish-in-progress`, transient, so a retry reports it again rather than a different error. An error `RunQuery`
  * throws (a lost connection) is not a lock conflict and is rethrown at once.
+ * **PostgreSQL savepoint isolation:** On PostgreSQL, any SQL error inside an ambient transaction (`22P02` from the
+ * advisory-lock miss or `55P03` from `FOR UPDATE NOWAIT`) puts the transaction into `25P02` (aborted) state until a
+ * `ROLLBACK TO SAVEPOINT` runs. When `ctx.Provider` is a transactional provider currently inside an ambient transaction
+ * (`IsInTransaction === true`), each lock attempt runs inside a nested `BeginEntityTransaction()` savepoint: a
+ * successful attempt releases the savepoint (keeping all acquired advisory and row locks for the outer transaction),
+ * while a failed attempt rolls back to the savepoint so the next retry runs in a healthy transaction.
  */
 import { RunQuery, type IMetadataProvider, type IRunQueryProvider, type RunQueryResult } from '@memberjunction/core';
 
+import { ProviderTransactions, type TransactionalProvider } from './provider-transactions';
 import type { RegistryContext } from './registry-context';
 
 /** The clock the lock wait reads and sleeps on; tests pass a fake that advances without waiting. */
@@ -88,6 +95,44 @@ export class PublishLocks {
   }
 
   /**
+   * True when the provider is inside an ambient transaction where a failed lock attempt would otherwise poison
+   * subsequent retries (PostgreSQL `25P02`) unless isolated inside a nested savepoint.
+   */
+  private static shouldGuardAttemptWithSavepoint(provider: IMetadataProvider): provider is TransactionalProvider {
+    return ProviderTransactions.IsTransactional(provider)
+      && 'IsInTransaction' in provider
+      && provider.IsInTransaction === true;
+  }
+
+  /**
+   * Runs one lock-acquisition attempt, isolating it in a nested savepoint when inside an ambient transaction that
+   * aborts on SQL errors. A successful attempt commits (releases) the savepoint so its locks remain held by the outer
+   * transaction; a failed attempt rolls back the savepoint so the outer transaction stays usable for retries.
+   */
+  private static async runLockAttempt(queryName: string, parameters: Readonly<Record<string, string>>, ctx: RegistryContext): Promise<RunQueryResult> {
+    if (!PublishLocks.shouldGuardAttemptWithSavepoint(ctx.Provider)) {
+      return PublishLocks.RunStored(queryName, parameters, ctx);
+    }
+    const savepoint = await ctx.Provider.BeginEntityTransaction();
+    try {
+      const result = await PublishLocks.RunStored(queryName, parameters, ctx);
+      if (result.Success) {
+        await savepoint.Commit();
+      } else {
+        await savepoint.Rollback();
+      }
+      return result;
+    } catch (error) {
+      try {
+        await savepoint.Rollback();
+      } catch {
+        // Preserve the original RunQuery error when rollback also fails (e.g., lost connection).
+      }
+      throw error;
+    }
+  }
+
+  /**
    * Runs a lock Query until it succeeds or {@link LOCK_WAIT_MS} has passed since the first attempt, sleeping
    * {@link FIRST_BACKOFF_MS} doubling to {@link MAX_BACKOFF_MS} between attempts (never past the deadline). Every failed
    * result is a lock not yet acquired (see the module comment for why the error number cannot be read).
@@ -98,7 +143,7 @@ export class PublishLocks {
     const deadline = clock.Now() + PublishLocks.LOCK_WAIT_MS;
     let backoff = PublishLocks.FIRST_BACKOFF_MS;
     for (let attempt = 1; ; attempt++) {
-      const result = await PublishLocks.RunStored(queryName, parameters, ctx);
+      const result = await PublishLocks.runLockAttempt(queryName, parameters, ctx);
       if (result.Success) return { Acquired: true, Rows: result.Results };
       const remaining = deadline - clock.Now();
       if (remaining <= 0) return { Acquired: false, Attempts: attempt, LastError: result.ErrorMessage || 'unknown error' };

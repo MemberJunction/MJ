@@ -6,6 +6,8 @@ import {
 import {
     ExtractSourceContextHint,
     FilterMessagesBySourceMode,
+    HasInteractiveChatMessages,
+    HasMixedMessageSources,
     HasProactiveMessages,
     ResolveMessageSourceBadge,
 } from './home-thread-filters';
@@ -42,6 +44,19 @@ describe('home-thread-filters', () => {
     it('detects whether a thread has any proactive turns', () => {
         expect(HasProactiveMessages([chatMsg])).toBe(false);
         expect(HasProactiveMessages(all)).toBe(true);
+    });
+
+    it('detects interactive turns and mixed-source threads accurately', () => {
+        expect(HasInteractiveChatMessages([])).toBe(false);
+        expect(HasInteractiveChatMessages([routineMsg, wakeMsg])).toBe(false);
+        expect(HasInteractiveChatMessages([chatMsg])).toBe(true);
+        expect(HasInteractiveChatMessages(all)).toBe(true);
+
+        expect(HasMixedMessageSources([])).toBe(false);
+        expect(HasMixedMessageSources([chatMsg])).toBe(false);
+        expect(HasMixedMessageSources([routineMsg, wakeMsg])).toBe(false);
+        expect(HasMixedMessageSources([chatMsg, routineMsg])).toBe(true);
+        expect(HasMixedMessageSources(all)).toBe(true);
     });
 
     it('resolves provenance badges with built-in icon/name fallback and context hints', () => {

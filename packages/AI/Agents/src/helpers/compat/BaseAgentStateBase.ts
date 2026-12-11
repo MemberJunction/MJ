@@ -14,6 +14,7 @@
 import type { ActionRunScope, MJActionEntityExtended } from '@memberjunction/actions-base';
 import {
     AgentRunStepSaveQueue,
+    type ActionableCommand,
     type AgentChatMessage,
     type AgentConfiguration,
     type AgentHandoffResult,
@@ -24,6 +25,7 @@ import {
     type AIModelSelectionInfo,
     type AIPromptExecutionScope,
     type ArtifactDirective,
+    type AutomaticCommand,
     type BaseAgentNextStep,
     type BudgetCostEvent,
     type ExecuteAgentParams,
@@ -34,6 +36,7 @@ import {
     type MJAIAgentEntityExtended,
     type MJAIAgentRunEntityExtended,
     type PendingLoopCursorState,
+    type RealtimeToolPolicy,
 } from '@memberjunction/ai-core-plus';
 import { AIPromptRunner } from '@memberjunction/ai-prompts';
 import {
@@ -59,6 +62,7 @@ import { AgentDecisionService } from '../../AgentDecisionService';
 import { AgentFeedbackCoordinator } from '../../AgentFeedbackCoordinator';
 import { AgentStepDispatcher } from '../../AgentStepDispatcher';
 import { AgentTreeBudgetTracker } from '../../AgentTreeBudgetTracker';
+import type { AgentRunPersistenceCoordinator } from '../../AgentRunPersistenceCoordinator';
 import { ArtifactToolManager, type ActiveRunTaint } from '../../ArtifactToolManager';
 import { BudgetEnforcementGuard } from '../../BudgetEnforcementGuard';
 import type { CatalogNarrowingOutcome } from '../../catalog-narrowing';
@@ -128,6 +132,20 @@ export abstract class BaseAgentStateBase {
     protected get _budgetTracker(): AgentTreeBudgetTracker {
         return (this.__budgetTracker ??= new AgentTreeBudgetTracker());
     }
+
+    /**
+     * Tree-wide persistence coordinator shared across a root agent and all active descendants
+     * (sub-agents AND action-started child runs passing `parentRun`). Owns non-blocking
+     * `AIAgentRun` INSERT/UPDATE ordering, deferred tree-wide flush, and in-memory `ParentRunID`
+     * child token/cost roll-up.
+     */
+    protected _treePersistence: AgentRunPersistenceCoordinator | null = null;
+    /** True when this agent instance is the root owner responsible for flushing & disposing `_treePersistence`. */
+    protected _ownsTreePersistence: boolean = false;
+    /** True when `this._agentRun`'s initial INSERT was queued asynchronously on `_treePersistence`. */
+    protected _runInsertQueued: boolean = false;
+    /** True once this run has begun finalizing (guards late watchdog registration after a fast run finishes). */
+    protected _runFinalized: boolean = false;
 
     private __feedbackCoordinator?: AgentFeedbackCoordinator;
     protected get _feedbackCoordinator(): AgentFeedbackCoordinator {
@@ -242,6 +260,8 @@ export abstract class BaseAgentStateBase {
     protected _subAgentRuns: ExecuteAgentResult[] = [];
     protected _mediaOutputs: MediaOutput[] = [];
     protected _fileOutputs: FileOutputRef[] = [];
+    protected _queuedActionableCommands: ActionableCommand[] = [];
+    protected _queuedAutomaticCommands: AutomaticCommand[] = [];
 
     protected _payloadManager: PayloadManager = new PayloadManager();
     protected _scratchpadManager: ScratchpadManager = new ScratchpadManager();
@@ -262,9 +282,11 @@ export abstract class BaseAgentStateBase {
     protected _effectiveActions: MJActionEntityExtended[] = [];
     protected _effectiveSubAgents: MJAIAgentEntityExtended[] = [];
     protected _effectiveCatalogComputed = false;
+    protected _activeToolPolicy: RealtimeToolPolicy | undefined = undefined;
     protected _agentTypePromptParams: Record<string, unknown> | undefined;
     protected _catalogNarrowing: CatalogNarrowingOutcome | undefined;
     protected _openingRequest: string = '';
+    protected _rawOpeningRequest: string = '';
     protected _runExecutionScope: AIPromptExecutionScope | undefined;
     protected _isOpeningTurn: boolean = false;
     protected _heldDecisions: HeldDecisionRequests | undefined;

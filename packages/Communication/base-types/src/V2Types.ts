@@ -1,3 +1,4 @@
+import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import type {
   MJCommunicationActivityEntity,
   MJCommunicationEndpointEntity,
@@ -216,7 +217,88 @@ export interface SendingEnvelope {
    * Never sent to the provider.
    */
   CorrelationData?: Record<string, unknown>;
+  /**
+   * Optional per-user delegated OAuth sender configuration. When set, the send uses the resolved
+   * user's connected OAuth mailbox (via `V2DispatchConfig.ResolveDelegatedToken`) instead of
+   * organization-level sender credentials, overrides `From` with the connected mailbox address,
+   * and refuses silent fallback to org credentials or deferred/re-claimed replays.
+   */
+  DelegatedSender?: DelegatedSenderOptions;
 }
+
+/**
+ * Per-user delegated OAuth sender specification carried on {@link SendingEnvelope.DelegatedSender}.
+ */
+export interface DelegatedSenderOptions {
+  /** MJ User ID whose connected OAuth mailbox sends the message. */
+  UserID: string;
+  /**
+   * Explicit AI Agent ID authorizing the send via `MJ: User Connected Account Bindings`.
+   * Required when the caller is the System user acting on behalf of another user (`UserID !== contextUser.ID`).
+   */
+  AgentID?: string;
+  /** OAuth scopes required on the delegated connection (for example `['Mail.Send']`). */
+  RequiredScopes?: string[];
+  /**
+   * Forwarded to the provider via `Message.ContextData.saveToSentItems`.
+   * Defaults to `true` for delegated sends when omitted.
+   */
+  SaveToSentItems?: boolean;
+}
+
+/**
+ * Request passed to {@link DelegatedSenderTokenResolver} when resolving a per-user delegated OAuth
+ * access token for a V2 send.
+ */
+export interface DelegatedSenderTokenRequest {
+  /** Active `MJ: Communication Providers` name (e.g. `'Microsoft Graph'`, `'Gmail'`). */
+  ProviderName: string;
+  /** Target MJ User ID whose connected account is being resolved. */
+  UserID: string;
+  /** Optional AI Agent ID for explicit `MJ: User Connected Account Bindings` enforcement. */
+  AgentID?: string;
+  /** Optional OAuth scopes that must be granted on the connected account. */
+  RequiredScopes?: string[];
+  /**
+   * When true, the resolver must require an explicit binding in `MJ: User Connected Account Bindings`
+   * (always true when `AgentID` is supplied or when the System user acts on behalf of another user).
+   */
+  RequireExplicitBinding: boolean;
+  /** Acting caller user context. */
+  ContextUser: UserInfo;
+  /** Metadata provider for database lookups. */
+  Provider?: IMetadataProvider;
+}
+
+/**
+ * Discriminated result returned by {@link DelegatedSenderTokenResolver}.
+ */
+export type DelegatedSenderTokenResult =
+  | {
+      Status: 'resolved';
+      /** Per-user OAuth bearer access token. */
+      AccessToken: string;
+      /** Connected mailbox email address; required for delegated email sends. */
+      ExternalEmail?: string | null;
+      /** Optional sender display name for the connected user. */
+      DisplayName?: string | null;
+      /** `MJ: User Connected Accounts` ID used for audit correlation. */
+      ConnectedAccountID: string;
+    }
+  | {
+      Status: 'no_account' | 'denied';
+      /** Human-readable reason explaining why resolution failed or was denied. */
+      Reason: string;
+    };
+
+/**
+ * Callback configured via `CommunicationEngine.Instance.ConfigureV2Dispatch({ ResolveDelegatedToken })`
+ * to resolve per-user delegated OAuth tokens without creating a circular package dependency between
+ * `@memberjunction/communication-engine` and `@memberjunction/core-actions`.
+ */
+export type DelegatedSenderTokenResolver = (
+  request: DelegatedSenderTokenRequest,
+) => Promise<DelegatedSenderTokenResult>;
 
 /** Names the address to send to. Give one of the two fields. */
 export interface EndpointTarget {

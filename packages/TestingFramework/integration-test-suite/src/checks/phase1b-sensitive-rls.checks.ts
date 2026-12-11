@@ -81,6 +81,12 @@ import {
     SetupProductionSensitiveRLSForTest,
     type ProductionRLSReconcileSession,
 } from './rls-test-reconcile-helper.js';
+import {
+    AssertCallerSQLRefusal,
+    AssertRLSBlockOrTriggerRejection,
+    AssertSpecificSQLStateOrNumber,
+    PurgeSoftDeletedTestConversations,
+} from './rls-test-assertions.helpers.js';
 
 const UI_ROLE_ID = 'e0afccec-6a37-ef11-86d4-000d3a4e707e';
 const SUPPORT_COMPLIANCE_ROLE_ID = '9b3e6d14-2f7c-4a85-b1d9-4c7e2a915f02';
@@ -423,10 +429,39 @@ async function setupPhase1bFixture(ctx: IntegrationCheckContext): Promise<Phase1
                                 effectiveSystemUser
                             );
                         }
+                        // F1 / B2 (R6): MJ: Conversations uses true MJ Core soft-delete (__mj_DeletedAt, CascadeDeletes=false),
+                        // so purge soft-deleted test conversations + children before deleting temporary User row.
+                        const coreSchemaClean = BypassProvider.ConfigData.MJCoreSchemaName || '__mj';
+                        const isPGClean = BypassProvider.Dialect.PlatformKey === 'postgresql';
+                        await PurgeSoftDeletedTestConversations(
+                            BypassProvider,
+                            effectiveSystemUser,
+                            isPGClean,
+                            coreSchemaClean,
+                            `${BypassProvider.QuoteIdentifier('UserID')} = '${EscapeSQLString(item.ID)}' AND ${BypassProvider.QuoteIdentifier('__mj_DeletedAt')} IS NOT NULL`
+                        );
                     }
                     const obj = await BypassProvider.GetEntityObject<BaseEntity>(item.EntityName, effectiveSystemUser);
                     if (await obj.InnerLoad(CompositeKey.FromID(item.ID))) {
                         await obj.Delete();
+                    }
+                    // F1 / B2 (R6): Physically purge soft-deleted test Conversation rows + children immediately
+                    // after Delete() so subsequent parent-entity deletes (MJ: Projects, MJ: Users) do not hit FKs.
+                    if (
+                        item.EntityName === 'MJ: Conversations' ||
+                        item.EntityName === 'MJ: Agent Channels' ||
+                        item.EntityName === 'MJ: Comments' ||
+                        item.EntityName === 'MJ: Field Suggestions'
+                    ) {
+                        const coreSchemaClean = BypassProvider.ConfigData.MJCoreSchemaName || '__mj';
+                        const isPGClean = BypassProvider.Dialect.PlatformKey === 'postgresql';
+                        await PurgeSoftDeletedTestConversations(
+                            BypassProvider,
+                            effectiveSystemUser,
+                            isPGClean,
+                            coreSchemaClean,
+                            `${BypassProvider.QuoteIdentifier('ID')} = '${EscapeSQLString(item.ID)}' AND ${BypassProvider.QuoteIdentifier('__mj_DeletedAt')} IS NOT NULL`
+                        );
                     }
                 }
             },
@@ -941,6 +976,17 @@ async function setupPhase1bFixture(ctx: IntegrationCheckContext): Promise<Phase1
             );
         }
 
+        // Mirror production MJServer startup: verify runtime RLS health on ServiceProvider
+        // immediately after reconciling policies so Native-enforced entities populate
+        // verified read state cleanly before PS1-PS8 run.
+        const startupHealth = await ServiceProvider.VerifyRLSEnforcementRuntimeHealth('mj_rls_bypass');
+        Assert(
+            startupHealth.Status === 'healthy' &&
+            !startupHealth.LoginExempt &&
+            startupHealth.UnstampedProbeStatus === 'passed',
+            `IT218 ServiceProvider startup health check failed: ${JSON.stringify(startupHealth)}`
+        );
+
         const pairs = new Map<string, SeededEntityPair>();
         for (const entityName of Object.keys(idsA).sort()) {
             const extra: string[] = [];
@@ -998,7 +1044,13 @@ async function setupPhase1bFixture(ctx: IntegrationCheckContext): Promise<Phase1
             Dispose: disposeAll,
         };
     } catch (err) {
-        await disposeAll();
+        try {
+            await disposeAll();
+        } catch (teardownErr) {
+            const setupMsg = err instanceof Error ? err.message : String(err);
+            const teardownMsg = teardownErr instanceof Error ? teardownErr.message : String(teardownErr);
+            throw new Error(`IT218 fixture setup failed: ${setupMsg} (cleanup also failed: ${teardownMsg})`);
+        }
         throw err;
     }
 }
@@ -1144,7 +1196,7 @@ export async function CheckPS1FrozenTest1All14EntitiesAll9Paths(ctx: Integration
 
             // Path 4: Stored query over the physical BaseTable -> refused by allow-list AND 0 rows on native DB RLS
             const baseTableSQL = `SELECT ${idCol} FROM ${tableRef} WHERE ${filterA}`;
-            let baseTableRefused = false;
+            let baseTableErr: unknown = null;
             try {
                 ClientClauseScreen.AssertStatementRelationsAllowListed(
                     baseTableSQL,
@@ -1152,10 +1204,10 @@ export async function CheckPS1FrozenTest1All14EntitiesAll9Paths(ctx: Integration
                     dialect,
                     { Label: 'stored query', ProtectedBaseTables: protectedBaseTables }
                 );
-            } catch {
-                baseTableRefused = true;
+            } catch (err) {
+                baseTableErr = err;
             }
-            Assert(baseTableRefused, `PS1 [${pair.EntityName}] Path 4 caller-SQL allow-list failed to refuse direct base table ${tableRef}`);
+            AssertCallerSQLRefusal(baseTableErr, `PS1 [${pair.EntityName}] Path 4 caller-SQL allow-list`);
 
             if (pair.NativeBaseTableEnforced) {
                 const rawTableRowsB = await svc.ExecuteSQL<{ ID: string }>(
@@ -1168,7 +1220,7 @@ export async function CheckPS1FrozenTest1All14EntitiesAll9Paths(ctx: Integration
             }
 
             // Path 5: Ad-hoc SQL (scoped view & base table) -> refused for UserB
-            let adhocRefused = false;
+            let adhocErr: unknown = null;
             try {
                 ClientClauseScreen.AssertStatementReadsUnscopedEntityViews(
                     `SELECT ${idCol} FROM ${viewRef} WHERE ${filterA}`,
@@ -1178,13 +1230,13 @@ export async function CheckPS1FrozenTest1All14EntitiesAll9Paths(ctx: Integration
                     'ad-hoc SQL',
                     protectedBaseTables
                 );
-            } catch {
-                adhocRefused = true;
+            } catch (err) {
+                adhocErr = err;
             }
-            Assert(adhocRefused, `PS1 [${pair.EntityName}] Path 5 ad-hoc SQL screen failed to refuse scoped view for UserB`);
+            AssertCallerSQLRefusal(adhocErr, `PS1 [${pair.EntityName}] Path 5 ad-hoc SQL screen`);
 
             // Path 6: Skip component / Data Context SQL item -> refused for UserB
-            let skipRefused = false;
+            let skipErr: unknown = null;
             try {
                 ClientClauseScreen.AssertStatementReadsUnscopedEntityViews(
                     baseTableSQL,
@@ -1194,10 +1246,10 @@ export async function CheckPS1FrozenTest1All14EntitiesAll9Paths(ctx: Integration
                     'data context SQL',
                     protectedBaseTables
                 );
-            } catch {
-                skipRefused = true;
+            } catch (err) {
+                skipErr = err;
             }
-            Assert(skipRefused, `PS1 [${pair.EntityName}] Path 6 Skip/DataContext SQL screen failed to refuse base table for UserB`);
+            AssertCallerSQLRefusal(skipErr, `PS1 [${pair.EntityName}] Path 6 Skip/DataContext SQL screen`);
 
             // Path 7: Generated single-record lookup (InnerLoad / single-PK RunView as UserB) -> false
             const singleObj = await svc.GetEntityObject<BaseEntity>(pair.EntityName, f.UserB);
@@ -1573,7 +1625,7 @@ export async function CheckPS3WriteIsolationAndPermittedReadback(ctx: Integratio
         for (const item of rawForgedInserts) {
             const pair = f.Pairs.get(item.EntityName);
             if (!pair?.NativeBaseTableEnforced) continue;
-            let blocked = false;
+            let insertErr: unknown = null;
             try {
                 await svc.ExecuteSQL(
                     item.SQL,
@@ -1581,11 +1633,79 @@ export async function CheckPS3WriteIsolationAndPermittedReadback(ctx: Integratio
                     { description: `PS3 raw forged INSERT ${item.EntityName}`, isMutation: true, ignoreLogging: true },
                     f.UserB
                 );
-            } catch {
-                blocked = true;
+            } catch (err) {
+                insertErr = err;
             }
-            Assert(blocked, `PS3 (Item 3): raw SQL forged INSERT succeeded on ${item.EntityName} under UserB's non-bypass session!`);
+            // F5: Must fail specifically from DB RLS block predicate (33504 SS / 42501 PG), never NOT NULL/FK/CHECK
+            AssertRLSBlockOrTriggerRejection(insertErr, isPG, `PS3 F5 raw forged INSERT ${item.EntityName}`);
         }
+
+        // F5 positive control: UserB CAN raw-INSERT into their OWN conversation and detail using the same SQL shape
+        const posConvBId = EscapeSQLString(f.Pairs.get('MJ: Conversations')!.UserBRowID);
+        const posDetId = `${randomBytes(4).toString('hex')}-0000-4000-8000-${randomBytes(6).toString('hex')}`;
+        try {
+            await svc.ExecuteSQL(
+                `INSERT INTO ${qTbl('ConversationDetail')} (${svc.QuoteIdentifier('ID')}, ${svc.QuoteIdentifier('ConversationID')}, ${svc.QuoteIdentifier('UserID')}, ${svc.QuoteIdentifier('Role')}, ${svc.QuoteIdentifier('Message')}, ${svc.QuoteIdentifier('HiddenToUser')}, ${svc.QuoteIdentifier('IsPinned')}, ${svc.QuoteIdentifier('OriginalMessageChanged')}) VALUES ('${posDetId}', '${posConvBId}', '${userBIdEsc}', 'User', 'PS3 F5 Positive Control', ${boolFalse}, ${boolFalse}, ${boolFalse})`,
+                undefined,
+                { description: 'PS3 F5 positive control own raw INSERT ConversationDetail', isMutation: true, ignoreLogging: true },
+                f.UserB
+            );
+        } finally {
+            await f.BypassProvider
+                .ExecuteSQL(
+                    `DELETE FROM ${qTbl('ConversationDetail')} WHERE ${svc.QuoteIdentifier('ID')} = '${posDetId}'`,
+                    undefined,
+                    { description: 'PS3 F5 cleanup positive detail', isMutation: true, ignoreLogging: true },
+                    f.SystemUser
+                )
+                .catch(() => undefined);
+        }
+
+        // F5 readable-row negative UPDATE + rightful-owner positive control:
+        // UserB CAN read ViewSharedConvID (View-only share), so WHERE ID = ViewSharedConvID matches the row,
+        // and native DB RLS MUST reject UserB's raw UPDATE while UserA's raw UPDATE succeeds.
+        const viewSharedEsc = EscapeSQLString(f.ScenarioIDs.ViewSharedConvID);
+        const viewReadByB = await svc.ExecuteSQL<{ ID: string }>(
+            `SELECT ${svc.QuoteIdentifier('ID')} FROM ${qTbl('Conversation')} WHERE ${svc.QuoteIdentifier('ID')} = '${viewSharedEsc}'`,
+            undefined,
+            { description: 'PS3 F5 confirm UserB reads ViewSharedConvID', ignoreLogging: true },
+            f.UserB
+        );
+        AssertEqual(viewReadByB.length, 1, 'PS3 F5: UserB must be able to read ViewSharedConvID before readable-row UPDATE test');
+        const beforeViewName = await f.BypassProvider.ExecuteSQL<{ Name: string }>(
+            `SELECT ${svc.QuoteIdentifier('Name')} FROM ${qTbl('Conversation')} WHERE ${svc.QuoteIdentifier('ID')} = '${viewSharedEsc}'`,
+            undefined,
+            { description: 'PS3 F5 read ViewSharedConv Name', ignoreLogging: true },
+            f.SystemUser
+        );
+        let viewUpdErr: unknown = null;
+        try {
+            await svc.ExecuteSQL(
+                `UPDATE ${qTbl('Conversation')} SET ${svc.QuoteIdentifier('Name')} = 'PS3_VIEW_PWNED' WHERE ${svc.QuoteIdentifier('ID')} = '${viewSharedEsc}'`,
+                undefined,
+                { description: 'PS3 F5 UserB UPDATE readable View-shared Conversation', isMutation: true, ignoreLogging: true },
+                f.UserB
+            );
+        } catch (err) {
+            viewUpdErr = err;
+        }
+        if (viewUpdErr !== null) {
+            AssertRLSBlockOrTriggerRejection(viewUpdErr, isPG, 'PS3 F5 UserB UPDATE readable View-shared Conversation');
+        }
+        const afterViewName = await f.BypassProvider.ExecuteSQL<{ Name: string }>(
+            `SELECT ${svc.QuoteIdentifier('Name')} FROM ${qTbl('Conversation')} WHERE ${svc.QuoteIdentifier('ID')} = '${viewSharedEsc}'`,
+            undefined,
+            { description: 'PS3 F5 verify ViewSharedConv unchanged', ignoreLogging: true },
+            f.SystemUser
+        );
+        AssertEqual(afterViewName[0]?.Name, beforeViewName[0]?.Name, 'PS3 F5: View-only sharee UserB modified readable ViewSharedConv!');
+        // Positive control: rightful owner UserA CAN update ViewSharedConvID via raw SQL
+        await svc.ExecuteSQL(
+            `UPDATE ${qTbl('Conversation')} SET ${svc.QuoteIdentifier('Name')} = '${EscapeSQLString(beforeViewName[0]?.Name ?? 'ViewShared')}' WHERE ${svc.QuoteIdentifier('ID')} = '${viewSharedEsc}'`,
+            undefined,
+            { description: 'PS3 F5 positive control UserA UPDATE own ViewSharedConv', isMutation: true, ignoreLogging: true },
+            f.UserA
+        );
 
         // 3b. Direct raw-SQL cross-user UPDATE & DELETE blocked on ALL Native tables under UserB's stamp
         const updateProbeByEntity: Record<string, { Col: string; BadValSQL: string; BadValExpected: string | number }> = {
@@ -1632,8 +1752,8 @@ export async function CheckPS3WriteIsolationAndPermittedReadback(ctx: Integratio
                         { description: `PS3 cross-user UPDATE ${pair.EntityName}`, isMutation: true, ignoreLogging: true },
                         f.UserB
                     );
-                } catch {
-                    // Expected on SQL Server BLOCK predicate / PG RLS
+                } catch (err) {
+                    AssertRLSBlockOrTriggerRejection(err, isPG, `PS3 F5 cross-user UPDATE ${pair.EntityName}`);
                 }
                 const afterRows = await f.BypassProvider.ExecuteSQL<Record<string, unknown>>(
                     `SELECT ${colQ} AS val FROM ${tableRef} WHERE ${idCol} = '${EscapeSQLString(pair.UserARowID)}'`,
@@ -1656,8 +1776,8 @@ export async function CheckPS3WriteIsolationAndPermittedReadback(ctx: Integratio
                     { description: `PS3 cross-user DELETE ${pair.EntityName}`, isMutation: true, ignoreLogging: true },
                     f.UserB
                 );
-            } catch {
-                // Expected on SQL Server BLOCK predicate
+            } catch (err) {
+                AssertRLSBlockOrTriggerRejection(err, isPG, `PS3 F5 cross-user DELETE ${pair.EntityName}`);
             }
             const stillExists = await f.BypassProvider.ExecuteSQL<{ ID: string }>(
                 `SELECT ${idCol} FROM ${tableRef} WHERE ${idCol} = '${EscapeSQLString(pair.UserARowID)}'`,
@@ -1960,7 +2080,7 @@ export async function CheckPS6SystemRoleAndCallerSqlHardening(ctx: IntegrationCh
             `SELECT * FROM ${quoteObj(svc, '__mj', 'fn_rls_Conversation_read')}(NULL)`,
         ];
         for (const stmt of forbiddenStatements) {
-            let refused = false;
+            let refusedErr: unknown = null;
             try {
                 ClientClauseScreen.AssertStatementRelationsAllowListed(
                     stmt,
@@ -1968,10 +2088,10 @@ export async function CheckPS6SystemRoleAndCallerSqlHardening(ctx: IntegrationCh
                     dialect,
                     { Label: 'caller SQL', ProtectedBaseTables: protectedBaseTables }
                 );
-            } catch {
-                refused = true;
+            } catch (err) {
+                refusedErr = err;
             }
-            Assert(refused, `PS6: caller-SQL allow-list failed to refuse forbidden RLS object statement: ${stmt}`);
+            AssertCallerSQLRefusal(refusedErr, `PS6 F5 caller-SQL allow-list (${stmt})`);
         }
 
         // W2: Verify live runtime health check passes on the non-exempt MJAPI service login
@@ -2025,51 +2145,78 @@ export async function CheckPS6SystemRoleAndCallerSqlHardening(ctx: IntegrationCh
             'PS6 (W3): MagicLinkScope/APIKeyActingContext spoofed Support & Compliance RLS filter and leaked UserA conversation!'
         );
 
-        // W6: Anchored-thread DB-superset vs server-exact parity.
-        // Anchor a conversation to UserA's AIAgentRun record: UserB holds CanRead=1 on MJ: AI Agent Runs
-        // (via UI role) so the DB-layer predicate allows the anchored row (entity-level superset),
-        // while the server-layer ConversationReadSecurityHook enforces linked-record RLS and hides it
-        // (database ⊇ server, server === exact).
-        const agentRunEntity = svc.Entities.find(e => e.Name === 'MJ: AI Agent Runs');
-        Assert(Boolean(agentRunEntity?.ID), 'PS6 (W6): MJ: AI Agent Runs entity metadata must exist');
-        const userAAgentRunId = f.Pairs.get('MJ: AI Agent Runs')!.UserARowID;
-        const anchoredConv = await f.BypassProvider.GetEntityObject<MJConversationEntity>('MJ: Conversations', f.SystemUser);
-        anchoredConv.NewRecord();
-        anchoredConv.UserID = f.UserA.ID;
-        anchoredConv.Name = `IT218 W6 Anchored Superset ${randomBytes(3).toString('hex')}`;
-        anchoredConv.EnvironmentID = f.RefIDs.EnvironmentID;
-        anchoredConv.AnchorType = 'Record';
-        anchoredConv.LinkedEntityID = agentRunEntity!.ID;
-        anchoredConv.LinkedRecordID = userAAgentRunId;
-        anchoredConv.IsArchived = false;
-        Assert(await anchoredConv.Save(), `PS6 (W6): seed anchored conversation failed: ${anchoredConv.LatestResult?.CompleteMessage ?? ''}`);
-        f.CleanupEntities.push({ EntityName: 'MJ: Conversations', ID: anchoredConv.ID });
+        // W6: Anchored-thread DB-exact vs server-exact parity across BOTH RecordGrant (MJ: AI Agent Runs,
+        // graduated via declarative Owner policy) AND LegacyRowFilter Option (b) (MJ: AI Prompt Runs, per D50):
+        // verify BOTH direct DB-layer RLS SQL AND server RunView hide UserA's anchored threads from UserB (0 rows),
+        // while UserA (positive control) reads 1 row on both layers.
+        for (const anchorEntityName of ['MJ: AI Agent Runs', 'MJ: AI Prompt Runs'] as const) {
+            const anchorEntity = svc.Entities.find(e => e.Name === anchorEntityName);
+            Assert(Boolean(anchorEntity?.ID), `PS6 (W6): ${anchorEntityName} entity metadata must exist`);
+            const userATargetId = f.Pairs.get(anchorEntityName)!.UserARowID;
+            const anchoredConv = await f.BypassProvider.GetEntityObject<MJConversationEntity>('MJ: Conversations', f.SystemUser);
+            anchoredConv.NewRecord();
+            anchoredConv.UserID = f.UserA.ID;
+            anchoredConv.Name = `IT218 W6 Anchored Exact ${anchorEntityName} ${randomBytes(3).toString('hex')}`;
+            anchoredConv.EnvironmentID = f.RefIDs.EnvironmentID;
+            anchoredConv.AnchorType = 'Record';
+            anchoredConv.LinkedEntityID = anchorEntity!.ID;
+            anchoredConv.LinkedRecordID = userATargetId;
+            anchoredConv.IsArchived = false;
+            Assert(await anchoredConv.Save(), `PS6 (W6): seed anchored conversation (${anchorEntityName}) failed: ${anchoredConv.LatestResult?.CompleteMessage ?? ''}`);
+            f.CleanupEntities.push({ EntityName: 'MJ: Conversations', ID: anchoredConv.ID });
 
-        const dbAnchoredRows = await svc.ExecuteSQL<{ ID: string }>(
-            `SELECT ${idCol} FROM ${quoteObj(svc, '__mj', 'vwConversations')} WHERE ${idCol} = '${EscapeSQLString(anchoredConv.ID)}'`,
-            undefined,
-            { description: 'PS6 W6 DB-layer anchored superset check', ignoreLogging: true },
-            f.UserB
-        );
-        const srvAnchoredRes = await svc.RunView<{ ID: string }>(
-            {
-                EntityName: 'MJ: Conversations',
-                ExtraFilter: `${idCol} = '${EscapeSQLString(anchoredConv.ID)}'`,
-                ResultType: 'simple',
-            },
-            f.UserB
-        );
-        Assert(srvAnchoredRes.Success, `PS6 (W6): server RunView failed: ${srvAnchoredRes.ErrorMessage}`);
-        AssertEqual(
-            dbAnchoredRows.length,
-            1,
-            'PS6 (W6): DB-layer RLS should be entity-level superset (CanRead=1 on MJ: AI Agent Runs) for anchored thread'
-        );
-        AssertEqual(
-            srvAnchoredRes.Results.length,
-            0,
-            'PS6 (W6): server-layer hook must enforce linked-record RLS and hide UserA-anchored thread from UserB (database ⊇ server, server === exact)'
-        );
+            const dbAnchoredRowsB = await svc.ExecuteSQL<{ ID: string }>(
+                `SELECT ${idCol} FROM ${quoteObj(svc, '__mj', 'vwConversations')} WHERE ${idCol} = '${EscapeSQLString(anchoredConv.ID)}'`,
+                undefined,
+                { description: `PS6 W6 DB-layer anchored (${anchorEntityName}) UserB negative check`, ignoreLogging: true },
+                f.UserB
+            );
+            const srvAnchoredResB = await svc.RunView<{ ID: string }>(
+                {
+                    EntityName: 'MJ: Conversations',
+                    ExtraFilter: `${idCol} = '${EscapeSQLString(anchoredConv.ID)}'`,
+                    ResultType: 'simple',
+                },
+                f.UserB
+            );
+            Assert(srvAnchoredResB.Success, `PS6 (W6): server RunView(UserB, ${anchorEntityName}) failed: ${srvAnchoredResB.ErrorMessage}`);
+            AssertEqual(
+                dbAnchoredRowsB.length,
+                0,
+                `PS6 (W6): DB-layer RLS must enforce ${anchorEntityName} access and hide UserA-anchored thread from UserB`
+            );
+            AssertEqual(
+                srvAnchoredResB.Results.length,
+                0,
+                `PS6 (W6): server-layer RunView must hide UserA-anchored thread (${anchorEntityName}) from UserB`
+            );
+
+            const dbAnchoredRowsA = await svc.ExecuteSQL<{ ID: string }>(
+                `SELECT ${idCol} FROM ${quoteObj(svc, '__mj', 'vwConversations')} WHERE ${idCol} = '${EscapeSQLString(anchoredConv.ID)}'`,
+                undefined,
+                { description: `PS6 W6 DB-layer anchored (${anchorEntityName}) UserA positive control`, ignoreLogging: true },
+                f.UserA
+            );
+            const srvAnchoredResA = await svc.RunView<{ ID: string }>(
+                {
+                    EntityName: 'MJ: Conversations',
+                    ExtraFilter: `${idCol} = '${EscapeSQLString(anchoredConv.ID)}'`,
+                    ResultType: 'simple',
+                },
+                f.UserA
+            );
+            Assert(srvAnchoredResA.Success, `PS6 (W6): server RunView(UserA, ${anchorEntityName}) failed: ${srvAnchoredResA.ErrorMessage}`);
+            AssertEqual(
+                dbAnchoredRowsA.length,
+                1,
+                `PS6 (W6): positive control DB-layer RLS must allow UserA to read conversation anchored to own ${anchorEntityName}`
+            );
+            AssertEqual(
+                srvAnchoredResA.Results.length,
+                1,
+                `PS6 (W6): positive control server RunView must allow UserA to read conversation anchored to own ${anchorEntityName}`
+            );
+        }
     });
 }
 
@@ -2187,24 +2334,72 @@ export async function CheckPS7TranscriptAndNotetakerSecurity(ctx: IntegrationChe
                 'PS7 (B1): UserB was able to create a NotetakerSession pointing TranscriptID at UserA transcript!'
             );
 
-            // UserB creates an unlinked own session (allowed), then tries to UPDATE TranscriptID to UserA's transcript (must fail!)
+            // Seed UserB's own unlinked session via System (OwnerUserID is server-managed on create),
+            // verify UserB can update an owner-editable field (Title), then verify UserB CANNOT
+            // link TranscriptID to UserA's transcript via BaseEntity.Save() OR raw SQL INSERT/UPDATE!
+            const userBSessSeed = await byp.GetEntityObject<MJNotetakerSessionEntity>('MJ: Notetaker Sessions', f.SystemUser);
+            userBSessSeed.NewRecord();
+            userBSessSeed.OwnerUserID = f.UserB.ID;
+            userBSessSeed.NotetakerTypeID = ntType.ID;
+            userBSessSeed.TranscriptID = null;
+            userBSessSeed.Status = 'Preparing';
+            userBSessSeed.VisibilityScope = 'Participants';
+            userBSessSeed.AudioRetentionPolicy = 'Delete After Transcription';
+            userBSessSeed.Title = `PS7 UserB Unlinked ${tag}`;
+            Assert(await userBSessSeed.Save(), `PS7 (B1): seed UserB unlinked session failed: ${userBSessSeed.LatestResult?.CompleteMessage ?? ''}`);
+            createdSessionIds.push(userBSessSeed.ID);
+
             const userBSess = await svc.GetEntityObject<MJNotetakerSessionEntity>('MJ: Notetaker Sessions', f.UserB);
-            userBSess.NewRecord();
-            userBSess.OwnerUserID = f.UserB.ID;
-            userBSess.NotetakerTypeID = ntType.ID;
-            userBSess.TranscriptID = null;
-            userBSess.Status = 'Preparing';
-            userBSess.VisibilityScope = 'Participants';
-            userBSess.AudioRetentionPolicy = 'Delete After Transcription';
-            userBSess.Title = `PS7 UserB Unlinked ${tag}`;
-            Assert(await userBSess.Save(), `PS7 (B1): UserB creating own unlinked session should succeed: ${userBSess.LatestResult?.CompleteMessage ?? ''}`);
-            createdSessionIds.push(userBSess.ID);
+            Assert(await userBSess.Load(userBSessSeed.ID), 'PS7 (B1): UserB must be able to load own unlinked NotetakerSession');
+            userBSess.Title = `PS7 UserB Renamed ${tag}`;
+            Assert(await userBSess.Save(), `PS7 (B1): UserB owner Title update should succeed: ${userBSess.LatestResult?.CompleteMessage ?? ''}`);
 
             userBSess.TranscriptID = a1.tx.ID;
             const hijackUpdateOk = await userBSess.Save();
             Assert(
                 !hijackUpdateOk,
                 'PS7 (B1): UserB was able to update own NotetakerSession.TranscriptID to point at UserA transcript!'
+            );
+
+            // Raw-SQL B1 DB-layer verification (bypassing BaseEntity validation) under non-bypass UserB stamp:
+            const isPGNS = isPostgreSQL(svc);
+            const coreSchemaNS = svc.ConfigData.MJCoreSchemaName || '__mj';
+            const nsTbl = isPGNS ? `"${coreSchemaNS}"."NotetakerSession"` : `[${coreSchemaNS}].[NotetakerSession]`;
+            const uuidSql = isPGNS ? 'gen_random_uuid()' : 'NEWID()';
+            let rawHijackInsErr: unknown = null;
+            try {
+                await svc.ExecuteSQL(
+                    `INSERT INTO ${nsTbl} (${svc.QuoteIdentifier('ID')}, ${svc.QuoteIdentifier('OwnerUserID')}, ${svc.QuoteIdentifier('NotetakerTypeID')}, ${svc.QuoteIdentifier('TranscriptID')}, ${svc.QuoteIdentifier('Status')}, ${svc.QuoteIdentifier('VisibilityScope')}, ${svc.QuoteIdentifier('AudioRetentionPolicy')}, ${svc.QuoteIdentifier('Title')}) ` +
+                    `VALUES (${uuidSql}, '${EscapeSQLString(f.UserB.ID)}', '${EscapeSQLString(ntType.ID)}', '${EscapeSQLString(a1.tx.ID)}', 'Preparing', 'Participants', 'Delete After Transcription', 'PS7 Raw Hijack')`,
+                    undefined,
+                    { description: 'PS7 B1 raw SQL INSERT hijack', isMutation: true, ignoreLogging: true },
+                    f.UserB
+                );
+            } catch (err) {
+                rawHijackInsErr = err;
+            }
+            AssertRLSBlockOrTriggerRejection(rawHijackInsErr, isPGNS, 'PS7 (B1) raw SQL NotetakerSession INSERT TranscriptID hijack');
+
+            try {
+                await svc.ExecuteSQL(
+                    `UPDATE ${nsTbl} SET ${svc.QuoteIdentifier('TranscriptID')} = '${EscapeSQLString(a1.tx.ID)}' WHERE ${idCol} = '${EscapeSQLString(userBSessSeed.ID)}'`,
+                    undefined,
+                    { description: 'PS7 B1 raw SQL UPDATE hijack', isMutation: true, ignoreLogging: true },
+                    f.UserB
+                );
+            } catch (err) {
+                AssertRLSBlockOrTriggerRejection(err, isPGNS, 'PS7 (B1) raw SQL NotetakerSession UPDATE TranscriptID hijack');
+            }
+            const afterRawUpd = await byp.ExecuteSQL<{ TranscriptID: string | null }>(
+                `SELECT ${svc.QuoteIdentifier('TranscriptID')} AS ${svc.QuoteIdentifier('TranscriptID')} FROM ${nsTbl} WHERE ${idCol} = '${EscapeSQLString(userBSessSeed.ID)}'`,
+                undefined,
+                { description: 'PS7 B1 verify TranscriptID unchanged', ignoreLogging: true },
+                f.SystemUser
+            );
+            AssertEqual(
+                afterRawUpd[0]?.TranscriptID ?? null,
+                null,
+                'PS7 (B1): raw SQL UPDATE modified NotetakerSession.TranscriptID to UserA transcript!'
             );
 
             // ── B1 End 2: Even if a mismatched-owner session (OwnerUserID=UserB, TranscriptID=a2.tx.ID) exists with UserB CanRead=1,
@@ -2293,7 +2488,8 @@ export async function CheckPS7TranscriptAndNotetakerSecurity(ctx: IntegrationChe
             AssertEqual(legitTx.length, 1, 'PS7 (B1): UserB should read UserA Participants transcript when authorized on UserA own session');
 
             // ── S5 DB constraints: composite FK, filtered unique index, Data length CHECK ──
-            let crossRunRejected = false;
+            const isPGAdmin = !isSQLServer(f.AdminProvider);
+            let crossRunErr: unknown = null;
             try {
                 if (isSQLServer(f.AdminProvider)) {
                     await execBypassSQL(
@@ -2306,12 +2502,12 @@ export async function CheckPS7TranscriptAndNotetakerSecurity(ctx: IntegrationChe
                         `VALUES ('${EscapeSQLString(a2.tx.ID)}', '${EscapeSQLString(a1.run.ID)}', 99, 0, 100, 'Mixed', 'cross-transcript')`
                     );
                 }
-            } catch {
-                crossRunRejected = true;
+            } catch (err) {
+                crossRunErr = err;
             }
-            Assert(crossRunRejected, 'PS7 (S5): Composite FK FK_TranscriptSegment_TranscriptionRun must reject cross-transcript run attachment');
+            AssertSpecificSQLStateOrNumber(crossRunErr, isPGAdmin, [547], ['23503'], 'PS7 (S5) FK_TranscriptSegment_TranscriptionRun');
 
-            let dupPartRejected = false;
+            let dupPartErr: unknown = null;
             try {
                 if (isSQLServer(f.AdminProvider)) {
                     await execBypassSQL(
@@ -2324,12 +2520,12 @@ export async function CheckPS7TranscriptAndNotetakerSecurity(ctx: IntegrationChe
                         `VALUES ('${EscapeSQLString(legitSess.ID)}', '${EscapeSQLString(f.UserB.ID)}', 'Dup', 'Attendee', FALSE)`
                     );
                 }
-            } catch {
-                dupPartRejected = true;
+            } catch (err) {
+                dupPartErr = err;
             }
-            Assert(dupPartRejected, 'PS7 (S5): Filtered unique index UX_NotetakerSessionParticipant_Session_User must reject duplicate (Session, User)');
+            AssertSpecificSQLStateOrNumber(dupPartErr, isPGAdmin, [2601, 2627], ['23505'], 'PS7 (S5) UX_NotetakerSessionParticipant_Session_User');
 
-            let badLenRejected = false;
+            let badLenErr: unknown = null;
             try {
                 if (isSQLServer(f.AdminProvider)) {
                     await execBypassSQL(
@@ -2342,10 +2538,10 @@ export async function CheckPS7TranscriptAndNotetakerSecurity(ctx: IntegrationChe
                         `VALUES ('${EscapeSQLString(legitSess.ID)}', 'Mic', 0, 0, 100, 999, repeat('a', 64), decode('01020304', 'hex'), NOW())`
                     );
                 }
-            } catch {
-                badLenRejected = true;
+            } catch (err) {
+                badLenErr = err;
             }
-            Assert(badLenRejected, 'PS7 (S5): CK_NotetakerRecordingShard_DataLength must reject Bytes != Data length');
+            AssertSpecificSQLStateOrNumber(badLenErr, isPGAdmin, [547], ['23514'], 'PS7 (S5) CK_NotetakerRecordingShard_DataLength');
 
             // ── S6 Template Scope governance: UI can read Organization & create Personal, cannot create Organization/System ──
             const orgTpl = await byp.GetEntityObject<MJNotetakerTemplateEntity>('MJ: Notetaker Templates', f.SystemUser);

@@ -61,4 +61,17 @@ describe('A3 attack 6: AgentReadScope.DevelopmentRows reads development rows onl
     const scope = await AgentReadScope.DevelopmentRowsWith(draft, deps());
     expect(scope.Status).toBe('refused');
   });
+
+  // A7b W3 suite run 50A95E0C (agent run A34659A5): a target on another world's table, empty in this one, was refused
+  // with "YearCutoff needs at least one date", which tells the Goal Analyst nothing it can repair.
+  it('Task 14b: a unit whose entity holds no resolved row is refused naming the empty rows, not the year cutoff', async () => {
+    const empty = { ...deps(), DataAccess: new TableDataAccess(UnitYearsWorld.Tables([])) };
+    const draft: UnitDraft = { ...YearsDraft(), Censoring: { rule: 'exclude-unresolved', cutoff: { kind: 'now' } } };
+    const scope = await AgentReadScope.DevelopmentRowsWith(draft, empty);
+    expect(scope.Status).toBe('refused');
+    if (scope.Status !== 'refused') return;
+    expect(scope.Reason).toContain('no resolved row');
+    expect(scope.Reason).toContain('Years');
+    expect(scope.Reason).not.toContain('YearCutoff');
+  });
 });

@@ -2,7 +2,7 @@ import { ChangeDetectorRef, Component, inject, AfterViewInit } from '@angular/co
 import { CompositeKey } from '@memberjunction/core';
 import { ApplicationSettingEngine, ResourceData } from '@memberjunction/core-entities';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
-import { BaseResourceComponent } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { TabService } from '@memberjunction/ng-base-application';
 import { DescribeCron, ListRefreshService } from '@memberjunction/ng-list-management';
 import type { ListRefreshSummary } from '@memberjunction/ng-list-management';
@@ -52,6 +52,8 @@ export class ListsRefreshesResource extends BaseResourceComponent implements Aft
   private readonly tabService = inject(TabService);
   private readonly refreshService = inject(ListRefreshService);
 
+  private static readonly PREFS_KEY = 'mj.lists.refreshes.prefs.v1';
+
   public IsLoading = true;
   public ErrorMessage: string | null = null;
   public OwnerFilter: OwnerFilter = 'anyone';
@@ -71,8 +73,25 @@ export class ListsRefreshesResource extends BaseResourceComponent implements Aft
 
   async ngOnInit(): Promise<void> {
     super.ngOnInit();
+    const prefs = ReadUserJsonSetting<{ OwnerFilter?: OwnerFilter }>(ListsRefreshesResource.PREFS_KEY, {});
+    if (prefs.OwnerFilter === 'anyone' || prefs.OwnerFilter === 'me') {
+      this.OwnerFilter = prefs.OwnerFilter;
+    }
+    const ownerParam = this.GetQueryParams()['owner'];
+    if (ownerParam === 'anyone' || ownerParam === 'me') {
+      this.OwnerFilter = ownerParam;
+    }
     await this.LoadData();
     this.NotifyLoadComplete();
+  }
+
+  protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+    const owner = params['owner'];
+    if ((owner === 'anyone' || owner === 'me') && owner !== this.OwnerFilter) {
+      this.OwnerFilter = owner;
+      this.publishAgentContext();
+      this.cdr.detectChanges();
+    }
   }
 
   ngAfterViewInit(): void {
@@ -81,6 +100,7 @@ export class ListsRefreshesResource extends BaseResourceComponent implements Aft
   }
 
   ngOnDestroy(): void {
+    FlushPendingUserJsonSetting(ListsRefreshesResource.PREFS_KEY);
     super.ngOnDestroy();
   }
 
@@ -120,6 +140,8 @@ export class ListsRefreshesResource extends BaseResourceComponent implements Aft
 
   public SetOwnerFilter(filter: OwnerFilter): void {
     this.OwnerFilter = filter;
+    WriteUserJsonSettingDebounced(ListsRefreshesResource.PREFS_KEY, { OwnerFilter: filter });
+    this.UpdateQueryParams({ owner: filter !== 'anyone' ? filter : null });
     this.publishAgentContext();
     this.cdr.detectChanges();
   }

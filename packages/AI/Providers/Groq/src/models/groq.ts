@@ -262,18 +262,7 @@ export class GroqLLM extends BaseLLM {
             console.warn('Groq provider does not support topK parameter, ignoring');
         }
          
-        switch (params.responseFormat) {
-            case 'Any':
-            case 'Text':
-            case 'Markdown':
-                break;
-            case 'JSON':
-                groqParams.response_format = { type: "json_object" };
-                break;
-            case 'ModelSpecific':
-                groqParams.response_format = params.modelSpecificResponseFormat;
-                break;
-        }
+        this.applyResponseFormat(groqParams, params);
 
         // Forward the cancellation token to the Groq SDK's RequestOptions so an abort tears down the
         // underlying HTTP socket rather than merely abandoning this promise.
@@ -487,19 +476,42 @@ export class GroqLLM extends BaseLLM {
             console.warn('Groq provider does not support topK parameter, ignoring');
         }
         
-        // Set response format if specified
-        switch (params.responseFormat) {
-            case 'JSON':
-                groqParams.response_format = { type: "json_object" };
-                break;
-            case 'ModelSpecific':
-                groqParams.response_format = params.modelSpecificResponseFormat;
-                break;
-        }
+        // Set response format if specified (omitted when tools are declared)
+        this.applyResponseFormat(groqParams, params);
         
         // Forward the cancellation token so an abort closes the streaming socket; BaseLLM reports the
         // aborted stream as cancelled.
         return this.Client.chat.completions.create(groqParams, { signal: params.cancellationToken });
+    }
+
+    /**
+     * Applies `response_format` unless native tools are declared on the same request.
+     *
+     * Groq rejects combining `response_format` with `tools` with HTTP 400 across hosted models.
+     * Tools win — mirroring `CerebrasLLM` and `GeminiLLM` — so prompts that inherit `ResponseFormat='JSON'`
+     * alongside native tool declarations do not fail on Groq.
+     */
+    protected applyResponseFormat(
+        request: ChatCompletionCreateParamsNonStreaming | ChatCompletionCreateParamsStreaming,
+        params: ChatParams
+    ): void {
+        const format = params.responseFormat;
+        if (format !== 'JSON' && format !== 'ModelSpecific') {
+            return;
+        }
+        const hasTools = (request as unknown as Record<string, unknown>).tools !== undefined
+            || (params.tools != null && params.tools.length > 0);
+        if (hasTools) {
+            console.warn(
+                `GroqLLM: dropping response_format ('${format}') from the request to ` +
+                `'${params.model}' because it declares tools — Groq rejects combining ` +
+                `response_format with tools.`
+            );
+            return;
+        }
+        request.response_format = format === 'JSON'
+            ? { type: 'json_object' }
+            : params.modelSpecificResponseFormat;
     }
 
     /**

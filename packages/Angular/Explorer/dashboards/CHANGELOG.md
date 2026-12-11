@@ -1,5 +1,310 @@
 # @memberjunction/ng-dashboards
 
+## 6.3.0-edge.4
+
+### Minor Changes
+
+- 7df23fc: Fix 3-level agent template routing, template-owner primary-instance isolation, L2 template fallbacks, and multi-level UI onboarding suppression (Slice 1 of metadata overrides & agent instantiation):
+  - Prevent template agents (`InstantiationMode !== 'None'`) from auto-promoting or persisting `IsPrimaryInstance = true` in `MJAIAgentEntityServer.Save()`, `findActiveSiblingsForOwnerAndRoot`, and `clearOtherPrimaryInstances`, paired with a SQL Server + PostgreSQL cleanup migration (`V202612071253__v6.3.x__Cleanup_Template_IsPrimaryInstance`).
+  - Exclude templates from `BaseAIEngine.GetUserDerivedAgents` (by default) and `ResolvePrimaryUserAgentInstance`, traverse full multi-hop inheritance chains, and add `ResolveNearestTemplateFallback` to prevent bypassing L2 org templates to raw L1 roots.
+  - Update `AgentWakeTriggerService`, `InboundCommsWakeRouter`, `UserRoutineDispatcherDriver`, `DefaultAgentResolver`, `SendInterAgentRequestAction`, `AgentChannelAction`, `ListAvailableRhythmsAction`, `ManageMyAgentInstanceAction`, and `AgentSubAgentExecutionHelper` for full 3+ level template hierarchies and L2 fallbacks.
+  - Fix `MyAgentsSectionComponent`, `SelectableAgentsForGovernance`, `PartitionAgentRoster`, `BaseChiefOfStaffPage`, and `ConversationAgentPickerComponent` so L2 templates are offered over superseded L1 roots, both disappear after L3 onboarding, and admin-owned L2 templates stay in Shared/Catalog rather than My Agents.
+
+- 5ef6e11: Add `AIAgentPermission.CanInstantiate` schema column (SQL Server + PostgreSQL migrations and RLS filter update), RBAC helper/engine/server/action enforcement, and UI permission toggles with a public-root lockdown safeguard offering an automatic `UI` baseline (`View + Run`, `CanInstantiate = Off`) row.
+- b1d94ee: Add base-agent-declared `UserPolicySettingsSchema` inside `AIAgent.Configuration` JSON, nullable `AIAgentUserPolicy.Settings` JSON column (`IAgentUserPolicySettings` / `UserPolicySettings` bag) with SQL Server and PostgreSQL migrations, schema validation/default inheritance in `AgentUserPolicyEngine` / `BaseAIEngine` / `MJAIAgentUserPolicyEntityServer` / prompt context, starter Chief of Staff settings schema metadata, and a redesigned dynamic Governance Policy UI that mixes standard and agent-specific settings with grouping, customization indicators, visibility gating, and reset-to-defaults controls.
+- 1b0908b: Canon Wave 5 (Promotion & Evidence — Slices 5.1–5.6, Frozen Tests #9–#12) and Wave 4 carry-over closures:
+  - **Promotion & Evidence (Slices 5.1–5.6, Frozen Tests #9–#12):** deterministic Impact & Confidence scoring (D29); independent AI Reviewer with strict model separation, structured Review Briefs with D41 blind-recommendation sampling & overrule calibration (D33/D41); promotion routing with `Provisional` status, D32 hard auto-approval floor, D30/D41 human-only `MJ: Graph Decision Classes` governance (`MJGraphDecisionClassEntityServer`), D31/D42 approval stamps, D54 canonical note promotion, D61 source-kind defaults; Stewards' Review Queue with D67 `ClusteringEngine` grouping, D41 counts-only Fleet View & D43 sole-source pre-delete warning in Graph Explorer; D34 counterfactual AB/BA replay verification & random holdout; and D37/D63 vector-neighbour contradiction sweep.
+  - **Wave 4 carry-over closures & compatibility notes:**
+    - `CanonicalizeUndirectedEdgeEndpoints` and `CanonicalGraphEdgeEndpoints` moved from `@memberjunction/core-entities-server` to `@memberjunction/core-entities` (shared by `MJGraphEdgeEntityServer` and `EntityGraphOverlayStore` with no re-exports); hosts importing those symbols from `@memberjunction/core-entities-server` should import them directly from `@memberjunction/core-entities`.
+    - Brand-new graph proposals now derive their target graph strictly from the relational `PrimaryScopeEntityID = MJ: Graphs` + `PrimaryScopeRecordID` columns (the `ProposedPayload.graphId` fallback is removed). Legacy proposals recorded before this change with only `ProposedPayload.graphId` and no `MJ: Graphs` scope can no longer be settled or withdrawn by a graph `Approve` holder (no shipped metadata or migration seeds any `AIAgentLearningCycleProposal` rows).
+    - `CanonContextResolver.Resolve` now resolves its default provider via `params.Provider ?? GraphEngine.Instance.ProviderToUse`, logs once and fails closed when absent, and records `'entity_match_question_truncated'` in `BudgetStats.CapsHit` when the host-configured `canon.contextResolver.maxEntityMatchQuestionLength` cap (default `2000`) is hit.
+    - `SettleProposalFromAgentRequest` now verifies the narrow `GRAPH_PROPOSAL_AGENT_REQUEST_SAVE_SETTLEMENT_OPERATION` scope and computes the settlement decision strictly from the row-locked stored `MJ: AI Agent Requests` row in the active transaction.
+    - Pre-A42 `Canon Judged Precision Audit` requests lacking `serverCreated: true` resolve their creator from `MJ: Record Changes` (`Type = 'Create'`) so original raisers can withdraw them.
+    - Documented Owner-only access under A39 in descriptions of `Predictive Studio Schema Fingerprint` and `Server Installed Version History`.
+
+- 9ccfb50: Add interactive OAuth scope selection to the My Connected Accounts Connect and Reconnect wizard, expand the Microsoft 365 / Teams, Google Chat / Meet, Slack, and Zoom delegated scope catalog and server allowlists, and enforce `prompt=consent` when reconnecting or requesting expanded OAuth scopes.
+- 8d49a6c: Hardens Chief of Staff Work Surfaces and Observed Work Activity across migrations, server entity guards, background sync/attention passes, and Explorer UI (F7–F13 + Sponsor Rulings R1–R4):
+  - **F7 & F8:** Adds forward migrations `V202612061100` and `V202612061105` (SQL Server + PostgreSQL) to seed owner-only RLS filters and lock down `EntityPermission` rows inline on `MJ: Work Activities`, `MJ: User Work Surface Preferences`, and `MJ: Work Surface Types`, revoke `PUBLIC`, `cdp_Developer`, and `cdp_Integration` `SELECT` on `vwWorkActivities` and `vwUserWorkSurfacePreferences`, revoke `PUBLIC` EXECUTE and align routine EXECUTE privileges on generated work-surface sprocs/functions, disable `TrackRecordChanges` and server caching on both user-scoped tables (in migration + metadata), and clean up pre-existing `RecordChange` rows. Also extends `mj_postgres.py` to emit `ON ROUTINE` and unquoted `PUBLIC` for `GRANT`/`REVOKE EXECUTE`, and adds cross-DB integration bundle `work-surfaces-security` (`IT229`) proving API isolation, raw-SQL DB roles, Remote Operations, and zero `RecordChange` rows on both SQL Server and PostgreSQL.
+  - **F9:** Scopes work-surface OAuth account lookups, preference loads, dedupe checks, and pending activity reads to `ownerUser`, documents the narrow `System`-only boundaries, and rejects cross-user reads/writes fail-closed with exact machine-readable error codes.
+  - **F10 (R4):** Exposes server Remote Operations (`WorkSurface.DisconnectPreference` and `WorkSurface.DisconnectConnectedAccount`) wired from confirmation-gated Explorer UI controls to atomically purge covered `MJ: Work Activities` rows inside entity transactions while keeping Home Thread notes by default (opt-in `DeleteHomeThreadNotes` restricted to owning user or `System`); retroactively purges rows when toggling direct messages off, deselecting channels, or adding exclusions; re-reads live preference snapshots during sync and attention passes and removes orphan notes on concurrent purge.
+  - **F11:** Excludes Microsoft Graph `confidential` and `personal` items (and Google Calendar `confidential` events) by default alongside `private`, adds an R2 raw-body echo guard on injected summarizers, keeps proactive auto-dispatch hard-off by default (`PROACTIVE_AUTO_MODE_GATED_OFF`), and documents sensitivity label coverage and polling delivery mode in `guides/CHIEF_OF_STAFF_GUIDE.md`.
+  - **F12 & F13 (R1/R3):** Adds `AdminOptedInByUserID`, `AdminOptedInAt`, and `UserOptedOutAt` columns on `UserWorkSurfacePreference`, seeds the `Work Surface Admin Opt-In` `AuditLogType`, and exposes the `WorkSurface.AdminSetOptIn` Remote Operation (acting user taken strictly from `contextUser`) so enterprise admins (`Owner`) may opt users into Work Surfaces while: (1) showing a visible WHO & WHEN notice on Explorer "What Is Followed", (2) enforcing permanent sticky user opt-out (`ERR_USER_OPTED_OUT_STICKY`, surviving row deletion via `ERR_PREFERENCE_DELETE_DENIED` / `ERR_USER_OPTED_OUT_STICKY_DELETE`, and never stamped by system-initiated disconnects), (3) writing a durable `MJ: Audit Logs` entry fail-closed inside a transaction on every admin opt-in, (4) keeping `MJ: Work Activities` and another person's `MJ: User Work Surface Preferences` row strictly owner-only with zero admin direct read access, (5) keeping direct messages strictly owner-opt-in and preventing admins from pre-selecting channels on create (`ERR_ADMIN_CANNOT_PRESELECT_CHANNELS`), weakening owner exclusions, or widening existing channel lists, (6) enforcing per-surface org-admin daily cost cap ceilings and per-user daily budgets, (7) validating `SelectedChannelsJSON` (refusing DM IDs) and `ExclusionsJSON` fail-closed, and (8) sanitizing/trimming upstream errors and user IDs from job failure summaries.
+
+- eb9ec88: Implement Section 8A Wave 9 (first work surfaces & work activity): add `WorkSurfaceType`, owner-only `UserWorkSurfacePreference`, and owner-only observed-reference `WorkActivity` tables with Native DB RLS (`sensitive`) and SQL Server + PostgreSQL migrations, `BaseWorkSurfaceSource` with `MicrosoftMailSurface`, `GmailSurface`, `MicrosoftCalendarSurface`, and `GoogleCalendarSurface`, the disabled-by-default `WorkActivityAttentionPassDriver` scheduled job, disconnect/switch-off purge hooks, and the Chief of Staff "What Is Followed" dashboard page.
+- 145b3d3: Add the MJ Explorer Web Notetaker Studio UI for browser-based meeting audio capture, live timestamped scratchpad notes, transcription, AI-enhanced notes, and MJ Doc artifact publishing. Includes the reusable L2 `<mj-notetaker-studio>` component, `GraphQLNotetakerTransport` covering all six `Notetaker.*` server Remote Operations, `BrowserNotetakerMediaHost` for microphone and optional browser tab audio capture into `MJOPUS1` shards, the thin L3 `NotetakerStudioResource` Explorer wrapper with `sessionId` query-param round-trip and read-only agent context/tools, and the Notetaker navigation item in the My Agents application.
+- f0e2e42: Add generic email folder creation and batch mailbox organization, standardized structured permission/scope errors across communication providers and user-scoped actions, server-side incremental OAuth consent (`requestedScopes`), and a generic pluggable `invoke:handler` actionable command primitive with an inline chat popup OAuth consent handler (`connected-accounts:oauth-consent`).
+- 311bca9: Harden inbound communication channels, reply governance, endpoint verification, turn provenance, and proactive research delegation:
+  - Enforce untrusted-sender action gating in code across wake routing, routine dispatch, agent action execution (`AgentActionExecutionHelper` + `CheckTaintedEgress`), sub-agent/handoff/checkpoint/task-graph propagation, native artifact tools, durable memory writes (`MemoryWriteManager` + `AgentTurnToolsAndFinishIfHelper` + `AgentNativeToolsAndPrefixCacheHelper`), and governed actions (`Reply To Inbound Message`, `Send Single Message`, field suggestion actions), while keeping owner-approved `Reply With Approval` flows working end-to-end via server-verified, single-use cryptographically bound `ApprovedRequestID` tokens consumed with optimistic concurrency enforcement (`ConcurrencyCheck: 'enforce'`).
+  - Restrict untrusted-sender action allowlist strictly to local read-only actions with zero outbound network/URL reach (removing `Summarize Content` and `Web Search` from the untrusted allowlist and marking `Summarize Content` with `Config.disallowWhenTainted = true`).
+  - Implement per-channel non-owner inbound message policy (`Settings.untrustedSenders`: `'Ignore'` [default] | `'NotifyOnly'` | `'DraftForApproval'`, `ResolveUntrustedSendersPolicy`) across server inbound routing (`CommsWorkQueueHandlers` + `InboundCommsWakeRouter`) and the My Agents Governance UI (`ChiefOfStaffGovernanceComponent`), ensuring non-owner senders never trigger autonomous replies even when a channel's `Mode` is `Reply Autonomous`.
+  - Preserve durable untrusted external provenance on persisted `MJ: Conversation Details` rows (`ExternalID` prefix `untrusted_external:`) so reloaded conversation history (`ConversationEngine.AssembleContextWindow`) retains `<untrusted_external_data>` wrapping on untrusted turns, withholds raw untrusted external content from subsequent trusted owner turns' LLM history, and excludes untrusted rows from offline Memory Manager extraction (`GetConversationsForMemoryManager` + `ExcludeUntrustedMessagesForMemoryExtraction`).
+  - Strip raw sender-controlled text (`subject`, `bodyPreview`, `senderAddress`, `messageID`, unwrapped coalesced summaries/pending events) from untrusted wake reasons and run payloads, framing untrusted inbound data strictly inside `<untrusted_external_data>`.
+  - Add `MJCommunicationLogEntityServer` (`Save` and `Delete` guards), trusted server ingress scope and attestation (`InboundCommsIngressGuard`), `Reply To Inbound Message` ingress attestation verification, and Sending-only `CreateRLSFilterID`/`UpdateRLSFilterID`/`DeleteRLSFilterID` permissions for non-System roles on `MJ: Communication Logs`.
+    - **Upgrade note (existing inbound logs):** Pre-existing `Direction = 'Receiving'` rows in `MJ: Communication Logs` created before this change do not carry server ingress attestation, so `Reply To Inbound Message` refuses them fail-closed with `UNVERIFIED_INBOUND_LOG`.
+    - **Attestation & verification signing keys:** Configure `MJ_COMMS_ATTESTATION_SECRET` (fallback `MJ_COMMS_HMAC_SECRET` / `MJ_INGRESS_HMAC_SECRET`) for HMAC-SHA256 signing of `ComplianceDecision` attestations, and `MJ_COMMS_VERIFICATION_SECRET` (fallback `MJ_COMMS_ATTESTATION_SECRET` / `MJ_COMMS_HMAC_SECRET` / `MJ_INGRESS_HMAC_SECRET` / ephemeral CSPRNG key with startup warning) for keyed HMAC-SHA256 verification-code digests.
+    - **Upgrade note (pending verification codes):** Because verification-code digests upgraded to keyed HMAC-SHA256 (`v2:`), any pending pre-upgrade (`v1:` or unprefixed) verification codes must be re-sent after upgrading.
+  - Add `MJCommunicationEndpointEntityServer` ensuring channel-canonical server-computed `ValueHash`, immutable endpoint identity fields for non-System callers, transactional (or fail-safe revoke-before-save) revocation of linked principal verifications on System address updates or erasure, and stored-row baseline enforcement in `ResolverBase` for communication entities.
+  - Fail closed on endpoint query errors in `IsEndpointSuppressedForChannel`, restrict pre-auth webhook validation handshakes to documented providers with `text/plain` + `no-store` headers and token bounds, and enforce a serialized, concurrency-checked 5-attempt lockout on keyed HMAC-SHA256 6-digit endpoint verification challenges.
+  - Ensure `ApplyTurnSourceProvenanceToRun` always prepends the server's authoritative `[Source: <Name>] ` label regardless of message prefix content, and verify `ResolverBase` provenance refusal via unit tests.
+  - Harden `DefaultProactiveSubAgentRunner` and attention-pass proactive policy resolution so the server hard allowlist applies directly to target sub-agents, delegated runs receive `SecurityEnvelope` (`IsRunTainted: true`, `UntrustedExternalSender: true`), and transient policy lookup errors fail closed to `Off`.
+
+- cb62cb6: Live Call Agent in the Notetaker (Phase 4 — Schema, Metadata, Org Governance & Deterministic Verification):
+  - Adds additive nullable FK column `NotetakerSession.LiveAgentSessionID` referencing `AIAgentSession(ID)` with filtered index, CodeGen SQL tail, and native PostgreSQL parity migration (`V202612091045__v6.3.x__Notetaker_Live_Call_Agent.{sql,pg.sql}`).
+  - Extends `IActionConfiguration` JSONType with `sideEffectLevel` (`'read' | 'write-recoverable' | 'irreversible'`) and seeds `Notetaker.Enabled` (`true`), `Notetaker.LiveCallAgent.Enabled` (fail-closed `false`), the `Cards` realtime channel, and the `Realtime Call - Rolling Summary Compactor` prompt.
+  - Protects `LiveAgentSessionID` in `SERVER_MANAGED_NOTETAKER_SESSION_FIELDS`, persists it durably via `AttachNotetakerLiveAgentSession`, and enforces org-level kill switches across `ApplicationManager`, `ShellComponent`, `NotetakerStudioResourceComponent`, Notetaker Remote Operations, `RealtimeClientSessionService`, and `RealtimeClientSessionResolver`.
+  - Adds unit tests across affected packages and deterministic (`$0`) cross-DB integration test `IT235`.
+- 68b4778: Live Call Agent Phase 4B polish:
+  - Tag 194 strictly read-only core actions in `metadata/actions/` with `Config.sideEffectLevel = 'read'` so delegated research and query sub-agents retain read-only lookup tools under `ToolPolicy: 'read-only'` while mutating and outbound actions remain fail-closed blocked.
+  - Add an in-progress "Working…" banner with live active agent/tool labels, elapsed counter, and token-compliant pulse/shimmer indicator to `RealtimeCardsSurfaceComponent` and `NotetakerLiveAgentRailComponent`.
+  - Default Notetaker Studio audio source mode to `'mic-only'` (avoiding unexpected screen/tab-share prompts) and persist user audio source preference via `UserInfoEngine.Instance` (`mj.notetaker.audioSourceMode.v1`).
+  - Surface a router-free "View Call Agent Session" link and interactive non-listen-only "Debrief with Agent" launch flow on completed Notetaker sessions with a linked `LiveAgentSessionID`.
+- b063e05: Add inline form-field Metadata Override badges, layer-chain inspector popovers, and Decision 3 direct-edit guard in `@memberjunction/ng-base-forms`, plus the dedicated Admin Metadata Overrides triage dashboard (`AdminMetadataOverridesResource`, wired to `ApplyMetadataOverrides` and added to Admin app navigation) in `@memberjunction/ng-dashboards` (Slice 6).
+- 9745fa2: Notetaker Studio & Live Call Agent UX polish and bug fixes:
+  - Compact chip-first Live Call Agent picker (collapsed by default with `+ Add agent` on-demand drawer, `Done`/`Escape` close, fixed-width `24px × 24px` icon slots with `fa-robot` fallback) and Font Awesome `fa-solid fa-book-open` icon for Betty in core agent metadata.
+  - Persist Note Template, Disclosure Method, and custom Disclosure Notice Text via `UserInfoEngine.Instance`, and tighten Mandatory Participant Disclosure and New Meeting Capture layout.
+  - Embed a `Call Agent` review & interactive debrief tab (`<mj-notetaker-call-agent-tab>`) on completed Notetaker sessions with saved Cards channel review in `<mj-realtime-session-overlay>`.
+  - Harden the Ask Agent input against password-manager overlays, show immediate Ask thinking feedback with live elapsed timer, and activate the Working indicator during internal realtime thinking (`response.created`/`response.done`, `SendText`, and local client tools like `Cards_ShowCard`).
+  - Streamline live recording into a 2-pane split with a collapsible Pinned Timestamps strip and a `Scratchpad` | `Live Transcript` toggle.
+  - Enable on-demand `Whiteboard`, `ArtifactWorkspace`, and `InteractiveComponent` channels in Notetaker Live Call Agent (showing channel tabs only when >1 surface channel is active) and flip `Cards` channel `DefaultAvailability` to `all-sessions` (keeping `DisplayPolicy: 'on-demand'`).
+  - Add a global pulsing `Recording MM:SS · Notetaker` pill in MJ Explorer's header (`NotetakerActiveSessionService` + `<mj-notetaker-recording-pill>`) for 1-click return when navigating away during recording.
+  - Fix `Notetaker.PublishNoteToArtifact` (`resolveNoteArtifactTypeId`) to prefer MJ's built-in `Markdown Document` artifact type via `ArtifactMetadataEngine` cache with `Generic Text` and `text/markdown` MIME fallback.
+- eed908a: Predictive Studio PR 5: the agent as a drafter, and Feature Pipelines as a Predictive Studio input.
+- 4ba07bc: Predictive Studio ship-readiness (PR 6): the plan card can be approved in Chat (the approve answer is matched to the card it answers, guarded so only the person's own save can approve, claimed once, and resumed without a second run); readiness checks for storage and the ML sidecar with setup guidance; the landing page lists trained models that are not yet published; the approval card renders every hashed plan slice; orchestrator time caps; guard-removal tests; the agent eval suite with its oracles and pass^k verdict; Model Development Agent prompt and metadata fixes; documentation of setup and known issues.
+- 33cdef4: Rename user-facing agent "Home Thread" / "Home Conversation" terminology to "Primary Thread" / "Primary Conversation" across conversation UI badges/actions/modals (also replacing the `fa-house` icon with `fa-star`), Chief of Staff prompts and metadata descriptions, server/agent/action status and error messages, and documentation guides to avoid confusion with MemberJunction's Home application. Underlying database columns (`HomeConversationID`), GraphQL operations, Remote Operation payload keys (`DeleteHomeThreadNotes`), and exported TypeScript symbols are preserved unchanged for backwards compatibility.
+- 93c92f6: Add metadata-driven `MJ: User Connected Account Types`, migrate `MJ: User Connected Accounts` to mandatory `TypeID` + `Label`, introduce owner-only polymorphic `MJ: User Connected Account Bindings` with fail-closed enforcement across resolvers, and add the top-level "My Connected Accounts" Explorer app plus mirrored agent Connected Accounts tab.
+
+### Patch Changes
+
+- b2939c5: Harden Computer Use & DOM Replay for fast, reliable local execution and integration-world-model UI regression suites:
+  - **Configurable MJAPI healthcheck (`@memberjunction/computer-use-engine`)**: Added `ResolveMjapiHealthcheckUrl` resolving `Configuration.healthcheckUrl` → `MJAPI_HEALTHCHECK_URL` → `MJAPI_URL` → `GRAPHQL_URL` → `apiUrl` variable → `MJ_TEST_VAR_apiUrl` → `http://localhost:${GRAPHQL_PORT || PORT || 4000}/healthcheck` outside Docker (and `http://mjapi:...` inside Docker), eliminating spurious `fetch failed` warnings during local runs.
+  - **Auto-register `ComputerUseTestDriver` & expose `--var` in CLI (`@memberjunction/testing-cli`, `@memberjunction/cli`, `@memberjunction/testing-engine`)**: Statically imported `LoadMJComputerUse` in `@memberjunction/testing-cli` so `mj test run` / `mj test suite` / `mj test scripts` register `ComputerUseTestDriver` without requiring `NODE_OPTIONS` shims; exposed repeatable `--var name=value` flags on `mj test run` and `mj test suite`; preserved ad-hoc CLI/suite/test variables in `VariableResolver` when a test type declares no `VariablesSchema`.
+  - **Local credential fallbacks & `baseUrl` parameterization (`@memberjunction/computer-use-engine`, `@memberjunction/computer-use`)**: Added local auth env fallbacks (`HEADLESS_AUTH0_TEST_UID`/`PWD`, then `TEST_UID`/`PWD`) beneath `MJ_TEST_VAR_auth*`, added `ApplyBaseUrlOverride` / `ApplyBaseUrlOverrideToTrace` to rewrite hardcoded `http://localhost:4200` origins in `startUrl`, `finalUrlPattern`, `url-match` oracles, domain allowlists, and loaded replay scripts when `--var baseUrl=...` or `MJ_TEST_VAR_baseUrl` is supplied, and substituted `%var%` tokens inside replay URL preconditions, postconditions, and goal postconditions.
+  - **Accurate `totalCost` propagation (`@memberjunction/computer-use`, `@memberjunction/computer-use-engine`)**: Added `TotalCost` on `ComputerUseResult`, flushed pending `AIPromptRun` saves in `MJComputerUseEngine.Run()` / `Replay()` to aggregate actual controller, judge, and heal prompt costs, summed costs across replay→LLM fallback, and propagated `totalCost` onto `DriverExecutionResult` so `mj test run --format json` and `TestRun.CostUSD` report real spend instead of `0`.
+  - **DOM element grounding & recording reliability (`@memberjunction/computer-use`, `@memberjunction/ng-dashboards`)**: Added missing WAI-ARIA interactive roles (`treeitem`, `menuitemcheckbox`, `menuitemradio`, `searchbox`, `spinbutton`, `slider`) to `INTERACTIVITYPROBE`, added live DOM element-at-point capture (`ExtractElementAtPoint` / `ELEMENTATPOINTPROBE`) and point-in-box fallback (`ResolveElementAtPoint` / `ResolveElementForClick`) before rejecting coordinate clicks as unrecordable, and added semantic `role="button"`, `tabindex="0"`, keyboard handlers, and `data-testid` attributes to Data Explorer navigation panel items.
+  - **Local shared session seeding (`@memberjunction/computer-use`, `@memberjunction/computer-use-engine`)**: Added `HeadlessBrowserEngine.SaveWorkerStorageStateToFile` and `Configuration.authStateFile` / `--var authStateFile=...` / `MJ_TEST_AUTH_STATE_FILE` auto-persistence after first login, plus documentation for local execution and the Integration-World-Model UI Regression pattern.
+
+- d14a61c: Show a prominent primary `Reconnect` button directly on disconnected/attention cards in My Connected Accounts whenever the connector type is enabled for the organization (while remaining gated off when disabled for the org), and allow `scratchpad_write` / `ScratchpadManager` `taskList.upsert` calls to omit `title` when updating an existing task or creating a new task with `notes`.
+- 0575706: Add metadata-driven Work Surface Controls inside active Connected Account cards in My Connected Accounts, including 1:M provider-to-surface mapping, owner-only Direct Messages toggles (R3), missing DM OAuth scope hints with one-click Reconnect, inline daily cost cap editing, admin/opt-out provenance badges, and turn-off confirmation.
+- 480934f: Add an optional `AriaDescribedBy` input to `MJDialogComponent` so `alertdialog` and confirmation modals can bind their summary text to `aria-describedby`, and migrate Action Pin Config, Action Pin Runner, and Dashboard Layer Bar Reset Confirm in `@memberjunction/ng-dashboards` from hand-rolled overlays onto `<mj-dialog>` with `<mj-dialog-actions>` and `mjButton`. All three modals now move focus in on open, trap Tab inside, close once on Escape, restore focus to their trigger on close, align footer buttons on default size with secondary Cancel, and keep Home's Add Pin drawer under `--mj-z-dialog`.
+- d0fb2e8: Filled `mjButton` labels, and solid status badges and chips, now pass WCAG AA (4.5:1) in both themes at rest, hover and press (MJ#3372). New tokens `--mj-status-on-success`, `--mj-status-on-error` and `--mj-status-on-info` are near-black in both themes, like the existing `--mj-status-on-warning`. They replace `--mj-text-inverse` and literal `white` labels on solid `--mj-status-*` fills; together with brand fills that had a literal white label, 140 rules now use their fill's own on-color. `--mj-brand-on-primary` is now near-black in dark mode, because the dark primary fill gets lighter on hover and press. New `--mj-status-{success,warning,error}-hover` fills make status buttons lighter on hover; 29 hover and press rules that darkened a fill under its label now use the paired hover fill. The stock press no longer composites through `opacity: .9`. ThemeEngine's contrast report checks every button label at 4.5:1 instead of 3:1. A new `check:on-color-pairing` gate rejects a label that is not paired with its solid status or brand fill, in CSS, SCSS, TS styles and `.html` inline styles, including `-hover` fills, gradients and `var()` fallbacks, and a hover that darkens a brand or status fill with `color-mix(..., black)`. Skill chips with a custom color (composer and saved messages) now pick a white or near-black label from the fill's luminance through the new ThemeEngine helper `ReadableLabelOnFill` and `ResolveSkillChipColors` in `ng-composer`. The `MJDialogService` danger button has a hover fill. `BuildContrastReport` skips the new pairs when a partial token map does not carry them, instead of throwing.
+- f17034f: Remove per-surface Daily AI Budget Cap pill and inline cap editor from My Connected Accounts cards so AI budget controls remain agent-scoped rather than connector-scoped.
+- 6c35549: Fix the Entity Admin ERD full-height layout regression inside Admin → Data & Schema by propagating flex-column height sizing through `.admin-content-surface`, `EntityAdminDashboardComponent`, `ERDCompositeComponent`, and `MJEntityERDComponent`, and add opt-in desktop drag-to-resize and collapse/expand support to `MJLeftNavComponent` and `BaseAdminContainerComponent` persisted per user via `UserInfoEngine`.
+- 6f3880c: Fix remaining `next` CI failures:
+  - Isolate `UserInfoEngine.Instance` settings in `home-default-widgets.dom.test.ts` so collapse-state writes in earlier tests do not leak into subsequent pinned-widget DOM tests.
+  - Treat dual-module-load re-registration of built-in core Canon member adapters in `CanonMemberAdapterRegistry` as an idempotent no-op while preserving locked-adapter security invariants against external/spoofed overrides.
+  - Reconcile live native artifact RLS policies around temporary restricted role creation in `IT211` (`canon-wave3-access-control` `W3A1` and `W3A2`).
+  - Preload existing database index names in `SQLCodeGenBase` so missing auto-generated FK/soft-PK indexes (e.g., introduced via `mj sync push`) are force-logged and executed on the first CodeGen pass for warm-twice idempotency, and emit a bounded SQL preview in `codegen-idempotency-check.mjs` if Run 2 leaves behind a SQL log.
+  - Extract `loop-native-tool-step-builders.ts` from `loop-native-tool-router.ts` to keep the file under the 1,000-line `file-line-limit` standard.
+
+- 99e9bbe: Fix TypeScript mock typing (`TS2352`) in `notetaker-studio-resource-live-agent.test.ts`, add a dedicated DOM spec for `RealtimeCardItemComponent` (`realtime-card-item.component.dom.test.ts`) to strengthen Generic Angular DOM test coverage, and temporarily toggle `NO FORCE ROW LEVEL SECURITY` around DDL in `V202612091045__v6.3.x__Notetaker_Live_Call_Agent.pg.sql` so unprivileged managed-host owners (`NOBYPASSRLS`) can apply the migration cleanly while preserving `FORCE ROW LEVEL SECURITY` afterwards.
+- 17ec131: Open published Notetaker MJ Docs via `NavigationService.OpenArtifact()` (rich Artifact/MJ Doc viewer) instead of opening the raw `MJ: Artifacts` entity record form.
+- d9d8eb4: Enable Core Home's configurable Card Grid layout (adaptive Pinned widget with title dropdown, Part Gallery, 2D Bento drag-and-drop, and saved layout versions) by default unless explicitly opted out via `HomeApp.CardGridEnabled = 'false'`, `layoutMode: 'classic'`, or `[UseCardGridLayout]="false"`.
+- 85b30ba: Allow removing existing pins from the Home Card Grid `HomePinnedShortcutsWidget` (hover/focus sibling unpin button on each card plus an `Edit Pins` mode in the `Pinned` dropdown with a `Done` header control) and enable click-to-unpin on `Pinned` badges inside the Add Pin slide-in panel.
+- 395ee43: Implement Live Call Agent Phase 3 for Browser Notetaker Studio: add dual-track `BrowserNotetakerMediaHost.CreateRealtimeAudioTap()` with RMS VAD hysteresis and WebRTC stream mixing without touching `MJOPUS1` shards, add org-gated Live Call Agent multi-agent picker (`DefaultAgentResolver` + `UserInfoEngine` persistence) and side-by-side silent Live Cards rail in `<mj-notetaker-studio>`, wire L3 `NotetakerStudioResourceComponent` navigation and confirmation handlers, and add post-call `LoadNotetakerSessionCardContext` + `AttachLiveAgentSession` verified card citations in `BaseNotetaker`.
+- 07f49b8: Add Calendly-style per-user delegated OAuth 2.0 connect/callback/disconnect routes (`/oauth/connected-accounts/*`) with PKCE S256, HMAC-SHA256 signed single-use state, org-level availability checks, and `System`-only encrypted vault storage in `MJ: User Connected Accounts` / `MJ: User Connected Account Tokens`. Add user-token-first delegated Bearer execution (`/v1.0/me` in `MSGraphProvider`, per-request `accessToken` in `GmailProvider`, and automatic refresh in `BaseUserScopedCommunicationAction`), and wire Connect/Disconnect buttons into the Chief of Staff What Is Followed surface.
+- Updated dependencies [32c926a]
+- Updated dependencies [ae99cbd]
+- Updated dependencies [7df23fc]
+- Updated dependencies [5ef6e11]
+- Updated dependencies [7bbef32]
+- Updated dependencies [662eb16]
+- Updated dependencies [5a7e203]
+- Updated dependencies [b1d94ee]
+- Updated dependencies [2206a9d]
+- Updated dependencies [e0a9b18]
+- Updated dependencies [89d161b]
+- Updated dependencies [63a0a01]
+- Updated dependencies [44c3aa4]
+- Updated dependencies [2ae81c7]
+- Updated dependencies [d9e5bb0]
+- Updated dependencies [432accc]
+- Updated dependencies [029bb81]
+- Updated dependencies [8600c9c]
+- Updated dependencies [24fdcd5]
+- Updated dependencies [1b0908b]
+- Updated dependencies [0d74614]
+- Updated dependencies [27ecc39]
+- Updated dependencies [e75d0be]
+- Updated dependencies [825c48c]
+- Updated dependencies [9ccfb50]
+- Updated dependencies [bed927d]
+- Updated dependencies [f7bacaf]
+- Updated dependencies [9c7c6f9]
+- Updated dependencies [8d49a6c]
+- Updated dependencies [8953400]
+- Updated dependencies [879b310]
+- Updated dependencies [b09a7c5]
+- Updated dependencies [05b3c73]
+- Updated dependencies [23f0b1d]
+- Updated dependencies [dbba158]
+- Updated dependencies [8092e61]
+- Updated dependencies [67d5c39]
+- Updated dependencies [6e30e7a]
+- Updated dependencies [2226ab6]
+- Updated dependencies [eb9ec88]
+- Updated dependencies [480934f]
+- Updated dependencies [c42ab64]
+- Updated dependencies [1cab9bb]
+- Updated dependencies [145b3d3]
+- Updated dependencies [5dbb9bf]
+- Updated dependencies [d0fb2e8]
+- Updated dependencies [e384333]
+- Updated dependencies [b122654]
+- Updated dependencies [bdd16a9]
+- Updated dependencies [d764d60]
+- Updated dependencies [5553c61]
+- Updated dependencies [87241a9]
+- Updated dependencies [ca83408]
+- Updated dependencies [c1d4bf0]
+- Updated dependencies [6c35549]
+- Updated dependencies [b770f6c]
+- Updated dependencies [7b42200]
+- Updated dependencies [7394157]
+- Updated dependencies [8a333a1]
+- Updated dependencies [6f3880c]
+- Updated dependencies [99e9bbe]
+- Updated dependencies [01848f5]
+- Updated dependencies [aeef8d7]
+- Updated dependencies [41f9a49]
+- Updated dependencies [1aa7a89]
+- Updated dependencies [31b3b9c]
+- Updated dependencies [a337cd9]
+- Updated dependencies [ed086a0]
+- Updated dependencies [2e2c80e]
+- Updated dependencies [14efaa9]
+- Updated dependencies [eb13b92]
+- Updated dependencies [7bbc70e]
+- Updated dependencies [a6ae336]
+- Updated dependencies [8c7acb8]
+- Updated dependencies [de0e568]
+- Updated dependencies [f0e2e42]
+- Updated dependencies [312ea76]
+- Updated dependencies [1b9337e]
+- Updated dependencies [f208eb1]
+- Updated dependencies [a02f882]
+- Updated dependencies [311bca9]
+- Updated dependencies [4200141]
+- Updated dependencies [8e8b713]
+- Updated dependencies [8b89d4c]
+- Updated dependencies [f97a902]
+- Updated dependencies [590017c]
+- Updated dependencies [35a7a9b]
+- Updated dependencies [395ee43]
+- Updated dependencies [cb62cb6]
+- Updated dependencies [68b4778]
+- Updated dependencies [f0cea80]
+- Updated dependencies [8755efd]
+- Updated dependencies [b063e05]
+- Updated dependencies [10e23d3]
+- Updated dependencies [e7dcc1d]
+- Updated dependencies [611f4a4]
+- Updated dependencies [8d1a878]
+- Updated dependencies [c8d0121]
+- Updated dependencies [9745fa2]
+- Updated dependencies [25291eb]
+- Updated dependencies [8713092]
+- Updated dependencies [272c84c]
+- Updated dependencies [4c95973]
+- Updated dependencies [29f39b5]
+- Updated dependencies [569a39a]
+- Updated dependencies [eed908a]
+- Updated dependencies [4ba07bc]
+- Updated dependencies [7f8082b]
+- Updated dependencies [9fa8076]
+- Updated dependencies [286b142]
+- Updated dependencies [35eb436]
+- Updated dependencies [aec9c43]
+- Updated dependencies [0cea10e]
+- Updated dependencies [d2c20d6]
+- Updated dependencies [33cdef4]
+- Updated dependencies [f58e880]
+- Updated dependencies [87c7784]
+- Updated dependencies [7ae044e]
+- Updated dependencies [b9cb4a1]
+- Updated dependencies [b3f7d63]
+- Updated dependencies [f4d0a03]
+- Updated dependencies [bf49056]
+- Updated dependencies [51ad63a]
+- Updated dependencies [3ffb4e4]
+- Updated dependencies [9240cb4]
+- Updated dependencies [93c92f6]
+- Updated dependencies [4abeff5]
+  - @memberjunction/ng-dashboard-viewer@6.3.0-edge.4
+  - @memberjunction/core@6.3.0-edge.4
+  - @memberjunction/ai-engine-base@6.3.0-edge.4
+  - @memberjunction/ng-conversations@6.3.0-edge.4
+  - @memberjunction/core-entities@6.3.0-edge.4
+  - @memberjunction/ng-agents@6.3.0-edge.4
+  - @memberjunction/ng-core-entity-forms@6.3.0-edge.4
+  - @memberjunction/ai-core-plus@6.3.0-edge.4
+  - @memberjunction/feature-pipelines@6.3.0-edge.4
+  - @memberjunction/graphql-dataprovider@6.3.0-edge.4
+  - @memberjunction/communication-types@6.3.0-edge.4
+  - @memberjunction/ng-base-forms@6.3.0-edge.4
+  - @memberjunction/ng-ui-components@6.3.0-edge.4
+  - @memberjunction/ng-actions@6.3.0-edge.4
+  - @memberjunction/ng-agent-requests@6.3.0-edge.4
+  - @memberjunction/ng-ai-test-harness@6.3.0-edge.4
+  - @memberjunction/ng-artifacts@6.3.0-edge.4
+  - @memberjunction/ng-composer@6.3.0-edge.4
+  - @memberjunction/ng-entity-relationship-diagram@6.3.0-edge.4
+  - @memberjunction/ng-entity-viewer@6.3.0-edge.4
+  - @memberjunction/ng-explorer-settings@6.3.0-edge.4
+  - @memberjunction/ng-flow-editor@6.3.0-edge.4
+  - @memberjunction/ng-list-management@6.3.0-edge.4
+  - @memberjunction/ng-record-process-studio@6.3.0-edge.4
+  - @memberjunction/ng-resource-permissions@6.3.0-edge.4
+  - @memberjunction/ng-shared-generic@6.3.0-edge.4
+  - @memberjunction/ng-testing@6.3.0-edge.4
+  - @memberjunction/ng-versions@6.3.0-edge.4
+  - @memberjunction/theme-engine@6.3.0-edge.4
+  - @memberjunction/ng-base-application@6.3.0-edge.4
+  - @memberjunction/ng-markdown@6.3.0-edge.4
+  - @memberjunction/video-studio-core@6.3.0-edge.4
+  - @memberjunction/ui-primitives-core@6.3.0-edge.4
+  - @memberjunction/actions-base@6.3.0-edge.4
+  - @memberjunction/predictive-studio-core@6.3.0-edge.4
+  - @memberjunction/ng-filter-builder@6.3.0-edge.4
+  - @memberjunction/testing-engine-base@6.3.0-edge.4
+  - @memberjunction/tag-engine-base@6.3.0-edge.4
+  - @memberjunction/api-keys-base@6.3.0-edge.4
+  - @memberjunction/ng-shared@6.3.0-edge.4
+  - @memberjunction/ng-action-gallery@6.3.0-edge.4
+  - @memberjunction/ng-archive-manager@6.3.0-edge.4
+  - @memberjunction/ng-auth-services@6.3.0-edge.4
+  - @memberjunction/ng-base-types@6.3.0-edge.4
+  - @memberjunction/ng-brand-kits@6.3.0-edge.4
+  - @memberjunction/ng-clustering@6.3.0-edge.4
+  - @memberjunction/ng-code-editor@6.3.0-edge.4
+  - @memberjunction/ng-container-directives@6.3.0-edge.4
+  - @memberjunction/ng-credentials@6.3.0-edge.4
+  - @memberjunction/ng-export-service@6.3.0-edge.4
+  - @memberjunction/ng-media-player@6.3.0-edge.4
+  - @memberjunction/ng-map-view@6.3.0-edge.4
+  - @memberjunction/ng-notifications@6.3.0-edge.4
+  - @memberjunction/ng-query-viewer@6.3.0-edge.4
+  - @memberjunction/ng-react@6.3.0-edge.4
+  - @memberjunction/ng-rubrics@6.3.0-edge.4
+  - @memberjunction/ng-scheduling@6.3.0-edge.4
+  - @memberjunction/ng-search@6.3.0-edge.4
+  - @memberjunction/ng-task-graph-editor@6.3.0-edge.4
+  - @memberjunction/ng-trees@6.3.0-edge.4
+  - @memberjunction/ng-user-routines@6.3.0-edge.4
+  - @memberjunction/credentials@6.3.0-edge.4
+  - @memberjunction/integration-engine-base@6.3.0-edge.4
+  - @memberjunction/interactive-component-types@6.3.0-edge.4
+  - @memberjunction/record-set-processor-base@6.3.0-edge.4
+  - @memberjunction/rubrics-base@6.3.0-edge.4
+  - @memberjunction/templates-base-types@6.3.0-edge.4
+  - @memberjunction/work-queue-base@6.3.0-edge.4
+  - @memberjunction/ng-graph-view@6.3.0-edge.4
+  - @memberjunction/ng-tabstrip@6.3.0-edge.4
+  - @memberjunction/ng-word-cloud@6.3.0-edge.4
+  - @memberjunction/lists-base@6.3.0-edge.4
+  - @memberjunction/export-engine@6.3.0-edge.4
+  - @memberjunction/global@6.3.0-edge.4
+  - @memberjunction/work-queue-core@6.3.0-edge.4
+
 ## 6.3.0-edge.3
 
 ### Minor Changes

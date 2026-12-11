@@ -2132,6 +2132,13 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
                     await this.applyEntityChangesToSlot(fingerprint, changes, nowISO, savesComplete);
                 } catch (err) {
                     LogError(`LocalCacheManager: failed to apply batched changes to "${fingerprint}": ${(err as Error).message}`);
+                    try {
+                        await this.InvalidateRunViewResult(fingerprint);
+                    } catch (invalidateErr) {
+                        LogError(
+                            `LocalCacheManager: failed to invalidate "${fingerprint}" after maintenance error: ${(invalidateErr as Error).message}`,
+                        );
+                    }
                 }
             }));
         }
@@ -2562,7 +2569,11 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
             return null;
         }
         try {
-            return cfSegments.map(cfJson => CompositeFilter.FromJSON(cfJson));
+            const filters = cfSegments.map(cfJson => CompositeFilter.FromJSON(cfJson));
+            if (filters.some(f => CompositeFilter.HasUnsupportedInMemoryFeatures(f.ToDescriptor()))) {
+                return null;
+            }
+            return filters;
         } catch {
             return null;
         }

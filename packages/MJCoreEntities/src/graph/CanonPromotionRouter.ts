@@ -34,11 +34,13 @@ import {
 } from './CanonProposalLedger';
 import {
     EvaluateD61ProposalPolicy,
+    IsUnbackedTaxonomyImport,
     ResolveAuthoritativeProposalFacts,
     ResolveSystemReadUserOrThrow,
     type AuthoritativeProposalFacts,
 } from './CanonProposalScoringInputsResolver';
 import { ReadProvisionalReviewWindowDays } from './CanonProvisionalExpiry';
+import { AssertUnbackedTaxonomyProposalTargetAllowed } from './CanonTaxonomyRatificationGuard';
 import { GRAPH_PROPOSAL_SETTLEMENT_OPERATION, GraphEngine } from './GraphEngine';
 import type { CanonSourceKind, GraphOverlaySourcePolicy } from './GraphOverlayConfig';
 
@@ -129,6 +131,7 @@ export interface EvaluatePromotionRouteInput extends D32AutoApprovalCheckInput {
     readonly SourceApproverRoleID?: string | null;
     readonly HasDocumentSource?: boolean | null;
     readonly DistinctUserCount?: number | null;
+    readonly SamplerStrategy?: string | null;
     readonly ProposingModelID?: string | null;
     readonly AIReviewerModelID?: string | null;
     readonly AIReviewerDecision?: CanonAIReviewerDecision | null;
@@ -388,8 +391,10 @@ export function EvaluatePromotionRoute(input: EvaluatePromotionRouteInput): Prom
         SourceKind: sourceKind,
         HasDocumentSource: input.HasDocumentSource,
         DistinctUserCount: input.DistinctUserCount,
+        SamplerStrategy: input.SamplerStrategy,
     });
     const d32Block = EvaluateD32AutoApprovalBlock(input);
+    const unbackedTaxonomyImport = IsUnbackedTaxonomyImport(input);
     const reasons: string[] = [];
 
     if (!d61.EligibleForApprovalOffering) {
@@ -446,7 +451,25 @@ export function EvaluatePromotionRoute(input: EvaluatePromotionRouteInput): Prom
         reasons.push(...d32Block.Reasons);
         return {
             CanAutoPromote: false,
-            PromotionRoute: 'Human',
+            PromotionRoute: unbackedTaxonomyImport ? d61.DefaultPromotionRoute : 'Human',
+            TargetStatus: 'Proposed',
+            ApprovalMode: null,
+            RequiresAuditSample: false,
+            EligibleForApprovalOffering: true,
+            ReviewByDate: null,
+            D32Block: d32Block,
+            Reasons: reasons,
+        };
+    }
+
+    if (unbackedTaxonomyImport) {
+        // Q4: Unbacked Taxonomy Import proposals still require a person to approve and are capped at Provisional.
+        reasons.push(
+            'D61 Taxonomy Import exception: unbacked taxonomy imports always require human approval and are capped at Provisional.',
+        );
+        return {
+            CanAutoPromote: false,
+            PromotionRoute: 'Provisional',
             TargetStatus: 'Proposed',
             ApprovalMode: null,
             RequiresAuditSample: false,
@@ -607,6 +630,7 @@ async function closeAutoPromotedApprovalRequestInTx(
 async function evaluateLockedProposalPromotionRouteInTx(
     stored: LockedCanonProposalRow,
     params: ApplyAutomaticProposalPromotionParams,
+    actingUser: UserInfo,
     writerUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<{
@@ -624,6 +648,7 @@ async function evaluateLockedProposalPromotionRouteInTx(
         {
             ProposalID: stored.ID,
             ProposalType: stored.ProposalType,
+            SamplerStrategy: stored.SamplerStrategy,
             SourceTrustCeiling: stored.SourceTrustCeiling,
             AppliedGraphConceptID: stored.AppliedGraphConceptID,
             AppliedGraphEdgeID: stored.AppliedGraphEdgeID,
@@ -646,6 +671,7 @@ async function evaluateLockedProposalPromotionRouteInTx(
         SourceApproverRoleID: facts.SourceApproverRoleID,
         HasDocumentSource: facts.HasDocumentSource,
         DistinctUserCount: facts.DerivedDistinctUserCount,
+        SamplerStrategy: stored.SamplerStrategy,
         SourceTrustCeiling: facts.DerivedSourceTrustCeiling,
         ContradictsApproved: facts.ContradictsApproved,
         SupersedesApproved: facts.SupersedesApproved,
@@ -666,6 +692,26 @@ async function evaluateLockedProposalPromotionRouteInTx(
           ? GRAPH_EDGES_ENTITY
           : null;
     const targetRecordID = stored.AppliedGraphConceptID ?? stored.AppliedGraphEdgeID ?? null;
+    if (route.CanAutoPromote && route.TargetStatus === 'Approved' && targetEntityName && targetRecordID) {
+        // Findings 1354 & 1355: non-human auto-promotion is NEVER a second human ratifier, so an
+        // unbacked Taxonomy Import target requires strict document backing readable by actingUser.
+        await AssertUnbackedTaxonomyProposalTargetAllowed(
+            {
+                Proposal: {
+                    ID: stored.ID,
+                    UserID: stored.UserID,
+                    SamplerStrategy: stored.SamplerStrategy,
+                    AppliedGraphConceptID: stored.AppliedGraphConceptID,
+                    AppliedGraphEdgeID: stored.AppliedGraphEdgeID,
+                },
+                Facts: facts,
+                ActingUser: null,
+                DocumentReaderUser: actingUser,
+                ForceTargetCheck: true,
+            },
+            provider,
+        );
+    }
     return { facts, route, targetEntityName, targetRecordID };
 }
 
@@ -810,6 +856,7 @@ export async function ApplyAutomaticProposalPromotion(
         const { facts, route, targetEntityName, targetRecordID } = await evaluateLockedProposalPromotionRouteInTx(
             stored,
             params,
+            contextUser,
             writerUser,
             provider,
         );

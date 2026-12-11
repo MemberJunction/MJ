@@ -236,5 +236,34 @@ describe('RowLevelSecurityFilterInfo.MarkupFilterText hardening', () => {
 
             expect(result).toBe('(1=0)');
         });
+
+        it('fails closed to (1=0) for {{IsAnonymous}} <> 1, {{ScopeResource*}}, and {{SupportScope*}} when user is null or undefined', () => {
+            const isAnonNegation = buildFilter("'{{IsAnonymous}}' <> '1'");
+            expect(isAnonNegation.MarkupFilterText(null as unknown as UserInfo, { unresolvedBehavior: 'match-nothing' })).toBe('(1=0)');
+            expect(isAnonNegation.MarkupFilterText(undefined as unknown as UserInfo, { unresolvedBehavior: 'match-nothing' })).toBe('(1=0)');
+            expect(isAnonNegation.MarkupFilterText(null as unknown as UserInfo)).toBe('(1=0)');
+
+            expect(
+                buildFilter("ResourceID <> '{{ScopeResourceID}}'").MarkupFilterText(null as unknown as UserInfo, { unresolvedBehavior: 'match-nothing' })
+            ).toBe('(1=0)');
+            expect(
+                buildFilter("ResourceType <> '{{ScopeResourceType}}'").MarkupFilterText(undefined as unknown as UserInfo, { unresolvedBehavior: 'match-nothing' })
+            ).toBe('(1=0)');
+            expect(
+                buildFilter("UserID <> '{{SupportScopeUserID}}'").MarkupFilterText(null as unknown as UserInfo, { unresolvedBehavior: 'match-nothing' })
+            ).toBe('(1=0)');
+            expect(
+                buildFilter("ConvID <> '{{SupportScopeConversationID}}'").MarkupFilterText(null as unknown as UserInfo, { unresolvedBehavior: 'match-nothing' })
+            ).toBe('(1=0)');
+        });
+
+        it('fails closed for an unscoped IsMagicLinkAnonymous user on {{IsAnonymous}}', () => {
+            const filter = buildFilter("OwnerID = '{{UserID}}' AND '{{IsAnonymous}}' <> '1'");
+            const unscopedAnon = new UserInfo(null, { ID: '273910DF-28F1-45C1-A8F8-6E9AD8E5F008' });
+            unscopedAnon.IsMagicLinkAnonymous = true;
+
+            const result = filter.MarkupFilterText(unscopedAnon, { unresolvedBehavior: 'match-nothing' });
+            expect(result).toBe("OwnerID = '273910DF-28F1-45C1-A8F8-6E9AD8E5F008' AND NULL <> '1'");
+        });
     });
 });

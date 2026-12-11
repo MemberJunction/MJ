@@ -1,4 +1,4 @@
-import { EmitConsolidatedVisibilityAuditEvent, IMetadataProvider, RunView, UserInfo, type VisibilityDecision } from '@memberjunction/core';
+import { EmitConsolidatedVisibilityAuditEvent, HasRegisteredVisibilityRule, IMetadataProvider, RunView, UserInfo, type VisibilityDecision } from '@memberjunction/core';
 import { BaseSingleton, EscapeSQLString, IndexByUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import type { MJGraphConceptEntity, MJGraphEntity } from '../generated/entity_subclasses';
 import type { MJGraphConceptEntityType } from '../generated/entities/__mj';
@@ -12,7 +12,19 @@ import {
     type GraphSubgraph,
     type GraphTraversalOptions,
 } from '../graph/BaseGraphEdgeProvider';
-import { CanUserReadEntity, ClampGraphDepth, ClampGraphMaxNodes, GraphEngine, IsCanonGraph, IsFieldReadableByAll, IsGraphConceptStatusVisible } from '../graph/GraphEngine';
+import {
+    CanPrincipalsReadEntity,
+    CanUserReadEntity,
+    ClampGraphDepth,
+    ClampGraphMaxNodes,
+    EntityReadRLSExemptOrMatchesFilterOnly,
+    GraphEngine,
+    IsCanonGraph,
+    IsFieldReadableByAll,
+    IsGraphConceptStatusVisible,
+    UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID,
+} from '../graph/GraphEngine';
+import { GraphAccessPolicyRegistry } from '../graph/GraphAccessPolicy';
 import { CoerceEffectiveDate, IsConceptEffectiveAsOf, ResolveEffectiveAsOfDate } from '../graph/EffectiveDateFilter';
 import { RenderCanonDocumentMarkdown, type CanonDocumentOptions } from '../graph/CanonDocumentRenderer';
 import {
@@ -852,17 +864,33 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
             return [];
         }
         const principals = [user, ...(options.AudienceReaders ?? [])];
-        if (!principals.every((p) => CanUserReadEntity(graphsEntity, p))) {
+        if (!CanPrincipalsReadEntity(graphsEntity, principals)) {
             return [];
         }
-        const refs: GraphNodeRef[] = graphs.map((g) => ({ EntityName: 'MJ: Graphs', RecordID: g.ID }));
-        const visible = await GraphEngine.Instance.FilterNodesForUser(refs, user, options.AudienceReaders, {
-            Provider: provider,
-            AuditCollector: options.AuditCollector,
-        });
-        const visibleGraphIds = new UUIDSet(Array.from(visible.values()).map((v) => v.RecordID));
-        const visibleGraphs = graphs.filter((g) => visibleGraphIds.Has(g.ID));
-        return GraphEngine.Instance.FilterReadableGraphs(visibleGraphs, user, options.AudienceReaders, provider);
+        // Graph-permission equivalence: when every principal is exempt from RLS on MJ: Graphs or governed
+        // solely by `UI: Accessible Graphs` RLS — and no FLS, node policy, visibility rule, API-key filter,
+        // or AuditCollector applies — FilterReadableGraphs below enforces the identical per-graph Read
+        // predicate once instead of running the database RLS filter again; non-qualifying requests fall
+        // back to the full FilterNodesForUser filter path.
+        const rlsCoveredByGraphPermissions =
+            !options.AuditCollector &&
+            !graphsEntity.FieldLevelSecurityApplies &&
+            GraphAccessPolicyRegistry.GetNodePolicy('MJ: Graphs') == null &&
+            !HasRegisteredVisibilityRule(graphsEntity, provider) &&
+            principals.every((p) => EntityReadRLSExemptOrMatchesFilterOnly(graphsEntity, p, UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID));
+        let candidateGraphs: MJGraphEntity[];
+        if (rlsCoveredByGraphPermissions) {
+            candidateGraphs = graphs.filter((g) => g.Status === 'Active');
+        } else {
+            const refs: GraphNodeRef[] = graphs.map((g) => ({ EntityName: 'MJ: Graphs', RecordID: g.ID }));
+            const visible = await GraphEngine.Instance.FilterNodesForUser(refs, user, options.AudienceReaders, {
+                Provider: provider,
+                AuditCollector: options.AuditCollector,
+            });
+            const visibleGraphIds = new UUIDSet(Array.from(visible.values()).map((v) => v.RecordID));
+            candidateGraphs = graphs.filter((g) => visibleGraphIds.Has(g.ID));
+        }
+        return GraphEngine.Instance.FilterReadableGraphs(candidateGraphs, user, options.AudienceReaders, provider);
     }
 
     private resolveSearchGraphs(graphNames: readonly string[] | undefined): MJGraphEntity[] {

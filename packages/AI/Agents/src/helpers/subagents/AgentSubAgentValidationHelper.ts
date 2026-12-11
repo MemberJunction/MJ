@@ -25,6 +25,7 @@ import { AIEngine } from '@memberjunction/aiengine';
 import type { UserInfo } from '@memberjunction/core';
 import type { MJAIAgentEntity, MJAIAgentRelationshipEntity } from '@memberjunction/core-entities';
 import { GroupByUUID, IndexByUUID, IsValidUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { FindChatHandlingRelationship } from '../../agent-relationship-lookup';
 import { HostAllowedAgentIDs, KeepHostAllowedAgents } from '../../decision-discovery';
 import { ResolveHandoffTarget } from '../../handoff-target';
 import { SanitizeToolName } from '../../native-tools/action-tool-builder';
@@ -610,15 +611,7 @@ export class AgentSubAgentValidationHelper {
         if (ctx.AgentTypeInstance?.InjectLoopResultsAsMessage === false) {
             return false;
         }
-        const isDirectChild = subAgent.ParentID != null && UUIDsEqual(subAgent.ParentID, parentAgent.ID);
-        const relationship = isDirectChild
-            ? undefined
-            : (AIEngine.Instance.AgentRelationships ?? []).find(
-                  (r) =>
-                      UUIDsEqual(r.AgentID, parentAgent.ID) &&
-                      UUIDsEqual(r.SubAgentID, subAgent.ID) &&
-                      r.Status === 'Active'
-              );
+        const relationship = FindChatHandlingRelationship(parentAgent, subAgent);
         return ctx.Hooks.ResolveSubAgentChatHandlingOption(parentAgent, relationship) === 'Consult';
     }
 

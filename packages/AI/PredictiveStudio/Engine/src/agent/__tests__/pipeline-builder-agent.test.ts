@@ -7,8 +7,8 @@
  *   `{ ID }` standing in for the parent's run row, which the agent only tests for presence);
  * - `{} as AgentConfiguration` (the configuration `executeAgentInternal` takes and the builder agent never reads).
  */
-import { describe, it, expect } from 'vitest';
-import { EntityInfo, UserInfo, type IMetadataProvider } from '@memberjunction/core';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { EntityInfo, RunView, UserInfo, type IMetadataProvider } from '@memberjunction/core';
 import { DatabaseProviderStub } from '@memberjunction/unit-testing';
 import { type ExecuteAgentParams, type AgentConfiguration, type BaseAgentNextStep } from '@memberjunction/ai-core-plus';
 import type { MJMLModelEntity } from '@memberjunction/core-entities';
@@ -34,7 +34,8 @@ import {
   type MLLeaderboardEntryPayload,
 } from '../pipeline-builder';
 import { TrainerResultFixtures } from '../../training/__tests__/fixtures/trainer-result';
-import type { AgentBuildApprovalRefusal as BuildApprovalRefusal } from '../control-path';
+import { AgentControlPath, type AgentBuildApprovalRefusal as BuildApprovalRefusal } from '../control-path';
+import { BuildApprovalClaims } from '../build-approval-claims';
 
 // Test-double casts: the model entity, the agent's provider, user and agent-params doubles below implement only the
 // members the code under test reads, so each is cast to its framework type (`as unknown as`, or `as` for an empty object)
@@ -778,8 +779,8 @@ describe('PredictiveStudioPipelineBuilderAgent — publishing', () => {
     const step = await new TestableBuilderAgent(new DraftBuilder()).Run({ ...plan });
     const payload = payloadOf(step);
     expect([payload.BuildResult?.published, payload.BuildResult?.readyToPublish]).toEqual([false, true]);
-    expect(payload.Markdown).toContain('(Evaluated — ready to publish when you ask)');
-    expect(step.reasoning).toBe('Done — I built and trained your prediction (Ships — the model beats the flat guess). It clears the bar to publish; it is published only when you ask.');
+    expect(payload.Markdown).toContain('(Evaluated — open Models → Model Registry to Publish)');
+    expect(step.reasoning).toBe('Done — I built and trained your prediction (Ships — the model beats the flat guess). It clears the bar to publish. Open [Models → Model Registry](/app/predictive-studio/Models?section=registry&modelId=model-draft) and click Publish to put it in Predictions.');
   });
 
   it('names each catalog status', () => {
@@ -858,5 +859,97 @@ describe('A2 attack 9: a GraphQL RunAIAgent call naming the Pipeline Builder dir
     const step = await new TestableBuilderAgent(builder, null).Run({ ...plan }, undefined, { Trusted: false, SubAgent: false });
     expect(builder.Builds).toBe(0);
     expect(step.step).toBe('Failed');
+  });
+});
+
+describe('Task 4: honest build wording and registry link', () => {
+  it('build reply never says "when you ask", names Models → Model Registry and Publish, and links to the model', () => {
+    const validatedMsg = PredictiveStudioPipelineBuilderAgent.BuildOutcomeMessage({
+      success: true, pipelineId: 'p1', modelId: 'MODEL-123', published: false, readyToPublish: true,
+      trustTitle: 'Ships — the model beats the flat guess',
+      heldReason: PredictiveStudioPipelineBuilder.KeptInDraftReason, errorMessage: null,
+    });
+    expect(validatedMsg).not.toMatch(/when you ask/i);
+    expect(validatedMsg).toContain('Models → Model Registry');
+    expect(validatedMsg).toContain('Publish');
+    expect(validatedMsg).toContain('/app/predictive-studio/Models?section=registry&modelId=MODEL-123');
+    expect(PredictiveStudioPipelineBuilder.KeptInDraftReason).not.toMatch(/when you ask/i);
+  });
+
+  it('keep-simple-baseline reply says the gate kept the baseline and how to publish anyway', () => {
+    const keptReason = PredictiveStudioPipelineBuilder.EvaluatedReason('KeepBaseline', 'the model did not beat the best simple baseline');
+    expect(keptReason).not.toMatch(/when you ask/i);
+    const keptMsg = PredictiveStudioPipelineBuilderAgent.BuildOutcomeMessage({
+      success: true, pipelineId: 'p1', modelId: 'MODEL-KB', published: false, readyToPublish: true,
+      trustTitle: 'Ships — a simple baseline',
+      heldReason: keptReason, errorMessage: null,
+    });
+    expect(keptMsg).not.toMatch(/when you ask/i);
+    expect(keptMsg).toMatch(/kept the (simple )?baseline/i);
+    expect(keptMsg).toContain('Models → Model Registry');
+    expect(keptMsg).toContain('Publish');
+    expect(keptMsg).toContain('/app/predictive-studio/Models?section=registry&modelId=MODEL-KB');
+  });
+
+  it('the report markdown never contains "when you ask" for an evaluated unpublished model', async () => {
+    const payload = payloadOf(await new TestableBuilderAgent(new DraftBuilder()).Run({ ...plan }));
+    expect(payload.Markdown).not.toMatch(/when you ask/i);
+  });
+});
+
+describe('PR 6 Task 3: a claim approved on the plan card in Chat is honoured by the Pipeline Builder', () => {
+  const PARENT = 'parent-run-1';
+  const CLAIM = 'CL000000-0000-4000-8000-0000000000C1';
+  const REQ = 'D1000000-0000-4000-8000-000000000001';
+  const STEP = 'C1000000-0000-4000-8000-000000000001';
+  const PRESENTING = 'B1000000-0000-4000-8000-000000000001';
+  const CONV = 'C0000000-0000-4000-8000-0000000000C1';
+  const PLAN_TEXT = '## Plan\nPredict Renewed.';
+  const card = (decision: string): string =>
+    `@${JSON.stringify({ _mode: 'form', action: 'formSubmit', title: 'Review Plan', fields: [{ name: 'plan', value: PLAN_TEXT }, { name: 'decision', value: decision }] })}`;
+  let message: string;
+
+  /** The builder agent whose held approval is the real claim read (`BuildApprovalClaims.HeldApproval`) over fakes. */
+  class ChatClaimBuilderAgent extends TestableBuilderAgent {
+    protected override async ResolveHeldApproval(params: ExecuteAgentParams, payload: PredictiveStudioBuilderPayload): Promise<BuildApproval | BuildApprovalRefusal | null> {
+      const planHash = AgentControlPath.PlanHash(PredictiveStudioPipelineBuilderAgent.PlanOf(payload));
+      const claim = { Load: async () => true, Outcome: 'claimed', ClaimingAgentRunID: PARENT, PlanHash: planHash, AgentRequestID: REQ, ClaimedAt: new Date('2026-12-04T09:05:00Z') };
+      // The request as the claiming run recorded it: Responded with the card's answer, no responder (server code's save).
+      const request = {
+        Load: async () => true, ID: REQ, Status: 'Responded', ResponseByUserID: null, ResponseData: JSON.stringify({ plan: PLAN_TEXT, decision: 'approve' }),
+        RespondedAt: new Date('2026-12-04T09:04:00Z'), OriginatingAgentRunID: PRESENTING, OriginatingAgentRunStepID: STEP, RequestForUserID: 'user-1', __mj_CreatedAt: new Date('2026-12-04T09:01:00Z'),
+      };
+      const provider = { GetEntityObject: async (name: string) => (name === 'MJ: AI Agent Requests' ? request : claim) } as unknown as IMetadataProvider;
+      return BuildApprovalClaims.HeldApproval(payload.BuildClaimID ?? '', params.parentRun?.ID ?? '', planHash, payload.PlanId || '', provider, params.contextUser as UserInfo);
+    }
+  }
+
+  afterEach(() => vi.restoreAllMocks());
+  function conversation(): void {
+    const rows: Record<string, object[]> = {
+      'MJ: AI Agent Run Steps': [{ ID: STEP, InputData: JSON.stringify({ plan: PLAN_TEXT }) }],
+      'MJ: AI Agent Runs': [{ ID: PRESENTING, ConversationID: CONV, ConversationDetailID: null }],
+      'MJ: Conversation Details': [{ ID: 'DB1', ConversationID: CONV, Role: 'User', UserID: 'user-1', Message: message, BranchID: null, __mj_CreatedAt: '2026-12-04T09:04:00Z' }],
+    };
+    vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+      RunView: vi.fn(async (p: { EntityName: string }) => ({ Success: true, Results: rows[p.EntityName] ?? [] })),
+      RunViews: vi.fn(async (ps: { EntityName: string }[]) => ps.map((p) => ({ Success: true, Results: rows[p.EntityName] ?? [] }))),
+    } as unknown as RunView);
+  }
+
+  it("the person's approve on the card in Chat → the sub-agent builds once", async () => {
+    message = card('approve');
+    conversation();
+    const builder = new CountingBuilder();
+    await new ChatClaimBuilderAgent(builder, null).Run({ ...plan, BuildClaimID: CLAIM, PlanId: 'plan-1' }, undefined, { Trusted: false, SubAgent: true });
+    expect(builder.Builds).toBe(1);
+  });
+
+  it('the card answer edited to a reject after the claim → no build', async () => {
+    message = card('reject');
+    conversation();
+    const builder = new CountingBuilder();
+    await new ChatClaimBuilderAgent(builder, null).Run({ ...plan, BuildClaimID: CLAIM, PlanId: 'plan-1' }, undefined, { Trusted: false, SubAgent: true });
+    expect(builder.Builds).toBe(0);
   });
 });

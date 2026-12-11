@@ -3,8 +3,8 @@
     "Name": "Testing",
     "Description": "Testing framework for evaluating AI agents, workflows, and system components through automated test suites with multi-oracle evaluation",
     "Icon": "fa-solid fa-vial-circle-check",
-    "DefaultForNewUser": true,
-    "DefaultSequence": 1004,
+    "DefaultForNewUser": false,
+    "DefaultSequence": 1000,
     "Color": "#00897b",
     "DefaultNavItems": [
       {
@@ -172,7 +172,7 @@
     "ID": "43029FF9-D1EF-4A22-AE02-4383C0B000F7"
   },
   "sync": {
-    "lastModified": "2026-02-01T14:16:21.898Z",
-    "checksum": "a25f7dab9ad59332ae24c0d8d18bed43a215424a9f42ad4985616334858fa67d"
+    "lastModified": "2026-12-10T03:04:58.225Z",
+    "checksum": "b6efcfd0198b09c0e30c72e7d60f54cea6f7a9403150fc2ea0d793dd60ce0ecb"
   }
 }

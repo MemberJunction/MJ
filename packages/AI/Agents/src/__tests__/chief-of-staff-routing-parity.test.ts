@@ -145,4 +145,39 @@ describe('Epic B: Chief of Staff routing parity with Sage', () => {
         expect(parsedParams.enableTaskGraphs).toBe(true);
         expect(parsedParams.includeScratchpadDocs).toBe(true);
     });
+
+    it('inherits ModelSelectionMode=Agent from Chief of Staff for derived personal instances carrying untouched SQL default Agent Type', () => {
+        const engine = new AIEngineBase() as AIEngineBase & {
+            _agents: MJAIAgentEntityExtended[];
+            _agentPrompts: Array<{ AgentID: string; PromptID: string; Status: string }>;
+        };
+        const cosId = '22222222-0000-4000-8000-000000000001';
+        const juanId = '22222222-0000-4000-8000-000000000002';
+
+        const cosAgent = makeAgent({
+            ID: cosId,
+            Name: 'Chief of Staff',
+            BaseAgentID: null,
+            InstantiationMode: 'Required',
+            ModelSelectionMode: 'Agent',
+            Status: 'Active',
+        });
+        const juanAgent = makeAgent({
+            ID: juanId,
+            Name: 'Juan',
+            BaseAgentID: cosId,
+            InstantiationMode: 'None',
+            ModelSelectionMode: 'Agent Type', // SQL column default on derived instance
+            Status: 'Active',
+        });
+
+        engine._agents = [cosAgent, juanAgent];
+        engine._agentPrompts = [
+            { AgentID: cosId, PromptID: 'cos-prompt-id', Status: 'Active' },
+            { AgentID: juanId, PromptID: 'juan-custom-prompt-id', Status: 'Active' },
+        ];
+
+        const effective = engine.ResolveEffectiveAgentProperties(juanAgent);
+        expect(effective.ModelSelectionMode).toBe('Agent');
+    });
 });

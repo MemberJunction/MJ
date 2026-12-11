@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { LocalCacheManager } from '@memberjunction/core';
 import { BootstrapIntegrationServer, serverProcessAlreadyClaimed } from '../bootstrap';
 import { BootstrapIntegrationClient } from '../bootstrap-client';
-import { PreflightMJAPI } from '../bootstrap-shared';
+import { AssertIntegrationStartupSucceeded, PreflightMJAPI } from '../bootstrap-shared';
 
 /**
  * Proves the D1 anti-corruption guard WITHOUT a DB: when LocalCacheManager is
@@ -48,5 +48,30 @@ describe('integration bootstrap ownership guard', () => {
             .mockResolvedValueOnce(okResponse);
         await expect(PreflightMJAPI('http://localhost:4000/', 'test-key')).resolves.toBeUndefined();
         expect(fetchSpy).toHaveBeenCalledTimes(2);
+    });
+
+    it('AssertIntegrationStartupSucceeded logs non-fatal deferred failures without throwing', () => {
+        const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+        const startupResult = { success: true, results: [], totalDurationMs: 10 };
+        const flushed = [
+            { className: 'DelayedNonFatalEngine', success: false, severity: 'error' as const, error: new Error('boom'), durationMs: 5 },
+        ];
+        expect(() => AssertIntegrationStartupSucceeded('SQL Server', startupResult, flushed)).not.toThrow();
+        expect(errorSpy).toHaveBeenCalledWith(
+            expect.stringContaining("DelayedNonFatalEngine"),
+            expect.objectContaining({ message: 'boom' }),
+        );
+    });
+
+    it('AssertIntegrationStartupSucceeded throws on fatal flushed deferred engine failures', () => {
+        const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+        const startupResult = { success: true, results: [], totalDurationMs: 10 };
+        const flushed = [
+            { className: 'DelayedFatalEngine', success: false, severity: 'fatal' as const, error: new Error('fatal boom'), durationMs: 5 },
+        ];
+        expect(() => AssertIntegrationStartupSucceeded('PostgreSQL', startupResult, flushed)).toThrow(
+            /Fatal startup engine failure during PostgreSQL integration bootstrap \(DelayedFatalEngine\): fatal boom/,
+        );
+        expect(errorSpy).toHaveBeenCalledTimes(1);
     });
 });

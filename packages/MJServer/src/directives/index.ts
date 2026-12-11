@@ -7,11 +7,23 @@ export * from './Public.js';
 export * from './RequireSystemUser.js';
 
 /**
- * Applies both @RequireSystemUser and @Public directive rules in a single schema pass
- * to avoid cloning the GraphQLSchema twice and allocating redundant wrapper closures.
+ * Applies both @RequireSystemUser and @Public directive rules in a single schema pass.
+ *
+ * Scoped to `MapperKind.ROOT_FIELD` (Query / Mutation / Subscription operations) plus a
+ * directive-presence fast-path on `MapperKind.OBJECT_FIELD` so non-root entity fields without
+ * `@RequireSystemUser` keep their native default resolver without allocating per-column closures
+ * across thousands of generated `@ObjectType()` columns.
  */
 export function ApplyBuiltInDirectivesTransformer(schema: GraphQLSchema): GraphQLSchema {
-  const fieldMapper: FieldMapper = (fieldConfig) => {
+  const rootTypeNames = new Set<string>(
+    [
+      schema.getQueryType()?.name,
+      schema.getMutationType()?.name,
+      schema.getSubscriptionType()?.name,
+    ].filter((name): name is string => Boolean(name))
+  );
+
+  const wrapRootField: FieldMapper = (fieldConfig) => {
     const requireSystemUser = !!getDirective(schema, fieldConfig, 'RequireSystemUser')?.[0];
     const isPublic = !!getDirective(schema, fieldConfig, 'Public')?.[0];
 
@@ -70,6 +82,21 @@ export function ApplyBuiltInDirectivesTransformer(schema: GraphQLSchema): GraphQ
     return { ...fieldConfig, resolve: directiveResolver };
   };
 
-  return mapSchema(schema, { [MapperKind.OBJECT_FIELD]: fieldMapper });
+  const wrapGuardedObjectField: FieldMapper = (fieldConfig, _fieldName, typeName, currentSchema) => {
+    // Root fields are handled by ROOT_FIELD; skip here to avoid double-wrapping.
+    if (rootTypeNames.has(typeName)) {
+      return fieldConfig;
+    }
+    // Non-root @ObjectType() fields only need a wrapper when explicitly annotated with @RequireSystemUser.
+    if (!getDirective(currentSchema, fieldConfig, 'RequireSystemUser')?.[0]) {
+      return fieldConfig;
+    }
+    return wrapRootField(fieldConfig, _fieldName, typeName, currentSchema);
+  };
+
+  return mapSchema(schema, {
+    [MapperKind.ROOT_FIELD]: wrapRootField,
+    [MapperKind.OBJECT_FIELD]: wrapGuardedObjectField,
+  });
 }
 

@@ -1,0 +1,55 @@
+{
+  "TestId": "7E856969-FF8F-4A46-B32C-031EADD6ED30",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "38a11f53",
+  "RecordedAt": "2026-12-05T16:19:05.493Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword",
+    "baseUrl",
+    "apiUrl",
+    "authStateFile"
+  ],
+  "Steps": [
+    {
+      "Instruction": "The 'Integrations' application button is directly available in the Interactive Elements list at index 31 on the Home page. Clicking it will open the Integrations application.",
+      "UrlBefore": "%baseUrl%/",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Integrations",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/section[1]/div[1]/div[16]",
+          "BoundingBox": {
+            "XMin": 928,
+            "YMin": 878,
+            "XMax": 1198,
+            "YMax": 965
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "%baseUrl%/"
+      },
+      "Postcondition": {
+        "UrlPattern": "%baseUrl%/app/integrations/Overview"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "%baseUrl%/app/integrations/Overview",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

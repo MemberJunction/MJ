@@ -529,8 +529,8 @@ export class AgentPromptHelper extends BaseAgentPromptHelper {
         return this._decisions.AllotDecisionCalls(ctx, requests, finalPayload, agentTypePromptParams, budget, params);
     }
 
-    public override DecisionCallsWanted(_ctx: AgentRunContext, request: AgentDecisionRequest, finalPayload: unknown, agentTypePromptParams: Record<string, unknown> | undefined): number {
-        return this._decisions.DecisionCallsWanted(request, finalPayload, agentTypePromptParams);
+    public override DecisionCallsWanted(ctx: AgentRunContext, request: AgentDecisionRequest, finalPayload: unknown, agentTypePromptParams: Record<string, unknown> | undefined): number {
+        return this._decisions.DecisionCallsWanted(request, finalPayload, agentTypePromptParams, ctx.ScratchpadManager?.GetData());
     }
 
     public override OverBudgetDecisionResult(_ctx: AgentRunContext, request: AgentDecisionRequest, index: number, budget: number): AgentDecisionResult {
@@ -573,8 +573,8 @@ export class AgentPromptHelper extends BaseAgentPromptHelper {
         this._decisions.LinkLateDecisionPromptRun(ctx, step, late);
     }
 
-    public override ResolveDecisionState(_ctx: AgentRunContext, state: string | undefined, finalPayload: unknown): { State: string } | { Error: string } {
-        return this._decisions.ResolveDecisionState(state, finalPayload);
+    public override ResolveDecisionState(ctx: AgentRunContext, state: string | undefined, finalPayload: unknown): { State: string } | { Error: string } {
+        return this._decisions.ResolveDecisionState(state, finalPayload, ctx.ScratchpadManager?.GetData());
     }
 
     public override ResolvePayloadPath(_ctx: AgentRunContext, path: string, finalPayload: unknown): unknown {

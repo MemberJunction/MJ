@@ -9,7 +9,7 @@
  *
  * @module @memberjunction/server
  */
-import { LoadArtifactWorkspaceChannelServer, LoadWhiteboardChannelServer, LoadMeetingControlsChannelServer, LoadMediaChannelServer, LoadClientContextChannelServer, LoadClientOnlyChannelServer, LoadIdentityVerificationChannelServer, LoadInteractiveComponentChannelServer } from '@memberjunction/ai-agents';
+import { LoadArtifactWorkspaceChannelServer, LoadCardsChannelServer, LoadWhiteboardChannelServer, LoadMeetingControlsChannelServer, LoadMediaChannelServer, LoadClientContextChannelServer, LoadClientOnlyChannelServer, LoadIdentityVerificationChannelServer, LoadInteractiveComponentChannelServer } from '@memberjunction/ai-agents';
 import { LoadRemoteBrowserChannel } from '@memberjunction/remote-browser-server';
 import { LoadSelfHostRemoteBrowser } from '@memberjunction/remote-browser-selfhost';
 import { BindRemoteBrowserGoalEngine } from './remoteBrowserGoalEngine.js';
@@ -18,6 +18,7 @@ import { BindRemoteBrowserGoalEngine } from './remoteBrowserGoalEngine.js';
 // (`@RegisterClass(BaseRealtimeChannelServer, ...)`) to execute on any static path that touches
 // the session lifecycle — `SessionManager.CreateSession` resolves them via the ClassFactory.
 LoadArtifactWorkspaceChannelServer();
+LoadCardsChannelServer();
 LoadWhiteboardChannelServer();
 LoadMeetingControlsChannelServer();
 LoadMediaChannelServer();

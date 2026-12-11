@@ -111,6 +111,9 @@ export const FieldSuggestionPostSaveHook: PostSaveHook = async (
     }
 
     try {
+        // System read justified: PostSave hook fires after an authorized user has already saved
+        // target-record changes; pending suggestions on modified fields may be authored by other
+        // users/agents and must be superseded cleanly. Zero row data is returned to the caller.
         const systemUser =
             (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? contextUser;
         if (!systemUser) {

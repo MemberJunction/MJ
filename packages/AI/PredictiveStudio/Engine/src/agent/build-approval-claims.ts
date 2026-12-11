@@ -13,13 +13,14 @@
  * create, update and delete of a claim row that is not `Claim`'s or `Settle`'s own authorised save
  * (`BuildApprovalClaimWriteAuthorisations`, instance-keyed).
  */
-import { RunView, type BaseEntity, type IMetadataProvider, type PreDeleteHook, type PreSaveHook, type UserInfo } from '@memberjunction/core';
-import { MJMLBuildApprovalClaimEntity, type MJAIAgentRequestEntity } from '@memberjunction/core-entities';
+import { LogError, RunView, type BaseEntity, type IMetadataProvider, type PreDeleteHook, type PreSaveHook, type UserInfo } from '@memberjunction/core';
+import { MJMLBuildApprovalClaimEntity, type MJAIAgentRequestEntity, type MJAIAgentRunStepEntity } from '@memberjunction/core-entities';
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import type { BuildApproval } from '@memberjunction/predictive-studio-core';
 
 import { PreSaveHookRegistration } from '../registry/pre-save-hook-registration';
 import { BuildApprovalClaimWriteAuthorisations } from './build-approval-claim-write-authorisations';
+import { ChatPlanAnswer, type ChatPlanApproval } from './chat-plan-answer';
 import { PlanApprovalAnswer } from './plan-approval-answer';
 
 /** A claim taken, or the claim that already consumed the approval. */
@@ -100,18 +101,89 @@ export class BuildApprovalClaims {
   /**
    * The approval a Pipeline Builder run holds: the `claimed` claim `claimId` names, taken by the builder's parent run
    * (`parentRunId`) for the plan the builder was handed (`planHash`), with the person and time its request's answer
-   * recorded. Null when any of those does not hold; the builder then refuses (D-090 through the claim, never the payload).
+   * recorded. A request answered through the Agent Requests inbox carries its approving answer and responder; a request
+   * approved on the plan card in Chat does not (the claiming run records it without a responder, or the record failed and
+   * it is still `Requested`), so its approval is re-read from the conversation ({@link ChatPlanAnswer.ForRequest}: the
+   * person's approving answer to the presented plan, as it stands now — an answer edited since no longer holds; F-001,
+   * F-007). Null when any of those does not hold; the builder then refuses (D-090 through the claim, never the payload).
    */
   public static async HeldApproval(claimId: string, parentRunId: string, planHash: string, planId: string, provider: IMetadataProvider, contextUser: UserInfo): Promise<BuildApproval | null> {
     const claim = await provider.GetEntityObject<MJMLBuildApprovalClaimEntity>(BuildApprovalClaims.EntityName, contextUser);
     if (!(await claim.Load(claimId))) return null;
     if (claim.Outcome !== 'claimed' || !UUIDsEqual(claim.ClaimingAgentRunID, parentRunId) || claim.PlanHash !== planHash) return null;
     const request = await provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', contextUser);
-    if (!(await request.Load(claim.AgentRequestID)) || !request.ResponseByUserID || !PlanApprovalAnswer.IsApproval(request.Status, request.ResponseData)) return null;
+    if (!(await request.Load(claim.AgentRequestID))) return null;
+    if (request.ResponseByUserID && PlanApprovalAnswer.IsApproval(request.Status, request.ResponseData)) {
+      return {
+        planId, planHash: claim.PlanHash, approvedBy: { kind: 'human', userId: request.ResponseByUserID },
+        conversationDetailId: null, approvedAt: (request.RespondedAt ?? claim.ClaimedAt).toISOString(), requestId: claim.AgentRequestID,
+      };
+    }
+    const chat = await BuildApprovalClaims.chatApprovalOf(request, provider, contextUser);
+    if (!chat) return null;
     return {
-      planId, planHash: claim.PlanHash, approvedBy: { kind: 'human', userId: request.ResponseByUserID },
-      conversationDetailId: null, approvedAt: (request.RespondedAt ?? claim.ClaimedAt).toISOString(), requestId: claim.AgentRequestID,
+      planId, planHash: claim.PlanHash, approvedBy: { kind: 'human', userId: chat.UserID },
+      conversationDetailId: chat.DetailID, approvedAt: chat.RespondedAt.toISOString(), requestId: claim.AgentRequestID,
     };
+  }
+
+  /**
+   * Records a chat approval on its request, once: when the request is still `Requested`, saves it `Responded` with the
+   * card's answer and `ResumingAgentRunID` = the claiming run, so the Agent Requests inbox shows it answered and the
+   * framework starts no second run (it resumes an agent only when `ResumingAgentRunID` is null). The save is server
+   * code, so the answering-save hook records no responder; the approval itself is the conversation's detail.
+   *
+   * @returns true when this call saved the request; false when it was already answered, or the save failed (logged; a
+   *          later turn repairs it, {@link RepairChatAnswer})
+   */
+  public static async RecordChatAnswer(requestId: string, claimingRunId: string, approval: ChatPlanApproval, provider: IMetadataProvider, contextUser: UserInfo): Promise<boolean> {
+    const request = await provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', contextUser);
+    if (!(await request.Load(requestId)) || request.Status !== 'Requested') return false;
+    request.Status = 'Responded';
+    request.ResponseData = approval.ResponseData;
+    request.RespondedAt = approval.RespondedAt;
+    request.ResumingAgentRunID = claimingRunId;
+    request.ResponseSource = 'Conversation';
+    if (await request.Save()) return true;
+    LogError(`Predictive Studio: recording the chat approval of request ${requestId} failed (a later turn retries): ${request.LatestResult?.CompleteMessage || 'unknown error'}`);
+    return false;
+  }
+
+  /**
+   * The repair of a chat approval whose record failed (F-004): when the claim's request is still `Requested` and the
+   * person's approving answer is in the conversation, records it ({@link RecordChatAnswer}) for the claiming run.
+   *
+   * @returns true when the request was recorded now
+   */
+  public static async RepairChatAnswer(claimId: string, provider: IMetadataProvider, contextUser: UserInfo): Promise<boolean> {
+    const claim = await provider.GetEntityObject<MJMLBuildApprovalClaimEntity>(BuildApprovalClaims.EntityName, contextUser);
+    if (!(await claim.Load(claimId))) return false;
+    const request = await provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', contextUser);
+    if (!(await request.Load(claim.AgentRequestID)) || request.Status !== 'Requested') return false;
+    const chat = await BuildApprovalClaims.chatApprovalOf(request, provider, contextUser);
+    return chat ? BuildApprovalClaims.RecordChatAnswer(claim.AgentRequestID, claim.ClaimingAgentRunID, chat, provider, contextUser) : false;
+  }
+
+  /** The person's approving plan-card answer to `request` in its conversation, against its Plan step's presented text. */
+  private static async chatApprovalOf(request: MJAIAgentRequestEntity, provider: IMetadataProvider, contextUser: UserInfo): Promise<ChatPlanApproval | null> {
+    const presented = await BuildApprovalClaims.presentedPlanText(request.OriginatingAgentRunStepID, provider, contextUser);
+    return ChatPlanAnswer.ForRequest(request, presented, provider, contextUser);
+  }
+
+  /** The plan text a Plan step presented, or null. */
+  private static async presentedPlanText(stepId: string | null, provider: IMetadataProvider, contextUser: UserInfo): Promise<string | null> {
+    if (!stepId) return null;
+    const result = await RunView.FromMetadataProvider(provider).RunView<Pick<MJAIAgentRunStepEntity, 'ID' | 'InputData'>>({
+      EntityName: 'MJ: AI Agent Run Steps',
+      ExtraFilter: `ID='${EscapeSQLString(stepId)}'`, // pk-filter-ok: MJ core entity keyed by ID
+      Fields: ['ID', 'InputData'],
+      ResultType: 'simple',
+      MaxRows: 1,
+      BypassCache: true,
+    }, contextUser);
+    if (!result.Success) throw new Error(`Predictive Studio: reading plan step ${stepId} failed: ${result.ErrorMessage || 'unknown error'}`);
+    const step = result.Results.find((r) => UUIDsEqual(r.ID, stepId));
+    return step ? ChatPlanAnswer.PlanTextOf(step.InputData) : null;
   }
 
   /** Registers the claim guard's `PreSave` and `PreDelete` hooks once per process. */

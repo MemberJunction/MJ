@@ -24,7 +24,10 @@ vi.mock('@memberjunction/core', () => ({
     LogError: vi.fn(),
     BaseEngineSweeper: { Instance: { Start: (ms: number) => startSweeper(ms) } },
 }));
-vi.mock('@memberjunction/redis-provider', () => ({ RedisLocalStorageProvider: vi.fn(function (this: Record<string, unknown>, cfg: unknown) { this.cfg = cfg; }) }));
+vi.mock('@memberjunction/redis-provider', () => ({
+    ENTITY_INVALIDATION_FANOUT_CHANNEL: 'entity-cache-invalidation',
+    RedisLocalStorageProvider: vi.fn(function (this: Record<string, unknown>, cfg: unknown) { this.cfg = cfg; }),
+}));
 vi.mock('../generic/PubSubManager.js', () => ({ PubSubManager: { Instance: { Publish: (...a: unknown[]) => publish(...a) } } }));
 vi.mock('../generic/CacheInvalidationResolver.js', () => ({ CACHE_INVALIDATION_TOPIC: 'CACHE_INVALIDATION' }));
 vi.mock('@memberjunction/generic-database-provider', () => ({

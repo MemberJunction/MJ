@@ -526,6 +526,8 @@ export interface ParallelSubAgentExecution<SR> {
     /** Undefined only for synthetic entries representing an unresolved sub-agent. */
     stepEntity?: MJAIAgentRunStepEntityExtended;
     upstreamPaths: string[];
+    /** Untouched downstream-scoped starting payload (in child space) for deletion baseline diffing. */
+    baselinePayload?: unknown;
     consult?: SubAgentConsultRecord;
     maxConsultRounds?: number;
 }

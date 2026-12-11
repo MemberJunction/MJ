@@ -225,6 +225,11 @@ export interface OAuthProxyConfig {
   };
   /** Whether to enable dynamic client registration */
   enableDynamicRegistration: boolean;  // case-violation-ok-legacy-back-compat: the Model Context Protocol wire shape — these field names ARE the protocol, serialized to every MCP client
+  /**
+   * Lifetime of a client registration in milliseconds; `0` means it never expires. When unset, a
+   * registration signed with `jwt.signingSecret` never expires and an in-memory one lasts 24 hours.
+   */
+  ClientTtlMs?: number;
   /** TTL for authorization states in milliseconds (default: 10 minutes) */
   stateTtlMs?: number;  // case-violation-ok-legacy-back-compat: the Model Context Protocol wire shape — these field names ARE the protocol, serialized to every MCP client
   /**

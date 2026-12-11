@@ -128,7 +128,7 @@
 
 .canon-filter-toggle.active {
   background: var(--mj-status-warning);
-  color: var(--mj-text-inverse);
+  color: var(--mj-status-on-warning);
   border-color: var(--mj-status-warning);
 }
 

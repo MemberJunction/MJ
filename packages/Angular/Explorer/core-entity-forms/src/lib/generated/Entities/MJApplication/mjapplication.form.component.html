@@ -485,50 +485,25 @@
         }
     </mj-collapsible-panel>
 
-    <!-- Tours Section -->
+    <!-- Metadata Overrides Section -->
     <mj-collapsible-panel
-        SectionKey="mJTours"
-        SectionName="Tours"
-        Icon="fa-solid fa-map"
+        SectionKey="mJMetadataOverrides"
+        SectionName="Metadata Overrides"
+        Icon="fa-solid fa-table"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
-        [BadgeCount]="GetSectionRowCount('mJTours')"
+        [BadgeCount]="GetSectionRowCount('mJMetadataOverrides')"
         [DefaultExpanded]="false">
         @if (record.IsSaved) {
         <div>
             <mj-explorer-entity-data-grid
-                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Tours','ApplicationID')"
-                [NewRecordValues]="NewRecordValues('MJ: Tours','ApplicationID')"
-                [AllowLoad]="IsSectionExpanded('mJTours')"
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Metadata Overrides','ApplicationID')"
+                [NewRecordValues]="NewRecordValues('MJ: Metadata Overrides','ApplicationID')"
+                [AllowLoad]="IsSectionExpanded('mJMetadataOverrides')"
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
-                (AfterDataLoad)="SetSectionRowCount('mJTours', $event.totalRowCount)"
-                >
-            </mj-explorer-entity-data-grid>
-        </div>
-        }
-    </mj-collapsible-panel>
-
-    <!-- Tour Learning Paths Section -->
-    <mj-collapsible-panel
-        SectionKey="mJTourLearningPaths"
-        SectionName="Tour Learning Paths"
-        Icon="fa-solid fa-graduation-cap"
-        Variant="related-entity"
-        [Form]="this"
-        [FormContext]="formContext"
-        [BadgeCount]="GetSectionRowCount('mJTourLearningPaths')"
-        [DefaultExpanded]="false">
-        @if (record.IsSaved) {
-        <div>
-            <mj-explorer-entity-data-grid
-                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Tour Learning Paths','ApplicationID')"
-                [NewRecordValues]="NewRecordValues('MJ: Tour Learning Paths','ApplicationID')"
-                [AllowLoad]="IsSectionExpanded('mJTourLearningPaths')"
-                [ShowToolbar]="true"
-                (Navigate)="OnFormNavigate($event)"
-                (AfterDataLoad)="SetSectionRowCount('mJTourLearningPaths', $event.totalRowCount)"
+                (AfterDataLoad)="SetSectionRowCount('mJMetadataOverrides', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>

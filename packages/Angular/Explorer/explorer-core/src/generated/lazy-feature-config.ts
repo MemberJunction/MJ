@@ -65,7 +65,7 @@ const loadNgDashboardsActionsDashboardsModule = {
   load: () => import('@memberjunction/ng-dashboards/actions-dashboards.module').then(() => {})
 };
 
-// --- @memberjunction/ng-dashboards → ./ai-dashboards.module (24 entries) ---
+// --- @memberjunction/ng-dashboards → ./ai-dashboards.module (26 entries) ---
 const loadNgDashboardsAiDashboardsModule = {
   chunkId: '@memberjunction/ng-dashboards/ai-dashboards.module',
   load: () => import('@memberjunction/ng-dashboards/ai-dashboards.module').then(() => {})
@@ -185,12 +185,6 @@ const loadNgExplorerSettingsSettingsModule = {
   load: () => import('@memberjunction/ng-explorer-settings/settings.module').then(() => {})
 };
 
-// --- @memberjunction/ng-file-storage → ./file-storage.module (1 entries) ---
-const loadNgFileStorageFileStorageModule = {
-  chunkId: '@memberjunction/ng-file-storage/file-storage.module',
-  load: () => import('@memberjunction/ng-file-storage/file-storage.module').then(() => {})
-};
-
 /**
  * Complete mapping of compound keys (BaseClassName::Key) to their chunk descriptor.
  * Covers all @RegisterClass decorated classes in lazy-loaded packages.
@@ -243,9 +237,11 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
   'BaseResourceComponent::ChiefOfStaffOverview': loadNgDashboardsAiDashboardsModule,
   'BaseResourceComponent::ChiefOfStaffResource': loadNgDashboardsAiDashboardsModule,
   'BaseResourceComponent::ClusterVisualizationResource': loadNgDashboardsAiDashboardsModule,
+  'BaseResourceComponent::ConnectedAccountsResource': loadNgDashboardsAiDashboardsModule,
   'BaseResourceComponent::DuplicateDetectionResource': loadNgDashboardsAiDashboardsModule,
   'BaseResourceComponent::FeaturePipelinesResource': loadNgDashboardsAiDashboardsModule,
   'BaseResourceComponent::KnowledgeConfigResource': loadNgDashboardsAiDashboardsModule,
+  'BaseResourceComponent::NotetakerStudioResource': loadNgDashboardsAiDashboardsModule,
   'BaseResourceComponent::SchedulingResource': loadNgDashboardsAiDashboardsModule,
   'BaseResourceComponent::Tags': loadNgDashboardsAiDashboardsModule,
   'BaseResourceComponent::VectorManagementResource': loadNgDashboardsAiDashboardsModule,
@@ -282,6 +278,7 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
   'BaseResourceComponent::AdminDeveloperTools': loadNgDashboardsCoreDashboardsModule,
   'BaseResourceComponent::AdminIdentityAccess': loadNgDashboardsCoreDashboardsModule,
   'BaseResourceComponent::AdminLimitsResource': loadNgDashboardsCoreDashboardsModule,
+  'BaseResourceComponent::AdminMetadataOverridesResource': loadNgDashboardsCoreDashboardsModule,
   'BaseResourceComponent::AdminMonitoring': loadNgDashboardsCoreDashboardsModule,
   'BaseResourceComponent::AppStateInspector': loadNgDashboardsCoreDashboardsModule,
   'BaseResourceComponent::ApplicationRolesResource': loadNgDashboardsCoreDashboardsModule,
@@ -311,7 +308,6 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
   'BaseResourceComponent::TelephonyOperationsDashboard': loadNgDashboardsCoreDashboardsModule,
   'BaseResourceComponent::ThemeManagerResource': loadNgDashboardsCoreDashboardsModule,
   'BaseResourceComponent::ThemeStudioResource': loadNgDashboardsCoreDashboardsModule,
-  'BaseResourceComponent::TourStudioDashboard': loadNgDashboardsCoreDashboardsModule,
   'BaseResourceComponent::VersionHistoryDiffResource': loadNgDashboardsCoreDashboardsModule,
   'BaseResourceComponent::VersionHistoryGraphResource': loadNgDashboardsCoreDashboardsModule,
   'BaseResourceComponent::VersionHistoryLabelsResource': loadNgDashboardsCoreDashboardsModule,
@@ -407,9 +403,6 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
   'BaseDashboard::UserManagement': loadNgExplorerSettingsSettingsModule,
   'BaseNavigationComponent::Settings': loadNgExplorerSettingsSettingsModule,
 
-  // @memberjunction/ng-file-storage → ./file-storage.module
-  'BaseResourceComponent::FileBrowserResource': loadNgFileStorageFileStorageModule,
-
 };
 
-export const LAZY_FEATURE_CONFIG_COUNT = 156;
+export const LAZY_FEATURE_CONFIG_COUNT = 157;

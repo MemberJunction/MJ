@@ -9,20 +9,29 @@ import {
     IEntityDataProvider,
     IMetadataProvider,
     UserInfo,
+    WellKnownUserSource,
 } from '@memberjunction/core';
 import {
     BUILT_IN_COMMENT_TYPE_IDS,
     BUILT_IN_CONVERSATION_TYPE_IDS,
     MJFieldSuggestionEntity,
+    ResourcePermissionEngine,
 } from '@memberjunction/core-entities';
 import { AgentUserPolicyEngine } from '@memberjunction/ai-core-plus';
 import {
     FieldSuggestionCommentDriver,
     IsSuggestionUndoInFlight,
     RunWithTrustedSuggestionAutoApply,
+    RunWithTrustedSuggestionGroup,
     RunWithTrustedSuggestionSource,
 } from '../custom/ConversationAndCommentDrivers';
-import { MJFieldSuggestionEntityServer } from '../custom/MJFieldSuggestionEntityServer.server';
+import {
+    IsValidEvidencePassageRef,
+    MJFieldSuggestionEntityServer,
+} from '../custom/MJFieldSuggestionEntityServer.server';
+import { MJCommentEntityServer } from '../custom/MJCommentEntityServer.server';
+import { MJConversationEntityServer } from '../custom/MJConversationEntityServer.server';
+import type { GuardedTransactionGroup } from '../custom/anonymousOwnershipKeyGuard';
 
 const TARGET_ENTITY_ID = '11111111-1111-4111-8111-111111111111';
 const OTHER_ENTITY_ID = '11111111-1111-4111-8111-222222222222';
@@ -37,7 +46,11 @@ const USER_ID = '88888888-8888-4888-8888-888888888888';
 const OTHER_USER_ID = '99999999-9999-4999-8999-999999999999';
 const AGENT_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 
-function makeEntityInfo(id: string, name: string, opts?: { allowsNullHours?: boolean; deniedUpdate?: boolean }): EntityInfo {
+function makeEntityInfo(
+    id: string,
+    name: string,
+    opts?: { allowsNullHours?: boolean; deniedUpdate?: boolean; canUpdateEntity?: boolean }
+): EntityInfo {
     const pkField = {
         Name: 'ID',
         DisplayNameOrName: 'ID',
@@ -78,7 +91,13 @@ function makeEntityInfo(id: string, name: string, opts?: { allowsNullHours?: boo
         FirstPrimaryKey: pkField,
         ParentEntityInfo: null,
         ChildEntities: [],
-        CheckPermissions: () => true,
+        CheckPermissions: () => opts?.canUpdateEntity ?? true,
+        GetUserPermisions: () => ({
+            CanCreate: true,
+            CanRead: true,
+            CanUpdate: opts?.canUpdateEntity ?? true,
+            CanDelete: false,
+        }),
         IsCommentTypeAllowed: () => true,
         IsFieldReadableByUser: () => true,
         IsFieldUpdatableByUser: () => !(opts?.deniedUpdate ?? false),
@@ -117,12 +136,15 @@ interface MockSuggestionState {
     ResolvedByUserID: string | null;
     ResolvedAt: Date | null;
     UserID: string | null;
+    Status?: string | null;
     DirtyFields: Set<string>;
+    TransactionGroup?: GuardedTransactionGroup | null;
+    ISAParent?: BaseEntity | null;
 }
 
 function buildServerSuggestion(
     provider: IMetadataProvider,
-    user: UserInfo,
+    user: UserInfo | null,
     overrides?: Partial<MockSuggestionState>
 ): { entity: MJFieldSuggestionEntityServer; state: MockSuggestionState; results: Array<{ Message: string }> } {
     const state: MockSuggestionState = {
@@ -152,7 +174,8 @@ function buildServerSuggestion(
         IsResolved: false,
         ResolvedByUserID: null,
         ResolvedAt: null,
-        UserID: user.ID,
+        UserID: user?.ID ?? null,
+        Status: 'Active',
         DirtyFields: new Set<string>(),
         ...overrides,
     };
@@ -172,7 +195,7 @@ function buildServerSuggestion(
         Source: { get: () => state.Source, set: (v: MJFieldSuggestionEntity['Source']) => { state.Source = v; } },
         Confidence: { get: () => state.Confidence },
         Outcome: { get: () => state.Outcome, set: (v: MJFieldSuggestionEntity['Outcome']) => { state.Outcome = v; } },
-        SuggestionGroupID: { get: () => state.SuggestionGroupID },
+        SuggestionGroupID: { get: () => state.SuggestionGroupID, set: (v: string | null) => { state.SuggestionGroupID = v; } },
         EvidenceEntityID: { get: () => state.EvidenceEntityID },
         EvidenceRecordID: { get: () => state.EvidenceRecordID },
         EvidencePassageRef: { get: () => state.EvidencePassageRef },
@@ -186,7 +209,10 @@ function buildServerSuggestion(
         ResolvedByUserID: { get: () => state.ResolvedByUserID, set: (v: string | null) => { state.ResolvedByUserID = v; } },
         ResolvedAt: { get: () => state.ResolvedAt, set: (v: Date | null) => { state.ResolvedAt = v; } },
         UserID: { get: () => state.UserID },
-        ISAParent: { get: () => null },
+        Status: { get: () => state.Status ?? null, set: (v: string | null) => { state.Status = v; } },
+        ISAParent: { get: () => state.ISAParent ?? null },
+        RootEntity: { get: () => state.ISAParent ?? null },
+        TransactionGroup: { get: () => state.TransactionGroup ?? null },
         ProviderToUse: { get: () => provider },
         ContextCurrentUser: { get: () => user },
         GetFieldByName: {
@@ -557,10 +583,12 @@ describe('MJFieldSuggestionEntityServer Wave 4b Governance, Grouping, Provenance
 
         // 2. Multiline quoted prose in EvidencePassageRef rejected
         const quoteProse = buildServerSuggestion(dbProvider, user, {
+            EvidenceEntityID: EVIDENCE_ENTITY_ID,
+            EvidenceRecordID: EVIDENCE_RECORD_ID,
             EvidencePassageRef: 'Line 1\nLine 2 quoted prose',
         });
         expect(await quoteProse.entity.Save()).toBe(false);
-        expect(quoteProse.results[0]?.Message).toMatch(/single-line reference/);
+        expect(quoteProse.results[0]?.Message).toMatch(/positional locator/i);
 
         // 3. AIPromptRunID owned by another user rejected
         const wrongPromptRun = buildServerSuggestion(dbProvider, user, {
@@ -569,11 +597,910 @@ describe('MJFieldSuggestionEntityServer Wave 4b Governance, Grouping, Provenance
         expect(await wrongPromptRun.entity.Save()).toBe(false);
         expect(wrongPromptRun.results[0]?.Message).toMatch(/belongs to a different user/);
 
-        // 4. SuggestionGroupID targeting a different record rejected
+        // 4. SuggestionGroupID targeting a different record rejected (even inside trusted group scope)
         const crossRecordGroup = buildServerSuggestion(dbProvider, user, {
             SuggestionGroupID: GROUP_ID,
         });
-        expect(await crossRecordGroup.entity.Save()).toBe(false);
+        const crossRecordSaved = await RunWithTrustedSuggestionGroup(GROUP_ID, () =>
+            crossRecordGroup.entity.Save()
+        );
+        expect(crossRecordSaved).toBe(false);
         expect(crossRecordGroup.results[0]?.Message).toMatch(/must target the same entity record/);
+    });
+
+    it('permits Accept, Reject, and Undo for any authorized updater (including Database RLS), refuses users without Update/FLS/Update-RLS permission, and refuses agent self-accept even under SystemUser', async () => {
+        const writableEntity = makeEntityInfo(TARGET_ENTITY_ID, 'MJ: Tasks', { canUpdateEntity: true });
+        const noEntityUpdateInfo = makeEntityInfo(TARGET_ENTITY_ID, 'MJ: Tasks', { canUpdateEntity: false });
+        const flsDeniedInfo = makeEntityInfo(TARGET_ENTITY_ID, 'MJ: Tasks', {
+            canUpdateEntity: true,
+            deniedUpdate: true,
+        });
+
+        const hoursFieldState = { Name: 'HoursEstimated', Value: 4 as number | null };
+        let targetUpdateRlsAllowed = true;
+        const makeTargetRecord = (entityInfo: EntityInfo): BaseEntity => {
+            const record: Partial<BaseEntity> & { LatestResult: { CompleteMessage: string; Message: string } | null } = {
+                EntityInfo: entityInfo,
+                InnerLoad: vi.fn(async () => true),
+                GetFieldByName: (name: string) =>
+                    name === 'HoursEstimated' ? (hoursFieldState as ReturnType<BaseEntity['GetFieldByName']>) : null,
+                Save: vi.fn(async () => {
+                    if (!targetUpdateRlsAllowed) {
+                        record.LatestResult = {
+                            CompleteMessage: 'Row-level security Update policy denied modification of this record.',
+                            Message: 'Row-level security Update policy denied modification of this record.',
+                        };
+                        return false;
+                    }
+                    record.LatestResult = null;
+                    return true;
+                }),
+                LatestResult: null,
+            };
+            return record as BaseEntity;
+        };
+
+        let rlsReadable = true;
+        const commitSpy = vi.fn(async () => {});
+        const rollbackSpy = vi.fn(async () => {});
+        const txScope: EntityTransactionScope = { Commit: commitSpy, Rollback: rollbackSpy, IsActive: true };
+        const makeDbProvider = (entityInfo: EntityInfo): IMetadataProvider =>
+            ({
+                ProviderType: 'Database',
+                SupportsEntityTransactions: true,
+                BeginEntityTransaction: vi.fn(async () => txScope),
+                Entities: [entityInfo],
+                EntityByID: (id: string) => (id === TARGET_ENTITY_ID ? entityInfo : undefined),
+                GetEntityObject: vi.fn(async () => makeTargetRecord(entityInfo)),
+                RunView: vi.fn(async () => ({
+                    Success: true,
+                    Results: rlsReadable ? [{ ID: TARGET_RECORD_ID }] : [],
+                    RowCount: rlsReadable ? 1 : 0,
+                    TotalRowCount: rlsReadable ? 1 : 0,
+                })),
+            }) as Partial<IMetadataProvider & IEntityDataProvider> as IMetadataProvider;
+
+        const nonOwnerUpdater = makeUser(OTHER_USER_ID);
+        const systemUser = { ID: '00000000-0000-4000-8000-000000000001', Name: 'System', Type: 'Owner' } as Partial<UserInfo> as UserInfo;
+        const isSystemSpy = vi
+            .spyOn(WellKnownUserSource.Instance, 'IsSystemUser')
+            .mockImplementation((u) => u?.ID === systemUser.ID);
+        const superSaveSpy = vi
+            .spyOn(Object.getPrototypeOf(MJFieldSuggestionEntityServer.prototype) as BaseEntity, 'Save')
+            .mockResolvedValue(true);
+
+        try {
+            // 1. Positive control: non-owner user WITH Update permission & Database RLS access can Accept, Undo, AND Reject
+            //    a suggestion authored by USER_ID
+            rlsReadable = true;
+            targetUpdateRlsAllowed = true;
+            const authorizedAccept = buildServerSuggestion(makeDbProvider(writableEntity), nonOwnerUpdater, {
+                IsSaved: true,
+                UserID: USER_ID,
+                PreviousOutcome: null,
+                Outcome: 'Accepted',
+                SuggestedValue: '9',
+            });
+            expect(await authorizedAccept.entity.Save()).toBe(true);
+            expect(hoursFieldState.Value).toBe(9);
+            expect(authorizedAccept.state.AppliedByUserID).toBe(OTHER_USER_ID);
+
+            const authorizedUndo = buildServerSuggestion(makeDbProvider(writableEntity), nonOwnerUpdater, {
+                IsSaved: true,
+                UserID: USER_ID,
+                PreviousOutcome: 'Accepted',
+                Outcome: 'Undone',
+                SuggestedValue: '9',
+                PreviousValue: '4',
+            });
+            expect(await authorizedUndo.entity.Save()).toBe(true);
+            expect(hoursFieldState.Value).toBe(4);
+            expect(authorizedUndo.state.UndoneByUserID).toBe(OTHER_USER_ID);
+
+            const authorizedReject = buildServerSuggestion(makeDbProvider(writableEntity), nonOwnerUpdater, {
+                IsSaved: true,
+                UserID: USER_ID,
+                PreviousOutcome: null,
+                Outcome: 'Rejected',
+                SuggestedValue: '9',
+            });
+            expect(await authorizedReject.entity.Save()).toBe(true);
+            expect(hoursFieldState.Value).toBe(4);
+            expect(authorizedReject.state.IsResolved).toBe(true);
+            expect(authorizedReject.state.ResolvedByUserID).toBe(OTHER_USER_ID);
+
+            // 2. Target-record Database Read-RLS denial refuses Accept, Undo, AND Reject
+            rlsReadable = false;
+            const rlsDeniedAccept = buildServerSuggestion(makeDbProvider(writableEntity), nonOwnerUpdater, {
+                IsSaved: true,
+                UserID: USER_ID,
+                PreviousOutcome: null,
+                Outcome: 'Accepted',
+                SuggestedValue: '9',
+            });
+            expect(await rlsDeniedAccept.entity.Save()).toBe(false);
+            expect(rlsDeniedAccept.results[0]?.Message).toMatch(/access to the linked record|access to the target record/i);
+
+            hoursFieldState.Value = 9;
+            const rlsDeniedUndo = buildServerSuggestion(makeDbProvider(writableEntity), nonOwnerUpdater, {
+                IsSaved: true,
+                UserID: USER_ID,
+                PreviousOutcome: 'Accepted',
+                Outcome: 'Undone',
+                SuggestedValue: '9',
+                PreviousValue: '4',
+            });
+            expect(await rlsDeniedUndo.entity.Save()).toBe(false);
+            expect(rlsDeniedUndo.results[0]?.Message).toMatch(/access to the linked record|access to the target record/i);
+            rlsReadable = true;
+
+            // 2b. Target-record Update-RLS denial (user CAN read the target record, has Entity + FLS Update,
+            //     but target record Save() is refused by Update RLS) rolls back and refuses BOTH Accept AND Undo
+            targetUpdateRlsAllowed = false;
+            commitSpy.mockClear();
+            rollbackSpy.mockClear();
+            hoursFieldState.Value = 4;
+            const updateRlsDeniedAccept = buildServerSuggestion(makeDbProvider(writableEntity), nonOwnerUpdater, {
+                IsSaved: true,
+                UserID: USER_ID,
+                PreviousOutcome: null,
+                Outcome: 'Accepted',
+                SuggestedValue: '9',
+            });
+            expect(await updateRlsDeniedAccept.entity.Save()).toBe(false);
+            expect(updateRlsDeniedAccept.results[0]?.Message).toMatch(/Row-level security Update policy denied/i);
+            expect(updateRlsDeniedAccept.state.AppliedByUserID).toBeNull();
+            expect(rollbackSpy).toHaveBeenCalledTimes(1);
+            expect(commitSpy).not.toHaveBeenCalled();
+
+            hoursFieldState.Value = 9;
+            const updateRlsDeniedUndo = buildServerSuggestion(makeDbProvider(writableEntity), nonOwnerUpdater, {
+                IsSaved: true,
+                UserID: USER_ID,
+                PreviousOutcome: 'Accepted',
+                Outcome: 'Undone',
+                SuggestedValue: '9',
+                PreviousValue: '4',
+            });
+            expect(await updateRlsDeniedUndo.entity.Save()).toBe(false);
+            expect(updateRlsDeniedUndo.results[0]?.Message).toMatch(/Row-level security Update policy denied/i);
+            expect(updateRlsDeniedUndo.state.UndoneByUserID).toBeNull();
+            expect(rollbackSpy).toHaveBeenCalledTimes(2);
+            expect(commitSpy).not.toHaveBeenCalled();
+            targetUpdateRlsAllowed = true;
+
+            // 3. User WITHOUT entity Update permission is refused on Accept, Undo, AND Reject
+            const noUpdateAccept = buildServerSuggestion(makeDbProvider(noEntityUpdateInfo), nonOwnerUpdater, {
+                IsSaved: true,
+                UserID: USER_ID,
+                PreviousOutcome: null,
+                Outcome: 'Accepted',
+                SuggestedValue: '9',
+            });
+            expect(await noUpdateAccept.entity.Save()).toBe(false);
+            expect(noUpdateAccept.results[0]?.Message).toMatch(/You do not have Update permission/i);
+
+            const noUpdateUndo = buildServerSuggestion(makeDbProvider(noEntityUpdateInfo), nonOwnerUpdater, {
+                IsSaved: true,
+                UserID: USER_ID,
+                PreviousOutcome: 'Accepted',
+                Outcome: 'Undone',
+                SuggestedValue: '9',
+                PreviousValue: '4',
+            });
+            expect(await noUpdateUndo.entity.Save()).toBe(false);
+            expect(noUpdateUndo.results[0]?.Message).toMatch(/You do not have Update permission/i);
+
+            const noUpdateReject = buildServerSuggestion(makeDbProvider(noEntityUpdateInfo), nonOwnerUpdater, {
+                IsSaved: true,
+                UserID: USER_ID,
+                PreviousOutcome: null,
+                Outcome: 'Rejected',
+                SuggestedValue: '9',
+            });
+            expect(await noUpdateReject.entity.Save()).toBe(false);
+            expect(noUpdateReject.results[0]?.Message).toMatch(/You do not have Update permission/i);
+
+            // 4. User WITHOUT FLS field Update permission is refused on Accept AND Undo
+            const flsDeniedAccept = buildServerSuggestion(makeDbProvider(flsDeniedInfo), nonOwnerUpdater, {
+                IsSaved: true,
+                UserID: USER_ID,
+                PreviousOutcome: null,
+                Outcome: 'Accepted',
+                SuggestedValue: '9',
+            });
+            expect(await flsDeniedAccept.entity.Save()).toBe(false);
+            expect(flsDeniedAccept.results[0]?.Message).toMatch(/You do not have permission to update field/i);
+
+            const flsDeniedUndo = buildServerSuggestion(makeDbProvider(flsDeniedInfo), nonOwnerUpdater, {
+                IsSaved: true,
+                UserID: USER_ID,
+                PreviousOutcome: 'Accepted',
+                Outcome: 'Undone',
+                SuggestedValue: '9',
+                PreviousValue: '4',
+            });
+            expect(await flsDeniedUndo.entity.Save()).toBe(false);
+            expect(flsDeniedUndo.results[0]?.Message).toMatch(/You do not have permission to update field/i);
+
+            // 5. Executing agent CANNOT accept its own suggestion (even as ContextUser with Update permission OR SystemUser)
+            const agentOwnSuggestion = buildServerSuggestion(makeDbProvider(writableEntity), makeUser(USER_ID), {
+                IsSaved: true,
+                UserID: USER_ID,
+                Source: 'Agent',
+                PreviousOutcome: null,
+                Outcome: 'Accepted',
+                SuggestedValue: '9',
+            });
+            const agentSelfAccepted = await AgentUserPolicyEngine.Instance.RunWithExecutingAgentContext(
+                AGENT_ID,
+                () => agentOwnSuggestion.entity.Save()
+            );
+            expect(agentSelfAccepted).toBe(false);
+            expect(agentOwnSuggestion.results[0]?.Message).toMatch(/Executing agents cannot accept field suggestions directly/i);
+
+            const systemAgentSuggestion = buildServerSuggestion(makeDbProvider(writableEntity), systemUser, {
+                IsSaved: true,
+                UserID: USER_ID,
+                Source: 'Agent',
+                PreviousOutcome: null,
+                Outcome: 'Accepted',
+                SuggestedValue: '9',
+            });
+            const systemAgentAccepted = await AgentUserPolicyEngine.Instance.RunWithExecutingAgentContext(
+                AGENT_ID,
+                () => systemAgentSuggestion.entity.Save()
+            );
+            expect(systemAgentAccepted).toBe(false);
+            expect(systemAgentSuggestion.results[0]?.Message).toMatch(/Executing agents cannot accept field suggestions directly/i);
+        } finally {
+            isSystemSpy.mockRestore();
+            superSaveSpy.mockRestore();
+        }
+    });
+
+    it('enforces positions-only EvidencePassageRef, server-stamped SuggestionGroupID, non-oracle cross-user/null-author checks, TransactionVariable guards, and strict Delete auth', async () => {
+        // Direct grammar checks for IsValidEvidencePassageRef
+        for (const valid of [
+            'seg:4',
+            'seg:4-7',
+            'char:0-120',
+            'ms:12000-18500',
+            '00:00:57-00:01:15',
+            '01:02:03.500-01:02:10.250',
+            't:00:00:57-00:01:15',
+            'L12-L18',
+            'page:2;line:10-14',
+            'cell:B12',
+            'CELL:A1:C5',
+            'seg:4;char:0-42',
+            EVIDENCE_RECORD_ID,
+            `seg:${EVIDENCE_RECORD_ID}`,
+        ]) {
+            expect(IsValidEvidencePassageRef(valid), `expected valid ref: ${valid}`).toBe(true);
+        }
+        for (const invalid of [
+            'The CEO confirmed the Q4 acquisition closes Friday at noon.',
+            'Line 1\nLine 2 quoted prose',
+            'seg:4 "quoted text"',
+            'seg:secret_salary_250k',
+            'char:100-50',
+            '00:02:00-00:01:00',
+            '00:99:99',
+            'cell:B5:A1',
+            'cell:A10:A2',
+            'cell:A0',
+            'L0',
+            'page:0',
+            'line:0',
+            'row:0',
+            'seg:1;seg:2;seg:3;seg:4;seg:5',
+            `seg:${'1'.repeat(130)}`,
+        ]) {
+            expect(IsValidEvidencePassageRef(invalid), `expected invalid ref: ${invalid}`).toBe(false);
+        }
+
+        const targetEntityInfo = makeEntityInfo(TARGET_ENTITY_ID, 'MJ: Tasks');
+        const evidenceEntityInfo = makeEntityInfo(EVIDENCE_ENTITY_ID, 'MJ: Transcript Segments');
+        const user = makeUser(USER_ID);
+        const systemBootUser = { ID: '00000000-0000-4000-8000-000000000001', Type: 'Owner' } as unknown as UserInfo;
+
+        let groupQueryResult: Array<{
+            ID: string;
+            LinkedEntityID: string;
+            LinkedRecordID: string;
+            UserID: string | null;
+            Outcome: MJFieldSuggestionEntity['Outcome'];
+        }> = [];
+        const runViewSpy = vi.fn(async (params: { EntityName: string }) => {
+            if (params.EntityName === 'MJ: Transcript Segments') {
+                return { Success: true, Results: [{ ID: EVIDENCE_RECORD_ID }], RowCount: 1, TotalRowCount: 1 };
+            }
+            if (params.EntityName === 'MJ: Field Suggestions') {
+                return {
+                    Success: true,
+                    Results: groupQueryResult,
+                    RowCount: groupQueryResult.length,
+                    TotalRowCount: groupQueryResult.length,
+                };
+            }
+            return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0 };
+        });
+
+        const dbProvider = {
+            ProviderType: 'Database',
+            CurrentUser: systemBootUser,
+            Entities: [targetEntityInfo, evidenceEntityInfo],
+            EntityByID: (id: string) =>
+                id === TARGET_ENTITY_ID
+                    ? targetEntityInfo
+                    : id === EVIDENCE_ENTITY_ID
+                      ? evidenceEntityInfo
+                      : undefined,
+            RunView: runViewSpy,
+        } as Partial<IMetadataProvider> as IMetadataProvider;
+
+        const superSaveSpy = vi
+            .spyOn(Object.getPrototypeOf(MJFieldSuggestionEntityServer.prototype) as BaseEntity, 'Save')
+            .mockResolvedValue(true);
+
+        try {
+            // 1. Single-line free-text excerpt in EvidencePassageRef rejected before any DB read
+            const freeTextRef = buildServerSuggestion(dbProvider, user, {
+                EvidenceEntityID: EVIDENCE_ENTITY_ID,
+                EvidenceRecordID: EVIDENCE_RECORD_ID,
+                EvidencePassageRef: 'The CEO confirmed the Q4 acquisition closes Friday at noon.',
+            });
+            expect(await freeTextRef.entity.Save()).toBe(false);
+            expect(freeTextRef.results[0]?.Message).toMatch(/positional locator/i);
+            expect(runViewSpy).not.toHaveBeenCalled();
+
+            // 2. Orphan EvidencePassageRef without EvidenceEntityID/EvidenceRecordID rejected
+            const orphanRef = buildServerSuggestion(dbProvider, user, {
+                EvidenceEntityID: null,
+                EvidenceRecordID: null,
+                EvidencePassageRef: 'seg:4',
+            });
+            expect(await orphanRef.entity.Save()).toBe(false);
+            expect(orphanRef.results[0]?.Message).toMatch(/requires both EvidenceEntityID and EvidenceRecordID/i);
+
+            // 3. Whitespace-only SuggestionGroupID and AIPromptRunID rejected before any DB read
+            runViewSpy.mockClear();
+            const wsGroup = buildServerSuggestion(dbProvider, user, { SuggestionGroupID: '   ' });
+            expect(await wsGroup.entity.Save()).toBe(false);
+            expect(wsGroup.results[0]?.Message).toMatch(/valid UUID/i);
+            const wsPrompt = buildServerSuggestion(dbProvider, user, { AIPromptRunID: '   ' });
+            expect(await wsPrompt.entity.Save()).toBe(false);
+            expect(wsPrompt.results[0]?.Message).toMatch(/valid UUID/i);
+            expect(runViewSpy).not.toHaveBeenCalled();
+
+            // 4. Valid positional EvidencePassageRef paired with readable evidence record succeeds
+            const validRef = buildServerSuggestion(dbProvider, user, {
+                EvidenceEntityID: EVIDENCE_ENTITY_ID,
+                EvidenceRecordID: EVIDENCE_RECORD_ID,
+                EvidencePassageRef: '00:00:57-00:01:15',
+            });
+            expect(await validRef.entity.Save()).toBe(true);
+
+            // 5. Untrusted client-supplied SuggestionGroupID rejected BEFORE any DB query
+            runViewSpy.mockClear();
+            const clientForgedGroup = buildServerSuggestion(dbProvider, user, {
+                SuggestionGroupID: GROUP_ID,
+            });
+            expect(await clientForgedGroup.entity.Save()).toBe(false);
+            expect(clientForgedGroup.results[0]?.Message).toMatch(/server-stamped/i);
+            expect(runViewSpy).not.toHaveBeenCalled();
+
+            // 6. Server-trusted RunWithTrustedSuggestionGroup stamps empty SuggestionGroupID & blocks mismatch
+            const stampedGroup = buildServerSuggestion(dbProvider, user, { SuggestionGroupID: null });
+            const stampedOk = await RunWithTrustedSuggestionGroup(GROUP_ID, () => stampedGroup.entity.Save());
+            expect(stampedOk).toBe(true);
+            expect(stampedGroup.state.SuggestionGroupID).toBe(GROUP_ID);
+
+            const mismatchedGroup = buildServerSuggestion(dbProvider, user, {
+                SuggestionGroupID: '66666666-6666-4666-8666-666666666669',
+            });
+            const mismatchOk = await RunWithTrustedSuggestionGroup(GROUP_ID, () => mismatchedGroup.entity.Save());
+            expect(mismatchOk).toBe(false);
+            expect(mismatchedGroup.results[0]?.Message).toMatch(/does not match the active server-stamped/i);
+
+            // 7. Cross-user AND null-author group collisions return uniform non-oracle refusal
+            groupQueryResult = [
+                {
+                    ID: '55555555-5555-4555-8555-999999999998',
+                    LinkedEntityID: OTHER_ENTITY_ID,
+                    LinkedRecordID: OTHER_RECORD_ID,
+                    UserID: OTHER_USER_ID,
+                    Outcome: 'Accepted',
+                },
+            ];
+            const crossUserDiffRec = buildServerSuggestion(dbProvider, user, { SuggestionGroupID: GROUP_ID });
+            expect(await RunWithTrustedSuggestionGroup(GROUP_ID, () => crossUserDiffRec.entity.Save())).toBe(false);
+
+            groupQueryResult = [
+                {
+                    ID: '55555555-5555-4555-8555-999999999997',
+                    LinkedEntityID: TARGET_ENTITY_ID,
+                    LinkedRecordID: TARGET_RECORD_ID,
+                    UserID: null,
+                    Outcome: 'Accepted',
+                },
+            ];
+            const nullAuthorGroup = buildServerSuggestion(dbProvider, user, { SuggestionGroupID: GROUP_ID });
+            expect(await RunWithTrustedSuggestionGroup(GROUP_ID, () => nullAuthorGroup.entity.Save())).toBe(false);
+            expect(crossUserDiffRec.results[0]?.Message).toBe(nullAuthorGroup.results[0]?.Message);
+            expect(nullAuthorGroup.results[0]?.Message).toMatch(/not available for this record and user/i);
+
+            // 8. TransactionVariable ('Use') on Create, Update, and IS-A parent is refused
+            const createTxVar = buildServerSuggestion(dbProvider, user, {});
+            createTxVar.state.TransactionGroup = {
+                Variables: [{ EntityObject: createTxVar.entity, Type: 'Use', FieldName: 'SuggestionGroupID' }],
+            };
+            expect(await createTxVar.entity.Save()).toBe(false);
+            expect(createTxVar.results[0]?.Message).toMatch(/TransactionVariable/i);
+
+            const updateTxVar = buildServerSuggestion(dbProvider, user, { IsSaved: true });
+            updateTxVar.state.TransactionGroup = {
+                Variables: [{ EntityObject: updateTxVar.entity, Type: 'Use', FieldName: 'Outcome' }],
+            };
+            expect(await updateTxVar.entity.Save()).toBe(false);
+            expect(updateTxVar.results[0]?.Message).toMatch(/TransactionVariable/i);
+
+            const fakeParent = {} as BaseEntity & { TransactionGroup?: GuardedTransactionGroup | null };
+            fakeParent.TransactionGroup = {
+                Variables: [{ EntityObject: fakeParent, Type: 'Use', FieldName: 'AnchorKey' }],
+            };
+            const parentTxVar = buildServerSuggestion(dbProvider, user, { IsSaved: true, ISAParent: fakeParent });
+            expect(await parentTxVar.entity.Save()).toBe(false);
+            expect(parentTxVar.results[0]?.Message).toMatch(/TransactionVariable/i);
+
+            // Direct MJConversationEntityServer anchor TransactionVariable guard (including via ISAChild MJCommentEntityServer)
+            const conv = Object.create(MJConversationEntityServer.prototype) as MJConversationEntityServer;
+            const convTxGroup: GuardedTransactionGroup = {
+                Variables: [{ EntityObject: conv, Type: 'Use', FieldName: 'AnchorMetadata' }],
+            };
+            Object.defineProperties(conv, {
+                IsSaved: { get: () => true },
+                AnchorType: { get: () => 'Field' },
+                LinkedEntityID: { get: () => TARGET_ENTITY_ID },
+                LinkedRecordID: { get: () => TARGET_RECORD_ID },
+                ContextCurrentUser: { get: () => user },
+                TransactionGroup: { get: () => convTxGroup },
+                ISAParent: { get: () => null },
+                ISAChild: { get: () => null },
+                RootEntity: { get: () => null },
+                GetFieldByName: { value: () => null },
+            });
+            const superValidateSpy = vi
+                .spyOn(Object.getPrototypeOf(MJConversationEntityServer.prototype) as BaseEntity, 'Validate')
+                .mockReturnValue({ Success: true, Errors: [] });
+            try {
+                const convVal = conv.Validate();
+                expect(convVal.Success).toBe(false);
+                expect(convVal.Errors.some((e) => /TransactionVariable/i.test(e.Message))).toBe(true);
+
+                // MJCommentEntityServer Create (CommentTypeID) and Update (ID) TransactionVariable tampering refused
+                const commentCreateResults: Array<{ Message: string }> = [];
+                const commentCreate = Object.create(MJCommentEntityServer.prototype) as MJCommentEntityServer;
+                let createTypeId: string | null = BUILT_IN_CONVERSATION_TYPE_IDS.COMMENT;
+                let createCommentTypeId: string | null = BUILT_IN_COMMENT_TYPE_IDS.COMMENT;
+                const commentCreateTxGroup: GuardedTransactionGroup = {
+                    Variables: [{ EntityObject: commentCreate, Type: 'Use', FieldName: 'CommentTypeID' }],
+                };
+                Object.defineProperties(commentCreate, {
+                    IsSaved: { get: () => false },
+                    TypeID: { get: () => createTypeId, set: (v: string | null) => { createTypeId = v; } },
+                    CommentTypeID: { get: () => createCommentTypeId, set: (v: string | null) => { createCommentTypeId = v; } },
+                    AnchorType: { get: () => 'Record' },
+                    LinkedEntityID: { get: () => TARGET_ENTITY_ID },
+                    ContextCurrentUser: { get: () => user },
+                    ProviderToUse: { get: () => dbProvider },
+                    TransactionGroup: { get: () => commentCreateTxGroup },
+                    ISAParent: { get: () => null },
+                    ISAChild: { get: () => null },
+                    RootEntity: { get: () => null },
+                    RegisterResultHistoryEntry: { value: (entry: { Message: string }) => commentCreateResults.push(entry) },
+                });
+                expect(await commentCreate.Save()).toBe(false);
+                expect(commentCreateResults[0]?.Message).toMatch(/TransactionVariable/i);
+
+                const commentUpdateResults: Array<{ Message: string }> = [];
+                const commentUpdate = Object.create(MJCommentEntityServer.prototype) as MJCommentEntityServer;
+                let updateTypeId: string | null = BUILT_IN_CONVERSATION_TYPE_IDS.COMMENT;
+                let updateCommentTypeId: string | null = BUILT_IN_COMMENT_TYPE_IDS.COMMENT;
+                const commentUpdateTxGroup: GuardedTransactionGroup = {
+                    Variables: [{ EntityObject: commentUpdate, Type: 'Use', FieldName: 'ID' }],
+                };
+                Object.defineProperties(commentUpdate, {
+                    IsSaved: { get: () => true },
+                    TypeID: { get: () => updateTypeId, set: (v: string | null) => { updateTypeId = v; } },
+                    CommentTypeID: { get: () => updateCommentTypeId, set: (v: string | null) => { updateCommentTypeId = v; } },
+                    AnchorType: { get: () => 'Record' },
+                    LinkedEntityID: { get: () => TARGET_ENTITY_ID },
+                    ContextCurrentUser: { get: () => user },
+                    ProviderToUse: { get: () => dbProvider },
+                    TransactionGroup: { get: () => commentUpdateTxGroup },
+                    ISAParent: { get: () => null },
+                    ISAChild: { get: () => null },
+                    RootEntity: { get: () => null },
+                    RegisterResultHistoryEntry: { value: (entry: { Message: string }) => commentUpdateResults.push(entry) },
+                });
+                expect(await commentUpdate.Save()).toBe(false);
+                expect(commentUpdateResults[0]?.Message).toMatch(/TransactionVariable/i);
+
+                // Parent MJConversationEntityServer.Validate() sees Use variable attached to ISAChild MJCommentEntityServer
+                const parentWithChildTx = Object.create(MJConversationEntityServer.prototype) as MJConversationEntityServer;
+                Object.defineProperties(parentWithChildTx, {
+                    IsSaved: { get: () => true },
+                    AnchorType: { get: () => 'Field' },
+                    LinkedEntityID: { get: () => TARGET_ENTITY_ID },
+                    LinkedRecordID: { get: () => TARGET_RECORD_ID },
+                    ContextCurrentUser: { get: () => user },
+                    TransactionGroup: { get: () => null },
+                    ISAParent: { get: () => null },
+                    ISAChild: { get: () => commentUpdate },
+                    RootEntity: { get: () => null },
+                    GetFieldByName: { value: () => null },
+                });
+                const parentChildVal = parentWithChildTx.Validate();
+                expect(parentChildVal.Success).toBe(false);
+                expect(parentChildVal.Errors.some((e) => /TransactionVariable/i.test(e.Message))).toBe(true);
+            } finally {
+                superValidateSpy.mockRestore();
+            }
+
+            // 9. Database provider with missing ContextCurrentUser fails closed; null-UserID and ReplayOnly Delete() also refuse non-authors
+            const noUserSave = buildServerSuggestion(dbProvider, null, {});
+            expect(await noUserSave.entity.Save()).toBe(false);
+            expect(noUserSave.results[0]?.Message).toMatch(/authenticated user context is required/i);
+            expect(await noUserSave.entity.Delete()).toBe(false);
+            expect(noUserSave.results[1]?.Message).toMatch(/authenticated user context is required/i);
+
+            const nullOwnerDelete = buildServerSuggestion(dbProvider, user, { UserID: null });
+            expect(await nullOwnerDelete.entity.Delete()).toBe(false);
+            expect(nullOwnerDelete.results[0]?.Message).toMatch(/Only the author or a system administrator/i);
+
+            const replayOnlyDelete = buildServerSuggestion(dbProvider, user, { UserID: OTHER_USER_ID });
+            expect(await replayOnlyDelete.entity.Delete({ ReplayOnly: true })).toBe(false);
+            expect(replayOnlyDelete.results[0]?.Message).toMatch(/Only the author or a system administrator/i);
+        } finally {
+            superSaveSpy.mockRestore();
+        }
+    });
+
+    it('allows saving existing legacy rows with free-text EvidencePassageRef or half-set evidence pair when only Status or Outcome changes, while still rejecting dirty evidence edits', async () => {
+        const targetEntityInfo = makeEntityInfo(TARGET_ENTITY_ID, 'MJ: Tasks');
+        const hoursFieldState = { Name: 'HoursEstimated', Value: 4 as number | null };
+        const targetRecord = {
+            EntityInfo: targetEntityInfo,
+            InnerLoad: vi.fn(async () => true),
+            GetFieldByName: (name: string) =>
+                name === 'HoursEstimated' ? (hoursFieldState as ReturnType<BaseEntity['GetFieldByName']>) : null,
+            Save: vi.fn(async () => true),
+            LatestResult: null,
+        } as Partial<BaseEntity> as BaseEntity;
+
+        const provider = {
+            ProviderType: 'Network',
+            Entities: [targetEntityInfo],
+            EntityByID: (id: string) => (id === TARGET_ENTITY_ID ? targetEntityInfo : undefined),
+            GetEntityObject: vi.fn(async () => targetRecord),
+        } as Partial<IMetadataProvider> as IMetadataProvider;
+
+        const user = makeUser(USER_ID);
+        const superValidateSpy = vi
+            .spyOn(Object.getPrototypeOf(MJFieldSuggestionEntityServer.prototype) as BaseEntity, 'Validate')
+            .mockReturnValue({ Success: true, Errors: [] });
+        const superValidateAsyncSpy = vi
+            .spyOn(Object.getPrototypeOf(MJFieldSuggestionEntityServer.prototype) as BaseEntity, 'ValidateAsync')
+            .mockResolvedValue({ Success: true, Errors: [] });
+        const superSaveSpy = vi
+            .spyOn(Object.getPrototypeOf(MJFieldSuggestionEntityServer.prototype) as BaseEntity, 'Save')
+            .mockResolvedValue(true);
+
+        try {
+            // 1. Legacy saved row with free-text EvidencePassageRef and only Status changed passes Validate, ValidateAsync, and Save
+            const legacyStatusOnly = buildServerSuggestion(provider, user, {
+                IsSaved: true,
+                EvidenceEntityID: EVIDENCE_ENTITY_ID,
+                EvidenceRecordID: EVIDENCE_RECORD_ID,
+                EvidencePassageRef: 'The CEO confirmed Q4 closes Friday at noon.',
+                Status: 'Archived',
+                DirtyFields: new Set(['Status']),
+            });
+            expect(legacyStatusOnly.entity.Validate().Success).toBe(true);
+            expect((await legacyStatusOnly.entity.ValidateAsync()).Success).toBe(true);
+            expect(await legacyStatusOnly.entity.Save()).toBe(true);
+
+            // 2. Legacy saved row with free-text EvidencePassageRef can still be Accepted, Rejected, and Undone
+            const legacyAccept = buildServerSuggestion(provider, user, {
+                IsSaved: true,
+                EvidenceEntityID: EVIDENCE_ENTITY_ID,
+                EvidenceRecordID: EVIDENCE_RECORD_ID,
+                EvidencePassageRef: 'Legacy quoted prose excerpt',
+                PreviousOutcome: null,
+                Outcome: 'Accepted',
+                SuggestedValue: '9',
+            });
+            expect(legacyAccept.entity.Validate().Success).toBe(true);
+            expect(await legacyAccept.entity.Save()).toBe(true);
+            expect(hoursFieldState.Value).toBe(9);
+
+            const legacyUndo = buildServerSuggestion(provider, user, {
+                IsSaved: true,
+                EvidenceEntityID: EVIDENCE_ENTITY_ID,
+                EvidenceRecordID: EVIDENCE_RECORD_ID,
+                EvidencePassageRef: 'Legacy quoted prose excerpt',
+                PreviousOutcome: 'Accepted',
+                Outcome: 'Undone',
+                SuggestedValue: '9',
+                PreviousValue: '4',
+            });
+            expect(legacyUndo.entity.Validate().Success).toBe(true);
+            expect(await legacyUndo.entity.Save()).toBe(true);
+            expect(hoursFieldState.Value).toBe(4);
+
+            const legacyReject = buildServerSuggestion(provider, user, {
+                IsSaved: true,
+                EvidenceEntityID: EVIDENCE_ENTITY_ID,
+                EvidenceRecordID: EVIDENCE_RECORD_ID,
+                EvidencePassageRef: 'Legacy quoted prose excerpt',
+                PreviousOutcome: null,
+                Outcome: 'Rejected',
+            });
+            expect(legacyReject.entity.Validate().Success).toBe(true);
+            expect(await legacyReject.entity.Save()).toBe(true);
+
+            // 3. Legacy saved row with half-set evidence pair passes when only Status changes
+            const legacyHalfEvidence = buildServerSuggestion(provider, user, {
+                IsSaved: true,
+                EvidenceEntityID: EVIDENCE_ENTITY_ID,
+                EvidenceRecordID: null,
+                Status: 'Archived',
+                DirtyFields: new Set(['Status']),
+            });
+            expect(legacyHalfEvidence.entity.Validate().Success).toBe(true);
+            expect(await legacyHalfEvidence.entity.Save()).toBe(true);
+
+            // 4. Dirtying EvidencePassageRef or EvidenceEntityID on an existing row STILL enforces strict validation
+            const dirtyPassage = buildServerSuggestion(provider, user, {
+                IsSaved: true,
+                EvidenceEntityID: EVIDENCE_ENTITY_ID,
+                EvidenceRecordID: EVIDENCE_RECORD_ID,
+                EvidencePassageRef: 'Edited free text prose',
+                DirtyFields: new Set(['EvidencePassageRef']),
+            });
+            const dirtyPassageVal = dirtyPassage.entity.Validate();
+            expect(dirtyPassageVal.Success).toBe(false);
+            expect(dirtyPassageVal.Errors.some((e) => /positional locator/i.test(e.Message))).toBe(true);
+
+            const dirtyHalfEvidence = buildServerSuggestion(provider, user, {
+                IsSaved: true,
+                EvidenceEntityID: EVIDENCE_ENTITY_ID,
+                EvidenceRecordID: null,
+                DirtyFields: new Set(['EvidenceEntityID']),
+            });
+            const dirtyHalfVal = dirtyHalfEvidence.entity.Validate();
+            expect(dirtyHalfVal.Success).toBe(false);
+            expect(dirtyHalfVal.Errors.some((e) => /both be specified or both be null/i.test(e.Message))).toBe(true);
+        } finally {
+            superSaveSpy.mockRestore();
+            superValidateAsyncSpy.mockRestore();
+            superValidateSpy.mockRestore();
+        }
+    });
+
+    it('P6a: scopes field suggestion in-flight authorization strictly to AsyncLocalStorage and exact entity chain so concurrent async contexts cannot inherit it', async () => {
+        const targetEntityInfo = makeEntityInfo(TARGET_ENTITY_ID, 'MJ: Tasks');
+        const hoursFieldState = { Name: 'HoursEstimated', Value: 4 as number | null };
+        const authorUser = makeUser(OTHER_USER_ID);
+        const reviewerUser = makeUser(USER_ID);
+        const concurrentUser = makeUser('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
+
+        let releaseAcceptTargetSave!: () => void;
+        let markAcceptTargetSaveEntered!: () => void;
+        const acceptTargetSaveEntered = new Promise<void>((resolve) => {
+            markAcceptTargetSaveEntered = resolve;
+        });
+        const acceptTargetSaveGate = new Promise<void>((resolve) => {
+            releaseAcceptTargetSave = resolve;
+        });
+
+        const targetRecord = {
+            EntityInfo: targetEntityInfo,
+            InnerLoad: vi.fn(async () => true),
+            GetFieldByName: (name: string) =>
+                name === 'HoursEstimated' ? (hoursFieldState as ReturnType<BaseEntity['GetFieldByName']>) : null,
+            Save: vi.fn(async () => {
+                markAcceptTargetSaveEntered();
+                await acceptTargetSaveGate;
+                return true;
+            }),
+            LatestResult: null,
+        } as Partial<BaseEntity> as BaseEntity;
+
+        const dbProvider = {
+            ProviderType: 'Database',
+            Entities: [targetEntityInfo],
+            EntityByID: (id: string) => (id === TARGET_ENTITY_ID ? targetEntityInfo : undefined),
+            GetEntityObject: vi.fn(async () => targetRecord),
+            RunView: vi.fn(async () => ({
+                Success: true,
+                Results: [{ ID: TARGET_RECORD_ID }],
+            })),
+        } as Partial<IMetadataProvider> as IMetadataProvider;
+
+        const buildSavedConversation = (actingUser: UserInfo): {
+            conv: MJConversationEntityServer;
+            results: Array<{ Message: string }>;
+        } => {
+            const conv = Object.create(MJConversationEntityServer.prototype) as MJConversationEntityServer;
+            const convResults: Array<{ Message: string }> = [];
+            Object.defineProperties(conv, {
+                ID: { get: () => SUGGESTION_ID },
+                IsSaved: { get: () => true },
+                TypeID: { get: () => BUILT_IN_CONVERSATION_TYPE_IDS.COMMENT, set: () => undefined },
+                UserID: { get: () => authorUser.ID },
+                ParentID: { get: () => null },
+                LinkedEntityID: { get: () => null },
+                LinkedRecordID: { get: () => null },
+                AnchorType: { get: () => null },
+                AnchorKey: { get: () => null },
+                AnchorMetadata: { get: () => null },
+                AnchorMetadataObject: { get: () => null },
+                ProviderToUse: { get: () => dbProvider },
+                ContextCurrentUser: { get: () => actingUser },
+                GetFieldByName: {
+                    value: (name: string) => {
+                        if (name === 'UserID') {
+                            return { Name: 'UserID', OldValue: authorUser.ID, Value: authorUser.ID, Dirty: false };
+                        }
+                        if (name === 'Name') {
+                            return { Name: 'Name', OldValue: 'Original', Value: 'Updated', Dirty: true };
+                        }
+                        return null;
+                    },
+                },
+                RegisterResultHistoryEntry: {
+                    value: (entry: { Message: string }) => {
+                        convResults.push(entry);
+                    },
+                },
+            });
+            return { conv, results: convResults };
+        };
+
+        const authorizedParentConv = buildSavedConversation(reviewerUser);
+        const unrelatedConcurrentConv = buildSavedConversation(concurrentUser);
+
+        const { entity: suggestion } = buildServerSuggestion(dbProvider, reviewerUser, {
+            ID: SUGGESTION_ID,
+            IsSaved: true,
+            UserID: authorUser.ID,
+            PreviousOutcome: null,
+            Outcome: 'Accepted',
+            SuggestedValue: '10',
+            ISAParent: authorizedParentConv.conv,
+        });
+
+        const permEngineStub = {
+            Config: vi.fn(async () => true),
+            Permissions: [],
+        } as unknown as ResourcePermissionEngine;
+        const permEngineSpy = vi
+            .spyOn(ResourcePermissionEngine, 'GetProviderInstance')
+            .mockReturnValue(permEngineStub);
+        const convSuperSaveSpy = vi
+            .spyOn(Object.getPrototypeOf(MJConversationEntityServer.prototype) as BaseEntity, 'Save')
+            .mockResolvedValue(true);
+        const suggestionSuperSaveSpy = vi
+            .spyOn(Object.getPrototypeOf(MJFieldSuggestionEntityServer.prototype) as BaseEntity, 'Save')
+            .mockImplementation(async () => authorizedParentConv.conv.Save());
+
+        try {
+            // Start Context A (legitimate reviewer accept), which pauses inside targetRecord.Save()
+            const acceptPromise = suggestion.Save();
+            await acceptTargetSaveEntered;
+
+            // Context B: an unrelated concurrent async context saving the SAME conversation ID
+            // while Context A is mid-accept MUST be refused (must NOT inherit Context A's in-flight state).
+            const concurrentSaved = await new Promise<boolean>((resolve, reject) => {
+                setImmediate(() => {
+                    unrelatedConcurrentConv.conv.Save().then(resolve, reject);
+                });
+            });
+            expect(concurrentSaved).toBe(false);
+            expect(unrelatedConcurrentConv.results[0]?.Message).toMatch(/do not have permission to edit this conversation/i);
+
+            // Resume Context A: its own authorized IS-A parent conversation save MUST succeed.
+            releaseAcceptTargetSave();
+            expect(await acceptPromise).toBe(true);
+            expect(authorizedParentConv.results).toHaveLength(0);
+            expect(hoursFieldState.Value).toBe(10);
+        } finally {
+            suggestionSuperSaveSpy.mockRestore();
+            convSuperSaveSpy.mockRestore();
+            permEngineSpy.mockRestore();
+        }
+    });
+
+    it('P6b: refuses Auto Applied transitions for an executing agent under SystemUser without trusted auto-apply scope, while allowing trusted scope', async () => {
+        const targetEntityInfo = makeEntityInfo(TARGET_ENTITY_ID, 'MJ: Tasks');
+        const hoursFieldState = { Name: 'HoursEstimated', Value: 4 as number | null };
+        const systemUser = makeUser('cccccccc-cccc-4ccc-8ccc-cccccccccccc');
+
+        const targetRecord = {
+            EntityInfo: targetEntityInfo,
+            InnerLoad: vi.fn(async () => true),
+            GetFieldByName: (name: string) =>
+                name === 'HoursEstimated' ? (hoursFieldState as ReturnType<BaseEntity['GetFieldByName']>) : null,
+            Save: vi.fn(async () => true),
+            LatestResult: null,
+        } as Partial<BaseEntity> as BaseEntity;
+
+        const provider = {
+            ProviderType: 'Database',
+            Entities: [targetEntityInfo],
+            EntityByID: (id: string) => (id === TARGET_ENTITY_ID ? targetEntityInfo : undefined),
+            GetEntityObject: vi.fn(async () => targetRecord),
+            RunView: vi.fn(async () => ({
+                Success: true,
+                Results: [{ ID: TARGET_RECORD_ID }],
+            })),
+        } as Partial<IMetadataProvider> as IMetadataProvider;
+
+        const isSystemSpy = vi.spyOn(WellKnownUserSource.Instance, 'IsSystemUser').mockReturnValue(true);
+        const activeAgentSpy = vi.spyOn(AgentUserPolicyEngine.Instance, 'GetActiveExecutingAgentID').mockReturnValue(AGENT_ID);
+        const superSaveSpy = vi
+            .spyOn(Object.getPrototypeOf(MJFieldSuggestionEntityServer.prototype) as BaseEntity, 'Save')
+            .mockResolvedValue(true);
+
+        try {
+            // 1. Pending -> 'Auto Applied' by an executing agent under SystemUser WITHOUT trusted scope MUST be refused
+            const pendingAutoApply = buildServerSuggestion(provider, systemUser, {
+                IsSaved: true,
+                PreviousOutcome: null,
+                Outcome: 'Auto Applied',
+                SuggestedValue: '9',
+            });
+            expect(await pendingAutoApply.entity.Save()).toBe(false);
+            expect(pendingAutoApply.results[0]?.Message).toMatch(/server-trusted auto-apply policy evaluation/i);
+
+            // 2. Create with Outcome = 'Auto Applied' by an executing agent under SystemUser WITHOUT trusted scope MUST be refused
+            const createAutoApply = buildServerSuggestion(provider, systemUser, {
+                IsSaved: false,
+                PreviousOutcome: null,
+                Outcome: 'Auto Applied',
+                SuggestedValue: '9',
+            });
+            expect(await createAutoApply.entity.Save()).toBe(false);
+            expect(createAutoApply.results[0]?.Message).toMatch(/server-trusted auto-apply policy evaluation/i);
+
+            // 3. Create with Outcome = 'Accepted' by an executing agent under SystemUser MUST be refused
+            const createAccepted = buildServerSuggestion(provider, systemUser, {
+                IsSaved: false,
+                PreviousOutcome: null,
+                Outcome: 'Accepted',
+                SuggestedValue: '9',
+            });
+            expect(await createAccepted.entity.Save()).toBe(false);
+
+            // 4. Legitimate trusted auto-apply scope MUST succeed even while executing agent + SystemUser are active
+            const trustedPendingAutoApply = buildServerSuggestion(provider, systemUser, {
+                IsSaved: true,
+                PreviousOutcome: null,
+                Outcome: 'Auto Applied',
+                SuggestedValue: '9',
+            });
+            const trustedSaved = await RunWithTrustedSuggestionAutoApply(trustedPendingAutoApply.entity, () =>
+                trustedPendingAutoApply.entity.Save()
+            );
+            expect(trustedSaved).toBe(true);
+            expect(hoursFieldState.Value).toBe(9);
+        } finally {
+            superSaveSpy.mockRestore();
+            activeAgentSpy.mockRestore();
+            isSystemSpy.mockRestore();
+        }
     });
 });

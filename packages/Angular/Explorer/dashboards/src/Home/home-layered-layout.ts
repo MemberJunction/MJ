@@ -467,13 +467,16 @@ export function ResolveHomeSettingsStore(
 
 /**
  * Reads whether Core Home Card Grid mode is enabled via `UserInfoEngine` (`HomeApp.CardGridEnabled`).
+ * Enabled by default so users get the configurable Card Grid Home (adaptive Pinned widget, Part Gallery,
+ * 2D Bento drag-and-drop, and saved layout versions) out of the box unless they explicitly opt out by
+ * setting `HomeApp.CardGridEnabled` to `'false'`.
  */
 export function IsHomeCardGridSettingEnabled(
     provider?: IMetadataProvider | null,
     overrideStore?: HomeCardGridSettingsStore | null,
 ): boolean {
     const store = ResolveHomeSettingsStore(provider, overrideStore);
-    return store?.GetSetting(HOME_CARD_GRID_ENABLED_SETTING) === 'true';
+    return store?.GetSetting(HOME_CARD_GRID_ENABLED_SETTING) !== 'false';
 }
 
 /**

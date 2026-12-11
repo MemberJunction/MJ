@@ -1135,4 +1135,18 @@ describe('ExecutePrompt — caller cancellation stops failover', () => {
     expect(result.result).toBe('answered after the timeout');
     expect(testLLM.CalledModels).toHaveLength(2);
   });
+
+  it('fails over to the next candidate when the primary model returns empty text (even in Warn mode)', async () => {
+    testLLM.Script(
+      { kind: 'succeed', content: '' },
+      { kind: 'succeed', content: 'recovered on failover model' },
+    );
+    const result = await runner.ExecutePrompt(
+      makeE2EParams(makeE2EPrompt({ FailoverStrategy: 'NextBestModel', ValidationBehavior: 'Warn', MaxRetries: 0 })) as never
+    );
+
+    expect(result.success).toBe(true);
+    expect(result.result).toBe('recovered on failover model');
+    expect(testLLM.CalledModels).toHaveLength(2);
+  });
 });

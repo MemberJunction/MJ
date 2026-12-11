@@ -1,0 +1,52 @@
+{
+  "TestId": "E156A001-7230-4C05-9A01-000000000156",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "aee263c7",
+  "RecordedAt": "2026-12-05T16:32:33.642Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword",
+    "baseUrl",
+    "apiUrl",
+    "authStateFile"
+  ],
+  "Steps": [
+    {
+      "Instruction": "The previous evaluation noted that we need to click '... More 1' in the top navigation bar to reveal the 'Agent Channels' navigation item. Element [5] is the 'More navigation items' button.",
+      "UrlBefore": "%baseUrl%/app/my-agents/Overview",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "More navigation items",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[3]",
+          "BoundingBox": {
+            "XMin": 518,
+            "YMin": 13,
+            "XMax": 635,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "%baseUrl%/app/my-agents/Overview"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "%baseUrl%/app/my-agents/Overview",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

@@ -241,6 +241,7 @@ const CLASS_GUARDED: Record<string, string[]> = {
     'MCPResolver.ts': ['MCPResolver'],
     'MeetingResolver.ts': ['MeetingResolver'],
     'MergeRecordsResolver.ts': ['EntityDependencyResolver', 'RecordDependencyResolver', 'RecordMergeResolver'],
+    'MetadataOverrideResolver.ts': ['MetadataOverrideResolver'],
     'PotentialDuplicateRecordResolver.ts': ['DuplicateRecordResolver'],
     'QueryResolver.ts': ['RunQueryResolver'],
     'RSUResolver.ts': ['RSUResolver'],

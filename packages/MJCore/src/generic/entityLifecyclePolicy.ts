@@ -845,7 +845,7 @@ export class EntityLifecyclePolicyEngine extends BaseSingleton<EntityLifecyclePo
             return false;
         }
         const info = field.EntityFieldInfo;
-        if (info.IsVirtual || info.IsPrimaryKey || info.IsSpecialDateField) {
+        if (info.IsVirtual || info.IsPrimaryKey || info.IsSpecialDateField || info.IsSpecialUserAuditField) {
             return false;
         }
         return !this.valuesEqual(field.OldValue, field.Value);

@@ -665,6 +665,29 @@ function ApplyKnownFilters(rows: FakeRow[], filter: string): FakeRow[] {
     if (pkEq) {
         result = result.filter((r) => String(r['ID']).toLowerCase() === pkEq[1].toLowerCase());
     }
+    // GraphPermissionProvider filters: `(UserID='...') OR (RoleID IN (...))` or `UserID='...' AND PermissionLevel='None' AND GraphID IN (...)`.
+    const userOrRole = /^\(UserID='([^']+)'\)\s+OR\s+\(RoleID IN \(([^)]*)\)\)$/i.exec(filter.trim());
+    if (userOrRole) {
+        const uid = userOrRole[1].toLowerCase();
+        const roleIds = new Set(ListValues(userOrRole[2]).map((v) => v.toLowerCase()));
+        result = result.filter(
+            (r) =>
+                (r['UserID'] != null && String(r['UserID']).toLowerCase() === uid) ||
+                (r['RoleID'] != null && roleIds.has(String(r['RoleID']).toLowerCase())),
+        );
+    }
+    const userAndDeny = /UserID='([^']+)'\s+AND\s+PermissionLevel='None'\s+AND\s+GraphID\s+IN\s*\(([^)]*)\)/i.exec(filter.trim());
+    if (userAndDeny) {
+        const uid = userAndDeny[1].toLowerCase();
+        const gids = new Set(ListValues(userAndDeny[2]).map((v) => NormalizeUUID(v)));
+        result = result.filter(
+            (r) =>
+                r['UserID'] != null &&
+                String(r['UserID']).toLowerCase() === uid &&
+                r['PermissionLevel'] === 'None' &&
+                gids.has(NormalizeUUID(String(r['GraphID']))),
+        );
+    }
     return result;
 }
 

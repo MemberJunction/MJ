@@ -278,7 +278,9 @@ export class ForEachEnqueueCoordinator extends BaseSingleton<ForEachEnqueueCoord
         }
 
         const queueLimits = LimitsConfigResolver.Resolve().Limits.TaskGraphQueue;
-        const items = resolveCollectionItems(forEach.collectionPath, params.Payload);
+        const items = Array.isArray(forEach.items)
+            ? forEach.items
+            : resolveCollectionItems(forEach.collectionPath ?? '', params.Payload);
         if (items.length > queueLimits.MaxEnqueueItemsPerFanOut) {
             return this.failFanOutStep(
                 params.Provider,
@@ -564,7 +566,7 @@ export class ForEachEnqueueCoordinator extends BaseSingleton<ForEachEnqueueCoord
         // Omit the fanned-out collection array from per-item messages so 10,000 items NEVER
         // multiply into 10,000 x 10,000 = 100M objects or blow broker payload ceilings.
         const itemBasePayload = {
-            ...stripCollectionRoot(payload, forEach.collectionPath),
+            ...stripCollectionRoot(payload, forEach.collectionPath ?? ''),
             ...(enqueue.payloadTemplate ?? {}),
         };
 

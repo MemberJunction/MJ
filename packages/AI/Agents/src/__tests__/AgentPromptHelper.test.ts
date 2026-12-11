@@ -457,24 +457,30 @@ describe('AgentPromptHelper (Slice s9)', () => {
         expect(helper.ResolveDecisionState(ctx, 'payload.missing', { user: {} })).toEqual({
             Error: 'Path "payload.missing" not found in payload',
         });
+        ctx.ScratchpadManager?.SetDataEntries({ currentTicket: { id: 'T-9', priority: 'high' }, channels: ['dm1', 'dm2'] });
+        expect(helper.ResolveDecisionState(ctx, 'scratchpad.currentTicket.priority', {})).toEqual({ State: 'high' });
+        expect(helper.ResolveDecisionState(ctx, 'scratchpad.data.channels[1]', {})).toEqual({ State: 'dm2' });
+        expect(helper.ResolveDecisionState(ctx, 'scratchpad.missing', {})).toEqual({
+            Error: 'Path "scratchpad.missing" not found in scratchpad',
+        });
 
         const requests: AgentDecisionRequest[] = [
             { id: 'd1', state: 's1', questions: { q1: { question: 'ok?' } } },
             { id: 'd2', forEachItemIn: 'payload.items', questions: { q2: { question: 'item?' } } },
-            { id: 'd3', state: 's3', questions: { q3: { question: 'final?' } } },
+            { id: 'd3', forEachItemIn: 'scratchpad.channels', questions: { q3: { question: 'dm?' } } },
         ];
         const allowances = helper.AllotDecisionCalls(
             ctx,
             requests,
             { items: ['a', 'b', 'c'] },
             undefined,
-            3,
+            4,
             makeParams()
         );
         expect(allowances).toEqual([
             { Wanted: 1, Allowed: 1 },
-            { Wanted: 3, Allowed: 2 },
-            { Wanted: 1, Allowed: 0 },
+            { Wanted: 3, Allowed: 3 },
+            { Wanted: 2, Allowed: 0 },
         ]);
 
         expect(helper.OverBudgetDecisionResult(ctx, requests[2], 2, 0).error).toContain('budget is 0');

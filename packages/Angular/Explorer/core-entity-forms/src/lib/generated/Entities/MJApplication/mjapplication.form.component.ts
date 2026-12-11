@@ -32,8 +32,7 @@ export class MJApplicationFormComponent extends BaseFormComponent {
             { sectionKey: 'mJMagicLinkInvites', sectionName: 'Magic Link Invites', isExpanded: false },
             { sectionKey: 'mJConversationWidgetInstances', sectionName: 'Conversation Widget Instances', isExpanded: false },
             { sectionKey: 'mJComponents', sectionName: 'Components', isExpanded: false },
-            { sectionKey: 'mJTours', sectionName: 'Tours', isExpanded: false },
-            { sectionKey: 'mJTourLearningPaths', sectionName: 'Tour Learning Paths', isExpanded: false }
+            { sectionKey: 'mJMetadataOverrides', sectionName: 'Metadata Overrides', isExpanded: false }
         ]);
     }
 }

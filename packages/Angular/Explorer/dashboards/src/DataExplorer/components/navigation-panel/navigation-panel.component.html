@@ -23,13 +23,13 @@
         } @else {
           <div class="nav-scroll">
             @for (favorite of favoriteEntities; track favorite.entityName) {
-              <div class="nav-item" (click)="onFavoriteClick(favorite)" [title]="favorite.entityName ? getEntityDisplayName(favorite.entityName) + ' - ' + favorite.displayName : favorite.displayName">
+              <div class="nav-item" role="button" tabindex="0" data-testid="nav-favorite-entity" (click)="onFavoriteClick(favorite)" (keydown.enter)="onFavoriteClick(favorite)" (keydown.space)="onFavoriteClick(favorite); $event.preventDefault()" [title]="favorite.entityName ? getEntityDisplayName(favorite.entityName) + ' - ' + favorite.displayName : favorite.displayName">
                 <i [class]="getFavoriteIcon(favorite)"></i>
                 <span class="nav-item-label">{{ favorite.displayName }}</span>
               </div>
             }
             @for (favorite of favoriteRecords; track favorite.entityName + '|' + favorite.compositeKeyString) {
-              <div class="nav-item" (click)="onFavoriteClick(favorite)" [title]="favorite.entityName ? getEntityDisplayName(favorite.entityName) + ' - ' + favorite.displayName : favorite.displayName">
+              <div class="nav-item" role="button" tabindex="0" data-testid="nav-favorite-record" (click)="onFavoriteClick(favorite)" (keydown.enter)="onFavoriteClick(favorite)" (keydown.space)="onFavoriteClick(favorite); $event.preventDefault()" [title]="favorite.entityName ? getEntityDisplayName(favorite.entityName) + ' - ' + favorite.displayName : favorite.displayName">
                 <i [class]="getFavoriteIcon(favorite)"></i>
                 <span class="nav-item-label">{{ favorite.displayName }}</span>
               </div>
@@ -55,7 +55,7 @@
         } @else {
           <div class="nav-scroll">
             @for (item of filteredRecentItems; track item.entityName + '|' + item.compositeKeyString) {
-              <div class="nav-item" (click)="onRecentClick(item)" [title]="getEntityDisplayName(item.entityName) + ' - ' + item.displayName">
+              <div class="nav-item" role="button" tabindex="0" data-testid="nav-recent-item" (click)="onRecentClick(item)" (keydown.enter)="onRecentClick(item)" (keydown.space)="onRecentClick(item); $event.preventDefault()" [title]="getEntityDisplayName(item.entityName) + ' - ' + item.displayName">
                 <i [class]="getRecentItemIcon(item)"></i>
                 <div class="nav-item-content">
                   <span class="nav-item-label">{{ item.displayName }}</span>

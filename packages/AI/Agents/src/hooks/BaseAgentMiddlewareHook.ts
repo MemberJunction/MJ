@@ -8,10 +8,10 @@
  * @module @memberjunction/ai-agents
  */
 
-import type { ActionResult, MJActionEntityExtended, RunActionParams } from '@memberjunction/actions-base';
+import { RunActionParams, type ActionResult, type MJActionEntityExtended } from '@memberjunction/actions-base';
 import type { AgentAction, ExecuteAgentParams } from '@memberjunction/ai-core-plus';
 import { LogError, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
-import { BaseSingleton } from '@memberjunction/global';
+import { BaseSingleton, NormalizeUUID } from '@memberjunction/global';
 
 /** Lifecycle phases supported by {@link BaseAgentMiddlewareHook}. */
 export type AgentMiddlewareHookPhase = 'BeforeAction' | 'AfterAction' | 'AfterTurn' | 'BeforeFinish';
@@ -250,9 +250,44 @@ export class AgentMiddlewareHookRegistry extends BaseSingleton<AgentMiddlewareHo
 }
 
 /**
+ * Tracks pre-action injected system messages per `(Params, ActionID)` for the lifetime of an agent
+ * run (`WeakMap` auto-collects when the run finishes) so repeated invocations of the same action
+ * within one run push each governing-policy / middleware context message only once.
+ */
+const injectedContextsByRun = new WeakMap<ExecuteAgentParams, Map<string, Set<string>>>();
+
+function selectUnpushedContextsForActionInRun(
+    params: ExecuteAgentParams,
+    actionKey: string,
+    contexts: readonly string[],
+): string[] {
+    if (contexts.length === 0) {
+        return [];
+    }
+    let byAction = injectedContextsByRun.get(params);
+    if (!byAction) {
+        byAction = new Map<string, Set<string>>();
+        injectedContextsByRun.set(params, byAction);
+    }
+    let seenForAction = byAction.get(actionKey);
+    if (!seenForAction) {
+        seenForAction = new Set<string>();
+        byAction.set(actionKey, seenForAction);
+    }
+    const fresh: string[] = [];
+    for (const ctx of contexts) {
+        if (!seenForAction.has(ctx)) {
+            seenForAction.add(ctx);
+            fresh.push(ctx);
+        }
+    }
+    return fresh;
+}
+
+/**
  * Helper wrapping a single action dispatch with registered `BeforeAction` and `AfterAction`
- * middleware hooks, injecting any `InjectedContexts` into `params.conversationMessages` and
- * merging hook `Metadata` into the action's `Context` before execution.
+ * middleware hooks, injecting any `InjectedContexts` into `params.conversationMessages` once per
+ * action per run and merging hook `Metadata` into the action's `Context` before execution.
  */
 export async function ExecuteActionWithMiddlewareHooks(input: {
     readonly Action: AgentAction;
@@ -277,23 +312,35 @@ export async function ExecuteActionWithMiddlewareHooks(input: {
         input.ExtraHooks,
     );
     if (beforeSummary.Blocked) {
+        const blockedRunParams = new RunActionParams();
+        blockedRunParams.Action = input.ActionEntity;
+        blockedRunParams.Params = [];
+        if (input.ContextUser) {
+            blockedRunParams.ContextUser = input.ContextUser;
+        }
+        blockedRunParams.Filters = [];
         return {
             Success: false,
             Message: beforeSummary.BlockReason ?? 'Action blocked by middleware hook.',
             Params: [],
-            RunParams: {
-                Action: input.ActionEntity,
-                Params: [],
-                ContextUser: input.ContextUser,
-                Filters: [],
-            } as unknown as RunActionParams,
+            RunParams: blockedRunParams,
         };
     }
     if (beforeSummary.InjectedContexts.length > 0 && Array.isArray(input.Params.conversationMessages)) {
-        input.Params.conversationMessages.push({
-            role: 'system',
-            content: beforeSummary.InjectedContexts.join('\n\n'),
-        });
+        const actionKey = input.ActionEntity?.ID
+            ? NormalizeUUID(input.ActionEntity.ID)
+            : (input.ActionEntity?.Name || input.Action.name || '').trim().toLowerCase();
+        const freshContexts = selectUnpushedContextsForActionInRun(
+            input.Params,
+            actionKey,
+            beforeSummary.InjectedContexts,
+        );
+        if (freshContexts.length > 0) {
+            input.Params.conversationMessages.push({
+                role: 'system',
+                content: freshContexts.join('\n\n'),
+            });
+        }
     }
     const mergedContext =
         Object.keys(beforeSummary.Metadata).length > 0

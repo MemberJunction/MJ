@@ -57,6 +57,7 @@ vi.mock('@memberjunction/global', () => ({
     // We don't exercise the MJ class-factory registry in these tests, so a no-op
     // factory that returns the original class is sufficient.
     RegisterClass: () => (target: unknown) => target,
+    EscapeSQLString: (s: string) => s.replace(/'/g, "''"),
     MJGlobal: {
         Instance: {
             ClassFactory: {
@@ -102,6 +103,8 @@ function createMockEntityInfo(overrides: Partial<EntityInfo> = {}): EntityInfo {
             { Name: 'Country', ExtendedType: 'GeoCountry' },
         ] as EntityFieldInfo[],
         FirstPrimaryKey: { Name: 'ID' },
+        // BuildRecordID canonicalizes each key value through its field (MJ#7316).
+        PrimaryKeys: [{ Name: 'ID', FormatCanonicalValue: (v: unknown) => String(v ?? '').trim() }],
         ...overrides,
     } as EntityInfo;
 }

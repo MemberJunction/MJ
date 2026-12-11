@@ -63,7 +63,7 @@ import type {
 } from '@memberjunction/communication-types';
 import { CredentialEngine } from '@memberjunction/credentials';
 import { EscapeSQLString, IndexByUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
-import { IsOwner } from '../auth/actionAuthorization.js';
+import { IsOwner } from '@memberjunction/actions-base';
 
 /** Operation key for simulating the Communications V2 compliance gate. */
 export const COMMS_SIMULATE_GATE_KEY = 'Communications.SimulateComplianceGate';

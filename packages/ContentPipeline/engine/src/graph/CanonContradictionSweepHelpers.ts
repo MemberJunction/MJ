@@ -19,13 +19,28 @@ import {
     BuildCanonicalContradictionConceptPayload,
     ParseContradictionConceptTimestampMs,
     type MJAuditLogEntity,
+    type MJGraphContradictionSweepVerdictEntity,
     type MJGraphEdgeEntity,
 } from '@memberjunction/core-entities';
-import { NormalizeUUID, SafeJSONParse } from '@memberjunction/global';
-import type { ExtractionRawValue } from './ModelExtractionOutputValidator.js';
+import { NormalizeUUID, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
+import { ParseModelJSONObject, type ExtractionRawValue } from './ModelExtractionOutputValidator.js';
 
 /** Allowed verdict values returned by the contradiction judge model. */
 export type CanonContradictionVerdict = 'contradicts' | 'consistent' | 'unrelated';
+
+/** Stored verdict classification persisted on `MJ: Graph Contradiction Sweep Verdicts`. */
+export type CanonContradictionStoredVerdictKind = MJGraphContradictionSweepVerdictEntity['Verdict'];
+
+const STORED_VERDICT_BY_JUDGE_VERDICT: Readonly<Record<CanonContradictionVerdict, CanonContradictionStoredVerdictKind>> = {
+    contradicts: 'Contradicts',
+    consistent: 'Consistent',
+    unrelated: 'Unrelated',
+};
+
+/** Maps a validated lower-case judge verdict string to the entity's canonical `Verdict` column value. */
+export function MapJudgeVerdictToStoredVerdict(verdict: CanonContradictionVerdict): CanonContradictionStoredVerdictKind {
+    return STORED_VERDICT_BY_JUDGE_VERDICT[verdict];
+}
 
 const VALID_VERDICTS: ReadonlySet<string> = new Set<CanonContradictionVerdict>(['contradicts', 'consistent', 'unrelated']);
 
@@ -57,7 +72,7 @@ export function BuildCanonicalConceptPairKey(conceptID1: string, conceptID2: str
  * non-empty `reason`, and optional string `higherAuthorityNote`.
  */
 export function ValidateCanonContradictionPayload(rawPayload: ExtractionRawValue): CanonContradictionValidationResult {
-    const parsed = parseRawJudgeObject(rawPayload);
+    const parsed = ParseModelJSONObject(rawPayload);
     if (!parsed) return { Valid: false, Error: 'Contradiction judge returned empty or malformed JSON' };
 
     const verdictRaw = typeof parsed.verdict === 'string' ? parsed.verdict.trim().toLowerCase() : '';
@@ -91,23 +106,6 @@ export function ValidateCanonContradictionPayload(rawPayload: ExtractionRawValue
     };
 }
 
-function parseRawJudgeObject(raw: ExtractionRawValue): Record<string, ExtractionRawValue> | null {
-    if (raw == null) return null;
-    if (typeof raw === 'string') {
-        const trimmed = raw.trim();
-        if (trimmed.length === 0) return null;
-        let stripped = trimmed;
-        if (stripped.startsWith('```')) {
-            const firstNewline = stripped.indexOf('\n');
-            stripped = (firstNewline >= 0 ? stripped.slice(firstNewline + 1) : stripped.slice(3)).trimStart();
-        }
-        if (stripped.endsWith('```')) stripped = stripped.slice(0, -3).trimEnd();
-        const parsed = SafeJSONParse<Record<string, ExtractionRawValue>>(stripped);
-        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
-    }
-    return typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, ExtractionRawValue>) : null;
-}
-
 /** Knowledge Hub `MJ: Application Settings` keys governing the contradiction sweep (Findings 603, 1212). */
 export const CANON_CONTRADICTION_SWEEP_SETTING_KEYS = {
     TopK: 'canon.contradictionSweep.topK',
@@ -115,6 +113,7 @@ export const CANON_CONTRADICTION_SWEEP_SETTING_KEYS = {
     OverfetchFactor: 'canon.contradictionSweep.overfetchFactor',
     MaxCostUSD: 'canon.contradictionSweep.maxCostUSD',
     MaxTotalCostUSD: 'canon.contradictionSweep.maxTotalCostUSD',
+    Concurrency: 'canon.contradictionSweep.concurrency',
 } as const;
 
 /** Seeded `MJ: Audit Log Types` name for persisted contradiction sweep run records (Finding 603). */
@@ -134,6 +133,12 @@ export const DEFAULT_CONTRADICTION_SWEEP_MAX_TOTAL_COST_USD = 10.0; // Caps tota
 
 /** Default overfetch multiplier so filtering to Approved same-graph neighbors still yields TopK. */
 export const DEFAULT_CONTRADICTION_SWEEP_OVERFETCH_FACTOR = 2; // Compensates for self-match and non-Approved concepts in the index
+
+/** Default worker concurrency for candidate-pair judging during contradiction sweeps (`canon.contradictionSweep.concurrency`). */
+export const DEFAULT_CONTRADICTION_SWEEP_CONCURRENCY = 8; // Balances multi-pair sweep throughput against LLM vendor rate limits
+
+/** Upper bound for contradiction-sweep worker concurrency. */
+const MAX_CONTRADICTION_SWEEP_CONCURRENCY = 32; // Prevents unbounded LLM request bursts on very large graphs
 
 /** Default AI configuration name used by the contradiction judge (D57 / Finding 613). */
 export const DEFAULT_CONTRADICTION_JUDGE_AI_CONFIG_NAME = 'Canon Extraction Strong';
@@ -200,10 +205,45 @@ export interface CanonContradictionMalformedPair {
 export interface CanonContradictionFailedPair {
     readonly ConceptAID: string;
     readonly ConceptBID: string;
-    readonly Stage: 'judge' | 'persist';
+    readonly Stage: 'judge' | 'persist' | 'verdict';
     readonly PromptRunID: string | null;
     readonly Error: string;
 }
+
+/** Pair-level stopping diagnostic captured whenever a contradiction sweep exits before `Completed` (Finding 1253). */
+export interface CanonContradictionStoppingDiagnostic {
+    readonly ConceptAID: string | null;
+    readonly ConceptAName: string | null;
+    readonly ConceptBID: string | null;
+    readonly ConceptBName: string | null;
+    readonly Stage: 'load' | 'vector' | 'judge' | 'verdict' | 'persist' | 'budget';
+    readonly PromptRunID: string | null;
+    readonly Error: string;
+}
+
+/** Existing stored pair verdict metadata loaded from `MJ: Graph Contradiction Sweep Verdicts` (Q5 / Finding 1215). */
+export interface ExistingContradictionVerdictInfo {
+    readonly VerdictID: string;
+    readonly ConceptAID: string;
+    readonly ConceptBID: string;
+    readonly ConceptAFingerprint: string;
+    readonly ConceptBFingerprint: string;
+    readonly Verdict: CanonContradictionStoredVerdictKind;
+    readonly Confidence: number;
+    readonly AIConfigurationID: string | null;
+}
+
+/** Decision returned by {@link EvaluateStoredContradictionVerdict} for skipping unchanged non-contradicting pairs. */
+export interface StoredVerdictSkipDecision {
+    readonly Skip: boolean;
+    readonly Reason: 'UnchangedNonContradictionVerdict' | null;
+    readonly ExistingVerdictID: string | null;
+}
+
+const SKIPPABLE_NON_CONTRADICTION_VERDICTS: ReadonlySet<CanonContradictionStoredVerdictKind> = new Set([
+    'Consistent',
+    'Unrelated',
+]);
 
 /** Existing `Contradicts` edge metadata used for Finding 602 / Decision A67 deduplication and freshness checks. */
 export interface ExistingContradictionEdgeInfo {
@@ -324,6 +364,27 @@ export async function ResolveCanonContradictionSweepRunMaxTotalCostUSD(
 }
 
 /**
+ * Resolves bounded worker concurrency for candidate-pair judging in {@link RunCanonContradictionSweep}
+ * from an explicit caller override or Knowledge Hub `canon.contradictionSweep.concurrency`.
+ */
+export async function ResolveCanonContradictionSweepConcurrency(
+    override: number | undefined,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<{ readonly Concurrency: number; readonly Source: CanonContradictionSweepSettingSource }> {
+    const loadError = await loadAppSettingsWithLogging(contextUser, provider);
+    const resolved = resolveBoundedInt(
+        override,
+        CANON_CONTRADICTION_SWEEP_SETTING_KEYS.Concurrency,
+        DEFAULT_CONTRADICTION_SWEEP_CONCURRENCY,
+        1,
+        MAX_CONTRADICTION_SWEEP_CONCURRENCY,
+        loadError,
+    );
+    return { Concurrency: resolved.Value, Source: resolved.Source };
+}
+
+/**
  * Computes a deterministic SHA-256 fingerprint over strictly the judge-visible concept fields
  * (name, type, synonyms, description, specification, authority tier, effective dates) so
  * unrelated touches to `__mj_UpdatedAt` NEVER re-open a `Rejected` contradiction edge (Decision A67).
@@ -423,7 +484,59 @@ function readStoredConceptFingerprints(rawAttributes: string | null | undefined)
     return fps as Record<string, unknown>;
 }
 
-/** Payload written into `MJ: Audit Logs.Details` for every contradiction sweep run (Findings 603, 1210, 1211, 1218). */
+function normalizeOptionalVerdictConfigId(id: string | null | undefined): string | null {
+    const trimmed = typeof id === 'string' ? id.trim() : '';
+    return trimmed.length > 0 ? NormalizeUUID(trimmed) : null;
+}
+
+/**
+ * Evaluates whether a stored row in `MJ: Graph Contradiction Sweep Verdicts` allows skipping
+ * re-judging `(conceptA, conceptB)` on subsequent sweeps (Decision Q5 / Findings 1215 & 1342):
+ * - Computes canonical endpoint ordering `(first, second)` by normalized UUID and fresh SHA-256
+ *   fingerprints over judge-visible fields (`ComputeContradictionConceptFingerprint`).
+ * - Compares both normalized lowercase SHA-256 fingerprints AND `AIConfigurationID` (matching
+ *   only when both are null or `UUIDsEqual`, never letting a cheaper-tier or null-config verdict
+ *   satisfy a stronger-tier sweep).
+ * - Skips strictly when fingerprints AND configuration match AND stored `Verdict` is
+ *   `'Consistent'` or `'Unrelated'`. Any fingerprint or configuration change invalidates the
+ *   verdict so the pair is re-judged and the existing row is updated in place (`ExistingVerdictID`).
+ */
+export function EvaluateStoredContradictionVerdict(
+    existing: ExistingContradictionVerdictInfo | undefined,
+    conceptA: ConceptJudgeVisibleFields & { readonly ID: string },
+    conceptB: ConceptJudgeVisibleFields & { readonly ID: string },
+    currentAIConfigurationID: string | null = null,
+): StoredVerdictSkipDecision {
+    if (!existing) {
+        return { Skip: false, Reason: null, ExistingVerdictID: null };
+    }
+    const [first, second] = NormalizeUUID(conceptA.ID) <= NormalizeUUID(conceptB.ID) ? [conceptA, conceptB] : [conceptB, conceptA];
+    const currentFpA = ComputeContradictionConceptFingerprint(first);
+    const currentFpB = ComputeContradictionConceptFingerprint(second);
+    const fingerprintsMatch =
+        existing.ConceptAFingerprint.trim().toLowerCase() === currentFpA &&
+        existing.ConceptBFingerprint.trim().toLowerCase() === currentFpB;
+    const storedCfg = normalizeOptionalVerdictConfigId(existing.AIConfigurationID);
+    const currentCfg = normalizeOptionalVerdictConfigId(currentAIConfigurationID);
+    const configsMatch =
+        storedCfg === null && currentCfg === null
+            ? true
+            : storedCfg !== null && currentCfg !== null && UUIDsEqual(storedCfg, currentCfg);
+    if (fingerprintsMatch && configsMatch && SKIPPABLE_NON_CONTRADICTION_VERDICTS.has(existing.Verdict)) {
+        return {
+            Skip: true,
+            Reason: 'UnchangedNonContradictionVerdict',
+            ExistingVerdictID: existing.VerdictID,
+        };
+    }
+    return {
+        Skip: false,
+        Reason: null,
+        ExistingVerdictID: existing.VerdictID,
+    };
+}
+
+/** Payload written into `MJ: Audit Logs.Details` for every contradiction sweep run (Findings 603, 1210, 1211, 1218, 1253). */
 export interface ContradictionSweepRunRecordInput {
     readonly GraphID: string;
     readonly SettingsUsed: ResolvedCanonContradictionSweepSettings;
@@ -434,17 +547,28 @@ export interface ContradictionSweepRunRecordInput {
     readonly HitsDroppedBySimilarityFloor: number;
     readonly SkippedExistingPairs: number;
     readonly SkippedRejectedUnchangedPairs: number;
+    readonly SkippedUnchangedVerdictPairs?: number;
     readonly SkippedNonOverlappingEffectiveDatePairs: number;
     readonly SkippedConceptStatusChangedCount: number;
+    readonly NewVerdictsPersistedCount?: number;
+    readonly UpdatedVerdictsCount?: number;
+    readonly TotalOverlappingNeighborPairs?: number;
+    readonly CoveredNeighborPairsCount?: number;
+    readonly UncoveredNeighborPairsCount?: number;
+    readonly NeighborPairCoverageRatio?: number;
     readonly ContradictionsFound: number;
     readonly MalformedPairs: readonly CanonContradictionMalformedPair[];
     readonly FailedPairs: readonly CanonContradictionFailedPair[];
     readonly TotalCostUSD: number;
+    readonly CostCapOvershootUSD?: number;
     readonly StopReason: CanonContradictionSweepStopReason;
     readonly StoppedByCostCap: boolean;
     readonly StoppedByUnknownCost: boolean;
+    readonly StoppingDiagnostic?: CanonContradictionStoppingDiagnostic | null;
     readonly ErrorMessage?: string | null;
     readonly DurationMs: number;
+    readonly Concurrency?: number;
+    readonly ConcurrencySource?: CanonContradictionSweepSettingSource;
 }
 
 /**
@@ -480,12 +604,22 @@ export async function PersistCanonContradictionSweepRunRecord(
                 : 'Failed';
         auditLog.EntityID = provider.EntityByName(GRAPHS_ENTITY)?.ID ?? null;
         auditLog.RecordID = input.GraphID;
-        auditLog.Description =
+        const skippedVerdictPairs = input.SkippedUnchangedVerdictPairs ?? 0;
+        const newVerdicts = input.NewVerdictsPersistedCount ?? 0;
+        const updatedVerdicts = input.UpdatedVerdictsCount ?? 0;
+        const totalNeighborPairs = input.TotalOverlappingNeighborPairs ?? (input.CandidatePairsConsidered + input.SkippedExistingPairs + skippedVerdictPairs);
+        const coveredNeighborPairs = input.CoveredNeighborPairsCount ?? (input.SkippedExistingPairs + skippedVerdictPairs + input.CandidatePairsJudged);
+        const uncoveredNeighborPairs = input.UncoveredNeighborPairsCount ?? Math.max(0, totalNeighborPairs - coveredNeighborPairs);
+        const coverageRatio = input.NeighborPairCoverageRatio ?? (totalNeighborPairs > 0 ? Number((coveredNeighborPairs / totalNeighborPairs).toFixed(4)) : 1);
+
+        auditLog.Description = (
             `Canon contradiction sweep on graph '${input.GraphID}': ` +
             `considered=${input.CandidatePairsConsidered}, judged=${input.CandidatePairsJudged}, ` +
+            `skippedVerdicts=${skippedVerdictPairs}, covered=${coveredNeighborPairs}/${totalNeighborPairs}, ` +
             `found=${input.ContradictionsFound}, malformed=${input.MalformedPairs.length}, ` +
             `failed=${input.FailedPairs.length}, droppedLowSim=${input.HitsDroppedBySimilarityFloor}, ` +
-            `stopReason=${input.StopReason}, costUSD=${input.TotalCostUSD.toFixed(6)}`.slice(0, MAX_AUDIT_DESCRIPTION_LENGTH);
+            `stopReason=${input.StopReason}, costUSD=${input.TotalCostUSD.toFixed(6)}`
+        ).slice(0, MAX_AUDIT_DESCRIPTION_LENGTH);
         auditLog.Details = JSON.stringify({
             graphId: input.GraphID,
             settingsUsed: input.SettingsUsed,
@@ -498,19 +632,30 @@ export async function PersistCanonContradictionSweepRunRecord(
             hitsDroppedBySimilarityFloor: input.HitsDroppedBySimilarityFloor,
             skippedExistingPairs: input.SkippedExistingPairs,
             skippedRejectedUnchangedPairs: input.SkippedRejectedUnchangedPairs,
+            skippedUnchangedVerdictPairs: skippedVerdictPairs,
             skippedNonOverlappingEffectiveDatePairs: input.SkippedNonOverlappingEffectiveDatePairs,
             skippedConceptStatusChangedCount: input.SkippedConceptStatusChangedCount,
+            newVerdictsPersistedCount: newVerdicts,
+            updatedVerdictsCount: updatedVerdicts,
+            totalOverlappingNeighborPairs: totalNeighborPairs,
+            coveredNeighborPairsCount: coveredNeighborPairs,
+            uncoveredNeighborPairsCount: uncoveredNeighborPairs,
+            neighborPairCoverageRatio: coverageRatio,
             contradictionsFound: input.ContradictionsFound,
             malformedReplyCount: input.MalformedPairs.length,
             malformedPairs: input.MalformedPairs,
             failedPairCount: input.FailedPairs.length,
             failedPairs: input.FailedPairs,
             totalCostUSD: input.TotalCostUSD,
+            ...(input.CostCapOvershootUSD !== undefined ? { costCapOvershootUSD: input.CostCapOvershootUSD } : {}),
             stopReason: input.StopReason,
             stoppedByCostCap: input.StoppedByCostCap,
             stoppedByUnknownCost: input.StoppedByUnknownCost,
+            stoppingDiagnostic: input.StoppingDiagnostic ?? null,
             ...(input.ErrorMessage ? { errorMessage: input.ErrorMessage } : {}),
             durationMs: input.DurationMs,
+            ...(input.Concurrency !== undefined ? { concurrency: input.Concurrency } : {}),
+            ...(input.ConcurrencySource !== undefined ? { concurrencySource: input.ConcurrencySource } : {}),
         });
 
         const saved = await auditLog.Save();
@@ -532,7 +677,11 @@ export async function PersistCanonContradictionSweepRunRecord(
 async function resolveAuditWriter(provider: IMetadataProvider, fallback: UserInfo): Promise<UserInfo> {
     try {
         const sys = await WellKnownUserSource.Instance.GetSystemUser(provider);
-        return sys ?? fallback;
+        if (!sys) {
+            LogWarning('CanonContradictionSweep: GetSystemUser returned null/undefined for audit write; falling back to caller.');
+            return fallback;
+        }
+        return sys;
     } catch (err: unknown) {
         LogWarning(
             `CanonContradictionSweep: failed resolving system user for audit write, falling back to caller: ${err instanceof Error ? err.message : String(err)}`,

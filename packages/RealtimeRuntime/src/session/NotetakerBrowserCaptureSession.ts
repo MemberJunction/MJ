@@ -11,11 +11,14 @@ export type BrowserNotetakerDisclosureMethod =
 export type BrowserNotetakerCaptureState = 'idle' | 'recording' | 'paused' | 'stopped';
 
 /**
- * The 10 server-managed fields on `MJ: Notetaker Sessions` that browser clients MUST NEVER write
+ * The 13 server-managed fields on `MJ: Notetaker Sessions` that browser clients MUST NEVER write
  * directly through CRUD mutations (server `BaseNotetaker` stamps them; `MJNotetakerSessionEntityServer`
  * rejects any client attempt to forge them).
  */
 export const BROWSER_FORBIDDEN_NOTETAKER_CLIENT_FIELDS: readonly string[] = Object.freeze([
+    'OwnerUserID',
+    'AudioRetentionPolicy',
+    'VisibilityScope',
     'DisclosureMethod',
     'DisclosureNoticeText',
     'DisclosurePostedAt',
@@ -72,7 +75,7 @@ export interface IBrowserNotetakerTransport {
  * - Refuses bot-join capture outright.
  * - Requires mandatory disclosure confirmation before requesting audio tracks or uploading shards.
  * - Validates client payload maps against {@link BROWSER_FORBIDDEN_NOTETAKER_CLIENT_FIELDS} so
- *   no browser code attempts to write the 10 server-managed fields directly.
+ *   no browser code attempts to write the server-managed fields directly.
  * - Streams validated `MJOPUS1` shards (`Mic` + optional tab `System` audio) and timestamped
  *   human scratchpad anchors.
  */
@@ -111,7 +114,7 @@ export class NotetakerBrowserCaptureSession {
 
     /**
      * Validates that a direct browser CRUD patch on `MJ: Notetaker Sessions` does not include any
-     * of the 10 server-managed fields. Returns the first offending field name, or `null` if clean.
+     * of the server-managed fields. Returns the first offending field name, or `null` if clean.
      */
     public static FindForbiddenClientMutationField(patch: Readonly<Record<string, unknown>>): string | null {
         for (const forbidden of BROWSER_FORBIDDEN_NOTETAKER_CLIENT_FIELDS) {

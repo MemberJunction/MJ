@@ -4,7 +4,7 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
-import type { IMetadataProvider, RunViewParams, UserInfo } from '@memberjunction/core';
+import { WellKnownUserSource, type IMetadataProvider, type RunViewParams, type UserInfo } from '@memberjunction/core';
 import { ApplicationSettingEngine, GraphEngine } from '@memberjunction/core-entities';
 import * as coreEntities from '@memberjunction/core-entities';
 import { RunCanonSynonymsComparison, type SynonymsComparisonQuestion } from '../canon/CanonSynonymsComparison';
@@ -88,6 +88,9 @@ describe('Wave 7 Slice 7.2 D36 Retrospective Proposals', () => {
             .spyOn(ApplicationSettingEngine.Instance, 'GetSetting')
             .mockImplementation((key: string) => (key === 'canon.retrospective.enabled' ? 'true' : undefined));
         const cfgSpy = vi.spyOn(GraphEngine.Instance, 'Config').mockResolvedValue();
+        const sysUserSpy = vi
+            .spyOn(WellKnownUserSource.Instance, 'GetSystemUser')
+            .mockResolvedValue({ ID: 'u-system', Name: 'System', Email: 'system@test.local' } as unknown as UserInfo);
         const graphSpy = vi.spyOn(GraphEngine.Instance, 'GetGraphForUser').mockResolvedValue({
             ID: GRAPH_ID,
             Name: 'Test Canon',
@@ -163,6 +166,7 @@ describe('Wave 7 Slice 7.2 D36 Retrospective Proposals', () => {
             }
         } finally {
             getSettingSpy.mockRestore();
+            sysUserSpy.mockRestore();
             cfgSpy.mockRestore();
             graphSpy.mockRestore();
         }

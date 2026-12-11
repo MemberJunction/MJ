@@ -2,6 +2,7 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 import {
     RunView,
     ServerOperationScopeManager,
+    WellKnownUserSource,
     type IMetadataProvider,
     type UserInfo,
 } from '@memberjunction/core';
@@ -525,6 +526,12 @@ describe('CanonProvisionalExpiry (Findings 609, 742, 746, 760–765 & 770)', () 
                 ApprovalRequestID: null,
             });
 
+            vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue({
+                ID: '00000000-0000-4000-8000-000000000001',
+                Name: 'System',
+                Type: 'Owner',
+                UserRoles: [],
+            } as unknown as UserInfo);
             vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
                 RunView: vi.fn().mockResolvedValue({ Success: true, Results: [] }),
             } as unknown as RunView);
@@ -768,13 +775,22 @@ describe('CanonProvisionalExpiry (Findings 609, 742, 746, 760–765 & 770)', () 
                 AppliedGraphEdgeID: null,
                 ApprovalRequestID: null,
             });
+            vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue({
+                ID: '00000000-0000-4000-8000-000000000001',
+                Name: 'System',
+                Type: 'Owner',
+                UserRoles: [],
+            } as unknown as UserInfo);
             vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
-                RunView: vi.fn().mockImplementation(async (params: { EntityName: string }) => {
+                RunView: vi.fn().mockImplementation(async (params: { EntityName: string; ExtraFilter?: string }) => {
                     if (params.EntityName === 'MJ: Applications') return { Success: true, Results: [{ ID: 'app-kh' }] };
                     if (params.EntityName === 'MJ: Application Settings') {
                         return { Success: true, Results: [{ Name: PROVISIONAL_MAX_EXTENSIONS_SETTING_KEY, Value: '2' }] };
                     }
                     if (params.EntityName === LedgerModule.PROPOSAL_LEDGER_ENTITY) {
+                        if (String(params.ExtraFilter ?? '').includes("'Taxonomy Import'")) {
+                            return { Success: true, Results: [] };
+                        }
                         return {
                             Success: true,
                             Results: Array.from({ length: priorRowCount }, (_, i) => ({ ID: `prior-ext-${i + 1}` })),

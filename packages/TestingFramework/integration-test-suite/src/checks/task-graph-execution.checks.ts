@@ -198,7 +198,7 @@ function providerFactory(ctx: IntegrationCheckContext): ProviderFactory {
             // provider — the difference between cheap-per-task and prohibitive.
             const config = new SQLServerProviderConfigData(pool, ctx.Schema ?? '__mj', 0, undefined, undefined, false);
             const provider = new SQLServerDataProvider();
-            await provider.Config(config);
+            await provider.Config(config, ctx.Provider);
             return provider as unknown as IMetadataProvider;
         },
     };

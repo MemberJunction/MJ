@@ -20,7 +20,7 @@ INNER JOIN [__mj].[RubricEvaluation] evaluation ON evaluation.[ID] = score.[Eval
 INNER JOIN [__mj].[RubricVersion] version ON version.[ID] = evaluation.[RubricVersionID]
 INNER JOIN [__mj].[Rubric] rubric ON rubric.[ID] = version.[RubricID]
 INNER JOIN [__mj].[RubricCriterion] criterion ON criterion.[ID] = score.[CriterionID]
-INNER JOIN [__mj].[AIAgentRun] run ON run.[ID] = TRY_CONVERT(uniqueidentifier, evaluation.[SubjectRecordID])
+INNER JOIN [__mj].[vwAIAgentRuns] run ON run.[ID] = TRY_CONVERT(uniqueidentifier, evaluation.[SubjectRecordID])
 INNER JOIN [__mj].[AIAgent] agent ON agent.[ID] = run.[AgentID]
 WHERE evaluation.[Status] = 'Submitted'
   AND evaluation.[EvaluatorType] <> 'Self'

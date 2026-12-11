@@ -10,4 +10,4 @@
  * and are re-exported by consumers from there — not from this package.
  */
 export { MLSidecar, MonitorDriftResponseMalformedError, SidecarError, TrainerResultMalformedError } from './ml-sidecar.js';
-export type { MLSidecarOptions, SidecarHealthResponse } from './ml-sidecar.js';
+export type { MLSidecarOptions, SidecarHealthResponse, SidecarReadiness } from './ml-sidecar.js';

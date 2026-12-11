@@ -239,6 +239,20 @@ export class TemplatedCommunicationService
       );
     }
 
+    if (params.Envelope.DelegatedSender && this.config.EnqueueWork) {
+      return {
+        Success: false,
+        IsAsyncRun: false,
+        TotalCount: params.Recipients.length,
+        QueuedCount: 0,
+        BlockedCount: eligibility.Blocked.length,
+        DeferredCount: 0,
+        Outcomes: blockedOutcomes,
+        ErrorMessage:
+          "Asynchronous work-queue dispatch ('comms.render') is not supported with DelegatedSender. Pass RenderMode: 'Inline' to send synchronously.",
+      };
+    }
+
     // Step 3: Standard WorkQueue mode
     const run = await CommunicationEngineBase.Instance.StartRun();
     if (!run) {

@@ -1,6 +1,6 @@
 import { ClientRealtimeSessionConfig, JSONObject, MapRealtimeUsageModalityDetail, RealtimeContextNoteOptions, RealtimeDiagLog, RealtimeMemorySeed, RealtimeReconnectFailureCode, RealtimeReconnectReason, RenderLateToolResultNote, RenderRealtimeMemorySeed, ResolveResponseDoneUsage } from '@memberjunction/ai';
 import { BaseRealtimeClient, RealtimeClientReconnectContext, RealtimeClientState, ToProviderSessionConfig } from './baseRealtimeClient';
-import { Base64ToArrayBuffer } from '../audio/pcmUtils';
+import { Base64ToArrayBuffer, BytesToBase64 } from '../audio/pcmUtils';
 import { IRealtimePcmPlayback, RealtimePcmPlayback } from '../audio/pcmPlayback';
 import { RealtimeAudioMeter } from '../audio/audioMeter';
 import { CreatePcmMicCapture, IPcmMicCapture } from '../audio/micCapture';
@@ -22,6 +22,22 @@ export interface OAIProtocolTranscriptDelta {
 export interface OAIProtocolTranscriptDone {
     type: 'response.output_audio_transcript.done' | 'response.audio_transcript.done';
     transcript: string;
+    response_id?: string;
+    item_id?: string;
+}
+
+/** Streaming delta of a text-only assistant response (`output_modalities: ['text']`, GA or beta). */
+export interface OAIProtocolTextDelta {
+    type: 'response.output_text.delta' | 'response.text.delta';
+    delta: string;
+    response_id?: string;
+    item_id?: string;
+}
+
+/** Final text of a text-only assistant response (`output_modalities: ['text']`, GA or beta). */
+export interface OAIProtocolTextDone {
+    type: 'response.output_text.done' | 'response.text.done';
+    text: string;
     response_id?: string;
     item_id?: string;
 }
@@ -133,6 +149,8 @@ export interface OAIProtocolUnknownEvent {
 export type OpenAIProtocolServerEvent =
     | OAIProtocolTranscriptDelta
     | OAIProtocolTranscriptDone
+    | OAIProtocolTextDelta
+    | OAIProtocolTextDone
     | OAIProtocolAudioDelta
     | OAIProtocolInputTranscriptionCompleted
     | OAIProtocolInputAudioBufferCommitted
@@ -208,9 +226,16 @@ export interface OAIProtocolInputAudioBufferAppendEvent {
     audio: string;
 }
 
+/** Deletes a previously committed conversation item from the active provider context (after compaction). */
+export interface OAIProtocolConversationItemDeleteEvent {
+    type: 'conversation.item.delete';
+    item_id: string;
+}
+
 export type OpenAIProtocolClientEvent =
     | OAIProtocolSessionUpdateEvent
     | OAIProtocolConversationItemCreateEvent
+    | OAIProtocolConversationItemDeleteEvent
     | OAIProtocolResponseCreateEvent
     | OAIProtocolResponseCancelEvent
     | OAIProtocolOutputAudioBufferClearEvent
@@ -587,6 +612,7 @@ export abstract class OpenAIProtocolRealtimeClient extends BaseRealtimeClient {
         if (this.responseActive) {
             this.sendEvent({ type: 'response.cancel' });
             this.responseActive = false;
+            this.emitResponseActivity(false);
             this.pendingNarrationKind = false;
             this.activeResponseKind = 'normal';
             this.pendingAssistantText = '';
@@ -625,6 +651,7 @@ export abstract class OpenAIProtocolRealtimeClient extends BaseRealtimeClient {
         const answerWasInFlight = this.responseActive || this.pendingResultResponse;
         this.responseActive = false;
         this.confirmedResponseActive = false;
+        this.emitResponseActivity(false);
         this.pendingResultResponse = false;
         this.pendingLocalResponseCreates = 0;
         this.pendingNarrationKind = false;
@@ -972,6 +999,14 @@ export abstract class OpenAIProtocolRealtimeClient extends BaseRealtimeClient {
             case 'response.audio_transcript.done':
                 this.onAssistantDone((event as OAIProtocolTranscriptDone).transcript);
                 break;
+            case 'response.output_text.delta':
+            case 'response.text.delta':
+                this.onAssistantDelta((event as OAIProtocolTextDelta).delta);
+                break;
+            case 'response.output_text.done':
+            case 'response.text.done':
+                this.onAssistantDone((event as OAIProtocolTextDone).text);
+                break;
             case 'response.audio.delta':
             case 'response.output_audio.delta':
                 this.onAudioDelta((event as OAIProtocolAudioDelta).delta);
@@ -1021,6 +1056,7 @@ export abstract class OpenAIProtocolRealtimeClient extends BaseRealtimeClient {
             case 'response.created': {
                 this.responseActive = true;
                 this.confirmedResponseActive = true; // a real response is now in flight
+                this.emitResponseActivity(true);
                 this.reconnectController.TurnStarted();
                 // The open turn now holds any move until the answer is out. Speech not committed yet is not
                 // what this response answers, so it keeps its own hold.
@@ -1068,6 +1104,7 @@ export abstract class OpenAIProtocolRealtimeClient extends BaseRealtimeClient {
                 // response.done), so it's safe to reset the response kind here.
                 this.responseActive = false;
                 this.activeResponseKind = 'normal';
+                this.emitResponseActivity(false);
                 this.emitResponseUsage(event as OAIProtocolResponseDone);
                 this.flushPendingResultResponse();
                 if (this.currentState === 'speaking') {
@@ -1101,9 +1138,22 @@ export abstract class OpenAIProtocolRealtimeClient extends BaseRealtimeClient {
         // Only the WebRTC transport tracks provider-managed playback.
     }
 
+    /**
+     * Deletes a compacted conversation item from OpenAI's active socket context (`conversation.item.delete`).
+     * Returns `true` when the delete frame was dispatched on the open transport.
+     */
+    public override DeleteConversationItem(itemId: string): boolean {
+        const trimmed = itemId?.trim();
+        if (!trimmed || !this.canSendEvents()) {
+            return false;
+        }
+        this.sendEvent({ type: 'conversation.item.delete', item_id: trimmed });
+        return true;
+    }
+
     /** Reflects `'speaking'` on the first audio delta, then hands the chunk to the transport. */
     private onAudioDelta(deltaBase64: string): void {
-        if (!deltaBase64) {
+        if (!deltaBase64 || this.IsListenOnly) {
             return;
         }
         if (this.currentState !== 'speaking') {
@@ -1112,12 +1162,12 @@ export abstract class OpenAIProtocolRealtimeClient extends BaseRealtimeClient {
         this.handleAudioDeltaFrame(deltaBase64);
     }
 
-    /** Appends an assistant transcript delta, reflects `'speaking'`, and emits the delta. */
+    /** Appends an assistant transcript delta, reflects `'speaking'` (unless listen-only), and emits the delta. */
     private onAssistantDelta(delta: string): void {
         if (!delta) {
             return;
         }
-        if (this.currentState !== 'speaking') {
+        if (!this.IsListenOnly && this.currentState !== 'speaking') {
             this.setState('speaking');
         }
         this.pendingAssistantText += delta;
@@ -1270,6 +1320,7 @@ export abstract class OpenAIProtocolRealtimeClient extends BaseRealtimeClient {
         this.pendingAssistantText = '';
         this.responseActive = false;
         this.confirmedResponseActive = false;
+        this.emitResponseActivity(false);
         this.pendingResultResponse = false;
         this.pendingLocalResponseCreates = 0;
         this.pendingNarrationKind = false;
@@ -1531,18 +1582,32 @@ export abstract class OpenAIProtocolWebSocketRealtimeClient extends OpenAIProtoc
         this.applySessionConfig();
 
         const sampleRate = this.resolveSampleRate(config);
-        this.playback = this.createPlayback(sampleRate);
+        this.playback = this.IsListenOnly ? null : this.createPlayback(sampleRate);
         // The agent voice plays through Web Audio only; publish it so a host recorder can mix
-        // it in (issue #5153). Null for playbacks with no output stream (fakes, no WebAudio).
-        this.publishRemoteMediaStream(this.playback.GetOutputStream?.() ?? null);
-        this.micCapture = await this.createMicCapture(micStream, sampleRate, (base64Pcm16) => this.sendMicChunk(base64Pcm16));
+        // it in (issue #5153). Null for playbacks with no output stream (fakes, no WebAudio, listen-only).
+        this.publishRemoteMediaStream(this.playback?.GetOutputStream?.() ?? null);
+        if (!this.externalAudioFeedActive) {
+            this.micCapture = await this.createMicCapture(micStream, sampleRate, (base64Pcm16) => this.sendMicChunk(base64Pcm16));
+        }
         // Audio-activity capability (base obligation #9): agent side taps the playout engine's
-        // master gain; user side meters the mic stream. Null-safe — test fakes / no-WebAudio
-        // environments simply leave the session un-metered.
-        this.attachOutputAudioMeter(this.playback?.CreateMeter?.() ?? null);
-        this.attachInputAudioMeter(RealtimeAudioMeter.ForMicStream(micStream));
+        // master gain (omitted in listen-only mode); user side meters the mic stream.
+        if (!this.IsListenOnly) {
+            this.attachOutputAudioMeter(this.playback?.CreateMeter?.() ?? null);
+        }
+        if (!this.externalAudioFeedActive) {
+            this.attachInputAudioMeter(RealtimeAudioMeter.ForMicStream(micStream));
+        }
         this.ArmConnectionDurationTimer();
         this.setState('listening');
+    }
+
+    /** Streams a PCM16 audio frame from an external audio tap (e.g. `INotetakerAudioTap`) directly onto the socket. */
+    public override SendExternalAudioPcm(pcm16: Int16Array, _sampleRate: number): void {
+        if (pcm16.length === 0) {
+            return;
+        }
+        const bytes = new Uint8Array(pcm16.buffer, pcm16.byteOffset, pcm16.byteLength);
+        this.sendMicChunk(BytesToBase64(bytes));
     }
 
     /** Rebinds the PCM capture and the input meter to the stream's current track (obligation #10); the socket stays open. */

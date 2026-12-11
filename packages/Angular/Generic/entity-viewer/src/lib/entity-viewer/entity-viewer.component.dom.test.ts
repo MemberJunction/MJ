@@ -194,3 +194,28 @@ describe('EntityViewerComponent — EffectiveSavedViewID', () => {
   });
 });
 
+describe('EntityViewerComponent (DOM) — view-type resolution anti-flash', () => {
+  it('hides dynamic-view-host behind loading state while IsResolvingViewType is true so Grid never flashes before Chart/Kanban/Pivot', () => {
+    const f = render({ entity: ENTITY, IsLoading: false, records: [] });
+    const comp = f.componentInstance;
+    const cdr = (comp as unknown as { cdr: { markForCheck(): void } }).cdr;
+
+    comp.IsResolvingViewType = true;
+    cdr.markForCheck();
+    f.detectChanges();
+
+    const loadingEl = query(f, '[data-testid="viewer-loading-container"]') as HTMLElement;
+    const hostEl = query(f, '[data-testid="dynamic-view-host"]') as HTMLElement;
+    expect(loadingEl.hidden).toBe(false);
+    expect(hostEl.hidden).toBe(true);
+    expect(query(f, '.empty-state-fill')).toBeNull();
+
+    // Once ViewTypeEngine resolves the target renderer, dynamic host reveals cleanly
+    comp.IsResolvingViewType = false;
+    cdr.markForCheck();
+    f.detectChanges();
+    expect(loadingEl.hidden).toBe(true);
+    expect(hostEl.hidden).toBe(false);
+  });
+});
+

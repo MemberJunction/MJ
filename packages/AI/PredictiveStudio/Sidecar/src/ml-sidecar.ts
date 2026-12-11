@@ -35,6 +35,11 @@ export interface SidecarHealthResponse {
   cached_models?: number;
 }
 
+/** Result of {@link MLSidecar.Readiness} — never starts the sidecar. */
+export type SidecarReadiness =
+  | { readonly Ready: true }
+  | { readonly Ready: false; readonly Detail: string };
+
 /**
  * Constructor options for {@link MLSidecar}.
  */
@@ -200,6 +205,11 @@ export class MLSidecar {
   /** Env var naming an explicit interpreter for the managed sidecar (and its test runners). */
   public static readonly PythonEnvVar = 'PREDICTIVE_STUDIO_PYTHON';
 
+  /** Whether `python` names a file (it has a directory part) rather than a bare command resolved on PATH at spawn. */
+  public static IsInterpreterPath(python: string): boolean {
+    return python.includes('/') || python.includes('\\');
+  }
+
   /**
    * Pick the managed sidecar's interpreter: the explicit `pythonPath` option, then `PREDICTIVE_STUDIO_PYTHON`,
    * then the package's bundled `.venv`, then `python3`. Blank strings count as absent at every step.
@@ -212,6 +222,7 @@ export class MLSidecar {
   private host = '127.0.0.1';
   private port: number | null = null;
   private readonly remoteUrl: string | null;
+  private readonly explicitPythonPath?: string;
   private readonly pythonPath: string;
   private readonly serverPath: string;
   private readonly startupTimeoutMs: number;
@@ -236,6 +247,7 @@ export class MLSidecar {
     // Only the URL's protocol, host and port are read (requestTarget), so trailing slashes need no trimming.
     this.remoteUrl = url && url.length > 0 ? url : null;
 
+    this.explicitPythonPath = options?.pythonPath;
     this.pythonPath = MLSidecar.ResolvePython(options?.pythonPath, process.env, resolveBundledPython());
     this.serverPath = DEFAULT_SERVER_PATH;
     this.startupTimeoutMs = options?.startupTimeoutMs ?? MLSidecar.DefaultStartupTimeoutMs;
@@ -290,6 +302,42 @@ export class MLSidecar {
     } catch {
       return false;
     }
+  }
+
+  /**
+   * Checks whether the sidecar is ready without ever starting it:
+   * - Remote mode (`IsRemote`): probes `/health` via {@link Reachable}.
+   * - Managed mode already running (`IsRunning`): probes `/health` via {@link Reachable}.
+   * - Managed mode before `Start()`: checks via {@link ResolvePython} whether `pythonPath`,
+   *   `PREDICTIVE_STUDIO_PYTHON`, or the bundled `.venv` is present; an interpreter given as a path must exist.
+   */
+  public async Readiness(): Promise<SidecarReadiness> {
+    if (this.IsRemote) {
+      return (await this.Reachable())
+        ? { Ready: true }
+        : { Ready: false, Detail: `Remote ML sidecar at ${this.remoteUrl} is not reachable (check PREDICTIVE_STUDIO_SIDECAR_URL or start the sidecar service).` };
+    }
+    if (this.IsRunning) {
+      return (await this.Reachable())
+        ? { Ready: true }
+        : { Ready: false, Detail: 'Managed ML sidecar is running but not responding on /health; restart it or check PREDICTIVE_STUDIO_PYTHON / npm run setup:python.' };
+    }
+    const bundled = resolveBundledPython();
+    const hasExplicitOrEnv = Boolean(this.explicitPythonPath?.trim() || process.env[MLSidecar.PythonEnvVar]?.trim());
+    const python = MLSidecar.ResolvePython(this.explicitPythonPath, process.env, bundled);
+    if (python === 'python3' && !hasExplicitOrEnv) {
+      return {
+        Ready: false,
+        Detail: 'Python ML sidecar is not set up: run `npm run setup:python` in @memberjunction/predictive-studio-sidecar, set PREDICTIVE_STUDIO_PYTHON, or set PREDICTIVE_STUDIO_SIDECAR_URL.',
+      };
+    }
+    if (MLSidecar.IsInterpreterPath(python) && !existsSync(python)) {
+      return {
+        Ready: false,
+        Detail: `The Python interpreter ${python} does not exist: fix PREDICTIVE_STUDIO_PYTHON (or the sidecar's pythonPath), run \`npm run setup:python\`, or set PREDICTIVE_STUDIO_SIDECAR_URL.`,
+      };
+    }
+    return { Ready: true };
   }
 
   /** The port the managed Python service is listening on, or null (remote / not started). */

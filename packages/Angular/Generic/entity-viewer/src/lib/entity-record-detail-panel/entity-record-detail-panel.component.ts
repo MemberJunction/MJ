@@ -8,8 +8,9 @@ import {
   ResolvePolymorphicTargetEntity,
   BuildPolymorphicCompositeKey,
   PolymorphicCacheKey,
-  BatchResolvePolymorphicRecordNames
-} from '../utils/record.util';
+  BatchResolvePolymorphicRecordNames,
+  FieldFormatterCore,
+} from '@memberjunction/viewing-core';
 
 interface RelatedEntityData {
   relationship: EntityRelationshipInfo;
@@ -828,41 +829,7 @@ export class EntityRecordDetailPanelComponent extends BaseAngularComponent imple
    * Format field value for display
    */
   private formatFieldValue(value: unknown, field: EntityFieldInfo): string {
-    if (value === null || value === undefined) return '-';
-
-    // Handle dates. A `date` column is a calendar day that arrives as UTC midnight; a local-zone
-    // formatter would land on the previous day for every reader west of Greenwich (MJ#4210).
-    // A timestamp names an instant and stays in local time.
-    if (value instanceof Date) {
-      return IsDateOnlySQLType(field.Type) ? FormatDateOnly(value) : value.toLocaleDateString();
-    }
-
-    // Handle booleans
-    if (typeof value === 'boolean') {
-      return value ? 'Yes' : 'No';
-    }
-
-    // Handle numbers that look like currency
-    if (typeof value === 'number') {
-      const nameLower = field.Name.toLowerCase();
-      if (nameLower.includes('amount') ||
-          nameLower.includes('price') ||
-          nameLower.includes('cost') ||
-          nameLower.includes('total') ||
-          nameLower.includes('value')) {
-        return `$${value.toLocaleString()}`;
-      }
-      return value.toLocaleString();
-    }
-
-    const strValue = String(value);
-
-    // Truncate long strings
-    if (strValue.length > 100) {
-      return strValue.substring(0, 100) + '...';
-    }
-
-    return strValue;
+    return FieldFormatterCore.FormatDisplayValue(value, field);
   }
 
   /**

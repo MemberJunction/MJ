@@ -1,0 +1,26 @@
+{
+  "TestId": "E159A001-7230-4C05-9A01-000000000159",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "28c6254b",
+  "RecordedAt": "2026-12-05T16:32:57.850Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword",
+    "baseUrl",
+    "apiUrl",
+    "authStateFile"
+  ],
+  "Steps": [],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "%baseUrl%/app/home/Home",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

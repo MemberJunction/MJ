@@ -380,10 +380,13 @@ export class AgentPayloadHelper extends BaseAgentPayloadHelper {
                 ctx.AgentRun.FinalStep = 'Failed';
             }
 
+            // Validation runs before the run row is created, so the caller (a parent dispatching
+            // this agent as a sub-agent) learns why only from errorMessage.
             return {
                 success: false,
                 agentRun: ctx.AgentRun!,
                 payload: params.payload,
+                errorMessage: validationFeedback,
             };
         }
 

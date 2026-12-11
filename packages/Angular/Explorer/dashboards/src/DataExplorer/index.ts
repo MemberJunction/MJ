@@ -20,3 +20,7 @@ export { ExplorerStateService } from './services/explorer-state.service';
 
 // Models
 export * from './models/explorer-state.interface';
+
+// Pin-to-Home and Add-to-Dashboard helpers + dialog
+export * from './view-pin-and-dashboard.helper';
+export { AddViewToDashboardDialogComponent } from './components/add-view-to-dashboard-dialog.component';

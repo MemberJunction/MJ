@@ -4,7 +4,17 @@ import {
   FilterFieldType,
   FilterSource
 } from '../types/filter.types';
-import { CompositeFilter, FilterDescriptor, FilterOperator } from '@memberjunction/core';
+import {
+  CompositeFilter,
+  FilterDescriptor,
+  FilterOperator,
+  GetLocalTimeZone,
+  IsRelativeDateValue,
+  MAX_RELATIVE_DATE_DAYS,
+  ResolveRelativeDateValue,
+  type RelativeDateDirection,
+  type RelativeDateValue,
+} from '@memberjunction/core';
 import { GetOperatorsForType, OperatorInfo, OperatorRequiresValue } from '../types/operators';
 
 /**
@@ -299,7 +309,13 @@ export class FilterRuleComponent implements OnInit, OnChanges {
   }
 
   ngOnChanges(changes: SimpleChanges): void {
-    if (changes['filter'] || changes['fields']) {
+    if (
+      changes['Filter'] ||
+      changes['filter'] ||
+      changes['fields'] ||
+      changes['Sources'] ||
+      changes['sources']
+    ) {
       this.updateFieldSelection();
     }
   }
@@ -918,8 +934,17 @@ export class FilterRuleComponent implements OnInit, OnChanges {
   OnOperatorChange(operator: FilterOperator): void {
     this.RequiresValue = OperatorRequiresValue(operator);
 
-    // If operator doesn't require value, clear it
-    const value = this.RequiresValue ? this.Filter.value : null;
+    // If operator doesn't require value, clear it.
+    // If switching away from an ordering operator while in Relative date mode,
+    // reset to an empty fixed date rather than leaving a relative boundary on eq/neq/between.
+    let value = this.RequiresValue ? this.Filter.value : null;
+    if (
+      this.RequiresValue &&
+      this.IsRelativeDateMode &&
+      !FilterRuleComponent.RELATIVE_DATE_OPERATORS.has(operator)
+    ) {
+      value = null;
+    }
 
     this.emitChange({
       ...this.Filter,
@@ -961,6 +986,102 @@ export class FilterRuleComponent implements OnInit, OnChanges {
   /** @deprecated Use {@link OnBooleanChange}. */
   onBooleanChange(value: boolean): void {
     return this.OnBooleanChange(value);
+  }
+
+  /** Default rolling-date window in days when switching a date rule from Fixed to Relative mode. */
+  private static readonly DEFAULT_RELATIVE_DAYS = 30;
+
+  /** Operators for which a single relative-date boundary (`N days ago` / `N days from now`) is offered in the UI. */
+  private static readonly RELATIVE_DATE_OPERATORS: ReadonlySet<FilterOperator> = new Set<FilterOperator>([
+    'gt',
+    'gte',
+    'lt',
+    'lte',
+  ]);
+
+  /** Quick-select rolling-date presets (days) shown in Relative Date mode. */
+  public readonly RelativeDatePresets: readonly number[] = [7, 30, 90];
+
+  /** True when the current date rule carries a typed `RelativeDateValue`. */
+  public get IsRelativeDateMode(): boolean {
+    return IsRelativeDateValue(this.Filter?.value);
+  }
+
+  /** True when the rule's operator supports authoring a relative date boundary (`gt`/`gte`/`lt`/`lte`). */
+  public get SupportsRelativeDate(): boolean {
+    return FilterRuleComponent.RELATIVE_DATE_OPERATORS.has(this.Filter?.operator);
+  }
+
+  /**
+   * True when the Fixed/Relative mode toggle should be shown: always for `gt`/`gte`/`lt`/`lte`,
+   * and also when an already-stored API-authored rule carries a `RelativeDateValue` on another
+   * operator so it loads and round-trips visibly without silent mutation.
+   */
+  public get ShowDateModeToggle(): boolean {
+    return this.SupportsRelativeDate || this.IsRelativeDateMode;
+  }
+
+  /** Direction (`'last'` | `'next'`) of the active `RelativeDateValue`, defaulting to `'last'`. */
+  public get RelativeDateDirection(): RelativeDateDirection {
+    return IsRelativeDateValue(this.Filter?.value) ? this.Filter.value.relative : 'last';
+  }
+
+  /** Positive integer day count of the active `RelativeDateValue`, defaulting to 30. */
+  public get RelativeDateAmount(): number {
+    return IsRelativeDateValue(this.Filter?.value)
+      ? this.Filter.value.amount
+      : FilterRuleComponent.DEFAULT_RELATIVE_DAYS;
+  }
+
+  /** Formats a preset chip as a boundary matching `CompositeFilter.SummaryText` (e.g. `"30 days ago"`). */
+  public FormatRelativePresetLabel(days: number): string {
+    const unit = days === 1 ? 'day' : 'days';
+    return this.RelativeDateDirection === 'last' ? `${days} ${unit} ago` : `${days} ${unit} from now`;
+  }
+
+  /** Switch a date rule between Fixed calendar date and Relative rolling date mode. */
+  public SetDateMode(mode: 'fixed' | 'relative'): void {
+    if (mode === 'relative') {
+      if (this.IsRelativeDateMode || !this.SupportsRelativeDate) return;
+      const rel: RelativeDateValue = {
+        relative: 'last',
+        amount: FilterRuleComponent.DEFAULT_RELATIVE_DAYS,
+        unit: 'days',
+      };
+      this.emitChange({ ...this.Filter, value: rel });
+      return;
+    }
+    if (!this.IsRelativeDateMode) return;
+    const resolved = ResolveRelativeDateValue(
+      this.Filter.value as RelativeDateValue,
+      new Date(),
+      GetLocalTimeZone(),
+    );
+    this.emitChange({ ...this.Filter, value: resolved.toISOString() });
+  }
+
+  /** Update the direction (`'last'` | `'next'`) of a rolling date rule. */
+  public OnRelativeDateDirectionChange(direction: RelativeDateDirection): void {
+    const rel: RelativeDateValue = {
+      relative: direction,
+      amount: this.RelativeDateAmount,
+      unit: 'days',
+    };
+    this.emitChange({ ...this.Filter, value: rel });
+  }
+
+  /** Update the day count (`1..MAX_RELATIVE_DATE_DAYS`) of a rolling date rule. */
+  public OnRelativeDateAmountChange(rawAmount: number | string): void {
+    const parsed = Math.floor(Number(rawAmount));
+    const clamped = Number.isFinite(parsed)
+      ? Math.max(1, Math.min(MAX_RELATIVE_DATE_DAYS, parsed))
+      : FilterRuleComponent.DEFAULT_RELATIVE_DAYS;
+    const rel: RelativeDateValue = {
+      relative: this.RelativeDateDirection,
+      amount: clamped,
+      unit: 'days',
+    };
+    this.emitChange({ ...this.Filter, value: rel });
   }
 
   /**
@@ -1023,9 +1144,10 @@ export class FilterRuleComponent implements OnInit, OnChanges {
    * Get the date value formatted for the date input
    */
   GetDateInputValue(): string {
-    if (!this.Filter.value) return '';
+    if (!this.Filter.value || IsRelativeDateValue(this.Filter.value)) return '';
     try {
       const date = new Date(this.Filter.value as string);
+      if (Number.isNaN(date.getTime())) return '';
       return date.toISOString().split('T')[0];
     } catch {
       return '';

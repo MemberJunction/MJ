@@ -315,17 +315,17 @@ import { LiveExecution } from '../../services/ai-instrumentation.service';
 
     .status-indicator--completed {
       background: var(--mj-status-success);
-      color: var(--mj-text-inverse);
+      color: var(--mj-status-on-success);
     }
 
     .status-indicator--failed {
       background: var(--mj-status-error);
-      color: var(--mj-text-inverse);
+      color: var(--mj-status-on-error);
     }
 
     .status-indicator--paused {
       background: var(--mj-status-warning);
-      color: var(--mj-text-inverse);
+      color: var(--mj-status-on-warning);
     }
 
     .status-indicator--cancelled {

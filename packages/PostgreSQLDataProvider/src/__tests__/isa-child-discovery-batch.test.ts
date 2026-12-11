@@ -1,5 +1,6 @@
-import { describe, it, expect } from 'vitest';
-import type { EntityInfo } from '@memberjunction/core';
+import { describe, it, expect, vi } from 'vitest';
+import type { EntityInfo, UserInfo } from '@memberjunction/core';
+import { NamedQueryParameter, TypedQueryParameter } from '@memberjunction/generic-database-provider';
 import { PostgreSQLDataProvider } from '../PostgreSQLDataProvider.js';
 
 /**
@@ -10,6 +11,9 @@ import { PostgreSQLDataProvider } from '../PostgreSQLDataProvider.js';
 
 interface ProviderTestSurface {
     BuildChildDiscoveryBatchSQL(childEntities: EntityInfo[], recordPKValues: string[]): string;
+    BuildChildDiscoveryParameterizedSQL(childEntities: EntityInfo[], recordPKValue: string): { sql: string; parameters?: unknown[] };
+    FindISAChildEntities(entityInfo: EntityInfo, recordPKValue: string, contextUser?: UserInfo): Promise<{ ChildEntityName: string }[]>;
+    ExecuteSQL(query: string, parameters?: unknown, options?: unknown, contextUser?: UserInfo): Promise<unknown>;
 }
 
 function child(name: string, baseView: string, pk: string | null, schema = '__mj'): EntityInfo {
@@ -44,5 +48,46 @@ describe('PostgreSQLDataProvider.BuildChildDiscoveryBatchSQL', () => {
         expect(sql).toContain(`IN ('x''y')`);
         expect(sql).not.toContain('vwNoKey');
         expect(provider.BuildChildDiscoveryBatchSQL([child('Meetings', 'vwMeetings', 'ID')], [])).toBe('');
+    });
+});
+
+describe('PostgreSQLDataProvider single-record BuildChildDiscoveryParameterizedSQL', () => {
+    it('binds one shared $1::UUID parameter across UNION ALL branches when PK metadata includes Type', async () => {
+        const provider = new PostgreSQLDataProvider() as unknown as ProviderTestSurface;
+        const executeSpy = vi.fn(async () => [{ EntityName: 'Meetings' }, { EntityName: 'Publications' }]);
+        provider.ExecuteSQL = executeSpy as unknown as ProviderTestSurface['ExecuteSQL'];
+
+        const uuid = '11111111-2222-4333-8444-555555555555';
+        const typedChild = (name: string, baseView: string) => ({
+            Name: name,
+            SchemaName: '__mj',
+            BaseView: baseView,
+            PrimaryKeys: [{ Name: 'ID', Type: 'uniqueidentifier', Length: 16, MaxLength: 16, Precision: 0, Scale: 0, NeedsQuotes: true }],
+            FirstPrimaryKey: { Name: 'ID', Type: 'uniqueidentifier', Length: 16, MaxLength: 16, Precision: 0, Scale: 0, NeedsQuotes: true },
+        }) as unknown as EntityInfo;
+        const parentInfo = {
+            Name: 'Products',
+            ChildEntities: [typedChild('Meetings', 'vwMeetings'), typedChild('Publications', 'vwPublications')],
+        } as unknown as EntityInfo;
+
+        const found = await provider.FindISAChildEntities(parentInfo, uuid);
+        expect(found).toEqual([{ ChildEntityName: 'Meetings' }, { ChildEntityName: 'Publications' }]);
+        expect(executeSpy).toHaveBeenCalledTimes(1);
+        const [sql, params] = executeSpy.mock.calls[0] as [string, unknown[]];
+        expect(sql).toBe(
+            `SELECT 'Meetings' AS "EntityName" FROM "__mj"."vwMeetings" WHERE "ID" = $1::UUID UNION ALL SELECT 'Publications' AS "EntityName" FROM "__mj"."vwPublications" WHERE "ID" = $1::UUID`
+        );
+        expect(params).toHaveLength(1);
+        expect(params[0]).toBeInstanceOf(TypedQueryParameter);
+        expect((params[0] as TypedQueryParameter).Value).toBe(uuid);
+    });
+
+    it('falls back to NamedQueryParameter when PK Type is absent', () => {
+        const provider = new PostgreSQLDataProvider() as unknown as ProviderTestSurface;
+        const built = provider.BuildChildDiscoveryParameterizedSQL([child('Meetings', 'vwMeetings', 'ID')], 'abc');
+        expect(built.sql).toBe(`SELECT 'Meetings' AS "EntityName" FROM "__mj"."vwMeetings" WHERE "ID" = $1`);
+        expect(built.parameters).toHaveLength(1);
+        expect(built.parameters![0]).toBeInstanceOf(NamedQueryParameter);
+        expect((built.parameters![0] as NamedQueryParameter).Value).toBe('abc');
     });
 });

@@ -38,8 +38,19 @@ export interface EvaluateFieldSuggestionAutoApplyPolicyInput {
     isOwnTask: boolean;
     /** Confidence score of the suggestion in `[0, 1]`. */
     confidence: number | null | undefined;
+    /**
+     * Must be explicitly `true` to confirm the confidence score carries server-verified
+     * provenance rather than an unverified caller/agent self-assertion. Any omitted,
+     * `undefined`, or `false` value fails closed.
+     */
+    confidenceVerified?: boolean;
     /** Semantic change type (e.g. `'Status'`, `'DueDate'`, `'Complete'`, `'Priority'`, `'Description'`, `'Assignee'`). */
     changeType: string | null | undefined;
+    /**
+     * Optional target field name (`EntityField.Name`). When supplied, must correspond to
+     * `changeType` so a caller cannot pair an allowed `changeType` with an unrelated field.
+     */
+    fieldName?: string | null;
     /** Optional target entity name (e.g. `'MJ: Tasks'`) checked against entry `entityNames` when configured. */
     entityName?: string | null;
 }
@@ -67,6 +78,42 @@ export interface AutoApplyAndMailboxBaselineFields {
 
 function normalizeKey(value: string): string {
     return value.trim().toLowerCase();
+}
+
+function normalizeFieldToken(value: string): string {
+    return value.trim().toLowerCase().replace(/[\s_-]+/g, '');
+}
+
+const CANONICAL_CHANGE_TYPE_FIELD_ALIASES: Readonly<Record<string, ReadonlySet<string>>> = {
+    status: new Set(['status', 'statusid']),
+    duedate: new Set(['duedate', 'dueat']),
+    dueat: new Set(['duedate', 'dueat']),
+    complete: new Set(['complete', 'completed', 'iscomplete', 'iscompleted', 'percentcomplete', 'completedat']),
+    percentcomplete: new Set(['percentcomplete', 'complete', 'completed']),
+    priority: new Set(['priority', 'priorityid']),
+    description: new Set(['description']),
+    assignee: new Set(['assignee', 'assigneeid', 'assigneeuserid', 'assignedto', 'assignedtoid', 'assignedtouserid']),
+};
+
+/**
+ * Verifies that a target `EntityField.Name` corresponds to the declared semantic `changeType`
+ * before auto-apply can proceed, preventing a caller from pairing an allowlisted `changeType`
+ * (such as `'Status'`) with an unrelated field (such as `'AssignedToUserID'`).
+ */
+export function DoesFieldNameMatchAutoApplyChangeType(
+    fieldName: string | null | undefined,
+    changeType: string | null | undefined
+): boolean {
+    const fieldNorm = fieldName ? normalizeFieldToken(fieldName) : '';
+    const changeNorm = changeType ? normalizeFieldToken(changeType) : '';
+    if (!fieldNorm || !changeNorm) {
+        return false;
+    }
+    if (fieldNorm === changeNorm) {
+        return true;
+    }
+    const aliases = CANONICAL_CHANGE_TYPE_FIELD_ALIASES[changeNorm];
+    return aliases ? aliases.has(fieldNorm) : false;
 }
 
 /**
@@ -319,6 +366,26 @@ export function EvaluateFieldSuggestionAutoApplyPolicy(
                 effectiveThreshold: null,
             };
         }
+    }
+
+    if (input.fieldName !== undefined && input.fieldName !== null) {
+        if (!DoesFieldNameMatchAutoApplyChangeType(input.fieldName, matchedRule.changeType)) {
+            return {
+                allowed: false,
+                reason: `Target field '${input.fieldName}' does not correspond to allowed changeType '${matchedRule.changeType}'.`,
+                matchedChangeType: matchedRule.changeType,
+                effectiveThreshold: null,
+            };
+        }
+    }
+
+    if (input.confidenceVerified !== true) {
+        return {
+            allowed: false,
+            reason: 'Auto-apply requires server-verified confidence provenance (confidenceVerified must be true); omitted or unverified caller-supplied confidence cannot bypass review.',
+            matchedChangeType: matchedRule.changeType,
+            effectiveThreshold: null,
+        };
     }
 
     const policyThreshold = SafeReadPolicyField(policy, 'AutoApplyConfidenceThreshold', null);

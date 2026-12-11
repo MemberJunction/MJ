@@ -5,7 +5,7 @@ import {
     DelegatePermissionDecision,
     MJNotetakerSessionEntity,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString, IsValidUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { IsValidUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 
 const NOTETAKER_SESSION_ENTITY_NAME = 'MJ: Notetaker Sessions';
 const NOTETAKER_PARTICIPANT_ENTITY_NAME = 'MJ: Notetaker Session Participants';
@@ -109,10 +109,8 @@ export class NotetakerArtifactPermissionDelegate extends BaseArtifactPermissionD
             const res = await rv.RunView<{ ID: string }>(
                 {
                     EntityName: NOTETAKER_PARTICIPANT_ENTITY_NAME,
-                    ExtraFilter:
-                        `NotetakerSessionID = '${EscapeSQLString(sessionId)}' ` +
-                        `AND UserID = '${EscapeSQLString(user.ID)}' ` +
-                        `AND CanRead = 1`,
+                    ExtraFilter: 'NotetakerSessionID = @sessionId AND UserID = @userId AND CanRead = 1',
+                    Parameters: { sessionId, userId: user.ID },
                     Fields: ['ID'],
                     MaxRows: 1,
                     ResultType: 'simple',

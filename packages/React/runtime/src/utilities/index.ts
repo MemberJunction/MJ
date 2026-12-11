@@ -18,3 +18,4 @@ export * from './component-unwrapper';
 export * from './component-hash';
 export * from './runtime-utilities';
 export * from './entity-record-key';
+export * from './viewing-utilities';

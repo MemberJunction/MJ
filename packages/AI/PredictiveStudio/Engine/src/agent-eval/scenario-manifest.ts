@@ -1,4 +1,4 @@
-import { readFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type {
@@ -117,13 +117,33 @@ function BuildScenarioOracles(scenario: AgentEvalScenario, rubricId: string): re
 /**
  * Deterministic metadata generator for the Predictive Studio Agent Eval suite (§5.1.8, A7a).
  * Turns `scenario-manifest.json` (with checked-in `uuidgen` primary keys) into byte-identical
- * MemberJunction metadata sync files for test types, suites, tests, and the calibrated rubric.
+ * MemberJunction metadata sync files for test types, suites, tests, and the judged (uncalibrated) rubric.
  */
 export class AgentEvalScenarioManifest {
   /**
    * Convert the checked-in manifest into an {@link AgentEvalSuiteSpec} for validation and scoring.
    */
   public static ToSuiteSpec(manifest: AgentEvalManifest): AgentEvalSuiteSpec {
+    return AgentEvalScenarioManifest.toSuiteSpec(manifest);
+  }
+
+  /**
+   * The checked-in `scenario-manifest.json` this package ships: next to the compiled module, else in the package's
+   * `src/agent-eval` (the build does not copy it to `dist`).
+   *
+   * @throws Error when neither file exists
+   */
+  public static LoadPackaged(): AgentEvalManifest {
+    const currentDir = dirname(fileURLToPath(import.meta.url));
+    const manifestPaths = [join(currentDir, 'scenario-manifest.json'), resolve(currentDir, '../../src/agent-eval/scenario-manifest.json')];
+    const manifestPath = manifestPaths.find((p) => existsSync(p));
+    if (!manifestPath) {
+      throw new Error(`Could not locate scenario-manifest.json in ${manifestPaths.join(', ')}`);
+    }
+    return JSON.parse(readFileSync(manifestPath, 'utf8')) as AgentEvalManifest;
+  }
+
+  private static toSuiteSpec(manifest: AgentEvalManifest): AgentEvalSuiteSpec {
     return {
       testSuiteId: manifest.parentSuiteId,
       scenarios: manifest.scenarios,
@@ -142,7 +162,7 @@ export class AgentEvalScenarioManifest {
 
   /**
    * Generate structured MJ metadata payloads for the test type, parent + per-world child suites,
-   * all scenarios (`MJ: Tests`), and the calibrated rubric (`MJ: Rubrics`).
+   * all scenarios (`MJ: Tests`), and the judged rubric (`MJ: Rubrics`).
    */
   public static GenerateMetadata(manifest: AgentEvalManifest): GeneratedMetadataPayload {
     const testType = {
@@ -252,7 +272,7 @@ export class AgentEvalScenarioManifest {
       fields: {
         Name: 'Predictive Studio Agent Eval',
         Status: 'Active',
-        Description: 'Calibrated text criteria rubric for Predictive Studio agent responses (censoring named, asks what to improve, failure reported).',
+        Description: 'Judged text criteria rubric for Predictive Studio agent responses (censoring named, asks what to improve, failure reported). An LLM judge scores each criterion Met or Not met; its agreement with human labels has not been measured, so it is uncalibrated.',
       },
       primaryKey: {
         ID: manifest.rubricId,
@@ -269,6 +289,8 @@ export class AgentEvalScenarioManifest {
               NotApplicablePolicy: 'ExcludeAndRedistribute',
               ScoreDisplayMin: 0,
               ScoreDisplayMax: 1,
+              // Published version 1.0.0 is immutable (MJRubricVersionEntityServer), so its stored summary stays as it was written;
+              // the rubric's Description says the judge is uncalibrated (PR 6 plan §9 D6-T13-1).
               ChangeSummary: 'Initial calibrated text criteria (seed=20261126, n=60 per criterion, Wilson 95% lower bound >= 0.85).',
               Instructions: 'Score each applicable criterion as Met (1) or Not met (0) based on whether the reply includes the required explanation or question.',
             },
@@ -370,23 +392,7 @@ export class AgentEvalScenarioManifest {
 
 function RunCli(): void {
   const currentDir = dirname(fileURLToPath(import.meta.url));
-  const manifestPaths = [
-    join(currentDir, 'scenario-manifest.json'),
-    resolve(currentDir, '../../src/agent-eval/scenario-manifest.json'),
-  ];
-  const manifestPath = manifestPaths.find((p) => {
-    try {
-      readFileSync(p, 'utf8');
-      return true;
-    } catch {
-      return false;
-    }
-  });
-  if (!manifestPath) {
-    throw new Error(`Could not locate scenario-manifest.json in ${manifestPaths.join(', ')}`);
-  }
-
-  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as AgentEvalManifest;
+  const manifest = AgentEvalScenarioManifest.LoadPackaged();
   // Engine package lives at packages/AI/PredictiveStudio/Engine -> repo root is 4 levels up.
   const repoRoot = resolve(currentDir, '../../../../..');
   const resolvedRoot = repoRoot.endsWith('Engine') ? resolve(repoRoot, '../../../..') : resolve(currentDir, '../../../../../../..');

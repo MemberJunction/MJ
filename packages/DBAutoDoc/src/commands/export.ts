@@ -145,8 +145,10 @@ export default class Export extends Command {
         this.listFormats(exporters);
         return;
       }
+      // One platform for every dialect-specific output, so proposed index names in
+      // additionalSchemaInfo.json match the index migration's names.
+      const provider = (flags.provider ?? state.database.provider ?? config?.database?.provider ?? 'sqlserver') as AutoDocExporterOptions['Provider'];
       if (flags.format?.length) {
-        const provider = (flags.provider ?? state.database.provider ?? config?.database?.provider ?? 'sqlserver') as AutoDocExporterOptions['Provider'];
         await this.runPluginExports(flags.format, exporters, state, outputDir, { Provider: provider, FileNamePrefix: flags['file-prefix'] }, spinner);
       }
 
@@ -320,6 +322,7 @@ export default class Export extends Command {
           ConfidenceThreshold: parseFloat(flags['confidence-threshold']),
           DiscoveredOnly: flags['schema-info-discovered-only'],
           ConfirmedOnly: flags['schema-info-confirmed-only'],
+          Provider: provider,
           ...(qualityCfg !== undefined
             ? { FoldSpellingVariants: qualityCfg.Enabled && qualityCfg.Checks.CaseWhitespaceVariants && state.phases?.dataQuality?.Status !== 'skipped' }
             : {})

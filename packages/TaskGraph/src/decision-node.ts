@@ -86,8 +86,9 @@ export type TaskStepConfiguration = MJTaskEntity_ITaskStepConfiguration & {
     agent?: NonNullable<MJTaskEntity_ITaskStepConfiguration['agent']> & {
         presetName?: string;
     };
-    /** ForEach step configuration extended with optional `enqueue` WorkQueue fan-out settings. */
+    /** ForEach step configuration extended with optional inline `items` and `enqueue` WorkQueue fan-out settings. */
     forEach?: NonNullable<MJTaskEntity_ITaskStepConfiguration['forEach']> & {
+        items?: unknown[];
         enqueue?: ForEachEnqueueOperation;
     };
     /** Step discriminator override when DB StepType uses `'External'` for `Enqueue`. */

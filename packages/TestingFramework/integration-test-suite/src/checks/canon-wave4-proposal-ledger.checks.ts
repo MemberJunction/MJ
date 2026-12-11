@@ -1139,6 +1139,7 @@ export const CanonWave4ProposalLedgerChecks: NamedCheck[] = [
                                 undefined,
                                 false,
                             ),
+                            ctx.Provider,
                         );
                         secondProvider = mssqlSecond;
                     } else if (ctx.Provider instanceof PostgreSQLDataProvider) {
@@ -1153,6 +1154,7 @@ export const CanonWave4ProposalLedgerChecks: NamedCheck[] = [
                                 undefined,
                                 false,
                             ),
+                            ctx.Provider,
                         );
                         secondProvider = pgSecond;
                     }

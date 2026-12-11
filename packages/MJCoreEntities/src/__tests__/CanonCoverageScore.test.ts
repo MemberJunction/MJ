@@ -301,45 +301,41 @@ describe('CanonGraphEngine.ResolveConceptsSemantic & D44 zero-leak', () => {
 
     it('Finding 346: reuses QueryVector across progressive widening retries and reports CeilingReached when 2,000 cap truncates hits', async () => {
         const seenQueryVectors: Array<readonly number[] | undefined> = [];
-        const cachedConcepts = GraphEngine.Instance.Concepts;
-        const originalConcepts = [...cachedConcepts];
-        // Inject 2,100 expired concepts in GraphCanon so desiredBudget (2100 + topK) exceeds MAX_OVERFETCH_TOP_K (2000)
-        for (let i = 0; i < 2100; i++) {
-            cachedConcepts.push({
-                ID: `expired-${i}`,
-                GraphID: IDS.GraphCanon,
-                EffectiveFrom: '2020-01-01T00:00:00Z',
-                EffectiveTo: '2020-12-31T00:00:00Z',
-            } as unknown as (typeof cachedConcepts)[number]);
-        }
-        try {
-            const vec = [0.1, 0.2, 0.3];
-            const searchFn = vi.fn().mockImplementation(async (params: { TopK: number; QueryVector?: readonly number[] }) => {
-                seenQueryVectors.push(params.QueryVector);
-                // Return TopK expired hits so the widening loop retries until hitting the 2,000 cap
-                const hits = Array.from({ length: params.TopK }, (_, i) => ({
-                    ConceptID: `expired-${i}`,
-                    GraphID: IDS.GraphCanon,
-                    Score: 0.9,
-                }));
-                return { Ok: true, Hits: hits, QueryVector: vec };
-            });
-            CanonGraphEngine.RegisterSemanticSearchProvider({ SearchConcepts: searchFn });
+        // Seed 2,100 expired concepts in GraphCanon so desiredBudget (2100 + topK) exceeds MAX_OVERFETCH_TOP_K (2000)
+        const expiredConcepts: FakeRow[] = Array.from({ length: 2100 }, (_, i) => ({
+            ID: `expired-${i}`,
+            GraphID: IDS.GraphCanon,
+            Name: `Expired Concept ${i}`,
+            Slug: `expired-concept-${i}`,
+            Status: 'Approved',
+            EffectiveFrom: '2020-01-01T00:00:00Z',
+            EffectiveTo: '2020-12-31T00:00:00Z',
+        }));
+        await setup({ 'MJ: Graph Concepts': expiredConcepts });
 
-            const res = await CanonGraphEngine.Instance.ResolveConceptsSemantic('expired term', analyst, provider, {
-                TopK: 5,
-                AsOfDate: '2025-06-01',
-            });
-            expect(res.Status).toBe('NoMatch');
-            expect(res.CeilingReached).toBe(true);
-            expect(searchFn.mock.calls.length).toBeGreaterThan(1);
-            expect(seenQueryVectors[0]).toBeUndefined();
-            for (const reused of seenQueryVectors.slice(1)) {
-                expect(reused).toEqual(vec);
-            }
-        } finally {
-            cachedConcepts.length = 0;
-            cachedConcepts.push(...originalConcepts);
+        const vec = [0.1, 0.2, 0.3];
+        const searchFn = vi.fn().mockImplementation(async (params: { TopK: number; QueryVector?: readonly number[] }) => {
+            seenQueryVectors.push(params.QueryVector);
+            // Return TopK expired hits so the widening loop retries until hitting the 2,000 cap
+            const hits = Array.from({ length: params.TopK }, (_, i) => ({
+                ConceptID: `expired-${i}`,
+                GraphID: IDS.GraphCanon,
+                Score: 0.9,
+            }));
+            return { Ok: true, Hits: hits, QueryVector: vec };
+        });
+        CanonGraphEngine.RegisterSemanticSearchProvider({ SearchConcepts: searchFn });
+
+        const res = await CanonGraphEngine.Instance.ResolveConceptsSemantic('expired term', analyst, provider, {
+            TopK: 5,
+            AsOfDate: '2025-06-01',
+        });
+        expect(res.Status).toBe('NoMatch');
+        expect(res.CeilingReached).toBe(true);
+        expect(searchFn.mock.calls.length).toBeGreaterThan(1);
+        expect(seenQueryVectors[0]).toBeUndefined();
+        for (const reused of seenQueryVectors.slice(1)) {
+            expect(reused).toEqual(vec);
         }
     });
 

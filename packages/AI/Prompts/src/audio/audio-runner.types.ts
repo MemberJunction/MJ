@@ -6,6 +6,7 @@
 
 import type {
   SpeechDiarizationMethod,
+  SpeechExecutionLocation,
   SpeechResult,
   SpeechToTextParams,
   SpeechTranscriptSegment,
@@ -59,6 +60,9 @@ export interface AISpeechToTextRunResult extends AIMediaRunResult {
 
   /** Speaker attribution strategy applied by the driver when reported. */
   DiarizationMethod?: SpeechDiarizationMethod;
+
+  /** Execution locality reported by the driver (`'Local'` vs `'Cloud'`). */
+  ExecutionLocation?: SpeechExecutionLocation;
 
   /** The driver's result. Absent when the call never reached a model. */
   SpeechResult?: SpeechResult;

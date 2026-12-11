@@ -10,9 +10,11 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import {
     AttachServerSecurityPredicate,
+    BaseEntity,
     CompositeKey,
     EntityInfo,
     EntityPermissionType,
+    EntityRelationshipInfo,
     GetServerSecurityPredicates,
     LocalCacheManager,
     Metadata,
@@ -20,8 +22,15 @@ import {
     RowLevelSecurityFilterInfo,
     RunViewParams,
     UserInfo,
+    WellKnownUserSource,
 } from '@memberjunction/core';
 import { GenericDatabaseProvider, RLSEnforcementHealthReport } from '../GenericDatabaseProvider';
+import {
+    BuildRLSFilterCatalogFromMetadata,
+    CompileRLSEntityEnforcementRules,
+    ComputeRLSEntityRuleHash,
+    type RLSLiveEnforcementState,
+} from '../rlsEnforcementDriver';
 import { GetDialect } from '@memberjunction/sql-dialect';
 
 const PG_RECURSIVE_PREDICATE =
@@ -34,6 +43,7 @@ const PG_RECURSIVE_PREDICATE =
 class TestPgProvider extends GenericDatabaseProvider {
     public ExecutedSQL: string[] = [];
     public MockRowFilter?: (sql: string) => Record<string, unknown>[];
+    public MockLiveRLSState?: RLSLiveEnforcementState;
     private _seededEntities: EntityInfo[] = [];
     private _seededRLSFilters: RowLevelSecurityFilterInfo[] = [];
     public override get PlatformKey(): 'postgresql' {
@@ -87,6 +97,33 @@ class TestPgProvider extends GenericDatabaseProvider {
     }
     public SetLastHealthReportForTest(report: RLSEnforcementHealthReport | null): void {
         this._lastRLSEnforcementHealthReport = report;
+    }
+    public override async IntrospectLiveRLSEnforcementState(): Promise<RLSLiveEnforcementState> {
+        if (this.MockLiveRLSState) {
+            return this.MockLiveRLSState;
+        }
+        return super.IntrospectLiveRLSEnforcementState();
+    }
+    public async CheckRecordRLSForTest(entity: BaseEntity, user: UserInfo, type: EntityPermissionType): Promise<boolean> {
+        return this.CheckRecordRLS(entity, user, type);
+    }
+    public BuildRelatedSQLForTest(
+        relInfo: EntityRelationshipInfo,
+        relEntityInfo: EntityInfo,
+        pkValue: unknown,
+        pkNeedsQuotes: boolean,
+        user: UserInfo | undefined
+    ): string | null {
+        return this.BuildRelatedRowsLoadSQL(relInfo, relEntityInfo, pkValue, pkNeedsQuotes, user);
+    }
+    public BuildParamRelatedSQLForTest(
+        relInfo: EntityRelationshipInfo,
+        relEntityInfo: EntityInfo,
+        pkValue: unknown,
+        pkNeedsQuotes: boolean,
+        user: UserInfo | undefined
+    ): { sql: string } | null {
+        return this.BuildParameterizedRelatedRowsLoadSQL(relInfo, relEntityInfo, pkValue, pkNeedsQuotes, user);
     }
     public CheckRunViewCacheEligible(params: RunViewParams): boolean {
         return this.runViewCacheEligible(params);
@@ -519,5 +556,177 @@ describe('App-layer role-RLS skip fail-closed gates (positive proof & opt-in sub
         // Exact conversation hook predicate + API-key row filter BOTH enforced:
         expect(provider.ExecutedSQL[0]).toContain(CONV_HOOK_PREDICATE);
         expect(provider.ExecutedSQL[0]).toContain(`"Type" = 'AllowedByKey'`);
+    });
+
+    it('skips Role RLS on Load, related-row loads, CheckRecordRLS(Read), cache-check, and plain RunView ONLY after live Native Read health proof, while failing closed on materialized reads, write checks, drift, and metadata changes', async () => {
+        const { provider, uiUser } = makeConversationRLSFixture();
+        const convEntity = provider.EntityByName('MJ: Conversations')!;
+        const matEntity = new EntityInfo({
+            ID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+            Name: 'MJ: Materialized Results',
+            SchemaName: '__mj',
+            BaseTable: 'MaterializedResult',
+            BaseView: 'vwMaterializedResults',
+            Fields: [
+                { ID: 'm1', EntityID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 },
+                { ID: 'm2', EntityID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', Name: 'SourceType', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 2 },
+                { ID: 'm3', EntityID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', Name: 'SourceEntityID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 3 },
+                { ID: 'm4', EntityID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', Name: 'Status', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 4 },
+                { ID: 'm5', EntityID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', Name: 'ViewName', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 5 },
+            ],
+            Permissions: [
+                {
+                    EntityID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+                    RoleID: '22222222-2222-4222-8222-222222222222',
+                    Type: 'Allow',
+                    CanRead: true,
+                    CanCreate: false,
+                    CanUpdate: false,
+                    CanDelete: false,
+                },
+            ],
+        });
+        provider.SeedEntities([convEntity, matEntity], provider.RowLevelSecurityFilters);
+        const sysUserId = '99999999-9999-4999-8999-999999999999';
+        const sysRoleId = '88888888-8888-4888-8888-888888888888';
+        const prevGetSysUser = WellKnownUserSource.Instance.GetSystemUser.bind(WellKnownUserSource.Instance);
+        WellKnownUserSource.Instance.GetSystemUser = async () =>
+            new UserInfo(undefined, {
+                ID: sysUserId,
+                Name: 'System',
+                Email: 'sys@example.com',
+                Type: 'Owner',
+                UserRoles: [{ UserID: sysUserId, RoleID: sysRoleId, Role: 'System' }],
+            });
+
+        try {
+            const filtersById = new Map(provider.RowLevelSecurityFilters.map((f) => [f.ID.toLowerCase(), f]));
+            const catalog = BuildRLSFilterCatalogFromMetadata(provider.Entities);
+            const rules = CompileRLSEntityEnforcementRules(
+                convEntity,
+                convEntity.Permissions ?? [],
+                filtersById,
+                catalog,
+                provider.PlatformKey,
+                provider.Entities
+            );
+            const expectedHash = ComputeRLSEntityRuleHash(rules, 'mj_rls_bypass');
+
+            provider.MockLiveRLSState = {
+                LoginName: 'mj_service',
+                LoginExempt: false,
+                ActivePolicyCount: 1,
+                PolicyHashes: new Map([['__mj.conversation', expectedHash]]),
+                ViewHashes: new Map(),
+                IntegrityViolationsByTable: new Map(),
+            };
+            // Return 0 rows unstamped, 1 row when stamped as System during startup probe
+            provider.MockRowFilter = (sqlText: string) => {
+                if (sqlText.includes('vwMaterializedResults')) {
+                    return [{ Status: 'Active', ViewName: 'materialized_vwConversations' }];
+                }
+                if (sqlText.includes('COUNT(*)')) {
+                    return [{ TotalRowCount: 0, cnt: 1 }];
+                }
+                return [];
+            };
+            // Intercept ExecuteSQL to distinguish unstamped vs stamped startup probe
+            const baseExec = provider.ExecuteSQL.bind(provider);
+            provider.ExecuteSQL = async <T = Record<string, unknown>>(
+                sqlText: string,
+                paramsArg?: unknown,
+                optsArg?: unknown,
+                userArg?: UserInfo
+            ): Promise<Array<T>> => {
+                if (sqlText.includes('LIMIT 1')) {
+                    provider.ExecutedSQL.push(sqlText);
+                    return (userArg ? [{ ID: 'probe-row' }] : []) as unknown as Array<T>;
+                }
+                return baseExec(sqlText);
+            };
+
+            const health = await provider.VerifyRLSEnforcementRuntimeHealth('mj_rls_bypass');
+            expect(health.Status).toBe('healthy');
+            expect(health.UnstampedProbeStatus).toBe('passed');
+
+            uiUser.APIKeyRowFilters = [
+                { EntityID: CONV_ENTITY_ID, PermissionType: EntityPermissionType.Read, FilterID: API_KEY_FILTER_ID },
+            ];
+            const convRecord = {
+                EntityInfo: convEntity,
+                PrimaryKeys: [{ Name: 'ID', Value: USER_ID }],
+            } as unknown as BaseEntity;
+            const relInfo = {
+                Type: 'One To Many',
+                RelatedEntityBaseView: 'vwConversations',
+                RelatedEntityJoinField: 'UserID',
+            } as unknown as EntityRelationshipInfo;
+
+            // 1. Verified Native Read paths omit Role RLS while STILL enforcing API-key row filters
+            provider.ExecutedSQL = [];
+            await provider.Load(convRecord, new CompositeKey([{ FieldName: 'ID', Value: USER_ID }]), null, uiUser);
+            expect(provider.ExecutedSQL[0]).not.toContain(`"Type" = 'Shared'`);
+            expect(provider.ExecutedSQL[0]).toContain(`"Type" = 'AllowedByKey'`);
+
+            provider.ExecutedSQL = [];
+            await provider.CheckRecordRLSForTest(convRecord, uiUser, EntityPermissionType.Read);
+            expect(provider.ExecutedSQL[0]).not.toContain(`"Type" = 'Shared'`);
+            expect(provider.ExecutedSQL[0]).toContain(`"Type" = 'AllowedByKey'`);
+
+            const relParamSql = provider.BuildParamRelatedSQLForTest(relInfo, convEntity, USER_ID, true, uiUser);
+            expect(relParamSql?.sql).not.toContain(`"Type" = 'Shared'`);
+            expect(relParamSql?.sql).toContain(`"Type" = 'AllowedByKey'`);
+
+            const relLitSql = provider.BuildRelatedSQLForTest(relInfo, convEntity, USER_ID, true, uiUser);
+            expect(relLitSql).not.toContain(`"Type" = 'Shared'`);
+            expect(relLitSql).toContain(`"Type" = 'AllowedByKey'`);
+
+            const cacheWhere = await provider.BuildCacheCheckWhere({ EntityName: 'MJ: Conversations' }, convEntity, uiUser);
+            expect(cacheWhere).not.toContain(`"Type" = 'Shared'`);
+            expect(cacheWhere).toContain(`"Type" = 'AllowedByKey'`);
+
+            provider.ExecutedSQL = [];
+            await provider.InternalRunView({ EntityName: 'MJ: Conversations', ResultType: 'simple' }, uiUser);
+            expect(provider.ExecutedSQL[0]).not.toContain(`"Type" = 'Shared'`);
+            expect(provider.ExecutedSQL[0]).toContain(`"Type" = 'AllowedByKey'`);
+
+            // 2. Fail-closed on DataSource: 'Materialized' (snapshot tables lack base-table native RLS)
+            const matWhere = await provider.BuildCacheCheckWhere(
+                { EntityName: 'MJ: Conversations', DataSource: 'Materialized' },
+                convEntity,
+                uiUser
+            );
+            expect(matWhere).toContain(`"Type" = 'Shared'`);
+            provider.ExecutedSQL = [];
+            await provider.InternalRunView(
+                { EntityName: 'MJ: Conversations', DataSource: 'Materialized', ResultType: 'simple' },
+                uiUser
+            );
+            expect(provider.ExecutedSQL.some((s) => s.includes(`"Type" = 'Shared'`))).toBe(true);
+
+            // 3. Fail-closed on CheckRecordRLS(Update / Delete): role RLS still evaluated when permission filter exists
+            const updatePerm = convEntity.Permissions[0] as unknown as { CanUpdate: boolean; UpdateRLSFilterID: string };
+            updatePerm.CanUpdate = true;
+            updatePerm.UpdateRLSFilterID = BUILTIN_CONV_FILTER_ID;
+            provider.ExecutedSQL = [];
+            await provider.CheckRecordRLSForTest(convRecord, uiUser, EntityPermissionType.Update);
+            expect(provider.ExecutedSQL[0]).toContain(`"Type" = 'Shared'`);
+
+            // 4. Fail-closed on MarkRLSEntityNeedsReconciliation and Entities metadata refresh
+            provider.MarkRLSEntityNeedsReconciliation('MJ: Conversations', 'runtime change');
+            provider.ExecutedSQL = [];
+            await provider.Load(convRecord, new CompositeKey([{ FieldName: 'ID', Value: USER_ID }]), null, uiUser);
+            expect(provider.ExecutedSQL[0]).toContain(`"Type" = 'Shared'`);
+
+            // Re-verify, then replace Entities array reference without re-verifying -> fail-closed
+            provider.ClearRLSEntitiesNeedingReconciliation();
+            await provider.VerifyRLSEnforcementRuntimeHealth('mj_rls_bypass');
+            provider.SeedEntities([...provider.Entities], provider.RowLevelSecurityFilters);
+            provider.ExecutedSQL = [];
+            await provider.Load(convRecord, new CompositeKey([{ FieldName: 'ID', Value: USER_ID }]), null, uiUser);
+            expect(provider.ExecutedSQL[0]).toContain(`"Type" = 'Shared'`);
+        } finally {
+            WellKnownUserSource.Instance.GetSystemUser = prevGetSysUser;
+        }
     });
 });

@@ -8,6 +8,9 @@
     ],
     "fields": {
       "Name": "Find Similar Records",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Finds records in an entity whose text field is similar to a search string. Ranks matches by a blended score (30% containment, 70% normalized Levenshtein) so both typos and long-substring matches rank well. No AI dependency — cheap and deterministic. Validates the target field via metadata before scanning.",
       "Type": "Runtime",
       "Status": "Active",
@@ -312,8 +315,8 @@
       "ID": "8785E9AA-AF9D-41EF-A8B8-7CA524785DA6"
     },
     "sync": {
-      "lastModified": "2026-04-23T13:09:47.262Z",
-      "checksum": "cfa9af9174e74a352b12d49e81e73c2c9ee926b58c2c9735b6caa58d03458573"
+      "lastModified": "2026-12-10T03:03:53.963Z",
+      "checksum": "548eccbae8a5b578c44b1ec88d91cadd2cb9a3c2f14482da29c5afa1047b3ec4"
     }
   }
 ]

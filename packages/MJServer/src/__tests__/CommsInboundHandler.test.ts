@@ -262,4 +262,80 @@ describe('CommsInboundHandler (/comms/inbound/:providerKey/:credentialId)', () =
             }
         );
     });
+
+    it('restricts pre-auth handshakes to documented validation-token providers and enforces safe text/plain headers and token bounds', async () => {
+        const enqueued: CommsInboundWorkPayload[] = [];
+        await withApp(
+            async (providerKey, credentialId) => {
+                if (providerKey === 'twilio') {
+                    return {
+                        ProviderKey: 'twilio',
+                        CommunicationProviderID: PROVIDER_ID,
+                        ProviderInstance: makeFakeProvider({
+                            Success: true,
+                            SignatureValid: false,
+                            Handshake: {
+                                ResponseStatus: 200,
+                                ResponseBody: 'unexpected-handshake',
+                                ResponseContentType: 'text/plain',
+                            },
+                            Notifications: [],
+                        }),
+                        CredentialID: credentialId,
+                        Credentials: { authToken: 'twilio-secret' },
+                        Subscriptions: [],
+                    };
+                }
+                return {
+                    ProviderKey: 'msgraph',
+                    CommunicationProviderID: PROVIDER_ID,
+                    ProviderInstance: {
+                        ParseNotification: vi.fn(async (input) => ({
+                            Success: true,
+                            Handshake: {
+                                ResponseStatus: 200,
+                                ResponseBody: input.QueryParams?.['validationToken'] ?? '',
+                                ResponseContentType: 'text/html',
+                            },
+                            Notifications: [],
+                        })),
+                    } as unknown as BaseCommunicationProvider,
+                    CredentialID: credentialId,
+                    Credentials: null,
+                    Subscriptions: [],
+                };
+            },
+            async (items) => {
+                enqueued.push(...items);
+            },
+            async (baseUrl) => {
+                // Non-handshake provider (Twilio) returning Handshake without valid signature -> 401
+                const twilioHandshake = await fetch(`${baseUrl}/comms/inbound/twilio/${CRED_ID}`, {
+                    method: 'POST',
+                    body: '',
+                });
+                expect(twilioHandshake.status).toBe(401);
+
+                // MSGraph handshake forces text/plain + no-store even if provider suggested text/html
+                const graphHandshake = await fetch(
+                    `${baseUrl}/comms/inbound/msgraph/${CRED_ID}?validationToken=safe-token-123`,
+                    { method: 'POST' }
+                );
+                expect(graphHandshake.status).toBe(200);
+                expect(graphHandshake.headers.get('content-type')).toMatch(/^text\/plain/i);
+                expect(graphHandshake.headers.get('cache-control')).toContain('no-store');
+                expect(await graphHandshake.text()).toBe('safe-token-123');
+
+                // Oversized MSGraph validationToken -> 400
+                const oversized = 'a'.repeat(3000);
+                const graphOversized = await fetch(
+                    `${baseUrl}/comms/inbound/msgraph/${CRED_ID}?validationToken=${oversized}`,
+                    { method: 'POST' }
+                );
+                expect(graphOversized.status).toBe(400);
+
+                expect(enqueued).toHaveLength(0);
+            }
+        );
+    });
 });

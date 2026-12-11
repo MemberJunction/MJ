@@ -152,12 +152,12 @@ async function withHomeConversationLock<T>(
 
 function assertCallerCanAccessUserPolicy(userId: string, contextUser: UserInfo | null | undefined): void {
     if (!contextUser?.ID) {
-        throw new HomeConversationAccessError('An authenticated user context is required to access a home conversation.');
+        throw new HomeConversationAccessError('An authenticated user context is required to access a primary conversation.');
     }
     const isOwnerUser = contextUser.Type?.trim().toLowerCase() === 'owner';
     if (!isOwnerUser && !UUIDsEqual(contextUser.ID, userId)) {
         throw new HomeConversationAccessError(
-            'A user can only view or change their own home conversation pointer.'
+            'A user can only view or change their own primary conversation pointer.'
         );
     }
 }
@@ -229,9 +229,9 @@ async function resolveDefaultHomeConversationName(
             return agent.Name.trim();
         }
     } catch {
-        // Non-fatal: fall back to a generic home conversation title.
+        // Non-fatal: fall back to a generic primary conversation title.
     }
-    return 'Home Conversation';
+    return 'Primary Conversation';
 }
 
 /**
@@ -447,8 +447,8 @@ export async function ResolveOrCreateHomeConversation(
 
         const savedConv = await conversation.Save();
         if (!savedConv) {
-            const reason = conversation.LatestResult?.CompleteMessage ?? 'Unknown error creating home conversation';
-            throw new Error(`Failed to create home conversation for agent ${input.agentId}: ${reason}`);
+            const reason = conversation.LatestResult?.CompleteMessage ?? 'Unknown error creating primary conversation';
+            throw new Error(`Failed to create primary conversation for agent ${input.agentId}: ${reason}`);
         }
 
         // No existing policy -> return the conversation without minting a policy row (fail-closed)

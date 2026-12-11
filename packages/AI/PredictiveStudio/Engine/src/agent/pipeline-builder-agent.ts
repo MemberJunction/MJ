@@ -116,7 +116,7 @@ export type CatalogStatus = 'published' | 'ready-to-publish' | 'held';
 /** The report's words for a catalog status. */
 const CATALOG_STATUS_TEXT: Readonly<Record<CatalogStatus, string>> = {
   'published': 'Published to Catalog',
-  'ready-to-publish': 'Evaluated — ready to publish when you ask',
+  'ready-to-publish': 'Evaluated — open Models → Model Registry to Publish',
   'held': 'Held for Review',
 };
 
@@ -668,6 +668,29 @@ export class PredictiveStudioPipelineBuilderAgent extends BaseAgent {
     };
   }
 
+  /** Deep link to a trained model inside Predictive Studio's Model Registry. */
+  public static RegistryUrl(modelId: string): string {
+    return `/app/predictive-studio/Models?section=registry&modelId=${encodeURIComponent(modelId)}`;
+  }
+
+  /** True when the outcome reflects a kept simple baseline rather than a model clearing the bar. */
+  private static isKeepBaseline(o: Pick<PredictiveStudioBuildOutcome, 'trustTitle' | 'heldReason'>): boolean {
+    return o.trustTitle === 'Ships — a simple baseline' || (o.heldReason?.includes('KeepBaseline') ?? false);
+  }
+
+  /** Plain-language guidance telling the user how to publish an unpublished trained model in Predictive Studio. */
+  public static RegistryNextStepNote(o: Pick<PredictiveStudioBuildOutcome, 'modelId' | 'published' | 'readyToPublish' | 'trustTitle' | 'heldReason'>): string | null {
+    if (o.published || !o.modelId) return null;
+    const link = `[Models → Model Registry](${PredictiveStudioPipelineBuilderAgent.RegistryUrl(o.modelId)})`;
+    if (PredictiveStudioPipelineBuilderAgent.isKeepBaseline(o)) {
+      return `The gate kept the simple baseline instead of shipping the trained model. To publish it anyway, open ${link} and click Publish.`;
+    }
+    if (o.readyToPublish) {
+      return `Open ${link} and click Publish to put it in Predictions.`;
+    }
+    return `Open ${link} to review or Publish it.`;
+  }
+
   /** A plain, user-facing sentence describing what the build did (for the agent's reasoning/message). */
   public static BuildOutcomeMessage(o: PredictiveStudioBuildOutcome): string {
     const warningText = o.warnings && o.warnings.length > 0
@@ -676,11 +699,21 @@ export class PredictiveStudioPipelineBuilderAgent extends BaseAgent {
     if (!o.success) return `I couldn't build the prediction: ${o.errorMessage || 'unknown error'}.${warningText}`;
     // a published build has a model, so it carries its verdict's title
     if (o.published) return `Done — I built and published your prediction (${o.trustTitle}). It's now in your Predictions.${warningText}`;
-    if (o.readyToPublish) return `Done — I built and trained your prediction (${o.trustTitle}). It clears the bar to publish; it is published only when you ask.${warningText}`;
+    const nextStep = PredictiveStudioPipelineBuilderAgent.RegistryNextStepNote(o)
+      ?? (PredictiveStudioPipelineBuilderAgent.isKeepBaseline(o)
+        ? 'The gate kept the simple baseline instead of shipping the trained model. To publish it anyway, open Models → Model Registry and click Publish.'
+        : 'Open Models → Model Registry and click Publish to put it in Predictions.');
+    if (o.readyToPublish) {
+      if (PredictiveStudioPipelineBuilderAgent.isKeepBaseline(o)) {
+        return `Done — I built and trained your prediction (${o.trustTitle}). ${nextStep}${warningText}`;
+      }
+      return `Done — I built and trained your prediction (${o.trustTitle}). It clears the bar to publish. ${nextStep}${warningText}`;
+    }
     const heldMessage = o.heldReason
       ? (o.heldReason.trim().endsWith('.') ? o.heldReason.trim() : `${o.heldReason.trim()}.`)
       : 'it needs review before it can be published.';
-    return `I built and trained the prediction, but I'm holding it back: ${heldMessage}${warningText}`;
+    const heldNext = o.modelId ? ` ${nextStep}` : '';
+    return `I built and trained the prediction, but I'm holding it back: ${heldMessage}${heldNext}${warningText}`;
   }
 
   /**

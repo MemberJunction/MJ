@@ -1,5 +1,11 @@
 # @memberjunction/field-rules-transforms
 
+## 6.3.0-edge.4
+
+### Patch Changes
+
+- @memberjunction/global@6.3.0-edge.4
+
 ## 6.3.0-edge.3
 
 ### Patch Changes

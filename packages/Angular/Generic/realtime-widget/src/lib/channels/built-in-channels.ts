@@ -3,6 +3,7 @@ import { BaseRealtimeChannelClient } from '@memberjunction/realtime-runtime';
 import { IdentityVerificationChannel } from '@memberjunction/ng-conversations/dist/lib/components/realtime/identity-verification/identity-verification-channel';
 import { RealtimeWhiteboardChannel } from '@memberjunction/ng-conversations/dist/lib/components/realtime/whiteboard/whiteboard-channel';
 import { RealtimeMediaChannel } from '@memberjunction/ng-conversations/dist/lib/components/realtime/media/media-channel';
+import { RealtimeCardsChannel } from '@memberjunction/ng-conversations/dist/lib/components/realtime/cards/realtime-cards-channel';
 
 /**
  * The channel classes this widget ships IN ITS CALL CHUNK (identity verification, whiteboard, media), by the ClassFactory key a host declaration resolves them through.
@@ -16,7 +17,8 @@ import { RealtimeMediaChannel } from '@memberjunction/ng-conversations/dist/lib/
 export const BUILT_IN_CHANNEL_CLASSES: ReadonlyArray<{ key: string; channelClass: new () => BaseRealtimeChannelClient }> = [
   { key: 'IdentityVerificationChannel', channelClass: IdentityVerificationChannel },
   { key: 'RealtimeWhiteboardChannel', channelClass: RealtimeWhiteboardChannel },
-  { key: 'RealtimeMediaChannel', channelClass: RealtimeMediaChannel }
+  { key: 'RealtimeMediaChannel', channelClass: RealtimeMediaChannel },
+  { key: 'CardsChannel', channelClass: RealtimeCardsChannel }
 ];
 
 /**

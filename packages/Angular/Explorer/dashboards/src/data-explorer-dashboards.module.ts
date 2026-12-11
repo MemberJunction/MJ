@@ -2,7 +2,7 @@ import { NgModule } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule, ReactiveFormsModule } from '@angular/forms';
 import { ContainerDirectivesModule } from '@memberjunction/ng-container-directives';
-import { MJEmptyStateComponent, MJAccordionModule, MJButtonDirective } from '@memberjunction/ng-ui-components';
+import { MJEmptyStateComponent, MJAccordionModule, MJButtonDirective, MJSplitPaneComponent } from '@memberjunction/ng-ui-components';
 import {
   MJBadgeComponent,
   MJCardComponent,
@@ -29,6 +29,7 @@ import {
   LoadDataExplorerEntitiesWidget
 } from './DataExplorer/components/data-explorer-entities-widget.component';
 import { ExplorerStateService } from './DataExplorer/services/explorer-state.service';
+import { AddViewToDashboardDialogComponent } from './DataExplorer/components/add-view-to-dashboard-dialog.component';
 
 /**
  * DataExplorerDashboardsModule — Data Explorer feature area: the dashboard and its left
@@ -49,6 +50,7 @@ import { ExplorerStateService } from './DataExplorer/services/explorer-state.ser
     MJEmptyStateComponent,
     MJAccordionModule,
     MJButtonDirective,
+    MJSplitPaneComponent,
     MJSurfaceComponent,
     MJCardComponent,
     MJStatTileComponent,
@@ -63,7 +65,8 @@ import { ExplorerStateService } from './DataExplorer/services/explorer-state.ser
     ExportServiceModule,
     ListManagementModule,
     NgTreesModule,
-    DataExplorerEntitiesWidgetComponent
+    DataExplorerEntitiesWidgetComponent,
+    AddViewToDashboardDialogComponent
   ],
   providers: [
     ExplorerStateService
@@ -71,7 +74,8 @@ import { ExplorerStateService } from './DataExplorer/services/explorer-state.ser
   exports: [
     DataExplorerDashboardComponent,
     DataExplorerResourceComponent,
-    DataExplorerEntitiesWidgetComponent
+    DataExplorerEntitiesWidgetComponent,
+    AddViewToDashboardDialogComponent
   ]
 })
 export class DataExplorerDashboardsModule { }
@@ -85,6 +89,8 @@ export {
   type DataExplorerEntityItem
 } from './DataExplorer/components/data-explorer-entities-widget.component';
 export type { DataExplorerFilter } from './DataExplorer/models/explorer-state.interface';
+export * from './DataExplorer/view-pin-and-dashboard.helper';
+export { AddViewToDashboardDialogComponent } from './DataExplorer/components/add-view-to-dashboard-dialog.component';
 
 /** Retains compiled Data Explorer widgets from tree-shaking. */
 export function LoadDataExplorerDashboardsWidgets(): void {

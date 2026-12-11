@@ -28,6 +28,7 @@
  *      cannot starve application traffic.
  */
 import {
+    BuildPGStartupOptions,
     BuildPgPasswordSource,
     BuildPgSslConfig,
     ResolvePgAuthMode,
@@ -167,6 +168,7 @@ export function ToPGPoolConfig(config: PGConnectionConfig): PoolConfig {
     if (config.ConnectionTimeoutMillis !== undefined) pool.connectionTimeoutMillis = config.ConnectionTimeoutMillis;
     if (config.StatementTimeoutMs) pool.statement_timeout = config.StatementTimeoutMs;
     if (config.IdleInTransactionSessionTimeoutMs) pool.idle_in_transaction_session_timeout = config.IdleInTransactionSessionTimeoutMs;
+    pool.options = BuildPGStartupOptions(config.Options);
     return pool;
 }
 

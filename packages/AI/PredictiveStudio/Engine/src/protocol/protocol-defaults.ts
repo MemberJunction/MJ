@@ -8,6 +8,7 @@
 import {
   DEFAULT_YEAR_CUTOFF_SHARE,
   HoldoutCarve,
+  PredictionUnit,
   type HoldoutSplit,
   type PredictionUnitSpec,
 } from '@memberjunction/predictive-studio-core';
@@ -63,6 +64,8 @@ export class ProtocolDefaults {
     if (fixed !== null) return fixed;
     const read = await new PredictionUnitRowReader().Read(unit, { ...deps, Read: { mode: 'complete' } });
     if (read.Status !== 'read') throw new Error(`Prediction Unit "${unit.name}" rows could not be read to choose the holdout cutoff: ${JSON.stringify(read.Refusal)}`);
+    // An empty read would reach the cutoff as "YearCutoff needs at least one date" (A7b W3, D6-T14b-13), which names nothing to repair.
+    if (read.Rows.length === 0) throw new Error(`Prediction Unit "${unit.name}" has no resolved row on ${PredictionUnit.UnitRowEntityName(unit.rows)}: that entity holds no row whose outcome is known. Target the entity that holds the rows the request is about.`);
     return ProtocolDefaults.DateCarvedHoldout(read.Rows.map((r) => r.DecisionDate.toISOString().slice(0, 10)));
   }
 }

@@ -768,13 +768,14 @@ export class ListOperations {
     const rv = this.runView();
     const result = await rv.RunView<MJListDetailEntity>({
       EntityName: 'MJ: List Details',
-      ExtraFilter: `ListID='${listId}'`,
+      ExtraFilter: `ListID='${EscapeSQLString(list.ID)}'`,
       Fields: ['RecordID'],
       ResultType: 'simple',
     }, this.contextUser);
 
     if (!result.Success) {
-      throw new Error(`Failed to load list members for '${listId}': ${result.ErrorMessage}`);
+      LogError(`resolveListSource list=${list.ID}: ${result.ErrorMessage}`);
+      throw new Error(`Failed to load list members for '${list.ID}'`);
     }
 
     return {
@@ -1196,7 +1197,10 @@ export class ListOperations {
         ResultType: 'entity_object',
       }, this.contextUser);
       if (result.Success) rows.push(...(result.Results ?? []));
-      else errors.push(...chunk.map((id) => `Lookup failed for '${id}': ${result.ErrorMessage}`));
+      else {
+        LogError(`loadMemberRows list=${listId}: ${result.ErrorMessage}`);
+        errors.push(...chunk.map((id) => `Lookup failed for '${id}'`));
+      }
     }
     return { rows, errors };
   }
@@ -1222,8 +1226,9 @@ export class ListOperations {
       if (result.Success) {
         for (const row of result.Results ?? []) present.Add(row.RecordID);
       } else {
+        LogError(`findMemberRecordIds list=${listId}: ${result.ErrorMessage}`);
         for (const id of chunk) unchecked.Add(id);
-        errors.push(...chunk.map((id) => `Lookup failed for '${id}': ${result.ErrorMessage}`));
+        errors.push(...chunk.map((id) => `Lookup failed for '${id}'`));
       }
     }
     return { present, unchecked, errors };
@@ -1265,7 +1270,8 @@ export class ListOperations {
       ResultType: 'simple',
     }, this.contextUser);
     if (!result.Success) {
-      return { ok: false, failure: this.failure('UNEXPECTED_ERROR', `Failed to load the members of list '${listId}': ${result.ErrorMessage}`) };
+      LogError(`loadMemberSeeds list=${listId}: ${result.ErrorMessage}`);
+      return { ok: false, failure: this.failure('UNEXPECTED_ERROR', `Failed to load the members of list '${listId}'`) };
     }
     return { ok: true, seeds: (result.Results ?? []).map((row) => ({ recordId: row.RecordID, sequence: row.Sequence })) };
   }

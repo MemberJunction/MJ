@@ -47,6 +47,7 @@ export const RLS_STAMPED_TOKEN_MAP: Readonly<
     ActingScopeID: { SessionKey: 'mj.acting_scope_id', ValueKind: 'text' },
     SupportScopeUserID: { SessionKey: 'mj.support_scope_user_id', ValueKind: 'uuid' },
     SupportScopeConversationID: { SessionKey: 'mj.support_scope_conversation_id', ValueKind: 'uuid' },
+    IsAnonymous: { SessionKey: 'mj.is_anonymous', ValueKind: 'text' },
 });
 
 /**
@@ -207,6 +208,21 @@ export interface RLSFilterNativeRewriteResult {
     readonly UnmappedTokens: readonly string[];
 }
 
+/**
+ * Options for {@link RewriteOuterQualifiedColumnsForRelation}.
+ */
+export interface RewriteOuterQualifiedColumnsOptions {
+    /**
+     * Exact outer FROM relation or derived-table alias in the executing SQL query
+     * (e.g., `'vwComments'`, `'vwConversations_Slim'`, `'Conversation'`, `'newrow'`).
+     */
+    readonly TargetRelationName: string;
+    /** Optional schema name for synthetic parsing (defaults to `entity.SchemaName`). */
+    readonly TargetSchemaName?: string;
+    /** Optional identifier quoting helper matching the executing database provider. */
+    readonly QuoteIdent?: (name: string) => string;
+}
+
 /** Layer severity order: Application (most restrictive) > View > Native. */
 const LAYER_RANK: Readonly<Record<RLSFilterEnforcementLayer, number>> = Object.freeze({
     Native: 0,
@@ -268,6 +284,7 @@ export const RLS_PLATFORM_PROFILES: Readonly<Record<RLSFilterPlatform, RLSPlatfo
             'lower', 'upper', 'ltrim', 'rtrim', 'trim', 'coalesce', 'isnull', 'nullif',
             'cast', 'try_cast', 'convert', 'try_convert', 'len', 'datalength', 'substring',
             'charindex', 'patindex', 'left', 'right', 'replace', 'concat', 'concat_ws',
+            'nchar', 'hashbytes',
             'abs', 'round', 'floor', 'ceiling', 'sign', 'datediff', 'dateadd', 'datepart',
             'year', 'month', 'day', 'getdate', 'getutcdate', 'sysutcdatetime',
             'count', 'sum', 'min', 'max', 'avg', 'iif', 'choose', 'json_value', 'json_query', 'isjson',
@@ -296,6 +313,7 @@ export const RLS_PLATFORM_PROFILES: Readonly<Record<RLSFilterPlatform, RLSPlatfo
             'lower', 'upper', 'btrim', 'ltrim', 'rtrim', 'trim', 'coalesce', 'nullif', 'cast',
             'length', 'char_length', 'character_length', 'octet_length', 'substring', 'substr',
             'strpos', 'position', 'left', 'right', 'replace', 'concat', 'concat_ws',
+            'convert_to', 'encode', 'sha256',
             'split_part', 'string_to_array', 'array_to_string', 'array_length', 'cardinality',
             'abs', 'round', 'floor', 'ceil', 'ceiling', 'sign', 'extract', 'date_part', 'date_trunc',
             'now', 'current_timestamp', 'current_date', 'count', 'sum', 'min', 'max', 'avg',
@@ -665,7 +683,16 @@ export function ClassifyRowLevelSecurityFilterForPlatform(
     const referencedColumns: RLSFilterReferencedColumn[] = [];
     const baseTableColsUsedSet = new Set<string>();
     const requiredParentJoinsSet = new Set<string>();
-    const indexCandidates = new Map<string, { SchemaName: string; TableName: string; Columns: Set<string>; Reasons: Set<string> }>();
+    const indexCandidates = new Map<
+        string,
+        {
+            SchemaName: string;
+            TableName: string;
+            Columns: Set<string>;
+            HighPriorityColumns: Set<string>;
+            Reasons: Set<string>;
+        }
+    >();
 
     const baseColMap = new Map<string, string>();
     const viewOnlyColMap = new Map<string, string>();
@@ -711,7 +738,8 @@ export function ClassifyRowLevelSecurityFilterForPlatform(
                 colRef,
                 entity,
                 catalogIndex,
-                defaultSchema
+                defaultSchema,
+                profile.Platform
             );
             if (multiResolution.Kind === 'InnerBase') {
                 referencedColumns.push({
@@ -774,6 +802,15 @@ export function ClassifyRowLevelSecurityFilterForPlatform(
                         TargetScope: 'EntityParentTable',
                     });
                     requiredParentJoinsSet.add(`${parentHit.Parent.SchemaName}.${parentHit.Parent.BaseTable}`);
+                    if (!entity.IsVirtualEntity) {
+                        addIndexCandidate(
+                            indexCandidates,
+                            parentHit.Parent.SchemaName,
+                            parentHit.Parent.BaseTable,
+                            parentHit.ColumnName,
+                            `IS-A parent column filtered by RLS predicate on '${entity.EntityName}'`
+                        );
+                    }
                     continue;
                 }
             }
@@ -790,7 +827,7 @@ export function ClassifyRowLevelSecurityFilterForPlatform(
             continue;
         }
 
-        const boundToOuterTarget = isColumnBoundToOuterTarget(colRef, entity, catalogIndex, defaultSchema);
+        const boundToOuterTarget = isColumnBoundToOuterTarget(colRef, entity, catalogIndex, defaultSchema, profile.Platform);
 
         if (boundToOuterTarget) {
             if (!entity) {
@@ -866,7 +903,7 @@ export function ClassifyRowLevelSecurityFilterForPlatform(
                 TargetScope: 'SubqueryObject',
             });
 
-            if (colRef.Clause === 'Where' || colRef.Clause === 'Join') {
+            if (colRef.Clause === 'Where' || colRef.Clause === 'Join' || colRef.Clause === 'Select') {
                 const targetTable = resolveSubqueryTableForColumn(colRef, catalogIndex, defaultSchema);
                 if (targetTable) {
                     addIndexCandidate(
@@ -874,7 +911,10 @@ export function ClassifyRowLevelSecurityFilterForPlatform(
                         targetTable.SchemaName,
                         targetTable.TableName,
                         colName,
-                        'Subquery filter/join column in RLS predicate'
+                        colRef.Clause === 'Select'
+                            ? 'Subquery semi-join projected key in RLS predicate'
+                            : 'Subquery filter/join column in RLS predicate',
+                        colRef.Clause === 'Select'
                     );
                 }
             }
@@ -913,10 +953,15 @@ export function ClassifyRowLevelSecurityFilterForPlatform(
         }
     }
 
-    // 7. Build deterministic RequiredIndexes list (exclude trivial standalone PK 'ID' columns).
+    // 7. Build deterministic RequiredIndexes list ordered by selectivity/join priority
+    //    (semi-join / lookup keys first, equality discriminators next, low-selectivity flags last;
+    //    exclude trivial standalone PK 'ID' columns).
     const requiredIndexes: RLSFilterRequiredIndex[] = [];
     for (const entry of indexCandidates.values()) {
-        const nonPkCols = [...entry.Columns].filter(c => c.toLowerCase() !== 'id').sort((a, b) => a.localeCompare(b));
+        const nonPkCols = OrderRLSIndexColumnsBySelectivity(
+            [...entry.Columns].filter(c => c.toLowerCase() !== 'id'),
+            entry.HighPriorityColumns
+        );
         if (nonPkCols.length > 0) {
             requiredIndexes.push({
                 SchemaName: entry.SchemaName,
@@ -985,6 +1030,8 @@ export function RewriteFilterForNativeEnforcement(
         readonly PreserveViews?: boolean;
         /** Optional map of outer entity base-table column name (lowercased) to replacement SQL expression (e.g. SQL Server TVF parameter `@UserID`). */
         readonly OuterColumnReplacements?: Readonly<Record<string, string>>;
+        /** When true, preserves `{{UserID}}` / `{{IsAnonymous}}` / other stamped tokens untouched while still qualifying outer columns and base views. */
+        readonly PreserveTokens?: boolean;
     }
 ): RLSFilterNativeRewriteResult {
     const trimmed = filterText.trim();
@@ -1081,7 +1128,7 @@ export function RewriteFilterForNativeEnforcement(
         const outerReplacements = options?.OuterColumnReplacements;
         if (outerReplacements && Object.keys(outerReplacements).length > 0) {
             for (const colRef of allColRefs) {
-                if (!isColumnBoundToOuterTarget(colRef, entity, catalogIndex, defaultSchema)) continue;
+                if (!isColumnBoundToOuterTarget(colRef, entity, catalogIndex, defaultSchema, platform)) continue;
                 const replacement = outerReplacements[colRef.Column.Value.toLowerCase()];
                 if (!replacement) continue;
                 edits.push({
@@ -1120,8 +1167,8 @@ export function RewriteFilterForNativeEnforcement(
             continue;
         }
         const mapping = RLS_STAMPED_TOKEN_MAP[span.Token];
-        if (!mapping) {
-            if (!unmappedTokens.includes(span.Token)) {
+        if (!mapping || options?.PreserveTokens) {
+            if (!mapping && !unmappedTokens.includes(span.Token)) {
                 unmappedTokens.push(span.Token);
             }
             edits.push({
@@ -1146,17 +1193,7 @@ export function RewriteFilterForNativeEnforcement(
         });
     }
 
-    // Apply edits from right to left (non-overlapping).
-    edits.sort((a, b) => b.Start - a.Start);
-    let resultSQL = Substituted;
-    let lastStart = Number.POSITIVE_INFINITY;
-    for (const edit of edits) {
-        if (edit.End > lastStart) {
-            continue;
-        }
-        resultSQL = resultSQL.slice(0, edit.Start) + edit.Replacement + resultSQL.slice(edit.End);
-        lastStart = edit.Start;
-    }
+    const resultSQL = applySpanEdits(Substituted, edits);
 
     return {
         SQL: resultSQL,
@@ -1164,6 +1201,97 @@ export function RewriteFilterForNativeEnforcement(
         ReplacedTokens: replacedTokens,
         UnmappedTokens: unmappedTokens,
     };
+}
+
+/**
+ * Rewrites ONLY table-qualified outer-entity or IS-A parent column references
+ * (e.g., `[Conversation].[LinkedRecordUUID]` -> `[vwComments].[LinkedRecordUUID]` or
+ * `[newrow].[LinkedRecordUUID]`) inside an already-marked-up or parameterized RLS predicate
+ * so queries selecting from a `BaseView`, `AlternateBaseView`, `Materialized` view, or
+ * synthetic `(SELECT ...) AS newrow` bind every outer-qualified column cleanly while keeping
+ * outer qualification intact (preserving inner-subquery anti-shadowing) and leaving
+ * unqualified columns and inner-table column bindings untouched.
+ */
+export function RewriteOuterQualifiedColumnsForRelation(
+    filterSQL: string,
+    platform: RLSFilterPlatform,
+    entity: RLSFilterEntitySchema | null,
+    options: RewriteOuterQualifiedColumnsOptions
+): string {
+    const targetName = options.TargetRelationName.trim();
+    if (!filterSQL || !entity || targetName.length === 0 || !filterSQL.includes('.')) {
+        return filterSQL;
+    }
+    const candidates = collectOuterQualifierCandidates(entity);
+    if (candidates.length === 0) {
+        return filterSQL;
+    }
+    const lowerSQL = filterSQL.toLowerCase();
+    if (!candidates.some(candidate => lowerSQL.includes(candidate))) {
+        return filterSQL;
+    }
+
+    const defaultSchema = entity.SchemaName ?? '__mj';
+    const targetSchema = options.TargetSchemaName?.trim() || defaultSchema;
+    const profile = RLS_PLATFORM_PROFILES[platform];
+    const prefix = `SELECT 1 FROM ${quoteQualified(targetSchema, targetName, platform)} AS ${quoteIdent(SYNTHETIC_TARGET_ALIAS, platform)} WHERE (`;
+    const filterStartOffset = prefix.length;
+    const filterEndOffset = prefix.length + filterSQL.length;
+    const doc = SqlDocument.Parse(`${prefix}${filterSQL})`, profile.Dialect);
+    if (!doc.IsComplete) {
+        return filterSQL;
+    }
+
+    const catalogIndex = buildCatalogIndex(null, entity);
+    const quoteFn = options.QuoteIdent ?? ((name: string) => quoteIdent(name, platform));
+    const targetLower = targetName.toLowerCase();
+    const edits: Array<{ Start: number; End: number; Replacement: string }> = [];
+
+    for (const colRef of doc.ColumnReferences().Value) {
+        if (colRef.Span.Start < filterStartOffset || colRef.Span.End > filterEndOffset) continue;
+        if (colRef.Qualifier.length === 0) continue;
+        if (!isColumnBoundToOuterTarget(colRef, entity, catalogIndex, defaultSchema, platform)) continue;
+        const lastQual = colRef.Qualifier[colRef.Qualifier.length - 1].Value.toLowerCase();
+        if (colRef.Qualifier.length === 1 && lastQual === targetLower) continue;
+        edits.push({
+            Start: colRef.Span.Start - filterStartOffset,
+            End: colRef.Span.End - filterStartOffset,
+            Replacement: `${quoteFn(targetName)}.${quoteFn(colRef.Column.Value)}`,
+        });
+    }
+
+    return edits.length > 0 ? applySpanEdits(filterSQL, edits) : filterSQL;
+}
+
+function collectOuterQualifierCandidates(entity: RLSFilterEntitySchema): string[] {
+    const set = new Set<string>();
+    const add = (name: string | undefined): void => {
+        const trimmed = (name ?? '').trim().toLowerCase();
+        if (trimmed.length > 0) set.add(trimmed);
+    };
+    add(entity.BaseTable);
+    add(entity.BaseView);
+    for (const parent of entity.ParentChain ?? []) {
+        add(parent.BaseTable);
+    }
+    return [...set];
+}
+
+function applySpanEdits(
+    sourceSQL: string,
+    edits: ReadonlyArray<{ readonly Start: number; readonly End: number; readonly Replacement: string }>
+): string {
+    const sorted = [...edits].sort((a, b) => b.Start - a.Start);
+    let resultSQL = sourceSQL;
+    let lastStart = Number.POSITIVE_INFINITY;
+    for (const edit of sorted) {
+        if (edit.End > lastStart) {
+            continue;
+        }
+        resultSQL = resultSQL.slice(0, edit.Start) + edit.Replacement + resultSQL.slice(edit.End);
+        lastStart = edit.Start;
+    }
+    return resultSQL;
 }
 
 // ---------------------------------------------------------------------------
@@ -1415,7 +1543,8 @@ function resolveUnqualifiedMultiSourceColumn(
     colRef: ColumnReference,
     entity: RLSFilterEntitySchema | null,
     catalogIndex: CatalogIndex,
-    defaultSchema: string
+    defaultSchema: string,
+    platform: RLSFilterPlatform
 ): MultiSourceColumnResolution {
     const colLower = colRef.Column.Value.toLowerCase();
     const sources = colRef.Scope?.Sources ?? [];
@@ -1435,18 +1564,27 @@ function resolveUnqualifiedMultiSourceColumn(
         const viewEnt = lookupEntityByView(catalogIndex, explicitSchema, defaultSchema, objName);
         const tableEnt = viewEnt ? null : lookupEntityByTable(catalogIndex, explicitSchema, defaultSchema, objName);
         const resolved = viewEnt ?? tableEnt;
-        if (!resolved) {
-            hasUnknownSource = true;
+        if (resolved) {
+            const inBase = resolved.BaseTableColumns.some(c => c.toLowerCase() === colLower);
+            const inViewOnly = viewEnt !== null && resolved.ViewOnlyColumns.some(c => c.toLowerCase() === colLower) && !inBase;
+            if (inBase) {
+                innerBaseMatchCount++;
+                innerBaseTable = { SchemaName: resolved.SchemaName, TableName: resolved.BaseTable };
+            } else if (inViewOnly) {
+                innerViewOnlySource = formatObjName(explicitSchema, objName);
+            }
             continue;
         }
-        const inBase = resolved.BaseTableColumns.some(c => c.toLowerCase() === colLower);
-        const inViewOnly = viewEnt !== null && resolved.ViewOnlyColumns.some(c => c.toLowerCase() === colLower) && !inBase;
-        if (inBase) {
-            innerBaseMatchCount++;
-            innerBaseTable = { SchemaName: resolved.SchemaName, TableName: resolved.BaseTable };
-        } else if (inViewOnly) {
-            innerViewOnlySource = formatObjName(explicitSchema, objName);
+        // Verified schema-bound helper views (e.g. vwUserEffectivePrincipals) are registered with explicit
+        // ColumnTypes in SchemaBoundViews — check them so correlated outer columns don't trip hasUnknownSource.
+        const sbv = lookupSchemaBoundView(catalogIndex, explicitSchema, defaultSchema, objName, platform);
+        if (sbv && sbv.ColumnTypes) {
+            if (Object.prototype.hasOwnProperty.call(sbv.ColumnTypes, colLower)) {
+                innerBaseMatchCount++;
+            }
+            continue;
         }
+        hasUnknownSource = true;
     }
 
     if (innerViewOnlySource && innerBaseMatchCount === 0) {
@@ -1481,7 +1619,8 @@ function isColumnBoundToOuterTarget(
     colRef: ColumnReference,
     entity: RLSFilterEntitySchema | null,
     catalogIndex: CatalogIndex,
-    defaultSchema: string
+    defaultSchema: string,
+    platform: RLSFilterPlatform
 ): boolean {
     if (colRef.Binding) {
         if ((colRef.Binding.Source.Name ?? '').toLowerCase() === SYNTHETIC_TARGET_ALIAS.toLowerCase()) {
@@ -1509,6 +1648,14 @@ function isColumnBoundToOuterTarget(
                 if (!innerHasCol && entityHasColumn(entity, colLower)) {
                     return true;
                 }
+            } else {
+                const sbv = lookupSchemaBoundView(catalogIndex, explicitSchema, defaultSchema, innerObj, platform);
+                if (sbv && sbv.ColumnTypes) {
+                    const colLower = colRef.Column.Value.toLowerCase();
+                    if (!Object.prototype.hasOwnProperty.call(sbv.ColumnTypes, colLower) && entityHasColumn(entity, colLower)) {
+                        return true;
+                    }
+                }
             }
         }
         return false;
@@ -1519,15 +1666,38 @@ function isColumnBoundToOuterTarget(
         if (lastQual === SYNTHETIC_TARGET_ALIAS.toLowerCase()) {
             return true;
         }
-        if (
-            entity !== null &&
-            (lastQual === entity.BaseTable.toLowerCase() || lastQual === entity.BaseView.toLowerCase())
-        ) {
-            const shadowedByInner = Boolean(
-                colRef.Scope?.Sources.some(s => (s.Name ?? '').toLowerCase() === lastQual)
-            );
-            if (!shadowedByInner) {
-                return true;
+        if (entity !== null) {
+            const colLower = colRef.Column.Value.toLowerCase();
+            const qualSchemaLower =
+                colRef.Qualifier.length >= 2
+                    ? colRef.Qualifier[colRef.Qualifier.length - 2].Value.toLowerCase()
+                    : null;
+            const baseTableLower = (entity.BaseTable ?? '').trim().toLowerCase();
+            const baseViewLower = (entity.BaseView ?? '').trim().toLowerCase();
+            const entitySchemaLower = (entity.SchemaName ?? '').trim().toLowerCase();
+            const matchesSelf =
+                ((baseTableLower.length > 0 && lastQual === baseTableLower) ||
+                    (baseViewLower.length > 0 && lastQual === baseViewLower)) &&
+                (qualSchemaLower === null || qualSchemaLower === entitySchemaLower);
+            const matchesParent =
+                !matchesSelf &&
+                (entity.ParentChain ?? []).some(parent => {
+                    const parentTableLower = (parent.BaseTable ?? '').trim().toLowerCase();
+                    const parentSchemaLower = (parent.SchemaName ?? '').trim().toLowerCase();
+                    return (
+                        parentTableLower.length > 0 &&
+                        lastQual === parentTableLower &&
+                        (qualSchemaLower === null || qualSchemaLower === parentSchemaLower) &&
+                        parent.BaseTableColumns.some(c => c.toLowerCase() === colLower)
+                    );
+                });
+            if (matchesSelf || matchesParent) {
+                const shadowedByInner = Boolean(
+                    colRef.Scope?.Sources.some(s => (s.Name ?? '').toLowerCase() === lastQual)
+                );
+                if (!shadowedByInner) {
+                    return true;
+                }
             }
         }
         return false;
@@ -1535,7 +1705,7 @@ function isColumnBoundToOuterTarget(
 
     // Unqualified column in multi-source subquery correlated to outer entity (for rewriter).
     if (colRef.Scope && colRef.Scope.Parent !== null && colRef.Scope.Sources.length > 1) {
-        const res = resolveUnqualifiedMultiSourceColumn(colRef, entity, catalogIndex, defaultSchema);
+        const res = resolveUnqualifiedMultiSourceColumn(colRef, entity, catalogIndex, defaultSchema, platform);
         return res.Kind === 'OuterBase' || res.Kind === 'OuterParent' || res.Kind === 'OuterViewOnly';
     }
 
@@ -1632,6 +1802,48 @@ const TEXT_RETURNING_SCALAR_FUNCTIONS = new Set([
 const CSV_SPLIT_FUNCTIONS = new Set([
     'string_split', 'string_to_array', 'regexp_split_to_table', 'string_to_table',
 ]);
+const IS_ANONYMOUS_LITERAL_PATTERN = /^(?:[Nn])?'(?:0|1)'$/;
+const IS_ANONYMOUS_LHS_PREV_KEYWORDS = new Set([
+    'AND', 'OR', 'NOT', 'WHERE', 'ON', 'HAVING', 'WHEN', 'THEN', 'ELSE', 'CASE',
+]);
+const IS_ANONYMOUS_RHS_NEXT_KEYWORDS = new Set([
+    'AND', 'OR', 'THEN', 'ELSE', 'END', 'WHEN',
+]);
+
+function isValidIsAnonymousLiteralBoundary(
+    adjacent: { Kind: string; Text: string } | undefined,
+    side: 'lhs' | 'rhs'
+): boolean {
+    if (!adjacent || adjacent.Kind === 'comma' || adjacent.Kind === 'semicolon') {
+        return true;
+    }
+    if (side === 'lhs') {
+        if (adjacent.Kind === 'open') {
+            return true;
+        }
+        return adjacent.Kind === 'word' && IS_ANONYMOUS_LHS_PREV_KEYWORDS.has(adjacent.Text.toUpperCase());
+    }
+    if (adjacent.Kind === 'close') {
+        return true;
+    }
+    return adjacent.Kind === 'word' && IS_ANONYMOUS_RHS_NEXT_KEYWORDS.has(adjacent.Text.toUpperCase());
+}
+
+function resolveIsAnonymousLiteralType(
+    tokens: ReadonlyArray<{ Kind: string; Text: string }>,
+    literalIdx: number,
+    side: 'lhs' | 'rhs'
+): { Kind: RLSFilterColumnValueKind | null; Label?: string } {
+    const token = tokens[literalIdx];
+    if (token?.Kind !== 'string' || !IS_ANONYMOUS_LITERAL_PATTERN.test(token.Text)) {
+        return { Kind: null };
+    }
+    const adjacent = side === 'lhs' ? tokens[literalIdx - 1] : tokens[literalIdx + 1];
+    if (!isValidIsAnonymousLiteralBoundary(adjacent, side)) {
+        return { Kind: null };
+    }
+    return { Kind: 'text', Label: token.Text };
+}
 
 function mapSqlTypeNameToValueKind(typeName: string): RLSFilterColumnValueKind | null {
     const t = typeName.toLowerCase();
@@ -1792,8 +2004,43 @@ function analyzeTokenComparisonContexts(
         return { Kind: null };
     };
 
-    const isEqualityOp = (t: { Kind: string; Text: string } | undefined): boolean =>
-        Boolean(t && (t.Text === '=' || t.Text === '<>' || t.Text === '!='));
+    const equalityOpLhsEndBefore = (opEndIdx: number): number | null => {
+        if (opEndIdx < 0) return null;
+        const tEnd = tokens[opEndIdx];
+        if (!tEnd) return null;
+        if (tEnd.Text === '=') {
+            const tPrev = tokens[opEndIdx - 1];
+            if (tPrev?.Text === '!' && tPrev.End === tEnd.Start) {
+                return opEndIdx - 2;
+            }
+            return opEndIdx - 1;
+        }
+        if (tEnd.Text === '>' && tokens[opEndIdx - 1]?.Text === '<' && tokens[opEndIdx - 1].End === tEnd.Start) {
+            return opEndIdx - 2;
+        }
+        if (tEnd.Text === '<>' || tEnd.Text === '!=') {
+            return opEndIdx - 1;
+        }
+        return null;
+    };
+
+    const equalityOpRhsStartAfter = (opStartIdx: number): number | null => {
+        if (opStartIdx >= tokens.length) return null;
+        const tStart = tokens[opStartIdx];
+        if (!tStart) return null;
+        if (tStart.Text === '=' || tStart.Text === '<>' || tStart.Text === '!=') {
+            return opStartIdx + 1;
+        }
+        const tNext = tokens[opStartIdx + 1];
+        if (
+            tNext &&
+            tStart.End === tNext.Start &&
+            ((tStart.Text === '<' && tNext.Text === '>') || (tStart.Text === '!' && tNext.Text === '='))
+        ) {
+            return opStartIdx + 2;
+        }
+        return null;
+    };
 
     for (const span of tokenSpans) {
         if (span.EmbeddedInLiteral || span.IsBareToken) {
@@ -1873,15 +2120,22 @@ function analyzeTokenComparisonContexts(
         // 3. Pair the token expression with its compared column / expression.
         let paired: { Kind: RLSFilterColumnValueKind | null; Label?: string } = { Kind: null };
 
-        const prev = tokens[exprStart - 1];
         const next = tokens[exprEnd + 1];
+        const lhsEndIdx = equalityOpLhsEndBefore(exprStart - 1);
+        const rhsStartIdx = equalityOpRhsStartAfter(exprEnd + 1);
 
-        if (isEqualityOp(prev)) {
-            // `<lhsExpr> = <tokenExpr>`
-            paired = resolveLhsExpressionType(exprStart - 2);
-        } else if (isEqualityOp(next)) {
-            // `<tokenExpr> = <rhsExpr>`
-            paired = resolveRhsExpressionType(exprEnd + 2);
+        if (lhsEndIdx !== null) {
+            // `<lhsExpr> =|<>|!= <tokenExpr>`
+            paired = resolveLhsExpressionType(lhsEndIdx);
+            if (paired.Kind === null && span.Token === 'IsAnonymous') {
+                paired = resolveIsAnonymousLiteralType(tokens, lhsEndIdx, 'lhs');
+            }
+        } else if (rhsStartIdx !== null) {
+            // `<tokenExpr> =|<>|!= <rhsExpr>`
+            paired = resolveRhsExpressionType(rhsStartIdx);
+            if (paired.Kind === null && span.Token === 'IsAnonymous') {
+                paired = resolveIsAnonymousLiteralType(tokens, rhsStartIdx, 'rhs');
+            }
         } else if (
             next?.Kind === 'word' &&
             (next.Text.toUpperCase() === 'IN' ||
@@ -1922,7 +2176,7 @@ function analyzeTokenComparisonContexts(
                 encOpen >= 2 &&
                 tokens[encOpen - 1]?.Kind === 'word' &&
                 tokens[encOpen - 1].Text.toUpperCase() === 'ANY' &&
-                isEqualityOp(tokens[encOpen - 2])
+                tokens[encOpen - 2]?.Text === '='
             ) {
                 // PostgreSQL `<lhsExpr> = ANY(ARRAY[..., <tokenExpr>, ...]::uuid[])`
                 paired = resolveLhsExpressionType(encOpen - 3);
@@ -2012,7 +2266,7 @@ function resolveColumnValueKind(
     platform: RLSFilterPlatform
 ): RLSFilterColumnValueKind | null {
     const colLower = colRef.Column.Value.toLowerCase();
-    if (isColumnBoundToOuterTarget(colRef, entity, catalogIndex, defaultSchema) && entity) {
+    if (isColumnBoundToOuterTarget(colRef, entity, catalogIndex, defaultSchema, platform) && entity) {
         const direct = entity.ColumnTypes?.[colLower];
         if (direct) return direct;
         for (const parent of entity.ParentChain ?? []) {
@@ -2069,20 +2323,148 @@ function resolveSubqueryTableForColumn(
     return null;
 }
 
+const LOW_SELECTIVITY_INDEX_COLUMNS = new Set<string>([
+    'canread',
+    'canupdate',
+    'candelete',
+    'canshare',
+    'canview',
+    'canrun',
+    'canedit',
+    'caninstantiate',
+    'isactive',
+    'isarchived',
+    'ispinned',
+    'isresolved',
+    'inherituphierarchy',
+    'propagatestolinked',
+    'viahierarchy',
+    'maxvisibilitytier',
+    '__mj_deletedat',
+    'expiresat',
+    'startsharingat',
+    'endsharingat',
+    'depth',
+]);
+
+const CORRELATED_LOOKUP_PRIORITY_COLUMNS = new Set<string>([
+    'targetlogid',
+    'fileid',
+    'recorduuid',
+    'recordkey',
+    'externalid',
+    'conversationid',
+    'conversationdetailid',
+    'artifactid',
+    'artifactversionid',
+    'userid',
+    'owneruserid',
+    'entityid',
+    'linkedentityid',
+    'linkedrecorduuid',
+    'delegateentityid',
+    'delegaterecorduuid',
+    'agentrunid',
+    'agentsessionid',
+    'agentchannelid',
+    'notetakersessionid',
+    'transcriptid',
+    'collectionid',
+    'projectid',
+    'graphid',
+    'evaluationid',
+]);
+
+const EQUALITY_DISCRIMINATOR_COLUMNS = new Set<string>([
+    'steptype',
+    'principaltype',
+    'principalid',
+    'status',
+    'scope',
+    'type',
+    'anchortype',
+    'inheritancescope',
+    'permissionlevel',
+    'source',
+    'sourcekind',
+    'visibilityscope',
+]);
+
+function classifyRLSIndexColumnPriority(
+    columnName: string,
+    highPriorityCols?: ReadonlySet<string>
+): number {
+    const lower = columnName.toLowerCase();
+    if (highPriorityCols?.has(lower)) {
+        return 0;
+    }
+    if (LOW_SELECTIVITY_INDEX_COLUMNS.has(lower) || lower.startsWith('can') || lower.startsWith('is')) {
+        return 4;
+    }
+    if (CORRELATED_LOOKUP_PRIORITY_COLUMNS.has(lower)) {
+        return 1;
+    }
+    if (lower.endsWith('uuid') || lower.endsWith('id') || lower.endsWith('key')) {
+        return 2;
+    }
+    if (EQUALITY_DISCRIMINATOR_COLUMNS.has(lower)) {
+        return 3;
+    }
+    return 3;
+}
+
+/**
+ * Orders candidate RLS index columns by selectivity and join-lookup priority rather than
+ * alphabetically: correlated/projected semi-join keys first, high-selectivity FK/UUID keys next,
+ * equality discriminators after, and low-selectivity boolean/flag/soft-delete columns last.
+ */
+export function OrderRLSIndexColumnsBySelectivity(
+    columns: readonly string[],
+    highPriorityCols?: ReadonlySet<string>
+): string[] {
+    return [...columns].sort((a, b) => {
+        const pa = classifyRLSIndexColumnPriority(a, highPriorityCols);
+        const pb = classifyRLSIndexColumnPriority(b, highPriorityCols);
+        if (pa !== pb) {
+            return pa - pb;
+        }
+        return a.localeCompare(b);
+    });
+}
+
 function addIndexCandidate(
-    map: Map<string, { SchemaName: string; TableName: string; Columns: Set<string>; Reasons: Set<string> }>,
+    map: Map<
+        string,
+        {
+            SchemaName: string;
+            TableName: string;
+            Columns: Set<string>;
+            HighPriorityColumns: Set<string>;
+            Reasons: Set<string>;
+        }
+    >,
     schemaName: string,
     tableName: string,
     columnName: string,
-    reason: string
+    reason: string,
+    isHighPriority = false
 ): void {
     const key = `${schemaName.toLowerCase()}.${tableName.toLowerCase()}`;
     let entry = map.get(key);
     if (!entry) {
-        entry = { SchemaName: schemaName, TableName: tableName, Columns: new Set<string>(), Reasons: new Set<string>() };
+        entry = {
+            SchemaName: schemaName,
+            TableName: tableName,
+            Columns: new Set<string>(),
+            HighPriorityColumns: new Set<string>(),
+            Reasons: new Set<string>(),
+        };
         map.set(key, entry);
     }
     entry.Columns.add(columnName);
+    if (isHighPriority) {
+        entry.HighPriorityColumns.add(columnName.toLowerCase());
+    }
     entry.Reasons.add(reason);
 }
 

@@ -237,7 +237,15 @@ function createDocsMockProvider(opts: MockDocsProviderOptions = {}) {
     RunView: async <T>(params: RunViewParams): Promise<RunViewResult<T>> => {
       const extraFilter = String(params.ExtraFilter ?? '');
       if (params.EntityName === 'MJ: Artifacts') {
-        const matchedId = /ID\s*=\s*'([^']+)'/i.exec(extraFilter)?.[1] ?? 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+        const paramIds = params.Parameters?.['ids'];
+        const paramId = Array.isArray(paramIds)
+          ? String(paramIds[0] ?? '')
+          : paramIds != null
+            ? String(paramIds)
+            : '';
+        const matchedId =
+          /ID\s*=\s*'([^']+)'/i.exec(extraFilter)?.[1] ??
+          (paramId || 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
         return okResult([{ ID: matchedId, UserID: artifactOwnerId, EnvironmentID: 'env-doc-1' }]) as RunViewResult<T>;
       }
       if (params.EntityName === 'MJ: Artifact Permissions') {

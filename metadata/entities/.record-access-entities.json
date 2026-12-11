@@ -1,0 +1,213 @@
+[
+  {
+    "_comments": [
+      "Server-internal principal/group membership bridge: TrackRecordChanges=false, TrustServerCacheCompletely=false, AllowDirectSQL*=true, zero client API surface."
+    ],
+    "fields": {
+      "Name": "MJ: Principal Group Members",
+      "IncludeInAPI": true,
+      "AllowAllRowsAPI": false,
+      "AllowCreateAPI": false,
+      "AllowUpdateAPI": false,
+      "AllowDeleteAPI": false,
+      "AllowUserSearchAPI": false,
+      "AllowCaching": false,
+      "TrustServerCacheCompletely": false,
+      "TrackRecordChanges": false,
+      "AllowDirectSQLInsert": true,
+      "AllowDirectSQLUpdate": true,
+      "AllowDirectSQLDelete": true
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Principal Group Members"
+    }
+  },
+  {
+    "_comments": [
+      "Server-internal materialized DAG/tree closure index: TrackRecordChanges=false, TrustServerCacheCompletely=false, AllowDirectSQL*=true, zero client API surface."
+    ],
+    "fields": {
+      "Name": "MJ: Record Hierarchy Closures",
+      "IncludeInAPI": true,
+      "AllowAllRowsAPI": false,
+      "AllowCreateAPI": false,
+      "AllowUpdateAPI": false,
+      "AllowDeleteAPI": false,
+      "AllowUserSearchAPI": false,
+      "AllowCaching": false,
+      "TrustServerCacheCompletely": false,
+      "TrackRecordChanges": false,
+      "AllowDirectSQLInsert": true,
+      "AllowDirectSQLUpdate": true,
+      "AllowDirectSQLDelete": true
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Record Hierarchy Closures"
+    }
+  },
+  {
+    "_comments": [
+      "Server-internal inverted cross-entity ACL index: TrackRecordChanges=false, TrustServerCacheCompletely=false, AllowDirectSQL*=true, zero client API surface."
+    ],
+    "fields": {
+      "Name": "MJ: Record Access Grants",
+      "IncludeInAPI": true,
+      "AllowAllRowsAPI": false,
+      "AllowCreateAPI": false,
+      "AllowUpdateAPI": false,
+      "AllowDeleteAPI": false,
+      "AllowUserSearchAPI": false,
+      "AllowCaching": false,
+      "TrustServerCacheCompletely": false,
+      "TrackRecordChanges": false,
+      "AllowDirectSQLInsert": true,
+      "AllowDirectSQLUpdate": true,
+      "AllowDirectSQLDelete": true
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Record Access Grants"
+    }
+  },
+  {
+    "_comments": [
+      "Sets JSONType metadata on MJ: Entity Access Policies.ConditionRulesJSON so CodeGen emits a typed ConditionRulesJSONObject array accessor."
+    ],
+    "fields": {
+      "Name": "MJ: Entity Access Policies",
+      "IncludeInAPI": true,
+      "AllowCaching": true,
+      "AllowAllRowsAPI": false,
+      "AllowUserSearchAPI": false
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "JSONType": "IEntityAccessPolicyConditionRule",
+            "JSONTypeIsArray": true,
+            "JSONTypeDefinition": "@file:JSONType-interfaces/IEntityAccessPolicyConditionRule.ts"
+          },
+          "_comments": [
+            "EntityAccessPolicy.ConditionRulesJSON — structured predicate rules (Field, Op, Values) compiled safely into Tier-1 triggers"
+          ],
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Entity Access Policies&Name=ConditionRulesJSON"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:59.989Z",
+            "checksum": "d5a3e4bcf1f5263b2729efcedaecf4aed7d83b270a41fb84b282eb20d60c925f"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Entity Access Policies"
+    }
+  },
+  {
+    "_comments": [
+      "Hide incoming Record Access substrate relationships from MJ: Entities forms and API bundles."
+    ],
+    "fields": {
+      "Name": "MJ: Entities"
+    },
+    "relatedEntities": {
+      "MJ: Entity Relationships": [
+        {
+          "fields": {
+            "DisplayInForm": false,
+            "BundleInAPI": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Relationships.EntityID=@lookup:MJ: Entities.Name=MJ: Entities&RelatedEntityID=@lookup:MJ: Entities.Name=MJ: Principal Group Members&RelatedEntityJoinField=PrincipalHierarchyEntityID"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:59.999Z",
+            "checksum": "1c7da65e84981d09a839496a681e6536417994d223c638146a16fe0ad67c3087"
+          }
+        },
+        {
+          "fields": {
+            "DisplayInForm": false,
+            "BundleInAPI": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Relationships.EntityID=@lookup:MJ: Entities.Name=MJ: Entities&RelatedEntityID=@lookup:MJ: Entities.Name=MJ: Principal Group Members&RelatedEntityJoinField=SourceEntityID"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:00.008Z",
+            "checksum": "1c7da65e84981d09a839496a681e6536417994d223c638146a16fe0ad67c3087"
+          }
+        },
+        {
+          "fields": {
+            "DisplayInForm": false,
+            "BundleInAPI": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Relationships.EntityID=@lookup:MJ: Entities.Name=MJ: Entities&RelatedEntityID=@lookup:MJ: Entities.Name=MJ: Record Hierarchy Closures&RelatedEntityJoinField=EntityID"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:00.016Z",
+            "checksum": "1c7da65e84981d09a839496a681e6536417994d223c638146a16fe0ad67c3087"
+          }
+        },
+        {
+          "fields": {
+            "DisplayInForm": false,
+            "BundleInAPI": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Relationships.EntityID=@lookup:MJ: Entities.Name=MJ: Entities&RelatedEntityID=@lookup:MJ: Entities.Name=MJ: Record Access Grants&RelatedEntityJoinField=EntityID"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:00.024Z",
+            "checksum": "1c7da65e84981d09a839496a681e6536417994d223c638146a16fe0ad67c3087"
+          }
+        },
+        {
+          "fields": {
+            "DisplayInForm": false,
+            "BundleInAPI": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Relationships.EntityID=@lookup:MJ: Entities.Name=MJ: Entities&RelatedEntityID=@lookup:MJ: Entities.Name=MJ: Record Access Grants&RelatedEntityJoinField=SourceEntityID"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:00.032Z",
+            "checksum": "1c7da65e84981d09a839496a681e6536417994d223c638146a16fe0ad67c3087"
+          }
+        },
+        {
+          "fields": {
+            "DisplayInForm": false,
+            "BundleInAPI": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Relationships.EntityID=@lookup:MJ: Entities.Name=MJ: Entities&RelatedEntityID=@lookup:MJ: Entities.Name=MJ: Entity Access Policies&RelatedEntityJoinField=EntityID"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:00.041Z",
+            "checksum": "1c7da65e84981d09a839496a681e6536417994d223c638146a16fe0ad67c3087"
+          }
+        },
+        {
+          "fields": {
+            "DisplayInForm": false,
+            "BundleInAPI": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Relationships.EntityID=@lookup:MJ: Entities.Name=MJ: Entities&RelatedEntityID=@lookup:MJ: Entities.Name=MJ: Entity Access Policies&RelatedEntityJoinField=SourceEntityID"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:00.050Z",
+            "checksum": "1c7da65e84981d09a839496a681e6536417994d223c638146a16fe0ad67c3087"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Entities"
+    }
+  }
+]

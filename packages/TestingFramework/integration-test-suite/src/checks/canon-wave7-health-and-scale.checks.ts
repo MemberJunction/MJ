@@ -20,14 +20,17 @@
 
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { RunView } from '@memberjunction/core';
+import { RunView, ServerOperationScopeManager } from '@memberjunction/core';
 import {
+    GRAPH_EXTRACTION_EVAL_WRITE_OPERATION,
+    GRAPH_SCORECARD_WRITE_OPERATION,
     GraphEngine,
     MJGraphScorecardRunEntity,
     type MJGraphExtractionEvaluationItemEntity,
     type MJGraphExtractionEvaluationRunEntity,
     type MJGraphScorecardMeasureEntity,
 } from '@memberjunction/core-entities';
+import { GRAPH_SCORECARD_EVAL_RUN_MISMATCH_MESSAGE } from '@memberjunction/core-entities-server';
 import {
     ComputeCanonFleetScorecardSummary,
     RunCanonScorecardForGraph,
@@ -290,20 +293,55 @@ async function checkW7_1_ScorecardEvalAndGuards(ctx: IntegrationCheckContext): P
         AssertEqual(cmp.ConceptRecallDelta, 0.5, 'W7_1: run-to-run concept recall delta should be +0.5');
         Assert(cmp.PromptHashChanged, 'W7_1: PromptHashChanged should be true across v1->v2');
 
-        // 3. A62 guard: scorecard on Graph A referencing Graph B's eval run MUST fail
-        let a62Threw = false;
+        // 3. A62 guard: scorecard on Graph A referencing Graph B's eval run MUST fail with the specific
+        // A62 refusal — both in RunCanonScorecardForGraph AND directly at the MJGraphScorecardRunEntityServer guard.
+        let serviceA62ErrorMessage = '';
         try {
             await RunCanonScorecardForGraph(
                 { GraphID: graphA.ID, ExtractionEvaluationRunID: evalRunB.EvaluationRunID, PersistRun: true },
                 ctx.User,
                 ctx.Provider,
             );
-        } catch {
-            a62Threw = true;
+        } catch (err: unknown) {
+            serviceA62ErrorMessage = err instanceof Error ? err.message : String(err);
         }
-        Assert(a62Threw, 'W7_1: A62 must refuse linking Graph A scorecard to Graph B extraction eval run');
+        Assert(
+            serviceA62ErrorMessage.includes('(A62)') && serviceA62ErrorMessage.includes(evalRunB.EvaluationRunID),
+            `W7_1: RunCanonScorecardForGraph must fail with the specific A62 refusal, got: '${serviceA62ErrorMessage}'`,
+        );
 
-        // 4. U6 Scorecard run on Graph A (persists run + 14 D50 measures + D67 near-dupes 0 merged)
+        const directA62Result = await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_SCORECARD_WRITE_OPERATION,
+                allowedEntities: ['MJ: Graph Scorecard Runs'],
+                source: 'ServerEngine',
+                userId: ctx.User.ID,
+            },
+            async () => {
+                const badScorecard = await ctx.Provider.GetEntityObject<MJGraphScorecardRunEntity>(
+                    'MJ: Graph Scorecard Runs',
+                    ctx.User,
+                );
+                badScorecard.NewRecord();
+                badScorecard.GraphID = graphA.ID;
+                badScorecard.ExtractionEvaluationRunID = evalRunB.EvaluationRunID;
+                badScorecard.Status = 'Completed';
+                badScorecard.WindowDays = 30;
+                badScorecard.StartedAt = new Date();
+                const saved = await badScorecard.Save();
+                return {
+                    Saved: saved,
+                    Message: badScorecard.LatestResult?.CompleteMessage ?? '',
+                };
+            },
+        );
+        Assert(!directA62Result.Saved, 'W7_1: MJGraphScorecardRunEntityServer must refuse mismatched ExtractionEvaluationRunID (A62)');
+        Assert(
+            directA62Result.Message.includes(GRAPH_SCORECARD_EVAL_RUN_MISMATCH_MESSAGE),
+            `W7_1: MJGraphScorecardRunEntityServer must return the specific Decision A62 refusal message, got: '${directA62Result.Message}'`,
+        );
+
+        // 4. U6 Scheduled-style Scorecard run on Graph A (no ExternalMeasurements; persists run + 14 D50 measures + D67 near-dupes 0 merged)
         const scorecard = await RunCanonScorecardForGraph(
             { GraphID: graphA.ID, ExtractionEvaluationRunID: evalRunA2.EvaluationRunID, PersistRun: true },
             ctx.User,
@@ -313,6 +351,34 @@ async function checkW7_1_ScorecardEvalAndGuards(ctx: IntegrationCheckContext): P
         AssertEqual(scorecard.NearDuplicateReport.MergedCount, 0, 'W7_1: D67 must never auto-merge concepts');
         Assert(scorecard.NearDuplicateGroupCount >= 1, 'W7_1: D67 should flag the near-duplicate ARR pair');
         Assert(scorecard.Measures.length >= 14, 'W7_1: scorecard must record all D50 measures');
+
+        // Slice 3: Every merge-holding or formerly merge-holding D50 measure on a scheduled-style run
+        // must either have a real measured value OR an explicit 'Not owned by the scorecard' marker.
+        const mergeCheckNames = [
+            'Answer Accuracy (Canon On)',
+            'Answer Win Rate (Canon On vs Off)',
+            'Answer Loss Rate (Canon On vs Off)',
+            'Extraction Concept Recall',
+            'Extraction Edge Recall',
+            'Policy Approval Reversals',
+            'Visibility Leaks',
+            'D38 Graph First Load Time',
+            'D38 Context Request P95 Latency',
+        ];
+        const byMeasureName = new Map(scorecard.Measures.map((m) => [m.MeasureName, m]));
+        for (const name of mergeCheckNames) {
+            const m = byMeasureName.get(name);
+            Assert(m != null, `W7_1: scheduled scorecard missing expected D50 measure '${name}'`);
+            const hasValue = m!.MeasuredValue !== null;
+            const explicitlyNotOwned =
+                m!.Details['ownership'] === 'not-owned-by-scorecard' &&
+                m!.Details['status'] === 'Not owned by the scorecard' &&
+                m!.HoldsMerge === false;
+            Assert(
+                hasValue || explicitlyNotOwned,
+                `W7_1: measure '${name}' must have a measured value or explicit 'Not owned by the scorecard' (got MeasuredValue=${String(m!.MeasuredValue)}, HoldsMerge=${String(m!.HoldsMerge)}, Details=${JSON.stringify(m!.Details)})`,
+            );
+        }
 
         // Verify persisted child measures exist
         const measuresRes = await rv.RunView<MJGraphScorecardMeasureEntity>(
@@ -394,6 +460,36 @@ async function checkW7_1_ScorecardEvalAndGuards(ctx: IntegrationCheckContext): P
         Assert(fleet.GraphCount >= 1, 'W7_1: fleet summary should include at least Graph A');
         const health = await RunCanonWorkflowHealthCheck({ GraphID: graphA.ID }, ctx.User, ctx.Provider);
         Assert(health.Checks.length >= 4, 'W7_1: workflow health should return structured checks');
+
+        // 7. S20: deleting an evaluation run referenced by a scorecard run clears
+        // GraphScorecardRun.ExtractionEvaluationRunID before deleting the evaluation run.
+        const deletedEval = await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_EXTRACTION_EVAL_WRITE_OPERATION,
+                allowedEntities: ['MJ: Graph Extraction Evaluation Runs'],
+                source: 'ServerEngine',
+                userId: ctx.User.ID,
+            },
+            async () => evalRunA2.RunEntity.Delete(),
+        );
+        Assert(deletedEval, `W7_1 (S20): deleting referenced evalRunA2 should succeed cleanly (msg: ${evalRunA2.RunEntity.LatestResult?.CompleteMessage ?? 'none'})`);
+
+        const afterDeleteSc = await rv.RunView<MJGraphScorecardRunEntity>(
+            {
+                EntityName: 'MJ: Graph Scorecard Runs',
+                ExtraFilter: `[ID] = '${EscapeSQLString(scorecard.ScorecardRunID!)}'`,
+                Fields: ['ID', 'ExtractionEvaluationRunID'],
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            ctx.User,
+        );
+        Assert(afterDeleteSc.Success && afterDeleteSc.Results.length === 1, 'W7_1 (S20): scorecard run must remain after deleting referenced eval run');
+        AssertEqual(
+            afterDeleteSc.Results[0].ExtractionEvaluationRunID ?? null,
+            null,
+            'W7_1 (S20): GraphScorecardRun.ExtractionEvaluationRunID must be cleared to NULL before eval run deletion',
+        );
     } catch (err: unknown) {
         failed = true;
         throw err;

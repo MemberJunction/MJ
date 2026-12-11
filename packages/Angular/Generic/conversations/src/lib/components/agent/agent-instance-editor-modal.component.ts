@@ -669,7 +669,7 @@ export class AgentInstanceEditorModalComponent extends BaseAngularComponent impl
         await this.saveUserPolicy(entity.ID, entity.Name, user);
       }
 
-      // Persist changed home conversation pointer (Master Plan §6.5 — redirects future activity only)
+      // Persist changed primary conversation pointer (Master Plan §6.5 — redirects future activity only)
       if (
         this.Mode === 'edit' &&
         this.homeConversationService &&
@@ -680,7 +680,7 @@ export class AgentInstanceEditorModalComponent extends BaseAngularComponent impl
           this.SelectedHomeConversationId.trim() || null
         );
         if (!homeRes.Success) {
-          throw new Error(homeRes.Message || 'Failed to update home conversation.');
+          throw new Error(homeRes.Message || 'Failed to update primary conversation.');
         }
       }
 

@@ -4,7 +4,8 @@ type ActionableCommand =
     | OpenURLCommand
     | CaptureDataSnapshotCommand
     | ComposeEmailCommand
-    | StartTourCommand;
+    | StartTourCommand
+    | InvokeUICommand;
 
 interface OpenResourceCommand {
     type: 'open:resource';  // Command type identifier
@@ -91,6 +92,16 @@ interface StartTourCommand {
     Label?: string;  // Optional button label shown to the user when rendered as an actionable command
     label?: string;  // Optional lowercase label alias for uniform actionable-command rendering
     icon?: string;  // Optional Font Awesome icon class to display on the button
+}
+
+interface InvokeUICommand {
+    type: 'invoke:handler';  // Command type identifier
+    handler: string;  // Namespaced handler registration key matched against
+    label: string;  // Button label shown to the user.
+    icon?: string;  // Optional Font Awesome icon class to display on the button (e.g., `'fa-key'`).
+    variant?: 'primary' | 'secondary' | 'outline';  // Visual prominence hint for rendering the action button.
+    params?: Record<string, unknown>;  // Domain-specific parameters forwarded to the registered handler.
+    onSuccessPrompt?: string;  // Optional follow-up message offered or sent to the conversation when the handler
 }
 
 interface MailtoURLResult {

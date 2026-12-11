@@ -51,14 +51,24 @@ describe('F-027: PR 5 lock Queries have a PostgreSQL variant', () => {
         expect(postgresqlSQLOf(queryOf(File, Name))).not.toBeNull();
     });
 
-    it.each(PR5_LOCK_QUERIES)('$Name locks with FOR UPDATE NOWAIT and holds no SQL Server hint', ({ File, Name }) => {
-        const statement = statementOf(postgresqlSQLOf(queryOf(File, Name)) ?? '');
-        expect(statement).toMatch(/FOR UPDATE (OF \w+ )?NOWAIT/);
+    it.each(PR5_LOCK_QUERIES.filter((q) => q.Name !== 'Predictive Studio: Lock Agent Session'))(
+        '$Name locks with FOR UPDATE NOWAIT and holds no SQL Server hint',
+        ({ File, Name }) => {
+            const statement = statementOf(postgresqlSQLOf(queryOf(File, Name)) ?? '');
+            expect(statement).toMatch(/FOR UPDATE (OF \w+ )?NOWAIT/);
+            expect(statement).not.toMatch(/WITH \(|UPDLOCK|HOLDLOCK|SYSUTCDATETIME|\[__mj\]/);
+        });
+
+    it('Predictive Studio: Lock Agent Session queries vwAIAgentRuns (RLS-safe) with a transaction-scoped advisory lock and holds no SQL Server hint', () => {
+        const statement = statementOf(postgresqlSQLOf(queryOf('.predictive-studio-agent-session-lock.json', 'Predictive Studio: Lock Agent Session')) ?? '');
+        expect(statement).toContain('vwAIAgentRuns');
+        expect(statement).toContain('pg_try_advisory_xact_lock(');
+        expect(statement).toMatch(/ELSE CAST\(concat\('lock_not_available: [^']+'\) AS integer\)/);
         expect(statement).not.toMatch(/WITH \(|UPDLOCK|HOLDLOCK|SYSUTCDATETIME|\[__mj\]/);
     });
 
-    it.each(PR5_LOCK_QUERIES.filter((q) => q.Name !== 'Predictive Studio: Lock Agent Session'))(
-        '$Name covers an identity with no row yet with an advisory lock that raises at run time, never at plan time', ({ File, Name }) => {
+    it.each(PR5_LOCK_QUERIES)(
+        '$Name covers concurrent lock contention with an advisory lock that raises at run time, never at plan time', ({ File, Name }) => {
             const statement = statementOf(postgresqlSQLOf(queryOf(File, Name)) ?? '');
             expect(statement).toContain('pg_try_advisory_xact_lock(');
             // a bare literal cast would raise when the statement is planned, before the lock is tried

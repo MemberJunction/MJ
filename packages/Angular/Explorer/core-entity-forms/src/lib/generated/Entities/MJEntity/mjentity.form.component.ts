@@ -140,7 +140,9 @@ export class MJEntityFormComponent extends BaseFormComponent {
             { sectionKey: 'mJNotetakerSessionParticipants', sectionName: 'Notetaker Session Participants', isExpanded: false },
             { sectionKey: 'mJNotetakerTypes', sectionName: 'Notetaker Types', isExpanded: false },
             { sectionKey: 'mJNotetakerSessions', sectionName: 'Notetaker Sessions', isExpanded: false },
-            { sectionKey: 'mJWorkActivities', sectionName: 'Work Activities', isExpanded: false }
+            { sectionKey: 'mJWorkActivities', sectionName: 'Work Activities', isExpanded: false },
+            { sectionKey: 'mJUserConnectedAccountBindings', sectionName: 'User Connected Account Bindings', isExpanded: false },
+            { sectionKey: 'mJMetadataOverrides', sectionName: 'Metadata Overrides', isExpanded: false }
         ]);
     }
 }

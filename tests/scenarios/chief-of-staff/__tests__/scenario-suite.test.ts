@@ -190,7 +190,7 @@ describe('Chief of Staff Multi-Week CEO Scenario Suite — Deterministic Verific
         expect(alertText).toContain('Sarah Chen');
     });
 
-    it('correlates 3 unread Northstar Industrial emails (CFO + CS + Eng over 3.5h) into a policy-gated <=300-char proactive SMS and clean Home Thread brief', async () => {
+    it('correlates 3 unread Northstar Industrial emails (CFO + CS + Eng over 3.5h) into a policy-gated <=300-char proactive SMS and clean Primary Thread brief', async () => {
         const evalNow = SimulatedDayDate(baseDateUtc, 21, 16, 30);
         const signals = BuildCompoundUnreadNorthstarEmails(evalNow);
         expect(signals).toHaveLength(4); // 3 unread + 1 already-read noise item
@@ -230,7 +230,7 @@ describe('Chief of Staff Multi-Week CEO Scenario Suite — Deterministic Verific
         expect(top.homeThreadBriefMarkdown).toContain('Elena Vance');
         expect(top.homeThreadBriefMarkdown).toContain('Maya Lin');
 
-        // 3. Dispatch sends SMS + mirrors Home Thread brief, and deduplicates 15m follow-up pass
+        // 3. Dispatch sends SMS + mirrors Primary Thread brief, and deduplicates 15m follow-up pass
         const sentSmsBodies: string[] = [];
         const mirroredBriefs: string[] = [];
         const seenFingerprints = new Map<string, Date>();

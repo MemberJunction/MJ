@@ -25,8 +25,10 @@ import {
     GRAPH_EXTRACTION_EVAL_WRITE_OPERATION,
     MJGraphExtractionEvaluationItemEntity,
     MJGraphExtractionEvaluationRunEntity,
+    type MJTemplateContentEntity,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+import { AIEngine } from '@memberjunction/aiengine';
+import { EscapeSQLString, IsValidUUID, NormalizeUUID, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import type {
     GoldSetCorpus,
     GoldSetScoreReport,
@@ -35,6 +37,9 @@ import type { JudgedPrecisionSnapshot } from './ModelTierConfig.js';
 
 export const GRAPH_EXTRACTION_EVAL_RUNS_ENTITY = 'MJ: Graph Extraction Evaluation Runs';
 export const GRAPH_EXTRACTION_EVAL_ITEMS_ENTITY = 'MJ: Graph Extraction Evaluation Items';
+const AI_PROMPT_RUNS_ENTITY = 'MJ: AI Prompt Runs';
+const TEMPLATE_CONTENTS_ENTITY = 'MJ: Template Contents';
+const PROMPT_RUN_LOOKUP_BATCH_SIZE = 200; // Bounds SQL IN clauses across SQL Server and PostgreSQL when reading MJ: AI Prompt Runs by ID
 
 /** Minimal snapshot of an `MJ: AI Prompt Runs` row used to compute A68/A2 totals. */
 export interface ExtractionEvalPromptRunSnapshot {
@@ -107,6 +112,134 @@ export function ComputeExtractionEvalTotalsFromPromptRuns(
 /** Computes a deterministic SHA-256 hex digest of a prompt template / configuration payload for `PromptHash`. */
 export function ComputeExtractionPromptHash(promptContent: string): string {
     return createHash('sha256').update(promptContent, 'utf8').digest('hex');
+}
+
+/**
+ * Computes the canonical SHA-256 `PromptHash` from the active database `MJ: Template Contents`
+ * rows of `promptID` (Decision A68 / Finding 157: always hashes live DB template contents, never
+ * a synthetic label or disk file). Throws if the prompt, `TemplateID`, or active template contents
+ * cannot be resolved.
+ */
+export async function ComputeActiveDbPromptHash(
+    promptID: string,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<string> {
+    const trimmedPromptID = typeof promptID === 'string' ? promptID.trim() : '';
+    if (!trimmedPromptID) {
+        throw new Error('ComputeActiveDbPromptHash requires a non-empty promptID.');
+    }
+    await AIEngine.Instance.Config(false, contextUser, provider);
+    const prompt = AIEngine.Instance.Prompts.find((p) => UUIDsEqual(p.ID, trimmedPromptID));
+    if (!prompt) {
+        throw new Error(`ComputeActiveDbPromptHash: AI Prompt '${trimmedPromptID}' was not found in AIEngine metadata.`);
+    }
+    const templateID = prompt.TemplateID?.trim() ?? '';
+    if (!templateID || !IsValidUUID(templateID)) {
+        throw new Error(`ComputeActiveDbPromptHash: AI Prompt '${prompt.Name}' (${prompt.ID}) is missing a valid TemplateID.`);
+    }
+    const res = await RunView.FromMetadataProvider(provider).RunView<
+        Pick<MJTemplateContentEntity, 'ID' | 'TemplateText' | 'Priority' | 'IsActive'>
+    >(
+        {
+            EntityName: TEMPLATE_CONTENTS_ENTITY,
+            Fields: ['ID', 'TemplateText', 'Priority', 'IsActive'],
+            ExtraFilter: `[TemplateID] = '${EscapeSQLString(templateID)}'`,
+            ResultType: 'simple',
+            BypassCache: true,
+        },
+        contextUser,
+    );
+    if (!res.Success) {
+        throw new Error(
+            `ComputeActiveDbPromptHash failed reading ${TEMPLATE_CONTENTS_ENTITY} for prompt '${prompt.Name}': ${res.ErrorMessage || 'unknown error'}`,
+        );
+    }
+    const activeRows = (res.Results ?? [])
+        .filter((row) => row.IsActive)
+        .sort((a, b) => (a.Priority ?? 0) - (b.Priority ?? 0) || NormalizeUUID(a.ID).localeCompare(NormalizeUUID(b.ID)));
+    if (activeRows.length === 0) {
+        throw new Error(
+            `ComputeActiveDbPromptHash: AI Prompt '${prompt.Name}' (${prompt.ID}) has zero active ${TEMPLATE_CONTENTS_ENTITY} rows in DB.`,
+        );
+    }
+    const serialized = JSON.stringify(
+        activeRows.map((row) => ({
+            id: NormalizeUUID(row.ID),
+            priority: row.Priority ?? 0,
+            text: row.TemplateText ?? '',
+        })),
+    );
+    return ComputeExtractionPromptHash(serialized);
+}
+
+/**
+ * Loads `TotalCost` directly from `MJ: AI Prompt Runs` by ID and computes authoritative totals via
+ * {@link ComputeExtractionEvalTotalsFromPromptRuns} (Decisions A68 & A2). Never trusts caller-passed
+ * cost totals; any requested ID missing from `MJ: AI Prompt Runs` is recorded with `TotalCost: null`
+ * so `CostUnknown` becomes `true` and `TotalCostUSD` becomes `null`.
+ */
+export async function LoadAndComputeExtractionEvalTotals(
+    promptRunIDs: readonly string[],
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<ComputedExtractionEvalTotals> {
+    const uniqueIDs: string[] = [];
+    const seen = new Set<string>();
+    for (const raw of promptRunIDs) {
+        const trimmed = typeof raw === 'string' ? raw.trim() : '';
+        if (!trimmed) {
+            continue;
+        }
+        const key = trimmed.toLowerCase();
+        if (!seen.has(key)) {
+            seen.add(key);
+            uniqueIDs.push(trimmed);
+        }
+    }
+    if (uniqueIDs.length === 0) {
+        return ComputeExtractionEvalTotalsFromPromptRuns([]);
+    }
+
+    const costById = new UUIDMap<number | null>();
+    const rv = RunView.FromMetadataProvider(provider);
+    for (let i = 0; i < uniqueIDs.length; i += PROMPT_RUN_LOOKUP_BATCH_SIZE) {
+        const batch = uniqueIDs.slice(i, i + PROMPT_RUN_LOOKUP_BATCH_SIZE);
+        const inList = batch.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+        const res = await rv.RunView<{ ID: string; TotalCost: number | null }>(
+            {
+                EntityName: AI_PROMPT_RUNS_ENTITY,
+                ExtraFilter: `[ID] IN (${inList})`,
+                Fields: ['ID', 'TotalCost'],
+                ResultType: 'simple',
+                BypassCache: true,
+                IgnoreMaxRows: true,
+            },
+            contextUser,
+        );
+        if (!res.Success) {
+            throw new Error(
+                `LoadAndComputeExtractionEvalTotals failed reading ${AI_PROMPT_RUNS_ENTITY}: ${res.ErrorMessage || 'unknown error'}`,
+            );
+        }
+        for (const row of res.Results ?? []) {
+            if (typeof row.ID === 'string' && row.ID.trim().length > 0) {
+                const numericCost =
+                    typeof row.TotalCost === 'number'
+                        ? row.TotalCost
+                        : typeof row.TotalCost === 'string' && String(row.TotalCost).trim().length > 0
+                          ? Number(row.TotalCost)
+                          : null;
+                costById.Set(row.ID, numericCost !== null && Number.isFinite(numericCost) ? numericCost : null);
+            }
+        }
+    }
+
+    const snapshots: ExtractionEvalPromptRunSnapshot[] = uniqueIDs.map((id) => ({
+        ID: id,
+        TotalCost: costById.Has(id) ? (costById.Get(id) ?? null) : null,
+    }));
+    return ComputeExtractionEvalTotalsFromPromptRuns(snapshots);
 }
 
 /** Strongly-typed input for a single persisted `MJ: Graph Extraction Evaluation Items` row. */
@@ -277,7 +410,14 @@ export interface PersistExtractionEvaluationRunInput {
     readonly AuditRequestID?: string | null;
     readonly StartedAt?: Date;
     readonly CompletedAt?: Date;
-    readonly PromptRuns: readonly ExtractionEvalPromptRunSnapshot[];
+    /**
+     * Authoritative `MJ: AI Prompt Runs` IDs executed during this evaluation run (preferred A68 path).
+     * When provided, totals (`ModelCallCount`, `TotalCostUSD`, `CostUnknown`) are read directly from
+     * `MJ: AI Prompt Runs` by ID via {@link LoadAndComputeExtractionEvalTotals}.
+     */
+    readonly PromptRunIDs?: readonly string[];
+    /** Pre-loaded prompt run snapshots (used only when `PromptRunIDs` is omitted, e.g. offline tests). */
+    readonly PromptRuns?: readonly ExtractionEvalPromptRunSnapshot[];
     readonly PromptRunIDsByDocument?: ReadonlyMap<string, readonly string[]>;
     readonly JudgedPrecision?: JudgedPrecisionSnapshot | null;
     readonly HumanJudgedPrecision?: number | null;
@@ -304,7 +444,16 @@ export async function PersistExtractionEvaluationRun(
     contextUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<PersistedExtractionEvaluationResult> {
-    const totals = ComputeExtractionEvalTotalsFromPromptRuns(input.PromptRuns);
+    const promptHash = typeof input.PromptHash === 'string' ? input.PromptHash.trim() : '';
+    if (!promptHash) {
+        throw new Error(
+            'PersistExtractionEvaluationRun requires a non-empty PromptHash derived from the actual prompt template; refusing to synthesize a fallback hash (Decision A68).',
+        );
+    }
+    const totals =
+        input.PromptRunIDs !== undefined
+            ? await LoadAndComputeExtractionEvalTotals(input.PromptRunIDs, contextUser, provider)
+            : ComputeExtractionEvalTotalsFromPromptRuns(input.PromptRuns ?? []);
     const items = BuildExtractionEvalItemRows({
         ScoreReport: input.ScoreReport,
         Corpus: input.Corpus,
@@ -349,7 +498,7 @@ export async function PersistExtractionEvaluationRun(
                 run.GraphID = input.GraphID ?? null;
                 run.AIConfigurationID = input.AIConfigurationID ?? null;
                 run.PromptID = input.PromptID ?? null;
-                run.PromptHash = input.PromptHash.trim() || ComputeExtractionPromptHash(input.ScoreReport.ExtractorName);
+                run.PromptHash = promptHash;
                 run.EffortLevel = input.EffortLevel ?? null;
                 run.ScheduledJobRunID = input.ScheduledJobRunID ?? null;
                 run.AuditRequestID = input.AuditRequestID ?? null;

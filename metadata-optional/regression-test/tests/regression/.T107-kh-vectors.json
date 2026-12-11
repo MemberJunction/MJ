@@ -34,7 +34,8 @@
       "scoringWeights": {
         "goal-completion": 0.7,
         "url-match": 0.3
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t107-knowledge-hub-vectors.json"
     },
     "Status": "Active",
     "Tags": "P1,regression,knowledge-hub",
@@ -51,7 +52,7 @@
     "ID": "86A2215D-D672-4994-AD8E-F64E372F970C"
   },
   "sync": {
-    "lastModified": "2026-11-12T19:36:07.801Z",
-    "checksum": "8099d9809aeead8a7db0e536e924b43b70a05331e88d53df7357b077394302d3"
+    "lastModified": "2026-12-05T15:55:14.674Z",
+    "checksum": "df033e8cc29eafd837d7d6b448f506ff55328e6f6df03c44fe60f072772f65e2"
   }
 }

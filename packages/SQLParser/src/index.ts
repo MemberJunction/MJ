@@ -260,9 +260,11 @@ export {
     RLS_STAMPED_TOKEN_MAP,
     RLS_PLATFORM_PROFILES,
     MostRestrictiveRLSLayer,
+    OrderRLSIndexColumnsBySelectivity,
     ClassifyRowLevelSecurityFilter,
     ClassifyRowLevelSecurityFilterForPlatform,
     RewriteFilterForNativeEnforcement,
+    RewriteOuterQualifiedColumnsForRelation,
 } from './rlsFilterClassifier.js';
 export type {
     RLSFilterPlatform,
@@ -281,4 +283,5 @@ export type {
     IRowLevelSecurityEnforcementAnalysis,
     RLSFilterClassificationInput,
     RLSFilterNativeRewriteResult,
+    RewriteOuterQualifiedColumnsOptions,
 } from './rlsFilterClassifier.js';

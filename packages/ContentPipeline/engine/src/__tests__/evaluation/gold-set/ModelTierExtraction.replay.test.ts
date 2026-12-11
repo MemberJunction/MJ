@@ -32,13 +32,17 @@ import {
     type GraphStageUpsertStatus,
     type IGraphOverlayStore,
 } from '../../../stages/GraphStage.js';
+import { MAX_GRAPH_SECTION_CONCURRENCY } from '../../../stages/GraphStageSectionExecutor.js';
+import { MAX_GRAPH_DOC_CONCURRENCY } from '../../../BoundedConcurrency.js';
 import { TAG_STAGE } from '../../../stages/TagStage.js';
 import {
     BuildDraftTierVarianceReport,
     BuildModelTierBaselineSnapshot,
     CANON_DRAFT_AI_CONFIGURATION_NAME,
     CANON_STRONG_AI_CONFIGURATION_NAME,
+    CreateAsyncSemaphore,
     GRAPH_EXTRACTION_PROMPT_NAME,
+    MAX_EVAL_CONCURRENT_MODEL_CALLS,
     PRE_D72_ARCHIVE_FILENAME,
     REAL_DOCS_GOLD_CORPUS,
     RunRealPipelineExtraction,
@@ -551,4 +555,130 @@ describe('Model Tier Extraction Replay Verification (labeled replay — D57 / D5
             expect(positiveGovernsPred.length, 'Converted real-doc-01 predictions must preserve Governs -> MJ: AI Agents edge (Finding 225)').toBeGreaterThan(0);
         },
     );
+
+    it('CreateAsyncSemaphore transfers slot ownership cleanly without concurrent overshoot and validates limits (SF3)', async () => {
+        for (const bad of [Number.NaN, 0, -2, 1.5, Number.POSITIVE_INFINITY]) {
+            expect(() => CreateAsyncSemaphore(bad)).toThrow(/Invalid MaxConcurrentModelCalls/);
+        }
+
+        const runWithSlot = CreateAsyncSemaphore(2);
+        let active = 0;
+        let peakActive = 0;
+        await Promise.all(
+            Array.from({ length: 24 }, (_, idx) =>
+                runWithSlot(async () => {
+                    active++;
+                    peakActive = Math.max(peakActive, active);
+                    try {
+                        await new Promise((r) => setTimeout(r, (idx % 4) + 1));
+                    } finally {
+                        active--;
+                    }
+                }),
+            ),
+        );
+        expect(peakActive).toBe(2);
+        expect(active).toBe(0);
+    });
+
+    it('CreateAsyncSemaphore(1) blocks a synchronous mid-handoff caller from running alongside a woken waiter (SF3)', async () => {
+        const sem = CreateAsyncSemaphore(1);
+        let active = 0;
+        let peakActive = 0;
+
+        let releaseGate1!: () => void;
+        const gate1 = new Promise<void>((resolve) => {
+            releaseGate1 = resolve;
+        });
+        let signalTask1Started!: () => void;
+        const task1Started = new Promise<void>((resolve) => {
+            signalTask1Started = resolve;
+        });
+
+        const task1 = sem(async () => {
+            active++;
+            peakActive = Math.max(peakActive, active);
+            signalTask1Started();
+            try {
+                await gate1;
+            } finally {
+                active--;
+            }
+        });
+        await task1Started;
+
+        // Task 2 blocks in the waiters FIFO queue.
+        const order: string[] = [];
+        const task2 = sem(async () => {
+            active++;
+            peakActive = Math.max(peakActive, active);
+            order.push('task2');
+            try {
+                await Promise.resolve();
+            } finally {
+                active--;
+            }
+        });
+        await Promise.resolve();
+
+        // Schedule task3 to acquire synchronously right after task1's finally wakes task2,
+        // before task2's post-await continuation microtask executes.
+        const task3 = gate1.then(() =>
+            Promise.resolve().then(() =>
+                sem(async () => {
+                    active++;
+                    peakActive = Math.max(peakActive, active);
+                    order.push('task3');
+                    try {
+                        await Promise.resolve();
+                    } finally {
+                        active--;
+                    }
+                }),
+            ),
+        );
+
+        releaseGate1();
+        await Promise.all([task1, task2, task3]);
+        expect(peakActive).toBe(1);
+        expect(active).toBe(0);
+        expect(order).toEqual(['task2', 'task3']);
+    });
+
+    it('RunRealPipelineExtraction rejects invalid document, section, and model call concurrency bounds (SF3, SF5)', async () => {
+        const tinyCorpus: RealPipelineGoldCorpus = {
+            CorpusName: 'TinyValidationCorpus',
+            Version: '1.0.0',
+            Documents: [
+                {
+                    DocumentID: 'tiny-doc-1',
+                    Title: 'Tiny Doc',
+                    RepoRelativePath: 'guides/AGENT_MEMORY_GUIDE.md',
+                    RawMarkdown: '# Tiny\n\nPolicy rule text.\n',
+                    AuthorityTier: 'ExecutiveSOP',
+                    Concepts: [],
+                    Edges: [],
+                },
+            ],
+        };
+
+        await expect(RunRealPipelineExtraction(tinyCorpus, { RepoRoot: REPO_ROOT, MaxDocumentConcurrency: 0 })).rejects.toThrow(
+            /Invalid MaxDocumentConcurrency/,
+        );
+        await expect(
+            RunRealPipelineExtraction(tinyCorpus, { RepoRoot: REPO_ROOT, MaxDocumentConcurrency: MAX_GRAPH_DOC_CONCURRENCY + 1 }),
+        ).rejects.toThrow(/Invalid MaxDocumentConcurrency/);
+        await expect(RunRealPipelineExtraction(tinyCorpus, { RepoRoot: REPO_ROOT, MaxSectionConcurrency: 1.5 })).rejects.toThrow(
+            /Invalid MaxSectionConcurrency/,
+        );
+        await expect(
+            RunRealPipelineExtraction(tinyCorpus, { RepoRoot: REPO_ROOT, MaxSectionConcurrency: MAX_GRAPH_SECTION_CONCURRENCY + 1 }),
+        ).rejects.toThrow(/Invalid MaxSectionConcurrency/);
+        await expect(
+            RunRealPipelineExtraction(tinyCorpus, { RepoRoot: REPO_ROOT, MaxConcurrentModelCalls: Number.NaN }),
+        ).rejects.toThrow(/Invalid MaxConcurrentModelCalls/);
+        await expect(
+            RunRealPipelineExtraction(tinyCorpus, { RepoRoot: REPO_ROOT, MaxConcurrentModelCalls: MAX_EVAL_CONCURRENT_MODEL_CALLS + 1 }),
+        ).rejects.toThrow(/Invalid MaxConcurrentModelCalls/);
+    });
 });

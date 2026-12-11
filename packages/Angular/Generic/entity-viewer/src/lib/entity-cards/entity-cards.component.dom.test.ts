@@ -8,7 +8,7 @@ Element.prototype.scrollIntoView = vi.fn();
 import { renderComponentFixture, query, queryAll, text, capture, StubEmptyStateComponent } from '@memberjunction/ng-test-utils';
 import { EntityCardsComponent } from './entity-cards.component';
 import type { CardTemplate } from '../types';
-import { BuildPkString } from '../utils/record.util';
+import { BuildPkString } from '@memberjunction/viewing-core';
 
 /**
  * DOM coverage for <mj-entity-cards> — the card view of an entity's records (~9×). When `records` is

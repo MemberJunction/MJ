@@ -158,7 +158,10 @@ function nodeFor(
                 promptName: row.Prompt?.trim() || row.PromptID?.trim() || row.Name,
             });
         case 'ForEach':
-            return TaskNode.ForEach(base, config?.forEach ?? { collectionPath: '' });
+            return TaskNode.ForEach(base, {
+                ...config?.forEach,
+                collectionPath: config?.forEach?.collectionPath ?? '',
+            });
         case 'While':
             return TaskNode.While(base, config?.while ?? { condition: '' });
         case 'External':
@@ -192,7 +195,7 @@ function nodeFor(
 type StoredConfiguration = {
     agent?: { message?: string; presetName?: string };
     human?: { instructions?: string; provider?: string; providerConfiguration?: Record<string, unknown> };
-    forEach?: { collectionPath: string };
+    forEach?: { collectionPath?: string; items?: unknown[] };
     while?: { condition: string };
     stepKind?: TaskGraphNodeKind;
     external?: TaskGraphNodeConfigMap['External'];

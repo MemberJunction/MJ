@@ -95,16 +95,26 @@ export class PreSaveHookRegistration {
     return hook as PreSaveDispatcher;
   }
 
-  /** The dispatcher's body: `true` at once for an unwatched entity, else the saved entity's guards in order. */
+  /**
+   * The dispatcher's body: `true` at once for an unwatched entity, else the saved entity's guards in order. It stays
+   * synchronous while each guard answers synchronously (a guard that has nothing to check returns plain `true`), and
+   * awaits only from the first guard that returns a Promise.
+   */
   private static dispatch(table: readonly PreSaveGuard[], entity: BaseEntity, contextUser: UserInfo | undefined): boolean | string | Promise<boolean | string> {
     const name = entity.EntityInfo?.Name;
     const guards = name ? table.filter((g) => g.EntityNames.has(name)) : [];
-    if (guards.length === 0) return true;
-    return PreSaveHookRegistration.runGuards(guards, entity, contextUser);
+    for (let i = 0; i < guards.length; i++) {
+      const result = guards[i].Hook(entity, contextUser);
+      if (result instanceof Promise) return PreSaveHookRegistration.runGuards(result, guards.slice(i + 1), entity, contextUser);
+      if (result !== true) return result;
+    }
+    return true;
   }
 
-  /** Runs `guards` in order; the first that does not allow the save decides it. */
-  private static async runGuards(guards: readonly PreSaveGuard[], entity: BaseEntity, contextUser: UserInfo | undefined): Promise<boolean | string> {
+  /** Awaits `pending` (a guard's answer), then runs the remaining `guards` in order; the first refusal decides. */
+  private static async runGuards(pending: Promise<boolean | string>, guards: readonly PreSaveGuard[], entity: BaseEntity, contextUser: UserInfo | undefined): Promise<boolean | string> {
+    const first = await pending;
+    if (first !== true) return first;
     for (const guard of guards) {
       const result = await guard.Hook(entity, contextUser);
       if (result !== true) return result;

@@ -412,6 +412,7 @@ describe('PostRunView-protected entities gate on RunQuery (Finding 401)', () => 
             { id: 'E0000000-0000-0000-0000-0000000000D6', name: 'MJ: AI Agent Context Items', table: 'AIAgentContextItem', view: 'vwAIAgentContextItems' },
             { id: 'E0000000-0000-0000-0000-0000000000D7', name: 'MJ: AI Agent Learning Cycle Proposals', table: 'AIAgentLearningCycleProposal', view: 'vwAIAgentLearningCycleProposals' },
             { id: 'E0000000-0000-0000-0000-0000000000D8', name: 'MJ: AI Agent Learning Cycle Proposal Sources', table: 'AIAgentLearningCycleProposalSource', view: 'vwAIAgentLearningCycleProposalSources' },
+            { id: 'E0000000-0000-0000-0000-0000000000DA', name: 'MJ: Graph Contradiction Sweep Verdicts', table: 'GraphContradictionSweepVerdict', view: 'vwGraphContradictionSweepVerdicts' },
         ];
         const extraEntities: EntityInfo[] = [];
         for (const spec of extraSpecs) {

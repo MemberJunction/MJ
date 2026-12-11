@@ -18,6 +18,16 @@
             MobileTitle="Administration"
             [Sections]="NavSections"
             [ActiveId]="ActiveSection"
+            [Collapsible]="true"
+            [Collapsed]="RailCollapsed"
+            [Resizable]="true"
+            [Width]="RailWidth"
+            [MinWidth]="MinRailWidth"
+            [MaxWidth]="MaxRailWidth"
+            [DefaultWidth]="DefaultRailWidth"
+            (CollapsedChange)="OnRailCollapsedChange($event)"
+            (WidthChange)="OnRailWidthChange($event)"
+            (WidthChangeEnd)="OnRailWidthChangeEnd($event)"
             (ItemClicked)="OnNavItemClicked($event)">
         </mj-left-nav>
         <mj-left-nav-content data-mj-tour-anchor="admin.container.content" [Loading]="IsLoading" [Error]="LoadError">

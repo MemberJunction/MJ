@@ -272,6 +272,9 @@
   {
     "fields": {
       "Name": "Get Rubric Consensus",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Loads the subject's Submitted scores for the rubric and returns the consensus. The caller does not pass the scores.",
       "Type": "Custom",
       "DriverClass": "Get Rubric Consensus",
@@ -553,13 +556,16 @@
       ]
     },
     "sync": {
-      "lastModified": "2026-10-02T21:42:07.859Z",
-      "checksum": "2fb383622027e1c9b012f9200359d67725f58e5ded8888b19ef67a69bd331648"
+      "lastModified": "2026-12-10T03:03:51.922Z",
+      "checksum": "60848d8581968af5382fda0781e9d7e49e1d63566a3beec32dc927c0a2b8286d"
     }
   },
   {
     "fields": {
       "Name": "Get Rubric",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Returns the rubric tree for a name or id, or for a specific version. Does not score.",
       "Type": "Custom",
       "DriverClass": "Get Rubric",
@@ -694,8 +700,8 @@
       ]
     },
     "sync": {
-      "lastModified": "2026-10-02T21:42:07.878Z",
-      "checksum": "25978ee29f9122d0a1a8c61be5ad916d7d58e5855c570859c07db67b486e9eb1"
+      "lastModified": "2026-12-10T03:03:51.937Z",
+      "checksum": "37a1b1a06ac304d95f8b673362c03e24709ce825b57ee6bf5f45239b515a0dd2"
     }
   },
   {
@@ -881,6 +887,9 @@
   {
     "fields": {
       "Name": "Get Rubric Subject",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Loads the subject record for a rubric evaluation and returns the content the evaluator may read. Read-only. It does not score and it does not publish.",
       "Type": "Custom",
       "DriverClass": "Get Rubric Subject",
@@ -982,8 +991,8 @@
       ]
     },
     "sync": {
-      "lastModified": "2026-10-02T21:42:07.913Z",
-      "checksum": "6f0c62dabf39883c888980380ed0af1a06f448acb0676fe8630244ae33c6577b"
+      "lastModified": "2026-12-10T03:03:51.957Z",
+      "checksum": "f2096bb77114fd73ed6f8ec1a8094232a7ba44a0f34966890828c7f513e66049"
     }
   },
   {

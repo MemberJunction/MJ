@@ -25,6 +25,7 @@ vi.mock('@memberjunction/ai-agents', () => ({
             return agentRunSpy(params);
         }
     },
+    LoadNotetakerRemoteOperations: vi.fn(),
 }));
 
 import { BaseLLM, ChatResult } from '@memberjunction/ai';
@@ -100,6 +101,27 @@ function createFakeEntityProxy<T extends BaseEntity>(
     }) as unknown as T;
 }
 
+function expandMockFilterParams(params: RunViewParams): string {
+    const raw = params.ExtraFilter ?? '';
+    const parameters = params.Parameters;
+    if (!raw || !parameters) {
+        return raw;
+    }
+    const formatScalar = (val: unknown): string => {
+        if (val === null || val === undefined) return 'NULL';
+        if (typeof val === 'number') return String(val);
+        if (typeof val === 'boolean') return val ? '1' : '0';
+        return `'${String(val).replace(/'/g, "''")}'`;
+    };
+    return raw.replace(/@([A-Za-z_][A-Za-z0-9_]*)\b/g, (full, name: string) => {
+        if (!Object.prototype.hasOwnProperty.call(parameters, name)) {
+            return full;
+        }
+        const val = parameters[name];
+        return Array.isArray(val) ? val.map(formatScalar).join(',') : formatScalar(val);
+    });
+}
+
 describe('SynthesizeArtifactFromSourcesServerOperation', () => {
     const fakeUser = { ID: USER_ID, Email: 'analyst@example.com', Name: 'Analyst' } as UserInfo;
     let savedRecords: SavedRecordCapture[];
@@ -115,7 +137,7 @@ describe('SynthesizeArtifactFromSourcesServerOperation', () => {
             ) => Promise<RemoteOpResult<TOut>>;
         } = {
             RunView: vi.fn(async (params: RunViewParams) => {
-                const filter = params.ExtraFilter ?? '';
+                const filter = expandMockFilterParams(params);
                 if (params.EntityName === 'MJ: Collections') {
                     if (filter.includes(COL_EDIT_ID)) {
                         return { Success: true, Results: [{ ID: COL_EDIT_ID, OwnerID: USER_ID, EnvironmentID: ENV_ID }] };

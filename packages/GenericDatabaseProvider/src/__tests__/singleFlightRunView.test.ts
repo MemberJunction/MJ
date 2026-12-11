@@ -323,4 +323,41 @@ describe('GenericDatabaseProvider Single-Flight RunView Coalescing & Bounded Con
             expect(results[i].Results[0].SQL).toContain(`Idx=${i}`);
         }
     });
+
+    it('isolates single-flight keys by TimeZone and omits the tz segment when no TimeZone is supplied', async () => {
+        const entities = [createReadableEntity('Orders')];
+        const provider = new SingleFlightTestProvider(entities, 'shared-conn-tz');
+        const user = new UserInfo(null as unknown as IMetadataProvider, {
+            ID: 'U-1',
+            Email: 'u1@example.com',
+            UserRoles: [{ RoleID: 'role-ui' }],
+        });
+
+        const exposed = provider as unknown as {
+            buildSingleFlightRunViewKey(p: RunViewParams, u: UserInfo): string | null;
+        };
+
+        const noTzKey = exposed.buildSingleFlightRunViewKey({ EntityName: 'Orders', ResultType: 'simple' }, user);
+        const chicagoKey = exposed.buildSingleFlightRunViewKey(
+            { EntityName: 'Orders', ResultType: 'simple', TimeZone: 'America/Chicago' },
+            user,
+        );
+        const aucklandKey = exposed.buildSingleFlightRunViewKey(
+            { EntityName: 'Orders', ResultType: 'simple', TimeZone: 'Pacific/Auckland' },
+            user,
+        );
+
+        expect(noTzKey).not.toBeNull();
+        expect(noTzKey).not.toContain('|tz:');
+        expect(chicagoKey).toBe(`${noTzKey}|tz:America/Chicago`);
+        expect(aucklandKey).toBe(`${noTzKey}|tz:Pacific/Auckland`);
+        expect(chicagoKey).not.toBe(aucklandKey);
+
+        // Concurrent requests in different time zones must execute independently (not coalesce).
+        await Promise.all([
+            provider.RunSingleView({ EntityName: 'Orders', ResultType: 'simple', TimeZone: 'America/Chicago' }, user),
+            provider.RunSingleView({ EntityName: 'Orders', ResultType: 'simple', TimeZone: 'Pacific/Auckland' }, user),
+        ]);
+        expect(provider.ExecutedSQL).toHaveLength(2);
+    });
 });

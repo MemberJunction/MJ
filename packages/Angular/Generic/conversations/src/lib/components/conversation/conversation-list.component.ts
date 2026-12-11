@@ -410,11 +410,11 @@ interface ListContextMenu {
           <div class="conversation-name">
             {{ conversation.Name }}
             @if (GetHomeAgent(conversation); as homeAgent) {
-              <span class="home-thread-badge"
-                    [title]="'Your home conversation with ' + homeAgent.AgentName"
-                    data-testid="conversation-list-home-badge">
-                <i class="fa-solid fa-house" aria-hidden="true"></i>
-                <span>Home</span>
+              <span class="primary-thread-badge"
+                    [title]="'Your primary conversation with ' + homeAgent.AgentName"
+                    data-testid="conversation-list-primary-badge">
+                <i class="fa-solid fa-star" aria-hidden="true"></i>
+                <span>Primary</span>
               </span>
             }
             @if (conversation.ParentID) {
@@ -516,9 +516,9 @@ interface ListContextMenu {
                 @if (GetMakeHomeTargetForConversation(ContextMenu.conversation); as makeHomeTarget) {
                   <button class="menu-item"
                           (click)="ContextMakeHomeConversation(makeHomeTarget.AgentID, makeHomeTarget.AgentName)"
-                          data-testid="context-menu-make-home">
-                    <i class="fa-solid fa-house"></i>
-                    <span>Make this my home conversation with {{ makeHomeTarget.AgentName }}</span>
+                          data-testid="context-menu-set-primary">
+                    <i class="fa-solid fa-star"></i>
+                    <span>Set as my primary conversation with {{ makeHomeTarget.AgentName }}</span>
                   </button>
                 }
               }
@@ -858,7 +858,7 @@ interface ListContextMenu {
     .conversation-name { font-weight: 600; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; align-items: center; gap: 6px; }
     .shared-indicator { font-size: 10px; color: color-mix(in srgb, var(--conv-list-ink) 55%, transparent); flex-shrink: 0; }
     .conversation-item.active .shared-indicator { color: color-mix(in srgb, var(--conv-list-active-ink) 85%, transparent); }
-    .home-thread-badge {
+    .primary-thread-badge {
       display: inline-flex;
       align-items: center;
       gap: 4px;
@@ -874,8 +874,8 @@ interface ListContextMenu {
       vertical-align: middle;
       flex-shrink: 0;
     }
-    .home-thread-badge i { font-size: 9px; }
-    .conversation-item.active .home-thread-badge {
+    .primary-thread-badge i { font-size: 9px; }
+    .conversation-item.active .primary-thread-badge {
       color: var(--conv-list-active-ink);
       background: color-mix(in srgb, var(--conv-list-active-ink) 18%, transparent);
       border-color: color-mix(in srgb, var(--conv-list-active-ink) 32%, transparent);
@@ -1724,7 +1724,7 @@ export class ConversationListComponent implements OnInit, OnDestroy {
     }
   }
 
-  /** Returns the agent whose home thread `conversation` serves as, or null. */
+  /** Returns the agent whose primary thread `conversation` serves as, or null. */
   public GetHomeAgent(conversation: MJConversationEntity | null | undefined): HomeConversationAgentInfo | null {
     if (!conversation || !this.homeConversationService) {
       return null;
@@ -1733,8 +1733,8 @@ export class ConversationListComponent implements OnInit, OnDestroy {
   }
 
   /**
-   * Returns the target agent if the user can make `conversation` their home conversation
-   * with that agent (owned, non-archived, and not already that agent's home thread).
+   * Returns the target agent if the user can make `conversation` their primary conversation
+   * with that agent (owned, non-archived, and not already that agent's primary thread).
    */
   public GetMakeHomeTargetForConversation(
     conversation: MJConversationEntity | null | undefined
@@ -1759,7 +1759,7 @@ export class ConversationListComponent implements OnInit, OnDestroy {
     };
   }
 
-  /** Sets the context-menu conversation as the user's home thread for `agentId`. */
+  /** Sets the context-menu conversation as the user's primary thread for `agentId`. */
   public async ContextMakeHomeConversation(agentId: string, agentName: string): Promise<void> {
     const conv = this.ContextMenu?.conversation;
     this.CloseContextMenu();
@@ -1770,7 +1770,7 @@ export class ConversationListComponent implements OnInit, OnDestroy {
     if (res.Success) {
       this.cdr.detectChanges();
     } else {
-      await this.dialogService.alert('Unable to Update Home Conversation', res.Message || `Could not set this as your home conversation with ${agentName}.`);
+      await this.dialogService.alert('Unable to Update Primary Conversation', res.Message || `Could not set this as your primary conversation with ${agentName}.`);
     }
   }
 

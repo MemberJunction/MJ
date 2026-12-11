@@ -372,7 +372,7 @@
   display: grid;
   place-items: center;
   font-size: 19px;
-  color: var(--mj-text-inverse);
+  color: var(--mj-status-on-success);
   background: var(--mj-status-success);
 }
 

@@ -448,25 +448,25 @@
         }
     </mj-collapsible-panel>
 
-    <!-- Tour Runs Section -->
+    <!-- Notetaker Sessions Section -->
     <mj-collapsible-panel
-        SectionKey="mJTourRuns"
-        SectionName="Tour Runs"
-        Icon="fa-solid fa-route"
+        SectionKey="mJNotetakerSessions"
+        SectionName="Notetaker Sessions"
+        Icon="fa-solid fa-microphone-alt"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
-        [BadgeCount]="GetSectionRowCount('mJTourRuns')"
+        [BadgeCount]="GetSectionRowCount('mJNotetakerSessions')"
         [DefaultExpanded]="false">
         @if (record.IsSaved) {
         <div>
             <mj-explorer-entity-data-grid
-                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Tour Runs','AgentSessionID')"
-                [NewRecordValues]="NewRecordValues('MJ: Tour Runs','AgentSessionID')"
-                [AllowLoad]="IsSectionExpanded('mJTourRuns')"
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Notetaker Sessions','LiveAgentSessionID')"
+                [NewRecordValues]="NewRecordValues('MJ: Notetaker Sessions','LiveAgentSessionID')"
+                [AllowLoad]="IsSectionExpanded('mJNotetakerSessions')"
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
-                (AfterDataLoad)="SetSectionRowCount('mJTourRuns', $event.totalRowCount)"
+                (AfterDataLoad)="SetSectionRowCount('mJNotetakerSessions', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>

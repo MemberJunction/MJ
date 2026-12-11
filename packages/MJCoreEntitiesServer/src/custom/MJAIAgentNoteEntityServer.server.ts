@@ -1,7 +1,8 @@
-import { RegisterClass } from "@memberjunction/global";
+import { RegisterClass, UUIDsEqual } from "@memberjunction/global";
 import {
     BaseEntity,
     BaseEntityResult,
+    CompositeKey,
     EntityDeleteOptions,
     EntitySaveOptions,
     type IMetadataProvider,
@@ -26,6 +27,10 @@ import {
     ScanAndNotifyConflictingInstancesForConstraint,
 } from "./AgentConstraintConflictService";
 import { IsMetadataProvider } from "./MJAIAgentEntityServer.server";
+import {
+    EnforceAIAgentNoteDirectLoadVisibility,
+    IsAIAgentNoteSecurityExemptUser,
+} from "./AIAgentNoteReadSecurityHook";
 
 const AI_AGENT_NOTES_ENTITY_NAME = 'MJ: AI Agent Notes';
 
@@ -130,9 +135,36 @@ export class MJAIAgentNoteEntityServer extends MJAIAgentNoteEntity {
         return IsLocalEmbeddingStaleHelper(this, embeddingModelID);
     }
 
+    public override async Load(
+        ID: string,
+        EntityRelationshipsToLoad?: string[],
+    ): Promise<boolean> {
+        const key = CompositeKey.FromID(ID); // first-pk-ok: 'MJ: AI Agent Notes' has the single key ID
+        return this.InnerLoad(key, EntityRelationshipsToLoad);
+    }
+
+    public override async InnerLoad(
+        compositeKey: CompositeKey,
+        EntityRelationshipsToLoad?: string[],
+    ): Promise<boolean> {
+        const loaded = await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+        if (!loaded) {
+            return false;
+        }
+        const provider = IsMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
+        return EnforceAIAgentNoteDirectLoadVisibility(this, this.ContextCurrentUser, provider);
+    }
+
     public override async ValidateAsync(): Promise<ValidationResult> {
         const result = await super.ValidateAsync();
         if (!result.Success) {
+            return result;
+        }
+
+        const ownershipError = this.evaluatePersonalNoteOwnershipError();
+        if (ownershipError) {
+            result.Errors.push(ownershipError);
+            result.Success = false;
             return result;
         }
 
@@ -149,9 +181,13 @@ export class MJAIAgentNoteEntityServer extends MJAIAgentNoteEntity {
 
     override async Save(options?: EntitySaveOptions): Promise<boolean> {
         try {
-            // 0. Enforce governed Canon field rules even when ReplayOnly or SkipAsyncValidation
-            //    would bypass ValidateAsync (matching MJGraphConceptEntityServer D42 pattern).
+            // 0. Enforce personal-note ownership and governed Canon field rules even when
+            //    ReplayOnly or SkipAsyncValidation would bypass ValidateAsync.
             if (options?.ReplayOnly || options?.SkipAsyncValidation) {
+                const ownershipError = this.evaluatePersonalNoteOwnershipError();
+                if (ownershipError) {
+                    return this.refuseOperation(this.IsSaved ? 'update' : 'create', ownershipError.Message);
+                }
                 const canonError = this.evaluateCanonGovernanceError();
                 if (canonError) {
                     return this.refuseOperation(this.IsSaved ? 'update' : 'create', canonError.Message);
@@ -264,12 +300,68 @@ export class MJAIAgentNoteEntityServer extends MJAIAgentNoteEntity {
     }
 
     override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
+        if (!this.enforceDeleteOwnership()) {
+            return false;
+        }
         const id = this.ID;
         const deleted = await super.Delete(options);
         if (deleted && id) {
             AIEngine.Instance.RemoveSingleNoteEmbedding(id);
         }
         return deleted;
+    }
+
+    private evaluatePersonalNoteOwnershipError(): ValidationErrorInfo | null {
+        const user = this.ContextCurrentUser;
+        if (!user || IsAIAgentNoteSecurityExemptUser(user)) {
+            return null;
+        }
+        const rawOldOwner = this.GetFieldByName('UserID')?.OldValue;
+        const preSaveOwnerId = typeof rawOldOwner === 'string' && rawOldOwner.trim().length > 0
+            ? rawOldOwner.trim()
+            : null;
+        if (preSaveOwnerId && !UUIDsEqual(preSaveOwnerId, user.ID)) {
+            return new ValidationErrorInfo(
+                'UserID',
+                'AI Agent Notes belonging to another user cannot be modified.',
+                this.UserID,
+                ValidationErrorType.Failure,
+            );
+        }
+        const targetOwnerId = typeof this.UserID === 'string' && this.UserID.trim().length > 0
+            ? this.UserID.trim()
+            : null;
+        if (targetOwnerId && !UUIDsEqual(targetOwnerId, user.ID)) {
+            return new ValidationErrorInfo(
+                'UserID',
+                'Cannot assign an AI Agent Note to another user.',
+                this.UserID,
+                ValidationErrorType.Failure,
+            );
+        }
+        return null;
+    }
+
+    private enforceDeleteOwnership(): boolean {
+        const user = this.ContextCurrentUser;
+        const isDatabaseProvider = IsMetadataProvider(this.ProviderToUse) && this.ProviderToUse.ProviderType === 'Database';
+        if (!user) {
+            if (isDatabaseProvider) {
+                return this.refuseOperation('delete', 'An authenticated user context is required to delete an AI Agent Note.');
+            }
+            return true;
+        }
+        if (IsAIAgentNoteSecurityExemptUser(user)) {
+            return true;
+        }
+        const rawOldOwner = this.GetFieldByName('UserID')?.OldValue;
+        const preSaveOwnerId =
+            (typeof rawOldOwner === 'string' && rawOldOwner.trim().length > 0 ? rawOldOwner.trim() : null) ??
+            (typeof this.UserID === 'string' && this.UserID.trim().length > 0 ? this.UserID.trim() : null);
+        if (preSaveOwnerId && !UUIDsEqual(preSaveOwnerId, user.ID)) {
+            return this.refuseOperation('delete', 'AI Agent Notes belonging to another user cannot be deleted.');
+        }
+        return true;
     }
 
     private evaluateCanonGovernanceError(): ValidationErrorInfo | null {
