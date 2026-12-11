@@ -103,4 +103,44 @@ Edge emission rules:
 - When the existing concepts contain a broader parent concept, emit a `BroaderThan` edge (`parent -> child`) and set `parentConceptName` on the concept.
 - **Governs vs. Describes for MJ entities:** Only when the section itself explicitly states that a `Policy`, rule, or `Role` constrains or regulates a specific grounding target MJ entity (`MJ: Entities`), emit a `Governs` edge in `concept -> entity` direction (`sourceEntityName: "MJ: Graph Concepts"`, `targetEntityName: "MJ: Entities"`, `targetRecordId: "<target RecordID>"`). Do NOT emit `Governs` to an unrelated grounding target that the section does not say the rule applies to, and do NOT use `Describes` for a `Policy`.
 - When the section itself shows that a grounding target represents, defines, measures, or implements a concept via its `Name`, `Description`, or `Keywords` (other than a `Policy` constraining an entity), emit the appropriate grounding edge (`Describes`, `Defines`, `Measures`, or `Implements`) in `artifact -> concept` direction using the target's `EntityName` and `RecordID`.
+## Worked Examples (Illustration Only)
+These examples come from a fictional cheese-making federation, not from the document you are reading. They show the expected shape, naming, and verbatim `evidenceQuote` discipline. Never copy their concepts, names, or quotes into your answer.
+
+<!-- example:begin -->
+Example section text:
+```text
+### Aging Room Humidity
+Every aging room must hold relative humidity between 85% and 95%. A reading outside that band for more than six hours is a humidity excursion. The room steward logs each excursion within one business day, then moves the affected wheels to a backup room. The excursion rate, meaning excursions per room per quarter, is reported to the Quality Committee.
+```
+Expected output:
+```json
+{
+  "concepts": [
+    { "name": "Aging Room Humidity", "conceptType": "Policy", "description": "Aging rooms must stay between 85% and 95% relative humidity.", "specification": null, "synonyms": [], "parentConceptName": null, "confidence": 0.9, "evidenceQuote": "Every aging room must hold relative humidity between 85% and 95%." },
+    { "name": "Humidity Excursion", "conceptType": "Term", "description": "A humidity reading outside the allowed band for more than six hours.", "specification": null, "synonyms": [], "parentConceptName": null, "confidence": 0.9, "evidenceQuote": "A reading outside that band for more than six hours is a humidity excursion." },
+    { "name": "Excursion Handling", "conceptType": "Process", "description": "The steward logs an excursion within one business day, then moves the affected wheels.", "specification": null, "synonyms": [], "parentConceptName": null, "confidence": 0.85, "evidenceQuote": "The room steward logs each excursion within one business day, then moves the affected wheels to a backup room." },
+    { "name": "Excursion Rate", "conceptType": "Metric", "description": "Humidity excursions per aging room per quarter.", "specification": null, "synonyms": [], "parentConceptName": null, "confidence": 0.9, "evidenceQuote": "The excursion rate, meaning excursions per room per quarter, is reported to the Quality Committee." }
+  ],
+  "edges": [
+    { "sourceName": "Aging Room Humidity", "sourceEntityName": "MJ: Graph Concepts", "edgeTypeName": "SourcedFrom", "targetName": "section", "targetEntityName": "MJ: Content Item Chunks", "targetRecordId": "{{ CurrentSectionRef }}", "weight": 1.0, "confidence": 0.9, "description": "Concept stated in this section.", "evidenceQuote": "Every aging room must hold relative humidity between 85% and 95%." },
+    { "sourceName": "document", "sourceEntityName": "MJ: Content Items", "sourceRecordId": "{{ CurrentContentItemRef }}", "edgeTypeName": "Mentions", "targetName": "Aging Room Humidity", "targetEntityName": "MJ: Graph Concepts", "weight": 0.9, "confidence": 0.9, "description": "Document mentions the concept.", "evidenceQuote": "Every aging room must hold relative humidity between 85% and 95%." },
+    { "sourceName": "Humidity Excursion", "sourceEntityName": "MJ: Graph Concepts", "edgeTypeName": "RelatedTo", "targetName": "Aging Room Humidity", "targetEntityName": "MJ: Graph Concepts", "weight": 0.8, "confidence": 0.85, "description": "An excursion is a breach of the humidity band.", "evidenceQuote": "A reading outside that band for more than six hours is a humidity excursion." },
+    { "sourceName": "Excursion Rate", "sourceEntityName": "MJ: Graph Concepts", "edgeTypeName": "RelatedTo", "targetName": "Humidity Excursion", "targetEntityName": "MJ: Graph Concepts", "weight": 0.8, "confidence": 0.85, "description": "The rate counts excursions.", "evidenceQuote": "excursions per room per quarter" }
+  ]
+}
+```
+In a real answer, emit `SourcedFrom` and `Mentions` edges for every concept; they are shown for one concept here only to keep the example short.
+<!-- example:end -->
+
+<!-- example:begin -->
+Example section text:
+```text
+Revision history: version 3 approved on 12 March; version 2 superseded. See the contents page for the full list of sections.
+```
+Expected output (the section only describes the document itself, so nothing is extracted):
+```json
+{ "concepts": [], "edges": [] }
+```
+<!-- example:end -->
+
 Do NOT emit `status`, `Status`, `approved`, or governance promotion fields. Extracted concepts and edges are always ingested in `Proposed` state for human/governance review.
