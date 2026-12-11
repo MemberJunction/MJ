@@ -1,10 +1,10 @@
 import { EscapeSQLString, RegisterClass, UUIDMap, UUIDSet } from '@memberjunction/global';
-import { DatabaseProviderBase, LogStatus, Metadata, ProviderBase, RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { DatabaseProviderBase, LogError, LogStatus, Metadata, ProviderBase, RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { BaseTelemetryPayloadProvider, type TelemetryCollectionRequest, type TelemetryRow } from '@memberjunction/health';
 import type { MJCompanyIntegrationRunEntity, MJCompanyIntegrationRunEntity_IConnectorRunAnalytics } from '@memberjunction/core-entities';
 import { IntegrationEngineBase } from '@memberjunction/integration-engine-base';
 import { ResolvePackageVersion } from '../ConnectorVersion.js';
-import { BuildConnectorRunShareRows, CONNECTOR_RUN_TABLES, CONNECTOR_RUNS_SECTION_KEY } from './ConnectorRunShareRows.js';
+import { BuildConnectorRunShareRows, CONNECTOR_RUN_TABLES, CONNECTOR_RUNS_SECTION_KEY, type ConnectorRunShareInput, type ConnectorRunShareRows } from './ConnectorRunShareRows.js';
 
 const MAX_RUNS_PER_WINDOW = 5000; // Spec limit on runs shared for one hourly window; keeps one package small.
 
@@ -53,14 +53,14 @@ export class ConnectorRunsTelemetryProvider extends BaseTelemetryPayloadProvider
             EntityName: 'MJ: Company Integration Runs',
             ExtraFilter: `AnalyticsJSON IS NOT NULL AND Status IN ('Success','Failed','Cancelled') AND EndedAt IS NOT NULL AND EndedAt < '${request.ToExclusive.toISOString()}'${from}`,
             OrderBy: 'EndedAt ASC',
-            MaxRows: MAX_RUNS_PER_WINDOW,
+            MaxRows: MAX_RUNS_PER_WINDOW + 1,
             ResultType: 'entity_object',
         }, request.ContextUser);
         if (!result.Success) throw new Error(`Loading connector runs failed: ${result.ErrorMessage}`);
-        if (result.Results.length >= MAX_RUNS_PER_WINDOW) {
+        if (result.Results.length > MAX_RUNS_PER_WINDOW) {
             LogStatus(`ConnectorRuns telemetry: more than ${MAX_RUNS_PER_WINDOW} runs in one window; the rest are not sent.`);
         }
-        return result.Results;
+        return result.Results.slice(0, MAX_RUNS_PER_WINDOW);
     }
 
     /** Maps each company integration of the runs to its integration ID. */
@@ -83,24 +83,40 @@ export class ConnectorRunsTelemetryProvider extends BaseTelemetryPayloadProvider
     private buildRows(runs: MJCompanyIntegrationRunEntity[], integrationIDs: UUIDMap<string>, provider: IMetadataProvider): Record<string, TelemetryRow[]> {
         const out: Record<string, TelemetryRow[]> = { Runs: [], Objects: [], MissingFields: [] };
         const mjVersion = ResolvePackageVersion('@memberjunction/core') ?? '0.0.0';
-        const isPostgres = provider instanceof DatabaseProviderBase && provider.PlatformKey === 'postgresql';
+        const databaseType = provider instanceof DatabaseProviderBase && provider.PlatformKey === 'postgresql' ? 'PostgreSQL' : 'SQLServer';
         let runNumber = 0;
-        for (const run of runs) {
-            const integrationID = integrationIDs.Get(run.CompanyIntegrationID);
-            const analytics = readAnalytics(run);
-            if (!integrationID || !analytics || !run.StartedAt) continue;
-            const rows = BuildConnectorRunShareRows({
-                RunNumber: runNumber + 1, IntegrationID: integrationID, StartedAt: new Date(run.StartedAt),
-                EndedAt: run.EndedAt ? new Date(run.EndedAt) : null, Status: run.Status, Analytics: analytics,
-                MJVersion: mjVersion, DatabaseType: isPostgres ? 'PostgreSQL' : 'SQLServer',
-                PagingTypeByObjectID: sharedPagingType,
-            });
-            if (!rows) continue;
+        runs.forEach((run, position) => {
+            const rows = this.buildRunRows(run, position, {
+                RunNumber: runNumber + 1, MJVersion: mjVersion, DatabaseType: databaseType,
+            }, integrationIDs);
+            if (!rows) return;
             runNumber++;
             out.Runs.push(...rows.Runs);
             out.Objects.push(...rows.Objects);
             out.MissingFields.push(...rows.MissingFields);
-        }
+        });
         return out;
+    }
+
+    /** The shared rows of one run, or null when it cannot be shared. A run that throws is logged by position and skipped. */
+    private buildRunRows(
+        run: MJCompanyIntegrationRunEntity,
+        position: number,
+        shared: Pick<ConnectorRunShareInput, 'RunNumber' | 'MJVersion' | 'DatabaseType'>,
+        integrationIDs: UUIDMap<string>,
+    ): ConnectorRunShareRows | null {
+        try {
+            const integrationID = integrationIDs.Get(run.CompanyIntegrationID);
+            const analytics = readAnalytics(run);
+            if (!integrationID || !analytics || !run.StartedAt) return null;
+            return BuildConnectorRunShareRows({
+                ...shared, IntegrationID: integrationID, StartedAt: new Date(run.StartedAt),
+                EndedAt: run.EndedAt ? new Date(run.EndedAt) : null, Status: run.Status, Analytics: analytics,
+                PagingTypeByObjectID: sharedPagingType,
+            });
+        } catch {
+            LogError(`ConnectorRuns telemetry: run ${position + 1} of the window could not be read and is not sent.`);
+            return null;
+        }
     }
 }

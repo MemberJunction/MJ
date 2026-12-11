@@ -71,6 +71,15 @@ describe('BuildConnectorRunShareRows', () => {
         expect(BuildConnectorRunShareRows({ ...INPUT, Analytics: { ...ANALYTICS, ConnectorVersion: null } })).toBeNull();
     });
 
+    it('shares no row of a run when one of its rows fails the schema', () => {
+        expect(BuildConnectorRunShareRows({ ...INPUT, Analytics: { ...ANALYTICS, ConnectorVersion: '1.0.0+build' } })).toBeNull();
+    });
+
+    it('does not share a summary that has no Drift array', () => {
+        const { Drift: _drift, ...noDrift } = ANALYTICS;
+        expect(BuildConnectorRunShareRows({ ...INPUT, Analytics: noDrift as typeof ANALYTICS })).toBeNull();
+    });
+
     it('sends zero response times when the run made no HTTP calls', () => {
         const noHttp = { ...ANALYTICS, Http: { ...ANALYTICS.Http, Calls: 0, StatusCodes: {}, ResponseTimeP50Ms: null, ResponseTimeP95Ms: null } };
         const row = BuildConnectorRunShareRows({ ...INPUT, Analytics: noHttp })!.Runs[0];
