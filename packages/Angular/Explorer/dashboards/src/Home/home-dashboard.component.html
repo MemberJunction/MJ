@@ -247,6 +247,19 @@
                 <i class="fa-solid fa-shield-halved" aria-hidden="true"></i> Default fallback
               </mj-badge>
             }
+            @if (!IsCardGridCustomizing) {
+              <mj-home-dashboard-switcher
+                class="home-card-grid-switcher"
+                Look="button"
+                Align="right"
+                Label="Dashboards"
+                [Dashboards]="PinnedDashboards"
+                [CurrentId]="null"
+                (Pick)="OnSwitcherPick($event)"
+                (New)="OpenNewDashboardDialog()"
+                (ManagePins)="ManagePins()">
+              </mj-home-dashboard-switcher>
+            }
             @if (IsCardGridCustomizing) {
               <button
                 type="button"
