@@ -1,4 +1,5 @@
 # Temporary trigger file for pre-merge end-to-end tests of .github/workflows/regression-targets.yml.
 # Remove this file and the temporary push trigger in regression-targets.yml before merging to next.
-run: 4
+run: 5
+purpose: step-4-measurement-run-2-warm-cache-script
 date: 2026-12-11
