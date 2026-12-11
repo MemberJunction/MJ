@@ -175,6 +175,7 @@ import { RLSPerformanceChecks } from '../checks/rls-performance.checks';
 import { RLSSecurityPenTestChecks } from '../checks/rls-security-pentest.checks';
 import { RLSTransactionPerfGuardChecks } from '../checks/rls-transaction-perf-guards.checks';
 import { MessagingAdaptersChecks } from '../checks/messaging-adapters.checks';
+import { UserViewsPlatformChecks } from '../checks/user-views-platform.checks';
 
 const makeCheck = (id: string): NamedCheck => ({ Id: id, Name: id, Fn: async () => { /* pass */ } });
 
@@ -415,6 +416,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['canon-wave8-importers-triggers-skip', CanonWave8ImportersTriggersSkipChecks, 3], // W8_1-W8_3 Wave 8 Slices 8.1-8.4: SKOS, Portable Bundles, Ossie 0.1.1, Metric Triggers, Skip Bridge (IT228)
         ['rls-transaction-perf-guards', RLSTransactionPerfGuardChecks, 6], // TPG1-TPG6 Live dual-DB RLS transaction-speed, I/O, plan-cache reuse & cold-compile regression guards (IT233)
         ['messaging-adapters', MessagingAdaptersChecks, 6], // MA1-MA6 UserCache singleton integrity, fail-closed sender resolution, IsDirectlyDiscoverable, AllowedAgentIDs, and live RBAC on @mention & thread affinity (IT236)
+        ['user-views-platform', UserViewsPlatformChecks, 6], // UVP1-UVP6 PR #7533 ViewTypes & ViewTypeRegistryCore, consolidated apps & UserInfoEngine prefs, FLS pill suppression & SQL gate, Create/List/Update User View CoreActions, ViewerQueryPlanner + GridEditSessionCore, and viewing ComponentSpecs (IT237)
     ];
 
     for (const [prefix, checks, expectedCount] of bundles) {
@@ -798,6 +800,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'user-elevation': 5,
         'user-impersonation': 5,
         'user-routines': 18,
+        'user-views-platform': 6,
         'video-data-snapshot': 3,
         'video-generation-cost': 2,
         'video-studio-handoff': 3,
@@ -833,7 +836,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(348);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(349);
     });
 });
 
@@ -1445,6 +1448,8 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'transaction-groups.TG5',
         'transaction-groups.TG6',
         'user-elevation.UE4',
+        'user-views-platform.UVP2',
+        'user-views-platform.UVP4',
         'view-execution.V8',
         'view-security.VS1',
         'view-security.VS2',

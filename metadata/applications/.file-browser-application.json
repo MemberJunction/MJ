@@ -6,15 +6,8 @@
     "DefaultForNewUser": false,
     "Color": "#4caf50",
     "DefaultSequence": 200,
-    "DefaultNavItems": [
-      {
-        "Label": "Browse Files",
-        "Icon": "fa-solid fa-folder-open",
-        "ResourceType": "Custom",
-        "DriverClass": "FileBrowserResource",
-        "isDefault": true
-      }
-    ]
+    "Status": "Deprecated",
+    "DefaultNavItems": null
   },
   "relatedEntities": {
     "MJ: Application Entities": []

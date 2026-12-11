@@ -2,6 +2,7 @@ import { Type, EventEmitter } from '@angular/core';
 import { EntityInfo, IMetadataProvider } from '@memberjunction/core';
 import { ExportColumn } from '@memberjunction/export-engine';
 import { RegisterClass } from '@memberjunction/global';
+import type { IViewTypeMetadataDescriptor } from '@memberjunction/viewing-core';
 
 /**
  * View-Type Plugin Architecture — Contracts
@@ -32,20 +33,7 @@ import { RegisterClass } from '@memberjunction/global';
  * `@RegisterClass(BaseViewTypeDescriptor, '<DriverClass>')` so they can be discovered by
  * name without a hard import from the host.
  */
-export interface IViewTypeDescriptor {
-  /**
-   * Stable internal key for the view type — matches the `DriverClass` column on the
-   * `MJ: View Types` entity and the `@RegisterClass` registration key
-   * (e.g. "GridViewType", "CardsViewType").
-   */
-  readonly Name: string;
-
-  /** User-facing label shown in the view-mode switcher (e.g. "Grid", "Tag Cloud"). */
-  readonly DisplayName: string;
-
-  /** Font Awesome icon class shown in the switcher (e.g. "fa-solid fa-table"). */
-  readonly Icon: string;
-
+export interface IViewTypeDescriptor extends IViewTypeMetadataDescriptor {
   /**
    * The Angular component class that renders this view type. The host instantiates /
    * mounts this component and feeds it data per the {@link IViewRenderer} contract.
@@ -58,53 +46,6 @@ export interface IViewTypeDescriptor {
    * options.
    */
   readonly PropSheetComponent?: Type<unknown>;
-
-  /**
-   * When `true`, this view type's `config.gridState` is backed by the **canonical**
-   * `UserView.GridState` column (the single, framework-wide store for a view's
-   * columns / sort / filter / aggregates — also read by `MJUserViewEntity.Columns`,
-   * the GraphQL data provider's field list, and export) rather than by an opaque
-   * per-view-type blob in `DisplayState.viewTypeConfigs`.
-   *
-   * The container honors this by (a) seeding the renderer's `config.gridState` from
-   * the canonical store and (b) routing the renderer's `configChanged.gridState`
-   * back to it on persist. This keeps the grid, the config panel, the server query,
-   * and export all reading/writing one source of truth. Defaults to `false`, so
-   * non-grid view types (Cards/Timeline/Map) keep their opaque per-type config.
-   */
-  readonly UsesCanonicalGridState?: boolean;
-
-  /**
-   * When `true`, this view type ships its OWN in-view export affordance (e.g. the Grid renderer's
-   * in-toolbar "Export" button + {@link IViewRenderer.exportRecords}). Hosts use this to decide
-   * whether to render a FALLBACK export button for view types that DON'T (Cards / Map / Timeline),
-   * so every view type can export without a duplicate button on the ones that already have one.
-   * Defaults to `false`. This is read off the (synchronously-resolved) descriptor rather than the
-   * mounted renderer instance, so it's correct the instant the active view type changes.
-   */
-  readonly ProvidesOwnExport?: boolean;
-
-  /**
-   * Predicate that decides whether this view type is available for a given entity.
-   * For example, Timeline requires a date field; Map requires geocoding support.
-   * Grid and Cards are always available.
-   *
-   * @param entity the entity the viewer is currently displaying
-   * @param provider optional metadata provider (for multi-provider scenarios)
-   */
-  IsAvailableFor(entity: EntityInfo, provider?: IMetadataProvider): boolean;
-
-  /**
-   * Optional async hook to load any data this descriptor's {@link IsAvailableFor} predicate
-   * depends on (e.g. the Cluster view type needs the set of entities that have an active
-   * Entity Document with vectors). The host awaits this once — before computing availability —
-   * so the synchronous predicate can read from a now-populated cache. Implementations should
-   * be cheap/idempotent (typically `await SomeEngine.Instance.Config(false, ...)`). Omit when
-   * availability is computable purely from the {@link EntityInfo} (Grid/Cards/Timeline/Map).
-   *
-   * @param provider optional metadata provider (for multi-provider scenarios)
-   */
-  EnsureAvailabilityData?(provider?: IMetadataProvider): Promise<void>;
 }
 
 /**
@@ -209,6 +150,12 @@ export interface IViewRenderer<TConfig = unknown> {
   configureRequested?: EventEmitter<void>;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
 
   /**
+   * Optional: emitted when an analytical renderer (Chart / Pivot) asks the workspace to
+   * switch to Grid mode filtered to the clicked bucket/cell slice.
+   */
+  DrilldownToGridRequested?: EventEmitter<ViewDrilldownFilterRequest>;
+
+  /**
    * Optional IMPERATIVE export entry point. A renderer that owns a self-contained export
    * affordance (e.g. the grid's export dialog) may expose this so an external driver — the
    * host's programmatic API, ultimately the AI agent — can trigger an export of the current
@@ -231,6 +178,19 @@ export interface IViewRenderer<TConfig = unknown> {
    * the host falls back to the view's saved columns.
    */
   GetExportColumns?(): ExportColumn[];
+
+  /**
+   * Optional: narrows the wire payload (`RunViewParams.Fields`) to the minimum set of columns
+   * required by this renderer and its current configuration. Returning `null` requests all entity
+   * fields (for dynamic ad-hoc renderers that allow users to pivot/chart across arbitrary fields).
+   */
+  GetRequiredFields?(entity: EntityInfo, config: TConfig): string[] | null;
+
+  /**
+   * Optional: closes any open analytical drill-down tabs when the host's active filters change,
+   * while preserving user layout preferences such as the vertical splitter size.
+   */
+  ResetDrilldownTabs?(): void;
 }
 
 /**
@@ -247,6 +207,16 @@ export interface ViewDataRequest {
   pageSize?: number;
   /** When true, the host loads the full result set (up to its safety cap) instead of paginating. */
   loadAll?: boolean;
+}
+
+/**
+ * Payload emitted when a Chart or Pivot drill-down requests switching to a filtered Grid view.
+ */
+export interface ViewDrilldownFilterRequest {
+  /** Field/value pairs describing the drilled-down slice (`ExcludeValues` represents a rolled-up "Other" bucket). */
+  Filters: Array<{ Field: string; Value: string | null; IsBlank?: boolean; ExcludeValues?: string[] }>;
+  /** Human-readable breadcrumb label for the slice. */
+  Label: string;
 }
 
 /**

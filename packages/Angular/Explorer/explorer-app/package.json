@@ -57,7 +57,8 @@
     "@memberjunction/ng-ui-components": "6.3.0-edge.4",
     "@memberjunction/ng-workspace-initializer": "6.3.0-edge.4",
     "@memberjunction/theme-engine": "6.3.0-edge.4",
-    "@memberjunction/ui-primitives-core": "6.3.0-edge.4"
+    "@memberjunction/ui-primitives-core": "6.3.0-edge.4",
+    "@memberjunction/global": "6.3.0-edge.4"
   },
   "peerDependencies": {
     "@angular/common": "^21.2.22",

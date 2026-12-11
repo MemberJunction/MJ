@@ -1536,7 +1536,7 @@ import {
     WorkSurfaceDisconnectPreferenceServerOperation,
 } from '@memberjunction/core-entities-server';
 
-// @memberjunction/core-actions (231 classes)
+// @memberjunction/core-actions (234 classes)
 import {
     APIRateLimiterAction,
     AcceptFieldSuggestionAction,
@@ -1585,6 +1585,7 @@ import {
     CreateSVGSketchDiagramAction,
     CreateSVGWordCloudAction,
     CreateUserAction as CreateUserAction_core_actions,
+    CreateUserViewAction,
     Create_Conversation_Record_Action,
     DataMapperAction,
     DelayAction,
@@ -1676,6 +1677,7 @@ import {
     ListMyPendingApprovalsAction,
     ListObjectsAction,
     ListStorageAccountsAction,
+    ListUserViewsAction,
     ListWorkspaceArtifactsAction,
     LoadAgentSpecAction,
     LoopAction,
@@ -1760,6 +1762,7 @@ import {
     UnshareListAction,
     UpdateListItemStatusAction,
     UpdateRecordAction,
+    UpdateUserViewAction,
     ValidateAddressAction,
     ValidateEmailUniqueAction,
     VectorizeEntityAction,
@@ -3159,6 +3162,7 @@ const CLASS_REGISTRATIONS_6: any[] = [
     CreateSVGSketchDiagramAction,
     CreateSVGWordCloudAction,
     CreateUserAction_core_actions,
+    CreateUserViewAction,
     Create_Conversation_Record_Action,
     DataMapperAction,
     DelayAction,
@@ -3250,6 +3254,7 @@ const CLASS_REGISTRATIONS_6: any[] = [
     ListMyPendingApprovalsAction,
     ListObjectsAction,
     ListStorageAccountsAction,
+    ListUserViewsAction,
     ListWorkspaceArtifactsAction,
     LoadAgentSpecAction,
     LoopAction,
@@ -3301,12 +3306,12 @@ const CLASS_REGISTRATIONS_6: any[] = [
     RunCanonScorecardAction,
     RunCanonWorkflowHealthAction,
     RunClusterAnalysisAction,
-    RunDecisionAction,
-    RunRecordProcessAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    RunDecisionAction,
+    RunRecordProcessAction,
     RunStoredQueryAction,
     ScheduleNextAgentWakeAction,
     ScheduledGeocodingAction,
@@ -3338,6 +3343,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     UnshareListAction,
     UpdateListItemStatusAction,
     UpdateRecordAction,
+    UpdateUserViewAction,
     ValidateAddressAction,
     ValidateEmailUniqueAction,
     VectorizeEntityAction,
@@ -3436,7 +3442,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1511;
+export const CLASS_REGISTRATIONS_COUNT = 1514;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

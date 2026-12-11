@@ -333,7 +333,7 @@
 .mj-search .mj-search-input:focus {
   outline: none;
   border-color: var(--mj-brand-primary);
-  box-shadow: 0 0 0 3px rgba(0, 118, 182, 0.2);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--mj-brand-primary) 20%, transparent);
   background: var(--mj-bg-page);
 }
 

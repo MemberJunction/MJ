@@ -339,6 +339,30 @@ export interface EntityViewerConfig {
    * @default 'asc'
    */
   defaultSortDirection?: SortDirection;
+
+  /**
+   * Row height in pixels forwarded to grid view renderers (driven by density preference).
+   * @default 40
+   */
+  gridRowHeight?: number;
+
+  /**
+   * Enables AG Grid cell focus ring and Arrow/Tab/Enter/j/k keyboard navigation when true.
+   * @default false
+   */
+  gridAllowCellFocus?: boolean;
+
+  /**
+   * Enables FLS-gated inline cell editing inside grid view renderers.
+   * @default false
+   */
+  gridEnableInlineEdit?: boolean;
+
+  /**
+   * Controls visibility of the floating multi-select bulk action bar inside grid view renderers.
+   * @default false
+   */
+  gridShowBulkActionBar?: boolean;
 }
 
 /**
@@ -482,7 +506,11 @@ export const DEFAULT_VIEWER_CONFIG: Required<EntityViewerConfig> = {
   serverSideSorting: true,
   showPagination: true,
   defaultSortField: '',
-  defaultSortDirection: 'asc'
+  defaultSortDirection: 'asc',
+  gridRowHeight: 40,
+  gridAllowCellFocus: false,
+  gridEnableInlineEdit: false,
+  gridShowBulkActionBar: false
 };
 
 /** Compact defaults applied when {@link EntityViewerConfig.chrome} is `embedded`. */

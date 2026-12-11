@@ -395,7 +395,29 @@
   }
 
   <!-- Grid Content -->
-  <div class="mj-grid-content">
+  <div class="mj-grid-content" (contextmenu)="OnGridContainerContextMenu($event)">
+    @if (PendingConcurrencyConflict) {
+      <div class="mj-grid-concurrency-banner" role="alert">
+        <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+        <span class="concurrency-message">{{ PendingConcurrencyConflict.message }}</span>
+        <button
+          mjButton
+          type="button"
+          variant="primary"
+          size="sm"
+          (click)="OnReloadConflictingRow()">
+          Reload Latest
+        </button>
+        <button
+          mjButton
+          type="button"
+          variant="outline"
+          size="sm"
+          (click)="OnDismissConcurrencyConflict()">
+          Dismiss
+        </button>
+      </div>
+    }
     <!-- Non-disruptive Live Updates Floating Pill -->
     @if (LivePendingChangesCount > 0) {
       <div class="mj-grid-live-pill" role="status" aria-live="polite">
@@ -456,11 +478,14 @@
         [defaultColDef]="defaultColDef"
         [rowSelection]="agRowSelection"
         [getRowId]="getRowId"
-        [suppressCellFocus]="true"
+        [suppressCellFocus]="!AllowCellFocus"
         [rowHeight]="RowHeight"
         [headerHeight]="ShowHeader ? undefined : 0"
         (gridReady)="onGridReady($event)"
         (cellClicked)="onAgCellClicked($event)"
+        (cellKeyDown)="OnAgCellKeyDown($event)"
+        (cellValueChanged)="OnAgCellValueChanged($event)"
+        (cellContextMenu)="OnAgCellContextMenu($event)"
         (rowClicked)="onAgRowClicked($event)"
         (rowDoubleClicked)="onAgRowDoubleClicked($event)"
         (sortChanged)="onAgSortChanged($event)"
@@ -479,7 +504,7 @@
         [defaultColDef]="defaultColDef"
         [rowSelection]="agRowSelection"
         [getRowId]="getRowId"
-        [suppressCellFocus]="true"
+        [suppressCellFocus]="!AllowCellFocus"
         [rowHeight]="RowHeight"
         [headerHeight]="ShowHeader ? undefined : 0"
         [rowModelType]="'infinite'"
@@ -489,6 +514,9 @@
         [cacheOverflowSize]="2"
         (gridReady)="onGridReady($event)"
         (cellClicked)="onAgCellClicked($event)"
+        (cellKeyDown)="OnAgCellKeyDown($event)"
+        (cellValueChanged)="OnAgCellValueChanged($event)"
+        (cellContextMenu)="OnAgCellContextMenu($event)"
         (rowClicked)="onAgRowClicked($event)"
         (rowDoubleClicked)="onAgRowDoubleClicked($event)"
         (sortChanged)="onAgSortChanged($event)"
@@ -551,3 +579,43 @@
     (Cancelled)="OnRuntimeDriverCancelled()">
   </mj-entity-action-ux-host>
 }
+
+@if (ShowBulkActionBar && SelectedRowCount > 0) {
+  <mj-grid-bulk-action-bar
+    [SelectedCount]="SelectedRowCount"
+    [ShowBulkEdit]="IsInlineEditActive"
+    [CanBulkEdit]="CanBulkEditRecords"
+    [CanDelete]="CanBulkDeleteRecords"
+    (BulkEditRequested)="OnOpenBulkEditDialog()"
+    (AddToListRequested)="OnAddToListClick()"
+    (ExportRequested)="onExportClick()"
+    (DeleteRequested)="OnDeleteClick()"
+    (ClearSelectionRequested)="OnClearBulkSelection()">
+  </mj-grid-bulk-action-bar>
+}
+
+<mj-grid-context-menu
+  [Visible]="ContextMenuVisible"
+  [Mode]="ContextMenuMode"
+  [PositionX]="ContextMenuX"
+  [PositionY]="ContextMenuY"
+  [FieldName]="ContextMenuFieldName"
+  [HeaderLabel]="ContextMenuHeaderLabel"
+  [CellValue]="ContextMenuCellValue"
+  [DisplayValue]="ContextMenuDisplayValue"
+  [CanEditCell]="ContextMenuCanEditCell"
+  [EditDisabledReason]="ContextMenuEditDisabledReason"
+  [CurrentPin]="ContextMenuCurrentPin"
+  (ActionSelected)="OnContextMenuAction($event)"
+  (Closed)="OnContextMenuClosed()">
+</mj-grid-context-menu>
+
+<mj-grid-bulk-edit-dialog
+  [IsOpen]="ShowBulkEditDialog"
+  [Entity]="EntityInfo"
+  [CurrentUser]="CurrentGridUser"
+  [Provider]="MutationProvider"
+  [SelectedRows]="SelectedRowDataForBulk"
+  (Completed)="OnBulkEditCompleted($event)"
+  (Cancelled)="OnBulkEditCancelled()">
+</mj-grid-bulk-edit-dialog>

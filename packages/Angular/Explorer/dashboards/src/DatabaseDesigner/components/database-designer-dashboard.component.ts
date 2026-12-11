@@ -140,6 +140,7 @@ export class DatabaseDesignerDashboardComponent extends BaseDashboard implements
         this.cdr.markForCheck();
 
         try {
+            DatabaseDesignerEngine.Instance.SetProvider(this.ProviderToUse);
             this.Entities = await DatabaseDesignerEngine.Instance.loadAccessibleEntities();
 
             // Honor deep-link: open modify panel if the entity exists in the list.

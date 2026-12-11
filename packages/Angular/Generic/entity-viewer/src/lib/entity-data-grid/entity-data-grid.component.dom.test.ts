@@ -4,6 +4,10 @@ import { renderComponentFixture, query, text, capture, StubEmptyStateComponent, 
 import { EntityInfo } from '@memberjunction/core';
 import type { IMetadataProvider } from '@memberjunction/core';
 import { EntityDataGridComponent } from './entity-data-grid.component';
+import { MJButtonDirective } from '@memberjunction/ng-ui-components';
+import { GridContextMenuComponent } from './grid-context-menu/grid-context-menu.component';
+import { GridBulkActionBarComponent } from './grid-bulk-action-bar/grid-bulk-action-bar.component';
+import { GridBulkEditDialogComponent } from './grid-bulk-edit-dialog/grid-bulk-edit-dialog.component';
 import { ExportService } from '@memberjunction/ng-export-service';
 import { ExcelAddinClient } from '@memberjunction/excel-addin';
 
@@ -39,7 +43,19 @@ class RecycleChipStub { @Input() Provider: unknown; @Input() EntityName: string 
 @Component({ standalone: true, selector: 'mj-entity-action-ux-host', template: '' })
 class ActionHostStub { @Input() Context: unknown; @Input() DriverClass = ''; }
 
-const CHILDREN = [AgGridStub, PaginationStub, ExportDialogStub, RecycleChipStub, ActionHostStub, StubEmptyStateComponent, StubLoadingComponent];
+const CHILDREN = [
+  AgGridStub,
+  PaginationStub,
+  ExportDialogStub,
+  RecycleChipStub,
+  ActionHostStub,
+  StubEmptyStateComponent,
+  StubLoadingComponent,
+  MJButtonDirective,
+  GridContextMenuComponent,
+  GridBulkActionBarComponent,
+  GridBulkEditDialogComponent,
+];
 type RefreshProto = { Refresh: () => Promise<void> };
 
 function render(inputs: Record<string, unknown> = {}, rowCount = 0, entityInfo: EntityInfo | null = null) {

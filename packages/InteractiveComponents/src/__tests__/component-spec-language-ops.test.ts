@@ -5,19 +5,25 @@ import {
     ComponentOperationDataRequirement,
     ComponentSpec,
     ComponentSpecRuntime,
+    ComponentViewDataRequirement,
     DEFAULT_COMPONENT_LANGUAGE,
     IsComponentLanguage,
     IsComponentOperationDataRequirement,
     IsComponentTsxMetadata,
+    IsComponentViewDataRequirement,
     IsOperationAllowed,
     IsValidOperationKey,
+    IsValidViewIdentifier,
+    IsViewAllowed,
     ResolveAllowedOperations,
+    ResolveAllowedViews,
     ResolveComponentLanguage,
     ResolveComponentLanguageInfo,
     ResolveErasableSyntaxOnly,
     TSX_DISALLOWED_SYNTAX_KINDS,
     ValidateComponentLanguageSpec,
     ValidateOperationAllowlist,
+    ValidateViewAllowlist,
 } from '../index';
 
 function createLegacyJsxSpec(overrides: Partial<ComponentSpec> = {}): ComponentSpec {
@@ -49,11 +55,11 @@ function createLegacyJsxSpec(overrides: Partial<ComponentSpec> = {}): ComponentS
 
 describe('ComponentSpec language & erasableSyntaxOnly (P6)', () => {
     it('exports supported languages with jsx default', () => {
-        expect(COMPONENT_LANGUAGES).toEqual(['jsx', 'tsx']);
+        expect(COMPONENT_LANGUAGES).toEqual(['jsx', 'tsx', 'ts']);
         expect(DEFAULT_COMPONENT_LANGUAGE).toBe('jsx');
         expect(IsComponentLanguage('jsx')).toBe(true);
         expect(IsComponentLanguage('tsx')).toBe(true);
-        expect(IsComponentLanguage('ts')).toBe(false);
+        expect(IsComponentLanguage('ts')).toBe(true);
         expect(IsComponentLanguage('python')).toBe(false);
         expect(IsComponentLanguage(undefined)).toBe(false);
     });
@@ -68,6 +74,7 @@ describe('ComponentSpec language & erasableSyntaxOnly (P6)', () => {
         expect(info).toEqual({
             language: 'jsx',
             isTsx: false,
+            isTs: false,
             erasableSyntaxOnly: false,
             jsxTransform: 'react',
             disallowedSyntax: [],
@@ -77,6 +84,29 @@ describe('ComponentSpec language & erasableSyntaxOnly (P6)', () => {
         expect(validation.valid).toBe(true);
         expect(validation.errors).toEqual([]);
         expect(validation.resolved?.language).toBe('jsx');
+    });
+
+    it('resolves pure-TS utility specs (language: "ts") with erasableSyntaxOnly: true', () => {
+        const tsUtility = createLegacyJsxSpec({
+            name: 'ViewingFilterHelpers',
+            type: 'utility',
+            language: 'ts',
+            code: 'export interface FilterSummary { Count: number; } export function countActive(n: number): number { return n; }',
+        });
+
+        expect(ResolveComponentLanguage(tsUtility)).toBe('ts');
+        expect(ResolveErasableSyntaxOnly(tsUtility)).toBe(true);
+
+        const info = ResolveComponentLanguageInfo(tsUtility);
+        expect(info.language).toBe('ts');
+        expect(info.isTsx).toBe(false);
+        expect(info.isTs).toBe(true);
+        expect(info.erasableSyntaxOnly).toBe(true);
+        expect(info.disallowedSyntax).toEqual(TSX_DISALLOWED_SYNTAX_KINDS);
+
+        const validation = ValidateComponentLanguageSpec(tsUtility);
+        expect(validation.valid).toBe(true);
+        expect(validation.resolved?.isTs).toBe(true);
     });
 
     it('resolves TSX defaults with erasableSyntaxOnly: true and validates tsxMetadata', () => {
@@ -242,5 +272,54 @@ describe('ComponentDataRequirements.operations allowlist (P11)', () => {
         expect(IsOperationAllowed(hostileRequirements, '*')).toBe(false);
         expect(IsOperationAllowed(hostileRequirements, 'RecordProcess.CancelRun')).toBe(false);
         expect(IsOperationAllowed(hostileRequirements, 'Template.Run')).toBe(true);
+    });
+
+    it('enforces strict default-deny semantics for ComponentDataRequirements.views allowlists', () => {
+        expect(ResolveAllowedViews(undefined)).toEqual([]);
+        expect(ResolveAllowedViews(null)).toEqual([]);
+
+        const legacyNoViews = createLegacyJsxSpec().dataRequirements;
+        expect(ResolveAllowedViews(legacyNoViews)).toEqual([]);
+        expect(IsViewAllowed(legacyNoViews, { viewName: 'Active Invoices', entityName: 'Invoices' })).toBe(false);
+
+        expect(IsValidViewIdentifier('Active Invoices')).toBe(true);
+        expect(IsValidViewIdentifier('*')).toBe(false);
+        expect(IsValidViewIdentifier('Invoices*')).toBe(false);
+        expect(IsValidViewIdentifier('   ')).toBe(false);
+
+        const validEntry: ComponentViewDataRequirement = {
+            viewName: 'Active Invoices',
+            entityName: 'Invoices',
+            description: 'Default invoice view',
+        };
+        expect(IsComponentViewDataRequirement(validEntry)).toBe(true);
+        expect(IsComponentViewDataRequirement({ viewName: '*', entityName: 'Invoices' })).toBe(false);
+
+        const validation = ValidateViewAllowlist([
+            validEntry,
+            { viewName: 'Active*' },
+            { viewName: 'Active Invoices', entityName: 'Invoices' },
+        ]);
+        expect(validation.valid).toBe(false);
+        expect(validation.errors.length).toBeGreaterThanOrEqual(2);
+        expect(validation.allowlist).toHaveLength(1);
+
+        const requirementsWithViews: ComponentDataRequirements = {
+            mode: 'views',
+            entities: [],
+            queries: [],
+            views: [
+                { viewId: '11111111-2222-3333-4444-555555555555', entityName: 'Invoices' },
+                { viewName: 'Pipeline Health', entityName: 'Deals', allowExecute: false },
+                { entityName: 'Contacts' },
+            ],
+        };
+
+        expect(IsViewAllowed(requirementsWithViews, { viewId: '11111111-2222-3333-4444-555555555555', entityName: 'Invoices' })).toBe(true);
+        expect(IsViewAllowed(requirementsWithViews, { viewName: 'Pipeline Health', entityName: 'Deals' })).toBe(true);
+        expect(IsViewAllowed(requirementsWithViews, { viewName: 'Pipeline Health', entityName: 'Deals', requireExecute: true })).toBe(false);
+        expect(IsViewAllowed(requirementsWithViews, { entityName: 'Contacts' })).toBe(true);
+        expect(IsViewAllowed(requirementsWithViews, { entityName: 'Orders' })).toBe(false);
+        expect(IsViewAllowed(requirementsWithViews, { viewId: '*' })).toBe(false);
     });
 });
