@@ -1181,6 +1181,21 @@ export class RunViewResolver extends ResolverBase {
 
       const results: RunViewGenericResult[] = [];
       for (const [index, data] of rawData.entries()) {
+        if (!data?.Success) {
+          results.push({
+            Results: [],
+            UserViewRunID: data?.UserViewRunID,
+            RowCount: data?.RowCount ?? 0,
+            TotalRowCount: data?.TotalRowCount ?? 0,
+            ExecutionTime: data?.ExecutionTime ?? 0,
+            Success: false,
+            ErrorMessage: data?.ErrorMessage,
+            AggregateResults: this.processAggregateResults(data?.AggregateResults),
+            AggregateExecutionTime: data?.AggregateExecutionTime,
+          });
+          continue;
+        }
+
         // EntityName is backfilled by RunViewsGeneric when ViewID/ViewName was used
         const entity = input[index].EntityName ? provider.EntityByName(input[index].EntityName) : null;
         results.push(this.buildRunViewWireResult(data, entity ? entity.ID : null, entity ?? undefined, input[index].WireFormat, input[index].Fields));
@@ -1437,74 +1452,96 @@ export class RunViewResolver extends ResolverBase {
       }
 
       // SECURITY: same GraphQL-boundary clause screen as RunViews, before the provider runs.
+      // Isolate per-item screening/validation failures so one bad item in a coalesced batch
+      // returns status: 'error' for its own viewIndex instead of failing unrelated sibling views.
       const user = this.GetUserFromPayload(userPayload);
-      for (const item of input) {
-        this.screenClientViewClauses(
-          {
-            extraFilter: item.params.ExtraFilter,
-            orderBy: item.params.OrderBy,
-            userSearchString: item.params.UserSearchString,
-            overrideExcludeFilter: item.params.OverrideExcludeFilter,
-          },
-          provider,
-          user,
-        );
+      const validCoreParams: RunViewWithCacheCheckParams[] = [];
+      const validIndices: number[] = [];
+      const failedByIndex = new Map<number, string>();
+
+      for (let index = 0; index < input.length; index++) {
+        const item = input[index];
+        try {
+          this.screenClientViewClauses(
+            {
+              extraFilter: item.params.ExtraFilter,
+              orderBy: item.params.OrderBy,
+              userSearchString: item.params.UserSearchString,
+              overrideExcludeFilter: item.params.OverrideExcludeFilter,
+              aggregates: item.params.Aggregates,
+            },
+            provider,
+            user,
+          );
+
+          const canonicalEntityName = item.params.EntityName && typeof provider.EntityByName === 'function'
+            ? (provider.EntityByName(item.params.EntityName)?.Name ?? item.params.EntityName)
+            : item.params.EntityName;
+
+          validCoreParams.push({
+            params: {
+              EntityName: canonicalEntityName,
+              ExtraFilter: item.params.ExtraFilter,
+              OrderBy: item.params.OrderBy,
+              Fields: item.params.Fields,
+              UserSearchString: item.params.UserSearchString,
+              ExcludeUserViewRunID: item.params.ExcludeUserViewRunID,
+              OverrideExcludeFilter: item.params.OverrideExcludeFilter,
+              IgnoreMaxRows: item.params.IgnoreMaxRows,
+              MaxRows: item.params.MaxRows,
+              ForceAuditLog: item.params.ForceAuditLog,
+              AuditLogDescription: item.params.AuditLogDescription,
+              // entity_object is forced to 'simple', matching RunViewGenericInternal: over the
+              // wire the server always returns plain rows (the CLIENT materializes entities),
+              // and server-side enforcement (field-security projection) deliberately exempts
+              // genuine server-internal entity_object results — a wire caller must never be
+              // able to claim that exemption. count_only passes through unchanged.
+              ResultType: (item.params.ResultType === 'entity_object' ? 'simple' : (item.params.ResultType || 'simple')) as 'simple' | 'entity_object' | 'count_only',
+              StartRow: item.params.StartRow,
+              // Forward the aggregate request to the engine (B40) — omitted here as well as in the
+              // client's input map, so aggregates never reached InternalRunView on this transport.
+              Aggregates: item.params.Aggregates,
+              // DataSource must be forwarded on this transport too (same as the InternalRunView/RunViews maps):
+              // otherwise a CacheLocal batch's DataSource:'Materialized' request silently reads the live view.
+              DataSource: item.params.DataSource,
+              AlternateBaseView: item.params.AlternateBaseView,
+              IncludeBinaryFields: item.params.IncludeBinaryFields,
+              SkipTotalRowCount: item.params.SkipTotalRowCount,
+              // BypassCache likewise — the input type (RunDynamicViewInput) has always declared it, and its
+              // own description promises "the pre-check cache lookup is skipped". Dropping it here left the
+              // provider free to answer a deliberate database read from the server cache.
+              BypassCache: item.params.BypassCache,
+              AfterKey: item.params.AfterKey
+                ? CompositeKey.FromKeyValuePairs(item.params.AfterKey.KeyValuePairs)
+                : undefined,
+              Parameters: this.sanitizeRunViewParameters(item.params.Parameters),
+              Filter: this.parseStructuredRunViewFilter(item.params.Filter),
+              TimeZone: userPayload?.TimeZone,
+            },
+            cacheStatus: item.cacheStatus ? {
+              maxUpdatedAt: item.cacheStatus.maxUpdatedAt,
+              rowCount: item.cacheStatus.rowCount,
+              fieldSecurityKey: item.cacheStatus.fieldSecurityKey ?? undefined,
+            } : undefined,
+          });
+          validIndices.push(index);
+        } catch (err: unknown) {
+          rethrowFieldSecurityDenial(err);
+          LogError(err);
+          failedByIndex.set(index, err instanceof Error ? err.message : 'Unknown error occurred');
+        }
       }
 
-      // Convert GraphQL input types to core types
-      const coreParams: RunViewWithCacheCheckParams[] = input.map(item => {
-        const canonicalEntityName = item.params.EntityName && typeof provider.EntityByName === 'function'
-          ? (provider.EntityByName(item.params.EntityName)?.Name ?? item.params.EntityName)
-          : item.params.EntityName;
-        return ({
-        params: {
-          EntityName: canonicalEntityName,
-          ExtraFilter: item.params.ExtraFilter,
-          OrderBy: item.params.OrderBy,
-          Fields: item.params.Fields,
-          UserSearchString: item.params.UserSearchString,
-          ExcludeUserViewRunID: item.params.ExcludeUserViewRunID,
-          OverrideExcludeFilter: item.params.OverrideExcludeFilter,
-          IgnoreMaxRows: item.params.IgnoreMaxRows,
-          MaxRows: item.params.MaxRows,
-          ForceAuditLog: item.params.ForceAuditLog,
-          AuditLogDescription: item.params.AuditLogDescription,
-          // entity_object is forced to 'simple', matching RunViewGenericInternal: over the
-          // wire the server always returns plain rows (the CLIENT materializes entities),
-          // and server-side enforcement (field-security projection) deliberately exempts
-          // genuine server-internal entity_object results — a wire caller must never be
-          // able to claim that exemption. count_only passes through unchanged.
-          ResultType: (item.params.ResultType === 'entity_object' ? 'simple' : (item.params.ResultType || 'simple')) as 'simple' | 'entity_object' | 'count_only',
-          StartRow: item.params.StartRow,
-          // Forward the aggregate request to the engine (B40) — omitted here as well as in the
-          // client's input map, so aggregates never reached InternalRunView on this transport.
-          Aggregates: item.params.Aggregates,
-          // DataSource must be forwarded on this transport too (same as the InternalRunView/RunViews maps):
-          // otherwise a CacheLocal batch's DataSource:'Materialized' request silently reads the live view.
-          DataSource: item.params.DataSource,
-          AlternateBaseView: item.params.AlternateBaseView,
-          IncludeBinaryFields: item.params.IncludeBinaryFields,
-          SkipTotalRowCount: item.params.SkipTotalRowCount,
-          // BypassCache likewise — the input type (RunDynamicViewInput) has always declared it, and its
-          // own description promises "the pre-check cache lookup is skipped". Dropping it here left the
-          // provider free to answer a deliberate database read from the server cache.
-          BypassCache: item.params.BypassCache,
-          AfterKey: item.params.AfterKey
-            ? CompositeKey.FromKeyValuePairs(item.params.AfterKey.KeyValuePairs)
-            : undefined,
-          Parameters: this.sanitizeRunViewParameters(item.params.Parameters),
-          Filter: this.parseStructuredRunViewFilter(item.params.Filter),
-          TimeZone: userPayload?.TimeZone,
-        },
-        cacheStatus: item.cacheStatus ? {
-          maxUpdatedAt: item.cacheStatus.maxUpdatedAt,
-          rowCount: item.cacheStatus.rowCount,
-          fieldSecurityKey: item.cacheStatus.fieldSecurityKey ?? undefined,
-        } : undefined,
-      });
-      });
+      if (validCoreParams.length === 0 && failedByIndex.size > 0) {
+        const firstError = failedByIndex.values().next().value ?? 'Unknown error occurred';
+        return {
+          success: false,
+          results: [],
+          errorMessage: firstError,
+        };
+      }
 
-      const response = await sqlProvider.RunViewsWithCacheCheck(coreParams, userPayload.userRecord);
+      const response = await sqlProvider.RunViewsWithCacheCheck(validCoreParams, userPayload.userRecord);
 
       // Transform results to include processed data rows (applying API encryption policy on copies)
       const protectRawRows = async (
@@ -1521,15 +1558,16 @@ export class RunViewResolver extends ResolverBase {
         return shallowCopies;
       };
 
-      const transformedResults: RunViewWithCacheCheckResultOutput[] = await Promise.all(
-        response.results.map(async (result, index) => {
-          const inputItem = input[index];
-          const entity = inputItem.params.EntityName ? provider.EntityByName(inputItem.params.EntityName) : undefined;
+      const transformedValidResults: RunViewWithCacheCheckResultOutput[] = await Promise.all(
+        response.results.map(async (result, j) => {
+          const origIndex = validIndices[result.viewIndex ?? j] ?? validIndices[j] ?? j;
+          const inputItem = input[origIndex];
+          const entity = inputItem?.params.EntityName ? provider.EntityByName(inputItem.params.EntityName) : undefined;
 
           // If we have differential data but no entity, that's a configuration error
           if (result.status === 'differential' && result.differentialData && !entity) {
             throw new Error(
-              `Entity '${inputItem.params.EntityName}' not found in provider metadata but server returned differential data. ` +
+              `Entity '${inputItem?.params.EntityName}' not found in provider metadata but server returned differential data. ` +
               `This may indicate a metadata sync issue.`
             );
           }
@@ -1567,7 +1605,7 @@ export class RunViewResolver extends ResolverBase {
             );
             RecordServerTiming('serialize', performance.now() - serStart);
             return {
-              viewIndex: result.viewIndex,
+              viewIndex: origIndex,
               status: result.status,
               Results: undefined,
               differentialData: {
@@ -1606,7 +1644,7 @@ export class RunViewResolver extends ResolverBase {
             const processedRows = this.processRawData(filteredRows, entity.ID, entity, inputItem.params.Fields);
             RecordServerTiming('serialize', performance.now() - serStart);
             return {
-              viewIndex: result.viewIndex,
+              viewIndex: origIndex,
               status: result.status,
               Results: processedRows,
               differentialData: undefined,
@@ -1619,7 +1657,7 @@ export class RunViewResolver extends ResolverBase {
           }
 
           return {
-            viewIndex: result.viewIndex,
+            viewIndex: origIndex,
             status: result.status,
             Results: undefined,
             differentialData: undefined,
@@ -1629,6 +1667,21 @@ export class RunViewResolver extends ResolverBase {
           };
         })
       );
+
+      const transformedResults: RunViewWithCacheCheckResultOutput[] = failedByIndex.size === 0
+        ? transformedValidResults
+        : [
+            ...transformedValidResults,
+            ...Array.from(failedByIndex.entries()).map(([origIndex, errorMessage]) => ({
+              viewIndex: origIndex,
+              status: 'error',
+              Results: undefined,
+              differentialData: undefined,
+              maxUpdatedAt: undefined,
+              rowCount: undefined,
+              errorMessage,
+            })),
+          ].sort((a, b) => a.viewIndex - b.viewIndex);
 
       return {
         success: response.success,
