@@ -843,6 +843,28 @@ describe('AssembleParentOverrides', () => {
     expect(SupersededPins).toEqual(['@memberjunction/core']);
     expect(PatchPins).toEqual([]);
   });
+
+  it('pins parse5-sax-parser to 8.0.0 alongside parse5@^8: 8.0.0 so @angular/build never floats parse5-sax-parser to 8.0.1', () => {
+    const { Overrides } = AssembleParentOverrides({ 'parse5@^7': '7.3.0', 'parse5@^8': '8.0.0' }, {}, []);
+    expect(Overrides).toEqual({
+      'parse5-sax-parser': '8.0.0',
+      'parse5@^7': '7.3.0',
+      'parse5@^8': '8.0.0',
+    });
+  });
+
+  it('pins parse5-sax-parser to 8.0.0 alongside a plain parse5: 8.0.0 override, and respects explicit member overrides', () => {
+    const plain = AssembleParentOverrides({ parse5: '8.0.0' }, {}, []);
+    expect(plain.Overrides).toEqual({ parse5: '8.0.0', 'parse5-sax-parser': '8.0.0' });
+
+    const explicit = AssembleParentOverrides({ 'parse5@^8': '8.0.0' }, { 'parse5-sax-parser': '8.0.1' }, []);
+    expect(explicit.Overrides).toEqual({ 'parse5-sax-parser': '8.0.1', 'parse5@^8': '8.0.0' });
+  });
+
+  it('does not pin parse5-sax-parser when parse5 is pinned at 7.x or 8.1.x+', () => {
+    expect(AssembleParentOverrides({ 'parse5@^7': '7.3.0' }, {}, []).Overrides).toEqual({ 'parse5@^7': '7.3.0' });
+    expect(AssembleParentOverrides({ 'parse5@^8': '8.1.1' }, {}, []).Overrides).toEqual({ 'parse5@^8': '8.1.1' });
+  });
 });
 
 describe('BuildPnpmWorkspaceSettings', () => {
