@@ -940,7 +940,19 @@ export const RunQueryCacheChecks: NamedCheck[] = [
                 Assert(blankIdHit.Success && blankIdHit.CacheHit === true, 'Q22: blank-ID contextUser inside ambient User 2 must resolve to User 2 cache identity');
 
                 // Unstamped RunWithoutUser with no contextUser must NEVER fall back to CurrentUser (user1) or hit a TTL slot without permission check.
-                const unstampedRes = await RLSSessionContext.Instance.RunWithoutUser(() => rq.RunQuery({ ...scopesParams }));
+                // Suppress the bundle-level RLS stamping census strictly for this intentional negative RunWithoutUser probe.
+                const prevCensusCb = gdpProvider?.OnUnstampedRLSStatement;
+                if (gdpProvider) {
+                    gdpProvider.OnUnstampedRLSStatement = undefined;
+                }
+                let unstampedRes: RunQueryResult;
+                try {
+                    unstampedRes = await RLSSessionContext.Instance.RunWithoutUser(() => rq.RunQuery({ ...scopesParams }));
+                } finally {
+                    if (gdpProvider) {
+                        gdpProvider.OnUnstampedRLSStatement = prevCensusCb;
+                    }
+                }
                 Assert(unstampedRes.CacheHit !== true, 'SECURITY (#7528): unstamped RunQuery (RunWithoutUser) hit a warmed CacheLocal slot!');
 
                 // 2. Ambient-user permission parity (ResolveExecutionUser in ValidateQueryForExecution):
