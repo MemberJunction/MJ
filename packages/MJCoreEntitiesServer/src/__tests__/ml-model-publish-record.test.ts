@@ -60,8 +60,8 @@ function acceptingProvider(): IEntityDataProvider {
   return new AcceptingProvider();
 }
 
-/** A refusal record saved through `provider`, as the lifecycle gate writes one. */
-async function SavedPublishRecord(provider: IEntityDataProvider): Promise<MJMLModelPublishRecordEntityServer> {
+/** A new, unsaved refusal record with valid values, as the lifecycle gate builds one. */
+function NewRefusalRecord(provider: IEntityDataProvider): MJMLModelPublishRecordEntityServer {
   const r = new MJMLModelPublishRecordEntityServer(publishRecordEntityInfo(), provider);
   r.ContextCurrentUser = USER;
   r.NewRecord();
@@ -74,6 +74,12 @@ async function SavedPublishRecord(provider: IEntityDataProvider): Promise<MJMLMo
   r.Refusal = JSON.stringify({ kind: 'no-sign-off' });
   r.OverridesFlags = '[]';
   r.Transient = false;
+  return r;
+}
+
+/** A refusal record saved through `provider`, as the lifecycle gate writes one. */
+async function SavedPublishRecord(provider: IEntityDataProvider): Promise<MJMLModelPublishRecordEntityServer> {
+  const r = NewRefusalRecord(provider);
   if (!(await r.Save())) throw new Error(`the fixture row did not save: ${r.LatestResult?.CompleteMessage}`);
   return r;
 }
@@ -97,9 +103,7 @@ describe('MJMLModelPublishRecordEntityServer — publish records are immutable',
   it('passes a new row and a saved row with no change', async () => {
     const r = await SavedPublishRecord(acceptingProvider());
     expect(r.Validate().Success).toBe(true);
-    const fresh = new MJMLModelPublishRecordEntityServer(publishRecordEntityInfo(), acceptingProvider());
-    fresh.NewRecord();
-    fresh.Reason = 'new';
+    const fresh = NewRefusalRecord(acceptingProvider());
     expect(fresh.Validate().Success).toBe(true);
   });
 });
