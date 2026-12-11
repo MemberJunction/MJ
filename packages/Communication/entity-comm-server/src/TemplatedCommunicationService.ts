@@ -13,7 +13,7 @@ import {
   SendingEnvelope,
   SendToPrincipalsParams,
   SendRecipientOutcome,
-  SendResult,
+  CommunicationSendResult,
   ITemplatedCommunicationService,
 } from '@memberjunction/communication-types';
 import {
@@ -188,7 +188,7 @@ export class TemplatedCommunicationService
     params: RenderAndSendParams,
     contextUser?: UserInfo,
     provider?: RequestProvider,
-  ): Promise<SendResult> {
+  ): Promise<CommunicationSendResult> {
     const user = contextUser ?? CommunicationEngine.Instance.ContextUser;
     if (!CommunicationEngine.Instance.Loaded) {
       await CommunicationEngine.Instance.Config(false, user, provider);
@@ -383,7 +383,7 @@ export class TemplatedCommunicationService
 
   /**
    * Evaluates eligibility, validates template alignment, and renders all sendable recipients
-   * inline without dispatching to a provider (used for V1 `PreviewOnly` compatibility).
+   * inline without dispatching to a provider (used for `PreviewOnly` compatibility).
    */
   public async RenderAndPreview(
     params: RenderAndSendParams,
@@ -445,7 +445,7 @@ export class TemplatedCommunicationService
     payload: RenderBatchPayload,
     contextUser?: UserInfo,
     provider?: RequestProvider,
-  ): Promise<SendResult> {
+  ): Promise<CommunicationSendResult> {
     const user = contextUser ?? CommunicationEngine.Instance.ContextUser;
     if (!CommunicationEngine.Instance.Loaded) {
       await CommunicationEngine.Instance.Config(false, user, provider);
@@ -713,7 +713,7 @@ export class TemplatedCommunicationService
     user: UserInfo,
     communicationRunID?: string,
     runChunk?: RunChunkPosition,
-  ): Promise<SendResult> {
+  ): Promise<CommunicationSendResult> {
     const { Sendable, Failed } = this.splitRendered(rendered);
     if (Sendable.length === 0) {
       // Send() is skipped, so it cannot record this chunk; record it here or the run never ends.
@@ -806,7 +806,7 @@ export class TemplatedCommunicationService
     payload: RenderBatchPayload,
     user: UserInfo,
     provider?: RequestProvider,
-  ): Promise<SendResult> {
+  ): Promise<CommunicationSendResult> {
     try {
       return await this.HandleRenderBatch(payload, user, provider);
     } catch (err) {
@@ -836,7 +836,7 @@ export class TemplatedCommunicationService
     blockedOutcomes: SendRecipientOutcome[],
     user: UserInfo,
     provider?: RequestProvider,
-  ): Promise<SendResult> {
+  ): Promise<CommunicationSendResult> {
     const rendered = await this.RenderBatchInline(
       sendableItems,
       resolvedTemplates,

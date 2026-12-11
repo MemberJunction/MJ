@@ -98,7 +98,7 @@ To send recipients to your own page instead of MJAPI's, set the sender's `Prefer
 | `POST <api-root>/preferences/<token>` with `{ Preferences: [{ PreferenceID, State }] }` or `{ UnsubscribeAll: true }` | `{ Found, Success, UnsubscribedAll, Preferences, ErrorMessage? }` |
 
 Both are implemented by `CreateCommsWebhookHandler` in
-[`@memberjunction/server`](../../../MJServer/README.md#communications-v2).
+[`@memberjunction/server`](../../../MJServer/README.md#communications).
 
 ## Building
 

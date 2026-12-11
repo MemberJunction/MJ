@@ -1,5 +1,5 @@
 import { CommunicationEngine, ProcessedMessageServer } from "@memberjunction/communication-engine";
-import { MJCommunicationProviderEntityExtended, Message, MessageRecipient, RenderAndSendParams, SendingEnvelope, SendResult } from "@memberjunction/communication-types";
+import { MJCommunicationProviderEntityExtended, Message, MessageRecipient, RenderAndSendParams, SendingEnvelope, CommunicationSendResult } from "@memberjunction/communication-types";
 import { EntityInfo, IMetadataProvider, IRunViewProvider, LogStatus, Metadata, RunView, RunViewParams, RunViewResult, UserInfo } from "@memberjunction/core";
 import { UUIDsEqual } from "@memberjunction/global";
 import { MJListDetailEntityType, MJListEntityType, MJTemplateEntityExtended, MJTemplateParamEntity } from "@memberjunction/core-entities";
@@ -585,7 +585,7 @@ export class EntityCommunicationsEngine extends EntityCommunicationsEngineBase {
      */
     protected MapSendResult(
         params: EntityCommunicationParams,
-        sendResult: SendResult,
+        sendResult: CommunicationSendResult,
         skippedUnreadable: EntityCommunicationResultItem[],
     ): EntityCommunicationResult {
         const results: EntityCommunicationResultItem[] = [...skippedUnreadable];

@@ -5,7 +5,7 @@ import type {
   EvaluateEligibilityResult,
   RenderAndSendParams,
   SendToPrincipalsParams,
-  SendResult,
+  CommunicationSendResult,
 } from '@memberjunction/communication-types';
 import type { EntityCommunicationParams } from '@memberjunction/entity-communications-base';
 
@@ -195,7 +195,7 @@ vi.mock('@memberjunction/communication-engine', () => ({
         callOrder.push('EvaluateEligibility');
         return state.eligibilityResult;
       }),
-      Send: vi.fn().mockImplementation(async (params: SendToPrincipalsParams): Promise<SendResult> => {
+      Send: vi.fn().mockImplementation(async (params: SendToPrincipalsParams): Promise<CommunicationSendResult> => {
         callOrder.push('CommunicationEngine.Send');
         capturedSendCalls.push(params);
         return {

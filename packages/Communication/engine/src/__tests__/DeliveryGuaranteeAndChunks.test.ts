@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { SendResult } from '@memberjunction/communication-types';
+import type { CommunicationSendResult } from '@memberjunction/communication-types';
 import {
   DEFAULT_DELIVERY_GUARANTEE,
   DescribeChunkOutcome,
@@ -11,7 +11,7 @@ import { FakeCommsDb } from './helpers/FakeCommsDb';
 import type { MJCommunicationSenderEntity } from '@memberjunction/core-entities';
 import { RunView } from '@memberjunction/core';
 
-function result(overrides: Partial<SendResult>): SendResult {
+function result(overrides: Partial<CommunicationSendResult>): CommunicationSendResult {
   return { Success: true, IsAsyncRun: false, TotalCount: 1, QueuedCount: 0, BlockedCount: 0, DeferredCount: 0, ...overrides };
 }
 

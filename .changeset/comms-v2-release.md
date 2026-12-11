@@ -19,11 +19,11 @@
 "@memberjunction/codegen-lib": minor
 ---
 
-Implement MemberJunction Communications V2 (Comms V2): schema, metadata seeds, compliance gate with 9 rule drivers, endpoint resolution, link/pixel tracking, SendGrid webhook/domain auth, public preference center and admin dashboard, templated delivery, and IT188–IT192 integration test suites.
+Implement MemberJunction Communications compliance and dispatch pipeline: schema, metadata seeds, compliance gate with 9 rule drivers, endpoint resolution, link/pixel tracking, SendGrid webhook/domain auth, public preference center and admin dashboard, templated delivery, and IT188–IT192 integration test suites.
 
 Key behavior details:
-- V1 `SendSingleMessage` and `CoreActions` remain unchanged by default; opt into V1 compliance gating via `Message.CheckComplianceGate = true` or `MJ_COMMS_V1_COMPLIANCE_GATE=true`.
-- `EntityCommunicationsEngine.RunEntityCommunication` supports V2 routing via `UseV2 = true` and tags V1 bulk sends as `Message.MessageClass = 'Operational'`.
+- Direct `SendSingleMessage` and `CoreActions` remain unchanged by default; opt into compliance gating via `Message.CheckComplianceGate = true` or `MJ_COMMS_COMPLIANCE_GATE=true`.
+- `EntityCommunicationsEngine.RunEntityCommunication` supports compliance-pipeline routing via `UseCompliancePipeline = true` and tags direct bulk sends as `Message.MessageClass = 'Operational'`.
 - `MessageClass = 'Transactional'` sends require Owner privileges or the `Communications: Send Transactional` authorization.
 - A `Marketing` message must be sent under a preference (`Envelope.PreferenceID`); without one it is blocked with `PreferenceRequired` in every enforcement mode.
 - Every `Marketing` email carries the one-click unsubscribe header (`List-Unsubscribe`, `List-Unsubscribe-Post`), whether or not a compliance regime is enabled. The unsubscribe footer still comes only from an enabled regime.

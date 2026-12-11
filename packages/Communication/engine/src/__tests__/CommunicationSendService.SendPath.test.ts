@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { MessagePayload, RecipientSendTarget, SendingEnvelope, SendRecipientOutcome, SendResult } from '@memberjunction/communication-types';
+import type { MessagePayload, RecipientSendTarget, SendingEnvelope, SendRecipientOutcome, CommunicationSendResult } from '@memberjunction/communication-types';
 import { CredentialEngine } from '@memberjunction/credentials';
 import { CommunicationSendService, VerifyOpenPixelSignature, VerifyTrackingSignature } from '../CommunicationSendService';
 import {
@@ -72,7 +72,7 @@ function send(
   recipients: RecipientSendTarget[],
   sendingEnvelope: SendingEnvelope = envelope('Operational'),
   communicationRunID?: string,
-): Promise<SendResult> {
+): Promise<CommunicationSendResult> {
   return service.Send(
     { Envelope: sendingEnvelope, Payload: PAYLOAD, Recipients: recipients, CommunicationRunID: communicationRunID },
     users.CallerUser,
@@ -91,7 +91,7 @@ function logFor(endpoint: FakeRow): FakeRow | undefined {
   return logs().find((log) => SameID(String(log.CommunicationEndpointID), String(endpoint.ID)));
 }
 
-function outcomeFor(result: SendResult, address: string): SendRecipientOutcome | undefined {
+function outcomeFor(result: CommunicationSendResult, address: string): SendRecipientOutcome | undefined {
   return result.Outcomes?.find((o) => o.Endpoint?.NormalizedValue === address);
 }
 
@@ -981,7 +981,7 @@ describe('CommunicationSendService.CheckComplianceGate', () => {
 });
 
 describe('CommunicationSendService.Send — runs split into chunks', () => {
-  function sendChunk(address: string, run: FakeRow, index: number, count: number): Promise<SendResult> {
+  function sendChunk(address: string, run: FakeRow, index: number, count: number): Promise<CommunicationSendResult> {
     return service.Send(
       {
         Envelope: envelope('Operational'),

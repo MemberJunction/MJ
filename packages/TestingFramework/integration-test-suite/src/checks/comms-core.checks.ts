@@ -1,13 +1,13 @@
 /**
- * comms-v2-core.checks.ts — the 'comms-v2-core' bundle (CV2C1–CV2C3):
+ * comms-core.checks.ts — the 'comms-core' bundle (CV2C1–CV2C3):
  * Verifies the Communications V2 schema, starter metadata seeds, and
  * endpoint resolution/deduplication against the live database.
  *
  * TRANSPORT: server, in-process, on purpose. CV2C1 and CV2C2 read metadata and seed rows.
  * CV2C3 calls CommunicationSendService.ResolveEndpoints, which no GraphQL, REST or remote-operation surface
- * exposes on its own; it runs inside a send, and the sends that have a wire are in comms-v2-wire.
+ * exposes on its own; it runs inside a send, and the sends that have a wire are in comms-wire.
  *
- * CV2C3's rows are named per run, and its teardown never throws; see comms-v2-fixtures.ts.
+ * CV2C3's rows are named per run, and its teardown never throws; see comms-fixtures.ts.
  */
 import { RunView } from '@memberjunction/core';
 import type {
@@ -25,7 +25,7 @@ import {
   IntegrationCheckRegistry,
   NamedCheck,
 } from '@memberjunction/testing-integration';
-import { CommsCleanup, CommsTestAddress, NewCommsRunTag } from './comms-v2-fixtures';
+import { CommsCleanup, CommsTestAddress, NewCommsRunTag } from './comms-fixtures';
 
 const V2_ENTITY_NAMES: readonly string[] = [
   'MJ: Jurisdictions',
@@ -50,19 +50,19 @@ const V2_ENTITY_NAMES: readonly string[] = [
   'MJ: Communication Consent Audit Logs',
 ];
 
-export const CommsV2CoreChecks: NamedCheck[] = [
+export const CommsCoreChecks: NamedCheck[] = [
   {
-    Id: 'comms-v2-core.CV2C1',
-    Name: 'CV2C1: All 20 Comms V2 entities are registered in Metadata',
+    Id: 'comms-core.CV2C1',
+    Name: 'CV2C1: All 20 Communications entities are registered in Metadata',
     Fn: async (ctx: IntegrationCheckContext) => {
       const entityNames = new Set(ctx.Provider.Entities.map((e) => e.Name));
       const missing = V2_ENTITY_NAMES.filter((name) => !entityNames.has(name));
-      AssertEqual(missing.length, 0, `Missing Comms V2 entities in Metadata: ${missing.join(', ')}`);
+      AssertEqual(missing.length, 0, `Missing Communications entities in Metadata: ${missing.join(', ')}`);
     },
   },
   {
-    Id: 'comms-v2-core.CV2C2',
-    Name: 'CV2C2: Starter Comms V2 metadata seeds are present in the database',
+    Id: 'comms-core.CV2C2',
+    Name: 'CV2C2: Starter Communications metadata seeds are present in the database',
     Fn: async (ctx: IntegrationCheckContext) => {
       const rv = new RunView();
       const [senders, prefs, ruleTypes, regimes, policies, principals] = await rv.RunViews(
@@ -86,7 +86,7 @@ export const CommsV2CoreChecks: NamedCheck[] = [
     },
   },
   {
-    Id: 'comms-v2-core.CV2C3',
+    Id: 'comms-core.CV2C3',
     Name: 'CV2C3: ResolveEndpoints creates and deduplicates CommunicationEndpoint + Principal link',
     Fn: async (ctx: IntegrationCheckContext) => {
       await CommunicationEngine.Instance.Config(false, ctx.User);
@@ -175,7 +175,7 @@ export const CommsV2CoreChecks: NamedCheck[] = [
           'Expected ResolveEndpoints to deduplicate case-varied address to same CommunicationEndpointID',
         );
       } finally {
-        const cleanup = new CommsCleanup('comms-v2-core', ctx.User);
+        const cleanup = new CommsCleanup('comms-core', ctx.User);
         if (createdEndpointId) {
           await cleanup.DeleteEndpointDependents([createdEndpointId]);
           await cleanup.DeleteWhere('MJ: Communication Endpoints', `ID='${createdEndpointId}'`);
@@ -192,6 +192,6 @@ export const CommsV2CoreChecks: NamedCheck[] = [
   },
 ];
 
-for (const check of CommsV2CoreChecks) {
+for (const check of CommsCoreChecks) {
   IntegrationCheckRegistry.Instance.Register(check);
 }

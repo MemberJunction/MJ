@@ -682,7 +682,7 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
-            "TestID": "@lookup:MJ: Tests.Name=IT188 - Comms V2 Schema, Seeds and Endpoint Resolution",
+            "TestID": "@lookup:MJ: Tests.Name=IT188 - Communications Schema, Seeds and Endpoint Resolution",
             "Sequence": 15,
             "Status": "Active"
           },
@@ -697,7 +697,7 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
-            "TestID": "@lookup:MJ: Tests.Name=IT189 - Comms V2 Compliance Gate and Jurisdiction Rollup",
+            "TestID": "@lookup:MJ: Tests.Name=IT189 - Communications Compliance Gate and Jurisdiction Rollup",
             "Sequence": 15,
             "Status": "Active"
           },
@@ -712,7 +712,7 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
-            "TestID": "@lookup:MJ: Tests.Name=IT190 - Comms V2 Send Pipeline and Templated Delivery",
+            "TestID": "@lookup:MJ: Tests.Name=IT190 - Communications Send Pipeline and Templated Delivery",
             "Sequence": 15,
             "Status": "Active"
           },
@@ -727,7 +727,7 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
-            "TestID": "@lookup:MJ: Tests.Name=IT191 - Comms V2 Activity Worker and GDPR Erasure",
+            "TestID": "@lookup:MJ: Tests.Name=IT191 - Communications Activity Worker and GDPR Erasure",
             "Sequence": 15,
             "Status": "Active"
           },
@@ -742,7 +742,7 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
-            "TestID": "@lookup:MJ: Tests.Name=IT192 - Comms V2 Public Routes and Sends over the Wire (client transport)",
+            "TestID": "@lookup:MJ: Tests.Name=IT192 - Communications Public Routes and Sends over the Wire (client transport)",
             "Sequence": 87,
             "Status": "Active"
           },

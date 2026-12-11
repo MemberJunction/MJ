@@ -13,7 +13,7 @@ import {
     ProviderCredentialsBase,
     ResolvedEndpoint,
     SendToPrincipalsParams,
-    SendResult,
+    CommunicationSendResult,
 } from "@memberjunction/communication-types";
 import { MJCommunicationBaseMessageTypeEntity, MJCommunicationProviderMessageTypeEntity, MJCommunicationRunEntity } from "@memberjunction/core-entities";
 import { IMetadataProvider, LogError, LogStatus, UserInfo } from "@memberjunction/core";
@@ -85,14 +85,14 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
     private _scheduledSweepRunning = false;
 
     /**
-     * Configures V2 dispatch behavior (chunk fan-out, tracking base URL, HMAC secret, instance enforcement mode).
+     * Configures dispatch behavior (chunk fan-out, tracking base URL, HMAC secret, instance enforcement mode).
      */
     public ConfigureDispatch(config: CommunicationDispatchConfig): void {
         this._sendService.Configure(config);
     }
 
     /**
-     * Processes due `Pending` V2 communication logs whose `ScheduledAt` has arrived.
+     * Processes due `Pending` communication logs whose `ScheduledAt` has arrived.
      */
     public async ProcessDueScheduledLogs(
         contextUser?: UserInfo,
@@ -113,7 +113,7 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
     }
 
     /**
-     * Starts a periodic background sweep that dispatches due `Pending` scheduled/deferred V2 logs.
+     * Starts a periodic background sweep that dispatches due `Pending` scheduled/deferred communication logs.
      */
     public StartScheduledDeferralSweep(intervalMs = 60_000): void {
         if (this._scheduledSweepTimer) {
@@ -138,7 +138,7 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
     }
 
     /**
-     * Stops the periodic background sweep for scheduled/deferred V2 logs.
+     * Stops the periodic background sweep for scheduled/deferred communication logs.
      */
     public StopScheduledDeferralSweep(): void {
         if (this._scheduledSweepTimer) {
@@ -148,7 +148,7 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
     }
 
     /**
-     * V2: Resolves and persists communication endpoints for a batch of principal records.
+     * Resolves and persists communication endpoints for a batch of principal records.
      */
     public async ResolveEndpoints(
         records: PrincipalRecordRef[],
@@ -162,7 +162,7 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
     }
 
     /**
-     * V2: Evaluates pre-flight compliance eligibility for a batch of recipients without sending.
+     * Evaluates pre-flight compliance eligibility for a batch of recipients without sending.
      */
     public async EvaluateEligibility(
         params: EvaluateEligibilityParams,
@@ -175,7 +175,9 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
     }
 
     /**
-     * V1 gate: checks endpoint status and active suppressions for a recipient address.
+     * Pre-send compliance gate method for direct sends (`SendSingleMessage` / `SendMessages`, opted in via
+     * `Message.CheckComplianceGate` or `MJ_COMMS_COMPLIANCE_GATE=true`): checks endpoint status and active
+     * suppressions for a recipient address.
      */
     public async CheckComplianceGate(
         channelID: string,
@@ -192,7 +194,8 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
     }
 
     /**
-     * Batched V1 gate: checks endpoint status and active suppressions across all recipient addresses.
+     * Batched pre-send compliance gate method for direct sends: checks endpoint status and active
+     * suppressions across all recipient addresses.
      */
     public async CheckComplianceGateBatch(
         channelID: string,
@@ -209,12 +212,12 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
     }
 
     /**
-     * V2: Compliance-gated, endpoint-resolved send pipeline with link/open tracking and chunked fan-out.
+     * Compliance-gated, endpoint-resolved send pipeline with link/open tracking and chunked fan-out.
      */
     public async Send(
         params: SendToPrincipalsParams,
         contextUser?: UserInfo,
-    ): Promise<SendResult> {
+    ): Promise<CommunicationSendResult> {
         if (!this.Loaded) {
             throw new Error(`Metadata not loaded. Call Config() before accessing metadata.`);
         }

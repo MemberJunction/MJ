@@ -179,7 +179,7 @@ When using related entity parameters, the engine automatically:
 ## Communications
 
 This package adds two things for [Communications](../../../guides/COMMUNICATIONS_GUIDE.md): a service for
-templated V2 sends, and a bridge that lets `RunEntityCommunication()` use the V2 pipeline.
+templated compliance-gated sends, and opt-in routing that lets `RunEntityCommunication()` use the compliance pipeline.
 
 ### TemplatedCommunicationService
 
@@ -191,7 +191,7 @@ the recipients that may be sent to, and dispatches them with `CommunicationEngin
 |--------|---------|
 | `Instance` | The process-wide singleton |
 | `Configure(config)` | Set `BatchSize`, `EnqueueWork`, `ResolveUser` |
-| `RenderAndSend(params, contextUser?, provider?)` | Evaluate, render and send. Returns `SendResult`. |
+| `RenderAndSend(params, contextUser?, provider?)` | Evaluate, render and send. Returns `CommunicationSendResult`. |
 | `RenderAndPreview(params, contextUser?, provider?)` | Evaluate and render without sending. Returns `{ TotalCount, Rendered, Blocked }`. |
 | `HandleRenderBatch(payload, contextUser?, provider?)` | Render and send one `comms.render` batch. Called by the work-queue handler. |
 | `ValidateTemplateContextParamAlignment(templates)` | Throws when the subject, body and HTML templates define the same parameter differently |
@@ -262,7 +262,7 @@ or its acting user could not be resolved) still records its chunk, so the run is
 
 The package reads no environment variables.
 
-### The V1 bridge
+### Opt-in compliance routing for `RunEntityCommunication()`
 
 `RunEntityCommunication()` behaves as before unless the caller opts in:
 
@@ -277,14 +277,14 @@ const result = await EntityCommunicationsEngine.Instance.RunEntityCommunication(
 }, contextUser);
 ```
 
-| | V1 path (default) | `UseCompliancePipeline: true` |
+| | Direct send path (default) | `UseCompliancePipeline: true` |
 |---|---|---|
 | Sender | `Message.From` | The default `MJ: Communication Senders` row |
 | Message class | `Operational` (unless `Message.MessageClass` is set) | `Operational` |
 | Checks | None by default. Endpoint status and suppressions when `Message.CheckComplianceGate` or `MJ_COMMS_COMPLIANCE_GATE=true` is set | The full gate: suppressions, regimes, quiet hours |
 | Added to the message | Nothing | Compliance footer, unsubscribe headers, tracking, as the regimes require |
 | Rendering | Per recipient, in-process | `TemplatedCommunicationService` (`Inline` for `PreviewOnly` or `IncludeProcessedMessages`, else `WorkQueue`); untemplated messages go straight to `CommunicationEngine.Send()` |
-| Result | `EntityCommunicationResult` | The same shape; blocked and deferred recipients are items with `Skipped: true`. A `Failed` recipient (provider error, render failure) keeps its item, adds its error to `ErrorMessage` and makes `Success` false, as on the V1 path; `OutcomeUnknown` counts as failed. A `DryRun` recipient is reported as a success, as a V1 dry run is |
+| Result | `EntityCommunicationResult` | The same shape; blocked and deferred recipients are items with `Skipped: true`. A `Failed` recipient (provider error, render failure) keeps its item, adds its error to `ErrorMessage` and makes `Success` false, as on the direct send path; `OutcomeUnknown` counts as failed. A `DryRun` recipient is reported as a success, as a direct dry run is |
 
 `UseCompliancePipeline` is ignored when the message sets `From`, CC or BCC recipients, or pairs a literal `Subject` with a body
 template. Field-level security on the address field is enforced on both paths: a recipient whose address the

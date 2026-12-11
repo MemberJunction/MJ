@@ -1,5 +1,5 @@
 /**
- * comms-v2-wire.checks.ts — the 'comms-v2-wire' bundle (CV2W1–CV2W6, IT192): the Comms V2 surfaces
+ * comms-wire.checks.ts — the 'comms-wire' bundle (CV2W1–CV2W6, IT192): the Communications surfaces
  * that have a wire, driven over that wire against a running MJAPI.
  *
  * TRANSPORT: **client**. Nothing here calls an engine class in this process. Fixtures are saved
@@ -14,9 +14,9 @@
  *          handler writes a 'Hard Bounce' suppression and marks the endpoint Hard Bounced.
  *   CV2W3: a webhook signed with the wrong key, one whose body was changed after signing, and one
  *          with no signature headers are each refused with 401, and no suppression appears.
- *   CV2W4: V1 RunEntityCommunicationByViewID over GraphQL in preview mode returns the recipient's
+ *   CV2W4: RunEntityCommunicationByViewID over GraphQL in preview mode returns the recipient's
  *          message and writes no Communication Log.
- *   CV2W5: the same query routed to V2 Send (ContextData.UseCompliancePipeline) for a recipient whose endpoint has
+ *   CV2W5: the same query routed to the compliance-gated Send pipeline (ContextData.UseCompliancePipeline) for a recipient whose endpoint has
  *          an active Hard Bounce suppression reports the recipient skipped with that reason and
  *          writes no Communication Log (so nothing was handed to a provider).
  *   CV2W6: a signed click link answers 302 to its target and a signed open pixel answers with the
@@ -29,7 +29,7 @@
  *     no test provider, so a send that is not blocked would reach the real provider. CV2W5 covers
  *     the non-preview path with a recipient the gate must block.
  *   - "No provider call" as a direct assertion. A provider call cannot be observed from outside
- *     MJAPI; CV2W5 asserts what the wire shows (skipped, no log row) and comms-v2-send.CV2S4
+ *     MJAPI; CV2W5 asserts what the wire shows (skipped, no log row) and comms-send.CV2S4
  *     asserts the call count in-process with a counting provider.
  *
  * NEEDS. MJAPI running with its work-queue host on (`workQueue.enabled`, the default) and
@@ -45,7 +45,7 @@
  * The `/comms` base URL is MJ_IT_COMMS_URL, else the GraphQL endpoint's origin + MJAPI_BASE_PATH + `/comms`.
  *
  * FIXTURES. All created through MJAPI, named with the run's tag and tagged safe to delete; see
- * comms-v2-fixtures.ts for the naming rules and for the append-only rows teardown cannot remove.
+ * comms-fixtures.ts for the naming rules and for the append-only rows teardown cannot remove.
  * CV2W4/CV2W5 use a throwaway `MJ: Employees` row as the recipient and, when the entity has no
  * email message-type mapping, a temporary one that teardown removes. The two Communication Runs
  * MJAPI starts for CV2W4 and CV2W5 are not removed: the V1 result does not return their IDs. Nor are
@@ -72,11 +72,11 @@ import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import { GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
 import { Assert, AssertEqual, IntegrationCheckRegistry, LoadClientConfig, SkipCheck } from '@memberjunction/testing-integration';
 import type { IntegrationCheckContext, NamedCheck } from '@memberjunction/testing-integration';
-import { COMMS_IT_TAG, COMMS_IT_TAG_ASCII, CommsCleanup, CommsTestAddress, NewCommsRunTag } from './comms-v2-fixtures';
+import { COMMS_IT_TAG, COMMS_IT_TAG_ASCII, CommsCleanup, CommsTestAddress, NewCommsRunTag } from './comms-fixtures';
 import { EncryptionUnavailableReason } from './fixture-gates';
 import { Sleep } from './wire-sessions';
 
-const BUNDLE = 'comms-v2-wire';
+const BUNDLE = 'comms-wire';
 const EMPLOYEES_ENTITY = 'MJ: Employees';
 const SIGNATURE_HEADER = 'X-Twilio-Email-Event-Webhook-Signature';
 const TIMESTAMP_HEADER = 'X-Twilio-Email-Event-Webhook-Timestamp';
@@ -312,7 +312,7 @@ async function firstCompanyId(s: WireState): Promise<string> {
     const company = await s.Refs.Wire.GetEntityObject<MJCompanyEntity>('MJ: Companies', s.Refs.User);
     company.NewRecord();
     company.Name = `IT Comms Wire ${s.Refs.RunTag}`;
-    company.Description = `Comms V2 wire fixture ${COMMS_IT_TAG}`;
+    company.Description = `Communications wire fixture ${COMMS_IT_TAG}`;
     Assert(await company.Save(), `saving the fixture company over GraphQL failed: ${company.LatestResult?.CompleteMessage ?? ''}`);
     s.CreatedCompany = company;
     return company.ID;
@@ -648,7 +648,7 @@ function buildMessageInput(s: WireState, call: EntityCommsCall): MessageInput {
         From: '',
         To: '',
         Subject: call.Subject,
-        Body: `Comms V2 wire check ${s.Refs.RunTag} ${COMMS_IT_TAG_ASCII}`,
+        Body: `Communications wire check ${s.Refs.RunTag} ${COMMS_IT_TAG_ASCII}`,
         ContextData: call.UseCompliancePipeline ? { UseCompliancePipeline: true } : {},
     };
 }
@@ -701,9 +701,9 @@ async function suppressEndpoint(s: WireState, endpointID: string): Promise<void>
 
 // ── checks ─────────────────────────────────────────────────────────────────────────────────────
 
-export const CommsV2WireChecks: NamedCheck[] = [
+export const CommsWireChecks: NamedCheck[] = [
     {
-        Id: 'comms-v2-wire.CV2W1',
+        Id: 'comms-wire.CV2W1',
         Name: 'CV2W1: a one-click unsubscribe POST over HTTP is consumed by the comms.activity handler and suppresses the endpoint',
         Fn: async () => {
             const s = fx();
@@ -731,7 +731,7 @@ export const CommsV2WireChecks: NamedCheck[] = [
         },
     },
     {
-        Id: 'comms-v2-wire.CV2W2',
+        Id: 'comms-wire.CV2W2',
         Name: 'CV2W2: a correctly signed SendGrid webhook POST is consumed by the comms.activity handler and hard-bounce-suppresses the endpoint',
         Fn: async () => {
             const s = fx();
@@ -758,7 +758,7 @@ export const CommsV2WireChecks: NamedCheck[] = [
         },
     },
     {
-        Id: 'comms-v2-wire.CV2W3',
+        Id: 'comms-wire.CV2W3',
         Name: 'CV2W3: a SendGrid webhook POST with a bad signature is refused with 401 and suppresses nothing',
         Fn: async () => {
             const s = fx();
@@ -787,8 +787,8 @@ export const CommsV2WireChecks: NamedCheck[] = [
         },
     },
     {
-        Id: 'comms-v2-wire.CV2W4',
-        Name: 'CV2W4: V1 RunEntityCommunicationByViewID over GraphQL previews the message and writes no Communication Log',
+        Id: 'comms-wire.CV2W4',
+        Name: 'CV2W4: RunEntityCommunicationByViewID over GraphQL previews the message and writes no Communication Log',
         Fn: async () => {
             const s = fx();
             const target = await ensureEntityComms(s);
@@ -806,7 +806,7 @@ export const CommsV2WireChecks: NamedCheck[] = [
         },
     },
     {
-        Id: 'comms-v2-wire.CV2W5',
+        Id: 'comms-wire.CV2W5',
         Name: 'CV2W5: a V2 Send over GraphQL to a recipient with an active suppression reports it skipped and writes no Communication Log',
         Fn: async () => {
             const s = fx();
@@ -826,7 +826,7 @@ export const CommsV2WireChecks: NamedCheck[] = [
         },
     },
     {
-        Id: 'comms-v2-wire.CV2W6',
+        Id: 'comms-wire.CV2W6',
         Name: 'CV2W6: signed click and open hits over HTTP are answered at once and recorded by the comms.activity handler; hits for a token on no log are answered and dropped',
         Fn: async () => {
             const s = fx();
@@ -872,7 +872,7 @@ export const CommsV2WireChecks: NamedCheck[] = [
     },
 ];
 
-for (const check of CommsV2WireChecks) {
+for (const check of CommsWireChecks) {
     IntegrationCheckRegistry.Instance.Register(check);
 }
 

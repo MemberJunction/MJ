@@ -25,7 +25,7 @@ import {
   RunChunkPosition,
   SendToPrincipalsParams,
   SendRecipientOutcome,
-  SendResult,
+  CommunicationSendResult,
 } from '@memberjunction/communication-types';
 import { AuthorizationEvaluator, LogError, Metadata, RunView, UserInfo, WellKnownUserSource } from '@memberjunction/core';
 import type {
@@ -53,7 +53,7 @@ import {
 } from './DefaultCommunicationPrincipal';
 
 /**
- * Settings for the V2 send pipeline, applied with
+ * Settings for the compliance-gated send pipeline, applied with
  * `CommunicationEngine.Instance.ConfigureDispatch()`. MJServer sets `BaseTrackingURL`,
  * `TrackingHMACSecret` and `EnqueueWork` at startup.
  */
@@ -310,7 +310,7 @@ export function ComputeProtectedElementsHash(snapshot: ProtectedComplianceSnapsh
 const CACHE_TTL_MS = 60_000;
 
 /**
- * The V2 send pipeline behind `CommunicationEngine.Send()`, `EvaluateEligibility()` and
+ * The compliance-gated send pipeline behind `CommunicationEngine.Send()`, `EvaluateEligibility()` and
  * `ResolveEndpoints()`: resolves endpoints, runs the compliance gate, writes the log, adds the
  * protected compliance elements and tracking, and dispatches inline or through the work queue. Use
  * it through `CommunicationEngine.Instance`; the engine owns the configured instance.
@@ -510,8 +510,8 @@ export class CommunicationSendService {
     params: SendToPrincipalsParams,
     contextUser: UserInfo,
     getProvider: (name: string) => BaseCommunicationProvider,
-  ): Promise<SendResult> {
-    let result: SendResult | undefined;
+  ): Promise<CommunicationSendResult> {
+    let result: CommunicationSendResult | undefined;
     let thrown: unknown;
     try {
       result = await this.sendUnrecorded(params, contextUser, getProvider);
@@ -538,7 +538,7 @@ export class CommunicationSendService {
     params: SendToPrincipalsParams,
     contextUser: UserInfo,
     getProvider: (name: string) => BaseCommunicationProvider,
-  ): Promise<SendResult> {
+  ): Promise<CommunicationSendResult> {
     if (params.Envelope.DelegatedSender) {
       const delegatedCheck = this.validateDelegatedSenderEnvelope(params.Envelope, contextUser);
       if (!delegatedCheck.Allowed) {
@@ -805,7 +805,7 @@ export class CommunicationSendService {
     run: MJCommunicationRunEntity,
     contextUser: UserInfo,
     getProvider: (name: string) => BaseCommunicationProvider,
-  ): Promise<SendResult> {
+  ): Promise<CommunicationSendResult> {
     const eligibility = await this.EvaluateEligibility(
       { Envelope: params.Envelope, Recipients: params.Recipients },
       contextUser,
@@ -2259,7 +2259,9 @@ export class CommunicationSendService {
   }
 
   /**
-   * V1 gate: checks endpoint status and active suppressions for legacy SendSingleMessage / SendMessages callers.
+   * Pre-send compliance gate method for direct `SendSingleMessage` / `SendMessages` callers
+   * (triggered when `Message.CheckComplianceGate` is `true` or `MJ_COMMS_COMPLIANCE_GATE=true`):
+   * checks endpoint status and active suppressions for a single recipient address.
    */
   public async CheckComplianceGate(
     channelID: string,
@@ -2271,7 +2273,8 @@ export class CommunicationSendService {
   }
 
   /**
-   * Batched V1 gate: checks endpoint status and active suppressions across all recipient addresses
+   * Batched pre-send compliance gate method for direct `SendSingleMessage` / `SendMessages` callers:
+   * checks endpoint status and active suppressions across all recipient addresses
    * in at most two RunView calls instead of querying inside a per-recipient loop.
    */
   public async CheckComplianceGateBatch(
@@ -2958,7 +2961,7 @@ export interface RunChunkOutcome {
  */
 export function DescribeChunkOutcome(
   recipientCount: number,
-  result: SendResult | undefined,
+  result: CommunicationSendResult | undefined,
   thrown: unknown,
 ): RunChunkOutcome {
   if (thrown !== undefined) {

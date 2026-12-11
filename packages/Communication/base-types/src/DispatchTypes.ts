@@ -113,7 +113,7 @@ export type SendingDomainStatus = MJCommunicationSendingDomainEntity['Status'];
 export type EndpointStatus = MJCommunicationEndpointEntity['Status'];
 
 // ---------------------------------------------------------------------------
-// Core V2 Dispatch & Payload DTOs
+// Core Compliance-Gated Dispatch & Payload DTOs
 // ---------------------------------------------------------------------------
 
 /**
@@ -248,7 +248,7 @@ export interface DelegatedSenderOptions {
 
 /**
  * Request passed to {@link DelegatedSenderTokenResolver} when resolving a per-user delegated OAuth
- * access token for a V2 send.
+ * access token for a compliance-gated send.
  */
 export interface DelegatedSenderTokenRequest {
   /** Active `MJ: Communication Providers` name (e.g. `'Microsoft Graph'`, `'Gmail'`). */
@@ -455,7 +455,7 @@ export interface SendRecipientOutcome {
 }
 
 /** Result of `CommunicationEngine.Send()` or `ITemplatedCommunicationService.RenderAndSend()`. */
-export interface SendResult {
+export interface CommunicationSendResult {
   /**
    * `false` only when the send could not start (no sender, no permission, no provider, unverified
    * domain, run not created). Individual blocked or failed recipients do not make it `false`; read
@@ -844,7 +844,7 @@ export interface DeleteDomainAuthParams {
 // ---------------------------------------------------------------------------
 
 /**
- * Input to {@link ITemplatedCommunicationService.RenderAndSend}: a V2 send whose content comes from
+ * Input to {@link ITemplatedCommunicationService.RenderAndSend}: a compliance-gated send whose content comes from
  * MJ templates rendered per recipient.
  */
 export interface RenderAndSendParams {
@@ -899,5 +899,5 @@ export interface ITemplatedCommunicationService {
    * Evaluates eligibility, renders templates for the sendable recipients, and dispatches them
    * through `CommunicationEngine.Send()`.
    */
-  RenderAndSend(params: RenderAndSendParams): Promise<SendResult>;
+  RenderAndSend(params: RenderAndSendParams): Promise<CommunicationSendResult>;
 }

@@ -121,7 +121,7 @@ MJServer uses a layered configuration system with the following priority (highes
 | `MJ_AGENT_RUN_WATCHDOG_SWEEP_INTERVAL_MS` | How often the agent-run watchdog sweeps for orphaned runs, once this process has run an agent (ms); `0` = startup sweep only | `300000` |
 | `MJ_DEFAULT_LOCAL_EMBEDDING_MODEL` | `MJ: AI Models` name every process embeds locally with — see [Changing the local embedding model](#changing-the-local-embedding-model) | highest-PowerRank active local model |
 | `MJ_LOG_GRAPHQL_VARIABLES` | Enable redacted verbose echo of GraphQL variables to stdout — see [Debugging GraphQL requests](#debugging-graphql-requests) | `false` |
-| `MJ_COMMS_HMAC_SECRET` | Secret that signs and verifies Communications click-tracking links and open pixels. Long random value, identical on every instance. Unset: links are not rewritten, `/comms/click` rejects every request, and open pixels are unsigned — see [Communications](#communications-v2) | (optional) |
+| `MJ_COMMS_HMAC_SECRET` | Secret that signs and verifies Communications click-tracking links and open pixels. Long random value, identical on every instance. Unset: links are not rewritten, `/comms/click` rejects every request, and open pixels are unsigned — see [Communications](#communications) | (optional) |
 | `COMMUNICATION_VENDOR_WEBHOOK_KEY__SENDGRID` | SendGrid Event Webhook public verification key for `POST /comms/webhooks/sendgrid`. Unset: that route answers `401` | (optional) |
 | `MJ_COMMS_PREFERENCE_ELEMENT_SRC` | URL of the `<mj-comms-preference-center>` element bundle used by `GET /comms/preferences/:token` | bundle from `@memberjunction/ng-communications`, else the built-in page |
 | `MJ_ENABLE_USER_IMPERSONATION` | Infrastructure opt-in for Generic User Impersonation (`'true'` enables; `'false'` emergency kill switch overrides `mj.config.cjs`) — see [User Impersonation](#user-impersonation) | `false` |
@@ -1198,7 +1198,7 @@ Each decision runs as the requesting user, through the `Default Decision` prompt
 |--------|-------------|
 | `serve(resolverPaths, app?, options?)` | Main server initialization function |
 | `createApp()` | Creates a new Express application instance |
-| `CreateCommsWebhookHandler(options?)` | Express router for the public Communications `/comms` routes — see [Communications](#communications-v2) |
+| `CreateCommsWebhookHandler(options?)` | Express router for the public Communications `/comms` routes — see [Communications](#communications) |
 
 #### Types
 

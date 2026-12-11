@@ -1,14 +1,14 @@
 /**
- * comms-v2-send.checks.ts — the 'comms-v2-send' bundle (CV2S1–CV2S7):
+ * comms-send.checks.ts — the 'comms-send' bundle (CV2S1–CV2S7):
  * Exercises CommunicationSendService.Send() (DryRun, link rewriting, open pixel, List-Unsubscribe headers,
  * chunked WorkQueue dispatch, a suppressed recipient) and
  * TemplatedCommunicationService.RenderAndSend() end-to-end against the live database.
  *
- * TRANSPORT: server, in-process, on purpose. V2 Send has no wire of its own: no GraphQL mutation,
+ * TRANSPORT: server, in-process, on purpose. CommunicationSendService.Send has no wire of its own: no GraphQL mutation,
  * REST route or remote operation takes a SendToPrincipalsParams. Its only route from a client is
- * V1 RunEntityCommunicationByViewID with ContextData.UseCompliancePipeline, which carries no DryRun and cannot be
+ * RunEntityCommunicationByViewID with ContextData.UseCompliancePipeline, which carries no DryRun and cannot be
  * handed a test provider, so it is driven over GraphQL only for a recipient the gate must block
- * (comms-v2-wire.CV2W5). What needs a stand-in provider or an injected enqueue hook stays here:
+ * (comms-wire.CV2W5). What needs a stand-in provider or an injected enqueue hook stays here:
  * CV2S1–CV2S3 pass a provider that never contacts a service, and CV2S4 counts provider calls,
  * which nothing outside the process can observe.
  *
@@ -18,7 +18,7 @@
  * (a filtered unique index), and an append-only consent audit log (a trigger).
  *
  * Test data is named per run and tagged safe to delete, and teardown never throws; see
- * comms-v2-fixtures.ts.
+ * comms-fixtures.ts.
  */
 import { DatabaseProviderBase, RunView } from '@memberjunction/core';
 import type { UserInfo } from '@memberjunction/core';
@@ -56,9 +56,9 @@ import {
   IntegrationCheckRegistry,
   NamedCheck,
 } from '@memberjunction/testing-integration';
-import { COMMS_IT_TAG, CommsCleanup, CommsTestAddress, NewCommsRunTag, QuotedIdList } from './comms-v2-fixtures';
+import { COMMS_IT_TAG, CommsCleanup, CommsTestAddress, NewCommsRunTag, QuotedIdList } from './comms-fixtures';
 
-const BUNDLE = 'comms-v2-send';
+const BUNDLE = 'comms-send';
 
 class DryRunTestProvider extends BaseCommunicationProvider {
   public async SendSingleMessage(message: ProcessedMessage): Promise<MessageResult> {
@@ -288,9 +288,9 @@ function readDispatchChunk(payload: Record<string, unknown>): { RunID: string; I
   return { RunID: runId as string, Index: (chunk as { Index: number }).Index, Count: (chunk as { Count: number }).Count };
 }
 
-export const CommsV2SendChecks: NamedCheck[] = [
+export const CommsSendChecks: NamedCheck[] = [
   {
-    Id: 'comms-v2-send.CV2S1',
+    Id: 'comms-send.CV2S1',
     Name: 'CV2S1: CommunicationSendService.Send DryRun persists CommunicationRun/Log with tracking tokens',
     Fn: async (ctx: IntegrationCheckContext) => {
       const { sender, channel, providerId } = await loadEmailContext(ctx);
@@ -387,7 +387,7 @@ export const CommsV2SendChecks: NamedCheck[] = [
     },
   },
   {
-    Id: 'comms-v2-send.CV2S2',
+    Id: 'comms-send.CV2S2',
     Name: 'CV2S2: CommunicationSendService.Send dispatches comms.dispatch chunk when exceeding AsyncThreshold',
     Fn: async (ctx: IntegrationCheckContext) => {
       const { sender, channel, providerId, userEntityId } = await loadEmailContext(ctx);
@@ -446,7 +446,7 @@ export const CommsV2SendChecks: NamedCheck[] = [
     },
   },
   {
-    Id: 'comms-v2-send.CV2S3',
+    Id: 'comms-send.CV2S3',
     Name: 'CV2S3: TemplatedCommunicationService.RenderAndSend renders live templates and sends DryRun',
     Fn: async (ctx: IntegrationCheckContext) => {
       const { sender, channel, providerId, userEntityId } = await loadEmailContext(ctx);
@@ -462,7 +462,7 @@ export const CommsV2SendChecks: NamedCheck[] = [
       const runTag = NewCommsRunTag('cv2s3');
       const address = CommsTestAddress(runTag);
       template.Name = `CV2S3 ${runTag} ${COMMS_IT_TAG}`;
-      template.Description = `Comms V2 send fixture ${COMMS_IT_TAG}`;
+      template.Description = `Communications send fixture ${COMMS_IT_TAG}`;
       template.UserID = ctx.User.ID;
       template.IsActive = true;
 
@@ -490,7 +490,7 @@ export const CommsV2SendChecks: NamedCheck[] = [
             },
             Templates: {
               HTMLBodyTemplateID: template.ID,
-              SharedContextData: { Name: 'Comms V2 Tester' },
+              SharedContextData: { Name: 'Communications Tester' },
             },
             Recipients: [
               {
@@ -519,10 +519,10 @@ export const CommsV2SendChecks: NamedCheck[] = [
     },
   },
   {
-    Id: 'comms-v2-send.CV2S4',
+    Id: 'comms-send.CV2S4',
     Name: 'CV2S4: CommunicationSendService.Send blocks a recipient with an active suppression and never calls the provider',
     // In-process by necessity: "the provider was not called" is only observable from inside the
-    // process that owns the provider. The same block is asserted over GraphQL by comms-v2-wire.CV2W5.
+    // process that owns the provider. The same block is asserted over GraphQL by comms-wire.CV2W5.
     Fn: async (ctx: IntegrationCheckContext) => {
       const { sender, channel, providerId } = await loadEmailContext(ctx);
       const runTag = NewCommsRunTag('cv2s4');
@@ -599,7 +599,7 @@ export const CommsV2SendChecks: NamedCheck[] = [
   },
 
   {
-    Id: 'comms-v2-send.CV2S5',
+    Id: 'comms-send.CV2S5',
     Name: 'CV2S5: a chunked run records one Communication Run Chunk per chunk and ends exactly when the last chunk finishes',
     Fn: async (ctx: IntegrationCheckContext) => {
       const { sender, channel, providerId } = await loadEmailContext(ctx);
@@ -663,7 +663,7 @@ export const CommsV2SendChecks: NamedCheck[] = [
     },
   },
   {
-    Id: 'comms-v2-send.CV2S6',
+    Id: 'comms-send.CV2S6',
     Name: 'CV2S6: a log stuck In-Progress is never resent under At Most Once and is reclaimed under At Least Once',
     Fn: async (ctx: IntegrationCheckContext) => {
       const dbProvider = requireDbProvider(ctx, 'CV2S6');
@@ -734,7 +734,7 @@ export const CommsV2SendChecks: NamedCheck[] = [
     },
   },
   {
-    Id: 'comms-v2-send.CV2S7',
+    Id: 'comms-send.CV2S7',
     Name: 'CV2S7: one active Admin Block per address, and an append-only consent audit log, enforced by the database',
     Fn: async (ctx: IntegrationCheckContext) => {
       const dbProvider = requireDbProvider(ctx, 'CV2S7');
@@ -808,6 +808,6 @@ export const CommsV2SendChecks: NamedCheck[] = [
   },
 ];
 
-for (const check of CommsV2SendChecks) {
+for (const check of CommsSendChecks) {
   IntegrationCheckRegistry.Instance.Register(check);
 }

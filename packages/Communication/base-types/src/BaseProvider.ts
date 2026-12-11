@@ -161,14 +161,16 @@ export class Message {
 
     /**
      * Optional compliance message class (`Transactional`, `Operational`, or `Marketing`).
-     * Used when V1 sends run through the compliance gate; defaults to `Transactional` on
+     * Used when direct sends (`SendSingleMessage` / `SendMessages`) run through the compliance gate; defaults to `Transactional` on
      * single sends and `Operational` on entity-communications bulk sends.
      */
     public MessageClass?: MessageClass;
 
     /**
-     * Optional opt-in flag to run the V2 compliance gate on V1 `SendSingleMessage` /
-     * `SendMessages` calls. Can also be enabled globally with `MJ_COMMS_COMPLIANCE_GATE=true`.
+     * Optional boolean opt-in on a {@link Message} to run endpoint-status and active-suppression
+     * compliance checks during direct `SendSingleMessage` / `SendMessages` calls (invokes
+     * `CommunicationEngine.CheckComplianceGateBatch()`). Can also be enabled globally with
+     * `MJ_COMMS_COMPLIANCE_GATE=true`.
      */
     public CheckComplianceGate?: boolean;
 

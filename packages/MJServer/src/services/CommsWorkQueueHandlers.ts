@@ -1,5 +1,5 @@
 /**
- * @fileoverview Durable WorkQueue handlers and V2 dispatch wiring for Communications V2.
+ * @fileoverview Durable WorkQueue handlers and dispatch wiring for Communications.
  *
  * Registers `BaseWorkHandler` implementations for:
  *   - `comms.dispatch` — chunked `CommunicationSendService.Send()` execution
@@ -59,7 +59,7 @@ import {
 } from '../rest/CommsWebhookHandler.js';
 import { GetActiveRequestImpersonationSession } from '../auth/impersonationGuard.js';
 
-/** Handler key (and topic name) for chunked V2 sends. */
+/** Handler key (and topic name) for chunked compliance-pipeline sends. */
 export const COMMS_DISPATCH_HANDLER_KEY = 'comms.dispatch';
 /** Handler key (and topic name) for templated render batches. */
 export const COMMS_RENDER_HANDLER_KEY = 'comms.render';
@@ -99,7 +99,7 @@ function isRunViewProvider(provider: IMetadataProvider): provider is IMetadataPr
     );
 }
 
-/** Payload of one `comms.dispatch` work item: one chunk of a V2 send. */
+/** Payload of one `comms.dispatch` work item: one chunk of a compliance-pipeline send. */
 export interface CommsDispatchWorkPayload {
     CommunicationRunID?: string;
     Envelope: WireSendingEnvelope;
