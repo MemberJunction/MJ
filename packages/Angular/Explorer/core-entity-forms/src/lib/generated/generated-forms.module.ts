@@ -507,6 +507,20 @@ import { MJTestSuiteRunFormComponent } from "./Entities/MJTestSuiteRun/mjtestsui
 import { MJTestSuiteTestFormComponent } from "./Entities/MJTestSuiteTest/mjtestsuitetest.form.component";
 import { MJTestTypeFormComponent } from "./Entities/MJTestType/mjtesttype.form.component";
 import { MJThemeFormComponent } from "./Entities/MJTheme/mjtheme.form.component";
+import { MJTourFormComponent } from "./Entities/MJTour/mjtour.form.component";
+import { MJTourLearningPathFormComponent } from "./Entities/MJTourLearningPath/mjtourlearningpath.form.component";
+import { MJTourLearningPathTourLinkFormComponent } from "./Entities/MJTourLearningPathTourLink/mjtourlearningpathtourlink.form.component";
+import { MJTourOverrideFormComponent } from "./Entities/MJTourOverride/mjtouroverride.form.component";
+import { MJTourPrerequisiteFormComponent } from "./Entities/MJTourPrerequisite/mjtourprerequisite.form.component";
+import { MJTourRunFormComponent } from "./Entities/MJTourRun/mjtourrun.form.component";
+import { MJTourRunStepFormComponent } from "./Entities/MJTourRunStep/mjtourrunstep.form.component";
+import { MJTourStepFormComponent } from "./Entities/MJTourStep/mjtourstep.form.component";
+import { MJTourStepPathFormComponent } from "./Entities/MJTourStepPath/mjtoursteppath.form.component";
+import { MJTourStepTypeFormComponent } from "./Entities/MJTourStepType/mjtoursteptype.form.component";
+import { MJTourSurfaceFormComponent } from "./Entities/MJTourSurface/mjtoursurface.form.component";
+import { MJTourSurfaceTourFormComponent } from "./Entities/MJTourSurfaceTour/mjtoursurfacetour.form.component";
+import { MJTourTriggerFormComponent } from "./Entities/MJTourTrigger/mjtourtrigger.form.component";
+import { MJTourVersionFormComponent } from "./Entities/MJTourVersion/mjtourversion.form.component";
 import { MJTranscriptFormComponent } from "./Entities/MJTranscript/mjtranscript.form.component";
 import { MJTranscriptSegmentFormComponent } from "./Entities/MJTranscriptSegment/mjtranscriptsegment.form.component";
 import { MJTranscriptionRunFormComponent } from "./Entities/MJTranscriptionRun/mjtranscriptionrun.form.component";
@@ -601,6 +615,7 @@ declarations: [
     MJMaterializedResultFormComponent,
     MJMeetingParticipantFormComponent,
     MJNotetakerSessionParticipantFormComponent,
+    MJTourVersionFormComponent,
     MJUserConnectedAccountBindingFormComponent
 ],
 imports: [
@@ -703,7 +718,8 @@ declarations: [
     MJExperimentSessionFormComponent,
     MJMCPServerConnectionToolFormComponent,
     MJMLSearchStrategyComparisonFormComponent,
-    MJMetadataOverrideFormComponent
+    MJMetadataOverrideFormComponent,
+    MJTourLearningPathTourLinkFormComponent
 ],
 imports: [
     CommonModule,
@@ -775,7 +791,8 @@ declarations: [
     MJJurisdictionMemberFormComponent,
     MJOAuthAuthServerMetadataCacheFormComponent,
     MJResourcePermissionFormComponent,
-    MJRubricVersionFormComponent
+    MJRubricVersionFormComponent,
+    MJTourLearningPathFormComponent
 ],
 imports: [
     CommonModule,
@@ -803,7 +820,8 @@ declarations: [
     MJGeneratedCodeCategoryFormComponent,
     MJQueryFieldFormComponent,
     MJRSUPendingWorkFormComponent,
-    MJResourceTypeFormComponent
+    MJResourceTypeFormComponent,
+    MJTourPrerequisiteFormComponent
 ],
 imports: [
     CommonModule,
@@ -895,7 +913,8 @@ declarations: [
     MJRecordArtifactFormComponent,
     MJRubricEvaluationScoreFormComponent,
     MJTagCoOccurrenceFormComponent,
-    MJTemplateContentFormComponent
+    MJTemplateContentFormComponent,
+    MJTourRunFormComponent
 ],
 imports: [
     CommonModule,
@@ -926,7 +945,9 @@ declarations: [
     MJQueryFormComponent,
     MJRecordCloneLogFormComponent,
     MJTestRunOutputFormComponent,
-    MJTestRunOutputTypeFormComponent
+    MJTestRunOutputTypeFormComponent,
+    MJTourStepFormComponent,
+    MJTourStepTypeFormComponent
 ],
 imports: [
     CommonModule,
@@ -998,7 +1019,8 @@ declarations: [
     MJInteractionOfferFormComponent,
     MJMagicLinkInviteAllowedDomainFormComponent,
     MJRowLevelSecurityFilterFormComponent,
-    MJSignatureRequestRecipientFormComponent
+    MJSignatureRequestRecipientFormComponent,
+    MJTourFormComponent
 ],
 imports: [
     CommonModule,
@@ -1033,6 +1055,7 @@ declarations: [
     MJSchemaInfoFormComponent,
     MJSignatureProviderFormComponent,
     MJTaggedItemFormComponent,
+    MJTourStepPathFormComponent,
     MJUserFormComponent,
     MJWebSearchProviderFormComponent
 ],
@@ -1132,6 +1155,7 @@ declarations: [
     MJMagicLinkRedemptionFormComponent,
     MJScheduledJobTypeFormComponent,
     MJSignatureRequestDocumentFormComponent,
+    MJTourTriggerFormComponent,
     MJUserViewFormComponent
 ],
 imports: [
@@ -1390,6 +1414,7 @@ declarations: [
     MJRecordLinkFormComponent,
     MJTestRubricFormComponent,
     MJTestRunFormComponent,
+    MJTourRunStepFormComponent,
     MJUserRoutineFormComponent,
     MJWorkspaceFormComponent
 ],
@@ -1529,6 +1554,7 @@ declarations: [
     MJSearchProviderFormComponent,
     MJSignatureAccountFormComponent,
     MJTaskTypeFormComponent,
+    MJTourSurfaceFormComponent,
     MJUserConnectedAccountTypeFormComponent
 ],
 imports: [
@@ -1558,6 +1584,7 @@ declarations: [
     MJFileCategoryFormComponent,
     MJRecordProcessFormComponent,
     MJTemplateFormComponent,
+    MJTourOverrideFormComponent,
     MJUserConnectedAccountTokenFormComponent
 ],
 imports: [
@@ -1590,6 +1617,7 @@ declarations: [
     MJRecordGeoCodeFormComponent,
     MJScheduledJobRunFormComponent,
     MJTemplateParamFormComponent,
+    MJTourSurfaceTourFormComponent,
     MJUserFavoriteFormComponent
 ],
 imports: [
