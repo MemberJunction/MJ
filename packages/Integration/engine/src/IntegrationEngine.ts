@@ -420,6 +420,46 @@ export function SubtractWatermarkSeconds(watermark: string, seconds: number): st
     return new Date(ms - seconds * 1000).toISOString();
 }
 
+/** Maximum lead above sync start time tolerated as normal clock skew before clamping a pull watermark. */
+export const DEFAULT_FUTURE_WATERMARK_TOLERANCE_MS = 5 * 60 * 1000;
+
+export interface ClampFutureWatermarkResult {
+    Value: string;
+    Clamped: boolean;
+    LeadMs: number;
+}
+
+/**
+ * Clamps an ISO-8601 date-time watermark to `ceilingMs` when it exceeds `ceilingMs + toleranceMs`.
+ * Preserves an explicit numeric UTC offset (`±HH:MM` or `±HHMM`) when present; leaves non-timestamps,
+ * date-only strings, and values within tolerance unchanged.
+ */
+export function ClampFutureWatermark(
+    watermark: string,
+    ceilingMs: number,
+    toleranceMs: number = DEFAULT_FUTURE_WATERMARK_TOLERANCE_MS,
+): ClampFutureWatermarkResult {
+    const m = /^\s*(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2}(\.\d+)?)\s*(Z|([+-])(\d{2})(:?)(\d{2}))?\s*$/i.exec(watermark);
+    if (!m) return { Value: watermark, Clamped: false, LeadMs: 0 };
+
+    const [, datePart, timePart, fracPart, zone, sign, offH, offColon, offM] = m;
+    const normalized = zone ? `${datePart}T${timePart}${zone}` : `${datePart}T${timePart}Z`;
+    const parsedMs = Date.parse(normalized);
+    if (Number.isNaN(parsedMs)) return { Value: watermark, Clamped: false, LeadMs: 0 };
+
+    const leadMs = parsedMs - ceilingMs;
+    if (leadMs <= toleranceMs) return { Value: watermark, Clamped: false, LeadMs: 0 };
+
+    if (sign && offH && offM) {
+        const offsetMinutes = (sign === '-' ? -1 : 1) * (parseInt(offH, 10) * 60 + parseInt(offM, 10));
+        const shifted = new Date(ceilingMs + offsetMinutes * 60 * 1000);
+        const iso = shifted.toISOString();
+        const body = fracPart ? iso.slice(0, 23) : iso.slice(0, 19);
+        return { Value: `${body}${sign}${offH}${offColon}${offM}`, Clamped: true, LeadMs: leadMs };
+    }
+    return { Value: new Date(ceilingMs).toISOString(), Clamped: true, LeadMs: leadMs };
+}
+
 /**
  * What one apply batch already knows about its destination rows before writing any of them.
  *
@@ -3138,6 +3178,28 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         };
 
         let hasMore = true;
+        const mapSyncStartedAtMs = Date.now();
+        let futureWatermarkWarned = false;
+        const clampTimestampWatermark = (value: string, type: WatermarkType): string => {
+            if (type !== 'Timestamp') return value;
+            const clamped = ClampFutureWatermark(value, mapSyncStartedAtMs);
+            if (clamped.Clamped && !futureWatermarkWarned) {
+                futureWatermarkWarned = true;
+                const leadSeconds = Math.round(clamped.LeadMs / 1000);
+                logger?.warning(
+                    entityMap.ExternalObjectName ?? entityMap.ID,
+                    'WATERMARK_FUTURE_CLAMPED',
+                    `${entityMap.ExternalObjectName ?? entityMap.ID}: source watermark '${value}' is ${leadSeconds}s ahead of sync start time; clamped to '${clamped.Value}' to avoid skipping records.`,
+                    {
+                        rawWatermark: value,
+                        clampedWatermark: clamped.Value,
+                        leadSeconds,
+                        ceilingIso: new Date(mapSyncStartedAtMs).toISOString(),
+                    },
+                );
+            }
+            return clamped.Value;
+        };
         let currentWatermark = initialWatermark;
         let currentWatermarkType: WatermarkType =
             initialWatermark && watermark?.WatermarkType ? (watermark.WatermarkType as WatermarkType) : 'Timestamp';
@@ -3719,10 +3781,9 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             }
 
             if (batch.NewWatermarkValue) {
-                currentWatermark = batch.NewWatermarkValue;   // §10 — track the max seen; failures never hold it back
-                // A value with no declared type is a timestamp — the stored row's type must not outlive
-                // the connector that wrote it (e.g. an object that stopped using ETags).
-                currentWatermarkType = batch.NewWatermarkType ?? 'Timestamp';
+                const nextWatermarkType: WatermarkType = batch.NewWatermarkType ?? 'Timestamp';
+                currentWatermark = clampTimestampWatermark(batch.NewWatermarkValue, nextWatermarkType);
+                currentWatermarkType = nextWatermarkType;
             }
             currentPage = batch.NextPage;
             currentOffset = batch.NextOffset;
@@ -3891,18 +3952,16 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             let finalWatermark: string;
             let finalWatermarkType: WatermarkType;
             if (currentWatermark) {
-                // §10 — advance to the max watermark seen, ALWAYS. Errored records are dead-lettered (logged +
-                // counted), never held against the watermark — a permanently-failing record must not freeze the
-                // stream. A full sync advances to wall-clock "now" — EXCEPT a connector whose watermark is a
-                // reliable monotonic max (MonotonicWatermark=true) or a non-timestamp token (e.g. ChangeToken
-                // for HTTP ETags): for those, preserving the source's own token instead of overwriting with an
-                // ISO timestamp lets the next incremental sync validate and reuse it.
-                const incrementalWatermark = currentWatermark;
-                // D2 clock-skew safety net: a clean full sync advances to wall-clock "now", but if the source's
-                // own max watermark is AHEAD of our clock, advancing to "now" would skip the (now, sourceMax]
-                // window on the next incremental — so never advance the watermark below the max value seen.
+                const clampedCurrent = clampTimestampWatermark(currentWatermark, currentWatermarkType);
+                const incrementalWatermark = clampedCurrent;
                 let fullSyncWatermark = new Date().toISOString();
-                if (currentWatermark > fullSyncWatermark) fullSyncWatermark = currentWatermark;
+                const clampedMs = Date.parse(clampedCurrent);
+                const nowMs = Date.parse(fullSyncWatermark);
+                if (!Number.isNaN(clampedMs) && clampedMs > nowMs) {
+                    fullSyncWatermark = clampedCurrent;
+                } else if (Number.isNaN(clampedMs) && clampedCurrent > fullSyncWatermark) {
+                    fullSyncWatermark = clampedCurrent;
+                }
                 if (config.fullSync && !config.connector.MonotonicWatermark && currentWatermarkType === 'Timestamp') {
                     finalWatermark = fullSyncWatermark;
                     finalWatermarkType = 'Timestamp';
