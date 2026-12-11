@@ -4,7 +4,7 @@
  * endpoint resolution/deduplication against the live database.
  *
  * TRANSPORT: server, in-process, on purpose. CV2C1 and CV2C2 read metadata and seed rows.
- * CV2C3 calls V2SendService.ResolveEndpoints, which no GraphQL, REST or remote-operation surface
+ * CV2C3 calls CommunicationSendService.ResolveEndpoints, which no GraphQL, REST or remote-operation surface
  * exposes on its own; it runs inside a send, and the sends that have a wire are in comms-v2-wire.
  *
  * CV2C3's rows are named per run, and its teardown never throws; see comms-v2-fixtures.ts.
@@ -15,7 +15,7 @@ import type {
   MJEntityCommunicationFieldEntity,
   MJEntityCommunicationMessageTypeEntity,
 } from '@memberjunction/core-entities';
-import { CommunicationEngine, PrincipalRecordKey, V2SendService } from '@memberjunction/communication-engine';
+import { CommunicationEngine, PrincipalRecordKey, CommunicationSendService } from '@memberjunction/communication-engine';
 import { CommunicationEngineBase } from '@memberjunction/communication-types';
 import { UUIDsEqual } from '@memberjunction/global';
 import {
@@ -110,7 +110,7 @@ export const CommsV2CoreChecks: NamedCheck[] = [
       let createdEndpointId: string | null = null;
       let createdMsgType: MJEntityCommunicationMessageTypeEntity | null = null;
       let createdField: MJEntityCommunicationFieldEntity | null = null;
-      const sendService = new V2SendService();
+      const sendService = new CommunicationSendService();
 
       try {
         const hasMapping = CommunicationEngineBase.Instance.Metadata.EntityCommunicationMessageTypes.some(

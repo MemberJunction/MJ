@@ -2,11 +2,11 @@
  * @fileoverview Durable WorkQueue handlers and V2 dispatch wiring for Communications V2.
  *
  * Registers `BaseWorkHandler` implementations for:
- *   - `comms.dispatch` — chunked `V2SendService.Send()` execution
+ *   - `comms.dispatch` — chunked `CommunicationSendService.Send()` execution
  *   - `comms.render`   — `TemplatedCommunicationService.HandleRenderBatch()`
  *   - `comms.activity` — `CommsActivityWorker.ProcessActivityBatch()` (webhooks, opens, clicks, unsubscribes)
  *
- * Also configures `CommunicationEngine.Instance.ConfigureV2Dispatch()` and
+ * Also configures `CommunicationEngine.Instance.ConfigureDispatch()` and
  * `TemplatedCommunicationService.Instance.Configure()` to publish onto `WorkQueueEngine.Instance`.
  *
  * @module @memberjunction/server/services/CommsWorkQueueHandlers
@@ -142,7 +142,7 @@ function resolveEffectiveDelegatedSendScopes(
  * Configures `CommunicationEngine` and `TemplatedCommunicationService` to publish
  * async chunks/batches onto `WorkQueueEngine` and use unified tracking URL/HMAC settings.
  */
-export function ConfigureCommsV2WorkQueue(
+export function ConfigureCommsWorkQueue(
     baseTrackingUrl?: string,
     trackingHmacSecret?: string,
     workQueueEnabled = true,
@@ -222,7 +222,7 @@ export function ConfigureCommsV2WorkQueue(
         return { Status: 'denied', Reason: decision.Reason };
     };
 
-    CommunicationEngine.Instance.ConfigureV2Dispatch({
+    CommunicationEngine.Instance.ConfigureDispatch({
         BaseTrackingURL: baseTrackingUrl,
         TrackingHMACSecret: resolvedSecret,
         EnqueueWork: enqueueWork,

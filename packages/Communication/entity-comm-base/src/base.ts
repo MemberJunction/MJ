@@ -35,7 +35,7 @@ export class EntityCommunicationParams {
      * Explicit opt-in to route this entity communication through the V2 compliance-gated pipeline.
      * Defaults to `false` so existing V1 callers retain exact V1 behaviour.
      */
-    UseV2?: boolean = false
+    UseCompliancePipeline?: boolean = false
 }
 export class EntityCommunicationResultItem {
     RecipientData: any

@@ -1,17 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { SendV2Result } from '@memberjunction/communication-types';
+import type { SendResult } from '@memberjunction/communication-types';
 import {
   DEFAULT_DELIVERY_GUARANTEE,
   DescribeChunkOutcome,
   PickDeliveryGuarantee,
-  V2SendService,
-} from '../V2SendService';
-import { ENTITY, IDS, InstallCommsEngine, InstalledEngine, SeedRun, SeedSender } from './helpers/CommsV2Harness';
+  CommunicationSendService,
+} from '../CommunicationSendService';
+import { ENTITY, IDS, InstallCommsEngine, InstalledEngine, SeedRun, SeedSender } from './helpers/CommsDispatchHarness';
 import { FakeCommsDb } from './helpers/FakeCommsDb';
 import type { MJCommunicationSenderEntity } from '@memberjunction/core-entities';
 import { RunView } from '@memberjunction/core';
 
-function result(overrides: Partial<SendV2Result>): SendV2Result {
+function result(overrides: Partial<SendResult>): SendResult {
   return { Success: true, IsAsyncRun: false, TotalCount: 1, QueuedCount: 0, BlockedCount: 0, DeferredCount: 0, ...overrides };
 }
 
@@ -59,10 +59,10 @@ describe('DescribeChunkOutcome', () => {
   });
 });
 
-describe('V2SendService.ResolveDeliveryGuarantee', () => {
+describe('CommunicationSendService.ResolveDeliveryGuarantee', () => {
   let db: FakeCommsDb;
   let users: InstalledEngine;
-  let service: V2SendService;
+  let service: CommunicationSendService;
   const PARENT = 'aaaaaaaa-0000-4000-8000-00000000000a';
   const GRANDPARENT = 'aaaaaaaa-0000-4000-8000-00000000000b';
 
@@ -82,7 +82,7 @@ describe('V2SendService.ResolveDeliveryGuarantee', () => {
     Grandparent?: 'At Most Once' | 'At Least Once' | null;
   }): void {
     db = new FakeCommsDb();
-    service = new V2SendService();
+    service = new CommunicationSendService();
     users = InstallCommsEngine(db, { ProviderDeliveryGuarantee: options.Provider });
     db.Seed(ENTITY.Senders, { ID: GRANDPARENT, Name: 'Grandparent', Status: 'Active', IsDefault: false, ParentSenderID: null, DeliveryGuarantee: options.Grandparent ?? null });
     db.Seed(ENTITY.Senders, { ID: PARENT, Name: 'Parent', Status: 'Active', IsDefault: false, ParentSenderID: GRANDPARENT, DeliveryGuarantee: options.Parent ?? null });

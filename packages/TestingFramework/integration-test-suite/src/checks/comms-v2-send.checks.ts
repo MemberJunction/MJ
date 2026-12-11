@@ -1,12 +1,12 @@
 /**
  * comms-v2-send.checks.ts — the 'comms-v2-send' bundle (CV2S1–CV2S7):
- * Exercises V2SendService.Send() (DryRun, link rewriting, open pixel, List-Unsubscribe headers,
+ * Exercises CommunicationSendService.Send() (DryRun, link rewriting, open pixel, List-Unsubscribe headers,
  * chunked WorkQueue dispatch, a suppressed recipient) and
  * TemplatedCommunicationService.RenderAndSend() end-to-end against the live database.
  *
  * TRANSPORT: server, in-process, on purpose. V2 Send has no wire of its own: no GraphQL mutation,
  * REST route or remote operation takes a SendToPrincipalsParams. Its only route from a client is
- * V1 RunEntityCommunicationByViewID with ContextData.UseV2, which carries no DryRun and cannot be
+ * V1 RunEntityCommunicationByViewID with ContextData.UseCompliancePipeline, which carries no DryRun and cannot be
  * handed a test provider, so it is driven over GraphQL only for a recipient the gate must block
  * (comms-v2-wire.CV2W5). What needs a stand-in provider or an injected enqueue hook stays here:
  * CV2S1–CV2S3 pass a provider that never contacts a service, and CV2S4 counts provider calls,
@@ -44,7 +44,7 @@ import {
   CommunicationEngine,
   ComputeEndpointHash,
   ComputeTrackingSignature,
-  V2SendService,
+  CommunicationSendService,
   VerifyTrackingSignature,
 } from '@memberjunction/communication-engine';
 import { TemplatedCommunicationService } from '@memberjunction/entity-communications-server';
@@ -291,10 +291,10 @@ function readDispatchChunk(payload: Record<string, unknown>): { RunID: string; I
 export const CommsV2SendChecks: NamedCheck[] = [
   {
     Id: 'comms-v2-send.CV2S1',
-    Name: 'CV2S1: V2SendService.Send DryRun persists CommunicationRun/Log with tracking tokens',
+    Name: 'CV2S1: CommunicationSendService.Send DryRun persists CommunicationRun/Log with tracking tokens',
     Fn: async (ctx: IntegrationCheckContext) => {
       const { sender, channel, providerId } = await loadEmailContext(ctx);
-      const sendService = new V2SendService();
+      const sendService = new CommunicationSendService();
       const runTag = NewCommsRunTag('cv2s1');
       const hmacSecret = `mj-it-${runTag}-hmac-secret`;
       sendService.Configure({
@@ -345,7 +345,7 @@ export const CommsV2SendChecks: NamedCheck[] = [
         );
 
         runId = result.CommunicationRunID;
-        Assert(result.Success, `Expected V2SendService.Send DryRun to succeed: ${result.ErrorMessage ?? ''}`);
+        Assert(result.Success, `Expected CommunicationSendService.Send DryRun to succeed: ${result.ErrorMessage ?? ''}`);
         AssertEqual(result.TotalCount, 1, 'Expected TotalCount = 1');
         const outcomes = result.Outcomes ?? [];
         Assert(outcomes.length === 1, 'Expected 1 recipient outcome');
@@ -368,11 +368,11 @@ export const CommsV2SendChecks: NamedCheck[] = [
         const parsedDecision = JSON.parse(log.ComplianceDecision!) as { Decision?: string };
         AssertEqual(parsedDecision.Decision, 'Allowed', 'Expected ComplianceDecision.Decision = Allowed');
 
-        const v1Allowed = await sendService.CheckV1ComplianceGate(channel.ID, address, 'Transactional', ctx.User);
+        const v1Allowed = await sendService.CheckComplianceGate(channel.ID, address, 'Transactional', ctx.User);
         Assert(v1Allowed.Allowed, 'Expected V1 gate to allow Active endpoint');
         endpoint.Status = 'Hard Bounced';
         Assert(await endpoint.Save(), 'Failed updating endpoint to Hard Bounced');
-        const v1Blocked = await sendService.CheckV1ComplianceGate(channel.ID, address, 'Transactional', ctx.User);
+        const v1Blocked = await sendService.CheckComplianceGate(channel.ID, address, 'Transactional', ctx.User);
         Assert(!v1Blocked.Allowed, 'Expected V1 gate to block Hard Bounced endpoint');
 
         const sig = ComputeTrackingSignature(log.TrackingToken!, targetUrl, hmacSecret);
@@ -388,12 +388,12 @@ export const CommsV2SendChecks: NamedCheck[] = [
   },
   {
     Id: 'comms-v2-send.CV2S2',
-    Name: 'CV2S2: V2SendService.Send dispatches comms.dispatch chunk when exceeding AsyncThreshold',
+    Name: 'CV2S2: CommunicationSendService.Send dispatches comms.dispatch chunk when exceeding AsyncThreshold',
     Fn: async (ctx: IntegrationCheckContext) => {
       const { sender, channel, providerId, userEntityId } = await loadEmailContext(ctx);
       const enqueued: Array<{ taskType: string; payload: Record<string, unknown> }> = [];
 
-      const sendService = new V2SendService();
+      const sendService = new CommunicationSendService();
       sendService.Configure({
         ChunkSize: 1,
         AsyncThreshold: 1,
@@ -520,7 +520,7 @@ export const CommsV2SendChecks: NamedCheck[] = [
   },
   {
     Id: 'comms-v2-send.CV2S4',
-    Name: 'CV2S4: V2SendService.Send blocks a recipient with an active suppression and never calls the provider',
+    Name: 'CV2S4: CommunicationSendService.Send blocks a recipient with an active suppression and never calls the provider',
     // In-process by necessity: "the provider was not called" is only observable from inside the
     // process that owns the provider. The same block is asserted over GraphQL by comms-v2-wire.CV2W5.
     Fn: async (ctx: IntegrationCheckContext) => {
@@ -528,7 +528,7 @@ export const CommsV2SendChecks: NamedCheck[] = [
       const runTag = NewCommsRunTag('cv2s4');
       const address = CommsTestAddress(runTag);
       const provider = new CountingTestProvider();
-      const sendService = new V2SendService();
+      const sendService = new CommunicationSendService();
 
       const endpoint = await ctx.Provider.GetEntityObject<MJCommunicationEndpointEntity>('MJ: Communication Endpoints', ctx.User);
       endpoint.BaseMessageTypeID = channel.ID;
@@ -604,7 +604,7 @@ export const CommsV2SendChecks: NamedCheck[] = [
     Fn: async (ctx: IntegrationCheckContext) => {
       const { sender, channel, providerId } = await loadEmailContext(ctx);
       const captured: Array<Record<string, unknown>> = [];
-      const sendService = new V2SendService();
+      const sendService = new CommunicationSendService();
       sendService.Configure({
         ChunkSize: 1,
         AsyncThreshold: 1,
@@ -672,7 +672,7 @@ export const CommsV2SendChecks: NamedCheck[] = [
       const runTag = NewCommsRunTag('cv2s6');
       const address = CommsTestAddress(runTag);
       const provider = new CountingTestProvider();
-      const sendService = new V2SendService();
+      const sendService = new CommunicationSendService();
       let endpoint: MJCommunicationEndpointEntity | undefined;
       let runId: string | undefined;
       try {

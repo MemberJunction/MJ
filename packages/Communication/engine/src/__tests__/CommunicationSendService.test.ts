@@ -11,10 +11,10 @@ import {
   ProtectedComplianceSnapshot,
   MAX_TRACKED_LINK_LENGTH,
   RewriteLinksForTracking,
-  V2SendService,
+  CommunicationSendService,
   VerifyOpenPixelSignature,
   VerifyTrackingSignature,
-} from '../V2SendService';
+} from '../CommunicationSendService';
 
 describe('V2 Endpoint Normalization & Tracking Primitives', () => {
   it('normalizes email & phone addresses and computes deterministic SHA-256 ValueHash', () => {
@@ -133,13 +133,13 @@ describe('V2 Endpoint Normalization & Tracking Primitives', () => {
   });
 });
 
-describe('V2SendService chunk fan-out', () => {
+describe('CommunicationSendService chunk fan-out', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
   });
 
   it('fans out chunks to comms.dispatch when recipient count exceeds AsyncThreshold', async () => {
-    const service = new V2SendService();
+    const service = new CommunicationSendService();
     const enqueued: Array<{ taskType: string; count: number }> = [];
 
     service.Configure({
@@ -201,7 +201,7 @@ describe('V2SendService chunk fan-out', () => {
 
   it('fails closed on preference lookup error, enforces sender permissions, and blocks Operational on User Unsubscribe in V1 gate', async () => {
     const { RunView } = await import('@memberjunction/core');
-    const service = new V2SendService();
+    const service = new CommunicationSendService();
     const svcInternal = service as unknown as {
       loadPreference: (id: string, user: unknown) => Promise<unknown>;
       loadPrincipalPreferences: (refs: unknown[], prefId: string, senderChain: Array<{ ID: string }>, user: unknown) => Promise<unknown>;
@@ -253,7 +253,7 @@ describe('V2SendService chunk fan-out', () => {
         Success: true,
         Results: [{ ID: 'sup-1', Reason: 'User Unsubscribe', Status: 'Active', ExpiresAt: null }],
       } as never);
-    const v1Res = await service.CheckV1ComplianceGate('chan-email', 'user@example.com', 'Operational', {} as never);
+    const v1Res = await service.CheckComplianceGate('chan-email', 'user@example.com', 'Operational', {} as never);
     expect(v1Res.Allowed).toBe(false);
     expect(v1Res.Reason).toBe('User Unsubscribe');
   });
@@ -261,11 +261,11 @@ describe('V2SendService chunk fan-out', () => {
   it('fails closed on missing/failed CommunicationRunID lookup and does not treat In-Progress without ProviderMessageID as Sent', async () => {
     const { RunView } = await import('@memberjunction/core');
     const { CommunicationEngineBase } = await import('@memberjunction/communication-types');
-    const service = new V2SendService();
+    const service = new CommunicationSendService();
     const svcInternal = service as unknown as {
       resolveSender: () => Promise<{ ID: string; Name: string; CommunicationProviderID: string; SendingDomain: string; CredentialID: null }>;
       checkSenderPermission: () => Promise<{ Allowed: boolean }>;
-      claimOrCreateV2Log: (
+      claimOrCreateCommunicationLog: (
         params: unknown,
         sender: unknown,
         providerID: string,
@@ -313,7 +313,7 @@ describe('V2SendService chunk fan-out', () => {
       Success: true,
       Results: [{ ID: 'log-inprog', Status: 'In-Progress', ProviderMessageID: null }],
     } as never);
-    const inProgClaim = await svcInternal.claimOrCreateV2Log(
+    const inProgClaim = await svcInternal.claimOrCreateCommunicationLog(
       { CommunicationRunID: 'run-1', Envelope: { MessageClass: 'Marketing', ChannelID: 'chan-email' } },
       { ID: 'sender-1' },
       'prov-1',
@@ -331,7 +331,7 @@ describe('V2SendService chunk fan-out', () => {
       Success: true,
       Results: [{ ID: 'log-done', Status: 'Complete', ProviderMessageID: 'sg-msg-1' }],
     } as never);
-    const doneClaim = await svcInternal.claimOrCreateV2Log(
+    const doneClaim = await svcInternal.claimOrCreateCommunicationLog(
       { CommunicationRunID: 'run-1', Envelope: { MessageClass: 'Marketing', ChannelID: 'chan-email' } },
       { ID: 'sender-1' },
       'prov-1',
@@ -345,10 +345,10 @@ describe('V2SendService chunk fan-out', () => {
   });
 
   it('defers sends with future Envelope.ScheduledAt to Pending logs', async () => {
-    const svc = new V2SendService();
+    const svc = new CommunicationSendService();
     const svcInternal = svc as unknown as {
       EvaluateEligibility: ReturnType<typeof vi.fn>;
-      claimOrCreateV2Log: ReturnType<typeof vi.fn>;
+      claimOrCreateCommunicationLog: ReturnType<typeof vi.fn>;
       executeInlineSend: (
         params: Record<string, unknown>,
         sender: Record<string, unknown>,
@@ -371,7 +371,7 @@ describe('V2SendService chunk fan-out', () => {
       ],
       Blocked: [],
     });
-    svcInternal.claimOrCreateV2Log = vi.fn().mockResolvedValue({ Log: { ID: 'log-pending-1' } });
+    svcInternal.claimOrCreateCommunicationLog = vi.fn().mockResolvedValue({ Log: { ID: 'log-pending-1' } });
     const sendSingleMock = vi.fn();
 
     const result = await svcInternal.executeInlineSend(
@@ -391,7 +391,7 @@ describe('V2SendService chunk fan-out', () => {
     expect(result.DeferredCount).toBe(1);
     expect(result.QueuedCount).toBe(0);
     expect(result.Outcomes?.[0].Status).toBe('Deferred');
-    expect(svcInternal.claimOrCreateV2Log).toHaveBeenCalledWith(
+    expect(svcInternal.claimOrCreateCommunicationLog).toHaveBeenCalledWith(
       expect.anything(),
       expect.anything(),
       'prov-1',

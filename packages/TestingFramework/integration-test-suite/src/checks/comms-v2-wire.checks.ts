@@ -16,7 +16,7 @@
  *          with no signature headers are each refused with 401, and no suppression appears.
  *   CV2W4: V1 RunEntityCommunicationByViewID over GraphQL in preview mode returns the recipient's
  *          message and writes no Communication Log.
- *   CV2W5: the same query routed to V2 Send (ContextData.UseV2) for a recipient whose endpoint has
+ *   CV2W5: the same query routed to V2 Send (ContextData.UseCompliancePipeline) for a recipient whose endpoint has
  *          an active Hard Bounce suppression reports the recipient skipped with that reason and
  *          writes no Communication Log (so nothing was handed to a provider).
  *   CV2W6: a signed click link answers 302 to its target and a signed open pixel answers with the
@@ -601,7 +601,7 @@ interface EntityCommsResponse {
 
 interface EntityCommsCall {
     PreviewOnly: boolean;
-    UseV2: boolean;
+    UseCompliancePipeline: boolean;
     Subject: string;
 }
 
@@ -626,7 +626,7 @@ interface MessageInput {
     To: string;
     Subject: string;
     Body: string;
-    ContextData: { UseV2?: boolean };
+    ContextData: { UseCompliancePipeline?: boolean };
 }
 
 /** The message input. The schema types the message type's IDs as numbers, so only its names are meaningful. */
@@ -649,7 +649,7 @@ function buildMessageInput(s: WireState, call: EntityCommsCall): MessageInput {
         To: '',
         Subject: call.Subject,
         Body: `Comms V2 wire check ${s.Refs.RunTag} ${COMMS_IT_TAG_ASCII}`,
-        ContextData: call.UseV2 ? { UseV2: true } : {},
+        ContextData: call.UseCompliancePipeline ? { UseCompliancePipeline: true } : {},
     };
 }
 
@@ -672,7 +672,7 @@ async function runEntityCommunication(s: WireState, target: EntityCommsFixture, 
 async function previewWhenMappingIsLive(s: WireState, target: EntityCommsFixture, subject: string): Promise<EntityCommsAnswer> {
     const deadline = Date.now() + MAPPING_WAIT_MS;
     for (;;) {
-        const answer = await runEntityCommunication(s, target, { PreviewOnly: true, UseV2: false, Subject: subject });
+        const answer = await runEntityCommunication(s, target, { PreviewOnly: true, UseCompliancePipeline: false, Subject: subject });
         const notMappedYet = !answer.Success && /does not support (communication|message type)/i.test(answer.ErrorMessage ?? '');
         if (!notMappedYet || Date.now() > deadline) {
             return answer;
@@ -813,7 +813,7 @@ export const CommsV2WireChecks: NamedCheck[] = [
             const target = await ensureEntityComms(s);
             await suppressEndpoint(s, target.Endpoint.ID);
 
-            const answer = await runEntityCommunication(s, target, { PreviewOnly: false, UseV2: true, Subject: `CV2W5 ${s.Refs.RunTag}` });
+            const answer = await runEntityCommunication(s, target, { PreviewOnly: false, UseCompliancePipeline: true, Subject: `CV2W5 ${s.Refs.RunTag}` });
             const items = resultItems(answer);
             AssertEqual(items.length, 1, `the send must report the one recipient (Success=${answer.Success}, ErrorMessage=${answer.ErrorMessage ?? ''})`);
             AssertEqual(items[0].Skipped, true, 'the suppressed recipient must be reported skipped');

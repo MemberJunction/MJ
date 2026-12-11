@@ -13,13 +13,13 @@ import {
     ProviderCredentialsBase,
     ResolvedEndpoint,
     SendToPrincipalsParams,
-    SendV2Result,
+    SendResult,
 } from "@memberjunction/communication-types";
 import { MJCommunicationBaseMessageTypeEntity, MJCommunicationProviderMessageTypeEntity, MJCommunicationRunEntity } from "@memberjunction/core-entities";
 import { IMetadataProvider, LogError, LogStatus, UserInfo } from "@memberjunction/core";
 import { BaseSingleton, MJGlobal } from "@memberjunction/global";
 import { ProcessedMessageServer } from "./BaseProvider";
-import { V2DispatchConfig, V2SendService } from "./V2SendService";
+import { CommunicationDispatchConfig, CommunicationSendService } from "./CommunicationSendService";
 import {
     LOCAL_JSON_COMMUNICATION_PROVIDER_NAME,
     LoadLocalJsonCommunicationProvider,
@@ -80,15 +80,15 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
      * admin-managed via `MJ: Communication Providers`), so no eviction is needed.
      */
     private _providerInstanceCache: Map<string, BaseCommunicationProvider> = new Map();
-    private _v2SendService = new V2SendService();
+    private _sendService = new CommunicationSendService();
     private _scheduledSweepTimer: ReturnType<typeof setInterval> | undefined;
     private _scheduledSweepRunning = false;
 
     /**
      * Configures V2 dispatch behavior (chunk fan-out, tracking base URL, HMAC secret, instance enforcement mode).
      */
-    public ConfigureV2Dispatch(config: V2DispatchConfig): void {
-        this._v2SendService.Configure(config);
+    public ConfigureDispatch(config: CommunicationDispatchConfig): void {
+        this._sendService.Configure(config);
     }
 
     /**
@@ -105,7 +105,7 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
         if (!user) {
             throw new Error('ContextUser is required to process due scheduled logs');
         }
-        return this._v2SendService.ProcessDueScheduledLogs(
+        return this._sendService.ProcessDueScheduledLogs(
             user,
             (name) => this.GetProvider(name),
             batchSize,
@@ -158,7 +158,7 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
         if (!this.Loaded) {
             throw new Error(`Metadata not loaded. Call Config() before accessing metadata.`);
         }
-        return this._v2SendService.ResolveEndpoints(records, channelID, contextUser ?? this.ContextUser);
+        return this._sendService.ResolveEndpoints(records, channelID, contextUser ?? this.ContextUser);
     }
 
     /**
@@ -171,19 +171,19 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
         if (!this.Loaded) {
             throw new Error(`Metadata not loaded. Call Config() before accessing metadata.`);
         }
-        return this._v2SendService.EvaluateEligibility(params, contextUser ?? this.ContextUser);
+        return this._sendService.EvaluateEligibility(params, contextUser ?? this.ContextUser);
     }
 
     /**
      * V1 gate: checks endpoint status and active suppressions for a recipient address.
      */
-    public async CheckV1ComplianceGate(
+    public async CheckComplianceGate(
         channelID: string,
         recipientAddress: string,
         messageClass: MessageClass = 'Transactional',
         contextUser?: UserInfo,
     ): Promise<{ Allowed: boolean; Reason?: string; Detail?: string }> {
-        return this._v2SendService.CheckV1ComplianceGate(
+        return this._sendService.CheckComplianceGate(
             channelID,
             recipientAddress,
             messageClass,
@@ -194,13 +194,13 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
     /**
      * Batched V1 gate: checks endpoint status and active suppressions across all recipient addresses.
      */
-    public async CheckV1ComplianceGateBatch(
+    public async CheckComplianceGateBatch(
         channelID: string,
         recipientAddresses: ReadonlyArray<string>,
         messageClass: MessageClass = 'Transactional',
         contextUser?: UserInfo,
     ): Promise<{ Allowed: boolean; Reason?: string; Detail?: string }> {
-        return this._v2SendService.CheckV1ComplianceGateBatch(
+        return this._sendService.CheckComplianceGateBatch(
             channelID,
             recipientAddresses,
             messageClass,
@@ -214,11 +214,11 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
     public async Send(
         params: SendToPrincipalsParams,
         contextUser?: UserInfo,
-    ): Promise<SendV2Result> {
+    ): Promise<SendResult> {
         if (!this.Loaded) {
             throw new Error(`Metadata not loaded. Call Config() before accessing metadata.`);
         }
-        return this._v2SendService.Send(
+        return this._sendService.Send(
             params,
             contextUser ?? this.ContextUser,
             (name) => this.GetProvider(name),
@@ -379,17 +379,17 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
                     const effectiveUser = contextUser ?? this.ContextUser;
                     const channelID = message.MessageType?.CommunicationBaseMessageTypeID;
                     const messageClass: MessageClass = message.MessageClass ?? 'Transactional';
-                    const shouldGateV1 =
+                    const shouldCheckComplianceGate =
                         message.CheckComplianceGate === true ||
-                        process.env.MJ_COMMS_V1_COMPLIANCE_GATE === 'true';
+                        process.env.MJ_COMMS_COMPLIANCE_GATE === 'true';
 
-                    if (shouldGateV1 && channelID && effectiveUser) {
+                    if (shouldCheckComplianceGate && channelID && effectiveUser) {
                         const recipientsToCheck = [
                             ...(message.To ? [message.To] : []),
                             ...(message.CCRecipients ?? []),
                             ...(message.BCCRecipients ?? []),
                         ];
-                        const gateResult = await this.CheckV1ComplianceGateBatch(
+                        const gateResult = await this.CheckComplianceGateBatch(
                             channelID,
                             recipientsToCheck,
                             messageClass,

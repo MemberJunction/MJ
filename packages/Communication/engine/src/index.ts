@@ -4,7 +4,7 @@ export * from './BaseProvider';
 export * from './SendToAudience';
 export * from './CalendarEventLinks';
 export * from './DefaultCommunicationPrincipal';
-export * from './V2SendService';
+export * from './CommunicationSendService';
 export * from './CommsActivityWorker';
 export * from './InboundCommsTypes';
 export * from './InboundCommsIngressGuard';

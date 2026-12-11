@@ -1,6 +1,6 @@
 /**
  * CommsWorkQueueHandlers: the `comms.dispatch`, `comms.render` and `comms.activity` work handlers,
- * and `ConfigureCommsV2WorkQueue`, which wires the engines to publish onto the work queue.
+ * and `ConfigureCommsWorkQueue`, which wires the engines to publish onto the work queue.
  *
  * The handler contract (guides/WORK_QUEUE_CONSUMER_GUIDE.md §7): `Outcome.Complete()` when done,
  * `Outcome.Retry(reason)` for a transient failure, `Outcome.DeadLetter(reason)` for input that can
@@ -20,7 +20,7 @@ import type {
   DelegatedSenderTokenResolver,
   NormalizedActivityEvent,
   SendingEnvelope,
-  SendV2Result,
+  SendResult,
 } from '@memberjunction/communication-types';
 import { DefaultUserDelegatedOAuthTokenResolver } from '@memberjunction/core-actions';
 import type { RenderBatchPayload } from '@memberjunction/entity-communications-server';
@@ -99,7 +99,7 @@ vi.mock('@memberjunction/communication-engine', async () => {
         get ContextUser() {
           return state.engineContextUser;
         },
-        ConfigureV2Dispatch: (config: object) => {
+        ConfigureDispatch: (config: object) => {
           state.dispatchConfig.push(config);
         },
         StartScheduledDeferralSweep: () => {
@@ -173,7 +173,7 @@ import {
   CommsActivityWorkHandler,
   CommsDispatchWorkHandler,
   CommsRenderWorkHandler,
-  ConfigureCommsV2WorkQueue,
+  ConfigureCommsWorkQueue,
   ReviveSendingEnvelope,
   type CommsDispatchWorkPayload,
 } from '../services/CommsWorkQueueHandlers.js';
@@ -226,7 +226,7 @@ function bind<T extends { BindExecutionContext(ctx: { ContextUser: UserInfo; Pro
   return handler;
 }
 
-const sendResult = (overrides: Partial<SendV2Result>): SendV2Result => ({
+const sendResult = (overrides: Partial<SendResult>): SendResult => ({
   Success: true,
   IsAsyncRun: false,
   TotalCount: 2,
@@ -307,7 +307,7 @@ describe('CommsDispatchWorkHandler (comms.dispatch)', () => {
   });
 
   it('completes when the send started but individual recipients were blocked or failed', async () => {
-    // SendV2Result.Success is false only when the send could not start; per-recipient failures
+    // SendResult.Success is false only when the send could not start; per-recipient failures
     // are counts and Outcomes. The handler does not look at them, so the chunk is not retried.
     state.sendImpl = async () => sendResult({ Success: true, QueuedCount: 0, BlockedCount: 1, Outcomes: [] });
 
@@ -488,7 +488,7 @@ describe('CommsRenderWorkHandler (comms.render)', () => {
   it("passes the bound system user plus the payload's ActingUserID, leaving the acting-user switch to the service", async () => {
     // The handler itself runs as the host's system user. Rendering as the requesting user
     // depends on HandleRenderBatch resolving `ActingUserID` through the ResolveUser hook that
-    // ConfigureCommsV2WorkQueue installs (tested below).
+    // ConfigureCommsWorkQueue installs (tested below).
     await handle(RENDER_PAYLOAD);
 
     expect(state.renderCalls[0].User).toBe(SYSTEM_USER);
@@ -893,9 +893,9 @@ describe('CommsActivityWorkHandler (comms.activity)', () => {
   });
 });
 
-// ─── ConfigureCommsV2WorkQueue ───────────────────────────────────────────────
+// ─── ConfigureCommsWorkQueue ───────────────────────────────────────────────
 
-describe('ConfigureCommsV2WorkQueue', () => {
+describe('ConfigureCommsWorkQueue', () => {
   type Enqueue = (taskType: string, payload: object) => Promise<void>;
   interface DispatchConfig {
     BaseTrackingURL?: string;
@@ -911,14 +911,14 @@ describe('ConfigureCommsV2WorkQueue', () => {
 
   /** Configures the queue and returns the publish function both engines were given. */
   function configuredEnqueue(): Enqueue {
-    ConfigureCommsV2WorkQueue('https://api.example.com/comms', 'hmac-secret');
+    ConfigureCommsWorkQueue('https://api.example.com/comms', 'hmac-secret');
     const enqueue = dispatchConfig().EnqueueWork;
     if (!enqueue) throw new Error('EnqueueWork was not configured');
     return enqueue;
   }
 
   it('gives both engines the same publish function, sets the tracking settings, and starts the deferral sweep', () => {
-    ConfigureCommsV2WorkQueue('https://api.example.com/comms', 'hmac-secret');
+    ConfigureCommsWorkQueue('https://api.example.com/comms', 'hmac-secret');
 
     expect(dispatchConfig()).toMatchObject({ BaseTrackingURL: 'https://api.example.com/comms', TrackingHMACSecret: 'hmac-secret' });
     expect(dispatchConfig().EnqueueWork).toBeTypeOf('function');
@@ -929,7 +929,7 @@ describe('ConfigureCommsV2WorkQueue', () => {
   it('falls back to MJ_COMMS_HMAC_SECRET when no secret is passed', () => {
     vi.stubEnv('MJ_COMMS_HMAC_SECRET', 'secret-from-env');
     try {
-      ConfigureCommsV2WorkQueue('https://api.example.com/comms');
+      ConfigureCommsWorkQueue('https://api.example.com/comms');
 
       expect(dispatchConfig().TrackingHMACSecret).toBe('secret-from-env');
     } finally {
@@ -938,7 +938,7 @@ describe('ConfigureCommsV2WorkQueue', () => {
   });
 
   it('configures no publish function when the work queue is disabled, so sends stay in-process', () => {
-    ConfigureCommsV2WorkQueue(undefined, 'hmac-secret', false);
+    ConfigureCommsWorkQueue(undefined, 'hmac-secret', false);
 
     expect(dispatchConfig().EnqueueWork).toBeUndefined();
     expect(templatedConfig().EnqueueWork).toBeUndefined();
@@ -1007,7 +1007,7 @@ describe('ConfigureCommsV2WorkQueue', () => {
   });
 
   it("resolves a render batch's acting user from the user cache, and returns undefined for an unknown one", () => {
-    ConfigureCommsV2WorkQueue('https://api.example.com/comms', 'hmac-secret');
+    ConfigureCommsWorkQueue('https://api.example.com/comms', 'hmac-secret');
     const resolveUser = templatedConfig().ResolveUser;
 
     expect(resolveUser?.(REQUESTING_USER.ID)).toBe(REQUESTING_USER);
@@ -1017,7 +1017,7 @@ describe('ConfigureCommsV2WorkQueue', () => {
   });
 
   it('wires ResolveDelegatedToken via DefaultUserDelegatedOAuthTokenResolver and fails closed on missing or inactive users', async () => {
-    ConfigureCommsV2WorkQueue('https://api.example.com/comms', 'hmac-secret');
+    ConfigureCommsWorkQueue('https://api.example.com/comms', 'hmac-secret');
     const dispatchCfg = state.dispatchConfig[state.dispatchConfig.length - 1] as {
       ResolveDelegatedToken?: DelegatedSenderTokenResolver;
     };
@@ -1108,7 +1108,7 @@ describe('ConfigureCommsV2WorkQueue', () => {
   it('enforces Mail.Send scope against Token.GrantedScopes through the real DefaultUserDelegatedOAuthTokenResolver (including self-send with no AgentID)', async () => {
     const { WellKnownUserSource } = await import('@memberjunction/core');
     const sysSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(SYSTEM_USER);
-    ConfigureCommsV2WorkQueue('https://api.example.com/comms', 'hmac-secret');
+    ConfigureCommsWorkQueue('https://api.example.com/comms', 'hmac-secret');
     const dispatchCfg = state.dispatchConfig[state.dispatchConfig.length - 1] as {
       ResolveDelegatedToken?: DelegatedSenderTokenResolver;
     };

@@ -176,9 +176,9 @@ When using related entity parameters, the engine automatically:
 3. Filters related data per recipient record
 4. Populates template context with filtered data
 
-## Communications V2
+## Communications
 
-This package adds two things for [Communications V2](../../../guides/COMMUNICATIONS_V2_GUIDE.md): a service for
+This package adds two things for [Communications](../../../guides/COMMUNICATIONS_GUIDE.md): a service for
 templated V2 sends, and a bridge that lets `RunEntityCommunication()` use the V2 pipeline.
 
 ### TemplatedCommunicationService
@@ -191,7 +191,7 @@ the recipients that may be sent to, and dispatches them with `CommunicationEngin
 |--------|---------|
 | `Instance` | The process-wide singleton |
 | `Configure(config)` | Set `BatchSize`, `EnqueueWork`, `ResolveUser` |
-| `RenderAndSend(params, contextUser?, provider?)` | Evaluate, render and send. Returns `SendV2Result`. |
+| `RenderAndSend(params, contextUser?, provider?)` | Evaluate, render and send. Returns `SendResult`. |
 | `RenderAndPreview(params, contextUser?, provider?)` | Evaluate and render without sending. Returns `{ TotalCount, Rendered, Blocked }`. |
 | `HandleRenderBatch(payload, contextUser?, provider?)` | Render and send one `comms.render` batch. Called by the work-queue handler. |
 | `ValidateTemplateContextParamAlignment(templates)` | Throws when the subject, body and HTML templates define the same parameter differently |
@@ -273,20 +273,20 @@ const result = await EntityCommunicationsEngine.Instance.RunEntityCommunication(
     ProviderName: 'SendGrid',
     ProviderMessageTypeName: 'Email',
     Message: message,
-    UseV2: true,
+    UseCompliancePipeline: true,
 }, contextUser);
 ```
 
-| | V1 path (default) | `UseV2: true` |
+| | V1 path (default) | `UseCompliancePipeline: true` |
 |---|---|---|
 | Sender | `Message.From` | The default `MJ: Communication Senders` row |
 | Message class | `Operational` (unless `Message.MessageClass` is set) | `Operational` |
-| Checks | None by default. Endpoint status and suppressions when `Message.CheckComplianceGate` or `MJ_COMMS_V1_COMPLIANCE_GATE=true` is set | The full gate: suppressions, regimes, quiet hours |
+| Checks | None by default. Endpoint status and suppressions when `Message.CheckComplianceGate` or `MJ_COMMS_COMPLIANCE_GATE=true` is set | The full gate: suppressions, regimes, quiet hours |
 | Added to the message | Nothing | Compliance footer, unsubscribe headers, tracking, as the regimes require |
 | Rendering | Per recipient, in-process | `TemplatedCommunicationService` (`Inline` for `PreviewOnly` or `IncludeProcessedMessages`, else `WorkQueue`); untemplated messages go straight to `CommunicationEngine.Send()` |
 | Result | `EntityCommunicationResult` | The same shape; blocked and deferred recipients are items with `Skipped: true`. A `Failed` recipient (provider error, render failure) keeps its item, adds its error to `ErrorMessage` and makes `Success` false, as on the V1 path; `OutcomeUnknown` counts as failed. A `DryRun` recipient is reported as a success, as a V1 dry run is |
 
-`UseV2` is ignored when the message sets `From`, CC or BCC recipients, or pairs a literal `Subject` with a body
+`UseCompliancePipeline` is ignored when the message sets `From`, CC or BCC recipients, or pairs a literal `Subject` with a body
 template. Field-level security on the address field is enforced on both paths: a recipient whose address the
 acting user may not read is skipped.
 

@@ -5,7 +5,7 @@ import type {
   EvaluateEligibilityResult,
   RenderAndSendParams,
   SendToPrincipalsParams,
-  SendV2Result,
+  SendResult,
 } from '@memberjunction/communication-types';
 import type { EntityCommunicationParams } from '@memberjunction/entity-communications-base';
 
@@ -195,7 +195,7 @@ vi.mock('@memberjunction/communication-engine', () => ({
         callOrder.push('EvaluateEligibility');
         return state.eligibilityResult;
       }),
-      Send: vi.fn().mockImplementation(async (params: SendToPrincipalsParams): Promise<SendV2Result> => {
+      Send: vi.fn().mockImplementation(async (params: SendToPrincipalsParams): Promise<SendResult> => {
         callOrder.push('CommunicationEngine.Send');
         capturedSendCalls.push(params);
         return {
@@ -224,7 +224,7 @@ vi.mock('@memberjunction/communication-engine', () => ({
       }),
     },
   },
-  V2SendService: class {
+  CommunicationSendService: class {
     RecordRunChunkDone = recordRunChunkDone;
   },
   ProcessedMessageServer: class {
@@ -868,7 +868,7 @@ describe('EntityCommunicationsEngine — V1 Compatibility via V2 pipeline', () =
       },
       PreviewOnly: false,
       IncludeProcessedMessages: true,
-      UseV2: true,
+      UseCompliancePipeline: true,
       ContextUser: MOCK_USER,
     } as unknown as EntityCommunicationParams;
 
@@ -878,7 +878,7 @@ describe('EntityCommunicationsEngine — V1 Compatibility via V2 pipeline', () =
     expect(capturedSendCalls).toHaveLength(1);
 
     const envelope = capturedSendCalls[0].Envelope;
-    expect(envelope.SenderID).toBeUndefined(); // V2SendService defaults to IsDefault = 1
+    expect(envelope.SenderID).toBeUndefined(); // CommunicationSendService defaults to IsDefault = 1
     expect(envelope.PreferenceID).toBeUndefined();
     expect(envelope.MessageClass).toBe('Operational');
     expect(capturedSendCalls[0].Recipients[0].PayloadOverride?.HTMLBody).toContain('data-mj-compliance-footer="true"');
@@ -899,7 +899,7 @@ describe('EntityCommunicationsEngine — V1 Compatibility via V2 pipeline', () =
         ContextData: {},
       },
       PreviewOnly: false,
-      UseV2: true,
+      UseCompliancePipeline: true,
       ContextUser: MOCK_USER,
     } as unknown as EntityCommunicationParams;
 
@@ -930,7 +930,7 @@ describe('EntityCommunicationsEngine — V1 Compatibility via V2 pipeline', () =
       },
       PreviewOnly: true,
       IncludeProcessedMessages: true,
-      UseV2: true,
+      UseCompliancePipeline: true,
       ContextUser: MOCK_USER,
     } as unknown as EntityCommunicationParams;
 
@@ -941,7 +941,7 @@ describe('EntityCommunicationsEngine — V1 Compatibility via V2 pipeline', () =
     expect(capturedSendCalls).toHaveLength(0);
   });
 
-  it('keeps V1 RunEntityCommunication on the V1 path by default when UseV2 is not set', async () => {
+  it('keeps V1 RunEntityCommunication on the V1 path by default when UseCompliancePipeline is not set', async () => {
     const engine = new EntityCommunicationsEngine();
     const v1Params = {
       EntityID: 'ent-customers',
@@ -971,7 +971,7 @@ describe('EntityCommunicationsEngine — V1 Compatibility via V2 pipeline', () =
       Message: { BodyTemplate: state.templates['tpl-body'], HTMLBodyTemplate: null, SubjectTemplate: null, ContextData: {} },
       PreviewOnly: false,
       IncludeProcessedMessages: true,
-      UseV2: true,
+      UseCompliancePipeline: true,
       ContextUser: MOCK_USER,
     } as unknown as EntityCommunicationParams);
 
@@ -993,7 +993,7 @@ describe('EntityCommunicationsEngine — V1 Compatibility via V2 pipeline', () =
       ProviderMessageTypeName: 'Email',
       Message: { Subject: 'S', Body: 'B', ContextData: {} },
       PreviewOnly: false,
-      UseV2: true,
+      UseCompliancePipeline: true,
       ContextUser: MOCK_USER,
     } as unknown as EntityCommunicationParams);
 
@@ -1012,7 +1012,7 @@ describe('EntityCommunicationsEngine — V1 Compatibility via V2 pipeline', () =
       ProviderMessageTypeName: 'Email',
       Message: { BodyTemplate: state.templates['tpl-body'], HTMLBodyTemplate: null, SubjectTemplate: null, ContextData: {} },
       PreviewOnly: true,
-      UseV2: true,
+      UseCompliancePipeline: true,
       ContextUser: MOCK_USER,
     } as unknown as EntityCommunicationParams);
 
@@ -1032,7 +1032,7 @@ describe('EntityCommunicationsEngine — V1 Compatibility via V2 pipeline', () =
       ProviderMessageTypeName: 'Email',
       Message: { Subject: 'S', Body: 'B', ContextData: {}, DryRun: true },
       PreviewOnly: false,
-      UseV2: true,
+      UseCompliancePipeline: true,
       ContextUser: MOCK_USER,
     } as unknown as EntityCommunicationParams);
 
@@ -1053,7 +1053,7 @@ describe('EntityCommunicationsEngine — V1 Compatibility via V2 pipeline', () =
       ProviderMessageTypeName: 'Email',
       Message: { Subject: 'S', Body: 'B', ContextData: {} },
       PreviewOnly: false,
-      UseV2: true,
+      UseCompliancePipeline: true,
       ContextUser: MOCK_USER,
     } as unknown as EntityCommunicationParams);
 

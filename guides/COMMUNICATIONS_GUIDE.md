@@ -1,4 +1,4 @@
-# Communications V2 Guide
+# Communications Guide
 
 How MemberJunction decides whether a message may be sent, what it adds to the message, and what it does with
 the bounces, complaints, opens, clicks and unsubscribes that come back. Read this before you send to people
@@ -10,7 +10,7 @@ V2 lives beside the original Communication framework (V1). V1's `SendSingleMessa
 
 | Package | Role in V2 |
 |---|---|
-| [`@memberjunction/communication-types`](../packages/Communication/base-types/README.md) | DTOs (`V2Types.ts`), driver base classes (`V2Drivers.ts`), provider contract additions |
+| [`@memberjunction/communication-types`](../packages/Communication/base-types/README.md) | DTOs (`DispatchTypes.ts`), driver base classes (`DispatchDrivers.ts`), provider contract additions |
 | [`@memberjunction/communication-engine`](../packages/Communication/engine/README.md) | `CommunicationEngine.Send()` / `EvaluateEligibility()`, the compliance gate, built-in rule drivers, the activity worker |
 | [`@memberjunction/entity-communications-server`](../packages/Communication/entity-comm-server/README.md) | `TemplatedCommunicationService` (templated sends), the V1 bridge |
 | [`@memberjunction/communication-sendgrid`](../packages/Communication/providers/sendgrid/README.md) | Event Webhook parsing, sending-domain authentication, suppression removal |
@@ -146,7 +146,7 @@ the `Preference Center`, and is either a `Double` opt-in or linked to a log. The
 
 ### Reasons
 
-`BlockedRecipient.Reason` and `SendV2RecipientOutcome.Reason` take these values:
+`BlockedRecipient.Reason` and `SendRecipientOutcome.Reason` take these values:
 
 | Reason | Meaning |
 |---|---|
@@ -163,7 +163,7 @@ the `Preference Center`, and is either a `Double` opt-in or linked to a log. The
 ### Enforcement mode
 
 `MJ: Communication Senders`.`EnforcementMode` controls what happens to a block or deferral. A sender with no
-value uses `V2DispatchConfig.InstanceEnforcementMode`, then `Enforce`.
+value uses `CommunicationDispatchConfig.InstanceEnforcementMode`, then `Enforce`.
 
 | Mode | Effect |
 |---|---|
@@ -506,7 +506,7 @@ the sender's `SendingDomain`, provider and credential.
 call the provider exactly as before. Two switches turn on a check against the V2 suppression data:
 
 - per message, `Message.CheckComplianceGate = true`;
-- for the whole instance, the environment variable `MJ_COMMS_V1_COMPLIANCE_GATE=true`.
+- for the whole instance, the environment variable `MJ_COMMS_COMPLIANCE_GATE=true`.
 
 With either set, the To, CC and BCC addresses are checked against endpoint status and active suppressions before
 the provider is called. The class is `Message.MessageClass`, defaulting to `Transactional`, so a V1 send that
@@ -518,7 +518,7 @@ its log `Failed`. Regimes, preferences, footers and tracking are never applied t
 one. So when the check is on, entity communications are also stopped by complaints, unsubscribes, admin blocks
 and policy suppressions.
 
-**Opting in to V2.** Set `EntityCommunicationParams.UseV2 = true` (or `Message.ContextData.UseV2 = true`) to
+**Opting in to V2.** Set `EntityCommunicationParams.UseCompliancePipeline = true` (or `Message.ContextData.UseCompliancePipeline = true`) to
 route `RunEntityCommunication()` through the full V2 pipeline:
 
 - the default sender, `MessageClass = 'Operational'`, no preference, the channel of the entity message type and
@@ -531,7 +531,7 @@ route `RunEntityCommunication()` through the full V2 pipeline:
 
 The opt-in is ignored, and the V1 path used, when the message sets `From`, CC or BCC recipients, or combines a
 literal `Subject` with a body template: V2 takes the from address from the sender and sends one message per
-recipient. `UseV2` defaults to `false`.
+recipient. `UseCompliancePipeline` defaults to `false`.
 
 ---
 
@@ -576,7 +576,7 @@ They are listed in the order a send needs them.
 6. **A preference, for `Marketing`.** A `Marketing` message must name one in `Envelope.PreferenceID`.
    `General updates` is seeded for the default sender; define your own topics alongside it.
 7. **Something that calls `Send`.** There is no screen for it. Call `CommunicationEngine.Instance.Send()` on the
-   server, or use V1 `RunEntityCommunication` with `UseV2 = true`.
+   server, or use V1 `RunEntityCommunication` with `UseCompliancePipeline = true`.
 
 For links in the message to work, also set `MJAPI_PUBLIC_URL` and `MJ_COMMS_HMAC_SECRET` from the table above.
 
@@ -592,10 +592,10 @@ Each message is written to a JSON file per mailbox in that folder.
 
 | Variable | Read by | Required | Default | Purpose and notes |
 |---|---|---|---|---|
-| `MJ_COMMS_HMAC_SECRET` | MJAPI (`ConfigureCommsV2WorkQueue`, `/comms/click`), `V2SendService` | For click tracking | none | Secret for the HMAC-SHA256 signature on click-tracking links and open pixels. **Secret**: use a long random value (`openssl rand -hex 32`), keep it out of source control, and set the same value on every instance. Unset: links are left unrewritten, `/comms/click` rejects every request, and open pixels are unsigned. Changing it invalidates the click links in mail already sent (they answer `400`) and stops opens of that mail being recorded (the pixel is still served); unsubscribe links are unaffected. |
+| `MJ_COMMS_HMAC_SECRET` | MJAPI (`ConfigureCommsWorkQueue`, `/comms/click`), `CommunicationSendService` | For click tracking | none | Secret for the HMAC-SHA256 signature on click-tracking links and open pixels. **Secret**: use a long random value (`openssl rand -hex 32`), keep it out of source control, and set the same value on every instance. Unset: links are left unrewritten, `/comms/click` rejects every request, and open pixels are unsigned. Changing it invalidates the click links in mail already sent (they answer `400`) and stops opens of that mail being recorded (the pixel is still served); unsubscribe links are unaffected. |
 | `COMMUNICATION_VENDOR_WEBHOOK_KEY__SENDGRID` | MJAPI (`POST /comms/webhooks/sendgrid`) | For the webhook URL without a credential ID | none | SendGrid Event Webhook **public** verification key (PEM, or the base64 key SendGrid shows). Not a secret, but it must match the signing key SendGrid uses. Unset: that route answers `401`. Not used by `/comms/webhooks/sendgrid/:credentialId`, which reads the key from the credential. |
 | `MJ_COMMS_PREFERENCE_ELEMENT_SRC` | MJAPI (`GET /comms/preferences/:token`) | No | none | URL of the `<mj-comms-preference-center>` bundle to load in the preference page, for example a CDN copy. Unset: MJAPI serves the bundle from the installed `@memberjunction/ng-communications` package at `/comms/preferences-element.js`, and falls back to the built-in page when that bundle is not built. The script is loaded with the page's CSP nonce; only point this at a URL you control. |
-| `MJ_COMMS_V1_COMPLIANCE_GATE` | `CommunicationEngine.SendSingleMessage` | No | off | Set to `true` to check every V1 send against endpoint status and active suppressions (section 10). Unset: V1 sends are not checked unless the message sets `CheckComplianceGate`. |
+| `MJ_COMMS_COMPLIANCE_GATE` | `CommunicationEngine.SendSingleMessage` | No | off | Set to `true` to check every V1 send against endpoint status and active suppressions (section 10). Unset: V1 sends are not checked unless the message sets `CheckComplianceGate`. |
 | `COMMS_ELEMENT_SOURCEMAP` | `@memberjunction/ng-communications` build (`scripts/build-element.mjs`) | No | off | Set to `1` to emit a source map for the element bundle. Build-time only; leave it off for published builds. |
 | `COMMUNICATION_VENDOR_API_KEY__SENDGRID` | `@memberjunction/communication-sendgrid` | When the sender has no credential | none | SendGrid API key. Used for sends and for sending-domain operations when no `MJ: Credentials` row is linked. **Secret.** A sender with a `CredentialID` never falls back to it. |
 | `MJAPI_PUBLIC_URL`, `MJAPI_BASE_PATH` | MJAPI | For any real deployment | derived from host and port | Base of every link placed in a message. See [`packages/MJAPI/CLAUDE.md`](../packages/MJAPI/CLAUDE.md). |
@@ -621,13 +621,13 @@ image proxy come from few addresses; raise `commsTracking` if legitimate opens a
 
 | Setting | Where | Default |
 |---|---|---|
-| `V2DispatchConfig.ChunkSize`, `AsyncThreshold` | `CommunicationEngine.Instance.ConfigureV2Dispatch()` | 50, 100 |
-| `V2DispatchConfig.BaseTrackingURL`, `TrackingHMACSecret`, `EnqueueWork` | same; set by MJAPI at startup | `ApiRoute('/comms', { absolute: true })`, `MJ_COMMS_HMAC_SECRET`, a `WorkQueueEngine` publisher |
-| `V2DispatchConfig.InstanceEnforcementMode` | same | `Enforce` (MJAPI does not set it) |
+| `CommunicationDispatchConfig.ChunkSize`, `AsyncThreshold` | `CommunicationEngine.Instance.ConfigureDispatch()` | 50, 100 |
+| `CommunicationDispatchConfig.BaseTrackingURL`, `TrackingHMACSecret`, `EnqueueWork` | same; set by MJAPI at startup | `ApiRoute('/comms', { absolute: true })`, `MJ_COMMS_HMAC_SECRET`, a `WorkQueueEngine` publisher |
+| `CommunicationDispatchConfig.InstanceEnforcementMode` | same | `Enforce` (MJAPI does not set it) |
 | `TemplatedCommunicationConfig.BatchSize`, `EnqueueWork`, `ResolveUser` | `TemplatedCommunicationService.Instance.Configure()` | 50; the last two set by MJAPI |
 | `CommsWebhookHandlerOptions` | `CreateCommsWebhookHandler()` | See its TSDoc; every data hook can be replaced |
 
-A host that calls `ConfigureV2Dispatch()` itself must call it after MJAPI's startup configuration, since each
+A host that calls `ConfigureDispatch()` itself must call it after MJAPI's startup configuration, since each
 call merges over the previous one.
 
 ### Settings stored in metadata

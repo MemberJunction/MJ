@@ -10,7 +10,7 @@ import type {
     NormalizedActivityEvent,
     VerifyDomainAuthParams,
     VerifyDomainAuthResult,
-} from "./V2Types";
+} from "./DispatchTypes";
 import type {
     CalendarEventResult,
     CalendarTarget,
@@ -168,7 +168,7 @@ export class Message {
 
     /**
      * Optional opt-in flag to run the V2 compliance gate on V1 `SendSingleMessage` /
-     * `SendMessages` calls. Can also be enabled globally with `MJ_COMMS_V1_COMPLIANCE_GATE=true`.
+     * `SendMessages` calls. Can also be enabled globally with `MJ_COMMS_COMPLIANCE_GATE=true`.
      */
     public CheckComplianceGate?: boolean;
 

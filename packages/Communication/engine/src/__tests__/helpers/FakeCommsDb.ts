@@ -416,7 +416,7 @@ export class FakeCommsDb {
       if (failure) throw new Error(failure);
       return true;
     };
-    if (description === 'V2SendService.tryAtomicClaimLog') {
+    if (description === 'CommunicationSendService.tryAtomicClaimLog') {
       const row = logs.find((r) => sameText(r.ID, String(parameters[0])));
       if (!row) return [];
       const reclaimStale = Number(parameters[1]) === 1;
@@ -432,7 +432,7 @@ export class FakeCommsDb {
       row.__mj_UpdatedAt = new Date();
       return [{ ID: String(row.ID) }];
     }
-    if (description === 'V2SendService.claimDueDeferredLogs') {
+    if (description === 'CommunicationSendService.claimDueDeferredLogs') {
       const now = new Date();
       const due = logs
         .filter((r) => r.Status === 'Pending' && r.Direction === 'Sending' && r.ScheduledAt instanceof Date && r.ScheduledAt <= now)

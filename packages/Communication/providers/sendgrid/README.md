@@ -48,7 +48,7 @@ COMMUNICATION_VENDOR_API_KEY__SENDGRID=SG.your-api-key-here
 
 | Variable | Required | Purpose |
 |----------|----------|---------|
-| `COMMUNICATION_VENDOR_API_KEY__SENDGRID` | Unless every call passes credentials | SendGrid API key, used for sends and for sending-domain and suppression calls when no credentials are passed. A secret. Not used when the credentials set `disableEnvironmentFallback`, which Communications V2 does for any sender that has a linked credential. |
+| `COMMUNICATION_VENDOR_API_KEY__SENDGRID` | Unless every call passes credentials | SendGrid API key, used for sends and for sending-domain and suppression calls when no credentials are passed. A secret. Not used when the credentials set `disableEnvironmentFallback`, which Communications does for any sender that has a linked credential. |
 | `COMMUNICATION_VENDOR_WEBHOOK_KEY__SENDGRID` | For MJAPI's `POST /comms/webhooks/sendgrid` route | SendGrid Event Webhook public verification key. Read by `@memberjunction/server`, not by this package; see [Event Webhook](#event-webhook). |
 
 ## Supported Operations
@@ -172,10 +172,10 @@ interface SendGridCredentials extends ProviderCredentialsBase {
 }
 ```
 
-## Communications V2
+## Communications
 
 The provider supports the three provider-side parts of
-[Communications V2](../../../../guides/COMMUNICATIONS_V2_GUIDE.md): correlated sends, delivery events, and
+[Communications](../../../../guides/COMMUNICATIONS_GUIDE.md): correlated sends, delivery events, and
 sending-domain authentication.
 
 ### Sends
