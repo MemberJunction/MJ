@@ -1882,7 +1882,7 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
       }
       case 'OpenDashboard': {
         if (this.findHomeDashboard(request.dashboardId)) {
-          void this.OpenDashboardInHome(request.dashboardId);
+          this.OnSwitcherPick(request.dashboardId);
         } else {
           this.openDashboard(request.dashboardId, this.cachedDashboardName(request.dashboardId));
         }
@@ -2213,13 +2213,18 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
   }
 
   /**
-   * Manage pins (switcher): the overview with the pins in edit mode, and focus on the Pinned header. When the user
-   * keeps editing the open dashboard, Home stays on it and focus goes to its title.
+   * Manage pins (switcher): returns to Home and opens pin management — the Add Pin drawer in Card Grid mode, or
+   * inline pin edit mode on classic Overview. When the user keeps editing an open dashboard, Home stays on it and
+   * focus goes to its title.
    */
   public async ManagePins(): Promise<void> {
     const home = await this.GoHome();
-    if (home && !this.EditMode) {
-      this.ToggleEditMode();
+    if (home) {
+      if (this.IsCardGridActive) {
+        await this.OpenAddPinPanel();
+      } else if (!this.EditMode) {
+        this.ToggleEditMode();
+      }
     }
     this.focusShownView();
   }
@@ -2394,6 +2399,12 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     this.focusTitleOnLoad = null;
     this.urlShownDashboardId = null;
     this.EditingPinId = null;
+    if (dashboard !== null) {
+      this.IsCardGridCustomizing = false;
+      this.WidgetCatalogOpen = false;
+      this.HomePartDialogMode = null;
+      this.HomePropertiesDialogOpen = false;
+    }
     this.HidePinMenu();
     this.publishAgentContext();
     this.cdr.markForCheck();
@@ -2482,12 +2493,14 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
   }
 
   /**
-   * Moves focus to the open dashboard's title, or on the overview to the Pinned header: its Dashboards button, or Done
-   * while the pins are in edit mode.
+   * Moves focus to the open dashboard's title, or on Home to its Dashboards switcher button (or Done / Customize
+   * while editing).
    */
   private focusShownView(): void {
     if (this.CurrentDashboardId) {
       this.focusInHome(DASHBOARD_TITLE_SELECTOR);
+    } else if (this.IsCardGridActive) {
+      this.focusInHome(this.IsCardGridCustomizing ? '.home-card-grid-customize-btn' : '.home-header-controls .switcher-button');
     } else {
       this.focusInHome(this.EditMode ? '.pinned-actions > button' : '.pinned-actions .switcher-button');
     }

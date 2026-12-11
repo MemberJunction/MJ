@@ -3404,5 +3404,174 @@ describe('HomeDashboardComponent (DOM)', () => {
       expect(fixture.componentInstance.HomeCardGridOverrides.layoutWidth).toBeUndefined();
       expect(overview.classList.contains('home-overview--full-width')).toBe(false);
     });
+
+    it('renders <mj-home-dashboard-switcher> in Card Grid Home header during View Mode and hides it during Customize mode', async () => {
+      const { fixture } = await renderHome({
+        useCardGridLayout: true,
+        pins: [REVENUE_PIN, QUOTA_PIN],
+      });
+
+      // Quiet View Mode: switcher renders in .home-header-controls next to the Customize gear button
+      const switcherBtn = Query(fixture, '.home-header--card-grid .home-header-controls .switcher-button') as HTMLButtonElement;
+      expect(switcherBtn).not.toBeNull();
+      expect(switcherBtn.textContent?.trim()).toBe('Dashboards');
+      expect(switcherBtn.getAttribute('aria-expanded')).toBe('false');
+
+      // Opening the switcher lists Home (current) and pinned Config dashboards
+      switcherBtn.click();
+      fixture.detectChanges();
+      expect(Query(fixture, '.switcher-menu')).not.toBeNull();
+      expect(Text(fixture, '.switcher-menu .switcher-item.current')).toBe('Home');
+      expect(texts(fixture, '.switcher-menu .switcher-dashboard')).toEqual(['Revenue', 'Quota']);
+      expect(texts(fixture, '.switcher-menu .switcher-new, .switcher-menu .switcher-manage')).toEqual(['New dashboard', 'Manage pins']);
+
+      // Close switcher, then enter Customize mode -> switcher hides cleanly
+      document.body.click();
+      fixture.detectChanges();
+      Click(fixture, '.home-card-grid-customize-btn');
+      fixture.detectChanges();
+      expect(Query(fixture, '.home-header--card-grid mj-home-dashboard-switcher')).toBeNull();
+      expect(Query(fixture, '.customize-add-widget-btn')).not.toBeNull();
+
+      // Exit Customize mode -> switcher reappears cleanly
+      Click(fixture, '.home-card-grid-customize-btn');
+      fixture.detectChanges();
+      expect(Query(fixture, '.home-header--card-grid .home-header-controls .switcher-button')).not.toBeNull();
+    });
+
+    it('switches smoothly between Card Grid Home and multiple pinned dashboards via the switcher and breadcrumb, preserving focus', async () => {
+      const { fixture, navigation, recentAccess } = await renderHome({
+        useCardGridLayout: true,
+        pins: [REVENUE_PIN, QUOTA_PIN],
+      });
+
+      // 1. Open Dashboards switcher from Card Grid Home and pick Revenue
+      Click(fixture, '.home-header-controls .switcher-button');
+      fixture.detectChanges();
+      clickByText(fixture, '.switcher-menu .switcher-dashboard', 'Revenue');
+      await settleAndRender(fixture);
+
+      expect(Query(fixture, '.home-overview--card-grid')).toBeNull();
+      expect(shownEditor(fixture).Id).toBe(REVENUE.ID);
+      expect(Text(fixture, DASHBOARD_TITLE)).toBe('Revenue');
+      expect(navigation.TabParams()).toEqual({ dashboard: REVENUE.ID });
+      expect(recentAccess.LogAccess).toHaveBeenCalledWith('MJ: Dashboards', REVENUE.ID, 'dashboard');
+      expect(navigation.OpenDashboard).not.toHaveBeenCalled();
+
+      // Once editor loads, focus moves to the dashboard title switcher
+      shownEditor(fixture).Loaded.emit(REVENUE);
+      expect(document.activeElement).toBe(Query(fixture, DASHBOARD_TITLE));
+
+      // 2. Switch in-place from Revenue to Quota via the title dropdown
+      openTitleSwitcher(fixture);
+      expect(Text(fixture, '.switcher-menu .switcher-item.current')).toBe('Revenue');
+      expect(texts(fixture, '.switcher-menu .switcher-dashboard')).toEqual(['Revenue', 'Quota']);
+      clickByText(fixture, '.switcher-menu .switcher-dashboard', 'Quota');
+      await settleAndRender(fixture);
+
+      expect(shownEditor(fixture).Id).toBe(QUOTA.ID);
+      expect(Text(fixture, DASHBOARD_TITLE)).toBe('Quota');
+      expect(navigation.TabParams()).toEqual({ dashboard: QUOTA.ID });
+      expect(navigation.OpenDashboard).not.toHaveBeenCalled();
+      shownEditor(fixture).Loaded.emit(QUOTA);
+      expect(document.activeElement).toBe(Query(fixture, DASHBOARD_TITLE));
+
+      // 3. Pick Home from the title dropdown -> returns cleanly to Card Grid Home and focuses its Dashboards button
+      openTitleSwitcher(fixture);
+      Click(fixture, '.switcher-menu .switcher-home');
+      await settleAndRender(fixture);
+
+      expect(editor(fixture)).toBeNull();
+      expect(Query(fixture, '.home-overview--card-grid')).not.toBeNull();
+      expect(navigation.TabParams()).toEqual({});
+      expect(document.activeElement).toBe(Query(fixture, '.home-header-controls .switcher-button'));
+
+      // 4. Open Revenue again and return via breadcrumb Home -> also returns cleanly to Card Grid Home with focus
+      Click(fixture, '.home-header-controls .switcher-button');
+      fixture.detectChanges();
+      clickByText(fixture, '.switcher-menu .switcher-dashboard', 'Revenue');
+      await settleAndRender(fixture);
+      expect(shownEditor(fixture).Id).toBe(REVENUE.ID);
+
+      Click(fixture, CRUMB_HOME);
+      await settleAndRender(fixture);
+
+      expect(editor(fixture)).toBeNull();
+      expect(Query(fixture, '.home-overview--card-grid')).not.toBeNull();
+      expect(navigation.TabParams()).toEqual({});
+      expect(document.activeElement).toBe(Query(fixture, '.home-header-controls .switcher-button'));
+    });
+
+    it('offers New dashboard and Manage pins directly from Card Grid Home switcher even with no pinned dashboards', async () => {
+      const { fixture } = await renderHome({
+        useCardGridLayout: true,
+        pins: [],
+      });
+
+      const switcherBtn = Query(fixture, '.home-header-controls .switcher-button') as HTMLButtonElement;
+      expect(switcherBtn).not.toBeNull();
+
+      // New dashboard opens the name dialog
+      switcherBtn.click();
+      fixture.detectChanges();
+      expect(Text(fixture, '.switcher-menu .switcher-empty')).toBe('No pinned dashboards yet.');
+      Click(fixture, '.switcher-menu .switcher-new');
+      await settleAndRender(fixture);
+      expect(nameDialogShows(fixture)).toBe(true);
+
+      Click(fixture, `${NAME_DIALOG} .dn-cancel`);
+      fixture.detectChanges();
+      expect(nameDialogShows(fixture)).toBe(false);
+
+      // Manage pins opens the Add Pin slide-in drawer on Card Grid Home
+      switcherBtn.click();
+      fixture.detectChanges();
+      Click(fixture, '.switcher-menu .switcher-manage');
+      await settleAndRender(fixture);
+      expect(fixture.componentInstance.AddPanelOpen).toBe(true);
+      expect(Query(fixture, '.slide-panel')).not.toBeNull();
+    });
+
+    it('switches in-place inside Home when clicking a pinned Config dashboard in HomePinnedShortcutsWidget, and opens Code dashboards in a tab', async () => {
+      const { fixture, navigation } = await renderHome({
+        useCardGridLayout: true,
+        pins: [REVENUE_PIN, QUOTA_PIN],
+      });
+
+      const viewerDebugEl = fixture.debugElement.query(By.directive(HomeDashboardViewerStub));
+      expect(viewerDebugEl).not.toBeNull();
+      const viewerStub = viewerDebugEl.componentInstance as HomeDashboardViewerStub;
+
+      // Config dashboard emitted by HomePinnedShortcutsWidget switches in-place via OnSwitcherPick
+      viewerStub.NavigationRequested.emit({
+        request: { type: 'OpenDashboard', sourcePanelId: 'home-pinned-shortcuts', dashboardId: REVENUE.ID },
+        panel: PANEL,
+      });
+      await settleAndRender(fixture);
+
+      expect(Query(fixture, '.home-overview--card-grid')).toBeNull();
+      expect(shownEditor(fixture).Id).toBe(REVENUE.ID);
+      expect(navigation.TabParams()).toEqual({ dashboard: REVENUE.ID });
+      expect(navigation.OpenDashboard).not.toHaveBeenCalled();
+      shownEditor(fixture).Loaded.emit(REVENUE);
+      expect(document.activeElement).toBe(Query(fixture, DASHBOARD_TITLE));
+
+      // Return to Card Grid Home
+      Click(fixture, CRUMB_HOME);
+      await settleAndRender(fixture);
+      expect(Query(fixture, '.home-overview--card-grid')).not.toBeNull();
+
+      // Code dashboard emitted from Card Grid falls back to opening in a tab
+      const returnedViewerStub = fixture.debugElement.query(By.directive(HomeDashboardViewerStub)).componentInstance as HomeDashboardViewerStub;
+      returnedViewerStub.NavigationRequested.emit({
+        request: { type: 'OpenDashboard', sourcePanelId: 'home-pinned-shortcuts', dashboardId: CUSTOM_CODE.ID },
+        panel: PANEL,
+      });
+      await settleAndRender(fixture);
+
+      expect(editor(fixture)).toBeNull();
+      expect(Query(fixture, '.home-overview--card-grid')).not.toBeNull();
+      expect(navigation.OpenDashboard).toHaveBeenCalledExactlyOnceWith(CUSTOM_CODE.ID, 'Custom Code');
+    });
   });
 });
