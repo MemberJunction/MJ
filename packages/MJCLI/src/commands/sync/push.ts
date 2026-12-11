@@ -17,12 +17,12 @@
 import { Flags } from '@oclif/core';
 import type { MJCLIResult, PluginUsage } from '@memberjunction/cli-core';
 import { SyncPushPlugin } from '@memberjunction/metadata-sync/plugins';
-import { GetDataProvider, GetSystemUser, PushAbortedError } from '@memberjunction/metadata-sync';
+import { GetDataProvider, GetSystemUser, LoadMJConfig, PushAbortedError } from '@memberjunction/metadata-sync';
 import { MetadataOverrideApplierService } from '@memberjunction/core-entities-server';
 import { AppendSharedCacheClear, ClearSharedCacheAfterWrite, SKIP_CACHE_CLEAR_ENV } from '../../lib/shared-cache.js';
 import type { SharedCacheClearReport } from '../../lib/shared-cache.js';
 import { GetValidatedConfig } from '../../config.js';
-import { CheckCLILoginRLSExemption } from '../../lib/rls-login-guard.js';
+import { CheckCLILoginRLSExemption, ResolveSyncPushGuardLogin } from '../../lib/rls-login-guard.js';
 
 type SyncPushCacheFlags = { 'dry-run'?: boolean; 'skip-cache-clear'?: boolean };
 
@@ -44,11 +44,13 @@ export default class SyncPush extends SyncPushPlugin {
 
   protected override async Execute(): Promise<MJCLIResult> {
     // W2: Refuse pushing metadata against a database with active MJ RLS policies unless the login is exempt.
+    // The push writes as MetadataSync's login (DB_USERNAME), not the CodeGen login, so that is the one checked.
     const preFlags = this.GetFlags<SyncPushCacheFlags>();
     if (!preFlags['dry-run']) {
       try {
         const config = GetValidatedConfig();
-        const rlsExemption = await CheckCLILoginRLSExemption(config);
+        const pushLogin = ResolveSyncPushGuardLogin(LoadMJConfig());
+        const rlsExemption = await CheckCLILoginRLSExemption(config, undefined, pushLogin);
         if (rlsExemption.HasActivePolicies && !rlsExemption.IsLoginExempt) {
           throw new Error(rlsExemption.ErrorMessage ?? 'Metadata sync login is not exempt from active Row-Level Security policies.');
         }

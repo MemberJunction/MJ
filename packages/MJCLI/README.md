@@ -1167,6 +1167,19 @@ mj rls reconcile --rebuild-grants --entity "MJ: Collections" --commit-model
 |------------|------------------|
 | `mj rls reconcile` | `--mode <off\|sensitive\|all>` (must match `mj.config.cjs` except `--mode off` recovery), `--bypass-role <name>`, `--check-grants`, `--check-rls-templates`, `--verify-anchor-cutover`, `--rebuild-grants`, `--entity <name>`, `--commit-model` |
 
+#### Which login must be in the bypass role
+
+`mj migrate` and `mj sync push` refuse to run against a database with active MJ RLS policies unless the login they write with is exempt (a member of `mj_rls_bypass`, or `BYPASSRLS` / `SUPERUSER` on PostgreSQL). The two commands write with different logins, and each checks its own:
+
+| Command | Writes as | Environment variable |
+|---------|-----------|----------------------|
+| `mj migrate` | `codeGenLogin` | `CODEGEN_DB_USERNAME` |
+| `mj sync push` | `dbUsername` | `DB_USERNAME` |
+
+When the refusal names a login, that is the one to exempt (or to replace for that run). To push metadata as an already-exempt login without exempting the application login, override it for the one command: `DB_USERNAME=<exempt login> DB_PASSWORD=<its password> mj sync push --dir=metadata`. Exempting the login MJAPI runs as switches RLS off for the whole application, so prefer the override.
+
+The policy count is read as the CodeGen login as well, because an application login usually cannot see `sys.security_policies` on SQL Server.
+
 ---
 
 ### mj rubric
