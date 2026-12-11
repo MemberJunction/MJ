@@ -7,6 +7,7 @@ import {
 } from '@memberjunction/core';
 import {
     MJUserViewEntityServer,
+    SmartFilterPreviewRegistry,
     type JustAskCurrentViewState,
 } from '@memberjunction/core-entities-server';
 import { ScanSQLForScreening, type SQLScreeningDialect } from '@memberjunction/global';
@@ -22,6 +23,12 @@ import { ValidateJustAskViewMutationResult } from './justAskViewMutations.js';
  * so LLM prompt budgets and template inputs stay bounded.
  */
 export const SMART_FILTER_PREVIEW_MAX_PROMPT_LENGTH = 4 * 1024;
+
+// Wire live server config into SmartFilterPreviewRegistry so MJUserViewEntityServer enforces the
+// exact same `viewingSystem.enableSmartFilters` toggle on Save/Validate.
+SmartFilterPreviewRegistry.Instance.SetSmartFiltersEnabledProvider(
+    () => configInfo.viewingSystem?.enableSmartFilters === true
+);
 
 /**
  * Result returned by the `PreviewSmartFilter` GraphQL query.
@@ -202,6 +209,23 @@ export class SmartFilterPreviewResolver extends ResolverBase {
 
         if (validated.WhereClause.length > 0) {
             this.screenGeneratedWhereClause(validated.WhereClause, entityInfo, provider, user);
+            const canonicalPrompt = validated.SmartFilterPrompt?.trim() || normalizedPrompt;
+            SmartFilterPreviewRegistry.Instance.RegisterVerifiedPreview({
+                UserID: user.ID,
+                EntityID: entityInfo.ID,
+                Prompt: canonicalPrompt,
+                WhereClause: validated.WhereClause,
+                AlternateBaseView: canonicalAbvName ?? null,
+            });
+            if (canonicalPrompt !== normalizedPrompt) {
+                SmartFilterPreviewRegistry.Instance.RegisterVerifiedPreview({
+                    UserID: user.ID,
+                    EntityID: entityInfo.ID,
+                    Prompt: normalizedPrompt,
+                    WhereClause: validated.WhereClause,
+                    AlternateBaseView: canonicalAbvName ?? null,
+                });
+            }
         }
 
         return {

@@ -359,4 +359,84 @@ describe('ViewerQueryPlanner', () => {
       Aggregates: [{ expression: 'SUM(Salary)', alias: 'TotalSalary' }],
     });
   });
+
+  it('ANDs additive ExtraFilter onto saved view.WhereClause instead of replacing it (F3)', () => {
+    const entity = makeEntity();
+    const view = makeFakeView({ WhereClause: "Status = 'Active'" });
+
+    const cleanPlan = ViewerQueryPlanner.Plan({
+      EntityInfo: entity,
+      ViewEntity: view,
+      ExtraFilter: 'Salary > 1000',
+    });
+    expect(cleanPlan.DataParams.ViewID).toBeUndefined();
+    expect(cleanPlan.DataParams.ExtraFilter).toBe("(Status = 'Active') AND (Salary > 1000)");
+
+    // Legacy SQL-only saved view (empty FilterState) with HasDraftChanges: true and no DraftFilter
+    // still preserves view.WhereClause additively when ReplaceViewWhereClause is not true.
+    const legacySqlView = makeFakeView({
+      WhereClause: "Status = 'Open'",
+      FilterState: '',
+    });
+    const legacyPlan = ViewerQueryPlanner.Plan({
+      EntityInfo: entity,
+      ViewEntity: legacySqlView,
+      ExtraFilter: 'Salary > 50000',
+      HasDraftChanges: true,
+    });
+    expect(legacyPlan.DataParams.ExtraFilter).toBe("(Status = 'Open') AND (Salary > 50000)");
+  });
+
+  it('drops ViewID and saved WhereClause when ReplaceViewWhereClause is true on Smart Filter or Custom SQL views (F5)', () => {
+    const entity = makeEntity();
+    const smartView = makeFakeView({
+      SmartFilterEnabled: true,
+      WhereClause: "Status = 'Active'",
+    });
+    const customView = makeFakeView({
+      CustomWhereClause: true,
+      WhereClause: "Status = 'Enterprise'",
+    });
+
+    // Clearing Smart Filter runs unfiltered and re-enables UserSearchString
+    const clearedSmart = ViewerQueryPlanner.Plan({
+      EntityInfo: entity,
+      ViewEntity: smartView,
+      ExtraFilter: '',
+      ReplaceViewWhereClause: true,
+      UserSearchString: 'ada',
+    });
+    expect(clearedSmart.DataParams.ViewID).toBeUndefined();
+    expect(clearedSmart.DataParams.ViewEntity).toBeUndefined();
+    expect(clearedSmart.DataParams.ExtraFilter).toBeUndefined();
+    expect(clearedSmart.DataParams.UserSearchString).toBe('ada');
+
+    // Switching Custom SQL view to Rule-Builder pills drops ViewID and applies only DraftFilter
+    const ruleFilter: CompositeFilterDescriptor = {
+      logic: 'and',
+      filters: [{ field: 'Name', operator: 'startswith', value: 'A' }],
+    };
+    const ruleReplaced = ViewerQueryPlanner.Plan({
+      EntityInfo: entity,
+      ViewEntity: customView,
+      DraftFilter: ruleFilter,
+      ReplaceViewWhereClause: true,
+    });
+    expect(ruleReplaced.DataParams.ViewID).toBeUndefined();
+    expect(ruleReplaced.DataParams.ViewEntity).toBeUndefined();
+    expect(ruleReplaced.DataParams.Filter).toEqual(ruleFilter);
+    expect(ruleReplaced.DataParams.ExtraFilter).toBeUndefined();
+
+    // BuildAggregateParams honors ReplaceViewWhereClause on Smart Filter views
+    const aggReplaced = ViewerQueryPlanner.BuildAggregateParams({
+      EntityInfo: entity,
+      ViewEntity: smartView,
+      Filter: ruleFilter,
+      ReplaceViewWhereClause: true,
+      Aggregates: [{ expression: 'SUM(Salary)', alias: 'TotalSalary' }],
+    });
+    expect(aggReplaced.ViewID).toBeUndefined();
+    expect(aggReplaced.Filter).toEqual(ruleFilter);
+    expect(aggReplaced.ExtraFilter).toBeUndefined();
+  });
 });

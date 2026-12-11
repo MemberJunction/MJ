@@ -142,8 +142,111 @@ function filterOutDeniedFieldsInAst(
 }
 
 /**
+ * Known JSON keys inside `DisplayState` (including `viewTypeConfigs`) that carry entity field
+ * names and must be scrubbed of FLS-denied fields before crossing a React sandbox boundary.
+ */
+const DISPLAY_STATE_FIELD_KEYS: ReadonlySet<string> = new Set([
+  'datefieldname',
+  'datefield',
+  'startdatefield',
+  'enddatefield',
+  'latitudefield',
+  'longitudefield',
+  'latfield',
+  'lngfield',
+  'locationfield',
+  'groupbyfield',
+  'tagfield',
+  'colorfield',
+  'labelfield',
+  'titlefield',
+  'subtitlefield',
+  'descriptionfield',
+  'field',
+  'fieldname',
+  'sortfield',
+  'sortbyfield',
+  'dimensionfields',
+  'dimensions',
+  'displayfields',
+  'fields',
+  'columns',
+  'valuefield',
+  'categoryfield',
+  'seriesfield',
+  'rowfields',
+  'columnfields',
+  'metricfields',
+  'values',
+  'badgefield',
+  'cardfields',
+  'titlefields',
+  'thumbnailfields',
+  'xfield',
+  'yfield',
+  'sizefield',
+]);
+
+function scrubDeniedFieldsInDisplayNode(
+  node: RuntimeValue,
+  deniedLower: ReadonlySet<string>,
+): RuntimeValue {
+  if (Array.isArray(node)) {
+    const out: RuntimeValue[] = [];
+    for (const item of node) {
+      out.push(scrubDeniedFieldsInDisplayNode(item, deniedLower));
+    }
+    return out;
+  }
+  if (!IsPlainObject(node)) {
+    return node;
+  }
+
+  const out: Record<string, RuntimeValue> = {};
+  for (const [key, value] of Object.entries(node)) {
+    const keyLower = key.trim().toLowerCase();
+    if (DISPLAY_STATE_FIELD_KEYS.has(keyLower)) {
+      if (typeof value === 'string') {
+        if (deniedLower.has(value.trim().toLowerCase())) {
+          continue;
+        }
+        out[key] = value;
+        continue;
+      }
+      if (Array.isArray(value)) {
+        const filtered: RuntimeValue[] = [];
+        for (const item of value) {
+          if (typeof item === 'string') {
+            if (!deniedLower.has(item.trim().toLowerCase())) {
+              filtered.push(item);
+            }
+          } else if (IsPlainObject(item)) {
+            const candidate =
+              Reflect.get(item, 'Name') ??
+              Reflect.get(item, 'field') ??
+              Reflect.get(item, 'fieldName') ??
+              Reflect.get(item, 'FieldName');
+            if (typeof candidate === 'string' && deniedLower.has(candidate.trim().toLowerCase())) {
+              continue;
+            }
+            filtered.push(scrubDeniedFieldsInDisplayNode(item, deniedLower));
+          } else {
+            filtered.push(item);
+          }
+        }
+        out[key] = filtered;
+        continue;
+      }
+    }
+    out[key] = scrubDeniedFieldsInDisplayNode(value, deniedLower);
+  }
+  return out;
+}
+
+/**
  * Strips FLS-denied read fields from a serialized {@link SimpleUserViewInfo} object
- * (columns, sort settings, and filter AST nodes) before crossing a component boundary.
+ * (columns, sort settings, filter AST nodes, DisplayState field references, and raw SQL clauses)
+ * before crossing a component boundary.
  */
 export function StripDeniedFieldsFromUserViewInfo(
   view: SimpleUserViewInfo,
@@ -153,34 +256,51 @@ export function StripDeniedFieldsFromUserViewInfo(
     return view;
   }
 
+  const deniedLower = new Set<string>();
+  for (const f of deniedFields) {
+    const normalized = f.trim().toLowerCase();
+    if (normalized.length > 0) {
+      deniedLower.add(normalized);
+    }
+  }
+  if (deniedLower.size === 0) {
+    return view;
+  }
+
   let nextFilterState = view.FilterState ?? null;
   if (nextFilterState && 'logic' in nextFilterState && Array.isArray(nextFilterState.filters)) {
-    const sanitized = filterOutDeniedFieldsInAst(nextFilterState as SimpleCompositeFilterDescriptor, deniedFields);
+    const sanitized = filterOutDeniedFieldsInAst(nextFilterState as SimpleCompositeFilterDescriptor, deniedLower);
     nextFilterState = sanitized && 'logic' in sanitized ? sanitized : null;
   }
 
   let nextGridState = view.GridState ?? null;
   if (nextGridState) {
     const columnSettings = Array.isArray(nextGridState.columnSettings)
-      ? nextGridState.columnSettings.filter((c) => !deniedFields.has(c.Name.trim().toLowerCase()))
+      ? nextGridState.columnSettings.filter((c) => !deniedLower.has(c.Name.trim().toLowerCase()))
       : undefined;
     const sortSettings = Array.isArray(nextGridState.sortSettings)
-      ? nextGridState.sortSettings.filter((s) => !deniedFields.has(s.field.trim().toLowerCase()))
+      ? nextGridState.sortSettings.filter((s) => !deniedLower.has(s.field.trim().toLowerCase()))
       : undefined;
     nextGridState = { columnSettings, sortSettings };
   }
 
   const nextSortState = Array.isArray(view.SortState)
-    ? view.SortState.filter((s) => !deniedFields.has(s.field.trim().toLowerCase()))
+    ? view.SortState.filter((s) => !deniedLower.has(s.field.trim().toLowerCase()))
     : view.SortState ?? null;
+
+  const nextDisplayState = view.DisplayState
+    ? (scrubDeniedFieldsInDisplayNode(view.DisplayState as RuntimeValue, deniedLower) as SimpleUserViewInfo['DisplayState'])
+    : null;
 
   return {
     ...view,
-    // Omit raw WhereClause/OrderByClause strings when FLS denies any column on the entity
+    // Omit raw WhereClause and OrderByClause strings when FLS denies any column on the entity
     // so restricted field literals inside raw SQL are never disclosed to the sandbox.
     WhereClause: null,
+    OrderByClause: null,
     FilterState: nextFilterState,
     GridState: nextGridState,
+    DisplayState: nextDisplayState,
     SortState: nextSortState,
   };
 }

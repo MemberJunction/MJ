@@ -277,4 +277,27 @@ describe('CreateRichNotification', () => {
       messageId: 'msg-42',
     });
   });
+
+  it('removes liveRichToasts entries on close button click, fallback teardown, and disconnected DOM pruning (P2-2)', () => {
+    const service = createService();
+    const live = (service as unknown as Open)['liveRichToasts'] as Map<string, { element: HTMLElement }>;
+
+    // 1. Closing via close button immediately removes the liveRichToasts entry and detaches DOM via fallback timer
+    show(service, { ...base, dedupeKey: 'agent-completion:close-test', hideAfter: 10000 });
+    expect(live.has('agent-completion:close-test')).toBe(true);
+    const closeBtn = toasts()[0].querySelector('button.mj-toast-close') as HTMLButtonElement;
+    closeBtn.click();
+    expect(live.has('agent-completion:close-test')).toBe(false);
+    vi.advanceTimersByTime(350);
+    expect(toasts()).toHaveLength(0);
+
+    // 2. Externally detached toast elements from other keys are pruned on subsequent CreateRichNotification calls
+    show(service, { ...base, dedupeKey: 'agent-completion:detached-key' });
+    expect(live.has('agent-completion:detached-key')).toBe(true);
+    live.get('agent-completion:detached-key')?.element.remove();
+
+    show(service, { ...base, dedupeKey: 'agent-completion:fresh-key' });
+    expect(live.has('agent-completion:detached-key')).toBe(false);
+    expect(live.has('agent-completion:fresh-key')).toBe(true);
+  });
 });

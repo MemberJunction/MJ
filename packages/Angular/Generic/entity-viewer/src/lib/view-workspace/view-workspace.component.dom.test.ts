@@ -1205,4 +1205,412 @@ describe('ViewWorkspaceComponent (DOM)', () => {
     expect(sharedView.Save).not.toHaveBeenCalled();
     expect(comp.ShowManualDraftBanner).toBe(true);
   });
+
+  it('clears FilterDialogState across view/entity switches and filter clears so View A filters never overwrite View B (F1)', async () => {
+    settingsStore.set('mj.view.autoSavePersonalViews', 'false');
+    const entityA = makeEntity();
+    const entityB = new EntityInfo({
+      ID: 'E-B-1',
+      Name: 'Accounts',
+      DisplayName: 'Accounts',
+      BaseTable: 'Account',
+      BaseView: 'vwAccounts',
+      Fields: [
+        { ID: 'fb1', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 },
+        { ID: 'fb2', Name: 'AccountName', Type: 'nvarchar', IsNameField: true, DefaultInView: true, Sequence: 2 },
+      ],
+    });
+    const makeMockView = (id: string, name: string, statusVal: string) => ({
+      ID: id,
+      EntityID: entityA.ID,
+      Name: name,
+      Description: '',
+      IsShared: false,
+      IsDefault: false,
+      UserCanEdit: true,
+      UserCanView: true,
+      WhereClause: `Status = '${statusVal}'`,
+      SmartFilterEnabled: false,
+      SmartFilterPrompt: '',
+      SmartFilterWhereClause: '',
+      CustomWhereClause: false,
+      FilterState: JSON.stringify({ logic: 'and', filters: [{ field: 'Status', operator: 'eq', value: statusVal }] }),
+      FilterStateObject: { logic: 'and', filters: [{ field: 'Status', operator: 'eq', value: statusVal }] },
+      GridState: null,
+      GridStateObject: null,
+      SortState: null,
+      SortStateObject: [],
+      ViewTypeID: null,
+      DisplayState: null,
+      DisplayStateObject: { defaultMode: 'grid' as const, viewTypeConfigs: [] },
+      Save: vi.fn(async () => true),
+    }) as unknown as MJUserViewEntityExtended;
+
+    const viewA = makeMockView('11111111-1111-4111-8111-111111111111', 'View A', 'Active');
+    const viewB = makeMockView('22222222-2222-4222-8222-222222222222', 'View B', 'Closed');
+
+    const f = renderComponentFixture(ViewWorkspaceComponent, {
+      imports: [EntityViewerModule],
+      inputs: {
+        Entity: entityA,
+        Provider: createFakeProvider(),
+        AutoSaveView: true,
+        SelectedView: viewA,
+      },
+    });
+    const comp = f.componentInstance as ViewWorkspaceComponent;
+
+    // 1. Apply filter in Filter Builder on View A -> sets FilterDialogState
+    comp.OnFilterApplied({ logic: 'and', filters: [{ field: 'Name', operator: 'contains', value: 'LeakFromA' }] });
+    expect(comp.FilterDialogState).not.toBeNull();
+
+    // 2. Switch to View B via OnViewSelected -> FilterDialogState MUST be cleared
+    comp.OnViewSelected({ View: viewB, ViewID: viewB.ID });
+    expect(comp.FilterDialogState).toBeNull();
+
+    // Quick-saving View B (with no filter edits on View B) MUST keep View B's own filter, never View A's
+    await comp.OnQuickSave({ Name: 'View B', Description: '', IsShared: false, SaveAsNew: false });
+    expect(viewB.Save).toHaveBeenCalledTimes(1);
+    expect(viewB.FilterState).toContain('Closed');
+    expect(viewB.FilterState).not.toContain('LeakFromA');
+
+    // 3. Clearing pills / custom filter / pill change / discard / entity change all clear FilterDialogState
+    comp.OnFilterApplied({ logic: 'and', filters: [{ field: 'Name', operator: 'eq', value: 'Temp' }] });
+    expect(comp.FilterDialogState).not.toBeNull();
+    comp.OnClearAllFilterPills();
+    expect(comp.FilterDialogState).toBeNull();
+
+    comp.OnFilterApplied({ logic: 'and', filters: [{ field: 'Name', operator: 'eq', value: 'Temp2' }] });
+    comp.OnClearCustomOrSmartFilter();
+    expect(comp.FilterDialogState).toBeNull();
+
+    comp.OnFilterApplied({ logic: 'and', filters: [{ field: 'Name', operator: 'eq', value: 'Temp3' }] });
+    comp.OnFilterPillChanged({ logic: 'and', filters: [] });
+    expect(comp.FilterDialogState).toBeNull();
+
+    comp.OnFilterApplied({ logic: 'and', filters: [{ field: 'Name', operator: 'eq', value: 'Temp4' }] });
+    f.componentRef.setInput('Entity', entityB);
+    f.detectChanges(false);
+    expect(comp.FilterDialogState).toBeNull();
+  });
+
+  it('cancels pending auto-save on view switch, guards mid-flight persistExistingView against clobbering, rolls back on veto/failure, and clears IsSavingView on error (F2)', async () => {
+    vi.useFakeTimers();
+    try {
+      settingsStore.set('mj.view.autoSavePersonalViews', 'true');
+      const entity = makeEntity();
+
+      let resolveSlowSaveA: ((ok: boolean) => void) | null = null;
+      const viewA = {
+        ID: 'AAAAAAAA-1111-4111-8111-111111111111',
+        EntityID: entity.ID,
+        Name: 'Personal A',
+        Description: 'Original A',
+        IsShared: false,
+        IsDefault: false,
+        UserCanEdit: true,
+        UserCanView: true,
+        WhereClause: '',
+        SmartFilterEnabled: false,
+        SmartFilterPrompt: '',
+        SmartFilterWhereClause: '',
+        SmartFilterExplanation: '',
+        CustomWhereClause: false,
+        FilterState: null,
+        GridState: JSON.stringify({ columnSettings: [{ Name: 'Name', hidden: false, orderIndex: 0 }] }),
+        GridStateObject: { columnSettings: [{ Name: 'Name', hidden: false, orderIndex: 0 }] },
+        SortState: null,
+        SortStateObject: [],
+        ViewTypeID: null,
+        DisplayState: null,
+        DisplayStateObject: { defaultMode: 'grid' as const, viewTypeConfigs: [] },
+        CardState: null,
+        Properties: null,
+        AlternateBaseView: null,
+        Save: vi.fn(() => new Promise<boolean>((resolve) => { resolveSlowSaveA = resolve; })),
+      } as unknown as MJUserViewEntityExtended;
+
+      const viewB = {
+        ID: 'BBBBBBBB-2222-4222-8222-222222222222',
+        EntityID: entity.ID,
+        Name: 'Personal B',
+        Description: 'Original B',
+        IsShared: false,
+        IsDefault: false,
+        UserCanEdit: true,
+        UserCanView: true,
+        WhereClause: '',
+        SmartFilterEnabled: false,
+        SmartFilterPrompt: '',
+        SmartFilterWhereClause: '',
+        SmartFilterExplanation: '',
+        CustomWhereClause: false,
+        FilterState: null,
+        GridState: JSON.stringify({ columnSettings: [{ Name: 'Status', hidden: false, orderIndex: 0 }] }),
+        GridStateObject: { columnSettings: [{ Name: 'Status', hidden: false, orderIndex: 0 }] },
+        SortState: null,
+        SortStateObject: [],
+        ViewTypeID: null,
+        DisplayState: null,
+        DisplayStateObject: { defaultMode: 'grid' as const, viewTypeConfigs: [] },
+        CardState: null,
+        Properties: null,
+        AlternateBaseView: null,
+        Save: vi.fn(async () => true),
+      } as unknown as MJUserViewEntityExtended;
+
+      const f = renderComponentFixture(ViewWorkspaceComponent, {
+        imports: [EntityViewerModule],
+        inputs: {
+          Entity: entity,
+          Provider: createFakeProvider(),
+          AutoSaveView: true,
+          SelectedView: viewA,
+        },
+      });
+      const comp = f.componentInstance as ViewWorkspaceComponent;
+
+      // 1. Pending debounced auto-save timer on View A is cancelled when switching to View B
+      comp['schedulePersonalAutoSave']('debounced');
+      comp.OnViewSelected({ View: viewB, ViewID: viewB.ID });
+      vi.advanceTimersByTime(2000);
+      expect(viewB.Save).not.toHaveBeenCalled();
+
+      // 2. Mid-flight persistExistingView on View A completing after switch to View B must NOT clobber View B
+      comp.OnViewSelected({ View: viewA, ViewID: viewA.ID });
+      const savePromise = comp.OnSaveView({
+        Name: 'Personal A Updated',
+        Description: 'Updated A',
+        IsShared: false,
+        SaveAsNew: false,
+        Columns: [],
+        SortField: null,
+        SortDirection: 'asc',
+        SortItems: [],
+        SmartFilterEnabled: false,
+        SmartFilterPrompt: '',
+        FilterState: null,
+        AggregatesConfig: null,
+      });
+
+      // Switch to View B and make a local edit while View A's Save() is still pending
+      comp.OnViewSelected({ View: viewB, ViewID: viewB.ID });
+      comp.ViewModified = true;
+      resolveSlowSaveA!(true);
+      await savePromise;
+
+      expect(comp.CurrentViewEntity?.ID).toBe(viewB.ID);
+      expect(comp.ViewModified).toBe(true);
+      expect(comp.CurrentGridState?.columnSettings?.[0]?.Name).toBe('Status');
+
+      // 3. BeforeViewSave veto rolls back live mutations on cached View B
+      const vetoSub = comp.BeforeViewSave.subscribe((ev) => {
+        ev.Cancel = true;
+      });
+      const vetoed = await comp.OnSaveView({
+        Name: 'Vetoed Name',
+        Description: 'Should Roll Back',
+        IsShared: true,
+        SaveAsNew: false,
+        Columns: [],
+        SortField: null,
+        SortDirection: 'asc',
+        SortItems: [],
+        SmartFilterEnabled: false,
+        SmartFilterPrompt: '',
+        FilterState: null,
+        AggregatesConfig: null,
+      });
+      vetoSub.unsubscribe();
+      expect(vetoed).toBe(false);
+      expect(viewB.Name).toBe('Personal B');
+      expect(viewB.Description).toBe('Original B');
+      expect(viewB.IsShared).toBe(false);
+
+      // 4. Throwing Save() rolls back live mutations AND releases IsSavingView via finally
+      (viewB.Save as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('DB offline'));
+      await expect(
+        comp.OnSaveView({
+          Name: 'Exploding Save',
+          Description: 'Should Roll Back Too',
+          IsShared: false,
+          SaveAsNew: false,
+          Columns: [],
+          SortField: null,
+          SortDirection: 'asc',
+          SortItems: [],
+          SmartFilterEnabled: false,
+          SmartFilterPrompt: '',
+          FilterState: null,
+          AggregatesConfig: null,
+        })
+      ).rejects.toThrow('DB offline');
+      expect(comp.IsSavingView).toBe(false);
+      expect(viewB.Name).toBe('Personal B');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('supersedes Smart Filter / Custom SQL views on Clear and on Rule-Builder filter edits at runtime and on save (F5)', async () => {
+    settingsStore.set('mj.view.autoSavePersonalViews', 'false');
+    const entity = makeEntity();
+    const smartView = {
+      ID: '55555555-5555-4555-8555-555555555555',
+      EntityID: entity.ID,
+      Name: 'AI Active Contacts',
+      Description: '',
+      IsShared: false,
+      IsDefault: false,
+      UserCanEdit: true,
+      UserCanView: true,
+      WhereClause: "Status = 'Active'",
+      SmartFilterEnabled: true,
+      SmartFilterPrompt: 'Active contacts',
+      SmartFilterWhereClause: "Status = 'Active'",
+      SmartFilterExplanation: 'Active contacts',
+      CustomWhereClause: false,
+      FilterState: null,
+      FilterStateObject: null,
+      GridState: null,
+      GridStateObject: null,
+      SortState: null,
+      SortStateObject: [],
+      ViewTypeID: null,
+      DisplayState: null,
+      DisplayStateObject: { defaultMode: 'grid' as const, viewTypeConfigs: [] },
+      PropertiesObject: null,
+      Save: vi.fn(async () => true),
+    } as unknown as MJUserViewEntityExtended;
+
+    const f = renderComponentFixture(ViewWorkspaceComponent, {
+      imports: [EntityViewerModule],
+      inputs: {
+        Entity: entity,
+        Provider: createFakeProvider(),
+        AutoSaveView: true,
+        SelectedView: smartView,
+      },
+    });
+    const comp = f.componentInstance as ViewWorkspaceComponent;
+    const viewer = comp['entityViewerRef']!;
+
+    // 1. Clearing AI Smart Filter sets ReplaceViewWhereClauseForViewer=true and drops ViewID/WhereClause at runtime
+    comp.OnClearCustomOrSmartFilter();
+    f.detectChanges(false);
+    expect(comp.ReplaceViewWhereClauseForViewer).toBe(true);
+    const clearedParams = viewer.BuildViewTargetParams(entity);
+    expect(clearedParams.ViewID).toBeUndefined();
+    expect(clearedParams.ExtraFilter).toBeUndefined();
+
+    // 2. Applying Rule-Builder filter on a Smart Filter view sets SupersededCustomOrSmartFilter=true,
+    // drops stale ViewID at runtime, and persists SmartFilterEnabled=false with new FilterState on save
+    comp.OnViewSelected({ View: smartView, ViewID: smartView.ID });
+    comp.OnFilterApplied({ logic: 'and', filters: [{ field: 'Name', operator: 'startswith', value: 'Ada' }] });
+    f.detectChanges(false);
+
+    expect(comp.SupersededCustomOrSmartFilter).toBe(true);
+    expect(comp.EffectiveSmartFilterEnabled).toBe(false);
+    expect(comp.ReplaceViewWhereClauseForViewer).toBe(true);
+
+    const ruleParams = viewer.BuildViewTargetParams(entity);
+    expect(ruleParams.ViewID).toBeUndefined();
+    expect(ruleParams.Filter).toEqual({ logic: 'and', filters: [{ field: 'Name', operator: 'startswith', value: 'Ada' }] });
+    expect(ruleParams.ExtraFilter).toBeUndefined();
+
+    await comp.OnQuickSave({ Name: 'AI Active Contacts', Description: '', IsShared: false, SaveAsNew: false });
+    expect(smartView.SmartFilterEnabled).toBe(false);
+    expect(smartView.CustomWhereClause).toBe(false);
+    expect(smartView.FilterState).toContain('Ada');
+  });
+
+  it('defers PersistSharingChanges until after BeforeViewSave and view.Save() succeed, and never writes permissions on veto/failure (F8)', async () => {
+    settingsStore.set('mj.view.autoSavePersonalViews', 'false');
+    const entity = makeEntity();
+    const callOrder: string[] = [];
+    const view = {
+      ID: '88888888-8888-4888-8888-888888888888',
+      EntityID: entity.ID,
+      Name: 'Shared Candidate',
+      Description: '',
+      IsShared: false,
+      IsDefault: false,
+      UserCanEdit: true,
+      UserCanView: true,
+      WhereClause: '',
+      SmartFilterEnabled: false,
+      SmartFilterPrompt: '',
+      SmartFilterWhereClause: '',
+      SmartFilterExplanation: '',
+      CustomWhereClause: false,
+      FilterState: null,
+      GridState: null,
+      GridStateObject: null,
+      SortState: null,
+      SortStateObject: [],
+      ViewTypeID: null,
+      DisplayState: null,
+      DisplayStateObject: { defaultMode: 'grid' as const, viewTypeConfigs: [] },
+      Save: vi.fn(async () => {
+        callOrder.push(`save:IsShared=${String(view.IsShared)}`);
+        return true;
+      }),
+    } as unknown as MJUserViewEntityExtended;
+
+    const f = renderComponentFixture(ViewWorkspaceComponent, {
+      imports: [EntityViewerModule],
+      inputs: {
+        Entity: entity,
+        Provider: createFakeProvider(),
+        AutoSaveView: true,
+        SelectedView: view,
+      },
+    });
+    const comp = f.componentInstance as ViewWorkspaceComponent;
+    const persistSharingMock = vi.fn(async () => {
+      callOrder.push('persist-sharing');
+      return true;
+    });
+
+    // 1. Vetoed save MUST NOT call PersistSharingChanges
+    const vetoSub = comp.BeforeViewSave.subscribe((ev) => {
+      ev.Cancel = true;
+    });
+    await comp.OnSaveView({
+      Name: 'Shared Candidate',
+      Description: '',
+      IsShared: true,
+      SaveAsNew: false,
+      Columns: [],
+      SortField: null,
+      SortDirection: 'asc',
+      SortItems: [],
+      SmartFilterEnabled: false,
+      SmartFilterPrompt: '',
+      FilterState: null,
+      AggregatesConfig: null,
+      PersistSharingChanges: persistSharingMock,
+    });
+    vetoSub.unsubscribe();
+    expect(persistSharingMock).not.toHaveBeenCalled();
+
+    // 2. Successful save persists IsShared=true FIRST, then PersistSharingChanges AFTER view.Save()
+    await comp.OnSaveView({
+      Name: 'Shared Candidate',
+      Description: '',
+      IsShared: true,
+      SaveAsNew: false,
+      Columns: [],
+      SortField: null,
+      SortDirection: 'asc',
+      SortItems: [],
+      SmartFilterEnabled: false,
+      SmartFilterPrompt: '',
+      FilterState: null,
+      AggregatesConfig: null,
+      PersistSharingChanges: persistSharingMock,
+    });
+    expect(persistSharingMock).toHaveBeenCalledTimes(1);
+    expect(callOrder).toEqual(['save:IsShared=true', 'persist-sharing']);
+  });
 });

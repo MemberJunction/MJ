@@ -12,6 +12,7 @@ import {
 } from '@memberjunction/core';
 import {
     MJUserViewEntityServer,
+    SmartFilterPreviewRegistry,
     type JustAskCurrentViewState,
     type JustAskGeneratedViewMutation,
 } from '@memberjunction/core-entities-server';
@@ -656,5 +657,40 @@ describe('SmartFilterPreviewResolver', () => {
         );
         expect(layoutRes.HasWhereClauseChange).toBe(false);
         expect(layoutRes.SmartFilterPrompt).toBeUndefined();
+    });
+
+    it('registers screened preview SQL in SmartFilterPreviewRegistry so subsequent Save() verifies without regeneration (F4)', async () => {
+        SmartFilterPreviewRegistry.Instance.Clear();
+        const { entities } = makeEntityCatalog();
+        const employeesEntity = entities.find((e) => e.Name === 'Employees')!;
+        const provider = makeProvider(entities);
+        const hr = makeUser(HR_ROLE_ID, 'hr@example.com');
+        const userPayload = makeUserPayload(hr);
+
+        const resolver = new TestableSmartFilterPreviewResolver({
+            WhereClause: "FullName LIKE '%Alice%'",
+            SmartFilterPrompt: 'Employees named Alice',
+            UserExplanation: 'Matches Alice',
+        });
+
+        await resolver.PreviewSmartFilterInternal('Employees', 'Find Alice', undefined, userPayload, provider);
+
+        expect(
+            SmartFilterPreviewRegistry.Instance.IsVerifiedPreview({
+                UserID: hr.ID,
+                EntityID: employeesEntity.ID,
+                Prompt: 'Employees named Alice',
+                WhereClause: "FullName LIKE '%Alice%'",
+            })
+        ).toBe(true);
+        expect(
+            SmartFilterPreviewRegistry.Instance.IsVerifiedPreview({
+                UserID: hr.ID,
+                EntityID: employeesEntity.ID,
+                Prompt: 'Employees named Alice',
+                WhereClause: 'Salary > 100000',
+            })
+        ).toBe(false);
+        SmartFilterPreviewRegistry.Instance.Clear();
     });
 });

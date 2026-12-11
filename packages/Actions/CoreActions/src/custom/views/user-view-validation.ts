@@ -1,4 +1,16 @@
-import { EntityFieldInfo, EntityInfo, UserInfo } from '@memberjunction/core';
+import {
+    EntityFieldInfo,
+    EntityInfo,
+    IsRelativeDateValue,
+    UserInfo,
+    type CompositeFilterDescriptor,
+    type FilterDescriptor,
+    type FilterNode,
+    type ListFilterDescriptor,
+    type RelatedFilterDescriptor,
+    type RelatedFilterQuantifier,
+    type RelatedFilterReference,
+} from '@memberjunction/core';
 import {
     MJUserViewEntity_IDisplayState,
     MJUserViewEntity_IFilterItem,
@@ -10,6 +22,11 @@ import { AgentUserPolicyEngine, type OpenResourceCommand } from '@memberjunction
 import { ClientClauseScreen } from '@memberjunction/generic-database-provider';
 import type { SQLParserDialect } from '@memberjunction/sql-dialect';
 import type { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
+
+/** DisplayState payload preserving all active view-type defaultMode keys (grid, cards, timeline, chart, pivot, kanban, calendar, map, etc.). */
+export type ValidatedUserViewDisplayState = Omit<MJUserViewEntity_IDisplayState, 'defaultMode'> & {
+    defaultMode: string;
+};
 
 /** JSON scalar primitive supported across User View action parameters and filter leaves. */
 export type UserViewJsonScalar = string | number | boolean | null;
@@ -50,9 +67,11 @@ const DISPLAY_STATE_FIELD_KEYS: ReadonlySet<string> = new Set([
     'labelfield',
     'titlefield',
     'subtitlefield',
+    'descriptionfield',
     'field',
     'fieldname',
     'sortfield',
+    'sortbyfield',
     'dimensionfields',
     'dimensions',
     'displayfields',
@@ -60,6 +79,18 @@ const DISPLAY_STATE_FIELD_KEYS: ReadonlySet<string> = new Set([
     'columns',
     'valuefield',
     'categoryfield',
+    'seriesfield',
+    'rowfields',
+    'columnfields',
+    'metricfields',
+    'values',
+    'badgefield',
+    'cardfields',
+    'titlefields',
+    'thumbnailfields',
+    'xfield',
+    'yfield',
+    'sizefield',
 ]);
 
 /**
@@ -323,16 +354,24 @@ function parseSortByItems(
     return { error: 'SortBy must be an array of { field, direction } items or a comma-separated sort string.' };
 }
 
+/** Optional metadata context enabling multi-entity FLS and CanRead validation inside `related` filter nodes. */
+export interface FilterValidationContext {
+    Entities?: readonly EntityInfo[];
+    ContextUser?: UserInfo;
+}
+
 /**
- * Validates and FLS-checks a `FilterState` composite tree, normalizing field names to canonical entity field names.
+ * Validates and FLS-checks a `FilterState` composite tree (including PR #7481 `related`, `list`,
+ * and rolling-date nodes), normalizing field names to canonical entity field names.
  */
 export function ValidateAndNormalizeFilterState(
     rawFilter: UserViewJsonValue | undefined,
     entityInfo: EntityInfo,
     deniedReadFields: ReadonlySet<string>,
     agentDeniedPatterns: readonly string[],
-    params: RunActionParams
-): { filterState: MJUserViewEntity_IFilterState } | { error: ActionResultSimple } {
+    params: RunActionParams,
+    context?: FilterValidationContext
+): { filterState: CompositeFilterDescriptor } | { error: ActionResultSimple } {
     if (!rawFilter || typeof rawFilter !== 'object' || Array.isArray(rawFilter)) {
         return {
             error: {
@@ -344,14 +383,18 @@ export function ValidateAndNormalizeFilterState(
         };
     }
 
-    // Support convenience single-leaf object by wrapping in an 'and' group
-    if (typeof rawFilter['field'] === 'string' && !Array.isArray(rawFilter['filters'])) {
+    // Support convenience single-leaf object (simple, related, or list) by wrapping in an 'and' group
+    if (
+        !Array.isArray(rawFilter['filters']) &&
+        (typeof rawFilter['field'] === 'string' || 'related' in rawFilter || 'list' in rawFilter)
+    ) {
         const leafResult = validateFilterNode(
             rawFilter,
             entityInfo,
             deniedReadFields,
             agentDeniedPatterns,
-            params
+            params,
+            context
         );
         if ('error' in leafResult) {
             return leafResult;
@@ -382,9 +425,9 @@ export function ValidateAndNormalizeFilterState(
         };
     }
 
-    const normalizedChildren: MJUserViewEntity_IFilterItem[] = [];
+    const normalizedChildren: FilterNode[] = [];
     for (const child of rawFilters) {
-        const checked = validateFilterNode(child, entityInfo, deniedReadFields, agentDeniedPatterns, params);
+        const checked = validateFilterNode(child, entityInfo, deniedReadFields, agentDeniedPatterns, params, context);
         if ('error' in checked) {
             return checked;
         }
@@ -399,13 +442,22 @@ export function ValidateAndNormalizeFilterState(
     };
 }
 
+function isListFilterCandidate(node: UserViewJsonObject): boolean {
+    return 'list' in node && 'quantifier' in node && !('where' in node);
+}
+
+function isRelatedFilterCandidate(node: UserViewJsonObject): boolean {
+    return 'related' in node && 'quantifier' in node && 'where' in node;
+}
+
 function validateFilterNode(
     node: UserViewJsonValue | undefined,
     entityInfo: EntityInfo,
     deniedReadFields: ReadonlySet<string>,
     agentDeniedPatterns: readonly string[],
-    params: RunActionParams
-): { node: MJUserViewEntity_IFilterItem } | { error: ActionResultSimple } {
+    params: RunActionParams,
+    context?: FilterValidationContext
+): { node: FilterNode } | { error: ActionResultSimple } {
     if (!node || typeof node !== 'object' || Array.isArray(node)) {
         return {
             error: {
@@ -415,6 +467,13 @@ function validateFilterNode(
                 Params: params.Params,
             },
         };
+    }
+
+    if (isListFilterCandidate(node)) {
+        return validateListFilterNode(node, params);
+    }
+    if (isRelatedFilterCandidate(node)) {
+        return validateRelatedFilterNode(node, entityInfo, deniedReadFields, agentDeniedPatterns, params, context);
     }
 
     const nestedFilters = node['filters'];
@@ -441,9 +500,9 @@ function validateFilterNode(
                 },
             };
         }
-        const children: MJUserViewEntity_IFilterItem[] = [];
+        const children: FilterNode[] = [];
         for (const child of nestedFilters) {
-            const res = validateFilterNode(child, entityInfo, deniedReadFields, agentDeniedPatterns, params);
+            const res = validateFilterNode(child, entityInfo, deniedReadFields, agentDeniedPatterns, params, context);
             if ('error' in res) {
                 return res;
             }
@@ -490,18 +549,342 @@ function validateFilterNode(
     }
 
     const rawValue = node['value'];
-    let leafValue: MJUserViewEntity_IFilterItem['value'];
-    if (typeof rawValue === 'string' || typeof rawValue === 'number' || typeof rawValue === 'boolean') {
+    let leafValue: FilterDescriptor['value'] = undefined;
+    if (
+        typeof rawValue === 'string' ||
+        typeof rawValue === 'number' ||
+        typeof rawValue === 'boolean' ||
+        rawValue === null ||
+        Array.isArray(rawValue) ||
+        IsRelativeDateValue(rawValue)
+    ) {
         leafValue = rawValue;
-    } else if (rawValue === null) {
-        leafValue = null;
     }
 
     return {
         node: {
             field: fieldMeta.Name,
-            operator: rawOperator.trim(),
-            ...(leafValue !== undefined ? { value: leafValue } : {}),
+            operator: rawOperator.trim() as FilterDescriptor['operator'],
+            value: leafValue,
+        },
+    };
+}
+
+function validateQuantifier(raw: UserViewJsonValue | undefined): RelatedFilterQuantifier | null {
+    if (raw === 'any' || raw === 'none') {
+        return raw;
+    }
+    return null;
+}
+
+function validateListFilterNode(
+    node: UserViewJsonObject,
+    params: RunActionParams
+): { node: ListFilterDescriptor } | { error: ActionResultSimple } {
+    const quantifier = validateQuantifier(node['quantifier']);
+    if (!quantifier) {
+        return {
+            error: {
+                Success: false,
+                ResultCode: 'INVALID_FILTER',
+                Message: `List filter node must specify quantifier 'any' or 'none'.`,
+                Params: params.Params,
+            },
+        };
+    }
+    const rawList = node['list'];
+    if (!rawList || typeof rawList !== 'object' || Array.isArray(rawList)) {
+        return {
+            error: {
+                Success: false,
+                ResultCode: 'INVALID_FILTER',
+                Message: 'List filter node must specify a "list" object with a non-empty "listId".',
+                Params: params.Params,
+            },
+        };
+    }
+    const rawListId = rawList['listId'];
+    if (typeof rawListId !== 'string' || !rawListId.trim()) {
+        return {
+            error: {
+                Success: false,
+                ResultCode: 'INVALID_FILTER',
+                Message: 'List filter node must specify a non-empty "list.listId" string.',
+                Params: params.Params,
+            },
+        };
+    }
+    return {
+        node: {
+            list: { listId: rawListId.trim() },
+            quantifier,
+        },
+    };
+}
+
+function validateRelatedFilterNode(
+    node: UserViewJsonObject,
+    entityInfo: EntityInfo,
+    deniedReadFields: ReadonlySet<string>,
+    agentDeniedPatterns: readonly string[],
+    params: RunActionParams,
+    context?: FilterValidationContext
+): { node: RelatedFilterDescriptor } | { error: ActionResultSimple } {
+    const quantifier = validateQuantifier(node['quantifier']);
+    if (!quantifier) {
+        return {
+            error: {
+                Success: false,
+                ResultCode: 'INVALID_FILTER',
+                Message: `Related filter node must specify quantifier 'any' or 'none'.`,
+                Params: params.Params,
+            },
+        };
+    }
+    const rawRelated = node['related'];
+    if (!rawRelated || typeof rawRelated !== 'object' || Array.isArray(rawRelated)) {
+        return {
+            error: {
+                Success: false,
+                ResultCode: 'INVALID_FILTER',
+                Message: 'Related filter node must specify a "related" relationship object.',
+                Params: params.Params,
+            },
+        };
+    }
+
+    const kind = rawRelated['kind'];
+    let normalizedRelated: RelatedFilterReference;
+    let targetEntityName: string | undefined;
+
+    if (kind === 'forward') {
+        const rawField = rawRelated['field'];
+        if (typeof rawField !== 'string' || !rawField.trim()) {
+            return {
+                error: {
+                    Success: false,
+                    ResultCode: 'INVALID_FILTER',
+                    Message: 'Forward related filter must specify a non-empty "field" string.',
+                    Params: params.Params,
+                },
+            };
+        }
+        const fieldName = rawField.trim();
+        if (IsFieldReadDenied(fieldName, deniedReadFields, agentDeniedPatterns)) {
+            return { error: flsDeniedError(fieldName, entityInfo.Name, 'FilterStateJson', params) };
+        }
+        const fieldMeta = FindEntityField(entityInfo, fieldName);
+        if (!fieldMeta) {
+            return { error: unknownFieldError(fieldName, entityInfo.Name, 'FilterStateJson', params) };
+        }
+        const rawRelEntity = typeof rawRelated['relatedEntity'] === 'string' ? rawRelated['relatedEntity'].trim() : '';
+        targetEntityName = rawRelEntity || fieldMeta.RelatedEntity?.trim() || undefined;
+        normalizedRelated = {
+            kind: 'forward',
+            field: fieldMeta.Name,
+            ...(targetEntityName ? { relatedEntity: targetEntityName } : {}),
+        };
+    } else if (kind === 'reverse') {
+        const rawRelEntity = rawRelated['relatedEntity'];
+        const rawJoinField = rawRelated['joinField'];
+        if (typeof rawRelEntity !== 'string' || !rawRelEntity.trim() || typeof rawJoinField !== 'string' || !rawJoinField.trim()) {
+            return {
+                error: {
+                    Success: false,
+                    ResultCode: 'INVALID_FILTER',
+                    Message: 'Reverse related filter must specify non-empty "relatedEntity" and "joinField" strings.',
+                    Params: params.Params,
+                },
+            };
+        }
+        const rawKeyField = typeof rawRelated['entityKeyField'] === 'string' ? rawRelated['entityKeyField'].trim() : '';
+        if (rawKeyField) {
+            if (IsFieldReadDenied(rawKeyField, deniedReadFields, agentDeniedPatterns)) {
+                return { error: flsDeniedError(rawKeyField, entityInfo.Name, 'FilterStateJson', params) };
+            }
+            if (!FindEntityField(entityInfo, rawKeyField)) {
+                return { error: unknownFieldError(rawKeyField, entityInfo.Name, 'FilterStateJson', params) };
+            }
+        }
+        targetEntityName = rawRelEntity.trim();
+        normalizedRelated = {
+            kind: 'reverse',
+            relatedEntity: targetEntityName,
+            joinField: rawJoinField.trim(),
+            ...(rawKeyField ? { entityKeyField: rawKeyField } : {}),
+        };
+    } else if (kind === 'polymorphic') {
+        const rawRelEntity = rawRelated['relatedEntity'];
+        const rawRecordIdField = rawRelated['recordIdField'];
+        if (typeof rawRelEntity !== 'string' || !rawRelEntity.trim() || typeof rawRecordIdField !== 'string' || !rawRecordIdField.trim()) {
+            return {
+                error: {
+                    Success: false,
+                    ResultCode: 'INVALID_FILTER',
+                    Message: 'Polymorphic related filter must specify non-empty "relatedEntity" and "recordIdField" strings.',
+                    Params: params.Params,
+                },
+            };
+        }
+        targetEntityName = rawRelEntity.trim();
+        normalizedRelated = {
+            kind: 'polymorphic',
+            relatedEntity: targetEntityName,
+            recordIdField: rawRecordIdField.trim(),
+        };
+    } else {
+        return {
+            error: {
+                Success: false,
+                ResultCode: 'INVALID_FILTER',
+                Message: `Related filter "kind" must be 'forward', 'reverse', or 'polymorphic'.`,
+                Params: params.Params,
+            },
+        };
+    }
+
+    const rawWhere = node['where'];
+    const targetEntityInfo = targetEntityName && context?.Entities
+        ? context.Entities.find((e) => e.Name.trim().toLowerCase() === targetEntityName!.trim().toLowerCase())
+        : undefined;
+    if (targetEntityInfo && context?.ContextUser) {
+        if (!targetEntityInfo.GetUserPermisions(context.ContextUser)?.CanRead) {
+            return {
+                error: {
+                    Success: false,
+                    ResultCode: 'PERMISSION_DENIED',
+                    Message: `User does not have read permission on related entity '${targetEntityInfo.Name}'.`,
+                    Params: params.Params,
+                },
+            };
+        }
+        const targetDenied = CollectDeniedReadFieldNames(targetEntityInfo, context.ContextUser);
+        if (normalizedRelated.kind === 'reverse') {
+            if (IsFieldReadDenied(normalizedRelated.joinField, targetDenied, agentDeniedPatterns)) {
+                return { error: flsDeniedError(normalizedRelated.joinField, targetEntityInfo.Name, 'FilterStateJson', params) };
+            }
+            if (!FindEntityField(targetEntityInfo, normalizedRelated.joinField)) {
+                return { error: unknownFieldError(normalizedRelated.joinField, targetEntityInfo.Name, 'FilterStateJson', params) };
+            }
+        } else if (normalizedRelated.kind === 'polymorphic') {
+            if (IsFieldReadDenied(normalizedRelated.recordIdField, targetDenied, agentDeniedPatterns)) {
+                return { error: flsDeniedError(normalizedRelated.recordIdField, targetEntityInfo.Name, 'FilterStateJson', params) };
+            }
+            if (!FindEntityField(targetEntityInfo, normalizedRelated.recordIdField)) {
+                return { error: unknownFieldError(normalizedRelated.recordIdField, targetEntityInfo.Name, 'FilterStateJson', params) };
+            }
+        }
+        const checkedWhere = ValidateAndNormalizeFilterState(
+            rawWhere,
+            targetEntityInfo,
+            targetDenied,
+            agentDeniedPatterns,
+            params,
+            context
+        );
+        if ('error' in checkedWhere) {
+            return checkedWhere;
+        }
+        return {
+            node: {
+                related: normalizedRelated,
+                quantifier,
+                where: checkedWhere.filterState,
+            },
+        };
+    }
+
+    // When target entity metadata is unavailable (e.g. lightweight validation unit test without catalog),
+    // verify the `where` clause is structurally a valid composite filter group and check each leaf for
+    // denied field patterns so restricted field names cannot slip through unvalidated.
+    const structuralWhere = validateStructuralCompositeFilter(rawWhere, deniedReadFields, agentDeniedPatterns, entityInfo.Name, params);
+    if ('error' in structuralWhere) {
+        return structuralWhere;
+    }
+    return {
+        node: {
+            related: normalizedRelated,
+            quantifier,
+            where: structuralWhere.filterState,
+        },
+    };
+}
+
+function validateStructuralCompositeFilter(
+    rawWhere: UserViewJsonValue | undefined,
+    deniedReadFields: ReadonlySet<string>,
+    agentDeniedPatterns: readonly string[],
+    entityName: string,
+    params: RunActionParams
+): { filterState: CompositeFilterDescriptor } | { error: ActionResultSimple } {
+    if (!rawWhere || typeof rawWhere !== 'object' || Array.isArray(rawWhere) || !Array.isArray(rawWhere['filters'])) {
+        return {
+            error: {
+                Success: false,
+                ResultCode: 'INVALID_FILTER',
+                Message: 'Related filter node must specify a "where" composite filter object with a "filters" array.',
+                Params: params.Params,
+            },
+        };
+    }
+    const whereLogic = typeof rawWhere['logic'] === 'string' ? rawWhere['logic'].trim().toLowerCase() : 'and';
+    if (whereLogic !== 'and' && whereLogic !== 'or') {
+        return {
+            error: {
+                Success: false,
+                ResultCode: 'INVALID_FILTER',
+                Message: `Related filter "where.logic" must be 'and' or 'or'.`,
+                Params: params.Params,
+            },
+        };
+    }
+    const children: FilterNode[] = [];
+    for (const item of rawWhere['filters']) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) {
+            return {
+                error: {
+                    Success: false,
+                    ResultCode: 'INVALID_FILTER',
+                    Message: 'Each node in a related filter "where.filters" must be an object.',
+                    Params: params.Params,
+                },
+            };
+        }
+        if (isListFilterCandidate(item)) {
+            const listRes = validateListFilterNode(item, params);
+            if ('error' in listRes) return listRes;
+            children.push(listRes.node);
+        } else if (Array.isArray(item['filters']) || typeof item['logic'] === 'string') {
+            const nested = validateStructuralCompositeFilter(item, deniedReadFields, agentDeniedPatterns, entityName, params);
+            if ('error' in nested) return nested;
+            children.push(nested.filterState);
+        } else {
+            const rawField = item['field'];
+            const rawOperator = item['operator'];
+            if (typeof rawField !== 'string' || !rawField.trim() || typeof rawOperator !== 'string' || !rawOperator.trim()) {
+                return {
+                    error: {
+                        Success: false,
+                        ResultCode: 'INVALID_FILTER',
+                        Message: 'Each leaf in a related filter "where.filters" must specify non-empty "field" and "operator".',
+                        Params: params.Params,
+                    },
+                };
+            }
+            if (IsFieldReadDenied(rawField.trim(), deniedReadFields, agentDeniedPatterns)) {
+                return { error: flsDeniedError(rawField.trim(), entityName, 'FilterStateJson', params) };
+            }
+            children.push({
+                field: rawField.trim(),
+                operator: rawOperator.trim() as FilterDescriptor['operator'],
+                value: item['value'],
+            });
+        }
+    }
+    return {
+        filterState: {
+            logic: whereLogic,
+            filters: children,
         },
     };
 }
@@ -516,7 +899,7 @@ export function ValidateDisplayState(
     deniedReadFields: ReadonlySet<string>,
     agentDeniedPatterns: readonly string[],
     params: RunActionParams
-): { displayState: MJUserViewEntity_IDisplayState } | { error: ActionResultSimple } {
+): { displayState: ValidatedUserViewDisplayState } | { error: ActionResultSimple } {
     if (!rawDisplayState || typeof rawDisplayState !== 'object' || Array.isArray(rawDisplayState)) {
         return {
             error: {
@@ -553,17 +936,28 @@ export function ValidateDisplayState(
         }
     }
 
-    const normalized: MJUserViewEntity_IDisplayState = {
-        ...(state as Partial<MJUserViewEntity_IDisplayState>),
+    const normalized: ValidatedUserViewDisplayState = {
+        ...(state as Partial<ValidatedUserViewDisplayState>),
         defaultMode: normalizeDefaultMode(state['defaultMode']),
     };
     return { displayState: normalized };
 }
 
-function normalizeDefaultMode(rawMode: UserViewJsonValue | undefined): MJUserViewEntity_IDisplayState['defaultMode'] {
+const KNOWN_DISPLAY_MODES: ReadonlySet<string> = new Set([
+    'grid',
+    'cards',
+    'timeline',
+    'chart',
+    'pivot',
+    'kanban',
+    'calendar',
+    'map',
+]);
+
+function normalizeDefaultMode(rawMode: UserViewJsonValue | undefined): string {
     if (typeof rawMode === 'string') {
         const lower = rawMode.trim().toLowerCase();
-        if (lower === 'cards' || lower === 'timeline' || lower === 'grid') {
+        if (KNOWN_DISPLAY_MODES.has(lower) || /^[a-z][a-z0-9_-]*$/.test(lower)) {
             return lower;
         }
     }
@@ -592,7 +986,7 @@ function extractDisplayStateFieldRefs(node: UserViewJsonValue | undefined): stri
                     if (typeof item === 'string' && item.trim()) {
                         refs.push(item.trim());
                     } else if (item && typeof item === 'object' && !Array.isArray(item)) {
-                        const candidate = item['Name'] ?? item['field'] ?? item['fieldName'];
+                        const candidate = item['Name'] ?? item['field'] ?? item['fieldName'] ?? item['FieldName'];
                         if (typeof candidate === 'string' && candidate.trim()) {
                             refs.push(candidate.trim());
                         }
@@ -636,20 +1030,31 @@ export function CheckWhereClauseForDeniedFields(
  * Used by `List User Views` to redact denied field references before returning view DTOs.
  */
 export function CollectDeniedFieldsInFilterState(
-    filterState: MJUserViewEntity_IFilterState | null | undefined,
+    filterState: MJUserViewEntity_IFilterState | CompositeFilterDescriptor | null | undefined,
     deniedReadFields: ReadonlySet<string>,
     agentDeniedPatterns: readonly string[]
 ): boolean {
     if (!filterState || !Array.isArray(filterState.filters)) {
         return false;
     }
-    const stack: MJUserViewEntity_IFilterItem[] = [...filterState.filters];
+    const stack: Array<MJUserViewEntity_IFilterItem | FilterNode> = [...filterState.filters];
     while (stack.length > 0) {
         const node = stack.pop()!;
-        if (typeof node.field === 'string' && IsFieldReadDenied(node.field, deniedReadFields, agentDeniedPatterns)) {
+        if ('field' in node && typeof node.field === 'string' && IsFieldReadDenied(node.field, deniedReadFields, agentDeniedPatterns)) {
             return true;
         }
-        if (Array.isArray(node.filters)) {
+        if ('related' in node && node.related && typeof node.related === 'object') {
+            if (node.related.kind === 'forward' && IsFieldReadDenied(node.related.field, deniedReadFields, agentDeniedPatterns)) {
+                return true;
+            }
+            if (node.related.kind === 'reverse' && node.related.entityKeyField && IsFieldReadDenied(node.related.entityKeyField, deniedReadFields, agentDeniedPatterns)) {
+                return true;
+            }
+            if (node.where && Array.isArray(node.where.filters)) {
+                stack.push(...node.where.filters);
+            }
+        }
+        if ('filters' in node && Array.isArray(node.filters)) {
             stack.push(...node.filters);
         }
     }

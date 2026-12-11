@@ -1,10 +1,12 @@
 import { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { BaseAction } from '@memberjunction/actions';
 import {
+    CompositeFilterDescriptor,
     EntityInfo,
     EntityPermissionType,
     IMetadataProvider,
     Metadata,
+    RequiresRuntimeFilterCompilation,
     RunView,
     UserInfo,
 } from '@memberjunction/core';
@@ -17,14 +19,17 @@ import {
     MJUserViewEntity_ISortStateItem,
     MJViewTypeEntity,
 } from '@memberjunction/core-entities';
+import { SmartFilterPreviewRegistry } from '@memberjunction/core-entities-server';
 import { AgentUserPolicyEngine, type OpenResourceCommand, TypedActionPolicyGuard } from '@memberjunction/ai-core-plus';
 import { ClientClauseScreen } from '@memberjunction/generic-database-provider';
 import type { SQLParserDialect } from '@memberjunction/sql-dialect';
 import { UUIDsEqual } from '@memberjunction/global';
 import {
     BuildViewNavigationOutputs,
+    CheckWhereClauseForDeniedFields,
     CollectDeniedReadFieldNames,
     type UserViewJsonValue,
+    type ValidatedUserViewDisplayState,
 } from './user-view-validation';
 
 /** Shape used to inspect optional read-only tool policy flags stamped on `params.Context`. */
@@ -54,9 +59,9 @@ export interface UserViewDraftSpec {
     IsShared: boolean;
     IsDefault: boolean;
     Columns?: MJUserViewEntity_IGridColumnSetting[];
-    FilterState?: MJUserViewEntity_IFilterState | null;
+    FilterState?: MJUserViewEntity_IFilterState | CompositeFilterDescriptor | null;
     SortState?: MJUserViewEntity_ISortStateItem[] | null;
-    DisplayState?: MJUserViewEntity_IDisplayState | null;
+    DisplayState?: ValidatedUserViewDisplayState | MJUserViewEntity_IDisplayState | null;
     SmartFilterEnabled?: boolean;
     SmartFilterPrompt?: string | null;
 }
@@ -478,6 +483,104 @@ export abstract class BaseUserViewAction extends BaseAction {
         };
     }
 
+    /**
+     * Generates and FLS-screens a fresh Smart Filter WHERE clause prior to dry-run probing whenever
+     * `smartFilterEnabled` is true and the prompt/base-view changed (or on create), without
+     * persisting any database records. Reuses `existingView.SmartFilterWhereClause` only when the
+     * prompt and alternateBaseView are unchanged and non-empty.
+     */
+    protected async ResolveAndScreenSmartFilterForDryRun(
+        provider: IMetadataProvider,
+        entityInfo: EntityInfo,
+        contextUser: UserInfo,
+        existingView: MJUserViewEntityExtended | null,
+        smartFilterEnabled: boolean,
+        smartFilterPrompt: string | null | undefined,
+        alternateBaseView: string | undefined,
+        deniedReadFields: ReadonlySet<string>,
+        agentDeniedPatterns: readonly string[],
+        params: RunActionParams
+    ): Promise<{ whereClause: string | undefined; explanation: string | undefined; generated: boolean } | { error: ActionResultSimple }> {
+        const trimmedPrompt = smartFilterPrompt?.trim();
+        if (!smartFilterEnabled || !trimmedPrompt) {
+            return { whereClause: undefined, explanation: undefined, generated: false };
+        }
+
+        const existingAbv = (existingView?.AlternateBaseView ?? '').trim().toLowerCase();
+        const nextAbv = (alternateBaseView ?? '').trim().toLowerCase();
+        const promptUnchanged =
+            Boolean(existingView?.SmartFilterEnabled) &&
+            (existingView?.SmartFilterPrompt ?? '').trim() === trimmedPrompt &&
+            existingAbv === nextAbv &&
+            Boolean(existingView?.SmartFilterWhereClause?.trim());
+
+        let resolvedWhere: string | undefined;
+        let resolvedExplanation: string | undefined;
+        let generated = false;
+
+        if (promptUnchanged) {
+            resolvedWhere = existingView!.SmartFilterWhereClause!.trim();
+            resolvedExplanation = existingView!.SmartFilterExplanation ?? undefined;
+        } else {
+            try {
+                const tempView = await provider.GetEntityObject<MJUserViewEntityExtended>('MJ: User Views', contextUser);
+                if (tempView && typeof tempView.GenerateSmartFilterWhereClause === 'function') {
+                    tempView.ContextCurrentUser = contextUser;
+                    tempView.EntityID = entityInfo.ID;
+                    if (alternateBaseView) {
+                        tempView.AlternateBaseView = alternateBaseView;
+                    }
+                    const aiResult = await tempView.GenerateSmartFilterWhereClause(trimmedPrompt, entityInfo);
+                    const candidate = aiResult?.whereClause?.trim();
+                    if (candidate) {
+                        resolvedWhere = candidate;
+                        resolvedExplanation = aiResult.userExplanation ?? '';
+                        generated = true;
+                    }
+                }
+            } catch (err) {
+                const msg = err instanceof Error ? err.message : String(err);
+                return {
+                    error: {
+                        Success: false,
+                        ResultCode: 'INVALID_FILTER',
+                        Message: `Failed to generate Smart Filter SQL for prompt: ${msg}`,
+                        Params: params.Params,
+                    },
+                };
+            }
+        }
+
+        if (resolvedWhere) {
+            const flsError = CheckWhereClauseForDeniedFields(
+                resolvedWhere,
+                entityInfo,
+                deniedReadFields,
+                agentDeniedPatterns,
+                this.ResolveSqlDialect(provider),
+                params
+            );
+            if (flsError) {
+                return { error: flsError };
+            }
+            if (generated) {
+                SmartFilterPreviewRegistry.Instance.RegisterVerifiedPreview({
+                    UserID: contextUser.ID,
+                    EntityID: entityInfo.ID,
+                    Prompt: trimmedPrompt,
+                    WhereClause: resolvedWhere,
+                    AlternateBaseView: alternateBaseView ?? null,
+                });
+            }
+        }
+
+        return {
+            whereClause: resolvedWhere,
+            explanation: resolvedExplanation,
+            generated,
+        };
+    }
+
     protected CompileDryRunWhereClause(
         entityInfo: EntityInfo,
         contextUser: UserInfo,
@@ -485,9 +588,9 @@ export abstract class BaseUserViewAction extends BaseAction {
         whereClause: string | undefined,
         smartFilterEnabled: boolean,
         smartFilterWhereClause: string | undefined,
-        filterState: MJUserViewEntity_IFilterState | null | undefined,
+        filterState: MJUserViewEntity_IFilterState | CompositeFilterDescriptor | null | undefined,
         params: RunActionParams
-    ): { extraFilter: string | undefined } | { error: ActionResultSimple } {
+    ): { extraFilter: string | undefined; filter?: CompositeFilterDescriptor } | { error: ActionResultSimple } {
         if (customWhereClause) {
             const trimmed = whereClause?.trim();
             return { extraFilter: trimmed && trimmed.length > 0 ? trimmed : undefined };
@@ -498,6 +601,9 @@ export abstract class BaseUserViewAction extends BaseAction {
         }
         if (!filterState || !Array.isArray(filterState.filters) || filterState.filters.length === 0) {
             return { extraFilter: undefined };
+        }
+        if (RequiresRuntimeFilterCompilation(filterState as CompositeFilterDescriptor)) {
+            return { extraFilter: undefined, filter: filterState as CompositeFilterDescriptor };
         }
         try {
             const compiled = MJUserViewEntityExtended.GenerateWhereClauseFromFilterState(
@@ -534,13 +640,15 @@ export abstract class BaseUserViewAction extends BaseAction {
         contextUser: UserInfo,
         extraFilter: string | undefined,
         orderBy: string | undefined,
-        alternateBaseView: string | undefined
+        alternateBaseView: string | undefined,
+        filter?: CompositeFilterDescriptor
     ): Promise<{ totalRowCount: number } | { error: ActionResultSimple }> {
         const rv = this.ResolveRunView(params);
         try {
             const dryRunResult = await rv.RunView<Record<string, UserViewJsonValue>>(
                 {
                     EntityName: entityInfo.Name,
+                    ...(filter ? { Filter: filter } : {}),
                     ...(extraFilter ? { ExtraFilter: extraFilter } : {}),
                     ...(orderBy ? { OrderBy: orderBy } : {}),
                     ...(alternateBaseView ? { AlternateBaseView: alternateBaseView } : {}),

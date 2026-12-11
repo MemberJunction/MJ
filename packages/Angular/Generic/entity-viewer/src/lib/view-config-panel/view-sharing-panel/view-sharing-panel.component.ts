@@ -281,9 +281,39 @@ export class ViewSharingPanelComponent extends BaseAngularComponent implements O
   }
 
   async ngOnChanges(changes: SimpleChanges): Promise<void> {
+    if (changes['ViewEntity']) {
+      const prevView = changes['ViewEntity'].previousValue as MJUserViewEntityExtended | null | undefined;
+      const currView = changes['ViewEntity'].currentValue as MJUserViewEntityExtended | null | undefined;
+      const prevId = prevView?.ID ?? null;
+      const currId = currView?.ID ?? null;
+      const identityChanged =
+        (prevId !== null || currId !== null) &&
+        !(prevId !== null && currId !== null && UUIDsEqual(prevId, currId));
+      if (identityChanged) {
+        this.StagedGrants = [];
+        this.HasUiRoleGrant = false;
+        this.ApprovedGrantCount = 0;
+        this.StagedGrantsChange.emit([]);
+      }
+    }
     if (changes['ViewEntity'] || changes['Provider']) {
       await this.loadMetadataAndSync();
     }
+  }
+
+  /**
+   * Synchronously reports whether this view currently has at least one staged or approved
+   * permission grant (including unsaved additions inside `<mj-resource-permissions>`), so
+   * `ViewSaveEvent.IsShared` can be set accurately before `view.Save()` runs.
+   */
+  public HasPendingOrApprovedGrants(): boolean {
+    if (this.StagedGrants.length > 0) {
+      return true;
+    }
+    if (this.resourcePermissionsRef?.ResourcePermissions) {
+      return this.resourcePermissionsRef.ResourcePermissions.some((p) => p.Status === 'Approved');
+    }
+    return this.ApprovedGrantCount > 0;
   }
 
   /**

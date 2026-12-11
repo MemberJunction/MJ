@@ -1,10 +1,9 @@
 import { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { BaseAction } from '@memberjunction/actions';
-import { EntityInfo, IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { CompositeFilterDescriptor, EntityInfo, IMetadataProvider, UserInfo } from '@memberjunction/core';
 import {
     MJUserViewEntityExtended,
     MJUserViewEntity_IDisplayState,
-    MJUserViewEntity_IFilterState,
     MJUserViewEntity_IGridColumnSetting,
     MJUserViewEntity_IGridState,
     MJUserViewEntity_ISortStateItem,
@@ -18,6 +17,7 @@ import {
     ValidateAndNormalizeFilterState,
     ValidateAndNormalizeSortBy,
     ValidateDisplayState,
+    type ValidatedUserViewDisplayState,
 } from './user-view-validation';
 
 /** Validated partial updates computed against an existing `MJ: User Views` record. */
@@ -31,10 +31,12 @@ interface ValidatedUpdateInput {
     WhereClause: string | null;
     SmartFilterEnabled: boolean;
     SmartFilterPrompt: string | null;
+    SmartFilterWhereClause?: string;
+    SmartFilterExplanation?: string;
     Columns?: MJUserViewEntity_IGridColumnSetting[];
     SortState: MJUserViewEntity_ISortStateItem[] | null;
-    FilterState: MJUserViewEntity_IFilterState | null;
-    DisplayState: MJUserViewEntity_IDisplayState | null;
+    FilterState: CompositeFilterDescriptor | null;
+    DisplayState: ValidatedUserViewDisplayState | null;
     ViewType: ResolvedViewTypeInfo;
     AlternateBaseView?: string;
     WriteFields: string[];
@@ -125,13 +127,34 @@ export class UpdateUserViewAction extends BaseUserViewAction {
             };
         }
 
+        const deniedReadFields = this.CollectDeniedFields(entityInfo, contextUser);
+        const smartDryRun = await this.ResolveAndScreenSmartFilterForDryRun(
+            provider,
+            entityInfo,
+            contextUser,
+            view,
+            input.SmartFilterEnabled,
+            input.SmartFilterPrompt,
+            input.AlternateBaseView,
+            deniedReadFields,
+            agentReadPolicy.deniedPatterns,
+            params
+        );
+        if ('error' in smartDryRun) {
+            return smartDryRun.error;
+        }
+        if (smartDryRun.generated && smartDryRun.whereClause) {
+            input.SmartFilterWhereClause = smartDryRun.whereClause;
+            input.SmartFilterExplanation = smartDryRun.explanation;
+        }
+
         const compiled = this.CompileDryRunWhereClause(
             entityInfo,
             contextUser,
             input.CustomWhereClause,
             input.WhereClause ?? undefined,
             input.SmartFilterEnabled,
-            input.SmartFilterPrompt ? (view.SmartFilterWhereClause ?? undefined) : undefined,
+            smartDryRun.whereClause,
             input.FilterState,
             params
         );
@@ -146,7 +169,8 @@ export class UpdateUserViewAction extends BaseUserViewAction {
             contextUser,
             compiled.extraFilter,
             orderBy,
-            input.AlternateBaseView
+            input.AlternateBaseView,
+            compiled.filter
         );
         if ('error' in dryRun) {
             return dryRun.error;
@@ -294,14 +318,15 @@ export class UpdateUserViewAction extends BaseUserViewAction {
         if (filterParam.error) {
             return { error: filterParam.error };
         }
-        let filterState: MJUserViewEntity_IFilterState | null = this.parseExistingFilterState(view);
+        let filterState: CompositeFilterDescriptor | null = this.parseExistingFilterState(view);
         if (filterParam.provided) {
             const filterResult = ValidateAndNormalizeFilterState(
                 filterParam.value,
                 entityInfo,
                 deniedReadFields,
                 agentDeniedPatterns,
-                params
+                params,
+                { Entities: provider.Entities, ContextUser: contextUser }
             );
             if ('error' in filterResult) {
                 return { error: filterResult.error };
@@ -314,7 +339,7 @@ export class UpdateUserViewAction extends BaseUserViewAction {
         if (displayParam.error) {
             return { error: displayParam.error };
         }
-        let displayState: MJUserViewEntity_IDisplayState | null = this.parseExistingDisplayState(view);
+        let displayState: ValidatedUserViewDisplayState | null = this.parseExistingDisplayState(view);
         if (displayParam.provided) {
             const displayResult = ValidateDisplayState(
                 displayParam.value,
@@ -429,18 +454,25 @@ export class UpdateUserViewAction extends BaseUserViewAction {
         view.CustomWhereClause = input.CustomWhereClause;
         view.SmartFilterEnabled = input.SmartFilterEnabled;
         view.SmartFilterPrompt = input.SmartFilterPrompt;
+        if (input.SmartFilterEnabled && input.SmartFilterWhereClause) {
+            view.SmartFilterWhereClause = input.SmartFilterWhereClause;
+            if (input.SmartFilterExplanation !== undefined) {
+                view.SmartFilterExplanation = input.SmartFilterExplanation;
+            }
+        }
         if (input.HasWhereClauseOverride && input.CustomWhereClause) {
             view.WhereClause = input.WhereClause;
         }
         if (input.FilterState) {
-            view.FilterStateObject = input.FilterState;
+            view.FilterState = JSON.stringify(input.FilterState);
         }
         view.SortStateObject = input.SortState;
         const existingGrid = this.parseExistingGridState(view);
         const columns = input.Columns ?? existingGrid?.columnSettings ?? [];
         view.GridStateObject = this.BuildGridState(columns, input.SortState, existingGrid);
         if (input.DisplayState) {
-            view.DisplayStateObject = input.DisplayState;
+            view.DisplayStateObject = input.DisplayState as MJUserViewEntity_IDisplayState;
+            view.DisplayState = JSON.stringify(input.DisplayState);
         }
 
         const saved = await view.Save();
@@ -483,18 +515,18 @@ export class UpdateUserViewAction extends BaseUserViewAction {
         return view.SortState ? SafeJSONParse<MJUserViewEntity_ISortStateItem[]>(view.SortState) : null;
     }
 
-    private parseExistingFilterState(view: MJUserViewEntityExtended): MJUserViewEntity_IFilterState | null {
-        if (view.FilterStateObject) {
-            return view.FilterStateObject;
+    private parseExistingFilterState(view: MJUserViewEntityExtended): CompositeFilterDescriptor | null {
+        if (view.FilterState) {
+            return SafeJSONParse<CompositeFilterDescriptor>(view.FilterState);
         }
-        return view.FilterState ? SafeJSONParse<MJUserViewEntity_IFilterState>(view.FilterState) : null;
+        return null;
     }
 
-    private parseExistingDisplayState(view: MJUserViewEntityExtended): MJUserViewEntity_IDisplayState | null {
+    private parseExistingDisplayState(view: MJUserViewEntityExtended): ValidatedUserViewDisplayState | null {
         if (view.DisplayStateObject) {
-            return view.DisplayStateObject;
+            return view.DisplayStateObject as ValidatedUserViewDisplayState;
         }
-        return view.DisplayState ? SafeJSONParse<MJUserViewEntity_IDisplayState>(view.DisplayState) : null;
+        return view.DisplayState ? SafeJSONParse<ValidatedUserViewDisplayState>(view.DisplayState) : null;
     }
 
     private buildDraftSpec(entityInfo: EntityInfo, input: ValidatedUpdateInput): UserViewDraftSpec {

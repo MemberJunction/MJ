@@ -1,10 +1,11 @@
-import { RegisterClass, CleanAndParseJSON, UUIDsEqual } from "@memberjunction/global";
-import { BaseEntity, CompositeFilterSQLCompiler, EntityInfo, EntitySaveOptions, ExtractAlternateBaseViewFromDisplayState, LogError, IMetadataProvider, Metadata, RequiresRuntimeFilterCompilation, ValidationErrorInfo, ValidationErrorType, ValidationResult, type FilterNode } from "@memberjunction/core";
+import { RegisterClass, CleanAndParseJSON, ScanSQLForScreening, UUIDsEqual, type SQLScreeningDialect } from "@memberjunction/global";
+import { BaseEntity, CompositeFilterSQLCompiler, EntityInfo, EntitySaveOptions, ExtractAlternateBaseViewFromDisplayState, FieldSecuritySQLGate, LogError, IMetadataProvider, Metadata, RequiresRuntimeFilterCompilation, ValidationErrorInfo, ValidationErrorType, ValidationResult, type FilterNode } from "@memberjunction/core";
 import { ComputeUserViewFingerprintAsync, MJUserViewEntityExtended } from '@memberjunction/core-entities'
 import { AIPromptParams } from "@memberjunction/ai-core-plus";
 import { AIEngine } from "@memberjunction/aiengine";
 import { AIPromptRunner } from "@memberjunction/ai-prompts";
 import { ApplyApprovalRulesAsync, ApprovalRefusalResult, RecordMissingApprovedFingerprintAsync, type StoredApprovalRow } from "./approvalStamp";
+import { SmartFilterPreviewRegistry } from "./smartFilterPreviewRegistry";
 import { IsClientClauseScreeningProvider } from "@memberjunction/generic-database-provider";
 
 type StoredUserViewApproval = StoredApprovalRow & {
@@ -121,6 +122,24 @@ export class MJUserViewEntityServer extends MJUserViewEntityExtended  {
     }
 
     /**
+     * Only trusts a caller-supplied `SmartFilterWhereClause` when Smart Filters are enabled in
+     * server configuration AND the exact `(UserID, EntityID, AlternateBaseView, Prompt, WhereClause)`
+     * tuple was freshly produced and FLS-screened by `SmartFilterPreviewResolver` (or server CoreActions).
+     */
+    protected override CanTrustPrecomputedSmartFilterWhereClause(): boolean {
+        if (!SmartFilterPreviewRegistry.Instance.IsSmartFiltersEnabled()) {
+            return false;
+        }
+        return SmartFilterPreviewRegistry.Instance.IsVerifiedPreview({
+            UserID: this.ActiveUser?.ID,
+            EntityID: this.EntityID,
+            Prompt: this.SmartFilterPrompt,
+            WhereClause: this.SmartFilterWhereClause,
+            AlternateBaseView: this.AlternateBaseView,
+        });
+    }
+
+    /**
      * Applies the approval rules (see `ApplyApprovalRulesAsync`). The base save regenerates the
      * WhereClause before it writes, so the fingerprints are stamped after the write, from the
      * definition as stored, with one more write when either changed (see `stampFingerprintsAsync`).
@@ -234,10 +253,40 @@ export class MJUserViewEntityServer extends MJUserViewEntityExtended  {
     public override Validate(): ValidationResult {
         const result = super.Validate();
         this.validateCustomWhereClauseAuthorization(result);
+        this.validateSmartFilterAuthorization(result);
         this.validatePinnedAlternateBaseView(result);
         this.validateStoredClauses(result);
         result.Success = result.Success && result.Errors.length === 0;
         return result;
+    }
+
+    /**
+     * Refuses enabling or modifying Smart Filters when `configInfo.viewingSystem.enableSmartFilters`
+     * is disabled on the server. Existing Smart Filter views can still have unrelated fields edited
+     * (e.g. renamed or disabled) without tripping this check.
+     */
+    private validateSmartFilterAuthorization(result: ValidationResult): void {
+        if (!this.SmartFilterEnabled) {
+            return;
+        }
+        const smartTouched =
+            !this.IsSaved ||
+            this.GetFieldByName('SmartFilterEnabled')?.Dirty === true ||
+            this.GetFieldByName('SmartFilterPrompt')?.Dirty === true ||
+            this.GetFieldByName('SmartFilterWhereClause')?.Dirty === true;
+        if (!smartTouched) {
+            return;
+        }
+        if (!SmartFilterPreviewRegistry.Instance.IsSmartFiltersEnabled()) {
+            result.Errors.push(
+                new ValidationErrorInfo(
+                    'SmartFilterEnabled',
+                    'Smart filters are disabled by server configuration.',
+                    this.SmartFilterEnabled,
+                    ValidationErrorType.Failure
+                )
+            );
+        }
     }
 
     /**
@@ -304,9 +353,18 @@ export class MJUserViewEntityServer extends MJUserViewEntityExtended  {
     private validateStoredClauses(result: ValidationResult): void {
         const changed = (...fields: string[]) => !this.IsSaved || fields.some(f => this.GetFieldByName(f)?.Dirty === true);
 
-        if (!this.CustomWhereClause && changed('WhereClause', 'CustomWhereClause')) {
+        if (!this.CustomWhereClause && changed('WhereClause', 'CustomWhereClause', 'SmartFilterEnabled', 'SmartFilterWhereClause')) {
             const where = MJUserViewEntityServer.neutralizeViewTemplates(this.WhereClause ?? '');
-            this.screenStoredClause(result, 'WhereClause', where, 'view WhereClause');
+            this.screenStoredClause(result, 'WhereClause', where, 'view WhereClause', this.ViewEntityInfo, false);
+        }
+        if (
+            !this.CustomWhereClause &&
+            changed('SmartFilterWhereClause', 'SmartFilterEnabled', 'CustomWhereClause') &&
+            (this.SmartFilterWhereClause ?? '').trim().length > 0 &&
+            (this.SmartFilterWhereClause ?? '').trim() !== (this.WhereClause ?? '').trim()
+        ) {
+            const smartWhere = MJUserViewEntityServer.neutralizeViewTemplates(this.SmartFilterWhereClause ?? '');
+            this.screenStoredClause(result, 'SmartFilterWhereClause', smartWhere, 'view SmartFilterWhereClause', this.ViewEntityInfo, false);
         }
         if (!this.CustomWhereClause && !this.SmartFilterEnabled && changed('FilterState', 'CustomWhereClause', 'SmartFilterEnabled')) {
             this.validateStructuredFilterState(result);
@@ -314,7 +372,7 @@ export class MJUserViewEntityServer extends MJUserViewEntityExtended  {
         const orderBy = changed('SortState', 'GridState') ? this.storedOrderBy() : null;
         if (orderBy) {
             // The provider transforms a stored sort for its platform before running it; screen that form.
-            this.screenStoredClause(result, 'SortState', orderBy, 'OrderBy', this.ViewEntityInfo);
+            this.screenStoredClause(result, 'SortState', orderBy, 'OrderBy', this.ViewEntityInfo, true);
         }
     }
 
@@ -375,10 +433,18 @@ export class MJUserViewEntityServer extends MJUserViewEntityExtended  {
     }
 
     /**
-     * Adds a validation failure on `field` when the provider's client-clause screen refuses `clause`,
-     * or when the provider cannot screen (fails closed).
+     * Adds a validation failure on `field` when the provider's client-clause screen, lexical SQL
+     * safety screen, or `FieldSecuritySQLGate` refuses `clause`, or when the provider cannot screen
+     * (fails closed).
      */
-    private screenStoredClause(result: ValidationResult, field: string, clause: string, label: string, entityInfo?: EntityInfo): void {
+    private screenStoredClause(
+        result: ValidationResult,
+        field: string,
+        clause: string,
+        label: string,
+        entityInfo?: EntityInfo,
+        isOrderBy: boolean = false
+    ): void {
         if (!clause.trim()) return;
         const provider = this.ProviderToUse;
         // When MJUserViewEntityServer is resolved in a mixed-tier process (e.g. CLI test runner)
@@ -392,9 +458,62 @@ export class MJUserViewEntityServer extends MJUserViewEntityExtended  {
                 throw new Error(`Invalid ${label}: the data provider cannot screen client SQL`);
             }
             provider.ScreenClientClause(clause, label, this.ActiveUser, entityInfo);
+
+            const screeningDialect: SQLScreeningDialect =
+                (provider as { PlatformKey?: string }).PlatformKey === 'postgresql' ? 'postgresql' : 'sqlserver';
+            MJUserViewEntityServer.assertLexicalClauseSafety(clause, label, screeningDialect);
+
+            if (entityInfo && this.ActiveUser) {
+                const catalog: EntityInfo[] =
+                    'Entities' in provider && Array.isArray(provider.Entities) ? provider.Entities : [];
+                const flsContext = {
+                    User: this.ActiveUser,
+                    Dialect: screeningDialect,
+                    Catalog: catalog,
+                    TargetEntity: entityInfo,
+                };
+                const violation = isOrderBy
+                    ? FieldSecuritySQLGate.FindSortViolation(clause, flsContext)
+                    : FieldSecuritySQLGate.FindViolation(clause, flsContext);
+                if (violation) {
+                    throw FieldSecuritySQLGate.ErrorForViolation(violation, entityInfo.Name);
+                }
+            }
         } catch (e) {
             const message = e instanceof Error ? e.message : String(e);
             result.Errors.push(new ValidationErrorInfo(field, message, clause, ValidationErrorType.Failure));
+        }
+    }
+
+    /**
+     * Lexical SQL safety screen matching `DatabaseProviderBase.ValidateUserProvidedSQLClause` and
+     * `SmartFilterPreviewResolver.assertLexicalClauseSafety`: refuses comments, unclassified SQL
+     * tokens, forbidden DML/DDL/control-flow keywords, statement terminators, and `xp_` references.
+     */
+    private static assertLexicalClauseSafety(clause: string, label: string, dialect: SQLScreeningDialect): void {
+        const scan = ScanSQLForScreening(clause, dialect);
+        if (!scan.Classified || scan.CommentCount > 0) {
+            throw new Error(`Invalid ${label}: comments or unclassifiable SQL tokens are not permitted.`);
+        }
+        const lowerCode = scan.Code.toLowerCase();
+        const forbiddenPatterns: RegExp[] = [
+            /\binsert\b/,
+            /\bupdate\b/,
+            /\bdelete\b/,
+            /\bexec\b/,
+            /\bexecute\b/,
+            /\bdrop\b/,
+            /\bunion\b/,
+            /\bwaitfor\b/,
+            /;/,
+        ];
+        for (const pattern of forbiddenPatterns) {
+            if (pattern.test(lowerCode)) {
+                throw new Error(`Invalid ${label}: forbidden SQL keyword or statement terminator detected.`);
+            }
+        }
+        if (/\bxp_/.test(scan.CodeWithIdentifiers.toLowerCase())) {
+            throw new Error(`Invalid ${label}: extended stored procedure reference is not permitted.`);
         }
     }
 
@@ -448,6 +567,9 @@ export class MJUserViewEntityServer extends MJUserViewEntityExtended  {
      */
     public async GenerateSmartFilterWhereClause(prompt: string, entityInfo: EntityInfo): Promise<{whereClause: string, userExplanation: string}> {
         try {
+            if (!SmartFilterPreviewRegistry.Instance.IsSmartFiltersEnabled()) {
+                throw new Error('Smart filters are disabled by server configuration.');
+            }
             if (!this.isPinnedAlternateBaseViewUsable(entityInfo)) {
                 return { whereClause: '', userExplanation: '' };
             }

@@ -1,10 +1,9 @@
 import { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { BaseAction } from '@memberjunction/actions';
-import { EntityInfo, IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { CompositeFilterDescriptor, EntityInfo, IMetadataProvider, UserInfo } from '@memberjunction/core';
 import {
     MJUserViewEntityExtended,
     MJUserViewEntity_IDisplayState,
-    MJUserViewEntity_IFilterState,
     MJUserViewEntity_IGridColumnSetting,
     MJUserViewEntity_ISortStateItem,
 } from '@memberjunction/core-entities';
@@ -17,6 +16,7 @@ import {
     ValidateAndNormalizeFilterState,
     ValidateAndNormalizeSortBy,
     ValidateDisplayState,
+    type ValidatedUserViewDisplayState,
 } from './user-view-validation';
 
 /** Validated and FLS-checked inputs ready for dry-run probing and persistence on create. */
@@ -30,10 +30,12 @@ interface ValidatedCreateInput {
     WhereClause?: string;
     SmartFilterEnabled: boolean;
     SmartFilterPrompt?: string;
+    SmartFilterWhereClause?: string;
+    SmartFilterExplanation?: string;
     Columns: MJUserViewEntity_IGridColumnSetting[];
     SortState: MJUserViewEntity_ISortStateItem[] | null;
-    FilterState: MJUserViewEntity_IFilterState;
-    DisplayState: MJUserViewEntity_IDisplayState | null;
+    FilterState: CompositeFilterDescriptor;
+    DisplayState: ValidatedUserViewDisplayState | null;
     ViewType: ResolvedViewTypeInfo;
     AlternateBaseView?: string;
     WriteFields: string[];
@@ -124,13 +126,34 @@ export class CreateUserViewAction extends BaseUserViewAction {
             };
         }
 
+        const deniedReadFields = this.CollectDeniedFields(entityInfo, contextUser);
+        const smartDryRun = await this.ResolveAndScreenSmartFilterForDryRun(
+            provider,
+            entityInfo,
+            contextUser,
+            null,
+            input.SmartFilterEnabled,
+            input.SmartFilterPrompt,
+            input.AlternateBaseView,
+            deniedReadFields,
+            agentReadPolicy.deniedPatterns,
+            params
+        );
+        if ('error' in smartDryRun) {
+            return smartDryRun.error;
+        }
+        if (smartDryRun.whereClause) {
+            input.SmartFilterWhereClause = smartDryRun.whereClause;
+            input.SmartFilterExplanation = smartDryRun.explanation;
+        }
+
         const compiled = this.CompileDryRunWhereClause(
             entityInfo,
             contextUser,
             input.CustomWhereClause,
             input.WhereClause,
             input.SmartFilterEnabled,
-            undefined,
+            smartDryRun.whereClause,
             input.FilterState,
             params
         );
@@ -145,7 +168,8 @@ export class CreateUserViewAction extends BaseUserViewAction {
             contextUser,
             compiled.extraFilter,
             orderBy,
-            input.AlternateBaseView
+            input.AlternateBaseView,
+            compiled.filter
         );
         if ('error' in dryRun) {
             return dryRun.error;
@@ -229,14 +253,15 @@ export class CreateUserViewAction extends BaseUserViewAction {
         if (filterParam.error) {
             return { error: filterParam.error };
         }
-        let filterState: MJUserViewEntity_IFilterState = { logic: 'and', filters: [] };
+        let filterState: CompositeFilterDescriptor = { logic: 'and', filters: [] };
         if (filterParam.provided) {
             const filterResult = ValidateAndNormalizeFilterState(
                 filterParam.value,
                 entityInfo,
                 deniedReadFields,
                 agentDeniedPatterns,
-                params
+                params,
+                { Entities: provider.Entities, ContextUser: contextUser }
             );
             if ('error' in filterResult) {
                 return { error: filterResult.error };
@@ -248,7 +273,7 @@ export class CreateUserViewAction extends BaseUserViewAction {
         if (displayParam.error) {
             return { error: displayParam.error };
         }
-        let displayState: MJUserViewEntity_IDisplayState | null = null;
+        let displayState: ValidatedUserViewDisplayState | null = null;
         if (displayParam.provided) {
             const displayResult = ValidateDisplayState(
                 displayParam.value,
@@ -357,14 +382,21 @@ export class CreateUserViewAction extends BaseUserViewAction {
         if (input.SmartFilterPrompt) {
             view.SmartFilterPrompt = input.SmartFilterPrompt;
         }
+        if (input.SmartFilterEnabled && input.SmartFilterWhereClause) {
+            view.SmartFilterWhereClause = input.SmartFilterWhereClause;
+            if (input.SmartFilterExplanation !== undefined) {
+                view.SmartFilterExplanation = input.SmartFilterExplanation;
+            }
+        }
         if (input.CustomWhereClause && input.WhereClause) {
             view.WhereClause = input.WhereClause;
         }
-        view.FilterStateObject = input.FilterState;
+        view.FilterState = JSON.stringify(input.FilterState);
         view.SortStateObject = input.SortState;
         view.GridStateObject = this.BuildGridState(input.Columns, input.SortState);
         if (input.DisplayState) {
-            view.DisplayStateObject = input.DisplayState;
+            view.DisplayStateObject = input.DisplayState as MJUserViewEntity_IDisplayState;
+            view.DisplayState = JSON.stringify(input.DisplayState);
         }
 
         const saved = await view.Save();

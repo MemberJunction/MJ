@@ -188,4 +188,23 @@ describe('ViewSharingPanelComponent (DOM)', () => {
     expect(fixture.componentInstance.HasUiRoleGrant).toBe(true);
     expect(sharedChanges).toEqual([true]);
   });
+
+  it('clears StagedGrants when ViewEntity switches identity in ngOnChanges and reports HasPendingOrApprovedGrants synchronously (F8)', async () => {
+    setupEngineMock([]);
+    const fixture = renderSharingPanel(null, false);
+    const comp = fixture.componentInstance;
+    await comp.ngOnInit();
+    await comp.ShareWithUiRole();
+    expect(comp.StagedGrants).toHaveLength(1);
+    expect(comp.HasPendingOrApprovedGrants()).toBe(true);
+
+    // Switching ViewEntity to a different view ID must clear StagedGrants
+    const nextView = makeFakeViewEntity('view-other-2');
+    fixture.componentRef.setInput('ViewEntity', nextView);
+    fixture.detectChanges();
+    await Promise.resolve();
+
+    expect(comp.StagedGrants).toHaveLength(0);
+    expect(comp.HasPendingOrApprovedGrants()).toBe(false);
+  });
 });

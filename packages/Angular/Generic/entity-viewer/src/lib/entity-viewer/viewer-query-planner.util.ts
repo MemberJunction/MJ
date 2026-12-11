@@ -53,8 +53,10 @@ export interface EntityViewerQueryPlanRequest {
   ActiveViewTypeKey?: string | null;
   /** Unpersisted structured filter AST override. */
   DraftFilter?: CompositeFilterDescriptor | ExtendedCompositeFilterDescriptor | null;
-  /** Explicit host SQL `ExtraFilter` override. */
+  /** Explicit host SQL `ExtraFilter` (ANDed unless `ReplaceViewWhereClause` is `true`). */
   ExtraFilter?: string | PlatformSQL | null;
+  /** When `true`, replaces/clears the saved view's `WhereClause` instead of ANDing onto it. */
+  ReplaceViewWhereClause?: boolean;
   HasDraftChanges?: boolean;
   UserSearchString?: string | null;
   OrderBy?: string | PlatformSQL | null;
@@ -174,6 +176,7 @@ export function PlanEntityViewerQuery(
     GridState,
     DraftFilter,
     ExtraFilter,
+    ReplaceViewWhereClause,
     HasDraftChanges,
     UserSearchString,
     OrderBy,
@@ -222,6 +225,7 @@ export function PlanEntityViewerQuery(
     HostColumnFields: requiredFields === null ? undefined : requiredFields,
     DraftFilter,
     ExtraFilter,
+    ReplaceViewWhereClause,
     HasDraftChanges,
     UserSearchString,
     OrderBy,

@@ -85,4 +85,68 @@ describe('DataArtifactViewerComponent — Inline User View mode (C11)', () => {
       },
     ]);
   });
+
+  it('binds userViewExtraFilter via additive [ExtraFilter] so legacy SQL saved views keep view.WhereClause (P2-3 / F3)', async () => {
+    const viewId = '88888888-1111-4111-8111-111111111111';
+    const entity = makeAgentsEntity();
+
+    const legacyView = {
+      ID: viewId,
+      Name: 'Legacy SQL Active Agents',
+      EntityID: entity.ID,
+      Entity: entity.Name,
+      WhereClause: "Status = 'Active'",
+      FilterState: null,
+      FilterStateObject: null,
+      CustomWhereClause: false,
+      SmartFilterEnabled: false,
+      PropertiesObject: null,
+      Load: vi.fn().mockResolvedValue(true),
+    } as unknown as MJUserViewEntityExtended;
+
+    const fakeProvider = createFakeProvider({ entities: [entity] }) as IMetadataProvider & {
+      CurrentUser: UserInfo;
+      GetEntityObject: <T extends BaseEntity>(name: string) => Promise<T>;
+    };
+    fakeProvider.CurrentUser = { ID: 'u1', Name: 'Tester', Email: 't@example.com' } as UserInfo;
+    fakeProvider.GetEntityObject = vi.fn().mockResolvedValue(legacyView) as unknown as typeof fakeProvider.GetEntityObject;
+
+    const artifactVersion = {
+      ID: 'av-2',
+      ArtifactID: 'art-2',
+      VersionNumber: 1,
+      Content: JSON.stringify({
+        source: 'view',
+        title: 'Active AI Agents (Filtered)',
+        userViewId: viewId,
+        userViewEntityName: 'MJ: AI Agents',
+        userViewExtraFilter: "Name LIKE 'A%'",
+      }),
+    } as unknown as MJArtifactVersionEntity;
+
+    const fixture = renderComponentFixture(DataArtifactViewerComponent, {
+      imports: [ArtifactsModule],
+      inputs: {
+        Provider: fakeProvider,
+        artifactVersion,
+      },
+    });
+    const comp = fixture.componentInstance;
+
+    await comp.ngOnInit();
+    fixture.detectChanges();
+
+    expect(comp.InlineViewExtraFilter).toBe("Name LIKE 'A%'");
+    const viewerDebug = fixture.debugElement.query((el) => el.name === 'mj-entity-viewer');
+    expect(viewerDebug).not.toBeNull();
+    const viewerInstance = viewerDebug.componentInstance as {
+      ExtraFilter?: string;
+      OverrideWhereClause?: string;
+      BuildViewTargetParams: (e: EntityInfo) => { ExtraFilter?: string };
+    };
+    expect(viewerInstance.ExtraFilter).toBe("Name LIKE 'A%'");
+    expect(viewerInstance.OverrideWhereClause).toBeUndefined();
+    const planned = viewerInstance.BuildViewTargetParams(entity);
+    expect(planned.ExtraFilter).toBe("(Status = 'Active') AND (Name LIKE 'A%')");
+  });
 });

@@ -2976,6 +2976,12 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
         this._viewEntity?.AlternateBaseView ||
         undefined;
 
+      const replaceViewWhereClause = Boolean(
+        this._params &&
+        !this._params.ViewID &&
+        !useViewEntityForAggregates &&
+        (hasDraftFilter || hasDynamicParams)
+      );
       const aggregateParams = ViewerQueryPlanner.BuildAggregateParams({
         EntityInfo: this._entityInfo,
         ViewEntity: (this._params?.ViewEntity as MJUserViewEntityExtended | undefined) ?? this._viewEntity,
@@ -2983,6 +2989,7 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
         AlternateBaseView: alternateBaseView,
         Filter: this._params?.Filter,
         ExtraFilter: extraFilter,
+        ReplaceViewWhereClause: replaceViewWhereClause,
         UserSearchString: this._params?.UserSearchString ?? (this._filterText || undefined),
         HasDraftChanges: hasDraftFilter || hasDynamicParams,
         Aggregates: aggregateExpressions,

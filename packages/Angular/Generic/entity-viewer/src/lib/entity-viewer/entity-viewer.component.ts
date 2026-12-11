@@ -6,7 +6,7 @@ import { EntityInfo, EntityFieldInfo, RunView, RunViewParams, LogError, ViewProp
 import { ExportColumn } from '@memberjunction/export-engine';
 import { UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import { MJUserViewEntityExtended, UserInfoEngine } from '@memberjunction/core-entities';
-import { BuildCompositeKey, BuildPkString, HasExtendedFilterNodes, ViewerQueryPlanner, type ExtendedCompositeFilterDescriptor } from '@memberjunction/viewing-core';
+import { BuildCompositeKey, BuildPkString, ViewerQueryPlanner, type ExtendedCompositeFilterDescriptor } from '@memberjunction/viewing-core';
 import { PageChangeEvent } from '@memberjunction/ng-pagination';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import {
@@ -414,7 +414,60 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     }
   }
   private _overrideWhereClause: string | undefined = undefined;
+  private _extraFilter: string | undefined = undefined;
+  private _replaceViewWhereClause: boolean = false;
   private _suppressFilterDrilldownReset: boolean = false;
+
+  /**
+   * Optional additive SQL `ExtraFilter` predicate ANDed onto the active saved view's `WhereClause`
+   * (unlike {@link OverrideWhereClause}, which replaces the saved view's `WhereClause`).
+   */
+  @Input()
+  get ExtraFilter(): string | undefined {
+    return this._extraFilter;
+  }
+  set ExtraFilter(value: string | undefined) {
+    if (value === this._extraFilter) {
+      return;
+    }
+    this._extraFilter = value;
+    if (this._initialized) {
+      if (!this._suppressFilterDrilldownReset) {
+        this.resetDrilldownTabsOnFilterChange();
+      }
+      if (!this._records) {
+        this.resetPaginationState(false);
+        this.refreshCanonicalGridStateRenderer();
+        this.deferReload();
+      }
+    }
+  }
+
+  /**
+   * When `true`, explicitly supersedes/clears the active saved view's `WhereClause` (even for
+   * Smart Filter or Custom SQL views) instead of ANDing draft filters onto the saved view.
+   */
+  @Input()
+  get ReplaceViewWhereClause(): boolean {
+    return this._replaceViewWhereClause;
+  }
+  set ReplaceViewWhereClause(value: boolean) {
+    const next = Boolean(value);
+    if (next === this._replaceViewWhereClause) {
+      return;
+    }
+    this._replaceViewWhereClause = next;
+    if (this._initialized) {
+      if (!this._suppressFilterDrilldownReset) {
+        this.resetDrilldownTabsOnFilterChange();
+      }
+      if (!this._records) {
+        this.resetPaginationState(false);
+        this.refreshCanonicalGridStateRenderer();
+        this.deferReload();
+      }
+    }
+  }
 
   /**
    * External filter text - allows parent to control filter
@@ -1492,126 +1545,73 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
    * those only it may set. Every other view keeps the dynamic run it has always had: the entity
    * plus the view's WhereClause as ExtraFilter.
    */
-  public BuildViewTargetParams(entity: EntityInfo): RunViewParams {
+  private resolveFilterRouting(): {
+    draftFiltersEmpty: boolean;
+    replaceViewWhereClause: boolean;
+    hasDraftChanges: boolean;
+    effectiveExtraFilter: string | undefined;
+  } {
     const view = this._viewEntity;
-    const altBaseView = this.EffectiveAlternateBaseView || undefined;
-    const abvSpread = altBaseView ? { AlternateBaseView: altBaseView } : {};
-    // Draft structured filter override (Rule Builder / pill removal)
-    if (this._overrideFilterState !== undefined) {
-      const hasFilters = Boolean(this._overrideFilterState?.filters && this._overrideFilterState.filters.length > 0);
-      const isPathB = Boolean(view && (this.ViewHasProperties || view.CustomWhereClause || view.SmartFilterEnabled));
-      if (hasFilters) {
-        const plan = ViewerQueryPlanner.Plan({
-          EntityInfo: entity,
-          User: this.ProviderToUse?.CurrentUser ?? null,
-          ViewEntity: view,
-          Properties: this._properties,
-          AlternateBaseView: altBaseView,
-          DraftFilter: this._overrideFilterState,
-          ExtraFilter: this._overrideWhereClause || undefined,
-          HasDraftChanges: true,
-        });
-        const planned = plan.DataParams;
-        return {
-          EntityName: entity.Name,
-          ...(planned.ViewID ? { ViewID: planned.ViewID, ViewEntity: planned.ViewEntity } : {}),
-          ...(planned.Properties ? { Properties: planned.Properties } : {}),
-          ...(planned.Filter ? { Filter: planned.Filter } : {}),
-          ...(planned.ExtraFilter ? { ExtraFilter: planned.ExtraFilter } : {}),
-          ...(this.ViewHasProperties ? { Fields: entity.Fields.filter(f => !f.IsBinaryFieldType).map(f => f.Name) } : {}),
-          ...abvSpread,
-        };
+    const isPathB = Boolean(view && (this.ViewHasProperties || view.CustomWhereClause || view.SmartFilterEnabled));
+    const draftFiltersEmpty =
+      this._overrideFilterState !== undefined &&
+      !(this._overrideFilterState?.filters && this._overrideFilterState.filters.length > 0);
+    const replaceViewWhereClause =
+      this._replaceViewWhereClause ||
+      this._overrideWhereClause !== undefined ||
+      (draftFiltersEmpty && !isPathB);
+    const hasDraftChanges = this._overrideFilterState !== undefined || replaceViewWhereClause;
+
+    const overrideClause = this._overrideWhereClause?.trim() || undefined;
+    const additiveClause = this._extraFilter?.trim() || undefined;
+    let effectiveExtraFilter: string | undefined;
+    if (replaceViewWhereClause) {
+      if (overrideClause && additiveClause) {
+        effectiveExtraFilter = `(${overrideClause}) AND (${additiveClause})`;
+      } else {
+        effectiveExtraFilter = overrideClause ?? additiveClause;
       }
-      // Draft cleared all Rule-Builder pills
-      if (isPathB && view) {
-        return {
-          EntityName: entity.Name,
-          ViewID: view.ID,
-          ViewEntity: view,
-          ...(this.ViewHasProperties ? {
-            Properties: { ...(this._properties ?? {}) },
-            Fields: entity.Fields.filter(f => !f.IsBinaryFieldType).map(f => f.Name),
-          } : {}),
-          ...(this._overrideWhereClause ? { ExtraFilter: this._overrideWhereClause } : {}),
-          ...abvSpread,
-        };
-      }
-      return {
-        EntityName: entity.Name,
-        ...(this._overrideWhereClause ? { ExtraFilter: this._overrideWhereClause } : {}),
-        ...abvSpread,
-      };
+    } else {
+      effectiveExtraFilter = additiveClause;
     }
 
-    // Ephemeral AI Smart Filter SQL preview override
-    if (this._overrideWhereClause !== undefined) {
-      if (view && this.ViewHasProperties) {
-        return {
-          EntityName: entity.Name,
-          ViewID: view.ID,
-          ViewEntity: view,
-          Properties: { ...(this._properties ?? {}) },
-          ...(this._overrideWhereClause ? { ExtraFilter: this._overrideWhereClause } : {}),
-          Fields: entity.Fields.filter(f => !f.IsBinaryFieldType).map(f => f.Name),
-          ...abvSpread,
-        };
-      }
-      return {
-        EntityName: entity.Name,
-        ExtraFilter: this._overrideWhereClause || undefined,
-        ...abvSpread,
-      };
-    }
-
-    // Standard saved view: route views containing PR #7481 extended AST nodes (related/list/relative)
-    // through ViewerQueryPlanner so the server runtime-compiles them via ViewID.
-    if (view && !this.ViewHasProperties && !view.CustomWhereClause && !view.SmartFilterEnabled) {
-      const savedFilter = this.parseSavedViewFilter(view);
-      if (HasExtendedFilterNodes(savedFilter)) {
-        const plan = ViewerQueryPlanner.Plan({
-          EntityInfo: entity,
-          ViewEntity: view,
-          AlternateBaseView: altBaseView,
-          HasDraftChanges: false,
-        });
-        return {
-          EntityName: entity.Name,
-          ViewID: plan.DataParams.ViewID ?? view.ID,
-          ViewEntity: plan.DataParams.ViewEntity ?? view,
-          ...abvSpread,
-        };
-      }
-    }
-
-    if (!view || (!this.ViewHasProperties && !this.ViewRequiresRuntimeFilterCompilation)) {
-      return { EntityName: entity.Name, ExtraFilter: view?.WhereClause || undefined, ...abvSpread };
-    }
     return {
-      EntityName: entity.Name,
-      ViewID: view.ID,
-      ViewEntity: view,
-      ...(this.ViewHasProperties ? { Properties: { ...(this._properties ?? {}) } } : {}),
-      ...abvSpread,
-      // A stored view returns only its saved columns; ask for what the dynamic run returns, so
-      // every view type and the export get the same columns either way.
-      Fields: entity.Fields.filter(f => !f.IsBinaryFieldType).map(f => f.Name),
+      draftFiltersEmpty,
+      replaceViewWhereClause,
+      hasDraftChanges,
+      effectiveExtraFilter,
     };
   }
 
-  private parseSavedViewFilter(view: MJUserViewEntityExtended): ExtendedCompositeFilterDescriptor | CompositeFilterDescriptor | null {
-    if (view.FilterStateObject) {
-      return view.FilterStateObject as CompositeFilterDescriptor;
-    }
-    const raw = view.FilterState?.trim();
-    if (!raw) {
-      return null;
-    }
-    try {
-      const parsed: ExtendedCompositeFilterDescriptor | null = JSON.parse(raw);
-      return parsed && typeof parsed === 'object' ? parsed : null;
-    } catch {
-      return null;
-    }
+  public BuildViewTargetParams(entity: EntityInfo): RunViewParams {
+    const view = this._viewEntity;
+    const altBaseView = this.EffectiveAlternateBaseView || undefined;
+    const routing = this.resolveFilterRouting();
+
+    const plan = ViewerQueryPlanner.Plan({
+      EntityInfo: entity,
+      User: this.ProviderToUse?.CurrentUser ?? null,
+      ViewEntity: view,
+      Properties: this._properties,
+      AlternateBaseView: altBaseView,
+      DraftFilter: routing.draftFiltersEmpty ? null : this._overrideFilterState,
+      ExtraFilter: routing.effectiveExtraFilter,
+      ReplaceViewWhereClause: routing.replaceViewWhereClause,
+      HasDraftChanges: routing.hasDraftChanges,
+    });
+    const planned = plan.DataParams;
+    const needsFullFields = Boolean(planned.ViewID && (this.ViewHasProperties || this.ViewRequiresRuntimeFilterCompilation));
+    return {
+      EntityName: entity.Name,
+      ...(planned.ViewID ? { ViewID: planned.ViewID, ViewEntity: planned.ViewEntity } : {}),
+      ...(planned.Properties ? { Properties: planned.Properties } : {}),
+      ...(planned.Filter ? { Filter: planned.Filter } : {}),
+      ...(planned.ExtraFilter ? { ExtraFilter: planned.ExtraFilter } : {}),
+      ...(planned.AlternateBaseView ? { AlternateBaseView: planned.AlternateBaseView } : {}),
+      // A stored view returns only its saved columns; ask for what the dynamic run returns, so
+      // every view type and the export get the same columns either way.
+      ...(needsFullFields ? { Fields: entity.Fields.filter(f => !f.IsBinaryFieldType).map(f => f.Name) } : {}),
+    };
   }
 
   /**
@@ -1664,18 +1664,11 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
           .join(', ');
       }
 
-      const userSearchString = config.serverSideFiltering && !this.ViewEntity?.SmartFilterEnabled
+      const view = this._viewEntity;
+      const routing = this.resolveFilterRouting();
+      const userSearchString = config.serverSideFiltering && (!this.ViewEntity?.SmartFilterEnabled || routing.replaceViewWhereClause)
         ? this.DebouncedFilterText || undefined
         : undefined;
-
-      const view = this._viewEntity;
-      const isPathB = Boolean(view && (this.ViewHasProperties || view.CustomWhereClause || view.SmartFilterEnabled));
-      const draftFiltersEmpty =
-        this._overrideFilterState !== undefined &&
-        !(this._overrideFilterState?.filters && this._overrideFilterState.filters.length > 0);
-      const hasDraftChanges =
-        this._overrideFilterState !== undefined || this._overrideWhereClause !== undefined;
-      const effectiveViewEntity = draftFiltersEmpty && !isPathB ? null : view;
       const resolvedGridState = this.resolveCanonicalGridState(
         this.ActiveDynamicOption ? (this.viewTypeConfigById.Get(this.ActiveDynamicOption.viewTypeId)?.config ?? {}) : {}
       );
@@ -1686,16 +1679,17 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
       const planned = PlanEntityViewerQuery({
         EntityInfo: entity,
         User: this.ProviderToUse?.CurrentUser ?? null,
-        ViewEntity: effectiveViewEntity,
+        ViewEntity: view,
         Properties: this._properties,
         AlternateBaseView: this.EffectiveAlternateBaseView || null,
         GridState: resolvedGridState,
         ActiveRenderer: this.dynamicRendererRef?.instance ?? null,
         ActiveViewTypeConfig: activeRendererConfig,
         ActiveViewTypeKey: this.ActiveViewTypeKey || null,
-        DraftFilter: draftFiltersEmpty ? null : this._overrideFilterState,
-        ExtraFilter: this._overrideWhereClause,
-        HasDraftChanges: hasDraftChanges,
+        DraftFilter: routing.draftFiltersEmpty ? null : this._overrideFilterState,
+        ExtraFilter: routing.effectiveExtraFilter,
+        ReplaceViewWhereClause: routing.replaceViewWhereClause,
+        HasDraftChanges: routing.hasDraftChanges,
         UserSearchString: userSearchString,
         OrderBy: orderBy,
         PageIndex: this.Pagination.currentPage,

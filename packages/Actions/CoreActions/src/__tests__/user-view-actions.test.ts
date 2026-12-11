@@ -1254,4 +1254,152 @@ describe('Query Builder MJ: User Views CoreActions', () => {
         );
         expect(stringLiteralOk).toBeNull();
     });
+
+    it('blocks FLS-denied fields in Chart/Pivot/Kanban DisplayStateJson and preserves active defaultMode keys (F7)', async () => {
+        const employees = buildEmployeesEntity();
+        const viewStub = makeMockViewEntity();
+        const provider = makeProvider([employees, buildUserViewsEntityInfo()], () => viewStub);
+        setupDefaultRunView();
+
+        // 1. Denied fields in Chart (seriesField), Pivot (rowFields/columnFields/values/metricFields), Kanban (sortByField/badgeField/cardFields)
+        const forbiddenDisplayPayloads: Array<{ label: string; displayState: Record<string, unknown> }> = [
+            { label: 'Chart seriesField', displayState: { defaultMode: 'chart', viewTypeConfigs: [{ viewTypeId: 'vt-c', config: { categoryField: 'Department', seriesField: 'Salary' } }] } },
+            { label: 'Pivot rowFields', displayState: { defaultMode: 'pivot', viewTypeConfigs: [{ viewTypeId: 'vt-p', config: { rowFields: ['Department', 'Salary'] } }] } },
+            { label: 'Pivot columnFields', displayState: { defaultMode: 'pivot', viewTypeConfigs: [{ viewTypeId: 'vt-p', config: { columnFields: ['Salary'] } }] } },
+            { label: 'Pivot values', displayState: { defaultMode: 'pivot', viewTypeConfigs: [{ viewTypeId: 'vt-p', config: { values: [{ field: 'Salary', op: 'sum' }] } }] } },
+            { label: 'Pivot metricFields', displayState: { defaultMode: 'pivot', viewTypeConfigs: [{ viewTypeId: 'vt-p', config: { metricFields: ['Salary'] } }] } },
+            { label: 'Kanban sortByField', displayState: { defaultMode: 'kanban', viewTypeConfigs: [{ viewTypeId: 'vt-k', config: { groupByField: 'Department', sortByField: 'Salary' } }] } },
+            { label: 'Kanban badgeField', displayState: { defaultMode: 'kanban', viewTypeConfigs: [{ viewTypeId: 'vt-k', config: { groupByField: 'Department', badgeField: 'Salary' } }] } },
+            { label: 'Kanban cardFields', displayState: { defaultMode: 'kanban', viewTypeConfigs: [{ viewTypeId: 'vt-k', config: { groupByField: 'Department', cardFields: ['Name', 'Salary'] } }] } },
+        ];
+
+        for (const testCase of forbiddenDisplayPayloads) {
+            const res = await new CreateUserViewAction().Run(
+                makeRunParams(
+                    'Create User View',
+                    internUser,
+                    [
+                        { Name: 'EntityName', Type: 'Input', Value: 'Employees' },
+                        { Name: 'Name', Type: 'Input', Value: `Leak ${testCase.label}` },
+                        { Name: 'DisplayStateJson', Type: 'Input', Value: testCase.displayState },
+                    ],
+                    provider
+                )
+            );
+            expect(res.Success, `${testCase.label} must fail FLS`).toBe(false);
+            expect(res.ResultCode, `${testCase.label} resultCode`).toBe('PERMISSION_DENIED');
+        }
+        expect(viewStub.Save).not.toHaveBeenCalled();
+
+        // 2. Preserves chart/pivot/kanban/calendar/map defaultMode instead of clobbering to 'grid'
+        for (const mode of ['chart', 'pivot', 'kanban', 'calendar', 'map']) {
+            const stub = makeMockViewEntity();
+            const modeProvider = makeProvider([employees, buildUserViewsEntityInfo()], () => stub);
+            const res = await new CreateUserViewAction().Run(
+                makeRunParams(
+                    'Create User View',
+                    hrUser,
+                    [
+                        { Name: 'EntityName', Type: 'Input', Value: 'Employees' },
+                        { Name: 'Name', Type: 'Input', Value: `Mode ${mode}` },
+                        { Name: 'DisplayStateJson', Type: 'Input', Value: { defaultMode: mode } },
+                    ],
+                    modeProvider
+                )
+            );
+            expect(res.Success).toBe(true);
+            const persisted = JSON.parse(stub.DisplayState ?? '{}') as { defaultMode?: string };
+            expect(persisted.defaultMode).toBe(mode);
+        }
+    });
+
+    it('accepts PR #7481 related and list FilterStateJson nodes and dry-runs regenerated SmartFilterWhereClause on create/update (F7)', async () => {
+        const employees = buildEmployeesEntity();
+        const departments = new EntityInfo({
+            ID: 'E-DEPT-1',
+            Name: 'Departments',
+            BaseTable: 'Department',
+            BaseView: 'vwDepartments',
+            Fields: [
+                { ID: 'df1', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true },
+                { ID: 'df2', Name: 'Name', Type: 'nvarchar' },
+            ],
+            Permissions: [{ EntityID: 'E-DEPT-1', RoleID: HR_ROLE_ID, CanRead: true }],
+        });
+        const viewStub = makeMockViewEntity();
+        const provider = makeProvider([employees, departments, buildUserViewsEntityInfo()], () => viewStub);
+        setupDefaultRunView();
+
+        // 1. Valid related + list filter AST nodes pass validation and dry-run via Filter object
+        const relListFilter = {
+            logic: 'and',
+            filters: [
+                { list: { listId: '11111111-1111-4111-8111-111111111111' }, quantifier: 'any' },
+                {
+                    related: { kind: 'reverse', relatedEntity: 'Departments', joinField: 'Name' },
+                    quantifier: 'any',
+                    where: { logic: 'and', filters: [{ field: 'Name', operator: 'eq', value: 'Engineering' }] },
+                },
+            ],
+        };
+        const relRes = await new CreateUserViewAction().Run(
+            makeRunParams(
+                'Create User View',
+                hrUser,
+                [
+                    { Name: 'EntityName', Type: 'Input', Value: 'Employees' },
+                    { Name: 'Name', Type: 'Input', Value: 'Related & List Filter View' },
+                    { Name: 'FilterStateJson', Type: 'Input', Value: relListFilter },
+                ],
+                provider
+            )
+        );
+        expect(relRes.Success).toBe(true);
+        const relDryRun = runViewMock.mock.calls.find(([rvParams]) => rvParams.EntityName === 'Employees' && rvParams.Filter)?.[0] as
+            | RunViewParams
+            | undefined;
+        expect(relDryRun?.Filter).toEqual(relListFilter);
+
+        // 2. UpdateUserViewAction generates & probes the NEW SmartFilterWhereClause when SmartFilterPrompt changes (not stale SQL)
+        const existingView = makeMockViewEntity({
+            ID: 'V-SMART-1',
+            UserID: hrUser.ID,
+            EntityID: EMPLOYEES_ENTITY_ID,
+            Name: 'Smart View',
+            SmartFilterEnabled: true,
+            SmartFilterPrompt: 'Old prompt',
+            SmartFilterWhereClause: "Department = 'Legacy'",
+        });
+        const generatedSmartTempView = makeMockViewEntity();
+        generatedSmartTempView.GenerateSmartFilterWhereClause = vi.fn(async () => ({
+            whereClause: "Department = 'Engineering'",
+            userExplanation: 'Filtered to Engineering',
+        }));
+
+        let getCount = 0;
+        const smartUpdateProvider = makeProvider([employees, buildUserViewsEntityInfo()], () => {
+            getCount++;
+            return getCount === 1 ? existingView : generatedSmartTempView;
+        });
+        runViewMock.mockClear();
+        setupDefaultRunView();
+
+        const smartUpdateRes = await new UpdateUserViewAction().Run(
+            makeRunParams(
+                'Update User View',
+                hrUser,
+                [
+                    { Name: 'ViewID', Type: 'Input', Value: 'V-SMART-1' },
+                    { Name: 'SmartFilterEnabled', Type: 'Input', Value: true },
+                    { Name: 'SmartFilterPrompt', Type: 'Input', Value: 'Engineering employees only' },
+                ],
+                smartUpdateProvider
+            )
+        );
+        expect(smartUpdateRes.Success).toBe(true);
+        expect(generatedSmartTempView.GenerateSmartFilterWhereClause).toHaveBeenCalledWith('Engineering employees only', employees);
+        const smartDryRun = runViewMock.mock.calls.find(([rvParams]) => rvParams.EntityName === 'Employees')?.[0] as RunViewParams;
+        expect(smartDryRun.ExtraFilter).toBe("Department = 'Engineering'");
+        expect(existingView.SmartFilterWhereClause).toBe("Department = 'Engineering'");
+    });
 });

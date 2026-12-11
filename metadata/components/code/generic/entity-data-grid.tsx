@@ -412,16 +412,34 @@ function EntityDataGrid({
           setLoading(true);
           try {
             const skip = (currentPage - 1) * currentPageSize;
-            const res = await utilities.rv.RunView({
-              EntityName: effectiveEntityName,
-              ExtraFilter: safeExtraFilter,
-              OrderBy: effectiveOrderBy,
-              ResultType: 'simple',
-              MaxRows: currentPageSize,
-              StartRow: skip,
-            });
-            if (res?.Success) {
-              const rows = res.Results || [];
+            let pageSuccess = false;
+            let rows: Array<Record<string, MJRunViewCellValue>> = [];
+            if ((viewId || viewName || activeCompositeFilter) && utilities?.views?.ExecuteView) {
+              const execRes = await utilities.views.ExecuteView({
+                viewId,
+                viewName,
+                entityName: effectiveEntityName || undefined,
+                extraFilter: extraFilter || undefined,
+                draftFilter: activeCompositeFilter,
+                orderBy: currentOrderBy || undefined,
+                maxRows: currentPageSize,
+                startRow: skip,
+              });
+              pageSuccess = Boolean(execRes.RunViewResult?.Success);
+              rows = execRes.RunViewResult?.Results || [];
+            } else {
+              const res = await utilities.rv.RunView({
+                EntityName: effectiveEntityName,
+                ExtraFilter: safeExtraFilter,
+                OrderBy: effectiveOrderBy,
+                ResultType: 'simple',
+                MaxRows: currentPageSize,
+                StartRow: skip,
+              });
+              pageSuccess = Boolean(res?.Success);
+              rows = res?.Results || [];
+            }
+            if (pageSuccess) {
               setData(rows);
               if (enablePageCache) {
                 const nextCache = new Map(pageCache);
@@ -586,20 +604,40 @@ function EntityDataGrid({
     if (cacheMode === 'full' && allDataCache) {
       return filterRowsByText(allDataCache, fieldNames, currentFilter);
     }
-    const rvRes = await utilities.rv.RunView({
-      EntityName: effectiveEntityName,
-      ExtraFilter: safeExtraFilter,
-      OrderBy: effectiveOrderBy,
-      Fields: entityInfo ? Array.from(new Set([...autoDetectedPrimaryKeys, ...fieldNames])) : undefined,
-      ResultType: 'simple',
-      MaxRows: ENTITY_EXPORT_MAX_ROWS,
-    });
-    const rows = rvRes?.Results || [];
+    const exportFields = entityInfo ? Array.from(new Set([...autoDetectedPrimaryKeys, ...fieldNames])) : undefined;
+    let rows: Array<Record<string, MJRunViewCellValue>> = [];
+    let totalRowCount: number | null | undefined;
+    if ((viewId || viewName || activeCompositeFilter) && utilities?.views?.ExecuteView) {
+      const execRes = await utilities.views.ExecuteView({
+        viewId,
+        viewName,
+        entityName: effectiveEntityName || undefined,
+        extraFilter: extraFilter || undefined,
+        draftFilter: activeCompositeFilter,
+        orderBy: currentOrderBy || undefined,
+        fields: exportFields,
+        maxRows: ENTITY_EXPORT_MAX_ROWS,
+        startRow: 0,
+      });
+      rows = execRes.RunViewResult?.Results || [];
+      totalRowCount = execRes.TotalRowCount ?? execRes.RunViewResult?.TotalRowCount;
+    } else {
+      const rvRes = await utilities.rv.RunView({
+        EntityName: effectiveEntityName,
+        ExtraFilter: safeExtraFilter,
+        OrderBy: effectiveOrderBy,
+        Fields: exportFields,
+        ResultType: 'simple',
+        MaxRows: ENTITY_EXPORT_MAX_ROWS,
+      });
+      rows = rvRes?.Results || [];
+      totalRowCount = rvRes?.TotalRowCount;
+    }
     const filtered = filterRowsByText(rows, fieldNames, currentFilter);
-    if (rvRes?.TotalRowCount != null && rvRes.TotalRowCount > rows.length) {
+    if (totalRowCount != null && totalRowCount > rows.length) {
       return {
         rows: filtered,
-        note: `Partial export: only the first ${rows.length.toLocaleString()} of ${rvRes.TotalRowCount.toLocaleString()} records loaded.`,
+        note: `Partial export: only the first ${rows.length.toLocaleString()} of ${totalRowCount.toLocaleString()} records loaded.`,
       };
     }
     return filtered;

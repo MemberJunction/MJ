@@ -177,9 +177,14 @@ export class DataArtifactViewerComponent extends BaseArtifactViewerPluginCompone
     return hasViewId || hasViewEntity;
   }
 
-  public get InlineViewOverrideWhereClause(): string | undefined {
+  public get InlineViewExtraFilter(): string | undefined {
     const filter = (this.spec?.userViewExtraFilter || this.spec?.extraFilter)?.trim();
     return filter ? filter : undefined;
+  }
+
+  /** @deprecated Use {@link InlineViewExtraFilter}. */
+  public get InlineViewOverrideWhereClause(): string | undefined {
+    return this.InlineViewExtraFilter;
   }
 
   /** Paging state — passed through to mj-query-data-grid's embedded pager */

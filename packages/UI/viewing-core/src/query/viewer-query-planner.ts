@@ -46,8 +46,13 @@ export interface ViewerQueryPlannerInput {
   HostColumnFields?: readonly string[] | null;
   /** Unpersisted structured filter AST (never stringified; passed as object on `RunViewParams.Filter`). */
   DraftFilter?: CompositeFilterDescriptor | CompositeFilter | ExtendedCompositeFilterDescriptor | null;
-  /** Explicit host `ExtraFilter` predicate. */
+  /** Explicit host `ExtraFilter` predicate (ANDed onto `ViewEntity.WhereClause` unless `ReplaceViewWhereClause` is `true`). */
   ExtraFilter?: string | PlatformSQL | null;
+  /**
+   * When `true`, explicitly replaces/clears the saved `ViewEntity.WhereClause` (dropping `ViewID`/`ViewEntity`
+   * even on Smart Filter or Custom SQL views) rather than ANDing `ExtraFilter` / `DraftFilter` onto it.
+   */
+  ReplaceViewWhereClause?: boolean;
   /** Explicit runtime sort state. */
   SortState?: SortState | null;
   /** Explicit `OrderBy` override string or `PlatformSQL`. */
@@ -92,8 +97,10 @@ export interface ViewerAggregateParamsInput {
   AlternateBaseView?: string | null;
   /** Structured filter object (`CompositeFilterDescriptor` or `CompositeFilter`). */
   Filter?: CompositeFilterDescriptor | CompositeFilter | ExtendedCompositeFilterDescriptor | null;
-  /** Optional SQL `ExtraFilter`. */
+  /** Optional SQL `ExtraFilter` (ANDed onto `ViewEntity.WhereClause` unless `ReplaceViewWhereClause` is `true`). */
   ExtraFilter?: string | PlatformSQL | null;
+  /** When `true`, replaces/clears the saved `ViewEntity.WhereClause` instead of ANDing onto it. */
+  ReplaceViewWhereClause?: boolean;
   /** Optional user search string. */
   UserSearchString?: string | null;
   /** True when draft changes exist relative to `ViewEntity`. */
@@ -208,10 +215,11 @@ export class ViewerQueryPlanner {
       AlternateBaseView: input.AlternateBaseView,
       DraftFilter: input.Filter,
       ExtraFilter: input.ExtraFilter,
+      ReplaceViewWhereClause: input.ReplaceViewWhereClause,
       HasDraftChanges: input.HasDraftChanges,
     });
 
-    const userSearch = input.ViewEntity?.SmartFilterEnabled
+    const userSearch = input.ViewEntity?.SmartFilterEnabled && !input.ReplaceViewWhereClause
       ? undefined
       : input.UserSearchString?.trim() || undefined;
 
@@ -318,6 +326,7 @@ export class ViewerQueryPlanner {
     AlternateBaseView?: string | null;
     DraftFilter?: CompositeFilterDescriptor | CompositeFilter | ExtendedCompositeFilterDescriptor | null;
     ExtraFilter?: string | PlatformSQL | null;
+    ReplaceViewWhereClause?: boolean;
     HasDraftChanges?: boolean;
   }): RunViewParams {
     const entity = input.EntityInfo;
@@ -329,6 +338,18 @@ export class ViewerQueryPlanner {
     const explicitExtra = this.normalizeExtraFilter(input.ExtraFilter);
 
     if (!view) {
+      return {
+        EntityName: entity.Name,
+        ...(draftFilter ? { Filter: draftFilter } : {}),
+        ...(explicitExtra ? { ExtraFilter: explicitExtra } : {}),
+        ...abvSpread,
+      };
+    }
+
+    // Explicit replacement/clear of the saved view's WhereClause (e.g., clearing a Smart Filter / Custom SQL
+    // view, applying a Just Ask preview, or switching a Smart/Custom view to Rule-Builder pills).
+    // Drops ViewID/ViewEntity so the provider does not re-apply the superseded saved WhereClause.
+    if (input.ReplaceViewWhereClause) {
       return {
         EntityName: entity.Name,
         ...(draftFilter ? { Filter: draftFilter } : {}),
@@ -358,6 +379,10 @@ export class ViewerQueryPlanner {
     // Path A: Unconstrained saved view with draft changes -> drop ViewID/ViewEntity and run dynamically with Filter object
     if (hasDraftChanges) {
       const effectiveFilter = draftFilter ?? this.parseViewFilterObject(view);
+      if (!effectiveFilter && !draftFilter) {
+        // Legacy or SQL-only view without FilterState JSON: preserve view.WhereClause additively with ExtraFilter.
+        return this.buildCombinedWhereParams(entity, view, explicitExtra, abvSpread);
+      }
       return {
         EntityName: entity.Name,
         ...(effectiveFilter ? { Filter: effectiveFilter } : {}),
@@ -380,12 +405,49 @@ export class ViewerQueryPlanner {
       };
     }
 
-    const baseExtra = explicitExtra ?? (view.WhereClause?.trim() || undefined);
+    return this.buildCombinedWhereParams(entity, view, explicitExtra, abvSpread);
+  }
+
+  private static buildCombinedWhereParams(
+    entity: EntityInfo,
+    view: MJUserViewEntityExtended,
+    explicitExtra: string | PlatformSQL | undefined,
+    abvSpread: { AlternateBaseView?: string }
+  ): RunViewParams {
+    const viewWhere = view.WhereClause?.trim() || undefined;
+    if (viewWhere && explicitExtra && typeof explicitExtra !== 'string') {
+      // PlatformSQL ExtraFilter alongside a saved view WhereClause: run by ViewID so the provider
+      // resolves the PlatformSQL predicate and ANDs it with the saved view's WhereClause.
+      return {
+        EntityName: entity.Name,
+        ViewID: view.ID,
+        ViewEntity: view,
+        ExtraFilter: explicitExtra,
+        ...abvSpread,
+      };
+    }
+    const baseExtra = this.combineExtraFilters(viewWhere, explicitExtra);
     return {
       EntityName: entity.Name,
       ...(baseExtra ? { ExtraFilter: baseExtra } : {}),
       ...abvSpread,
     };
+  }
+
+  private static combineExtraFilters(
+    viewWhere: string | undefined,
+    explicitExtra: string | PlatformSQL | undefined
+  ): string | PlatformSQL | undefined {
+    if (!viewWhere) {
+      return explicitExtra;
+    }
+    if (!explicitExtra) {
+      return viewWhere;
+    }
+    if (typeof explicitExtra === 'string') {
+      return `(${viewWhere}) AND (${explicitExtra})`;
+    }
+    return explicitExtra;
   }
 
   private static normalizeFilterObject(
@@ -412,6 +474,13 @@ export class ViewerQueryPlanner {
       const obj = view.FilterStateObject as CompositeFilterDescriptor | null | undefined;
       if (obj && Array.isArray(obj.filters) && obj.filters.length > 0) {
         return obj;
+      }
+      const raw = typeof view.FilterState === 'string' ? view.FilterState.trim() : '';
+      if (raw) {
+        const parsed = JSON.parse(raw) as CompositeFilterDescriptor | null | undefined;
+        if (parsed && Array.isArray(parsed.filters) && parsed.filters.length > 0) {
+          return parsed;
+        }
       }
     } catch {
       // Ignore malformed FilterState JSON
@@ -496,7 +565,7 @@ export class ViewerQueryPlanner {
   }
 
   private static resolveUserSearchString(input: ViewerQueryPlannerInput): string | undefined {
-    if (input.ServerSideFiltering === false || input.ViewEntity?.SmartFilterEnabled) {
+    if (input.ServerSideFiltering === false || (input.ViewEntity?.SmartFilterEnabled && !input.ReplaceViewWhereClause)) {
       return undefined;
     }
     const trimmed = input.UserSearchString?.trim();

@@ -110,6 +110,11 @@ export interface ViewSaveEvent {
   Properties?: UserViewProperty[];
   /** Optional pre-save permission grants staged in the Sharing panel before first persistence. */
   StagedPermissionGrants?: StagedViewPermissionGrant[];
+  /**
+   * Optional post-save callback that persists pending edits inside `<mj-resource-permissions>`
+   * strictly AFTER `BeforeViewSave` passes and `view.Save()` succeeds.
+   */
+  PersistSharingChanges?: () => Promise<boolean>;
 }
 
 /**
@@ -2717,11 +2722,18 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
       this.DraftSmartFilterWhereClause.trim().length > 0 &&
       this.SmartFilterPrompt.trim() === this.DraftSmartFilterPrompt.trim();
     const clearSmartWhere = !smartEnabled && (this.DraftFilterOverrideActive || this.DraftCustomWhereCleared);
+    const hasSharingGrants = !saveAsNew && includeProperties
+      ? (this.PendingStagedGrants.length > 0 || Boolean(this.sharingPanelRef?.HasPendingOrApprovedGrants()))
+      : (this.PendingStagedGrants.length > 0);
+    const persistSharingChanges =
+      !saveAsNew && includeProperties && this.sharingPanelRef && this.ViewEntity?.ID
+        ? () => this.sharingPanelRef!.SavePermissionsAndSync()
+        : undefined;
 
     return {
       Name: overrideName ?? this.ViewName,
       Description: this.ViewDescription,
-      IsShared: this.IsShared,
+      IsShared: this.IsShared || hasSharingGrants,
       IsDefault: this.IsDefault,
       CategoryID: this.CategoryID || null,
       SaveAsNew: saveAsNew,
@@ -2753,7 +2765,8 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
       },
       TimelineState: timelineState,
       ...(includeProperties ? { Properties: [...this.Properties] } : {}),
-      ...(this.PendingStagedGrants.length > 0 ? { StagedPermissionGrants: [...this.PendingStagedGrants] } : {})
+      ...(this.PendingStagedGrants.length > 0 ? { StagedPermissionGrants: [...this.PendingStagedGrants] } : {}),
+      ...(persistSharingChanges ? { PersistSharingChanges: persistSharingChanges } : {})
     };
   }
 
@@ -2767,7 +2780,6 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
     if (!this.IsValid) return;
 
     this._localSaving = true;
-    void this.sharingPanelRef?.SavePermissionsAndSync();
     this.Save.emit(this.buildSaveEvent(false));
   }
 
@@ -2798,6 +2810,8 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
     const event = this.buildSaveEvent(true, copyName);
     event.IsShared = false;
     event.IsDefault = false;
+    delete event.StagedPermissionGrants;
+    delete event.PersistSharingChanges;
     this.Save.emit(event);
   }
 

@@ -211,6 +211,7 @@ describe('viewing-utilities (@memberjunction/react-runtime)', () => {
       UserCanEdit: false,
       UserCanDelete: false,
       WhereClause: "SecretMargin = '99%' AND Stage = 'Qualified'",
+      OrderByClause: 'SecretMargin DESC, Name ASC',
       FilterState: {
         logic: 'and',
         filters: [
@@ -229,18 +230,67 @@ describe('viewing-utilities (@memberjunction/react-runtime)', () => {
           { field: 'Name', dir: 'desc' },
         ],
       },
+      DisplayState: {
+        defaultMode: 'chart',
+        viewTypeConfigs: [
+          {
+            viewTypeId: 'vt-chart',
+            config: {
+              categoryField: 'Stage',
+              seriesField: 'SecretMargin',
+              valueField: 'Amount',
+            },
+          },
+          {
+            viewTypeId: 'vt-pivot',
+            config: {
+              rowFields: ['Stage', 'SecretMargin'],
+              columnFields: ['SecretMargin'],
+              values: [{ field: 'SecretMargin', op: 'sum' }, { field: 'Amount', op: 'sum' }],
+            },
+          },
+          {
+            viewTypeId: 'vt-kanban',
+            config: {
+              groupByField: 'Stage',
+              sortByField: 'SecretMargin',
+              badgeField: 'SecretMargin',
+              cardFields: ['Name', 'SecretMargin'],
+            },
+          },
+        ],
+      } as SimpleUserViewInfo['DisplayState'],
       SortState: [
         { field: 'SecretMargin', direction: 'asc' },
         { field: 'Name', direction: 'desc' },
       ],
     };
 
-    const stripped = StripDeniedFieldsFromUserViewInfo(sampleView, new Set(['secretmargin']));
+    const stripped = StripDeniedFieldsFromUserViewInfo(sampleView, new Set(['SecretMargin']));
     expect(stripped.WhereClause).toBeNull();
+    expect(stripped.OrderByClause).toBeNull();
     expect(stripped.FilterState?.filters).toHaveLength(1);
     expect(stripped.GridState?.columnSettings?.map((c) => c.Name)).toEqual(['Name', 'Stage']);
     expect(stripped.GridState?.sortSettings?.map((s) => s.field)).toEqual(['Name']);
     expect(stripped.SortState?.map((s) => s.field)).toEqual(['Name']);
+
+    const strippedDisplay = stripped.DisplayState as {
+      defaultMode?: string;
+      viewTypeConfigs?: Array<{ viewTypeId: string; config: Record<string, unknown> }>;
+    };
+    expect(strippedDisplay.viewTypeConfigs?.[0].config).toEqual({
+      categoryField: 'Stage',
+      valueField: 'Amount',
+    });
+    expect(strippedDisplay.viewTypeConfigs?.[1].config).toEqual({
+      rowFields: ['Stage'],
+      columnFields: [],
+      values: [{ field: 'Amount', op: 'sum' }],
+    });
+    expect(strippedDisplay.viewTypeConfigs?.[2].config).toEqual({
+      groupByField: 'Stage',
+      cardFields: ['Name'],
+    });
   });
 
   it('CreateViewingUtilities combines injected async transport with viewing-core pure helpers', async () => {
@@ -366,10 +416,11 @@ describe('viewing-utilities (@memberjunction/react-runtime)', () => {
       // Private view denied by UserCanView returns null
       expect(await transport.GetView({ viewId: privateView.ID })).toBeNull();
 
-      // Accessible view strips SecretMargin from FilterState, GridState, and WhereClause
+      // Accessible view strips SecretMargin from FilterState, GridState, WhereClause, and OrderByClause
       const fetched = await transport.GetView({ viewId: visibleView.ID });
       expect(fetched).not.toBeNull();
       expect(fetched?.WhereClause).toBeNull();
+      expect(fetched?.OrderByClause).toBeNull();
       expect(fetched?.FilterState?.filters).toHaveLength(1);
       expect(fetched?.GridState?.columnSettings?.map((c) => c.Name)).toEqual(['Name']);
 
@@ -378,8 +429,14 @@ describe('viewing-utilities (@memberjunction/react-runtime)', () => {
       expect(listed).toHaveLength(1);
       expect(listed[0].ID).toBe(visibleView.ID);
 
-      // ExecuteView strips SecretMargin from rows even if RunView returned it
-      const executed = await transport.ExecuteView({ viewId: visibleView.ID, entityName: 'Deals' });
+      // ExecuteView ANDs extraFilter with view.WhereClause (F3) and strips SecretMargin from rows
+      const executed = await transport.ExecuteView({
+        viewId: visibleView.ID,
+        entityName: 'Deals',
+        extraFilter: 'Amount > 1000',
+      });
+      const lastRunCall = (mockRunView.RunView as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[0] as { ExtraFilter?: string };
+      expect(lastRunCall.ExtraFilter).toBe("(SecretMargin = '100%') AND (Amount > 1000)");
       expect(executed.RunViewResult.Success).toBe(true);
       expect(executed.RunViewResult.Results).toEqual([
         { ID: '1', Name: 'Acme Deal', Stage: 'Qualified', Amount: 9000 },

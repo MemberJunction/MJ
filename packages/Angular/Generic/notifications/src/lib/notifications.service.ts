@@ -570,6 +570,7 @@ export class MJNotificationService {
    * See {@link MJRichNotificationOptions} for de-duplication.
    */
   public CreateRichNotification(options: MJRichNotificationOptions): void {
+    this.pruneDisconnectedLiveRichToasts();
     const normalizedOptions = this.normalizeRichNotificationOptions(options);
     const key = normalizedOptions.dedupeKey;
     if (key) {
@@ -669,11 +670,19 @@ export class MJNotificationService {
       }
     });
 
-    const dismiss = () => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const cleanupLiveEntry = () => {
       if (key && this.liveRichToasts.get(key)?.element === toast) {
         this.liveRichToasts.delete(key);
       }
-      this.dismissToast(toast);
+    };
+    const dismiss = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      cleanupLiveEntry();
+      this.dismissToast(toast, cleanupLiveEntry);
     };
     // Delegated, because the close button does not exist until the fill.
     toast.addEventListener('click', (e) => {
@@ -688,7 +697,6 @@ export class MJNotificationService {
     });
 
     // Auto-hide with hover-pause, the same contract as the simple toast.
-    let timer: ReturnType<typeof setTimeout> | null = null;
     let hideAfter = options.hideAfter;
     const arm = () => {
       if (timer) {
@@ -755,10 +763,30 @@ export class MJNotificationService {
     }
   }
 
-  private dismissToast(toast: HTMLElement): void {
-    if (!toast.isConnected) return;
+  private pruneDisconnectedLiveRichToasts(): void {
+    for (const [entryKey, entry] of this.liveRichToasts.entries()) {
+      if (!entry.element.isConnected) {
+        this.liveRichToasts.delete(entryKey);
+      }
+    }
+  }
+
+  private dismissToast(toast: HTMLElement, onRemoved?: () => void): void {
+    if (!toast.isConnected) {
+      onRemoved?.();
+      return;
+    }
+    let finalized = false;
+    const finalize = () => {
+      if (finalized) return;
+      finalized = true;
+      toast.remove();
+      onRemoved?.();
+    };
     toast.style.animation = 'mj-toast-slide-out 0.25s cubic-bezier(0.16, 1, 0.3, 1) forwards';
-    toast.addEventListener('animationend', () => toast.remove(), { once: true });
+    toast.addEventListener('animationend', finalize, { once: true });
+    // Safety fallback if animationend never fires (e.g. prefers-reduced-motion, hidden tab, or JSDOM).
+    setTimeout(finalize, 350);
   }
 
   /** One writer for the toast keyframes — the simple and rich toasts share the same animation. */
