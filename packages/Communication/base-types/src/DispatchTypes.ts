@@ -95,7 +95,7 @@ export type OptInMethod = NonNullable<MJCommunicationPrincipalPreferenceEntity['
  * message through but keeps the would-be reason in the result. `'Off'` lets it through with no
  * reason. A `Hard Bounce`, `Invalid Address` or `Erased` block is enforced in every mode. Derived
  * from `MJ: Communication Senders`.`EnforcementMode`; a sender with no value uses
- * `V2DispatchConfig.InstanceEnforcementMode`, then `'Enforce'`.
+ * `CommunicationDispatchConfig.InstanceEnforcementMode`, then `'Enforce'`.
  */
 export type EnforcementMode = NonNullable<MJCommunicationSenderEntity['EnforcementMode']>;
 /**
@@ -113,7 +113,7 @@ export type SendingDomainStatus = MJCommunicationSendingDomainEntity['Status'];
 export type EndpointStatus = MJCommunicationEndpointEntity['Status'];
 
 // ---------------------------------------------------------------------------
-// Core V2 Dispatch & Payload DTOs
+// Core Compliance-Gated Dispatch & Payload DTOs
 // ---------------------------------------------------------------------------
 
 /**
@@ -219,7 +219,7 @@ export interface SendingEnvelope {
   CorrelationData?: Record<string, unknown>;
   /**
    * Optional per-user delegated OAuth sender configuration. When set, the send uses the resolved
-   * user's connected OAuth mailbox (via `V2DispatchConfig.ResolveDelegatedToken`) instead of
+   * user's connected OAuth mailbox (via `CommunicationDispatchConfig.ResolveDelegatedToken`) instead of
    * organization-level sender credentials, overrides `From` with the connected mailbox address,
    * and refuses silent fallback to org credentials or deferred/re-claimed replays.
    */
@@ -248,7 +248,7 @@ export interface DelegatedSenderOptions {
 
 /**
  * Request passed to {@link DelegatedSenderTokenResolver} when resolving a per-user delegated OAuth
- * access token for a V2 send.
+ * access token for a compliance-gated send.
  */
 export interface DelegatedSenderTokenRequest {
   /** Active `MJ: Communication Providers` name (e.g. `'Microsoft Graph'`, `'Gmail'`). */
@@ -292,7 +292,7 @@ export type DelegatedSenderTokenResult =
     };
 
 /**
- * Callback configured via `CommunicationEngine.Instance.ConfigureV2Dispatch({ ResolveDelegatedToken })`
+ * Callback configured via `CommunicationEngine.Instance.ConfigureDispatch({ ResolveDelegatedToken })`
  * to resolve per-user delegated OAuth tokens without creating a circular package dependency between
  * `@memberjunction/communication-engine` and `@memberjunction/core-actions`.
  */
@@ -343,7 +343,7 @@ export interface SendToPrincipalsParams {
    */
   Payload?: MessagePayload;
   /**
-   * Who to send to. More recipients than `V2DispatchConfig.AsyncThreshold` are split into
+   * Who to send to. More recipients than `CommunicationDispatchConfig.AsyncThreshold` are split into
    * `comms.dispatch` work items when a work-queue publisher is configured.
    */
   Recipients: RecipientSendTarget[];
@@ -427,10 +427,10 @@ export interface PrincipalAttributes {
  * reached the provider and the delivery guarantee is At Most Once, so it was not resent; reconcile
  * it from the provider's delivery events. See {@link DeliveryGuarantee}.
  */
-export type SendV2OutcomeStatus = 'Queued' | 'Sent' | 'Blocked' | 'Deferred' | 'Failed' | 'DryRun';
+export type SendOutcomeStatus = 'Queued' | 'Sent' | 'Blocked' | 'Deferred' | 'Failed' | 'DryRun';
 
 /** What happened to one recipient of an inline send. */
-export interface SendV2RecipientOutcome {
+export interface SendRecipientOutcome {
   /** The recipient's principal, when one was given. */
   Principal?: PrincipalRecordRef;
   /** The endpoint chosen for the recipient. Absent when none could be resolved. */
@@ -440,8 +440,8 @@ export interface SendV2RecipientOutcome {
    * they were blocked after the log was created.
    */
   CommunicationLogID?: string;
-  /** See {@link SendV2OutcomeStatus}. */
-  Status: SendV2OutcomeStatus;
+  /** See {@link SendOutcomeStatus}. */
+  Status: SendOutcomeStatus;
   /**
    * Short machine-readable cause for `Blocked` and `Failed` outcomes, such as a suppression reason,
    * `ComplianceRegime`, `OptedOut`, `NoEndpoint`, `ObligationValidationFailed` or
@@ -455,7 +455,7 @@ export interface SendV2RecipientOutcome {
 }
 
 /** Result of `CommunicationEngine.Send()` or `ITemplatedCommunicationService.RenderAndSend()`. */
-export interface SendV2Result {
+export interface CommunicationSendResult {
   /**
    * `false` only when the send could not start (no sender, no permission, no provider, unverified
    * domain, run not created). Individual blocked or failed recipients do not make it `false`; read
@@ -483,7 +483,7 @@ export interface SendV2Result {
   /** Recipients of a dry run that the provider accepted without delivering. Not counted in `QueuedCount`. */
   DryRunCount?: number;
   /** Per-recipient results. Present for inline sends. */
-  Outcomes?: SendV2RecipientOutcome[];
+  Outcomes?: SendRecipientOutcome[];
   /** Why the send could not start, or the joined batch errors of an in-process templated send. */
   ErrorMessage?: string;
 }
@@ -844,7 +844,7 @@ export interface DeleteDomainAuthParams {
 // ---------------------------------------------------------------------------
 
 /**
- * Input to {@link ITemplatedCommunicationService.RenderAndSend}: a V2 send whose content comes from
+ * Input to {@link ITemplatedCommunicationService.RenderAndSend}: a compliance-gated send whose content comes from
  * MJ templates rendered per recipient.
  */
 export interface RenderAndSendParams {
@@ -899,5 +899,5 @@ export interface ITemplatedCommunicationService {
    * Evaluates eligibility, renders templates for the sendable recipients, and dispatches them
    * through `CommunicationEngine.Send()`.
    */
-  RenderAndSend(params: RenderAndSendParams): Promise<SendV2Result>;
+  RenderAndSend(params: RenderAndSendParams): Promise<CommunicationSendResult>;
 }

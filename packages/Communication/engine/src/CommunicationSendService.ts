@@ -24,8 +24,8 @@ import {
   SendingEnvelope,
   RunChunkPosition,
   SendToPrincipalsParams,
-  SendV2RecipientOutcome,
-  SendV2Result,
+  SendRecipientOutcome,
+  CommunicationSendResult,
 } from '@memberjunction/communication-types';
 import { AuthorizationEvaluator, LogError, Metadata, RunView, UserInfo, WellKnownUserSource } from '@memberjunction/core';
 import type {
@@ -53,11 +53,11 @@ import {
 } from './DefaultCommunicationPrincipal';
 
 /**
- * Settings for the V2 send pipeline, applied with
- * `CommunicationEngine.Instance.ConfigureV2Dispatch()`. MJServer sets `BaseTrackingURL`,
+ * Settings for the compliance-gated send pipeline, applied with
+ * `CommunicationEngine.Instance.ConfigureDispatch()`. MJServer sets `BaseTrackingURL`,
  * `TrackingHMACSecret` and `EnqueueWork` at startup.
  */
-export interface V2DispatchConfig {
+export interface CommunicationDispatchConfig {
   /** Recipients per `comms.dispatch` work item. Defaults to 50. */
   ChunkSize?: number;
   /**
@@ -131,8 +131,8 @@ export interface ProtectedComplianceSnapshot {
   LogID: string;
 }
 
-const DEFAULT_CHUNK_SIZE = 50; // recipients per queued comms.dispatch chunk when V2DispatchConfig.ChunkSize is unset
-const DEFAULT_ASYNC_THRESHOLD = 100; // recipient count above which a send is queued in chunks, when V2DispatchConfig.AsyncThreshold is unset
+const DEFAULT_CHUNK_SIZE = 50; // recipients per queued comms.dispatch chunk when CommunicationDispatchConfig.ChunkSize is unset
+const DEFAULT_ASYNC_THRESHOLD = 100; // recipient count above which a send is queued in chunks, when CommunicationDispatchConfig.AsyncThreshold is unset
 
 /**
  * Returns the hex HMAC-SHA256 of `trackingToken + ':' + targetUrl`. This is the `sig` parameter of
@@ -310,20 +310,20 @@ export function ComputeProtectedElementsHash(snapshot: ProtectedComplianceSnapsh
 const CACHE_TTL_MS = 60_000;
 
 /**
- * The V2 send pipeline behind `CommunicationEngine.Send()`, `EvaluateEligibility()` and
+ * The compliance-gated send pipeline behind `CommunicationEngine.Send()`, `EvaluateEligibility()` and
  * `ResolveEndpoints()`: resolves endpoints, runs the compliance gate, writes the log, adds the
  * protected compliance elements and tracking, and dispatches inline or through the work queue. Use
  * it through `CommunicationEngine.Instance`; the engine owns the configured instance.
  */
-export class V2SendService {
-  private config: V2DispatchConfig = {};
+export class CommunicationSendService {
+  private config: CommunicationDispatchConfig = {};
   private senderCache = new Map<string, { value: MJCommunicationSenderEntity; expiresAt: number }>();
   private senderAncestryCache = new Map<string, { value: MJCommunicationSenderEntity[]; expiresAt: number }>();
   private senderTemplateCtxCache = new Map<string, { value: Record<string, unknown>; expiresAt: number }>();
   private preferenceCache = new Map<string, { value: MJCommunicationPreferenceEntity; expiresAt: number }>();
 
   /** Merges settings into the current configuration and clears the sender and preference caches. */
-  public Configure(config: V2DispatchConfig): void {
+  public Configure(config: CommunicationDispatchConfig): void {
     this.config = { ...this.config, ...config };
     this.ClearCache();
   }
@@ -510,8 +510,8 @@ export class V2SendService {
     params: SendToPrincipalsParams,
     contextUser: UserInfo,
     getProvider: (name: string) => BaseCommunicationProvider,
-  ): Promise<SendV2Result> {
-    let result: SendV2Result | undefined;
+  ): Promise<CommunicationSendResult> {
+    let result: CommunicationSendResult | undefined;
     let thrown: unknown;
     try {
       result = await this.sendUnrecorded(params, contextUser, getProvider);
@@ -538,7 +538,7 @@ export class V2SendService {
     params: SendToPrincipalsParams,
     contextUser: UserInfo,
     getProvider: (name: string) => BaseCommunicationProvider,
-  ): Promise<SendV2Result> {
+  ): Promise<CommunicationSendResult> {
     if (params.Envelope.DelegatedSender) {
       const delegatedCheck = this.validateDelegatedSenderEnvelope(params.Envelope, contextUser);
       if (!delegatedCheck.Allowed) {
@@ -710,7 +710,7 @@ export class V2SendService {
     if (!params.CommunicationRunID && this.config.EnqueueWork && params.Recipients.length > asyncThreshold) {
       if (params.Envelope.DelegatedSender) {
         if (!(await CommunicationEngineBase.Instance.EndRun(run))) {
-          LogError(`V2SendService: failed to finalize CommunicationRun ${run.ID}`);
+          LogError(`CommunicationSendService: failed to finalize CommunicationRun ${run.ID}`);
         }
         return {
           Success: false,
@@ -805,13 +805,13 @@ export class V2SendService {
     run: MJCommunicationRunEntity,
     contextUser: UserInfo,
     getProvider: (name: string) => BaseCommunicationProvider,
-  ): Promise<SendV2Result> {
+  ): Promise<CommunicationSendResult> {
     const eligibility = await this.EvaluateEligibility(
       { Envelope: params.Envelope, Recipients: params.Recipients },
       contextUser,
     );
 
-    const outcomes: SendV2RecipientOutcome[] = eligibility.Blocked.map((b) => ({
+    const outcomes: SendRecipientOutcome[] = eligibility.Blocked.map((b) => ({
       Principal: b.Principal,
       Endpoint: b.Endpoint,
       Status: 'Blocked',
@@ -836,7 +836,7 @@ export class V2SendService {
       );
       if (resolvedDelegated.Success === false) {
         if (!params.CommunicationRunID && !(await CommunicationEngineBase.Instance.EndRun(run))) {
-          LogError(`V2SendService: failed to finalize CommunicationRun ${run.ID}`);
+          LogError(`CommunicationSendService: failed to finalize CommunicationRun ${run.ID}`);
         }
         return {
           Success: false,
@@ -951,7 +951,7 @@ export class V2SendService {
       const batch = deferredSaves.slice(i, i + LOG_BATCH_SIZE);
       const claims = await Promise.all(
         batch.map((item) =>
-          this.claimOrCreateV2Log(
+          this.claimOrCreateCommunicationLog(
             params,
             sender,
             providerEntity.ID,
@@ -992,7 +992,7 @@ export class V2SendService {
     // here would mark it finished while other chunks are still queued or sending. A positioned
     // chunk is recorded by Send()'s finally, and the last one to finish ends the run.
     if (!params.CommunicationRunID && !(await CommunicationEngineBase.Instance.EndRun(run))) {
-      LogError(`V2SendService: failed to finalize CommunicationRun ${run.ID}`);
+      LogError(`CommunicationSendService: failed to finalize CommunicationRun ${run.ID}`);
     }
     return {
       Success: true,
@@ -1021,10 +1021,10 @@ export class V2SendService {
     existingLogsByEndpoint?: Map<string, MJCommunicationLogEntity>,
     preclaimedLog?: MJCommunicationLogEntity,
     delegatedContext?: ResolvedDelegatedSendContext,
-  ): Promise<SendV2RecipientOutcome> {
+  ): Promise<SendRecipientOutcome> {
     const claim = preclaimedLog
       ? { Log: preclaimedLog }
-      : await this.claimOrCreateV2Log(
+      : await this.claimOrCreateCommunicationLog(
           params,
           sender,
           providerID,
@@ -1119,7 +1119,7 @@ export class V2SendService {
           log.Status = 'Failed';
           log.ErrorMessage = obligationError;
           if (!(await log.Save())) {
-            LogError(`V2SendService: failed to save failed CommunicationLog ${log.ID}: ${log.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+            LogError(`CommunicationSendService: failed to save failed CommunicationLog ${log.ID}: ${log.LatestResult?.CompleteMessage ?? 'unknown error'}`);
           }
           return {
             Principal: target.Principal,
@@ -1190,7 +1190,7 @@ export class V2SendService {
       log.Status = 'Failed';
       log.ErrorMessage = detail;
       if (!(await log.Save())) {
-        LogError(`V2SendService: failed to save Failed CommunicationLog ${log.ID}: ${log.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+        LogError(`CommunicationSendService: failed to save Failed CommunicationLog ${log.ID}: ${log.LatestResult?.CompleteMessage ?? 'unknown error'}`);
       }
       return {
         Principal: target.Principal,
@@ -1216,7 +1216,7 @@ export class V2SendService {
       }
       lastError = log.LatestResult?.CompleteMessage ?? 'unknown error';
       LogError(
-        `V2SendService: failed to update CommunicationLog ${log.ID} after send (attempt ${attempt}/${MAX_POST_SEND_SAVE_ATTEMPTS}): ${lastError}`,
+        `CommunicationSendService: failed to update CommunicationLog ${log.ID} after send (attempt ${attempt}/${MAX_POST_SEND_SAVE_ATTEMPTS}): ${lastError}`,
       );
     }
     return lastError;
@@ -1224,7 +1224,7 @@ export class V2SendService {
 
   private finalizePayload(
     payload: MessagePayload,
-    hookState: ReturnType<V2SendService['createMessageContext']>,
+    hookState: ReturnType<CommunicationSendService['createMessageContext']>,
     snapshot: ProtectedComplianceSnapshot,
     obligations: ComplianceObligations,
     envelope: SendingEnvelope,
@@ -1889,7 +1889,7 @@ export class V2SendService {
     return map;
   }
 
-  private async claimOrCreateV2Log(
+  private async claimOrCreateCommunicationLog(
     params: SendToPrincipalsParams,
     sender: MJCommunicationSenderEntity,
     providerID: string,
@@ -1996,7 +1996,7 @@ export class V2SendService {
           FailureDetail: `CommunicationLog ${existing.ID} was claimed concurrently`,
         };
       }
-      LogError(`V2SendService: could not claim CommunicationLog ${existing.ID}: ${claimed.Detail}`);
+      LogError(`CommunicationSendService: could not claim CommunicationLog ${existing.ID}: ${claimed.Detail}`);
       return { FailureReason: 'LogClaimFailed', FailureDetail: claimed.Detail };
     };
 
@@ -2065,7 +2065,7 @@ export class V2SendService {
     if (winner.Success && winner.Log) {
       return handleExisting(winner.Log);
     }
-    LogError(`V2SendService: ${saveErr}`);
+    LogError(`CommunicationSendService: ${saveErr}`);
     return { FailureReason: 'LogCreationFailed', FailureDetail: saveErr };
   }
 
@@ -2096,7 +2096,7 @@ export class V2SendService {
       if (!recorded) return false;
       return await this.endRunIfAllChunksRecorded(runID, chunk.Count, contextUser);
     } catch (err) {
-      LogError(`V2SendService: failed recording chunk ${chunk.Index} of run ${runID}: ${err instanceof Error ? err.message : String(err)}`);
+      LogError(`CommunicationSendService: failed recording chunk ${chunk.Index} of run ${runID}: ${err instanceof Error ? err.message : String(err)}`);
       return false;
     }
   }
@@ -2133,7 +2133,7 @@ export class V2SendService {
     row.ErrorMessage = outcome.ErrorMessage ?? null;
     row.CompletedAt = new Date();
     if (await row.Save()) return true;
-    LogError(`V2SendService: failed saving chunk ${chunk.Index} of run ${runID}: ${row.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+    LogError(`CommunicationSendService: failed saving chunk ${chunk.Index} of run ${runID}: ${row.LatestResult?.CompleteMessage ?? 'unknown error'}`);
     return false;
   }
 
@@ -2234,7 +2234,7 @@ export class V2SendService {
       const provider = CommunicationEngineBase.Instance.Providers.find((p) => UUIDsEqual(p.ID, providerID));
       return PickDeliveryGuarantee([runGuarantee, ...chain.map((c) => c.DeliveryGuarantee), provider?.DeliveryGuarantee]);
     } catch (err) {
-      LogError(`V2SendService: could not resolve the delivery guarantee; using At Most Once: ${err instanceof Error ? err.message : String(err)}`);
+      LogError(`CommunicationSendService: could not resolve the delivery guarantee; using At Most Once: ${err instanceof Error ? err.message : String(err)}`);
       return 'At Most Once';
     }
   }
@@ -2259,22 +2259,25 @@ export class V2SendService {
   }
 
   /**
-   * V1 gate: checks endpoint status and active suppressions for legacy SendSingleMessage / SendMessages callers.
+   * Pre-send compliance gate method for direct `SendSingleMessage` / `SendMessages` callers
+   * (triggered when `Message.CheckComplianceGate` is `true` or `MJ_COMMS_COMPLIANCE_GATE=true`):
+   * checks endpoint status and active suppressions for a single recipient address.
    */
-  public async CheckV1ComplianceGate(
+  public async CheckComplianceGate(
     channelID: string,
     recipientAddress: string,
     messageClass: MessageClass,
     contextUser: UserInfo,
   ): Promise<{ Allowed: boolean; Reason?: string; Detail?: string }> {
-    return this.CheckV1ComplianceGateBatch(channelID, [recipientAddress], messageClass, contextUser);
+    return this.CheckComplianceGateBatch(channelID, [recipientAddress], messageClass, contextUser);
   }
 
   /**
-   * Batched V1 gate: checks endpoint status and active suppressions across all recipient addresses
+   * Batched pre-send compliance gate method for direct `SendSingleMessage` / `SendMessages` callers:
+   * checks endpoint status and active suppressions across all recipient addresses
    * in at most two RunView calls instead of querying inside a per-recipient loop.
    */
-  public async CheckV1ComplianceGateBatch(
+  public async CheckComplianceGateBatch(
     channelID: string,
     recipientAddresses: ReadonlyArray<string>,
     messageClass: MessageClass,
@@ -2331,11 +2334,11 @@ export class V2SendService {
       }
     }
 
-    const supRes = await this.loadV1Suppressions(epRes.Results.map((e) => e.ID), contextUser);
+    const supRes = await this.loadActiveSuppressions(epRes.Results.map((e) => e.ID), contextUser);
     if (!supRes.Suppressions) {
       return { Allowed: false, Reason: 'GateLookupFailed', Detail: supRes.ErrorMessage };
     }
-    return this.evaluateV1Suppressions(supRes.Suppressions, messageClass);
+    return this.evaluateSuppressions(supRes.Suppressions, messageClass);
   }
 
   /**
@@ -2343,7 +2346,7 @@ export class V2SendService {
    * principal that has used it (through `MJ: Communication Endpoint Principals`), so a principal
    * that unsubscribed is not mailed at an address recorded under it. Fails closed on any read error.
    */
-  private async loadV1Suppressions(
+  private async loadActiveSuppressions(
     endpointIds: string[],
     contextUser: UserInfo,
   ): Promise<{ Suppressions?: MJCommunicationSuppressionEntity[]; ErrorMessage?: string }> {
@@ -2379,7 +2382,7 @@ export class V2SendService {
     return { Suppressions: supRes.Results };
   }
 
-  private evaluateV1Suppressions(
+  private evaluateSuppressions(
     suppressions: MJCommunicationSuppressionEntity[],
     messageClass: MessageClass,
   ): { Allowed: boolean; Reason?: string; Detail?: string } {
@@ -2458,7 +2461,7 @@ export class V2SendService {
    *   `System` account (`WellKnownUserSource.Instance.IsSystemUser(contextUser)` — explicitly NOT
    *   human `Owner` users) AND only with a valid `AgentID` (which forces explicit connected-account
    *   binding checks in the token resolver).
-   * - Requires `V2DispatchConfig.ResolveDelegatedToken` to be configured (never falls back to org
+   * - Requires `CommunicationDispatchConfig.ResolveDelegatedToken` to be configured (never falls back to org
    *   credentials) and rejects future `ScheduledAt` (scheduled deferral sweeps have no delegated
    *   token context).
    */
@@ -2582,7 +2585,7 @@ export class V2SendService {
       };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      LogError(`V2SendService: delegated token resolution threw: ${msg}`);
+      LogError(`CommunicationSendService: delegated token resolution threw: ${msg}`);
       return {
         Success: false,
         ErrorMessage: `Delegated sender token resolution error: ${msg}`,
@@ -2635,7 +2638,7 @@ export class V2SendService {
 
     const saveLogChecked = async (log: MJCommunicationLogEntity, context: string): Promise<void> => {
       if (!(await log.Save())) {
-        LogError(`V2SendService.ProcessDueScheduledLogs (${context}) failed to save log ${log.ID}: ${log.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+        LogError(`CommunicationSendService.ProcessDueScheduledLogs (${context}) failed to save log ${log.ID}: ${log.LatestResult?.CompleteMessage ?? 'unknown error'}`);
       }
     };
 
@@ -2811,7 +2814,7 @@ export class V2SendService {
       const rows = await provider.ExecuteSQL<{ ID: string }>(
         claimSql,
         [logId, reclaimStale ? 1 : 0, STALE_IN_PROGRESS_MINUTES],
-        { isMutation: true, description: 'V2SendService.tryAtomicClaimLog' },
+        { isMutation: true, description: 'CommunicationSendService.tryAtomicClaimLog' },
         contextUser,
       );
       return { Result: rows.length > 0 ? 'claimed' : 'already-claimed' };
@@ -2860,7 +2863,7 @@ export class V2SendService {
       const claimedIds = await provider.ExecuteSQL<{ ID: string }>(
         claimDueSql,
         [batchSize],
-        { isMutation: true, description: 'V2SendService.claimDueDeferredLogs' },
+        { isMutation: true, description: 'CommunicationSendService.claimDueDeferredLogs' },
         bookkeepingUser,
       );
       if (claimedIds.length === 0) {
@@ -2883,7 +2886,7 @@ export class V2SendService {
     }
 
     // Without ExecuteSQL two sweepers could both read-then-save the same due log and both send it.
-    LogError('V2SendService.claimDueDeferredLogs: the provider has no ExecuteSQL, so due logs cannot be claimed atomically; none were sent');
+    LogError('CommunicationSendService.claimDueDeferredLogs: the provider has no ExecuteSQL, so due logs cannot be claimed atomically; none were sent');
     return [];
   }
 }
@@ -2958,7 +2961,7 @@ export interface RunChunkOutcome {
  */
 export function DescribeChunkOutcome(
   recipientCount: number,
-  result: SendV2Result | undefined,
+  result: CommunicationSendResult | undefined,
   thrown: unknown,
 ): RunChunkOutcome {
   if (thrown !== undefined) {

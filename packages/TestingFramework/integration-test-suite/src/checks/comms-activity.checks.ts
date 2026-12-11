@@ -1,5 +1,5 @@
 /**
- * comms-v2-activity.checks.ts — the 'comms-v2-activity' bundle (CV2A1–CV2A4):
+ * comms-activity.checks.ts — the 'comms-activity' bundle (CV2A1–CV2A4):
  * Exercises CommsActivityWorker against the live database:
  *   - CV2A1: Hard Bounce processing, deduplication, suppression & consent audit log
  *   - CV2A2: Soft Bounce threshold auto-suppression using SoftBounceThresholdPolicy
@@ -10,12 +10,12 @@
  * soft-bounce threshold, what erasure keeps), which need event shapes and repeat deliveries no
  * public route can be made to produce on demand. The path a real event takes — public route →
  * work queue → MJAPI's registered comms.activity handler → this worker — is covered over the wire
- * by the 'comms-v2-wire' bundle (CV2W1 one-click unsubscribe, CV2W2/CV2W3 signed provider
+ * by the 'comms-wire' bundle (CV2W1 one-click unsubscribe, CV2W2/CV2W3 signed provider
  * webhook). Nothing here publishes to the queue: a message published from this process would be
  * consumed later by whichever host shares the database, after its fixture is gone.
  *
  * Test data is named per run and tagged safe to delete, and teardown never throws; see
- * comms-v2-fixtures.ts, including the append-only audit rows teardown cannot remove.
+ * comms-fixtures.ts, including the append-only audit rows teardown cannot remove.
  */
 import { randomUUID } from 'node:crypto';
 import { RunView } from '@memberjunction/core';
@@ -44,7 +44,7 @@ import {
   IntegrationCheckRegistry,
   NamedCheck,
 } from '@memberjunction/testing-integration';
-import { COMMS_IT_TAG, CommsCleanup, CommsTestAddress, NewCommsRunTag } from './comms-v2-fixtures';
+import { COMMS_IT_TAG, CommsCleanup, CommsTestAddress, NewCommsRunTag } from './comms-fixtures';
 
 interface ActivityFixture {
   runTag: string;
@@ -107,7 +107,7 @@ async function createActivityFixture(
   log.CorrelationData = JSON.stringify({ IntegrationTest: COMMS_IT_TAG, Run: runTag });
   if (!(await log.Save())) {
     const message = log.LatestResult?.CompleteMessage;
-    const cleanup = new CommsCleanup('comms-v2-activity', ctx.User);
+    const cleanup = new CommsCleanup('comms-activity', ctx.User);
     await cleanup.Delete(endpoint, `fixture endpoint ${endpoint.ID}`);
     cleanup.Report();
     Assert(false, `Failed creating fixture log: ${message}`);
@@ -126,7 +126,7 @@ async function createActivityFixture(
 
 /** Deletes what the worker wrote for the fixture, then the fixture, children first. Never throws. */
 async function cleanupActivityFixture(fixture: ActivityFixture, ctx: IntegrationCheckContext): Promise<void> {
-  const cleanup = new CommsCleanup('comms-v2-activity', ctx.User);
+  const cleanup = new CommsCleanup('comms-activity', ctx.User);
   await cleanup.DeleteEndpointDependents([fixture.endpoint.ID], [fixture.log.ID]);
   await cleanup.DeleteWhere(
     'MJ: Communication Provider Events',
@@ -137,9 +137,9 @@ async function cleanupActivityFixture(fixture: ActivityFixture, ctx: Integration
   cleanup.Report();
 }
 
-export const CommsV2ActivityChecks: NamedCheck[] = [
+export const CommsActivityChecks: NamedCheck[] = [
   {
-    Id: 'comms-v2-activity.CV2A1',
+    Id: 'comms-activity.CV2A1',
     Name: 'CV2A1: CommsActivityWorker processes Hard Bounce, deduplicates, and creates Suppression + AuditLog',
     Fn: async (ctx: IntegrationCheckContext) => {
       const fixture = await createActivityFixture(ctx, 'cv2a1');
@@ -196,7 +196,7 @@ export const CommsV2ActivityChecks: NamedCheck[] = [
     },
   },
   {
-    Id: 'comms-v2-activity.CV2A2',
+    Id: 'comms-activity.CV2A2',
     Name: 'CV2A2: Soft Bounce threshold policy auto-suppresses endpoint after 5 soft bounces',
     Fn: async (ctx: IntegrationCheckContext) => {
       const fixture = await createActivityFixture(ctx, 'cv2a2');
@@ -234,7 +234,7 @@ export const CommsV2ActivityChecks: NamedCheck[] = [
     },
   },
   {
-    Id: 'comms-v2-activity.CV2A3',
+    Id: 'comms-activity.CV2A3',
     Name: 'CV2A3: EraseEndpointPII scrubs endpoint/log PII while preserving suppression records',
     Fn: async (ctx: IntegrationCheckContext) => {
       const fixture = await createActivityFixture(ctx, 'cv2a3');
@@ -282,7 +282,7 @@ export const CommsV2ActivityChecks: NamedCheck[] = [
     },
   },
   {
-    Id: 'comms-v2-activity.CV2A4',
+    Id: 'comms-activity.CV2A4',
     Name: 'CV2A4: a click with a verified HMAC signature is correlated by TrackingToken and recorded as an activity',
     Fn: async (ctx: IntegrationCheckContext) => {
       const fixture = await createActivityFixture(ctx, 'cv2a4');
@@ -348,6 +348,6 @@ export const CommsV2ActivityChecks: NamedCheck[] = [
   },
 ];
 
-for (const check of CommsV2ActivityChecks) {
+for (const check of CommsActivityChecks) {
   IntegrationCheckRegistry.Instance.Register(check);
 }

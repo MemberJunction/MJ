@@ -57,32 +57,32 @@ export interface PrincipalSlotMappingForm {
     <div class="comms-card">
       <div class="comms-card-header">
         <div>
-          <h3 class="comms-card-title">Unregistered V1 Entity Message Types</h3>
-          <p class="comms-card-subtitle">Register legacy EntityCommunicationMessageType rows as V2 Principals.</p>
+          <h3 class="comms-card-title">Unregistered Entity Message Types</h3>
+          <p class="comms-card-subtitle">Register EntityCommunicationMessageType rows as Principals.</p>
         </div>
-        @if (SelectedV1Type) {
+        @if (SelectedEntityMessageType) {
           <button
             mjButton
             variant="primary"
             size="sm"
-            [disabled]="IsBusy(SelectedV1Type.ID)"
-            (click)="RegisterAsPrincipal(SelectedV1Type)"
+            [disabled]="IsBusy(SelectedEntityMessageType.ID)"
+            (click)="RegisterAsPrincipal(SelectedEntityMessageType)"
           >
-            {{ IsBusy(SelectedV1Type.ID) ? 'Registering…' : 'Register as Principal' }}
+            {{ IsBusy(SelectedEntityMessageType.ID) ? 'Registering…' : 'Register as Principal' }}
           </button>
         }
       </div>
 
-      @if (UnregisteredV1Types.length > 0) {
+      @if (UnregisteredEntityMessageTypes.length > 0) {
         <ag-grid-angular
           [theme]="GridTheme"
-          [columnDefs]="V1TypeCols"
+          [columnDefs]="EntityMessageTypeCols"
           [gridOptions]="GridOptions"
-          [rowData]="UnregisteredV1Types"
-          (rowClicked)="OnV1TypeRowClicked($event)"
+          [rowData]="UnregisteredEntityMessageTypes"
+          (rowClicked)="OnEntityMessageTypeRowClicked($event)"
         />
       } @else {
-        <p class="comms-card-subtitle">All V1 Entity Communication Message Types are registered as Principals.</p>
+        <p class="comms-card-subtitle">All Entity Communication Message Types are registered as Principals.</p>
       }
       @if (ErrorMessage) {
         <p class="comms-error-msg">{{ ErrorMessage }}</p>
@@ -156,7 +156,7 @@ export class CommsPoliciesPrincipalsTabComponent extends BaseAngularComponent {
   private _metadata: CommsAdminLoadedMetadata | null = null;
 
   public SelectedPolicy: MJCommunicationSuppressionPolicyEntity | null = null;
-  public SelectedV1Type: MJEntityCommunicationMessageTypeEntity | null = null;
+  public SelectedEntityMessageType: MJEntityCommunicationMessageTypeEntity | null = null;
 
   public readonly GridTheme = CommsGridTheme();
   public readonly GridOptions: GridOptions = {
@@ -178,7 +178,7 @@ export class CommsPoliciesPrincipalsTabComponent extends BaseAngularComponent {
   ];
   /** The principal row clicked in the grid; slot editing opens from the header button. */
   public HighlightedPrincipal: MJCommunicationPrincipalEntity | null = null;
-  public readonly V1TypeCols: ColDef[] = [
+  public readonly EntityMessageTypeCols: ColDef[] = [
     { field: 'Entity', headerName: 'Entity', flex: 2 },
     { field: 'BaseMessageType', headerName: 'Message Type', flex: 2 },
   ];
@@ -193,8 +193,8 @@ export class CommsPoliciesPrincipalsTabComponent extends BaseAngularComponent {
     this.cdr.markForCheck();
   }
 
-  public OnV1TypeRowClicked(event: RowClickedEvent): void {
-    this.SelectedV1Type = (event.data as MJEntityCommunicationMessageTypeEntity | undefined) ?? null;
+  public OnEntityMessageTypeRowClicked(event: RowClickedEvent): void {
+    this.SelectedEntityMessageType = (event.data as MJEntityCommunicationMessageTypeEntity | undefined) ?? null;
     this.cdr.markForCheck();
   }
 
@@ -205,7 +205,7 @@ export class CommsPoliciesPrincipalsTabComponent extends BaseAngularComponent {
   @Input()
   public set Metadata(value: CommsAdminLoadedMetadata | null) {
     this._metadata = value;
-    this.UnregisteredV1Types = (value?.EntityCommMessageTypes ?? []).filter(
+    this.UnregisteredEntityMessageTypes = (value?.EntityCommMessageTypes ?? []).filter(
       (t) => !t.CommunicationPrincipalID,
     );
   }
@@ -219,7 +219,7 @@ export class CommsPoliciesPrincipalsTabComponent extends BaseAngularComponent {
     return UUIDsEqual(this.BusyId, id);
   }
 
-  public UnregisteredV1Types: MJEntityCommunicationMessageTypeEntity[] = [];
+  public UnregisteredEntityMessageTypes: MJEntityCommunicationMessageTypeEntity[] = [];
   public SelectedPrincipal: MJCommunicationPrincipalEntity | null = null;
   public SlotForm: PrincipalSlotMappingForm = {
     FullName: '',

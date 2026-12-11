@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { MessagePayload, RecipientSendTarget, SendingEnvelope, SendV2RecipientOutcome, SendV2Result } from '@memberjunction/communication-types';
+import type { MessagePayload, RecipientSendTarget, SendingEnvelope, SendRecipientOutcome, CommunicationSendResult } from '@memberjunction/communication-types';
 import { CredentialEngine } from '@memberjunction/credentials';
-import { V2SendService, VerifyOpenPixelSignature, VerifyTrackingSignature } from '../V2SendService';
+import { CommunicationSendService, VerifyOpenPixelSignature, VerifyTrackingSignature } from '../CommunicationSendService';
 import {
   ENTITY,
   FakeSendProvider,
@@ -18,14 +18,14 @@ import {
   SeedRun,
   SeedSender,
   SeedSuppression,
-} from './helpers/CommsV2Harness';
+} from './helpers/CommsDispatchHarness';
 import { FakeCommsDb, FakeRow } from './helpers/FakeCommsDb';
 
 /**
- * End-to-end tests of the V2 send path: `V2SendService.Send` runs for real — sender and permission
+ * End-to-end tests of the compliance send path: `CommunicationSendService.Send` runs for real — sender and permission
  * resolution, the compliance gate, log claim / dedupe, compliance injection, tracking and provider
  * dispatch — against {@link FakeCommsDb} (real RunView / Save / constraint semantics) and a provider
- * fake. Nothing inside `V2SendService` is stubbed.
+ * fake. Nothing inside `CommunicationSendService` is stubbed.
  */
 
 const HTML_BODY = '<html><body><p>Hi</p><a href="https://shop.example.org/offer?a=1&amp;b=2">Offer</a></body></html>';
@@ -37,14 +37,14 @@ type ResolvedCredentialResult = Awaited<ReturnType<typeof CredentialEngine.Insta
 
 let db: FakeCommsDb;
 let provider: FakeSendProvider;
-let service: V2SendService;
+let service: CommunicationSendService;
 let users: InstalledEngine;
 let requestedProviders: string[];
 
 function arrange(options: InstallOptions & { Sender?: FakeRow } = {}): void {
   db = new FakeCommsDb();
   provider = new FakeSendProvider();
-  service = new V2SendService();
+  service = new CommunicationSendService();
   requestedProviders = [];
   users = InstallCommsEngine(db, options);
   SeedSender(db, options.Sender);
@@ -72,7 +72,7 @@ function send(
   recipients: RecipientSendTarget[],
   sendingEnvelope: SendingEnvelope = envelope('Operational'),
   communicationRunID?: string,
-): Promise<SendV2Result> {
+): Promise<CommunicationSendResult> {
   return service.Send(
     { Envelope: sendingEnvelope, Payload: PAYLOAD, Recipients: recipients, CommunicationRunID: communicationRunID },
     users.CallerUser,
@@ -91,7 +91,7 @@ function logFor(endpoint: FakeRow): FakeRow | undefined {
   return logs().find((log) => SameID(String(log.CommunicationEndpointID), String(endpoint.ID)));
 }
 
-function outcomeFor(result: SendV2Result, address: string): SendV2RecipientOutcome | undefined {
+function outcomeFor(result: CommunicationSendResult, address: string): SendRecipientOutcome | undefined {
   return result.Outcomes?.find((o) => o.Endpoint?.NormalizedValue === address);
 }
 
@@ -122,7 +122,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe('V2SendService.Send — allowed recipients', () => {
+describe('CommunicationSendService.Send — allowed recipients', () => {
   it('sends to an ad-hoc address and logs it Complete with the provider message ID', async () => {
     const endpoint = SeedEndpoint(db, 'alice@example.com');
 
@@ -230,7 +230,7 @@ describe('V2SendService.Send — allowed recipients', () => {
   });
 });
 
-describe('V2SendService.Send — compliance gate', () => {
+describe('CommunicationSendService.Send — compliance gate', () => {
   it('refuses Marketing mail sent under no preference, for every recipient and whatever the enforcement mode', async () => {
     // The preference is what an opt-out, the one-click header and the preference page refer to.
     for (const mode of ['Enforce', 'Shadow', 'Off']) {
@@ -375,7 +375,7 @@ describe('V2SendService.Send — compliance gate', () => {
   });
 });
 
-describe('V2SendService.Send — sender permissions and verified domains', () => {
+describe('CommunicationSendService.Send — sender permissions and verified domains', () => {
   function seedParentWithGrant(roleID: string): void {
     arrange({ Sender: { ParentSenderID: IDS.ParentSender } });
     SeedSender(db, { ID: IDS.ParentSender, Name: 'Parent Org', IsDefault: false });
@@ -430,7 +430,7 @@ describe('V2SendService.Send — sender permissions and verified domains', () =>
   });
 });
 
-describe('V2SendService.Send — deferral and scheduling', () => {
+describe('CommunicationSendService.Send — deferral and scheduling', () => {
   it('defers a quiet-hours recipient to a Pending log carrying the payload, without sending', async () => {
     arrange({ Compliance: MarketingCompliance({ AlwaysQuietHours: true }) });
     const erin = SeedEndpoint(db, 'erin@example.com');
@@ -509,7 +509,7 @@ describe('V2SendService.Send — deferral and scheduling', () => {
   });
 });
 
-describe('V2SendService.Send — idempotency and dedupe', () => {
+describe('CommunicationSendService.Send — idempotency and dedupe', () => {
   it('does not re-send when the same run is delivered twice', async () => {
     const alice = SeedEndpoint(db, 'alice@example.com');
     const run = SeedRun(db);
@@ -645,7 +645,7 @@ describe('V2SendService.Send — idempotency and dedupe', () => {
   });
 });
 
-describe('V2SendService.Send — compliance injection and tracking', () => {
+describe('CommunicationSendService.Send — compliance injection and tracking', () => {
   function arrangeMarketing(): FakeRow {
     arrange({ Compliance: MarketingCompliance() });
     service.Configure({ BaseTrackingURL: TRACKING_BASE, TrackingHMACSecret: HMAC_SECRET });
@@ -752,7 +752,7 @@ describe('V2SendService.Send — compliance injection and tracking', () => {
   });
 });
 
-describe('V2SendService.Send — provider failures', () => {
+describe('CommunicationSendService.Send — provider failures', () => {
   it('records a provider-reported failure on the log and keeps sending to the other recipients', async () => {
     const alice = SeedEndpoint(db, 'alice@example.com');
     const bob = SeedEndpoint(db, 'bob@example.com');
@@ -811,7 +811,7 @@ describe('V2SendService.Send — provider failures', () => {
   });
 });
 
-describe('V2SendService.Send — Save() failures', () => {
+describe('CommunicationSendService.Send — Save() failures', () => {
   it('does not send when the log row cannot be created', async () => {
     SeedEndpoint(db, 'alice@example.com');
     db.FailSave(ENTITY.Logs, { Message: 'Simulated Save failure: deadlock victim' });
@@ -883,7 +883,7 @@ describe('V2SendService.Send — Save() failures', () => {
       // The repeat finds the log Complete and reports it without calling the provider again.
       expect(again.Outcomes).toHaveLength(1);
       expect(logFor(alice)?.Status).toBe('Complete');
-      expect(db.ExecuteSQLCalls.filter((c) => c === 'V2SendService.tryAtomicClaimLog')).toHaveLength(1);
+      expect(db.ExecuteSQLCalls.filter((c) => c === 'CommunicationSendService.tryAtomicClaimLog')).toHaveLength(1);
     });
 
     it('At Least Once on the envelope overrides an At Most Once provider', async () => {
@@ -951,8 +951,8 @@ describe('V2SendService.Send — Save() failures', () => {
   });
 });
 
-describe('V2SendService.CheckV1ComplianceGate', () => {
-  it('blocks a V1 send to an address whose principal unsubscribed, not only an address-level suppression', async () => {
+describe('CommunicationSendService.CheckComplianceGate', () => {
+  it('blocks a direct send to an address whose principal unsubscribed, not only an address-level suppression', async () => {
     const alice = SeedEndpoint(db, 'alice@example.com');
     db.Seed('MJ: Communication Endpoint Principals', {
       CommunicationEndpointID: alice.ID,
@@ -963,8 +963,8 @@ describe('V2SendService.CheckV1ComplianceGate', () => {
     });
     SeedSuppression(db, { EntityID: IDS.ContactsEntity, RecordID: 'contact-1', Reason: 'User Unsubscribe', Source: 'One-Click Header' });
 
-    const operational = await service.CheckV1ComplianceGate(IDS.ChannelEmail, 'alice@example.com', 'Operational', users.CallerUser);
-    const transactional = await service.CheckV1ComplianceGate(IDS.ChannelEmail, 'alice@example.com', 'Transactional', users.CallerUser);
+    const operational = await service.CheckComplianceGate(IDS.ChannelEmail, 'alice@example.com', 'Operational', users.CallerUser);
+    const transactional = await service.CheckComplianceGate(IDS.ChannelEmail, 'alice@example.com', 'Transactional', users.CallerUser);
 
     expect(operational).toMatchObject({ Allowed: false, Reason: 'User Unsubscribe' });
     expect(transactional.Allowed).toBe(true);
@@ -974,14 +974,14 @@ describe('V2SendService.CheckV1ComplianceGate', () => {
     SeedEndpoint(db, 'alice@example.com');
     db.FailRunView('MJ: Communication Endpoint Principals');
 
-    const result = await service.CheckV1ComplianceGate(IDS.ChannelEmail, 'alice@example.com', 'Operational', users.CallerUser);
+    const result = await service.CheckComplianceGate(IDS.ChannelEmail, 'alice@example.com', 'Operational', users.CallerUser);
 
     expect(result).toMatchObject({ Allowed: false, Reason: 'GateLookupFailed' });
   });
 });
 
-describe('V2SendService.Send — runs split into chunks', () => {
-  function sendChunk(address: string, run: FakeRow, index: number, count: number): Promise<SendV2Result> {
+describe('CommunicationSendService.Send — runs split into chunks', () => {
+  function sendChunk(address: string, run: FakeRow, index: number, count: number): Promise<CommunicationSendResult> {
     return service.Send(
       {
         Envelope: envelope('Operational'),
@@ -1142,7 +1142,7 @@ describe('V2SendService.Send — runs split into chunks', () => {
   });
 });
 
-describe('V2SendService.Send — RunView failures are errors, never "no rows"', () => {
+describe('CommunicationSendService.Send — RunView failures are errors, never "no rows"', () => {
   it('suppression lookup failure aborts the send instead of treating recipients as unsuppressed', async () => {
     const carol = SeedEndpoint(db, 'carol@example.com');
     SeedSuppression(db, { CommunicationEndpointID: carol.ID, Reason: 'Hard Bounce', Source: 'Provider Webhook' });

@@ -1,7 +1,7 @@
 {
   "fields": {
     "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
-    "Name": "IT189 - Comms V2 Compliance Gate and Jurisdiction Rollup",
+    "Name": "IT189 - Communications Compliance Gate and Jurisdiction Rollup",
     "Description": "Exercises ComplianceGate, JurisdictionResolver, and CommunicationSenderPermission hierarchy inheritance against live database entities.",
     "InputDefinition": {},
     "ExpectedOutcomes": {
@@ -12,7 +12,7 @@
       "transport": "server",
       "checks": [
         {
-          "type": "comms-v2-compliance"
+          "type": "comms-compliance"
         }
       ]
     },
