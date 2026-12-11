@@ -1,0 +1,61 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
+    "Name": "T169 - Data Explorer End-to-End Entity View List and Query Flow",
+    "Description": "Exercises the full cross-surface Data Explorer Command Studio workflow across Data, Lists, Views, and Queries: starting on Home, exploring MJ: AI Models with Chart Pie multi-tab drill-down, adding selected rows to a List, verifying the records in the Lists tab, verifying saved views in the Views Library and re-opening with URL state preserved.",
+    "InputDefinition": "{\n  \"goal\": \"Start on Data Explorer Command Studio Home (http://localhost:4200/app/data-explorer). Select 'MJ: AI Models' from the persistent left navigation rail and wait for the workspace grid to load. Switch the View Type to Chart, choose Pie chart if not already active, and click two chart slices or legend items to confirm color-matched multi-tab drill-down tabs open beneath the chart. Switch back to Grid view, select at least two rows using the row checkboxes, click 'Add to List' in the bulk action bar or toolbar, and add the selected rows to a list (creating a new list named 'E2E Cross-Surface Models' if needed). Next, click the 'Lists' tab in Data Explorer's top navigation bar, verify the list appears with a non-zero item count, and open it to confirm the added AI Model records appear. Next, click the 'Views' tab in Data Explorer's top navigation bar, verify saved views render in the Views Library, click a view to preview it, and click 'Open in Data Explorer' to verify it re-opens cleanly in Data Explorer with URL ?entity= and ?viewId= state preserved. Pages can take 10-30s to load — wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200/app/data-explorer\",\n  \"allowedDomains\": [\n    \"localhost\",\n    \"*.auth0.com\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\",\n          \"*.auth0.com\"\n        ],\n        \"method\": {\n          \"Type\": \"Basic\",\n          \"Username\": \"{{authUsername}}\",\n          \"Password\": \"{{authPassword}}\",\n          \"Strategy\": \"FormLogin\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200/app/data-explorer\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 45,\n  \"judgeValidationCriteria\": [\n    \"MJ: AI Models opens from the persistent left rail and Chart Pie mode displays color-matched multi-tab drill-down tabs when slices or legend items are clicked\",\n    \"Selected AI Models rows are added to a List and appear with matching item count inside the Data Explorer Lists tab\",\n    \"The Data Explorer Views tab lists accessible saved views and clicking Open in Data Explorer re-opens the view with URL state preserved\",\n    \"All cross-surface transitions across Data, Lists, and Views complete cleanly with no error messages, blank screens, or crash pages\"\n  ]\n}",
+    "Configuration": {
+      "headless": true,
+      "maxSteps": 45,
+      "maxExecutionTime": 540000,
+      "screenshotHistoryDepth": 3,
+      "viewportWidth": 1280,
+      "viewportHeight": 720,
+      "controllerPromptName": "Computer Use - Controller",
+      "judgePromptName": "Computer Use - Judge",
+      "judgeFrequency": "EveryNSteps:3",
+      "oracles": [
+        {
+          "type": "goal-completion",
+          "weight": 0.5,
+          "config": {
+            "minConfidence": 0.7
+          }
+        },
+        {
+          "type": "step-count",
+          "weight": 0.3,
+          "config": {
+            "maxSteps": 45
+          }
+        },
+        {
+          "type": "url-match",
+          "weight": 0.2,
+          "config": {
+            "pattern": "^http://localhost:4200/app/data-explorer"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "goal-completion": 0.5,
+        "step-count": 0.3,
+        "url-match": 0.2
+      }
+    },
+    "Status": "Active",
+    "Tags": "P1,regression,data-explorer,end-to-end,views-library,lists,drilldown",
+    "Priority": 0,
+    "EstimatedDurationSeconds": null,
+    "EstimatedCostUSD": null,
+    "RepeatCount": null,
+    "MaxExecutionTimeMS": null,
+    "Variables": null,
+    "SkipEmbeddings": false,
+    "RubricID": null
+  },
+  "primaryKey": {
+    "ID": "B3785D0F-F0E7-4AF7-84FF-053EC773A868"
+  }
+}
