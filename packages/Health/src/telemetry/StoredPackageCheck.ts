@@ -34,6 +34,13 @@ function isObject(value: unknown): value is JSONObject {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+/** True when the value is a time in the exact form `Date#toISOString` gives. */
+function isExactISOTime(value: unknown): boolean {
+    if (typeof value !== 'string') return false;
+    const time = new Date(value);
+    return !Number.isNaN(time.getTime()) && time.toISOString() === value;
+}
+
 function hasOnlyKeys(value: JSONObject, allowed: ReadonlySet<string>): boolean {
     return Object.keys(value).every((key) => allowed.has(key));
 }
@@ -106,7 +113,7 @@ function checkSections(value: unknown, tier: ConsentTier, providers: ReadonlyMap
 function checkHeader(payload: JSONObject, tier: ConsentTier): string | null {
     if (!hasOnlyKeys(payload, PAYLOAD_KEYS)) return 'The package has a field the payload does not declare.';
     if (payload.ConsentTier !== tier) return 'The package tier is not the tier of its queue row.';
-    if (typeof payload.GeneratedAtIso !== 'string' || Number.isNaN(Date.parse(payload.GeneratedAtIso))) return 'The package has no valid build time.';
+    if (!isExactISOTime(payload.GeneratedAtIso)) return 'The package has no valid build time.';
     return null;
 }
 

@@ -61,3 +61,16 @@ describe('DatabaseTelemetrySendPorts Enqueue', () => {
         expect(marks).toEqual({ ConnectorRuns: consentAt.toISOString(), Core: windowEnd.toISOString() });
     });
 });
+
+describe('DatabaseTelemetrySendPorts StartSections', () => {
+    it('writes the start of each new section as the system user and never moves a watermark backward', async () => {
+        const db = seededDB();
+        const later = new Date('2026-12-11T11:00:00.000Z');
+        db.Seed(WATERMARK, [{ ID: 'W1', SectionKey: 'ConnectorRuns', LastSentThrough: later }]);
+        const at = new Date('2026-12-11T10:23:00.000Z');
+        await new DatabaseTelemetrySendPorts(SYSTEM, db.Provider).StartSections(new Map([['ConnectorRuns', at], ['NewSection', at]]));
+        const marks = Object.fromEntries(db.Table(WATERMARK).map((r) => [r.SectionKey, (r.LastSentThrough as Date).toISOString()]));
+        expect(marks).toEqual({ ConnectorRuns: later.toISOString(), NewSection: at.toISOString() });
+        expect(db.Saves.map((s) => s.UserID)).toEqual([SYSTEM.ID]);
+    });
+});

@@ -1,4 +1,4 @@
-import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { AuthorizationEvaluator, BaseRemotableOperation, DatabaseProviderBase, WellKnownUserSource, type IMetadataProvider, type RemoteOpServerContext, UserInfo } from '@memberjunction/core';
 import { MJGlobal, RegisterClass } from '@memberjunction/global';
 import {
@@ -20,6 +20,7 @@ import { ShareLayerPackager } from '../telemetry/ShareLayerPackager';
 import { TelemetryManager } from '@memberjunction/core';
 import type { InstanceHealthReport, TelemetryPackage } from '../types';
 import { BaseTelemetryPayloadProvider, type TelemetryRow } from '../telemetry/BaseTelemetryPayloadProvider';
+import type { ConsentTier } from '../telemetry/BaseTelemetrySink';
 
 @RegisterClass(BaseTelemetryPayloadProvider, 'OpTestSection')
 class _OpTestProvider extends BaseTelemetryPayloadProvider {
@@ -358,9 +359,24 @@ describe('Health Remotable Operations & Agent Tool Discovery (@memberjunction/he
         const systemUser = new UserInfo();
         systemUser.ID = 'ECAFCCEC-6A37-EF11-86D4-000D3A4E707E';
 
+        const now = new Date('2026-12-11T10:23:00.000Z');
+
+        function savedTier(tier: ConsentTier): void {
+            vi.spyOn(DatabaseTelemetrySendPorts.prototype, 'GetConsent').mockResolvedValue({
+                ConsentTier: tier, InstallID: 'I1', EndpointURL: 'x', BatchCadenceMinutes: 60, ManagedByEnvironment: false, KeyRegistered: false, ConsentChangedAt: null,
+            });
+        }
+
         beforeEach(() => {
+            vi.useFakeTimers({ toFake: ['Date'] });
+            vi.setSystemTime(now);
             vi.spyOn(DatabaseTelemetrySendPorts.prototype, 'GetWatermarks').mockResolvedValue({});
             vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(systemUser);
+            savedTier('HealthAndAggregatedUsage');
+        });
+
+        afterEach(() => {
+            vi.useRealTimers();
         });
 
         it('allows a user who holds the consent authorization but not the health rule', async () => {
@@ -430,12 +446,31 @@ describe('Health Remotable Operations & Agent Tool Discovery (@memberjunction/he
             const res = await op.ExecuteServer({ ConsentTier: 'HealthAndAggregatedUsage' }, createMockServerContext('Owner'));
 
             expect(res.Success).toBe(true);
-            expect(buildSpy).toHaveBeenCalledWith(
-                'HealthAndAggregatedUsage',
-                expect.objectContaining({ FromBySection: { ConnectorRuns: connectorWatermark } }),
-                expect.anything(),
-                expect.anything(),
-            );
+            expect(buildSpy.mock.calls[0][1].FromBySection).toMatchObject({ ConnectorRuns: connectorWatermark });
+        });
+
+        it('starts each section the preview tier newly includes at consent time, as the job will after consent', async () => {
+            savedTier('HealthOnly');
+            vi.spyOn(DatabaseTelemetrySendPorts.prototype, 'GetWatermarks').mockResolvedValue({
+                OpTestSection: new Date('2026-12-01T00:00:00.000Z'),
+                Core: new Date('2026-12-01T00:00:00.000Z'),
+            });
+            const buildSpy = vi.spyOn(ShareLayerPackager.Instance, 'BuildPackageWithSectionsAsync');
+
+            const res = await new HealthPreviewSharePackageOperation().ExecuteServer({ ConsentTier: 'HealthAndAggregatedUsage' }, createMockServerContext('Owner'));
+
+            expect(res.Success).toBe(true);
+            expect(buildSpy.mock.calls[0][1].FromBySection).toEqual({ OpTestSection: now, Core: new Date('2026-12-12T00:00:00.000Z') });
+        });
+
+        it('starts a provider section with no watermark at the build time and writes nothing', async () => {
+            const buildSpy = vi.spyOn(ShareLayerPackager.Instance, 'BuildPackageWithSectionsAsync');
+
+            const res = await new HealthPreviewSharePackageOperation().ExecuteServer({ ConsentTier: 'HealthAndAggregatedUsage' }, createMockServerContext('Owner'));
+
+            expect(res.Success).toBe(true);
+            // The mock provider has no entity objects, so a watermark write would fail the operation.
+            expect(buildSpy.mock.calls[0][1].FromBySection).toEqual({ OpTestSection: now });
         });
 
         it('rejects preview request when consent tier is Off', async () => {

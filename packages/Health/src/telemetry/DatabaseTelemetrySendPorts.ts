@@ -8,7 +8,7 @@ import { TelemetryConsentStore, type TelemetryConsentState } from './TelemetryCo
 import { CORE_SECTION_KEY, CoreWatermarkDate, RunTelemetrySend, type QueueAttemptResult, type TelemetryQueueItem, type TelemetrySendPorts, type TelemetrySendSummary } from './TelemetrySendRunner';
 import { SaveOrThrow, TransactionProviderOf } from './TelemetryDbSupport';
 import { ResolveTelemetrySystemUser } from './TelemetrySystemUser';
-import { LoadWatermarkRows, SaveWatermarkForward } from './TelemetryWatermarks';
+import { LoadWatermarkRows, MoveWatermarksForward, SaveWatermarkForward } from './TelemetryWatermarks';
 
 const WATERMARK_ENTITY = 'MJ: Telemetry Watermarks';
 const QUEUE_ENTITY = 'MJ: Telemetry Outbound Queues';
@@ -70,6 +70,10 @@ export class DatabaseTelemetrySendPorts implements TelemetrySendPorts {
             LocalTelemetrySignalBridge.Instance,
             { CompletedDaysOnly: true, WatermarkDate: CoreWatermarkDate(request.FromBySection[CORE_SECTION_KEY] ?? null), Now: request.ToExclusive },
         );
+    }
+
+    public async StartSections(starts: ReadonlyMap<string, Date>): Promise<void> {
+        await MoveWatermarksForward(starts, this.user, this.provider);
     }
 
     public async Enqueue(pkg: TelemetryPackage, windowEnd: Date, sinkKey: string, sectionKeys: string[]): Promise<void> {

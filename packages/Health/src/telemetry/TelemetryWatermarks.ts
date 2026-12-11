@@ -3,7 +3,7 @@ import type { MJTelemetryWatermarkEntity } from '@memberjunction/core-entities';
 import { CONSENT_TIER_RANK, ConsentTierSatisfies, type ConsentTier } from './BaseTelemetrySink';
 import type { BaseTelemetryPayloadProvider } from './BaseTelemetryPayloadProvider';
 import { SaveOrThrow } from './TelemetryDbSupport';
-import { CORE_SECTION_KEY } from './TelemetrySendRunner';
+import { CORE_SECTION_KEY, MissingSectionStarts, WatermarksMovedForward } from './TelemetrySendRunner';
 
 const WATERMARK_ENTITY = 'MJ: Telemetry Watermarks';
 
@@ -35,6 +35,22 @@ export function ConsentStartWatermarks(
         }
     }
     return starts;
+}
+
+/**
+ * The watermarks the send job uses after consent at `previewTier`, built at `buildAt`. Each section the
+ * preview tier newly includes starts at `buildAt` (core: the next UTC day), and each provider section
+ * with no watermark starts at `buildAt`. A stored watermark never moves backward. Writes nothing.
+ */
+export function PreviewWatermarks(
+    savedTier: ConsentTier,
+    previewTier: ConsentTier,
+    stored: Readonly<Record<string, Date | null>>,
+    buildAt: Date,
+    providers: readonly BaseTelemetryPayloadProvider[],
+): Record<string, Date | null> {
+    const afterConsent = WatermarksMovedForward(stored, ConsentStartWatermarks(savedTier, previewTier, buildAt, providers));
+    return WatermarksMovedForward(afterConsent, MissingSectionStarts(previewTier, afterConsent, buildAt, providers));
 }
 
 /** The stored watermark rows by section key, read from the database. */

@@ -48,6 +48,7 @@ function ports(overrides: Partial<TelemetrySendPorts> = {}): TelemetrySendPorts 
         GetWatermarks: vi.fn(async () => ({ ConnectorRuns: new Date('2026-12-11T09:00:00.000Z') })),
         BuildPackage: vi.fn(async () => PKG),
         Enqueue: vi.fn(async () => undefined),
+        StartSections: vi.fn(async () => undefined),
         DueItems: vi.fn(async () => [ITEM]),
         RecordAttempt: vi.fn(async () => undefined),
         MarkKeyRegistered: vi.fn(async () => undefined),
@@ -75,6 +76,14 @@ describe('RunTelemetrySend', () => {
         expect(deliver.mock.calls[0][1].KeyRegistrationHex).toBe(KEY);
         expect(p.MarkKeyRegistered).toHaveBeenCalledTimes(1);
         expect(summary).toEqual({ Skipped: false, Queued: true, Delivered: 1, Failed: 0 });
+    });
+
+    it('starts a provider section with no watermark at the build time, written before the window is built', async () => {
+        const p = ports({ GetWatermarks: vi.fn(async () => ({ Core: new Date('2026-12-11T00:00:00.000Z') })) });
+        await RunTelemetrySend(p, NOW);
+        expect(p.StartSections).toHaveBeenCalledWith(new Map([['RunnerSection', NOW]]));
+        expect(vi.mocked(p.StartSections).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(p.BuildPackage).mock.invocationCallOrder[0]);
+        expect(vi.mocked(p.BuildPackage).mock.calls[0][1].FromBySection).toEqual({ Core: new Date('2026-12-11T00:00:00.000Z'), RunnerSection: NOW });
     });
 
     it('does not send the key when the receiver already knows it', async () => {
@@ -178,6 +187,11 @@ describe('RunTelemetrySend stored package checks', () => {
     it('dead-letters a package whose tier is not the tier of its queue row', async () => {
         const bad = { ConsentTier: 'HealthAndMetadataEvents', GeneratedAtIso: NOW.toISOString() };
         await expectDeadLetterWithoutSend(itemOfJSON(JSON.stringify(bad), 'H5'));
+    });
+
+    it('dead-letters a package whose build time is not an exact ISO time', async () => {
+        const bad = { ConsentTier: 'HealthAndAggregatedUsage', GeneratedAtIso: 'customer john smith 2026' };
+        await expectDeadLetterWithoutSend(itemOfJSON(JSON.stringify(bad), 'H7'));
     });
 
     it('dead-letters a package with usage rows at a tier that does not include usage', async () => {

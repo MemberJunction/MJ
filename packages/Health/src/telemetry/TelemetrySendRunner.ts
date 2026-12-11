@@ -37,6 +37,8 @@ export interface TelemetrySendPorts {
     GetSigningKeyHex(): Promise<string>;
     GetWatermarks(): Promise<Record<string, Date | null>>;
     BuildPackage(tier: ConsentTier, request: { ToExclusive: Date; FromBySection: Record<string, Date | null> }): Promise<TelemetryPackage>;
+    /** Sets the watermark of each listed section to its time, never moving one backward. */
+    StartSections(starts: ReadonlyMap<string, Date>): Promise<void>;
     /** Queues the package and moves the watermarks of its sections to windowEnd, in one transaction. */
     Enqueue(pkg: TelemetryPackage, windowEnd: Date, sinkKey: string, sectionKeys: string[]): Promise<void>;
     DueItems(now: Date): Promise<TelemetryQueueItem[]>;
@@ -101,9 +103,43 @@ export function CoreWatermarkDate(core: Date | null): string | undefined {
     return d.toISOString().slice(0, 10);
 }
 
+/**
+ * The start of each registered provider section that `tier` includes and that has no watermark yet: `buildAt`.
+ * Gives no entries at tier Off.
+ */
+export function MissingSectionStarts(
+    tier: ConsentTier,
+    watermarks: Readonly<Record<string, Date | null>>,
+    buildAt: Date,
+    providers: readonly BaseTelemetryPayloadProvider[],
+): Map<string, Date> {
+    const starts = new Map<string, Date>();
+    if (tier === 'Off') return starts;
+    for (const provider of providers) {
+        if (ConsentTierSatisfies(tier, provider.RequiredConsentTier) && !watermarks[provider.SectionKey]) starts.set(provider.SectionKey, buildAt);
+    }
+    return starts;
+}
+
+/** The watermarks with each target time applied. A watermark never moves backward. */
+export function WatermarksMovedForward(
+    watermarks: Readonly<Record<string, Date | null>>,
+    targets: ReadonlyMap<string, Date>,
+): Record<string, Date | null> {
+    const moved: Record<string, Date | null> = { ...watermarks };
+    for (const [key, at] of targets) {
+        const current = moved[key];
+        if (!current || current.getTime() < at.getTime()) moved[key] = at;
+    }
+    return moved;
+}
+
 async function queueNewPackage(ports: TelemetrySendPorts, tier: ConsentTier, now: Date): Promise<boolean> {
     const windowEnd = StartOfCurrentUTCHour(now);
-    const pkg = await ports.BuildPackage(tier, { ToExclusive: windowEnd, FromBySection: await ports.GetWatermarks() });
+    const stored = await ports.GetWatermarks();
+    const starts = MissingSectionStarts(tier, stored, now, ShareLayerPackager.Instance.GetPayloadProviders());
+    if (starts.size > 0) await ports.StartSections(starts);
+    const pkg = await ports.BuildPackage(tier, { ToExclusive: windowEnd, FromBySection: WatermarksMovedForward(stored, starts) });
     if (!PackageHasRows(pkg)) return false;
     await ports.Enqueue(pkg, windowEnd, ports.Sink.SinkKey, [CORE_SECTION_KEY, ...Object.keys(pkg.Payload.Sections ?? {})]);
     return true;
