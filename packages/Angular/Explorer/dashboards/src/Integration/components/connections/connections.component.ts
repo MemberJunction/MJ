@@ -1387,11 +1387,15 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
   }
 
   private deriveSlug(raw: string): string {
-    return (raw || '')
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '_')
-      .replace(/^_+|_+$/g, '')
-      .slice(0, 32);
+    const normalized = (raw || '').toLowerCase().replace(/[^a-z0-9]+/g, '_');
+    let start = 0;
+    let end = normalized.length;
+    while (start < end && normalized.charCodeAt(start) === 95) start++;
+    while (end > start && normalized.charCodeAt(end - 1) === 95) end--;
+    let sliced = normalized.slice(start, end).slice(0, 32);
+    let sliceEnd = sliced.length;
+    while (sliceEnd > 0 && sliced.charCodeAt(sliceEnd - 1) === 95) sliceEnd--;
+    return sliced.slice(0, sliceEnd);
   }
 
   get NextButtonLabel(): string {

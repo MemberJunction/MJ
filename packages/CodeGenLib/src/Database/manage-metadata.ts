@@ -4351,7 +4351,7 @@ export class ManageMetadataBase {
             (e.PrimaryKeys.length === 2 && e.PrimaryKeys.some(pk => pk.Name.toLowerCase() === '__mj_integration_instancecode'))
          ))
          .map(e => {
-            const pkField = e.PrimaryKeys.find(pk => pk.Name.toLowerCase() !== '__mj_integration_instancecode') ?? e.FirstPrimaryKey;
+            const pkField = e.PrimaryKeys.find(pk => pk.Name.toLowerCase() !== '__mj_integration_instancecode') ?? e.FirstPrimaryKey; // first-pk-ok: filtered above to one natural PK column (+ optional instance code)
             return {
                Name: e.Name,
                SchemaName: e.SchemaName,

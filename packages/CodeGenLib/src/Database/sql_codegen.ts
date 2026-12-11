@@ -4188,7 +4188,7 @@ export class SQLCodeGenBase {
             const instanceScopeClause = this.shouldScopeJoinByInstanceCode(entity, related.ID)
                 ? `\n    AND ${qi(classNameFirstChar)}.${qi('__mj_integration_InstanceCode')} = ${alias}.${qi('__mj_integration_InstanceCode')}`
                 : '';
-            const relatedPkField = related.PrimaryKeys.find(pk => pk.Name.toLowerCase() !== '__mj_integration_instancecode') ?? related.FirstPrimaryKey;
+            const relatedPkField = related.PrimaryKeys.find(pk => pk.Name.toLowerCase() !== '__mj_integration_instancecode') ?? related.FirstPrimaryKey; // first-pk-ok: FK target entity has one natural PK column (+ optional instance code)
             // Display-only join: LEFT OUTER so an unmatched related row never drops the parent row (#4533).
             joins.push(`LEFT OUTER JOIN\n    ${qs(schema, table)} AS ${alias}\n  ON\n    ${qi(classNameFirstChar)}.${qi(spec.foreignKeyField)} = ${alias}.${qi(relatedPkField.Name)}${instanceScopeClause}`);
             selects.push(`    ${alias}.${qi(latF.Name)} AS ${qi(spec.lat)},\n    ${alias}.${qi(lngF.Name)} AS ${qi(spec.lng)}`);

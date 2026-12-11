@@ -29,7 +29,7 @@ function createComponent(): MultiInstanceComponent {
     c.EditInstanceCode = '';
     c.EditStorageMode = 'Shared';
     c.EditOriginalInstanceCode = null;
-    c['cdr'] = { detectChanges: vi.fn() };
+    c['cdr'] = { detectChanges: vi.fn() } as never;
     return c;
 }
 

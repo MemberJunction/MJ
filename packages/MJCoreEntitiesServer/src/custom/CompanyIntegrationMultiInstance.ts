@@ -12,17 +12,20 @@ export function IsValidInstanceCode(code: string | null | undefined): boolean {
     return INSTANCE_CODE_RE.test(code);
 }
 
+function trimUnderscores(value: string): string {
+    let start = 0;
+    let end = value.length;
+    while (start < end && value.charCodeAt(start) === 95) start++;
+    while (end > start && value.charCodeAt(end - 1) === 95) end--;
+    return value.slice(start, end);
+}
+
 /**
  * Derives a SQL-safe lowercase instance slug from a human-readable connection name.
  */
 export function DeriveInstanceCodeSlug(name: string | null | undefined): string {
-    const cleaned = (name ?? '')
-        .trim()
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '_')
-        .replace(/^_+|_+$/g, '')
-        .slice(0, 32)
-        .replace(/_+$/g, '');
+    const normalized = (name ?? '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '_');
+    const cleaned = trimUnderscores(trimUnderscores(normalized).slice(0, 32));
     return cleaned.length > 0 ? cleaned : 'default';
 }
 
