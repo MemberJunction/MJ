@@ -20,6 +20,10 @@
         "source",
         "title",
         "plan",
+        "userViewId",
+        "userViewEntityName",
+        "userViewExtraFilter",
+        "userViewType",
         "columns.*",
         "rows.*",
         "metadata.*",
@@ -43,7 +47,10 @@
               "Create Governed Artifact",
               "Inspect Governed Artifact",
               "Mutate Governed Artifact",
-              "List Workspace Artifacts"
+              "List Workspace Artifacts",
+              "Create User View",
+              "Update User View",
+              "List User Views"
             ]
           }
         },
@@ -280,6 +287,36 @@
           "sync": {
             "lastModified": "2026-11-18T00:24:47.245Z",
             "checksum": "cf5f1824bdcb573d9d4c437cf0a0345c0f94a23ced571c3791cba3780dad8c11"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Create User View",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "04BF9468-01DD-49A5-A7DF-8526F7C87616"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Update User View",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "3CA2BD40-5F12-4237-B0C2-F19C184F47E8"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=List User Views",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "64BE75DA-F7EF-4096-9FEE-78602A417A18"
           }
         }
       ],
@@ -532,6 +569,16 @@
                   "lastModified": "2026-11-24T20:27:43.977Z",
                   "checksum": "b243a366831b01962c1c5bf17740c253562be6b1caf00b8f79da50d54301897d"
                 }
+              },
+              {
+                "fields": {
+                  "AgentID": "@parent:ID",
+                  "ActionID": "@lookup:MJ: Actions.Name=List User Views",
+                  "Status": "Active"
+                },
+                "primaryKey": {
+                  "ID": "C6228840-0683-4987-907A-A9234479563F"
+                }
               }
             ],
             "MJ: AI Agent Rubrics": [
@@ -561,8 +608,8 @@
             "ID": "17E1C958-909C-41B2-8B52-138AED224108"
           },
           "sync": {
-            "lastModified": "2026-06-16T01:17:22.155Z",
-            "checksum": "52f1b3b936097da7463a314d31b5d523d478023a6a87ceb3c68ac8bca2356d27"
+            "lastModified": "2026-12-11T03:14:15.972Z",
+            "checksum": "c6a64e4ac245da11b0b26d9b094ded8aff0c31cbc5de2868db1700d45b7cdce0"
           }
         }
       ],
@@ -614,8 +661,8 @@
       "ID": "204FF1D6-A807-4278-B71A-9D692F19E808"
     },
     "sync": {
-      "lastModified": "2026-11-24T20:27:43.879Z",
-      "checksum": "76f148110afcb81a42de0171faba0790a0c65e5a38a90e42d8811280875a7531"
+      "lastModified": "2026-12-11T03:14:15.880Z",
+      "checksum": "f81d3666c0e06c9fc88ba4d2907ccfc0af374df71edad0f883177874a4ed9701"
     }
   }
 ]

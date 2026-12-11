@@ -166,6 +166,11 @@ function buildShareResourceUrl(input: ShareNotificationInput): string | null {
         case 'collections':
         case 'collection':
             return `${baseUrl}/resource/record/MJ%3A%20Collections/${recordId}`;
+        case 'user views':
+        case 'user view':
+        case 'views':
+        case 'view':
+            return `${baseUrl}/resource/view/${recordId}`;
         default:
             return null;
     }

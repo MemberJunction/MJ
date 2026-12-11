@@ -21,7 +21,7 @@ import { TransformSimpleObjectToEntityObject, CanonicalPrimaryKeyValue } from ".
 import { WellKnownUserSource } from "./wellKnownUserSource";
 import { RLSSessionContext } from "./rlsSessionIdentity";
 import { CompositeFilter } from "./filters/compositeFilter";
-import type { CompositeFilterDescriptor, FilterDescriptor } from "./filters/filter.types";
+import { RequiresRuntimeFilterCompilation, type CompositeFilterDescriptor, type FilterDescriptor } from "./filters/filter.types";
 
 /** The primary-key columns a key index is built for. */
 type PrimaryKeyColumn = Pick<EntityFieldInfo, 'Name' | 'IsUniqueIdentifier'>;
@@ -2179,6 +2179,11 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
         // SQL predicates cannot be evaluated client-side. Structured CompositeFilter configs CAN be
         // evaluated in memory via CompositeFilter.Evaluate().
         if (typeof config.Filter === 'string' && config.Filter.trim().length > 0) {
+            return false;
+        }
+        // Structured filters containing related-entity hops, list memberships, or rolling dates
+        // cannot be evaluated against a single saved row in memory.
+        if (this.isStructuredFilter(config.Filter) && RequiresRuntimeFilterCompilation(config.Filter)) {
             return false;
         }
 

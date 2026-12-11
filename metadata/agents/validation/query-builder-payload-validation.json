@@ -2,6 +2,10 @@
   "title:string:!empty": "Descriptive title",
   "plan:string:!empty": "Markdown plan — required on every payload (plan-only and results)",
   "source:string?": "query",
+  "userViewId:string?": "Saved MJ: User Views ID when source is 'view'",
+  "userViewEntityName:string?": "Entity name for the live MJ: User View when source is 'view'",
+  "userViewExtraFilter:string?": "Optional additive SQL filter applied when rendering a live view artifact",
+  "userViewType:string?": "Optional ViewType name (Grid, Cards, Kanban, Chart, Pivot, Timeline, Map, Calendar)",
   "columns:[0+]?": [
     {
       "field:string:!empty": "ColumnName",

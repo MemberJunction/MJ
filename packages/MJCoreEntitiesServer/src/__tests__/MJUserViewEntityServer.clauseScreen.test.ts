@@ -22,7 +22,13 @@ vi.mock('@memberjunction/core-entities', async (importOriginal) => {
     /** Minimal stand-in for MJUserViewEntityExtended with settable clause and dirty state. */
     class StubUserViewEntity {
         public IsSaved = false;
+        public EntityID: string | null = 'ent-contacts-1';
         public WhereClause: string | null = null;
+        public SmartFilterEnabled: boolean | number = false;
+        public SmartFilterPrompt: string | null = null;
+        public SmartFilterWhereClause: string | null = null;
+        public AlternateBaseView: string | null = null;
+        public FilterState: string | null = null;
         public OrderByClause = '';
         public CustomWhereClause: boolean | number = false;
         public ContextCurrentUser: { ID: string; Type: string } | null = null;
@@ -56,6 +62,7 @@ import type { EntityInfo, ValidationResult } from '@memberjunction/core';
 import { GenericDatabaseProvider } from '@memberjunction/generic-database-provider';
 import { PostgreSQLDialect, SQLServerDialect, type SQLDialect } from '@memberjunction/sql-dialect';
 import { MJUserViewEntityServer } from '../custom/MJUserViewEntityServer.server.js';
+import { SmartFilterPreviewRegistry } from '../custom/smartFilterPreviewRegistry.js';
 
 /** The stub's extra members, which the real class type does not declare. */
 interface StubControls {
@@ -183,5 +190,117 @@ describe('MJUserViewEntityServer — stored clauses pass the clause screen at sa
         const result = view({ saved: true, where: `ID IN (SELECT ContactID FROM crm.ContactAudit)`, dirty: ['Name'] }).Validate();
 
         expect(result.Success).toBe(true);
+    });
+
+    it('matches BASE by ignoring malformed legacy FilterState JSON while validating runtime-compiled FilterState hops (P5/S1)', () => {
+        const malformed = view({ saved: true, where: `Status = 'Active'`, dirty: ['FilterState'] });
+        (malformed as unknown as { FilterState: string }).FilterState = '{not valid json';
+        expect(malformed.Validate().Success).toBe(true);
+
+        const badRelated = view({ saved: false, where: '1 = 0', dirty: ['FilterState'] });
+        (badRelated as unknown as { ViewEntityInfo: EntityInfo }).ViewEntityInfo = CONTACTS;
+        (badRelated as unknown as { FilterState: string }).FilterState = JSON.stringify({
+            logic: 'and',
+            filters: [
+                {
+                    related: { kind: 'reverse', relatedEntity: 'Nonexistent Entity', joinField: 'ContactID' },
+                    quantifier: 'any',
+                    where: { logic: 'and', filters: [] },
+                },
+            ],
+        });
+        const badRes = badRelated.Validate();
+        expect(badRes.Success).toBe(false);
+        expect(messages(badRes)).toMatch(/Nonexistent Entity|Unknown related entity/i);
+    });
+
+    it('enforces FieldSecuritySQLGate on WhereClause, SmartFilterWhereClause, and OrderByClause at Save/Validate (F4)', () => {
+        const restrictedContacts = {
+            ...CONTACTS,
+            ID: 'ent-contacts-1',
+            Fields: [
+                { Name: 'ID', IsPrimaryKey: true },
+                { Name: 'Name', IsPrimaryKey: false },
+                { Name: 'Salary', IsPrimaryKey: false },
+            ],
+            FieldLevelSecurityApplies: true,
+            GetDeniedReadFields: () => new Set<string>(['salary']),
+        } as unknown as EntityInfo;
+        const restrictedProvider = {
+            ...screeningProvider(new SQLServerDialect()),
+            Entities: [restrictedContacts],
+        };
+
+        // 1. Denied column in WhereClause
+        const badWhere = view({ where: 'Salary > 100000', provider: restrictedProvider });
+        (badWhere as unknown as { ViewEntityInfo: EntityInfo }).ViewEntityInfo = restrictedContacts;
+        const whereRes = badWhere.Validate();
+        expect(whereRes.Success).toBe(false);
+        expect(whereRes.Errors.some((e) => e.Source === 'WhereClause')).toBe(true);
+
+        // 2. Denied column in SmartFilterWhereClause
+        const badSmart = view({ where: "Name = 'Ada'", provider: restrictedProvider });
+        (badSmart as unknown as { ViewEntityInfo: EntityInfo; SmartFilterWhereClause: string }).ViewEntityInfo = restrictedContacts;
+        (badSmart as unknown as { SmartFilterWhereClause: string }).SmartFilterWhereClause = 'Salary > 50000';
+        const smartRes = badSmart.Validate();
+        expect(smartRes.Success).toBe(false);
+        expect(smartRes.Errors.some((e) => e.Source === 'SmartFilterWhereClause')).toBe(true);
+
+        // 3. Denied column in OrderByClause AND positional ORDER BY 3
+        const badSort = view({ saved: true, where: "Name = 'Ada'", orderBy: 'Salary DESC', dirty: ['SortState'], provider: restrictedProvider });
+        (badSort as unknown as { ViewEntityInfo: EntityInfo }).ViewEntityInfo = restrictedContacts;
+        expect(badSort.Validate().Success).toBe(false);
+
+        const posSort = view({ saved: true, where: "Name = 'Ada'", orderBy: '3 DESC', dirty: ['SortState'], provider: restrictedProvider });
+        (posSort as unknown as { ViewEntityInfo: EntityInfo }).ViewEntityInfo = restrictedContacts;
+        expect(posSort.Validate().Success).toBe(false);
+    });
+
+    it('enforces lexical SQL safety (xp_, comments, forbidden keywords) and enableSmartFilters / preview registry gates (F4)', () => {
+        // 1. Lexical xp_ and comment injection refused on WhereClause and SmartFilterWhereClause
+        const xpView = view({ where: "Name = 'a' AND xp_cmdshell('whoami') = 0" });
+        expect(xpView.Validate().Success).toBe(false);
+        expect(messages(xpView.Validate())).toMatch(/extended stored procedure|xp_/i);
+
+        const commentView = view({ where: "Name = 'a' -- bypass" });
+        expect(commentView.Validate().Success).toBe(false);
+        expect(messages(commentView.Validate())).toMatch(/comments|not a safe read-only/i);
+
+        // 2. SmartFilterEnabled refused when viewingSystem.enableSmartFilters is false
+        SmartFilterPreviewRegistry.Instance.Clear();
+        SmartFilterPreviewRegistry.Instance.SetSmartFiltersEnabledProvider(() => false);
+        try {
+            const disabledSmart = view({ where: "Name = 'Ada'" });
+            (disabledSmart as unknown as { SmartFilterEnabled: boolean; SmartFilterPrompt: string }).SmartFilterEnabled = true;
+            (disabledSmart as unknown as { SmartFilterPrompt: string }).SmartFilterPrompt = 'Ada';
+            const disabledRes = disabledSmart.Validate();
+            expect(disabledRes.Success).toBe(false);
+            expect(messages(disabledRes)).toMatch(/disabled by server configuration/i);
+        } finally {
+            SmartFilterPreviewRegistry.Instance.SetSmartFiltersEnabledProvider(null);
+        }
+
+        // 3. CanTrustPrecomputedSmartFilterWhereClause only accepts server-registered previews for matching user/entity/prompt/clause
+        SmartFilterPreviewRegistry.Instance.Clear();
+        const serverView = view({ where: "Name = 'Ada'" });
+        (serverView as unknown as { EntityID: string; SmartFilterEnabled: boolean; SmartFilterPrompt: string; SmartFilterWhereClause: string }).EntityID = 'ent-contacts-1';
+        (serverView as unknown as { SmartFilterEnabled: boolean }).SmartFilterEnabled = true;
+        (serverView as unknown as { SmartFilterPrompt: string }).SmartFilterPrompt = 'Find Ada';
+        (serverView as unknown as { SmartFilterWhereClause: string }).SmartFilterWhereClause = "Name = 'Ada'";
+
+        expect((serverView as unknown as { CanTrustPrecomputedSmartFilterWhereClause(): boolean }).CanTrustPrecomputedSmartFilterWhereClause()).toBe(false);
+
+        SmartFilterPreviewRegistry.Instance.RegisterVerifiedPreview({
+            UserID: USER.ID,
+            EntityID: 'ent-contacts-1',
+            Prompt: 'Find Ada',
+            WhereClause: "Name = 'Ada'",
+        });
+        expect((serverView as unknown as { CanTrustPrecomputedSmartFilterWhereClause(): boolean }).CanTrustPrecomputedSmartFilterWhereClause()).toBe(true);
+
+        // Tampering with WhereClause invalidates verification
+        (serverView as unknown as { SmartFilterWhereClause: string }).SmartFilterWhereClause = '1 = 1';
+        expect((serverView as unknown as { CanTrustPrecomputedSmartFilterWhereClause(): boolean }).CanTrustPrecomputedSmartFilterWhereClause()).toBe(false);
+        SmartFilterPreviewRegistry.Instance.Clear();
     });
 });

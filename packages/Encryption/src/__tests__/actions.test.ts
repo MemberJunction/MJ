@@ -14,7 +14,12 @@ vi.mock('@memberjunction/core', () => ({
     RunView: vi.fn().mockImplementation(() => ({
         RunView: vi.fn().mockResolvedValue({ Success: false, Results: [] })
     })),
-    UserInfo: class {}
+    UserInfo: class {},
+    WellKnownUserSource: {
+        Instance: {
+            GetSystemUser: vi.fn().mockResolvedValue({ ID: 'system-user-id', Name: 'System' })
+        }
+    }
 }));
 
 vi.mock('@memberjunction/actions-base', () => ({

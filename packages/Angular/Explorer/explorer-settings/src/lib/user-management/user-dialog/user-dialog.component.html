@@ -13,7 +13,7 @@
             {{ isEditMode ? 'Update user information and role assignments' : 'Add a new user to the system' }}
           </p>
         </div>
-        <button type="button" class="modal-close" (click)="onCancel()" aria-label="Close dialog">
+        <button type="button" mjButton variant="icon" size="sm" class="modal-close" (click)="onCancel()" aria-label="Close dialog">
           <i class="fa-solid fa-times"></i>
         </button>
       </div>
@@ -201,6 +201,8 @@
           <div class="modal-footer">
             <button
               type="submit"
+              mjButton
+              variant="primary"
               class="btn btn-primary"
               [disabled]="userForm.invalid || isLoading"
               >
@@ -212,7 +214,7 @@
                 {{ isEditMode ? 'Update User' : 'Create User' }}
               }
             </button>
-            <button type="button" class="btn btn-secondary" (click)="onCancel()">
+            <button type="button" mjButton variant="outline" class="btn btn-secondary" (click)="onCancel()">
               <i class="fa-solid fa-times"></i>
               Cancel
             </button>

@@ -78,10 +78,12 @@ const NO_DELETE_ENTITIES: ReadonlySet<string> = new Set([
  * while `Developer` / `Integration` may still hold scoped/operational access.
  */
 const NO_UI_READ_ENTITIES: ReadonlySet<string> = new Set([
+    'MJ: Credentials',
     'MJ: Diagnostic Bundles',
     'MJ: Diagnostic Sessions',
     'MJ: Magic Link Invites',
     'MJ: O Auth Authorization States',
+    'MJ: O Auth Client Registrations',
 ]);
 
 /**

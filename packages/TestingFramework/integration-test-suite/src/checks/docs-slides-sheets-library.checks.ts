@@ -57,6 +57,7 @@ import {
     MJCollectionArtifactEntity,
     MJCollectionEntity,
     MJCollectionPermissionEntity,
+    MJConversationDetailEntity,
     MJConversationEntity,
     MJRemoteOperationEntityType,
     MJUserEntityType,
@@ -254,15 +255,15 @@ async function checkDsl1MetadataAndAppWiring(ctx: IntegrationCheckContext): Prom
         libraryNav.some((item) => item.DriverClass === 'LibraryResource'),
         'Library DefaultNavItems must register LibraryResource',
     );
+    Assert(
+        libraryNav.some((item) => item.DriverClass === 'FileBrowserResource'),
+        'Library DefaultNavItems must include consolidated FileBrowserResource',
+    );
 
     const fileBrowserApp = appsRes.Results.find((a) => UUIDsEqual(a.ID, 'EB07016C-AE35-4EF9-804B-91563529A08A'));
     Assert(fileBrowserApp !== undefined, 'File Browser application (EB07016C-AE35-4EF9-804B-91563529A08A) must remain intact');
     AssertEqual(fileBrowserApp!.Name, 'File Browser', 'File Browser application Name preserved');
-    const fbNav = parseNavItems(fileBrowserApp!.DefaultNavItems);
-    Assert(
-        fbNav.some((item) => item.DriverClass === 'FileBrowserResource'),
-        'File Browser DefaultNavItems must retain FileBrowserResource for T118 compatibility',
-    );
+    AssertEqual(fileBrowserApp!.Status, 'Deprecated', 'File Browser application consolidated into Library (Status=Deprecated)');
 
     const chatApp = appsRes.Results.find((a) => UUIDsEqual(a.ID, '7A873E1A-692E-43FA-97F8-57D8161A985C'));
     Assert(chatApp !== undefined, 'Chat application (7A873E1A-692E-43FA-97F8-57D8161A985C) must exist');
@@ -1622,6 +1623,13 @@ for (const c of DocsSlidesSheetsLibraryChecks) {
 
 const CLIENT_BUNDLE = 'docs-slides-sheets-library-client';
 const GRANTEE_EMAIL = 'it-artifact-viewer@integration.test';
+/**
+ * A non-owner holding only the stock UI role, seeded in
+ * `metadata-optional/integration-test/users/.integration-test-artifact-users.json`. DSLC14's anchored-conversation
+ * step (B3) needs a caller who may run the conversation stored queries at all, so their own access gate is
+ * what returns zero rows. {@link GRANTEE_EMAIL} holds only artifact permissions, so the queries refuse it outright.
+ */
+const UI_READER_EMAIL = 'it-artifact-ui-reader@integration.test';
 
 interface DslClientFixture extends MintedUserKeyIds {
     SkipReason?: string;
@@ -3999,63 +4007,113 @@ async function checkDslc14ChildDelegateCountOracleAndStoredQueries(ctx: Integrat
             `Non-system RunView on MJ: Collection Artifacts must succeed without 260-table overflow (B5): ${colArtViewRes.ErrorMessage}`,
         );
 
-        // 5. B3: Grantee calling GetConversationComplete or GetConversationArtifactsForAgent on a conversation
-        // anchored to a record they cannot read receives 0 rows
-        const convEntity = ownerProvider.EntityByName('MJ: Conversations');
+        // 5. B3: a non-owner who may run GetConversationComplete and GetConversationArtifactsForAgent gets 0 rows
+        // for a conversation anchored to a record outside the queries' Artifact/Collection anchor gate.
+        // The caller holds only the stock UI role (UI_READER_EMAIL): the artifact-only grantee lacks Read on the
+        // queries' entities, so a refusal would prove nothing about the gate. The conversation carries one
+        // message, and the owner must see it, so the non-owner's 0 is not vacuous.
         const userEntity = ownerProvider.EntityByName('MJ: Users');
-        if (convEntity && userEntity) {
-            const anchoredConv = await ownerProvider.GetEntityObject<MJConversationEntity>(
-                'MJ: Conversations',
+        Assert(Boolean(userEntity?.ID), 'MJ: Users entity metadata is required for DSLC14 B3');
+        const readerRes = await typesRv.RunView<{ ID: string }>(
+            {
+                EntityName: 'MJ: Users',
+                ExtraFilter: `Email = '${UI_READER_EMAIL}' AND IsActive = 1`,
+                Fields: ['ID'],
+                ResultType: 'simple',
+            },
+            ctx.User,
+        );
+        Assert(
+            readerRes.Success && readerRes.Results.length === 1,
+            `seeded user '${UI_READER_EMAIL}' not found (run: pnpm mj sync push --dir=metadata-optional/integration-test)`,
+        );
+        const readerTracker: MintedUserKeyIds = { CreatedKeyIds: [], CreatedScopeRuleIds: [] };
+        let readerProvider: GraphQLDataProvider | undefined;
+        const anchoredConv = await ownerProvider.GetEntityObject<MJConversationEntity>('MJ: Conversations', ctx.User);
+        anchoredConv.NewRecord();
+        anchoredConv.UserID = ctx.User.ID;
+        anchoredConv.Name = `__IT171_AnchoredAclCheck_${Date.now()} (mj-integration-test — safe to delete)`;
+        anchoredConv.AnchorType = 'Record';
+        anchoredConv.LinkedEntityID = userEntity!.ID;
+        anchoredConv.LinkedRecordID = ctx.User.ID;
+        Assert(
+            await anchoredConv.Save(),
+            `B3 setup: the anchored conversation must save: ${anchoredConv.LatestResult?.CompleteMessage ?? ''}`,
+        );
+        let anchoredMsg: MJConversationDetailEntity | null = null;
+        try {
+            anchoredMsg = await ownerProvider.GetEntityObject<MJConversationDetailEntity>('MJ: Conversation Details', ctx.User);
+            anchoredMsg.NewRecord();
+            anchoredMsg.ConversationID = anchoredConv.ID;
+            anchoredMsg.Role = 'User';
+            anchoredMsg.Message = 'IT171 B3 anchored conversation message (mj-integration-test — safe to delete)';
+            anchoredMsg.Status = 'Complete';
+            Assert(
+                await anchoredMsg.Save(),
+                `B3 setup: the anchored conversation's message must save: ${anchoredMsg.LatestResult?.CompleteMessage ?? ''}`,
+            );
+
+            const ownerB3Res = await new RunQuery(ownerProvider).RunQuery(
+                {
+                    QueryName: 'GetConversationComplete',
+                    CategoryPath: 'MJ/Conversations',
+                    Parameters: { ConversationID: anchoredConv.ID },
+                },
                 ctx.User,
             );
-            anchoredConv.NewRecord();
-            anchoredConv.UserID = ctx.User.ID;
-            anchoredConv.Name = `__IT171_AnchoredAclCheck_${Date.now()} (mj-integration-test — safe to delete)`;
-            anchoredConv.AnchorType = 'Record';
-            anchoredConv.LinkedEntityID = userEntity.ID;
-            anchoredConv.LinkedRecordID = ctx.User.ID;
-            if (await anchoredConv.Save()) {
-                try {
-                    const granteeRq = new RunQuery(granteeProvider);
-                    const b3CompleteRes = await granteeRq.RunQuery(
-                        {
-                            QueryName: 'GetConversationComplete',
-                            CategoryPath: 'MJ/Conversations',
-                            Parameters: { ConversationID: anchoredConv.ID },
-                        },
-                        granteeProvider.CurrentUser,
-                    );
-                    Assert(
-                        b3CompleteRes.Success,
-                        `Grantee GetConversationComplete failed unexpectedly: ${b3CompleteRes.ErrorMessage}`,
-                    );
-                    AssertEqual(
-                        b3CompleteRes.Results.length,
-                        0,
-                        'Grantee calling GetConversationComplete on an unreadable non-artifact anchored conversation must return 0 rows (B3)',
-                    );
+            Assert(ownerB3Res.Success, `Owner GetConversationComplete on the anchored conversation failed: ${ownerB3Res.ErrorMessage}`);
+            AssertEqual(
+                ownerB3Res.Results.length,
+                1,
+                'B3 control: the owner must see the anchored conversation message, or the non-owner 0-row assertions prove nothing',
+            );
 
-                    const b3ForAgentRes = await granteeRq.RunQuery(
-                        {
-                            QueryName: 'GetConversationArtifactsForAgent',
-                            CategoryPath: 'MJ/Conversations',
-                            Parameters: { ConversationID: anchoredConv.ID },
-                        },
-                        granteeProvider.CurrentUser,
-                    );
-                    Assert(
-                        b3ForAgentRes.Success,
-                        `Grantee GetConversationArtifactsForAgent failed unexpectedly: ${b3ForAgentRes.ErrorMessage}`,
-                    );
-                    AssertEqual(
-                        b3ForAgentRes.Results.length,
-                        0,
-                        'Grantee calling GetConversationArtifactsForAgent on an unreadable non-artifact anchored conversation must return 0 rows (N1/B3)',
-                    );
-                } finally {
-                    await anchoredConv.Delete();
-                }
+            const rawKey = await MintFullAccessUserKey(ctx, readerTracker, readerRes.Results[0].ID, 'IT171 DSLC14 B3 UI reader (mj-integration-test)');
+            readerProvider = (await BuildUserKeyProviderWithRetry(rawKey)) as GraphQLDataProvider;
+            const readerRq = new RunQuery(readerProvider);
+
+            const b3CompleteRes = await readerRq.RunQuery(
+                {
+                    QueryName: 'GetConversationComplete',
+                    CategoryPath: 'MJ/Conversations',
+                    Parameters: { ConversationID: anchoredConv.ID },
+                },
+                readerProvider.CurrentUser,
+            );
+            Assert(
+                b3CompleteRes.Success,
+                `UI reader GetConversationComplete failed unexpectedly: ${b3CompleteRes.ErrorMessage}`,
+            );
+            AssertEqual(
+                b3CompleteRes.Results.length,
+                0,
+                'A non-owner calling GetConversationComplete on a non-artifact anchored conversation must return 0 rows (B3)',
+            );
+
+            const b3ForAgentRes = await readerRq.RunQuery(
+                {
+                    QueryName: 'GetConversationArtifactsForAgent',
+                    CategoryPath: 'MJ/Conversations',
+                    Parameters: { ConversationID: anchoredConv.ID },
+                },
+                readerProvider.CurrentUser,
+            );
+            Assert(
+                b3ForAgentRes.Success,
+                `UI reader GetConversationArtifactsForAgent failed unexpectedly: ${b3ForAgentRes.ErrorMessage}`,
+            );
+            AssertEqual(
+                b3ForAgentRes.Results.length,
+                0,
+                'A non-owner calling GetConversationArtifactsForAgent on a non-artifact anchored conversation must return 0 rows (N1/B3)',
+            );
+        } finally {
+            if (readerProvider) CloseWireSession(readerProvider);
+            await DeleteMintedUserKeys(ctx, readerTracker);
+            if (anchoredMsg?.IsSaved) {
+                await anchoredMsg.Delete();
             }
+            await anchoredConv.Delete();
         }
     } finally {
         if (childVerId) {

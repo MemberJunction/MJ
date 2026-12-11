@@ -202,6 +202,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Notetaker Types&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:19.573Z",
+      "checksum": "00b89beea36eabafcd611c4fbd563a8cab1074b70015cdb1854d8e1e39cb47e9"
     }
   },
   {
@@ -216,6 +220,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Notetaker Types&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:19.584Z",
+      "checksum": "013ff74635875212762457357bcc092d4962465badddab9687a9e9d5c8ab5c0a"
     }
   },
   {
@@ -230,6 +238,10 @@
     },
     "primaryKey": {
       "ID": "C73A51B0-14E2-488E-964B-4F81B2C3E912"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:19.597Z",
+      "checksum": "1dfca20f4515ef66a800128962231855c2137f0b0814cff086b836b79e3b8871"
     }
   },
   {

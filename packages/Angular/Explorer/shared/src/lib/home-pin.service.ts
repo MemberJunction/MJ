@@ -31,6 +31,7 @@ export class HomeAppPinService {
   public readonly Pins$ = new BehaviorSubject<HomeAppPinnedItem[]>([]);
 
   private loaded = false;
+  private loadPromise: Promise<void> | null = null;
 
   // =============================================
   // LOADING
@@ -38,21 +39,31 @@ export class HomeAppPinService {
 
   /**
    * Load pins from UserSettings. Safe to call multiple times (loads only once).
+   * Ensures UserInfoEngine has finished initial config before reading HomeApp.PinnedItems
+   * so cold-page Home loads never race against engine bootstrap and cache an empty pin list.
    */
   async LoadPins(): Promise<void> {
     if (this.loaded) return;
+    if (this.loadPromise) return this.loadPromise;
 
-    const raw = UserInfoEngine.Instance.GetSetting(PINS_SETTING_KEY);
-    if (raw) {
-      try {
-        const pins = JSON.parse(raw) as HomeAppPinnedItem[];
-        this.Pins$.next(this.sortPins(pins));
-      } catch (err) {
-        console.warn('HomeAppPinService: Failed to parse saved pins, starting fresh', err);
-        this.Pins$.next([]);
+    this.loadPromise = (async () => {
+      await UserInfoEngine.Instance.Config(false);
+      const raw = UserInfoEngine.Instance.GetSetting(PINS_SETTING_KEY);
+      if (raw) {
+        try {
+          const pins = JSON.parse(raw) as HomeAppPinnedItem[];
+          this.Pins$.next(this.sortPins(pins));
+        } catch (err) {
+          console.warn('HomeAppPinService: Failed to parse saved pins, starting fresh', err);
+          this.Pins$.next([]);
+        }
       }
-    }
-    this.loaded = true;
+      this.loaded = true;
+    })().finally(() => {
+      this.loadPromise = null;
+    });
+
+    return this.loadPromise;
   }
 
   /**

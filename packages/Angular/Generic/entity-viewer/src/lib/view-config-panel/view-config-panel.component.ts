@@ -1,7 +1,7 @@
-import { Component, Input, Output, EventEmitter, OnChanges, OnInit, SimpleChanges, ChangeDetectorRef, HostListener } from '@angular/core';
+import { Component, Input, Output, EventEmitter, OnChanges, OnDestroy, OnInit, SimpleChanges, ChangeDetectorRef, HostListener, ViewChild } from '@angular/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
-import { EntityInfo, EntityFieldInfo, EntityAlternateBaseViewInfo, EntityFieldTSType, Metadata, IsDateOnlySQLType, FormatDateOnly, ToPlainJSON, UserViewProperty, ValidateUserViewProperties } from '@memberjunction/core';
-import { EscapeSQLString } from '@memberjunction/global';
+import { EntityInfo, EntityFieldInfo, EntityAlternateBaseViewInfo, EntityFieldTSType, Metadata, RunView, IsDateOnlySQLType, FormatDateOnly, ToPlainJSON, UserViewProperty, ValidateUserViewProperties, IsListFilter, IsRelatedFilter, LogError, RequiresRuntimeFilterCompilation } from '@memberjunction/core';
+import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import {
   MJUserViewEntityExtended,
   ViewColumnInfo,
@@ -22,7 +22,11 @@ import {
 import {
   FilterFieldInfo,
   FilterFieldType,
-  CreateEmptyFilter
+  FilterListOption,
+  FilterRelatedOption,
+  CreateEmptyFilter,
+  CreateListFilter,
+  RelatedOptionKey
 } from '@memberjunction/ng-filter-builder';
 import {
   IsCompositeFilter,
@@ -31,6 +35,7 @@ import {
   type FilterDescriptor
 } from '@memberjunction/core';
 import { ViewConfigSummary } from '../types';
+import { StagedViewPermissionGrant, ViewSharingPanelComponent } from './view-sharing-panel/view-sharing-panel.component';
 
 /**
  * Column configuration for the view (internal use)
@@ -69,6 +74,8 @@ export interface ViewSaveEvent {
   IsShared: boolean;
   /** Optional flag indicating whether this view is the default view for the entity */
   IsDefault?: boolean;
+  /** Optional `MJ: User View Categories` ID organizing this view */
+  CategoryID?: string | null;
   SaveAsNew: boolean;
   Columns: ColumnConfig[];
   /** @deprecated Use SortItems instead for multi-sort support */
@@ -79,6 +86,10 @@ export interface ViewSaveEvent {
   SortItems: SortItem[];
   SmartFilterEnabled: boolean;
   SmartFilterPrompt: string;
+  /** Optional precomputed SQL WHERE clause from an active Just Ask preview (screened fail-closed by server). */
+  SmartFilterWhereClause?: string;
+  /** Optional human-readable explanation accompanying SmartFilterWhereClause. */
+  SmartFilterExplanation?: string;
   /** Traditional filter state in MJ's portable filter JSON format */
   FilterState: CompositeFilterDescriptor | null;
   /** Aggregates configuration */
@@ -97,6 +108,13 @@ export interface ViewSaveEvent {
   TimelineState?: ViewTimelineState | null;
   /** The view's declared properties; an empty list means none. Absent on events that save no view (defaults). */
   Properties?: UserViewProperty[];
+  /** Optional pre-save permission grants staged in the Sharing panel before first persistence. */
+  StagedPermissionGrants?: StagedViewPermissionGrant[];
+  /**
+   * Optional post-save callback that persists pending edits inside `<mj-resource-permissions>`
+   * strictly AFTER `BeforeViewSave` passes and `view.Save()` succeeds.
+   */
+  PersistSharingChanges?: () => Promise<boolean>;
 }
 
 /**
@@ -133,7 +151,9 @@ export interface ViewSaveEvent {
   templateUrl: './view-config-panel.component.html',
   styleUrls: ['./view-config-panel.component.css']
 })
-export class ViewConfigPanelComponent extends BaseAngularComponent implements OnInit, OnChanges  {
+export class ViewConfigPanelComponent extends BaseAngularComponent implements OnInit, OnChanges, OnDestroy {
+  private _isDestroyed = false;
+
   /**
    * The entity being viewed
    */
@@ -251,6 +271,19 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
   @Input() PendingNewViewAlternateBaseView: string | null = null;
 
   /**
+   * When true, the workspace holds unsaved live filter changes (e.g. from Just Ask preview,
+   * filter pills, or Clear Filters) that must take precedence over stale `ViewEntity` filter fields
+   * when opening View Studio.
+   */
+  @Input() DraftFilterOverrideActive: boolean = false;
+  @Input() DraftSmartFilterEnabled: boolean = false;
+  @Input() DraftSmartFilterPrompt: string = '';
+  @Input() DraftSmartFilterWhereClause: string = '';
+  @Input() DraftSmartFilterExplanation: string = '';
+  @Input() DraftFilterState: CompositeFilterDescriptor | null = null;
+  @Input() DraftCustomWhereCleared: boolean = false;
+
+  /**
    * Emitted when user wants to duplicate the current view (F-005)
    */
   @Output() Duplicate = new EventEmitter<void>();
@@ -268,6 +301,9 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
   public ViewDescription: string = '';
   public IsShared: boolean = false;
   public IsDefault: boolean = false;
+  public CategoryID: string | null = null;
+  public ViewCategories: Array<{ ID: string; Name: string }> = [];
+  public PendingStagedGrants: StagedViewPermissionGrant[] = [];
   public AlternateBaseView: string | null = null;
   public Columns: ColumnConfig[] = [];
   /** @deprecated Use sortItems instead */
@@ -317,6 +353,9 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
   // Traditional Filter state
   public FilterState: CompositeFilterDescriptor = CreateEmptyFilter();
   public FilterFields: FilterFieldInfo[] = [];
+  public FilterRelatedOptions: FilterRelatedOption[] = [];
+  public FilterListOptions: FilterListOption[] = [];
+  private _loadedListsEntityId: string | null = null;
 
   // Filter mode: 'smart', 'traditional', or 'sql' (mutually exclusive)
   public FilterMode: 'smart' | 'traditional' | 'sql' = 'smart';
@@ -338,7 +377,8 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
   private _localSaving: boolean = false;
 
   // UI state
-  public ActiveTab: 'columns' | 'sorting' | 'filters' | 'aggregates' | 'properties' | 'settings' | 'display' = 'columns';
+  public ActiveTab: 'columns' | 'sorting' | 'filters' | 'aggregates' | 'properties' | 'settings' | 'display' | 'sharing' = 'columns';
+  @ViewChild('sharingPanelRef') protected sharingPanelRef?: ViewSharingPanelComponent;
 
   /** The view's declared properties being edited (a copy; the view changes only on save). */
   public Properties: UserViewProperty[] = [];
@@ -385,6 +425,7 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
       console.warn('[ViewConfigPanel] Failed to persist advanced mode setting:', error);
     }
     this.FilterFields = this.buildFilterFields();
+    this.FilterRelatedOptions = this.buildFilterRelatedOptions(this.Entity, 0);
     if (!this.IsAdvancedMode && this.FilterMode === 'sql' && !this.CustomWhereClause) {
       // Return to whichever standard filter mode has active data, or Smart Filter (updating SmartFilterEnabled too)
       const targetMode = this.GetFilterCount() > 0 ? 'traditional' : 'smart';
@@ -398,6 +439,10 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
 
   constructor(private cdr: ChangeDetectorRef) {
   super();}
+
+  ngOnDestroy(): void {
+    this._isDestroyed = true;
+  }
 
   /**
    * Handle keyboard shortcuts
@@ -596,22 +641,9 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
         pinned: null
       }));
 
-    // Priority 1: Use currentGridState if available (reflects live grid state including resizes)
+    // Priority 1: Use currentGridState columnSettings if available (reflects live grid / Just Ask state)
     if (this.CurrentGridState?.columnSettings && this.CurrentGridState.columnSettings.length > 0) {
       this.applyGridStateToColumns(this.CurrentGridState.columnSettings);
-
-      // Also apply sort from currentGridState (supports multi-sort)
-      if (this.CurrentGridState.sortSettings && this.CurrentGridState.sortSettings.length > 0) {
-        this.SortItems = this.CurrentGridState.sortSettings.map(s => ({
-          field: s.field,
-          direction: s.dir
-        }));
-        // Keep legacy fields in sync for backward compatibility
-        this.SortField = this.CurrentGridState.sortSettings[0].field;
-        this.SortDirection = this.CurrentGridState.sortSettings[0].dir;
-      } else {
-        this.SortItems = [];
-      }
     }
     // Priority 2: If we have a view, apply its column configuration
     else if (this.ViewEntity) {
@@ -642,20 +674,36 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
         // Sort by orderIndex
         this.Columns.sort((a, b) => a.orderIndex - b.orderIndex);
       }
+    }
 
-      // Apply view's sort configuration (supports multi-sort)
+    // Apply sort configuration independently of columnSettings so Just Ask sort-only mutations
+    // are never overwritten by stale ViewEntity.ViewSortInfo.
+    // Priority 1: live CurrentGridState.sortSettings  Priority 2: ViewEntity.ViewSortInfo
+    if (this.CurrentGridState?.sortSettings && this.CurrentGridState.sortSettings.length > 0) {
+      this.SortItems = this.CurrentGridState.sortSettings.map(s => ({
+        field: s.field,
+        direction: s.dir
+      }));
+      this.SortField = this.CurrentGridState.sortSettings[0].field;
+      this.SortDirection = this.CurrentGridState.sortSettings[0].dir;
+    } else if (this.ViewEntity && !(this.CurrentGridState?.sortSettings && this.CurrentGridState.sortSettings.length === 0)) {
       const sortInfo = this.ViewEntity.ViewSortInfo;
       if (sortInfo && sortInfo.length > 0) {
         this.SortItems = sortInfo.map(s => ({
           field: s.field,
           direction: s.direction === 'Desc' ? 'desc' as const : 'asc' as const
         }));
-        // Keep legacy fields in sync for backward compatibility
         this.SortField = sortInfo[0].field;
         this.SortDirection = sortInfo[0].direction === 'Desc' ? 'desc' : 'asc';
       } else {
         this.SortItems = [];
+        this.SortField = null;
+        this.SortDirection = 'asc';
       }
+    } else {
+      this.SortItems = [];
+      this.SortField = null;
+      this.SortDirection = 'asc';
     }
 
     // Initialize filter fields from entity
@@ -672,6 +720,9 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
       this.ShowDescriptionEditor = !!this.ViewDescription.trim();
       this.IsShared = this.ViewEntity.IsShared;
       this.IsDefault = Boolean(this.ViewEntity.IsDefault);
+      this.CategoryID = this.ViewEntity.CategoryID || null;
+      this.PendingStagedGrants = [];
+      void this.loadViewCategories();
       this.AlternateBaseView = this.ViewEntity.AlternateBaseView || null;
       this.CustomWhereClause = Boolean(this.ViewEntity.CustomWhereClause);
       this.WhereClause = this.ViewEntity.WhereClause || '';
@@ -693,9 +744,9 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
       // Apply view's traditional filter state
       this.FilterState = this.parseFilterState(this.ViewEntity.FilterState);
 
-      // Set filter mode based on which type of filter is active
-      // Custom SQL WHERE takes precedence when locked, then Smart Filter, then Rule Builder
-      if (this.CustomWhereClause) {
+      if (this.DraftFilterOverrideActive) {
+        this.applyDraftFilterOverrides();
+      } else if (this.CustomWhereClause) {
         this.FilterMode = 'sql';
         this.SmartFilterEnabled = false;
       } else if (this.SmartFilterEnabled && this.SmartFilterPrompt) {
@@ -715,6 +766,9 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
       this.ShowDescriptionEditor = !!this.ViewDescription.trim();
       this.IsShared = this.IsSaveAsNewFlow ? this.PendingNewViewIsShared : false;
       this.IsDefault = false;
+      this.CategoryID = null;
+      this.PendingStagedGrants = [];
+      void this.loadViewCategories();
       this.AlternateBaseView = this.PendingNewViewAlternateBaseView || null;
       this.CustomWhereClause = false;
       this.WhereClause = '';
@@ -731,21 +785,25 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
         this.SortDirection = 'asc';
         this.SortItems = [];
       }
-      // Carry a filter back from the quick-save dialog when continuing a new-view flow; otherwise
-      // start clean. Smart takes precedence, matching how a saved view's filter mode is chosen.
-      const carryingSmartFilter = this.IsSaveAsNewFlow && this.PendingNewViewSmartFilterEnabled;
-      const carriedFilter = this.IsSaveAsNewFlow && !carryingSmartFilter ? this.PendingNewViewFilterState : null;
-      this.SmartFilterPrompt = carryingSmartFilter ? this.PendingNewViewSmartFilterPrompt : '';
-      this.SmartFilterExplanation = '';
-      if (carriedFilter && this.countFilters(carriedFilter) > 0) {
-        this.FilterState = carriedFilter;
-        this.FilterMode = 'traditional';
-        this.SmartFilterEnabled = false;
+      // Carry a filter back from the quick-save dialog or live Just Ask / pill draft when continuing
+      // a new-view or default-view flow; otherwise start clean.
+      if (this.DraftFilterOverrideActive) {
+        this.applyDraftFilterOverrides();
       } else {
-        this.FilterState = CreateEmptyFilter();
-        // Default to smart mode (promote AI filtering)
-        this.FilterMode = 'smart';
-        this.SmartFilterEnabled = true;
+        const carryingSmartFilter = this.IsSaveAsNewFlow && this.PendingNewViewSmartFilterEnabled;
+        const carriedFilter = this.IsSaveAsNewFlow && !carryingSmartFilter ? this.PendingNewViewFilterState : null;
+        this.SmartFilterPrompt = carryingSmartFilter ? this.PendingNewViewSmartFilterPrompt : '';
+        this.SmartFilterExplanation = '';
+        if (carriedFilter && this.countFilters(carriedFilter) > 0) {
+          this.FilterState = carriedFilter;
+          this.FilterMode = 'traditional';
+          this.SmartFilterEnabled = false;
+        } else {
+          this.FilterState = CreateEmptyFilter();
+          // Default to smart mode (promote AI filtering)
+          this.FilterMode = 'smart';
+          this.SmartFilterEnabled = true;
+        }
       }
     }
 
@@ -758,8 +816,13 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
       this.IsAdvancedMode = true;
     }
 
-    // Rebuild filter fields now that FilterState and IsAdvancedMode are resolved
+    // Rebuild filter fields & shallow lazy relationship stubs once now that FilterState and IsAdvancedMode are resolved
     this.FilterFields = this.buildFilterFields();
+    this.FilterRelatedOptions = this.buildFilterRelatedOptions(this.Entity, 0);
+    // Defer MJ: Lists RunView on legacy views; only pre-load immediately when the view already uses a ListFilterDescriptor
+    if (this.Entity && this.hasListFilterNode(this.FilterState)) {
+      this.loadFilterListOptions(this.Entity);
+    }
 
     // Load aggregates from currentGridState if available
     if (this.CurrentGridState?.aggregates?.expressions) {
@@ -778,6 +841,50 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
     }
 
     this.cdr.detectChanges();
+  }
+
+  /**
+   * Applies live workspace draft filter state (Just Ask preview, pill edits, or Clear Filters)
+   * over stale `ViewEntity` filter fields when opening View Studio.
+   */
+  private applyDraftFilterOverrides(): void {
+    if (this.DraftCustomWhereCleared) {
+      this.CustomWhereClause = false;
+      this.WhereClause = '';
+      this.ShowAdvancedSqlSection = false;
+    }
+
+    if (this.DraftSmartFilterEnabled && this.DraftSmartFilterPrompt.trim()) {
+      this.CustomWhereClause = false;
+      this.ShowAdvancedSqlSection = false;
+      this.SmartFilterEnabled = true;
+      this.SmartFilterPrompt = this.DraftSmartFilterPrompt;
+      this.SmartFilterExplanation = this.DraftSmartFilterExplanation;
+      this.FilterState = CreateEmptyFilter();
+      this.FilterMode = 'smart';
+      return;
+    }
+
+    if (this.DraftFilterState && this.countFilters(this.DraftFilterState) > 0) {
+      this.CustomWhereClause = false;
+      this.ShowAdvancedSqlSection = false;
+      this.SmartFilterEnabled = false;
+      this.SmartFilterPrompt = '';
+      this.SmartFilterExplanation = '';
+      this.FilterState = JSON.parse(JSON.stringify(this.DraftFilterState)) as CompositeFilterDescriptor;
+      this.FilterMode = 'traditional';
+      return;
+    }
+
+    // Explicitly cleared filter draft
+    this.CustomWhereClause = false;
+    this.WhereClause = '';
+    this.ShowAdvancedSqlSection = false;
+    this.SmartFilterEnabled = false;
+    this.SmartFilterPrompt = '';
+    this.SmartFilterExplanation = '';
+    this.FilterState = CreateEmptyFilter();
+    this.FilterMode = 'smart';
   }
 
   /**
@@ -803,10 +910,13 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
     if (!this.Entity) return [];
 
     const activeFilterFields = this.collectFilterFieldNames(this.FilterState);
+    return this.buildFieldsForEntity(this.Entity, activeFilterFields);
+  }
 
-    return this.Entity.Fields
+  private buildFieldsForEntity(entity: EntityInfo, activeFilterFields?: ReadonlySet<string>): FilterFieldInfo[] {
+    return (entity.Fields ?? [])
       .filter(f => !f.IsBinaryFieldType)
-      .filter(f => this.IsAdvancedMode || !f.Name.startsWith('__mj_') || activeFilterFields.has(f.Name.toLowerCase()))
+      .filter(f => this.IsAdvancedMode || !f.Name.startsWith('__mj_') || Boolean(activeFilterFields?.has(f.Name.toLowerCase())))
       .map(field => ({
         name: field.Name,
         displayName: field.DisplayNameOrName,
@@ -818,6 +928,230 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
           ? field.EntityFieldValues.map(v => ({ value: v.Value, label: v.Value }))
           : undefined
       }));
+  }
+
+  /** Maximum hop depth supported in the View Config Panel relationship picker (resolved lazily per hop). */
+  private static readonly MAX_UI_RELATED_OPTION_DEPTH = 2;
+
+  /** Per-provider cache of polymorphic `EntityIDFieldName` candidates so opening the panel never rescans all entities. */
+  private static readonly _polymorphicCache = new WeakMap<
+    object,
+    Array<{ entity: EntityInfo; field: EntityFieldInfo }>
+  >();
+
+  /** True when the current user can read `target` according to metadata permissions. */
+  private canCurrentUserReadEntity(target: EntityInfo | null | undefined): boolean {
+    if (!target) return false;
+    const currentUser = this.ProviderToUse?.CurrentUser;
+    if (!currentUser || typeof target.GetUserPermisions !== 'function') {
+      return true;
+    }
+    return target.GetUserPermisions(currentUser)?.CanRead !== false;
+  }
+
+  /** True when list-membership filtering can be offered for the current entity (single PK + readable `MJ: Lists`). */
+  get CanAllowListFilters(): boolean {
+    if (!this.Entity || (this.Entity.PrimaryKeys?.length ?? 0) !== 1) {
+      return false;
+    }
+    const listsEntity = this.ProviderToUse?.Entities?.find((e) => e.Name === 'MJ: Lists');
+    if (listsEntity && !this.canCurrentUserReadEntity(listsEntity)) {
+      return false;
+    }
+    return true;
+  }
+
+  /** Returns cached polymorphic `(entity, field)` pairs for the current metadata provider. */
+  private getPolymorphicCandidates(allEntities: EntityInfo[]): Array<{ entity: EntityInfo; field: EntityFieldInfo }> {
+    const providerKey = this.ProviderToUse as object | null | undefined;
+    if (providerKey) {
+      const cached = ViewConfigPanelComponent._polymorphicCache.get(providerKey);
+      if (cached) return cached;
+    }
+    const discovered: Array<{ entity: EntityInfo; field: EntityFieldInfo }> = [];
+    for (const candidate of allEntities) {
+      for (const f of candidate.Fields ?? []) {
+        if (f.EntityIDFieldName) {
+          discovered.push({ entity: candidate, field: f });
+        }
+      }
+    }
+    if (providerKey) {
+      ViewConfigPanelComponent._polymorphicCache.set(providerKey, discovered);
+    }
+    return discovered;
+  }
+
+  /** True when `filter` contains at least one `ListFilterDescriptor` node anywhere in its tree. */
+  private hasListFilterNode(filter: CompositeFilterDescriptor | null | undefined): boolean {
+    if (!filter?.filters) return false;
+    for (const item of filter.filters) {
+      if (IsListFilter(item)) return true;
+      if (IsCompositeFilter(item) && this.hasListFilterNode(item)) return true;
+      if (IsRelatedFilter(item) && this.hasListFilterNode(item.where)) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Builds shallow, lazy metadata-driven related-entity options (`Entity.RelatedEntities` reverse 1:N,
+   * `Entity.Fields` forward/soft FKs, and cached polymorphic `EntityIDFieldName` links) for `<mj-filter-builder>`.
+   * Target entity field lists and deeper hops are resolved lazily on first access so opening the panel
+   * for legacy views allocates only O(R) stubs with zero child-field or depth-2 traversal.
+   */
+  private buildFilterRelatedOptions(entity: EntityInfo | null | undefined, depth: number): FilterRelatedOption[] {
+    if (!entity || depth >= ViewConfigPanelComponent.MAX_UI_RELATED_OPTION_DEPTH) {
+      return [];
+    }
+    const allEntities = this.ProviderToUse?.Entities ?? [];
+    if (allEntities.length === 0) {
+      return [];
+    }
+    const byName = new Map<string, EntityInfo>();
+    for (const e of allEntities) {
+      byName.set(e.Name.trim().toLowerCase(), e);
+    }
+
+    const options: FilterRelatedOption[] = [];
+    const seenKeys = new Set<string>();
+
+    // 1. Reverse 1:N relationships from Entity.RelatedEntities (uses DisplayName / Description)
+    for (const rel of entity.RelatedEntities ?? []) {
+      if (!rel.RelatedEntity || !rel.RelatedEntityJoinField) continue;
+      if (rel.Type && rel.Type.trim().toLowerCase() !== 'one to many') continue;
+      const target = byName.get(rel.RelatedEntity.trim().toLowerCase());
+      if (!target || !this.canCurrentUserReadEntity(target)) continue;
+      const reference = {
+        kind: 'reverse' as const,
+        relatedEntity: target.Name,
+        joinField: rel.RelatedEntityJoinField,
+      };
+      const key = RelatedOptionKey(reference);
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      const label = (rel.DisplayName && rel.DisplayName.trim()) || target.DisplayNameOrName || target.Name;
+      options.push({
+        Key: key,
+        Label: label,
+        Description: target.Description || undefined,
+        Reference: reference,
+        Fields: [],
+        ResolveFields: () => this.buildFieldsForEntity(target),
+        ResolveRelatedOptions: () => this.buildFilterRelatedOptions(target, depth + 1),
+      });
+    }
+
+    // 2. Forward N:1 & Soft Foreign Key relationships from Entity.Fields
+    for (const field of entity.Fields ?? []) {
+      if (!field.RelatedEntity) continue;
+      const target = byName.get(field.RelatedEntity.trim().toLowerCase());
+      if (!target || !this.canCurrentUserReadEntity(target)) continue;
+      const reference = {
+        kind: 'forward' as const,
+        field: field.Name,
+        relatedEntity: target.Name,
+      };
+      const key = RelatedOptionKey(reference);
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      const fieldLabel = field.DisplayNameOrName || field.Name;
+      const targetLabel = target.DisplayNameOrName || target.Name;
+      options.push({
+        Key: key,
+        Label: `${fieldLabel} → ${targetLabel}`,
+        Description: field.Description || undefined,
+        Reference: reference,
+        Fields: [],
+        ResolveFields: () => this.buildFieldsForEntity(target),
+        ResolveRelatedOptions: () => this.buildFilterRelatedOptions(target, depth + 1),
+      });
+    }
+
+    // 3. Polymorphic links (root depth only, backed by per-provider cache)
+    if (depth === 0) {
+      for (const { entity: candidate, field: f } of this.getPolymorphicCandidates(allEntities)) {
+        if (!this.canCurrentUserReadEntity(candidate)) continue;
+        const reference = {
+          kind: 'polymorphic' as const,
+          relatedEntity: candidate.Name,
+          recordIdField: f.Name,
+        };
+        const key = RelatedOptionKey(reference);
+        if (seenKeys.has(key)) continue;
+        seenKeys.add(key);
+        options.push({
+          Key: key,
+          Label: `${candidate.DisplayNameOrName || candidate.Name} (${f.Name})`,
+          Description: candidate.Description || undefined,
+          Reference: reference,
+          Fields: [],
+          ResolveFields: () => this.buildFieldsForEntity(candidate),
+        });
+      }
+    }
+
+    return options;
+  }
+
+  /** Triggered when the user clicks "Add List" before list options have been loaded. */
+  OnRequestListOptions(): void {
+    if (!this.Entity) return;
+    this.loadFilterListOptions(this.Entity, true);
+  }
+
+  /** Loads entity-scoped `MJ: Lists` options asynchronously on demand for List Membership authoring. */
+  private loadFilterListOptions(entity: EntityInfo, addDefaultNodeOnLoad: boolean = false): void {
+    const entityId = entity?.ID;
+    if (!entityId) {
+      return;
+    }
+    if (UUIDsEqual(this._loadedListsEntityId, entityId)) {
+      if (addDefaultNodeOnLoad && this.FilterListOptions.length > 0) {
+        this.OnFilterChange({
+          ...this.FilterState,
+          filters: [...(this.FilterState.filters || []), CreateListFilter(this.FilterListOptions[0].ListID, 'any')],
+        });
+      }
+      return;
+    }
+    if (!this.ProviderToUse || typeof RunView.FromMetadataProvider !== 'function') {
+      return;
+    }
+    this._loadedListsEntityId = entityId;
+    const rv = RunView.FromMetadataProvider(this.ProviderToUse);
+    void rv
+      .RunView<{ ID: string; Name: string; Description?: string | null }>({
+        EntityName: 'MJ: Lists',
+        Filter: {
+          logic: 'and',
+          filters: [{ field: 'EntityID', operator: 'eq', value: entityId }],
+        },
+        Fields: ['ID', 'Name', 'Description'],
+        OrderBy: 'Name ASC',
+      })
+      .then((res) => {
+        if (this._isDestroyed) return;
+        if (res?.Success && Array.isArray(res.Results)) {
+          this.FilterListOptions = res.Results.map((row) => ({
+            ListID: row.ID,
+            Name: row.Name,
+            Description: row.Description || undefined,
+          }));
+          if (addDefaultNodeOnLoad && this.FilterListOptions.length > 0) {
+            this.OnFilterChange({
+              ...this.FilterState,
+              filters: [...(this.FilterState.filters || []), CreateListFilter(this.FilterListOptions[0].ListID, 'any')],
+            });
+          } else {
+            this.cdr.detectChanges();
+          }
+        } else if (res && !res.Success) {
+          LogError(`[ViewConfigPanel] Failed to load list filter options for entity '${entity.Name}': ${res.ErrorMessage ?? 'unknown error'}`);
+        }
+      })
+      .catch((err) => {
+        LogError(`[ViewConfigPanel] Error loading list filter options for entity '${entity.Name}':`, undefined, err);
+      });
   }
 
   /**
@@ -909,9 +1243,15 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
   private countFilters(filter: CompositeFilterDescriptor): number {
     let count = 0;
     for (const item of filter.filters || []) {
-      if ('logic' in item && 'filters' in item) {
+      if (IsRelatedFilter(item)) {
+        count += Math.max(1, this.countFilters(item.where));
+      } else if (IsListFilter(item)) {
+        if (item.list?.listId) {
+          count++;
+        }
+      } else if (item && typeof item === 'object' && 'logic' in item && 'filters' in item) {
         count += this.countFilters(item as CompositeFilterDescriptor);
-      } else if ('field' in item) {
+      } else if (item && typeof item === 'object' && 'field' in item) {
         count++;
       }
     }
@@ -2376,23 +2716,46 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
         }
       : null;
 
+    const smartEnabled = this.FilterMode === 'smart' && this.SmartFilterEnabled && this.SmartFilterPrompt.trim().length > 0;
+    const preservePreviewWhere =
+      smartEnabled &&
+      this.DraftSmartFilterWhereClause.trim().length > 0 &&
+      this.SmartFilterPrompt.trim() === this.DraftSmartFilterPrompt.trim();
+    const clearSmartWhere = !smartEnabled && (this.DraftFilterOverrideActive || this.DraftCustomWhereCleared);
+    const hasSharingGrants = !saveAsNew && includeProperties
+      ? (this.PendingStagedGrants.length > 0 || Boolean(this.sharingPanelRef?.HasPendingOrApprovedGrants()))
+      : (this.PendingStagedGrants.length > 0);
+    const persistSharingChanges =
+      !saveAsNew && includeProperties && this.sharingPanelRef && this.ViewEntity?.ID
+        ? () => this.sharingPanelRef!.SavePermissionsAndSync()
+        : undefined;
+
     return {
       Name: overrideName ?? this.ViewName,
       Description: this.ViewDescription,
-      IsShared: this.IsShared,
+      IsShared: this.IsShared || hasSharingGrants,
       IsDefault: this.IsDefault,
+      CategoryID: this.CategoryID || null,
       SaveAsNew: saveAsNew,
       Columns: this.VisibleColumns,
       SortField: this.SortField,
       SortDirection: this.SortDirection,
       SortItems: [...this.SortItems],
-      SmartFilterEnabled: this.SmartFilterEnabled,
-      SmartFilterPrompt: this.SmartFilterPrompt,
+      SmartFilterEnabled: smartEnabled,
+      SmartFilterPrompt: smartEnabled ? this.SmartFilterPrompt : '',
+      ...(preservePreviewWhere
+        ? {
+            SmartFilterWhereClause: this.DraftSmartFilterWhereClause,
+            SmartFilterExplanation: this.DraftSmartFilterExplanation || this.SmartFilterExplanation,
+          }
+        : clearSmartWhere
+          ? { SmartFilterWhereClause: '', SmartFilterExplanation: '' }
+          : {}),
       FilterState: this.hasActiveFilters() ? this.FilterState : null,
       AggregatesConfig: this.buildAggregatesConfig(),
       AlternateBaseView: this.AlternateBaseView || null,
       CustomWhereClause: this.CustomWhereClause,
-      WhereClause: this.CustomWhereClause ? this.WhereClause : undefined,
+      WhereClause: this.CustomWhereClause ? this.WhereClause : (clearSmartWhere ? '' : undefined),
       GridDisplayState: {
         rowHeight: this.GridRowHeight,
         wrapText: this.GridWrapText
@@ -2401,7 +2764,9 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
         cardSize: this.CardSize
       },
       TimelineState: timelineState,
-      ...(includeProperties ? { Properties: [...this.Properties] } : {})
+      ...(includeProperties ? { Properties: [...this.Properties] } : {}),
+      ...(this.PendingStagedGrants.length > 0 ? { StagedPermissionGrants: [...this.PendingStagedGrants] } : {}),
+      ...(persistSharingChanges ? { PersistSharingChanges: persistSharingChanges } : {})
     };
   }
 
@@ -2445,6 +2810,8 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
     const event = this.buildSaveEvent(true, copyName);
     event.IsShared = false;
     event.IsDefault = false;
+    delete event.StagedPermissionGrants;
+    delete event.PersistSharingChanges;
     this.Save.emit(event);
   }
 
@@ -2497,7 +2864,7 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
   /**
    * Set the active tab
    */
-  SetActiveTab(tab: 'columns' | 'sorting' | 'filters' | 'aggregates' | 'properties' | 'settings' | 'display'): void {
+  SetActiveTab(tab: 'columns' | 'sorting' | 'filters' | 'aggregates' | 'properties' | 'settings' | 'display' | 'sharing'): void {
     this.ActiveTab = tab === 'settings' ? 'filters' : tab;
     this.FormatEditingColumn = null; // Close format editor when switching tabs
     this.ShowAddColumnsDrawer = false;
@@ -2506,6 +2873,49 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
     this.OpenSortFieldDropdownIndex = null;
     this.SortFieldSearchText = '';
     this.cdr.detectChanges();
+  }
+
+  /** Updates the selected User View Category ID. */
+  public OnCategoryChanged(categoryId: string): void {
+    this.CategoryID = categoryId ? categoryId : null;
+    this.cdr.markForCheck();
+  }
+
+  /** Keeps View Studio's IsShared toggle synchronized with resource-permission grants. */
+  public OnSharingIsSharedChanged(shared: boolean): void {
+    this.IsShared = shared;
+    this.cdr.markForCheck();
+  }
+
+  /** Tracks pre-save permission grants staged inside the Sharing panel. */
+  public OnStagedGrantsChanged(grants: StagedViewPermissionGrant[]): void {
+    this.PendingStagedGrants = [...grants];
+  }
+
+  private async loadViewCategories(): Promise<void> {
+    try {
+      const rv = RunView.FromMetadataProvider(this.ProviderToUse);
+      const userId = this.ProviderToUse?.CurrentUser?.ID;
+      const filters: string[] = [];
+      if (this.Entity?.ID) {
+        filters.push(`(EntityID IS NULL OR EntityID = '${this.Entity.ID}')`);
+      }
+      if (userId) {
+        filters.push(`(UserID IS NULL OR UserID = '${userId}')`);
+      }
+      const res = await rv.RunView<{ ID: string; Name: string }>({
+        EntityName: 'MJ: User View Categories',
+        ExtraFilter: filters.join(' AND '),
+        OrderBy: 'Name ASC',
+        ResultType: 'simple'
+      });
+      if (res.Success) {
+        this.ViewCategories = res.Results;
+        this.cdr.markForCheck();
+      }
+    } catch {
+      // Categories remain optional if metadata lookup is unavailable
+    }
   }
 
   /**
@@ -2623,6 +3033,9 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
   CompileFilterStateToSqlWhere(filter: CompositeFilterDescriptor = this.FilterState): string {
     if (!filter?.filters?.length) {
       return '';
+    }
+    if (RequiresRuntimeFilterCompilation(filter)) {
+      return '-- Runtime-compiled parameterized filter (related entities, rolling dates, or list membership).\n-- Compiled securely on the server per execution.';
     }
     if (this.Entity?.Fields?.length) {
       const canonical = MJUserViewEntityExtended.GenerateWhereClauseFromFilterState(

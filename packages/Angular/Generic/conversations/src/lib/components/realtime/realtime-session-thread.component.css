@@ -184,18 +184,18 @@
 }
 
 .turn--user .bubble ::ng-deep .mj-markdown-container a {
-  color: #fff;
+  color: var(--mj-brand-on-primary);
   text-decoration: underline;
 }
 
 .turn--user .bubble ::ng-deep .mj-markdown-container code {
-  color: #fff;
+  color: var(--mj-brand-on-primary);
   background: rgba(255, 255, 255, 0.2);
 }
 
 .turn--user .bubble ::ng-deep .mj-markdown-container pre {
   background: rgba(0, 0, 0, 0.25);
-  color: #fff;
+  color: var(--mj-brand-on-primary);
 }
 
 .turn--user .bubble ::ng-deep .mj-markdown-container blockquote {

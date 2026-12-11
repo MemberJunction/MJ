@@ -1,4 +1,5 @@
 import { Component, Input, Output, EventEmitter, OnInit, OnDestroy, ChangeDetectorRef, ChangeDetectionStrategy } from '@angular/core';
+import { UserSettingObject } from '@memberjunction/ng-shared';
 import { Subscription, interval } from 'rxjs';
 import {
   SchedulingInstrumentationService,
@@ -29,7 +30,7 @@ export class SchedulingOverviewComponent implements OnInit, OnDestroy {
   }
   /** When true, the inner toolbar is hidden — the parent shell is rendering it in `<mj-page-header>` instead. */
   @Input() HideToolbar = false;
-  @Output() StateChange = new EventEmitter<Record<string, unknown>>();
+  @Output() StateChange = new EventEmitter<UserSettingObject>();
 
   /**
    * @deprecated Use {@link StateChange}.

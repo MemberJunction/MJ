@@ -1,7 +1,7 @@
 import { Component, OnInit, OnDestroy, ChangeDetectorRef } from '@angular/core';
 import { ResourceData, MJCommunicationLogEntity, MJCommunicationProviderEntity } from '@memberjunction/core-entities';
 import { RegisterClass } from '@memberjunction/global';
-import { BaseResourceComponent } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { RunView } from '@memberjunction/core';
 
 interface ProviderHealth {
@@ -505,6 +505,9 @@ interface HourlyBucket {
   `]
 })
 export class CommunicationMonitorResourceComponent extends BaseResourceComponent implements OnInit, OnDestroy {
+    private static readonly PREFS_SETTING = 'mj.communication.monitor.prefs.v1';
+
+    public WindowHours = 24;
     public isLoading = false;
     public Stats = {
         totalSent: 0,
@@ -583,12 +586,45 @@ export class CommunicationMonitorResourceComponent extends BaseResourceComponent
 
     async ngOnInit(): Promise<void> {
         super.ngOnInit();
+        const prefs = ReadUserJsonSetting<{ WindowHours?: number }>(
+            CommunicationMonitorResourceComponent.PREFS_SETTING,
+            {},
+            (raw) => {
+                const h = raw['WindowHours'];
+                return typeof h === 'number' && Number.isFinite(h) && h > 0 ? { WindowHours: h } : {};
+            },
+        );
+        if (prefs.WindowHours) {
+            this.WindowHours = prefs.WindowHours;
+        }
+        const hours = Number(this.GetQueryParams()['hours']);
+        if (Number.isFinite(hours) && hours > 0) {
+            this.WindowHours = hours;
+        }
         await this.loadData();
         this.NotifyLoadComplete();
     }
 
     ngOnDestroy(): void {
+        void FlushPendingUserJsonSetting(CommunicationMonitorResourceComponent.PREFS_SETTING);
         super.ngOnDestroy();
+    }
+
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        const hours = Number(params['hours']);
+        if (Number.isFinite(hours) && hours > 0 && hours !== this.WindowHours) {
+            this.WindowHours = hours;
+            WriteUserJsonSettingDebounced(CommunicationMonitorResourceComponent.PREFS_SETTING, { WindowHours: hours });
+            void this.loadData();
+        }
+    }
+
+    public SetWindowHours(hours: number): void {
+        if (!Number.isFinite(hours) || hours <= 0 || hours === this.WindowHours) return;
+        this.WindowHours = hours;
+        WriteUserJsonSettingDebounced(CommunicationMonitorResourceComponent.PREFS_SETTING, { WindowHours: hours });
+        this.UpdateQueryParams({ hours: hours === 24 ? null : String(hours) });
+        void this.loadData();
     }
 
     public async loadData(): Promise<void> {

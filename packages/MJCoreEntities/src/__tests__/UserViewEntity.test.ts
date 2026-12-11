@@ -15,7 +15,7 @@ vi.mock('@memberjunction/global', async (importOriginal) => ({
 
 vi.mock('@memberjunction/core', async () => {
     // The real validator, so the view's save-time Properties checks are exercised for real.
-    const { ValidateUserViewProperties, CompositeFilterSQLCompiler } = await vi.importActual<typeof import('@memberjunction/core')>('@memberjunction/core');
+    const { ValidateUserViewProperties, CompositeFilterSQLCompiler, RequiresRuntimeFilterCompilation } = await vi.importActual<typeof import('@memberjunction/core')>('@memberjunction/core');
     class MockBaseInfo {
         copyInitData(data: Record<string, unknown>) {
             if (data) Object.assign(this, data);
@@ -70,6 +70,7 @@ vi.mock('@memberjunction/core', async () => {
         ValidationErrorType: { Failure: 'Failure', Warning: 'Warning' },
         ValidateUserViewProperties,
         CompositeFilterSQLCompiler,
+        RequiresRuntimeFilterCompilation,
         ParseFilterField: (field: string) => {
             const raw = (field ?? '').trim();
             const dot = raw.indexOf('.');
@@ -1744,6 +1745,78 @@ describe('MJUserViewEntityExtended WhereClause regeneration', () => {
         await view.UpdateWhereClause(true);
         expect(view.GenerateCalls).toHaveLength(1);
     });
+
+    it('Save() regenerates unverified caller-supplied SmartFilterWhereClause and only trusts server-verified previews (F4)', async () => {
+        // 1. Unverified caller-supplied SQL on NEW record MUST trigger AI regeneration (fail-closed)
+        const unverifiedNew = makeSmartView({
+            isSaved: false,
+            smartEnabled: true,
+            prompt: 'also filter to Active',
+            existingSmartWhere: '1 = 1 /* forged */',
+        });
+        unverifiedNew.GeneratedWhereClause = "Status = 'Active'";
+        expect(await unverifiedNew.Save()).toBe(true);
+        expect(unverifiedNew.GenerateCalls).toEqual([{ prompt: 'also filter to Active' }]);
+        expect(unverifiedNew.WhereClause).toBe("Status = 'Active'");
+
+        // 2. Unverified caller-supplied SQL on EXISTING record MUST trigger AI regeneration
+        const unverifiedExisting = makeSmartView({
+            isSaved: true,
+            smartEnabled: true,
+            prompt: 'also filter to Active',
+            promptDirty: true,
+            existingSmartWhere: '1 = 1 /* forged */',
+        });
+        const unverifiedFields = (unverifiedExisting as unknown as { Fields: MockDirtyField[] }).Fields;
+        unverifiedFields.push({ Name: 'SmartFilterWhereClause', Dirty: true });
+        unverifiedExisting.GeneratedWhereClause = "Status = 'Active'";
+        expect(await unverifiedExisting.Save()).toBe(true);
+        expect(unverifiedExisting.GenerateCalls).toEqual([{ prompt: 'also filter to Active' }]);
+        expect(unverifiedExisting.WhereClause).toBe("Status = 'Active'");
+
+        // 3. Server-verified precomputed SmartFilterWhereClause preserves SQL without redundant AI call
+        const verifiedNew = makeSmartView({
+            isSaved: false,
+            smartEnabled: true,
+            prompt: 'also filter to Active',
+            existingSmartWhere: "(ExposeAsAction = 1) AND (Status = 'Active')",
+        });
+        Object.defineProperty(verifiedNew, 'CanTrustPrecomputedSmartFilterWhereClause', {
+            value: () => true,
+        });
+        expect(await verifiedNew.Save()).toBe(true);
+        expect(verifiedNew.GenerateCalls).toEqual([]);
+        expect(verifiedNew.WhereClause).toBe("(ExposeAsAction = 1) AND (Status = 'Active')");
+
+        const verifiedExisting = makeSmartView({
+            isSaved: true,
+            smartEnabled: true,
+            prompt: 'also filter to Active',
+            promptDirty: true,
+            existingSmartWhere: "(ExposeAsAction = 1) AND (Status = 'Active')",
+        });
+        const verifiedFields = (verifiedExisting as unknown as { Fields: MockDirtyField[] }).Fields;
+        verifiedFields.push({ Name: 'SmartFilterWhereClause', Dirty: true });
+        Object.defineProperty(verifiedExisting, 'CanTrustPrecomputedSmartFilterWhereClause', {
+            value: () => true,
+        });
+        expect(await verifiedExisting.Save()).toBe(true);
+        expect(verifiedExisting.GenerateCalls).toEqual([]);
+        expect(verifiedExisting.WhereClause).toBe("(ExposeAsAction = 1) AND (Status = 'Active')");
+    });
+
+    it('UpdateWhereClause() unconditionally clears SmartFilterWhereClause when SmartFilterEnabled is false (F4 2-step smuggling defense)', async () => {
+        // Step 1: unsaved record with SmartFilterEnabled=false, non-empty SmartFilterPrompt, and smuggled SmartFilterWhereClause
+        const disabledUnsaved = makeSmartView({
+            isSaved: false,
+            smartEnabled: false,
+            prompt: 'x',
+            existingSmartWhere: 'Salary > 100000',
+        });
+        await disabledUnsaved.UpdateWhereClause();
+        expect(disabledUnsaved.SmartFilterWhereClause).toBe('');
+        expect(disabledUnsaved.SmartFilterExplanation).toBe('');
+    });
 });
 
 describe('MJUserViewEntityExtended.Validate: Properties', () => {
@@ -1808,5 +1881,39 @@ describe('MJUserViewEntityExtended.GenerateWhereClauseFromFilterState FLS enforc
                 restrictedUser as never,
             ),
         ).toThrow(/Field 'Salary' does not exist on entity 'MJTestEntity' or you do not have access to it/);
+    });
+
+    it('returns the fail-closed 1 = 0 placeholder for runtime-compiled FilterState (related, list, and relative-date filters)', () => {
+        const entityInfo = makeMockEntityInfo([
+            { Name: 'ID', NeedsQuotes: true, TSType: 'String' },
+            { Name: 'CreatedAt', NeedsQuotes: true, TSType: 'Date' },
+        ]);
+
+        const runtimeStates = [
+            {
+                logic: 'and',
+                filters: [
+                    {
+                        related: { kind: 'reverse', relatedEntity: 'MJ: User Roles', joinField: 'UserID' },
+                        quantifier: 'any',
+                        where: { logic: 'and', filters: [] },
+                    },
+                ],
+            },
+            {
+                logic: 'and',
+                filters: [{ list: { listId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' }, quantifier: 'any' }],
+            },
+            {
+                logic: 'and',
+                filters: [{ field: 'CreatedAt', operator: 'gte', value: { relative: 'last', amount: 30, unit: 'days' } }],
+            },
+        ];
+
+        for (const state of runtimeStates) {
+            expect(
+                MJUserViewEntityExtended.GenerateWhereClauseFromFilterState(JSON.stringify(state), entityInfo as never),
+            ).toBe('1 = 0');
+        }
     });
 });

@@ -757,7 +757,13 @@ export class AgentCheckpointAndPauseHelper {
         if (!ctx.AgentRun) {
             return null;
         }
-        await Promise.all([ctx.StepSaveQueue.Flush(), ctx.Hooks.FlushPromptRunnerSaves()]);
+        await Promise.all([
+            ctx.RunInsertQueued && ctx.TreePersistence && ctx.AgentRun.ID
+                ? ctx.TreePersistence.WaitForRunInsert(ctx.AgentRun.ID)
+                : Promise.resolve(),
+            ctx.StepSaveQueue.Flush(),
+            ctx.Hooks.FlushPromptRunnerSaves(),
+        ]);
         const { Scope: scope, ReconciledBeforeSave: reconciledBeforeSave } = this.PrepareRunForFinalSave(
             ctx,
             ctx.AgentRun

@@ -16,6 +16,8 @@ export type {
     NetworkDiagnosticObserver,
     GraphQLResponseHeaders,
     ResponseHeaderObserver,
+    SmartFilterPreviewParams,
+    SmartFilterPreviewResult,
 } from './graphQLDataProvider';
 export * from './graphQLTransactionGroup';
 export { FieldMapper } from './FieldMapper';

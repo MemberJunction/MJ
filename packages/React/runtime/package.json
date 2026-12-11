@@ -1,6 +1,6 @@
 {
   "name": "@memberjunction/react-runtime",
-  "version": "6.3.0-edge.3",
+  "version": "6.3.0-edge.4",
   "description": "Platform-agnostic React component runtime for MemberJunction. Provides core compilation, registry, and execution capabilities for React components in any JavaScript environment.",
   "type": "module",
   "main": "dist/index.js",
@@ -30,13 +30,14 @@
   "homepage": "https://github.com/MemberJunction/MJ#readme",
   "dependencies": {
     "@babel/standalone": "^7.29.1",
-    "@memberjunction/ai-vectors-memory": "6.3.0-edge.3",
-    "@memberjunction/core": "6.3.0-edge.3",
-    "@memberjunction/core-entities": "6.3.0-edge.3",
-    "@memberjunction/global": "6.3.0-edge.3",
-    "@memberjunction/graphql-dataprovider": "6.3.0-edge.3",
-    "@memberjunction/interactive-component-types": "6.3.0-edge.3",
-    "rxjs": "^7.8.2"
+    "@memberjunction/ai-vectors-memory": "6.3.0-edge.4",
+    "@memberjunction/core": "6.3.0-edge.4",
+    "@memberjunction/core-entities": "6.3.0-edge.4",
+    "@memberjunction/global": "6.3.0-edge.4",
+    "@memberjunction/graphql-dataprovider": "6.3.0-edge.4",
+    "@memberjunction/interactive-component-types": "6.3.0-edge.4",
+    "rxjs": "^7.8.2",
+    "@memberjunction/viewing-core": "6.3.0-edge.4"
   },
   "devDependencies": {
     "@babel/core": "^7.29.0",

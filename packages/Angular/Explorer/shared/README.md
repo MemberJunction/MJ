@@ -44,7 +44,8 @@ graph TD
 ## Features
 
 - **SharedService**: Application startup, metadata refresh, resource type registry, event broadcast, notification helpers, engine pre-warming (AIEngineBase, DashboardEngine, ArtifactMetadataEngine)
-- **NavigationService**: Centralized navigation with auto shift-key detection for "open in new tab" behavior, Home app integration, entity/record/dashboard/query/view/search tab creation
+- **NavigationService**: Centralized navigation with auto shift-key detection for "open in new tab" behavior, Home app integration, entity/record/dashboard/query/view/search tab creation, and `MOVED_NAV_ITEMS` / `ResolveRetiredApplication` redirect resolution across consolidated applications (supporting `FromApplicationRetired` and `ToQueryParams`)
+- **User Preference Helpers**: `ReadUserJsonSetting`, `WriteUserJsonSetting`, `WriteUserJsonSettingDebounced`, and `FlushPendingUserJsonSetting` persist dashboard and split-pane layout state through `UserInfoEngine.Instance` without browser storage
 - **BaseNavigationComponent**: Base class for all routable Explorer components
 - **BaseResourceComponent**: Base class for resource-bound components (dashboards, views, custom resources) with lifecycle events (LoadStarted, LoadComplete, ResourceRecordSaved)
 - **EventCodes**: Standardized event code constants for component communication
@@ -151,6 +152,26 @@ export class MyComponent {
 }
 ```
 
+### DeveloperModeService
+Toggle developer mode features with `UserInfoEngine` persistence.
+
+### User Preference Helpers
+
+Typed JSON preference persistence backed exclusively by `UserInfoEngine.Instance` (never `localStorage` or `sessionStorage`):
+
+```typescript
+import {
+  ReadUserJsonSetting,
+  WriteUserJsonSetting,
+  WriteUserJsonSettingDebounced,
+  FlushPendingUserJsonSetting,
+} from '@memberjunction/ng-shared';
+
+const prefs = ReadUserJsonSetting('mj.dataExplorer.layout.v1', DEFAULT_PREFS);
+WriteUserJsonSettingDebounced('mj.dataExplorer.layout.v1', { ...prefs, navWidth: 320 });
+await FlushPendingUserJsonSetting('mj.dataExplorer.layout.v1');
+```
+
 ## Exported API
 
 | Export | Type | Description |
@@ -159,6 +180,11 @@ export class MyComponent {
 | `NavigationService` | Service | Centralized navigation with shift-key detection |
 | `TitleService` | Service | Browser document title management |
 | `DeveloperModeService` | Service | Developer mode toggle with persistence |
+| `ReadUserJsonSetting` | Function | Parse typed JSON settings via `UserInfoEngine.Instance` |
+| `WriteUserJsonSetting` | Function | Persist JSON settings immediately via `UserInfoEngine.Instance` |
+| `WriteUserJsonSettingDebounced` | Function | Debounce rapid preference updates per key |
+| `FlushPendingUserJsonSetting` | Function | Flush queued debounced preference writes on teardown |
+| `CancelPendingUserJsonSetting` | Function | Cancel queued debounced preference writes |
 | `BaseNavigationComponent` | Abstract Class | Base for routable components |
 | `BaseResourceComponent` | Abstract Class | Base for resource-bound components |
 | `EventCodes` | Constants | Standardized event codes |

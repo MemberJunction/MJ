@@ -221,9 +221,10 @@ export class ComponentSpec {
     title: string;  // case-violation-ok-legacy-back-compat: object literals are assigned to this class, so an accessor stub changes what they must supply
     
     /**
-     * Self-declared type - some common options below, can be any string if the standard ones aren't sufficient
+     * Self-declared type - some common options below, can be any string if the standard ones aren't sufficient.
+     * Use `'utility'` for non-visual pure TypeScript helper modules (`language: 'ts'`).
      */
-    type: "report" | "dashboard" | "form" | "table" | "chart" | "navigation" | "search" | string;  // case-violation-ok-legacy-back-compat: object literals are assigned to this class, so an accessor stub changes what they must supply
+    type: "report" | "dashboard" | "form" | "table" | "chart" | "navigation" | "search" | "utility" | string;  // case-violation-ok-legacy-back-compat: object literals are assigned to this class, so an accessor stub changes what they must supply
 
     /**
      * Declares the contract this component implements.
@@ -264,7 +265,7 @@ export class ComponentSpec {
     code: string;  // case-violation-ok-legacy-back-compat: object literals are assigned to this class, so an accessor stub changes what they must supply
 
     /**
-     * Source language of `code` (`'jsx'` or `'tsx'`).
+     * Source language of `code` (`'jsx'`, `'tsx'`, or `'ts'` for pure TypeScript utility modules).
      * Defaults to `'jsx'` when omitted so all legacy ComponentSpec payloads remain compatible (G9).
      */
     language?: ComponentLanguage;  // case-violation-ok-legacy-back-compat: ComponentSpec JSON wire format

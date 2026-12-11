@@ -149,7 +149,7 @@ export class MjRecordCommentsComponent extends BaseAngularComponent implements O
     public static readonly MAX_DRAWER_WIDTH_PX = 860;
 
     @Input() Record: BaseEntity | null = null;
-    @Input() Mode: 'drawer' | 'popover' = 'drawer';
+    @Input() Mode: 'drawer' | 'popover' | 'inline' = 'drawer';
     @Input() IsOpen = false;
     @Input() WidthPx = 400;
 
