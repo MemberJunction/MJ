@@ -48,6 +48,12 @@ Existing concepts in the graph (reuse the exact name when the section refers to 
 - **Naming:** If an existing concept in the list above refers to the same concept, reuse its exact name (an existing concept's name always wins). Otherwise, name each concept with the document's own heading or emphasized term as written, preserving its exact grammatical number (singular or plural) rather than paraphrasing or changing singular to plural or plural to singular.
 - **Policy vs. Process:** Classify a concept as `Policy` when it defines what must or must not hold (a binding rule or constraint). Classify a concept as `Process` when it describes an ordered sequence of steps (how work is carried out).
 
+## Evidence Quotes
+- For every concept and every edge, set `evidenceQuote` to the shortest passage of the Document Section Text that substantiates it: usually one sentence or clause, at most about 40 words.
+- Copy the passage **character for character** from the Document Section Text. Do not paraphrase, summarize, translate, fix typos, or join separate sentences with "...".
+- The quote must come from the Document Section Text, never from the metadata hints, the existing concepts, the grounding targets, or the examples in this prompt. Every quote is checked against the section text, and a quote that is not found there marks the item as unsupported.
+- For a media section with no text, set `evidenceQuote` to `null`.
+
 ## Required Output Schema
 Return ONLY a single valid JSON object (no markdown fences, no commentary) matching:
 ```json
@@ -60,7 +66,8 @@ Return ONLY a single valid JSON object (no markdown fences, no commentary) match
       "specification": "string or null",
       "synonyms": ["string"],
       "parentConceptName": "string or null",
-      "confidence": 0.0
+      "confidence": 0.0,
+      "evidenceQuote": "string (verbatim passage from the Document Section Text) or null"
     }
   ],
   "edges": [
@@ -74,7 +81,8 @@ Return ONLY a single valid JSON object (no markdown fences, no commentary) match
       "targetRecordId": "optional RecordID ('{{ CurrentSectionRef }}' for SourcedFrom/Contradicts, or artifact RecordID)",
       "weight": 0.0,
       "confidence": 0.0,
-      "description": "string"
+      "description": "string",
+      "evidenceQuote": "string (verbatim passage from the Document Section Text) or null"
     }
   ]
 }

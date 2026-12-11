@@ -26,6 +26,40 @@ import type {
     ResolvedGraphOverlayConfig,
 } from './GraphOverlay.types.js';
 
+/**
+ * How an extraction's verbatim evidence quote was located in the section text it claims to come from.
+ *
+ * - `Exact` — the quote occurs character for character in the section text.
+ * - `Normalized` — it occurs once case, whitespace, curly quotes, dashes and markdown emphasis are normalized.
+ * - `Fuzzy` — at least 75% of its words occur, in order, inside one compact span of the section text.
+ * - `NotFound` — the model supplied a quote that could not be located; the extraction is not grounded in the text.
+ * - `NotProvided` — the model supplied no usable quote, so nothing could be checked.
+ * - `NotApplicable` — the section has no text to check against (a non-text media section).
+ */
+export type EvidenceGroundingStatus = 'Exact' | 'Normalized' | 'Fuzzy' | 'NotFound' | 'NotProvided' | 'NotApplicable';
+
+/**
+ * The result of checking a model's evidence quote against the section text, deterministically and without an
+ * LLM. Stored on the `Attributes` of the `SourcedFrom` edge (and of any other edge that carried a quote) as
+ * `{ "Evidence": ExtractionEvidence }`, so reviewers and tools can see the exact passage an extraction rests on.
+ */
+export interface ExtractionEvidence {
+    readonly Status: EvidenceGroundingStatus;
+    /** The quote as the model returned it, or `null` when none was supplied. */
+    readonly Quote: string | null;
+    /** The matching passage copied from the section text, or `null` when the quote was not located. */
+    readonly SourceText: string | null;
+    /**
+     * Zero-based, inclusive character offset of {@link SourceText} in the cited chunk's `Text`, or `null` when the
+     * quote was not located or the section text is not a single chunk's text (a combined timed-media transcript).
+     */
+    readonly StartOffset: number | null;
+    /** Zero-based, exclusive end offset matching {@link StartOffset}. */
+    readonly EndOffset: number | null;
+    /** Fraction (0..1) of the quote's words found in the passage; `1` for `Exact`/`Normalized`, `null` when not located. */
+    readonly Coverage: number | null;
+}
+
 /** Citation linking a synthesized concept or specification rule back to a `Content Item Chunk`. */
 export interface ConceptChunkCitation {
     readonly ChunkID: string;
@@ -33,7 +67,13 @@ export interface ConceptChunkCitation {
     readonly HeadingPath?: string | null;
     /** Tier name of the cited chunk, or `null` when unranked. */
     readonly AuthorityTier: GraphAuthorityTier | null;
+    /**
+     * Short text shown as the citation. When the extraction's evidence quote was located, this is the matching
+     * passage from the section text; otherwise it is the start of the model's own description, not source text.
+     */
     readonly Excerpt?: string | null;
+    /** Result of checking the extraction's evidence quote against the cited section's text, when checked. */
+    readonly Evidence?: ExtractionEvidence | null;
 }
 
 /** Synthesized concept output ready to be persisted into `MJ: Graph Concepts`. */
@@ -58,6 +98,8 @@ export interface SynthesizedGraphConcept {
     readonly AuthorityTierID?: string | null;
     readonly Confidence: number;
     readonly Citations: readonly ConceptChunkCitation[];
+    /** The short verbatim passage of the section text the model gave as evidence for this concept, if any. */
+    readonly EvidenceQuote?: string | null;
     /** Model ID (`MJ: AI Models.ID`) that extracted/proposed this concept, propagated to `ProposingModelID` for D33/A7 model separation (Finding 594). */
     readonly ProposingModelID?: string | null;
 }
@@ -96,6 +138,8 @@ export interface SynthesizedGraphEdge {
     readonly Origin?: 'Declared' | 'Inferred';
     readonly Description: string;
     readonly Attributes?: Record<string, unknown>;
+    /** The short verbatim passage of the section text the model gave as evidence for this edge, if any. */
+    readonly EvidenceQuote?: string | null;
     /** Content Item ID from which this edge was extracted (attached to its proposal for D61 document provenance; Finding 707). */
     readonly SourceContentItemID?: string | null;
     /**

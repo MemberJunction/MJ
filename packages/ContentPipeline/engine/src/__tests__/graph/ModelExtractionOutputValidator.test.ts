@@ -12,7 +12,10 @@ import {
     MAX_CONCEPT_NAME_LENGTH,
     MAX_CONCEPT_TEXT_LENGTH,
     MAX_SYNONYMS_PER_CONCEPT,
+    EDGE_EVIDENCE_ATTRIBUTE_KEY,
+    IsExtractionEvidence,
     ParseModelJSONObject,
+    UNGROUNDED_EVIDENCE_CONFIDENCE_CEILING,
     ValidateModelExtractionOutput,
     type ModelExtractionValidationContext,
 } from '../../graph/ModelExtractionOutputValidator.js';
@@ -623,5 +626,153 @@ describe('ValidateModelExtractionOutput — untrusted entry cases (findings 96, 
             'Considering {section} and \'apostrophes\' before output:\n```json\n{"concepts":[],"edges":[]}\n```';
         expect(ParseModelJSONObject(withPlaceholderThenFence)).toEqual({ concepts: [], edges: [] });
         expect(ParseModelJSONObject('[{"decision":"distinct"}]')).toBeNull();
+    });
+});
+
+
+describe('ValidateModelExtractionOutput — evidence grounding', () => {
+    const SECTION_TEXT =
+        'Net Dollar Retention measures recurring revenue kept from existing customers over twelve months. ' +
+        'Invoices raised for expansion count toward it; refunds reduce it.';
+
+    const conceptPayload = (evidenceQuote: string | undefined, confidence?: number) => ({
+        concepts: [
+            {
+                name: 'Expansion Invoices',
+                conceptType: 'Term',
+                description: 'Invoices for upsell revenue.',
+                ...(evidenceQuote !== undefined ? { evidenceQuote } : {}),
+                ...(confidence !== undefined ? { confidence } : {}),
+            },
+        ],
+        edges: [],
+    });
+
+    it('records a located quote on the citation and uses the source passage as the excerpt', () => {
+        const result = ValidateModelExtractionOutput(
+            conceptPayload('Invoices raised for expansion count toward it'),
+            baseContext({ SectionText: SECTION_TEXT }),
+        );
+        const citation = result.Concepts[0].Citations[0];
+        expect(citation.Evidence?.Status).toBe('Exact');
+        expect(citation.Excerpt).toBe('Invoices raised for expansion count toward it');
+        expect(SECTION_TEXT.slice(citation.Evidence!.StartOffset!, citation.Evidence!.EndOffset!)).toBe(citation.Excerpt);
+        expect(result.Concepts[0].EvidenceQuote).toBe('Invoices raised for expansion count toward it');
+        // No confidence from the model + verbatim support => the grounded default, above the neutral 0.7.
+        expect(result.Concepts[0].Confidence).toBeGreaterThan(0.7);
+    });
+
+    it('keeps an ungrounded concept at capped confidence and says why, by default', () => {
+        const result = ValidateModelExtractionOutput(
+            conceptPayload('Expansion invoices are billed quarterly in arrears', 0.95),
+            baseContext({ SectionText: SECTION_TEXT }),
+        );
+        expect(result.Concepts).toHaveLength(1);
+        expect(result.Concepts[0].Citations[0].Evidence?.Status).toBe('NotFound');
+        expect(result.Concepts[0].Confidence).toBe(UNGROUNDED_EVIDENCE_CONFIDENCE_CEILING);
+        // The excerpt is not passed off as a source quote: it falls back to the description.
+        expect(result.Concepts[0].Citations[0].Excerpt).toBe('Invoices for upsell revenue.');
+        expect(result.Notices.some((n) => n.includes('was not found in the section text'))).toBe(true);
+    });
+
+    it('rejects an ungrounded concept when RejectUngroundedEvidence is on', () => {
+        const result = ValidateModelExtractionOutput(
+            conceptPayload('Expansion invoices are billed quarterly in arrears'),
+            baseContext({ SectionText: SECTION_TEXT, RejectUngroundedEvidence: true }),
+        );
+        expect(result.Concepts).toHaveLength(0);
+        expect(result.Rejected[0].Reason).toContain('was not found in the section text');
+    });
+
+    it('does not reject a concept that simply gave no quote', () => {
+        const result = ValidateModelExtractionOutput(
+            conceptPayload(undefined),
+            baseContext({ SectionText: SECTION_TEXT, RejectUngroundedEvidence: true }),
+        );
+        expect(result.Concepts).toHaveLength(1);
+        expect(result.Concepts[0].Citations[0].Evidence?.Status).toBe('NotProvided');
+        expect(result.Concepts[0].Confidence).toBe(0.7);
+    });
+
+    it('leaves output unchanged when no section text is supplied', () => {
+        const result = ValidateModelExtractionOutput(
+            conceptPayload('Expansion invoices are billed quarterly in arrears', 0.95),
+            baseContext(),
+        );
+        expect(result.Concepts[0].Citations[0].Evidence).toBeUndefined();
+        expect(result.Concepts[0].Confidence).toBe(0.95);
+        expect(result.Concepts[0].Citations[0].Excerpt).toBe('Invoices for upsell revenue.');
+    });
+
+    it('records evidence on an edge that carries its own quote', () => {
+        const result = ValidateModelExtractionOutput(
+            {
+                concepts: [{ name: 'Expansion Invoices', conceptType: 'Term', description: 'x' }],
+                edges: [
+                    {
+                        sourceName: 'Invoices',
+                        sourceEntityName: 'MJ: Entities',
+                        sourceRecordId: 'ent-invoices',
+                        edgeTypeName: 'Measures',
+                        targetName: 'Net Dollar Retention',
+                        targetEntityName: GRAPH_CONCEPTS_ENTITY_NAME,
+                        evidenceQuote: 'invoices raised for expansion count toward it',
+                    },
+                ],
+            },
+            baseContext({ SectionText: SECTION_TEXT }),
+        );
+        expect(result.Edges).toHaveLength(1);
+        const evidence = result.Edges[0].Attributes?.[EDGE_EVIDENCE_ATTRIBUTE_KEY];
+        expect(IsExtractionEvidence(evidence)).toBe(true);
+        expect(IsExtractionEvidence(evidence) && evidence.Status).toBe('Normalized');
+    });
+
+    it('gives a SourcedFrom edge without its own quote the evidence of the concept it cites', () => {
+        const result = ValidateModelExtractionOutput(
+            {
+                concepts: [
+                    {
+                        name: 'Expansion Invoices',
+                        conceptType: 'Term',
+                        description: 'x',
+                        evidenceQuote: 'Invoices raised for expansion count toward it',
+                    },
+                ],
+                edges: [
+                    {
+                        sourceName: 'Expansion Invoices',
+                        sourceEntityName: GRAPH_CONCEPTS_ENTITY_NAME,
+                        edgeTypeName: 'SourcedFrom',
+                        targetName: 'section',
+                        targetEntityName: 'MJ: Content Item Chunks',
+                        targetRecordId: EXTRACTION_SECTION_ALIAS,
+                    },
+                ],
+            },
+            baseContext({
+                SectionText: SECTION_TEXT,
+                EdgeTypeRules: [
+                    {
+                        EdgeTypeName: 'SourcedFrom',
+                        IsDirected: true,
+                        AllowedSources: [GRAPH_CONCEPTS_ENTITY_NAME],
+                        AllowedTargets: ['MJ: Content Item Chunks'],
+                    },
+                ],
+            }),
+        );
+        expect(result.Edges).toHaveLength(1);
+        const evidence = result.Edges[0].Attributes?.[EDGE_EVIDENCE_ATTRIBUTE_KEY];
+        expect(IsExtractionEvidence(evidence) && evidence.Status).toBe('Exact');
+        expect(IsExtractionEvidence(evidence) && evidence.Quote).toBe('Invoices raised for expansion count toward it');
+    });
+
+    it('is stable when its own output is validated again (the persister re-validates)', () => {
+        const context = baseContext({ SectionText: SECTION_TEXT });
+        const first = ValidateModelExtractionOutput(conceptPayload('Expansion invoices are billed quarterly in arrears', 0.95), context);
+        const second = ValidateModelExtractionOutput({ concepts: first.Concepts, edges: first.Edges }, context);
+        expect(second.Concepts[0].Confidence).toBe(first.Concepts[0].Confidence);
+        expect(second.Concepts[0].Citations[0].Evidence).toEqual(first.Concepts[0].Citations[0].Evidence);
     });
 });

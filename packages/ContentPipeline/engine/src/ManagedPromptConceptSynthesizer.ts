@@ -579,6 +579,8 @@ export class ManagedPromptConceptSynthesizer extends BaseConceptSynthesizer impl
             ConceptTypes: request.ConceptTypes,
             GroundingTargets: request.GroundingTargets,
             EdgeTypeRules: request.EdgeTypeRules,
+            SectionText: request.Section.Text,
+            SectionTextIsChunkText: !(request.Section.MediaChunkRanges && request.Section.MediaChunkRanges.length > 0),
         });
         for (const notice of validated.Notices) {
             LogStatus(`[Graph Concept Extraction] section ${request.Section.SectionID}: ${notice}`);

@@ -227,6 +227,22 @@ export async function FilterReadableConcepts(
 }
 
 /**
+ * Reads `GraphRejectUngroundedEvidence` from the stage configuration. When true, a concept or edge whose evidence
+ * quote was supplied but cannot be found in the section text is rejected instead of being kept at reduced
+ * confidence. Defaults to false, because rejecting lowers recall and a paraphrased quote is not always invented.
+ */
+export function ResolveRejectUngroundedEvidence(configuration: StageContext['Configuration']): boolean {
+    const raw = configuration['GraphRejectUngroundedEvidence'];
+    if (raw === undefined) {
+        return false;
+    }
+    if (typeof raw !== 'boolean') {
+        throw new Error(`Invalid GraphRejectUngroundedEvidence '${String(raw)}': must be true or false.`);
+    }
+    return raw;
+}
+
+/**
  * Validates one section's model output, runs targeted name-collision checks (zero whole-graph load),
  * runs post-extraction semantic concept matching when a vector adapter is active, persists what
  * passed, and syncs newly written concepts into Canon's vector space and `run.InRunConceptVectors`.
@@ -266,6 +282,9 @@ export async function ValidateAndPersistSection(
                 ConceptTypes: shared.ConceptTypes,
                 GroundingTargets: answer.GroundingTargets,
                 EdgeTypeRules: shared.EdgeTypeRules,
+                SectionText: section.Text,
+                SectionTextIsChunkText: !(section.MediaChunkRanges && section.MediaChunkRanges.length > 0),
+                RejectUngroundedEvidence: ResolveRejectUngroundedEvidence(context.Configuration),
             },
         );
     const nameKey = (name: string): string => name.trim().toLowerCase();

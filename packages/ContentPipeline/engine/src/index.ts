@@ -28,6 +28,7 @@ export * from './extractors/index.js';
 export * from './stages/index.js';
 export * from './DetectionCatalog.js';
 export * from './graph/ModelExtractionOutputValidator.js';
+export * from './graph/EvidenceAligner.js';
 export * from './graph/CanonEmbeddingConfig.js';
 export * from './graph/CanonVectorStore.js';
 export * from './graph/CanonVectorSyncService.js';
