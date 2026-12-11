@@ -1613,4 +1613,137 @@ describe('ViewWorkspaceComponent (DOM)', () => {
     expect(persistSharingMock).toHaveBeenCalledTimes(1);
     expect(callOrder).toEqual(['save:IsShared=true', 'persist-sharing']);
   });
+
+  it('serializes overlapping runPersonalAutoSave and OnSaveView so view.Save() never runs concurrently and manual edits win (R2-F2 & P2)', async () => {
+    vi.useFakeTimers();
+    try {
+      settingsStore.set('mj.view.autoSavePersonalViews', 'true');
+      const entity = makeEntity();
+      let activeSaveCount = 0;
+      let maxConcurrentSaves = 0;
+      const savedNames: string[] = [];
+      let resolveFirstSave: ((ok: boolean) => void) | null = null;
+      let callIdx = 0;
+
+      const personalView = {
+        ID: '99999999-9999-4999-8999-999999999999',
+        EntityID: entity.ID,
+        Name: 'Personal Pipeline',
+        Description: 'Original',
+        IsShared: false,
+        IsDefault: false,
+        UserCanEdit: true,
+        UserCanView: true,
+        WhereClause: '',
+        SmartFilterEnabled: false,
+        SmartFilterPrompt: '',
+        SmartFilterWhereClause: '',
+        SmartFilterExplanation: '',
+        CustomWhereClause: false,
+        FilterState: null,
+        GridState: null,
+        GridStateObject: null,
+        SortState: null,
+        SortStateObject: [],
+        ViewTypeID: null,
+        DisplayState: null,
+        DisplayStateObject: { defaultMode: 'grid' as const, viewTypeConfigs: [] },
+        CardState: null,
+        Properties: null,
+        AlternateBaseView: null,
+        Save: vi.fn(async () => {
+          activeSaveCount++;
+          maxConcurrentSaves = Math.max(maxConcurrentSaves, activeSaveCount);
+          callIdx++;
+          const currentCall = callIdx;
+          if (currentCall === 1) {
+            await new Promise<boolean>((resolve) => {
+              resolveFirstSave = resolve;
+            });
+          }
+          savedNames.push(personalView.Name);
+          activeSaveCount--;
+          return true;
+        }),
+      } as unknown as MJUserViewEntityExtended;
+
+      const f = renderComponentFixture(ViewWorkspaceComponent, {
+        imports: [EntityViewerModule],
+        inputs: {
+          Entity: entity,
+          Provider: createFakeProvider(),
+          AutoSaveView: true,
+          SelectedView: personalView,
+        },
+      });
+      const comp = f.componentInstance as ViewWorkspaceComponent;
+      f.detectChanges(false);
+
+      // 1. Debounced auto-save timer is cancelled immediately when OnSaveView() is called
+      comp['schedulePersonalAutoSave']('debounced');
+      const manualFirst = comp.OnSaveView({
+        Name: 'Manual Before Debounce',
+        Description: 'Manual desc',
+        IsShared: false,
+        SaveAsNew: false,
+        Columns: [],
+        SortField: null,
+        SortDirection: 'asc',
+        SortItems: [],
+        SmartFilterEnabled: false,
+        SmartFilterPrompt: '',
+        FilterState: null,
+        AggregatesConfig: null,
+      });
+      f.detectChanges(false);
+      vi.advanceTimersByTime(2000);
+      resolveFirstSave!(true);
+      await manualFirst;
+      f.detectChanges(false);
+      expect(personalView.Save).toHaveBeenCalledTimes(1);
+      expect(personalView.Name).toBe('Manual Before Debounce');
+
+      // 2. Overlapping in-flight runPersonalAutoSave() + OnSaveView() MUST serialize (zero concurrent Save() calls)
+      callIdx = 0;
+      savedNames.length = 0;
+      (personalView.Save as ReturnType<typeof vi.fn>).mockClear();
+
+      const autoSavePromise = comp['runPersonalAutoSave']();
+      expect(personalView.Save).toHaveBeenCalledTimes(1);
+
+      const manualDuringInFlight = comp.OnSaveView({
+        Name: 'Manual Final Name',
+        Description: 'Final description',
+        IsShared: false,
+        SaveAsNew: false,
+        Columns: [],
+        SortField: null,
+        SortDirection: 'asc',
+        SortItems: [],
+        SmartFilterEnabled: false,
+        SmartFilterPrompt: '',
+        FilterState: null,
+        AggregatesConfig: null,
+      });
+
+      // Manual save must wait until the in-flight auto-save finishes before starting its own Save()
+      await Promise.resolve();
+      expect(personalView.Save).toHaveBeenCalledTimes(1);
+
+      resolveFirstSave!(true);
+      await Promise.all([autoSavePromise, manualDuringInFlight]);
+
+      expect(maxConcurrentSaves).toBe(1);
+      expect(personalView.Save).toHaveBeenCalledTimes(2);
+      expect(savedNames).toEqual(['Manual Before Debounce', 'Manual Final Name']);
+      expect(personalView.Name).toBe('Manual Final Name');
+
+      // 3. P2: OnAiFilterPreviewCleared() clears FilterDialogState as well
+      comp.FilterDialogState = { logic: 'and', filters: [{ field: 'Name', operator: 'eq', value: 'Stale' }] };
+      comp.OnAiFilterPreviewCleared();
+      expect(comp.FilterDialogState).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

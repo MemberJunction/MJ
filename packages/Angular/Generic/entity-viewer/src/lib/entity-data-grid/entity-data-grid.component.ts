@@ -525,12 +525,27 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
 
   private _gridState: ViewGridState | null = null;
   /**
+   * Explicit `[GridState]` passed by the host. Mirroring `_columnsFromHost`, a host-supplied
+   * grid state must survive `Params` filter churn on the same entity (where Angular skips
+   * `set GridState` because the object reference is unchanged, while `onParamsChanged()` runs).
+   */
+  private _hostGridState: ViewGridState | null = null;
+  private _gridStateFromHost: boolean = false;
+  /**
+   * Explicit `[AggregatesConfig]` passed by the host, preserved across same-entity `Params` churn.
+   */
+  private _hostAggregatesConfig: ViewGridAggregatesConfig | null = null;
+  private _aggregatesConfigFromHost: boolean = false;
+  /**
    * Grid state from a User View - controls columns, widths, order, sort
    * When provided, this takes precedence over auto-generated columns
    */
   @Input()
   set GridState(value: ViewGridState | null) {
     const previousValue = this._gridState;
+    this._hostGridState = value;
+    this._gridStateFromHost = value != null;
+    this._gridStateFromUserDefault = false;
     this._gridState = value;
     if (value !== previousValue) {
       if (value) {
@@ -1477,6 +1492,8 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
    */
   @Input()
   set AggregatesConfig(value: ViewGridAggregatesConfig | null) {
+    this._hostAggregatesConfig = value;
+    this._aggregatesConfigFromHost = value != null;
     this._aggregatesConfig = value;
   }
   get AggregatesConfig(): ViewGridAggregatesConfig | null {
@@ -2499,6 +2516,34 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
   }
 
   /**
+   * Restores host-bound `[GridState]` and `[AggregatesConfig]` after `onParamsChanged()` resolves
+   * `this._entityInfo`, ensuring same-entity filter/param churn preserves custom columns and
+   * aggregates while cross-entity switches do not leak Entity A's state onto Entity B.
+   */
+  private restoreHostGridAndAggregateInputs(previousEntityName: string | null): void {
+    const entityChanged = Boolean(
+      previousEntityName && this._entityInfo && previousEntityName !== this._entityInfo.Name
+    );
+    if (this._gridStateFromHost && this._hostGridState) {
+      const settings = this._hostGridState.columnSettings;
+      const matchesEntityColumns = Boolean(
+        this._entityInfo &&
+        settings?.length &&
+        settings.some(col =>
+          this._entityInfo!.Fields.some(f => f.Name.toLowerCase() === col.Name.toLowerCase())
+        )
+      );
+      if (!entityChanged || matchesEntityColumns) {
+        this._gridState = this._hostGridState;
+        this._gridStateFromUserDefault = false;
+      }
+    }
+    if (this._aggregatesConfigFromHost && this._hostAggregatesConfig && !entityChanged) {
+      this._aggregatesConfig = this._hostAggregatesConfig;
+    }
+  }
+
+  /**
    * Called when Params input changes. Handles loading view entity metadata
    * and triggering data load if allowed.
    */
@@ -2508,6 +2553,8 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
       this._viewEntity = null;
       return;
     }
+
+    const previousEntityName = this._entityInfo?.Name ?? null;
 
     // Suppress persistence during view transition to prevent old view's state
     // from being saved to the new view's storage
@@ -2519,6 +2566,7 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
     // Reset internal grid state when params change - this ensures we don't
     // carry over column/sort settings from a previous view when switching views
     this._gridState = null;
+    this._gridStateFromUserDefault = false;
     this._sortState = [];
 
     // Reset aggregates when switching views - don't carry over from previous view
@@ -2537,6 +2585,7 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
         // ViewEntity was provided directly
         this._viewEntity = this._params.ViewEntity as MJUserViewEntityExtended;
         this._entityInfo = this.getEntityInfoFromViewEntity(this._viewEntity);
+        this.restoreHostGridAndAggregateInputs(previousEntityName);
         this.applyViewEntitySettings();
       } else if (this._params.ViewID) {
         // Load view entity by ID from engine
@@ -2548,6 +2597,7 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
           this._viewEntity = await ViewInfo.GetViewEntity(this._params.ViewID);
         }
         this._entityInfo = this.getEntityInfoFromViewEntity(this._viewEntity);
+        this.restoreHostGridAndAggregateInputs(previousEntityName);
         this.applyViewEntitySettings();
       } else if (this._params.ViewName) {
         // Load view entity by name from engine
@@ -2559,12 +2609,14 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
           this._viewEntity = await ViewInfo.GetViewEntityByName(this._params.ViewName);
         }
         this._entityInfo = this.getEntityInfoFromViewEntity(this._viewEntity);
+        this.restoreHostGridAndAggregateInputs(previousEntityName);
         this.applyViewEntitySettings();
       } else if (this._params.EntityName) {
         // Dynamic view - just get entity metadata
         this._viewEntity = null;
         const md = this.ProviderToUse;
         this._entityInfo = md.Entities.find(e => e.Name === this._params!.EntityName) || null;
+        this.restoreHostGridAndAggregateInputs(previousEntityName);
 
         // Reset columns to force regeneration from metadata when switching to dynamic view.
         // This ensures we don't carry over column config from a previous saved view.
@@ -2579,8 +2631,8 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
           this._columns = [];
         }
 
-        // For dynamic views, try to load user's saved defaults
-        if (this._entityInfo && this._autoPersistState) {
+        // For dynamic views, try to load user's saved defaults (only when host did not supply GridState)
+        if (this._entityInfo && this._autoPersistState && !this._gridState) {
           this.loadUserDefaultGridState(this._entityInfo.Name);
         }
       }
@@ -2626,6 +2678,11 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
         await Promise.resolve();
         if (this._allowLoad) {
           await this.loadData(false);
+        } else if (this.effectiveAggregatesConfig?.expressions?.length) {
+          // Host manages row loading (`[AllowLoad]="false"`, e.g. GridViewRendererComponent inside
+          // EntityViewerComponent); re-evaluate aggregates against the updated Params so cards and
+          // footer summaries stay synchronized with filter changes instead of vanishing.
+          void this.RefreshAggregates();
         }
       }
     } catch (error) {

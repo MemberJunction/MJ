@@ -59,14 +59,14 @@ function makeSavedView(overrides?: Partial<MJUserViewEntityExtended>): MJUserVie
   });
   const view = new TestUserViewEntity(USER_VIEWS);
   view.Hydrate({
-    ID: 'V1111111-1111-1111-1111-111111111111',
-    Name: 'Active Accounts',
-    EntityID: ACCOUNTS.ID,
-    WhereClause: "Status = 'Active'",
+    ID: overrides?.ID ?? 'V1111111-1111-1111-1111-111111111111',
+    Name: overrides?.Name ?? 'Active Accounts',
+    EntityID: overrides?.EntityID ?? ACCOUNTS.ID,
+    WhereClause: overrides?.WhereClause ?? "Status = 'Active'",
     FilterState: filterJson,
-    CustomWhereClause: false,
-    SmartFilterEnabled: false,
-    OrderByClause: '',
+    CustomWhereClause: overrides?.CustomWhereClause ?? false,
+    SmartFilterEnabled: overrides?.SmartFilterEnabled ?? false,
+    OrderByClause: overrides?.OrderByClause ?? '',
   });
   if (overrides) {
     Object.assign(view, overrides);
@@ -189,5 +189,109 @@ describe('WorkspaceDraftState & ViewerQueryPlanner integration in ng-entity-view
       Aggregates: [{ expression: 'COUNT(*)', alias: 'agg-1' }],
     });
     expect(aggCall.Filter).toEqual(direct.Filter);
+  });
+
+  it('preserves host-bound GridState custom columns/widths and triggers RefreshAggregates when AllowLoad=false Params change on filter/clear (R2-F1)', async () => {
+    const view = makeSavedView();
+    const cdr = new StubChangeDetectorRef();
+    const elementRef = new ElementRef<HTMLElement>(document.createElement('div'));
+    const ngZone = TestBed.inject(NgZone);
+    const grid = new EntityDataGridComponent(
+      cdr,
+      elementRef,
+      {} as ConstructorParameters<typeof EntityDataGridComponent>[2],
+      ngZone
+    );
+
+    const recordedCalls: RunViewParams[] = [];
+    const fakeProvider = createFakeProvider({
+      entities: [ACCOUNTS],
+      entityByName: () => ACCOUNTS,
+      runViewResults: (p: RunViewParams) => {
+        recordedCalls.push(p);
+        return [];
+      },
+    });
+    grid.Provider = fakeProvider;
+
+    const customGridState = {
+      columnSettings: [
+        { Name: 'Name', DisplayName: 'Account Title', userDisplayName: 'Custom Title', hidden: false, width: 320, orderIndex: 0 },
+        { Name: 'Status', DisplayName: 'Lifecycle', hidden: false, width: 140, orderIndex: 1 },
+      ],
+      aggregates: {
+        expressions: [{ id: 'agg-count', label: 'Matching Accounts', expression: 'COUNT(*)', displayType: 'card' as const, enabled: true }],
+      },
+    };
+
+    // Simulate GridViewRendererComponent inside EntityViewerComponent: AllowLoad=false + host [GridState] + [Params]
+    grid.AllowLoad = false;
+    grid.AutoRefreshOnParamsChange = true;
+    grid.GridState = customGridState;
+    grid.Params = { EntityName: ACCOUNTS.Name, ExtraFilter: "Status = 'Active'" };
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const initialCols = grid.agColumnDefs.filter((c) => c.field === 'Name' || c.field === 'Status');
+    expect(initialCols.map((c) => c.field)).toEqual(['Name', 'Status']);
+    expect(initialCols[0].headerName).toBe('Custom Title');
+    expect(initialCols[0].width).toBe(320);
+    expect(grid.CardAggregates).toHaveLength(1);
+
+    recordedCalls.length = 0;
+
+    // Now simulate filter change (OverrideFilterState / ReplaceViewWhereClause): Angular updates [Params]
+    // with a new object reference while skipping set GridState (same object reference).
+    const nextFilter: CompositeFilterDescriptor = {
+      logic: 'and',
+      filters: [{ field: 'Name', operator: 'startswith', value: 'Acme' }],
+    };
+    grid.Params = { EntityName: ACCOUNTS.Name, Filter: nextFilter };
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // 1. Custom GridState columns, headers, widths, and aggregates MUST survive onParamsChanged()
+    expect(grid.GridState).toBe(customGridState);
+    const afterCols = grid.agColumnDefs.filter((c) => c.field === 'Name' || c.field === 'Status');
+    expect(afterCols.map((c) => c.field)).toEqual(['Name', 'Status']);
+    expect(afterCols[0].headerName).toBe('Custom Title');
+    expect(afterCols[0].width).toBe(320);
+    expect(grid.CardAggregates).toHaveLength(1);
+
+    // 2. RefreshAggregates MUST have re-run automatically against the updated Filter params
+    const aggCall = recordedCalls.find((c) => c.MaxRows === 0 && Array.isArray(c.Aggregates));
+    expect(aggCall).toBeDefined();
+    expect(aggCall?.Filter).toEqual(nextFilter);
+    expect(aggCall?.ViewID).toBeUndefined();
+    expect(view.ID).toBeTruthy();
+  });
+
+  it('includes FilterText as UserSearchString in FetchAllRowsForExport after clearing a Smart Filter (P2)', async () => {
+    const smartView = makeSavedView({
+      SmartFilterEnabled: true,
+      WhereClause: "Status = 'Active'",
+    });
+    const viewer = makeViewerWithView(smartView);
+    const recordedExportCalls: RunViewParams[] = [];
+    viewer.Provider = createFakeProvider({
+      entities: [ACCOUNTS],
+      entityByName: () => ACCOUNTS,
+      runViewResults: (p: RunViewParams) => {
+        recordedExportCalls.push(p);
+        return [];
+      },
+    });
+    viewer.FilterText = 'acme';
+
+    // Before clearing Smart Filter: UserSearchString is suppressed
+    await viewer.FetchAllRowsForExport();
+    expect(recordedExportCalls[0]?.UserSearchString).toBeUndefined();
+
+    // After clearing Smart Filter (ReplaceViewWhereClause = true): UserSearchString is included
+    viewer.ReplaceViewWhereClause = true;
+    viewer.OverrideWhereClause = '';
+    await viewer.FetchAllRowsForExport();
+    expect(recordedExportCalls[1]?.UserSearchString).toBe('acme');
+    expect(recordedExportCalls[1]?.ViewID).toBeUndefined();
   });
 });

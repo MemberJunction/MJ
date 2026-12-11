@@ -1508,6 +1508,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
           .join(', ');
       }
 
+      const routing = this.resolveFilterRouting();
       const result = await rv.RunView<Record<string, unknown>>({
         ...this.BuildViewTargetParams(entity),
         ResultType: 'simple',
@@ -1516,7 +1517,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
         MaxRows: EntityViewerComponent.EXPORT_MAX_RECORDS,
         StartRow: 0,
         OrderBy: orderBy,
-        UserSearchString: config.serverSideFiltering && !this.ViewEntity?.SmartFilterEnabled
+        UserSearchString: config.serverSideFiltering && (!this.ViewEntity?.SmartFilterEnabled || routing.replaceViewWhereClause)
           ? this.DebouncedFilterText || undefined
           : undefined
       });

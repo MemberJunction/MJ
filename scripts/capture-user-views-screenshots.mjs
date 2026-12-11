@@ -2,8 +2,8 @@
 /**
  * High-DPI Playwright screenshot capture script for User Views & Data Explorer.
  *
- * Captures screenshots into `guides/images/user-views/*.png` from a running,
- * authenticated MJ Explorer instance.
+ * Captures all 9 target screenshots into `guides/images/user-views/*.png` from a
+ * running, authenticated MJ Explorer instance at `deviceScaleFactor: 2`.
  *
  * Usage:
  *   node scripts/capture-user-views-screenshots.mjs --url http://localhost:4201 --storage-state /tmp/mj-auth.json
@@ -18,63 +18,155 @@ import { fileURLToPath } from 'node:url';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '..');
 
+async function selectViewType(page, label) {
+  const switcherBtn = page.locator('mj-view-type-switcher button').first();
+  if (!(await switcherBtn.count())) return false;
+  await switcherBtn.click();
+  await page.waitForTimeout(400);
+  const option = page
+    .locator(
+      `mj-view-type-switcher button:has-text("${label}"), [role="menuitem"]:has-text("${label}"), [role="option"]:has-text("${label}")`
+    )
+    .first();
+  if (await option.count()) {
+    await option.click();
+    await page.waitForTimeout(1600);
+    return true;
+  }
+  return false;
+}
+
 /**
- * Ordered capture manifest targeting `guides/images/user-views/*.png`.
+ * Ordered capture manifest targeting all 9 `guides/images/user-views/*.png` assets.
  * Selectors intentionally prefer semantic `data-testid` hooks and stable ARIA roles.
  */
 export const CAPTURE_TARGETS = [
   {
     file: 'workspace-grid.png',
-    title: 'Data Explorer Workspace & Spreadsheet Grid',
+    title: 'Data Explorer Workspace, Clean Toolbar, Just Ask Bar & Spreadsheet Grid',
     route: '/app/data-explorer?entity=MJ%3A%20AI%20Agents',
     waitForSelector: 'mj-view-workspace, mj-entity-data-grid',
     prepare: null,
   },
   {
     file: 'filter-pills-and-ai.png',
-    title: 'Filter Pill Bar, AI Smart Filter Bar & Alternate Base Views',
+    title: 'Just Ask View AI Bar, Prompt History Popover, Applied Pills Underneath & Alternate Base Views',
     route: '/app/data-explorer?entity=MJ%3A%20AI%20Agents',
-    waitForSelector: 'mj-filter-pill-bar, mj-ai-filter-bar',
-    prepare: null,
+    waitForSelector: 'mj-ai-filter-bar',
+    prepare: async (page) => {
+      const historyBtn = page.locator('mj-ai-filter-bar button[aria-label*="history" i], mj-ai-filter-bar input').first();
+      if (await historyBtn.count()) {
+        await historyBtn.click();
+        await page.waitForTimeout(600);
+      }
+    },
+  },
+  {
+    file: 'filter-builder-dialog.png',
+    title: 'Structured AND/OR Filter Builder Dialog',
+    route: '/app/data-explorer?entity=MJ%3A%20AI%20Agents',
+    waitForSelector: 'mj-view-workspace',
+    prepare: async (page) => {
+      const configBtn = page
+        .locator('button[title*="Configure view settings" i], [data-testid="configure-view-btn"], button:has-text("Configure")')
+        .first();
+      if (await configBtn.count()) {
+        await configBtn.click();
+        await page.waitForTimeout(1000);
+        const filtersTab = page.locator('mj-view-config-panel button:has-text("Filters")').first();
+        if (await filtersTab.isVisible().catch(() => false)) {
+          await filtersTab.click();
+          await page.waitForTimeout(600);
+        }
+        const openBuilderBtn = page
+          .locator('mj-view-config-panel button:has-text("Edit Rules"), mj-view-config-panel button:has-text("Filter Builder")')
+          .first();
+        if (await openBuilderBtn.isVisible().catch(() => false)) {
+          await openBuilderBtn.click();
+          await page.waitForTimeout(800);
+        }
+      }
+    },
   },
   {
     file: 'record-inspector-drawer.png',
-    title: 'Tabbed Record Inspector Drawer',
+    title: 'Form-Section Record Inspector Drawer (Quick Preview/Edit, Field Comments, History & Tags)',
     route: '/app/data-explorer?entity=MJ%3A%20AI%20Agents',
     waitForSelector: 'mj-entity-data-grid',
     prepare: async (page) => {
       const firstRow = page.locator('.ag-center-cols-container .ag-row').first();
       if (await firstRow.count()) {
         await firstRow.click();
-        await page.waitForTimeout(1200);
+        await page.waitForTimeout(1400);
       }
     },
   },
   {
     file: 'pluggable-view-types.png',
-    title: 'Pluggable ViewTypes Switcher & Kanban/Chart/Pivot Renderers',
+    title: 'Pluggable ViewType Switcher Overlay & Kanban Board Renderer',
     route: '/app/data-explorer?entity=MJ%3A%20AI%20Agents',
     waitForSelector: 'mj-entity-viewer',
     prepare: async (page) => {
-      const switcherBtn = page.locator('mj-view-type-switcher button').first();
-      if (await switcherBtn.count()) {
-        await switcherBtn.click();
+      await selectViewType(page, 'Kanban');
+    },
+  },
+  {
+    file: 'chart-view-type.png',
+    title: 'Pie Chart with Top-N + Other Rollup, Right Legend & Color-Matched Multi-Tab Drill-Down',
+    route: '/app/data-explorer?entity=MJ%3A%20AI%20Agents',
+    waitForSelector: 'mj-entity-viewer',
+    prepare: async (page) => {
+      await selectViewType(page, 'Chart');
+      const settingsBtn = page.locator('mj-chart-view-renderer button[aria-label="Chart settings"]').first();
+      if (await settingsBtn.isVisible().catch(() => false)) {
+        await settingsBtn.click();
         await page.waitForTimeout(500);
-        const kanbanBtn = page.locator('mj-view-type-switcher button:has-text("Kanban"), [role="menuitem"]:has-text("Kanban")').first();
-        if (await kanbanBtn.count()) {
-          await kanbanBtn.click();
-          await page.waitForTimeout(1800);
+        const typeSelect = page.locator('[data-testid="chart-type-select"]').first();
+        if (await typeSelect.isVisible().catch(() => false)) {
+          await typeSelect.click();
+          await page.waitForTimeout(300);
+          const pieOpt = page.locator('[role="option"]:has-text("Pie")').first();
+          if (await pieOpt.isVisible().catch(() => false)) {
+            await pieOpt.click();
+            await page.waitForTimeout(600);
+          }
         }
+        await settingsBtn.click();
+        await page.waitForTimeout(500);
+      }
+      // Click up to two legend items to open color-matched multi-tab drill-downs.
+      const legendItems = page.locator('[data-testid="chart-legend-item"]');
+      const count = await legendItems.count();
+      for (let i = 0; i < Math.min(2, count); i++) {
+        await legendItems.nth(i).click();
+        await page.waitForTimeout(600);
+      }
+    },
+  },
+  {
+    file: 'pivot-view-type.png',
+    title: 'Pivot Two-Dimensional Cross-Tabulation with Filterable Pickers & Multi-Tab Drill-Down',
+    route: '/app/data-explorer?entity=MJ%3A%20AI%20Agents',
+    waitForSelector: 'mj-entity-viewer',
+    prepare: async (page) => {
+      await selectViewType(page, 'Pivot');
+      const dataCells = page.locator('mj-pivot-view-renderer td button, mj-pivot-view-renderer .pivot-cell-btn');
+      const count = await dataCells.count();
+      for (let i = 0; i < Math.min(2, count); i++) {
+        await dataCells.nth(i).click();
+        await page.waitForTimeout(600);
       }
     },
   },
   {
     file: 'sharing-and-categories.png',
-    title: 'Unified View Studio Sharing & Categories',
+    title: 'Unified View Studio Sharing Panel & User View Categories',
     route: '/app/data-explorer?entity=MJ%3A%20AI%20Agents',
     waitForSelector: 'mj-view-workspace',
     prepare: async (page) => {
-      const configBtn = page.locator('button[title*="Configure view settings" i], [data-testid="configure-view-btn"], button:has-text("Configure")').first();
+      const configBtn = page
+        .locator('button[title*="Configure view settings" i], [data-testid="configure-view-btn"], button:has-text("Configure")')
+        .first();
       if (await configBtn.count()) {
         await configBtn.click();
         await page.waitForTimeout(1200);
@@ -88,7 +180,7 @@ export const CAPTURE_TARGETS = [
   },
   {
     file: 'user-view-resource.png',
-    title: 'UserViewResource Tab & Pin/Dashboard Actions',
+    title: 'Standalone UserViewResource Tab (/resource/view/:viewId)',
     route: '/app/data-explorer?entity=MJ%3A%20Users',
     waitForSelector: 'mj-view-workspace',
     prepare: null,

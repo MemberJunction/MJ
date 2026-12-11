@@ -1765,6 +1765,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
   private personalAutoSaveSavedResetTimer: ReturnType<typeof setTimeout> | null = null;
   private personalAutoSaveInFlight: boolean = false;
   private personalAutoSaveQueued: boolean = false;
+  private activePersonalAutoSavePromise: Promise<void> | null = null;
 
   /** True when the active view is a personal, editable, unshared saved view eligible for Auto-Save. */
   public get IsPersonalUnsharedSavedView(): boolean {
@@ -1845,8 +1846,19 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     this.personalAutoSaveQueued = false;
   }
 
+  private async waitForActivePersonalAutoSave(): Promise<void> {
+    const inflight = this.activePersonalAutoSavePromise;
+    if (inflight) {
+      try {
+        await inflight;
+      } catch {
+        // Auto-save updates its own status on error; allow manual save/discard to proceed cleanly.
+      }
+    }
+  }
+
   private schedulePersonalAutoSave(mode: 'immediate' | 'debounced'): void {
-    if (!this.IsPersonalAutoSaveActive || !this.CurrentViewEntity) {
+    if (this.IsSavingView || !this.IsPersonalAutoSaveActive || !this.CurrentViewEntity) {
       return;
     }
     if (this.personalAutoSaveSavedResetTimer) {
@@ -1871,7 +1883,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
   }
 
   private async runPersonalAutoSave(): Promise<void> {
-    if (!this.IsPersonalAutoSaveActive || !this.CurrentViewEntity) {
+    if (this.IsSavingView || !this.IsPersonalAutoSaveActive || !this.CurrentViewEntity) {
       return;
     }
     if (this.personalAutoSaveInFlight) {
@@ -1884,6 +1896,11 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     const preservedPrompt = this.LastJustAskPrompt;
     const preservedExplanation = this.LastJustAskExplanation;
 
+    let resolveActive!: () => void;
+    const activePromise = new Promise<void>((resolve) => {
+      resolveActive = resolve;
+    });
+    this.activePersonalAutoSavePromise = activePromise;
     this.personalAutoSaveInFlight = true;
     this.personalAutoSaveQueued = false;
     this.PersonalAutoSaveStatus = 'saving';
@@ -1926,8 +1943,18 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
       }
     } finally {
       this.personalAutoSaveInFlight = false;
+      if (this.activePersonalAutoSavePromise === activePromise) {
+        this.activePersonalAutoSavePromise = null;
+      }
+      resolveActive();
       this.cdr.detectChanges();
-      if (this.personalAutoSaveQueued && this.IsPersonalAutoSaveActive && this.CurrentViewEntity && UUIDsEqual(this.CurrentViewEntity.ID, targetViewId)) {
+      if (
+        this.personalAutoSaveQueued &&
+        !this.IsSavingView &&
+        this.IsPersonalAutoSaveActive &&
+        this.CurrentViewEntity &&
+        UUIDsEqual(this.CurrentViewEntity.ID, targetViewId)
+      ) {
         this.personalAutoSaveQueued = false;
         void this.runPersonalAutoSave();
       }
@@ -2218,6 +2245,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
   }
 
   public OnAiFilterPreviewCleared(): void {
+    this.FilterDialogState = null;
     this.DraftSmartFilterPreview = null;
     this.LastJustAskPrompt = '';
     this.LastJustAskExplanation = '';
@@ -2454,6 +2482,10 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
 
   public async OnDiscardDraftChanges(): Promise<void> {
     this.cancelPendingPersonalAutoSave();
+    if (this.activePersonalAutoSavePromise) {
+      await this.waitForActivePersonalAutoSave();
+      this.cancelPendingPersonalAutoSave();
+    }
     this.PersonalAutoSaveStatus = 'idle';
     this.FilterDialogState = null;
     this.DraftState = this.DraftState?.Revert() ?? null;
@@ -2536,6 +2568,8 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
       return false;
     }
 
+    this.cancelPendingPersonalAutoSave();
+
     if (!this.AutoSaveView) {
       this.SaveViewRequested.emit(event);
       this.IsConfigPanelOpen = false;
@@ -2548,6 +2582,23 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     this.cdr.detectChanges();
 
     try {
+      const targetViewIdBeforeWait = this.CurrentViewEntity?.ID ?? null;
+      if (this.activePersonalAutoSavePromise) {
+        await this.waitForActivePersonalAutoSave();
+        this.cancelPendingPersonalAutoSave();
+      }
+      if (!this._entity) {
+        return false;
+      }
+      // If the active view changed while waiting for an in-flight auto-save, abort non-new update.
+      if (
+        !event.SaveAsNew &&
+        targetViewIdBeforeWait &&
+        (!this.CurrentViewEntity || !UUIDsEqual(this.CurrentViewEntity.ID, targetViewIdBeforeWait))
+      ) {
+        return false;
+      }
+
       const isNew = event.SaveAsNew || !this.CurrentViewEntity;
       const success = isNew
         ? await this.persistNewView(event)
