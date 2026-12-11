@@ -10,6 +10,7 @@ import {
 } from '@memberjunction/core-entities';
 import { TelemetryConsentStore, type TelemetryConsentState } from '../telemetry/TelemetryConsentStore';
 import { TelemetrySchedulerRunning } from '../telemetry/TelemetrySchedulerStatus';
+import { ResolveTelemetrySystemUser } from '../telemetry/TelemetrySystemUser';
 import { AuthorizeTelemetryConsent } from './telemetry-auth';
 
 const QUEUE_ENTITY = 'MJ: Telemetry Outbound Queues';
@@ -54,19 +55,23 @@ async function buildConsentOutput(state: TelemetryConsentState, user: UserInfo, 
     };
 }
 
-/** Reads the telemetry consent of this install. */
+/** Reads the telemetry consent of this install. After the caller is authorized, reads as the system user. */
 @RegisterClass(BaseRemotableOperation, 'Telemetry.GetConsent')
 export class TelemetryGetConsentServerOperation extends TelemetryGetConsentOperation {
     protected override async Authorize(_input: TelemetryGetConsentInput, user: UserInfo, context?: RemoteOpServerContext): Promise<boolean> {
         return AuthorizeTelemetryConsent(user, context?.provider);
     }
 
-    protected override async InternalExecute(_input: TelemetryGetConsentInput, provider: IMetadataProvider, user: UserInfo): Promise<TelemetryConsentOutput> {
-        return buildConsentOutput(await TelemetryConsentStore.Instance.GetState(user, provider), user, provider);
+    protected override async InternalExecute(_input: TelemetryGetConsentInput, provider: IMetadataProvider): Promise<TelemetryConsentOutput> {
+        const systemUser = await ResolveTelemetrySystemUser(provider);
+        return buildConsentOutput(await TelemetryConsentStore.Instance.GetState(systemUser, provider), systemUser, provider);
     }
 }
 
-/** Sets the telemetry consent tier of this install. */
+/**
+ * Sets the telemetry consent tier of this install. After the caller is authorized, saves as the
+ * system user and records the caller as the one who changed the tier.
+ */
 @RegisterClass(BaseRemotableOperation, 'Telemetry.SetConsent')
 export class TelemetrySetConsentServerOperation extends TelemetrySetConsentOperation {
     protected override async Authorize(_input: TelemetrySetConsentInput, user: UserInfo, context?: RemoteOpServerContext): Promise<boolean> {
@@ -74,12 +79,13 @@ export class TelemetrySetConsentServerOperation extends TelemetrySetConsentOpera
     }
 
     protected override async InternalExecute(input: TelemetrySetConsentInput, provider: IMetadataProvider, user: UserInfo): Promise<TelemetryConsentOutput> {
+        const systemUser = await ResolveTelemetrySystemUser(provider);
         let state: TelemetryConsentState;
         try {
-            state = await TelemetryConsentStore.Instance.SetConsentTier(input.ConsentTier, user, provider);
+            state = await TelemetryConsentStore.Instance.SetConsentTier(input.ConsentTier, user, systemUser, provider);
         } catch (err) {
             throw new RemoteOperationError('CONSENT_NOT_SAVED', err instanceof Error ? err.message : String(err));
         }
-        return buildConsentOutput(state, user, provider);
+        return buildConsentOutput(state, systemUser, provider);
     }
 }

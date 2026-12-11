@@ -6,14 +6,15 @@
 import { RegisterClass } from '@memberjunction/global';
 import { ValidationResult } from '@memberjunction/core';
 import type { MJScheduledJobEntity } from '@memberjunction/core-entities';
-import { BaseTelemetrySchedulerStatus, DatabaseTelemetrySendPorts, RunTelemetrySend } from '@memberjunction/health';
+import { BaseTelemetrySchedulerStatus, RunTelemetrySendJob } from '@memberjunction/health';
 import { NotificationContent, ScheduledJobResult } from '@memberjunction/scheduling-base-types';
 import { BaseScheduledJob, ScheduledJobExecutionContext } from '../BaseScheduledJob';
 import { SchedulingEngine } from '../ScheduledJobEngine';
 
 /**
  * Builds the shared telemetry package for the last full hour, queues it, and delivers queued packages.
- * Does nothing while the consent tier is Off. Takes no configuration.
+ * Runs as the system user, not the user the scheduler runs jobs as. Does nothing while the consent
+ * tier is Off. Takes no configuration.
  *
  * Execution result details: `{ Skipped, Queued, Delivered, Failed }`.
  */
@@ -21,7 +22,7 @@ import { SchedulingEngine } from '../ScheduledJobEngine';
 export class TelemetryShareScheduledJobDriver extends BaseScheduledJob {
     public async Execute(context: ScheduledJobExecutionContext): Promise<ScheduledJobResult> {
         try {
-            const summary = await RunTelemetrySend(new DatabaseTelemetrySendPorts(context.ContextUser, context.Provider), new Date());
+            const summary = await RunTelemetrySendJob(context.Provider, new Date());
             this.log(`Telemetry send: skipped ${summary.Skipped}, queued ${summary.Queued}, delivered ${summary.Delivered}, failed ${summary.Failed}`);
             return {
                 Success: true,

@@ -108,6 +108,7 @@ export class FakeTelemetryDB {
     /** The fake as the provider the telemetry code takes. */
     public get Provider(): IMetadataProvider {
         const fake = {
+            Authorizations: [],
             SupportsEntityTransactions: true,
             BeginEntityTransaction: async () => this.begin(),
             GetEntityObject: async (entityName: string, user?: UserInfo) => new FakeEntity(this, entityName, user),

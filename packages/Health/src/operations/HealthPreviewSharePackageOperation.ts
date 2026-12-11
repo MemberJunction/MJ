@@ -6,6 +6,8 @@ import { DatabaseTelemetrySendPorts } from '../telemetry/DatabaseTelemetrySendPo
 import type { ConsentTier } from '../telemetry/BaseTelemetrySink';
 import type { HealthPreviewSharePackageInput, HealthPreviewSharePackageOutput } from './types';
 import { AuthorizeHealthOperation } from './auth-helper';
+import { AuthorizeTelemetryConsent } from './telemetry-auth';
+import { ResolveTelemetrySystemUser } from '../telemetry/TelemetrySystemUser';
 
 @RegisterClass(BaseRemotableOperation, 'Health.PreviewSharePackage')
 export class HealthPreviewSharePackageOperation extends BaseRemotableOperation<HealthPreviewSharePackageInput, HealthPreviewSharePackageOutput> {
@@ -26,22 +28,23 @@ export class HealthPreviewSharePackageOperation extends BaseRemotableOperation<H
         },
     };
 
+    /** Allowed for a user who passes the health rule or who may change the telemetry consent. */
     protected override async Authorize(_input: HealthPreviewSharePackageInput, user: UserInfo, context?: RemoteOpServerContext): Promise<boolean> {
-        return AuthorizeHealthOperation(user, context?.provider);
+        return (await AuthorizeHealthOperation(user, context?.provider)) || AuthorizeTelemetryConsent(user, context?.provider);
     }
 
     protected override async InternalExecute(
         input: HealthPreviewSharePackageInput,
         provider: IMetadataProvider,
-        user: UserInfo,
+        _user: UserInfo,
         _context: RemoteOpServerContext,
     ): Promise<HealthPreviewSharePackageOutput> {
         if (!input?.ConsentTier || input.ConsentTier === 'Off') {
             throw new RemoteOperationError('INVALID_CONSENT_TIER', 'Cannot preview share package for consent tier "Off".');
         }
 
-        // Builds what the next hourly send would send: same window end and stored watermarks.
-        const ports = new DatabaseTelemetrySendPorts(user, provider);
+        // Builds what the next hourly send would send: same user, window end and stored watermarks.
+        const ports = new DatabaseTelemetrySendPorts(await ResolveTelemetrySystemUser(provider), provider);
         const pkg = await ports.BuildPackage(input.ConsentTier as ConsentTier, {
             ToExclusive: StartOfCurrentUTCHour(),
             FromExclusiveBySection: await ports.GetWatermarks(),

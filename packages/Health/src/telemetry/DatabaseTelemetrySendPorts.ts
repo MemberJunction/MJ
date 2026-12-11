@@ -1,11 +1,13 @@
-import { RunInEntityTransaction, RunView, type BaseEntity, type IEntityDataProvider, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { RunInEntityTransaction, RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import type { MJTelemetryAuditLogEntity, MJTelemetryOutboundQueueEntity, MJTelemetryWatermarkEntity } from '@memberjunction/core-entities';
 import type { BaseTelemetrySink, ConsentTier, SinkAckResult } from './BaseTelemetrySink';
 import { BlueCypressProductSink } from './BlueCypressProductSink';
 import { LocalTelemetrySignalBridge } from './LocalTelemetrySignalBridge';
 import { ShareLayerPackager, type TelemetryPackage } from './ShareLayerPackager';
 import { TelemetryConsentStore, type TelemetryConsentState } from './TelemetryConsentStore';
-import { CORE_SECTION_KEY, CoreWatermarkDate, type QueueAttemptResult, type TelemetryQueueItem, type TelemetrySendPorts } from './TelemetrySendRunner';
+import { CORE_SECTION_KEY, CoreWatermarkDate, RunTelemetrySend, type QueueAttemptResult, type TelemetryQueueItem, type TelemetrySendPorts, type TelemetrySendSummary } from './TelemetrySendRunner';
+import { SaveOrThrow, TransactionProviderOf } from './TelemetryDbSupport';
+import { ResolveTelemetrySystemUser } from './TelemetrySystemUser';
 
 const WATERMARK_ENTITY = 'MJ: Telemetry Watermarks';
 const QUEUE_ENTITY = 'MJ: Telemetry Outbound Queues';
@@ -15,18 +17,10 @@ const DUE_BATCH_SIZE = 50;
 /** Longest error text kept in the local LastError column. */
 const MAX_ERROR_LENGTH = 1000;
 
-type TransactableProvider = IMetadataProvider & Pick<IEntityDataProvider, 'SupportsEntityTransactions' | 'BeginEntityTransaction'>;
-
-/** True when the provider can begin an entity transaction. */
-function isTransactable(provider: IMetadataProvider): provider is TransactableProvider {
-    return 'BeginEntityTransaction' in provider && typeof provider.BeginEntityTransaction === 'function';
-}
-
-async function saveOrThrow(entity: BaseEntity, what: string): Promise<void> {
-    if (!(await entity.Save())) throw new Error(`Could not save the ${what}: ${entity.LatestResult?.CompleteMessage ?? 'unknown error'}`);
-}
-
-/** The send job ports backed by the telemetry config, watermark, queue and audit tables. */
+/**
+ * The send job ports backed by the telemetry config, watermark, queue and audit tables.
+ * `user` must be the system user: only the server's own telemetry code writes these rows, as that user.
+ */
 export class DatabaseTelemetrySendPorts implements TelemetrySendPorts {
     private consent: TelemetryConsentState | null = null;
     private sink: BaseTelemetrySink | null = null;
@@ -81,7 +75,7 @@ export class DatabaseTelemetrySendPorts implements TelemetrySendPorts {
         const tier = pkg.Payload.ConsentTier;
         if (tier === 'Off') throw new Error('A telemetry package at tier Off cannot be queued.');
         const existing = await this.loadWatermarkRows();
-        await RunInEntityTransaction(isTransactable(this.provider) ? this.provider : null, async () => {
+        await RunInEntityTransaction(TransactionProviderOf(this.provider), async () => {
             const row = await this.provider.GetEntityObject<MJTelemetryOutboundQueueEntity>(QUEUE_ENTITY, this.user);
             row.NewRecord();
             row.SinkKey = sinkKey;
@@ -92,7 +86,7 @@ export class DatabaseTelemetrySendPorts implements TelemetrySendPorts {
             row.Status = 'Pending';
             row.AttemptCount = 0;
             row.NextAttemptAt = windowEnd;
-            await saveOrThrow(row, 'telemetry queue item');
+            await SaveOrThrow(row, 'telemetry queue item');
             for (const key of sectionKeys) await this.saveWatermark(existing.get(key), key, windowEnd);
         });
     }
@@ -125,7 +119,7 @@ export class DatabaseTelemetrySendPorts implements TelemetrySendPorts {
         row.NextAttemptAt = result.NextAttemptAt;
         if (result.Status === 'Delivered') row.DeliveredAt = now;
         row.LastError = ack.Success ? null : (ack.ErrorMessage ?? `HTTP ${ack.StatusCode}`).slice(0, MAX_ERROR_LENGTH);
-        await saveOrThrow(row, 'telemetry queue item');
+        await SaveOrThrow(row, 'telemetry queue item');
         await this.saveAuditRow(row, ack, manifestJSON, now);
     }
 
@@ -140,7 +134,7 @@ export class DatabaseTelemetrySendPorts implements TelemetrySendPorts {
         audit.DispatchedAt = now;
         audit.StatusCode = ack.StatusCode;
         audit.Success = ack.Success;
-        await saveOrThrow(audit, 'telemetry audit log');
+        await SaveOrThrow(audit, 'telemetry audit log');
     }
 
     private async loadWatermarkRows(): Promise<Map<string, MJTelemetryWatermarkEntity>> {
@@ -161,6 +155,12 @@ export class DatabaseTelemetrySendPorts implements TelemetrySendPorts {
             row.SectionKey = sectionKey;
         }
         row.LastSentThrough = windowEnd;
-        await saveOrThrow(row, 'telemetry watermark');
+        await SaveOrThrow(row, 'telemetry watermark');
     }
+}
+
+/** One run of the send job, as the system user of the provider's connection. Throws when the server has no system user. */
+export async function RunTelemetrySendJob(provider: IMetadataProvider, now: Date): Promise<TelemetrySendSummary> {
+    const systemUser = await ResolveTelemetrySystemUser(provider);
+    return RunTelemetrySend(new DatabaseTelemetrySendPorts(systemUser, provider), now);
 }

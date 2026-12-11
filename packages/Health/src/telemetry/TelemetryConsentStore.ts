@@ -1,10 +1,11 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { BaseSingleton } from '@memberjunction/global';
-import { LogStatus, Metadata, RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { LogStatus, Metadata, RunInEntityTransaction, RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { CredentialEngine } from '@memberjunction/credentials';
 import type { MJScheduledJobEntity, MJTelemetryConfigEntity } from '@memberjunction/core-entities';
 import { CONSENT_TIER_RANK, type ConsentTier } from './BaseTelemetrySink';
 import { EffectiveTelemetryEndpointURL } from './TelemetryEndpoint';
+import { SaveOrThrow, TransactionProviderOf } from './TelemetryDbSupport';
 
 export const TELEMETRY_SHARE_JOB_ID = 'AD2B8341-0F32-422D-BF48-F137FAE85FC1';
 export const TELEMETRY_SIGNING_KEY_CREDENTIAL_TYPE = 'Telemetry Signing Key';
@@ -61,6 +62,7 @@ export function JobStatusForTier(tier: ConsentTier): 'Active' | 'Disabled' {
 /**
  * Reads and writes the telemetry consent of this install: the tier, the install ID and the signing key.
  * When MJ Central sets the consent through environment variables, those values win and the tier cannot be changed here.
+ * Every method takes the system user: the telemetry rows are read and written only as that user.
  */
 export class TelemetryConsentStore extends BaseSingleton<TelemetryConsentStore> {
     protected constructor() {
@@ -72,42 +74,49 @@ export class TelemetryConsentStore extends BaseSingleton<TelemetryConsentStore> 
     }
 
     /** The current consent. Creates the config row with tier `Off` the first time. */
-    public async GetState(user: UserInfo, provider?: IMetadataProvider): Promise<TelemetryConsentState> {
+    public async GetState(systemUser: UserInfo, provider?: IMetadataProvider): Promise<TelemetryConsentState> {
         const envConsent = ReadEnvironmentConsent(process.env);
-        const row = await this.loadOrCreateRow(user, provider);
+        const row = await this.loadOrCreateRow(systemUser, provider);
         return this.toState(row, envConsent);
     }
 
-    /** Saves a new tier and turns the send job on or off to match. Throws when MJ Central manages the tier. */
-    public async SetConsentTier(tier: ConsentTier, user: UserInfo, provider?: IMetadataProvider): Promise<TelemetryConsentState> {
+    /**
+     * Saves a new tier and turns the send job on or off to match, in one transaction, as the system user.
+     * `changedBy` is the user who chose the tier. Throws when MJ Central manages the tier.
+     */
+    public async SetConsentTier(tier: ConsentTier, changedBy: UserInfo, systemUser: UserInfo, provider?: IMetadataProvider): Promise<TelemetryConsentState> {
         if (ReadEnvironmentConsent(process.env)) throw new Error(MANAGED_ERROR);
-        const row = await this.loadOrCreateRow(user, provider);
-        row.ConsentTier = tier;
-        row.ConsentChangedAt = new Date();
-        row.ConsentChangedByUserID = user.ID;
-        await this.saveOrThrow(row, 'telemetry consent');
-        await this.setJobStatus(tier, user, provider);
+        const md = provider ?? Metadata.Provider;
+        const row = await RunInEntityTransaction(TransactionProviderOf(md), async () => {
+            const config = await this.loadOrCreateRow(systemUser, md);
+            config.ConsentTier = tier;
+            config.ConsentChangedAt = new Date();
+            config.ConsentChangedByUserID = changedBy.ID;
+            await SaveOrThrow(config, 'telemetry consent');
+            await this.setJobStatus(tier, systemUser, md);
+            return config;
+        });
         return this.toState(row, null);
     }
 
     /** The hex key this install signs packages with. Creates and stores one the first time. */
-    public async GetSigningKeyHex(user: UserInfo, provider?: IMetadataProvider): Promise<string> {
+    public async GetSigningKeyHex(systemUser: UserInfo, provider?: IMetadataProvider): Promise<string> {
         const envConsent = ReadEnvironmentConsent(process.env);
         if (envConsent) return envConsent.SigningKeyHex;
-        const row = await this.loadOrCreateRow(user, provider);
-        return this.readOrCreateKey(row, user, provider);
+        const row = await this.loadOrCreateRow(systemUser, provider);
+        return this.readOrCreateKey(row, systemUser, provider);
     }
 
     /** Records that the receiver accepted the signing key. Does nothing when MJ Central manages the consent. */
-    public async MarkKeyRegistered(user: UserInfo, provider?: IMetadataProvider): Promise<void> {
+    public async MarkKeyRegistered(systemUser: UserInfo, provider?: IMetadataProvider): Promise<void> {
         if (ReadEnvironmentConsent(process.env)) return;
-        const row = await this.loadOrCreateRow(user, provider);
+        const row = await this.loadOrCreateRow(systemUser, provider);
         if (row.KeyRegisteredAt) return;
         row.KeyRegisteredAt = new Date();
-        await this.saveOrThrow(row, 'telemetry key registration');
+        await SaveOrThrow(row, 'telemetry key registration');
     }
 
-    /** Loads the oldest config row, or creates the single row when there is none. */
+    /** Loads the oldest config row from the database, or creates the single row when there is none. */
     private async loadOrCreateRow(user: UserInfo, provider?: IMetadataProvider): Promise<MJTelemetryConfigEntity> {
         const md = provider ?? Metadata.Provider;
         const rv = RunView.FromMetadataProvider(md);
@@ -115,7 +124,8 @@ export class TelemetryConsentStore extends BaseSingleton<TelemetryConsentStore> 
             EntityName: CONFIG_ENTITY,
             OrderBy: '__mj_CreatedAt ASC',
             MaxRows: 1,
-            ResultType: 'entity_object'
+            ResultType: 'entity_object',
+            BypassCache: true,
         }, user);
         if (!result.Success) throw new Error(`Could not load the telemetry config: ${result.ErrorMessage}`);
         if (result.Results.length > 0) return result.Results[0];
@@ -123,7 +133,7 @@ export class TelemetryConsentStore extends BaseSingleton<TelemetryConsentStore> 
         row.NewRecord();
         row.InstallID = randomUUID().toUpperCase();
         row.ConsentTier = 'Off';
-        await this.saveOrThrow(row, 'telemetry config');
+        await SaveOrThrow(row, 'telemetry config');
         return row;
     }
 
@@ -152,7 +162,7 @@ export class TelemetryConsentStore extends BaseSingleton<TelemetryConsentStore> 
         const status: MJScheduledJobEntity['Status'] = JobStatusForTier(tier);
         if (job.Status === status) return;
         job.Status = status;
-        await this.saveOrThrow(job, 'telemetry send job status');
+        await SaveOrThrow(job, 'telemetry send job status');
     }
 
     /** Reads the signing key credential, or stores a new one and saves its ID on the row. */
@@ -176,13 +186,7 @@ export class TelemetryConsentStore extends BaseSingleton<TelemetryConsentStore> 
             user
         );
         row.SigningKeyCredentialID = credential.ID;
-        await this.saveOrThrow(row, 'telemetry signing key reference');
+        await SaveOrThrow(row, 'telemetry signing key reference');
         return keyHex;
-    }
-
-    /** Saves the entity and throws with the complete save message when it fails. */
-    private async saveOrThrow(entity: MJTelemetryConfigEntity | MJScheduledJobEntity, what: string): Promise<void> {
-        const saved = await entity.Save();
-        if (!saved) throw new Error(`Could not save the ${what}: ${entity.LatestResult?.CompleteMessage ?? 'unknown error'}`);
     }
 }

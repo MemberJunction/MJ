@@ -1,6 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { UserInfo } from '@memberjunction/core';
-import { DatabaseTelemetrySendPorts } from '../../telemetry/DatabaseTelemetrySendPorts';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { WellKnownUserSource, type UserInfo } from '@memberjunction/core';
+import { DatabaseTelemetrySendPorts, RunTelemetrySendJob } from '../../telemetry/DatabaseTelemetrySendPorts';
 import { TELEMETRY_ENDPOINT_ENV } from '../../telemetry/TelemetryEndpoint';
 import { FakeTelemetryDB } from './fake-telemetry-db';
 
@@ -24,5 +24,25 @@ describe('DatabaseTelemetrySendPorts endpoint', () => {
         const ports = new DatabaseTelemetrySendPorts(SYSTEM, seededDB().Provider);
         await ports.GetConsent();
         expect(() => ports.Sink).toThrow(/https/);
+    });
+});
+
+describe('RunTelemetrySendJob', () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    it('reads and writes as the system user, not the user the scheduler runs jobs as', async () => {
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(SYSTEM);
+        const db = seededDB();
+        db.Seed(CONFIG, [{ ...db.Table(CONFIG)[0], ConsentTier: 'Off' }]);
+        expect(await RunTelemetrySendJob(db.Provider, new Date('2026-12-11T10:23:00.000Z'))).toMatchObject({ Skipped: true });
+        expect(db.RunViews.length).toBeGreaterThan(0);
+        expect(new Set(db.RunViews.map((r) => r.UserID))).toEqual(new Set([SYSTEM.ID]));
+    });
+
+    it('sends nothing when this server has no system user', async () => {
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(null);
+        const db = seededDB();
+        await expect(RunTelemetrySendJob(db.Provider, new Date('2026-12-11T10:23:00.000Z'))).rejects.toThrow(/system user/);
+        expect(db.RunViews).toEqual([]);
     });
 });

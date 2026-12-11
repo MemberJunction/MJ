@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { BaseRemotableOperation, DatabaseProviderBase, type IMetadataProvider, type RemoteOpServerContext, UserInfo } from '@memberjunction/core';
+import { AuthorizationEvaluator, BaseRemotableOperation, DatabaseProviderBase, WellKnownUserSource, type IMetadataProvider, type RemoteOpServerContext, UserInfo } from '@memberjunction/core';
 import { MJGlobal, RegisterClass } from '@memberjunction/global';
 import {
     HealthRunCheckOperation,
@@ -355,8 +355,32 @@ describe('Health Remotable Operations & Agent Tool Discovery (@memberjunction/he
     });
 
     describe('8. HealthPreviewSharePackageOperation', () => {
+        const systemUser = new UserInfo();
+        systemUser.ID = 'ECAFCCEC-6A37-EF11-86D4-000D3A4E707E';
+
         beforeEach(() => {
             vi.spyOn(DatabaseTelemetrySendPorts.prototype, 'GetWatermarks').mockResolvedValue({});
+            vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(systemUser);
+        });
+
+        it('allows a user who holds the consent authorization but not the health rule', async () => {
+            const ctx = createMockServerContext('User', false);
+            ctx.user.IsActive = true;
+            (ctx.provider as { Authorizations: { ID: string; Name: string }[] }).Authorizations = [{ ID: 'auth-2', Name: 'Telemetry: Manage Consent' }];
+            vi.spyOn(AuthorizationEvaluator.prototype, 'UserCanExecuteWithAncestors').mockImplementation((auth) => auth.Name === 'Telemetry: Manage Consent');
+
+            const res = await new HealthPreviewSharePackageOperation().ExecuteServer({ ConsentTier: 'HealthAndAggregatedUsage' }, ctx);
+
+            expect(res.Success).toBe(true);
+        });
+
+        it('builds the preview as the system user', async () => {
+            const buildSpy = vi.spyOn(ShareLayerPackager.Instance, 'BuildPackageWithSectionsAsync');
+
+            const res = await new HealthPreviewSharePackageOperation().ExecuteServer({ ConsentTier: 'HealthAndAggregatedUsage' }, createMockServerContext('Owner'));
+
+            expect(res.Success).toBe(true);
+            expect(buildSpy.mock.calls[0][1].ContextUser).toBe(systemUser);
         });
 
         it('returns deterministic preview package without transmission', async () => {

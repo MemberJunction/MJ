@@ -21,6 +21,7 @@ export * from './telemetry/TelemetryConsentStore';
 export * from './telemetry/TelemetrySendRunner';
 export * from './telemetry/StoredPackageCheck';
 export * from './telemetry/TelemetryEndpoint';
+export * from './telemetry/TelemetrySystemUser';
 export * from './telemetry/DatabaseTelemetrySendPorts';
 export * from './telemetry/TelemetrySchedulerStatus';
 export * from './otel/index';
