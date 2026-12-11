@@ -125,4 +125,37 @@ describe('SQLServerDataProvider db_owner / sysadmin elevated privilege detection
         expect(allReadable.UnreadableSchemas).toBeUndefined();
         expect(allReadable.CatalogWarning).toBeUndefined();
     });
+
+    it('treats db_owner, sysadmin, and database-level VIEW DEFINITION logins as readable on cold DBs before __mj exists', async () => {
+        const capturedSql: string[] = [];
+        const coldDbOwnerRunner = async <T extends Record<string, unknown>>(sqlText: string): Promise<T[]> => {
+            capturedSql.push(sqlText);
+            if (sqlText.includes('current_user_name')) {
+                return [
+                    {
+                        current_user_name: 'mj_rls_codegen',
+                        is_exempt: 0,
+                        is_db_owner: 1,
+                        is_sysadmin: 0,
+                        has_db_view_def: 1,
+                        can_view_def: 0, // simulates HAS_PERMS_BY_NAME(N'__mj', ...) returning NULL before __mj schema is created
+                        active_policy_count: 0,
+                    },
+                ] as unknown as T[];
+            }
+            return [] as T[];
+        };
+
+        const state = await SQLServerDataProvider.IntrospectLiveRLSEnforcementStateWithRunner(
+            coldDbOwnerRunner,
+            'mj_rls_bypass',
+            '__mj',
+            { TargetSchemas: ['__mj', 'acme'] }
+        );
+        expect(state.CatalogWarning).toBeUndefined();
+        expect(state.UnreadableSchemas).toBeUndefined();
+        expect(state.ActivePolicyCount).toBe(0);
+        expect(capturedSql[0]).toContain("HAS_PERMS_BY_NAME(DB_NAME(), N'DATABASE', N'VIEW DEFINITION')");
+        expect(capturedSql[0]).toContain("WHEN IS_MEMBER(N'db_owner') = 1");
+    });
 });

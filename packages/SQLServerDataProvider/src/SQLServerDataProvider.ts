@@ -1181,6 +1181,7 @@ export class SQLServerDataProvider
       is_exempt?: number;
       is_db_owner?: number;
       is_sysadmin?: number;
+      has_db_view_def?: number;
       can_view_def?: number;
       active_policy_count?: number;
     }>(
@@ -1189,13 +1190,21 @@ export class SQLServerDataProvider
           CASE WHEN IS_MEMBER(N'${escapedRole}') = 1 THEN 1 ELSE 0 END AS is_exempt,
           CASE WHEN IS_MEMBER(N'db_owner') = 1 THEN 1 ELSE 0 END AS is_db_owner,
           CASE WHEN ISNULL(IS_SRVROLEMEMBER(N'sysadmin'), 0) = 1 THEN 1 ELSE 0 END AS is_sysadmin,
-          ISNULL(HAS_PERMS_BY_NAME(N'${escapedSchema}', N'SCHEMA', N'VIEW DEFINITION'), 0) AS can_view_def,
+          ISNULL(HAS_PERMS_BY_NAME(DB_NAME(), N'DATABASE', N'VIEW DEFINITION'), 0) AS has_db_view_def,
+          CASE
+            WHEN IS_MEMBER(N'db_owner') = 1
+              OR ISNULL(IS_SRVROLEMEMBER(N'sysadmin'), 0) = 1
+              OR ISNULL(HAS_PERMS_BY_NAME(DB_NAME(), N'DATABASE', N'VIEW DEFINITION'), 0) = 1
+              THEN 1
+            ELSE ISNULL(HAS_PERMS_BY_NAME(N'${escapedSchema}', N'SCHEMA', N'VIEW DEFINITION'), 0)
+          END AS can_view_def,
           (SELECT COUNT(*) FROM sys.security_policies WHERE name LIKE N'sp_rls_%' AND is_enabled = 1) AS active_policy_count`
     );
     const loginName = loginRows?.[0]?.current_user_name ?? 'unknown';
     const loginExempt = Number(loginRows?.[0]?.is_exempt ?? 0) === 1;
     const isDbOwner = Number(loginRows?.[0]?.is_db_owner ?? 0) === 1 || loginName.toLowerCase() === 'dbo';
     const isSysadmin = Number(loginRows?.[0]?.is_sysadmin ?? 0) === 1;
+    const hasDatabaseViewDef = Number(loginRows?.[0]?.has_db_view_def ?? 0) === 1;
     const hasElevatedDDLPrivilege = isDbOwner || isSysadmin;
     const elevatedDDLPrivilegeReason = hasElevatedDDLPrivilege
       ? isSysadmin && isDbOwner
@@ -1204,7 +1213,7 @@ export class SQLServerDataProvider
           ? "SQL Server 'sysadmin' server role"
           : "SQL Server 'db_owner'/'dbo' database ownership"
       : undefined;
-    const canViewDef = Number(loginRows?.[0]?.can_view_def ?? 1) === 1;
+    const canViewDef = hasElevatedDDLPrivilege || hasDatabaseViewDef || Number(loginRows?.[0]?.can_view_def ?? 1) === 1;
     const activePolicyCount = Number(loginRows?.[0]?.active_policy_count ?? 0);
     const unreadableSchemas: string[] = [];
     if (!canViewDef) {
@@ -1217,7 +1226,7 @@ export class SQLServerDataProvider
           .filter((s) => s.length > 0 && s.toLowerCase() !== coreSchemaName.toLowerCase())
       ),
     ];
-    if (extraTargetSchemas.length > 0) {
+    if (extraTargetSchemas.length > 0 && !hasElevatedDDLPrivilege && !hasDatabaseViewDef) {
       const valuesClause = extraTargetSchemas.map((s) => `(N'${s.replace(/'/g, "''")}')`).join(', ');
       const extraVisRows = await queryRunner<{ schema_name?: string; can_view_def?: number }>(
         `SELECT v.schema_name,
