@@ -36,9 +36,10 @@ import {
     type CanonAIReviewerDecisionValue,
     type CanonReviewBrief,
     type CanonReviewBriefDependent,
+    type CanonReviewBriefEvidenceHighlight,
     type CanonReviewBriefEvidenceLink,
 } from './CanonReviewBriefBuilder';
-import { HydrateCanonProposalEvidenceExcerpts } from './CanonProposalEvidenceHydrator';
+import { HydrateCanonProposalEvidenceExcerpts, type CanonEvidenceFocus } from './CanonProposalEvidenceHydrator';
 
 const GRAPH_CONCEPTS_ENTITY = 'MJ: Graph Concepts';
 const GRAPH_EDGES_ENTITY = 'MJ: Graph Edges';
@@ -178,7 +179,12 @@ export async function LoadProposalEvidenceLinksForReview(
     maxEvidenceLinks: number,
     contextUser: UserInfo,
     provider: IMetadataProvider,
-    options?: { readonly TargetGraphID?: string | null; readonly ProposerUserID?: string | null },
+    options?: {
+        readonly TargetGraphID?: string | null;
+        readonly ProposerUserID?: string | null;
+        /** The proposal's own edge/concept, so located extraction evidence can be highlighted in its chunks. */
+        readonly Focus?: CanonEvidenceFocus;
+    },
 ): Promise<{
     readonly Links: CanonReviewBriefEvidenceLink[];
     readonly Truncated: boolean;
@@ -232,13 +238,14 @@ export async function LoadProposalEvidenceLinksForReview(
     const entitiesById = IndexByUUID(provider.Entities ?? []);
     const targetGraphId = options?.TargetGraphID?.trim() ?? '';
     const excerpts = targetGraphId
-        ? await HydrateCanonProposalEvidenceExcerpts(rows, entitiesById, targetGraphId, options?.ProposerUserID, contextUser, provider)
+        ? await HydrateCanonProposalEvidenceExcerpts(rows, entitiesById, targetGraphId, options?.ProposerUserID, contextUser, provider, options?.Focus)
         : {
               ChunkExcerpts: new UUIDMap<string>(),
               ItemExcerpts: new UUIDMap<string>(),
               ConceptExcerpts: new UUIDMap<string>(),
               EdgeExcerpts: new UUIDMap<string>(),
               NoteExcerpts: new UUIDMap<string>(),
+              ChunkHighlights: new UUIDMap<CanonReviewBriefEvidenceHighlight>(),
               ExcerptsWithheld: rows.length > 0,
               ExcerptsWithheldReason: rows.length > 0 ? 'Target graph ID was not supplied; excerpts withheld.' : null,
           };
@@ -252,7 +259,15 @@ export async function LoadProposalEvidenceLinksForReview(
                     : entName === CONTENT_ITEMS_ENTITY
                       ? (excerpts.ItemExcerpts.Get(s.SourceRecordID) ?? null)
                       : null;
-            return { SourceEntityName: entName, SourceRecordID: s.SourceRecordID, Label: `${entName} (${s.Role})`, AuthorityTier: s.TrustTierAtSnapshot, Excerpt: excerpt };
+            const highlight = entName === CONTENT_ITEM_CHUNKS_ENTITY ? excerpts.ChunkHighlights.Get(s.SourceRecordID) : undefined;
+            return {
+                SourceEntityName: entName,
+                SourceRecordID: s.SourceRecordID,
+                Label: `${entName} (${s.Role})`,
+                AuthorityTier: s.TrustTierAtSnapshot,
+                Excerpt: excerpt,
+                ...(highlight ? { Highlight: highlight } : {}),
+            };
         }
         if (s.SourceGraphConceptID) {
             return { SourceEntityName: GRAPH_CONCEPTS_ENTITY, SourceRecordID: s.SourceGraphConceptID, Label: `Graph Concept (${s.Role})`, AuthorityTier: s.TrustTierAtSnapshot, Excerpt: excerpts.ConceptExcerpts.Get(s.SourceGraphConceptID) ?? null };
