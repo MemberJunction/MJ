@@ -257,6 +257,45 @@ function escapeXmlAttr(value: string): string {
 }
 
 /**
+ * Strips all delimited blocks (`startMarker ... endMarker`) in strictly O(N) linear time
+ * using `indexOf`, preventing polynomial regex backtracking on pathological unclosed prefixes.
+ */
+function stripDelimitedBlock(
+  input: string,
+  startMarker: string,
+  endMarker: string,
+  caseInsensitive = false
+): string {
+  const haystack = caseInsensitive ? input.toLowerCase() : input;
+  const startNeedle = caseInsensitive ? startMarker.toLowerCase() : startMarker;
+  const endNeedle = caseInsensitive ? endMarker.toLowerCase() : endMarker;
+
+  let cursor = 0;
+  let matchStart = haystack.indexOf(startNeedle, cursor);
+  if (matchStart === -1) {
+    return input;
+  }
+
+  const parts: string[] = [];
+  while (matchStart !== -1) {
+    const matchEnd = haystack.indexOf(endNeedle, matchStart + startNeedle.length);
+    if (matchEnd === -1) {
+      break;
+    }
+    if (matchStart > cursor) {
+      parts.push(input.slice(cursor, matchStart));
+    }
+    cursor = matchEnd + endNeedle.length;
+    matchStart = haystack.indexOf(startNeedle, cursor);
+  }
+
+  if (cursor < input.length) {
+    parts.push(input.slice(cursor));
+  }
+  return parts.join('');
+}
+
+/**
  * Strict allowlist-based schematic SVG sanitizer.
  *
  * Parses `<tag ...>` tokens without relying on DOM/innerHTML so it runs identically in Node,
@@ -264,19 +303,19 @@ function escapeXmlAttr(value: string): string {
  * and every tag/attribute outside the geometric SVG allowlist (strictly rejecting `<script>`,
  * `<foreignObject>`, `<image>`, `on*`, `href`, `xlink:href`, `style`, `javascript:`, and external `url(...)`).
  *
- * Returns `''` if the input does not produce a valid root `<svg>...</svg>` element.
+ * Enforces single-root well-formed XML (stops immediately after the root `<svg>` closes and deduplicates
+ * repeated attributes per element). Returns `''` if the input does not produce a valid root `<svg>...</svg>` element.
  */
 export function SanitizePreviewSvg(svg: string | null | undefined): string {
   if (typeof svg !== 'string') {
     return '';
   }
-  // Strip XML comments, CDATA, DOCTYPE, and processing instructions first
-  const cleaned = svg
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/<!\[CDATA\[[\s\S]*?\]\]>/gi, '')
-    .replace(/<!DOCTYPE[\s\S]*?>/gi, '')
-    .replace(/<\?[\s\S]*?\?>/g, '')
-    .trim();
+  // Strip XML comments, CDATA, DOCTYPE, and processing instructions in O(N) linear time
+  let cleaned = stripDelimitedBlock(svg, '<!--', '-->', false);
+  cleaned = stripDelimitedBlock(cleaned, '<![CDATA[', ']]>', true);
+  cleaned = stripDelimitedBlock(cleaned, '<!DOCTYPE', '>', true);
+  cleaned = stripDelimitedBlock(cleaned, '<?', '?>', false);
+  cleaned = cleaned.trim();
 
   if (!cleaned) {
     return '';
@@ -309,6 +348,9 @@ export function SanitizePreviewSvg(svg: string | null | undefined): string {
       if (openStack.length > 0 && openStack[openStack.length - 1] === canonicalTag) {
         openStack.pop();
         output.push(`</${canonicalTag}>`);
+        if (sawRootSvg && openStack.length === 0) {
+          break;
+        }
       }
       continue;
     }
@@ -346,6 +388,7 @@ export function SanitizePreviewSvg(svg: string | null | undefined): string {
 
     const canonicalTag = CANONICAL_SVG_TAG_NAME[tagLower] ?? tagLower;
     const safeAttrs: string[] = [];
+    const seenAttrs = new Set<string>();
     const attrRegex = /([a-zA-Z_:][a-zA-Z0-9_.:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
     let attrMatch: RegExpExecArray | null;
     while ((attrMatch = attrRegex.exec(rawAttrs)) !== null) {
@@ -361,12 +404,19 @@ export function SanitizePreviewSvg(svg: string | null | undefined): string {
         continue;
       }
       const canonicalAttr = CANONICAL_SVG_ATTR_NAME[attrLower] ?? attrLower;
+      if (seenAttrs.has(canonicalAttr)) {
+        continue;
+      }
+      seenAttrs.add(canonicalAttr);
       safeAttrs.push(`${canonicalAttr}="${escapeXmlAttr(attrValue.trim())}"`);
     }
 
     const attrPrefix = safeAttrs.length > 0 ? ' ' + safeAttrs.join(' ') : '';
     if (isSelfClosing) {
       output.push(`<${canonicalTag}${attrPrefix}/>`);
+      if (canonicalTag === 'svg' && openStack.length === 0) {
+        break;
+      }
     } else {
       openStack.push(canonicalTag);
       output.push(`<${canonicalTag}${attrPrefix}>`);

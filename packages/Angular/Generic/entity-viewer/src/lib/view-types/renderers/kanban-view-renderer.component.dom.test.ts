@@ -603,8 +603,8 @@ describe('KanbanViewRendererComponent (DOM)', () => {
             { groupByField: 'Status', titleField: 'Name' },
             taskEntity,
             [
-                { ID: 'A', Name: 'Upper A', Status: 'Backlog', Priority: 'High' },
-                { ID: 'a', Name: 'Lower a', Status: 'Backlog', Priority: 'Low' },
+                { ID: 'A', Name: 'Upper A', Status: 'Backlog', Priority: 'High', TotalAmount: 100, OwnerName: 'Alice', PercentComplete: 25 },
+                { ID: 'a', Name: 'Lower a', Status: 'Backlog', Priority: 'Low', TotalAmount: 50, OwnerName: 'Bob', PercentComplete: 10 },
             ],
             fakeProvider,
         );
@@ -620,5 +620,59 @@ describe('KanbanViewRendererComponent (DOM)', () => {
         const liveRecords = fixture.componentInstance.records as ViewingRecord[];
         expect(liveRecords.find((r) => r['ID'] === 'A')?.['Status']).toBe('Done');
         expect(liveRecords.find((r) => r['ID'] === 'a')?.['Status']).toBe('Backlog');
+    });
+
+    it('P1-1: two overlapping rejected moves (Backlog -> In Progress -> Done) roll back to last confirmed value Backlog', async () => {
+        const taskEntity = buildTaskEntity({ canUpdateEntity: true, statusEditable: true });
+        let resolveMove1!: (ok: boolean) => void;
+        let resolveMove2!: (ok: boolean) => void;
+        const move1Save = new Promise<boolean>((resolve) => { resolveMove1 = resolve; });
+        const move2Save = new Promise<boolean>((resolve) => { resolveMove2 = resolve; });
+        let callIndex = 0;
+
+        const fakeProvider = CreateFakeProvider({ entities: [taskEntity] });
+        (fakeProvider as { CurrentUser: UserInfo }).CurrentUser = makeFakeUser();
+        fakeProvider.GetEntityObject = async <T extends BaseEntity>(): Promise<T> => {
+            callIndex++;
+            const idx = callIndex;
+            const entityObj = new FakeTaskEntity(taskEntity, true, `Move ${idx} rejected`);
+            entityObj.SaveSpy.mockImplementation(() => (idx === 1 ? move1Save : move2Save));
+            return entityObj as unknown as T;
+        };
+
+        const fixture = renderKanban(
+            { groupByField: 'Status', titleField: 'Name' },
+            taskEntity,
+            SAMPLE_RECORDS.map((r) => ({ ...r })),
+            fakeProvider,
+        );
+
+        const initialCard = fixture.componentInstance.BoardCards.find((c) => c.Title === 'Draft PRD')!;
+        // Move 1: Backlog -> In Progress (in flight)
+        const move1 = fixture.componentInstance.OnCardMoved({
+            Card: initialCard,
+            FromColumn: 'Backlog',
+            ToColumn: 'In Progress',
+        });
+
+        // Move 2 (overlapping): In Progress -> Done (in flight)
+        const intermediateCard = fixture.componentInstance.BoardCards.find((c) => c.Title === 'Draft PRD')!;
+        expect(intermediateCard.ColumnKey).toBe('In Progress');
+        const move2 = fixture.componentInstance.OnCardMoved({
+            Card: intermediateCard,
+            FromColumn: 'In Progress',
+            ToColumn: 'Done',
+        });
+
+        // Reject Move 2 FIRST, then reject Move 1
+        resolveMove2(false);
+        await move2;
+        resolveMove1(false);
+        await move1;
+        fixture.detectChanges();
+
+        const liveRecords = fixture.componentInstance.records as ViewingRecord[];
+        expect(liveRecords.find((r) => r['ID'] === 't1')?.['Status']).toBe('Backlog');
+        expect(fixture.componentInstance.BoardCards.find((c) => c.Title === 'Draft PRD')?.ColumnKey).toBe('Backlog');
     });
 });

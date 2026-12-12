@@ -3,6 +3,7 @@ import type { TimelineZoomLevel } from '../types/view-config-schemas.js';
 import type { ViewingFieldValue, ViewingRecord } from '../types/view-metadata.types.js';
 import {
   AddDays,
+  ClampShiftedIntervalEnd,
   FormatRescheduledDateValue,
   ShiftDatePreservingTime,
   StartOfDay,
@@ -119,6 +120,9 @@ export interface TimelineGanttProjection {
   RestrictedByFls: boolean;
 }
 
+/** Explicit scale for numeric Gantt progress values. */
+export type GanttProgressScale = 'percent' | 'fraction';
+
 /** Pure chart item projection emitted by {@link TimelineGanttEngine.ProjectToChartItems}. */
 export interface GanttChartItemProjection {
   ID: string;
@@ -127,6 +131,8 @@ export interface GanttChartItemProjection {
   EndDate?: Date;
   Duration?: number;
   Progress?: number;
+  /** Explicit unit scale for {@link Progress} (`'percent'` = `0..100`, `'fraction'` = `0..1`). */
+  ProgressScale?: GanttProgressScale;
   ParentID?: string;
   Open?: boolean;
   Type?: 'task' | 'project' | 'milestone';
@@ -159,7 +165,10 @@ export class TimelineGanttEngine {
   ): TimelineGanttProjection {
     const zoom: TimelineZoomLevel = config.ZoomLevel ?? 'month';
     const now = StartOfDay(config.AnchorDate ?? new Date());
-    const denied = entityInfo && user ? entityInfo.GetDeniedReadFields(user) : new Set<string>();
+    const denied =
+      entityInfo && user
+        ? new Set(Array.from(entityInfo.GetDeniedReadFields(user)).map((f) => f.trim().toLowerCase()))
+        : new Set<string>();
     const startName = config.StartDateField?.trim();
 
     if (!startName || denied.has(startName.toLowerCase())) {
@@ -196,7 +205,7 @@ export class TimelineGanttEngine {
       config.ProgressField && !denied.has(config.ProgressField.toLowerCase())
         ? config.ProgressField
         : undefined;
-    const titleField = config.TitleField || entityInfo?.NameField?.Name || 'Name';
+    const titleField = this.resolveAllowedTitleField(config.TitleField, entityInfo, denied, startName, endName);
 
     interface ParsedBar {
       Record: ViewingRecord;
@@ -258,11 +267,13 @@ export class TimelineGanttEngine {
           : null;
 
       const progressPct = progressField ? this.parseProgressPct(rec[progressField]) : null;
-      const rawTitle = rec[titleField];
+      const rawTitle = titleField && !denied.has(titleField.toLowerCase()) ? rec[titleField] : null;
       const title =
         rawTitle !== null && rawTitle !== undefined && String(rawTitle).trim().length > 0
           ? String(rawTitle).trim()
-          : 'Untitled';
+          : titleField
+            ? 'Untitled'
+            : 'Record';
 
       parsed.push({
         Record: rec,
@@ -366,11 +377,12 @@ export class TimelineGanttEngine {
       return { NewStart: newStart, NewEnd: null };
     }
 
-    const newEnd = ShiftDatePreservingTime(persistedEnd, delta, {
+    const shiftedEnd = ShiftDatePreservingTime(persistedEnd, delta, {
       DateOnly: endDateOnly,
       SqlType: endSqlType,
       OriginalRawValue: rawEnd,
     });
+    const newEnd = ClampShiftedIntervalEnd(params.Bar.StartDate, persistedEnd, newStart, shiftedEnd, endDateOnly);
     return { NewStart: newStart, NewEnd: newEnd };
   }
 
@@ -556,6 +568,7 @@ export class TimelineGanttEngine {
     }
     if (bar.ProgressPct !== null) {
       item.Progress = bar.ProgressPct;
+      item.ProgressScale = 'percent';
     }
     if (parentId !== undefined) {
       item.ParentID = parentId;
@@ -629,6 +642,56 @@ export class TimelineGanttEngine {
             ? params.DateOnly
             : isBareDate(rawEnd);
     return { startDateOnly, endDateOnly, startSqlType, endSqlType };
+  }
+
+  private static resolveAllowedTitleField(
+    configuredTitleField: string | undefined,
+    entityInfo: EntityInfo | null | undefined,
+    denied: ReadonlySet<string>,
+    startName: string,
+    endName?: string
+  ): string | undefined {
+    const isAllowed = (name: string | undefined | null): name is string => {
+      const trimmed = name?.trim();
+      return Boolean(trimmed && !denied.has(trimmed.toLowerCase()));
+    };
+
+    if (isAllowed(configuredTitleField)) {
+      return configuredTitleField.trim();
+    }
+    if (isAllowed(entityInfo?.NameField?.Name)) {
+      return entityInfo!.NameField!.Name;
+    }
+    if (!entityInfo) {
+      return isAllowed('Name') ? 'Name' : undefined;
+    }
+
+    const excluded = new Set<string>([startName.toLowerCase()]);
+    if (endName) {
+      excluded.add(endName.toLowerCase());
+    }
+
+    const isReadableTextField = (field: { Name: string; Type: string; IsPrimaryKey: boolean }): boolean => {
+      const lower = field.Name.toLowerCase();
+      if (denied.has(lower) || excluded.has(lower) || field.IsPrimaryKey || lower.startsWith('__mj_')) {
+        return false;
+      }
+      return /(char|text|string)/i.test(field.Type);
+    };
+
+    const defaultViewTextField = entityInfo.Fields.find((f) => f.DefaultInView && isReadableTextField(f));
+    if (defaultViewTextField) {
+      return defaultViewTextField.Name;
+    }
+    const anyTextField = entityInfo.Fields.find((f) => isReadableTextField(f));
+    if (anyTextField) {
+      return anyTextField.Name;
+    }
+    const readablePk = entityInfo.PrimaryKeys.find((pk) => isAllowed(pk.Name));
+    if (readablePk) {
+      return readablePk.Name;
+    }
+    return undefined;
   }
 
   private static parseProgressPct(raw: ViewingFieldValue): number | null {

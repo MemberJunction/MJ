@@ -222,6 +222,36 @@ function resolveDateOnlyFlag(
   return typeof rawValue === 'string' && BARE_DATE_PATTERN.test(rawValue.trim());
 }
 
+/**
+ * Guards shifted `[start, end]` intervals against DST spring-forward gap inversions
+ * (e.g. `Mar 7 02:30–03:00` shifted `+1 day` in `America/Chicago` normalizes nonexistent
+ * `02:30` to `03:30` while `03:00` stays `03:00`, inverting `newEnd < newStart`).
+ *
+ * When the original interval had positive duration (`origEnd > origStart`) and wall-clock
+ * shifting collapses or inverts the shifted interval, preserves the original positive duration.
+ */
+export function ClampShiftedIntervalEnd(
+  origStart: Date,
+  origEnd: Date,
+  newStart: Date,
+  newEnd: Date,
+  endDateOnly: boolean
+): Date {
+  const origDurationMs = origEnd.getTime() - origStart.getTime();
+  if (origDurationMs <= 0) {
+    return newEnd;
+  }
+  if (endDateOnly) {
+    return newEnd.getTime() < newStart.getTime()
+      ? StartOfDay(new Date(newStart.getTime() + origDurationMs))
+      : newEnd;
+  }
+  if (newEnd.getTime() <= newStart.getTime()) {
+    return new Date(newStart.getTime() + origDurationMs);
+  }
+  return newEnd;
+}
+
 /** Local midnight of the Monday that starts `date`'s week. */
 export function StartOfWeek(date: Date): Date {
   return AddDays(date, -((date.getDay() + (DAYS_IN_WEEK - 1)) % DAYS_IN_WEEK));
@@ -574,11 +604,12 @@ export function ComputeRescheduledDates(
         ? params.EndDate
         : ToCalendarDate(params.EndDate, endDateOnly);
     if (parsedEnd && !Number.isNaN(parsedEnd.getTime())) {
-      newEnd = ShiftDatePreservingTime(parsedEnd, deltaDays, {
+      const shiftedEnd = ShiftDatePreservingTime(parsedEnd, deltaDays, {
         DateOnly: endDateOnly,
         SqlType: params.EndFieldSqlType,
         OriginalRawValue: params.EndDate instanceof Date ? undefined : params.EndDate,
       });
+      newEnd = ClampShiftedIntervalEnd(parsedStart, parsedEnd, newStart, shiftedEnd, endDateOnly);
       formattedEnd = FormatRescheduledDateValue(newEnd, endDateOnly);
     }
   }
@@ -627,11 +658,12 @@ export function ComputeRescheduledDatePatch(
     const endDateOnly = resolveDateOnlyFlag(endSqlType, endField.DateOnly, rawEndValue);
     const origEnd = ToCalendarDate(rawEndValue, endDateOnly);
     if (origEnd) {
-      const nextEnd = ShiftDatePreservingTime(origEnd, deltaDays, {
+      const shiftedEnd = ShiftDatePreservingTime(origEnd, deltaDays, {
         DateOnly: endDateOnly,
         SqlType: endSqlType,
         OriginalRawValue: rawEndValue,
       });
+      const nextEnd = ClampShiftedIntervalEnd(item.Start, origEnd, nextStart, shiftedEnd, endDateOnly);
       patch[endField.Name] = FormatRescheduledDateValue(nextEnd, endDateOnly);
     }
   }

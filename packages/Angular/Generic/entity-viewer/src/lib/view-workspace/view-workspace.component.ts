@@ -13,7 +13,7 @@ import {
 } from '@angular/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { EntityAlternateBaseViewInfo, EntityFieldInfo, EntityInfo, LogError, RunView, ToPlainJSON, CompositeKey } from '@memberjunction/core';
-import { MJGlobal, UUIDMap, UUIDsEqual } from '@memberjunction/global';
+import { IndexByUUID, MJGlobal, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import { Subscription } from 'rxjs';
 import {
   MJResourcePermissionEntity,
@@ -36,6 +36,8 @@ import {
   ColumnLayoutCore,
   ExportColumnTypeForSQLType,
   NormalizeBuiltInViewTypeName,
+  NormalizeViewTypeConfigs,
+  UpsertViewTypeConfig,
   ValidateTypedViewConfig,
   WorkspaceDraftState,
   type ExtendedCompositeFilterDescriptor,
@@ -61,6 +63,7 @@ import {
   ViewRelatedRecordNavigation,
   ViewDrilldownDateRange,
   ViewDrilldownFilterRequest,
+  ViewTypeEngine,
 } from '../view-types';
 import { ViewSelectorComponent, ViewSelectedEvent, SaveViewRequestedEvent } from '../view-selector/view-selector.component';
 import { ViewConfigPanelComponent, ViewSaveEvent } from '../view-config-panel/view-config-panel.component';
@@ -2220,8 +2223,15 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
         continue;
       }
       if (Array.isArray(f.ExcludeValues) && f.ExcludeValues.length > 0) {
+        const hasNegatedDateRange = dateRanges.some(
+          (r) => r.Negate && r.Field.trim().toLowerCase() === f.Field.trim().toLowerCase()
+        );
         for (const excluded of f.ExcludeValues) {
           const isBlankExcluded = excluded === '(Blank)';
+          if (!isBlankExcluded && hasNegatedDateRange) {
+            // Date-bucketed "Other" exclusions are expressed as negated DateRanges below.
+            continue;
+          }
           filters.push({
             field: f.Field,
             operator: isBlankExcluded ? 'isnotnull' : 'neq',
@@ -3211,12 +3221,20 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
 
     try {
       const gridState = this.buildGridState(event);
+      const liveConfigs = this.entityViewerRef?.GetActiveViewTypeConfigs() ?? [];
+      const mergedDefaultConfigs =
+        (event.ViewTypeConfigs && event.ViewTypeConfigs.length > 0) || liveConfigs.length > 0
+          ? this.mergeViewTypeConfigs(liveConfigs, event.ViewTypeConfigs ?? [])
+          : undefined;
       if (gridState) {
         gridState.sortSettings = this.buildGridSortSettings(event) ?? gridState.sortSettings;
         const settingKey = `default-view-setting/${this._entity.Name}`;
         const saved = await UserInfoEngine.Instance.SetSetting(settingKey, JSON.stringify(gridState));
         if (saved) {
-          this.entityViewerRef?.SaveDefaultViewTypeSettings();
+          this.entityViewerRef?.SaveDefaultViewTypeSettings(
+            event.ViewTypeID ?? undefined,
+            mergedDefaultConfigs
+          );
           this.deselectActiveViewForDefaultLayout();
           this.CurrentGridState = {
             columnSettings: gridState.columnSettings as ViewGridState['columnSettings'],
@@ -3237,6 +3255,17 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
             5000
           );
         }
+      } else if (event.ViewTypeID || (mergedDefaultConfigs && mergedDefaultConfigs.length > 0)) {
+        this.entityViewerRef?.SaveDefaultViewTypeSettings(
+          event.ViewTypeID ?? undefined,
+          mergedDefaultConfigs
+        );
+        this.deselectActiveViewForDefaultLayout();
+        this.ViewModified = false;
+        this.resetDraftState();
+        this.IsConfigPanelOpen = false;
+        this.clearPendingNewViewState();
+        this.cdr.detectChanges();
       } else {
         this.IsConfigPanelOpen = false;
       }
@@ -3909,27 +3938,55 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     };
   }
 
+  private buildViewTypeAliasResolutions(): Array<{ CanonicalId: string; Aliases: string[] }> {
+    const byId = new UUIDMap<{ CanonicalId: string; Aliases: Set<string> }>();
+    const addAliases = (canonicalId: string | null | undefined, candidates: Array<string | null | undefined>): void => {
+      if (!canonicalId || !canonicalId.trim()) {
+        return;
+      }
+      let entry = byId.Get(canonicalId);
+      if (!entry) {
+        entry = { CanonicalId: canonicalId, Aliases: new Set<string>() };
+        byId.Set(canonicalId, entry);
+      }
+      for (const candidate of candidates) {
+        if (typeof candidate === 'string' && candidate.trim().length > 0) {
+          entry.Aliases.add(candidate.trim());
+        }
+      }
+    };
+
+    const viewTypes = ViewTypeEngine.Instance?.ViewTypes ?? [];
+    for (const vt of viewTypes) {
+      addAliases(vt.ID, [vt.Name, vt.DisplayName, vt.DriverClass]);
+    }
+    const viewerOptions = this.entityViewerRef?.AvailableViewTypes ?? [];
+    for (const opt of viewerOptions) {
+      addAliases(opt.viewTypeId, [opt.key, opt.label, opt.descriptor?.Name, opt.descriptor?.DisplayName]);
+    }
+
+    return Array.from(byId.Values()).map(entry => ({
+      CanonicalId: entry.CanonicalId,
+      Aliases: Array.from(entry.Aliases),
+    }));
+  }
+
   private mergeViewTypeConfigs(
     existing: MJUserViewEntity_IDisplayState['viewTypeConfigs'],
     live: Array<{ viewTypeId: string; config: Record<string, unknown> }>
   ): Array<{ viewTypeId: string; config: Record<string, unknown> }> {
-    const byId = new UUIDMap<{ viewTypeId: string; config: Record<string, unknown> }>();
-    if (Array.isArray(existing)) {
-      for (const item of existing) {
-        if (item?.viewTypeId) {
-          byId.Set(item.viewTypeId, { viewTypeId: item.viewTypeId, config: { ...(item.config ?? {}) } });
-        }
-      }
+    const aliasResolutions = this.buildViewTypeAliasResolutions();
+    const aliasById = IndexByUUID(aliasResolutions, r => r.CanonicalId);
+    let merged = NormalizeViewTypeConfigs(existing, aliasResolutions).map(entry => ({
+      viewTypeId: entry.viewTypeId,
+      config: { ...entry.config },
+    }));
+    const normalizedLive = NormalizeViewTypeConfigs(live, aliasResolutions);
+    for (const item of normalizedLive) {
+      const aliases = aliasById.Get(item.viewTypeId)?.Aliases ?? [];
+      merged = UpsertViewTypeConfig(merged, item.viewTypeId, { ...item.config }, 'merge', aliases);
     }
-    for (const item of live) {
-      const prev = byId.Get(item.viewTypeId);
-      if (prev) {
-        byId.Set(item.viewTypeId, { viewTypeId: prev.viewTypeId, config: { ...prev.config, ...item.config } });
-      } else {
-        byId.Set(item.viewTypeId, { viewTypeId: item.viewTypeId, config: { ...item.config } });
-      }
-    }
-    return Array.from(byId.Values());
+    return merged;
   }
 
   private resolveDefaultModeFromActiveViewType(): MJUserViewEntity_IDisplayState['defaultMode'] | undefined {

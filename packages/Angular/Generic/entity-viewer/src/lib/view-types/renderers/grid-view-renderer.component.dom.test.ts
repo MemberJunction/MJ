@@ -562,7 +562,8 @@ describe('GridViewRendererComponent merge wiring', () => {
       const cdr = { detectChanges: vi.fn(), markForCheck: vi.fn() } as unknown as ChangeDetectorRef;
       const elementRef = { nativeElement: { querySelector: () => null } } as unknown as ElementRef;
       const ngZone = { run: (fn: () => void) => fn(), runOutsideAngular: (fn: () => void) => fn() } as unknown as NgZone;
-      const grid = new EntityDataGridComponent(cdr, elementRef, {} as never, ngZone);
+      const exportServiceStub = {} as unknown as ConstructorParameters<typeof EntityDataGridComponent>[2];
+      const grid = new EntityDataGridComponent(cdr, elementRef, exportServiceStub, ngZone);
       grid.Provider = provider();
       (grid as unknown as { _entityInfo: EntityInfo })._entityInfo = entity;
       grid.Data = rows;

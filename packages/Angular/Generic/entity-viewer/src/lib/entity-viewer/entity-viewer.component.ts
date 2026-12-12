@@ -4,7 +4,7 @@ import { Subject } from 'rxjs';
 import { debounceTime, distinctUntilChanged, takeUntil } from 'rxjs/operators';
 import { EntityInfo, EntityFieldInfo, RunView, RunViewParams, LogError, ViewPropertyValues, ViewPropertyValuesKey, UserViewRequiresRuntimeFilterCompilation, type CompositeFilterDescriptor } from '@memberjunction/core';
 import { ExportColumn } from '@memberjunction/export-engine';
-import { UUIDMap, UUIDsEqual } from '@memberjunction/global';
+import { IndexByUUID, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import { MJUserViewEntityExtended, UserInfoEngine } from '@memberjunction/core-entities';
 import { BuildCompositeKey, BuildPkString, NormalizeViewTypeConfigs, ViewerQueryPlanner, type ExtendedCompositeFilterDescriptor } from '@memberjunction/viewing-core';
 import { PageChangeEvent } from '@memberjunction/ng-pagination';
@@ -2219,9 +2219,61 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
   /**
    * Persists the viewer's current default view-type selection and per-type configs to `UserInfoEngine`
    * (used when saving per-user default view settings without a named `MJ: User Views` record).
+   * When optional overrides are supplied (e.g. from View Config Studio's "Save Default Layout"),
+   * applies the new view type and canonicalized configs onto the live viewer before persisting.
    */
-  public SaveDefaultViewTypeSettings(): void {
-    this.saveDefaultViewSetting(true);
+  public SaveDefaultViewTypeSettings(
+    overrideViewTypeId?: string | null,
+    overrideConfigs?: ReadonlyArray<{ viewTypeId: string; config: Record<string, unknown> }>
+  ): void {
+    const optionById = IndexByUUID(this.AvailableViewTypes, o => o.viewTypeId);
+    if (overrideConfigs && overrideConfigs.length > 0) {
+      const optionByAlias = new Map<string, ViewModeOption>();
+      for (const opt of this.AvailableViewTypes) {
+        for (const alias of this.resolveAliasKeysForViewType(opt.viewTypeId)) {
+          if (!optionByAlias.has(alias)) {
+            optionByAlias.set(alias, opt);
+          }
+        }
+      }
+      for (const entry of overrideConfigs) {
+        if (!entry?.viewTypeId) {
+          continue;
+        }
+        const matchedOption =
+          optionById.Get(entry.viewTypeId) ?? optionByAlias.get(entry.viewTypeId.trim().toLowerCase());
+        const canonicalId = matchedOption ? matchedOption.viewTypeId : entry.viewTypeId;
+        const existing = matchedOption
+          ? this.resolveStoredConfigForOption(matchedOption)
+          : (this.viewTypeConfigById.Get(canonicalId)?.config ?? {});
+        this.viewTypeConfigById.Set(canonicalId, {
+          viewTypeId: canonicalId,
+          config: { ...existing, ...(entry.config ?? {}) },
+        });
+        this.deleteAliasEntriesFromConfigMap(canonicalId);
+      }
+    }
+
+    let resolvedOverrideId: string | null | undefined = overrideViewTypeId;
+    if (overrideViewTypeId) {
+      const option = optionById.Get(overrideViewTypeId);
+      if (option) {
+        resolvedOverrideId = option.viewTypeId;
+        if (option.key !== this.ActiveViewTypeKey) {
+          this.applyViewTypeSelection(option, true, false);
+        } else {
+          this.pushDynamicRendererInputs();
+        }
+      } else {
+        this.pushDynamicRendererInputs();
+      }
+      this.cdr.markForCheck();
+    } else if (overrideConfigs && overrideConfigs.length > 0) {
+      this.pushDynamicRendererInputs();
+      this.cdr.markForCheck();
+    }
+
+    this.saveDefaultViewSetting(true, resolvedOverrideId);
   }
 
   /**
@@ -2488,13 +2540,13 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
    * Pass `immediate = true` for explicit user choices (view type, chart type, drilldown tabs, splitter
    * resize-end) so an immediate browser refresh never loses changes waiting in a debounce queue.
    */
-  private saveDefaultViewSetting(immediate = false): void {
+  private saveDefaultViewSetting(immediate = false, overrideViewTypeId?: string | null): void {
     const key = this.defaultViewSettingKey();
     if (!key) {
       return;
     }
     const payload = {
-      viewTypeId: this.ActiveViewTypeOption?.viewTypeId ?? null,
+      viewTypeId: overrideViewTypeId ?? this.ActiveViewTypeOption?.viewTypeId ?? null,
       viewTypeConfigs: this.serializeViewTypeConfigs(),
     };
     const serialized = JSON.stringify(payload);

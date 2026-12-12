@@ -123,6 +123,7 @@ export interface ChartSeriesPill {
 export interface ChartDrilldownDateRange extends DateBucketRange {
   Field: string;
   Bucket: ChartDateBucket;
+  Negate?: boolean;
 }
 
 /** Chart drill-down grid filter payload carrying prebuilt SQL range predicates for date-bucketed slices. */
@@ -1243,12 +1244,29 @@ export class ChartViewRendererComponent
     const sqlFilter = this.BuildGridFilterSqlForTab(tab);
     const dateRanges = this.buildDateRangesForTab(tab);
     const payload: ChartDrilldownFilterRequest = {
-      Filters: tab.filterPredicates.map((p) => ({
-        Field: p.Field,
-        Value: p.IsBlank || (p.ExcludeValues && p.ExcludeValues.length > 0) ? null : p.Value,
-        IsBlank: Boolean(p.IsBlank),
-        ...(p.ExcludeValues && p.ExcludeValues.length > 0 ? { ExcludeValues: [...p.ExcludeValues] } : {}),
-      })),
+      Filters: tab.filterPredicates.map((p) => {
+        const bucket = this.resolveDateBucketForField(p.Field);
+        const dateOnly = this.isDateOnlyField(p.Field);
+        if (bucket && Array.isArray(p.ExcludeValues) && p.ExcludeValues.length > 0) {
+          // Top-N date-bucket exclusions are expressed as negated half-open DateRanges; only keep
+          // non-range exclusions (such as '(Blank)') as scalar ExcludeValues.
+          const remainingExcludes = p.ExcludeValues.filter(
+            (val) => val === '(Blank)' || !BuildDateBucketRange(val, bucket, { DateOnly: dateOnly })
+          );
+          return {
+            Field: p.Field,
+            Value: null,
+            IsBlank: Boolean(p.IsBlank),
+            ...(remainingExcludes.length > 0 ? { ExcludeValues: remainingExcludes } : {}),
+          };
+        }
+        return {
+          Field: p.Field,
+          Value: p.IsBlank || (p.ExcludeValues && p.ExcludeValues.length > 0) ? null : p.Value,
+          IsBlank: Boolean(p.IsBlank),
+          ...(p.ExcludeValues && p.ExcludeValues.length > 0 ? { ExcludeValues: [...p.ExcludeValues] } : {}),
+        };
+      }),
       Label: tab.label,
       SqlFilter: sqlFilter,
       ...(dateRanges.length > 0 ? { DateRanges: dateRanges } : {}),
@@ -1627,11 +1645,12 @@ export class ChartViewRendererComponent
   private buildSqlClauseForPredicate(pred: DrilldownTabPredicate): string {
     const safeField = pred.Field.trim().replace(/\]/g, ']]');
     const bucket = this.resolveDateBucketForField(pred.Field);
+    const dateOnly = this.isDateOnlyField(pred.Field);
 
     if (Array.isArray(pred.ExcludeValues) && pred.ExcludeValues.length > 0) {
       if (bucket) {
         const excludedClauses = pred.ExcludeValues.map((val) =>
-          BuildDateBucketSqlPredicate(pred.Field, val, bucket)
+          BuildDateBucketSqlPredicate(pred.Field, val, bucket, { DateOnly: dateOnly })
         );
         return `NOT (${excludedClauses.join(' OR ')})`;
       }
@@ -1642,10 +1661,12 @@ export class ChartViewRendererComponent
     }
 
     if (pred.IsBlank || pred.Value == null) {
-      return bucket ? BuildDateBucketSqlPredicate(pred.Field, '(Blank)', bucket) : `[${safeField}] IS NULL`;
+      return bucket
+        ? BuildDateBucketSqlPredicate(pred.Field, '(Blank)', bucket, { DateOnly: dateOnly })
+        : `[${safeField}] IS NULL`;
     }
     if (bucket) {
-      return BuildDateBucketSqlPredicate(pred.Field, pred.Value, bucket);
+      return BuildDateBucketSqlPredicate(pred.Field, pred.Value, bucket, { DateOnly: dateOnly });
     }
     return `[${safeField}] = '${String(pred.Value).replace(/'/g, "''")}'`;
   }
@@ -1653,12 +1674,23 @@ export class ChartViewRendererComponent
   private buildDateRangesForTab(tab: PersistedDrilldownTab): ChartDrilldownDateRange[] {
     const ranges: ChartDrilldownDateRange[] = [];
     for (const pred of tab.filterPredicates) {
-      if (pred.IsBlank || pred.Value == null || (pred.ExcludeValues && pred.ExcludeValues.length > 0)) {
-        continue;
-      }
       const bucket = this.resolveDateBucketForField(pred.Field);
       if (!bucket) continue;
-      const range = BuildDateBucketRange(pred.Value, bucket);
+      const dateOnly = this.isDateOnlyField(pred.Field);
+      if (Array.isArray(pred.ExcludeValues) && pred.ExcludeValues.length > 0) {
+        for (const excluded of pred.ExcludeValues) {
+          if (excluded === '(Blank)') continue;
+          const range = BuildDateBucketRange(excluded, bucket, { DateOnly: dateOnly });
+          if (range) {
+            ranges.push({ Field: pred.Field, Bucket: bucket, ...range, Negate: true });
+          }
+        }
+        continue;
+      }
+      if (pred.IsBlank || pred.Value == null) {
+        continue;
+      }
+      const range = BuildDateBucketRange(pred.Value, bucket, { DateOnly: dateOnly });
       if (range) {
         ranges.push({ Field: pred.Field, Bucket: bucket, ...range });
       }

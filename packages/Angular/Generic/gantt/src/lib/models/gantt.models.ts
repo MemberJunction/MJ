@@ -42,8 +42,15 @@ export interface GanttItemData {
     EndDate?: Date;
     /** Duration in days. Used when `EndDate` is not provided. */
     Duration?: number;
-    /** Completion percentage (0–100). Rendered as a filled portion of the bar. */
+    /** Completion percentage (0–100) or fraction (0–1) depending on {@link ProgressScale}. Rendered as a filled portion of the bar. */
     Progress?: number;
+    /**
+     * Explicit scale for {@link Progress}:
+     * - `'percent'`: `0..100` (e.g. `1` = `1%`, `100` = `100%`)
+     * - `'fraction'`: `0..1` (e.g. `0.01` = `1%`, `1` = `100%`)
+     * When omitted, values strictly between `0` and `1` are treated as fractions and values `>= 1` as percentages (`0..100`).
+     */
+    ProgressScale?: 'percent' | 'fraction';
     /** Parent item ID for tree hierarchy. Omit for top-level items. */
     ParentID?: string;
     /** Whether this item's children are expanded in the tree. Default: true. */

@@ -162,4 +162,39 @@ describe('MapViewRendererComponent (DOM)', () => {
     expect(comp.HydratedDrilldownTabs).toHaveLength(0);
     expect(comp.config.spatialBoundsFilter).toBeUndefined();
   });
+
+  it('P1-5: binds custom latitudeField & longitudeField into <mj-map-view> and SpatialHealth computation', () => {
+    const entity = new EntityInfo({
+      ID: 'E-MAP-02',
+      Name: 'Sites',
+      DisplayName: 'Sites',
+      Fields: [
+        { ID: 'F1', Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, IsPrimaryKey: true },
+        { ID: 'F2', Name: 'Name', DisplayName: 'Name', Type: 'nvarchar', AllowsNull: false, IsNameField: true, DefaultInView: true },
+        { ID: 'F3', Name: 'LatitudeA', DisplayName: 'Primary Latitude', Type: 'decimal', AllowsNull: true },
+        { ID: 'F4', Name: 'LongitudeA', DisplayName: 'Primary Longitude', Type: 'decimal', AllowsNull: true },
+      ],
+    });
+    const records: Record<string, unknown>[] = [
+      { ID: '1', Name: 'Site Alpha', LatitudeA: 37.7749, LongitudeA: -122.4194 },
+      { ID: '2', Name: 'Site Unmapped', LatitudeA: null, LongitudeA: null },
+    ];
+
+    const fixture = renderComponentFixture(MapViewRendererComponent, {
+      imports: [EntityViewerModule],
+      setup: (c) => {
+        c.entity = entity;
+        c.records = records;
+        c.config = { latitudeField: 'LatitudeA', longitudeField: 'LongitudeA' };
+      },
+    });
+    const comp = fixture.componentInstance;
+
+    expect(comp.EffectiveLatitudeField).toBe('LatitudeA');
+    expect(comp.EffectiveLongitudeField).toBe('LongitudeA');
+    expect(comp.MapView?.LatitudeField).toBe('LatitudeA');
+    expect(comp.MapView?.LongitudeField).toBe('LongitudeA');
+    expect(comp.SpatialHealth.MappedCount).toBe(1);
+    expect(comp.SpatialHealth.UnmappedCount).toBe(1);
+  });
 });

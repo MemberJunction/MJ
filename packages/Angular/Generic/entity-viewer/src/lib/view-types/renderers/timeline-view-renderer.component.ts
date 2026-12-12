@@ -438,6 +438,9 @@ export class TimelineViewRendererComponent
     if (changed) {
       this._eligibilityCache = null;
       this.moveGenerationByRecordKey.clear();
+      this.confirmedRecordSnapshotByKey.clear();
+      this.confirmedGenerationByKey.clear();
+      this.inFlightMovesByKey.clear();
       this.detectDateFields();
       this.rebuildGanttOptionLists();
       this.rebuildGanttProjection();
@@ -469,6 +472,11 @@ export class TimelineViewRendererComponent
     this._config = value ?? {};
     if (this._initialized) {
       this.applyConfigToState();
+      if (this.AvailableDateFields.length > 0) {
+        this.SelectedTimelineDateField = this.getEffectiveTimelineDateField();
+      }
+      this.rebuildGanttOptionLists();
+      this.updateTimelineGroups();
       this.rebuildGanttProjection();
       this.cdr.detectChanges();
     }
@@ -529,6 +537,9 @@ export class TimelineViewRendererComponent
   private _ganttColumnsSignature = '';
   private _eligibilityCache: EntityFieldEditEligibilityCache | null = null;
   private readonly moveGenerationByRecordKey = new Map<string, number>();
+  private readonly confirmedRecordSnapshotByKey = new Map<string, ViewingRecord>();
+  private readonly confirmedGenerationByKey = new Map<string, number>();
+  private readonly inFlightMovesByKey = new Map<string, number>();
   private cdr = inject(ChangeDetectorRef);
 
   ngOnInit(): void {
@@ -606,6 +617,7 @@ export class TimelineViewRendererComponent
 
   public OnEndDateFieldChange(val: unknown): void {
     this.SelectedEndDateField = typeof val === 'string' ? val : '';
+    this._config = { ...this._config, endDateFieldName: this.SelectedEndDateField };
     this.rebuildGanttProjection();
     this.emitConfigChange();
     this.cdr.detectChanges();
@@ -613,6 +625,7 @@ export class TimelineViewRendererComponent
 
   public OnSwimlaneFieldChange(val: unknown): void {
     this.SelectedSwimlaneField = typeof val === 'string' ? val : '';
+    this._config = { ...this._config, swimlaneField: this.SelectedSwimlaneField };
     this.rebuildGanttProjection();
     this.emitConfigChange();
     this.cdr.detectChanges();
@@ -804,24 +817,25 @@ export class TimelineViewRendererComponent
     }
 
     // Capture the UNMUTATED original record snapshot BEFORE applying any optimistic UI update.
+    // Only record the server-confirmed baseline when no other move is in flight for this record,
+    // so an overlapping second optimistic move never overwrites the last server-confirmed state.
     const originalRecord: ViewingRecord = { ...bar.Record };
-    const previousValues: Record<string, ViewingFieldValue> = {};
-    for (const fieldName of patchedFields) {
-      previousValues[fieldName] = originalRecord[fieldName];
-    }
-
     const targetPk = NormalizeRecordKey(BuildPkString(originalRecord, entity));
     const genKey = targetPk || '__unkeyed__';
+    if (!this.confirmedRecordSnapshotByKey.has(genKey)) {
+      this.confirmedRecordSnapshotByKey.set(genKey, { ...originalRecord });
+    }
+
     const moveGeneration = (this.moveGenerationByRecordKey.get(genKey) ?? 0) + 1;
     this.moveGenerationByRecordKey.set(genKey, moveGeneration);
+    this.inFlightMovesByKey.set(genKey, (this.inFlightMovesByKey.get(genKey) ?? 0) + 1);
 
     this.patchAffectedGanttRecord(entity, bar.Record, targetPk, patch);
     this.rebuildGanttProjection();
     this.cdr.detectChanges();
 
-    let res: Awaited<ReturnType<typeof SaveInlineRecordPatch>>;
     try {
-      res = await SaveInlineRecordPatch({
+      const res = await SaveInlineRecordPatch({
         EntityInfo: entity,
         Record: originalRecord,
         Patch: patch,
@@ -829,9 +843,42 @@ export class TimelineViewRendererComponent
         ContextUser: user,
         EligibilityCache: cache,
       });
+
+      const isLatestGeneration = this.moveGenerationByRecordKey.get(genKey) === moveGeneration;
+
+      if (!res.Success) {
+        if (isLatestGeneration) {
+          // Roll back ONLY the affected record to the last server-confirmed snapshot so
+          // overlapping rejected moves never strand unconfirmed intermediate dates.
+          const rollbackSnapshot = this.confirmedRecordSnapshotByKey.get(genKey) ?? originalRecord;
+          this.replaceAffectedGanttRecord(entity, bar.Record, targetPk, rollbackSnapshot);
+          this.GanttNotice = res.ErrorMessage ?? 'Could not save rescheduled date.';
+          this.rebuildGanttProjection();
+          this.cdr.detectChanges();
+        }
+        return false;
+      }
+
+      const reconciled: Record<string, ViewingFieldValue> = res.UpdatedRecord ? res.UpdatedRecord : patch;
+      if (moveGeneration > (this.confirmedGenerationByKey.get(genKey) ?? 0)) {
+        const baseline = this.confirmedRecordSnapshotByKey.get(genKey) ?? originalRecord;
+        this.confirmedRecordSnapshotByKey.set(genKey, { ...baseline, ...reconciled });
+        this.confirmedGenerationByKey.set(genKey, moveGeneration);
+      }
+
+      if (!isLatestGeneration) {
+        return true;
+      }
+
+      this.patchAffectedGanttRecord(entity, bar.Record, targetPk, reconciled);
+      this.GanttNotice = null;
+      this.rebuildGanttProjection();
+      this.cdr.detectChanges();
+      return true;
     } catch (err) {
       if (this.moveGenerationByRecordKey.get(genKey) === moveGeneration) {
-        this.patchAffectedGanttRecord(entity, bar.Record, targetPk, previousValues);
+        const rollbackSnapshot = this.confirmedRecordSnapshotByKey.get(genKey) ?? originalRecord;
+        this.replaceAffectedGanttRecord(entity, bar.Record, targetPk, rollbackSnapshot);
         this.GanttNotice =
           err instanceof Error && err.message.trim().length > 0
             ? err.message
@@ -840,27 +887,33 @@ export class TimelineViewRendererComponent
         this.cdr.detectChanges();
       }
       return false;
+    } finally {
+      const remaining = Math.max(0, (this.inFlightMovesByKey.get(genKey) ?? 1) - 1);
+      if (remaining === 0) {
+        this.inFlightMovesByKey.delete(genKey);
+        this.confirmedRecordSnapshotByKey.delete(genKey);
+        this.confirmedGenerationByKey.delete(genKey);
+      } else {
+        this.inFlightMovesByKey.set(genKey, remaining);
+      }
     }
+  }
 
-    if (this.moveGenerationByRecordKey.get(genKey) !== moveGeneration) {
-      return res.Success;
-    }
-
-    if (!res.Success) {
-      // Roll back ONLY the affected record so concurrent edits to other Gantt bars remain intact.
-      this.patchAffectedGanttRecord(entity, bar.Record, targetPk, previousValues);
-      this.GanttNotice = res.ErrorMessage ?? 'Could not save rescheduled date.';
-      this.rebuildGanttProjection();
-      this.cdr.detectChanges();
-      return false;
-    }
-
-    const reconciled: Record<string, ViewingFieldValue> = res.UpdatedRecord ? res.UpdatedRecord : patch;
-    this.patchAffectedGanttRecord(entity, bar.Record, targetPk, reconciled);
-    this.GanttNotice = null;
-    this.rebuildGanttProjection();
-    this.cdr.detectChanges();
-    return true;
+  private replaceAffectedGanttRecord(
+    entity: EntityInfo,
+    sourceRef: ViewingRecord,
+    targetPk: string,
+    snapshot: ViewingRecord
+  ): void {
+    this._records = this._records.map((rec) => {
+      const isMatch =
+        rec === sourceRef ||
+        (targetPk.length > 0 && NormalizeRecordKey(BuildPkString(rec as ViewingRecord, entity)) === targetPk);
+      if (!isMatch) {
+        return rec;
+      }
+      return { ...snapshot };
+    });
   }
 
   private ensureEligibilityCache(entity: EntityInfo, user: UserInfo): EntityFieldEditEligibilityCache {
@@ -906,13 +959,25 @@ export class TimelineViewRendererComponent
   }
 
   private emitConfigChange(): void {
+    const endDateValue =
+      this.SelectedEndDateField !== ''
+        ? this.SelectedEndDateField
+        : this._config.endDateFieldName === ''
+          ? ''
+          : undefined;
+    const swimlaneValue =
+      this.SelectedSwimlaneField !== ''
+        ? this.SelectedSwimlaneField
+        : this._config.swimlaneField === ''
+          ? ''
+          : undefined;
     this._config = {
       ...this._config,
       layoutMode: this.LayoutMode,
       zoomLevel: this.ZoomLevel,
       dateFieldName: this.SelectedTimelineDateField ?? undefined,
-      endDateFieldName: this.SelectedEndDateField || undefined,
-      swimlaneField: this.SelectedSwimlaneField || undefined,
+      endDateFieldName: endDateValue,
+      swimlaneField: swimlaneValue,
       progressField: this.SelectedProgressField || undefined,
       showTodayMarker: this.ShowTodayMarker,
       orientation: this.TimelineOrientationState,
@@ -1042,7 +1107,7 @@ export class TimelineViewRendererComponent
         StartDate: item.StartDate,
         ...(item.EndDate ? { EndDate: item.EndDate } : {}),
         ...(item.Duration !== undefined ? { Duration: item.Duration } : {}),
-        ...(item.Progress !== undefined ? { Progress: item.Progress } : {}),
+        ...(item.Progress !== undefined ? { Progress: item.Progress, ProgressScale: 'percent' as const } : {}),
         ...(item.ParentID ? { ParentID: item.ParentID } : {}),
         ...(item.Open !== undefined ? { Open: item.Open } : {}),
         ...(item.Type ? { Type: item.Type } : {}),
@@ -1111,7 +1176,9 @@ export class TimelineViewRendererComponent
     }
 
     const origEnd = bar.PersistedEndDate ?? bar.EndDate;
-    const initialDuration = Math.max(1, this.calendarDayDiff(bar.StartDate, origEnd));
+    // DHTMLX Gantt uses exclusive end-of-last-day dates: an inclusive span [StartDay..EndDay]
+    // renders with duration = (EndDay - StartDay) + 1 days and exclusive end = (EndDay + 1) 00:00.
+    const initialDuration = Math.max(1, this.calendarDayDiff(bar.StartDate, origEnd) + 1);
     const initialDhxEndUtc =
       Date.UTC(bar.StartDate.getFullYear(), bar.StartDate.getMonth(), bar.StartDate.getDate()) +
       initialDuration * MS_PER_DAY;
@@ -1216,12 +1283,29 @@ export class TimelineViewRendererComponent
     return IsDateOnlySQLType(field?.Type);
   }
 
+  private getDeniedReadFields(): Set<string> {
+    const user = this.ProviderToUse?.CurrentUser;
+    if (!this._entity || !user) {
+      return new Set<string>();
+    }
+    return new Set(Array.from(this._entity.GetDeniedReadFields(user)).map((f) => f.trim().toLowerCase()));
+  }
+
   private findTitleField(): string {
     if (!this._entity) return 'ID';
-    if (this._entity.NameField) return this._entity.NameField.Name;
+    const denied = this.getDeniedReadFields();
+    const isReadable = (fieldName: string): boolean => !denied.has(fieldName.trim().toLowerCase());
+
+    if (this._entity.NameField && isReadable(this._entity.NameField.Name)) {
+      return this._entity.NameField.Name;
+    }
 
     const stringFields = this._entity.Fields.filter(
-      (f) => f.TSType === EntityFieldTSType.String && f.DefaultInView && !f.Name.startsWith('__mj_'),
+      (f) =>
+        f.TSType === EntityFieldTSType.String &&
+        f.DefaultInView &&
+        !f.Name.startsWith('__mj_') &&
+        isReadable(f.Name),
     ).sort((a, b) => a.Sequence - b.Sequence);
 
     const namePatterns = ['name', 'title', 'subject', 'label'];
@@ -1230,14 +1314,29 @@ export class TimelineViewRendererComponent
       if (match) return match.Name;
     }
 
-    return stringFields.length > 0 ? stringFields[0].Name : 'ID';
+    if (stringFields.length > 0) {
+      return stringFields[0].Name;
+    }
+
+    const fallbackString = this._entity.Fields.filter(
+      (f) => f.TSType === EntityFieldTSType.String && !f.Name.startsWith('__mj_') && isReadable(f.Name),
+    ).sort((a, b) => a.Sequence - b.Sequence)[0];
+    if (fallbackString) {
+      return fallbackString.Name;
+    }
+
+    return isReadable('ID') ? 'ID' : '';
   }
 
   private findDescriptionField(): string | null {
     if (!this._entity) return null;
+    const denied = this.getDeniedReadFields();
     const descPatterns = ['description', 'notes', 'summary', 'content', 'body', 'details'];
     const textFields = this._entity.Fields.filter(
-      (f) => f.TSType === EntityFieldTSType.String && !f.Name.startsWith('__mj_'),
+      (f) =>
+        f.TSType === EntityFieldTSType.String &&
+        !f.Name.startsWith('__mj_') &&
+        !denied.has(f.Name.trim().toLowerCase()),
     );
     for (const pattern of descPatterns) {
       const match = textFields.find((f) => f.Name.toLowerCase().includes(pattern));
@@ -1248,13 +1347,15 @@ export class TimelineViewRendererComponent
 
   private findSubtitleField(excludeField: string): string | null {
     if (!this._entity) return null;
+    const denied = this.getDeniedReadFields();
     const patterns = ['status', 'type', 'category', 'state', 'priority'];
     const fields = this._entity.Fields.filter(
       (f) =>
         f.TSType === EntityFieldTSType.String &&
         f.DefaultInView &&
         f.Name !== excludeField &&
-        !f.Name.startsWith('__mj_'),
+        !f.Name.startsWith('__mj_') &&
+        !denied.has(f.Name.trim().toLowerCase()),
     ).sort((a, b) => a.Sequence - b.Sequence);
 
     for (const pattern of patterns) {
@@ -1268,8 +1369,12 @@ export class TimelineViewRendererComponent
 
   private findImageField(): string | null {
     if (!this._entity) return null;
+    const denied = this.getDeniedReadFields();
     const match = this._entity.Fields.find(
-      (f) => f.ExtendedType === 'Image' && f.TSType === EntityFieldTSType.String,
+      (f) =>
+        f.ExtendedType === 'Image' &&
+        f.TSType === EntityFieldTSType.String &&
+        !denied.has(f.Name.trim().toLowerCase()),
     );
     return match?.Name ?? null;
   }

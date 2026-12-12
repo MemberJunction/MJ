@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { Component, EventEmitter, Input, Output } from '@angular/core';
 import type { EntityInfo } from '@memberjunction/core';
-import type { MJUserViewEntityExtended } from '@memberjunction/core-entities';
+import type { MJUserViewEntityExtended, MJViewTypeEntity } from '@memberjunction/core-entities';
 import { renderComponentFixture, query, text, StubEmptyStateComponent, StubLoadingComponent } from '@memberjunction/ng-test-utils';
 import { EntityViewerComponent } from './entity-viewer.component';
 import { ViewTypeEngine } from '../view-types/view-type.engine';
@@ -380,14 +380,17 @@ describe('EntityViewerComponent — Bug #1 cross-entity ViewTypeID resolution', 
       RequiresAllRecords: false,
     } as unknown as IViewTypeDescriptor;
 
+    const makeViewTypeStub = (id: string): MJViewTypeEntity =>
+      ({ ID: id } satisfies Pick<MJViewTypeEntity, 'ID'> as unknown as MJViewTypeEntity);
+
     vi.spyOn(ViewTypeEngine.Instance, 'GetAvailableViewTypeRows').mockImplementation((ent: EntityInfo) => {
       if (ent.ID === entityB.ID) {
         return [
-          { ViewType: { ID: gridId } as never, Descriptor: gridDescriptor },
-          { ViewType: { ID: mapIdLower } as never, Descriptor: mapDescriptor },
+          { ViewType: makeViewTypeStub(gridId), Descriptor: gridDescriptor },
+          { ViewType: makeViewTypeStub(mapIdLower), Descriptor: mapDescriptor },
         ];
       }
-      return [{ ViewType: { ID: gridId } as never, Descriptor: gridDescriptor }];
+      return [{ ViewType: makeViewTypeStub(gridId), Descriptor: gridDescriptor }];
     });
 
     const f = render({ entity: entityA, records: [] });

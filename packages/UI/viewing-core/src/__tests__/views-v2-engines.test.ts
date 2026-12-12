@@ -1086,4 +1086,130 @@ describe('Views v2 L0 viewing-core engines & schemas', () => {
       expect(uuidProj.Items[0].Weight).toBe(7);
     });
   });
+
+  describe('Round 3 Stabilization Regression Suite (P1-2 DST Gap Inversion)', () => {
+    it('P1-2: Shifting Mar 7, 2026 02:30-03:00 by +1 day under America/Chicago never inverts Start > End and preserves 30-min duration in Calendar & Timeline Gantt', () => {
+      const previousTz = process.env['TZ'];
+      process.env['TZ'] = 'America/Chicago';
+      try {
+        const startLocal = new Date(2026, 2, 7, 2, 30, 0, 0); // Mar 7, 2026 02:30 CST (08:30Z)
+        const endLocal = new Date(2026, 2, 7, 3, 0, 0, 0);    // Mar 7, 2026 03:00 CST (09:00Z)
+        const thirtyMinutesMs = 30 * 60 * 1000;
+        expect(endLocal.getTime() - startLocal.getTime()).toBe(thirtyMinutesMs);
+
+        // 1) ComputeRescheduledDates
+        const res = ComputeRescheduledDates({
+          StartDate: startLocal,
+          EndDate: endLocal,
+          DeltaDays: 1,
+          StartFieldSqlType: 'datetimeoffset',
+          EndFieldSqlType: 'datetimeoffset',
+        })!;
+        expect(res.NewEnd).not.toBeNull();
+        expect(res.NewEnd!.getTime()).toBeGreaterThanOrEqual(res.NewStart.getTime());
+        expect(res.NewStart.getFullYear()).toBe(2026);
+        expect(res.NewStart.getMonth()).toBe(2);
+        expect(res.NewStart.getDate()).toBe(8);
+        expect(res.NewStart.getHours()).toBe(3);
+        expect(res.NewStart.getMinutes()).toBe(30);
+        expect(res.NewEnd!.getHours()).toBe(4);
+        expect(res.NewEnd!.getMinutes()).toBe(0);
+        expect(res.NewEnd!.getTime() - res.NewStart.getTime()).toBe(thirtyMinutesMs);
+
+        // 2) CalendarPlacement.ComputeRescheduledDatePatch
+        const startField = { Name: 'StartAt', DateOnly: false, SqlType: 'datetimeoffset' };
+        const endField = { Name: 'EndAt', DateOnly: false, SqlType: 'datetimeoffset' };
+        const calItem = CalendarPlacement.BuildCalendarItem(
+          { ID: 'dst-gap-1', StartAt: startLocal.toISOString(), EndAt: endLocal.toISOString() },
+          startField,
+          endField
+        )!;
+        const calPatch = CalendarPlacement.ComputeRescheduledDatePatch(
+          calItem,
+          CalendarPlacement.AddDays(calItem.FirstDay, 1),
+          startField,
+          endField
+        );
+        const patchedStart = new Date(calPatch['StartAt']);
+        const patchedEnd = new Date(calPatch['EndAt']);
+        expect(patchedEnd.getTime()).toBeGreaterThanOrEqual(patchedStart.getTime());
+        expect(patchedStart.getHours()).toBe(3);
+        expect(patchedStart.getMinutes()).toBe(30);
+        expect(patchedEnd.getHours()).toBe(4);
+        expect(patchedEnd.getMinutes()).toBe(0);
+        expect(patchedEnd.getTime() - patchedStart.getTime()).toBe(thirtyMinutesMs);
+
+        // 3) TimelineGanttEngine.ComputeShiftedDates & ComputeDragDatePatch
+        const ganttEntity = new EntityInfo({
+          ID: 'ent-gantt-dst-gap',
+          Name: 'Schedules',
+          Fields: [
+            new EntityFieldInfo({ ID: 'g1', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 }),
+            new EntityFieldInfo({ ID: 'g2', Name: 'Name', Type: 'nvarchar', IsNameField: true, Sequence: 2 }),
+            new EntityFieldInfo({ ID: 'g3', Name: 'StartAt', Type: 'datetimeoffset', Sequence: 3 }),
+            new EntityFieldInfo({ ID: 'g4', Name: 'EndAt', Type: 'datetimeoffset', Sequence: 4 }),
+          ],
+        });
+        const ganttProj = TimelineGanttEngine.Build(
+          [
+            {
+              ID: 'gap-bar-1',
+              Name: 'Maintenance Window',
+              StartAt: startLocal.toISOString(),
+              EndAt: endLocal.toISOString(),
+            },
+          ],
+          {
+            StartDateField: 'StartAt',
+            EndDateField: 'EndAt',
+            TitleField: 'Name',
+            ZoomLevel: 'day',
+            AnchorDate: startLocal,
+          },
+          ganttEntity
+        );
+        const bar = ganttProj.Swimlanes[0].Bars[0];
+        const shifted = TimelineGanttEngine.ComputeShiftedDates({
+          Bar: bar,
+          DeltaDays: 1,
+          StartDateField: 'StartAt',
+          EndDateField: 'EndAt',
+        });
+        expect(shifted.NewEnd).not.toBeNull();
+        expect(shifted.NewEnd!.getTime()).toBeGreaterThanOrEqual(shifted.NewStart.getTime());
+        expect(shifted.NewStart.getHours()).toBe(3);
+        expect(shifted.NewStart.getMinutes()).toBe(30);
+        expect(shifted.NewEnd!.getHours()).toBe(4);
+        expect(shifted.NewEnd!.getMinutes()).toBe(0);
+        expect(shifted.NewEnd!.getTime() - shifted.NewStart.getTime()).toBe(thirtyMinutesMs);
+
+        const dragPatch = TimelineGanttEngine.ComputeDragDatePatch({
+          Bar: bar,
+          DeltaDays: 1,
+          Mode: 'move',
+          StartDateField: 'StartAt',
+          EndDateField: 'EndAt',
+        });
+        expect(new Date(dragPatch['EndAt']).getTime() - new Date(dragPatch['StartAt']).getTime()).toBe(thirtyMinutesMs);
+
+        // 4) Collapsed equal-end edge case: Mar 7 02:30-03:30 (+1 day) -> 03:30-04:30 (60-min duration preserved)
+        const sixtyMinRes = ComputeRescheduledDates({
+          StartDate: new Date(2026, 2, 7, 2, 30, 0, 0),
+          EndDate: new Date(2026, 2, 7, 3, 30, 0, 0),
+          DeltaDays: 1,
+          StartFieldSqlType: 'datetimeoffset',
+          EndFieldSqlType: 'datetimeoffset',
+        })!;
+        expect(sixtyMinRes.NewEnd!.getTime() - sixtyMinRes.NewStart.getTime()).toBe(60 * 60 * 1000);
+        expect(sixtyMinRes.NewStart.getHours()).toBe(3);
+        expect(sixtyMinRes.NewEnd!.getHours()).toBe(4);
+      } finally {
+        if (previousTz === undefined) {
+          delete process.env['TZ'];
+        } else {
+          process.env['TZ'] = previousTz;
+        }
+      }
+    });
+  });
 });

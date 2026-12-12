@@ -142,7 +142,7 @@ describe('EntityDataGridComponent P2 — column unpinning & conditional heatmap 
         const rule: GridConditionalFormatRule = {
             id: 'r-heat',
             field: 'Score',
-            operator: 'gte',
+            op: 'gte',
             value: 0,
             style: 'heatmap',
             tone: 'brand',

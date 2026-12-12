@@ -48,6 +48,52 @@ describe('SanitizePreviewSvg', () => {
     expect(SanitizePreviewSvg('<div onclick="alert(1)">nope</div>')).toBe('');
     expect(SanitizePreviewSvg(null)).toBe('');
   });
+
+  it('P2: enforces strict single-root XML by dropping trailing markup after </svg> or self-closing <svg/>', () => {
+    // Trailing sibling after closing </svg>
+    expect(SanitizePreviewSvg('<svg viewBox="0 0 10 10"></svg><rect width="1"/>')).toBe(
+      '<svg viewBox="0 0 10 10"></svg>'
+    );
+
+    // Trailing sibling after self-closing <svg/>
+    expect(SanitizePreviewSvg('<svg viewBox="0 0 10 10"/><path d="M0 0"/>')).toBe(
+      '<svg viewBox="0 0 10 10"/>'
+    );
+
+    // Second root <svg> after first closes
+    expect(SanitizePreviewSvg('<svg viewBox="0 0 10 10"><rect x="1" y="1" width="2" height="2"/></svg><svg><circle cx="1" cy="1" r="1"/></svg>')).toBe(
+      '<svg viewBox="0 0 10 10"><rect x="1" y="1" width="2" height="2"/></svg>'
+    );
+  });
+
+  it('P2: deduplicates repeated attributes per element keeping only the first valid occurrence', () => {
+    const dupes =
+      '<svg viewBox="0 0 10 10" viewbox="0 0 20 20"><rect x="1" x="2" X="3" fill="#ff0000" fill="var(--mj-brand-primary)" fill="var(--mj-status-success)"/></svg>';
+    const sanitized = SanitizePreviewSvg(dupes);
+    expect(sanitized).toBe(
+      '<svg viewBox="0 0 10 10"><rect x="1" fill="var(--mj-brand-primary)"/></svg>'
+    );
+  });
+
+  it('strips comments, CDATA, DOCTYPE, and PIs in linear O(N) time without ReDoS on repeated unclosed <!-- prefixes', () => {
+    const repeatedUnclosed = '<!--'.repeat(20_000) + '<svg viewBox="0 0 10 10"><rect x="1" y="1" width="2" height="2"/></svg>';
+    const start = performance.now();
+    const outUnclosed = SanitizePreviewSvg(repeatedUnclosed);
+    const elapsedUnclosed = performance.now() - start;
+    expect(outUnclosed).toBe('<svg viewBox="0 0 10 10"><rect x="1" y="1" width="2" height="2"/></svg>');
+    expect(elapsedUnclosed).toBeLessThan(250);
+
+    const repeatedClosed =
+      '<?xml version="1.0"?><!doctype svg>' +
+      '<!--'.repeat(20_000) +
+      '-->' +
+      '<svg viewBox="0 0 10 10"><![cdata[ignored]]><rect x="2" y="2" width="4" height="4"/></svg>';
+    const start2 = performance.now();
+    const outClosed = SanitizePreviewSvg(repeatedClosed);
+    const elapsedClosed = performance.now() - start2;
+    expect(outClosed).toBe('<svg viewBox="0 0 10 10"><rect x="2" y="2" width="4" height="4"/></svg>');
+    expect(elapsedClosed).toBeLessThan(250);
+  });
 });
 
 describe('ResolveViewTypePreviewMotif', () => {

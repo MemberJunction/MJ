@@ -2,7 +2,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { Component } from '@angular/core';
 import { EntityInfo } from '@memberjunction/core';
 import { UserInfoEngine } from '@memberjunction/core-entities';
-import type { MJUserViewEntityExtended } from '@memberjunction/core-entities';
+import type { MJUserViewEntityExtended, MJViewTypeEntity } from '@memberjunction/core-entities';
+import { ViewTypeEngine } from '../view-types';
 import { MJGlobal } from '@memberjunction/global';
 import { createFakeProvider, renderComponentFixture, query, queryAll, capture } from '@memberjunction/ng-test-utils';
 import { EntityViewerModule } from '../../module';
@@ -1957,5 +1958,160 @@ describe('ViewWorkspaceComponent (DOM)', () => {
         },
       ],
     });
+  });
+
+  it('P1-3: OnSaveDefaultViewSettings applies Chart ViewTypeID + Donut config onto live viewer and writes them to UserInfoEngine.SetSetting', async () => {
+    const chartViewTypeId = '01F114F2-FABF-4873-B278-93CD1C6C45FB';
+    const entity = makeEntity();
+    const provider = createFakeProvider();
+    const setSettingSpy = vi.spyOn(UserInfoEngine.Instance, 'SetSetting');
+
+    const f = renderComponentFixture(ViewWorkspaceComponent, {
+      imports: [EntityViewerModule],
+      inputs: {
+        Entity: entity,
+        Provider: provider,
+        AutoSaveView: true,
+      },
+    });
+    const comp = f.componentInstance as ViewWorkspaceComponent;
+    f.detectChanges(false);
+
+    await comp.OnSaveDefaultViewSettings({
+      Name: 'Default',
+      Description: '',
+      IsShared: false,
+      SaveAsNew: false,
+      Columns: [{ fieldId: 'f2', fieldName: 'Name', displayName: 'Name', visible: true, width: null, orderIndex: 0, field: entity.Fields[1] }],
+      SortField: null,
+      SortDirection: 'asc',
+      SortItems: [],
+      SmartFilterEnabled: false,
+      SmartFilterPrompt: '',
+      FilterState: null,
+      AggregatesConfig: null,
+      ViewTypeID: chartViewTypeId,
+      ViewTypeConfigs: [
+        { viewTypeId: chartViewTypeId, config: { chartType: 'donut', categoryField: 'Status' } },
+      ],
+    });
+
+    const viewerSettingKey = `mj.entityViewer.${entity.ID.toLowerCase()}.view`;
+    const viewerWriteCall = [...setSettingSpy.mock.calls].reverse().find(([key]) => key === viewerSettingKey);
+    expect(viewerWriteCall).toBeDefined();
+    const persisted = JSON.parse(viewerWriteCall![1] as string) as {
+      viewTypeId: string | null;
+      viewTypeConfigs: Array<{ viewTypeId: string; config: Record<string, unknown> }>;
+    };
+    expect(persisted.viewTypeId?.toLowerCase()).toBe(chartViewTypeId.toLowerCase());
+    const chartCfg = persisted.viewTypeConfigs.find(
+      (c) => c.viewTypeId.toLowerCase() === chartViewTypeId.toLowerCase()
+    );
+    expect(chartCfg?.config['chartType']).toBe('donut');
+    expect(chartCfg?.config['categoryField']).toBe('Status');
+  });
+
+  it('P1-12 & P2: compiles negated date-bucket Other without scalar neq and deduplicates legacy alias + UUID viewTypeConfigs on save', async () => {
+    const chartViewTypeId = '01F114F2-FABF-4873-B278-93CD1C6C45FB';
+    const chartViewTypeStub = {
+      ID: chartViewTypeId,
+      Name: 'Chart',
+      DisplayName: 'Chart',
+      DriverClass: 'ChartViewType',
+    } satisfies Pick<MJViewTypeEntity, 'ID' | 'Name' | 'DisplayName' | 'DriverClass'> as unknown as MJViewTypeEntity;
+    vi.spyOn(ViewTypeEngine.Instance, 'ViewTypes', 'get').mockReturnValue([chartViewTypeStub]);
+
+    const entity = makeEntity();
+    const provider = createFakeProvider();
+    const savedView = {
+      ID: 'D2222222-2222-4222-8222-222222222222',
+      EntityID: entity.ID,
+      Name: 'Alias Dedup View',
+      Description: '',
+      IsShared: false,
+      IsDefault: false,
+      UserCanEdit: true,
+      UserCanView: true,
+      WhereClause: '',
+      SmartFilterEnabled: false,
+      SmartFilterPrompt: '',
+      SmartFilterWhereClause: '',
+      SmartFilterExplanation: '',
+      CustomWhereClause: false,
+      FilterState: null,
+      GridState: null,
+      GridStateObject: null,
+      SortState: null,
+      SortStateObject: [],
+      ViewTypeID: chartViewTypeId,
+      DisplayState: null,
+      DisplayStateObject: {
+        defaultMode: 'grid' as const,
+        viewTypeConfigs: [
+          { viewTypeId: 'ChartViewType', config: { chartType: 'bar', categoryField: 'Status' } },
+        ],
+      },
+      Save: vi.fn(async () => true),
+    } as unknown as MJUserViewEntityExtended;
+
+    const f = renderComponentFixture(ViewWorkspaceComponent, {
+      imports: [EntityViewerModule],
+      inputs: {
+        Entity: entity,
+        Provider: provider,
+        AutoSaveView: true,
+        SelectedView: savedView,
+      },
+    });
+    const comp = f.componentInstance as ViewWorkspaceComponent;
+    f.detectChanges(false);
+
+    // P1-12: Even if Filters carries ExcludeValues alongside negated DateRanges for the same field,
+    // no invalid scalar `neq` filter is emitted!
+    comp.OnDrilldownToGridRequested({
+      Filters: [{ Field: 'OrderDate', Value: null, IsBlank: false, ExcludeValues: ['2026-Q1'] }],
+      DateRanges: [
+        { Field: 'OrderDate', StartDate: '2026-01-01', EndExclusiveDate: '2026-04-01', Negate: true },
+      ],
+      Label: 'Other',
+    });
+    expect(comp.ActiveDraftFilter).toEqual({
+      logic: 'and',
+      filters: [
+        {
+          logic: 'or',
+          filters: [
+            { field: 'OrderDate', operator: 'lt', value: '2026-01-01' },
+            { field: 'OrderDate', operator: 'gte', value: '2026-04-01' },
+          ],
+        },
+      ],
+    });
+
+    // P2: Saving Studio config with canonical UUID deduplicates the legacy 'ChartViewType' alias entry
+    await comp.OnSaveView({
+      Name: 'Alias Dedup View',
+      Description: '',
+      IsShared: false,
+      SaveAsNew: false,
+      Columns: [],
+      SortField: null,
+      SortDirection: 'asc',
+      SortItems: [],
+      SmartFilterEnabled: false,
+      SmartFilterPrompt: '',
+      FilterState: null,
+      AggregatesConfig: null,
+      ViewTypeID: chartViewTypeId,
+      ViewTypeConfigs: [
+        { viewTypeId: chartViewTypeId, config: { chartType: 'donut' } },
+      ],
+    });
+
+    const savedConfigs = savedView.DisplayStateObject?.viewTypeConfigs ?? [];
+    expect(savedConfigs).toHaveLength(1);
+    expect(savedConfigs[0].viewTypeId.toLowerCase()).toBe(chartViewTypeId.toLowerCase());
+    expect(savedConfigs[0].config['chartType']).toBe('donut');
+    expect(savedConfigs[0].config['categoryField']).toBe('Status');
   });
 });

@@ -70,6 +70,7 @@ export interface PivotDrilldownChip {
 export interface PivotDrilldownDateRange extends DateBucketRange {
   Field: string;
   Bucket: ChartDateBucket;
+  Negate?: boolean;
 }
 
 /** Pivot drill-down grid filter payload carrying prebuilt SQL range predicates for date-bucketed dimensions. */
@@ -1586,12 +1587,15 @@ export class PivotViewRendererComponent
   private buildSqlClauseForPredicate(pred: DrilldownTabPredicate): string {
     const safeField = pred.Field.trim().replace(/\]/g, ']]');
     const bucket = this.resolveDateBucketForField(pred.Field);
+    const dateOnly = this.isDateOnlyField(pred.Field);
 
     if (pred.IsBlank || pred.Value == null) {
-      return bucket ? BuildDateBucketSqlPredicate(pred.Field, '(Blank)', bucket) : `[${safeField}] IS NULL`;
+      return bucket
+        ? BuildDateBucketSqlPredicate(pred.Field, '(Blank)', bucket, { DateOnly: dateOnly })
+        : `[${safeField}] IS NULL`;
     }
     if (bucket) {
-      return BuildDateBucketSqlPredicate(pred.Field, pred.Value, bucket);
+      return BuildDateBucketSqlPredicate(pred.Field, pred.Value, bucket, { DateOnly: dateOnly });
     }
     return `[${safeField}] = '${String(pred.Value).replace(/'/g, "''")}'`;
   }
@@ -1602,7 +1606,7 @@ export class PivotViewRendererComponent
       if (pred.IsBlank || pred.Value == null) continue;
       const bucket = this.resolveDateBucketForField(pred.Field);
       if (!bucket) continue;
-      const range = BuildDateBucketRange(pred.Value, bucket);
+      const range = BuildDateBucketRange(pred.Value, bucket, { DateOnly: this.isDateOnlyField(pred.Field) });
       if (range) {
         ranges.push({ Field: pred.Field, Bucket: bucket, ...range });
       }

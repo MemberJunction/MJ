@@ -568,4 +568,58 @@ describe('PivotViewRendererComponent (DOM)', () => {
       "([OrderDate] >= '2025-10-01' AND [OrderDate] < '2025-11-01')"
     );
   });
+
+  it('P1-11: emits timezone-aligned ISO-8601 instant bounds for datetimeoffset date-bucketed Pivot drill-downs', () => {
+    const dtEntity = new EntityInfo({
+      ID: 'E0000203-0000-0000-0000-000000000209',
+      Name: 'Telemetry',
+      Status: 'Active',
+      BaseTable: 'Telemetry',
+      BaseView: 'vwTelemetry',
+      Fields: [
+        { ID: 'F1', Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, IsPrimaryKey: true },
+        { ID: 'F2', Name: 'Region', Type: 'nvarchar', Length: 50, AllowsNull: false, Sequence: 1 },
+        { ID: 'F3', Name: 'OccurredAt', Type: 'datetimeoffset', AllowsNull: true, Sequence: 2 },
+        { ID: 'F4', Name: 'Revenue', Type: 'decimal', AllowsNull: false, Sequence: 3 },
+      ],
+    });
+    const expectedStart = new Date(2026, 2, 8, 0, 0, 0, 0).toISOString();
+    const expectedEnd = new Date(2026, 2, 9, 0, 0, 0, 0).toISOString();
+
+    const fixture = RenderComponentFixture(PivotViewRendererComponent, {
+      imports: [EntityViewerModule],
+      setup: (_inst, ref) => {
+        ref.setInput('entity', dtEntity);
+        ref.setInput('records', [
+          { ID: 't1', Region: 'West', OccurredAt: new Date(2026, 2, 8, 12, 0, 0, 0).toISOString(), Revenue: 250 },
+        ]);
+        ref.setInput('config', {
+          rowFields: ['Region'],
+          columnFields: ['OccurredAt'],
+          dateBuckets: { OccurredAt: 'day' },
+          values: [{ field: 'Revenue', op: 'sum', label: 'Sum(Revenue)' }],
+        });
+      },
+    });
+    const comp = fixture.componentInstance;
+    const openGrid = Capture(comp.DrilldownToGridRequested);
+
+    comp.OnCellClicked(['West'], comp.Projection.ColumnKeys[0], 0);
+    fixture.detectChanges();
+
+    (Query(fixture, '[data-testid="pivot-drilldown-open-grid-btn"]') as HTMLElement).click();
+    expect(openGrid).toHaveLength(1);
+    const req = openGrid[0] as PivotDrilldownFilterRequest;
+    expect(req.DateRanges).toEqual([
+      {
+        Field: 'OccurredAt',
+        Bucket: 'day',
+        StartDate: expectedStart,
+        EndExclusiveDate: expectedEnd,
+      },
+    ]);
+    expect(req.SqlFilter).toBe(
+      `[Region] = 'West' AND ([OccurredAt] >= '${expectedStart}' AND [OccurredAt] < '${expectedEnd}')`
+    );
+  });
 });

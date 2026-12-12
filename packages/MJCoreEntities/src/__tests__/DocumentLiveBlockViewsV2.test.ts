@@ -21,7 +21,12 @@ import {
   type FrozenBlockSnapshot,
 } from '../custom/DocumentLiveBlockEngine';
 import { SlideDeckEngine } from '../custom/SlideDeckEngine';
-import { BuildLiveTableIdentityBinding, SpreadsheetEngine } from '../custom/SpreadsheetEngine';
+import {
+  BuildLiveTableFrozenSnapshotCacheKey,
+  BuildLiveTableIdentityBinding,
+  SpreadsheetEngine,
+  type SpreadsheetLiveTableSpec,
+} from '../custom/SpreadsheetEngine';
 
 LoadDocumentLiveBlocks();
 
@@ -805,5 +810,278 @@ describe('DocumentLiveBlockEngine — Phase 3 Views v2 Visual Metadata & FLS Scr
     expect(BuildFrozenSnapshotCacheKey(specAfter, '50000000-0000-4000-8000-000000000005')).toBe(
       BuildFrozenSnapshotCacheKey(specBefore, '50000000-0000-4000-8000-000000000005'),
     );
+  });
+
+  it('P0-1 (XLSX _mj_sheets_meta & Direct SlideDeckEngine.RenderPrintHtml FLS): scrubs Salary/821731 from EVERY .xml entry in .xlsx (refreshed AND failed-refresh) and from direct RenderPrintHtml', async () => {
+    const empEntity = {
+      ID: 'e0000000-0000-4000-8000-000000000066',
+      Name: 'Employees',
+      DisplayNameOrName: 'Employees',
+      FieldLevelSecurityApplies: true,
+      GetUserPermisions: () => ({ CanRead: true }),
+      GetDeniedReadFields: (user: UserInfo) =>
+        UUIDsEqual(user.ID, restrictedUser.ID) ? new Set(['salary']) : new Set<string>(),
+      Fields: [
+        { Name: 'Name', IsPrimaryKey: false, DefaultInView: true, IsBinaryFieldType: false, TSType: EntityFieldTSType.String },
+        { Name: 'Salary', IsPrimaryKey: false, DefaultInView: true, IsBinaryFieldType: false, TSType: EntityFieldTSType.Number },
+      ] as unknown as EntityFieldInfo[],
+    } as unknown as EntityInfo;
+
+    const empProvider = {
+      Entities: [empEntity],
+      EntityByName: (name: string) => (name.toLowerCase() === 'employees' ? empEntity : undefined),
+      EntityByID: (id: string) => (UUIDsEqual(id, empEntity.ID) ? empEntity : undefined),
+    } as unknown as IMetadataProvider;
+
+    const columns = [
+      { Name: 'Name', DisplayName: 'Name', Type: 'string' },
+      { Name: 'Salary', DisplayName: 'Salary', Type: 'number' },
+    ];
+    const rows = [{ Name: 'Alex', Salary: 821731 }];
+
+    // 1. XLSX archive with signed Employees frozen table
+    const wb = SpreadsheetEngine.Instance.CreateEmptyWorkbook('Employees XLSX FLS');
+    const ws = wb.Worksheets[0];
+    const tableBase: SpreadsheetLiveTableSpec = {
+      TableID: 'tbl-emp-xlsx-fls',
+      Title: 'Frozen Employees',
+      SourceType: 'EntityView',
+      EntityName: 'Employees',
+      Mode: 'Frozen',
+      AnchorCell: 'A1',
+      IncludeHeaders: true,
+    };
+    const snapBase: FrozenBlockSnapshot = {
+      FrozenAt: '2026-12-12T10:00:00.000Z',
+      FrozenByUserID: adminUser.ID,
+      FrozenByUserName: adminUser.Name,
+      EntityName: 'Employees',
+      Columns: columns,
+      Rows: rows,
+      TotalRowCount: 1,
+      SecurityWarningAcknowledged: true,
+      Binding: BuildLiveTableIdentityBinding(tableBase),
+    };
+    const signedSnap: FrozenBlockSnapshot = {
+      ...snapBase,
+      SnapshotContentHash: ComputeFrozenSnapshotHash(snapBase, TEST_HMAC_SECRET),
+    };
+    ws.LiveTables.push({ ...tableBase, FrozenSnapshot: signedSnap });
+
+    const decoder = new TextDecoder();
+    const assertNoDeniedInAnyXmlEntry = (xlsxBytes: Uint8Array, expectAlex: boolean): void => {
+      const entries = SpreadsheetEngine.Instance.ExtractZipArchive(xlsxBytes);
+      const xmlEntries = Array.from(entries.entries()).filter(([name]) => name.toLowerCase().endsWith('.xml'));
+      expect(xmlEntries.length).toBeGreaterThanOrEqual(2);
+      let combinedXml = '';
+      for (const [entryName, data] of xmlEntries) {
+        const xml = decoder.decode(data);
+        combinedXml += `\n<!-- ${entryName} -->\n${xml}`;
+        expect(xml, `Denied field 'Salary' leaked in ${entryName}`).not.toContain('Salary');
+        expect(xml, `Denied value '821731' leaked in ${entryName}`).not.toContain('821731');
+      }
+      if (expectAlex) {
+        expect(combinedXml).toContain('Alex');
+      }
+    };
+
+    // 1a. Refreshed for restricted viewer -> Alex present, Salary & 821731 absent from EVERY .xml entry (sheet1.xml, sheet2.xml _mj_sheets_meta, etc.)
+    const refreshRes = await SpreadsheetEngine.Instance.RefreshLiveTables(wb, restrictedUser, empProvider);
+    expect(refreshRes['tbl-emp-xlsx-fls']?.Success).toBe(true);
+    const refreshedXlsx = SpreadsheetEngine.Instance.ExportToXlsxBytes(wb, true, {
+      ContextUser: restrictedUser,
+      Provider: empProvider,
+    });
+    assertNoDeniedInAnyXmlEntry(refreshedXlsx, true);
+
+    // 1b. Missing viewer context on entity-backed frozen table -> fails closed in EVERY .xml entry
+    const anonXlsx = SpreadsheetEngine.Instance.ExportToXlsxBytes(wb, true, { Provider: empProvider });
+    assertNoDeniedInAnyXmlEntry(anonXlsx, false);
+
+    // 1c. Frozen refresh FAILED without a signing secret (even if ws.Cells previously held admin cells!)
+    await SpreadsheetEngine.Instance.RefreshLiveTables(wb, adminUser, empProvider);
+    expect(Object.values(ws.Cells).map((c) => String(c.ComputedValue ?? '')).join(' ')).toContain('821731');
+
+    const prevEnvMain = process.env.MJ_FROZEN_BLOCK_HMAC_SECRET;
+    const prevEnvAlt = process.env.MJ_FROZEN_SNAPSHOT_SECRET;
+    try {
+      DocumentLiveBlockEngine.Instance.SetSigningSecret(null);
+      delete process.env.MJ_FROZEN_BLOCK_HMAC_SECRET;
+      delete process.env.MJ_FROZEN_SNAPSHOT_SECRET;
+
+      const failedRefresh = await SpreadsheetEngine.Instance.RefreshLiveTables(wb, restrictedUser, empProvider);
+      expect(failedRefresh['tbl-emp-xlsx-fls']?.Success).toBe(false);
+
+      const failedRefreshXlsx = SpreadsheetEngine.Instance.ExportToXlsxBytes(wb, true, {
+        ContextUser: restrictedUser,
+        Provider: empProvider,
+      });
+      assertNoDeniedInAnyXmlEntry(failedRefreshXlsx, false);
+    } finally {
+      DocumentLiveBlockEngine.Instance.SetSigningSecret(TEST_HMAC_SECRET);
+      if (prevEnvMain !== undefined) process.env.MJ_FROZEN_BLOCK_HMAC_SECRET = prevEnvMain;
+      if (prevEnvAlt !== undefined) process.env.MJ_FROZEN_SNAPSHOT_SECRET = prevEnvAlt;
+    }
+
+    // 2. Direct SlideDeckEngine.RenderPrintHtml FLS enforcement
+    const slideBlockBase: DocumentBlockSpec = {
+      BlockID: 'blk-emp-print-html',
+      Kind: 'EntityView',
+      Mode: 'Frozen',
+      Title: 'Employees Print HTML',
+      EntityName: 'Employees',
+      DisplayMode: 'table',
+    };
+    const slideSnapBase: FrozenBlockSnapshot = {
+      FrozenAt: '2026-12-12T10:00:00.000Z',
+      FrozenByUserID: adminUser.ID,
+      FrozenByUserName: adminUser.Name,
+      EntityName: 'Employees',
+      Columns: columns,
+      Rows: rows,
+      TotalRowCount: 1,
+      SecurityWarningAcknowledged: true,
+      Binding: BuildBlockIdentityBinding(slideBlockBase),
+    };
+    const slideBlock: DocumentBlockSpec = {
+      ...slideBlockBase,
+      FrozenSnapshot: {
+        ...slideSnapBase,
+        SnapshotContentHash: ComputeFrozenSnapshotHash(slideSnapBase, TEST_HMAC_SECRET),
+      },
+    };
+    let deck = SlideDeckEngine.Instance.CreateDefaultDeck('Employees Direct Print HTML', 'deck-direct-print-fls');
+    deck = SlideDeckEngine.Instance.UpsertSlideRegion(deck, deck.Slides[0].SlideID, {
+      RegionID: 'r-emp-print',
+      Kind: 'mj-block',
+      Label: 'Employees Table',
+      MarkdownContent: '',
+      BlockSpec: slideBlock,
+    }).Deck;
+
+    // 2a. Restricted viewer sees Alex, NEVER Salary / 821731
+    const restrictedHtml = SlideDeckEngine.Instance.RenderPrintHtml(deck, {
+      ContextUser: restrictedUser,
+      Provider: empProvider,
+    });
+    expect(restrictedHtml).toContain('Alex');
+    expect(restrictedHtml).not.toContain('Salary');
+    expect(restrictedHtml).not.toContain('821731');
+
+    // 2b. Calling RenderPrintHtml without viewer context on entity-backed snapshot fails closed
+    const anonHtml = SlideDeckEngine.Instance.RenderPrintHtml(deck);
+    expect(anonHtml).not.toContain('Alex');
+    expect(anonHtml).not.toContain('Salary');
+    expect(anonHtml).not.toContain('821731');
+
+    // 2c. Admin viewer still sees both Alex and 821731
+    const adminHtml = SlideDeckEngine.Instance.RenderPrintHtml(deck, {
+      ContextUser: adminUser,
+      Provider: empProvider,
+    });
+    expect(adminHtml).toContain('Alex');
+    expect(adminHtml).toContain('821731');
+  });
+
+  it('P1-13 (Sheets Frozen Reopen): honors host-bound payload-matched server verification verdict without local HMAC secret, scrubs FLS, and fails closed on mutation', async () => {
+    const hostArtifactId = '60000000-0000-4000-8000-000000000006';
+    const empEntity = {
+      ID: 'e0000000-0000-4000-8000-000000000067',
+      Name: 'Employees',
+      DisplayNameOrName: 'Employees',
+      FieldLevelSecurityApplies: true,
+      GetUserPermisions: () => ({ CanRead: true }),
+      GetDeniedReadFields: (user: UserInfo) =>
+        UUIDsEqual(user.ID, restrictedUser.ID) ? new Set(['salary']) : new Set<string>(),
+      Fields: [
+        { Name: 'Name', IsPrimaryKey: false, DefaultInView: true, IsBinaryFieldType: false, TSType: EntityFieldTSType.String },
+        { Name: 'Salary', IsPrimaryKey: false, DefaultInView: true, IsBinaryFieldType: false, TSType: EntityFieldTSType.Number },
+      ] as unknown as EntityFieldInfo[],
+    } as unknown as EntityInfo;
+
+    const empProvider = {
+      Entities: [empEntity],
+      EntityByName: (name: string) => (name.toLowerCase() === 'employees' ? empEntity : undefined),
+      EntityByID: (id: string) => (UUIDsEqual(id, empEntity.ID) ? empEntity : undefined),
+    } as unknown as IMetadataProvider;
+
+    const wbOrig = SpreadsheetEngine.Instance.CreateEmptyWorkbook('Browser Reopen Sheet');
+    const tableSpec: SpreadsheetLiveTableSpec = {
+      TableID: 'tbl-emp-reopen',
+      Title: 'Employees Frozen',
+      SourceType: 'EntityView',
+      EntityName: 'Employees',
+      Mode: 'Frozen',
+      AnchorCell: 'A1',
+      IncludeHeaders: true,
+    };
+    const snapBase: FrozenBlockSnapshot = {
+      FrozenAt: '2026-12-12T10:00:00.000Z',
+      FrozenByUserID: adminUser.ID,
+      FrozenByUserName: adminUser.Name,
+      EntityName: 'Employees',
+      Columns: [
+        { Name: 'Name', DisplayName: 'Name', Type: 'string' },
+        { Name: 'Salary', DisplayName: 'Salary', Type: 'number' },
+      ],
+      Rows: [{ Name: 'Alex', Salary: 821731 }],
+      TotalRowCount: 1,
+      SecurityWarningAcknowledged: true,
+      Binding: BuildLiveTableIdentityBinding(tableSpec, hostArtifactId),
+    };
+    const signedTable: SpreadsheetLiveTableSpec = {
+      ...tableSpec,
+      FrozenSnapshot: {
+        ...snapBase,
+        SnapshotContentHash: ComputeFrozenSnapshotHash(snapBase, TEST_HMAC_SECRET),
+      },
+    };
+    wbOrig.Worksheets[0].LiveTables.push(signedTable);
+
+    // Serialize and reopen as a browser would
+    const serialized = SpreadsheetEngine.Instance.SerializeWorkbook(wbOrig);
+    const reopened = SpreadsheetEngine.Instance.ParseWorkbook(serialized);
+    const reopenedTable = reopened.Worksheets[0].LiveTables[0];
+    const serverVerifiedKey = BuildLiveTableFrozenSnapshotCacheKey(reopenedTable, hostArtifactId);
+    expect(serverVerifiedKey).toBeTruthy();
+
+    const prevEnvMain = process.env.MJ_FROZEN_BLOCK_HMAC_SECRET;
+    const prevEnvAlt = process.env.MJ_FROZEN_SNAPSHOT_SECRET;
+    try {
+      // Simulate browser runtime with NO local HMAC secret
+      DocumentLiveBlockEngine.Instance.SetSigningSecret(null);
+      delete process.env.MJ_FROZEN_BLOCK_HMAC_SECRET;
+      delete process.env.MJ_FROZEN_SNAPSHOT_SECRET;
+
+      // 1. With host-bound, payload-matched server verdict -> succeeds, renders Alex (NOT #MJ_ACCESS_DENIED!), scrubs Salary
+      const okRes = await SpreadsheetEngine.Instance.RefreshLiveTables(reopened, restrictedUser, empProvider, {
+        HostArtifactID: hostArtifactId,
+        VerifiedFrozenSnapshotKeys: new Set([serverVerifiedKey]),
+      });
+      expect(okRes['tbl-emp-reopen']?.Success).toBe(true);
+      expect(okRes['tbl-emp-reopen']?.FrozenMetadata?.SnapshotVerified).toBe(true);
+      expect(okRes['tbl-emp-reopen']?.Columns.map((c) => c.Name)).toEqual(['Name']);
+      expect(okRes['tbl-emp-reopen']?.Rows).toEqual([{ Name: 'Alex' }]);
+      const okCellText = Object.values(reopened.Worksheets[0].Cells)
+        .map((c) => String(c.DisplayValue ?? c.ComputedValue ?? ''))
+        .join(' ');
+      expect(okCellText).toContain('Alex');
+      expect(okCellText).not.toContain('#MJ_ACCESS_DENIED!');
+      expect(okCellText).not.toContain('Salary');
+      expect(okCellText).not.toContain('821731');
+
+      // 2. Mutating payload invalidates canonical cache key -> fails closed with #MJ_ACCESS_DENIED!
+      reopenedTable.FrozenSnapshot!.Rows[0]['Name'] = 'Tampered';
+      const tamperedRes = await SpreadsheetEngine.Instance.RefreshLiveTables(reopened, restrictedUser, empProvider, {
+        HostArtifactID: hostArtifactId,
+        VerifiedFrozenSnapshotKeys: new Set([serverVerifiedKey]),
+      });
+      expect(tamperedRes['tbl-emp-reopen']?.Success).toBe(false);
+      expect(reopened.Worksheets[0].Cells['A1']?.ComputedValue).toBe('#MJ_ACCESS_DENIED!');
+    } finally {
+      DocumentLiveBlockEngine.Instance.SetSigningSecret(TEST_HMAC_SECRET);
+      if (prevEnvMain !== undefined) process.env.MJ_FROZEN_BLOCK_HMAC_SECRET = prevEnvMain;
+      if (prevEnvAlt !== undefined) process.env.MJ_FROZEN_SNAPSHOT_SECRET = prevEnvAlt;
+    }
   });
 });

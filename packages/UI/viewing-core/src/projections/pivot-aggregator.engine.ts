@@ -1,5 +1,5 @@
 import { EntityInfo, IsDateOnlySQLType, UserInfo } from '@memberjunction/core';
-import type { ChartDateBucket } from './chart-series.engine.js';
+import { FormatDateBucket, type ChartDateBucket } from './chart-series.engine.js';
 import type { ViewingFieldValue, ViewingRecord } from '../types/view-metadata.types.js';
 import { SafeFormatCurrency } from '../types/view-config-schemas.js';
 
@@ -746,28 +746,7 @@ export class PivotAggregatorEngine {
     if (value === null || value === undefined) return blankLabel;
     const bucket = dateBuckets.get(fieldName.toLowerCase());
     if (bucket) {
-      const date = value instanceof Date ? value : new Date(String(value));
-      if (!Number.isNaN(date.getTime())) {
-        const dateOnly = dateOnlyFields.has(fieldName.toLowerCase());
-        const year = dateOnly ? date.getUTCFullYear() : date.getFullYear();
-        const month = dateOnly ? date.getUTCMonth() : date.getMonth();
-        const day = dateOnly ? date.getUTCDate() : date.getDate();
-        switch (bucket) {
-          case 'year':
-            return String(year);
-          case 'quarter':
-            return `${year}-Q${Math.floor(month / 3) + 1}`;
-          case 'month':
-            return `${year}-${String(month + 1).padStart(2, '0')}`;
-          case 'week': {
-            const d = new Date(year, month, day);
-            d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
-            return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-          }
-          case 'day':
-            return `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-        }
-      }
+      return FormatDateBucket(value, bucket, dateOnlyFields.has(fieldName.toLowerCase()), blankLabel);
     }
     if (value instanceof Date) return value.toISOString();
     const str = String(value).trim();

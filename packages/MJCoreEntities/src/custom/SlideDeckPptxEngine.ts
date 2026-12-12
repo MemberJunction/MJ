@@ -1,4 +1,5 @@
 import { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { UUIDsEqual } from '@memberjunction/global';
 import {
     BuildBlockIdentityBinding,
     DocumentBlockColumn,
@@ -28,9 +29,17 @@ export interface SlideDeckPptxExportOptions {
     /**
      * Optional set of server-verified block/region IDs (`block.BlockID`, `region.RegionID`, or
      * `${slide.SlideID}:${region.RegionID}`) whose `FrozenSnapshot` was already authenticated via
-     * server verification or guest-share provenance (browser contexts cannot hold the server HMAC secret).
+     * host+payload server verification or guest-share provenance.
      */
     VerifiedBlockIds?: ReadonlySet<string>;
+    /**
+     * Optional set of exact host-bound canonical snapshot keys (`BuildFrozenSnapshotCacheKey`)
+     * authenticated on the server. When provided alongside `HostArtifactID`, authorizes only
+     * snapshots whose exact current payload + host binding match a verified key.
+     */
+    VerifiedSnapshotKeys?: ReadonlySet<string>;
+    /** Optional host artifact ID used to validate `VerifiedSnapshotKeys` and `Binding.ArtifactID`. */
+    HostArtifactID?: string | null;
     /**
      * Viewer user context used to project entity-backed frozen block snapshots through
      * field-level security before rendering PPTX tables, native charts, or summary text.
@@ -745,17 +754,47 @@ export function ExportDeckToPptxBytesInternal(
 
             if (region.Kind === 'mj-block' || block) {
                 const verifiedIds = options?.VerifiedBlockIds;
-                const isPreVerified = Boolean(
-                    block?.FrozenSnapshot &&
+                const verifiedKeys = options?.VerifiedSnapshotKeys;
+                const hostArtifactId = (options?.HostArtifactID ?? '').trim() || undefined;
+                const rawSnap = block?.FrozenSnapshot;
+                const hasValidSnapshotEnvelope = Boolean(
+                    rawSnap &&
+                        rawSnap.SecurityWarningAcknowledged === true &&
+                        typeof rawSnap.FrozenByUserID === 'string' &&
+                        rawSnap.FrozenByUserID.trim().length > 0 &&
+                        Array.isArray(rawSnap.Columns) &&
+                        Array.isArray(rawSnap.Rows) &&
+                        (!hostArtifactId ||
+                            !rawSnap.Binding?.ArtifactID ||
+                            UUIDsEqual(hostArtifactId, rawSnap.Binding.ArtifactID))
+                );
+                const currentSnapshotKey =
+                    block && rawSnap && hostArtifactId
+                        ? DocumentLiveBlockEngine.Instance.BuildFrozenSnapshotCacheKey(block, hostArtifactId)
+                        : '';
+                const isPreVerifiedByKey = Boolean(
+                    hasValidSnapshotEnvelope &&
+                        verifiedKeys &&
+                        currentSnapshotKey &&
+                        verifiedKeys.has(currentSnapshotKey)
+                );
+                const isPreVerifiedById = Boolean(
+                    hasValidSnapshotEnvelope &&
                         verifiedIds &&
+                        block &&
                         ((block.BlockID && verifiedIds.has(block.BlockID)) ||
                             (region.RegionID && verifiedIds.has(region.RegionID)) ||
                             (slide.SlideID && region.RegionID && verifiedIds.has(`${slide.SlideID}:${region.RegionID}`)))
                 );
-                const snapValidation = block?.FrozenSnapshot
+                const isPreVerified = isPreVerifiedByKey || isPreVerifiedById;
+                const snapValidation = rawSnap
                     ? isPreVerified
                         ? { Valid: true, SnapshotVerified: true }
-                        : ValidateFrozenBlockSnapshot(block.FrozenSnapshot, undefined, BuildBlockIdentityBinding(block))
+                        : ValidateFrozenBlockSnapshot(
+                              rawSnap,
+                              undefined,
+                              BuildBlockIdentityBinding(block!, hostArtifactId)
+                          )
                     : { Valid: false, SnapshotVerified: false, ErrorMessage: 'FrozenSnapshot missing.' };
                 const canRenderFrozenData = Boolean(block && snapValidation.Valid);
                 const skipOfflineLiveProjection = Boolean(

@@ -4031,6 +4031,11 @@ export class SlideDeckArtifactViewerComponent
   public PresentationFrozenDeck: SlideDeckSpec | null = null;
   public PresentationFrozenAt: Date | null = null;
   public PresentationRefreshCount = 0;
+  /**
+   * Host-bound canonical cache keys of presentation-mode FLS-projected frozen snapshots
+   * derived directly from original frozen snapshots verified BEFORE projection (`P1-14`).
+   */
+  private readonly verifiedPresentationProjectedKeys = new Set<string>();
 
   public ActiveSlideID = 'slide-1';
   public FocusedRegionID = 'main';
@@ -4765,6 +4770,48 @@ export class SlideDeckArtifactViewerComponent
     this.cdr.markForCheck();
   }
 
+  private buildPresentationFrozenDeck(sourceDeck: SlideDeckSpec): SlideDeckSpec {
+    const hostArtifactId = (this.artifactVersion?.ArtifactID ?? '').trim() || undefined;
+    const verifiedOriginalSnapshotKeys = new Set<string>();
+    for (const slide of sourceDeck.Slides) {
+      for (const region of slide.Regions) {
+        const block = SlideDeckEngine.Instance.ExtractRegionBlockSpec(region);
+        if (
+          block &&
+          block.Mode === 'Frozen' &&
+          block.FrozenSnapshot &&
+          this.IsSnapshotVerified(block, region.RegionID, slide.SlideID)
+        ) {
+          const origKey = DocumentLiveBlockEngine.Instance.BuildFrozenSnapshotCacheKey(block, hostArtifactId);
+          if (origKey) {
+            verifiedOriginalSnapshotKeys.add(origKey);
+          }
+        }
+      }
+    }
+
+    this.verifiedPresentationProjectedKeys.clear();
+    const presentationViewer = this.getSafeCurrentUser();
+    const presentationProvider = this.getSafeProvider();
+    return SlideDeckEngine.Instance.FreezeDeckLiveBlocksForPresentation(
+      sourceDeck,
+      this.blockResultsByBlockId,
+      this.getCurrentUserSummary(),
+      {
+        ArtifactID: hostArtifactId,
+        VerifiedOriginalSnapshotKeys: verifiedOriginalSnapshotKeys,
+        OutVerifiedProjectedKeys: this.verifiedPresentationProjectedKeys,
+        ...(presentationViewer || presentationProvider
+          ? {
+              ViewerUser: presentationViewer,
+              Provider: presentationProvider,
+              ProjectExistingFrozenForViewer: !this.isGuestSnapshotMode,
+            }
+          : {}),
+      },
+    );
+  }
+
   /**
    * Enters Presentation Mode or Presenter View (`O6`), automatically freezing all live MJ blocks
    * with the viewer's current rendered data so numbers do not shift mid-presentation.
@@ -4778,23 +4825,7 @@ export class SlideDeckArtifactViewerComponent
       this.SelectSlide(startSlideId);
     }
     if (!alreadyPresenting) {
-      const presentationViewer = this.getSafeCurrentUser();
-      const presentationProvider = this.getSafeProvider();
-      this.PresentationFrozenDeck = SlideDeckEngine.Instance.FreezeDeckLiveBlocksForPresentation(
-        this.Deck,
-        this.blockResultsByBlockId,
-        this.getCurrentUserSummary(),
-        {
-          ArtifactID: this.artifactVersion?.ArtifactID,
-          ...(presentationViewer || presentationProvider
-            ? {
-                ViewerUser: presentationViewer,
-                Provider: presentationProvider,
-                ProjectExistingFrozenForViewer: !this.isGuestSnapshotMode,
-              }
-            : {}),
-        },
-      );
+      this.PresentationFrozenDeck = this.buildPresentationFrozenDeck(this.Deck);
       this.PresentationRefreshCount = 0;
       this.PresentationFrozenAt = new Date();
       this.CurrentRevealStep = 0;
@@ -4822,23 +4853,7 @@ export class SlideDeckArtifactViewerComponent
    */
   public async RefreshLiveBlocksDuringPresentation(): Promise<void> {
     await this.executeAllLiveBlocksInDeck(this.Deck, true);
-    const presentationViewer = this.getSafeCurrentUser();
-    const presentationProvider = this.getSafeProvider();
-    this.PresentationFrozenDeck = SlideDeckEngine.Instance.FreezeDeckLiveBlocksForPresentation(
-      this.Deck,
-      this.blockResultsByBlockId,
-      this.getCurrentUserSummary(),
-      {
-        ArtifactID: this.artifactVersion?.ArtifactID,
-        ...(presentationViewer || presentationProvider
-          ? {
-              ViewerUser: presentationViewer,
-              Provider: presentationProvider,
-              ProjectExistingFrozenForViewer: !this.isGuestSnapshotMode,
-            }
-          : {}),
-      },
-    );
+    this.PresentationFrozenDeck = this.buildPresentationFrozenDeck(this.Deck);
     this.PresentationRefreshCount++;
     const prevTime = this.PresentationFrozenAt?.getTime() ?? 0;
     const nowTime = Date.now();
@@ -4850,6 +4865,7 @@ export class SlideDeckArtifactViewerComponent
   public ExitPresentationMode(): void {
     this.stopPresenterTimer();
     this.PresentationFrozenDeck = null;
+    this.verifiedPresentationProjectedKeys.clear();
     this.PresentationOverlayMode = 'none';
     this.LaserPointerActive = false;
     this.CurrentRevealStep = 0;
@@ -7975,22 +7991,54 @@ export class SlideDeckArtifactViewerComponent
     }
     if (block.Mode === 'Frozen' && block.FrozenSnapshot) {
       const provider = this.getSafeProvider();
+      const hostArtifactId = (this.artifactVersion?.ArtifactID ?? '').trim();
+      const requestKey = DocumentLiveBlockEngine.Instance.BuildFrozenSnapshotCacheKey(
+        block,
+        hostArtifactId || undefined,
+      );
       const verified =
         !this.isGuestSnapshotMode && provider && this.collabService.HasCollaborationBackend(provider)
           ? await this.collabService.VerifyFrozenSnapshotOnServer(
               block,
-              this.artifactVersion?.ArtifactID ?? '',
+              hostArtifactId,
               provider,
             )
           : this.IsSnapshotVerified(block, _region.RegionID, slideId);
       if (this.isComponentDestroyed) {
         return;
       }
-      const projected = this.projectFrozenSlideBlockForViewer(block);
-      const cacheKey = DocumentLiveBlockEngine.Instance.BuildFrozenSnapshotCacheKey(
+      // Re-compute the canonical key AFTER await; never stamp the pre-request verdict onto a
+      // block whose snapshot or host identity mutated while verification was in-flight (`P0-2`).
+      const currentHostArtifactId = (this.artifactVersion?.ArtifactID ?? '').trim();
+      const currentKey = DocumentLiveBlockEngine.Instance.BuildFrozenSnapshotCacheKey(
         block,
-        this.artifactVersion?.ArtifactID,
+        currentHostArtifactId || undefined,
       );
+      let deckBlockKey: string | null = null;
+      if (slideId && _region.RegionID) {
+        const currentSlide = this.Deck.Slides.find((s) => s.SlideID === slideId);
+        const currentRegion = currentSlide?.Regions.find((r) => r.RegionID === _region.RegionID);
+        const currentDeckBlock = currentRegion
+          ? SlideDeckEngine.Instance.ExtractRegionBlockSpec(currentRegion)
+          : null;
+        if (currentDeckBlock && currentDeckBlock.BlockID === block.BlockID && currentDeckBlock.FrozenSnapshot) {
+          deckBlockKey = DocumentLiveBlockEngine.Instance.BuildFrozenSnapshotCacheKey(
+            currentDeckBlock,
+            currentHostArtifactId || undefined,
+          );
+        }
+      }
+      if (
+        !requestKey ||
+        currentHostArtifactId !== hostArtifactId ||
+        currentKey !== requestKey ||
+        (deckBlockKey !== null && deckBlockKey !== requestKey)
+      ) {
+        this.blockResultsByBlockId.delete(block.BlockID);
+        this.cdr.markForCheck();
+        return;
+      }
+      const projected = this.projectFrozenSlideBlockForViewer(block);
       if (!projected.Allowed) {
         this.blockResultsByBlockId.set(block.BlockID, {
           Success: false,
@@ -8014,7 +8062,7 @@ export class SlideDeckArtifactViewerComponent
             FrozenByUserID: verified ? block.FrozenSnapshot.FrozenByUserID : '',
             FrozenByUserName: verified ? block.FrozenSnapshot.FrozenByUserName : '',
             SnapshotContentHash: block.FrozenSnapshot.SnapshotContentHash,
-            SnapshotCacheKey: cacheKey,
+            SnapshotCacheKey: requestKey,
           },
         });
         this.cdr.markForCheck();
@@ -8040,7 +8088,7 @@ export class SlideDeckArtifactViewerComponent
           FrozenByUserID: verified ? block.FrozenSnapshot.FrozenByUserID : '',
           FrozenByUserName: verified ? block.FrozenSnapshot.FrozenByUserName : '',
           SnapshotContentHash: block.FrozenSnapshot.SnapshotContentHash,
-          SnapshotCacheKey: cacheKey,
+          SnapshotCacheKey: requestKey,
         },
       });
       this.cdr.markForCheck();
@@ -8183,11 +8231,28 @@ export class SlideDeckArtifactViewerComponent
     if (preVerified !== null) {
       return preVerified.Verified;
     }
-    return this.collabService.IsFrozenSnapshotVerified(
-      block,
-      this.blockResultsByBlockId.get(block.BlockID),
-      this.artifactVersion?.ArtifactID,
-    );
+    if (
+      this.collabService.IsFrozenSnapshotVerified(
+        block,
+        this.blockResultsByBlockId.get(block.BlockID),
+        this.artifactVersion?.ArtifactID,
+      )
+    ) {
+      return true;
+    }
+    if (
+      this.PresentationFrozenDeck !== null &&
+      this.verifiedPresentationProjectedKeys.size > 0 &&
+      block.Mode === 'Frozen' &&
+      block.FrozenSnapshot
+    ) {
+      const hostArtifactId = (this.artifactVersion?.ArtifactID ?? '').trim() || undefined;
+      const currentKey = DocumentLiveBlockEngine.Instance.BuildFrozenSnapshotCacheKey(block, hostArtifactId);
+      if (currentKey && this.verifiedPresentationProjectedKeys.has(currentKey)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   public ConfirmFreezeSlideBlock(): void {
@@ -8340,7 +8405,9 @@ export class SlideDeckArtifactViewerComponent
    */
   public OnExportPptx(): PptxExportPackage {
     const deckToExport = this.PresentationFrozenDeck ?? this.Deck;
+    const hostArtifactId = (this.artifactVersion?.ArtifactID ?? '').trim() || undefined;
     const verifiedBlockIds = new Set<string>();
+    const verifiedSnapshotKeys = new Set<string>();
     for (const slide of deckToExport.Slides) {
       for (const region of slide.Regions) {
         const block = SlideDeckEngine.Instance.ExtractRegionBlockSpec(region);
@@ -8357,10 +8424,10 @@ export class SlideDeckArtifactViewerComponent
           blockResult.Mode === 'Live' &&
           blockResult.FrozenSnapshot?.SnapshotVerified !== false &&
           blockResult.FrozenMetadata?.SnapshotVerified !== false;
+        // Require exact current-payload + host-bound verification via IsSnapshotVerified
+        // (never promote bare FrozenMetadata.SnapshotVerified or unbound/wrong-host results).
         const isVerified =
           isFreshlyFrozenLiveResult ||
-          blockResult?.FrozenSnapshot?.SnapshotVerified === true ||
-          blockResult?.FrozenMetadata?.SnapshotVerified === true ||
           this.IsSnapshotVerified(block, region.RegionID, slide.SlideID);
         if (isVerified) {
           verifiedBlockIds.add(block.BlockID);
@@ -8368,6 +8435,12 @@ export class SlideDeckArtifactViewerComponent
             verifiedBlockIds.add(region.RegionID);
             if (slide.SlideID) {
               verifiedBlockIds.add(`${slide.SlideID}:${region.RegionID}`);
+            }
+          }
+          if (block.FrozenSnapshot && hostArtifactId) {
+            const key = DocumentLiveBlockEngine.Instance.BuildFrozenSnapshotCacheKey(block, hostArtifactId);
+            if (key) {
+              verifiedSnapshotKeys.add(key);
             }
           }
         }
@@ -8383,6 +8456,9 @@ export class SlideDeckArtifactViewerComponent
       this.getCurrentUserSummary(),
       {
         VerifiedBlockIds: verifiedBlockIds,
+        VerifiedSnapshotKeys: verifiedSnapshotKeys,
+        HostArtifactID: hostArtifactId ?? null,
+        CollaborationService: this.collabService,
         ContextUser: exportViewer,
         Provider: exportProvider,
       },

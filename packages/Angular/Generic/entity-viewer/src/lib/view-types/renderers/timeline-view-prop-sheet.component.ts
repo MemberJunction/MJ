@@ -426,8 +426,14 @@ export class TimelineViewPropSheetComponent implements IViewPropSheet<TimelineVi
     key: 'endDateFieldName' | 'swimlaneField' | 'colorByField' | 'progressField',
     val: unknown
   ): void {
-    const str = typeof val === 'string' && val.trim().length > 0 ? val.trim() : undefined;
-    this.Patch({ [key]: str });
+    const trimmed = typeof val === 'string' ? val.trim() : '';
+    if (key === 'endDateFieldName' || key === 'swimlaneField') {
+      // Preserve explicit empty string ('') for "(Milestone)" / "(All Items)" so the renderer
+      // distinguishes an intentional blank choice from an unconfigured `undefined` field.
+      this.Patch({ [key]: trimmed });
+      return;
+    }
+    this.Patch({ [key]: trimmed.length > 0 ? trimmed : undefined });
   }
 
   public Patch(change: Partial<TimelineViewConfig>): void {

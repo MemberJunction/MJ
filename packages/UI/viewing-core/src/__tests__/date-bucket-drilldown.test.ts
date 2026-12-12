@@ -6,6 +6,7 @@ import {
   ChartDateBucket,
   ChartSeriesEngine,
   FormatDateBucket,
+  PivotAggregatorEngine,
 } from '../index.js';
 
 function createOrdersEntity(): EntityInfo {
@@ -204,6 +205,146 @@ describe('Date-Bucket Drill-Down Helpers (viewing-core)', () => {
       expect(BuildDateBucketSqlPredicate('OrderDate', '(Blank)', 'month')).toBe('[OrderDate] IS NULL');
       expect(BuildDateBucketSqlPredicate('Order]Date', '(Blank)', 'month')).toBe('[Order]]Date] IS NULL');
       expect(BuildDateBucketSqlPredicate('OrderDate', "O'Brien", 'month')).toBe("[OrderDate] = 'O''Brien'");
+    });
+  });
+
+  describe('P1-11: Timezone-aligned Date-Bucket Range Bounds (DateOnly true vs false across all 5 buckets)', () => {
+    const boundaryTimestamps: readonly string[] = [
+      // Year boundaries
+      '2025-12-31T00:00:00.000Z',
+      '2025-12-31T14:59:59.000Z',
+      '2025-12-31T15:00:00.000Z', // Jan 1 00:00 in Asia/Tokyo
+      '2025-12-31T23:30:00.000Z',
+      '2026-01-01T00:00:00.000Z',
+      '2026-01-01T05:30:00.000Z', // Dec 31 23:30 in America/Chicago
+      '2026-01-01T06:00:00.000Z', // Jan 1 00:00 in America/Chicago
+      // America/Chicago spring-forward DST day (Mar 8, 2026: 23 hours, 06:00Z .. Mar 9 05:00Z)
+      '2026-03-08T05:30:00.000Z', // Mar 7 23:30 CST
+      '2026-03-08T06:00:00.000Z', // Mar 8 00:00 CST
+      '2026-03-08T07:59:59.000Z', // Mar 8 01:59:59 CST
+      '2026-03-08T08:00:00.000Z', // Mar 8 03:00 CDT
+      '2026-03-09T04:30:00.000Z', // Mar 8 23:30 CDT (Astra probe!)
+      '2026-03-09T05:00:00.000Z', // Mar 9 00:00 CDT
+      // Quarter boundary (Mar 31 / Apr 1)
+      '2026-03-31T15:30:00.000Z', // Apr 1 00:30 JST
+      '2026-04-01T04:30:00.000Z', // Mar 31 23:30 CDT
+      '2026-04-01T05:00:00.000Z', // Apr 1 00:00 CDT
+      // America/Chicago fall-back DST day (Nov 1, 2026: 25 hours, 05:00Z .. Nov 2 06:00Z)
+      '2026-11-01T04:30:00.000Z', // Oct 31 23:30 CDT
+      '2026-11-01T05:00:00.000Z', // Nov 1 00:00 CDT
+      '2026-11-01T06:30:00.000Z', // Nov 1 01:30 CDT (first 01:30)
+      '2026-11-01T07:30:00.000Z', // Nov 1 01:30 CST (second 01:30)
+      '2026-11-02T05:30:00.000Z', // Nov 1 23:30 CST
+      '2026-11-02T06:00:00.000Z', // Nov 2 00:00 CST
+    ];
+
+    const allBuckets: readonly ChartDateBucket[] = ['day', 'week', 'month', 'quarter', 'year'];
+
+    it('has 0 mismatches between FormatDateBucket and BuildDateBucketRange across all 5 buckets for DateOnly: false in active timezone', () => {
+      let mismatches = 0;
+
+      for (const bucket of allBuckets) {
+        for (const iso of boundaryTimestamps) {
+          const tsMs = new Date(iso).getTime();
+          const label = FormatDateBucket(iso, bucket, false);
+          const range = BuildDateBucketRange(label, bucket, { DateOnly: false });
+          expect(range).not.toBeNull();
+
+          const startMs = new Date(range!.StartDate).getTime();
+          const endMs = new Date(range!.EndExclusiveDate).getTime();
+          if (!(tsMs >= startMs && tsMs < endMs)) {
+            mismatches++;
+          }
+
+          // SQL predicate uses the exact same UTC instant bounds
+          const sql = BuildDateBucketSqlPredicate('CreatedAt', label, bucket, { DateOnly: false });
+          expect(sql).toBe(`([CreatedAt] >= '${range!.StartDate}' AND [CreatedAt] < '${range!.EndExclusiveDate}')`);
+        }
+      }
+
+      expect(mismatches).toBe(0);
+    });
+
+    it('has 0 mismatches for DateOnly: true (UTC calendar dates) across all 5 buckets and matches PivotAggregatorEngine', () => {
+      const entity = new EntityInfo({
+        ID: 'E0000902-0000-0000-0000-000000000902',
+        Name: 'Events',
+        Status: 'Active',
+        BaseTable: 'Event',
+        BaseView: 'vwEvents',
+        Fields: [
+          { ID: 'F1', Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, IsPrimaryKey: true },
+          { ID: 'F2', Name: 'EventDate', Type: 'date', AllowsNull: true, Sequence: 1 },
+          { ID: 'F3', Name: 'OccurredAt', Type: 'datetimeoffset', AllowsNull: true, Sequence: 2 },
+          { ID: 'F4', Name: 'CountVal', Type: 'int', AllowsNull: false, Sequence: 3 },
+        ],
+      });
+
+      const records = boundaryTimestamps.map((iso, idx) => ({
+        ID: `R-${idx}`,
+        EventDate: iso.slice(0, 10),
+        OccurredAt: iso,
+        CountVal: 1,
+      }));
+
+      for (const bucket of allBuckets) {
+        // DateOnly: true check
+        for (const iso of boundaryTimestamps) {
+          const bareDate = iso.slice(0, 10);
+          const label = FormatDateBucket(bareDate, bucket, true);
+          const range = BuildDateBucketRange(label, bucket, { DateOnly: true });
+          expect(range).not.toBeNull();
+          expect(bareDate >= range!.StartDate && bareDate < range!.EndExclusiveDate).toBe(true);
+        }
+
+        // PivotAggregatorEngine uses FormatDateBucket identically to ChartSeriesEngine for both date and datetimeoffset
+        for (const fieldName of ['EventDate', 'OccurredAt'] as const) {
+          const chartProj = ChartSeriesEngine.Build(
+            records,
+            { ChartType: 'bar', CategoryField: fieldName, ValueField: 'CountVal', Op: 'sum', DateBucket: bucket },
+            entity
+          );
+          const pivotProj = PivotAggregatorEngine.Build(
+            records,
+            {
+              RowFields: [fieldName],
+              ColumnFields: [],
+              Values: [{ Field: 'CountVal', Op: 'sum' }],
+              DateBuckets: { [fieldName]: bucket },
+            },
+            entity
+          );
+          const pivotCategories = pivotProj.Rows.map((r) => r.RowLabels[0]).sort();
+          const chartCategories = [...chartProj.Categories].sort();
+          expect(pivotCategories).toEqual(chartCategories);
+        }
+      }
+    });
+
+    it('matches America/Chicago DST spring-forward probe 2026-03-09T04:30:00.000Z inside local 2026-03-08 bounds', () => {
+      const previousTz = process.env['TZ'];
+      process.env['TZ'] = 'America/Chicago';
+      try {
+        const probeIso = '2026-03-09T04:30:00.000Z'; // 2026-03-08 23:30 CDT
+        const label = FormatDateBucket(probeIso, 'day', false);
+        expect(label).toBe('2026-03-08');
+
+        const range = BuildDateBucketRange(label, 'day', { DateOnly: false })!;
+        expect(range).toEqual({
+          StartDate: '2026-03-08T06:00:00.000Z',
+          EndExclusiveDate: '2026-03-09T05:00:00.000Z',
+        });
+
+        const probeMs = new Date(probeIso).getTime();
+        expect(probeMs).toBeGreaterThanOrEqual(new Date(range.StartDate).getTime());
+        expect(probeMs).toBeLessThan(new Date(range.EndExclusiveDate).getTime());
+      } finally {
+        if (previousTz === undefined) {
+          delete process.env['TZ'];
+        } else {
+          process.env['TZ'] = previousTz;
+        }
+      }
     });
   });
 });

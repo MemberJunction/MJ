@@ -28,6 +28,7 @@ import {
   BuildArtifactVersionConfigurationWithPreview,
   UserInfoEngine,
   ArtifactPermissionEngine,
+  BuildLiveTableFrozenSnapshotCacheKey,
   DocumentLiveBlockEngine,
   FilterReadableAnchoredConversations,
   SpreadsheetEngine,
@@ -6119,10 +6120,12 @@ export class SpreadsheetArtifactViewerComponent
         this.SourceJsonText = SpreadsheetEngine.Instance.SerializeWorkbook(this.Workbook);
         this.syncFormulaBarFromActiveCell();
         if (!this.isGuestSnapshotMode) {
-          this.verifyFrozenLiveTablesOnServer(this.Workbook);
-          if (this.workbookHasLiveDataOrMjFunctions(this.Workbook)) {
-            void this.RefreshAllLiveData(false);
-          }
+          const wb = this.Workbook;
+          void this.verifyFrozenLiveTablesOnServer(wb).then(() => {
+            if (!this.isComponentDestroyed && this.Workbook === wb && this.workbookHasLiveDataOrMjFunctions(wb)) {
+              void this.RefreshAllLiveData(false);
+            }
+          });
         }
 
         // Compare changed cells on active sheet to surface synthetic agent selection only when real Yjs agent awareness is not present
@@ -6228,7 +6231,12 @@ export class SpreadsheetArtifactViewerComponent
     }
 
     if (!this.isGuestSnapshotMode) {
-      this.verifyFrozenLiveTablesOnServer(this.Workbook);
+      if (this.workbookHasFrozenLiveTablesWithSnapshot(this.Workbook)) {
+        await this.verifyFrozenLiveTablesOnServer(this.Workbook);
+        if (this.isComponentDestroyed || gen !== this.sessionInitGeneration) {
+          return;
+        }
+      }
       await this.RefreshAllLiveData(false);
       if (this.isComponentDestroyed || gen !== this.sessionInitGeneration) {
         return;
@@ -9154,10 +9162,22 @@ export class SpreadsheetArtifactViewerComponent
     this.cdr.markForCheck();
     const beforeSnapshots = this.snapshotWorkbookCells();
     try {
+      if (this.workbookHasFrozenLiveTablesWithSnapshot(this.Workbook)) {
+        await this.verifyFrozenLiveTablesOnServer(this.Workbook);
+        if (this.isComponentDestroyed) {
+          return;
+        }
+      }
+      const hostArtifactId = this.artifactVersion?.ArtifactID ?? null;
+      const verifiedFrozenSnapshotKeys = this.collectVerifiedFrozenSnapshotKeys(this.Workbook);
       const tableResults = await SpreadsheetEngine.Instance.RefreshLiveTables(
         this.Workbook,
         user,
         this.ProviderToUse,
+        {
+          HostArtifactID: hostArtifactId,
+          VerifiedFrozenSnapshotKeys: verifiedFrozenSnapshotKeys,
+        },
       );
       this.lastTableResults = { ...this.lastTableResults, ...tableResults };
       await SpreadsheetEngine.Instance.EvaluateMjCustomFunctions(
@@ -9430,12 +9450,16 @@ export class SpreadsheetArtifactViewerComponent
     const user = this.resolveCurrentUser();
     if (!user) return;
     const beforeSnapshots = this.snapshotWorkbookCells();
+    const hostArtifactId = this.artifactVersion?.ArtifactID ?? null;
+    const verifiedFrozenSnapshotKeys = this.collectVerifiedFrozenSnapshotKeys(this.Workbook);
     const results = await SpreadsheetEngine.Instance.RefreshLiveTables(
       this.Workbook,
       user,
       this.ProviderToUse,
       {
         TableID: table.TableID,
+        HostArtifactID: hostArtifactId,
+        VerifiedFrozenSnapshotKeys: verifiedFrozenSnapshotKeys,
       },
     );
     this.lastTableResults = { ...this.lastTableResults, ...results };
@@ -9491,27 +9515,61 @@ export class SpreadsheetArtifactViewerComponent
     );
   }
 
-  private verifyFrozenLiveTablesOnServer(workbook: WorkbookSpec): void {
+  private workbookHasFrozenLiveTablesWithSnapshot(workbook: WorkbookSpec): boolean {
+    for (const sheet of workbook.Worksheets ?? []) {
+      for (const table of sheet.LiveTables ?? []) {
+        if (table.Mode === 'Frozen' && table.FrozenSnapshot) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private collectVerifiedFrozenSnapshotKeys(workbook: WorkbookSpec): ReadonlySet<string> {
+    const keys = new Set<string>();
+    const hostArtifactId = (this.artifactVersion?.ArtifactID ?? '').trim();
+    if (!hostArtifactId) {
+      return keys;
+    }
+    for (const sheet of workbook.Worksheets ?? []) {
+      for (const table of sheet.LiveTables ?? []) {
+        if (table.Mode === 'Frozen' && table.FrozenSnapshot && this.IsLiveTableSnapshotVerified(table)) {
+          const key = BuildLiveTableFrozenSnapshotCacheKey(table, hostArtifactId);
+          if (key) {
+            keys.add(key);
+          }
+        }
+      }
+    }
+    return keys;
+  }
+
+  private async verifyFrozenLiveTablesOnServer(workbook: WorkbookSpec): Promise<void> {
     if (this.isGuestSnapshotMode) {
       return;
     }
     const provider = this.getSafeProvider();
+    const pending: Array<Promise<boolean>> = [];
     for (const sheet of workbook.Worksheets ?? []) {
       for (const table of sheet.LiveTables ?? []) {
         if (table.Mode === 'Frozen' && table.FrozenSnapshot) {
-          void this.collaborationService
-            .VerifyFrozenSnapshotOnServer(
+          pending.push(
+            this.collaborationService.VerifyFrozenSnapshotOnServer(
               this.liveTableToBlockSpec(table),
               this.artifactVersion?.ArtifactID ?? '',
               provider,
-            )
-            .then(() => {
-              if (!this.isComponentDestroyed) {
-                this.cdr.markForCheck();
-              }
-            });
+            ),
+          );
         }
       }
+    }
+    if (pending.length === 0) {
+      return;
+    }
+    await Promise.all(pending);
+    if (!this.isComponentDestroyed) {
+      this.cdr.markForCheck();
     }
   }
 
@@ -10796,6 +10854,11 @@ export class SpreadsheetArtifactViewerComponent
 
       target.DisplayMode = 'snapshot';
       target.FrozenSnapshot = res.UpdatedSpec.FrozenSnapshot;
+      const targetWithLegacyMode = target as SpreadsheetEmbeddedArtifactSpec & { Mode?: 'Live' | 'Frozen' };
+      if ('Mode' in targetWithLegacyMode) {
+        targetWithLegacyMode.Mode = 'Frozen';
+      }
+      this.sheetEmbedSpecCache?.delete(target.EmbedID);
       if (this.EmbeddedArtifactVersions) {
         delete this.EmbeddedArtifactVersions[target.EmbedID];
       }
@@ -10864,6 +10927,9 @@ export class SpreadsheetArtifactViewerComponent
   }
 
   private isFrozenSheetEmbed(emb: SpreadsheetEmbeddedArtifactSpec): boolean {
+    if (emb.DisplayMode === 'live' || emb.DisplayMode === 'card') {
+      return false;
+    }
     const modeField = (emb as SpreadsheetEmbeddedArtifactSpec & { Mode?: string }).Mode;
     return emb.DisplayMode === 'snapshot' || modeField === 'Frozen' || Boolean(emb.FrozenSnapshot);
   }
@@ -10912,13 +10978,24 @@ export class SpreadsheetArtifactViewerComponent
       return;
     }
     emb.DisplayMode = mode;
+    const embWithLegacyMode = emb as SpreadsheetEmbeddedArtifactSpec & { Mode?: 'Live' | 'Frozen' };
     if (mode === 'snapshot') {
+      if ('Mode' in embWithLegacyMode) {
+        embWithLegacyMode.Mode = 'Frozen';
+      }
       if (this.EmbeddedArtifactVersions) {
         delete this.EmbeddedArtifactVersions[emb.EmbedID];
       }
-    } else if (mode === 'live' && emb.ArtifactID && !this.EmbeddedArtifactVersions?.[emb.EmbedID]) {
-      void this.hydrateEmbeddedArtifactVersions();
+    } else {
+      delete emb.FrozenSnapshot;
+      if ('Mode' in embWithLegacyMode) {
+        embWithLegacyMode.Mode = 'Live';
+      }
+      if (mode === 'live' && emb.ArtifactID && !this.EmbeddedArtifactVersions?.[emb.EmbedID]) {
+        void this.hydrateEmbeddedArtifactVersions();
+      }
     }
+    this.sheetEmbedSpecCache?.delete(emb.EmbedID);
     this.CollaborationSession?.UpdateWorksheetStructure(this.ActiveSheet, this.Workbook);
     this.SourceJsonText = SpreadsheetEngine.Instance.SerializeWorkbook(this.Workbook);
     this.cdr.markForCheck();
@@ -10961,7 +11038,7 @@ export class SpreadsheetArtifactViewerComponent
       (e) => e.EmbedID !== emb.EmbedID,
     );
     delete this.EmbeddedArtifactVersions[emb.EmbedID];
-    this.sheetEmbedSpecCache.delete(emb.EmbedID);
+    this.sheetEmbedSpecCache?.delete(emb.EmbedID);
     this.CollaborationSession?.UpdateWorksheetStructure(this.ActiveSheet, this.Workbook);
     this.SourceJsonText = SpreadsheetEngine.Instance.SerializeWorkbook(this.Workbook);
     this.cdr.markForCheck();
@@ -11925,7 +12002,7 @@ export class SpreadsheetArtifactViewerComponent
       }
       this.EmbeddedArtifactVersions = {};
       void this.hydrateEmbeddedArtifactVersions();
-      this.verifyFrozenLiveTablesOnServer(this.Workbook);
+      void this.verifyFrozenLiveTablesOnServer(this.Workbook);
       this.SourceJsonText = SpreadsheetEngine.Instance.SerializeWorkbook(this.Workbook);
       this.syncFormulaBarFromActiveCell();
       this.StatusBannerMessage = `Imported "${file.name}" (${this.Workbook.Worksheets.length} sheet(s), ${this.FormulaCellCount} formula(s)).`;
@@ -11939,7 +12016,14 @@ export class SpreadsheetArtifactViewerComponent
   }
 
   public ExportWorkbookAsXlsx(): Uint8Array {
-    const bytes = SpreadsheetEngine.Instance.ExportToXlsxBytes(this.Workbook);
+    const hostArtifactId = this.artifactVersion?.ArtifactID ?? null;
+    const verifiedFrozenSnapshotKeys = this.collectVerifiedFrozenSnapshotKeys(this.Workbook);
+    const bytes = SpreadsheetEngine.Instance.ExportToXlsxBytes(this.Workbook, true, {
+      ContextUser: this.resolveCurrentUser(),
+      Provider: this.getSafeProvider(),
+      HostArtifactID: hostArtifactId,
+      VerifiedFrozenSnapshotKeys: verifiedFrozenSnapshotKeys,
+    });
     this.downloadBinaryBytes(
       bytes,
       `${(this.Workbook.Title || 'workbook').replace(/[^A-Za-z0-9_-]/g, () => '_')}.xlsx`,
@@ -12287,7 +12371,7 @@ export class SpreadsheetArtifactViewerComponent
     }
     this.EmbeddedArtifactVersions = {};
     void this.hydrateEmbeddedArtifactVersions();
-    this.verifyFrozenLiveTablesOnServer(this.Workbook);
+    void this.verifyFrozenLiveTablesOnServer(this.Workbook);
 
     const active = this.ActiveSheet;
     if (active) {

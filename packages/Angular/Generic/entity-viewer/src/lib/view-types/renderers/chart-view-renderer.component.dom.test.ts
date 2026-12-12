@@ -874,4 +874,120 @@ describe('ChartViewRendererComponent (DOM)', () => {
       "NOT (([OrderDate] >= '2026-01-01' AND [OrderDate] < '2026-02-01'))"
     );
   });
+
+  it('P1-11 & P1-12: emits timezone-aligned ISO instants for datetime buckets and negated DateRanges (no scalar neq) for date-bucketed Other across day/week/month/quarter/year', () => {
+    const dtEntity = new EntityInfo({
+      ID: 'E0000202-0000-0000-0000-000000000209',
+      Name: 'Events',
+      Status: 'Active',
+      BaseTable: 'Event',
+      BaseView: 'vwEvents',
+      Fields: [
+        { ID: 'F1', Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, IsPrimaryKey: true },
+        { ID: 'F2', Name: 'OccurredAt', Type: 'datetimeoffset', AllowsNull: true, Sequence: 1 },
+        { ID: 'F3', Name: 'Amount', Type: 'decimal', AllowsNull: false, Sequence: 2 },
+      ],
+    });
+    const localStartIso = (y: number, m: number, d: number): string => new Date(y, m - 1, d, 0, 0, 0, 0).toISOString();
+
+    const records = [
+      { ID: 'e1', OccurredAt: new Date(2026, 2, 8, 12, 0, 0, 0).toISOString(), Amount: 900 },
+      { ID: 'e2', OccurredAt: new Date(2026, 4, 15, 12, 0, 0, 0).toISOString(), Amount: 200 },
+      { ID: 'e3', OccurredAt: new Date(2025, 7, 10, 12, 0, 0, 0).toISOString(), Amount: 100 },
+    ];
+
+    const fixture = RenderComponentFixture(ChartViewRendererComponent, {
+      imports: [EntityViewerModule],
+      setup: (_inst, ref) => {
+        ref.setInput('entity', dtEntity);
+        ref.setInput('records', records);
+        ref.setInput('config', {
+          chartType: 'bar',
+          categoryField: 'OccurredAt',
+          valueField: 'Amount',
+          op: 'sum',
+          dateBucket: 'day',
+        });
+      },
+    });
+    const comp = fixture.componentInstance;
+    const emitted = Capture(comp.DrilldownToGridRequested);
+
+    // P1-11: datetimeoffset day bucket emits exact local-midnight UTC ISO instant bounds
+    const mar8Idx = comp.Projection.Categories.indexOf('2026-03-08');
+    expect(mar8Idx).toBeGreaterThanOrEqual(0);
+    comp.OnCategoryPointClick({
+      CategoryIndex: mar8Idx,
+      SeriesIndex: 0,
+      Category: '2026-03-08',
+      SeriesName: 'Amount',
+      Value: 900,
+      Percent: null,
+    });
+    fixture.detectChanges();
+    comp.OnOpenDrilldownTabAsGridFilter(comp.DrilldownTabs[0]);
+    expect(emitted).toHaveLength(1);
+    expect(emitted[0].DateRanges).toEqual([
+      {
+        Field: 'OccurredAt',
+        Bucket: 'day',
+        StartDate: localStartIso(2026, 3, 8),
+        EndExclusiveDate: localStartIso(2026, 3, 9),
+      },
+    ]);
+    expect(emitted[0].SqlFilter).toBe(
+      `([OccurredAt] >= '${localStartIso(2026, 3, 8)}' AND [OccurredAt] < '${localStartIso(2026, 3, 9)}')`
+    );
+
+    // P1-12: Date-bucketed "Other" emits negated DateRanges across day, week, month, quarter, year
+    // and NEVER leaves raw date-bucket strings inside Filters[0].ExcludeValues!
+    const bucketCases: Array<{ bucket: ChartDateBucket; expectedStart: string; expectedEnd: string }> = [
+      { bucket: 'day', expectedStart: localStartIso(2026, 3, 8), expectedEnd: localStartIso(2026, 3, 9) },
+      { bucket: 'week', expectedStart: localStartIso(2026, 3, 2), expectedEnd: localStartIso(2026, 3, 9) },
+      { bucket: 'month', expectedStart: localStartIso(2026, 3, 1), expectedEnd: localStartIso(2026, 4, 1) },
+      { bucket: 'quarter', expectedStart: localStartIso(2026, 1, 1), expectedEnd: localStartIso(2026, 4, 1) },
+      { bucket: 'year', expectedStart: localStartIso(2026, 1, 1), expectedEnd: localStartIso(2027, 1, 1) },
+    ];
+
+    for (const c of bucketCases) {
+      emitted.length = 0;
+      comp.ClearDrilldown();
+      fixture.componentRef.setInput('config', {
+        chartType: 'bar',
+        categoryField: 'OccurredAt',
+        valueField: 'Amount',
+        op: 'sum',
+        dateBucket: c.bucket,
+        sortBy: 'value_desc',
+        topN: 1,
+        groupOther: true,
+      });
+      fixture.detectChanges();
+
+      const otherIdx = comp.Projection.Categories.indexOf('Other');
+      expect(otherIdx).toBeGreaterThanOrEqual(0);
+      comp.OnCategoryPointClick({
+        CategoryIndex: otherIdx,
+        SeriesIndex: 0,
+        Category: 'Other',
+        SeriesName: 'Amount',
+        Value: 300,
+        Percent: null,
+      });
+      fixture.detectChanges();
+
+      comp.OnOpenDrilldownTabAsGridFilter(comp.DrilldownTabs[0]);
+      expect(emitted).toHaveLength(1);
+      expect(emitted[0].DateRanges).toEqual([
+        {
+          Field: 'OccurredAt',
+          Bucket: c.bucket,
+          StartDate: c.expectedStart,
+          EndExclusiveDate: c.expectedEnd,
+          Negate: true,
+        },
+      ]);
+      expect(emitted[0].Filters[0].ExcludeValues).toBeUndefined();
+    }
+  });
 });

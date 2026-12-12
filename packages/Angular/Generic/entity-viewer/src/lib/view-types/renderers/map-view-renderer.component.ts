@@ -151,6 +151,8 @@ export interface MapViewConfig extends Omit<MapViewConfigSpec, 'renderMode' | 'd
             [Entity]="entity"
             [Records]="records"
             [TotalRecordCount]="totalRecordCount ?? 0"
+            [LatitudeField]="EffectiveLatitudeField"
+            [LongitudeField]="EffectiveLongitudeField"
             [RenderMode]="ActiveRenderMode"
             [DisplayState]="ActiveDisplayState"
             (MarkerClick)="OnMarkerClick($event)"
@@ -703,6 +705,20 @@ export class MapViewRendererComponent
     return f?.DisplayNameOrName ?? this.ColorByField;
   }
 
+  public get EffectiveLatitudeField(): string {
+    return (
+      this._config.latitudeField?.trim() ||
+      (this.entity ? ResolveMapLatitudeField(this.entity, '__mj_Latitude') : '__mj_Latitude')
+    );
+  }
+
+  public get EffectiveLongitudeField(): string {
+    return (
+      this._config.longitudeField?.trim() ||
+      (this.entity ? ResolveMapLongitudeField(this.entity, '__mj_Longitude') : '__mj_Longitude')
+    );
+  }
+
   public get ShowUnmappedIndicator(): boolean {
     return this._config.showUnmappedIndicator ?? true;
   }
@@ -975,6 +991,7 @@ export class MapViewRendererComponent
       this.ActiveRenderMode = 'point';
     }
     this.ActiveDisplayState = this._config.displayState ?? null;
+    this.recomputeSpatialState();
   }
 
   private recomputeSpatialState(): void {
@@ -1031,8 +1048,8 @@ export class MapViewRendererComponent
   }
 
   private extractGeoPoint(record: Record<string, unknown>): GeoPoint2D | null {
-    const latField = this._config.latitudeField || (this.entity ? ResolveMapLatitudeField(this.entity, '__mj_Latitude') : '__mj_Latitude');
-    const lngField = this._config.longitudeField || (this.entity ? ResolveMapLongitudeField(this.entity, '__mj_Longitude') : '__mj_Longitude');
+    const latField = this.EffectiveLatitudeField;
+    const lngField = this.EffectiveLongitudeField;
     const rawLat = record[latField];
     const rawLng = record[lngField];
     if (rawLat == null || rawLng == null || rawLat === '' || rawLng === '') return null;

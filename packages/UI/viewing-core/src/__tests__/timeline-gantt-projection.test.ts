@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { EntityFieldInfo, EntityInfo, UserInfo } from '@memberjunction/core';
 import { TimelineGanttEngine, type ViewingRecord } from '../index.js';
 
 describe('TimelineGanttEngine.ProjectToChartItems', () => {
@@ -144,5 +145,101 @@ describe('TimelineGanttEngine.ProjectToChartItems', () => {
     const items = TimelineGanttEngine.ProjectToChartItems(projection);
     expect(items).toHaveLength(1);
     expect(items[0].ID).toBe('gantt-item-0');
+  });
+
+  it('P1-9: normalizes fractional 0.01 progress to ProgressPct=1 with ProgressScale="percent" (never 100%)', () => {
+    const records: ViewingRecord[] = [
+      { ID: 'F1', Name: 'Tiny', StartDate: '2026-06-01', EndDate: '2026-06-05', Pct: 0.01 },
+      { ID: 'F2', Name: 'Mid', StartDate: '2026-06-01', EndDate: '2026-06-05', Pct: 0.45 },
+      { ID: 'F3', Name: 'Pct75', StartDate: '2026-06-01', EndDate: '2026-06-05', Pct: 75 },
+      { ID: 'F4', Name: 'Done', StartDate: '2026-06-01', EndDate: '2026-06-05', Pct: 100 },
+    ];
+    const projection = TimelineGanttEngine.Build(records, {
+      StartDateField: 'StartDate',
+      EndDateField: 'EndDate',
+      TitleField: 'Name',
+      ProgressField: 'Pct',
+    });
+
+    const bars = projection.Swimlanes[0].Bars;
+    expect(bars.find((b) => b.Title === 'Tiny')?.ProgressPct).toBe(1);
+    expect(bars.find((b) => b.Title === 'Mid')?.ProgressPct).toBe(45);
+    expect(bars.find((b) => b.Title === 'Pct75')?.ProgressPct).toBe(75);
+    expect(bars.find((b) => b.Title === 'Done')?.ProgressPct).toBe(100);
+
+    const items = TimelineGanttEngine.ProjectToChartItems(projection);
+    expect(items.find((i) => i.ID === 'F1')).toMatchObject({ Progress: 1, ProgressScale: 'percent' });
+    expect(items.find((i) => i.ID === 'F2')).toMatchObject({ Progress: 45, ProgressScale: 'percent' });
+    expect(items.find((i) => i.ID === 'F3')).toMatchObject({ Progress: 75, ProgressScale: 'percent' });
+    expect(items.find((i) => i.ID === 'F4')).toMatchObject({ Progress: 100, ProgressScale: 'percent' });
+  });
+
+  it('P1-10: enforces FLS on TitleField and falls back cleanly without leaking denied field values', () => {
+    const user = new UserInfo({ ID: 'user-restricted', Name: 'Restricted User', Email: 'u@test.local' });
+
+    // Case 1: Denied TitleField with another readable string field (Code)
+    const entityWithFallback = new EntityInfo({
+      ID: 'ent-fls-gantt-1',
+      Name: 'Releases',
+      Fields: [
+        new EntityFieldInfo({ ID: 'f1', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 }),
+        new EntityFieldInfo({ ID: 'f2', Name: 'Title', Type: 'nvarchar', IsNameField: true, DefaultInView: true, Sequence: 2 }),
+        new EntityFieldInfo({ ID: 'f3', Name: 'Code', Type: 'nvarchar', DefaultInView: true, Sequence: 3 }),
+        new EntityFieldInfo({ ID: 'f4', Name: 'StartDate', Type: 'date', Sequence: 4 }),
+        new EntityFieldInfo({ ID: 'f5', Name: 'EndDate', Type: 'date', Sequence: 5 }),
+      ],
+    });
+    // Explicitly test mixed-case Set { 'Title' } to match real & custom mocks
+    entityWithFallback.GetDeniedReadFields = () => new Set(['Title']);
+
+    const records: ViewingRecord[] = [
+      { ID: 'REL-1', Title: 'Release', Code: 'REL-2026-01', StartDate: '2026-06-01', EndDate: '2026-06-10' },
+    ];
+    const proj1 = TimelineGanttEngine.Build(
+      records,
+      { StartDateField: 'StartDate', EndDateField: 'EndDate', TitleField: 'Title' },
+      entityWithFallback,
+      user
+    );
+    expect(proj1.Swimlanes[0].Bars[0].Title).toBe('REL-2026-01');
+    expect(proj1.Swimlanes[0].Bars[0].Title).not.toContain('Release');
+
+    const chartItems1 = TimelineGanttEngine.ProjectToChartItems(proj1);
+    expect(chartItems1[0].Name).toBe('REL-2026-01');
+    expect(chartItems1[0].Name).not.toContain('Release');
+
+    // Case 2: Denied TitleField with NO other readable text fields -> falls back to PK or 'Record', never leaks 'Release'
+    const entityNoOtherText = new EntityInfo({
+      ID: 'ent-fls-gantt-2',
+      Name: 'ReleasesMinimal',
+      Fields: [
+        new EntityFieldInfo({ ID: 'f1', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 }),
+        new EntityFieldInfo({ ID: 'f2', Name: 'Title', Type: 'nvarchar', IsNameField: true, Sequence: 2 }),
+        new EntityFieldInfo({ ID: 'f3', Name: 'StartDate', Type: 'date', Sequence: 3 }),
+        new EntityFieldInfo({ ID: 'f4', Name: 'EndDate', Type: 'date', Sequence: 4 }),
+      ],
+    });
+    entityNoOtherText.GetDeniedReadFields = () => new Set(['Title']);
+
+    const proj2 = TimelineGanttEngine.Build(
+      [{ ID: 'REL-2', Title: 'Release', StartDate: '2026-06-01', EndDate: '2026-06-10' }],
+      { StartDateField: 'StartDate', EndDateField: 'EndDate', TitleField: 'Title' },
+      entityNoOtherText,
+      user
+    );
+    expect(proj2.Swimlanes[0].Bars[0].Title).toBe('REL-2');
+    expect(proj2.Swimlanes[0].Bars[0].Title).not.toContain('Release');
+    expect(TimelineGanttEngine.ProjectToChartItems(proj2)[0].Name).not.toContain('Release');
+
+    // Case 3: Both Title and ID denied -> falls back to 'Record'
+    entityNoOtherText.GetDeniedReadFields = () => new Set(['Title', 'ID']);
+    const proj3 = TimelineGanttEngine.Build(
+      [{ ID: 'REL-3', Title: 'Release', StartDate: '2026-06-01', EndDate: '2026-06-10' }],
+      { StartDateField: 'StartDate', EndDateField: 'EndDate', TitleField: 'Title' },
+      entityNoOtherText,
+      user
+    );
+    expect(proj3.Swimlanes[0].Bars[0].Title).toBe('Record');
+    expect(TimelineGanttEngine.ProjectToChartItems(proj3)[0].Name).toBe('Record');
   });
 });

@@ -394,4 +394,233 @@ describe('TimelineViewRendererComponent (DOM)', () => {
     expect(isoStartA).toBe('2026-03-06T09:30:00.000Z');
     expect(fixture.componentInstance.records.find((r) => r['ID'] === 'a')?.['StartAt']).toBe(origStart);
   });
+
+  it('P1-1: two overlapping rejected Gantt moves roll back to the last confirmed date (March 2)', async () => {
+    const entity = new EntityInfo({
+      ID: 'E-TML-06',
+      Name: 'Deployments',
+      DisplayName: 'Deployments',
+      AllowUpdateAPI: true,
+      Fields: [
+        { ID: 'D1', Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, IsPrimaryKey: true },
+        { ID: 'D2', Name: 'Title', Type: 'nvarchar', Length: 200, AllowsNull: false, IsNameField: true, AllowUpdateAPI: true, Sequence: 1 },
+        { ID: 'D3', Name: 'StartAt', DisplayName: 'Start', Type: 'datetimeoffset', AllowsNull: true, AllowUpdateAPI: true, Sequence: 2 },
+        { ID: 'D4', Name: 'EndAt', DisplayName: 'End', Type: 'datetimeoffset', AllowsNull: true, AllowUpdateAPI: true, Sequence: 3 },
+      ],
+    });
+    const user = makeTimelineUser();
+    vi.spyOn(entity, 'GetUserPermisions').mockReturnValue({
+      ID: 'p-tml4', Entity: entity, User: user, CanCreate: true, CanRead: true, CanUpdate: true, CanDelete: false,
+    });
+
+    let resolveMove1!: (ok: boolean) => void;
+    let resolveMove2!: (ok: boolean) => void;
+    const move1Save = new Promise<boolean>((resolve) => { resolveMove1 = resolve; });
+    const move2Save = new Promise<boolean>((resolve) => { resolveMove2 = resolve; });
+    let callIdx = 0;
+    const provider = createFakeProvider({ entities: [entity] });
+    (provider as { CurrentUser: UserInfo }).CurrentUser = user;
+    provider.GetEntityObject = async <T extends BaseEntity>(): Promise<T> => {
+      callIdx++;
+      const idx = callIdx;
+      const fake = new FakeTimelineEntity(entity, true, `Move ${idx} rejected`);
+      fake.SaveSpy.mockImplementation(() => (idx === 1 ? move1Save : move2Save));
+      return fake as unknown as T;
+    };
+
+    const origStart = '2026-03-02T09:30:00.000Z';
+    const origEnd = '2026-03-02T10:15:00.000Z';
+    const fixture = renderComponentFixture(TimelineViewRendererComponent, {
+      imports: [EntityViewerModule],
+      setup: (c) => {
+        c.Provider = provider;
+        c.entity = entity;
+        c.records = [{ ID: 'R1', Title: 'Window', StartAt: origStart, EndAt: origEnd }];
+        c.config = { layoutMode: 'gantt', dateFieldName: 'StartAt', endDateFieldName: 'EndAt', zoomLevel: 'week' };
+      },
+    });
+
+    // Move 1: March 2 -> March 3 (in flight)
+    const bar1 = fixture.componentInstance.GanttProjection.Swimlanes[0].Bars[0];
+    const move1 = fixture.componentInstance.RescheduleGanttBar(bar1, 1, 'move');
+
+    // Move 2 (overlapping): March 3 -> March 6 (in flight)
+    const bar2 = fixture.componentInstance.GanttProjection.Swimlanes[0].Bars[0];
+    const move2 = fixture.componentInstance.RescheduleGanttBar(bar2, 3, 'move');
+
+    // Reject Move 2 FIRST, then reject Move 1 -> final displayed date MUST be March 2
+    resolveMove2(false);
+    await move2;
+    resolveMove1(false);
+    await move1;
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance.records[0]['StartAt']).toBe(origStart);
+    expect(fixture.componentInstance.records[0]['EndAt']).toBe(origEnd);
+    const finalBar = fixture.componentInstance.GanttProjection.Swimlanes[0].Bars[0];
+    expect(finalBar.StartDate.getDate()).toBe(2);
+  });
+
+  it('P1-6a: preserves explicit empty Milestone/All Items choices across Gantt config round-trips', () => {
+    const entity = new EntityInfo({
+      ID: 'E-TML-07',
+      Name: 'Projects',
+      DisplayName: 'Projects',
+      Fields: [
+        { ID: 'P1', Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, IsPrimaryKey: true },
+        { ID: 'P2', Name: 'Name', Type: 'nvarchar', AllowsNull: false, IsNameField: true, DefaultInView: true, Sequence: 1 },
+        { ID: 'P3', Name: 'StartDate', Type: 'date', AllowsNull: false, DefaultInView: true, Sequence: 2 },
+        { ID: 'P4', Name: 'DueDate', Type: 'date', AllowsNull: true, DefaultInView: true, Sequence: 3 },
+        { ID: 'P5', Name: 'Department', Type: 'nvarchar', AllowsNull: true, DefaultInView: true, Sequence: 4 },
+      ],
+    });
+    const records = [
+      { ID: 'p1', Name: 'Launch', StartDate: '2026-06-01', DueDate: '2026-06-10', Department: 'Product' },
+    ];
+
+    // Explicit empty string for endDateFieldName ('') and swimlaneField ('') must NOT be overwritten by smart defaults
+    const ganttFixture = renderComponentFixture(TimelineViewRendererComponent, {
+      imports: [EntityViewerModule],
+      setup: (c) => {
+        c.entity = entity;
+        c.records = records;
+        c.config = { layoutMode: 'gantt', dateFieldName: 'StartDate', endDateFieldName: '', swimlaneField: '' };
+      },
+    });
+    const ganttComp = ganttFixture.componentInstance;
+    expect(ganttComp.SelectedEndDateField).toBe('');
+    expect(ganttComp.SelectedSwimlaneField).toBe('');
+    expect(ganttComp.GanttProjection.Swimlanes[0]?.Bars[0]?.IsMilestone).toBe(true);
+
+    // Re-applying config round-trip keeps both empty
+    ganttComp.config = { layoutMode: 'gantt', dateFieldName: 'StartDate', endDateFieldName: '', swimlaneField: '' };
+    ganttFixture.detectChanges();
+    expect(ganttComp.SelectedEndDateField).toBe('');
+    expect(ganttComp.SelectedSwimlaneField).toBe('');
+  });
+
+  it('P1-6b: rebinds initialized Feed renderer dateFieldName immediately when config changes', () => {
+    const entity = new EntityInfo({
+      ID: 'E-TML-07B',
+      Name: 'Projects',
+      DisplayName: 'Projects',
+      Fields: [
+        { ID: 'P1', Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, IsPrimaryKey: true },
+        { ID: 'P2', Name: 'Name', Type: 'nvarchar', AllowsNull: false, IsNameField: true, DefaultInView: true, Sequence: 1 },
+        { ID: 'P3', Name: 'StartDate', Type: 'date', AllowsNull: false, DefaultInView: true, Sequence: 2 },
+        { ID: 'P4', Name: 'DueDate', Type: 'date', AllowsNull: true, DefaultInView: true, Sequence: 3 },
+      ],
+    });
+    const records = [
+      { ID: 'p1', Name: 'Launch', StartDate: '2026-06-01', DueDate: '2026-06-10' },
+    ];
+
+    const feedFixture = renderComponentFixture(TimelineViewRendererComponent, {
+      imports: [EntityViewerModule],
+      setup: (c) => {
+        c.entity = entity;
+        c.records = records;
+        c.config = { layoutMode: 'feed', dateFieldName: 'StartDate' };
+      },
+    });
+    const feedComp = feedFixture.componentInstance;
+    expect(feedComp.SelectedTimelineDateField).toBe('StartDate');
+    expect(feedComp.TimelineGroups[0]?.DateFieldName).toBe('StartDate');
+
+    feedComp.config = { layoutMode: 'feed', dateFieldName: 'DueDate' };
+    feedFixture.detectChanges();
+    expect(feedComp.SelectedTimelineDateField).toBe('DueDate');
+    expect(feedComp.TimelineGroups[0]?.DateFieldName).toBe('DueDate');
+  });
+
+  it('P1-8, P1-9, P1-10: aligns right-edge resize with DHTMLX exclusive end date, passes ProgressScale="percent", and suppresses FLS-denied Title field', async () => {
+    const entity = new EntityInfo({
+      ID: 'E-TML-08',
+      Name: 'Releases',
+      DisplayName: 'Releases',
+      AllowUpdateAPI: true,
+      Fields: [
+        { ID: 'R1', Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, IsPrimaryKey: true },
+        { ID: 'R2', Name: 'Title', Type: 'nvarchar', Length: 200, AllowsNull: false, IsNameField: true, DefaultInView: true, AllowUpdateAPI: true, Sequence: 1 },
+        { ID: 'R3', Name: 'PublicCode', Type: 'nvarchar', Length: 50, AllowsNull: true, DefaultInView: true, AllowUpdateAPI: true, Sequence: 2 },
+        { ID: 'R4', Name: 'StartAt', Type: 'datetimeoffset', AllowsNull: false, DefaultInView: true, AllowUpdateAPI: true, Sequence: 3 },
+        { ID: 'R5', Name: 'EndAt', Type: 'datetimeoffset', AllowsNull: true, DefaultInView: true, AllowUpdateAPI: true, Sequence: 4 },
+        { ID: 'R6', Name: 'Progress', Type: 'decimal', AllowsNull: true, DefaultInView: true, AllowUpdateAPI: true, Sequence: 5 },
+      ],
+    });
+    const user = makeTimelineUser();
+    vi.spyOn(entity, 'GetUserPermisions').mockReturnValue({
+      ID: 'p-tml8', Entity: entity, User: user, CanCreate: true, CanRead: true, CanUpdate: true, CanDelete: false,
+    });
+    // P1-10: Deny read on Title field
+    vi.spyOn(entity, 'GetDeniedReadFields').mockReturnValue(new Set(['title']));
+
+    const savedEntities: FakeTimelineEntity[] = [];
+    const provider = createFakeProvider({ entities: [entity] });
+    (provider as { CurrentUser: UserInfo }).CurrentUser = user;
+    provider.GetEntityObject = async <T extends BaseEntity>(): Promise<T> => {
+      const fake = new FakeTimelineEntity(entity, true);
+      savedEntities.push(fake);
+      return fake as unknown as T;
+    };
+
+    const fixture = renderComponentFixture(TimelineViewRendererComponent, {
+      imports: [EntityViewerModule],
+      setup: (c) => {
+        c.Provider = provider;
+        c.entity = entity;
+        c.records = [
+          {
+            ID: 'rel-1',
+            Title: 'TOP SECRET LAUNCH',
+            PublicCode: 'REL-2026',
+            StartAt: '2026-06-01T09:30:00.000Z',
+            EndAt: '2026-06-01T10:15:00.000Z',
+            Progress: 0.01,
+          },
+        ];
+        c.config = {
+          layoutMode: 'gantt',
+          dateFieldName: 'StartAt',
+          endDateFieldName: 'EndAt',
+          progressField: 'Progress',
+          swimlaneField: '',
+          zoomLevel: 'week',
+        };
+      },
+    });
+    const comp = fixture.componentInstance;
+
+    // P1-10: Denied Title must NEVER leak into Gantt item names or Feed group TitleFieldName
+    expect(comp.GanttChartItems).toHaveLength(1);
+    expect(comp.GanttChartItems[0].Name).not.toContain('TOP SECRET LAUNCH');
+    expect(comp.GanttChartItems[0].Name).toBe('REL-2026');
+    expect(comp.TimelineGroups[0]?.TitleFieldName).toBe('PublicCode');
+
+    // P1-9: 0.01 (1%) emits Progress: 1 with ProgressScale: 'percent'
+    expect(comp.GanttChartItems[0].Progress).toBe(1);
+    expect(comp.GanttChartItems[0].ProgressScale).toBe('percent');
+
+    // P1-8: Resizing Jun 1 09:30-10:15 right edge from 1 day -> 2 days (DHTMLX exclusive end Jun 3 00:00)
+    // computes DeltaDays: 1 -> persists Jun 2 10:15 -> on rebuild spans 2 inclusive days!
+    const ok = await comp.OnGanttItemChanged({
+      Item: comp.GanttChartItems[0],
+      NewStartDate: new Date(2026, 5, 1, 0, 0, 0),
+      NewEndDate: new Date(2026, 5, 3, 0, 0, 0),
+      NewDuration: 2,
+    });
+    expect(ok).toBe(true);
+    expect(savedEntities).toHaveLength(1);
+    expect(savedEntities[0].Fields.find((f) => f.Name === 'EndAt')?.Value).toBe('2026-06-02T10:15:00.000Z');
+
+    const rebuiltBar = comp.GanttProjection.Swimlanes[0].Bars[0];
+    const rebuiltEnd = rebuiltBar.PersistedEndDate ?? rebuiltBar.EndDate;
+    const inclusiveDays =
+      Math.round(
+        (Date.UTC(rebuiltEnd.getFullYear(), rebuiltEnd.getMonth(), rebuiltEnd.getDate()) -
+          Date.UTC(rebuiltBar.StartDate.getFullYear(), rebuiltBar.StartDate.getMonth(), rebuiltBar.StartDate.getDate())) /
+          86_400_000,
+      ) + 1;
+    expect(inclusiveDays).toBe(2);
+  });
 });

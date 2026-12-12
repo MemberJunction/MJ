@@ -789,6 +789,9 @@ export class CalendarViewRendererComponent
     this._entity = value;
     this._eligibilityCache = null;
     this.moveGenerationByRecordKey.clear();
+    this.confirmedRecordSnapshotByKey.clear();
+    this.confirmedGenerationByKey.clear();
+    this.inFlightMovesByKey.clear();
     this.rebuild();
   }
   get entity(): EntityInfo | null {
@@ -859,6 +862,9 @@ export class CalendarViewRendererComponent
   private draggedItem: CalendarItem | null = null;
   private _eligibilityCache: EntityFieldEditEligibilityCache | null = null;
   private readonly moveGenerationByRecordKey = new Map<string, number>();
+  private readonly confirmedRecordSnapshotByKey = new Map<string, ViewingRecord>();
+  private readonly confirmedGenerationByKey = new Map<string, number>();
+  private readonly inFlightMovesByKey = new Map<string, number>();
   private cdr = inject(ChangeDetectorRef);
 
   ngOnInit(): void {
@@ -1105,23 +1111,24 @@ export class CalendarViewRendererComponent
     }
 
     // Capture the UNMUTATED original record snapshot BEFORE applying any optimistic UI update.
+    // Only record the server-confirmed baseline when no other move is in flight for this record,
+    // so an overlapping second optimistic move never overwrites the last server-confirmed state.
     const originalRecord: ViewingRecord = { ...(item.Record as ViewingRecord) };
-    const previousValues: Record<string, ViewingFieldValue> = {};
-    for (const fieldName of patchedFields) {
-      previousValues[fieldName] = originalRecord[fieldName];
-    }
-
     const targetPk = NormalizeRecordKey(BuildPkString(originalRecord, entity));
     const genKey = targetPk || '__unkeyed__';
+    if (!this.confirmedRecordSnapshotByKey.has(genKey)) {
+      this.confirmedRecordSnapshotByKey.set(genKey, { ...originalRecord });
+    }
+
     const moveGeneration = (this.moveGenerationByRecordKey.get(genKey) ?? 0) + 1;
     this.moveGenerationByRecordKey.set(genKey, moveGeneration);
+    this.inFlightMovesByKey.set(genKey, (this.inFlightMovesByKey.get(genKey) ?? 0) + 1);
 
     this.patchAffectedRecord(entity, item.Record, targetPk, patch);
     this.rebuild();
 
-    let res: Awaited<ReturnType<typeof SaveInlineRecordPatch>>;
     try {
-      res = await SaveInlineRecordPatch({
+      const res = await SaveInlineRecordPatch({
         EntityInfo: entity,
         Record: originalRecord,
         Patch: patch,
@@ -1129,9 +1136,40 @@ export class CalendarViewRendererComponent
         ContextUser: user,
         EligibilityCache: cache,
       });
+
+      const isLatestGeneration = this.moveGenerationByRecordKey.get(genKey) === moveGeneration;
+
+      if (!res.Success) {
+        if (isLatestGeneration) {
+          // Roll back ONLY the affected record to the last server-confirmed snapshot so
+          // overlapping rejected moves never strand unconfirmed intermediate dates.
+          const rollbackSnapshot = this.confirmedRecordSnapshotByKey.get(genKey) ?? originalRecord;
+          this.replaceAffectedRecord(entity, item.Record, targetPk, rollbackSnapshot);
+          this.RescheduleNotice = res.ErrorMessage ?? 'Could not save rescheduled date.';
+          this.rebuild();
+        }
+        return false;
+      }
+
+      const reconciled: Record<string, ViewingFieldValue> = res.UpdatedRecord ? res.UpdatedRecord : patch;
+      if (moveGeneration > (this.confirmedGenerationByKey.get(genKey) ?? 0)) {
+        const baseline = this.confirmedRecordSnapshotByKey.get(genKey) ?? originalRecord;
+        this.confirmedRecordSnapshotByKey.set(genKey, { ...baseline, ...reconciled });
+        this.confirmedGenerationByKey.set(genKey, moveGeneration);
+      }
+
+      if (!isLatestGeneration) {
+        return true;
+      }
+
+      this.patchAffectedRecord(entity, item.Record, targetPk, reconciled);
+      this.RescheduleNotice = null;
+      this.rebuild();
+      return true;
     } catch (err) {
       if (this.moveGenerationByRecordKey.get(genKey) === moveGeneration) {
-        this.patchAffectedRecord(entity, item.Record, targetPk, previousValues);
+        const rollbackSnapshot = this.confirmedRecordSnapshotByKey.get(genKey) ?? originalRecord;
+        this.replaceAffectedRecord(entity, item.Record, targetPk, rollbackSnapshot);
         this.RescheduleNotice =
           err instanceof Error && err.message.trim().length > 0
             ? err.message
@@ -1139,25 +1177,33 @@ export class CalendarViewRendererComponent
         this.rebuild();
       }
       return false;
+    } finally {
+      const remaining = Math.max(0, (this.inFlightMovesByKey.get(genKey) ?? 1) - 1);
+      if (remaining === 0) {
+        this.inFlightMovesByKey.delete(genKey);
+        this.confirmedRecordSnapshotByKey.delete(genKey);
+        this.confirmedGenerationByKey.delete(genKey);
+      } else {
+        this.inFlightMovesByKey.set(genKey, remaining);
+      }
     }
+  }
 
-    if (this.moveGenerationByRecordKey.get(genKey) !== moveGeneration) {
-      return res.Success;
-    }
-
-    if (!res.Success) {
-      // Roll back ONLY the affected record so concurrent reschedules of other events remain intact.
-      this.patchAffectedRecord(entity, item.Record, targetPk, previousValues);
-      this.RescheduleNotice = res.ErrorMessage ?? 'Could not save rescheduled date.';
-      this.rebuild();
-      return false;
-    }
-
-    const reconciled: Record<string, ViewingFieldValue> = res.UpdatedRecord ? res.UpdatedRecord : patch;
-    this.patchAffectedRecord(entity, item.Record, targetPk, reconciled);
-    this.RescheduleNotice = null;
-    this.rebuild();
-    return true;
+  private replaceAffectedRecord(
+    entity: EntityInfo,
+    sourceRef: ViewingRecord,
+    targetPk: string,
+    snapshot: ViewingRecord
+  ): void {
+    this._records = this._records.map((rec) => {
+      const isMatch =
+        rec === sourceRef ||
+        (targetPk.length > 0 && NormalizeRecordKey(BuildPkString(rec as ViewingRecord, entity)) === targetPk);
+      if (!isMatch) {
+        return rec;
+      }
+      return { ...snapshot };
+    });
   }
 
   private ensureEligibilityCache(entity: EntityInfo, user: UserInfo): EntityFieldEditEligibilityCache {

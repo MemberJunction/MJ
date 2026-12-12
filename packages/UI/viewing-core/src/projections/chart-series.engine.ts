@@ -10,12 +10,23 @@ export type ChartAggregateOp = 'count' | 'sum' | 'avg' | 'min' | 'max';
 /** Date bucketing granularity when `CategoryField` holds temporal values. */
 export type ChartDateBucket = 'day' | 'week' | 'month' | 'quarter' | 'year';
 
-/** Half-open ISO `YYYY-MM-DD` date range (`[StartDate, EndExclusiveDate)`) covering a single date bucket. */
+/** Half-open date or ISO-8601 instant range (`[StartDate, EndExclusiveDate)`) covering a single date bucket. */
 export interface DateBucketRange {
-  /** Inclusive ISO `YYYY-MM-DD` start bound of the bucket. */
+  /** Inclusive lower bound of the bucket (`'YYYY-MM-DD'` when date-only, or UTC ISO-8601 instant for timestamps). */
   StartDate: string;
-  /** Exclusive ISO `YYYY-MM-DD` upper bound of the bucket. */
+  /** Exclusive upper bound of the bucket (`'YYYY-MM-DD'` when date-only, or UTC ISO-8601 instant for timestamps). */
   EndExclusiveDate: string;
+}
+
+/** Options controlling whether {@link BuildDateBucketRange} emits calendar dates or local-timezone UTC instants. */
+export interface DateBucketRangeOptions {
+  /**
+   * When `true` (default), emits bare `'YYYY-MM-DD'` calendar dates matching SQL `date` columns.
+   * When `false`, interprets the bucket's local-timezone midnight boundaries `[start, end)` and emits
+   * ISO-8601 UTC instants (`start.toISOString()`, `end.toISOString()`), matching `FormatDateBucket(..., dateOnly = false)`
+   * across all timezones and DST transitions.
+   */
+  DateOnly?: boolean;
 }
 
 const ISO_YEAR_PATTERN = /^(\d{4})$/;
@@ -167,19 +178,22 @@ function parseDayBucketRange(trimmed: string): DateBucketRange | null {
   return { StartDate: formatUtcIsoDate(start), EndExclusiveDate: formatUtcIsoDate(end) };
 }
 
-/**
- * Parses a date-bucket label produced by {@link FormatDateBucket} (or an ISO `'YYYY-Www'` week label)
- * into a half-open ISO date range `[StartDate, EndExclusiveDate)`, or `null` for `'(Blank)'` / invalid labels.
- */
-export function BuildDateBucketRange(
-  bucketLabel: string,
-  bucket: ChartDateBucket
-): DateBucketRange | null {
-  const trimmed = typeof bucketLabel === 'string' ? bucketLabel.trim() : '';
-  if (!trimmed || trimmed === '(Blank)') {
-    return null;
+function calendarDateToLocalMidnightIso(isoDate: string): string {
+  const m = ISO_DATE_PATTERN.exec(isoDate);
+  if (!m) {
+    return isoDate;
   }
+  const year = Number(m[1]);
+  const monthIndex = Number(m[2]) - 1;
+  const day = Number(m[3]);
+  const instant = new Date(year, monthIndex, day, 0, 0, 0, 0);
+  if (year >= 0 && year < 100) {
+    instant.setFullYear(year);
+  }
+  return instant.toISOString();
+}
 
+function parseCalendarDateBucketRange(trimmed: string, bucket: ChartDateBucket): DateBucketRange | null {
   switch (bucket) {
     case 'year': {
       const m = ISO_YEAR_PATTERN.exec(trimmed);
@@ -202,22 +216,55 @@ export function BuildDateBucketRange(
 }
 
 /**
+ * Parses a date-bucket label produced by {@link FormatDateBucket} (or an ISO `'YYYY-Www'` week label)
+ * into a half-open range `[StartDate, EndExclusiveDate)`, or `null` for `'(Blank)'` / invalid labels.
+ *
+ * When `options?.DateOnly === false`, converts the bucket's local-timezone midnight boundaries to UTC
+ * ISO-8601 instants so SQL range filters align 100% with `FormatDateBucket(..., dateOnly = false)`
+ * across every timezone and DST transition.
+ */
+export function BuildDateBucketRange(
+  bucketLabel: string,
+  bucket: ChartDateBucket,
+  options?: DateBucketRangeOptions
+): DateBucketRange | null {
+  const trimmed = typeof bucketLabel === 'string' ? bucketLabel.trim() : '';
+  if (!trimmed || trimmed === '(Blank)') {
+    return null;
+  }
+
+  const calendarRange = parseCalendarDateBucketRange(trimmed, bucket);
+  if (!calendarRange) {
+    return null;
+  }
+
+  if (options?.DateOnly === false) {
+    return {
+      StartDate: calendarDateToLocalMidnightIso(calendarRange.StartDate),
+      EndExclusiveDate: calendarDateToLocalMidnightIso(calendarRange.EndExclusiveDate),
+    };
+  }
+  return calendarRange;
+}
+
+/**
  * Builds a MemberJunction SQL `WHERE` predicate for a date-bucketed field and bucket label:
  * - `'(Blank)'` / empty → `[Field] IS NULL`
- * - Valid bucket range → `([Field] >= 'YYYY-MM-DD' AND [Field] < 'YYYY-MM-DD')`
+ * - Valid bucket range → `([Field] >= '<StartDate>' AND [Field] < '<EndExclusiveDate>')`
  * - Unparseable fallback → `[Field] = '<escaped>'`
  */
 export function BuildDateBucketSqlPredicate(
   fieldName: string,
   bucketLabel: string,
-  bucket: ChartDateBucket
+  bucket: ChartDateBucket,
+  options?: DateBucketRangeOptions
 ): string {
   const safeField = fieldName.trim().replace(/\]/g, ']]');
   const trimmed = typeof bucketLabel === 'string' ? bucketLabel.trim() : '';
   if (!trimmed || trimmed === '(Blank)') {
     return `[${safeField}] IS NULL`;
   }
-  const range = BuildDateBucketRange(trimmed, bucket);
+  const range = BuildDateBucketRange(trimmed, bucket, options);
   if (range) {
     return `([${safeField}] >= '${range.StartDate}' AND [${safeField}] < '${range.EndExclusiveDate}')`;
   }

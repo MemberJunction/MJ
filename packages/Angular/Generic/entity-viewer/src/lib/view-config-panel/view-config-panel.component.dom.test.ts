@@ -29,13 +29,18 @@ const CUSTOM_VT_ID = 'FBB362C5-05EE-4CE8-875B-037806392CDD';
     <div data-testid="mock-geo-layers-plugin">
       <span data-testid="geo-plugin-entity">{{ Entity?.Name }}</span>
       <span data-testid="geo-plugin-layer">{{ Config['layer'] || 'default' }}</span>
+      <span data-testid="geo-plugin-color">{{ Config['color'] || 'none' }}</span>
       <button type="button" data-testid="geo-plugin-emit-btn" (click)="EmitLayerChange()">Switch Layer</button>
+      <button type="button" data-testid="geo-plugin-color-btn" (click)="EmitColorChange()">Switch Color</button>
     </div>
   `,
 })
 class MockGeoLayersTabComponent extends BaseViewConfigTabPlugin {
   EmitLayerChange(): void {
     this.ConfigChange.emit({ ...this.Config, layer: 'satellite' });
+  }
+  EmitColorChange(): void {
+    this.ConfigChange.emit({ ...this.Config, color: 'blue' });
   }
 }
 
@@ -189,7 +194,12 @@ function makeChartRow(): { ViewType: MJViewTypeEntity; Descriptor: IViewTypeDesc
   });
 }
 
-function makeSavedView(overrides: Partial<MJUserViewEntityExtended> = {}): MJUserViewEntityExtended {
+interface TestSavedViewOverrides extends Omit<Partial<MJUserViewEntityExtended>, 'Columns' | 'ViewSortInfo'> {
+  Columns?: Array<{ Name: string; hidden: boolean; orderIndex: number }>;
+  ViewSortInfo?: Array<{ field: string; direction: string }>;
+}
+
+function makeSavedView(overrides: TestSavedViewOverrides = {}): MJUserViewEntityExtended {
   return {
     ID: 'view-1',
     Name: 'Deals View',
@@ -630,5 +640,148 @@ describe('ViewConfigPanelComponent (DOM)', () => {
     const persistedConfigs = savedView.DisplayStateObject?.viewTypeConfigs ?? [];
     expect(persistedConfigs.find((e) => e.viewTypeId === CHART_VT_ID)?.config['chartType']).toBe('donut');
     expect(persistedConfigs.find((e) => e.viewTypeId === GEO_VT_ID)?.config['renderMode']).toBe('cluster');
+  });
+
+  it('P1-3: disables Save Default Layout button and blocks SaveDefaults emission when Grid has 0 visible columns', () => {
+    vi.spyOn(ViewTypeEngine.Instance, 'GetAvailableViewTypeRows').mockReturnValue([makeGridRow()]);
+
+    const fixture = renderComponentFixture(ViewConfigPanelComponent, {
+      imports: [EntityViewerModule],
+      inputs: {
+        Provider: createFakeProvider(),
+        Entity: makeEntity(),
+        ViewEntity: null,
+        ActiveViewTypeID: GRID_VT_ID,
+        IsOpen: true,
+      },
+    });
+    const comp = fixture.componentInstance;
+    const defaultsEmitted = capture<ViewSaveEvent>(comp.SaveDefaults);
+
+    // Hide all visible columns via the real toggle handler -> VisibleColumns === 0 on Grid
+    for (const col of [...comp.VisibleColumns]) {
+      comp.ToggleColumnVisibility(col);
+    }
+
+    expect(comp.VisibleColumns).toHaveLength(0);
+    expect(comp.CanSave).toBe(false);
+
+    const saveDefaultsBtn = query(fixture, '.footer-btn.save-btn.primary') as HTMLButtonElement | null;
+    expect(saveDefaultsBtn).not.toBeNull();
+    expect(saveDefaultsBtn!.textContent).toContain('Save Default Layout');
+    expect(saveDefaultsBtn!.disabled).toBe(true);
+
+    // Even direct programmatic call must respect CanSave validation
+    comp.OnSaveDefaults();
+    expect(defaultsEmitted).toHaveLength(0);
+  });
+
+  it('P1-4a: resyncs Config immediately into mounted dynamic custom tab plugin so sequential edits retain prior keys', () => {
+    const geoRow = makeViewTypeRow({
+      ID: GEO_VT_ID,
+      Name: 'Geo',
+      DisplayName: 'Geo Map',
+      Description: 'Custom tab plugin resync test',
+      DriverClass: 'GeoViewType',
+      Icon: 'fa-solid fa-map-location-dot',
+      Configuration: {
+        PropertySheetMode: 'unified',
+        PropSheetTabs: [
+          'view-type',
+          { Key: 'geo-layers', Label: 'Geo Layers', Icon: 'fa-solid fa-layer-group', DriverClass: 'MockGeoLayersTabDriver' },
+        ],
+        DefaultPropSheetTab: 'geo-layers',
+        RequiresVisibleColumns: false,
+      },
+      Descriptor: new GridViewType(),
+    });
+
+    vi.spyOn(ViewTypeEngine.Instance, 'GetAvailableViewTypeRows').mockReturnValue([geoRow]);
+    vi.spyOn(MJGlobal.Instance.ClassFactory, 'GetAllRegistrations').mockImplementation((baseClass, key) => {
+      if (baseClass === BaseViewConfigTabPlugin && key === 'MockGeoLayersTabDriver') {
+        return [{ SubClass: MockGeoLayersTabComponent }] as ReturnType<typeof MJGlobal.Instance.ClassFactory.GetAllRegistrations>;
+      }
+      return [];
+    });
+
+    const pluginFixture = renderComponentFixture(ViewConfigPanelComponent, {
+      imports: [EntityViewerModule],
+      inputs: {
+        Provider: createFakeProvider(),
+        Entity: makeEntity(),
+        ActiveViewTypeID: GEO_VT_ID,
+        ViewTypeConfigs: [{ viewTypeId: GEO_VT_ID, config: { layer: 'streets' } }],
+        IsOpen: true,
+      },
+    });
+    const pluginComp = pluginFixture.componentInstance;
+
+    // Emit layer: 'satellite' -> mounted plugin immediately reflects 'satellite'
+    (query(pluginFixture, '[data-testid="geo-plugin-emit-btn"]') as HTMLButtonElement).click();
+    pluginFixture.detectChanges();
+    expect(query(pluginFixture, '[data-testid="geo-plugin-layer"]')?.textContent?.trim()).toBe('satellite');
+
+    // Emit color: 'blue' -> plugin spreads its resynced Config so BOTH layer AND color are preserved!
+    (query(pluginFixture, '[data-testid="geo-plugin-color-btn"]') as HTMLButtonElement).click();
+    pluginFixture.detectChanges();
+    expect(query(pluginFixture, '[data-testid="geo-plugin-layer"]')?.textContent?.trim()).toBe('satellite');
+    expect(query(pluginFixture, '[data-testid="geo-plugin-color"]')?.textContent?.trim()).toBe('blue');
+    expect(pluginComp.ActiveViewTypeConfig['layer']).toBe('satellite');
+    expect(pluginComp.ActiveViewTypeConfig['color']).toBe('blue');
+  });
+
+  it('P1-4b: resyncs Config immediately into mounted custom takeover and blocks SaveRequested when CanEdit is false', () => {
+    const customRow = makeViewTypeRow({
+      ID: CUSTOM_VT_ID,
+      Name: 'CustomStudio',
+      DisplayName: 'Custom Studio',
+      Description: 'Full-dialog custom property sheet takeover.',
+      DriverClass: 'CustomStudioViewType',
+      PropertySheetDriverClass: 'MockCustomTakeoverDriver',
+      Icon: 'fa-solid fa-wand-magic-sparkles',
+      Configuration: {
+        PropertySheetMode: 'custom',
+        RequiresVisibleColumns: false,
+      },
+      Descriptor: new GridViewType(),
+    });
+
+    vi.spyOn(ViewTypeEngine.Instance, 'GetAvailableViewTypeRows').mockReturnValue([customRow]);
+    vi.spyOn(MJGlobal.Instance.ClassFactory, 'GetAllRegistrations').mockImplementation((baseClass, key) => {
+      if (baseClass === BaseViewCustomPropSheet && key === 'MockCustomTakeoverDriver') {
+        return [{ SubClass: MockCustomTakeoverComponent }] as ReturnType<typeof MJGlobal.Instance.ClassFactory.GetAllRegistrations>;
+      }
+      return [];
+    });
+
+    const readOnlyView = makeSavedView({
+      Name: 'Read-Only Executive',
+      ViewTypeID: CUSTOM_VT_ID,
+      UserCanEdit: false,
+    });
+    const takeoverFixture = renderComponentFixture(ViewConfigPanelComponent, {
+      imports: [EntityViewerModule],
+      inputs: {
+        Provider: createFakeProvider(),
+        Entity: makeEntity(),
+        ViewEntity: readOnlyView,
+        ActiveViewTypeID: CUSTOM_VT_ID,
+        ViewTypeConfigs: [{ viewTypeId: CUSTOM_VT_ID, config: { theme: 'classic' } }],
+        IsOpen: true,
+      },
+    });
+    const takeoverComp = takeoverFixture.componentInstance;
+    const saved = capture<ViewSaveEvent>(takeoverComp.Save);
+    const savedDefaults = capture<ViewSaveEvent>(takeoverComp.SaveDefaults);
+
+    expect(takeoverComp.CanEdit).toBe(false);
+    (query(takeoverFixture, '[data-testid="takeover-mutate-btn"]') as HTMLButtonElement).click();
+    takeoverFixture.detectChanges();
+    expect(query(takeoverFixture, '[data-testid="takeover-theme"]')?.textContent?.trim()).toBe('executive');
+
+    (query(takeoverFixture, '[data-testid="takeover-save-btn"]') as HTMLButtonElement).click();
+    takeoverFixture.detectChanges();
+    expect(saved).toHaveLength(0);
+    expect(savedDefaults).toHaveLength(0);
   });
 });

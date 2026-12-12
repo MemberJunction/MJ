@@ -665,6 +665,9 @@ export class KanbanViewRendererComponent
     private _eligibilityCache: EntityFieldEditEligibilityCache | null = null;
     private activeMoveCount = 0;
     private readonly moveGenerationByRecordKey = new Map<string, number>();
+    private readonly confirmedRecordSnapshotByKey = new Map<string, ViewingRecord>();
+    private readonly confirmedGenerationByKey = new Map<string, number>();
+    private readonly inFlightMovesByKey = new Map<string, number>();
     private readonly cardRecordMap = new Map<string, ViewingRecord>();
 
     @Input()
@@ -676,6 +679,9 @@ export class KanbanViewRendererComponent
             this._requestedLoadAllForEntityId = null;
             this.SelectedCardIDs = [];
             this.moveGenerationByRecordKey.clear();
+            this.confirmedRecordSnapshotByKey.clear();
+            this.confirmedGenerationByKey.clear();
+            this.inFlightMovesByKey.clear();
         }
         this.rebuildProjection();
         if (changed) {
@@ -1023,21 +1029,27 @@ export class KanbanViewRendererComponent
             }
         }
 
-        // Capture unmutated original snapshot and exact previous values BEFORE optimistic UI update.
+        // Capture unmutated original snapshot BEFORE optimistic UI update.
+        // Only record the server-confirmed baseline when no other move is in flight for this card,
+        // so an overlapping second optimistic move never overwrites the last server-confirmed state.
         const originalRecord: ViewingRecord = { ...record };
-        const previousFieldValues: Record<string, ViewingFieldValue> = {};
-        for (const fieldName of patchedFields) {
-            previousFieldValues[fieldName] = originalRecord[fieldName];
+        const targetKey = NormalizeRecordKey(event.Card.ID);
+        if (!this.confirmedRecordSnapshotByKey.has(targetKey)) {
+            this.confirmedRecordSnapshotByKey.set(targetKey, { ...originalRecord });
         }
 
-        const targetKey = NormalizeRecordKey(event.Card.ID);
         const optimisticApplied = this.patchSingleRecordInPlace(entity, targetKey, patch);
         if (!optimisticApplied) {
+            if ((this.inFlightMovesByKey.get(targetKey) ?? 0) === 0) {
+                this.confirmedRecordSnapshotByKey.delete(targetKey);
+                this.confirmedGenerationByKey.delete(targetKey);
+            }
             return;
         }
 
         const moveGeneration = (this.moveGenerationByRecordKey.get(targetKey) ?? 0) + 1;
         this.moveGenerationByRecordKey.set(targetKey, moveGeneration);
+        this.inFlightMovesByKey.set(targetKey, (this.inFlightMovesByKey.get(targetKey) ?? 0) + 1);
 
         this.ErrorBanner = null;
         this.activeMoveCount++;
@@ -1055,26 +1067,38 @@ export class KanbanViewRendererComponent
                 EligibilityCache: cache,
             });
 
-            if (this.moveGenerationByRecordKey.get(targetKey) !== moveGeneration) {
-                return;
-            }
+            const isLatestGeneration = this.moveGenerationByRecordKey.get(targetKey) === moveGeneration;
 
             if (!result.Success) {
-                const detail =
-                    result.ErrorMessage ||
-                    (result.FailedFieldName
-                        ? DescribeFieldReadonlyReason(result.FailedFieldName, 'fls-update-denied')
-                        : `Failed to move card to "${event.ToColumn}".`);
-                // Roll back ONLY the affected record so concurrent moves of other cards remain intact.
-                this.patchSingleRecordInPlace(entity, targetKey, previousFieldValues);
-                this.showError(detail);
-                this.rebuildProjection();
+                if (isLatestGeneration) {
+                    const detail =
+                        result.ErrorMessage ||
+                        (result.FailedFieldName
+                            ? DescribeFieldReadonlyReason(result.FailedFieldName, 'fls-update-denied')
+                            : `Failed to move card to "${event.ToColumn}".`);
+                    // Roll back ONLY the affected record to the last server-confirmed snapshot so
+                    // overlapping rejected moves never strand unconfirmed intermediate values.
+                    const rollbackSnapshot = this.confirmedRecordSnapshotByKey.get(targetKey) ?? originalRecord;
+                    this.replaceSingleRecordInPlace(entity, targetKey, rollbackSnapshot);
+                    this.showError(detail);
+                    this.rebuildProjection();
+                }
                 return;
             }
 
             const reconciledValues: Record<string, ViewingFieldValue> = result.UpdatedRecord
                 ? result.UpdatedRecord
                 : patch;
+            if (moveGeneration > (this.confirmedGenerationByKey.get(targetKey) ?? 0)) {
+                const baseline = this.confirmedRecordSnapshotByKey.get(targetKey) ?? originalRecord;
+                this.confirmedRecordSnapshotByKey.set(targetKey, { ...baseline, ...reconciledValues });
+                this.confirmedGenerationByKey.set(targetKey, moveGeneration);
+            }
+
+            if (!isLatestGeneration) {
+                return;
+            }
+
             this.patchSingleRecordInPlace(entity, targetKey, reconciledValues);
             this.rebuildProjection();
         } catch (err) {
@@ -1083,15 +1107,34 @@ export class KanbanViewRendererComponent
                     err instanceof Error && err.message.trim().length > 0
                         ? err.message
                         : `Failed to move card to "${event.ToColumn}".`;
-                this.patchSingleRecordInPlace(entity, targetKey, previousFieldValues);
+                const rollbackSnapshot = this.confirmedRecordSnapshotByKey.get(targetKey) ?? originalRecord;
+                this.replaceSingleRecordInPlace(entity, targetKey, rollbackSnapshot);
                 this.showError(detail);
                 this.rebuildProjection();
             }
         } finally {
+            const remaining = Math.max(0, (this.inFlightMovesByKey.get(targetKey) ?? 1) - 1);
+            if (remaining === 0) {
+                this.inFlightMovesByKey.delete(targetKey);
+                this.confirmedRecordSnapshotByKey.delete(targetKey);
+                this.confirmedGenerationByKey.delete(targetKey);
+            } else {
+                this.inFlightMovesByKey.set(targetKey, remaining);
+            }
             this.activeMoveCount = Math.max(0, this.activeMoveCount - 1);
             this.IsSavingMove = this.activeMoveCount > 0;
             this.Cdr.markForCheck();
         }
+    }
+
+    private replaceSingleRecordInPlace(entity: EntityInfo, targetKey: string, snapshot: ViewingRecord): void {
+        this._records = this._records.map((rec) => {
+            const recKey = NormalizeRecordKey(BuildPkString(rec, entity));
+            if (recKey !== targetKey) {
+                return rec;
+            }
+            return { ...snapshot };
+        });
     }
 
     private buildKanbanMovePatch(

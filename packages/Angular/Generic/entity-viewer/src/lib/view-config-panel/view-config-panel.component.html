@@ -2320,7 +2320,7 @@
           type="button"
           class="footer-btn save-btn primary"
           (click)="OnSaveDefaults()"
-          [disabled]="IsSaving">
+          [disabled]="!CanSave">
           @if (IsSaving) {
             <i class="fa-solid fa-spinner fa-spin"></i>
           } @else {

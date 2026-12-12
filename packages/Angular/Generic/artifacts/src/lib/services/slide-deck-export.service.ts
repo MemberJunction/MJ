@@ -1,4 +1,4 @@
-import { Injectable } from '@angular/core';
+import { Injectable, Optional } from '@angular/core';
 import { UserInfo, type IMetadataProvider } from '@memberjunction/core';
 import {
   DocumentLiveBlockEngine,
@@ -13,6 +13,7 @@ import {
 import { EscapeHtml } from '../components/previews/office-preview.logic';
 import { IsVisualDiagramOrChartBlock, RasterizeBlockDiagramToPng } from '../utils/diagram-png-encoder';
 import { PrintHtmlInSandboxedIframe } from '../utils/html-sandbox.util';
+import { DocumentCollaborationService } from './document-collaboration.service';
 
 /** Optional configuration passed to {@link SlideDeckExportService.ExportToPptxPackage}. */
 export interface PptxExportOptions {
@@ -25,6 +26,15 @@ export interface PptxExportOptions {
    * `${SlideID}:${RegionID}`) passed through to {@link SlideDeckEngine.ExportDeckToPptxBytes}.
    */
   VerifiedBlockIds?: ReadonlySet<string>;
+  /**
+   * Optional set of exact host-bound canonical snapshot keys (`BuildFrozenSnapshotCacheKey`)
+   * authenticated on the server.
+   */
+  VerifiedSnapshotKeys?: ReadonlySet<string>;
+  /** Host artifact ID bound to this deck export (required for verifying frozen execution results). */
+  HostArtifactID?: string | null;
+  /** Optional collaboration service instance for host-bound frozen snapshot verification checks. */
+  CollaborationService?: DocumentCollaborationService | null;
   /** Viewer user context for viewer-scoped FLS projection of entity-backed frozen snapshots. */
   ContextUser?: UserInfo | null;
   /** Optional metadata provider used for viewer-scoped FLS projection. */
@@ -78,6 +88,8 @@ export interface PptxExportPackage {
 export class SlideDeckExportService {
   private static crcTable: Uint32Array | null = null;
 
+  constructor(@Optional() private readonly collabService?: DocumentCollaborationService) {}
+
   /**
    * Freezes all live MJ blocks in `deck` (`Accept #2`) and generates a standards-compliant
    * OpenXML `.pptx` PKZIP archive with editable text runs (`<a:t>`), native tables (`<a:tbl>`),
@@ -98,14 +110,18 @@ export class SlideDeckExportService {
         }
       }
     }
+    const hostArtifactId = (options?.HostArtifactID ?? '').trim();
+    const collab = options?.CollaborationService ?? this.collabService ?? new DocumentCollaborationService();
     const frozenDeck = SlideDeckEngine.Instance.FreezeDeckLiveBlocksForPresentation(
       deck,
       blockResultsByBlockId,
       user,
+      hostArtifactId ? { ArtifactID: hostArtifactId } : undefined,
     );
 
     let frozenBlockCount = 0;
     const verifiedBlockIds = new Set<string>(options?.VerifiedBlockIds ?? []);
+    const verifiedSnapshotKeys = new Set<string>(options?.VerifiedSnapshotKeys ?? []);
     const preProjectedBlockIds = new Set<string>();
     for (const slide of frozenDeck.Slides) {
       for (const region of slide.Regions) {
@@ -124,9 +140,13 @@ export class SlideDeckExportService {
           if (isFreshlyFrozenLiveResult) {
             preProjectedBlockIds.add(block.BlockID);
           }
+          // Require exact current-payload + host-bound canonical key verification via
+          // DocumentCollaborationService.IsFrozenSnapshotVerified — never promote bare
+          // FrozenMetadata.SnapshotVerified, unbound results, or wrong-host results (`P0-2`).
           const isVerifiedFrozenResult =
-            blockResult?.FrozenSnapshot?.SnapshotVerified === true ||
-            blockResult?.FrozenMetadata?.SnapshotVerified === true;
+            !wasOriginallyLive &&
+            hostArtifactId.length > 0 &&
+            collab.IsFrozenSnapshotVerified(block, blockResult, hostArtifactId);
           const isSnapshotVerified = isFreshlyFrozenLiveResult || isVerifiedFrozenResult;
           if (isSnapshotVerified) {
             verifiedBlockIds.add(block.BlockID);
@@ -134,6 +154,12 @@ export class SlideDeckExportService {
               verifiedBlockIds.add(region.RegionID);
               if (slide.SlideID) {
                 verifiedBlockIds.add(`${slide.SlideID}:${region.RegionID}`);
+              }
+            }
+            if (hostArtifactId) {
+              const snapKey = DocumentLiveBlockEngine.Instance.BuildFrozenSnapshotCacheKey(block, hostArtifactId);
+              if (snapKey) {
+                verifiedSnapshotKeys.add(snapKey);
               }
             }
           }
@@ -151,6 +177,8 @@ export class SlideDeckExportService {
     const engineBytes = SlideDeckEngine.Instance.ExportDeckToPptxBytes(frozenDeck, {
       IncludeHiddenSlides: includeHidden,
       VerifiedBlockIds: verifiedBlockIds,
+      VerifiedSnapshotKeys: verifiedSnapshotKeys,
+      HostArtifactID: hostArtifactId || undefined,
       ContextUser: viewerUser,
       Provider: options?.Provider,
       PreProjectedBlockIds: preProjectedBlockIds,

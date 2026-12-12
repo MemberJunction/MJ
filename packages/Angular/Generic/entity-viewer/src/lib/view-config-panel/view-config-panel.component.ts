@@ -1201,6 +1201,7 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
       'replace',
       aliases
     );
+    this.resyncMountedDynamicHostConfigs();
     this.cdr.markForCheck();
   }
 
@@ -1540,8 +1541,37 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
     return subs;
   }
 
+  private resyncMountedDynamicHostConfigs(): void {
+    const activeConfig = this.ActiveViewTypeConfig;
+    const mounts: Array<MountedDynamicHost | null> = [
+      this.typeSettingsMount,
+      this.customTabMount,
+      this.customTakeoverMount,
+    ];
+    for (const mount of mounts) {
+      if (!mount) {
+        continue;
+      }
+      const instance = mount.ref.instance as Record<string, unknown>;
+      const applyConfig = (name: 'Config' | 'config'): void => {
+        if (mount.inputs.has(name)) {
+          mount.ref.setInput(name, activeConfig);
+        } else if (instance && name in instance) {
+          instance[name] = activeConfig;
+        }
+      };
+      applyConfig('Config');
+      applyConfig('config');
+      mount.ref.changeDetectorRef.markForCheck();
+      mount.ref.changeDetectorRef.detectChanges();
+    }
+  }
+
   private handleTakeoverSaveRequest(): void {
-    if (this.ViewEntity && !this.IsSaveAsNewFlow && this.CanEdit) {
+    if (!this.CanEdit || !this.CanSave) {
+      return;
+    }
+    if (this.ViewEntity && !this.IsSaveAsNewFlow) {
       this.OnSave();
     } else if (this.IsCreatingNamedView) {
       this.OnSaveAsNew();
@@ -3598,6 +3628,7 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
   OnSaveDefaults(): void {
     // BUG-003: Guard against double-clicks with local flag
     if (this.IsSaving || this._localSaving) return;
+    if (!this.CanSave) return;
 
     this._localSaving = true;
     this.SaveDefaults.emit(this.buildSaveEvent(false, 'Default', false));

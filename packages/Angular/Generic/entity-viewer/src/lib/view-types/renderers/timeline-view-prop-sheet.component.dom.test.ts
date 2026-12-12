@@ -81,4 +81,23 @@ describe('TimelineViewPropSheetComponent (DOM)', () => {
     expect(emitted[8].dateFieldName).toBe('DueDate');
     expect(emitted[8].endDateFieldName).toBeUndefined();
   });
+
+  it('P1-6: emits explicit empty string ("") when user selects (Milestone) or (All Items)', () => {
+    const fixture = renderComponentFixture(TimelineViewPropSheetComponent, {
+      imports: [EntityViewerModule],
+      setup: (c) => {
+        c.entity = makeTimelineEntity();
+        c.config = { layoutMode: 'gantt', dateFieldName: 'StartDate', endDateFieldName: 'DueDate', swimlaneField: 'Department' };
+      },
+    });
+    const comp = fixture.componentInstance;
+    const emitted = capture(comp.configChange);
+
+    comp.OnOptionalFieldChange('endDateFieldName', '');
+    comp.OnOptionalFieldChange('swimlaneField', '');
+
+    expect(emitted).toHaveLength(2);
+    expect(emitted[0].endDateFieldName).toBe('');
+    expect(emitted[1].swimlaneField).toBe('');
+  });
 });
