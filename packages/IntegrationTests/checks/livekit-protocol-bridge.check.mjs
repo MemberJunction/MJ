@@ -146,7 +146,18 @@ export async function runLiveKitProtocolBridgeCheck() {
     ]);
     assertionsPassed++;
 
-    // 4. Unified bridge room transcript sink cross-stack persistence checks (F11-F14)
+    // 4. ParseParticipantIdentity + unified bridge room transcript sink cross-stack persistence checks (F11-F14)
+    assert.deepEqual(agentsPkg.ParseParticipantIdentity(`user-${hostUser.ID}`), {
+        Kind: 'user',
+        UserID: hostUser.ID,
+    });
+    assert.deepEqual(agentsPkg.ParseParticipantIdentity(`agent-${agent.SessionID}`), {
+        Kind: 'agent',
+        AgentSessionID: agent.SessionID,
+    });
+    assert.deepEqual(agentsPkg.ParseParticipantIdentity(undefined), { Kind: 'unknown' });
+    assertionsPassed++;
+
     const savedConversations = new Map();
     const savedDetails = new Map();
     let entitySeq = 0;

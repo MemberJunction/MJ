@@ -16,7 +16,7 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
     };
 });
 
-import { UserInfo, type IMetadataProvider } from '@memberjunction/core';
+import { Metadata, UserInfo, type IMetadataProvider } from '@memberjunction/core';
 import {
     CreateBridgeRoomTranscriptSink,
     ParseParticipantIdentity,
@@ -98,7 +98,7 @@ function makeProvider(conv: FakeTranscriptEntity): {
 } {
     const details: FakeTranscriptEntity[] = [];
     const savedDetails = new Map<string, Partial<FakeTranscriptEntity>>();
-    const provider = {
+    const provider: IMetadataProvider = Object.assign(new Metadata(), {
         GetEntityObject: vi.fn(async (name: string) => {
             if (name === 'MJ: Conversations') {
                 return conv;
@@ -107,13 +107,13 @@ function makeProvider(conv: FakeTranscriptEntity): {
             details.push(d);
             return d;
         }),
-    } as unknown as IMetadataProvider;
+    });
     return { provider, details, savedDetails };
 }
 
 const user: UserInfo = Object.assign(new UserInfo(), { ID: 'user-1' });
 
-describe('CreateBridgeRoomTranscriptSink', () => {
+describe('CreateBridgeRoomTranscriptSink (bridge-room-transcript-sink)', () => {
     beforeEach(() => {
         runViewMock.mockReset();
     });
