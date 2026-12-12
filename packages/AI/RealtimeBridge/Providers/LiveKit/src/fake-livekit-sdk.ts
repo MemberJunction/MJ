@@ -85,12 +85,12 @@ export class FakeLiveKitRoomSdk implements ILiveKitRoomSdk {
     }
 
     /** Not on the production interface: kept to detect accidental raw video publish calls in tests. */
-    public publishVideoFrame(frame: ArrayBuffer): void {
+    public PublishVideoFrame(frame: ArrayBuffer): void {
         this.PublishedVideo.push(frame);
     }
 
     /** Not on the production interface: kept to detect accidental raw screen-share publish calls in tests. */
-    public publishScreenFrame(frame: ArrayBuffer): void {
+    public PublishScreenFrame(frame: ArrayBuffer): void {
         this.PublishedScreen.push(frame);
     }
 

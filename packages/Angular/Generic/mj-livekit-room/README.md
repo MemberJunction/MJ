@@ -37,7 +37,7 @@ RealtimeBridgeResolver (MJServer) ──► @memberjunction/livekit-room-server
   handle LiveKit credentials in the browser.
 - **Agent sessions** — `Mode="agent"` starts the agent's presence in the room via the realtime bridge and
   emits `SessionStarted` with the bridge id.
-- **Server-authorized recording** — `EnableRecording` wires the record button to the egress mutations.
+- **Server-authorized recording & meeting controls** — `EnableRecording` wires the record button to egress mutations, and `LiveKitMeetingControlsComponent` (`<mj-livekit-meeting-controls>`) emits canonical `mj.handRaised` packets and actuates host mute through the server `MuteParticipantHandler` (`RoomServiceClient.mutePublishedTrack`).
 - **Multi-provider** — extends `BaseAngularComponent`; pass `[Provider]` to scope to a specific MJ server.
 - **Saved layout** — the user's layout of the room is saved per user (see [Saved layout](#saved-layout)).
 - **Avatar notices** — when an agent's bot says the agent's avatar can't be shown, the room shows one info notice per

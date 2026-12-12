@@ -2529,6 +2529,17 @@
         "primaryKey": {
           "ID": "35BD0CE6-B822-4E90-80C8-98530818FC51"
         }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T170 - MJ Meet Meeting Controls, Hand Raise, and Agent State Flow",
+          "Sequence": 170,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "6B32E318-3C53-4DE3-9AE3-7746C6E09062"
+        }
       }
     ]
   },

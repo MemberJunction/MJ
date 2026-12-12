@@ -1,0 +1,61 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
+    "Name": "T170 - MJ Meet Meeting Controls, Hand Raise, and Agent State Flow",
+    "Description": "Verifies the MJ Meet LiveKit room UI: opening Meet, joining a room with preview controls, raising/lowering a hand over canonical mj.handRaised messaging, verifying agent state badge transitions, sending a chat message on mj.chat, and verifying host meeting controls mute/participant state without console or network errors.",
+    "InputDefinition": "{\n  \"goal\": \"Navigate to MJ Meet (http://localhost:4200/app/meet). Verify the meetings list or room entry screen loads cleanly with zero error banners. Open a scheduled or preview meeting room so the LiveKit room UI and meeting controls render. Toggle the Raise Hand control and confirm the hand-raise indicator updates cleanly. Open the Chat panel, send a test message, and confirm it appears in the conversation feed without 'Not sent' error indicators. Verify the AI agent status indicator renders cleanly (idle/listening/thinking/speaking) and remote/local participant tiles display proper controls. Pages can take 10-30s to load — wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200/app/meet\",\n  \"allowedDomains\": [\n    \"localhost\",\n    \"*.auth0.com\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\",\n          \"*.auth0.com\"\n        ],\n        \"method\": {\n          \"Type\": \"Basic\",\n          \"Username\": \"{{authUsername}}\",\n          \"Password\": \"{{authPassword}}\",\n          \"Strategy\": \"FormLogin\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200/app/meet\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 35,\n  \"judgeValidationCriteria\": [\n    \"MJ Meet loads cleanly and enters a meeting or preview room with LiveKit room chrome and meeting controls visible\",\n    \"Raising a hand toggles the hand-raise control state and displays the raised-hand badge cleanly\",\n    \"Chat messages sent in the room appear as sent messages without raw protocol tokens or error overlays\",\n    \"The agent state indicator and participant controls render properly with zero console errors or blank screens\"\n  ]\n}",
+    "Configuration": {
+      "headless": true,
+      "maxSteps": 35,
+      "maxExecutionTime": 420000,
+      "screenshotHistoryDepth": 3,
+      "viewportWidth": 1280,
+      "viewportHeight": 720,
+      "controllerPromptName": "Computer Use - Controller",
+      "judgePromptName": "Computer Use - Judge",
+      "judgeFrequency": "EveryNSteps:3",
+      "oracles": [
+        {
+          "type": "goal-completion",
+          "weight": 0.5,
+          "config": {
+            "minConfidence": 0.7
+          }
+        },
+        {
+          "type": "step-count",
+          "weight": 0.3,
+          "config": {
+            "maxSteps": 35
+          }
+        },
+        {
+          "type": "url-match",
+          "weight": 0.2,
+          "config": {
+            "pattern": "^http://localhost:4200/app/meet"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "goal-completion": 0.5,
+        "step-count": 0.3,
+        "url-match": 0.2
+      }
+    },
+    "Status": "Active",
+    "Tags": "P1,regression,mj-meet,livekit,meeting-controls,hand-raise",
+    "Priority": 0,
+    "EstimatedDurationSeconds": null,
+    "EstimatedCostUSD": null,
+    "RepeatCount": null,
+    "MaxExecutionTimeMS": null,
+    "Variables": null,
+    "SkipEmbeddings": false,
+    "RubricID": null
+  },
+  "primaryKey": {
+    "ID": "423E7E5B-CCFC-4E2E-8813-9CDA38D27258"
+  }
+}

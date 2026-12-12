@@ -88,6 +88,10 @@ type PendingRequest = { reject: (err: Error) => void; timer?: NodeJS.Timeout } &
     | { kind: 'telemetry'; resolve: (snapshot: RoomAudioTelemetrySnapshot) => void }
 );
 
+/**
+ * Default RPC timeout (15 seconds) when a caller omits `responseTimeoutMs`.
+ * Bounded above typical LiveKit WebRTC data-channel round trips while preventing leaked pending promises.
+ */
 const DEFAULT_RPC_TIMEOUT_MS = 15_000;
 
 /**

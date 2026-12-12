@@ -49,7 +49,7 @@ room.Events.On('beforeSendData', (e) => { e.Text = e.Text.trim(); });
 
 await room.Connect('wss://livekit.myorg.com', signedToken, { DisplayName: 'Jordan' });
 await room.ToggleCamera();
-await room.SendData('hello', 'lk-chat');
+await room.SendData('hello', 'mj.chat');
 ```
 
 ## What it gives you
@@ -61,13 +61,25 @@ await room.SendData('hello', 'lk-chat');
 | Screen share, including one panel of the page | `SetScreenShareEnabled(true, request?)`, `ChangeScreenShare(request?)`, `State.LocalMedia.ScreenSharePanelLabel` (see below) |
 | An agent's avatar | `ToMediaParticipant`, `LiveKitParticipantView.AvatarAudioOnly` (see below) |
 | Devices | `ListDevices(kind)`, `SwitchDevice(kind, id)` |
-| Data channel | `SendData(text, topic?)` |
+| Data channel & text/byte streams | `SendData(text, topic?)`, `SendText(text, topic?)`, `StreamText(topic?)`, `SendFile(file, topic?)`, `TextStreams$`, `ByteStreams$` |
+| Room RPC | `RegisterRpcMethod(name, handler)`, `UnregisterRpcMethod(name)`, `PerformRpc(destinationIdentity, method, payload, responseTimeoutMs?)` |
+| Telemetry | `GetTelemetrySnapshot()`, `LiveKitRoomTelemetryTracker` (per-topic & per-RPC counters) |
+| Canonical topics & attributes | `LIVEKIT_CANONICAL_TOPICS` (`mj.chat`, `mj.whiteboard`, `mj.handRaised`, `lk.agent.state`), `NormalizeLiveKitTopic`, `ReadAgentStateAttribute` |
 | Audio autoplay unblock | `StartAudio()` + `State.AudioPlaybackBlocked` |
 | Krisp noise filter (Cloud) | `SetNoiseFilterEnabled(bool)` |
 | Background blur / virtual bg | `SetBackgroundEffect({ Kind: 'blur' \| 'image' \| 'none' })` |
 | End-to-end encryption | `Connect(..., { E2EE: { Passphrase, Worker } })` |
-| PreJoin preview (room-free) | `LiveKitMediaPreview` |
+| PreJoin preview (room-free) | `LiveKitMediaPreview`, `LiveKitPreviewRoomController` |
 | Audio visualizer math | `LiveKitAudioMeter` |
+
+## Canonical topics and attributes
+
+`topic-registry.ts` defines the canonical wire identifiers shared across client and bridge runtimes:
+
+- **Topics (`LIVEKIT_CANONICAL_TOPICS`)**: `mj.chat`, `mj.whiteboard`, `mj.handRaised`, `lk.agent.state`.
+- **Attributes (`LIVEKIT_CANONICAL_ATTRIBUTES`)**: `lk.agent.state`, `mj.agentAvatar`, `mj.agentCanSee`.
+- **Backward-compatible reads**: `NormalizeLiveKitTopic`, `IsChatTopic`, `IsWhiteboardTopic`, and `IsAgentStateTopic` normalize legacy `lk-chat`, `lk-whiteboard`, and `lk-agent-state` names on inbound reads while outbound emissions use the canonical `mj.*` / `lk.*` identifiers.
+- **Telemetry**: `LiveKitRoomTelemetryTracker` (`GetTelemetrySnapshot()`) tracks inbound/outbound message and byte counts per normalized topic and invocation/error/timeout counts per RPC method.
 
 ## Screen share
 
@@ -103,14 +115,14 @@ rebuilds the state on every attribute change, so a change mid-meeting shows at o
 `controller.Events` is a typed `LiveKitRoomEventBus`. **Before-events** run synchronously and may be
 vetoed (`event.Cancel = true`) or mutated; **notification events** report what happened.
 
-- Cancelable: `beforeConnect`, `beforeDisconnect`, `beforeMediaToggle`, `beforeSendData`, `beforeDeviceSwitch`
+- Cancelable: `beforeConnect`, `beforeDisconnect`, `beforeMediaToggle`, `beforeSendData`, `beforeSendText`, `beforeSendFile`, `beforePerformRpc`, `beforeDeviceSwitch`
 - Notifications: `connected`, `disconnected`, `reconnecting`, `reconnected`, `participantJoined`,
   `participantLeft`, `activeSpeakersChanged`, `dataReceived`, `localMediaChanged`, `stateChanged`,
   `audioPlaybackChanged`, `noiseFilterChanged`, `backgroundEffectChanged`, `error`
 
 ## Testability
 
-Inject a fake `Room` via the factory seam — no WebRTC needed:
+Inject a fake `Room` or `FakeLiveKitRoomSdk` via the factory seam — no WebRTC needed:
 
 ```typescript
 const controller = new LiveKitRoomController({ RoomFactory: () => fakeRoom as unknown as Room });

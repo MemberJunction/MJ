@@ -38,7 +38,7 @@ LIVEKIT_API_SECRET=...
 > - **Production / real-world:** use [**LiveKit Cloud**](https://cloud.livekit.io) — a hosted `wss://…livekit.cloud`
 >   URL + API key + secret to drop into `.env`, no server to run (or a properly-networked self-host).
 
-## Token minting (fully functional)
+## Token minting, security boundaries, and server moderation
 
 ```typescript
 import { LiveKitTokenService } from '@memberjunction/livekit-room-server';
@@ -47,6 +47,10 @@ const tokens = new LiveKitTokenService();              // reads env, or pass { S
 const human = await tokens.MintClientToken('support-42', 'user-abc', 'Amith');
 // → { ServerUrl, Token, Identity, RoomName }  — hand Token to <mj-livekit-room>
 ```
+
+- **Role-scoped metadata permissions**: `MintBotToken` grants `canUpdateOwnMetadata: true` selectively to agent bot tokens so bots can publish `lk.agent.state` (`initializing`, `listening`, `thinking`, `speaking`) and `mj.agentAvatar` attributes. Human participant, host, and guest client tokens omit `canUpdateOwnMetadata` (`false`) so browser clients cannot spoof participant attributes.
+- **E2EE agent refusal**: Server-side AI bots do not hold client E2EE passphrases. `MintBotToken` (when `E2EEEnabled: true` or detected via room metadata), `LiveKitParticipantService.IsRoomE2EE`, and `LiveKitAgentRoomCoordinator.StartAgentRoomSession` refuse agent joins into end-to-end encrypted rooms before opening a realtime model session.
+- **Server-enforced participant mute**: `LiveKitParticipantService.MuteParticipantAudio` mutes published participant audio tracks authoritatively through LiveKit's `RoomServiceClient.mutePublishedTrack` API (and returns structured results when a room has no target participant or unmuted audio track).
 
 ## Agent-room session-start harness
 
