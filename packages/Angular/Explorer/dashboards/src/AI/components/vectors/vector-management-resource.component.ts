@@ -58,6 +58,8 @@ import {
     IsVectorizableEntity,
     SuggestedMatchThresholds,
     TemplateFieldCapRefusal,
+    FindOtherActiveSearchDocument,
+    SecondSearchDocumentWarning,
     SelectedTemplateFieldPaths,
 } from './vector-document-rules';
 
@@ -252,6 +254,9 @@ export class VectorManagementResourceComponent extends BaseResourceComponent imp
                     ? await this.resolveOrCreateVectorIndex(vectorDatabaseID, aiModelID, this.EditDocEntityName)
                     : null);
             doc.Status = this.EditDocStatus as 'Active' | 'Inactive';
+            if (doc.Status === 'Active' && this.EditDocType.trim().toLowerCase() === 'search') {
+                this.warnIfSecondSearchDocument(doc.EntityID, doc.ID, doc.__mj_CreatedAt);
+            }
 
             const saved = await doc.Save();
             if (saved) {
@@ -1266,6 +1271,14 @@ export class VectorManagementResourceComponent extends BaseResourceComponent imp
                 entityDoc.AbsoluteMatchThreshold = thresholds.Absolute;
             }
 
+            if (EntityDocumentTypeForUseCase(this.SuggestUseCase) === 'Search' && entityDoc.EntityID) {
+                this.warnIfSecondSearchDocument(
+                    entityDoc.EntityID,
+                    entityDoc.IsSaved ? entityDoc.ID : null,
+                    entityDoc.IsSaved ? entityDoc.__mj_CreatedAt : null
+                );
+            }
+
             const saved = await entityDoc.Save();
             if (saved) {
                 MJNotificationService.Instance.CreateSimpleNotification(
@@ -1586,6 +1599,17 @@ export class VectorManagementResourceComponent extends BaseResourceComponent imp
         return this.aiModels.find(m =>
             m.AIModelType?.toLowerCase().includes('embedding') || m.Name?.toLowerCase().includes('embedding')
         );
+    }
+
+    /**
+     * Warns (does not block) when the document being saved as an active Search document is not the
+     * entity's only one: search reads just the oldest, so the other's vectors are never searched.
+     */
+    private warnIfSecondSearchDocument(entityID: string, selfID: string | null, selfCreatedAt: Date | null): void {
+        const other = FindOtherActiveSearchDocument(KnowledgeHubMetadataEngine.Instance.EntityDocuments, entityID, selfID);
+        if (other) {
+            MJNotificationService.Instance.CreateSimpleNotification(SecondSearchDocumentWarning(other, selfCreatedAt), 'warning', 8000);
+        }
     }
 
     /**
