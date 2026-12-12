@@ -15,6 +15,7 @@
  * @module @memberjunction/livekit-room-server
  */
 
+import os from 'node:os';
 import { BaseSingleton, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import { LogError, LogStatus, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import {
@@ -46,7 +47,11 @@ import {
   type RoomTurnSnapshot,
 } from '@memberjunction/ai-bridge-server';
 import { LiveKitTokenService, type MintedToken } from './livekit-token-service';
-import { LiveKitParticipantService } from './livekit-participant-service';
+import {
+  BuildCompactTurnSnapshot,
+  LiveKitParticipantService,
+} from './livekit-participant-service';
+import { LiveKitRoomRegistryService } from './livekit-room-registry';
 import { ResolveLiveKitNativeModuleSpecifier } from './livekit-native-module';
 
 /**
@@ -262,6 +267,10 @@ export interface RoomAgentEntry {
   SessionBridgeID: string;
   /** The names this agent answers to (display name + aliases) — used to build its addressing matcher. */
   Names: string[];
+  /** LiveKit bot participant identity used to publish compact `mj.turn` attribute updates. */
+  BotIdentity?: string;
+  /** Original (non-lowercased) LiveKit room name. */
+  RoomName?: string;
 }
 
 /** The result of starting an agent room session. */
@@ -375,6 +384,62 @@ export class LiveKitAgentRoomCoordinator extends BaseSingleton<LiveKitAgentRoomC
    */
   public GetRoomTurnState(roomName: string): RoomTurnSnapshot | null {
     return this.turnStateSource(roomName.trim());
+  }
+
+  /**
+   * Pushes a compact `mj.turn` participant attribute snapshot for `roomName` to connected viewers
+   * (eliminating 1s client polling of `GetLiveKitRoomTurnState`) and persists the snapshot into
+   * `LiveKitRoomRegistry` for cross-instance fallback reads.
+   */
+  public async PublishRoomTurnSnapshot(
+    roomName: string,
+    botIdentity?: string,
+    contextUser?: UserInfo,
+    provider?: IMetadataProvider,
+    options?: { PushWhenEmpty?: boolean },
+  ): Promise<void> {
+    const trimmedRoom = roomName.trim();
+    if (!trimmedRoom) {
+      return;
+    }
+    const rawSnapshot = this.GetRoomTurnState(trimmedRoom);
+    const floorHolderId = rawSnapshot?.FloorHolderAgentSessionId ?? null;
+    const holderName =
+      (floorHolderId && rawSnapshot?.Agents?.find((agent) => agent.AgentSessionID === floorHolderId)?.Names[0]) ||
+      floorHolderId ||
+      null;
+    const compact = BuildCompactTurnSnapshot({
+      RoomName: trimmedRoom,
+      FloorHolderName: holderName,
+      FloorHolderAgentID: floorHolderId,
+      HumanSpeaking: rawSnapshot?.HumanSpeaking ?? false,
+    });
+
+    const targetIdentity = botIdentity ?? this.GetAgentsInRoom(trimmedRoom).find((entry) => entry.BotIdentity)?.BotIdentity;
+    if (targetIdentity && (rawSnapshot !== null || options?.PushWhenEmpty)) {
+      try {
+        this.participantService ??= new LiveKitParticipantService();
+        if (this.participantService.IsConfigured) {
+          await this.participantService.SetParticipantTurnSnapshot(trimmedRoom, targetIdentity, compact);
+        }
+      } catch (err) {
+        LogStatus(`[LiveKitAgentRoomCoordinator] Failed to push mj.turn attribute on "${trimmedRoom}": ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+
+    if (rawSnapshot !== null || options?.PushWhenEmpty) {
+      try {
+        await LiveKitRoomRegistryService.Instance.SetTurnState(
+          trimmedRoom,
+          this.getHostInstanceID(),
+          rawSnapshot ?? compact,
+          contextUser,
+          provider,
+        );
+      } catch (err) {
+        LogStatus(`[LiveKitAgentRoomCoordinator] Failed to persist TurnStateJSON for "${trimmedRoom}": ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
   }
 
   /**
@@ -635,6 +700,7 @@ export class LiveKitAgentRoomCoordinator extends BaseSingleton<LiveKitAgentRoomC
           // An agent that leaves on its own (every human gone, the model lost, a handoff) must drop off the room's roster too.
           if (started.SessionBridgeID) {
             this.removeFromRoster(started.SessionBridgeID);
+            void this.syncRegistrySessionDelta(params.RoomName, -1, params.ContextUser?.ID ?? null, botIdentity, params.ContextUser, params.MetadataProvider);
           }
           await host?.OnSessionEnded?.(reason);
         },
@@ -649,9 +715,16 @@ export class LiveKitAgentRoomCoordinator extends BaseSingleton<LiveKitAgentRoomC
     }
     started.SessionBridgeID = active.SessionBridgeID;
 
-    this.addToRoster(roomKey, { AgentSessionID: params.AgentSessionID, SessionBridgeID: active.SessionBridgeID, Names: selfNames });
+    this.addToRoster(roomKey, {
+      AgentSessionID: params.AgentSessionID,
+      SessionBridgeID: active.SessionBridgeID,
+      Names: selfNames,
+      BotIdentity: botIdentity,
+      RoomName: params.RoomName,
+    });
     activeTurnHandler = active.TurnTakingToolHandler;
     this.bindTurnTools(session, active.TurnTakingToolHandler, botName, finalFullDuplex);
+    void this.syncRegistrySessionDelta(params.RoomName, 1, params.ContextUser?.ID ?? null, botIdentity, params.ContextUser, params.MetadataProvider);
 
     // The room just became (or stayed) multi-agent → retroactively re-gate the agents already in it into
     // meeting mode so the whole room takes turns, not just the newcomers. Capability-gated in the engine:
@@ -879,6 +952,7 @@ export class LiveKitAgentRoomCoordinator extends BaseSingleton<LiveKitAgentRoomC
     contextUser?: UserInfo,
     provider?: IMetadataProvider,
   ): Promise<boolean> {
+    const matchedRoom = this.findEntryForBridge(sessionBridgeID);
     try {
       return await this.bridgeOps.StopBridgeSession(sessionBridgeID, reason, contextUser, provider);
     } catch (err) {
@@ -888,6 +962,46 @@ export class LiveKitAgentRoomCoordinator extends BaseSingleton<LiveKitAgentRoomC
       // Drop this agent from its room roster so the count reflects who's actually present (the NEXT agent's
       // meeting-vs-solo decision reads it). Done in finally — even a failed stop means we asked it to leave.
       this.removeFromRoster(sessionBridgeID);
+      if (matchedRoom) {
+        void this.syncRegistrySessionDelta(matchedRoom.RoomName, -1, contextUser?.ID ?? null, undefined, contextUser, provider);
+      }
+    }
+  }
+
+  private getHostInstanceID(): string {
+    return `${os.hostname()}:${process.pid}`;
+  }
+
+  private findEntryForBridge(sessionBridgeID: string): { RoomName: string; BotIdentity?: string } | undefined {
+    for (const [roomKey, roster] of this.roomRosters) {
+      const entry = roster.find((e) => e.SessionBridgeID === sessionBridgeID);
+      if (entry) {
+        return { RoomName: entry.RoomName ?? roomKey, BotIdentity: entry.BotIdentity };
+      }
+    }
+    return undefined;
+  }
+
+  private async syncRegistrySessionDelta(
+    roomName: string,
+    delta: number,
+    ownerUserID: string | null,
+    botIdentity?: string,
+    contextUser?: UserInfo,
+    provider?: IMetadataProvider,
+  ): Promise<void> {
+    try {
+      await LiveKitRoomRegistryService.Instance.AdjustSessionBridgeCount(
+        roomName,
+        this.getHostInstanceID(),
+        delta,
+        ownerUserID,
+        contextUser,
+        provider,
+      );
+      await this.PublishRoomTurnSnapshot(roomName, botIdentity, contextUser, provider);
+    } catch {
+      // Registry sync is best-effort inside coordinator unit tests running without a live database provider.
     }
   }
 

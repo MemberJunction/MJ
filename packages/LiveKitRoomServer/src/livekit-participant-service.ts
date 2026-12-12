@@ -21,9 +21,62 @@ interface RoomE2eeMetadata {
   encryption?: string;
 }
 
+/** Participant attribute key used to push compact room turn-state snapshots (`mj.turn`) to in-room viewers. */
+export const LIVEKIT_TURN_ATTRIBUTE_KEY = 'mj.turn';
+
+/** Maximum UTF-8 bytes retained inside compact `mj.turn` participant attribute values. */
+const MAX_COMPACT_TURN_ATTRIBUTE_BYTES = 1024;
+
+/** Maximum length for truncated room or speaker strings if a snapshot exceeds LiveKit attribute byte limits. */
+const MAX_COMPACT_FIELD_SLICE_LEN = 128;
+
+/** Compact turn-taking snapshot pushed onto the room bot participant attribute `mj.turn`. */
+export interface CompactTurnStateSnapshot {
+  V: number;
+  Room: string;
+  Holder: string | null;
+  HumanSpeaking: boolean;
+  UpdatedAt: string;
+}
+
+/** Builds a compact `mj.turn` snapshot suitable for LiveKit participant attribute updates. */
+export function BuildCompactTurnSnapshot(input: {
+  RoomName: string;
+  FloorHolderName?: string | null;
+  FloorHolderAgentID?: string | null;
+  HumanSpeaking?: boolean;
+  UpdatedAt?: string | number;
+}): CompactTurnStateSnapshot {
+  const updatedAt =
+    typeof input.UpdatedAt === 'number'
+      ? new Date(input.UpdatedAt).toISOString()
+      : (input.UpdatedAt ?? new Date().toISOString());
+  return {
+    V: 1,
+    Room: input.RoomName,
+    Holder: input.FloorHolderName ?? input.FloorHolderAgentID ?? null,
+    HumanSpeaking: Boolean(input.HumanSpeaking),
+    UpdatedAt: updatedAt,
+  };
+}
+
+/** Serializes a compact turn snapshot within LiveKit participant attribute size limits. */
+export function SerializeCompactTurnSnapshot(snapshot: CompactTurnStateSnapshot): string {
+  const serialized = JSON.stringify(snapshot);
+  if (Buffer.byteLength(serialized, 'utf8') <= MAX_COMPACT_TURN_ATTRIBUTE_BYTES) {
+    return serialized;
+  }
+  const bounded: CompactTurnStateSnapshot = {
+    ...snapshot,
+    Room: snapshot.Room.slice(0, MAX_COMPACT_FIELD_SLICE_LEN),
+    Holder: snapshot.Holder ? snapshot.Holder.slice(0, MAX_COMPACT_FIELD_SLICE_LEN) : null,
+  };
+  return JSON.stringify(bounded);
+}
+
 /** The subset of {@link RoomServiceClient} the service drives — an injectable seam for unit testing. */
 export type ParticipantUpdateClientLike = Pick<RoomServiceClient, 'updateParticipant'> &
-  Partial<Pick<RoomServiceClient, 'mutePublishedTrack' | 'getParticipant' | 'listRooms'>>;
+  Partial<Pick<RoomServiceClient, 'mutePublishedTrack' | 'getParticipant' | 'listRooms' | 'removeParticipant' | 'updateRoomMetadata'>>;
 
 /** The outcome of changing a participant. */
 export interface ParticipantUpdateResult {
@@ -51,6 +104,11 @@ export class LiveKitParticipantService {
     this.configured = token.IsConfigured;
     this.client =
       client ?? new RoomServiceClient(WsToHttpUrl(token.ServerUrl), config?.ApiKey ?? process.env.LIVEKIT_API_KEY, config?.ApiSecret ?? process.env.LIVEKIT_API_SECRET);
+  }
+
+  /** Whether LiveKit credentials are configured on this process. */
+  public get IsConfigured(): boolean {
+    return this.configured;
   }
 
   /**
@@ -142,6 +200,43 @@ export class LiveKitParticipantService {
       return typeof parsed.encryption === 'string' && parsed.encryption.trim().length > 0 && parsed.encryption.trim().toLowerCase() !== 'none';
     } catch {
       return false;
+    }
+  }
+
+  /**
+   * Pushes a compact `mj.turn` participant attribute snapshot to the target participant
+   * (typically the room host bot) so connected LiveKit viewers receive turn-taking updates
+   * over native WebRTC attribute change events rather than polling `GetLiveKitRoomTurnState`.
+   */
+  public async SetParticipantTurnSnapshot(
+    roomName: string,
+    identity: string,
+    snapshot: CompactTurnStateSnapshot,
+  ): Promise<ParticipantUpdateResult> {
+    return this.updateAttributes(roomName, identity, {
+      [LIVEKIT_TURN_ATTRIBUTE_KEY]: SerializeCompactTurnSnapshot(snapshot),
+    });
+  }
+
+  /**
+   * Removes a participant (e.g. an AI agent bot during cross-instance session stop) from a LiveKit room
+   * via `RoomServiceClient.removeParticipant`.
+   */
+  public async RemoveParticipant(roomName: string, identity: string): Promise<ParticipantUpdateResult> {
+    if (!this.configured) {
+      return { Success: false, ErrorMessage: 'LiveKit is not configured on this server.' };
+    }
+    if (!this.client.removeParticipant) {
+      return { Success: false, ErrorMessage: 'RoomServiceClient.removeParticipant is unavailable.' };
+    }
+    try {
+      await this.client.removeParticipant(roomName, identity);
+      return { Success: true };
+    } catch (error) {
+      if (error instanceof TwirpError && error.code === 'not_found') {
+        return { Success: false, NotInRoom: true, ErrorMessage: `${identity} is not in room ${roomName}.` };
+      }
+      return { Success: false, ErrorMessage: error instanceof Error ? error.message : String(error) };
     }
   }
 
