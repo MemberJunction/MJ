@@ -1,16 +1,17 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { BehaviorSubject, EMPTY, of, type Observable } from 'rxjs';
-import { ConnectionQuality, ConnectionState, DisconnectReason, RoomEvent, Track, type Room } from 'livekit-client';
+import { ConnectionQuality, ConnectionState, Participant, RoomEvent, Track, type RoomEventCallbacks } from 'livekit-client';
 import { ChangeDetectorRef, ErrorHandler, type Provider } from '@angular/core';
 import type { ComponentFixture } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { renderComponentFixture, clearOverlayContainers, overlayQueryAll } from '@memberjunction/ng-test-utils';
-import type { IMetadataProvider } from '@memberjunction/core';
+import { UserInfo, type IMetadataProvider } from '@memberjunction/core';
 import { UserInfoEngine } from '@memberjunction/core-entities';
-import { GraphQLLiveKitClient, GraphQLMeetingClient, type RealtimeModelVoices } from '@memberjunction/graphql-dataprovider';
+import { GraphQLDataProvider, GraphQLLiveKitClient, GraphQLMeetingClient, type RealtimeModelVoices } from '@memberjunction/graphql-dataprovider';
 import { LiveKitRoomComponent, LIVEKIT_ROOM_CONTROLLER_FACTORY } from '@memberjunction/ng-livekit-room';
 import { LOCAL_MEDIA_CONTROLLER_FACTORY } from '@memberjunction/ng-realtime-media';
 import {
+  FakeLiveKitRoomSdk,
   LIVEKIT_PREVIEW_PEOPLE,
   LiveKitPreviewRoomController,
   LiveKitRoomController,
@@ -44,6 +45,73 @@ import {
   LIVEKIT_SELF_VIEW_HIDDEN_PREF_KEY,
 } from './mj-livekit-room.component';
 
+type TestInputValue = string | number | boolean | object | null | undefined;
+
+class FakeTestMediaStreamTrack implements MediaStreamTrack {
+  public contentHint = '';
+  public enabled = true;
+  public readonly id = 'fake-track';
+  public readonly kind = 'video';
+  public readonly label = 'Fake Track';
+  public readonly muted = false;
+  public onended: ((this: MediaStreamTrack, ev: Event) => void) | null = null;
+  public onmute: ((this: MediaStreamTrack, ev: Event) => void) | null = null;
+  public onunmute: ((this: MediaStreamTrack, ev: Event) => void) | null = null;
+  public readonly readyState: MediaStreamTrackState = 'live';
+  private readonly displaySurface: string;
+  public readonly stop = vi.fn();
+  constructor(displaySurface = 'window') {
+    this.displaySurface = displaySurface;
+  }
+  public applyConstraints = async (): Promise<void> => undefined;
+  public clone(): MediaStreamTrack { return new FakeTestMediaStreamTrack(this.displaySurface); }
+  public getCapabilities(): MediaTrackCapabilities { return {}; }
+  public getConstraints(): MediaTrackConstraints { return {}; }
+  public getSettings(): MediaTrackSettings { return { displaySurface: this.displaySurface }; }
+  public addEventListener(): void {}
+  public removeEventListener(): void {}
+  public dispatchEvent(): boolean { return true; }
+}
+
+class FakeTestMediaStream implements MediaStream {
+  public readonly active = true;
+  public onaddtrack: ((this: MediaStream, ev: MediaStreamTrackEvent) => void) | null = null;
+  public onremovetrack: ((this: MediaStream, ev: MediaStreamTrackEvent) => void) | null = null;
+  constructor(
+    public readonly id: string,
+    private readonly videoTracks: MediaStreamTrack[] = [],
+  ) {}
+  public addTrack(): void {}
+  public clone(): MediaStream { return new FakeTestMediaStream(this.id, this.videoTracks); }
+  public getAudioTracks(): MediaStreamTrack[] { return []; }
+  public getTrackById(): MediaStreamTrack | null { return null; }
+  public getTracks(): MediaStreamTrack[] { return this.videoTracks; }
+  public getVideoTracks(): MediaStreamTrack[] { return this.videoTracks; }
+  public removeTrack(): void {}
+  public addEventListener(): void {}
+  public removeEventListener(): void {}
+  public dispatchEvent(): boolean { return true; }
+}
+
+class FakeUserInfoEngine extends UserInfoEngine {
+  public constructor(
+    private readonly loadedFlag: boolean,
+    private readonly getSettingImpl: (key: string) => string | undefined,
+    private readonly setSettingImpl: (key: string) => void,
+  ) {
+    super();
+  }
+  public override get Loaded(): boolean {
+    return this.loadedFlag;
+  }
+  public override GetSetting(key: string): string | undefined {
+    return this.getSettingImpl(key);
+  }
+  public override SetSettingDebounced(key: string): void {
+    this.setSettingImpl(key);
+  }
+}
+
 /** A participant without media: the room lays them out, and nothing is attached. */
 function person(identity: string, over: { Local?: boolean; Agent?: boolean } = {}): LiveKitParticipantView {
   return {
@@ -57,8 +125,8 @@ function person(identity: string, over: { Local?: boolean; Agent?: boolean } = {
     HasVideo: false,
     IsScreenSharing: false,
     ConnectionQuality: 'good',
-    Raw: { audioLevel: 0, getTrackPublication: () => undefined },
-  } as unknown as LiveKitParticipantView;
+    Raw: new Participant(identity, identity, identity),
+  };
 }
 
 /** A connected room with the user, Ada, Bo and the agent, and a controller that does nothing. */
@@ -146,7 +214,7 @@ describe('MJLiveKitRoomComponent: the saved layout (DOM)', () => {
   });
 
   /** The binding with its room shown, as once its token is resolved. */
-  const render = (inputs: Record<string, unknown> = {}, providers: Provider[] = []) => {
+  const render = (inputs: Record<string, TestInputValue> = {}, providers: Provider[] = []) => {
     const f = renderComponentFixture(MJLiveKitRoomComponent, {
       providers: [{ provide: LIVEKIT_ROOM_CONTROLLER_FACTORY, useValue: () => fakeController() }, ...providers],
       inputs: { AutoStart: false, Mode: 'join', Layout: 'spotlight', ShowPreJoin: false, ...inputs },
@@ -190,7 +258,7 @@ describe('MJLiveKitRoomComponent: the saved layout (DOM)', () => {
   });
 
   describe("the self-view's Hide", () => {
-    let reported: unknown[];
+    let reported: Array<Error | string | object>;
     beforeEach(() => {
       reported = [];
     });
@@ -202,7 +270,7 @@ describe('MJLiveKitRoomComponent: the saved layout (DOM)', () => {
     });
 
     /** The binding, with any error Angular handles while it runs kept for the check after each test. */
-    const renderReporting = () => render({}, [{ provide: ErrorHandler, useValue: { handleError: (error: unknown) => reported.push(error) } }]);
+    const renderReporting = () => render({}, [{ provide: ErrorHandler, useValue: { handleError: (error: Error | string | object) => reported.push(error) } }]);
     const selfView = (f: ReturnType<typeof render>) => f.nativeElement.querySelector('mj-self-view');
     const chip = (f: ReturnType<typeof render>) => f.nativeElement.querySelector('.lk-room__self-hidden') as HTMLElement | null;
     const click = (f: ReturnType<typeof render>, selector: string) => {
@@ -283,17 +351,23 @@ describe('MJLiveKitRoomComponent: the saved layout (DOM)', () => {
    * seen, it currently constructs the engine class again, which hands back the global engine and resets it.
    */
   const providerEngine = (loaded: boolean, savedForProvider: Map<string, string>, providerWrites: string[]) => {
-    const engine = {
-      Loaded: loaded,
-      GetSetting: vi.fn((key: string) => savedForProvider.get(key)),
-      SetSettingDebounced: vi.fn((key: string) => {
-        providerWrites.push(key);
-      }),
-    } as unknown as UserInfoEngine;
+    const getSettingSpy = vi.fn((key: string) => savedForProvider.get(key));
+    const setSettingSpy = vi.fn((key: string) => {
+      providerWrites.push(key);
+    });
+    const engine = new FakeUserInfoEngine(loaded, getSettingSpy, setSettingSpy);
     const lookup = vi.spyOn(UserInfoEngine, 'GetProviderInstance').mockReturnValue(engine);
-    return { engine, lookup };
+    return { engine: { GetSetting: getSettingSpy, SetSettingDebounced: setSettingSpy }, lookup };
   };
-  const PROVIDER = { InstanceConnectionString: 'test://mj-livekit-room' } as unknown as IMetadataProvider;
+  class TestRoomProvider extends GraphQLDataProvider {
+    constructor(private readonly connectionString: string) {
+      super(true);
+    }
+    public override get InstanceConnectionString(): string {
+      return this.connectionString;
+    }
+  }
+  const PROVIDER: IMetadataProvider = new TestRoomProvider('test://mj-livekit-room');
 
   it("reads and saves through the given provider's settings once they have loaded", () => {
     const forProvider = new Map([[LIVEKIT_PLACEMENT_PREF_KEY, SerializePlacementMoves([{ SurfaceKey: 'participant:sage', Placement: 'pip' }])]]);
@@ -336,7 +410,7 @@ class FakeMedia implements ILocalMediaController {
   public async Start(kind: LocalMediaKind): Promise<LocalMediaResult> {
     this.set(kind, { Status: 'on' });
     // A stand-in stream without audio tracks: nothing to meter or play.
-    return { Status: 'started', Stream: { id: kind, getTracks: () => [], getAudioTracks: () => [] } as unknown as MediaStream };
+    return { Status: 'started', Stream: new FakeTestMediaStream(kind) };
   }
   public async SwitchDevice(kind: LocalMediaKind): Promise<LocalMediaResult> {
     return this.Start(kind);
@@ -379,7 +453,7 @@ describe('MJLiveKitRoomComponent: the preview room (DOM)', () => {
   });
 
   /** The binding in preview mode, started as on init, with fake devices; rendered once the preview has joined. */
-  const render = async (inputs: Record<string, unknown> = {}) => {
+  const render = async (inputs: Record<string, TestInputValue> = {}) => {
     const f = renderComponentFixture(MJLiveKitRoomComponent, {
       providers: [
         {
@@ -416,7 +490,9 @@ describe('MJLiveKitRoomComponent: the preview room (DOM)', () => {
 
   it('joins as the signed-in user when no name is given', async () => {
     vi.spyOn(UserInfoEngine, 'GetProviderInstance').mockReturnValue(UserInfoEngine.Instance);
-    const provider = { CurrentUser: { Name: 'Grace Hopper' }, InstanceConnectionString: 'test://preview' } as unknown as IMetadataProvider;
+    const provider = new GraphQLDataProvider(true);
+    vi.spyOn(provider, 'InstanceConnectionString', 'get').mockReturnValue('test://preview');
+    vi.spyOn(provider, 'CurrentUser', 'get').mockReturnValue(Object.assign(new UserInfo(), { Name: 'Grace Hopper' }));
     const room = roomOf(await render({ Provider: provider }));
     expect(room.State.Local?.DisplayName).toBe('Grace Hopper');
   });
@@ -955,32 +1031,29 @@ class FakeLiveKitParticipant {
  * A livekit-client `Room` reduced to what LiveKit's room controller reads. It connects at once, telling its listeners
  * as LiveKit does; its local participant, Avery, reports a device the browser refuses to it.
  */
-class FakeLiveKitRoom {
-  public name = 'weekly-planning';
-  public state = ConnectionState.Disconnected;
-  public canPlaybackAudio = true;
-  public readonly localParticipant = new FakeLiveKitParticipant('avery', 'Avery', false, undefined, (error, kind) =>
-    this.emit(RoomEvent.MediaDevicesError, error, kind)
-  );
-  public readonly remoteParticipants = new Map<string, FakeLiveKitParticipant>();
-  private readonly handlers = new Map<RoomEvent, ((...args: unknown[]) => void)[]>();
-
-  public on(event: RoomEvent, handler: (...args: unknown[]) => void): this {
-    this.handlers.set(event, [...(this.handlers.get(event) ?? []), handler]);
-    return this;
-  }
-  public emit(event: RoomEvent, ...args: unknown[]): void {
-    (this.handlers.get(event) ?? []).forEach((handler) => handler(...args));
-  }
-  public async connect(): Promise<void> {
-    this.state = ConnectionState.Connected;
-    this.emit(RoomEvent.ConnectionStateChanged, this.state);
-    this.emit(RoomEvent.Connected);
-  }
-  public async disconnect(): Promise<void> {
-    this.state = ConnectionState.Disconnected;
-    this.emit(RoomEvent.Disconnected, DisconnectReason.CLIENT_INITIATED);
-  }
+function createRefusingFakeRoom(refused: Map<'audioinput' | 'videoinput', Error>): FakeLiveKitRoomSdk {
+  const room = new FakeLiveKitRoomSdk('weekly-planning', 'avery', 'Avery');
+  room.localParticipant.setMicrophoneEnabled = async (enabled: boolean) => {
+    if (enabled) {
+      const error = refused.get('audioinput');
+      if (error) {
+        room.Emit(RoomEvent.MediaDevicesError, error, 'audioinput');
+        throw error;
+      }
+    }
+    return undefined;
+  };
+  room.localParticipant.setCameraEnabled = async (enabled: boolean) => {
+    if (enabled) {
+      const error = refused.get('videoinput');
+      if (error) {
+        room.Emit(RoomEvent.MediaDevicesError, error, 'videoinput');
+        throw error;
+      }
+    }
+    return undefined;
+  };
+  return room;
 }
 
 /**
@@ -1046,8 +1119,8 @@ describe("MJLiveKitRoomComponent: what went wrong with the user's devices (DOM)"
 
     /** The user picks a window instead of this tab: the browser shares the window. */
     const picksAWindow = async (): Promise<MediaStream> => {
-      const track = { kind: 'video', getSettings: () => ({ displaySurface: 'window' }), stop: vi.fn() };
-      return { getVideoTracks: () => [track], getTracks: () => [track] } as unknown as MediaStream;
+      const track = new FakeTestMediaStreamTrack('window');
+      return new FakeTestMediaStream('window-share', [track]);
     };
     /** The user closes the picker: the browser rejects as it does for a refusal, with no system or policy named. */
     const closesThePicker = async (): Promise<MediaStream> => {
@@ -1187,11 +1260,13 @@ describe("MJLiveKitRoomComponent: what went wrong with the user's devices (DOM)"
     });
 
     it('joins with the microphone off when the browser refuses it, and says why over the room', async () => {
-      const room = new FakeLiveKitRoom();
-      room.localParticipant.Refused.set('audioinput', Object.assign(new Error('Permission denied'), { name: 'NotAllowedError' }));
+      const refused = new Map<'audioinput' | 'videoinput', Error>([
+        ['audioinput', Object.assign(new Error('Permission denied'), { name: 'NotAllowedError' })],
+      ]);
+      const room = createRefusingFakeRoom(refused);
       const f = renderComponentFixture(MJLiveKitRoomComponent, {
         providers: [
-          { provide: LIVEKIT_ROOM_CONTROLLER_FACTORY, useValue: () => new LiveKitRoomController({ RoomFactory: () => room as unknown as Room }) },
+          { provide: LIVEKIT_ROOM_CONTROLLER_FACTORY, useValue: () => new LiveKitRoomController({ RoomFactory: () => room }) },
         ],
         inputs: { AutoStart: false, Mode: 'join', ShowPreJoin: false },
       });

@@ -1084,7 +1084,7 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
       return;
     }
     this.AgentVisionNotice = null;
-    const client = new GraphQLLiveKitClient(this.ProviderToUse as unknown as GraphQLDataProvider);
+    const client = new GraphQLLiveKitClient(this.graphQLProvider);
     const result = await client.SetAgentVision(this.ResolvedRoomName, on);
     if (!result.Success) {
       const words = AgentVisionText(this.roomComponent?.AgentCount ?? 1);
@@ -1092,6 +1092,10 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
       this.ErrorOccurred.emit({ Kind: 'agent-vision', Message: this.AgentVisionNotice });
     }
     this.cdr.markForCheck();
+  }
+
+  private get graphQLProvider(): GraphQLDataProvider {
+    return this.ProviderToUse instanceof GraphQLDataProvider ? this.ProviderToUse : GraphQLDataProvider.Instance;
   }
 
   /** The room's state changed: a notice shows for each agent whose bot newly says the meeting can't show its avatar. */
@@ -1180,7 +1184,7 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
         this.openPreview();
         return;
       }
-      const client = new GraphQLLiveKitClient(this.ProviderToUse as unknown as GraphQLDataProvider);
+      const client = new GraphQLLiveKitClient(this.graphQLProvider);
       this.ResolvedDisplayName = this.DisplayName;
       const connect = this.Mode === 'agent' ? this.startAgentSession(client) : this.joinRoom(client);
       await this.withTimeout(connect, this.ConnectTimeoutMs);
@@ -1278,7 +1282,7 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
     this.AddError = null;
     this.cdr.markForCheck();
     try {
-      const client = new GraphQLLiveKitClient(this.ProviderToUse as unknown as GraphQLDataProvider);
+      const client = new GraphQLLiveKitClient(this.graphQLProvider);
       const result = await client.StartAgentRoomSession({
         AgentID: this.AgentID ?? undefined,
         AgentName: target?.Name ?? undefined,
@@ -1320,7 +1324,7 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
     agent.Removing = true;
     this.cdr.markForCheck();
     try {
-      const client = new GraphQLLiveKitClient(this.ProviderToUse as unknown as GraphQLDataProvider);
+      const client = new GraphQLLiveKitClient(this.graphQLProvider);
       const ok = await client.StopAgentRoomSession(agent.SessionBridgeID);
       if (ok) {
         this.AgentsInRoom = this.AgentsInRoom.filter((a) => a.SessionBridgeID !== agent.SessionBridgeID);
@@ -1359,7 +1363,11 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
     } catch (error) {
       const message = `Couldn't end the meeting: ${error instanceof Error ? error.message : String(error)}`;
       LogError(`MJLiveKitRoomComponent: ${message} (room ${this.ResolvedRoomName ?? '(none)'}, meeting ${this.MeetingID ?? '(none)'})`);
-      this.ErrorOccurred.emit({ Kind: 'end-meeting', Message: message, Cause: error });
+      this.ErrorOccurred.emit({
+        Kind: 'end-meeting',
+        Message: message,
+        Cause: error instanceof Error || (typeof error === 'object' && error !== null) ? error : String(error),
+      });
     } finally {
       await this.roomComponent?.Leave();
       this.EndingMeeting = false;
@@ -1373,7 +1381,7 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
    * do not keep running in a room everyone is leaving; then it throws with the server's reason.
    */
   private async endMeetingOnServer(): Promise<void> {
-    const provider = this.ProviderToUse as unknown as GraphQLDataProvider;
+    const provider = this.graphQLProvider;
     if (this.MeetingID) {
       const result = await new GraphQLMeetingClient(provider).EndMeeting(this.MeetingID);
       if (result.Success) {
@@ -1486,7 +1494,7 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
 
   private ensureTurnPoller(): TurnStatePoller {
     if (!this.turnPoller) {
-      const client = new GraphQLLiveKitClient(this.ProviderToUse as unknown as GraphQLDataProvider);
+      const client = new GraphQLLiveKitClient(this.graphQLProvider);
       this.turnPoller = new TurnStatePoller((room) => client.GetRoomTurnState(room), this.TurnPollIntervalMs);
       this.turnPoller.State$.subscribe((state) => this.onTurnState(state));
       this.turnPoller.Error$.subscribe((error) => {
@@ -1520,7 +1528,7 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
     if (!this.ResolvedRoomName) {
       return;
     }
-    const client = new GraphQLLiveKitClient(this.ProviderToUse as unknown as GraphQLDataProvider);
+    const client = new GraphQLLiveKitClient(this.graphQLProvider);
     if (!this.IsRecording) {
       const result = await client.StartRecording(this.ResolvedRoomName);
       if (result.Success) {

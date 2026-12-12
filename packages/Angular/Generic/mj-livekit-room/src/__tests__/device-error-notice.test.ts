@@ -3,7 +3,7 @@ import type { LiveKitErrorDevice, LiveKitRoomError } from '@memberjunction/livek
 import { DeviceErrorNoticeText } from '../lib/device-error-notice';
 
 /** A device error about `device`, with `cause`, and the message the controller gives it (which the notice never shows). */
-function deviceError(device: LiveKitErrorDevice | undefined, cause?: unknown): LiveKitRoomError {
+function deviceError(device: LiveKitErrorDevice | undefined, cause?: Error | string | object): LiveKitRoomError {
   return { Kind: 'device', Message: 'Failed to enable something.', Cause: cause, ...(device ? { Device: device } : {}) };
 }
 

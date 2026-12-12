@@ -3,6 +3,7 @@ import { ChangeDetectorRef } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { BehaviorSubject, EMPTY } from 'rxjs';
+import { Participant, Track, TrackPublication } from 'livekit-client';
 import { CameraCheckComponent, LOCAL_MEDIA_CONTROLLER_FACTORY, MediaStageComponent, SharePanelRegistry } from '@memberjunction/ng-realtime-media';
 import type {
   ILocalMediaController,
@@ -28,6 +29,70 @@ import {
 import { LiveKitRoomComponent, LIVEKIT_ROOM_CONTROLLER_FACTORY } from './livekit-room.component';
 import { LiveKitChatPanelComponent } from './components/livekit-chat-panel.component';
 import { LIVEKIT_CHAT_TOPIC, type LiveKitChatMessage } from './models';
+
+type RoomTestInputValue = string | number | boolean | object | null | undefined;
+
+class FakeMediaStreamTrack implements MediaStreamTrack {
+  public contentHint = '';
+  public enabled = true;
+  public readonly id = 'fake-track';
+  public readonly kind = 'video';
+  public readonly label = 'Fake Track';
+  public readonly muted = false;
+  public onended: ((this: MediaStreamTrack, ev: Event) => void) | null = null;
+  public onmute: ((this: MediaStreamTrack, ev: Event) => void) | null = null;
+  public onunmute: ((this: MediaStreamTrack, ev: Event) => void) | null = null;
+  public readonly readyState: MediaStreamTrackState = 'live';
+  public applyConstraints = async (): Promise<void> => undefined;
+  public clone(): MediaStreamTrack { return new FakeMediaStreamTrack(); }
+  public getCapabilities(): MediaTrackCapabilities { return {}; }
+  public getConstraints(): MediaTrackConstraints { return {}; }
+  public getSettings(): MediaTrackSettings { return {}; }
+  public stop(): void {}
+  public addEventListener(): void {}
+  public removeEventListener(): void {}
+  public dispatchEvent(): boolean { return true; }
+}
+
+class FakeMediaStream implements MediaStream {
+  public readonly active = true;
+  public onaddtrack: ((this: MediaStream, ev: MediaStreamTrackEvent) => void) | null = null;
+  public onremovetrack: ((this: MediaStream, ev: MediaStreamTrackEvent) => void) | null = null;
+  constructor(public readonly id: string) {}
+  public addTrack(): void {}
+  public clone(): MediaStream { return new FakeMediaStream(this.id); }
+  public getAudioTracks(): MediaStreamTrack[] { return []; }
+  public getTrackById(): MediaStreamTrack | null { return null; }
+  public getTracks(): MediaStreamTrack[] { return []; }
+  public getVideoTracks(): MediaStreamTrack[] { return []; }
+  public removeTrack(): void {}
+  public addEventListener(): void {}
+  public removeEventListener(): void {}
+  public dispatchEvent(): boolean { return true; }
+}
+
+class FakeLiveKitTrack extends Track {
+  public readonly isLocal = false;
+  constructor() {
+    super(new FakeMediaStreamTrack(), Track.Kind.Video);
+  }
+  public override startMonitor(): void {}
+  public override attach(element?: HTMLMediaElement): HTMLMediaElement {
+    return element ?? document.createElement('video');
+  }
+  public override detach(): HTMLMediaElement[];
+  public override detach(element: HTMLMediaElement): HTMLMediaElement;
+  public override detach(element?: HTMLMediaElement): HTMLMediaElement | HTMLMediaElement[] {
+    return element ?? [];
+  }
+}
+
+class FakeTrackPublication extends TrackPublication {
+  public readonly isLocal = false;
+  constructor(kind: Track.Kind, id: string, name: string) {
+    super(kind, id, name);
+  }
+}
 
 /**
  * Container-level DOM spec for <mj-livekit-room> — the worked example of the
@@ -128,14 +193,22 @@ describe('LiveKitRoomComponent (DOM, fake controller)', () => {
   const fakeTrack = () => ({ attach: (element: HTMLVideoElement) => element, detach: (element: HTMLVideoElement) => element });
 
   /** A participant view; its camera and screen share are publications with fake tracks, as LiveKit reports them. */
+  const makePublication = (name: string): TrackPublication => {
+    const pub = new FakeTrackPublication(Track.Kind.Video, `${name}-sid`, name);
+    pub.setTrack(new FakeLiveKitTrack());
+    return pub;
+  };
+
   const view = (identity: string, over: { Local?: boolean; Camera?: boolean; Sharing?: boolean } = {}): LiveKitParticipantView => {
-    const publications: Record<string, { track: ReturnType<typeof fakeTrack>; isMuted: boolean }> = {};
+    const publications = new Map<Track.Source, TrackPublication>();
     if (over.Camera) {
-      publications['camera'] = { track: fakeTrack(), isMuted: false };
+      publications.set(Track.Source.Camera, makePublication('camera'));
     }
     if (over.Sharing) {
-      publications['screen_share'] = { track: fakeTrack(), isMuted: false };
+      publications.set(Track.Source.ScreenShare, makePublication('screen_share'));
     }
+    const raw = new Participant(identity, identity, identity);
+    vi.spyOn(raw, 'getTrackPublication').mockImplementation((source: Track.Source) => publications.get(source));
     return {
       Identity: identity,
       DisplayName: identity,
@@ -147,11 +220,11 @@ describe('LiveKitRoomComponent (DOM, fake controller)', () => {
       HasVideo: over.Camera ?? false,
       IsScreenSharing: over.Sharing ?? false,
       ConnectionQuality: 'good',
-      Raw: { audioLevel: 0, getTrackPublication: (source: string) => publications[source] },
-    } as unknown as LiveKitParticipantView;
+      Raw: raw,
+    };
   };
 
-  const render = (fakeController: ILiveKitRoomController, inputs: Record<string, unknown> = {}) =>
+  const render = (fakeController: ILiveKitRoomController, inputs: Record<string, RoomTestInputValue> = {}) =>
     renderComponentFixture(LiveKitRoomComponent, {
       providers: [{ provide: LIVEKIT_ROOM_CONTROLLER_FACTORY, useValue: () => fakeController }],
       inputs: { AutoConnect: false, ...inputs },
@@ -213,21 +286,20 @@ describe('LiveKitRoomComponent (DOM, fake controller)', () => {
 
   it('plays every remote voice, whatever the layout shows', () => {
     // Split view shows two tiles (the sharer and the speaker); all three remote participants are still heard.
-    const remote = (identity: string, over: Partial<LiveKitParticipantView> = {}): LiveKitParticipantView =>
-      ({
-        Identity: identity,
-        DisplayName: identity,
-        IsLocal: false,
-        Role: 'participant',
-        IsSpeaking: false,
-        AudioLevel: 0,
-        HasAudio: true,
-        HasVideo: false,
-        IsScreenSharing: false,
-        ConnectionQuality: 'good',
-        Raw: { audioLevel: 0, getTrackPublication: () => undefined },
-        ...over,
-      }) as unknown as LiveKitParticipantView;
+    const remote = (identity: string, over: Partial<LiveKitParticipantView> = {}): LiveKitParticipantView => ({
+      Identity: identity,
+      DisplayName: identity,
+      IsLocal: false,
+      Role: 'participant',
+      IsSpeaking: false,
+      AudioLevel: 0,
+      HasAudio: true,
+      HasVideo: false,
+      IsScreenSharing: false,
+      ConnectionQuality: 'good',
+      Raw: new Participant(identity, identity, identity),
+      ...over,
+    });
     const fc = makeFakeController(makeState({ Status: 'connected', Remote: [view('sharer', { Sharing: true }), remote('talker'), remote('listener')] }));
     const f = render(fc.controller, { Layout: 'split', ShowAudioMeters: false });
     expect(queryAll(f, 'mj-media-tile')).toHaveLength(2);
@@ -962,7 +1034,7 @@ describe('LiveKitRoomComponent (DOM, fake controller)', () => {
   /** A camera and microphone the test drives; its devices appear on the first listing. It records into `log`. */
   class FakeMedia implements ILocalMediaController {
     private readonly state = new BehaviorSubject<LocalMediaState>({ Camera: { Status: 'off' }, Microphone: { Status: 'off' }, Devices: [] });
-    private readonly stream = (id: string) => ({ id, getTracks: () => [], getAudioTracks: () => [] }) as unknown as MediaStream;
+    private readonly stream = (id: string): MediaStream => new FakeMediaStream(id);
     constructor(private readonly log: string[]) {}
     public get State() {
       return this.state.value;
@@ -1017,7 +1089,7 @@ describe('LiveKitRoomComponent (DOM, fake controller)', () => {
     /** Everything the lobby's devices and the room's connection did, in order. */
     let log: string[];
     let made: number;
-    const renderLobby = (inputs: Record<string, unknown> = {}) => {
+    const renderLobby = (inputs: Record<string, RoomTestInputValue> = {}) => {
       log = [];
       made = 0;
       const fc = makeFakeController(makeState({ Status: 'idle' }));
@@ -1190,12 +1262,16 @@ describe('LiveKitRoomComponent (DOM, fake controller)', () => {
   describe("an agent's avatar", () => {
     /** A participant whose camera track carries a name: 'agent-avatar' is the one the bot publishes the avatar under. */
     const withTrack = (identity: string, trackName: string, agent: boolean): LiveKitParticipantView => {
-      const camera = { track: fakeTrack(), isMuted: false, trackName };
+      const camera = makePublication(trackName);
+      const raw = new Participant(identity, identity, identity);
+      vi.spyOn(raw, 'getTrackPublication').mockImplementation((source: Track.Source) =>
+        source === Track.Source.Camera ? camera : undefined,
+      );
       return {
         ...person(identity, { Agent: agent }),
         HasVideo: true,
-        Raw: { audioLevel: 0, getTrackPublication: (source: string) => (source === 'camera' ? camera : undefined) },
-      } as unknown as LiveKitParticipantView;
+        Raw: raw,
+      };
     };
     const whole = (f: ReturnType<typeof render>, name: string) => tileOf(f, name)?.querySelector('.tile__video')?.classList.contains('tile__video--whole');
     const chips = (f: ReturnType<typeof render>, name: string) =>
@@ -1333,7 +1409,7 @@ describe('LiveKitRoomComponent (DOM, fake controller)', () => {
     });
 
     /** The room on the preview controller with fake devices: it joins with no server, then renders. */
-    const renderPreview = async (inputs: Record<string, unknown> = {}) => {
+    const renderPreview = async (inputs: Record<string, RoomTestInputValue> = {}) => {
       const log: string[] = [];
       const controller = new LiveKitPreviewRoomController({ LocalMedia: () => new FakeMedia(log), MeterFor: () => null });
       const f = renderComponentFixture(LiveKitRoomComponent, {

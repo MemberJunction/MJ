@@ -196,4 +196,31 @@ describe('LiveKitMeetingControlsComponent (DOM)', () => {
     const toggleBtn = f.nativeElement.querySelector('[data-testid="toggle-hand-raise"]') as HTMLButtonElement;
     expect(toggleBtn.disabled).toBe(true);
   });
+
+  it('IngestHandRaise updates participant and local raised-hand state directly and emits HandRaiseChanged', () => {
+    const { controller } = makeFakeController([makeParticipant('alice', true)]);
+    const f = renderComponentFixture(LiveKitMeetingControlsComponent, {
+      inputs: { Controller: controller, IsHost: false },
+    });
+    const events: Array<{ ParticipantId: string; Raised: boolean }> = [];
+    f.componentInstance.HandRaiseChanged.subscribe((e) => events.push(e));
+
+    f.componentInstance.IngestHandRaise('alice', true);
+    f.detectChanges();
+    expect(f.componentInstance.IsParticipantHandRaised('alice')).toBe(true);
+    expect(f.nativeElement.querySelector('[data-participant="alice"] .mj-lk-controls__hand-badge')).not.toBeNull();
+
+    f.componentInstance.IngestHandRaise('local-user', true);
+    f.detectChanges();
+    expect(f.componentInstance.LocalHandRaised).toBe(true);
+
+    f.componentInstance.IngestHandRaise('alice', false);
+    f.detectChanges();
+    expect(f.componentInstance.IsParticipantHandRaised('alice')).toBe(false);
+    expect(events).toEqual([
+      { ParticipantId: 'alice', Raised: true },
+      { ParticipantId: 'local-user', Raised: true },
+      { ParticipantId: 'alice', Raised: false },
+    ]);
+  });
 });

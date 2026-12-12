@@ -242,7 +242,7 @@ export class LiveKitMeetingControlsComponent implements OnDestroy {
       return;
     }
     this.ErrorMessage = null;
-    this.applyHandRaiseState(this.LocalIdentity, nextRaised);
+    this.IngestHandRaise(this.LocalIdentity, nextRaised);
   }
 
   /** Actuates host mute via {@link MuteParticipantHandler} (backed by server `RoomServiceClient.mutePublishedTrack`). */
@@ -308,10 +308,14 @@ export class LiveKitMeetingControlsComponent implements OnDestroy {
     if (!parsed) {
       return;
     }
-    this.applyHandRaiseState(parsed.ParticipantId, parsed.Raised);
+    this.IngestHandRaise(parsed.ParticipantId, parsed.Raised);
   }
 
-  private applyHandRaiseState(participantId: string, raised: boolean): void {
+  /**
+   * Ingests a participant hand-raise state change (from a canonical `mj.handRaised` packet or
+   * imperative host binding), updating tracked hand-raise state and emitting {@link HandRaiseChanged}.
+   */
+  public IngestHandRaise(participantId: string, raised: boolean): void {
     const key = participantId.trim().toLowerCase();
     if (!key) {
       return;
@@ -335,6 +339,14 @@ export class LiveKitMeetingControlsComponent implements OnDestroy {
   }
 }
 
+interface HandRaiseSignalPayload {
+  participantId?: string;
+  ParticipantId?: string;
+  identity?: string;
+  raised?: boolean;
+  Raised?: boolean;
+}
+
 function parseHandRaiseSignal(
   rawText: string,
   senderIdentity?: string,
@@ -344,13 +356,7 @@ function parseHandRaiseSignal(
     return senderIdentity ? { ParticipantId: senderIdentity, Raised: true } : null;
   }
   try {
-    const parsed = JSON.parse(trimmed) as {
-      participantId?: unknown;
-      ParticipantId?: unknown;
-      identity?: unknown;
-      raised?: unknown;
-      Raised?: unknown;
-    };
+    const parsed = JSON.parse(trimmed) as HandRaiseSignalPayload;
     const id = parsed.participantId ?? parsed.ParticipantId ?? parsed.identity ?? senderIdentity;
     if (typeof id !== 'string' || id.trim().length === 0) {
       return null;
