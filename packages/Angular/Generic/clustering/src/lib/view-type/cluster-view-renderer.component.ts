@@ -321,7 +321,8 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
   private _entity: EntityInfo | null = null;
   @Input()
   set entity(value: EntityInfo | null) {
-    const changed = !UUIDsEqual(value?.ID, this._entity?.ID);
+    const idChanged = !UUIDsEqual(value?.ID, this._entity?.ID);
+    const refChanged = value !== this._entity;
     this._entity = value;
     if (this.entityHasFieldLevelSecurity(value)) {
       this._config = this.stripCachedLabelsIfFls(this._config, value);
@@ -330,8 +331,13 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
         this.ActiveConfig = rest;
       }
     }
-    if (changed) {
-      this.scheduleRecluster();
+    if (refChanged) {
+      // Invalidate any in-flight clustering/naming run whenever the EntityInfo instance changes
+      // (including same-ID metadata refreshes carrying stricter FLS rules).
+      this.runToken++;
+      if (idChanged || value !== null) {
+        this.scheduleRecluster();
+      }
     }
   }
   get entity(): EntityInfo | null {
@@ -551,11 +557,11 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
 
       const cfg = this.buildClusterConfig(entity, docID);
       const result = await this.clusteringService.RunClustering(vectors, cfg);
-      if (this.isStale(token)) {
+      if (this.isStale(token) || !this._entity || this._entity !== entity) {
         return;
       }
 
-      this.FieldPriority = this.computeFieldPriority(entity);
+      this.FieldPriority = this.computeFieldPriority(this._entity);
       const fingerprint = ComputeClusterMembershipFingerprint(
         this.ActiveConfig.algorithm,
         this.ActiveConfig.k,
@@ -568,7 +574,7 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
       this.userEditedLabelsByClusterId.clear();
 
       if (this.ActiveConfig.nameClusters) {
-        const cached = this.findCachedLabels(entity, fingerprint, result.Clusters);
+        const cached = this.findCachedLabels(this._entity, fingerprint, result.Clusters);
         if (cached) {
           const labeledClusters = this.buildLabeledClusters(result.Clusters, cached);
           this.applyResult(token, result.Points, labeledClusters);
@@ -580,7 +586,7 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
 
       // Fire LLM cluster naming in the background (non-blocking) when enabled and both caches missed.
       if (this.ActiveConfig.nameClusters) {
-        void this.fetchAndPersistClusterLabelsFromLLM(gqlProvider, token, entity, result, fingerprint);
+        void this.fetchAndPersistClusterLabelsFromLLM(gqlProvider, token, this._entity, result, fingerprint);
       }
     } catch (err) {
       this.applyError(token, err instanceof Error ? err.message : String(err));

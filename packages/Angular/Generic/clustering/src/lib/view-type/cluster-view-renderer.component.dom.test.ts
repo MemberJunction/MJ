@@ -847,5 +847,87 @@ describe('ClusterViewRendererComponent (DOM)', () => {
       );
       expect(setSettingSpy).not.toHaveBeenCalled();
     });
+
+    it('rejects old Tier-2 cached labels after same-ID EntityInfo replacement during RunClustering', async () => {
+      const entityV1 = makeClusterEntity();
+      Object.defineProperty(entityV1, 'FieldLevelSecurityApplies', { get: () => true, configurable: true });
+      entityV1.GetDeniedReadFields = () => new Set<string>();
+
+      const entityV2Stricter = makeClusterEntity();
+      Object.defineProperty(entityV2Stricter, 'FieldLevelSecurityApplies', { get: () => true, configurable: true });
+      entityV2Stricter.GetDeniedReadFields = () => new Set<string>(['description']);
+
+      const fingerprint = ComputeClusterMembershipFingerprint('kmeans', 2, SAMPLE_DOC_ID, SAMPLE_POINTS);
+      // Pre-populate Tier-2 cache ONLY for entityV1's unrestricted policy hash
+      const userSettings = new Map<string, string>();
+      const { gqlProvider, runAIPromptSpy } = stubPipeline({
+        userSettings,
+        runAIPromptResult: [
+          { clusterId: 0, label: 'Safe Restricted Cluster A' },
+          { clusterId: 1, label: 'Safe Restricted Cluster B' },
+        ],
+      });
+
+      // Defer RunClustering for the first call (entityV1) so we can swap entityV2Stricter mid-flight
+      let resolveFirstCluster!: (res: ClusterVisualizationResult) => void;
+      let clusterCallCount = 0;
+      vi.spyOn(ClusteringService.prototype, 'RunClustering').mockImplementation(() => {
+        clusterCallCount++;
+        if (clusterCallCount === 1) {
+          return new Promise<ClusterVisualizationResult>((resolve) => {
+            resolveFirstCluster = resolve;
+          });
+        }
+        return Promise.resolve(buildSampleClusteringResult());
+      });
+
+      const fixture = renderComponentFixture(ClusterViewRendererComponent, {
+        imports: [ClusteringModule],
+        setup: (c) => {
+          c.Provider = gqlProvider;
+          c.entity = entityV1;
+          c.config = { algorithm: 'kmeans', k: 2, nameClusters: true };
+        },
+      });
+
+      // Seed the exact entityV1 Tier-2 cache key with privileged labels
+      const v1CacheKey = (
+        fixture.componentInstance as unknown as { buildUserLabelCacheKey: (e: EntityInfo, fp: string) => string | null }
+      ).buildUserLabelCacheKey(entityV1, fingerprint)!;
+      userSettings.set(
+        v1CacheKey,
+        JSON.stringify({
+          fingerprint,
+          updatedAt: '2026-12-12T22:00:00.000Z',
+          labels: [
+            { clusterId: 0, label: 'Revoked Privileged Label A', isUserEdited: false },
+            { clusterId: 1, label: 'Revoked Privileged Label B', isUserEdited: false },
+          ],
+        })
+      );
+
+      // Let first run reach await RunClustering(...)
+      await flushClustering();
+      expect(resolveFirstCluster).toBeDefined();
+
+      // Replace entity with stricter same-ID instance while RunClustering is still pending
+      fixture.componentInstance.entity = entityV2Stricter;
+
+      // Resolve the stale first RunClustering call — MUST be ignored (NEVER serving Revoked Privileged Labels!)
+      resolveFirstCluster(buildSampleClusteringResult());
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(fixture.componentInstance.Clusters.map((c) => c.Label)).not.toContain('Revoked Privileged Label A');
+
+      // Let the newly scheduled recluster for entityV2Stricter finish
+      await flushClustering();
+      fixture.detectChanges();
+
+      expect(fixture.componentInstance.Clusters.map((c) => c.Label)).toEqual([
+        'Safe Restricted Cluster A',
+        'Safe Restricted Cluster B',
+      ]);
+      expect(runAIPromptSpy).toHaveBeenCalledTimes(1);
+    });
   });
 });
