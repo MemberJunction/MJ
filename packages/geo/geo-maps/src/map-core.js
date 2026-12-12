@@ -564,13 +564,19 @@ var MapCore = (function () {
                         }
                         var popupTitle = recordsInCluster.length + ' records in cluster';
                         var popupHtml = buildClusterPopup(recordsInCluster, popupTitle, config);
-                        if (typeof cMarker.bindPopup === 'function' && typeof cMarker.openPopup === 'function') {
-                            cMarker.bindPopup(popupHtml).openPopup();
-                        } else if (typeof L.popup === 'function') {
+                        // Prefer a standalone L.popup().openOn(map) so Leaflet never attaches a
+                        // conflicting marker click-toggle handler that closes the popup on reopen.
+                        if (typeof L.popup === 'function') {
                             L.popup()
                                 .setLatLng(typeof cMarker.getLatLng === 'function' ? cMarker.getLatLng() : latLngList[0])
                                 .setContent(popupHtml)
                                 .openOn(map);
+                        } else if (
+                            typeof cMarker.bindPopup === 'function' &&
+                            typeof cMarker.openPopup === 'function' &&
+                            (typeof cMarker.getPopup !== 'function' || !cMarker.getPopup())
+                        ) {
+                            cMarker.bindPopup(popupHtml).openPopup();
                         }
                     });
                 })(clusterMarker, clusterLatLngs, cl.records, samePoint, clusterMaxZoom);

@@ -276,7 +276,7 @@ For a complete production-grade reference library exercising every built-in View
 | **Map** | 4 | *Global ICF Members Directory (Cluster Map)*, *Global Member Density by Country (Choropleth Map)*, *Creameries & Partner Organizations (Points Map)*, *ICF Members — World Map* |
 | **Timeline** | 3 | *2026 Operations Tasks Schedule (Gantt Timeline)* (Priority swimlanes, progress bars), *Order Fulfillment Schedule (Gantt Timeline)*, *ICF Advocacy & Policy Activity Feed (Timeline)* |
 | **Calendar** | 2 | *2026 Governance Elections Calendar (Month)* (multi-day spanning bars), *Committee Governance Meetings (Agenda Calendar)* |
-| **Cluster** | 2 | *Operations Tasks Semantic Clusters (K-Means)* (`MJ_BizApps_Tasks: Tasks`), *Governance Meeting Notes Semantic Clusters (K-Means)* (`MJ_BizApps_Tasks: Meeting Notes`) |
+| **Cluster** | 2 | *Operations Tasks Semantic Clusters (K-Means)* (`MJ_BizApps_Tasks: Tasks`), *Analytics Queries Semantic Clusters (K-Means)* (`MJ: Queries`) |
 | **Tag Cloud** | 2 | *Spend-Weighted Member Segments (Tag Cloud)*, *Competition Artisan Cheeses Cloud (Tag Cloud)* (+ *Artisan Cheese Job Titles Cloud*) |
 
 *(Note: `MemberJunction/more-cheese` is a downstream reference app repo built on top of MemberJunction — its showcase views are not part of MJ core metadata and serve as live end-to-end authoring examples.)*

@@ -478,4 +478,68 @@ describe('MapCore built-in zoom-aware clustering (@memberjunction/geo-maps)', ()
       hostRoot.remove();
     }
   });
+
+  it('P1: cluster popup can be closed and reopened cleanly on subsequent clicks without Leaflet toggle conflict', () => {
+    const harness = createFakeLeaflet(3);
+    const openedPopups: Array<{ latLng: FakeLatLng; html: string; isOpen: boolean }> = [];
+    const popupTracker: { current: { latLng: FakeLatLng; html: string; isOpen: boolean } | null } = { current: null };
+
+    // Simulate Leaflet's L.popup().setLatLng().setContent().openOn(map)
+    harness.globalL['popup'] = () => {
+      const popupState = { latLng: { lat: 0, lng: 0 }, html: '', isOpen: false };
+      const api = {
+        setLatLng(ll: FakeLatLng) {
+          popupState.latLng = ll;
+          return api;
+        },
+        setContent(html: string) {
+          popupState.html = html;
+          return api;
+        },
+        openOn() {
+          popupState.isOpen = true;
+          popupTracker.current = popupState;
+          openedPopups.push(popupState);
+          return api;
+        },
+      };
+      return api;
+    };
+
+    (globalThis as Record<string, unknown>)['L'] = harness.globalL;
+
+    const engine = MapCore.createEngine({
+      container: document.createElement('div'),
+      clusterMarkers: true,
+    });
+
+    engine.render(
+      [
+        { ID: '1', Name: 'Suite 100', __mj_Latitude: 41.88, __mj_Longitude: -87.63 },
+        { ID: '2', Name: 'Suite 200', __mj_Latitude: 41.88, __mj_Longitude: -87.63 },
+      ],
+      'point',
+    );
+
+    const clusterBadge = harness.addedLayers[0];
+    // 1st click opens popup via standalone L.popup (no conflicting bindPopup installed on marker)
+    clusterBadge.click();
+    expect(clusterBadge.popupHtml).toBeUndefined();
+    expect(openedPopups).toHaveLength(1);
+    expect(popupTracker.current?.isOpen).toBe(true);
+    expect(popupTracker.current?.html).toContain('Suite 100');
+
+    // User closes popup
+    const getCurrent = () => popupTracker.current;
+    getCurrent()!.isOpen = false;
+    popupTracker.current = null;
+
+    // 2nd click reopens popup cleanly!
+    clusterBadge.click();
+    expect(openedPopups).toHaveLength(2);
+    expect(getCurrent()?.isOpen).toBe(true);
+    expect(getCurrent()?.html).toContain('Suite 200');
+
+    engine.destroy();
+  });
 });
