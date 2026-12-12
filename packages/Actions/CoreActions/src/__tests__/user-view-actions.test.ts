@@ -1497,7 +1497,7 @@ describe('Query Builder MJ: User Views CoreActions', () => {
                     values: [{ field: 'Salary', op: 'sum', showAs: 'percent_of_row', format: 'currency' }],
                     showGrandTotals: true,
                     showSubtotals: true,
-                    heatmapMode: 'heatmap',
+                    cellVisualization: 'heatmap',
                     dateBuckets: { HireDate: 'quarter' },
                 },
             },
@@ -1754,5 +1754,113 @@ describe('Query Builder MJ: User Views CoreActions', () => {
         const defaults = getOutput(singleParams, 'RecommendedDefaults') as Record<string, string | null>;
         expect(defaults.ChartMeasureField).not.toBe('Salary');
         expect(defaults.PivotMeasureField).not.toBe('Salary');
+    });
+
+    it('P1 #9 & P2 #17: rejects null non-nullable fields, string Pivot.values, invalid currencyCode "$", and normalizes legacy heatmapMode', async () => {
+        const employees = buildEmployeesEntity();
+        const viewStub = makeMockViewEntity();
+        const provider = makeProvider([employees, buildUserViewsEntityInfo()], () => viewStub);
+        setupDefaultRunView();
+
+        const invalidPayloads: Array<{ name: string; config: Record<string, unknown> }> = [
+            { name: 'NullRowFields', config: { rowFields: null } },
+            { name: 'StringValues', config: { values: 'Salary' } },
+            {
+                name: 'BadCurrency',
+                config: { rowFields: ['Department'], values: [{ field: 'Salary', op: 'sum', format: 'currency', currencyCode: '$' }] },
+            },
+        ];
+
+        for (const payload of invalidPayloads) {
+            const res = await new CreateUserViewAction().Run(
+                makeRunParams(
+                    'Create User View',
+                    hrUser,
+                    [
+                        { Name: 'EntityName', Type: 'Input', Value: 'Employees' },
+                        { Name: 'Name', Type: 'Input', Value: payload.name },
+                        { Name: 'ViewTypeName', Type: 'Input', Value: 'Pivot' },
+                        { Name: 'ViewTypeConfigJson', Type: 'Input', Value: payload.config },
+                    ],
+                    provider
+                )
+            );
+            expect(res.Success, `${payload.name} should fail`).toBe(false);
+            expect(res.ResultCode, `${payload.name} result code`).toBe('INVALID_FILTER');
+        }
+        expect(viewStub.Save).not.toHaveBeenCalled();
+
+        // Legacy Pivot heatmapMode: 'data_bars' normalizes cleanly to canonical cellVisualization: 'databars'
+        const legacyRes = await new CreateUserViewAction().Run(
+            makeRunParams(
+                'Create User View',
+                hrUser,
+                [
+                    { Name: 'EntityName', Type: 'Input', Value: 'Employees' },
+                    { Name: 'Name', Type: 'Input', Value: 'Legacy Pivot Viz' },
+                    { Name: 'ViewTypeName', Type: 'Input', Value: 'Pivot' },
+                    {
+                        Name: 'ViewTypeConfigJson',
+                        Type: 'Input',
+                        Value: { rowFields: ['Department'], heatmapMode: 'data_bars' },
+                    },
+                ],
+                provider
+            )
+        );
+        expect(legacyRes.Success).toBe(true);
+        const persisted = JSON.parse(viewStub.DisplayState ?? '{}') as {
+            viewTypeConfigs?: Array<{ viewTypeId: string; config: Record<string, unknown> }>;
+        };
+        const pivotEntry = persisted.viewTypeConfigs?.find((c) => UUIDsEqual(c.viewTypeId, PIVOT_VIEW_TYPE_ID));
+        expect(pivotEntry?.config['cellVisualization']).toBe('databars');
+    });
+
+    it('P1 #10: UpdateUserViewAction preserves all existing keyed-object viewTypeConfigs instead of wiping them', async () => {
+        const employees = buildEmployeesEntity();
+        const existingView = makeMockViewEntity({
+            ID: 'V-KEYED-CFG',
+            UserID: hrUser.ID,
+            EntityID: EMPLOYEES_ENTITY_ID,
+            Name: 'Multi-Mode Legacy View',
+            ViewTypeID: KANBAN_VIEW_TYPE_ID,
+            DisplayState: JSON.stringify({
+                defaultMode: 'kanban',
+                viewTypeConfigs: {
+                    [CHART_VIEW_TYPE_ID]: { chartType: 'bar', categoryField: 'Department' },
+                    Kanban: { groupByField: 'Department', titleField: 'Name' },
+                },
+            }),
+        });
+        const provider = makeProvider([employees, buildUserViewsEntityInfo()], () => existingView);
+        setupDefaultRunView();
+
+        const res = await new UpdateUserViewAction().Run(
+            makeRunParams(
+                'Update User View',
+                hrUser,
+                [
+                    { Name: 'ViewID', Type: 'Input', Value: 'V-KEYED-CFG' },
+                    { Name: 'ViewTypeConfigJson', Type: 'Input', Value: { wipLimits: { Engineering: 4 } } },
+                ],
+                provider
+            )
+        );
+        expect(res.Success).toBe(true);
+        const persisted = JSON.parse(existingView.DisplayState ?? '{}') as {
+            viewTypeConfigs?: Array<{ viewTypeId: string; config: Record<string, unknown> }>;
+        };
+        expect(Array.isArray(persisted.viewTypeConfigs)).toBe(true);
+        expect(persisted.viewTypeConfigs).toHaveLength(2);
+
+        const chartEntry = persisted.viewTypeConfigs?.find((c) => UUIDsEqual(c.viewTypeId, CHART_VIEW_TYPE_ID));
+        expect(chartEntry?.config).toEqual({ chartType: 'bar', categoryField: 'Department' });
+
+        const kanbanEntry = persisted.viewTypeConfigs?.find((c) => UUIDsEqual(c.viewTypeId, KANBAN_VIEW_TYPE_ID));
+        expect(kanbanEntry?.config).toEqual({
+            groupByField: 'Department',
+            titleField: 'Name',
+            wipLimits: { Engineering: 4 },
+        });
     });
 });

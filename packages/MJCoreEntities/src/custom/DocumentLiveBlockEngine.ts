@@ -250,9 +250,21 @@ export function BuildBlockIdentityBinding(
         case 'SavedQuery':
             sourceTargetId = spec.QueryID?.trim() || spec.QueryName?.trim() || undefined;
             break;
-        case 'EntityView':
-            sourceTargetId = spec.ViewID?.trim() || spec.EntityName?.trim() || spec.ViewName?.trim() || undefined;
+        case 'EntityView': {
+            const normalizedViewId = spec.ViewID?.trim() ? NormalizeUUID(spec.ViewID.trim()) : '';
+            const normalizedEntityName = spec.EntityName?.trim().toLowerCase() || '';
+            const normalizedViewName = spec.ViewName?.trim().toLowerCase() || '';
+            if (normalizedViewId && normalizedEntityName) {
+                sourceTargetId = `entity-view:${normalizedViewId}|${normalizedEntityName}`;
+            } else if (normalizedViewId) {
+                sourceTargetId = `entity-view:${normalizedViewId}`;
+            } else if (normalizedEntityName) {
+                sourceTargetId = normalizedEntityName;
+            } else if (normalizedViewName) {
+                sourceTargetId = `view-name:${normalizedViewName}`;
+            }
             break;
+        }
         case 'DashboardPart':
             sourceTargetId = spec.DashboardID?.trim() || spec.DashboardName?.trim() || undefined;
             break;
@@ -507,7 +519,24 @@ export interface DocumentBlockExecutionResult {
         FrozenByUserID: string;
         FrozenByUserName: string;
         SnapshotContentHash?: string;
+        SnapshotCacheKey?: string;
     };
+}
+
+/**
+ * Result returned by {@link DocumentLiveBlockEngine.ProjectFrozenSnapshotForViewer}.
+ */
+export interface FrozenSnapshotViewerProjection {
+    /** True when identity checks passed and viewer-scoped FLS projection succeeded. */
+    Allowed: boolean;
+    /** Projected snapshot (with empty Columns/Rows when `Allowed === false`), or `null` when missing. */
+    Snapshot: FrozenBlockSnapshot | null;
+    /** Visible columns after viewer FLS projection (empty when failed closed). */
+    Columns: DocumentBlockColumn[];
+    /** Visible rows after viewer FLS projection (empty when failed closed). */
+    Rows: BlockRecord[];
+    /** Reason when projection failed closed (`Allowed === false`). */
+    ErrorMessage?: string;
 }
 
 /**
@@ -1677,7 +1706,6 @@ export class DocumentLiveBlockEngine extends BaseSingleton<DocumentLiveBlockEngi
             };
         }
 
-        const binding = BuildBlockIdentityBinding(spec, hostArtifactId);
         const resolvedEntityName = result.EntityName ?? spec.EntityName;
         const resolvedViewId = result.ViewID ?? spec.ViewID;
         const resolvedViewName = result.ViewName ?? spec.ViewName;
@@ -1687,6 +1715,14 @@ export class DocumentLiveBlockEngine extends BaseSingleton<DocumentLiveBlockEngi
         const resolvedDisplayState = result.DisplayState !== undefined ? result.DisplayState : spec.DisplayState;
         const resolvedEmbedDisplayMode: DocumentEmbedDisplayMode | undefined =
             spec.EmbedDisplayMode ?? (result.Kind === 'EntityView' ? 'snapshot' : undefined);
+
+        const resolvedSpecForBinding: DocumentBlockSpec = {
+            ...spec,
+            ...(resolvedEntityName ? { EntityName: resolvedEntityName } : {}),
+            ...(resolvedViewId ? { ViewID: resolvedViewId } : {}),
+            ...(resolvedViewName ? { ViewName: resolvedViewName } : {})
+        };
+        const binding = BuildBlockIdentityBinding(resolvedSpecForBinding, hostArtifactId);
 
         const snapshotBase: FrozenBlockSnapshot = {
             FrozenAt: new Date().toISOString(),
@@ -2272,6 +2308,74 @@ export class DocumentLiveBlockEngine extends BaseSingleton<DocumentLiveBlockEngi
     ): { Valid: boolean; ErrorMessage?: string } {
         return validateEntityViewOrderBy(orderBy, entityInfo, deniedFields);
     }
+
+    /**
+     * Builds the single canonical deterministic payload string signed by {@link ComputeFrozenSnapshotHash}.
+     */
+    public BuildFrozenSnapshotCanonicalPayload(snap: FrozenSnapshotHashablePayload): string {
+        return BuildFrozenSnapshotCanonicalPayload(snap);
+    }
+
+    /**
+     * Builds the canonical SHA-256 verification cache key covering every HMAC-signed snapshot field,
+     * its signature, and the outer block identity binding.
+     */
+    public BuildFrozenSnapshotCacheKey(
+        spec: FrozenSnapshotCacheKeySpec,
+        hostArtifactId?: string | null,
+        explicitSnapshot?: FrozenBlockSnapshot | null
+    ): string {
+        return BuildFrozenSnapshotCacheKey(spec, hostArtifactId, explicitSnapshot);
+    }
+
+    /**
+     * Projects a frozen snapshot's columns and rows through viewer-scoped FLS.
+     * Resolves entity metadata exclusively from authenticated snapshot identity (`snap.EntityName`),
+     * rejects conflicting outer metadata, and fails closed (returning empty `Columns` and `Rows`)
+     * whenever FLS projection cannot be established for an entity-backed block.
+     */
+    public ProjectFrozenSnapshotForViewer(
+        spec: Pick<DocumentBlockSpec, 'Kind' | 'EntityName' | 'ViewID' | 'FrozenSnapshot'>,
+        viewerUser: UserInfo | null | undefined,
+        provider?: IMetadataProvider | null
+    ): FrozenSnapshotViewerProjection {
+        const snap = spec.FrozenSnapshot;
+        if (!snap) {
+            return {
+                Allowed: false,
+                Snapshot: null,
+                Columns: [],
+                Rows: [],
+                ErrorMessage: 'Frozen block is missing a valid FrozenSnapshot payload.'
+            };
+        }
+        const activeProvider = provider ?? Metadata.Provider;
+        const projected = scrubFrozenSnapshotForViewer(snap, spec, activeProvider, viewerUser ?? undefined);
+        if (!projected.Allowed) {
+            return {
+                Allowed: false,
+                Snapshot: {
+                    ...snap,
+                    Columns: [],
+                    Rows: [],
+                    TotalRowCount: 0
+                },
+                Columns: [],
+                Rows: [],
+                ErrorMessage: projected.ErrorMessage
+            };
+        }
+        return {
+            Allowed: true,
+            Snapshot: {
+                ...snap,
+                Columns: projected.Columns,
+                Rows: projected.Rows
+            },
+            Columns: projected.Columns,
+            Rows: projected.Rows
+        };
+    }
 }
 
 /**
@@ -2409,41 +2513,65 @@ export function ValidateFrozenBlockSnapshot(
 }
 
 /**
- * Computes an HMAC-SHA256 signature (`'hmac-sha256:<hex>'`) over the canonical payload of a
- * {@link FrozenBlockSnapshot}, including `FrozenByUserName` (`B7`) and optional identity `Binding` (`S3`).
+ * Subset of {@link FrozenBlockSnapshot} fields covered by the canonical HMAC-SHA256 payload.
  */
-export function ComputeFrozenSnapshotHash(
-    snap: Pick<
-        FrozenBlockSnapshot,
-        | 'FrozenAt'
-        | 'FrozenByUserID'
-        | 'FrozenByUserName'
-        | 'Columns'
-        | 'Rows'
-        | 'TotalRowCount'
-        | 'ArtifactContentSnapshot'
-        | 'ArtifactTypeSnapshot'
-        | 'SecurityWarningAcknowledged'
-        | 'EntityName'
-        | 'ViewID'
-        | 'ViewName'
-        | 'ViewTypeID'
-        | 'ViewTypeName'
-        | 'ViewTypeOverride'
-        | 'DisplayState'
-        | 'EmbedDisplayMode'
-        | 'Binding'
-    >,
-    signingSecret?: string
-): string {
-    const secret = resolveFrozenSnapshotSigningSecret(signingSecret);
-    if (!secret) {
-        throw new Error(
-            'MJ_FROZEN_BLOCK_HMAC_SECRET (>= 32 bytes) must be configured on the server before signing or verifying frozen block snapshots.'
-        );
-    }
+export type FrozenSnapshotHashablePayload = Pick<
+    FrozenBlockSnapshot,
+    | 'FrozenAt'
+    | 'FrozenByUserID'
+    | 'FrozenByUserName'
+    | 'Columns'
+    | 'Rows'
+    | 'TotalRowCount'
+    | 'ArtifactContentSnapshot'
+    | 'ArtifactTypeSnapshot'
+    | 'SecurityWarningAcknowledged'
+    | 'EntityName'
+    | 'ViewID'
+    | 'ViewName'
+    | 'ViewTypeID'
+    | 'ViewTypeName'
+    | 'ViewTypeOverride'
+    | 'DisplayState'
+    | 'EmbedDisplayMode'
+    | 'Binding'
+>;
+
+/**
+ * Subset of {@link DocumentBlockSpec} fields covered by {@link BuildFrozenSnapshotCacheKey}.
+ */
+export type FrozenSnapshotCacheKeySpec = Pick<
+    DocumentBlockSpec,
+    | 'BlockID'
+    | 'Kind'
+    | 'EntityName'
+    | 'ViewID'
+    | 'ViewName'
+    | 'ViewTypeID'
+    | 'ViewTypeName'
+    | 'ViewTypeOverride'
+    | 'DisplayState'
+    | 'EmbedDisplayMode'
+    | 'QueryID'
+    | 'QueryName'
+    | 'DashboardID'
+    | 'DashboardName'
+    | 'ComponentID'
+    | 'ComponentName'
+    | 'ArtifactID'
+    | 'FrozenSnapshot'
+> & {
+    SourceType?: string;
+    SourceID?: string;
+};
+
+/**
+ * Builds the single canonical deterministic payload string signed by {@link ComputeFrozenSnapshotHash}
+ * and reused by browser verification caching ({@link BuildFrozenSnapshotCacheKey}).
+ */
+export function BuildFrozenSnapshotCanonicalPayload(snap: FrozenSnapshotHashablePayload): string {
     const normalizedBinding = NormalizeFrozenSnapshotIdentityBinding(snap.Binding);
-    const payload = canonicalizeForHash({
+    return canonicalizeForHash({
         FrozenAt: snap.FrozenAt,
         FrozenByUserID: snap.FrozenByUserID,
         FrozenByUserName: snap.FrozenByUserName ?? null,
@@ -2463,6 +2591,69 @@ export function ComputeFrozenSnapshotHash(
         ...(snap.EmbedDisplayMode !== undefined ? { EmbedDisplayMode: snap.EmbedDisplayMode } : {}),
         ...(normalizedBinding ? { Binding: normalizedBinding } : {})
     });
+}
+
+/**
+ * Builds a deterministic SHA-256 verification cache key over EVERY HMAC-signed snapshot field
+ * (via {@link BuildFrozenSnapshotCanonicalPayload}), the snapshot signature, and the block's
+ * expected identity binding and presentation metadata.
+ *
+ * Modifying any signed or identity-bound field produces a distinct cache key so the browser
+ * never reuses a stale verification verdict for a modified snapshot.
+ */
+export function BuildFrozenSnapshotCacheKey(
+    spec: FrozenSnapshotCacheKeySpec,
+    hostArtifactId?: string | null,
+    explicitSnapshot?: FrozenBlockSnapshot | null
+): string {
+    const snap = explicitSnapshot ?? spec.FrozenSnapshot;
+    if (!snap) {
+        return '';
+    }
+    const canonicalPayload = BuildFrozenSnapshotCanonicalPayload(snap);
+    const expectedBinding = BuildBlockIdentityBinding(spec, hostArtifactId);
+    const envelope = canonicalizeForHash({
+        CanonicalPayload: canonicalPayload,
+        SnapshotContentHash: snap.SnapshotContentHash ?? '',
+        ExpectedBinding: expectedBinding,
+        SpecBlockID: spec.BlockID,
+        SpecKind: spec.Kind,
+        SpecSourceType: spec.SourceType ?? null,
+        SpecSourceID: spec.SourceID ? NormalizeUUID(spec.SourceID) : null,
+        SpecEntityName: spec.EntityName ?? null,
+        SpecViewID: spec.ViewID ? NormalizeUUID(spec.ViewID) : null,
+        SpecViewName: spec.ViewName ?? null,
+        SpecViewTypeID: spec.ViewTypeID ? NormalizeUUID(spec.ViewTypeID) : null,
+        SpecViewTypeName: spec.ViewTypeName ?? null,
+        SpecViewTypeOverride: spec.ViewTypeOverride ?? null,
+        SpecDisplayState: spec.DisplayState ?? null,
+        SpecEmbedDisplayMode: spec.EmbedDisplayMode ?? null,
+        SpecQueryID: spec.QueryID ? NormalizeUUID(spec.QueryID) : null,
+        SpecQueryName: spec.QueryName ?? null,
+        SpecArtifactID: spec.ArtifactID ? NormalizeUUID(spec.ArtifactID) : null,
+        SpecComponentID: spec.ComponentID ? NormalizeUUID(spec.ComponentID) : null,
+        SpecDashboardID: spec.DashboardID ? NormalizeUUID(spec.DashboardID) : null
+    });
+    const digest = sha256Bytes(utf8EncodeBytes(envelope));
+    const hex = Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('');
+    return `${spec.BlockID}:sha256:${hex}`;
+}
+
+/**
+ * Computes an HMAC-SHA256 signature (`'hmac-sha256:<hex>'`) over the canonical payload of a
+ * {@link FrozenBlockSnapshot}, including `FrozenByUserName` (`B7`) and optional identity `Binding` (`S3`).
+ */
+export function ComputeFrozenSnapshotHash(
+    snap: FrozenSnapshotHashablePayload,
+    signingSecret?: string
+): string {
+    const secret = resolveFrozenSnapshotSigningSecret(signingSecret);
+    if (!secret) {
+        throw new Error(
+            'MJ_FROZEN_BLOCK_HMAC_SECRET (>= 32 bytes) must be configured on the server before signing or verifying frozen block snapshots.'
+        );
+    }
+    const payload = BuildFrozenSnapshotCanonicalPayload(snap);
     return `hmac-sha256:${hmacSha256HexUtf8(secret, payload)}`;
 }
 
@@ -3186,30 +3377,108 @@ async function resolveEntityViewMetadata(
 }
 
 /**
+ * Resolves the authenticated entity name for a frozen snapshot exclusively from signed snapshot
+ * metadata (`snap.EntityName` or an entity-authenticated `snap.Binding.SourceTargetID`), rejecting
+ * any conflict with the unsigned outer `spec.EntityName` or `spec.ViewID`.
+ */
+function resolveAuthenticatedFrozenEntityName(
+    snap: FrozenBlockSnapshot,
+    spec: Pick<DocumentBlockSpec, 'Kind' | 'EntityName' | 'ViewID'>
+): {
+    Valid: boolean;
+    IsEntityBacked: boolean;
+    EntityName?: string;
+    ErrorMessage?: string;
+} {
+    const snapEntityName = (snap.EntityName ?? '').trim();
+    const specEntityName = (spec.EntityName ?? '').trim();
+
+    if (snapEntityName.length > 0 && specEntityName.length > 0 && snapEntityName.toLowerCase() !== specEntityName.toLowerCase()) {
+        return {
+            Valid: false,
+            IsEntityBacked: true,
+            ErrorMessage: `FrozenSnapshot entity identity mismatch: snapshot belongs to '${snapEntityName}' but block specifies '${specEntityName}'.`
+        };
+    }
+
+    const snapViewId = (snap.ViewID ?? '').trim();
+    const specViewId = (spec.ViewID ?? '').trim();
+    if (snapViewId.length > 0 && specViewId.length > 0 && !UUIDsEqual(snapViewId, specViewId)) {
+        return {
+            Valid: false,
+            IsEntityBacked: true,
+            ErrorMessage: 'FrozenSnapshot ViewID mismatch between outer block specification and authenticated snapshot.'
+        };
+    }
+
+    const isEntityBacked = spec.Kind === 'EntityView' || snapEntityName.length > 0;
+    if (!isEntityBacked) {
+        return { Valid: true, IsEntityBacked: false };
+    }
+
+    if (snapEntityName.length > 0) {
+        return { Valid: true, IsEntityBacked: true, EntityName: snapEntityName };
+    }
+
+    // Legacy EntityView snapshot without snap.EntityName: accept spec.EntityName ONLY if authenticated by snap.Binding
+    const boundSource = (snap.Binding?.SourceTargetID ?? '').trim().toLowerCase();
+    if (
+        specEntityName.length > 0 &&
+        boundSource.length > 0 &&
+        (boundSource === specEntityName.toLowerCase() || boundSource.endsWith(`|${specEntityName.toLowerCase()}`))
+    ) {
+        return { Valid: true, IsEntityBacked: true, EntityName: specEntityName };
+    }
+
+    return {
+        Valid: false,
+        IsEntityBacked: true,
+        ErrorMessage: 'Cannot enforce field-level security: frozen EntityView snapshot is missing authenticated EntityName metadata.'
+    };
+}
+
+/**
  * Projects frozen snapshot columns and rows through viewer-scoped FLS so denied entity fields
- * never leak to a restricted viewer even when reading a previously frozen snapshot.
+ * never leak to a restricted viewer. Resolves entity metadata exclusively from authenticated
+ * snapshot identity and fails closed whenever FLS projection cannot be established.
  */
 function scrubFrozenSnapshotForViewer(
     snap: FrozenBlockSnapshot,
-    spec: DocumentBlockSpec,
+    spec: Pick<DocumentBlockSpec, 'Kind' | 'EntityName' | 'ViewID'>,
     provider?: IMetadataProvider | null,
     user?: UserInfo
-): { Columns: DocumentBlockColumn[]; Rows: BlockRecord[] } {
-    if (!provider || !user) {
-        return { Columns: snap.Columns, Rows: snap.Rows };
+): { Allowed: boolean; Columns: DocumentBlockColumn[]; Rows: BlockRecord[]; ErrorMessage?: string } {
+    const identity = resolveAuthenticatedFrozenEntityName(snap, spec);
+    if (!identity.Valid) {
+        return { Allowed: false, Columns: [], Rows: [], ErrorMessage: identity.ErrorMessage };
     }
-    const entityName = (spec.EntityName || snap.EntityName || '').trim();
-    if (!entityName || typeof provider.EntityByName !== 'function') {
-        return { Columns: snap.Columns, Rows: snap.Rows };
+    if (!identity.IsEntityBacked) {
+        return { Allowed: true, Columns: snap.Columns, Rows: snap.Rows };
     }
-    const entityInfo = provider.EntityByName(entityName);
-    if (!entityInfo || !entityInfo.FieldLevelSecurityApplies) {
-        return { Columns: snap.Columns, Rows: snap.Rows };
+    if (!provider || typeof provider.EntityByName !== 'function' || !user) {
+        return {
+            Allowed: false,
+            Columns: [],
+            Rows: [],
+            ErrorMessage: 'Cannot enforce field-level security on frozen snapshot: viewer user or metadata provider is unavailable.'
+        };
+    }
+    const entityInfo = provider.EntityByName(identity.EntityName!);
+    if (!entityInfo) {
+        return {
+            Allowed: false,
+            Columns: [],
+            Rows: [],
+            ErrorMessage: `Cannot enforce field-level security: entity metadata for '${identity.EntityName}' could not be resolved.`
+        };
+    }
+    if (!entityInfo.FieldLevelSecurityApplies) {
+        return { Allowed: true, Columns: snap.Columns, Rows: snap.Rows };
     }
     // fls-guard: project FrozenBlockSnapshot rows and columns against viewer FLS before returning
     const deniedFields = new Set(Array.from(entityInfo.GetDeniedReadFields(user)).map((f) => f.trim().toLowerCase()));
     if (deniedFields.size === 0) {
-        return { Columns: snap.Columns, Rows: snap.Rows };
+        return { Allowed: true, Columns: snap.Columns, Rows: snap.Rows };
     }
     const visibleColumns = snap.Columns.filter((col) => !deniedFields.has(col.Name.trim().toLowerCase()));
     const projected = (ProjectEntityValueRowsForUser(provider, entityInfo, snap.Rows, user) ?? []) as BlockRecord[];
@@ -3222,7 +3491,7 @@ function scrubFrozenSnapshotForViewer(
         }
         return clean;
     });
-    return { Columns: visibleColumns, Rows: scrubbedRows };
+    return { Allowed: true, Columns: visibleColumns, Rows: scrubbedRows };
 }
 
 function buildFrozenExecutionResult(
@@ -3249,7 +3518,21 @@ function buildFrozenExecutionResult(
     }
 
     const snap = spec.FrozenSnapshot;
-    const { Columns: safeColumns, Rows: safeRows } = scrubFrozenSnapshotForViewer(snap, spec, provider, user);
+    const projection = scrubFrozenSnapshotForViewer(snap, spec, provider, user);
+    if (!projection.Allowed) {
+        return {
+            BlockID: spec.BlockID,
+            Kind: spec.Kind,
+            Mode: 'Frozen',
+            Success: false,
+            AccessDenied: true,
+            ErrorMessage: projection.ErrorMessage ?? 'Cannot enforce field-level security on frozen snapshot.',
+            Columns: [],
+            Rows: [],
+            TotalRowCount: 0
+        };
+    }
+    const { Columns: safeColumns, Rows: safeRows } = projection;
     const frozenByUserName = snap.FrozenByUserName || snap.FrozenByUserID;
     const entityName = snap.EntityName ?? spec.EntityName;
     const viewId = snap.ViewID ?? spec.ViewID;
@@ -3259,6 +3542,7 @@ function buildFrozenExecutionResult(
     const displayState = snap.DisplayState !== undefined ? snap.DisplayState : spec.DisplayState;
     const viewTypeOverride = snap.ViewTypeOverride !== undefined ? snap.ViewTypeOverride : spec.ViewTypeOverride;
     const embedDisplayMode = snap.EmbedDisplayMode ?? spec.EmbedDisplayMode ?? 'snapshot';
+    const snapshotCacheKey = BuildFrozenSnapshotCacheKey(spec);
 
     return {
         BlockID: spec.BlockID,
@@ -3290,7 +3574,8 @@ function buildFrozenExecutionResult(
             FrozenAt: snap.FrozenAt,
             FrozenByUserID: snap.FrozenByUserID,
             FrozenByUserName: frozenByUserName,
-            SnapshotContentHash: snap.SnapshotContentHash
+            SnapshotContentHash: snap.SnapshotContentHash,
+            SnapshotCacheKey: snapshotCacheKey
         }
     };
 }

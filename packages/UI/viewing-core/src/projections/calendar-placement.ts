@@ -12,6 +12,12 @@ import type { ViewingFieldValue, ViewingRecord } from '../types/view-metadata.ty
 
 /** Number of days in a standard calendar week. */
 const DAYS_IN_WEEK = 7; // Calendar invariant: 7 days per week
+/** Milliseconds in a standard 24-hour UTC day for timestamp-preserving shifts. */
+const MS_PER_DAY = 86_400_000; // Time invariant: 24 * 60 * 60 * 1000 ms
+/** Pattern matching bare ISO calendar date strings without a time component (`YYYY-MM-DD`). */
+const BARE_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+/** Pattern detecting explicit UTC (`Z`) or numeric timezone offset (`±HH:MM` / `±HHMM`) suffix. */
+const EXPLICIT_TZ_PATTERN = /(?:Z|[+-]\d{2}:?\d{2})$/i;
 /** Maximum number of week rows displayed in a Gregorian month grid. */
 const MAX_MONTH_WEEKS = 6; // Calendar invariant: at most 6 week rows span any month
 /** Default visible event lanes per week row before collapsing extras into "+N more". */
@@ -48,10 +54,49 @@ export interface CalendarViewConfig {
   maxEventsPerDayCell?: number; // case-violation-ok-legacy-back-compat: persisted view-type config keys are camelCase in DisplayState.viewTypeConfigs
 }
 
-/** A date field resolved for placement: its name and whether it holds a calendar day. */
+/** A date field resolved for placement: its name, whether it holds a calendar day, and optional SQL type. */
 export interface CalendarField {
   Name: string;
   DateOnly: boolean;
+  /** Optional SQL column type (e.g. `'date'`, `'datetime'`, `'datetime2'`, `'datetimeoffset'`). */
+  SqlType?: string;
+}
+
+/** Options controlling timestamp-preserving day shifts in {@link ShiftDatePreservingTime}. */
+export interface ShiftDateOptions {
+  /** True when the field holds a calendar day without time-of-day (`SQL date`). */
+  DateOnly?: boolean;
+  /** Optional SQL column type (e.g. `'date'` vs `'datetime'`/`'datetime2'`/`'datetimeoffset'`). */
+  SqlType?: string;
+  /** Optional original raw field value used to distinguish UTC/offset instants from local wall-clock strings. */
+  OriginalRawValue?: ViewingFieldValue;
+}
+
+/** Optional SQL type overrides for {@link ComputeRescheduledDatePatch}. */
+export interface RescheduleFieldSqlTypes {
+  StartFieldSqlType?: string;
+  EndFieldSqlType?: string;
+}
+
+/** Input parameters for {@link ComputeRescheduledDates}. */
+export interface ComputeRescheduledDatesParams {
+  StartDate: Date | ViewingFieldValue;
+  EndDate?: Date | ViewingFieldValue | null;
+  DeltaDays?: number;
+  TargetDay?: Date;
+  StartFieldSqlType?: string;
+  EndFieldSqlType?: string;
+  StartDateOnly?: boolean;
+  EndDateOnly?: boolean;
+}
+
+/** Structured output of {@link ComputeRescheduledDates}. */
+export interface ComputeRescheduledDatesResult {
+  NewStart: Date;
+  NewEnd: Date | null;
+  FormattedStart: string;
+  FormattedEnd: string | null;
+  DeltaDays: number;
 }
 
 /** A record resolved to the days it covers. */
@@ -106,9 +151,81 @@ export function StartOfDay(date: Date): Date {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate());
 }
 
-/** `date`'s day moved by `days` (DST-safe: works on the calendar fields, not milliseconds). */
+/** `date`'s day moved by `days` (DST-safe: returns local midnight for calendar-day grid positioning). */
 export function AddDays(date: Date, days: number): Date {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate() + days);
+}
+
+/**
+ * Computes the exact integer calendar-day difference (`toDay - fromDay`) independent of local DST transitions.
+ */
+export function CalendarDayDelta(fromDay: Date, toDay: Date): number {
+  const fromUtc = Date.UTC(fromDay.getFullYear(), fromDay.getMonth(), fromDay.getDate());
+  const toUtc = Date.UTC(toDay.getFullYear(), toDay.getMonth(), toDay.getDate());
+  return Math.round((toUtc - fromUtc) / MS_PER_DAY);
+}
+
+/**
+ * Shifts `date` by `deltaDays` while preserving time-of-day for timestamp fields (`datetime`,
+ * `datetime2`, `datetimeoffset`) and normalizing calendar days for SQL `date`-only fields.
+ *
+ * - Date-only fields (`SqlType` is SQL `date`, `DateOnly: true`, or bare `YYYY-MM-DD` string):
+ *   shifts calendar day to local midnight (DST-safe).
+ * - Local wall-clock datetime strings (no `Z` or `±HH:MM` offset): shifts calendar day while
+ *   preserving local `hours:minutes:seconds.milliseconds`.
+ * - UTC / offset ISO strings and `Date` instants: adds `deltaDays * 86_400_000` ms so exact UTC
+ *   time-of-day is preserved even across host DST transitions.
+ */
+export function ShiftDatePreservingTime(
+  date: Date,
+  deltaDays: number,
+  options?: ShiftDateOptions
+): Date {
+  const steps = Math.round(deltaDays);
+  const dateOnly = resolveDateOnlyFlag(options?.SqlType, options?.DateOnly, options?.OriginalRawValue);
+  if (dateOnly) {
+    return AddDays(date, steps);
+  }
+  if (steps === 0) {
+    return new Date(date.getTime());
+  }
+  if (isLocalWallClockDateString(options?.OriginalRawValue)) {
+    return new Date(
+      date.getFullYear(),
+      date.getMonth(),
+      date.getDate() + steps,
+      date.getHours(),
+      date.getMinutes(),
+      date.getSeconds(),
+      date.getMilliseconds()
+    );
+  }
+  return new Date(date.getTime() + steps * MS_PER_DAY);
+}
+
+function resolveDateOnlyFlag(
+  sqlType?: string,
+  explicitDateOnly?: boolean,
+  rawValue?: ViewingFieldValue
+): boolean {
+  if (sqlType && sqlType.trim().length > 0) {
+    return IsDateOnlySQLType(sqlType);
+  }
+  if (typeof explicitDateOnly === 'boolean') {
+    return explicitDateOnly;
+  }
+  return typeof rawValue === 'string' && BARE_DATE_PATTERN.test(rawValue.trim());
+}
+
+function isLocalWallClockDateString(rawValue: ViewingFieldValue | undefined): boolean {
+  if (typeof rawValue !== 'string') {
+    return false;
+  }
+  const trimmed = rawValue.trim();
+  if (!trimmed || BARE_DATE_PATTERN.test(trimmed)) {
+    return false;
+  }
+  return !EXPLICIT_TZ_PATTERN.test(trimmed);
 }
 
 /** Local midnight of the Monday that starts `date`'s week. */
@@ -178,7 +295,7 @@ export function ResolveCalendarFields(
   const start = find(config.startFieldName) ?? dateFields[0];
   const end = find(config.endFieldName);
   const toField = (f: EntityFieldInfo | undefined): CalendarField | null =>
-    f ? { Name: f.Name, DateOnly: IsDateOnlySQLType(f.Type) } : null;
+    f ? { Name: f.Name, DateOnly: IsDateOnlySQLType(f.Type), SqlType: f.Type } : null;
   return { Start: toField(start), End: end && end !== start ? toField(end) : null };
 }
 
@@ -417,32 +534,119 @@ export function GroupItemsForAgenda(
 }
 
 /**
+ * Pure timestamp-preserving rescheduling helper for Calendar and Timeline drag operations.
+ * Shifts `StartDate` (and optional `EndDate`) by `DeltaDays` or to `TargetDay`, preserving
+ * time-of-day on datetime columns and keeping `NewEnd` as `null` when `EndDate` is absent.
+ */
+export function ComputeRescheduledDates(
+  params: ComputeRescheduledDatesParams
+): ComputeRescheduledDatesResult | null {
+  const startDateOnly = resolveDateOnlyFlag(
+    params.StartFieldSqlType,
+    params.StartDateOnly,
+    params.StartDate instanceof Date ? undefined : params.StartDate
+  );
+  const parsedStart =
+    params.StartDate instanceof Date
+      ? params.StartDate
+      : ToCalendarDate(params.StartDate, startDateOnly);
+  if (!parsedStart || Number.isNaN(parsedStart.getTime())) {
+    return null;
+  }
+
+  const deltaDays =
+    typeof params.DeltaDays === 'number' && Number.isFinite(params.DeltaDays)
+      ? Math.round(params.DeltaDays)
+      : params.TargetDay
+        ? CalendarDayDelta(StartOfDay(parsedStart), StartOfDay(params.TargetDay))
+        : 0;
+
+  const newStart = ShiftDatePreservingTime(parsedStart, deltaDays, {
+    DateOnly: startDateOnly,
+    SqlType: params.StartFieldSqlType,
+    OriginalRawValue: params.StartDate instanceof Date ? undefined : params.StartDate,
+  });
+
+  let newEnd: Date | null = null;
+  let formattedEnd: string | null = null;
+  if (params.EndDate !== null && params.EndDate !== undefined && params.EndDate !== '') {
+    const endDateOnly = resolveDateOnlyFlag(
+      params.EndFieldSqlType,
+      params.EndDateOnly,
+      params.EndDate instanceof Date ? undefined : params.EndDate
+    );
+    const parsedEnd =
+      params.EndDate instanceof Date
+        ? params.EndDate
+        : ToCalendarDate(params.EndDate, endDateOnly);
+    if (parsedEnd && !Number.isNaN(parsedEnd.getTime())) {
+      newEnd = ShiftDatePreservingTime(parsedEnd, deltaDays, {
+        DateOnly: endDateOnly,
+        SqlType: params.EndFieldSqlType,
+        OriginalRawValue: params.EndDate instanceof Date ? undefined : params.EndDate,
+      });
+      formattedEnd = FormatRescheduledDateValue(newEnd, endDateOnly);
+    }
+  }
+
+  return {
+    NewStart: newStart,
+    NewEnd: newEnd,
+    FormattedStart: FormatRescheduledDateValue(newStart, startDateOnly),
+    FormattedEnd: formattedEnd,
+    DeltaDays: deltaDays,
+  };
+}
+
+/**
  * Computes shifted start/end field patch values when dragging a calendar event to `targetDay`.
+ * Preserves time-of-day on datetime fields, respects each field's SQL date type independently,
+ * and never invents an end date when `endField` is unconfigured or the record's end value is null.
  */
 export function ComputeRescheduledDatePatch(
   item: CalendarItem,
   targetDay: Date,
   startField: CalendarField,
-  endField: CalendarField | null
+  endField: CalendarField | null,
+  fieldSqlTypes?: RescheduleFieldSqlTypes
 ): Record<string, string> {
-  const deltaDays = Math.round(
-    (StartOfDay(targetDay).getTime() - item.FirstDay.getTime()) / (24 * 60 * 60 * 1000)
-  );
-  const nextStart = AddDays(item.Start, deltaDays);
+  const deltaDays = CalendarDayDelta(item.FirstDay, StartOfDay(targetDay));
+  if (deltaDays === 0) {
+    return {};
+  }
+
+  const startSqlType = fieldSqlTypes?.StartFieldSqlType ?? startField.SqlType;
+  const startDateOnly = resolveDateOnlyFlag(startSqlType, startField.DateOnly, item.Record[startField.Name]);
+  const nextStart = ShiftDatePreservingTime(item.Start, deltaDays, {
+    DateOnly: startDateOnly,
+    SqlType: startSqlType,
+    OriginalRawValue: item.Record[startField.Name],
+  });
+
   const patch: Record<string, string> = {
-    [startField.Name]: formatPatchDate(nextStart, startField.DateOnly),
+    [startField.Name]: FormatRescheduledDateValue(nextStart, startDateOnly),
   };
+
   if (endField) {
-    const origEnd = ToCalendarDate(item.Record[endField.Name], endField.DateOnly);
+    const rawEndValue = item.Record[endField.Name];
+    const endSqlType = fieldSqlTypes?.EndFieldSqlType ?? endField.SqlType;
+    const endDateOnly = resolveDateOnlyFlag(endSqlType, endField.DateOnly, rawEndValue);
+    const origEnd = ToCalendarDate(rawEndValue, endDateOnly);
     if (origEnd) {
-      const nextEnd = AddDays(origEnd, deltaDays);
-      patch[endField.Name] = formatPatchDate(nextEnd, endField.DateOnly);
+      const nextEnd = ShiftDatePreservingTime(origEnd, deltaDays, {
+        DateOnly: endDateOnly,
+        SqlType: endSqlType,
+        OriginalRawValue: rawEndValue,
+      });
+      patch[endField.Name] = FormatRescheduledDateValue(nextEnd, endDateOnly);
     }
   }
+
   return patch;
 }
 
-function formatPatchDate(date: Date, dateOnly: boolean): string {
+/** Formats a shifted `Date` as `YYYY-MM-DD` for date-only columns or ISO-8601 UTC for timestamps. */
+export function FormatRescheduledDateValue(date: Date, dateOnly: boolean): string {
   if (dateOnly) {
     const y = date.getFullYear();
     const m = String(date.getMonth() + 1).padStart(2, '0');
@@ -470,6 +674,8 @@ export class CalendarPlacement {
   public static readonly WeekDays = CALENDAR_WEEK_DAYS;
   public static StartOfDay = StartOfDay;
   public static AddDays = AddDays;
+  public static CalendarDayDelta = CalendarDayDelta;
+  public static ShiftDatePreservingTime = ShiftDatePreservingTime;
   public static StartOfWeek = StartOfWeek;
   public static DayKey = DayKey;
   public static ToCalendarDate = ToCalendarDate;
@@ -483,6 +689,8 @@ export class CalendarPlacement {
   public static GroupItemsByDay = GroupItemsByDay;
   public static PackWeekSpanLanes = PackWeekSpanLanes;
   public static GroupItemsForAgenda = GroupItemsForAgenda;
+  public static ComputeRescheduledDates = ComputeRescheduledDates;
   public static ComputeRescheduledDatePatch = ComputeRescheduledDatePatch;
+  public static FormatRescheduledDateValue = FormatRescheduledDateValue;
   public static ShiftAnchor = ShiftAnchor;
 }

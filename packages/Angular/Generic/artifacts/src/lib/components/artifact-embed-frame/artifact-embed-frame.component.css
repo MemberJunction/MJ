@@ -286,6 +286,24 @@
   font-weight: 600;
 }
 
+.mj-embed-frame__unverified-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--mj-status-warning-bg);
+  color: var(--mj-status-warning-text);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.mj-embed-frame__frozen-kanban-summary {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--mj-text-secondary);
+}
+
 .mj-embed-frame__frozen-chart {
   padding: 16px;
 }
@@ -412,4 +430,10 @@
 .mj-embed-frame__pivot-row-hdr,
 .mj-embed-frame__pivot-total {
   font-weight: 600;
+}
+
+.mj-embed-frame__pivot-more {
+  color: var(--mj-text-muted);
+  font-style: italic;
+  white-space: nowrap;
 }

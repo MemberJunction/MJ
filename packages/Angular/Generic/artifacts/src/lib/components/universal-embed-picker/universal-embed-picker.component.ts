@@ -505,7 +505,7 @@ export class UniversalEmbedPickerComponent extends BaseAngularComponent implemen
       items.push({
         Id: row.ID,
         Tab: tab,
-        SourceKind: isComponent ? 'component_spec' : 'artifact',
+        SourceKind: 'artifact',
         Title: row.Name,
         Subtitle: typeName,
         Description: row.Description ?? undefined,

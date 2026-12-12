@@ -10,6 +10,8 @@ import {
 import { UUIDsEqual } from '@memberjunction/global';
 import {
   BuildBlockIdentityBinding,
+  BuildFrozenSnapshotCacheKey,
+  BuildFrozenSnapshotCanonicalPayload,
   ComputeFrozenSnapshotHash,
   DocumentLiveBlockEngine,
   LoadDocumentLiveBlocks,
@@ -287,5 +289,157 @@ describe('DocumentLiveBlockEngine — Phase 3 Views v2 Visual Metadata & FLS Scr
     const result = ValidateFrozenBlockSnapshot(signed, TEST_HMAC_SECRET);
     expect(result.Valid).toBe(true);
     expect(result.SnapshotVerified).toBe(true);
+  });
+
+  it('P0 #1: binds BOTH ViewID and EntityName in BuildBlockIdentityBinding, rejects unsigned outer EntityName tampering, and fails closed when FLS projection cannot be established', async () => {
+    const deniedByUser = {
+      [adminUser.ID]: [],
+      [restrictedUser.ID]: ['InternalMargin'],
+    };
+    const { provider } = createMockProvider(deniedByUser);
+    const hostArtifactId = '50000000-0000-4000-8000-000000000005';
+
+    const liveSpec: DocumentBlockSpec = {
+      BlockID: 'blk-p0-1-view',
+      Kind: 'EntityView',
+      Mode: 'Live',
+      ViewID: viewId,
+    };
+
+    const freezeRes = await DocumentLiveBlockEngine.Instance.FreezeBlock(
+      liveSpec,
+      adminUser,
+      true,
+      provider,
+      TEST_HMAC_SECRET,
+      hostArtifactId,
+    );
+    expect(freezeRes.Success).toBe(true);
+    const frozenSpec = freezeRes.UpdatedSpec!;
+    const snap = frozenSpec.FrozenSnapshot!;
+
+    // 1. Binding authenticates BOTH ViewID and EntityName
+    expect(snap.Binding?.SourceTargetID).toBe(`entity-view:${viewId}|orders`);
+
+    // 2. Astra repro: attacker mutates outer spec.EntityName to a bogus/unresolved entity while keeping ViewID & HMAC intact
+    const tamperedOuterEntitySpec: DocumentBlockSpec = {
+      ...frozenSpec,
+      EntityName: 'NonExistentBogusEntity',
+    };
+    const tamperedValidation = ValidateFrozenBlockSnapshot(
+      tamperedOuterEntitySpec.FrozenSnapshot,
+      TEST_HMAC_SECRET,
+      BuildBlockIdentityBinding(tamperedOuterEntitySpec, hostArtifactId),
+    );
+    expect(tamperedValidation.Valid).toBe(false);
+    expect(tamperedValidation.SnapshotVerified).toBe(false);
+
+    const tamperedExec = await DocumentLiveBlockEngine.Instance.ExecuteBlock(
+      tamperedOuterEntitySpec,
+      restrictedUser,
+      provider,
+    );
+    expect(tamperedExec.Success).toBe(false);
+    expect(tamperedExec.Columns).toEqual([]);
+    expect(tamperedExec.Rows).toEqual([]);
+
+    // 3. ProjectFrozenSnapshotForViewer also rejects outer vs signed EntityName conflict (fail closed)
+    const conflictProj = DocumentLiveBlockEngine.Instance.ProjectFrozenSnapshotForViewer(
+      tamperedOuterEntitySpec,
+      restrictedUser,
+      provider,
+    );
+    expect(conflictProj.Allowed).toBe(false);
+    expect(conflictProj.Columns).toEqual([]);
+    expect(conflictProj.Rows).toEqual([]);
+    expect(conflictProj.ErrorMessage).toMatch(/mismatch/i);
+
+    // 4. Fail closed when entity metadata cannot be resolved from provider
+    const emptyProvider = {
+      Entities: [],
+      EntityByName: () => undefined,
+      EntityByID: () => undefined,
+    } as unknown as IMetadataProvider;
+    const unresolvedProj = DocumentLiveBlockEngine.Instance.ProjectFrozenSnapshotForViewer(
+      frozenSpec,
+      restrictedUser,
+      emptyProvider,
+    );
+    expect(unresolvedProj.Allowed).toBe(false);
+    expect(unresolvedProj.Columns).toEqual([]);
+    expect(unresolvedProj.Rows).toEqual([]);
+
+    // 5. Fail closed when viewerUser is missing
+    const noUserProj = DocumentLiveBlockEngine.Instance.ProjectFrozenSnapshotForViewer(
+      frozenSpec,
+      null,
+      provider,
+    );
+    expect(noUserProj.Allowed).toBe(false);
+    expect(noUserProj.Columns).toEqual([]);
+    expect(noUserProj.Rows).toEqual([]);
+
+    // 6. Valid restricted viewer receives FLS-projected rows without InternalMargin
+    const validRestrictedProj = DocumentLiveBlockEngine.Instance.ProjectFrozenSnapshotForViewer(
+      frozenSpec,
+      restrictedUser,
+      provider,
+    );
+    expect(validRestrictedProj.Allowed).toBe(true);
+    expect(validRestrictedProj.Columns.map((c) => c.Name)).not.toContain('InternalMargin');
+    for (const row of validRestrictedProj.Rows) {
+      expect(Object.prototype.hasOwnProperty.call(row, 'InternalMargin')).toBe(false);
+    }
+  });
+
+  it('P0 #2: BuildFrozenSnapshotCacheKey shares canonical signed payload and changes whenever ANY HMAC-covered field is mutated', async () => {
+    const { provider } = createMockProvider();
+    const hostArtifactId = '50000000-0000-4000-8000-000000000005';
+    const freezeRes = await DocumentLiveBlockEngine.Instance.FreezeBlock(
+      {
+        BlockID: 'blk-p0-2-cache',
+        Kind: 'EntityView',
+        Mode: 'Live',
+        ViewID: viewId,
+      },
+      adminUser,
+      true,
+      provider,
+      TEST_HMAC_SECRET,
+      hostArtifactId,
+    );
+    const frozenSpec = freezeRes.UpdatedSpec!;
+    const baseSnap = frozenSpec.FrozenSnapshot!;
+
+    const basePayload = BuildFrozenSnapshotCanonicalPayload(baseSnap);
+    expect(basePayload).toContain('"ViewTypeName":"Chart"');
+    expect(basePayload).toContain('"DisplayState"');
+
+    const baseKey = BuildFrozenSnapshotCacheKey(frozenSpec, hostArtifactId);
+    expect(baseKey).toContain('blk-p0-2-cache:sha256:');
+
+    // Changing ViewTypeName from Chart -> Pivot MUST change cache key (Astra's exact P0 #2 repro)
+    const pivotSpec: DocumentBlockSpec = {
+      ...frozenSpec,
+      FrozenSnapshot: { ...baseSnap, ViewTypeName: 'Pivot' },
+    };
+    expect(BuildFrozenSnapshotCacheKey(pivotSpec, hostArtifactId)).not.toBe(baseKey);
+
+    // Changing DisplayState MUST change cache key
+    const alteredDisplaySpec: DocumentBlockSpec = {
+      ...frozenSpec,
+      FrozenSnapshot: { ...baseSnap, DisplayState: '{"viewTypeConfigs":[]}' },
+    };
+    expect(BuildFrozenSnapshotCacheKey(alteredDisplaySpec, hostArtifactId)).not.toBe(baseKey);
+
+    // Changing ViewTypeOverride MUST change cache key
+    const alteredOverrideSpec: DocumentBlockSpec = {
+      ...frozenSpec,
+      FrozenSnapshot: { ...baseSnap, ViewTypeOverride: 'Kanban' },
+    };
+    expect(BuildFrozenSnapshotCacheKey(alteredOverrideSpec, hostArtifactId)).not.toBe(baseKey);
+
+    // Changing hostArtifactId MUST change cache key
+    expect(BuildFrozenSnapshotCacheKey(frozenSpec, '60000000-0000-4000-8000-000000000006')).not.toBe(baseKey);
   });
 });

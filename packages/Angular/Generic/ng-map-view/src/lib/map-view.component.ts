@@ -15,7 +15,15 @@ import {
 } from '@angular/core';
 import { EntityInfo, ResolveMapLatitudeField, ResolveMapLongitudeField } from '@memberjunction/core';
 import { GeoDataEngine } from '@memberjunction/core-entities';
-import { MapRenderMode, MapDisplayState, MapMarkerClickEvent, MapRegionClickEvent } from './map-view.types';
+import {
+    MapRenderMode,
+    MapDisplayState,
+    MapMarkerClickEvent,
+    MapRegionClickEvent,
+    MapGeoPoint,
+    MapPixelRect,
+    MapGeoBounds,
+} from './map-view.types';
 import * as MapCore from '@memberjunction/geo-maps';
 // Leaflet is loaded as a global script at runtime via angular.json scripts array.
 // The L namespace is available globally — see leaflet.d.ts for type declarations.
@@ -327,6 +335,71 @@ export class MapViewComponent implements OnInit, AfterViewInit, OnDestroy, OnCha
         this.RenderMode = mode;
         this.RenderModeChange.emit(mode);
         this.doRender();
+    }
+
+    /**
+     * Projects a pixel point relative to the Leaflet map container into geographic coordinates
+     * using the live Leaflet map zoom, pan, and projection. Returns `null` when the map is not mounted.
+     */
+    public ContainerPointToLatLng(x: number, y: number): MapGeoPoint | null {
+        if (!Number.isFinite(x) || !Number.isFinite(y)) {
+            return null;
+        }
+        const leafletMap = this.getProjectableMap();
+        if (!leafletMap) {
+            return null;
+        }
+        const pointArg: [number, number] | { x: number; y: number } =
+            typeof L !== 'undefined' && typeof L.point === 'function' ? L.point(x, y) : [x, y];
+        const projected = leafletMap.containerPointToLatLng(pointArg);
+        if (!projected || !Number.isFinite(projected.lat) || !Number.isFinite(projected.lng)) {
+            return null;
+        }
+        return { Lat: projected.lat, Lng: projected.lng };
+    }
+
+    /**
+     * Projects a container-relative pixel rectangle into geographic bounding-box coordinates
+     * using the live Leaflet map viewport. Returns `null` when the map is not mounted.
+     */
+    public PixelRectToGeoBounds(rect: MapPixelRect): MapGeoBounds | null {
+        const topLeft = this.ContainerPointToLatLng(rect.MinX, rect.MinY);
+        const bottomRight = this.ContainerPointToLatLng(rect.MaxX, rect.MaxY);
+        if (!topLeft || !bottomRight) {
+            return null;
+        }
+        return {
+            North: Math.max(topLeft.Lat, bottomRight.Lat),
+            South: Math.min(topLeft.Lat, bottomRight.Lat),
+            East: Math.max(topLeft.Lng, bottomRight.Lng),
+            West: Math.min(topLeft.Lng, bottomRight.Lng),
+        };
+    }
+
+    /**
+     * Returns the live DOM bounding rect of the inner Leaflet map container so overlay coordinates
+     * can be translated accurately into container-relative pixel coordinates.
+     */
+    public GetMapContainerRect(): DOMRect | null {
+        return this.mapContainer?.nativeElement?.getBoundingClientRect() ?? null;
+    }
+
+    private getProjectableMap(): {
+        containerPointToLatLng(point: [number, number] | { x: number; y: number }): { lat: number; lng: number };
+    } | null {
+        const rawMap = this.engine?.getMap();
+        if (!rawMap || typeof rawMap !== 'object') {
+            return null;
+        }
+        const candidate = rawMap as {
+            containerPointToLatLng?: (point: [number, number] | { x: number; y: number }) => { lat: number; lng: number };
+        };
+        if (typeof candidate.containerPointToLatLng !== 'function') {
+            return null;
+        }
+        return candidate as {
+            containerPointToLatLng(point: [number, number] | { x: number; y: number }): { lat: number; lng: number };
+        };
     }
 
     /**

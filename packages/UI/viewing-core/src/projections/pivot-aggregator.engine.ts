@@ -1,6 +1,7 @@
 import { EntityInfo, IsDateOnlySQLType, UserInfo } from '@memberjunction/core';
 import type { ChartDateBucket } from './chart-series.engine.js';
 import type { ViewingFieldValue, ViewingRecord } from '../types/view-metadata.types.js';
+import { SafeFormatCurrency } from '../types/view-config-schemas.js';
 
 /** Aggregation functions supported by {@link PivotAggregatorEngine}. */
 export type PivotAggregateOp = 'sum' | 'avg' | 'count' | 'count_distinct' | 'min' | 'max';
@@ -115,6 +116,8 @@ export interface PivotTableProjection {
   DisplayColumnTotals: ReadonlyMap<string, Record<string, number | null>>;
   /** Grand totals across the entire input set, keyed by metric label. */
   GrandTotals: Record<string, number | null>;
+  /** Display-transformed (`ShowAs`) grand totals keyed by metric label (e.g. `1.0` for `%` modes). */
+  DisplayGrandTotals: Record<string, number | null>;
   /** Min/max bounds per metric label across leaf display cells (for heatmap/data-bar scaling). */
   MetricBounds: Readonly<Record<string, PivotMetricBounds>>;
   /** Number of input records processed. */
@@ -258,6 +261,14 @@ export class PivotAggregatorEngine {
       columnTotals.set(cKey, this.finalizeTuple(colTotalAccumulators.get(cKey)!, values, metricLabels));
     }
     const grandTotals = this.finalizeTuple(grandTotalAccumulators, values, metricLabels);
+    const displayGrandTotals = this.applyShowAs(
+      grandTotals,
+      grandTotals,
+      grandTotals,
+      grandTotals,
+      values,
+      metricLabels
+    );
 
     const displayColumnTotals = new Map<string, Record<string, number | null>>();
     for (const cKey of columnKeys) {
@@ -354,6 +365,7 @@ export class PivotAggregatorEngine {
       ColumnTotals: columnTotals,
       DisplayColumnTotals: displayColumnTotals,
       GrandTotals: grandTotals,
+      DisplayGrandTotals: displayGrandTotals,
       MetricBounds: metricBounds,
       TotalInputRecords: records.length,
       OmittedFlsFields: Array.from(new Set(omittedFlsFields)),
@@ -378,11 +390,7 @@ export class PivotAggregatorEngine {
     }
     switch (metric?.Format) {
       case 'currency':
-        return new Intl.NumberFormat('en-US', {
-          style: 'currency',
-          currency: metric.CurrencyCode ?? 'USD',
-          maximumFractionDigits: metric.Decimals ?? 0,
-        }).format(value);
+        return SafeFormatCurrency(value, metric.CurrencyCode, 'en-US', metric.Decimals ?? 0);
       case 'compact':
         return new Intl.NumberFormat('en-US', {
           notation: 'compact',
@@ -400,23 +408,56 @@ export class PivotAggregatorEngine {
 
   /**
    * Flattens a {@link PivotTableProjection} into a rectangular table ready for CSV or `.xlsx` export.
+   * Ensures `GrandTotals` use the same `ShowAs` display transformation as body cells and guarantees
+   * every exported header key is unique (disambiguating synthetic `"Total"` columns when a data column
+   * or row header already uses that label).
    */
   public static FlattenToExportMatrix(
     projection: PivotTableProjection,
     includeGrandTotalRow: boolean = true
   ): PivotExportMatrix {
     const rowHeaderLabels = projection.RowFields.length > 0 ? projection.RowFields : ['Group'];
-    const headers: string[] = [...rowHeaderLabels];
+    const headers: string[] = [];
+    const usedHeadersLower = new Set<string>();
+
+    const appendUniqueHeader = (candidate: string, isSummaryTotal: boolean): void => {
+      const base = candidate.trim() || 'Column';
+      if (!usedHeadersLower.has(base.toLowerCase())) {
+        usedHeadersLower.add(base.toLowerCase());
+        headers.push(base);
+        return;
+      }
+      if (isSummaryTotal) {
+        const summaryCandidate = `${base} (Summary)`;
+        if (!usedHeadersLower.has(summaryCandidate.toLowerCase())) {
+          usedHeadersLower.add(summaryCandidate.toLowerCase());
+          headers.push(summaryCandidate);
+          return;
+        }
+      }
+      let suffix = 2;
+      let next = `${base} (${suffix})`;
+      while (usedHeadersLower.has(next.toLowerCase())) {
+        suffix++;
+        next = `${base} (${suffix})`;
+      }
+      usedHeadersLower.add(next.toLowerCase());
+      headers.push(next);
+    };
+
+    for (const label of rowHeaderLabels) {
+      appendUniqueHeader(label, false);
+    }
 
     const multiMetric = projection.MetricLabels.length > 1;
     for (let c = 0; c < projection.ColumnKeys.length; c++) {
       const colName = projection.ColumnHeaders[c]?.join(' / ') || projection.ColumnKeys[c];
       for (const label of projection.MetricLabels) {
-        headers.push(multiMetric ? `${colName} — ${label}` : colName);
+        appendUniqueHeader(multiMetric ? `${colName} — ${label}` : colName, false);
       }
     }
     for (const label of projection.MetricLabels) {
-      headers.push(multiMetric ? `Total — ${label}` : 'Total');
+      appendUniqueHeader(multiMetric ? `Total — ${label}` : 'Total', true);
     }
 
     const outRows: Array<Array<string | number | null>> = [];
@@ -439,6 +480,16 @@ export class PivotAggregatorEngine {
     }
 
     if (includeGrandTotalRow && projection.Rows.length > 0) {
+      const displayGrandTotals =
+        projection.DisplayGrandTotals ??
+        this.applyShowAs(
+          projection.GrandTotals,
+          projection.GrandTotals,
+          projection.GrandTotals,
+          projection.GrandTotals,
+          projection.MetricConfigs,
+          projection.MetricLabels
+        );
       const totalLine: Array<string | number | null> = rowHeaderLabels.map((_, idx) =>
         idx === 0 ? 'Grand Total' : ''
       );
@@ -449,7 +500,7 @@ export class PivotAggregatorEngine {
         }
       }
       for (const label of projection.MetricLabels) {
-        totalLine.push(projection.GrandTotals[label] ?? null);
+        totalLine.push(displayGrandTotals[label] ?? null);
       }
       outRows.push(totalLine);
     }

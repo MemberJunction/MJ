@@ -9,6 +9,7 @@ import {
   OnInit,
   Output,
   SimpleChanges,
+  ViewChild,
   ViewEncapsulation,
 } from '@angular/core';
 import {
@@ -24,6 +25,7 @@ import {
   MapDisplayState,
   MapMarkerClickEvent,
   MapRenderMode,
+  MapViewComponent,
 } from '@memberjunction/ng-map-view';
 import {
   GeoPoint2D,
@@ -608,6 +610,9 @@ export class MapViewRendererComponent
 {
   private readonly cdr = inject(ChangeDetectorRef);
 
+  @ViewChild(MapViewComponent)
+  public MapView?: MapViewComponent;
+
   // ---- IViewRenderer inputs (camelCase per host contract) ----
   @Input() entity: EntityInfo | null = null;
   @Input() records: Record<string, unknown>[] = [];
@@ -792,19 +797,27 @@ export class MapViewRendererComponent
       return;
     }
 
-    const rect = target.getBoundingClientRect();
-    const extent = this.computeGeoExtent();
-    const lngSpan = Math.max(0.01, extent.East - extent.West);
-    const latSpan = Math.max(0.01, extent.North - extent.South);
-    const width = Math.max(1, rect.width);
-    const height = Math.max(1, rect.height);
+    if (!this.MapView) {
+      this.cdr.markForCheck();
+      return;
+    }
 
-    const bounds: MapBoundingBoxFilter = {
-      West: extent.West + (box.Left / width) * lngSpan,
-      East: extent.West + ((box.Left + box.Width) / width) * lngSpan,
-      North: extent.North - (box.Top / height) * latSpan,
-      South: extent.North - ((box.Top + box.Height) / height) * latSpan,
-    };
+    const overlayRect = target.getBoundingClientRect();
+    const mapContainerRect = this.MapView.GetMapContainerRect();
+    const offsetX = mapContainerRect ? overlayRect.left - mapContainerRect.left : 0;
+    const offsetY = mapContainerRect ? overlayRect.top - mapContainerRect.top : 0;
+
+    const bounds = this.MapView.PixelRectToGeoBounds({
+      MinX: box.Left + offsetX,
+      MinY: box.Top + offsetY,
+      MaxX: box.Left + box.Width + offsetX,
+      MaxY: box.Top + box.Height + offsetY,
+    });
+    if (!bounds) {
+      this.cdr.markForCheck();
+      return;
+    }
+
     this.ApplySpatialBoundsFilter(bounds);
   }
 
@@ -1027,27 +1040,6 @@ export class MapViewRendererComponent
     const lng = Number(rawLng);
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
     return { Lat: lat, Lng: lng };
-  }
-
-  private computeGeoExtent(): MapBoundingBoxFilter {
-    let north = -Infinity;
-    let south = Infinity;
-    let east = -Infinity;
-    let west = Infinity;
-    for (const rec of this.records ?? []) {
-      const pt = this.extractGeoPoint(rec);
-      if (!pt) continue;
-      if (pt.Lat > north) north = pt.Lat;
-      if (pt.Lat < south) south = pt.Lat;
-      if (pt.Lng > east) east = pt.Lng;
-      if (pt.Lng < west) west = pt.Lng;
-    }
-    if (!Number.isFinite(north)) {
-      return { North: 60, South: -60, East: 140, West: -140 };
-    }
-    const latPad = Math.max(0.5, (north - south) * 0.15);
-    const lngPad = Math.max(0.5, (east - west) * 0.15);
-    return { North: north + latPad, South: south - latPad, East: east + lngPad, West: west - lngPad };
   }
 
   private populatePinPreview(record: Record<string, unknown>, lat: number, lng: number): void {

@@ -785,11 +785,16 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
   }
 
   /**
-   * Creates a new `MJ: Lists` record and `MJ: List Details` rows for every member in the
-   * currently inspected cluster using `this.ProviderToUse` and strongly-typed generated entities.
+   * Creates a new `MJ: Lists` record and `MJ: List Details` rows for every member in a frozen
+   * snapshot of the currently inspected cluster using `this.ProviderToUse` and strongly-typed
+   * generated entities, checking every detail save and reporting full or partial failures explicitly.
    */
   public async SaveActiveClusterAsList(): Promise<boolean> {
-    if (!this.SelectedCluster || !this._entity || this.SelectedClusterMembers.length === 0 || this.IsSavingClusterList) {
+    const selectedCluster = this.SelectedCluster;
+    const entity = this._entity;
+    const membersSnapshot = [...this.SelectedClusterMembers];
+
+    if (!selectedCluster || !entity || membersSnapshot.length === 0 || this.IsSavingClusterList) {
       return false;
     }
     this.IsSavingClusterList = true;
@@ -800,36 +805,67 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
       const provider = this.ProviderToUse;
       const user = provider.CurrentUser;
       const listEntity = await provider.GetEntityObject<MJListEntity>('MJ: Lists', user);
-      const listName = `${this.SelectedCluster.Label} (${this._entity.DisplayName || this._entity.Name})`.slice(0, 100);
+      const listName = `${selectedCluster.Label} (${entity.DisplayName || entity.Name})`.slice(0, 100);
       listEntity.Name = listName;
-      listEntity.Description = `Saved from Cluster view (${this.SelectedClusterMembers.length} records)`;
-      listEntity.EntityID = this._entity.ID;
+      listEntity.Description = `Saved from Cluster view (${membersSnapshot.length} records)`;
+      listEntity.EntityID = entity.ID;
       if (user?.ID) {
         listEntity.UserID = user.ID;
       }
 
       const listSaved = await listEntity.Save();
       if (!listSaved) {
-        this.SaveListNotice = listEntity.LatestResult?.CompleteMessage || 'Could not create list.';
+        this.SaveListNotice =
+          listEntity.LatestResult?.CompleteMessage ||
+          listEntity.LatestResult?.Message ||
+          'Could not create list.';
         return false;
       }
 
-      let addedCount = 0;
-      for (let i = 0; i < this.SelectedClusterMembers.length; i++) {
-        const pt = this.SelectedClusterMembers[i];
+      let savedCount = 0;
+      let failedCount = 0;
+      let firstError: string | null = null;
+
+      for (let i = 0; i < membersSnapshot.length; i++) {
+        const pt = membersSnapshot[i];
         const meta = (pt.Metadata ?? {}) as Record<string, unknown>;
-        const recordId = typeof meta['RecordID'] === 'string' ? meta['RecordID'] : pt.VectorKey;
-        if (!recordId) continue;
+        const recordId = typeof meta['RecordID'] === 'string' ? meta['RecordID'].trim() : pt.VectorKey?.trim();
+        if (!recordId) {
+          failedCount++;
+          firstError ??= 'One or more cluster members are missing a valid record ID.';
+          continue;
+        }
         const detail = await provider.GetEntityObject<MJListDetailEntity>('MJ: List Details', user);
         detail.ListID = listEntity.ID;
         detail.RecordID = recordId;
         detail.Sequence = i + 1;
-        if (await detail.Save()) {
-          addedCount++;
+        const detailSaved = await detail.Save();
+        if (detailSaved) {
+          savedCount++;
+        } else {
+          failedCount++;
+          const detailMsg = detail.LatestResult?.CompleteMessage || detail.LatestResult?.Message || null;
+          if (!firstError && detailMsg) {
+            firstError = detailMsg;
+          }
         }
       }
 
-      this.SaveListNotice = `Saved ${addedCount} records to list "${listName}"`;
+      if (savedCount === 0) {
+        this.SaveListNotice = firstError
+          ? `Failed to save cluster members to list "${listName}": ${firstError}`
+          : `Failed to save any of the ${membersSnapshot.length} cluster members to list "${listName}".`;
+        return false;
+      }
+
+      if (failedCount > 0) {
+        this.SaveListNotice = firstError
+          ? `Partially saved list "${listName}": ${savedCount} saved, ${failedCount} failed (${firstError}).`
+          : `Partially saved list "${listName}": ${savedCount} saved, ${failedCount} failed.`;
+        return false;
+      }
+
+      this.SaveListNotice = `Saved ${savedCount} records to list "${listName}"`;
       return true;
     } catch (err) {
       this.SaveListNotice = err instanceof Error ? err.message : 'Failed to save cluster as list.';

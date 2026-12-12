@@ -61,4 +61,22 @@ describe('PivotViewPropSheetComponent (DOM)', () => {
     expect(engineVals[0].Format).toBe('currency');
     expect(engineVals[1].ShowAs).toBe('percent_of_row');
   });
+
+  it('P2 #17: normalizes legacy heatmapMode: "data_bars" and emits canonical cellVisualization on toggle', () => {
+    const fixture = renderComponentFixture(PivotViewPropSheetComponent, {
+      imports: [EntityViewerModule],
+      setup: (c) => {
+        c.entity = makePivotEntity();
+        c.config = { rowFields: ['Region'], columnFields: ['Quarter'], heatmapMode: 'data_bars' };
+      },
+    });
+    const comp = fixture.componentInstance;
+    const emitted = capture(comp.configChange);
+
+    expect(comp.EffectiveCellVisualization).toBe('databars');
+    comp.UpdateCellVisualization('heatmap');
+    expect(emitted).toHaveLength(1);
+    expect(emitted[0].cellVisualization).toBe('heatmap');
+    expect(emitted[0].heatmapMode).toBeUndefined();
+  });
 });

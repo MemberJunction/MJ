@@ -4,6 +4,11 @@ import {
   BUILT_IN_VIEW_TYPE_NAMES,
   VIEW_TYPE_CONFIG_SCHEMAS,
   NormalizeBuiltInViewTypeName,
+  NormalizePivotCellVisualization,
+  NormalizeViewTypeConfigs,
+  UpsertViewTypeConfig,
+  IsValidIsoCurrencyCode,
+  SafeFormatCurrency,
   ValidateTypedViewConfig,
   KanbanGroupingEngine,
   KanbanBoardStateMachine,
@@ -11,6 +16,8 @@ import {
   PivotAggregatorEngine,
   ChartSeriesEngine,
   CalendarPlacement,
+  ShiftDatePreservingTime,
+  ComputeRescheduledDates,
   TimelineGanttEngine,
   GridConditionalFormatEngine,
   TagCloudAggregatorEngine,
@@ -341,6 +348,367 @@ describe('Views v2 L0 viewing-core engines & schemas', () => {
       });
       expect(customTpl?.badgeField).toBe('Status');
       expect(customTpl?.displayFields[0].name).toBe('TotalAmount');
+    });
+  });
+
+  describe('Adversarial Review Regression Suite (P0 #3, P1 #8-#12, P2 #17)', () => {
+    it('P0 #3: Calendar rescheduling preserves UTC/local time-of-day, respects per-field SQL types, and keeps null ends null', () => {
+      // Astra exact UTC repro: March 2 09:30..10:15 shifted +1 day -> March 3 09:30..10:15 (NOT 00:00)
+      const startField = { Name: 'StartAt', DateOnly: false, SqlType: 'datetimeoffset' };
+      const endField = { Name: 'EndAt', DateOnly: false, SqlType: 'datetimeoffset' };
+      const record = {
+        ID: 'appt-1',
+        StartAt: '2026-03-02T09:30:00.000Z',
+        EndAt: '2026-03-02T10:15:00.000Z',
+      };
+      const item = CalendarPlacement.BuildCalendarItem(record, startField, endField)!;
+      const targetDay = CalendarPlacement.AddDays(item.FirstDay, 1);
+      const patch = CalendarPlacement.ComputeRescheduledDatePatch(item, targetDay, startField, endField);
+      expect(patch['StartAt']).toBe('2026-03-03T09:30:00.000Z');
+      expect(patch['EndAt']).toBe('2026-03-03T10:15:00.000Z');
+
+      // Direct ComputeRescheduledDates with null endDate never invents an end date
+      const singleRes = ComputeRescheduledDates({
+        StartDate: '2026-03-02T09:30:00.000Z',
+        EndDate: null,
+        DeltaDays: 1,
+        StartFieldSqlType: 'datetime2',
+      })!;
+      expect(singleRes.NewStart.toISOString()).toBe('2026-03-03T09:30:00.000Z');
+      expect(singleRes.NewEnd).toBeNull();
+      expect(singleRes.FormattedEnd).toBeNull();
+
+      // Mixed SQL types: datetime start + date-only end respected independently
+      const mixedRes = ComputeRescheduledDates({
+        StartDate: '2026-03-02T14:45:12.500Z',
+        EndDate: '2026-03-05',
+        DeltaDays: 2,
+        StartFieldSqlType: 'datetime',
+        EndFieldSqlType: 'date',
+      })!;
+      expect(mixedRes.FormattedStart).toBe('2026-03-04T14:45:12.500Z');
+      expect(mixedRes.FormattedEnd).toBe('2026-03-07');
+
+      // Local wall-clock string preserves local hours/minutes/seconds
+      const localInput = '2026-03-07T09:30:45';
+      const localDate = new Date(localInput);
+      const shiftedLocal = ShiftDatePreservingTime(localDate, 2, {
+        SqlType: 'datetime',
+        OriginalRawValue: localInput,
+      });
+      expect(shiftedLocal.getFullYear()).toBe(2026);
+      expect(shiftedLocal.getMonth()).toBe(2);
+      expect(shiftedLocal.getDate()).toBe(9);
+      expect(shiftedLocal.getHours()).toBe(9);
+      expect(shiftedLocal.getMinutes()).toBe(30);
+      expect(shiftedLocal.getSeconds()).toBe(45);
+    });
+
+    it('P0 #3: Timeline Gantt preserves time-of-day and NEVER synthesizes an end date when moving a milestone', () => {
+      const entity = new EntityInfo({
+        ID: 'ent-tasks',
+        Name: 'Tasks',
+        Fields: [
+          new EntityFieldInfo({ ID: 't1', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 }),
+          new EntityFieldInfo({ ID: 't2', Name: 'Name', Type: 'nvarchar', IsNameField: true, Sequence: 2 }),
+          new EntityFieldInfo({ ID: 't3', Name: 'StartAt', Type: 'datetimeoffset', Sequence: 3 }),
+          new EntityFieldInfo({ ID: 't4', Name: 'EndAt', Type: 'datetimeoffset', Sequence: 4 }),
+        ],
+      });
+
+      const proj = TimelineGanttEngine.Build(
+        [
+          { ID: '1', Name: 'Meeting', StartAt: '2026-03-02T09:30:00.000Z', EndAt: '2026-03-02T10:15:00.000Z' },
+          { ID: '2', Name: 'Milestone', StartAt: '2026-03-02T16:00:00.000Z', EndAt: null },
+        ],
+        {
+          StartDateField: 'StartAt',
+          EndDateField: 'EndAt',
+          TitleField: 'Name',
+          ZoomLevel: 'week',
+          AnchorDate: new Date('2026-03-02T00:00:00.000Z'),
+        },
+        entity
+      );
+
+      const bars = proj.Swimlanes[0].Bars;
+      const meetingBar = bars.find((b) => b.Title === 'Meeting')!;
+      const milestoneBar = bars.find((b) => b.Title === 'Milestone')!;
+
+      expect(meetingBar.HasExplicitEndDate).toBe(true);
+      expect(meetingBar.PersistedEndDate?.toISOString()).toBe('2026-03-02T10:15:00.000Z');
+      expect(milestoneBar.IsMilestone).toBe(true);
+      expect(milestoneBar.HasExplicitEndDate).toBe(false);
+      expect(milestoneBar.PersistedEndDate).toBeNull();
+      expect(milestoneBar.OriginalEndDate).toBeNull();
+
+      // Moving appointment preserves exact 09:30 -> 10:15 duration
+      const meetingPatch = TimelineGanttEngine.ComputeDragDatePatch({
+        Bar: meetingBar,
+        DeltaDays: 1,
+        Mode: 'move',
+        StartDateField: 'StartAt',
+        EndDateField: 'EndAt',
+      });
+      expect(meetingPatch).toEqual({
+        StartAt: '2026-03-03T09:30:00.000Z',
+        EndAt: '2026-03-03T10:15:00.000Z',
+      });
+
+      // Moving milestone NEVER invents an EndAt value!
+      const milestoneShifted = TimelineGanttEngine.ComputeShiftedDates({
+        Bar: milestoneBar,
+        DeltaDays: 3,
+        StartDateField: 'StartAt',
+        EndDateField: 'EndAt',
+      });
+      expect(milestoneShifted.NewStart.toISOString()).toBe('2026-03-05T16:00:00.000Z');
+      expect(milestoneShifted.NewEnd).toBeNull();
+
+      const milestonePatch = TimelineGanttEngine.ComputeDragDatePatch({
+        Bar: milestoneBar,
+        DeltaDays: 3,
+        Mode: 'move',
+        StartDateField: 'StartAt',
+        EndDateField: 'EndAt',
+      });
+      expect(milestonePatch).toEqual({ StartAt: '2026-03-05T16:00:00.000Z' });
+      expect('EndAt' in milestonePatch).toBe(false);
+
+      // resize_end clamps NewEnd >= NewStart and omits EndAt when EndDateField is unconfigured
+      const clampedResize = TimelineGanttEngine.ComputeDragDatePatch({
+        Bar: meetingBar,
+        DeltaDays: -5,
+        Mode: 'resize_end',
+        StartDateField: 'StartAt',
+        EndDateField: 'EndAt',
+      });
+      expect(clampedResize['EndAt']).toBe('2026-03-02T09:30:00.000Z');
+
+      const noEndFieldResize = TimelineGanttEngine.ComputeDragDatePatch({
+        Bar: meetingBar,
+        DeltaDays: 2,
+        Mode: 'resize_end',
+        StartDateField: 'StartAt',
+      });
+      expect(noEndFieldResize).toEqual({});
+    });
+
+    it('P1 #8: TagCloud Tagged Items strictly intersects links with authorized loaded records before aggregating', () => {
+      const authorizedRecords = [
+        { ID: 'rec-1', TotalAmount: 100 },
+        { ID: 'rec-2', TotalAmount: 300 },
+      ];
+      const byId = new Map(authorizedRecords.map((r) => [r.ID.toLowerCase(), r]));
+      const links = [
+        // Authorized records (including uppercase UUID casing)
+        { TagName: 'VIP', RecordID: 'REC-1', Weight: 10 },
+        { TagName: 'VIP', RecordID: 'rec-2', Weight: 30 },
+        // Unauthorized / filtered-out records outside the active view!
+        { TagName: 'VIP', RecordID: 'rec-outside-1', Weight: 999 },
+        { TagName: 'SecretOnlyTag', RecordID: 'rec-outside-2', Weight: 500 },
+      ];
+
+      const proj = TagCloudAggregatorEngine.BuildFromTaggedItems(links, byId, 20);
+      expect(proj.TotalRecords).toBe(2);
+      expect(proj.DistinctTagCount).toBe(1);
+      expect(proj.Items).toHaveLength(1);
+      expect(proj.Items[0].Tag).toBe('VIP');
+      expect(proj.Items[0].RecordCount).toBe(2);
+      expect(proj.Items[0].Weight).toBe(40);
+      expect(proj.Items[0].MatchingRecords).toHaveLength(2);
+      expect(proj.Items.some((i) => i.Tag === 'SecretOnlyTag')).toBe(false);
+
+      // AggregateTaggedItems with WeightField + avg over authorized records only
+      const avgProj = TagCloudAggregatorEngine.AggregateTaggedItems(
+        links,
+        { Records: authorizedRecords, PkFieldNames: ['ID'] },
+        { WeightField: 'TotalAmount', WeightOp: 'avg' }
+      );
+      expect(avgProj.Items).toHaveLength(1);
+      expect(avgProj.Items[0].Weight).toBe(200); // avg(100, 300), NOT polluted by outside records
+    });
+
+    it('P1 #9: ValidateTypedViewConfig rejects nulls on non-nullable fields, wrong types, non-array Pivot.values, and invalid currencyCode', () => {
+      const entity = makeMockEntity();
+
+      // Astra repro 1: {"rowFields": null}
+      const nullRowFields = ValidateTypedViewConfig('Pivot', { rowFields: null }, entity);
+      expect(nullRowFields.Valid).toBe(false);
+      expect(nullRowFields.Errors.some((e) => e.includes('rowFields') && e.includes('null'))).toBe(true);
+
+      // Astra repro 2: {"values": "TotalAmount"}
+      const stringValues = ValidateTypedViewConfig('Pivot', { values: 'TotalAmount' }, entity);
+      expect(stringValues.Valid).toBe(false);
+      expect(stringValues.Errors.some((e) => e.includes('values') && e.includes('array'))).toBe(true);
+
+      // Astra repro 3: currencyCode: "$"
+      const badCurrency = ValidateTypedViewConfig(
+        'Pivot',
+        { rowFields: ['Region'], values: [{ field: 'TotalAmount', op: 'sum', format: 'currency', currencyCode: '$' }] },
+        entity
+      );
+      expect(badCurrency.Valid).toBe(false);
+      expect(badCurrency.Errors.some((e) => e.includes('currencyCode'))).toBe(true);
+
+      // Valid ISO currency code normalizes to uppercase
+      const okCurrency = ValidateTypedViewConfig(
+        'Pivot',
+        { rowFields: ['Region'], values: [{ field: 'TotalAmount', op: 'sum', format: 'currency', currencyCode: 'eur' }] },
+        entity
+      );
+      expect(okCurrency.Valid).toBe(true);
+      expect((okCurrency.NormalizedConfig['values'] as Array<{ currencyCode?: string }>)[0].currencyCode).toBe('EUR');
+
+      // Numeric bounds, non-finite numbers, wrong primitive types
+      expect(ValidateTypedViewConfig('Cluster', { k: 1 }, entity).Valid).toBe(false);
+      expect(ValidateTypedViewConfig('Cluster', { k: 25 }, entity).Valid).toBe(false);
+      expect(ValidateTypedViewConfig('Cluster', { k: Number.NaN }, entity).Valid).toBe(false);
+      expect(ValidateTypedViewConfig('Cluster', { dimensions: 4 }, entity).Valid).toBe(false);
+      expect(ValidateTypedViewConfig('Grid', { enableInlineEdit: 'true' }, entity).Valid).toBe(false);
+      expect(ValidateTypedViewConfig('Grid', { pinnedLeftFields: [123] }, entity).Valid).toBe(false);
+      expect(ValidateTypedViewConfig('Kanban', { wipLimits: { Pending: 'not-a-num' } }, entity).Valid).toBe(false);
+
+      // Explicitly nullable fields accept null
+      expect(ValidateTypedViewConfig('Cards', { coverField: null, titleField: 'OrderNumber' }, entity).Valid).toBe(true);
+      expect(ValidateTypedViewConfig('Kanban', { groupByField: 'Status', swimlaneField: null }, entity).Valid).toBe(true);
+      expect(ValidateTypedViewConfig('Chart', { chartType: 'bar', categoryField: 'Region', topN: null }, entity).Valid).toBe(true);
+
+      // SafeFormatCurrency & PivotAggregatorEngine.FormatValue never throw on invalid currencyCode
+      expect(IsValidIsoCurrencyCode('USD')).toBe(true);
+      expect(IsValidIsoCurrencyCode('$')).toBe(false);
+      expect(SafeFormatCurrency(1250, '$')).toContain('1,250');
+      expect(
+        PivotAggregatorEngine.FormatValue(1250, { Field: 'TotalAmount', Op: 'sum', Format: 'currency', CurrencyCode: '$' })
+      ).toContain('1,250');
+    });
+
+    it('P1 #10: NormalizeViewTypeConfigs & UpsertViewTypeConfig preserve both array and legacy keyed-object viewTypeConfigs', () => {
+      const legacyKeyed = {
+        Chart: { chartType: 'bar', categoryField: 'Region' },
+        Kanban: { groupByField: 'Status' },
+      };
+
+      const normalized = NormalizeViewTypeConfigs(legacyKeyed);
+      expect(normalized).toHaveLength(2);
+      expect(normalized.find((e) => e.viewTypeId === 'Chart')?.config).toEqual({
+        chartType: 'bar',
+        categoryField: 'Region',
+      });
+
+      const updated = UpsertViewTypeConfig(
+        legacyKeyed,
+        'vt-kanban-uuid',
+        { wipLimits: { Pending: 3 } },
+        'merge',
+        ['Kanban']
+      );
+      expect(updated).toHaveLength(2);
+      expect(updated.find((e) => e.viewTypeId === 'Chart')?.config).toEqual({
+        chartType: 'bar',
+        categoryField: 'Region',
+      });
+      expect(updated.find((e) => e.viewTypeId === 'vt-kanban-uuid')?.config).toEqual({
+        groupByField: 'Status',
+        wipLimits: { Pending: 3 },
+      });
+    });
+
+    it('P1 #11: Chart overflow bucket uses isolated sentinel key and NEVER double-counts a real "Other" category', () => {
+      // Astra repro 1: A=10, Other=3, B=2, C=1 with topN=2 -> GrandTotal MUST equal 16 (10 + 3 + 2 + 1)
+      const proj1 = ChartSeriesEngine.Build(
+        [
+          { cat: 'A', v: 10 },
+          { cat: 'Other', v: 3 },
+          { cat: 'B', v: 2 },
+          { cat: 'C', v: 1 },
+        ],
+        { ChartType: 'bar', CategoryField: 'cat', ValueField: 'v', Op: 'sum', SortBy: 'value_desc', MaxCategories: 2 }
+      );
+      expect(proj1.Series[0].Data).toEqual([10, 3, 3]);
+      expect(proj1.GrandTotal).toBe(16);
+      expect(proj1.TruncatedCategoryCount).toBe(2);
+
+      // Astra repro 2: A=10, Other=3 with topN=1 -> real "Other" rolled into overflow MUST equal 3, GrandTotal=13 (NOT 16!)
+      const proj2 = ChartSeriesEngine.Build(
+        [
+          { cat: 'A', v: 10 },
+          { cat: 'Other', v: 3 },
+        ],
+        { ChartType: 'pie', CategoryField: 'cat', ValueField: 'v', Op: 'sum', SortBy: 'value_desc', MaxCategories: 1 }
+      );
+      expect(proj2.Categories).toEqual(['A', 'Other']);
+      expect(proj2.Series[0].Data).toEqual([10, 3]);
+      expect(proj2.GrandTotal).toBe(13);
+
+      // Repro 3: A=10, Other=3 + tail B=2 -> real Other=3 and overflow=2 stay separate, GrandTotal=15
+      const proj3 = ChartSeriesEngine.Build(
+        [
+          { cat: 'A', v: 10 },
+          { cat: 'Other', v: 3 },
+          { cat: 'B', v: 2 },
+        ],
+        { ChartType: 'bar', CategoryField: 'cat', ValueField: 'v', Op: 'sum', SortBy: 'value_desc', MaxCategories: 2 }
+      );
+      expect(proj3.Series[0].Data).toEqual([10, 3, 2]);
+      expect(proj3.GrandTotal).toBe(15);
+    });
+
+    it('P1 #12: Pivot export transforms GrandTotals for ShowAs % modes and guarantees unique headers when a column is named "Total"', () => {
+      const pctRecords = [
+        { Region: 'West', Quarter: 'Q1', TotalAmount: 20 },
+        { Region: 'West', Quarter: 'Q2', TotalAmount: 80 },
+      ];
+
+      for (const showAs of ['percent_of_row', 'percent_of_col', 'percent_of_total'] as const) {
+        const proj = PivotAggregatorEngine.Build(pctRecords, {
+          RowFields: ['Region'],
+          ColumnFields: ['Quarter'],
+          Values: [{ Field: 'TotalAmount', Op: 'sum', Label: 'Revenue', ShowAs: showAs }],
+        });
+        expect(proj.DisplayGrandTotals['Revenue']).toBeCloseTo(1, 6);
+        const matrix = PivotAggregatorEngine.FlattenToExportMatrix(proj, true);
+        const grandRow = matrix.Rows[matrix.Rows.length - 1];
+        // Bottom-right Grand Total MUST be transformed (1.0 = 100%), NEVER raw 100!
+        expect(grandRow[grandRow.length - 1]).toBeCloseTo(1, 6);
+      }
+
+      // Duplicate header disambiguation when a data column is literally named "Total"
+      const collisionProj = PivotAggregatorEngine.Build(
+        [
+          { Region: 'West', Bucket: 'Total', TotalAmount: 40 },
+          { Region: 'West', Bucket: 'Regular', TotalAmount: 60 },
+        ],
+        {
+          RowFields: ['Region'],
+          ColumnFields: ['Bucket'],
+          Values: [{ Field: 'TotalAmount', Op: 'sum', Label: 'Revenue' }],
+        }
+      );
+      const collisionMatrix = PivotAggregatorEngine.FlattenToExportMatrix(collisionProj, true);
+      expect(new Set(collisionMatrix.Headers.map((h) => h.toLowerCase())).size).toBe(collisionMatrix.Headers.length);
+      expect(collisionMatrix.Headers).toEqual(['Region', 'Regular', 'Total', 'Total (Summary)']);
+    });
+
+    it('P2 #17: Pivot schema advertises canonical cellVisualization and gracefully normalizes legacy heatmapMode', () => {
+      const pivotProps = VIEW_TYPE_CONFIG_SCHEMAS.Pivot.Properties;
+      const cellVizProp = pivotProps.find((p) => p.Name === 'cellVisualization');
+      expect(cellVizProp).toBeDefined();
+      expect(cellVizProp?.Enum).toEqual(['none', 'heatmap', 'databars']);
+      expect(pivotProps.some((p) => p.Name === 'heatmapMode')).toBe(false);
+
+      expect(NormalizePivotCellVisualization({ cellVisualization: 'databars' })).toBe('databars');
+      expect(NormalizePivotCellVisualization({ heatmapMode: 'data_bars' })).toBe('databars');
+      expect(NormalizePivotCellVisualization({ heatmapMode: 'heatmap' })).toBe('heatmap');
+      expect(NormalizePivotCellVisualization({})).toBe('none');
+
+      const legacyValidation = ValidateTypedViewConfig('Pivot', { heatmapMode: 'data_bars' });
+      expect(legacyValidation.Valid).toBe(true);
+      expect(legacyValidation.NormalizedConfig['cellVisualization']).toBe('databars');
+      expect(legacyValidation.Warnings.length).toBeGreaterThan(0);
+
+      const badLegacy = ValidateTypedViewConfig('Pivot', { heatmapMode: 'sparkle' });
+      expect(badLegacy.Valid).toBe(false);
     });
   });
 });

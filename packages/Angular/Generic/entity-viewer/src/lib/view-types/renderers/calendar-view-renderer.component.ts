@@ -8,12 +8,14 @@ import {
   ViewEncapsulation,
   inject,
 } from '@angular/core';
-import { EntityFieldTSType, EntityInfo } from '@memberjunction/core';
+import { EntityFieldTSType, EntityInfo, UserInfo } from '@memberjunction/core';
 import { GetMonthYearLabel } from '@memberjunction/ng-ui-components';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { IViewRenderer, ViewDataRequest } from '../view-type.contracts';
 import {
   BuildCalendarItems,
+  BuildEntityFieldEditEligibilityCache,
+  BuildPkString,
   CALENDAR_WEEK_DAYS,
   CalendarAgendaDayGroup,
   CalendarField,
@@ -23,12 +25,18 @@ import {
   CalendarViewConfig,
   CalendarWeekSpanLayout,
   CalendarWeekSpanSegment,
+  CanInlineEditField,
+  ComputeRescheduledDatePatch,
   DayKey,
+  DescribeFieldReadonlyReason,
+  EntityFieldEditEligibilityCache,
   GetMonthWeeks,
   GetVisibleDays,
+  GridMutationProvider,
   GroupItemsByDay,
+  IsEligibilityCacheValidFor,
   ResolveCalendarFields,
-  SaveInlineCellEdit,
+  SaveInlineRecordPatch,
   ShiftAnchor,
   StartOfDay,
   ViewingFieldValue,
@@ -778,6 +786,7 @@ export class CalendarViewRendererComponent
   @Input()
   set entity(value: EntityInfo | null) {
     this._entity = value;
+    this._eligibilityCache = null;
     this.rebuild();
   }
   get entity(): EntityInfo | null {
@@ -846,6 +855,7 @@ export class CalendarViewRendererComponent
   private resolvedStartField: CalendarField | null = null;
   private resolvedEndField: CalendarField | null = null;
   private draggedItem: CalendarItem | null = null;
+  private _eligibilityCache: EntityFieldEditEligibilityCache | null = null;
   private cdr = inject(ChangeDetectorRef);
 
   ngOnInit(): void {
@@ -882,11 +892,9 @@ export class CalendarViewRendererComponent
     if (this._config.allowDragReschedule === false) return false;
     const entity = this._entity;
     const user = this.ProviderToUse?.CurrentUser;
-    if (!entity || !user || !this.resolvedStartField || !entity.AllowUpdateAPI) return false;
-    const perms = entity.GetUserPermisions(user);
-    if (!perms?.CanUpdate) return false;
-    const deniedUpdate = entity.GetDeniedUpdateFields(user);
-    return !deniedUpdate.has(this.resolvedStartField.Name.toLowerCase());
+    if (!entity || !user || !this.resolvedStartField) return false;
+    const cache = this.ensureEligibilityCache(entity, user);
+    return CanInlineEditField(cache, this.resolvedStartField.Name).editable;
   }
 
   public get CanQuickCreate(): boolean {
@@ -1054,53 +1062,102 @@ export class CalendarViewRendererComponent
   }
 
   /**
-   * Computes shifted Start/End date patch via {@link CalendarPlacement.ComputeRescheduledDatePatch}
-   * and persists via {@link SaveInlineCellEdit} with FLS guard and automatic rollback on error.
+   * Computes timestamp-preserving Start/End date patches via {@link ComputeRescheduledDatePatch},
+   * preflights update eligibility for every field in the patch, persists via a single atomic
+   * {@link SaveInlineRecordPatch} against the unmutated original record snapshot, and rolls back
+   * only the affected record on failure.
    */
   public async RescheduleItemToDay(item: CalendarItem, targetDay: Date): Promise<boolean> {
     if (!this.CanDragReschedule || !this._entity || !this.resolvedStartField) {
       return false;
     }
-    const patch = CalendarPlacement.ComputeRescheduledDatePatch(
+    const entity = this._entity;
+    const user = this.ProviderToUse?.CurrentUser;
+    if (!user) {
+      return false;
+    }
+
+    const patch = ComputeRescheduledDatePatch(
       item,
       targetDay,
       this.resolvedStartField,
-      this.resolvedEndField
+      this.resolvedEndField,
+      {
+        StartFieldSqlType: this.resolvedStartField.SqlType,
+        EndFieldSqlType: this.resolvedEndField?.SqlType,
+      }
     );
-    const entries = Object.entries(patch);
-    if (entries.length === 0) return false;
+    const patchedFields = Object.keys(patch);
+    if (patchedFields.length === 0) return false;
 
-    const record = item.Record as Record<string, ViewingFieldValue>;
-    const originals: Record<string, ViewingFieldValue> = {};
-    for (const [field, nextVal] of entries) {
-      originals[field] = record[field];
-      record[field] = nextVal;
-    }
-    this.rebuild();
-
-    const user = this.ProviderToUse.CurrentUser;
-    for (const [field, nextVal] of entries) {
-      const res = await SaveInlineCellEdit({
-        entityInfo: this._entity,
-        user,
-        provider: this.ProviderToUse,
-        rowSnapshot: record as ViewingRecord,
-        fieldName: field,
-        newValue: nextVal,
-        originalValue: originals[field],
-      });
-      if (!res.success) {
-        for (const [f, orig] of Object.entries(originals)) {
-          record[f] = orig;
-        }
-        this.RescheduleNotice = res.errorMessage ?? 'Could not save rescheduled date.';
-        this.rebuild();
+    // Preflight FLS & update eligibility for EVERY field in the patch (start AND end when present).
+    const cache = this.ensureEligibilityCache(entity, user);
+    for (const fieldName of patchedFields) {
+      const check = CanInlineEditField(cache, fieldName);
+      if (!check.editable) {
+        this.RescheduleNotice = DescribeFieldReadonlyReason(fieldName, check.reason ?? 'unknown-field');
+        this.cdr.markForCheck();
         return false;
       }
     }
 
+    // Capture the UNMUTATED original record snapshot BEFORE applying any optimistic UI update.
+    const originalRecord: ViewingRecord = { ...(item.Record as ViewingRecord) };
+    const previousValues: Record<string, ViewingFieldValue> = {};
+    for (const fieldName of patchedFields) {
+      previousValues[fieldName] = originalRecord[fieldName];
+    }
+
+    const targetPk = BuildPkString(originalRecord, entity).trim().toLowerCase();
+    this.patchAffectedRecord(entity, item.Record, targetPk, patch);
+    this.rebuild();
+
+    const res = await SaveInlineRecordPatch({
+      EntityInfo: entity,
+      Record: originalRecord,
+      Patch: patch,
+      Provider: (this.ProviderToUse as GridMutationProvider) ?? null,
+      ContextUser: user,
+      EligibilityCache: cache,
+    });
+
+    if (!res.Success) {
+      // Roll back ONLY the affected record so concurrent reschedules of other events remain intact.
+      this.patchAffectedRecord(entity, item.Record, targetPk, previousValues);
+      this.RescheduleNotice = res.ErrorMessage ?? 'Could not save rescheduled date.';
+      this.rebuild();
+      return false;
+    }
+
+    const reconciled: Record<string, ViewingFieldValue> = res.UpdatedRecord ? res.UpdatedRecord : patch;
+    this.patchAffectedRecord(entity, item.Record, targetPk, reconciled);
     this.RescheduleNotice = null;
+    this.rebuild();
     return true;
+  }
+
+  private ensureEligibilityCache(entity: EntityInfo, user: UserInfo): EntityFieldEditEligibilityCache {
+    if (!IsEligibilityCacheValidFor(this._eligibilityCache, entity, user)) {
+      this._eligibilityCache = BuildEntityFieldEditEligibilityCache(entity, user);
+    }
+    return this._eligibilityCache;
+  }
+
+  private patchAffectedRecord(
+    entity: EntityInfo,
+    sourceRef: ViewingRecord,
+    targetPk: string,
+    fieldValues: Readonly<Record<string, ViewingFieldValue>>
+  ): void {
+    this._records = this._records.map((rec) => {
+      const isMatch =
+        rec === sourceRef ||
+        (targetPk.length > 0 && BuildPkString(rec as ViewingRecord, entity).trim().toLowerCase() === targetPk);
+      if (!isMatch) {
+        return rec;
+      }
+      return { ...rec, ...fieldValues };
+    });
   }
 
   private moveTo(anchor: Date): void {

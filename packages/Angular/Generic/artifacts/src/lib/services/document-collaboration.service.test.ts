@@ -1786,4 +1786,85 @@ describe('DocumentCollaborationService — Round 2 Review (Blocker 1, Blocker 3,
     expect(thrownRes.Success).toBe(false);
     expect(thrownRes.ErrorMessage).toBe('Network unreachable');
   });
+
+  it('P0 #2: browser verification cache invalidates when ViewTypeName (Chart -> Pivot) or DisplayState is tampered and binds cached execution results to canonical payload key', async () => {
+    const freshService = new DocumentCollaborationService();
+    const hostArtifactId = '77777777-7777-4777-8777-777777777777';
+    let serverCallCount = 0;
+
+    const serverProvider = mockGqlProvider({
+      ExecuteGQL: async (_query, variables) => {
+        serverCallCount++;
+        const parsed = JSON.parse(String(variables?.['specJson'] ?? '{}')) as {
+          FrozenSnapshot?: { ViewTypeName?: string; DisplayState?: string };
+        };
+        const isOriginal =
+          parsed.FrozenSnapshot?.ViewTypeName === 'Chart' &&
+          parsed.FrozenSnapshot?.DisplayState === '{"chartType":"bar"}';
+        return {
+          VerifyFrozenBlockSnapshot: {
+            Valid: isOriginal,
+            SnapshotVerified: isOriginal,
+          },
+        };
+      },
+    });
+
+    const signedChartBlock = {
+      BlockID: 'blk-p0-2-visual',
+      Kind: 'EntityView' as const,
+      Mode: 'Frozen' as const,
+      EntityName: 'Orders',
+      ViewID: '30000000-0000-4000-8000-000000000003',
+      FrozenSnapshot: {
+        FrozenAt: '2026-12-12T10:00:00.000Z',
+        FrozenByUserID: 'u-admin',
+        FrozenByUserName: 'Admin Alice',
+        EntityName: 'Orders',
+        ViewID: '30000000-0000-4000-8000-000000000003',
+        ViewTypeName: 'Chart',
+        DisplayState: '{"chartType":"bar"}',
+        Columns: [{ Name: 'Channel', DisplayName: 'Channel' }],
+        Rows: [{ Channel: 'Enterprise' }],
+        TotalRowCount: 1,
+        SecurityWarningAcknowledged: true,
+        SnapshotContentHash:
+          'hmac-sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789',
+      },
+    };
+
+    // 1. Initial verification succeeds and caches exact canonical payload
+    expect(await freshService.VerifyFrozenSnapshotOnServer(signedChartBlock, hostArtifactId, serverProvider)).toBe(true);
+    expect(serverCallCount).toBe(1);
+    expect(freshService.IsFrozenSnapshotVerified(signedChartBlock, undefined, hostArtifactId)).toBe(true);
+
+    // 2. Identical snapshot hits cache (0 extra server calls)
+    expect(await freshService.VerifyFrozenSnapshotOnServer(signedChartBlock, hostArtifactId, serverProvider)).toBe(true);
+    expect(serverCallCount).toBe(1);
+
+    // 3. Tamper ViewTypeName Chart -> Pivot: MUST miss cache and force fresh server verification!
+    const tamperedPivotBlock = {
+      ...signedChartBlock,
+      FrozenSnapshot: {
+        ...signedChartBlock.FrozenSnapshot,
+        ViewTypeName: 'Pivot',
+      },
+    };
+    expect(freshService.IsFrozenSnapshotVerified(tamperedPivotBlock, undefined, hostArtifactId)).toBe(false);
+    expect(await freshService.VerifyFrozenSnapshotOnServer(tamperedPivotBlock, hostArtifactId, serverProvider)).toBe(false);
+    expect(serverCallCount).toBe(2);
+    expect(freshService.IsFrozenSnapshotVerified(tamperedPivotBlock, undefined, hostArtifactId)).toBe(false);
+
+    // 4. Tamper DisplayState: MUST also miss cache and force fresh server verification!
+    const tamperedDisplayStateBlock = {
+      ...signedChartBlock,
+      FrozenSnapshot: {
+        ...signedChartBlock.FrozenSnapshot,
+        DisplayState: '{"chartType":"pie","valueField":"SecretMargin"}',
+      },
+    };
+    expect(freshService.IsFrozenSnapshotVerified(tamperedDisplayStateBlock, undefined, hostArtifactId)).toBe(false);
+    expect(await freshService.VerifyFrozenSnapshotOnServer(tamperedDisplayStateBlock, hostArtifactId, serverProvider)).toBe(false);
+    expect(serverCallCount).toBe(3);
+  });
 });

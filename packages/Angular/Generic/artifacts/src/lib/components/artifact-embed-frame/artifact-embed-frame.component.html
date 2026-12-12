@@ -171,11 +171,11 @@
             <div class="mj-embed-frame__card-title">{{ HeaderTitle }}</div>
             <div class="mj-embed-frame__card-sub">
               {{ SourceBadgeLabel }}
-              @if (EntityName || FrozenSnapshot?.EntityName) {
-                · {{ EntityName || FrozenSnapshot?.EntityName }}
+              @if (EntityName || EffectiveFrozenSnapshot?.EntityName) {
+                · {{ EntityName || EffectiveFrozenSnapshot?.EntityName }}
               }
-              @if (FrozenSnapshot?.TotalRowCount != null) {
-                · {{ FrozenSnapshot?.TotalRowCount }} rows
+              @if (EffectiveFrozenSnapshot?.TotalRowCount != null) {
+                · {{ EffectiveFrozenSnapshot?.TotalRowCount }} rows
               }
             </div>
           </div>
@@ -201,12 +201,17 @@
             } @else {
               <span>Snapshot · {{ EffectiveVisualTypeName }}</span>
             }
-            @if (FrozenSnapshot?.FrozenByUserName) {
-              <span>· Captured by {{ FrozenSnapshot?.FrozenByUserName }}</span>
-            }
             @if (SnapshotVerified === true) {
+              @if (EffectiveFrozenSnapshot?.FrozenByUserName) {
+                <span data-testid="embed-snapshot-attribution">· Frozen by {{ EffectiveFrozenSnapshot?.FrozenByUserName }}</span>
+              }
               <span class="mj-embed-frame__verified-chip" data-testid="embed-snapshot-verified">
                 <i class="fa-solid fa-shield-halved" aria-hidden="true"></i> Verified HMAC
+              </span>
+            } @else if (EffectiveFrozenSnapshot) {
+              <span class="mj-embed-frame__unverified-chip" data-testid="embed-snapshot-unverified">
+                <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+                {{ SnapshotVerified === false ? 'Signature invalid — attribution suppressed' : 'Unverified snapshot — attribution suppressed' }}
               </span>
             }
           </span>
@@ -224,7 +229,15 @@
           }
         </div>
 
-        @if (FrozenSnapshot && FrozenSnapshot.Columns.length > 0 && FrozenSnapshot.Rows.length > 0) {
+        @if (SnapshotProjectionError) {
+          <div class="mj-embed-frame__callout mj-embed-frame__callout--error" data-testid="embed-snapshot-fls-blocked" role="alert">
+            <i class="fa-solid fa-lock" aria-hidden="true"></i>
+            <div class="mj-embed-frame__callout-text">
+              <strong>Snapshot Restricted</strong>
+              <span>{{ SnapshotProjectionError }}</span>
+            </div>
+          </div>
+        } @else if (EffectiveFrozenSnapshot && EffectiveFrozenSnapshot.Columns.length > 0 && EffectiveFrozenSnapshot.Rows.length > 0) {
           @if (EffectiveVisualTypeName === 'Chart' && FrozenChartBars.length > 0) {
             <div class="mj-embed-frame__frozen-chart" data-testid="embed-snapshot-chart">
               <div class="mj-embed-frame__frozen-bars">
@@ -247,6 +260,9 @@
                     <span>{{ col.Stage }}</span>
                     <span class="mj-embed-frame__frozen-kanban-count">{{ col.Count }}</span>
                   </div>
+                  @if (col.SummaryLabel) {
+                    <div class="mj-embed-frame__frozen-kanban-summary">{{ col.SummaryLabel }}</div>
+                  }
                   @for (cardTitle of col.CardTitles; track $index) {
                     <div class="mj-embed-frame__frozen-kanban-card">{{ cardTitle }}</div>
                   }
@@ -262,6 +278,11 @@
                     @for (ch of pivot.ColHeaders; track ch) {
                       <th>{{ ch }}</th>
                     }
+                    @if (pivot.TruncatedColumnCount > 0) {
+                      <th class="mj-embed-frame__pivot-more" data-testid="embed-pivot-more-cols">
+                        +{{ pivot.TruncatedColumnCount }} more {{ pivot.TruncatedColumnCount === 1 ? 'col' : 'cols' }}
+                      </th>
+                    }
                     <th>Total</th>
                   </tr>
                 </thead>
@@ -272,7 +293,10 @@
                       @for (cell of row.Cells; track $index) {
                         <td>{{ cell }}</td>
                       }
-                      <td class="mj-embed-frame__pivot-total">{{ row.Total }}</td>
+                      @if (pivot.TruncatedColumnCount > 0) {
+                        <td class="mj-embed-frame__pivot-more">…</td>
+                      }
+                      <td class="mj-embed-frame__pivot-total" data-testid="embed-pivot-row-total">{{ row.Total }}</td>
                     </tr>
                   }
                 </tbody>
@@ -283,7 +307,7 @@
               <table class="mj-embed-frame__snapshot-table">
                 <thead>
                   <tr>
-                    @for (col of FrozenSnapshot.Columns; track col.Name) {
+                    @for (col of EffectiveFrozenSnapshot.Columns; track col.Name) {
                       <th>{{ col.DisplayName || col.Name }}</th>
                     }
                   </tr>
@@ -291,7 +315,7 @@
                 <tbody>
                   @for (row of SnapshotTableRows; track $index) {
                     <tr>
-                      @for (col of FrozenSnapshot.Columns; track col.Name) {
+                      @for (col of EffectiveFrozenSnapshot.Columns; track col.Name) {
                         <td>{{ FormatSnapshotCell(row[col.Name]) }}</td>
                       }
                     </tr>
@@ -300,10 +324,10 @@
               </table>
             </div>
           }
-        } @else if (FrozenSnapshot?.ArtifactContentSnapshot) {
+        } @else if (EffectiveFrozenSnapshot?.ArtifactContentSnapshot) {
           <div class="mj-embed-frame__snapshot-artifact" data-testid="embed-snapshot-artifact">
             <i [class]="SourceIconClass" aria-hidden="true"></i>
-            <span>Frozen {{ FrozenSnapshot?.ArtifactTypeSnapshot || SourceBadgeLabel }} snapshot ready.</span>
+            <span>Frozen {{ EffectiveFrozenSnapshot?.ArtifactTypeSnapshot || SourceBadgeLabel }} snapshot ready.</span>
           </div>
         } @else {
           <div class="mj-embed-frame__snapshot-empty" data-testid="embed-snapshot-empty">
@@ -333,6 +357,13 @@
           (RecordOpened)="OnEntityRecordOpened($event)"
         ></mj-entity-viewer>
       </div>
+    } @else if (IsComponentSpecSource && ResolvedComponentSpec) {
+      <div class="mj-embed-frame__viewer-host" [style.height.px]="EffectiveHeightPx" data-testid="embed-component-viewer-host">
+        <mj-react-component
+          [component]="ResolvedComponentSpec"
+          (OpenEntityRecord)="OnReactOpenEntityRecord($event)"
+        ></mj-react-component>
+      </div>
     } @else if (IsArtifactSource && ResolvedArtifactVersion) {
       <div class="mj-embed-frame__viewer-host" [style.height.px]="EffectiveHeightPx" data-testid="embed-artifact-viewer-host">
         <mj-artifact-type-plugin-viewer
@@ -347,11 +378,12 @@
           (ContentCommitted)="ContentCommitted.emit($event)"
         ></mj-artifact-type-plugin-viewer>
       </div>
-    } @else if (IsSavedQuerySource && Spec?.TargetId) {
+    } @else if (IsSavedQuerySource && ResolvedQueryId) {
       <div class="mj-embed-frame__viewer-host" [style.height.px]="EffectiveHeightPx" data-testid="embed-query-viewer-host">
         <mj-query-viewer
           [Provider]="Provider"
-          [QueryId]="Spec!.TargetId"
+          [QueryId]="ResolvedQueryId"
+          [MappedParameters]="EffectiveQueryParameters"
           [AutoRun]="true"
           [ShowToolbar]="false"
           [PersistState]="false"

@@ -12,10 +12,10 @@ import {
   ViewEncapsulation,
 } from '@angular/core';
 import { EntityInfo, IMetadataProvider, RunView, RunViewParams } from '@memberjunction/core';
+import { UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { WordCloudItem, WordCloudItemEvent } from '@memberjunction/ng-word-cloud';
 import {
-  BuildPkString,
   TagCloudAggregatorEngine,
   TagCloudColorScheme,
   TagCloudItem,
@@ -552,7 +552,7 @@ export class TagCloudViewRendererComponent
       return;
     }
 
-    if (this.loadedTaggedEntityId !== entityId) {
+    if (!UUIDsEqual(this.loadedTaggedEntityId, entityId)) {
       this.IsLoadingTaggedItems = true;
       this.cdr.markForCheck();
       try {
@@ -587,25 +587,21 @@ export class TagCloudViewRendererComponent
   private rebuildProjection(): void {
     const viewingRecords = (this.records ?? []) as ViewingRecord[];
     if (this.config?.sourceMode === 'tagged_items') {
-      const byId = new Map<string, ViewingRecord>();
-      for (const rec of viewingRecords) {
-        if (this.entity) {
-          const pkKey = BuildPkString(rec, this.entity).trim().toLowerCase();
-          if (pkKey) {
-            byId.set(pkKey, rec);
-          }
-          if (this.entity.PrimaryKeys.length === 1 && this.entity.FirstPrimaryKey) { // first-pk-ok: MJ: Tagged Items.RecordID stores bare PK for single-key entities
-            const singleVal = rec[this.entity.FirstPrimaryKey.Name]; // first-pk-ok: MJ: Tagged Items.RecordID stores bare PK for single-key entities
-            if (singleVal != null) {
-              byId.set(String(singleVal).toLowerCase(), rec);
-            }
-          }
-        }
-      }
-      this.Projection = TagCloudAggregatorEngine.BuildFromTaggedItems(
+      const pkFieldNames = this.entity?.PrimaryKeys.map((pk) => pk.Name) ?? [];
+      this.Projection = TagCloudAggregatorEngine.AggregateTaggedItems(
         this.cachedTaggedLinks,
-        byId,
-        this.EffectiveMaxTags
+        {
+          Records: viewingRecords,
+          PkFieldNames: pkFieldNames,
+        },
+        {
+          MaxTags: this.EffectiveMaxTags,
+          MinFrequency: this.config?.minFrequency ?? DEFAULT_MIN_FREQUENCY,
+          WeightOp: this.config?.weightOp,
+          WeightField: this.config?.weightField,
+          EntityInfo: this.entity,
+          User: this.ProviderToUse?.CurrentUser ?? null,
+        }
       );
     } else {
       this.Projection = TagCloudAggregatorEngine.Build(

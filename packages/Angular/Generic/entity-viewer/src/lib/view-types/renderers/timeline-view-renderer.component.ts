@@ -8,7 +8,7 @@ import {
   ViewEncapsulation,
   inject,
 } from '@angular/core';
-import { EntityInfo, EntityFieldInfo, EntityFieldTSType, IsDateOnlySQLType } from '@memberjunction/core';
+import { EntityInfo, EntityFieldInfo, EntityFieldTSType, IsDateOnlySQLType, UserInfo } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import {
@@ -18,8 +18,15 @@ import {
   AfterEventClickArgs,
 } from '@memberjunction/ng-timeline';
 import {
+  BuildEntityFieldEditEligibilityCache,
+  BuildPkString,
+  CanInlineEditField,
+  DescribeFieldReadonlyReason,
+  EntityFieldEditEligibilityCache,
+  GridMutationProvider,
+  IsEligibilityCacheValidFor,
   ResolveSmartViewDefaults,
-  SaveInlineCellEdit,
+  SaveInlineRecordPatch,
   TimelineGanttBar,
   TimelineGanttEngine,
   TimelineGanttProjection,
@@ -702,6 +709,7 @@ export class TimelineViewRendererComponent
     const changed = !UUIDsEqual(value?.ID, this._entity?.ID);
     this._entity = value;
     if (changed) {
+      this._eligibilityCache = null;
       this.detectDateFields();
       this.rebuildGanttOptionLists();
       this.rebuildGanttProjection();
@@ -788,6 +796,7 @@ export class TimelineViewRendererComponent
   };
 
   private _initialized = false;
+  private _eligibilityCache: EntityFieldEditEligibilityCache | null = null;
   private cdr = inject(ChangeDetectorRef);
 
   ngOnInit(): void {
@@ -827,11 +836,9 @@ export class TimelineViewRendererComponent
     const entity = this._entity;
     const user = this.ProviderToUse?.CurrentUser;
     const startField = this.SelectedTimelineDateField;
-    if (!entity || !user || !startField || !entity.AllowUpdateAPI) return false;
-    const perms = entity.GetUserPermisions(user);
-    if (!perms?.CanUpdate) return false;
-    const deniedUpdate = entity.GetDeniedUpdateFields(user);
-    return !deniedUpdate.has(startField.toLowerCase());
+    if (!entity || !user || !startField) return false;
+    const cache = this.ensureEligibilityCache(entity, user);
+    return CanInlineEditField(cache, startField).editable;
   }
 
   public SetLayoutMode(mode: 'feed' | 'gantt'): void {
@@ -970,8 +977,10 @@ export class TimelineViewRendererComponent
   }
 
   /**
-   * Computes and persists a Gantt bar drag/resize patch via {@link TimelineGanttEngine.ComputeDragDatePatch}
-   * and {@link SaveInlineCellEdit}, rolling back optimistically on permission/save failure.
+   * Computes timestamp-preserving Gantt bar drag/resize patches via {@link TimelineGanttEngine.ComputeDragDatePatch}
+   * (preserving nullable milestone ends and per-field SQL date types), preflights update eligibility for every
+   * field in the patch, persists via a single atomic {@link SaveInlineRecordPatch} against the unmutated original
+   * record snapshot, and rolls back only the affected record on failure.
    */
   public async RescheduleGanttBar(
     bar: TimelineGanttBar,
@@ -981,50 +990,102 @@ export class TimelineViewRendererComponent
     if (!this.CanRescheduleGantt || !this._entity || !this.SelectedTimelineDateField) {
       return false;
     }
+    const entity = this._entity;
+    const user = this.ProviderToUse?.CurrentUser;
+    if (!user) {
+      return false;
+    }
+
+    const startField = this.SelectedTimelineDateField;
+    const endField = this.SelectedEndDateField || undefined;
     const patch = TimelineGanttEngine.ComputeDragDatePatch({
       Bar: bar,
       DeltaDays: deltaDays,
       Mode: mode,
-      StartDateField: this.SelectedTimelineDateField,
-      EndDateField: this.SelectedEndDateField || undefined,
-      DateOnly: this.isDateOnlyField(this.SelectedTimelineDateField),
+      StartDateField: startField,
+      EndDateField: endField,
+      StartFieldSqlType: this.resolveFieldSqlType(startField),
+      EndFieldSqlType: this.resolveFieldSqlType(endField),
     });
-    const entries = Object.entries(patch);
-    if (entries.length === 0) return false;
+    const patchedFields = Object.keys(patch);
+    if (patchedFields.length === 0) return false;
 
-    const record = bar.Record as Record<string, ViewingFieldValue>;
-    const originals: Record<string, ViewingFieldValue> = {};
-    for (const [field, nextVal] of entries) {
-      originals[field] = record[field];
-      record[field] = nextVal;
-    }
-    this.rebuildGanttProjection();
-    this.cdr.detectChanges();
-
-    const user = this.ProviderToUse.CurrentUser;
-    for (const [field, nextVal] of entries) {
-      const res = await SaveInlineCellEdit({
-        entityInfo: this._entity,
-        user,
-        provider: this.ProviderToUse,
-        rowSnapshot: record as ViewingRecord,
-        fieldName: field,
-        newValue: nextVal,
-        originalValue: originals[field],
-      });
-      if (!res.success) {
-        for (const [f, orig] of Object.entries(originals)) {
-          record[f] = orig;
-        }
-        this.GanttNotice = res.errorMessage ?? 'Could not save rescheduled date.';
-        this.rebuildGanttProjection();
+    // Preflight FLS & update eligibility for EVERY field in the patch before mutating local UI state.
+    const cache = this.ensureEligibilityCache(entity, user);
+    for (const fieldName of patchedFields) {
+      const check = CanInlineEditField(cache, fieldName);
+      if (!check.editable) {
+        this.GanttNotice = DescribeFieldReadonlyReason(fieldName, check.reason ?? 'unknown-field');
         this.cdr.detectChanges();
         return false;
       }
     }
 
+    // Capture the UNMUTATED original record snapshot BEFORE applying any optimistic UI update.
+    const originalRecord: ViewingRecord = { ...bar.Record };
+    const previousValues: Record<string, ViewingFieldValue> = {};
+    for (const fieldName of patchedFields) {
+      previousValues[fieldName] = originalRecord[fieldName];
+    }
+
+    const targetPk = BuildPkString(originalRecord, entity).trim().toLowerCase();
+    this.patchAffectedGanttRecord(entity, bar.Record, targetPk, patch);
+    this.rebuildGanttProjection();
+    this.cdr.detectChanges();
+
+    const res = await SaveInlineRecordPatch({
+      EntityInfo: entity,
+      Record: originalRecord,
+      Patch: patch,
+      Provider: (this.ProviderToUse as GridMutationProvider) ?? null,
+      ContextUser: user,
+      EligibilityCache: cache,
+    });
+
+    if (!res.Success) {
+      // Roll back ONLY the affected record so concurrent edits to other Gantt bars remain intact.
+      this.patchAffectedGanttRecord(entity, bar.Record, targetPk, previousValues);
+      this.GanttNotice = res.ErrorMessage ?? 'Could not save rescheduled date.';
+      this.rebuildGanttProjection();
+      this.cdr.detectChanges();
+      return false;
+    }
+
+    const reconciled: Record<string, ViewingFieldValue> = res.UpdatedRecord ? res.UpdatedRecord : patch;
+    this.patchAffectedGanttRecord(entity, bar.Record, targetPk, reconciled);
     this.GanttNotice = null;
+    this.rebuildGanttProjection();
+    this.cdr.detectChanges();
     return true;
+  }
+
+  private ensureEligibilityCache(entity: EntityInfo, user: UserInfo): EntityFieldEditEligibilityCache {
+    if (!IsEligibilityCacheValidFor(this._eligibilityCache, entity, user)) {
+      this._eligibilityCache = BuildEntityFieldEditEligibilityCache(entity, user);
+    }
+    return this._eligibilityCache;
+  }
+
+  private resolveFieldSqlType(fieldName: string | null | undefined): string | undefined {
+    if (!fieldName || !this._entity) return undefined;
+    return this._entity.Fields.find((f) => f.Name.toLowerCase() === fieldName.toLowerCase())?.Type;
+  }
+
+  private patchAffectedGanttRecord(
+    entity: EntityInfo,
+    sourceRef: ViewingRecord,
+    targetPk: string,
+    fieldValues: Readonly<Record<string, ViewingFieldValue>>
+  ): void {
+    this._records = this._records.map((rec) => {
+      const isMatch =
+        rec === sourceRef ||
+        (targetPk.length > 0 && BuildPkString(rec as ViewingRecord, entity).trim().toLowerCase() === targetPk);
+      if (!isMatch) {
+        return rec;
+      }
+      return { ...rec, ...fieldValues };
+    });
   }
 
   private applyConfigToState(): void {

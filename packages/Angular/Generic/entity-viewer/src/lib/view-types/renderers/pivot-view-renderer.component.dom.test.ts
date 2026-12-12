@@ -375,4 +375,79 @@ describe('PivotViewRendererComponent (DOM)', () => {
     expect(Query(fixture, '[data-testid="pivot-toolbar"]')).toBeNull();
     expect(Query(fixture, '[data-testid="pivot-field-wells-drawer"]')).toBeNull();
   });
+
+  it('P2 #17: normalizes legacy heatmapMode: "data_bars" to canonical cellVisualization: "databars" and emits canonical key on toggle', () => {
+    const fixture = renderPivot({
+      rowFields: ['Region'],
+      columnFields: ['Quarter'],
+      values: [{ field: 'Revenue', op: 'sum', label: 'Sum(Revenue)' }],
+      heatmapMode: 'data_bars',
+    });
+    const comp = fixture.componentInstance;
+    const changes = Capture(comp.configChanged);
+
+    expect(comp.EffectiveCellVisualization).toBe('databars');
+    expect(QueryAll(fixture, '[data-testid="pivot-data-bar"]').length).toBeGreaterThan(0);
+
+    // Toggling to Heatmap emits canonical cellVisualization and removes stale heatmapMode
+    (Query(fixture, '[data-testid="pivot-viz-heatmap"]') as HTMLElement).click();
+    fixture.detectChanges();
+    expect(changes).toHaveLength(1);
+    expect(changes[0].cellVisualization).toBe('heatmap');
+    expect(changes[0].heatmapMode).toBeUndefined();
+  });
+
+  it('P1 #9: formats invalid currencyCode safely without throwing RangeError', () => {
+    const safeCurrencyFixture = renderPivot({
+      rowFields: ['Region'],
+      columnFields: ['Quarter'],
+      values: [{ field: 'Revenue', op: 'sum', label: 'Sum(Revenue)', format: 'currency', currencyCode: '$' }],
+    });
+    expect(Query(safeCurrencyFixture, '.pivot-grand-total-cell')?.textContent?.trim()).toContain('$750');
+  });
+
+  it('P1 #9: handles malformed rowFields: null and non-array values without crashing', () => {
+    expect(() =>
+      renderPivot({
+        rowFields: null as unknown as string[],
+        values: 'Revenue' as unknown as PivotViewConfig['values'],
+      })
+    ).not.toThrow();
+  });
+
+  it('P1 #12: exports display-transformed % Grand Totals and disambiguates colliding "Total" data column headers', () => {
+    const collisionRecords = [
+      { ID: '1', Region: 'East', Quarter: 'Q1', Revenue: 20 },
+      { ID: '2', Region: 'East', Quarter: 'Total', Revenue: 80 },
+    ];
+    const exportFixture = RenderComponentFixture(PivotViewRendererComponent, {
+      imports: [EntityViewerModule],
+      setup: (_inst, ref) => {
+        ref.setInput('entity', buildSalesEntity());
+        ref.setInput('records', collisionRecords);
+        ref.setInput('config', {
+          rowFields: ['Region'],
+          columnFields: ['Quarter'],
+          values: [{ field: 'Revenue', op: 'sum', label: '% Row', showAs: 'percent_of_row' }],
+        });
+      },
+    });
+    const matrix = exportFixture.componentInstance.BuildExportMatrix();
+    const exportObjects = exportFixture.componentInstance.BuildExportRecords(matrix);
+
+    // Headers are unique (data column "Total" vs summary column "Total (Summary)")
+    expect(new Set(matrix.Headers).size).toBe(matrix.Headers.length);
+    expect(matrix.Headers).toContain('Total');
+    expect(matrix.Headers).toContain('Total (Summary)');
+
+    // Body row preserves both the data column "Total" (0.8) and the summary column (1.0) without key collision!
+    const eastObj = exportObjects.find((r) => r['Region'] === 'East')!;
+    expect(eastObj['Q1']).toBeCloseTo(0.2);
+    expect(eastObj['Total']).toBeCloseTo(0.8);
+    expect(eastObj['Total (Summary)']).toBeCloseTo(1.0);
+
+    // Grand Total row emits display-transformed % (1.0), NOT raw 100!
+    const grandTotalObj = exportObjects.find((r) => r['Region'] === 'Grand Total')!;
+    expect(grandTotalObj['Total (Summary)']).toBeCloseTo(1.0);
+  });
 });

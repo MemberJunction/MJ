@@ -113,7 +113,7 @@ After exploring the schema (Step 2), decide two things: (a) whether the request 
   - `Cards`: `{ layout: 'magazine'|'masonry'|'compact', coverField, titleField, subtitleField, metricField, metricFormat, badgeField, footerFields, groupByField, enableMultiSelect }`
   - `Kanban`: `{ groupByField, swimlaneField, summaryField, summaryOp, summaryFormat, titleField, subtitleField, badgeField, dueDateField, priorityField, wipLimits, enableQuickAdd }`
   - `Chart`: `{ chartType: 'bar'|'line'|'area'|'pie'|'donut'|'scatter'|'combo', categoryField, valueField, op, secondaryValueField, secondaryOp, seriesField, dateBucket, sortBy, topN, groupOther, stacked, orientation, showDataLabels, showTrendline, valueFormat }`
-  - `Pivot`: `{ rowFields, columnFields, values: [{ field, op, label?, showAs?, format? }], showGrandTotals, showSubtotals, heatmapMode, dateBuckets }`
+  - `Pivot`: `{ rowFields, columnFields, values: [{ field, op, label?, showAs?, format? }], showGrandTotals, showSubtotals, cellVisualization, dateBuckets }`
   - `Timeline`: `{ layoutMode: 'feed'|'gantt', dateFieldName, endDateFieldName, swimlaneField, colorByField, progressField, zoomLevel, orientation, sortOrder, showTodayMarker, allowDragReschedule }`
   - `Map`: `{ renderMode: 'point'|'cluster'|'choropleth'|'heatmap', colorByField, labelField, metricField, latitudeField, longitudeField, regionField, showUnmappedIndicator }`
   - `Calendar`: `{ startFieldName, endFieldName, mode: 'month'|'week'|'day'|'agenda', colorByField, titleField, showMiniMonth, allowDragReschedule, enableQuickCreate }`

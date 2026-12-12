@@ -3,6 +3,7 @@ import { EntityFieldInfo, EntityInfo, IsDateOnlySQLType, UserInfo } from '@membe
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import {
   ChartDateBucket,
+  NormalizePivotCellVisualization,
   PivotAggregateOp,
   PivotNumberFormat,
   PivotShowAs,
@@ -57,6 +58,8 @@ export interface PivotViewConfig {
   dateBuckets?: Record<string, ChartDateBucket>;
   /** Conditional cell visualization (`'none' | 'heatmap' | 'databars'`, default `'none'`). */
   cellVisualization?: PivotCellVisualization;
+  /** @deprecated Legacy alias normalized into `cellVisualization` by {@link NormalizePivotCellVisualization}. */
+  heatmapMode?: 'none' | 'heatmap' | 'data_bars' | 'databars';
   /** Row sort direction (`'asc' | 'desc'`, default `'asc'`). */
   sortDirection?: 'asc' | 'desc';
   /** Compact Home Dashboard / Docs / Slides card mode (hides toolbar and Field Wells chrome). */
@@ -348,6 +351,30 @@ const PIVOT_DATE_BUCKET_OPTIONS: readonly PivotDropdownOption[] = [
         </label>
 
         <div class="pivot-toggle-row">
+          <span class="pivot-toggle-label">Cell Visual</span>
+          <div class="pivot-seg-group" role="group" aria-label="Cell visualization">
+            <button
+              type="button"
+              class="pivot-seg-btn"
+              data-testid="pivot-prop-viz-none"
+              [class.active]="EffectiveCellVisualization === 'none'"
+              (click)="UpdateCellVisualization('none')">Plain</button>
+            <button
+              type="button"
+              class="pivot-seg-btn"
+              data-testid="pivot-prop-viz-heatmap"
+              [class.active]="EffectiveCellVisualization === 'heatmap'"
+              (click)="UpdateCellVisualization('heatmap')">Heatmap</button>
+            <button
+              type="button"
+              class="pivot-seg-btn"
+              data-testid="pivot-prop-viz-databars"
+              [class.active]="EffectiveCellVisualization === 'databars'"
+              (click)="UpdateCellVisualization('databars')">Data Bars</button>
+          </div>
+        </div>
+
+        <div class="pivot-toggle-row">
           <span class="pivot-toggle-label">Row Sort</span>
           <div class="pivot-seg-group">
             <button
@@ -569,7 +596,7 @@ export class PivotViewPropSheetComponent extends BaseAngularComponent implements
 
   /** Active row field hierarchy (explicit config or smart default). */
   get EffectiveRowFields(): string[] {
-    if (this.config?.rowFields !== undefined) {
+    if (Array.isArray(this.config?.rowFields)) {
       return [...this.config.rowFields];
     }
     const primary = this._smartRowField ?? this.DimensionFields[0]?.Name;
@@ -578,7 +605,7 @@ export class PivotViewPropSheetComponent extends BaseAngularComponent implements
 
   /** Active column fields (explicit config or smart default). */
   get EffectiveColumnFields(): string[] {
-    if (this.config?.columnFields !== undefined) {
+    if (Array.isArray(this.config?.columnFields)) {
       return [...this.config.columnFields];
     }
     const primary = this._smartColField ?? this.DimensionFields[1]?.Name;
@@ -605,9 +632,14 @@ export class PivotViewPropSheetComponent extends BaseAngularComponent implements
     return this.EffectiveColumnFields.slice(1);
   }
 
+  /** Normalized cell visualization mode supporting both canonical `cellVisualization` and legacy `heatmapMode`. */
+  get EffectiveCellVisualization(): PivotCellVisualization {
+    return NormalizePivotCellVisualization(this.config as Record<string, unknown>);
+  }
+
   /** Active metrics list (defaults to single Count metric). */
   get EffectiveMetrics(): PivotViewValueSpec[] {
-    return this.config?.values?.length
+    return Array.isArray(this.config?.values) && this.config.values.length > 0
       ? this.config.values
       : [{ field: '*', op: 'count', label: 'Count' }];
   }
@@ -631,7 +663,7 @@ export class PivotViewPropSheetComponent extends BaseAngularComponent implements
 
   /** Converts a UI config to the L0 engine's {@link PivotValueConfig} array. */
   public static ToEngineValues(config: PivotViewConfig | undefined): PivotValueConfig[] {
-    const specs = config?.values?.length
+    const specs = Array.isArray(config?.values) && config.values.length > 0
       ? config.values
       : [{ field: '*', op: 'count' as PivotAggregateOp, label: 'Count' }];
     return specs.map((s) => ({
@@ -801,6 +833,12 @@ export class PivotViewPropSheetComponent extends BaseAngularComponent implements
   public ToggleGrandTotals(event: Event): void {
     const checked = (event.target as HTMLInputElement).checked;
     this.patch({ showGrandTotals: checked });
+  }
+
+  public UpdateCellVisualization(mode: PivotCellVisualization): void {
+    const { heatmapMode: _legacyHeatmapMode, ...rest } = this.config ?? {};
+    this.config = { ...rest, cellVisualization: mode };
+    this.configChange.emit(this.config);
   }
 
   public UpdateSortDirection(dir: 'asc' | 'desc'): void {

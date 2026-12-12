@@ -16,11 +16,14 @@ import { SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import {
   BuildPkString,
+  NormalizePivotCellVisualization,
   PivotAggregatorEngine,
+  PivotExportMatrix,
   PivotRow,
   PivotTableProjection,
   PivotValueConfig,
   ResolveSmartViewDefaults,
+  SafeFormatCurrency,
 } from '@memberjunction/viewing-core';
 import { AfterRowClickEventArgs, AfterRowDoubleClickEventArgs } from '../../entity-data-grid/events/grid-events';
 import { IViewRenderer, ViewDataRequest, ViewDrilldownFilterRequest } from '../view-type.contracts';
@@ -860,6 +863,7 @@ export class PivotViewRendererComponent
     ColumnTotals: new Map(),
     DisplayColumnTotals: new Map(),
     GrandTotals: {},
+    DisplayGrandTotals: {},
     MetricBounds: {},
     TotalInputRecords: 0,
     OmittedFlsFields: [],
@@ -885,9 +889,9 @@ export class PivotViewRendererComponent
     return Boolean(this._config.compactCardMode);
   }
 
-  /** Effective cell visualization mode (`'none' | 'heatmap' | 'databars'`). */
+  /** Effective cell visualization mode (`'none' | 'heatmap' | 'databars'`), honoring legacy `heatmapMode`. */
   get EffectiveCellVisualization(): PivotCellVisualization {
-    return this._config.cellVisualization ?? 'none';
+    return NormalizePivotCellVisualization(this._config as Record<string, unknown>);
   }
 
   /** True when multi-level collapsible row hierarchy column mode is active. */
@@ -961,8 +965,9 @@ export class PivotViewRendererComponent
   }
 
   public SetCellVisualization(mode: PivotCellVisualization): void {
-    if (this.EffectiveCellVisualization === mode) return;
-    this._config = { ...this._config, cellVisualization: mode };
+    if (this.EffectiveCellVisualization === mode && this._config.heatmapMode === undefined) return;
+    const { heatmapMode: _legacyHeatmapMode, ...rest } = this._config;
+    this._config = { ...rest, cellVisualization: mode };
     this.configChanged.emit(this._config);
     this.Cdr.markForCheck();
   }
@@ -985,26 +990,39 @@ export class PivotViewRendererComponent
     return row.RowLabels[row.RowLabels.length - 1] ?? 'All';
   }
 
+  /** Builds the flattened export matrix preserving unique headers and display-transformed totals. */
+  public BuildExportMatrix(): PivotExportMatrix {
+    return PivotAggregatorEngine.FlattenToExportMatrix(
+      this.Projection,
+      this._config.showGrandTotals !== false
+    );
+  }
+
+  /** Converts a flattened {@link PivotExportMatrix} into ordered row objects with guaranteed unique keys. */
+  public BuildExportRecords(matrix: PivotExportMatrix = this.BuildExportMatrix()): Array<Record<string, string | number | null>> {
+    return matrix.Rows.map((row) => {
+      const rec: Record<string, string | number | null> = {};
+      matrix.Headers.forEach((h, i) => {
+        rec[h] = row[i] ?? null;
+      });
+      return rec;
+    });
+  }
+
   /** Exports the pivoted matrix to `.xlsx` via `@memberjunction/export-engine` with CSV fallback. */
   public async ExportMatrix(): Promise<void> {
     if (this.Projection.Rows.length === 0 || this.IsExporting) return;
     this.IsExporting = true;
     this.Cdr.markForCheck();
     try {
-      const matrix = PivotAggregatorEngine.FlattenToExportMatrix(
-        this.Projection,
-        this._config.showGrandTotals !== false
-      );
-      const objects = matrix.Rows.map((row) => {
-        const rec: Record<string, string | number | null> = {};
-        matrix.Headers.forEach((h, i) => {
-          rec[h] = row[i] ?? null;
-        });
-        return rec;
-      });
+      const matrix = this.BuildExportMatrix();
+      const objects = this.BuildExportRecords(matrix);
       const baseName = `${(this._entity?.Name ?? 'pivot').toLowerCase().replace(/[^a-z0-9]+/g, '-')}-pivot`;
       try {
-        const result = await ExportEngine.ToExcel(objects, { fileName: baseName });
+        const result = await ExportEngine.ToExcel(objects, {
+          fileName: baseName,
+          columns: matrix.Headers.map((h) => ({ name: h, displayName: h })),
+        });
         if (result.success && result.data) {
           this.triggerDownload(result.data, `${baseName}.xlsx`, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
           return;
@@ -1058,6 +1076,10 @@ export class PivotViewRendererComponent
   }
 
   public GetGrandTotalDisplayValue(metric: string, metricIndex: number): number | null {
+    const displayVal = this.Projection.DisplayGrandTotals?.[metric];
+    if (displayVal !== undefined) {
+      return displayVal;
+    }
     const cfg = this.Projection.MetricConfigs?.[metricIndex];
     if (cfg?.ShowAs && cfg.ShowAs !== 'value') {
       return 1;
@@ -1065,9 +1087,16 @@ export class PivotViewRendererComponent
     return this.Projection.GrandTotals[metric] ?? null;
   }
 
-  /** Formats a pivot cell value using `PivotAggregatorEngine.FormatValue`. */
+  /** Formats a pivot cell value using `PivotAggregatorEngine.FormatValue` with safe currency fallback. */
   public FormatMetricCell(value: number | null, metricIndex: number): string {
     const metricCfg: PivotValueConfig | undefined = this.Projection.MetricConfigs?.[metricIndex];
+    if (
+      metricCfg?.Format === 'currency' &&
+      (metricCfg.ShowAs === undefined || metricCfg.ShowAs === 'value') &&
+      typeof value === 'number'
+    ) {
+      return SafeFormatCurrency(value, metricCfg.CurrencyCode, 'en-US', metricCfg.Decimals ?? 0);
+    }
     return PivotAggregatorEngine.FormatValue(value, metricCfg);
   }
 
@@ -1461,7 +1490,7 @@ export class PivotViewRendererComponent
   }
 
   private resolveEffectiveRowFields(): string[] {
-    if (this._config.rowFields !== undefined) {
+    if (Array.isArray(this._config.rowFields)) {
       return [...this._config.rowFields];
     }
     if (this._smartRowField) return [this._smartRowField];
@@ -1470,7 +1499,7 @@ export class PivotViewRendererComponent
   }
 
   private resolveEffectiveColumnFields(rowFields: string[]): string[] {
-    if (this._config.columnFields !== undefined) {
+    if (Array.isArray(this._config.columnFields)) {
       return [...this._config.columnFields];
     }
     if (this._smartColField && !rowFields.includes(this._smartColField)) {

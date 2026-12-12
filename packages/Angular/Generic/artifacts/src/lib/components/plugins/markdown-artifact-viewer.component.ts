@@ -2205,6 +2205,7 @@ interface DocsInlineToken {
                                   [Spec]="GetEmbedSpecForBlock(seg.Descriptor, execResult)"
                                   [EntityName]="seg.Descriptor.EntityName || execResult.EntityName || null"
                                   [ExtraFilter]="seg.Descriptor.ExtraFilter || null"
+                                  [QueryParameters]="seg.Descriptor.Parameters || null"
                                   [FrozenSnapshot]="GetFrozenSnapshotForBlock(seg.Descriptor, execResult)"
                                   [SnapshotVerified]="IsSnapshotVerified(seg.Descriptor)"
                                   [Editable]="CanUserEdit && CanEditSegment(seg)"
@@ -12675,6 +12676,9 @@ export class MarkdownArtifactViewerComponent
   public ShowUniversalEmbedPicker = false;
   public UniversalEmbedPickerInitialTab: UniversalEmbedPickerTab = 'user_views';
   private embedSpecCache = new Map<string, { key: string; spec: EmbedContractSpec }>();
+  private pendingFreezeInsertNewBlock = false;
+  private cachedEffectiveAncestorIdsKey = '';
+  private cachedEffectiveAncestorIds: ReadonlySet<string> = new Set<string>();
 
   public OpenUniversalEmbedPicker(initialTab: UniversalEmbedPickerTab = 'user_views'): void {
     this.UniversalEmbedPickerInitialTab = initialTab;
@@ -12687,6 +12691,7 @@ export class MarkdownArtifactViewerComponent
     const spec = event.Spec;
     const uniqueSuffix = globalThis.crypto?.randomUUID?.().slice(0, 8) ?? String(Date.now());
     const blockId = `blk-${Date.now()}-${uniqueSuffix}`;
+    const targetDisplayMode: EmbedDisplayMode = spec.DisplayMode ?? 'live';
     let descriptor: DocumentBlockSpec;
 
     if (spec.SourceKind === 'user_view' || spec.SourceKind === 'entity_records') {
@@ -12694,47 +12699,57 @@ export class MarkdownArtifactViewerComponent
         BlockID: blockId,
         Kind: 'EntityView',
         Title: event.Label,
-        Mode: spec.DisplayMode === 'snapshot' ? 'Frozen' : 'Live',
+        Mode: 'Live',
         EntityName: event.EntityName,
         ViewID: spec.SourceKind === 'user_view' ? spec.TargetId : undefined,
         ViewName: event.ViewName,
         ViewTypeID: event.ViewTypeID,
         ViewTypeName: event.ViewTypeName ?? undefined,
         ViewTypeOverride: spec.ViewTypeOverride ?? null,
-        EmbedDisplayMode: spec.DisplayMode,
+        EmbedDisplayMode: targetDisplayMode,
       };
     } else if (spec.SourceKind === 'saved_query') {
       descriptor = {
         BlockID: blockId,
         Kind: 'SavedQuery',
         Title: event.Label,
-        Mode: spec.DisplayMode === 'snapshot' ? 'Frozen' : 'Live',
+        Mode: 'Live',
         QueryID: spec.TargetId,
         QueryName: event.QueryName,
-        EmbedDisplayMode: spec.DisplayMode,
+        EmbedDisplayMode: targetDisplayMode,
       };
     } else if (spec.SourceKind === 'component_spec') {
       descriptor = {
         BlockID: blockId,
         Kind: 'InteractiveComponent',
         Title: event.Label,
-        Mode: spec.DisplayMode === 'snapshot' ? 'Frozen' : 'Live',
+        Mode: 'Live',
         ComponentID: spec.TargetId,
         ComponentName: event.ComponentName || event.Label,
-        EmbedDisplayMode: spec.DisplayMode,
+        EmbedDisplayMode: targetDisplayMode,
       };
     } else {
       descriptor = {
         BlockID: blockId,
         Kind: 'Artifact',
         Title: event.Label,
-        Mode: spec.DisplayMode === 'snapshot' ? 'Frozen' : 'Live',
+        Mode: 'Live',
         ArtifactID: spec.TargetId,
         ArtifactType: event.ArtifactTypeName || 'Artifact',
         VersionID: spec.VersionId ?? null,
         EmbedMode: 'Link',
-        EmbedDisplayMode: spec.DisplayMode,
+        EmbedDisplayMode: targetDisplayMode,
       };
+    }
+
+    // P1 #5: Never write an unsigned/empty Mode:'Frozen' descriptor from the embed picker.
+    // Route snapshot insertion through the acknowledged server freeze workflow first.
+    if (targetDisplayMode === 'snapshot') {
+      this.pendingFreezeInsertNewBlock = true;
+      this.PromptFreezeBlock(descriptor);
+      this.StatusBannerMessage = `Review security acknowledgement to capture a signed snapshot for "${event.Label}".`;
+      this.cdr.markForCheck();
+      return;
     }
 
     const directiveText = DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(descriptor);
@@ -12791,12 +12806,43 @@ export class MarkdownArtifactViewerComponent
     return spec;
   }
 
+  private projectFrozenBlockForViewer(block: DocumentBlockSpec): {
+    Allowed: boolean;
+    Snapshot: FrozenBlockSnapshot | null;
+    Columns: DocumentBlockColumn[];
+    Rows: DocumentBlockExecutionResult['Rows'];
+    ErrorMessage?: string;
+  } {
+    if (!block.FrozenSnapshot) {
+      return {
+        Allowed: false,
+        Snapshot: null,
+        Columns: [],
+        Rows: [],
+        ErrorMessage: 'Frozen block is missing a valid FrozenSnapshot payload.',
+      };
+    }
+    if (this.isGuestSnapshotMode) {
+      return {
+        Allowed: true,
+        Snapshot: block.FrozenSnapshot,
+        Columns: block.FrozenSnapshot.Columns,
+        Rows: block.FrozenSnapshot.Rows,
+      };
+    }
+    return DocumentLiveBlockEngine.Instance.ProjectFrozenSnapshotForViewer(
+      block,
+      this.getSafeCurrentUser(),
+      this.getSafeProvider(),
+    );
+  }
+
   public GetFrozenSnapshotForBlock(
     desc: DocumentBlockSpec,
     execResult?: DocumentBlockExecutionResult | null,
   ): FrozenBlockSnapshot | null {
     if (desc.FrozenSnapshot) {
-      return desc.FrozenSnapshot;
+      return this.projectFrozenBlockForViewer(desc).Snapshot;
     }
     if (execResult && execResult.Success && execResult.Columns.length > 0) {
       return {
@@ -13146,7 +13192,12 @@ export class MarkdownArtifactViewerComponent
     if (hostId) {
       ids.add(hostId);
     }
-    return ids;
+    const key = Array.from(ids).sort().join('|');
+    if (key !== this.cachedEffectiveAncestorIdsKey) {
+      this.cachedEffectiveAncestorIdsKey = key;
+      this.cachedEffectiveAncestorIds = ids;
+    }
+    return this.cachedEffectiveAncestorIds;
   }
 
   public GetEmbeddedArtifactTypeName(block: DocumentBlockSpec | null | undefined): string {
@@ -13981,6 +14032,7 @@ export class MarkdownArtifactViewerComponent
   public PromptFreezeBlock(block: DocumentBlockSpec): void {
     const seg = this.findSegmentForBlockId(block.BlockID);
     if (!this.enforceSegmentLock(seg, 'freeze this block')) {
+      this.pendingFreezeInsertNewBlock = false;
       return;
     }
     this.PendingFreezeBlock = block;
@@ -13996,6 +14048,7 @@ export class MarkdownArtifactViewerComponent
   public CancelFreezeBlock(): void {
     this.PendingFreezeBlock = null;
     this.FreezeWarningAcknowledged = false;
+    this.pendingFreezeInsertNewBlock = false;
     this.cdr.markForCheck();
   }
 
@@ -14015,6 +14068,8 @@ export class MarkdownArtifactViewerComponent
   }
 
   public async FreezeLiveBlock(block: DocumentBlockSpec): Promise<void> {
+    const isNewInsert = this.pendingFreezeInsertNewBlock;
+    this.pendingFreezeInsertNewBlock = false;
     const seg = this.findSegmentForBlockId(block.BlockID);
     if (!this.enforceSegmentLock(seg, 'freeze this block')) {
       return;
@@ -14036,12 +14091,19 @@ export class MarkdownArtifactViewerComponent
       if (this.isComponentDestroyed) {
         return;
       }
-      if (!freezeRes.Success || !freezeRes.UpdatedSpec) {
+      if (!freezeRes.Success || !freezeRes.UpdatedSpec || !freezeRes.UpdatedSpec.FrozenSnapshot) {
         this.notifyError(freezeRes.ErrorMessage || 'Failed to freeze live block.');
         return;
       }
 
       const frozenBlock = freezeRes.UpdatedSpec;
+      if (isNewInsert) {
+        const directiveText = DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(frozenBlock);
+        this.insertMarkdownAtTargetSegment(`${directiveText}\n`);
+        this.StatusBannerMessage = `Embedded signed snapshot "${frozenBlock.Title || frozenBlock.BlockID}" into document.`;
+        this.cdr.markForCheck();
+        return;
+      }
       const updatedRes = DocumentLiveBlockEngine.Instance.UpdateBlockInMarkdown(
         this.MarkdownContent,
         frozenBlock.BlockID,
@@ -14493,13 +14555,45 @@ export class MarkdownArtifactViewerComponent
       const frozenByUserName = verified
         ? block.FrozenSnapshot.FrozenByUserName || preVerified?.FrozenByUserName || ''
         : '';
+      const projected = this.projectFrozenBlockForViewer(block);
+      const cacheKey = DocumentLiveBlockEngine.Instance.BuildFrozenSnapshotCacheKey(
+        block,
+        this.artifactVersion?.ArtifactID,
+      );
+      if (!projected.Allowed) {
+        return {
+          BlockID: block.BlockID,
+          Kind: block.Kind,
+          Mode: 'Frozen',
+          Success: false,
+          AccessDenied: true,
+          ErrorMessage: projected.ErrorMessage ?? 'Cannot enforce field-level security on frozen snapshot.',
+          Columns: [],
+          Rows: [],
+          TotalRowCount: 0,
+          FrozenMetadata: {
+            FrozenAt: frozenAt,
+            FrozenByUserID: frozenByUserId,
+            FrozenByUserName: frozenByUserName,
+            SnapshotVerified: verified,
+          },
+          FrozenSnapshot: {
+            SnapshotVerified: verified,
+            FrozenAt: frozenAt,
+            FrozenByUserID: frozenByUserId,
+            FrozenByUserName: frozenByUserName,
+            SnapshotContentHash: block.FrozenSnapshot.SnapshotContentHash,
+            SnapshotCacheKey: cacheKey,
+          },
+        };
+      }
       return {
         BlockID: block.BlockID,
         Kind: block.Kind,
         Mode: 'Frozen',
         Success: true,
-        Columns: block.FrozenSnapshot.Columns,
-        Rows: block.FrozenSnapshot.Rows,
+        Columns: projected.Columns,
+        Rows: projected.Rows,
         TotalRowCount: block.FrozenSnapshot.TotalRowCount,
         FrozenMetadata: {
           FrozenAt: frozenAt,
@@ -14513,6 +14607,7 @@ export class MarkdownArtifactViewerComponent
           FrozenByUserID: frozenByUserId,
           FrozenByUserName: frozenByUserName,
           SnapshotContentHash: block.FrozenSnapshot.SnapshotContentHash,
+          SnapshotCacheKey: cacheKey,
         },
       };
     }

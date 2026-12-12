@@ -81,16 +81,31 @@ class StubArtifactPluginViewerComponent {
 @Component({
   standalone: true,
   selector: 'mj-query-viewer',
-  template: `<div data-testid="stub-query-viewer" [attr.data-query-id]="QueryId"></div>`,
+  template: `<div data-testid="stub-query-viewer" [attr.data-query-id]="QueryId" [attr.data-mapped-params]="SerializedParams"></div>`,
 })
 class StubQueryViewerComponent {
   @Input() Provider: IMetadataProvider | null = null;
   @Input() QueryId: string | null = null;
+  @Input() MappedParameters: Record<string, unknown> | null = null;
   @Input() AutoRun = true;
   @Input() ShowToolbar = true;
   @Input() PersistState = false;
   @Input() PersistParameters = false;
   @Output() EntityLinkClick = new EventEmitter<unknown>();
+
+  public get SerializedParams(): string {
+    return this.MappedParameters ? JSON.stringify(this.MappedParameters) : '';
+  }
+}
+
+@Component({
+  standalone: true,
+  selector: 'mj-react-component',
+  template: `<div data-testid="stub-react-component" [attr.data-component-name]="component?.name || ''"></div>`,
+})
+class StubReactComponent {
+  @Input() component: { name?: string; code?: string } | null = null;
+  @Output() OpenEntityRecord = new EventEmitter<{ entityName: string; key: CompositeKey }>();
 }
 
 afterEach(() => {
@@ -262,7 +277,7 @@ describe('ArtifactEmbedFrameComponent (<mj-artifact-embed-frame>)', () => {
       inputs: {
         Provider: provider,
         Spec: {
-          SourceKind: 'component_spec',
+          SourceKind: 'artifact',
           TargetId: 'art-scorecard',
           VersionId: 'ver-pinned-3',
           DisplayMode: 'live',
@@ -280,7 +295,8 @@ describe('ArtifactEmbedFrameComponent (<mj-artifact-embed-frame>)', () => {
     expect(query(f, '[data-testid="embed-frame-status-pill"]')?.textContent?.trim()).toContain('Pinned v3');
   });
 
-  it('delegates saved_query embeds to <mj-query-viewer>', () => {
+  it('delegates saved_query embeds to <mj-query-viewer>', async () => {
+    const queryUuid = '55555555-5555-4555-8555-555555555555';
     const { provider } = createMockProvider();
     const f = renderComponentFixture(ArtifactEmbedFrameComponent, {
       imports: [
@@ -290,23 +306,27 @@ describe('ArtifactEmbedFrameComponent (<mj-artifact-embed-frame>)', () => {
         StubEntityViewerComponent,
         StubArtifactPluginViewerComponent,
         StubQueryViewerComponent,
+        StubReactComponent,
       ],
       declarations: [ArtifactEmbedFrameComponent],
       inputs: {
         Provider: provider,
         Spec: {
           SourceKind: 'saved_query',
-          TargetId: 'query-rev-by-month',
+          TargetId: queryUuid,
           DisplayMode: 'live',
           TitleOverride: 'Revenue by Month',
         },
       },
     });
-    f.detectChanges();
+    await vi.waitFor(() => {
+      f.detectChanges();
+      expect(query(f, '[data-testid="stub-query-viewer"]')).not.toBeNull();
+    });
 
     const qv = query(f, '[data-testid="stub-query-viewer"]') as HTMLElement | null;
     expect(qv).not.toBeNull();
-    expect(qv?.getAttribute('data-query-id')).toBe('query-rev-by-month');
+    expect(qv?.getAttribute('data-query-id')).toBe(queryUuid);
   });
 
   it('blocks circular embeds via MJ_EMBEDDED_ARTIFACT_ANCESTORS and enforces MJ_MAX_EMBED_DEPTH = 3', () => {
@@ -456,6 +476,429 @@ describe('ArtifactEmbedFrameComponent (<mj-artifact-embed-frame>)', () => {
     expect(opens).toHaveLength(1);
     expect(opens[0].TargetId).toBe('v-1');
     expect(removed).toBe(1);
+  });
+
+  it('P0 #2: suppresses FrozenByUserName attribution whenever SnapshotVerified !== true and shows attribution only when verified', () => {
+    const { provider } = createMockProvider();
+    const snap: FrozenBlockSnapshot = {
+      FrozenAt: '2026-12-12T10:00:00Z',
+      FrozenByUserID: 'u-spoof',
+      FrozenByUserName: 'Spoofed CFO',
+      EntityName: 'Orders',
+      ViewTypeName: 'Grid',
+      Columns: [{ Name: 'Name', DisplayName: 'Name', Type: 'string' }],
+      Rows: [{ Name: 'Alpha' }],
+      TotalRowCount: 1,
+      SecurityWarningAcknowledged: true,
+    };
+
+    const fUnverified = renderComponentFixture(ArtifactEmbedFrameComponent, {
+      imports: [
+        CommonModule,
+        FormsModule,
+        MJButtonDirective,
+        StubEntityViewerComponent,
+        StubArtifactPluginViewerComponent,
+        StubQueryViewerComponent,
+        StubReactComponent,
+      ],
+      declarations: [ArtifactEmbedFrameComponent],
+      inputs: {
+        Provider: provider,
+        Spec: { SourceKind: 'user_view', TargetId: 'view-1', DisplayMode: 'snapshot' },
+        FrozenSnapshot: snap,
+        SnapshotVerified: false,
+      },
+    });
+    fUnverified.detectChanges();
+    const unverifiedEl = fUnverified.nativeElement as HTMLElement;
+    expect(unverifiedEl.textContent).not.toContain('Spoofed CFO');
+    expect(query(fUnverified, '[data-testid="embed-snapshot-verified"]')).toBeNull();
+    expect(query(fUnverified, '[data-testid="embed-snapshot-unverified"]')?.textContent).toContain('Signature invalid');
+
+    fUnverified.componentInstance.SnapshotVerified = true;
+    fUnverified.detectChanges();
+    expect(query(fUnverified, '[data-testid="embed-snapshot-verified"]')?.textContent).toContain('Verified HMAC');
+    expect(query(fUnverified, '[data-testid="embed-snapshot-attribution"]')?.textContent).toContain('Spoofed CFO');
+  });
+
+  it('P0 #1: ArtifactEmbedFrame projects frozen rows via viewer FLS and fails closed when entity metadata is unresolved', () => {
+    const { provider, ordersEntity } = createMockProvider();
+    Object.defineProperty(ordersEntity, 'FieldLevelSecurityApplies', { value: true, configurable: true });
+    ordersEntity.GetDeniedReadFields = () => new Set(['internalmargin']);
+
+    const snap: FrozenBlockSnapshot = {
+      FrozenAt: '2026-12-12T10:00:00Z',
+      FrozenByUserID: 'u-admin',
+      FrozenByUserName: 'Admin Alice',
+      EntityName: 'Orders',
+      ViewTypeName: 'Grid',
+      Columns: [
+        { Name: 'Name', DisplayName: 'Name', Type: 'string' },
+        { Name: 'InternalMargin', DisplayName: 'Internal Margin', Type: 'number' },
+      ],
+      Rows: [{ Name: 'Deal 1', InternalMargin: 0.42 }],
+      TotalRowCount: 1,
+      SecurityWarningAcknowledged: true,
+    };
+
+    const f = renderComponentFixture(ArtifactEmbedFrameComponent, {
+      imports: [
+        CommonModule,
+        FormsModule,
+        MJButtonDirective,
+        StubEntityViewerComponent,
+        StubArtifactPluginViewerComponent,
+        StubQueryViewerComponent,
+        StubReactComponent,
+      ],
+      declarations: [ArtifactEmbedFrameComponent],
+      inputs: {
+        Provider: provider,
+        Spec: { SourceKind: 'user_view', TargetId: 'view-1', DisplayMode: 'snapshot' },
+        FrozenSnapshot: snap,
+        SnapshotVerified: true,
+      },
+    });
+    f.detectChanges();
+
+    const tableText = query(f, '[data-testid="embed-snapshot-table"]')?.textContent ?? '';
+    expect(tableText).toContain('Deal 1');
+    expect(tableText).not.toContain('Internal Margin');
+    expect(tableText).not.toContain('0.42');
+
+    // Unresolved entity metadata MUST fail closed
+    f.componentInstance.FrozenSnapshot = { ...snap, EntityName: 'BogusEntity' };
+    f.detectChanges();
+    expect(query(f, '[data-testid="embed-snapshot-table"]')).toBeNull();
+    expect(query(f, '[data-testid="embed-snapshot-fls-blocked"]')).not.toBeNull();
+  });
+
+  it('P1 #6: eliminates live embed reload storm on repeated Angular change detection and cancels stale in-flight loads when switching to snapshot', async () => {
+    let resolveDelayedView: ((val: RunViewResult<unknown>) => void) | null = null;
+    let userViewCalls = 0;
+    const { provider, ordersEntity } = createMockProvider(async (params) => {
+      if (params.EntityName === 'MJ: View Types') {
+        return { Success: true, Results: [{ ID: 'vt-chart', Name: 'Chart' }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '' };
+      }
+      if (params.EntityName === 'MJ: User Views') {
+        userViewCalls++;
+        if (userViewCalls === 1) {
+          const view = Object.create(MJUserViewEntityExtended.prototype) as MJUserViewEntityExtended;
+          Object.defineProperties(view, {
+            ID: { value: 'view-orders-chart', enumerable: true },
+            Name: { value: 'Orders by Channel', enumerable: true },
+            EntityID: { value: ordersEntity.ID, enumerable: true },
+            ViewTypeID: { value: 'vt-chart', enumerable: true },
+          });
+          return { Success: true, Results: [view], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '' };
+        }
+        return new Promise<RunViewResult<unknown>>((resolve) => {
+          resolveDelayedView = resolve;
+        });
+      }
+      return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '' };
+    });
+
+    const f = renderComponentFixture(ArtifactEmbedFrameComponent, {
+      imports: [
+        CommonModule,
+        FormsModule,
+        MJButtonDirective,
+        StubEntityViewerComponent,
+        StubArtifactPluginViewerComponent,
+        StubQueryViewerComponent,
+        StubReactComponent,
+      ],
+      declarations: [ArtifactEmbedFrameComponent],
+      inputs: {
+        Provider: provider,
+        AncestorArtifactIDs: new Set(['art-root']),
+        Spec: { SourceKind: 'user_view', TargetId: 'view-orders-chart', DisplayMode: 'live' },
+      },
+    });
+
+    await vi.waitFor(() => {
+      f.detectChanges();
+      expect(userViewCalls).toBe(1);
+    });
+
+    // Repeated CD cycles supplying brand-new Set instances with the same contents MUST trigger ZERO reloads!
+    for (let i = 0; i < 5; i++) {
+      f.componentInstance.AncestorArtifactIDs = new Set(['ART-ROOT']);
+      f.detectChanges();
+    }
+    expect(userViewCalls).toBe(1);
+
+    // Start a second slow live load, then immediately switch to snapshot mode -> stale in-flight response MUST be ignored!
+    f.componentInstance.ResolvedViewEntity = null;
+    f.componentInstance.Spec = { SourceKind: 'user_view', TargetId: 'view-second-slow', DisplayMode: 'live' };
+    await vi.waitFor(() => expect(userViewCalls).toBe(2));
+
+    f.componentInstance.OnDisplayModeSelect('snapshot');
+    f.detectChanges();
+    expect(f.componentInstance.IsLoading).toBe(false);
+
+    const lateView = Object.create(MJUserViewEntityExtended.prototype) as MJUserViewEntityExtended;
+    Object.defineProperties(lateView, {
+      ID: { value: 'view-second-slow', enumerable: true },
+      Name: { value: 'Stale Late View', enumerable: true },
+      EntityID: { value: ordersEntity.ID, enumerable: true },
+      ViewTypeID: { value: 'vt-chart', enumerable: true },
+    });
+    resolveDelayedView!({ Success: true, Results: [lateView], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '' });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(f.componentInstance.ResolvedViewEntity).toBeNull();
+    expect(f.componentInstance.IsLoading).toBe(false);
+  });
+
+  it('P1 #7: frozen Chart, Kanban, and Pivot honor signed DisplayState and compute full 7x1=7 Pivot totals BEFORE capping columns', () => {
+    const { provider } = createMockProvider();
+
+    // 1. Frozen Chart honoring signed DisplayState (avg Margin by Region, NOT sum of Sales by Name)
+    const chartSnap: FrozenBlockSnapshot = {
+      FrozenAt: '2026-12-12T10:00:00Z',
+      FrozenByUserID: 'u-1',
+      FrozenByUserName: 'Alice',
+      EntityName: 'Orders',
+      ViewTypeID: 'vt-chart',
+      ViewTypeName: 'Chart',
+      DisplayState: JSON.stringify({
+        viewTypeConfigs: [
+          {
+            viewTypeId: 'vt-chart',
+            config: { chartType: 'bar', categoryField: 'Region', valueField: 'Margin', op: 'avg', sortBy: 'value_desc' },
+          },
+        ],
+      }),
+      Columns: [
+        { Name: 'OrderName', DisplayName: 'Order Name', Type: 'string' },
+        { Name: 'Region', DisplayName: 'Region', Type: 'string' },
+        { Name: 'Sales', DisplayName: 'Sales', Type: 'number' },
+        { Name: 'Margin', DisplayName: 'Margin', Type: 'number' },
+      ],
+      Rows: [
+        { OrderName: 'O1', Region: 'West', Sales: 1000, Margin: 40 },
+        { OrderName: 'O2', Region: 'West', Sales: 2000, Margin: 60 },
+        { OrderName: 'O3', Region: 'East', Sales: 5000, Margin: 20 },
+      ],
+      TotalRowCount: 3,
+      SecurityWarningAcknowledged: true,
+    };
+
+    const f = renderComponentFixture(ArtifactEmbedFrameComponent, {
+      imports: [
+        CommonModule,
+        FormsModule,
+        MJButtonDirective,
+        StubEntityViewerComponent,
+        StubArtifactPluginViewerComponent,
+        StubQueryViewerComponent,
+        StubReactComponent,
+      ],
+      declarations: [ArtifactEmbedFrameComponent],
+      inputs: {
+        Provider: provider,
+        Spec: { SourceKind: 'user_view', TargetId: 'v-chart', DisplayMode: 'snapshot' },
+        FrozenSnapshot: chartSnap,
+        SnapshotVerified: true,
+      },
+    });
+    f.detectChanges();
+
+    const bars = f.componentInstance.FrozenChartBars;
+    expect(bars.map((b) => ({ Label: b.Label, Value: b.Value }))).toEqual([
+      { Label: 'West', Value: 50 },
+      { Label: 'East', Value: 20 },
+    ]);
+
+    // 2. Frozen Kanban honoring signed DisplayState (groupByField: 'Owner', titleField: 'OrderName', summaryField: 'Sales', wipLimits)
+    const kanbanSnap: FrozenBlockSnapshot = {
+      ...chartSnap,
+      ViewTypeID: 'vt-kanban',
+      ViewTypeName: 'Kanban',
+      DisplayState: JSON.stringify({
+        viewTypeConfigs: [
+          {
+            viewTypeId: 'vt-kanban',
+            config: {
+              groupByField: 'Owner',
+              titleField: 'OrderName',
+              summaryField: 'Sales',
+              summaryOp: 'sum',
+              wipLimits: { Alice: 1 },
+            },
+          },
+        ],
+      }),
+      Columns: [
+        { Name: 'OrderName', DisplayName: 'Order Name', Type: 'string' },
+        { Name: 'Owner', DisplayName: 'Owner', Type: 'string' },
+        { Name: 'Sales', DisplayName: 'Sales', Type: 'number' },
+      ],
+      Rows: [
+        { OrderName: 'Alpha Deal', Owner: 'Alice', Sales: 1200 },
+        { OrderName: 'Beta Deal', Owner: 'Alice', Sales: 800 },
+        { OrderName: 'Gamma Deal', Owner: 'Bob', Sales: 500 },
+      ],
+    };
+    f.componentInstance.FrozenSnapshot = kanbanSnap;
+    f.detectChanges();
+
+    const cols = f.componentInstance.FrozenKanbanColumns;
+    const aliceCol = cols.find((c) => c.Stage === 'Alice');
+    expect(aliceCol?.Count).toBe(2);
+    expect(aliceCol?.CardTitles).toEqual(['Alpha Deal', 'Beta Deal']);
+    expect(aliceCol?.SummaryLabel).toBe('2.0K');
+    expect(aliceCol?.IsOverWipLimit).toBe(true);
+
+    // 3. Frozen Pivot: Astra's EXACT 7 columns of 1 -> MUST display total 7 (NOT 6!) with '+1 more col'
+    const pivotSnap: FrozenBlockSnapshot = {
+      FrozenAt: '2026-12-12T10:00:00Z',
+      FrozenByUserID: 'u-1',
+      FrozenByUserName: 'Alice',
+      EntityName: 'Orders',
+      ViewTypeID: 'vt-pivot',
+      ViewTypeName: 'Pivot',
+      DisplayState: JSON.stringify({
+        viewTypeConfigs: [
+          {
+            viewTypeId: 'vt-pivot',
+            config: {
+              rowFields: ['Region'],
+              columnFields: ['Month'],
+              values: [{ field: 'Units', op: 'sum' }],
+            },
+          },
+        ],
+      }),
+      Columns: [
+        { Name: 'Region', DisplayName: 'Region', Type: 'string' },
+        { Name: 'Month', DisplayName: 'Month', Type: 'string' },
+        { Name: 'Units', DisplayName: 'Units', Type: 'number' },
+      ],
+      Rows: ['M1', 'M2', 'M3', 'M4', 'M5', 'M6', 'M7'].map((m) => ({
+        Region: 'North',
+        Month: m,
+        Units: 1,
+      })),
+      TotalRowCount: 7,
+      SecurityWarningAcknowledged: true,
+    };
+    f.componentInstance.FrozenSnapshot = pivotSnap;
+    f.detectChanges();
+
+    const pivot = f.componentInstance.FrozenPivotMatrix;
+    expect(pivot).not.toBeNull();
+    expect(pivot?.ColHeaders).toHaveLength(6);
+    expect(pivot?.TruncatedColumnCount).toBe(1);
+    expect(pivot?.Rows[0].RawTotal).toBe(7);
+    expect(pivot?.Rows[0].Total).toBe('7');
+    expect(pivot?.RawGrandTotal).toBe(7);
+    expect(query(f, '[data-testid="embed-pivot-more-cols"]')?.textContent?.trim()).toBe('+1 more col');
+    expect(query(f, '[data-testid="embed-pivot-row-total"]')?.textContent?.trim()).toBe('7');
+  });
+
+  it('P1 #15: loads component_spec from MJ: Components into <mj-react-component>, forwards MappedParameters, and resolves name-only queries', async () => {
+    const compId = '66666666-6666-4666-8666-666666666666';
+    const resolvedQueryId = '77777777-7777-4777-8777-777777777777';
+    const queriedEntities: string[] = [];
+
+    const { provider } = createMockProvider(async (params) => {
+      queriedEntities.push(params.EntityName ?? '');
+      if (params.EntityName === 'MJ: Components') {
+        return {
+          Success: true,
+          Results: [
+            {
+              ID: compId,
+              Name: 'ExecutiveScorecard',
+              Title: 'Executive Revenue Scorecard',
+              Specification: JSON.stringify({
+                name: 'ExecutiveScorecard',
+                code: 'function ExecutiveScorecard() { return null; }',
+              }),
+            },
+          ],
+          RowCount: 1,
+          TotalRowCount: 1,
+          ExecutionTime: 0,
+          ErrorMessage: '',
+        };
+      }
+      if (params.EntityName === 'MJ: Queries') {
+        expect(String(params.ExtraFilter)).toContain("Name='Quarterly Revenue Query'");
+        return {
+          Success: true,
+          Results: [{ ID: resolvedQueryId, Name: 'Quarterly Revenue Query' }],
+          RowCount: 1,
+          TotalRowCount: 1,
+          ExecutionTime: 0,
+          ErrorMessage: '',
+        };
+      }
+      return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '' };
+    });
+
+    // 1. component_spec loads from MJ: Components (NOT MJ: Artifacts!) and renders <mj-react-component>
+    const fComp = renderComponentFixture(ArtifactEmbedFrameComponent, {
+      imports: [
+        CommonModule,
+        FormsModule,
+        MJButtonDirective,
+        StubEntityViewerComponent,
+        StubArtifactPluginViewerComponent,
+        StubQueryViewerComponent,
+        StubReactComponent,
+      ],
+      declarations: [ArtifactEmbedFrameComponent],
+      inputs: {
+        Provider: provider,
+        Spec: { SourceKind: 'component_spec', TargetId: compId, DisplayMode: 'live' },
+      },
+    });
+
+    await vi.waitFor(() => {
+      fComp.detectChanges();
+      expect(query(fComp, '[data-testid="stub-react-component"]')).not.toBeNull();
+    });
+    expect(query(fComp, '[data-testid="stub-react-component"]')?.getAttribute('data-component-name')).toBe(
+      'ExecutiveScorecard',
+    );
+    expect(queriedEntities).toContain('MJ: Components');
+    expect(queriedEntities).not.toContain('MJ: Artifacts');
+    expect(queriedEntities).not.toContain('MJ: Artifact Versions');
+
+    TestBed.resetTestingModule();
+
+    // 2. saved_query with name-only TargetId resolves UUID from MJ: Queries AND forwards QueryParameters -> MappedParameters
+    const fQuery = renderComponentFixture(ArtifactEmbedFrameComponent, {
+      imports: [
+        CommonModule,
+        FormsModule,
+        MJButtonDirective,
+        StubEntityViewerComponent,
+        StubArtifactPluginViewerComponent,
+        StubQueryViewerComponent,
+        StubReactComponent,
+      ],
+      declarations: [ArtifactEmbedFrameComponent],
+      inputs: {
+        Provider: provider,
+        Spec: { SourceKind: 'saved_query', TargetId: 'Quarterly Revenue Query', DisplayMode: 'live' },
+        QueryParameters: { Region: 'West', Year: 2026 },
+      },
+    });
+
+    await vi.waitFor(() => {
+      fQuery.detectChanges();
+      expect(query(fQuery, '[data-testid="stub-query-viewer"]')).not.toBeNull();
+    });
+    const qvEl = query(fQuery, '[data-testid="stub-query-viewer"]') as HTMLElement;
+    expect(qvEl.getAttribute('data-query-id')).toBe(resolvedQueryId);
+    expect(JSON.parse(qvEl.getAttribute('data-mapped-params') ?? '{}')).toEqual({ Region: 'West', Year: 2026 });
   });
 });
 
@@ -722,5 +1165,168 @@ describe('Docs, Sheets & Slides Universal Embed Wiring', () => {
     // In Presentation mode -> auto-switched to snapshot!
     mockSlides.WorkspaceMode = 'present';
     expect(mockSlides.GetEmbedSpecForSlideBlock(updatedRegion.BlockSpec!).DisplayMode).toBe('snapshot');
+  });
+
+  it('P1 #5 & P1 #6: Docs, Slides, and Sheets route Frozen Snapshot picker selection through acknowledged server freeze workflow before committing, and memoize ancestor Sets', async () => {
+    const signedSnap: FrozenBlockSnapshot = {
+      FrozenAt: '2026-12-12T10:00:00.000Z',
+      FrozenByUserID: 'u-1',
+      FrozenByUserName: 'Alice',
+      EntityName: 'Orders',
+      ViewID: 'view-snap-1',
+      Columns: [{ Name: 'Name', DisplayName: 'Name', Type: 'string' }],
+      Rows: [{ Name: 'Signed Row' }],
+      TotalRowCount: 1,
+      SecurityWarningAcknowledged: true,
+      SnapshotContentHash: 'hmac-sha256:' + 'a'.repeat(64),
+    };
+    const { provider } = createMockProvider();
+
+    // --- 1. DOCS ---
+    const mockDocs = Object.create(MarkdownArtifactViewerComponent.prototype) as MarkdownArtifactViewerComponent;
+    const docsInserted: string[] = [];
+    const docsFreezeSpy = vi.fn().mockImplementation(async (spec) => ({
+      Success: true,
+      UpdatedSpec: { ...spec, Mode: 'Frozen', FrozenSnapshot: signedSnap },
+    }));
+    Object.defineProperty(mockDocs, 'CanUserEdit', { get: () => true });
+    Object.assign(mockDocs, {
+      ShowUniversalEmbedPicker: true,
+      MarkdownContent: '# Doc',
+      StatusBannerMessage: '',
+      PendingFreezeBlock: null,
+      FreezeWarningAcknowledged: false,
+      pendingFreezeInsertNewBlock: false,
+      cachedEffectiveAncestorIdsKey: '',
+      cachedEffectiveAncestorIds: new Set<string>(),
+      artifactVersion: { ArtifactID: 'art-doc-1' },
+      blockResults: new Map(),
+      frozenBlockDriftMap: new Map(),
+      collabService: { FreezeLiveBlockOnServer: docsFreezeSpy },
+      cdr: { markForCheck: vi.fn() },
+      findSegmentForBlockId: () => undefined,
+      getSafeCurrentUser: () => provider.CurrentUser,
+      getSafeProvider: () => provider,
+      notifyError: vi.fn(),
+      insertMarkdownAtTargetSegment: (md: string) => docsInserted.push(md),
+    });
+
+    // Memoization check (P1 #6)
+    expect(mockDocs.EffectiveAncestorArtifactIDs).toBe(mockDocs.EffectiveAncestorArtifactIDs);
+
+    // Selecting DisplayMode: 'snapshot' MUST NOT insert an empty Mode:'Frozen' block yet!
+    mockDocs.OnUniversalEmbedSelected({
+      Spec: { SourceKind: 'user_view', TargetId: 'view-snap-1', DisplayMode: 'snapshot' },
+      Label: 'Signed Orders',
+      EntityName: 'Orders',
+    });
+    expect(docsInserted).toHaveLength(0);
+    expect(mockDocs.PendingFreezeBlock).not.toBeNull();
+    expect(mockDocs.PendingFreezeBlock?.Mode).toBe('Live');
+
+    // Confirming after acknowledgement runs server freeze and THEN commits signed FrozenSnapshot!
+    mockDocs.SetFreezeWarningAcknowledged(true);
+    await mockDocs.ConfirmFreezeBlock();
+    expect(docsFreezeSpy).toHaveBeenCalledTimes(1);
+    expect(docsInserted).toHaveLength(1);
+    expect(docsInserted[0]).toContain('"Mode": "Frozen"');
+    expect(docsInserted[0]).toContain('"SnapshotContentHash"');
+
+    // --- 2. SLIDES ---
+    const deck = SlideDeckEngine.Instance.CreateDefaultDeck('Snapshot Deck', 'deck-snap-1');
+    const slideRegion = deck.Slides[0].Regions[0];
+    const mockSlides = Object.create(SlideDeckArtifactViewerComponent.prototype) as SlideDeckArtifactViewerComponent;
+    const slidePatched: unknown[] = [];
+    const slidesFreezeSpy = vi.fn().mockImplementation(async (spec) => ({
+      Success: true,
+      UpdatedSpec: { ...spec, Mode: 'Frozen', FrozenSnapshot: signedSnap },
+    }));
+    Object.defineProperty(mockSlides, 'IsEditable', { get: () => true });
+    Object.defineProperty(mockSlides, 'ActiveSlide', { get: () => mockSlides.Deck.Slides[0] });
+    Object.assign(mockSlides, {
+      Deck: deck,
+      ShowUniversalEmbedPicker: true,
+      targetUniversalEmbedRegionID: slideRegion.RegionID,
+      PendingFreezeRegion: null,
+      PendingFreezeBlock: null,
+      cachedEffectiveAncestorIdsKey: '',
+      cachedEffectiveAncestorIds: new Set<string>(),
+      cachedChildEmbedAncestorIdsKey: '',
+      cachedChildEmbedAncestorIds: new Set<string>(),
+      artifactVersion: { ArtifactID: 'art-slide-1' },
+      collabService: { FreezeLiveBlockOnServer: slidesFreezeSpy },
+      cdr: { markForCheck: vi.fn() },
+      CanEditRegion: () => true,
+      getSafeProvider: () => provider,
+      notifyError: vi.fn(),
+      refreshDriftSummariesForActiveSlide: vi.fn(),
+      applySingleSlideRegionPatch: (_sid: string, patch: unknown) => slidePatched.push(patch),
+    });
+
+    // Memoization check (P1 #6)
+    expect(mockSlides.ChildEmbedAncestorIds).toBe(mockSlides.ChildEmbedAncestorIds);
+
+    mockSlides.OnSlideUniversalEmbedSelected({
+      Spec: { SourceKind: 'user_view', TargetId: 'view-snap-1', DisplayMode: 'snapshot' },
+      Label: 'Signed Slide Orders',
+      EntityName: 'Orders',
+    });
+    // MUST NOT mutate slide deck with empty frozen block before server freeze!
+    expect(slidePatched).toHaveLength(0);
+    expect(mockSlides.PendingFreezeBlock).not.toBeNull();
+
+    await mockSlides.FreezeLiveBlock(mockSlides.PendingFreezeRegion!, mockSlides.PendingFreezeBlock!);
+    expect(slidesFreezeSpy).toHaveBeenCalledTimes(1);
+    expect(slidePatched).toHaveLength(1);
+    const patchedSpec = (slidePatched[0] as { BlockSpec: { Mode: string; FrozenSnapshot?: FrozenBlockSnapshot } }).BlockSpec;
+    expect(patchedSpec.Mode).toBe('Frozen');
+    expect(patchedSpec.FrozenSnapshot?.SnapshotContentHash).toBe(signedSnap.SnapshotContentHash);
+
+    // --- 3. SHEETS ---
+    const wb = SpreadsheetEngine.Instance.CreateEmptyWorkbook('Snapshot Sheet');
+    const mockSheets = Object.create(SpreadsheetArtifactViewerComponent.prototype) as SpreadsheetArtifactViewerComponent;
+    const sheetsFreezeSpy = vi.fn().mockImplementation(async (spec) => ({
+      Success: true,
+      UpdatedSpec: { ...spec, Mode: 'Frozen', FrozenSnapshot: signedSnap },
+    }));
+    Object.defineProperty(mockSheets, 'CanEdit', { get: () => true });
+    Object.defineProperty(mockSheets, 'ActiveSheet', { get: () => wb.Worksheets[0] });
+    Object.defineProperty(mockSheets, 'ActiveCellAddress', { get: () => 'B2' });
+    Object.assign(mockSheets, {
+      Workbook: wb,
+      ShowUniversalEmbedPicker: true,
+      PendingFreezeSheetEmbed: null,
+      PendingFreezeSheetEmbedIsNew: false,
+      FreezeSheetEmbedAcknowledged: false,
+      cachedEffectiveAncestorIdsKey: '',
+      cachedEffectiveAncestorIds: new Set<string>(),
+      artifactVersion: { ArtifactID: 'art-sheet-1' },
+      SourceJsonText: '',
+      collaborationService: { FreezeLiveBlock: sheetsFreezeSpy },
+      cdr: { markForCheck: vi.fn() },
+      getSafeProvider: () => provider,
+      notifyError: vi.fn(),
+    });
+
+    // Memoization check (P1 #6)
+    expect(mockSheets.EffectiveAncestorArtifactIDs).toBe(mockSheets.EffectiveAncestorArtifactIDs);
+
+    mockSheets.OnSheetUniversalEmbedSelected({
+      Spec: { SourceKind: 'user_view', TargetId: 'view-snap-1', DisplayMode: 'snapshot' },
+      Label: 'Signed Sheet Orders',
+      EntityName: 'Orders',
+    });
+    // MUST NOT push an empty snapshot embed before freeze confirmation!
+    expect(mockSheets.ActiveSheet.EmbeddedArtifacts ?? []).toHaveLength(0);
+    expect(mockSheets.PendingFreezeSheetEmbed).not.toBeNull();
+
+    mockSheets.FreezeSheetEmbedAcknowledged = true;
+    await mockSheets.ConfirmFreezeSheetEmbed();
+    expect(sheetsFreezeSpy).toHaveBeenCalledTimes(1);
+    expect(mockSheets.ActiveSheet.EmbeddedArtifacts).toHaveLength(1);
+    expect(mockSheets.ActiveSheet.EmbeddedArtifacts![0].DisplayMode).toBe('snapshot');
+    expect(mockSheets.ActiveSheet.EmbeddedArtifacts![0].FrozenSnapshot?.SnapshotContentHash).toBe(
+      signedSnap.SnapshotContentHash,
+    );
   });
 });

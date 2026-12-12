@@ -866,12 +866,7 @@ export interface CollaborationResetConflictDraft {
   CapturedAt: string;
 }
 
-const FROZEN_VERIFICATION_CACHE_MAX_SIZE = 200;
-
-function canonicalVerificationKey(blockId: string | undefined, payload: string): string {
-  // Exact canonical key (bounded by LRU size 200) eliminates lossy 32-bit hash collisions cleanly.
-  return `${blockId ?? ''}:${payload}`;
-}
+const FROZEN_VERIFICATION_CACHE_MAX_SIZE = 200; // LRU cache ceiling for verified snapshot hashes per browser session
 
 /**
  * Active Yjs collaboration session bound to a single artifact.
@@ -3662,7 +3657,7 @@ export class DocumentCollaborationService implements OnDestroy {
           const rawJson = freezePayload.UpdatedSpecJSON ?? freezePayload.UpdatedBlockSpecJson;
           const parsedSpec = rawJson ? SafeJSONParse<DocumentBlockSpec>(rawJson) : null;
           if (parsedSpec) {
-            this.recordFrozenSnapshotVerification(parsedSpec, true);
+            this.recordFrozenSnapshotVerification(parsedSpec, true, hostArtifactId);
             return { Success: true, UpdatedSpec: parsedSpec };
           }
         }
@@ -3692,9 +3687,11 @@ export class DocumentCollaborationService implements OnDestroy {
         user,
         acknowledgeSecurityWarning,
         provider,
+        undefined,
+        hostArtifactId,
       );
       if (localRes.Success && localRes.UpdatedSpec) {
-        this.recordFrozenSnapshotVerification(localRes.UpdatedSpec, true);
+        this.recordFrozenSnapshotVerification(localRes.UpdatedSpec, true, hostArtifactId);
       }
       return localRes;
     } catch (err) {
@@ -3712,38 +3709,10 @@ export class DocumentCollaborationService implements OnDestroy {
     block: DocumentBlockSpec & { SourceType?: string; SourceID?: string },
     hostArtifactId?: string | null,
   ): string {
-    const snap = block.FrozenSnapshot;
-    if (!snap) {
+    if (!block.FrozenSnapshot) {
       return '';
     }
-    const resolvedSourceType = block.SourceType ?? block.Kind ?? '';
-    const resolvedSourceId =
-      block.SourceID ??
-      block.ViewID ??
-      block.QueryID ??
-      block.ArtifactID ??
-      block.DashboardID ??
-      block.ComponentID ??
-      block.EntityName ??
-      block.QueryName ??
-      '';
-    const payload = JSON.stringify({
-      HostArtifactID: (hostArtifactId ?? '').trim().toLowerCase(),
-      BlockID: block.BlockID,
-      SourceType: resolvedSourceType,
-      SourceID: resolvedSourceId,
-      FrozenAt: snap.FrozenAt,
-      FrozenByUserID: snap.FrozenByUserID,
-      FrozenByUserName: snap.FrozenByUserName,
-      Columns: snap.Columns,
-      Rows: snap.Rows,
-      TotalRowCount: snap.TotalRowCount,
-      ArtifactContentSnapshot: snap.ArtifactContentSnapshot ?? '',
-      ArtifactTypeSnapshot: snap.ArtifactTypeSnapshot ?? '',
-      SecurityWarningAcknowledged: snap.SecurityWarningAcknowledged,
-      SnapshotContentHash: snap.SnapshotContentHash ?? '',
-    });
-    return canonicalVerificationKey(block.BlockID, payload);
+    return DocumentLiveBlockEngine.Instance.BuildFrozenSnapshotCacheKey(block, hostArtifactId);
   }
 
   private getCachedFrozenVerification(key: string): boolean | undefined {
@@ -3788,23 +3757,15 @@ export class DocumentCollaborationService implements OnDestroy {
     block: DocumentBlockSpec | null | undefined,
     cachedExecutionResult?: {
       FrozenMetadata?: { SnapshotVerified?: boolean };
-      FrozenSnapshot?: { SnapshotVerified?: boolean };
+      FrozenSnapshot?: {
+        SnapshotVerified?: boolean;
+        SnapshotContentHash?: string;
+        SnapshotCacheKey?: string;
+      };
     } | null,
     hostArtifactId?: string | null,
   ): boolean {
     if (!block || block.Mode !== 'Frozen' || !block.FrozenSnapshot) {
-      return false;
-    }
-    if (cachedExecutionResult?.FrozenSnapshot?.SnapshotVerified === true) {
-      return true;
-    }
-    if (cachedExecutionResult?.FrozenSnapshot?.SnapshotVerified === false) {
-      return false;
-    }
-    if (cachedExecutionResult?.FrozenMetadata?.SnapshotVerified === true) {
-      return true;
-    }
-    if (cachedExecutionResult?.FrozenMetadata?.SnapshotVerified === false) {
       return false;
     }
     const snap = block.FrozenSnapshot;
@@ -3815,8 +3776,34 @@ export class DocumentCollaborationService implements OnDestroy {
     ) {
       return false;
     }
-    const key = this.computeFrozenVerificationCacheKey(block, hostArtifactId);
-    return key ? this.getCachedFrozenVerification(key) === true : false;
+    const currentKey = this.computeFrozenVerificationCacheKey(block, hostArtifactId);
+    const cachedVerdict = currentKey ? this.getCachedFrozenVerification(currentKey) : undefined;
+    if (cachedVerdict === false) {
+      return false;
+    }
+    const execSnap = cachedExecutionResult?.FrozenSnapshot;
+    if (execSnap) {
+      if (execSnap.SnapshotVerified === false) {
+        return false;
+      }
+      if (execSnap.SnapshotVerified === true) {
+        if (execSnap.SnapshotCacheKey) {
+          const unboundKey = hostArtifactId ? this.computeFrozenVerificationCacheKey(block) : currentKey;
+          if (execSnap.SnapshotCacheKey === currentKey || execSnap.SnapshotCacheKey === unboundKey) {
+            return true;
+          }
+        } else if (!execSnap.SnapshotContentHash || execSnap.SnapshotContentHash === snap.SnapshotContentHash) {
+          return true;
+        }
+      }
+    }
+    if (cachedExecutionResult?.FrozenMetadata?.SnapshotVerified === false) {
+      return false;
+    }
+    if (cachedExecutionResult?.FrozenMetadata?.SnapshotVerified === true && !execSnap) {
+      return true;
+    }
+    return cachedVerdict === true;
   }
 
   /**

@@ -68,7 +68,7 @@ Zero Angular dependencies, `"mjUILayer": "runtime"`, `sideEffects: false`. Impor
 | `CardsViewConfigSpec` | `Cards` | `layout` (`'magazine'\|'masonry'\|'compact'`), `coverField`, `titleField`, `subtitleField`, `descriptionField`, `metricField`, `metricFormat`, `badgeField`, `footerFields`, `groupByField`, `showQuickActions`, `enableMultiSelect` |
 | `KanbanViewConfigSpec` | `Kanban` | `groupByField`, `swimlaneField`, `summaryField`, `summaryOp` (`'sum'\|'avg'\|'min'\|'max'\|'count'`), `summaryFormat`, `titleField`, `subtitleField`, `badgeField`, `avatarField`, `dueDateField`, `priorityField`, `progressField`, `sortByField`, `sortDirection`, `includeUnassignedColumn`, `unassignedLabel`, `wipLimits` (`Record<string, number>`), `columnOrder`, `collapsedColumns`, `collapsedSwimlanes`, `enableQuickAdd`, `allowCardDrag`, `compactMode` |
 | `ChartViewConfigSpec` | `Chart` | `chartType` (`'bar'\|'line'\|'area'\|'pie'\|'donut'\|'scatter'\|'combo'`), `categoryField`, `valueField`, `op`, `secondaryValueField`, `secondaryOp`, `secondaryLabel`, `seriesField`, `dateBucket` (`'day'\|'week'\|'month'\|'quarter'\|'year'`), `sortBy` (`'category'\|'value_desc'\|'value_asc'`), `maxCategories`, `topN`, `groupOther`, `groupOverflowLabel`, `legendPosition` (`'right'\|'bottom'\|'hidden'`), `stacked`, `orientation` (`'vertical'\|'horizontal'`), `showDataLabels`, `showTrendline`, `hiddenSeries`, `valueFormat`, `drilldownTabs`, `activeDrilldownTabId`, `drilldownSplitSize`, `compactCardMode` |
-| `PivotViewConfigSpec` | `Pivot` | `rowFields`, `columnFields`, `values` (`PivotViewValueConfigSpec[]` with `field`, `op`, `label`, `showAs`, `format`, `currencyCode`, `decimals`), `blankLabel`, `showGrandTotals`, `showSubtotals`, `heatmapMode` (`'none'\|'heatmap'\|'data_bars'`), `collapsedRowKeys`, `collapsedColumnKeys`, `dateBuckets`, `sortDirection`, `drilldownTabs`, `activeDrilldownTabId`, `drilldownSplitSize`, `compactCardMode` |
+| `PivotViewConfigSpec` | `Pivot` | `rowFields`, `columnFields`, `values` (`PivotViewValueConfigSpec[]` with `field`, `op`, `label`, `showAs`, `format`, `currencyCode`, `decimals`), `blankLabel`, `showGrandTotals`, `showSubtotals`, `cellVisualization` (`'none'\|'heatmap'\|'databars'`), `collapsedRowKeys`, `collapsedColumnKeys`, `dateBuckets`, `sortDirection`, `drilldownTabs`, `activeDrilldownTabId`, `drilldownSplitSize`, `compactCardMode` |
 | `TimelineViewConfigSpec` | `Timeline` | `layoutMode` (`'feed'\|'gantt'`), `dateFieldName`, `endDateFieldName`, `swimlaneField`, `colorByField`, `progressField`, `orientation` (`'vertical'\|'horizontal'`), `sortOrder` (`'asc'\|'desc'`), `segmentGrouping`, `zoomLevel` (`'day'\|'week'\|'month'\|'quarter'\|'year'`), `allowDragReschedule`, `showTodayMarker` |
 | `MapViewConfigSpec` | `Map` | `renderMode` (`'point'\|'cluster'\|'choropleth'\|'heatmap'`), `colorByField`, `labelField`, `metricField`, `latitudeField`, `longitudeField`, `regionField`, `clusterEnabled`, `showUnmappedIndicator`, `spatialBoundsFilter` (`MapBoundingBoxFilter`), `displayState` |
 | `CalendarViewConfigSpec` | `Calendar` | `startFieldName`, `endFieldName`, `mode` (`'month'\|'week'\|'day'\|'agenda'`), `colorByField`, `titleField`, `showMiniMonth`, `allowDragReschedule`, `enableQuickCreate`, `maxEventsPerDayCell` |
@@ -227,7 +227,7 @@ Who authors `ComponentSpec`s:
 | **`UserViewViewer`** | `tsx` | `viewId`, `viewName`, `entityName`, `viewMode` (`'grid'\|'cards'\|'kanban'\|'pivot'`), `showViewSwitcher`, `showFilterPills`, `showOpenInExplorer`, `extraFilter`, `pageSize`, `kanbanGroupByField`, `pivotConfig` | `viewChanged`, `viewModeChanged`, `rowClick` |
 | **`EntityDataGrid`** | `tsx` | `entityName`, `records`, `columns`, `sortable`, `selectable`, `pageSize`, `extraFilter` | `rowClick`, `selectionChange`, `sortChange` |
 | **`KanbanBoard`** | `tsx` | `records`, `entityName`, `groupByField`, `columnOrder`, `wipLimits`, `sortByField`, `sortDirection`, `includeUnassignedColumn`, `unassignedLabel` | `cardClick` |
-| **`PivotMatrix`** | `tsx` | `records`, `entityName`, `rowFields`, `columnFields`, `values`, `showGrandTotals`, `heatmapMode` | `cellClick` |
+| **`PivotMatrix`** | `tsx` | `records`, `entityName`, `rowFields`, `columnFields`, `values`, `showGrandTotals`, `cellVisualization` | `cellClick` |
 | **`FilterPillBar`** | `tsx` | `filterState`, `entityName`, `readOnly` | `filterRemove`, `clearAll` |
 | **`RecordCardGrid`** | `tsx` | `records`, `entityName`, `titleField`, `subtitleField`, `badgeField`, `metricField` | `cardClick` |
 | **`ViewingQueryHelpers`** | `ts` (utility) | Pure-TS helper exports (`MJUtil_ViewingQueryHelpers`) | — |
@@ -429,7 +429,7 @@ export function ExecutiveSalesCockpit({ components, utilities, callbacks }: Exec
         rowFields={['Region']}
         columnFields={['Tier']}
         values={[{ field: 'Amount', op: 'sum', format: 'currency' }]}
-        heatmapMode="heatmap"
+        cellVisualization="heatmap"
         showGrandTotals={true}
         onCellClick={handlePivotCellClick}
       />

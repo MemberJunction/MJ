@@ -166,6 +166,11 @@
                   <i class="fa-solid fa-snowflake" aria-hidden="true"></i> Frozen Snapshot
                 </button>
               </div>
+              @if (SelectedDisplayMode === 'snapshot') {
+                <p class="mj-embed-picker__preview-desc" data-testid="embed-picker-snapshot-notice">
+                  Inserting as Frozen Snapshot requires security acknowledgement and captures a server-signed point-in-time snapshot before committing.
+                </p>
+              }
             </div>
 
             @if (sel.SourceKind === 'user_view') {

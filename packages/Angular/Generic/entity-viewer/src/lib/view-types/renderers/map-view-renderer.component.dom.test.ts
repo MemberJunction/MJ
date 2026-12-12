@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { EntityInfo } from '@memberjunction/core';
 import { capture, query, queryAll, renderComponentFixture } from '@memberjunction/ng-test-utils';
 import { EntityViewerModule } from '../../../module';
@@ -79,5 +79,87 @@ describe('MapViewRendererComponent (DOM)', () => {
     expect(query(fixture, '[data-testid="map-pin-preview-card"]')).not.toBeNull();
     fixture.componentInstance.OpenPreviewRecord();
     expect(opened).toEqual([records[0]]);
+  });
+
+  it('P1 #13: lasso area filter projects through live MapView viewport pixel-to-latlng API instead of fabricated record min/max extent', () => {
+    const entity = makeGeoEntity();
+    const records: Record<string, unknown>[] = [
+      { ID: '1', Name: 'NYC HQ', Region: 'East', __mj_Latitude: 40.71, __mj_Longitude: -74.0 },
+      { ID: '2', Name: 'SF Office', Region: 'West', __mj_Latitude: 37.77, __mj_Longitude: -122.41 },
+      { ID: '3', Name: 'London Hub', Region: 'EMEA', __mj_Latitude: 51.5, __mj_Longitude: -0.12 },
+    ];
+
+    const fixture = renderComponentFixture(MapViewRendererComponent, {
+      imports: [EntityViewerModule],
+      setup: (c) => {
+        c.entity = entity;
+        c.records = records;
+      },
+    });
+    const comp = fixture.componentInstance;
+
+    // Simulate a panned & zoomed Leaflet viewport focused solely on London (50..53N, -2..2E),
+    // far outside where an invented record-min/max linear interpolation would map those pixels!
+    expect(comp.MapView).toBeDefined();
+    vi.spyOn(comp.MapView!, 'GetMapContainerRect').mockReturnValue({
+      left: 100,
+      top: 50,
+      right: 900,
+      bottom: 650,
+      width: 800,
+      height: 600,
+      x: 100,
+      y: 50,
+      toJSON: () => ({}),
+    });
+    const projectSpy = vi.spyOn(comp.MapView!, 'PixelRectToGeoBounds').mockReturnValue({
+      North: 53,
+      South: 50,
+      West: -2,
+      East: 2,
+    });
+
+    const overlayEl = document.createElement('div');
+    vi.spyOn(overlayEl, 'getBoundingClientRect').mockReturnValue({
+      left: 100,
+      top: 50,
+      right: 900,
+      bottom: 650,
+      width: 800,
+      height: 600,
+      x: 100,
+      y: 50,
+      toJSON: () => ({}),
+    });
+
+    comp.IsLassoMode = true;
+    comp.LassoBoxRect = { Left: 10, Top: 20, Width: 80, Height: 60 };
+    comp.OnLassoPointerUp({ currentTarget: overlayEl } as unknown as PointerEvent);
+    fixture.detectChanges();
+
+    expect(projectSpy).toHaveBeenCalledWith({ MinX: 10, MinY: 20, MaxX: 90, MaxY: 80 });
+    expect(comp.HydratedDrilldownTabs).toHaveLength(1);
+    expect(comp.HydratedDrilldownTabs[0].Records.map((r) => r['Name'])).toEqual(['London Hub']);
+  });
+
+  it('P1 #13: lasso fails gracefully without fabricating bounds when MapView viewport projection is unavailable', () => {
+    const entity = makeGeoEntity();
+    const fixture = renderComponentFixture(MapViewRendererComponent, {
+      imports: [EntityViewerModule],
+      setup: (c) => {
+        c.entity = entity;
+        c.records = [{ ID: '1', Name: 'NYC HQ', Region: 'East', __mj_Latitude: 40.71, __mj_Longitude: -74.0 }];
+      },
+    });
+    const comp = fixture.componentInstance;
+    vi.spyOn(comp.MapView!, 'PixelRectToGeoBounds').mockReturnValue(null);
+
+    const overlayEl = document.createElement('div');
+    comp.IsLassoMode = true;
+    comp.LassoBoxRect = { Left: 10, Top: 10, Width: 50, Height: 50 };
+    comp.OnLassoPointerUp({ currentTarget: overlayEl } as unknown as PointerEvent);
+
+    expect(comp.HydratedDrilldownTabs).toHaveLength(0);
+    expect(comp.config.spatialBoundsFilter).toBeUndefined();
   });
 });

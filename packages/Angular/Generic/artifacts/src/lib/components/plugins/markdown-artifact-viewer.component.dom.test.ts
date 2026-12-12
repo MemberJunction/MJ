@@ -2353,4 +2353,65 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
     f.detectChanges();
     expect(comp.ExportPreflightReport?.Issues.some((i) => i.Code === 'wide_table_portrait')).toBe(false);
   });
+
+  it('P0 #1: Docs projects frozen snapshot rows/columns through viewer FLS and fails closed when entity metadata is unresolved', async () => {
+    const mock = createDocsMockProvider();
+    const ordersEntity = {
+      ID: 'e-orders-docs',
+      Name: 'Orders',
+      DisplayNameOrName: 'Orders',
+      Fields: [
+        { Name: 'OrderName', DisplayNameOrName: 'Order Name' },
+        { Name: 'TotalAmount', DisplayNameOrName: 'Total Amount' },
+        { Name: 'InternalMargin', DisplayNameOrName: 'Internal Margin' },
+      ],
+      FieldLevelSecurityApplies: true,
+      GetDeniedReadFields: () => new Set(['internalmargin']),
+    };
+    const origEntityByName = mock.provider.EntityByName?.bind(mock.provider);
+    mock.provider.EntityByName = ((name: string) =>
+      name === 'Orders' ? ordersEntity : origEntityByName?.(name)) as typeof mock.provider.EntityByName;
+
+    const frozenSpec = {
+      BlockID: 'blk-docs-fls-1',
+      Kind: 'EntityView' as const,
+      Mode: 'Frozen' as const,
+      EntityName: 'Orders',
+      FrozenSnapshot: {
+        EntityName: 'Orders',
+        FrozenAt: '2026-12-12T10:00:00.000Z',
+        FrozenByUserID: 'u-admin',
+        FrozenByUserName: 'Admin Alice',
+        Columns: [
+          { Name: 'OrderName', DisplayName: 'Order Name', Type: 'string' },
+          { Name: 'TotalAmount', DisplayName: 'Total Amount', Type: 'number' },
+          { Name: 'InternalMargin', DisplayName: 'Internal Margin', Type: 'number' },
+        ],
+        Rows: [{ OrderName: 'Enterprise Deal', TotalAmount: 250000, InternalMargin: 0.51 }],
+        TotalRowCount: 1,
+        SecurityWarningAcknowledged: true,
+      },
+    };
+
+    const md = ['# Frozen FLS Check', '', ':::mj-block', JSON.stringify(frozenSpec), ':::'].join('\n');
+    const f = await renderDocsViewer(md, false, mock.provider);
+    const comp = f.componentInstance;
+
+    const execResult = comp.GetBlockExecutionResult(frozenSpec);
+    expect(execResult.Success).toBe(true);
+    expect(execResult.Columns.map((c) => c.Name)).toEqual(['OrderName', 'TotalAmount']);
+    expect(Object.prototype.hasOwnProperty.call(execResult.Rows[0] ?? {}, 'InternalMargin')).toBe(false);
+
+    const frameSnap = comp.GetFrozenSnapshotForBlock(frozenSpec, execResult);
+    expect(frameSnap?.Columns.map((c) => c.Name)).toEqual(['OrderName', 'TotalAmount']);
+    expect(Object.prototype.hasOwnProperty.call(frameSnap?.Rows[0] ?? {}, 'InternalMargin')).toBe(false);
+
+    // Outer EntityName conflict MUST fail closed
+    const conflictingSpec = { ...frozenSpec, EntityName: 'BogusEntity' };
+    const failedExec = comp.GetBlockExecutionResult(conflictingSpec);
+    expect(failedExec.Success).toBe(false);
+    expect(failedExec.AccessDenied).toBe(true);
+    expect(failedExec.Columns).toEqual([]);
+    expect(failedExec.Rows).toEqual([]);
+  });
 });

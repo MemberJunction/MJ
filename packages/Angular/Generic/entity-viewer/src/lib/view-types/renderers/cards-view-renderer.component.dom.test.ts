@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { EntityInfo } from '@memberjunction/core';
 import { capture, query, queryAll, renderComponentFixture } from '@memberjunction/ng-test-utils';
 import { EntityViewerModule } from '../../../module';
@@ -64,5 +64,38 @@ describe('CardsViewRendererComponent (DOM)', () => {
     fixture.detectChanges();
     expect(query(fixture, '[data-testid="cards-batch-bar"]')).not.toBeNull();
     expect(fixture.componentInstance.MultiSelectedIds.size).toBe(2);
+  });
+
+  it('P2 #18: Copy Link copies a navigable /resource/record/<Entity>/<PK> URL by default and honors RecordUrlBuilder', () => {
+    const writeTextSpy = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: writeTextSpy },
+    });
+
+    const entity = makeCardsEntity();
+    const record = { ID: 'R1', Name: 'Ada Lovelace', Department: 'Engineering', Revenue: 125000 };
+    const fixture = renderComponentFixture(CardsViewRendererComponent, {
+      imports: [EntityViewerModule],
+      setup: (c) => {
+        c.entity = entity;
+        c.records = [record];
+      },
+    });
+    const comp = fixture.componentInstance;
+    const linkEvents = capture(comp.CopyRecordLinkRequested);
+
+    comp.OnCopyLinkRequested({ Record: record, PkString: 'R1' });
+    expect(writeTextSpy).toHaveBeenCalledTimes(1);
+    const defaultUrl = writeTextSpy.mock.calls[0][0] as string;
+    expect(defaultUrl).toContain('/resource/record/Contacts/R1');
+    expect(defaultUrl).not.toBe('Contacts:R1');
+    expect(linkEvents).toHaveLength(1);
+    expect(linkEvents[0].Url).toBe(defaultUrl);
+
+    // Custom RecordUrlBuilder overrides URL generation
+    comp.RecordUrlBuilder = (entityName, pk) => `https://app.example.com/entities/${entityName}/${pk}`;
+    comp.OnCopyLinkRequested({ Record: record, PkString: 'R1' });
+    expect(writeTextSpy.mock.calls[1][0]).toBe('https://app.example.com/entities/Contacts/R1');
   });
 });

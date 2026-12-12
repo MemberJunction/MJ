@@ -219,3 +219,78 @@ describe('EntityViewerComponent (DOM) — view-type resolution anti-flash', () =
   });
 });
 
+describe('EntityViewerComponent — P1 #10 viewTypeConfigs array & keyed-object restoration', () => {
+  type ConfigRestoreAccessor = {
+    _viewEntity: {
+      ID?: string;
+      UserCanEdit?: boolean;
+      DisplayStateObject?: { defaultMode?: string; viewTypeConfigs?: unknown };
+      Save?: () => Promise<boolean>;
+    } | null;
+    seedViewTypeConfigsIfEmpty(): void;
+    persistViewTypeConfig(viewTypeId: string): Promise<void>;
+    GetActiveViewTypeConfigs(): Array<{ viewTypeId: string; config: Record<string, unknown> }>;
+  };
+
+  it('restores keyed-object DisplayState.viewTypeConfigs without dropping entries', () => {
+    const pivotId = '11111111-1111-4111-8111-111111111111';
+    const kanbanId = '22222222-2222-4222-8222-222222222222';
+    const f = render({ entity: ENTITY });
+    const comp = f.componentInstance as unknown as ConfigRestoreAccessor;
+    comp._viewEntity = {
+      ID: 'V-KEYED',
+      UserCanEdit: true,
+      DisplayStateObject: {
+        defaultMode: 'grid',
+        viewTypeConfigs: {
+          [pivotId]: { rowFields: ['Region'], cellVisualization: 'heatmap' },
+          [kanbanId]: { groupByField: 'Status' },
+        },
+      },
+    };
+
+    comp.seedViewTypeConfigsIfEmpty();
+    const restored = comp.GetActiveViewTypeConfigs();
+    expect(restored).toHaveLength(2);
+    expect(restored.find((c) => c.viewTypeId === pivotId)?.config).toEqual({
+      rowFields: ['Region'],
+      cellVisualization: 'heatmap',
+    });
+    expect(restored.find((c) => c.viewTypeId === kanbanId)?.config).toEqual({
+      groupByField: 'Status',
+    });
+  });
+
+  it('restores canonical array DisplayState.viewTypeConfigs and preserves sibling keyed-object entries when persisting', async () => {
+    const pivotId = '11111111-1111-4111-8111-111111111111';
+    const kanbanId = '22222222-2222-4222-8222-222222222222';
+    const f = render({ entity: ENTITY });
+    const comp = f.componentInstance as unknown as ConfigRestoreAccessor;
+    const saveSpy = vi.fn().mockResolvedValue(true);
+    const displayState: { defaultMode?: string; viewTypeConfigs?: unknown } = {
+      defaultMode: 'grid',
+      viewTypeConfigs: {
+        [kanbanId]: { groupByField: 'Stage' },
+      },
+    };
+    comp._viewEntity = {
+      ID: 'V-MERGE',
+      UserCanEdit: true,
+      DisplayStateObject: displayState,
+      Save: saveSpy,
+    };
+
+    f.componentInstance.ViewTypeConfigs = [
+      { viewTypeId: pivotId, config: { rowFields: ['Category'] } },
+    ];
+    await comp.persistViewTypeConfig(pivotId);
+
+    expect(saveSpy).toHaveBeenCalledTimes(1);
+    const savedConfigs = displayState.viewTypeConfigs as Array<{ viewTypeId: string; config: Record<string, unknown> }>;
+    expect(Array.isArray(savedConfigs)).toBe(true);
+    expect(savedConfigs).toHaveLength(2);
+    expect(savedConfigs.find((c) => c.viewTypeId === kanbanId)?.config).toEqual({ groupByField: 'Stage' });
+    expect(savedConfigs.find((c) => c.viewTypeId === pivotId)?.config).toEqual({ rowFields: ['Category'] });
+  });
+});
+

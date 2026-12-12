@@ -22,10 +22,12 @@ import { AgentUserPolicyEngine, type OpenResourceCommand } from '@memberjunction
 import { ClientClauseScreen } from '@memberjunction/generic-database-provider';
 import type { SQLParserDialect } from '@memberjunction/sql-dialect';
 import type { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
-import { UUIDMap, UUIDsEqual } from '@memberjunction/global';
+import { UUIDMap } from '@memberjunction/global';
 import {
     BUILT_IN_VIEW_TYPE_NAMES,
     NormalizeBuiltInViewTypeName,
+    NormalizeViewTypeConfigs,
+    UpsertViewTypeConfig,
     ValidateTypedViewConfig,
     VIEW_TYPE_CONFIG_SCHEMAS,
     type BuiltInViewTypeName,
@@ -1030,33 +1032,13 @@ export function MergeViewTypeConfigIntoDisplayState(
 
     const configKey = viewTypeId ?? viewTypeName;
     const rawEntries = (base as Record<string, unknown>)['viewTypeConfigs'];
-    const entries: Array<{ viewTypeId: string; config: Record<string, unknown> }> = Array.isArray(rawEntries)
-        ? rawEntries
-              .filter((e): e is { viewTypeId: string; config: Record<string, unknown> } =>
-                  Boolean(e && typeof e === 'object' && typeof (e as Record<string, unknown>)['viewTypeId'] === 'string')
-              )
-              .map((e) => ({ viewTypeId: e.viewTypeId, config: { ...(e.config ?? {}) } }))
-        : [];
-
-    const existingIdx = entries.findIndex(
-        (e) =>
-            UUIDsEqual(e.viewTypeId, configKey) ||
-            e.viewTypeId.trim().toLowerCase() === viewTypeName.trim().toLowerCase()
+    const entries = UpsertViewTypeConfig(
+        rawEntries,
+        configKey,
+        normalizedConfig,
+        'merge',
+        viewTypeName ? [viewTypeName] : undefined
     );
-    if (existingIdx >= 0) {
-        entries[existingIdx] = {
-            viewTypeId: configKey,
-            config: {
-                ...entries[existingIdx].config,
-                ...normalizedConfig,
-            },
-        };
-    } else {
-        entries.push({
-            viewTypeId: configKey,
-            config: { ...normalizedConfig },
-        });
-    }
 
     (base as Record<string, unknown>)['viewTypeConfigs'] = entries;
     return base;
@@ -1143,70 +1125,54 @@ function validateDisplayStateViewTypeConfigs(
     viewTypeNameById?: UUIDMap<string>
 ): ActionResultSimple | null {
     const rawConfigs = state['viewTypeConfigs'];
-    if (!rawConfigs || typeof rawConfigs !== 'object') {
+    if (rawConfigs === undefined || rawConfigs === null) {
         return null;
     }
-
-    if (Array.isArray(rawConfigs)) {
-        const normalizedEntries: UserViewJsonValue[] = [];
-        for (let i = 0; i < rawConfigs.length; i++) {
-            const entry = rawConfigs[i];
-            if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
-                normalizedEntries.push(entry);
-                continue;
-            }
-            const rawId = typeof entry['viewTypeId'] === 'string' ? entry['viewTypeId'].trim() : '';
-            const rawCfg = entry['config'];
-            const resolvedType = resolveViewTypeForConfigEntry(rawId, fallbackViewType, viewTypeNameById, rawConfigs.length === 1);
-            if (resolvedType && rawCfg && typeof rawCfg === 'object' && !Array.isArray(rawCfg)) {
-                const checked = ValidateAndNormalizeViewTypeConfig(
-                    resolvedType,
-                    rawCfg,
-                    entityInfo,
-                    deniedReadFields,
-                    agentDeniedPatterns,
-                    params,
-                    `DisplayStateJson.viewTypeConfigs[${i}].config`
-                );
-                if ('error' in checked) {
-                    return checked.error;
-                }
-                normalizedEntries.push({
-                    ...entry,
-                    config: checked.normalizedConfig as UserViewJsonObject,
-                });
-            } else {
-                normalizedEntries.push(entry);
-            }
-        }
-        state['viewTypeConfigs'] = normalizedEntries;
-        return null;
+    if (typeof rawConfigs !== 'object') {
+        return {
+            Success: false,
+            ResultCode: 'INVALID_FILTER',
+            Message: 'DisplayStateJson.viewTypeConfigs must be an array or keyed object of view-type configurations.',
+            Params: params.Params,
+        };
     }
 
-    // Also support keyed object map format `{ [viewTypeIdOrName]: config }`
-    const mapEntries: UserViewJsonObject = { ...rawConfigs };
-    for (const [key, value] of Object.entries(rawConfigs)) {
-        if (!value || typeof value !== 'object' || Array.isArray(value)) {
-            continue;
-        }
-        const resolvedType = resolveViewTypeForConfigEntry(key, fallbackViewType, viewTypeNameById, Object.keys(rawConfigs).length === 1);
+    // Canonicalize both array `[{ viewTypeId, config }]` and legacy keyed-object `{ [idOrName]: config }` shapes
+    const canonicalEntries = NormalizeViewTypeConfigs(rawConfigs);
+    const validatedEntries: UserViewJsonValue[] = [];
+    for (let i = 0; i < canonicalEntries.length; i++) {
+        const entry = canonicalEntries[i];
+        const resolvedType = resolveViewTypeForConfigEntry(
+            entry.viewTypeId,
+            fallbackViewType,
+            viewTypeNameById,
+            canonicalEntries.length === 1
+        );
         if (resolvedType) {
             const checked = ValidateAndNormalizeViewTypeConfig(
                 resolvedType,
-                value,
+                entry.config as UserViewJsonObject,
                 entityInfo,
                 deniedReadFields,
                 agentDeniedPatterns,
                 params,
-                `DisplayStateJson.viewTypeConfigs['${key}']`
+                `DisplayStateJson.viewTypeConfigs[${i}].config`
             );
             if ('error' in checked) {
                 return checked.error;
             }
-            mapEntries[key] = checked.normalizedConfig as UserViewJsonObject;
+            validatedEntries.push({
+                viewTypeId: entry.viewTypeId,
+                config: checked.normalizedConfig as UserViewJsonObject,
+            });
+        } else {
+            validatedEntries.push({
+                viewTypeId: entry.viewTypeId,
+                config: entry.config as UserViewJsonObject,
+            });
         }
     }
-    state['viewTypeConfigs'] = mapEntries;
+    state['viewTypeConfigs'] = validatedEntries;
     return null;
 }
 

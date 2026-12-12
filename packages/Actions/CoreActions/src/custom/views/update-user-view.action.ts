@@ -9,6 +9,7 @@ import {
     MJUserViewEntity_ISortStateItem,
 } from '@memberjunction/core-entities';
 import { RegisterClass, SafeJSONParse } from '@memberjunction/global';
+import { NormalizeViewTypeConfigs } from '@memberjunction/viewing-core';
 import { BaseUserViewAction, type ResolvedViewTypeInfo, type UserViewDraftSpec } from './base-user-view.action';
 import {
     CheckWhereClauseForDeniedFields,
@@ -567,10 +568,18 @@ export class UpdateUserViewAction extends BaseUserViewAction {
     }
 
     private parseExistingDisplayState(view: MJUserViewEntityExtended): ValidatedUserViewDisplayState | null {
-        if (view.DisplayStateObject) {
-            return view.DisplayStateObject as ValidatedUserViewDisplayState;
+        const parsed = view.DisplayStateObject
+            ? ({ ...view.DisplayStateObject } as ValidatedUserViewDisplayState)
+            : view.DisplayState
+              ? SafeJSONParse<ValidatedUserViewDisplayState>(view.DisplayState)
+              : null;
+        if (parsed) {
+            const rawConfigs = (parsed as Record<string, unknown>)['viewTypeConfigs'];
+            if (rawConfigs && typeof rawConfigs === 'object' && !Array.isArray(rawConfigs)) {
+                (parsed as Record<string, unknown>)['viewTypeConfigs'] = NormalizeViewTypeConfigs(rawConfigs);
+            }
         }
-        return view.DisplayState ? SafeJSONParse<ValidatedUserViewDisplayState>(view.DisplayState) : null;
+        return parsed;
     }
 
     private buildDraftSpec(entityInfo: EntityInfo, input: ValidatedUpdateInput): UserViewDraftSpec {

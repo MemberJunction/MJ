@@ -1423,6 +1423,7 @@ export interface ResolvedSlidesToolbarItem {
                                   [Spec]="GetEmbedSpecForSlideBlock(block)"
                                   [EntityName]="block.EntityName || null"
                                   [ExtraFilter]="block.ExtraFilter || null"
+                                  [QueryParameters]="block.Parameters || null"
                                   [ArtifactTypeName]="block.ArtifactType || null"
                                   [FrozenSnapshot]="GetFrozenSnapshotForSlideBlock(block)"
                                   [SnapshotVerified]="IsSnapshotVerified(block, region.RegionID, DisplayedSlide.SlideID)"
@@ -4140,6 +4141,11 @@ export class SlideDeckArtifactViewerComponent
     return this.getComparableDeckJson(this.Deck) !== this.lastSavedComparableDeckJson;
   }
 
+  private cachedEffectiveAncestorIdsKey = '';
+  private cachedEffectiveAncestorIds: ReadonlySet<string> = new Set<string>();
+  private cachedChildEmbedAncestorIdsKey = '';
+  private cachedChildEmbedAncestorIds: ReadonlySet<string> = new Set<string>();
+
   public get EffectiveAncestorArtifactIds(): ReadonlySet<string> {
     const merged = new Set<string>();
     if (this.injectedAncestorIds) {
@@ -4156,7 +4162,12 @@ export class SlideDeckArtifactViewerComponent
         }
       }
     }
-    return merged;
+    const key = Array.from(merged).sort().join('|');
+    if (key !== this.cachedEffectiveAncestorIdsKey) {
+      this.cachedEffectiveAncestorIdsKey = key;
+      this.cachedEffectiveAncestorIds = merged;
+    }
+    return this.cachedEffectiveAncestorIds;
   }
 
   public get ChildEmbedAncestorIds(): ReadonlySet<string> {
@@ -4165,7 +4176,12 @@ export class SlideDeckArtifactViewerComponent
     if (currentArtifactId) {
       next.add(currentArtifactId);
     }
-    return next;
+    const key = Array.from(next).sort().join('|');
+    if (key !== this.cachedChildEmbedAncestorIdsKey) {
+      this.cachedChildEmbedAncestorIdsKey = key;
+      this.cachedChildEmbedAncestorIds = next;
+    }
+    return this.cachedChildEmbedAncestorIds;
   }
 
   private getComparableDeckJson(deck: SlideDeckSpec): string {
@@ -7302,6 +7318,7 @@ export class SlideDeckArtifactViewerComponent
 
     const spec = event.Spec;
     const blockId = `slide-embed-${Date.now().toString(36)}`;
+    const targetDisplayMode: EmbedDisplayMode = spec.DisplayMode ?? 'live';
     let blockSpec: DocumentBlockSpec;
 
     if (spec.SourceKind === 'user_view' || spec.SourceKind === 'entity_records') {
@@ -7309,47 +7326,57 @@ export class SlideDeckArtifactViewerComponent
         BlockID: blockId,
         Kind: 'EntityView',
         Title: event.Label,
-        Mode: spec.DisplayMode === 'snapshot' ? 'Frozen' : 'Live',
+        Mode: 'Live',
         EntityName: event.EntityName,
         ViewID: spec.SourceKind === 'user_view' ? spec.TargetId : undefined,
         ViewName: event.ViewName,
         ViewTypeID: event.ViewTypeID,
         ViewTypeName: event.ViewTypeName ?? undefined,
         ViewTypeOverride: spec.ViewTypeOverride ?? null,
-        EmbedDisplayMode: spec.DisplayMode,
+        EmbedDisplayMode: targetDisplayMode,
       };
     } else if (spec.SourceKind === 'saved_query') {
       blockSpec = {
         BlockID: blockId,
         Kind: 'SavedQuery',
         Title: event.Label,
-        Mode: spec.DisplayMode === 'snapshot' ? 'Frozen' : 'Live',
+        Mode: 'Live',
         QueryID: spec.TargetId,
         QueryName: event.QueryName,
-        EmbedDisplayMode: spec.DisplayMode,
+        EmbedDisplayMode: targetDisplayMode,
       };
     } else if (spec.SourceKind === 'component_spec') {
       blockSpec = {
         BlockID: blockId,
         Kind: 'InteractiveComponent',
         Title: event.Label,
-        Mode: spec.DisplayMode === 'snapshot' ? 'Frozen' : 'Live',
+        Mode: 'Live',
         ComponentID: spec.TargetId,
         ComponentName: event.ComponentName || event.Label,
-        EmbedDisplayMode: spec.DisplayMode,
+        EmbedDisplayMode: targetDisplayMode,
       };
     } else {
       blockSpec = {
         BlockID: blockId,
         Kind: 'Artifact',
         Title: event.Label,
-        Mode: spec.DisplayMode === 'snapshot' ? 'Frozen' : 'Live',
+        Mode: 'Live',
         ArtifactID: spec.TargetId,
         ArtifactType: event.ArtifactTypeName || 'Artifact',
         VersionID: spec.VersionId ?? null,
         EmbedMode: 'Link',
-        EmbedDisplayMode: spec.DisplayMode,
+        EmbedDisplayMode: targetDisplayMode,
       };
+    }
+
+    // P1 #5: Never commit an unsigned/empty Mode:'Frozen' descriptor to the slide deck.
+    // Route snapshot insertion through the acknowledged server freeze workflow first.
+    if (targetDisplayMode === 'snapshot') {
+      this.targetUniversalEmbedRegionID = null;
+      this.PromptFreezeSlideRegionBlock(region, blockSpec);
+      this.StatusBannerMessage = `Review security acknowledgement to capture a signed snapshot for "${event.Label}".`;
+      this.cdr.markForCheck();
+      return;
     }
 
     const { Deck: updatedDeck, UpdatedRegion } = SlideDeckEngine.Instance.UpsertSlideRegion(
@@ -7426,9 +7453,40 @@ export class SlideDeckArtifactViewerComponent
     return spec;
   }
 
+  private projectFrozenSlideBlockForViewer(block: DocumentBlockSpec): {
+    Allowed: boolean;
+    Snapshot: FrozenBlockSnapshot | null;
+    Columns: DocumentBlockColumn[];
+    Rows: DocumentBlockExecutionResult['Rows'];
+    ErrorMessage?: string;
+  } {
+    if (!block.FrozenSnapshot) {
+      return {
+        Allowed: false,
+        Snapshot: null,
+        Columns: [],
+        Rows: [],
+        ErrorMessage: 'Frozen block is missing a valid FrozenSnapshot payload.',
+      };
+    }
+    if (this.isGuestSnapshotMode) {
+      return {
+        Allowed: true,
+        Snapshot: block.FrozenSnapshot,
+        Columns: block.FrozenSnapshot.Columns,
+        Rows: block.FrozenSnapshot.Rows,
+      };
+    }
+    return DocumentLiveBlockEngine.Instance.ProjectFrozenSnapshotForViewer(
+      block,
+      this.getSafeCurrentUser(),
+      this.getSafeProvider(),
+    );
+  }
+
   public GetFrozenSnapshotForSlideBlock(block: DocumentBlockSpec): FrozenBlockSnapshot | null {
     if (block.FrozenSnapshot) {
-      return block.FrozenSnapshot;
+      return this.projectFrozenSlideBlockForViewer(block).Snapshot;
     }
     const displayData = this.GetDisplayRowsForBlock(block);
     if (displayData && displayData.Columns.length > 0) {
@@ -7902,13 +7960,47 @@ export class SlideDeckArtifactViewerComponent
       if (this.isComponentDestroyed) {
         return;
       }
+      const projected = this.projectFrozenSlideBlockForViewer(block);
+      const cacheKey = DocumentLiveBlockEngine.Instance.BuildFrozenSnapshotCacheKey(
+        block,
+        this.artifactVersion?.ArtifactID,
+      );
+      if (!projected.Allowed) {
+        this.blockResultsByBlockId.set(block.BlockID, {
+          Success: false,
+          AccessDenied: true,
+          BlockID: block.BlockID,
+          Kind: block.Kind,
+          Mode: 'Frozen',
+          ErrorMessage: projected.ErrorMessage ?? 'Cannot enforce field-level security on frozen snapshot.',
+          Columns: [],
+          Rows: [],
+          TotalRowCount: 0,
+          FrozenMetadata: {
+            FrozenAt: block.FrozenSnapshot.FrozenAt,
+            FrozenByUserID: verified ? block.FrozenSnapshot.FrozenByUserID : '',
+            FrozenByUserName: verified ? block.FrozenSnapshot.FrozenByUserName : '',
+            SnapshotVerified: verified,
+          },
+          FrozenSnapshot: {
+            SnapshotVerified: verified,
+            FrozenAt: block.FrozenSnapshot.FrozenAt,
+            FrozenByUserID: verified ? block.FrozenSnapshot.FrozenByUserID : '',
+            FrozenByUserName: verified ? block.FrozenSnapshot.FrozenByUserName : '',
+            SnapshotContentHash: block.FrozenSnapshot.SnapshotContentHash,
+            SnapshotCacheKey: cacheKey,
+          },
+        });
+        this.cdr.markForCheck();
+        return;
+      }
       this.blockResultsByBlockId.set(block.BlockID, {
         Success: true,
         BlockID: block.BlockID,
         Kind: block.Kind,
         Mode: 'Frozen',
-        Columns: block.FrozenSnapshot.Columns,
-        Rows: block.FrozenSnapshot.Rows,
+        Columns: projected.Columns,
+        Rows: projected.Rows,
         TotalRowCount: block.FrozenSnapshot.TotalRowCount,
         FrozenMetadata: {
           FrozenAt: block.FrozenSnapshot.FrozenAt,
@@ -7922,6 +8014,7 @@ export class SlideDeckArtifactViewerComponent
           FrozenByUserID: verified ? block.FrozenSnapshot.FrozenByUserID : '',
           FrozenByUserName: verified ? block.FrozenSnapshot.FrozenByUserName : '',
           SnapshotContentHash: block.FrozenSnapshot.SnapshotContentHash,
+          SnapshotCacheKey: cacheKey,
         },
       });
       this.cdr.markForCheck();
@@ -7989,9 +8082,10 @@ export class SlideDeckArtifactViewerComponent
     Rows: DocumentBlockExecutionResult['Rows'];
   } {
     if (block.Mode === 'Frozen' && block.FrozenSnapshot) {
+      const projected = this.projectFrozenSlideBlockForViewer(block);
       return {
-        Columns: block.FrozenSnapshot.Columns,
-        Rows: block.FrozenSnapshot.Rows,
+        Columns: projected.Columns,
+        Rows: projected.Rows,
       };
     }
     const live = this.blockResultsByBlockId.get(block.BlockID);
@@ -8102,7 +8196,7 @@ export class SlideDeckArtifactViewerComponent
       if (this.isComponentDestroyed) {
         return;
       }
-      if (!serverRes.Success || !serverRes.UpdatedSpec) {
+      if (!serverRes.Success || !serverRes.UpdatedSpec || !serverRes.UpdatedSpec.FrozenSnapshot) {
         this.notifyError(serverRes.ErrorMessage || 'Failed to freeze live block on server.');
         return;
       }

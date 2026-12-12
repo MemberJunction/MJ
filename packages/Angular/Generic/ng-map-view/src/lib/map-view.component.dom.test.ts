@@ -189,4 +189,50 @@ describe('MapViewComponent (DOM)', () => {
       expect(query(fixture, '.mj-map-loading')).toBeNull();
     });
   });
+
+  describe('viewport pixel-to-latlng projection (P1 #13)', () => {
+    it('returns null gracefully when the Leaflet engine is not mounted', () => {
+      const fixture = render({ Entity: makeEntity([]) });
+      expect(fixture.componentInstance.ContainerPointToLatLng(10, 20)).toBeNull();
+      expect(
+        fixture.componentInstance.PixelRectToGeoBounds({ MinX: 0, MinY: 0, MaxX: 100, MaxY: 100 }),
+      ).toBeNull();
+    });
+
+    it('projects pixel rects through the live Leaflet map containerPointToLatLng API', () => {
+      const fixture = render({ Entity: makeEntity([]) });
+      const comp = fixture.componentInstance as unknown as {
+        engine: {
+          destroy: () => void;
+          getMap: () => {
+            containerPointToLatLng: (pt: [number, number] | { x: number; y: number }) => { lat: number; lng: number };
+          };
+        };
+      };
+      // Simulate a panned/zoomed viewport centered around Europe
+      comp.engine = {
+        destroy: () => undefined,
+        getMap: () => ({
+          containerPointToLatLng: (pt) => {
+            const x = Array.isArray(pt) ? pt[0] : pt.x;
+            const y = Array.isArray(pt) ? pt[1] : pt.y;
+            return { lat: 55 - y * 0.05, lng: -5 + x * 0.1 };
+          },
+        }),
+      };
+
+      const bounds = fixture.componentInstance.PixelRectToGeoBounds({
+        MinX: 50,
+        MinY: 100,
+        MaxX: 150,
+        MaxY: 200,
+      });
+      expect(bounds).toEqual({
+        North: 50,
+        South: 45,
+        West: 0,
+        East: 10,
+      });
+    });
+  });
 });

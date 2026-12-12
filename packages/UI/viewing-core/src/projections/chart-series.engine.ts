@@ -112,6 +112,8 @@ interface BucketStats {
 
 /** Minimum number of distinct X points required to compute a meaningful linear regression trendline. */
 const MIN_TRENDLINE_POINTS = 2; // Geometric invariant: 2 points define a line
+/** Internal sentinel key prefix isolating the synthetic overflow bucket from real category labels like "Other". */
+const OVERFLOW_BUCKET_KEY = '__mj_chart_overflow_bucket__';
 
 /**
  * Framework-agnostic L0 engine transforming entity records into category/series datasets
@@ -214,16 +216,27 @@ export class ChartSeriesEngine {
       orderedCategories.sort((a, b) => a.localeCompare(b));
     }
 
+    let orderedKeys = [...orderedCategories];
+    let overflowKey: string | null = null;
+    let overflowLabel = 'Other';
     let truncatedCategoryCount = 0;
     const maxCats = config.MaxCategories;
     if (typeof maxCats === 'number' && maxCats > 0 && orderedCategories.length > maxCats) {
-      const overflowLabel = config.GroupOverflowLabel?.trim() || 'Other';
+      overflowLabel = config.GroupOverflowLabel?.trim() || 'Other';
       const kept = orderedCategories.slice(0, maxCats);
       const overflowCats = orderedCategories.slice(maxCats);
       truncatedCategoryCount = overflowCats.length;
 
-      const overflowMap = matrix.get(overflowLabel) ?? new Map<string, BucketStats>();
-      const overflowSec = secondaryMatrix.get(overflowLabel) ?? {
+      // Isolate the synthetic overflow bucket under a unique internal sentinel key with a FRESH
+      // accumulator so a real category literally named "Other" is never mutated or double-counted.
+      let sentinelKey = OVERFLOW_BUCKET_KEY;
+      while (matrix.has(sentinelKey) || secondaryMatrix.has(sentinelKey)) {
+        sentinelKey += '_';
+      }
+      overflowKey = sentinelKey;
+
+      const overflowMap = new Map<string, BucketStats>();
+      const overflowSec: BucketStats = {
         Count: 0,
         NumericCount: 0,
         Sum: 0,
@@ -254,10 +267,11 @@ export class ChartSeriesEngine {
           }
         }
       }
-      matrix.set(overflowLabel, overflowMap);
+      matrix.set(overflowKey, overflowMap);
       if (isCombo) {
-        secondaryMatrix.set(overflowLabel, overflowSec);
+        secondaryMatrix.set(overflowKey, overflowSec);
       }
+      orderedKeys = [...kept, overflowKey];
       orderedCategories = [...kept, overflowLabel];
     }
 
@@ -266,8 +280,8 @@ export class ChartSeriesEngine {
       Name: sName,
       SeriesRenderType: isCombo ? 'bar' : config.ChartType === 'line' ? 'line' : config.ChartType === 'area' ? 'area' : 'bar',
       AxisIndex: 0,
-      Data: orderedCategories.map((cat) => {
-        const stats = matrix.get(cat)?.get(sName);
+      Data: orderedKeys.map((catKey) => {
+        const stats = matrix.get(catKey)?.get(sName);
         if (!stats) {
           return op === 'count' || op === 'sum' ? 0 : null;
         }
@@ -283,8 +297,8 @@ export class ChartSeriesEngine {
         Name: secondaryLabel,
         SeriesRenderType: 'line',
         AxisIndex: 1,
-        Data: orderedCategories.map((cat) => {
-          const stats = secondaryMatrix.get(cat);
+        Data: orderedKeys.map((catKey) => {
+          const stats = secondaryMatrix.get(catKey);
           if (!stats) {
             return secondaryOp === 'count' || secondaryOp === 'sum' ? 0 : null;
           }

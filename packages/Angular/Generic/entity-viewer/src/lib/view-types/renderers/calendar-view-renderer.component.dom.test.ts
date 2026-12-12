@@ -3,16 +3,51 @@
  * screen, the click/open outputs, and the mode switch and settings sheet persisting config.
  * Placement rules themselves are covered in `__tests__/calendar-placement.test.ts`.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { By } from '@angular/platform-browser';
 import { ComponentFixture } from '@angular/core/testing';
-import { EntityInfo } from '@memberjunction/core';
+import { BaseEntity, BaseEntityResult, EntityInfo, UserInfo } from '@memberjunction/core';
 import { MJDropdownComponent } from '@memberjunction/ng-ui-components';
-import { Capture, Query, QueryAll, RenderComponentFixture } from '@memberjunction/ng-test-utils';
+import { Capture, CreateFakeProvider, Query, QueryAll, RenderComponentFixture } from '@memberjunction/ng-test-utils';
 import { ViewDataRequest } from '../view-type.contracts';
-import { CalendarViewConfig } from '@memberjunction/viewing-core';
+import { CalendarViewConfig, ViewingRecord } from '@memberjunction/viewing-core';
 import { EntityViewerModule } from '../../../module';
 import { CalendarViewRendererComponent } from './calendar-view-renderer.component';
+
+class FakeCalendarEntity extends BaseEntity {
+  public readonly LoadFromDataSpy = vi.fn().mockImplementation(async (data: ViewingRecord) => {
+    this.Hydrate(data);
+    return true;
+  });
+  public readonly SaveSpy: ReturnType<typeof vi.fn<() => Promise<boolean>>>;
+  private readonly latestError: string;
+
+  constructor(entity: EntityInfo, saveResult = true, latestError = '') {
+    super(entity);
+    this.SaveSpy = vi.fn<() => Promise<boolean>>().mockResolvedValue(saveResult);
+    this.latestError = latestError;
+  }
+
+  public override async LoadFromData(data: ViewingRecord): Promise<boolean> {
+    return this.LoadFromDataSpy(data);
+  }
+
+  public override CheckPermissions(): boolean {
+    return true;
+  }
+
+  public override async Save(): Promise<boolean> {
+    return this.SaveSpy();
+  }
+
+  public override get LatestResult(): BaseEntityResult {
+    return new BaseEntityResult(false, this.latestError, 'update');
+  }
+}
+
+function makeCalendarUser(): UserInfo {
+  return new UserInfo(undefined, { ID: 'u-cal-1', Name: 'Calendar User', Email: 'cal@example.com' });
+}
 
 function meetings(withDates = true): EntityInfo {
   return new EntityInfo({
@@ -145,5 +180,110 @@ describe('CalendarViewRendererComponent (DOM)', () => {
     fixture.componentInstance.TriggerQuickCreate(new Date(2026, 10, 20));
     expect(created.length).toBe(1);
     expect(created[0].StartFieldName).toBe('StartsAt');
+  });
+
+  it('P0 #3 & #4: drag-reschedule preserves time-of-day and saves atomically from the unmutated original snapshot', async () => {
+    const entity = new EntityInfo({
+      ID: 'E0000011-0000-0000-0000-000000000099',
+      Name: 'Appointments',
+      Status: 'Active',
+      BaseTable: 'Appointment',
+      BaseView: 'vwAppointments',
+      AllowUpdateAPI: true,
+      Fields: [
+        { ID: 'F1', Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, IsPrimaryKey: true },
+        { ID: 'F2', Name: 'Title', Type: 'nvarchar', Length: 100, AllowsNull: false, IsNameField: true, AllowUpdateAPI: true, Sequence: 1 },
+        { ID: 'F3', Name: 'StartsAt', Type: 'datetimeoffset', AllowsNull: false, DefaultInView: true, AllowUpdateAPI: true, Sequence: 2 },
+        { ID: 'F4', Name: 'EndsAt', Type: 'datetimeoffset', AllowsNull: true, DefaultInView: true, AllowUpdateAPI: true, Sequence: 3 },
+      ],
+    });
+    const user = makeCalendarUser();
+    vi.spyOn(entity, 'GetUserPermisions').mockReturnValue({
+      ID: 'p-1', Entity: entity, User: user, CanCreate: true, CanRead: true, CanUpdate: true, CanDelete: false,
+    });
+
+    const fakeEntity = new FakeCalendarEntity(entity, true);
+    const provider = CreateFakeProvider({ entities: [entity] });
+    (provider as { CurrentUser: UserInfo }).CurrentUser = user;
+    const getEntitySpy = vi.fn().mockImplementation(async <T extends BaseEntity>(): Promise<T> => fakeEntity as unknown as T);
+    provider.GetEntityObject = getEntitySpy;
+
+    const origStart = '2026-03-02T09:30:00.000Z';
+    const origEnd = '2026-03-02T10:15:00.000Z';
+    const fixture = RenderComponentFixture(CalendarViewRendererComponent, {
+      imports: [EntityViewerModule],
+      setup: (instance, ref) => {
+        instance.Anchor = new Date(2026, 2, 2);
+        ref.setInput('Provider', provider);
+        ref.setInput('entity', entity);
+        ref.setInput('records', [{ ID: 'a1', Title: 'Sync', StartsAt: origStart, EndsAt: origEnd }]);
+        ref.setInput('config', { mode: 'week', startFieldName: 'StartsAt', endFieldName: 'EndsAt' });
+      },
+    });
+
+    const item = fixture.componentInstance.ItemsFor(new Date(2026, 2, 2))[0];
+    expect(item).toBeDefined();
+    const ok = await fixture.componentInstance.RescheduleItemToDay(item, new Date(2026, 2, 3));
+    expect(ok).toBe(true);
+
+    // Single atomic Save() hydrated from UNMUTATED original snapshot
+    expect(getEntitySpy).toHaveBeenCalledTimes(1);
+    expect(fakeEntity.SaveSpy).toHaveBeenCalledTimes(1);
+    expect(fakeEntity.LoadFromDataSpy.mock.calls[0][0]).toMatchObject({
+      ID: 'a1',
+      StartsAt: origStart,
+      EndsAt: origEnd,
+    });
+    // Exact time-of-day preserved (09:30 and 10:15, NEVER 00:00!)
+    expect(fakeEntity.Fields.find((f) => f.Name === 'StartsAt')?.Value).toBe('2026-03-03T09:30:00.000Z');
+    expect(fakeEntity.Fields.find((f) => f.Name === 'EndsAt')?.Value).toBe('2026-03-03T10:15:00.000Z');
+  });
+
+  it('P0 #4: preflights EndsAt FLS eligibility before mutating or calling provider, and rolls back only affected record on save failure', async () => {
+    const entity = new EntityInfo({
+      ID: 'E0000011-0000-0000-0000-000000000098',
+      Name: 'Appointments',
+      Status: 'Active',
+      BaseTable: 'Appointment',
+      BaseView: 'vwAppointments',
+      AllowUpdateAPI: true,
+      Fields: [
+        { ID: 'F1', Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, IsPrimaryKey: true },
+        { ID: 'F2', Name: 'Title', Type: 'nvarchar', Length: 100, AllowsNull: false, IsNameField: true, AllowUpdateAPI: true, Sequence: 1 },
+        { ID: 'F3', Name: 'StartsAt', Type: 'datetimeoffset', AllowsNull: false, DefaultInView: true, AllowUpdateAPI: true, Sequence: 2 },
+        { ID: 'F4', Name: 'EndsAt', Type: 'datetimeoffset', AllowsNull: true, DefaultInView: true, AllowUpdateAPI: true, Sequence: 3 },
+      ],
+    });
+    const user = makeCalendarUser();
+    vi.spyOn(entity, 'GetUserPermisions').mockReturnValue({
+      ID: 'p-2', Entity: entity, User: user, CanCreate: true, CanRead: true, CanUpdate: true, CanDelete: false,
+    });
+    vi.spyOn(entity, 'GetDeniedUpdateFields').mockReturnValue(new Set(['endsat']));
+
+    const getEntitySpy = vi.fn();
+    const provider = CreateFakeProvider({ entities: [entity] });
+    (provider as { CurrentUser: UserInfo }).CurrentUser = user;
+    provider.GetEntityObject = getEntitySpy;
+
+    const origStart = '2026-03-02T09:30:00.000Z';
+    const origEnd = '2026-03-02T10:15:00.000Z';
+    const fixture = RenderComponentFixture(CalendarViewRendererComponent, {
+      imports: [EntityViewerModule],
+      setup: (instance, ref) => {
+        instance.Anchor = new Date(2026, 2, 2);
+        ref.setInput('Provider', provider);
+        ref.setInput('entity', entity);
+        ref.setInput('records', [{ ID: 'a1', Title: 'Protected', StartsAt: origStart, EndsAt: origEnd }]);
+        ref.setInput('config', { mode: 'week', startFieldName: 'StartsAt', endFieldName: 'EndsAt' });
+      },
+    });
+
+    const item = fixture.componentInstance.ItemsFor(new Date(2026, 2, 2))[0];
+    const ok = await fixture.componentInstance.RescheduleItemToDay(item, new Date(2026, 2, 4));
+    expect(ok).toBe(false);
+    expect(getEntitySpy).not.toHaveBeenCalled();
+    expect(fixture.componentInstance.records[0]['StartsAt']).toBe(origStart);
+    expect(fixture.componentInstance.records[0]['EndsAt']).toBe(origEnd);
+    expect(fixture.componentInstance.RescheduleNotice).toContain('EndsAt');
   });
 });

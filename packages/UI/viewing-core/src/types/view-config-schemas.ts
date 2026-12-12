@@ -1,4 +1,5 @@
 import type { EntityFieldInfo, EntityInfo, UserInfo } from '@memberjunction/core';
+import { UUIDsEqual } from '@memberjunction/global';
 import type { ChartAggregateOp, ChartCategorySort, ChartDateBucket, ChartType } from '../projections/chart-series.engine.js';
 import type { PivotAggregateOp, PivotNumberFormat, PivotShowAs } from '../projections/pivot-aggregator.engine.js';
 import type { CalendarMode } from '../projections/calendar-placement.js';
@@ -223,7 +224,13 @@ export interface PivotViewValueConfigSpec {
   decimals?: number; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
 }
 
-/** Conditional cell shading mode in Pivot tables. */
+/** Canonical conditional cell visualization mode in Pivot tables. */
+export type PivotCellVisualization = 'none' | 'heatmap' | 'databars';
+
+/**
+ * Legacy conditional cell shading mode in Pivot tables.
+ * @deprecated Use {@link PivotCellVisualization} (`cellVisualization: 'none' | 'heatmap' | 'databars'`).
+ */
 export type PivotHeatmapMode = 'none' | 'heatmap' | 'data_bars';
 
 /** Persisted configuration for `PivotViewType`. */
@@ -234,6 +241,8 @@ export interface PivotViewConfigSpec {
   blankLabel?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   showGrandTotals?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   showSubtotals?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  cellVisualization?: PivotCellVisualization; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  /** @deprecated Use `cellVisualization` (`'none' | 'heatmap' | 'databars'`). */
   heatmapMode?: PivotHeatmapMode; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   collapsedRowKeys?: string[]; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   collapsedColumnKeys?: string[]; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
@@ -381,6 +390,18 @@ export interface ViewConfigPropertyDescriptor {
   Type: 'string' | 'number' | 'boolean' | 'string[]' | 'object' | 'object[]';
   Enum?: readonly string[];
   IsEntityFieldReference?: boolean;
+  /** True only when `null` is an explicitly permitted value for this property (default `false`). */
+  Nullable?: boolean;
+  /** Optional inclusive lower bound for `'number'` properties. */
+  Min?: number;
+  /** Optional inclusive upper bound for `'number'` properties. */
+  Max?: number;
+  /** When `true` on `'number'` properties, requires a finite integer value. */
+  Integer?: boolean;
+  /** Optional enum restricting values of a `Record<string, string>` `'object'` property. */
+  RecordValueEnum?: readonly string[];
+  /** When `true` on an `'object'` property, validates keys as entity field references. */
+  RecordKeyIsEntityFieldReference?: boolean;
   Description: string;
 }
 
@@ -407,7 +428,7 @@ export const VIEW_TYPE_CONFIG_SCHEMAS: Readonly<Record<BuiltInViewTypeName, View
       { Name: 'enableInlineEdit', Type: 'boolean', Description: 'Enable FLS-guarded inline cell editing.' },
       { Name: 'enableQuickAddRow', Type: 'boolean', Description: 'Show inline + Quick-add row at bottom of grid.' },
       { Name: 'showTotalsFooter', Type: 'boolean', Description: 'Show sticky column totals footer bar.' },
-      { Name: 'columnSummaries', Type: 'object', Description: 'Map of FieldName -> count|sum|avg|min|max.' },
+      { Name: 'columnSummaries', Type: 'object', RecordKeyIsEntityFieldReference: true, RecordValueEnum: ['none', 'count', 'sum', 'avg', 'min', 'max'], Description: 'Map of FieldName -> count|sum|avg|min|max.' },
       { Name: 'conditionalFormatRules', Type: 'object[]', Description: 'Conditional formatting rules (badge, heatmap, progress_bar, sparkline).' },
       { Name: 'pinnedLeftFields', Type: 'string[]', IsEntityFieldReference: true, Description: 'Column field names pinned to the left edge.' },
       { Name: 'pinnedRightFields', Type: 'string[]', IsEntityFieldReference: true, Description: 'Column field names pinned to the right edge.' },
@@ -419,15 +440,15 @@ export const VIEW_TYPE_CONFIG_SCHEMAS: Readonly<Record<BuiltInViewTypeName, View
     Summary: 'Responsive Magazine, Masonry, or Compact card gallery with explicit field-role mapping and multi-select batch bar.',
     Properties: [
       { Name: 'layout', Type: 'string', Enum: ['magazine', 'masonry', 'compact'], Description: 'Card gallery layout mode.' },
-      { Name: 'coverField', Type: 'string', IsEntityFieldReference: true, Description: 'Image or icon field rendered in card hero header.' },
-      { Name: 'titleField', Type: 'string', IsEntityFieldReference: true, Description: 'Primary card title field.' },
-      { Name: 'subtitleField', Type: 'string', IsEntityFieldReference: true, Description: 'Secondary subtitle field.' },
-      { Name: 'metricField', Type: 'string', IsEntityFieldReference: true, Description: 'Prominent KPI metric field.' },
+      { Name: 'coverField', Type: 'string', IsEntityFieldReference: true, Nullable: true, Description: 'Image or icon field rendered in card hero header.' },
+      { Name: 'titleField', Type: 'string', IsEntityFieldReference: true, Nullable: true, Description: 'Primary card title field.' },
+      { Name: 'subtitleField', Type: 'string', IsEntityFieldReference: true, Nullable: true, Description: 'Secondary subtitle field.' },
+      { Name: 'metricField', Type: 'string', IsEntityFieldReference: true, Nullable: true, Description: 'Prominent KPI metric field.' },
       { Name: 'metricFormat', Type: 'string', Enum: ['number', 'currency', 'percent', 'compact', 'integer'], Description: 'Formatting for metricField.' },
-      { Name: 'badgeField', Type: 'string', IsEntityFieldReference: true, Description: 'Status/priority pill badge field.' },
-      { Name: 'descriptionField', Type: 'string', IsEntityFieldReference: true, Description: 'Short body summary field.' },
+      { Name: 'badgeField', Type: 'string', IsEntityFieldReference: true, Nullable: true, Description: 'Status/priority pill badge field.' },
+      { Name: 'descriptionField', Type: 'string', IsEntityFieldReference: true, Nullable: true, Description: 'Short body summary field.' },
       { Name: 'footerFields', Type: 'string[]', IsEntityFieldReference: true, Description: 'Additional metadata fields rendered in card footer.' },
-      { Name: 'groupByField', Type: 'string', IsEntityFieldReference: true, Description: 'Optional section grouping field.' },
+      { Name: 'groupByField', Type: 'string', IsEntityFieldReference: true, Nullable: true, Description: 'Optional section grouping field.' },
       { Name: 'showQuickActions', Type: 'boolean', Description: 'Show hover quick-action buttons on cards.' },
       { Name: 'enableMultiSelect', Type: 'boolean', Description: 'Enable multi-select checkboxes and floating batch action bar.' },
     ],
@@ -438,8 +459,8 @@ export const VIEW_TYPE_CONFIG_SCHEMAS: Readonly<Record<BuiltInViewTypeName, View
     Summary: 'Drag-and-drop stage board with horizontal swimlanes, WIP limits, column summaries, collapsible rails, and inline quick-add.',
     Properties: [
       { Name: 'groupByField', Type: 'string', IsEntityFieldReference: true, Description: 'Stage/status field bucketing records into columns.' },
-      { Name: 'swimlaneField', Type: 'string', IsEntityFieldReference: true, Description: 'Optional horizontal swimlane grouping field.' },
-      { Name: 'summaryField', Type: 'string', IsEntityFieldReference: true, Description: 'Optional numeric field aggregated per column header.' },
+      { Name: 'swimlaneField', Type: 'string', IsEntityFieldReference: true, Nullable: true, Description: 'Optional horizontal swimlane grouping field.' },
+      { Name: 'summaryField', Type: 'string', IsEntityFieldReference: true, Nullable: true, Description: 'Optional numeric field aggregated per column header.' },
       { Name: 'summaryOp', Type: 'string', Enum: ['sum', 'avg', 'min', 'max', 'count'], Description: 'Aggregation operator for summaryField.' },
       { Name: 'summaryFormat', Type: 'string', Enum: ['number', 'currency', 'percent', 'compact', 'integer'], Description: 'Number format for column summaries.' },
       { Name: 'titleField', Type: 'string', IsEntityFieldReference: true, Description: 'Card title field.' },
@@ -471,7 +492,7 @@ export const VIEW_TYPE_CONFIG_SCHEMAS: Readonly<Record<BuiltInViewTypeName, View
       { Name: 'seriesField', Type: 'string', IsEntityFieldReference: true, Description: 'Optional split/stack series grouping field.' },
       { Name: 'dateBucket', Type: 'string', Enum: ['day', 'week', 'month', 'quarter', 'year'], Description: 'Date bucketing granularity for date categoryField.' },
       { Name: 'sortBy', Type: 'string', Enum: ['category', 'value_desc', 'value_asc'], Description: 'Category sort order.' },
-      { Name: 'topN', Type: 'number', Description: 'Maximum top categories before collapsing remaining into Other.' },
+      { Name: 'topN', Type: 'number', Nullable: true, Min: 1, Max: 100, Integer: true, Description: 'Maximum top categories before collapsing remaining into Other.' },
       { Name: 'groupOther', Type: 'boolean', Description: 'Roll truncated tail categories into Other bucket.' },
       { Name: 'stacked', Type: 'boolean', Description: 'Stack multi-series bars or areas.' },
       { Name: 'orientation', Type: 'string', Enum: ['vertical', 'horizontal'], Description: 'Bar orientation.' },
@@ -488,11 +509,11 @@ export const VIEW_TYPE_CONFIG_SCHEMAS: Readonly<Record<BuiltInViewTypeName, View
     Properties: [
       { Name: 'rowFields', Type: 'string[]', IsEntityFieldReference: true, Description: 'Ordered row hierarchy dimension fields.' },
       { Name: 'columnFields', Type: 'string[]', IsEntityFieldReference: true, Description: 'Ordered column hierarchy dimension fields.' },
-      { Name: 'values', Type: 'object[]', Description: 'Metric specs: [{ field, op, label?, showAs?, format? }].' },
+      { Name: 'values', Type: 'object[]', Description: 'Metric specs: [{ field, op, label?, showAs?, format?, currencyCode?, decimals? }].' },
       { Name: 'showGrandTotals', Type: 'boolean', Description: 'Show sticky Grand Total row and column.' },
       { Name: 'showSubtotals', Type: 'boolean', Description: 'Show parent group subtotal rows for multi-level hierarchies.' },
-      { Name: 'heatmapMode', Type: 'string', Enum: ['none', 'heatmap', 'data_bars'], Description: 'Conditional formatting overlay on pivot cells.' },
-      { Name: 'dateBuckets', Type: 'object', Description: 'Optional map of DateFieldName -> day|week|month|quarter|year.' },
+      { Name: 'cellVisualization', Type: 'string', Enum: ['none', 'heatmap', 'databars'], Description: 'Conditional formatting overlay on pivot cells.' },
+      { Name: 'dateBuckets', Type: 'object', RecordKeyIsEntityFieldReference: true, RecordValueEnum: ['day', 'week', 'month', 'quarter', 'year'], Description: 'Optional map of DateFieldName -> day|week|month|quarter|year.' },
       { Name: 'collapsedRowKeys', Type: 'string[]', Description: 'Collapsed hierarchy parent keys.' },
     ],
   },
@@ -550,10 +571,10 @@ export const VIEW_TYPE_CONFIG_SCHEMAS: Readonly<Record<BuiltInViewTypeName, View
     Summary: 'Semantic embedding scatter with convex hull overlays, LLM cluster names, outlier callouts, drill-down tabs, and Save Cluster as List.',
     Properties: [
       { Name: 'algorithm', Type: 'string', Enum: ['kmeans', 'dbscan'], Description: 'Clustering algorithm.' },
-      { Name: 'k', Type: 'number', Description: 'Number of clusters for K-Means (2-20).' },
-      { Name: 'dimensions', Type: 'number', Description: 'Projection dimensions (2 or 3).' },
+      { Name: 'k', Type: 'number', Min: 2, Max: 20, Integer: true, Description: 'Number of clusters for K-Means (2-20).' },
+      { Name: 'dimensions', Type: 'number', Min: 2, Max: 3, Integer: true, Description: 'Projection dimensions (2 or 3).' },
       { Name: 'colorBy', Type: 'string', Enum: ['cluster', 'entity'], Description: 'Point color grouping.' },
-      { Name: 'maxRecords', Type: 'number', Description: 'Maximum records fetched for clustering.' },
+      { Name: 'maxRecords', Type: 'number', Min: 1, Max: 100_000, Integer: true, Description: 'Maximum records fetched for clustering.' },
       { Name: 'nameClusters', Type: 'boolean', Description: 'Generate semantic LLM labels for clusters.' },
       { Name: 'showConvexHulls', Type: 'boolean', Description: 'Overlay convex hull polygons around each cluster.' },
       { Name: 'showOutlierCallouts', Type: 'boolean', Description: 'Highlight statistical outlier points.' },
@@ -569,13 +590,212 @@ export const VIEW_TYPE_CONFIG_SCHEMAS: Readonly<Record<BuiltInViewTypeName, View
       { Name: 'fieldName', Type: 'string', IsEntityFieldReference: true, Description: 'Entity text/enum/tag field to tokenize and weight.' },
       { Name: 'weightField', Type: 'string', IsEntityFieldReference: true, Description: 'Optional numeric measure field weighting each tag.' },
       { Name: 'weightOp', Type: 'string', Enum: ['count', 'sum', 'avg'], Description: 'Aggregation operator for tag sizing.' },
-      { Name: 'maxTags', Type: 'number', Description: 'Maximum number of top tags rendered (default 60).' },
-      { Name: 'minFrequency', Type: 'number', Description: 'Minimum occurrences required to render a tag.' },
+      { Name: 'maxTags', Type: 'number', Min: 1, Max: 500, Integer: true, Description: 'Maximum number of top tags rendered (default 60).' },
+      { Name: 'minFrequency', Type: 'number', Min: 1, Max: 100_000, Integer: true, Description: 'Minimum occurrences required to render a tag.' },
       { Name: 'colorScheme', Type: 'string', Enum: ['brand', 'categorical', 'sequential'], Description: 'Semantic token palette applied to tags.' },
       { Name: 'splitDelimiters', Type: 'string', Description: 'Characters used to split multi-tag strings (default ",;|").' },
     ],
   },
 };
+
+/** Canonical persisted entry inside `DisplayState.viewTypeConfigs`. */
+export interface NormalizedViewTypeConfigEntry {
+  viewTypeId: string; // case-violation-ok-legacy-back-compat: persisted DisplayState.viewTypeConfigs JSON entry shape
+  config: Record<string, unknown>; // case-violation-ok-legacy-back-compat: persisted DisplayState.viewTypeConfigs JSON entry shape
+}
+
+/** ISO 4217 three-letter currency code pattern. */
+const ISO_CURRENCY_CODE_PATTERN = /^[A-Za-z]{3}$/;
+
+/**
+ * Returns `true` when `code` is a valid 3-letter ISO 4217 currency code accepted by `Intl.NumberFormat`.
+ */
+export function IsValidIsoCurrencyCode(code: unknown): code is string {
+  if (typeof code !== 'string') {
+    return false;
+  }
+  const trimmed = code.trim();
+  if (!ISO_CURRENCY_CODE_PATTERN.test(trimmed)) {
+    return false;
+  }
+  try {
+    new Intl.NumberFormat('en-US', { style: 'currency', currency: trimmed.toUpperCase() });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Formats a numeric value as currency while safely falling back to `'USD'` (or plain localized
+ * number formatting) if an invalid currency code ever reaches a renderer at runtime.
+ */
+export function SafeFormatCurrency(
+  value: number,
+  currencyCode?: string | null,
+  fallbackLocale: string = 'en-US',
+  maximumFractionDigits?: number
+): string {
+  if (!Number.isFinite(value)) {
+    return '—';
+  }
+  const resolvedCode = IsValidIsoCurrencyCode(currencyCode) ? currencyCode.trim().toUpperCase() : 'USD';
+  try {
+    const options: Intl.NumberFormatOptions = {
+      style: 'currency',
+      currency: resolvedCode,
+      ...(typeof maximumFractionDigits === 'number' && Number.isFinite(maximumFractionDigits)
+        ? { maximumFractionDigits: Math.max(0, Math.min(20, Math.floor(maximumFractionDigits))) }
+        : {}),
+    };
+    return new Intl.NumberFormat(fallbackLocale, options).format(value);
+  } catch {
+    return value.toLocaleString(fallbackLocale);
+  }
+}
+
+/**
+ * Normalizes a Pivot configuration's cell visualization mode, supporting both canonical
+ * `cellVisualization: 'none' | 'heatmap' | 'databars'` and legacy `heatmapMode: 'none' | 'heatmap' | 'data_bars'`.
+ */
+export function NormalizePivotCellVisualization(
+  config: Record<string, unknown> | null | undefined
+): PivotCellVisualization {
+  if (!config || typeof config !== 'object') {
+    return 'none';
+  }
+  const raw = config['cellVisualization'] ?? config['heatmapMode'];
+  if (typeof raw !== 'string') {
+    return 'none';
+  }
+  switch (raw.trim().toLowerCase()) {
+    case 'heatmap':
+      return 'heatmap';
+    case 'databars':
+    case 'data_bars':
+      return 'databars';
+    case 'none':
+    default:
+      return 'none';
+  }
+}
+
+/**
+ * Canonicalizes `DisplayState.viewTypeConfigs` from either canonical array form
+ * (`Array<{ viewTypeId, config }>`) or legacy keyed-object map form (`Record<string, Record<string, unknown>>`)
+ * into a deduplicated array without dropping existing entries.
+ */
+export function NormalizeViewTypeConfigs(raw: unknown): NormalizedViewTypeConfigEntry[] {
+  if (!raw || typeof raw !== 'object') {
+    return [];
+  }
+
+  const normalized: NormalizedViewTypeConfigEntry[] = [];
+  const mergeEntry = (rawId: string, rawCfg: Record<string, unknown>): void => {
+    const id = rawId.trim();
+    if (!id) {
+      return;
+    }
+    const existingIdx = normalized.findIndex(
+      (entry) => UUIDsEqual(entry.viewTypeId, id) || entry.viewTypeId.trim().toLowerCase() === id.toLowerCase()
+    );
+    if (existingIdx >= 0) {
+      normalized[existingIdx] = {
+        viewTypeId: normalized[existingIdx].viewTypeId,
+        config: {
+          ...normalized[existingIdx].config,
+          ...rawCfg,
+        },
+      };
+    } else {
+      normalized.push({
+        viewTypeId: id,
+        config: { ...rawCfg },
+      });
+    }
+  };
+
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) {
+        continue;
+      }
+      const rec = item as Record<string, unknown>;
+      const rawId = typeof rec['viewTypeId'] === 'string' ? rec['viewTypeId'] : '';
+      if (!rawId.trim()) {
+        continue;
+      }
+      const rawCfg =
+        rec['config'] && typeof rec['config'] === 'object' && !Array.isArray(rec['config'])
+          ? (rec['config'] as Record<string, unknown>)
+          : {};
+      mergeEntry(rawId, rawCfg);
+    }
+    return normalized;
+  }
+
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      continue;
+    }
+    mergeEntry(key, value as Record<string, unknown>);
+  }
+  return normalized;
+}
+
+/**
+ * Upserts a single ViewType's configuration into `existing` (accepting both canonical array and
+ * legacy keyed-object `DisplayState.viewTypeConfigs` shapes) without losing other ViewTypes' configs.
+ */
+export function UpsertViewTypeConfig(
+  existing: unknown,
+  viewTypeId: string,
+  patch: Record<string, unknown>,
+  mergeMode: 'replace' | 'merge' = 'merge',
+  alternateKeys?: readonly string[]
+): NormalizedViewTypeConfigEntry[] {
+  const entries = NormalizeViewTypeConfigs(existing);
+  const targetId = viewTypeId.trim();
+  if (!targetId) {
+    return entries;
+  }
+
+  const candidateAliases = new Set<string>([targetId.toLowerCase()]);
+  if (alternateKeys) {
+    for (const alias of alternateKeys) {
+      const trimmed = alias.trim().toLowerCase();
+      if (trimmed) {
+        candidateAliases.add(trimmed);
+      }
+    }
+  }
+
+  const matchIdx = entries.findIndex(
+    (entry) =>
+      UUIDsEqual(entry.viewTypeId, targetId) ||
+      candidateAliases.has(entry.viewTypeId.trim().toLowerCase())
+  );
+
+  if (matchIdx >= 0) {
+    entries[matchIdx] = {
+      viewTypeId: targetId,
+      config:
+        mergeMode === 'replace'
+          ? { ...patch }
+          : {
+              ...entries[matchIdx].config,
+              ...patch,
+            },
+    };
+  } else {
+    entries.push({
+      viewTypeId: targetId,
+      config: { ...patch },
+    });
+  }
+
+  return entries;
+}
 
 /** Result of {@link ValidateTypedViewConfig}. */
 export interface ViewConfigValidationResult {
@@ -670,7 +890,7 @@ export function ValidateTypedViewConfig(
   const referencedFields: string[] = [];
   const normalized: Record<string, unknown> = {};
 
-  if (!rawConfig || typeof rawConfig !== 'object' || Array.isArray(rawConfig)) {
+  if (rawConfig === null || rawConfig === undefined) {
     return {
       Valid: true,
       ViewType: canonicalType,
@@ -681,12 +901,41 @@ export function ValidateTypedViewConfig(
     };
   }
 
+  if (typeof rawConfig !== 'object' || Array.isArray(rawConfig)) {
+    return {
+      Valid: false,
+      ViewType: canonicalType,
+      NormalizedConfig: {},
+      Errors: [`${canonicalType} configuration must be a plain JSON object.`],
+      Warnings: [],
+      ReferencedFields: [],
+    };
+  }
+
   const deniedSet = resolveDeniedFieldSet(entityInfo, userOrDenied);
   const fieldLookup = buildFieldLookup(entityInfo);
   const propMap = new Map(schema.Properties.map((p) => [p.Name.toLowerCase(), p]));
+  const hasExplicitCellViz = Object.keys(rawConfig).some((k) => k.toLowerCase() === 'cellvisualization');
 
   for (const [rawKey, value] of Object.entries(rawConfig)) {
     if (value === undefined) continue;
+
+    // Backward-compatible support for legacy Pivot.heatmapMode -> canonical Pivot.cellVisualization
+    if (canonicalType === 'Pivot' && rawKey.toLowerCase() === 'heatmapmode') {
+      validateLegacyPivotHeatmapMode(value, hasExplicitCellViz, normalized, errors, warnings);
+      continue;
+    }
+
+    // Validate top-level currencyCode anywhere it is supplied
+    if (rawKey.toLowerCase() === 'currencycode') {
+      if (!IsValidIsoCurrencyCode(value)) {
+        errors.push(`${canonicalType}.currencyCode must be a valid 3-letter ISO 4217 currency code (e.g. 'USD', 'EUR').`);
+      } else {
+        normalized['currencyCode'] = value.trim().toUpperCase();
+      }
+      continue;
+    }
+
     const descriptor = propMap.get(rawKey.toLowerCase());
     if (!descriptor) {
       // Preserve unknown keys for forward compatibility (e.g., drilldownTabs, legacy keys)
@@ -694,77 +943,17 @@ export function ValidateTypedViewConfig(
       continue;
     }
 
-    const key = descriptor.Name;
-    if (value === null) {
-      normalized[key] = null;
-      continue;
-    }
-
-    if (descriptor.Enum && typeof value === 'string') {
-      const lowered = value.trim().toLowerCase();
-      const matchedEnum = descriptor.Enum.find((e) => e.toLowerCase() === lowered);
-      if (!matchedEnum) {
-        errors.push(
-          `${canonicalType}.${key} received invalid value '${value}'. Expected one of: ${descriptor.Enum.join(', ')}.`
-        );
-        continue;
-      }
-      normalized[key] = matchedEnum;
-      continue;
-    }
-
-    if (descriptor.IsEntityFieldReference) {
-      if (descriptor.Type === 'string' && typeof value === 'string') {
-        const resolved = validateSingleFieldRef(key, value, canonicalType, fieldLookup, deniedSet, entityInfo, errors);
-        if (resolved) {
-          referencedFields.push(resolved);
-          normalized[key] = resolved;
-        }
-        continue;
-      }
-      if (descriptor.Type === 'string[]' && Array.isArray(value)) {
-        const cleanList: string[] = [];
-        for (const entry of value) {
-          if (typeof entry !== 'string' || !entry.trim()) continue;
-          const resolved = validateSingleFieldRef(key, entry, canonicalType, fieldLookup, deniedSet, entityInfo, errors);
-          if (resolved) {
-            referencedFields.push(resolved);
-            cleanList.push(resolved);
-          }
-        }
-        normalized[key] = cleanList;
-        continue;
-      }
-    }
-
-    // Special nested field checks for Pivot.values and Grid.conditionalFormatRules
-    if (canonicalType === 'Pivot' && key === 'values' && Array.isArray(value)) {
-      const cleanValues = validatePivotValues(value, fieldLookup, deniedSet, entityInfo, errors, referencedFields);
-      normalized[key] = cleanValues;
-      continue;
-    }
-
-    if (canonicalType === 'Grid' && key === 'conditionalFormatRules' && Array.isArray(value)) {
-      validateConditionalRules(value, fieldLookup, deniedSet, entityInfo, errors, referencedFields);
-      normalized[key] = value;
-      continue;
-    }
-
-    if (canonicalType === 'Kanban' && key === 'wipLimits' && typeof value === 'object' && !Array.isArray(value)) {
-      const cleanLimits: Record<string, number> = {};
-      for (const [colKey, limitVal] of Object.entries(value as Record<string, unknown>)) {
-        const num = typeof limitVal === 'number' ? limitVal : Number(limitVal);
-        if (!Number.isFinite(num) || num < 0) {
-          errors.push(`Kanban.wipLimits['${colKey}'] must be a non-negative number.`);
-        } else {
-          cleanLimits[colKey] = Math.floor(num);
-        }
-      }
-      normalized[key] = cleanLimits;
-      continue;
-    }
-
-    normalized[key] = value;
+    validateSchemaProperty(
+      canonicalType,
+      descriptor,
+      value,
+      fieldLookup,
+      deniedSet,
+      entityInfo,
+      normalized,
+      errors,
+      referencedFields
+    );
   }
 
   return {
@@ -775,6 +964,322 @@ export function ValidateTypedViewConfig(
     Warnings: warnings,
     ReferencedFields: Array.from(new Set(referencedFields)),
   };
+}
+
+function validateLegacyPivotHeatmapMode(
+  value: unknown,
+  hasExplicitCellViz: boolean,
+  normalized: Record<string, unknown>,
+  errors: string[],
+  warnings: string[]
+): void {
+  if (value === null) {
+    errors.push(`Pivot.heatmapMode cannot be null.`);
+    return;
+  }
+  if (typeof value !== 'string') {
+    errors.push(`Pivot.heatmapMode must be a string.`);
+    return;
+  }
+  const lowered = value.trim().toLowerCase();
+  const mapped: PivotCellVisualization | null =
+    lowered === 'none'
+      ? 'none'
+      : lowered === 'heatmap'
+        ? 'heatmap'
+        : lowered === 'data_bars' || lowered === 'databars'
+          ? 'databars'
+          : null;
+  if (!mapped) {
+    errors.push(
+      `Pivot.heatmapMode received invalid value '${value}'. Expected one of: none, heatmap, data_bars (or use cellVisualization: none, heatmap, databars).`
+    );
+    return;
+  }
+  warnings.push(`Pivot.heatmapMode is deprecated; normalized to canonical cellVisualization='${mapped}'.`);
+  if (!hasExplicitCellViz) {
+    normalized['cellVisualization'] = mapped;
+  }
+}
+
+function validateSchemaProperty(
+  canonicalType: BuiltInViewTypeName,
+  descriptor: ViewConfigPropertyDescriptor,
+  value: unknown,
+  fieldLookup: ReadonlyMap<string, EntityFieldInfo>,
+  deniedSet: ReadonlySet<string>,
+  entityInfo: EntityInfo | null | undefined,
+  normalized: Record<string, unknown>,
+  errors: string[],
+  referencedFields: string[]
+): void {
+  const key = descriptor.Name;
+
+  if (value === null) {
+    if (descriptor.Nullable) {
+      normalized[key] = null;
+    } else {
+      errors.push(`${canonicalType}.${key} cannot be null.`);
+    }
+    return;
+  }
+
+  switch (descriptor.Type) {
+    case 'boolean':
+      if (typeof value !== 'boolean') {
+        errors.push(`${canonicalType}.${key} must be a boolean.`);
+        return;
+      }
+      normalized[key] = value;
+      return;
+
+    case 'number':
+      validateNumberProperty(canonicalType, descriptor, value, normalized, errors);
+      return;
+
+    case 'string':
+      validateStringProperty(canonicalType, descriptor, value, fieldLookup, deniedSet, entityInfo, normalized, errors, referencedFields);
+      return;
+
+    case 'string[]':
+      validateStringArrayProperty(canonicalType, descriptor, value, fieldLookup, deniedSet, entityInfo, normalized, errors, referencedFields);
+      return;
+
+    case 'object':
+      validateObjectProperty(canonicalType, descriptor, value, fieldLookup, deniedSet, entityInfo, normalized, errors, referencedFields);
+      return;
+
+    case 'object[]':
+      validateObjectArrayProperty(canonicalType, key, value, fieldLookup, deniedSet, entityInfo, normalized, errors, referencedFields);
+      return;
+  }
+}
+
+function validateNumberProperty(
+  canonicalType: BuiltInViewTypeName,
+  descriptor: ViewConfigPropertyDescriptor,
+  value: unknown,
+  normalized: Record<string, unknown>,
+  errors: string[]
+): void {
+  const key = descriptor.Name;
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    errors.push(`${canonicalType}.${key} must be a finite number.`);
+    return;
+  }
+  if (descriptor.Integer && !Number.isInteger(value)) {
+    errors.push(`${canonicalType}.${key} must be an integer.`);
+    return;
+  }
+  if (descriptor.Min !== undefined && value < descriptor.Min) {
+    errors.push(`${canonicalType}.${key} must be >= ${descriptor.Min}.`);
+    return;
+  }
+  if (descriptor.Max !== undefined && value > descriptor.Max) {
+    errors.push(`${canonicalType}.${key} must be <= ${descriptor.Max}.`);
+    return;
+  }
+  normalized[key] = value;
+}
+
+function validateStringProperty(
+  canonicalType: BuiltInViewTypeName,
+  descriptor: ViewConfigPropertyDescriptor,
+  value: unknown,
+  fieldLookup: ReadonlyMap<string, EntityFieldInfo>,
+  deniedSet: ReadonlySet<string>,
+  entityInfo: EntityInfo | null | undefined,
+  normalized: Record<string, unknown>,
+  errors: string[],
+  referencedFields: string[]
+): void {
+  const key = descriptor.Name;
+  if (typeof value !== 'string') {
+    errors.push(`${canonicalType}.${key} must be a string.`);
+    return;
+  }
+  if (descriptor.Enum) {
+    const lowered = value.trim().toLowerCase();
+    const matchedEnum = descriptor.Enum.find((e) => e.toLowerCase() === lowered);
+    if (!matchedEnum) {
+      errors.push(
+        `${canonicalType}.${key} received invalid value '${value}'. Expected one of: ${descriptor.Enum.join(', ')}.`
+      );
+      return;
+    }
+    normalized[key] = matchedEnum;
+    return;
+  }
+  if (descriptor.IsEntityFieldReference) {
+    if (!value.trim()) {
+      errors.push(`${canonicalType}.${key} must be a non-empty field name.`);
+      return;
+    }
+    const resolved = validateSingleFieldRef(key, value, canonicalType, fieldLookup, deniedSet, entityInfo, errors);
+    if (resolved) {
+      referencedFields.push(resolved);
+      normalized[key] = resolved;
+    }
+    return;
+  }
+  normalized[key] = value;
+}
+
+function validateStringArrayProperty(
+  canonicalType: BuiltInViewTypeName,
+  descriptor: ViewConfigPropertyDescriptor,
+  value: unknown,
+  fieldLookup: ReadonlyMap<string, EntityFieldInfo>,
+  deniedSet: ReadonlySet<string>,
+  entityInfo: EntityInfo | null | undefined,
+  normalized: Record<string, unknown>,
+  errors: string[],
+  referencedFields: string[]
+): void {
+  const key = descriptor.Name;
+  if (!Array.isArray(value)) {
+    errors.push(`${canonicalType}.${key} must be an array of strings.`);
+    return;
+  }
+  const cleanList: string[] = [];
+  for (let i = 0; i < value.length; i++) {
+    const entry = value[i];
+    if (typeof entry !== 'string') {
+      errors.push(`${canonicalType}.${key}[${i}] must be a string.`);
+      continue;
+    }
+    const trimmed = entry.trim();
+    if (!trimmed) {
+      errors.push(`${canonicalType}.${key}[${i}] must be a non-empty string.`);
+      continue;
+    }
+    if (descriptor.IsEntityFieldReference) {
+      const resolved = validateSingleFieldRef(key, trimmed, canonicalType, fieldLookup, deniedSet, entityInfo, errors);
+      if (resolved) {
+        referencedFields.push(resolved);
+        cleanList.push(resolved);
+      }
+    } else {
+      cleanList.push(trimmed);
+    }
+  }
+  normalized[key] = cleanList;
+}
+
+function validateObjectProperty(
+  canonicalType: BuiltInViewTypeName,
+  descriptor: ViewConfigPropertyDescriptor,
+  value: unknown,
+  fieldLookup: ReadonlyMap<string, EntityFieldInfo>,
+  deniedSet: ReadonlySet<string>,
+  entityInfo: EntityInfo | null | undefined,
+  normalized: Record<string, unknown>,
+  errors: string[],
+  referencedFields: string[]
+): void {
+  const key = descriptor.Name;
+  if (typeof value !== 'object' || Array.isArray(value)) {
+    errors.push(`${canonicalType}.${key} must be a plain object.`);
+    return;
+  }
+
+  const recordVal = value as Record<string, unknown>;
+  if (canonicalType === 'Kanban' && key === 'wipLimits') {
+    const cleanLimits: Record<string, number> = {};
+    for (const [colKey, limitVal] of Object.entries(recordVal)) {
+      if (limitVal === null || typeof limitVal === 'boolean' || (typeof limitVal === 'string' && !limitVal.trim())) {
+        errors.push(`Kanban.wipLimits['${colKey}'] must be a non-negative number.`);
+        continue;
+      }
+      const num = typeof limitVal === 'number' ? limitVal : Number(limitVal);
+      if (!Number.isFinite(num) || num < 0) {
+        errors.push(`Kanban.wipLimits['${colKey}'] must be a non-negative number.`);
+      } else {
+        cleanLimits[colKey] = Math.floor(num);
+      }
+    }
+    normalized[key] = cleanLimits;
+    return;
+  }
+
+  if (descriptor.RecordKeyIsEntityFieldReference || descriptor.RecordValueEnum) {
+    const cleanMap: Record<string, unknown> = {};
+    for (const [entryKey, entryVal] of Object.entries(recordVal)) {
+      let resolvedKey = entryKey;
+      if (descriptor.RecordKeyIsEntityFieldReference) {
+        const checkedKey = validateSingleFieldRef(
+          `${key}['${entryKey}']`,
+          entryKey,
+          canonicalType,
+          fieldLookup,
+          deniedSet,
+          entityInfo,
+          errors
+        );
+        if (!checkedKey) continue;
+        referencedFields.push(checkedKey);
+        resolvedKey = checkedKey;
+      }
+      if (descriptor.RecordValueEnum) {
+        if (typeof entryVal !== 'string') {
+          errors.push(
+            `${canonicalType}.${key}['${entryKey}'] must be a string (${descriptor.RecordValueEnum.join(', ')}).`
+          );
+          continue;
+        }
+        const matched = descriptor.RecordValueEnum.find((e) => e.toLowerCase() === entryVal.trim().toLowerCase());
+        if (!matched) {
+          errors.push(
+            `${canonicalType}.${key}['${entryKey}'] received invalid value '${entryVal}'. Expected one of: ${descriptor.RecordValueEnum.join(', ')}.`
+          );
+          continue;
+        }
+        cleanMap[resolvedKey] = matched;
+      } else {
+        cleanMap[resolvedKey] = entryVal;
+      }
+    }
+    normalized[key] = cleanMap;
+    return;
+  }
+
+  normalized[key] = value;
+}
+
+function validateObjectArrayProperty(
+  canonicalType: BuiltInViewTypeName,
+  key: string,
+  value: unknown,
+  fieldLookup: ReadonlyMap<string, EntityFieldInfo>,
+  deniedSet: ReadonlySet<string>,
+  entityInfo: EntityInfo | null | undefined,
+  normalized: Record<string, unknown>,
+  errors: string[],
+  referencedFields: string[]
+): void {
+  if (!Array.isArray(value)) {
+    errors.push(`${canonicalType}.${key} must be an array of objects.`);
+    return;
+  }
+
+  if (canonicalType === 'Pivot' && key === 'values') {
+    normalized[key] = validatePivotValues(value, fieldLookup, deniedSet, entityInfo, errors, referencedFields);
+    return;
+  }
+
+  if (canonicalType === 'Grid' && key === 'conditionalFormatRules') {
+    validateConditionalRules(value, fieldLookup, deniedSet, entityInfo, errors, referencedFields);
+    normalized[key] = value;
+    return;
+  }
+
+  for (let i = 0; i < value.length; i++) {
+    const item = value[i];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      errors.push(`${canonicalType}.${key}[${i}] must be a plain object.`);
+    }
+  }
+  normalized[key] = value;
 }
 
 function resolveDeniedFieldSet(
@@ -831,6 +1336,12 @@ function validateSingleFieldRef(
 
 const VALID_PIVOT_OPS: ReadonlySet<string> = new Set(['sum', 'avg', 'count', 'count_distinct', 'min', 'max']);
 const VALID_PIVOT_SHOW_AS: ReadonlySet<string> = new Set(['value', 'percent_of_row', 'percent_of_col', 'percent_of_total']);
+const VALID_NUMBER_FORMATS: ReadonlySet<string> = new Set(['number', 'currency', 'percent', 'compact', 'integer']);
+const VALID_CONDITIONAL_STYLES: ReadonlySet<string> = new Set(['badge', 'heatmap', 'progress_bar', 'sparkline', 'text_color']);
+const VALID_CONDITIONAL_OPS: ReadonlySet<string> = new Set(['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'contains', 'between', 'is_blank']);
+const VALID_CONDITIONAL_TONES: ReadonlySet<string> = new Set(['brand', 'success', 'warning', 'error', 'info', 'neutral']);
+/** Maximum decimal precision accepted on Pivot value specs. */
+const MAX_PIVOT_DECIMALS = 10; // Intl.NumberFormat / tabular readability upper bound
 
 function validatePivotValues(
   rawValues: readonly unknown[],
@@ -847,31 +1358,111 @@ function validatePivotValues(
       return;
     }
     const rec = item as Record<string, unknown>;
-    const rawField = typeof rec['field'] === 'string' ? rec['field'] : typeof rec['Field'] === 'string' ? rec['Field'] : '';
-    const rawOp = typeof rec['op'] === 'string' ? rec['op'] : typeof rec['Op'] === 'string' ? rec['Op'] : 'count';
+    const rawFieldCandidate = rec['field'] !== undefined ? rec['field'] : rec['Field'];
+    const rawOpCandidate = rec['op'] !== undefined ? rec['op'] : rec['Op'];
+
+    if (rawOpCandidate !== undefined && typeof rawOpCandidate !== 'string') {
+      errors.push(`Pivot.values[${idx}].op must be a string.`);
+      return;
+    }
+    const rawOp = typeof rawOpCandidate === 'string' ? rawOpCandidate : 'count';
     const opLower = rawOp.trim().toLowerCase();
     if (!VALID_PIVOT_OPS.has(opLower)) {
       errors.push(`Pivot.values[${idx}].op '${rawOp}' is invalid. Use one of: sum, avg, count, count_distinct, min, max.`);
       return;
     }
-    const resolvedField = validateSingleFieldRef(`values[${idx}].field`, rawField || '*', 'Pivot', fieldLookup, deniedSet, entityInfo, errors);
+
+    if (rawFieldCandidate !== undefined && typeof rawFieldCandidate !== 'string') {
+      errors.push(`Pivot.values[${idx}].field must be a string.`);
+      return;
+    }
+    const rawField = typeof rawFieldCandidate === 'string' ? rawFieldCandidate.trim() : '';
+    if (!rawField && opLower !== 'count') {
+      errors.push(`Pivot.values[${idx}].field is required for op '${opLower}'.`);
+      return;
+    }
+    const resolvedField = validateSingleFieldRef(
+      `values[${idx}].field`,
+      rawField || '*',
+      'Pivot',
+      fieldLookup,
+      deniedSet,
+      entityInfo,
+      errors
+    );
     if (!resolvedField) return;
     if (resolvedField !== '*') referencedFields.push(resolvedField);
 
-    const rawShowAs = typeof rec['showAs'] === 'string' ? rec['showAs'].trim().toLowerCase() : undefined;
-    if (rawShowAs && !VALID_PIVOT_SHOW_AS.has(rawShowAs)) {
-      errors.push(`Pivot.values[${idx}].showAs '${rawShowAs}' is invalid. Use value, percent_of_row, percent_of_col, or percent_of_total.`);
-      return;
+    let normalizedShowAs: PivotShowAs | undefined;
+    if (rec['showAs'] !== undefined) {
+      if (typeof rec['showAs'] !== 'string') {
+        errors.push(`Pivot.values[${idx}].showAs must be a string.`);
+        return;
+      }
+      const rawShowAs = rec['showAs'].trim().toLowerCase();
+      if (!VALID_PIVOT_SHOW_AS.has(rawShowAs)) {
+        errors.push(`Pivot.values[${idx}].showAs '${rawShowAs}' is invalid. Use value, percent_of_row, percent_of_col, or percent_of_total.`);
+        return;
+      }
+      normalizedShowAs = rawShowAs as PivotShowAs;
+    }
+
+    let normalizedFormat: PivotNumberFormat | undefined;
+    if (rec['format'] !== undefined) {
+      if (typeof rec['format'] !== 'string') {
+        errors.push(`Pivot.values[${idx}].format must be a string.`);
+        return;
+      }
+      const rawFmt = rec['format'].trim().toLowerCase();
+      if (!VALID_NUMBER_FORMATS.has(rawFmt)) {
+        errors.push(`Pivot.values[${idx}].format '${rec['format']}' is invalid. Use number, currency, percent, compact, or integer.`);
+        return;
+      }
+      normalizedFormat = rawFmt as PivotNumberFormat;
+    }
+
+    let normalizedCurrency: string | undefined;
+    if (rec['currencyCode'] !== undefined) {
+      if (!IsValidIsoCurrencyCode(rec['currencyCode'])) {
+        errors.push(`Pivot.values[${idx}].currencyCode must be a valid 3-letter ISO 4217 currency code (e.g. 'USD', 'EUR').`);
+        return;
+      }
+      normalizedCurrency = rec['currencyCode'].trim().toUpperCase();
+    }
+
+    let normalizedDecimals: number | undefined;
+    if (rec['decimals'] !== undefined) {
+      if (
+        typeof rec['decimals'] !== 'number' ||
+        !Number.isInteger(rec['decimals']) ||
+        rec['decimals'] < 0 ||
+        rec['decimals'] > MAX_PIVOT_DECIMALS
+      ) {
+        errors.push(`Pivot.values[${idx}].decimals must be an integer between 0 and ${MAX_PIVOT_DECIMALS}.`);
+        return;
+      }
+      normalizedDecimals = rec['decimals'];
+    }
+
+    let normalizedLabel: string | undefined;
+    if (rec['label'] !== undefined) {
+      if (typeof rec['label'] !== 'string') {
+        errors.push(`Pivot.values[${idx}].label must be a string.`);
+        return;
+      }
+      if (rec['label'].trim()) {
+        normalizedLabel = rec['label'].trim();
+      }
     }
 
     out.push({
       field: resolvedField,
       op: opLower as PivotAggregateOp,
-      ...(typeof rec['label'] === 'string' && rec['label'].trim() ? { label: rec['label'].trim() } : {}),
-      ...(rawShowAs ? { showAs: rawShowAs as PivotShowAs } : {}),
-      ...(typeof rec['format'] === 'string' ? { format: rec['format'] as PivotNumberFormat } : {}),
-      ...(typeof rec['currencyCode'] === 'string' ? { currencyCode: rec['currencyCode'] } : {}),
-      ...(typeof rec['decimals'] === 'number' ? { decimals: rec['decimals'] } : {}),
+      ...(normalizedLabel ? { label: normalizedLabel } : {}),
+      ...(normalizedShowAs ? { showAs: normalizedShowAs } : {}),
+      ...(normalizedFormat ? { format: normalizedFormat } : {}),
+      ...(normalizedCurrency ? { currencyCode: normalizedCurrency } : {}),
+      ...(normalizedDecimals !== undefined ? { decimals: normalizedDecimals } : {}),
     });
   });
   return out;
@@ -906,5 +1497,21 @@ function validateConditionalRules(
       errors
     );
     if (resolved) referencedFields.push(resolved);
+
+    if (rec['style'] !== undefined) {
+      if (typeof rec['style'] !== 'string' || !VALID_CONDITIONAL_STYLES.has(rec['style'].trim().toLowerCase())) {
+        errors.push(`Grid.conditionalFormatRules[${idx}].style is invalid.`);
+      }
+    }
+    if (rec['op'] !== undefined) {
+      if (typeof rec['op'] !== 'string' || !VALID_CONDITIONAL_OPS.has(rec['op'].trim().toLowerCase())) {
+        errors.push(`Grid.conditionalFormatRules[${idx}].op is invalid.`);
+      }
+    }
+    if (rec['tone'] !== undefined) {
+      if (typeof rec['tone'] !== 'string' || !VALID_CONDITIONAL_TONES.has(rec['tone'].trim().toLowerCase())) {
+        errors.push(`Grid.conditionalFormatRules[${idx}].tone is invalid.`);
+      }
+    }
   });
 }

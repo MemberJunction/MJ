@@ -1,7 +1,13 @@
 import { EntityInfo, IsDateOnlySQLType, UserInfo } from '@memberjunction/core';
 import type { TimelineZoomLevel } from '../types/view-config-schemas.js';
 import type { ViewingFieldValue, ViewingRecord } from '../types/view-metadata.types.js';
-import { AddDays, StartOfDay, ToCalendarDate } from './calendar-placement.js';
+import {
+  AddDays,
+  FormatRescheduledDateValue,
+  ShiftDatePreservingTime,
+  StartOfDay,
+  ToCalendarDate,
+} from './calendar-placement.js';
 
 /** Milliseconds in a standard 24-hour calendar day. */
 const MS_PER_DAY = 86_400_000; // Time invariant: 24 * 60 * 60 * 1000 ms
@@ -29,15 +35,60 @@ export interface TimelineGanttBar {
   SwimlaneKey: string;
   ColorKey: string | null;
   StartDate: Date;
+  /** Visual end date used for Gantt bar geometry (for milestones, extends to a minimum visual span). */
   EndDate: Date;
+  /** True when the source record actually had an explicit persisted end date value. */
+  HasExplicitEndDate: boolean;
+  /** Persisted end date from the record, or `null` when the record had no end date (milestone). */
+  PersistedEndDate: Date | null;
+  /** Alias for {@link PersistedEndDate}: original persisted end date from the record, or `null`. */
+  OriginalEndDate: Date | null;
+  /** Whether the start field is a SQL date-only column. */
+  StartDateOnly?: boolean;
+  /** Whether the end field is a SQL date-only column. */
+  EndDateOnly?: boolean;
+  /** Optional SQL column type for the start field. */
+  StartFieldSqlType?: string;
+  /** Optional SQL column type for the end field. */
+  EndFieldSqlType?: string;
   /** Left offset percentage across the visible timeline window (`0..100`). */
   LeftPct: number;
   /** Width percentage across the visible timeline window (`MIN_BAR_WIDTH_PCT..100`). */
   WidthPct: number;
   /** Optional 0–100 completion percentage derived from `ProgressField`. */
   ProgressPct: number | null;
-  /** True when the record had no explicit EndDate (point milestone). */
+  /** True when the record had no explicit EndDate (point milestone) or zero/negative duration. */
   IsMilestone: boolean;
+}
+
+/** Parameters for {@link TimelineGanttEngine.ComputeShiftedDates}. */
+export interface TimelineShiftDatesParams {
+  Bar: TimelineGanttBar;
+  DeltaDays: number;
+  StartDateField?: string;
+  EndDateField?: string;
+  DateOnly?: boolean;
+  StartDateOnly?: boolean;
+  EndDateOnly?: boolean;
+  StartFieldSqlType?: string;
+  EndFieldSqlType?: string;
+}
+
+/** Parameters for {@link TimelineGanttEngine.ComputeResizedDates}. */
+export interface TimelineResizeDatesParams extends TimelineShiftDatesParams {
+  Mode: 'resize_start' | 'resize_end';
+}
+
+/** Parameters for {@link TimelineGanttEngine.ComputeDragDatePatch}. */
+export interface TimelineDragDatePatchParams extends TimelineShiftDatesParams {
+  Mode: 'move' | 'resize_start' | 'resize_end';
+  StartDateField: string;
+}
+
+/** Pure shifted/resized date result preserving nullable milestone ends. */
+export interface TimelineComputedDates {
+  NewStart: Date;
+  NewEnd: Date | null;
 }
 
 /** Horizontal Gantt swimlane grouping bars. */
@@ -129,7 +180,11 @@ export class TimelineGanttEngine {
       SwimlaneKey: string;
       ColorKey: string | null;
       StartDate: Date;
-      EndDate: Date;
+      VisualEndDate: Date;
+      HasExplicitEndDate: boolean;
+      PersistedEndDate: Date | null;
+      StartDateOnly: boolean;
+      EndDateOnly: boolean;
       ProgressPct: number | null;
       IsMilestone: boolean;
     }
@@ -142,18 +197,27 @@ export class TimelineGanttEngine {
       typeof val === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(val.trim());
 
     for (const rec of records) {
-      const startDate = ToCalendarDate(rec[startName], startDateOnly || isBareDateString(rec[startName]));
+      const effectiveStartDateOnly = startDateOnly || (!startMeta && isBareDateString(rec[startName]));
+      const startDate = ToCalendarDate(rec[startName], effectiveStartDateOnly);
       if (!startDate) continue;
+      const effectiveEndDateOnly = endAllowed && endName
+        ? (endDateOnly || (!endMeta && isBareDateString(rec[endName])))
+        : false;
       const rawEnd = endAllowed && endName
-        ? ToCalendarDate(rec[endName], endDateOnly || isBareDateString(rec[endName]))
+        ? ToCalendarDate(rec[endName], effectiveEndDateOnly)
         : null;
+      const hasExplicitEndDate = rawEnd !== null;
       const isMilestone = !rawEnd || rawEnd.getTime() <= startDate.getTime();
-      const endDate = isMilestone
-        ? AddDays(startDate, DEFAULT_SINGLE_POINT_DURATION_DAYS)
+      const visualEndDate = isMilestone
+        ? ShiftDatePreservingTime(startDate, DEFAULT_SINGLE_POINT_DURATION_DAYS, {
+            DateOnly: effectiveStartDateOnly,
+            SqlType: startMeta?.Type,
+            OriginalRawValue: rec[startName],
+          })
         : rawEnd;
 
       const sMs = startDate.getTime();
-      const eMs = endDate.getTime();
+      const eMs = visualEndDate.getTime();
       if (sMs < minMs) minMs = sMs;
       if (eMs > maxMs) maxMs = eMs;
 
@@ -182,7 +246,11 @@ export class TimelineGanttEngine {
         SwimlaneKey: swimKey,
         ColorKey: colorKey,
         StartDate: startDate,
-        EndDate: endDate,
+        VisualEndDate: visualEndDate,
+        HasExplicitEndDate: hasExplicitEndDate,
+        PersistedEndDate: rawEnd,
+        StartDateOnly: effectiveStartDateOnly,
+        EndDateOnly: effectiveEndDateOnly,
         ProgressPct: progressPct,
         IsMilestone: isMilestone,
       });
@@ -196,7 +264,7 @@ export class TimelineGanttEngine {
 
     for (const item of parsed) {
       const rawLeft = ((item.StartDate.getTime() - windowStart.getTime()) / spanMs) * 100;
-      const rawRight = ((item.EndDate.getTime() - windowStart.getTime()) / spanMs) * 100;
+      const rawRight = ((item.VisualEndDate.getTime() - windowStart.getTime()) / spanMs) * 100;
       const clampedLeft = Math.max(0, Math.min(100 - MIN_BAR_WIDTH_PCT, rawLeft));
       const clampedWidth = Math.max(MIN_BAR_WIDTH_PCT, Math.min(100 - clampedLeft, rawRight - clampedLeft));
 
@@ -206,7 +274,14 @@ export class TimelineGanttEngine {
         SwimlaneKey: item.SwimlaneKey,
         ColorKey: item.ColorKey,
         StartDate: item.StartDate,
-        EndDate: item.EndDate,
+        EndDate: item.VisualEndDate,
+        HasExplicitEndDate: item.HasExplicitEndDate,
+        PersistedEndDate: item.PersistedEndDate,
+        OriginalEndDate: item.PersistedEndDate,
+        StartDateOnly: item.StartDateOnly,
+        EndDateOnly: item.EndDateOnly,
+        ...(startMeta?.Type ? { StartFieldSqlType: startMeta.Type } : {}),
+        ...(endMeta?.Type ? { EndFieldSqlType: endMeta.Type } : {}),
         LeftPct: Number(clampedLeft.toFixed(2)),
         WidthPct: Number(clampedWidth.toFixed(2)),
         ProgressPct: item.ProgressPct,
@@ -247,47 +322,138 @@ export class TimelineGanttEngine {
   }
 
   /**
-   * Computes shifted Start/End date field patches when a user drags a Gantt bar by `deltaDays`
-   * (`mode === 'move'`) or resizes its start/end edge (`mode === 'resize_start' | 'resize_end'`).
+   * Computes shifted Start/End dates for moving a Gantt bar by `DeltaDays`, preserving time-of-day
+   * independently per field SQL type and keeping `NewEnd` as `null` for milestones with no explicit end date.
    */
-  public static ComputeDragDatePatch(params: {
-    Bar: TimelineGanttBar;
-    DeltaDays: number;
-    Mode: 'move' | 'resize_start' | 'resize_end';
-    StartDateField: string;
-    EndDateField?: string;
-    DateOnly?: boolean;
-  }): Record<string, string> {
+  public static ComputeShiftedDates(params: TimelineShiftDatesParams): TimelineComputedDates {
+    const delta = Math.round(params.DeltaDays);
+    const { startDateOnly, endDateOnly, startSqlType, endSqlType } = this.resolveFieldDateModes(params);
+    const rawStart = params.StartDateField ? params.Bar.Record[params.StartDateField] : undefined;
+    const rawEnd = params.EndDateField ? params.Bar.Record[params.EndDateField] : undefined;
+
+    const newStart = ShiftDatePreservingTime(params.Bar.StartDate, delta, {
+      DateOnly: startDateOnly,
+      SqlType: startSqlType,
+      OriginalRawValue: rawStart,
+    });
+
+    const persistedEnd = this.resolvePersistedEndDate(params.Bar);
+    if (!persistedEnd) {
+      return { NewStart: newStart, NewEnd: null };
+    }
+
+    const newEnd = ShiftDatePreservingTime(persistedEnd, delta, {
+      DateOnly: endDateOnly,
+      SqlType: endSqlType,
+      OriginalRawValue: rawEnd,
+    });
+    return { NewStart: newStart, NewEnd: newEnd };
+  }
+
+  /**
+   * Computes resized Start/End dates when dragging a Gantt bar's start or end edge by `DeltaDays`,
+   * preserving time-of-day, clamping `NewEnd >= NewStart`, and emitting `NewEnd` only when an end
+   * date field is configured (or persisted).
+   */
+  public static ComputeResizedDates(params: TimelineResizeDatesParams): TimelineComputedDates {
+    const delta = Math.round(params.DeltaDays);
+    const { startDateOnly, endDateOnly, startSqlType, endSqlType } = this.resolveFieldDateModes(params);
+    const rawStart = params.StartDateField ? params.Bar.Record[params.StartDateField] : undefined;
+    const rawEnd = params.EndDateField ? params.Bar.Record[params.EndDateField] : undefined;
+    const persistedEnd = this.resolvePersistedEndDate(params.Bar);
+
+    if (params.Mode === 'resize_start') {
+      const candidate = ShiftDatePreservingTime(params.Bar.StartDate, delta, {
+        DateOnly: startDateOnly,
+        SqlType: startSqlType,
+        OriginalRawValue: rawStart,
+      });
+      const clampedStart =
+        persistedEnd && candidate.getTime() > persistedEnd.getTime()
+          ? new Date(persistedEnd.getTime())
+          : candidate;
+      return { NewStart: clampedStart, NewEnd: persistedEnd };
+    }
+
+    // resize_end: only produce NewEnd when EndDateField is configured
+    if (!params.EndDateField) {
+      return { NewStart: new Date(params.Bar.StartDate.getTime()), NewEnd: null };
+    }
+    const baseEnd = persistedEnd ?? params.Bar.StartDate;
+    const candidate = ShiftDatePreservingTime(baseEnd, delta, {
+      DateOnly: endDateOnly,
+      SqlType: endSqlType,
+      OriginalRawValue: rawEnd,
+    });
+    const clampedEnd =
+      candidate.getTime() < params.Bar.StartDate.getTime()
+        ? (endDateOnly ? StartOfDay(params.Bar.StartDate) : new Date(params.Bar.StartDate.getTime()))
+        : candidate;
+    return { NewStart: new Date(params.Bar.StartDate.getTime()), NewEnd: clampedEnd };
+  }
+
+  /**
+   * Computes shifted Start/End date field patches when a user drags a Gantt bar by `DeltaDays`
+   * (`Mode === 'move'`) or resizes its start/end edge (`Mode === 'resize_start' | 'resize_end'`).
+   * Preserves time-of-day on datetime columns, respects each field's SQL type independently,
+   * and never synthesizes an end date when moving a milestone without an explicit end date.
+   */
+  public static ComputeDragDatePatch(params: TimelineDragDatePatchParams): Record<string, string> {
     const delta = Math.round(params.DeltaDays);
     if (delta === 0) return {};
 
-    let nextStart = params.Bar.StartDate;
-    let nextEnd = params.Bar.EndDate;
-
-    if (params.Mode === 'move') {
-      nextStart = AddDays(params.Bar.StartDate, delta);
-      nextEnd = AddDays(params.Bar.EndDate, delta);
-    } else if (params.Mode === 'resize_start') {
-      const candidate = AddDays(params.Bar.StartDate, delta);
-      nextStart = candidate < params.Bar.EndDate ? candidate : AddDays(params.Bar.EndDate, -1);
-    } else if (params.Mode === 'resize_end') {
-      const candidate = AddDays(params.Bar.EndDate, delta);
-      nextEnd = candidate > params.Bar.StartDate ? candidate : AddDays(params.Bar.StartDate, 1);
-    }
-
-    const fmt = (d: Date): string =>
-      params.DateOnly
-        ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-        : d.toISOString();
+    const { startDateOnly, endDateOnly } = this.resolveFieldDateModes(params);
+    const computed =
+      params.Mode === 'move'
+        ? this.ComputeShiftedDates(params)
+        : this.ComputeResizedDates({ ...params, Mode: params.Mode });
 
     const patch: Record<string, string> = {};
     if (params.Mode === 'move' || params.Mode === 'resize_start') {
-      patch[params.StartDateField] = fmt(nextStart);
+      patch[params.StartDateField] = FormatRescheduledDateValue(computed.NewStart, startDateOnly);
     }
-    if (params.EndDateField && (params.Mode === 'move' || params.Mode === 'resize_end')) {
-      patch[params.EndDateField] = fmt(nextEnd);
+    if (params.EndDateField && computed.NewEnd && (params.Mode === 'move' || params.Mode === 'resize_end')) {
+      patch[params.EndDateField] = FormatRescheduledDateValue(computed.NewEnd, endDateOnly);
     }
     return patch;
+  }
+
+  private static resolvePersistedEndDate(bar: TimelineGanttBar): Date | null {
+    if (bar.HasExplicitEndDate === false) {
+      return null;
+    }
+    if (bar.PersistedEndDate !== undefined) {
+      return bar.PersistedEndDate;
+    }
+    if (bar.OriginalEndDate !== undefined) {
+      return bar.OriginalEndDate;
+    }
+    return bar.IsMilestone ? null : bar.EndDate;
+  }
+
+  private static resolveFieldDateModes(params: TimelineShiftDatesParams): {
+    startDateOnly: boolean;
+    endDateOnly: boolean;
+    startSqlType?: string;
+    endSqlType?: string;
+  } {
+    const startSqlType = params.StartFieldSqlType ?? params.Bar.StartFieldSqlType;
+    const endSqlType = params.EndFieldSqlType ?? params.Bar.EndFieldSqlType;
+    const startDateOnly = startSqlType
+      ? IsDateOnlySQLType(startSqlType)
+      : params.StartDateOnly !== undefined
+        ? params.StartDateOnly
+        : params.Bar.StartDateOnly !== undefined
+          ? params.Bar.StartDateOnly
+          : Boolean(params.DateOnly);
+    const endDateOnly = endSqlType
+      ? IsDateOnlySQLType(endSqlType)
+      : params.EndDateOnly !== undefined
+        ? params.EndDateOnly
+        : params.Bar.EndDateOnly !== undefined
+          ? params.Bar.EndDateOnly
+          : Boolean(params.DateOnly);
+    return { startDateOnly, endDateOnly, startSqlType, endSqlType };
   }
 
   private static parseProgressPct(raw: ViewingFieldValue): number | null {

@@ -27,6 +27,7 @@ import {
     BuildEntityFieldEditEligibilityCache,
     BuildPkString,
     CanInlineEditField,
+    DescribeFieldReadonlyReason,
     EntityFieldEditEligibilityCache,
     GridMutationProvider,
     IsEligibilityCacheValidFor,
@@ -37,7 +38,9 @@ import {
     KanbanSummaryOp,
     PivotNumberFormat,
     ResolveSmartViewDefaults,
-    SaveInlineCellEdit,
+    SafeFormatCurrency,
+    SaveInlineRecordPatch,
+    ViewingFieldValue,
     ViewingRecord,
 } from '@memberjunction/viewing-core';
 import { IViewRenderer, ViewDataRequest } from '../view-type.contracts';
@@ -659,6 +662,7 @@ export class KanbanViewRendererComponent
     private _totalRecordCount?: number;
     private _requestedLoadAllForEntityId: string | null = null;
     private _eligibilityCache: EntityFieldEditEligibilityCache | null = null;
+    private activeMoveCount = 0;
     private readonly cardRecordMap = new Map<string, ViewingRecord>();
 
     @Input()
@@ -955,10 +959,13 @@ export class KanbanViewRendererComponent
             Boolean(this.EffectiveSwimlaneField) &&
             event.ToSwimlane !== undefined &&
             event.ToSwimlane !== event.FromSwimlane;
-        if (swimlaneChanged && !this.IsSwimlaneEditable) {
-            event.Cancel = true;
-            event.CancelReason = `Cannot update swimlane field "${this.EffectiveSwimlaneLabel}" (read-only by field security).`;
-            this.showError(event.CancelReason);
+        if (swimlaneChanged && this.EffectiveSwimlaneField) {
+            const laneCheck = CanInlineEditField(cache, this.EffectiveSwimlaneField);
+            if (!laneCheck.editable) {
+                event.Cancel = true;
+                event.CancelReason = `Cannot update swimlane field "${this.EffectiveSwimlaneLabel}" (${laneCheck.reason ?? 'permission denied'}).`;
+                this.showError(event.CancelReason);
+            }
         }
     }
 
@@ -974,9 +981,9 @@ export class KanbanViewRendererComponent
     }
 
     /**
-     * Handles drag-and-drop card moves across columns and/or swimlanes using
-     * {@link KanbanBoardStateMachine.ApplyOptimisticMove} + {@link SaveInlineCellEdit}
-     * with automatic {@link KanbanBoardStateMachine.RevertOptimisticMove} rollback on failure.
+     * Handles drag-and-drop card moves across columns and/or swimlanes using a single atomic
+     * {@link SaveInlineRecordPatch} call against the unmutated original record snapshot,
+     * with per-record rollback on failure so concurrent moves of other cards are preserved.
      */
     public async OnCardMoved(event: KanbanCardMovedEvent<KanbanCardPayload>): Promise<void> {
         if (!this._entity || !this.EffectiveGroupByField) {
@@ -988,14 +995,9 @@ export class KanbanViewRendererComponent
             return;
         }
 
-        const groupField = this.EffectiveGroupByField;
-        const swimlaneField = this.EffectiveSwimlaneField || undefined;
-        const swimlaneChanged =
-            Boolean(swimlaneField) &&
-            event.ToSwimlane !== undefined &&
-            event.ToSwimlane !== event.FromSwimlane;
-
-        if (event.FromColumn === event.ToColumn && !swimlaneChanged) {
+        const patch = this.buildKanbanMovePatch(event);
+        const patchedFields = Object.keys(patch);
+        if (patchedFields.length === 0) {
             return;
         }
 
@@ -1005,93 +1007,109 @@ export class KanbanViewRendererComponent
             return;
         }
 
-        const cache = this.ensureEligibilityCache(this._entity, user);
-        if (event.FromColumn !== event.ToColumn) {
-            const eligibility = CanInlineEditField(cache, groupField);
-            if (!eligibility.editable) {
-                this.showError(
-                    `Cannot update "${this.EffectiveGroupByLabel}" (${eligibility.reason ?? 'permission denied'}). Reverted card move.`,
-                );
-                return;
-            }
-        }
-        if (swimlaneChanged && swimlaneField) {
-            const laneEligibility = CanInlineEditField(cache, swimlaneField);
-            if (!laneEligibility.editable) {
-                this.showError(
-                    `Cannot update "${this.EffectiveSwimlaneLabel}" (${laneEligibility.reason ?? 'permission denied'}). Reverted card move.`,
-                );
-                return;
-            }
-        }
-
         const entity = this._entity;
-        const snapshot = KanbanBoardStateMachine.ApplyOptimisticMove(
-            this._records,
-            {
-                CardId: event.Card.ID,
-                GroupByField: groupField,
-                FromColumnKey: event.FromColumn,
-                ToColumnKey: event.ToColumn,
-                SwimlaneField: swimlaneField,
-                FromSwimlaneKey: event.FromSwimlane,
-                ToSwimlaneKey: event.ToSwimlane,
-            },
-            (rec) => BuildPkString(rec, entity),
-        );
+        const cache = this.ensureEligibilityCache(entity, user);
+        for (const fieldName of patchedFields) {
+            const eligibility = CanInlineEditField(cache, fieldName);
+            if (!eligibility.editable) {
+                const label = this.resolveFieldDisplayName(fieldName);
+                this.showError(
+                    `Cannot update "${label}" (${eligibility.reason ?? 'permission denied'}). Reverted card move.`,
+                );
+                return;
+            }
+        }
 
-        if (!snapshot.Changed) {
+        // Capture unmutated original snapshot and exact previous values BEFORE optimistic UI update.
+        const originalRecord: ViewingRecord = { ...record };
+        const previousFieldValues: Record<string, ViewingFieldValue> = {};
+        for (const fieldName of patchedFields) {
+            previousFieldValues[fieldName] = originalRecord[fieldName];
+        }
+
+        const targetIdLower = event.Card.ID.trim().toLowerCase();
+        const optimisticApplied = this.patchSingleRecordInPlace(entity, targetIdLower, patch);
+        if (!optimisticApplied) {
             return;
         }
 
-        const originalValues: Record<string, ViewingRecord[string]> = {};
-        for (const fieldName of Object.keys(snapshot.FieldPatches)) {
-            originalValues[fieldName] = record[fieldName];
-        }
-
-        // Apply optimistic records immediately for crisp UX.
-        this._records = snapshot.NextRecords;
         this.ErrorBanner = null;
+        this.activeMoveCount++;
         this.IsSavingMove = true;
         this.rebuildProjection();
 
-        const mutationProvider = (this.ProviderToUse as GridMutationProvider) ?? null;
-        let workingSnapshot: ViewingRecord = { ...record };
-
-        for (const [fieldName, targetValue] of Object.entries(snapshot.FieldPatches)) {
-            const result = await SaveInlineCellEdit({
-                entityInfo: entity,
-                user,
-                provider: mutationProvider,
-                eligibilityCache: cache,
-                rowSnapshot: workingSnapshot,
-                fieldName,
-                newValue: targetValue,
-                originalValue: originalValues[fieldName],
+        try {
+            const mutationProvider = (this.ProviderToUse as GridMutationProvider) ?? null;
+            const result = await SaveInlineRecordPatch({
+                EntityInfo: entity,
+                Record: originalRecord,
+                Patch: patch,
+                Provider: mutationProvider,
+                ContextUser: user,
+                EligibilityCache: cache,
             });
 
-            if (!result.success) {
-                const detail = result.errorMessage || `Failed to move card to "${event.ToColumn}".`;
-                this._records = KanbanBoardStateMachine.RevertOptimisticMove(snapshot);
-                this.IsSavingMove = false;
+            if (!result.Success) {
+                const detail =
+                    result.ErrorMessage ||
+                    (result.FailedFieldName
+                        ? DescribeFieldReadonlyReason(result.FailedFieldName, 'fls-update-denied')
+                        : `Failed to move card to "${event.ToColumn}".`);
+                // Roll back ONLY the affected record so concurrent moves of other cards remain intact.
+                this.patchSingleRecordInPlace(entity, targetIdLower, previousFieldValues);
                 this.showError(detail);
                 this.rebuildProjection();
                 return;
             }
 
-            if (result.updatedRowData) {
-                workingSnapshot = { ...workingSnapshot, ...result.updatedRowData };
-            } else {
-                workingSnapshot = { ...workingSnapshot, [fieldName]: targetValue };
-            }
+            const reconciledValues: Record<string, ViewingFieldValue> = result.UpdatedRecord
+                ? result.UpdatedRecord
+                : patch;
+            this.patchSingleRecordInPlace(entity, targetIdLower, reconciledValues);
+            this.rebuildProjection();
+        } finally {
+            this.activeMoveCount = Math.max(0, this.activeMoveCount - 1);
+            this.IsSavingMove = this.activeMoveCount > 0;
+            this.Cdr.markForCheck();
+        }
+    }
+
+    private buildKanbanMovePatch(
+        event: KanbanCardMovedEvent<KanbanCardPayload>,
+    ): Record<string, ViewingFieldValue> {
+        const patch: Record<string, ViewingFieldValue> = {};
+        const groupField = this.EffectiveGroupByField;
+        const swimlaneField = this.EffectiveSwimlaneField || undefined;
+
+        if (event.FromColumn !== event.ToColumn) {
+            patch[groupField] = KanbanGroupingEngine.ResolveTargetValueForColumn(event.ToColumn);
         }
 
-        const targetIdLower = event.Card.ID.trim().toLowerCase();
-        this._records = this._records.map((rec) =>
-            BuildPkString(rec, entity).trim().toLowerCase() === targetIdLower ? workingSnapshot : rec,
-        );
-        this.IsSavingMove = false;
-        this.rebuildProjection();
+        const swimlaneChanged =
+            Boolean(swimlaneField) &&
+            event.ToSwimlane !== undefined &&
+            event.ToSwimlane !== event.FromSwimlane;
+        if (swimlaneChanged && swimlaneField && event.ToSwimlane !== undefined) {
+            patch[swimlaneField] = KanbanGroupingEngine.ResolveTargetValueForColumn(event.ToSwimlane);
+        }
+
+        return patch;
+    }
+
+    private patchSingleRecordInPlace(
+        entity: EntityInfo,
+        targetIdLower: string,
+        fieldValues: Readonly<Record<string, ViewingFieldValue>>,
+    ): boolean {
+        let matched = false;
+        this._records = this._records.map((rec) => {
+            if (BuildPkString(rec, entity).trim().toLowerCase() !== targetIdLower) {
+                return rec;
+            }
+            matched = true;
+            return { ...rec, ...fieldValues };
+        });
+        return matched;
     }
 
     /** Moves all currently selected cards into `targetColumnKey` via FLS-guarded saves. */
@@ -1447,13 +1465,15 @@ export class KanbanViewRendererComponent
 
     private formatSummaryNumber(value: number): string {
         const format: PivotNumberFormat = this._config.summaryFormat ?? this.inferSummaryFormat();
+        const configCurrencyCode = (this._config as KanbanViewConfig & { currencyCode?: string }).currencyCode;
         switch (format) {
             case 'currency':
-                return new Intl.NumberFormat('en-US', {
-                    style: 'currency',
-                    currency: 'USD',
-                    maximumFractionDigits: Math.abs(value) >= 100 ? 0 : 2,
-                }).format(value);
+                return SafeFormatCurrency(
+                    value,
+                    configCurrencyCode,
+                    'en-US',
+                    Math.abs(value) >= 100 ? 0 : 2,
+                );
             case 'percent':
                 return `${(value * (Math.abs(value) <= 1 ? 100 : 1)).toFixed(1)}%`;
             case 'integer':

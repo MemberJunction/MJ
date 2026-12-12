@@ -1878,7 +1878,7 @@ describe('ViewWorkspaceComponent (DOM)', () => {
       ViewTypeName: 'Pivot',
       ViewTypeConfigJson: JSON.stringify({
         rowFields: ['Status'],
-        heatmapMode: 'heatmap',
+        cellVisualization: 'heatmap',
         showGrandTotals: true,
         showSubtotals: true,
       }),
@@ -1891,7 +1891,7 @@ describe('ViewWorkspaceComponent (DOM)', () => {
       'Pivot',
       {
         rowFields: ['Status'],
-        heatmapMode: 'heatmap',
+        cellVisualization: 'heatmap',
         showGrandTotals: true,
         showSubtotals: true,
       },

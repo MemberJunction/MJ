@@ -13,7 +13,7 @@ import { PageChangeEvent } from '@memberjunction/ng-pagination';
 import { ListManagementDialogConfig, ListManagementResult } from '@memberjunction/ng-list-management';
 import { IViewRenderer, ViewDataRequest, ViewRelatedRecordNavigation } from '../view-type.contracts';
 import { ViewGridState } from '../../types';
-import { GridSelectionMode, GridToolbarConfig, ForeignKeyClickEvent } from '../../entity-data-grid/models/grid-types';
+import { GridSelectionMode, GridToolbarConfig, ForeignKeyClickEvent, GridColumnPinChangeEvent } from '../../entity-data-grid/models/grid-types';
 import { AfterRowClickEventArgs, AfterRowDoubleClickEventArgs, AfterSortEventArgs } from '../../entity-data-grid/events/grid-events';
 import { GridStateChangedEvent } from '../../types';
 import {
@@ -306,7 +306,11 @@ export interface GridViewConfig {
       [AllowCellFocus]="EffectiveAllowCellFocus"
       [EnableInlineEdit]="EffectiveEnableInlineEdit"
       [ShowBulkActionBar]="EffectiveShowBulkActionBar"
+      [PinnedLeftFields]="PinnedLeftFields"
+      [PinnedRightFields]="PinnedRightFields"
+      [ConditionalFormatRules]="ConditionalFormatRules"
       (DensityChange)="OnDensityChanged($event)"
+      (ColumnPinChange)="OnGridColumnPinChanged($event)"
       (AfterRowClick)="onAfterRowClick($event)"
       (AfterRowDoubleClick)="onAfterRowDoubleClick($event)"
       (AfterSort)="onAfterSort($event)"
@@ -1241,12 +1245,31 @@ export class GridViewRendererComponent extends BaseAngularComponent implements I
     return this.config.enableQuickAddRow ?? false;
   }
 
+  private static readonly EMPTY_STRING_LIST: string[] = [];
+  private static readonly EMPTY_FORMAT_RULES: GridConditionalFormatRule[] = [];
+
   public get ConditionalFormatRules(): GridConditionalFormatRule[] {
-    return this.config.conditionalFormatRules ?? [];
+    return this.config.conditionalFormatRules ?? GridViewRendererComponent.EMPTY_FORMAT_RULES;
+  }
+
+  public get PinnedLeftFields(): string[] {
+    return this.config.pinnedLeftFields ?? GridViewRendererComponent.EMPTY_STRING_LIST;
+  }
+
+  public get PinnedRightFields(): string[] {
+    return this.config.pinnedRightFields ?? GridViewRendererComponent.EMPTY_STRING_LIST;
   }
 
   public get PinnedFieldCount(): number {
-    return (this.config.pinnedLeftFields?.length ?? 0) + (this.config.pinnedRightFields?.length ?? 0);
+    const pinned = new Set<string>();
+    for (const f of this.PinnedLeftFields) pinned.add(f.trim().toLowerCase());
+    for (const f of this.PinnedRightFields) pinned.add(f.trim().toLowerCase());
+    for (const col of this.config.gridState?.columnSettings ?? []) {
+      if (col.pinned === 'left' || col.pinned === 'right') {
+        pinned.add(col.Name.trim().toLowerCase());
+      }
+    }
+    return pinned.size;
   }
 
   public get AvailableGridFields(): EntityFieldInfo[] {
@@ -1375,20 +1398,56 @@ export class GridViewRendererComponent extends BaseAngularComponent implements I
 
   public GetColumnPinSide(fieldName: string): 'left' | 'right' | 'none' {
     const lower = fieldName.toLowerCase();
-    if ((this.config.pinnedLeftFields ?? []).some((f) => f.toLowerCase() === lower)) return 'left';
-    if ((this.config.pinnedRightFields ?? []).some((f) => f.toLowerCase() === lower)) return 'right';
+    if (this.PinnedLeftFields.some((f) => f.toLowerCase() === lower)) return 'left';
+    if (this.PinnedRightFields.some((f) => f.toLowerCase() === lower)) return 'right';
+    const stateCol = this.config.gridState?.columnSettings?.find((c) => c.Name.toLowerCase() === lower);
+    if (stateCol?.pinned === 'left' || stateCol?.pinned === 'right') return stateCol.pinned;
     return 'none';
   }
 
   public SetColumnPin(fieldName: string, side: 'left' | 'right' | 'none'): void {
     const lower = fieldName.toLowerCase();
-    const left = (this.config.pinnedLeftFields ?? []).filter((f) => f.toLowerCase() !== lower);
-    const right = (this.config.pinnedRightFields ?? []).filter((f) => f.toLowerCase() !== lower);
+    const left = this.PinnedLeftFields.filter((f) => f.toLowerCase() !== lower);
+    const right = this.PinnedRightFields.filter((f) => f.toLowerCase() !== lower);
     if (side === 'left') left.push(fieldName);
     if (side === 'right') right.push(fieldName);
-    this.config = { ...this.config, pinnedLeftFields: left, pinnedRightFields: right };
+    const updatedGridState = this.syncGridStateColumnPin(fieldName, side === 'none' ? null : side);
+    this.config = {
+      ...this.config,
+      pinnedLeftFields: left,
+      pinnedRightFields: right,
+      ...(updatedGridState ? { gridState: updatedGridState } : {}),
+    };
     this.configChanged.emit(this.config);
     this.cdr.markForCheck();
+  }
+
+  /** Syncs column pins initiated from the grid's right-click column header menu back into config. */
+  public OnGridColumnPinChanged(event: GridColumnPinChangeEvent): void {
+    const updatedGridState = this.syncGridStateColumnPin(event.FieldName, event.Pinned);
+    this.config = {
+      ...this.config,
+      pinnedLeftFields: [...event.PinnedLeftFields],
+      pinnedRightFields: [...event.PinnedRightFields],
+      ...(updatedGridState ? { gridState: updatedGridState } : {}),
+    };
+    this.configChanged.emit(this.config);
+    this.cdr.markForCheck();
+  }
+
+  private syncGridStateColumnPin(fieldName: string, pinned: 'left' | 'right' | null): ViewGridState | null {
+    const settings = this.config.gridState?.columnSettings;
+    if (!settings || settings.length === 0) {
+      return null;
+    }
+    const lower = fieldName.toLowerCase();
+    let touched = false;
+    const nextSettings = settings.map((col) => {
+      if (col.Name.toLowerCase() !== lower) return col;
+      touched = true;
+      return { ...col, pinned };
+    });
+    return touched ? { ...this.config.gridState, columnSettings: nextSettings } : null;
   }
 
   public CycleColumnSummaryOp(fieldName: string): void {

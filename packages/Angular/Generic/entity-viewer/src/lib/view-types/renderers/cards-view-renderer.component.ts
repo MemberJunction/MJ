@@ -329,11 +329,20 @@ export class CardsViewRendererComponent
     return this.HiddenFieldMatches;
   }
 
+  /** Optional custom deep-link builder for card "Copy Link" actions. */
+  @Input() RecordUrlBuilder?: (entityName: string, pkString: string, record: ViewingRecord) => string;
+
   // ---- IViewRenderer outputs ----
   @Output() recordSelected = new EventEmitter<unknown>();
   @Output() recordOpened = new EventEmitter<unknown>();
   @Output() configChanged = new EventEmitter<CardsViewConfigSpec>();
   @Output() configureRequested = new EventEmitter<void>();
+  @Output() CopyRecordLinkRequested = new EventEmitter<{
+    EntityName: string;
+    PkString: string;
+    Url: string;
+    Record: ViewingRecord;
+  }>();
 
   // ---- Computed gallery state ----
   public ResolvedTemplate: CardTemplate | null = null;
@@ -446,12 +455,31 @@ export class CardsViewRendererComponent
     this.cdr.markForCheck();
   }
 
+  /** Builds a navigable MJ Explorer deep-link URL for a card record (honoring `RecordUrlBuilder` when provided). */
+  public BuildRecordLinkUrl(entityName: string, pkString: string, record: ViewingRecord): string {
+    if (this.RecordUrlBuilder) {
+      return this.RecordUrlBuilder(entityName, pkString, record);
+    }
+    const relativePath = `/resource/record/${encodeURIComponent(entityName)}/${encodeURIComponent(pkString)}`;
+    if (typeof window !== 'undefined' && window.location?.origin && window.location.origin !== 'null') {
+      return `${window.location.origin}${relativePath}`;
+    }
+    return relativePath;
+  }
+
   public OnCopyLinkRequested(event: { Record: Record<string, unknown>; PkString: string }): void {
     if (!this.entity || !event.PkString) return;
-    const linkText = `${this.entity.Name}:${event.PkString}`;
+    const record = event.Record as ViewingRecord;
+    const linkUrl = this.BuildRecordLinkUrl(this.entity.Name, event.PkString, record);
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(linkText);
+      void navigator.clipboard.writeText(linkUrl);
     }
+    this.CopyRecordLinkRequested.emit({
+      EntityName: this.entity.Name,
+      PkString: event.PkString,
+      Url: linkUrl,
+      Record: record,
+    });
   }
 
   OnRecordSelected(event: RecordSelectedEvent): void {

@@ -387,4 +387,126 @@ describe('KanbanViewRendererComponent (DOM)', () => {
         fixture.detectChanges();
         expect(Query(fixture, '.kanban-batch-bar')).toBeNull();
     });
+
+    it('P0 #4: persists cross-column + cross-swimlane drag via a SINGLE atomic save from the unmutated original snapshot', async () => {
+        const taskEntity = buildTaskEntity({ canUpdateEntity: true, statusEditable: true, priorityEditable: true });
+        const fakeTask = new FakeTaskEntity(taskEntity, true);
+        const getEntitySpy = vi.fn().mockImplementation(async <T extends BaseEntity>(): Promise<T> => {
+            const entityObj: BaseEntity = fakeTask;
+            return entityObj as T;
+        });
+        const fakeProvider = CreateFakeProvider({ entities: [taskEntity] });
+        (fakeProvider as { CurrentUser: UserInfo }).CurrentUser = makeFakeUser();
+        fakeProvider.GetEntityObject = getEntitySpy;
+
+        const fixture = renderKanban(
+            { groupByField: 'Status', swimlaneField: 'Priority', titleField: 'Name' },
+            taskEntity,
+            SAMPLE_RECORDS.map((r) => ({ ...r })),
+            fakeProvider,
+        );
+
+        const card = fixture.componentInstance.BoardCards.find((c) => c.Title === 'Draft PRD')!;
+        expect(card).toBeDefined();
+        await fixture.componentInstance.OnCardMoved({
+            Card: card,
+            FromColumn: 'Backlog',
+            ToColumn: 'Done',
+            FromSwimlane: 'High',
+            ToSwimlane: 'Low',
+        });
+        fixture.detectChanges();
+
+        expect(getEntitySpy).toHaveBeenCalledTimes(1);
+        expect(fakeTask.LoadFromDataSpy).toHaveBeenCalledTimes(1);
+        // Hydrated from the UNMUTATED original snapshot before applying the patch
+        expect(fakeTask.LoadFromDataSpy.mock.calls[0][0]).toMatchObject({
+            ID: 't1',
+            Status: 'Backlog',
+            Priority: 'High',
+        });
+        expect(fakeTask.Fields.find((f) => f.Name === 'Status')?.Value).toBe('Done');
+        expect(fakeTask.Fields.find((f) => f.Name === 'Priority')?.Value).toBe('Low');
+        expect(fakeTask.SaveSpy).toHaveBeenCalledTimes(1);
+        expect(fixture.componentInstance.ErrorBanner).toBeNull();
+    });
+
+    it('P0 #4: rolls back ONLY the failed card on concurrent moves without wiping other cards', async () => {
+        const taskEntity = buildTaskEntity({ canUpdateEntity: true, statusEditable: true, priorityEditable: true });
+        let resolveFirstSave!: (ok: boolean) => void;
+        let callIndex = 0;
+
+        const fakeProvider = CreateFakeProvider({ entities: [taskEntity] });
+        (fakeProvider as { CurrentUser: UserInfo }).CurrentUser = makeFakeUser();
+        fakeProvider.GetEntityObject = async <T extends BaseEntity>(): Promise<T> => {
+            const idx = callIndex++;
+            const entityObj = new FakeTaskEntity(taskEntity, true, 'Owner swimlane validation failed');
+            if (idx === 0) {
+                entityObj.SaveSpy.mockImplementation(
+                    () => new Promise<boolean>((resolve) => { resolveFirstSave = resolve; }),
+                );
+            }
+            return entityObj as unknown as T;
+        };
+
+        const fixture = renderKanban(
+            { groupByField: 'Status', swimlaneField: 'Priority', titleField: 'Name' },
+            taskEntity,
+            SAMPLE_RECORDS.map((r) => ({ ...r })),
+            fakeProvider,
+        );
+
+        const cardA = fixture.componentInstance.BoardCards.find((c) => c.Title === 'Draft PRD')!;
+        const cardB = fixture.componentInstance.BoardCards.find((c) => c.Title === 'Build API')!;
+        expect(cardA).toBeDefined();
+        expect(cardB).toBeDefined();
+
+        // Start Card A move (remains in flight)
+        const moveAPromise = fixture.componentInstance.OnCardMoved({
+            Card: cardA,
+            FromColumn: 'Backlog',
+            ToColumn: 'Done',
+            FromSwimlane: 'High',
+            ToSwimlane: 'Low',
+        });
+
+        // While Card A is saving, move Card B and let it succeed
+        await fixture.componentInstance.OnCardMoved({
+            Card: cardB,
+            FromColumn: 'In Progress',
+            ToColumn: 'Done',
+            FromSwimlane: 'Medium',
+            ToSwimlane: 'Medium',
+        });
+
+        // Now fail Card A's save
+        resolveFirstSave(false);
+        await moveAPromise;
+        fixture.detectChanges();
+
+        const liveRecords = fixture.componentInstance.records as ViewingRecord[];
+        const recA = liveRecords.find((r) => r['ID'] === 't1')!;
+        const recB = liveRecords.find((r) => r['ID'] === 't2')!;
+        // Card A rolled back to original values; Card B's concurrent move is preserved!
+        expect(recA['Status']).toBe('Backlog');
+        expect(recA['Priority']).toBe('High');
+        expect(recB['Status']).toBe('Done');
+        expect(fixture.componentInstance.ErrorBanner).toContain('Owner swimlane validation failed');
+    });
+
+    it('P1 #9: formats currency summaries safely without throwing when currencyCode is invalid', () => {
+        const fixture = renderKanban(
+            {
+                groupByField: 'Status',
+                summaryField: 'TotalAmount',
+                summaryOp: 'sum',
+                summaryFormat: 'currency',
+                currencyCode: '$',
+            } as KanbanViewConfig,
+            buildTaskEntity(),
+            SAMPLE_RECORDS.map((r) => ({ ...r })),
+        );
+        expect(fixture.componentInstance.FormattedBoardSummary).toContain('$');
+        expect(Query(fixture, '.kanban-kpi-chip')?.textContent).toContain('$54,500');
+    });
 });
