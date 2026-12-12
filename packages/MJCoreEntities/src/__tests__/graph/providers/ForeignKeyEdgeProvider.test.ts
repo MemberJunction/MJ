@@ -33,4 +33,25 @@ describe('ForeignKeyEdgeProvider', () => {
         expect(await new ForeignKeyEdgeProvider().GetEdges({ Nodes: [{ EntityName: 'Invoices', RecordID: 'inv-1' }], Direction: 'Out' }, Ctx(provider, { ...config, ForeignKeyField: 'Nope' }))).toEqual([]);
         expect(provider.ReadLog).toHaveLength(0);
     });
+
+    it('ANDs a configured ExtraFilter onto the read', async () => {
+        const provider = new FakeGraphProvider();
+        provider.Rows = { Invoices: [] };
+        await new ForeignKeyEdgeProvider().GetEdges(
+            { Nodes: [{ EntityName: 'Invoices', RecordID: 'inv-1' }], Direction: 'Out' },
+            Ctx(provider, { ...config, ExtraFilter: ' [DeleteStatus] IS NULL ' }),
+        );
+        expect(provider.ReadsOf('Invoices')[0].Filter).toMatch(/\) AND \(\[DeleteStatus\] IS NULL\)$/);
+    });
+
+    it('reads parent-to-child when Reverse is set: an account Contains its invoices', async () => {
+        const provider = new FakeGraphProvider();
+        provider.Rows = { Invoices: [{ ID: 'inv-1', AccountID: 'acc-100' }] };
+        const edges = await new ForeignKeyEdgeProvider().GetEdges(
+            { Nodes: [{ EntityName: 'Accounts', RecordID: 'acc-100' }], Direction: 'Out' },
+            Ctx(provider, { ...config, EdgeTypeName: 'Contains', Reverse: true }),
+        );
+        expect(provider.ReadsOf('Invoices')[0].Filter).toContain("[AccountID] IN ('acc-100')");
+        expect(edges.map((e) => [e.Source.RecordID, e.TypeName, e.Target.RecordID])).toEqual([['acc-100', 'Contains', 'inv-1']]);
+    });
 });

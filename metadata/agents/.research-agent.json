@@ -208,6 +208,26 @@
             "lastModified": "2026-11-24T20:27:44.047Z",
             "checksum": "b243a366831b01962c1c5bf17740c253562be6b1caf00b8f79da50d54301897d"
           }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Get Document Outline",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "1B6BA967-4C82-4230-902C-264D995EB667"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Read Document Section",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "918994D7-9327-41BC-B12E-BA657DE874DB"
+          }
         }
       ],
       "MJ: AI Agent Relationships": [
@@ -409,6 +429,26 @@
           "sync": {
             "lastModified": "2026-05-14T02:09:04.019Z",
             "checksum": "a3551e0d0bd09cc54d7b74086cc6945b3ef1761f9e3e071ba38c01489bf24c4d"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Get Document Outline",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "55B36436-C700-4D1C-95DD-488616317568"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Read Document Section",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "4C24B1DC-B3EB-4D64-9358-925BA15652A1"
           }
         }
       ],
@@ -812,6 +852,26 @@
           "sync": {
             "lastModified": "2026-11-10T23:41:45.547Z",
             "checksum": "11e35c617767f2a59198df00123670096c9df1ef5540810d3f67e77dcadbae1d"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Get Document Outline",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "99165A6A-10BC-4642-8D96-259C9B36A05E"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Read Document Section",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "7093BB11-54A8-49D7-AEB9-0A05BB224D9C"
           }
         }
       ],

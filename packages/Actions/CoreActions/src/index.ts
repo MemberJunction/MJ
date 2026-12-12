@@ -74,6 +74,7 @@ export * from './custom/data/get-entity-details.action';
 export * from './custom/data/get-entity-list.action';
 export * from './custom/data/get-graph-context.action';
 export * from './custom/data/find-graph-path.action';
+export * from './custom/data/document-outline.action';
 export * from './custom/data/propose-canon-domains.action';
 export * from './custom/data/review-canon-proposals.action';
 export * from './custom/data/canon-scorecard.service';

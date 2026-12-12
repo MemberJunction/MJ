@@ -356,5 +356,19 @@
       "lastModified": "2026-12-02T00:02:39.432Z",
       "checksum": "20228031aa14da21b110f9b9c344d62a6ca57f6e682f8d5ad7d6235ba8e2d86d"
     }
+  },
+  {
+    "fields": {
+      "GraphID": null,
+      "Name": "Contains",
+      "Description": "A document contains a section, or a section contains a subsection. Derived on read from MJ: Content Item Chunks (ContentItemID for a document's top-level sections, ParentChunkID for subsections) by Foreign Key edge providers on the Document Structure graph; never stored.",
+      "IsDirected": true,
+      "InverseName": "Contained In",
+      "DefaultWeight": 1,
+      "AllowStored": false
+    },
+    "primaryKey": {
+      "ID": "95772D77-0BFC-43B7-8DEF-B93628A9E296"
+    }
   }
 ]

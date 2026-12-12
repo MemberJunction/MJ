@@ -44,6 +44,7 @@
     "@memberjunction/communication-engine": "6.3.0-edge.4",
     "@memberjunction/communication-types": "6.3.0-edge.4",
     "@memberjunction/content-autotagging": "6.3.0-edge.4",
+    "@memberjunction/content-pipeline-base": "6.3.0-edge.4",
     "@memberjunction/core": "6.3.0-edge.4",
     "@memberjunction/core-entities": "6.3.0-edge.4",
     "@memberjunction/core-entities-server": "6.3.0-edge.4",

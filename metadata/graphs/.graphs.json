@@ -322,5 +322,67 @@
       "lastModified": "2026-12-02T00:02:39.646Z",
       "checksum": "691d4369cbc9b1fe936a6803912d0801d09fa86681f1f95ed0cd76aff32b02f1"
     }
+  },
+  {
+    "fields": {
+      "Name": "Document Structure",
+      "Description": "Each Content Item's outline as a tree: the document Contains its top-level sections, and each section Contains its subsections. Nodes are MJ: Content Items and MJ: Content Item Chunks; every edge is derived on read from the chunks' ContentItemID and ParentChunkID columns, as the calling user, so a reader sees only the documents and sections they can read. Agents walk it with Get Graph Context (name this graph; it is not a Canon graph) or read it directly with the Get Document Outline and Read Document Section actions.",
+      "GraphTypeID": "@lookup:MJ: Graph Types.Name=Knowledge",
+      "LoadMode": "OnDemand",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "28A9CB17-99E0-4A6A-87CE-6E3BAEF2EBF1"
+    },
+    "relatedEntities": {
+      "MJ: Graph Edge Providers": [
+        {
+          "fields": {
+            "GraphID": "@parent:ID",
+            "Name": "Document Sections",
+            "Description": "Contains edges from a Content Item to each of its top-level sections (live chunks with no parent chunk).",
+            "DriverClass": "ForeignKeyEdgeProvider",
+            "Configuration": {
+              "SourceEntity": "MJ: Content Item Chunks",
+              "ForeignKeyField": "ContentItemID",
+              "TargetEntity": "MJ: Content Items",
+              "EdgeType": "Contains",
+              "Reverse": true,
+              "Weight": 1,
+              "ExtraFilter": "[ParentChunkID] IS NULL AND [DeleteStatus] IS NULL",
+              "MaxRowsPerStep": 1000
+            },
+            "Sequence": 10,
+            "IsActive": true
+          },
+          "primaryKey": {
+            "ID": "BDB06DC8-7E47-4903-97C1-81BAD18108F0"
+          }
+        },
+        {
+          "fields": {
+            "GraphID": "@parent:ID",
+            "Name": "Subsections",
+            "Description": "Contains edges from a section to each of its subsections (live chunks whose ParentChunkID names it).",
+            "DriverClass": "ForeignKeyEdgeProvider",
+            "Configuration": {
+              "SourceEntity": "MJ: Content Item Chunks",
+              "ForeignKeyField": "ParentChunkID",
+              "TargetEntity": "MJ: Content Item Chunks",
+              "EdgeType": "Contains",
+              "Reverse": true,
+              "Weight": 1,
+              "ExtraFilter": "[DeleteStatus] IS NULL",
+              "MaxRowsPerStep": 1000
+            },
+            "Sequence": 20,
+            "IsActive": true
+          },
+          "primaryKey": {
+            "ID": "B59EA088-9E72-4EA3-B7F2-4C99F0C872AF"
+          }
+        }
+      ]
+    }
   }
 ]

@@ -24,6 +24,13 @@ export interface ForeignKeyEdgeProviderConfig {
     Weight?: number;
     Reverse?: boolean;
     MaxRowsPerStep?: number;
+    /**
+     * A SQL predicate ANDed onto every read, in the source entity's columns — e.g.
+     * `[DeleteStatus] IS NULL` to leave out soft-deleted rows, or `[ParentChunkID] IS NULL` to
+     * project only top-level rows. Written by whoever configures the graph (an administrator, in
+     * metadata), never from request input; it is still read as the caller, so row-level security applies.
+     */
+    ExtraFilter?: string;
 }
 
 /**
@@ -105,7 +112,8 @@ export class ForeignKeyEdgeProvider extends BaseGraphEdgeProvider<ForeignKeyEdge
             return [];
         }
 
-        const filter = `([${fkField.Name}] IS NOT NULL) AND (${predicates.join(' OR ')})`;
+        const extra = config.ExtraFilter?.trim();
+        const filter = `([${fkField.Name}] IS NOT NULL) AND (${predicates.join(' OR ')})${extra ? ` AND (${extra})` : ''}`;
         const maxRows = ResolveMaxRowsPerStep(config.MaxRowsPerStep);
         const rv = RunView.FromMetadataProvider(ctx.Provider);
         const runResult = await rv.RunView<Record<string, unknown>>(

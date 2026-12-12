@@ -133,5 +133,38 @@
       "lastModified": "2026-12-02T00:03:09.881Z",
       "checksum": "662271aa8e0b556aa7ee71197d28cec03c4b913a1fba48ca52e392886ff22058"
     }
+  },
+  {
+    "fields": {
+      "GraphID": "@lookup:MJ: Graphs.Name=Document Structure",
+      "UserID": null,
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "PermissionLevel": "Read"
+    },
+    "primaryKey": {
+      "ID": "A55939DE-97BB-4F88-BCB0-9706B48FE744"
+    }
+  },
+  {
+    "fields": {
+      "GraphID": "@lookup:MJ: Graphs.Name=Document Structure",
+      "UserID": null,
+      "RoleID": "@lookup:MJ: Roles.Name=Developer",
+      "PermissionLevel": "Use"
+    },
+    "primaryKey": {
+      "ID": "A2A3FE87-6ACE-48E4-870F-565D0FA6DF54"
+    }
+  },
+  {
+    "fields": {
+      "GraphID": "@lookup:MJ: Graphs.Name=Document Structure",
+      "UserID": null,
+      "RoleID": "@lookup:MJ: Roles.Name=Integration",
+      "PermissionLevel": "Use"
+    },
+    "primaryKey": {
+      "ID": "27980664-76A4-4EBA-AE87-1D3CD14C5A1F"
+    }
   }
 ]
