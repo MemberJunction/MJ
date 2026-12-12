@@ -49,6 +49,23 @@ export interface CanonReviewBriefProposalSummary {
     readonly TargetSummary: string;
 }
 
+/**
+ * The passage of a cited chunk that the extraction's verbatim evidence quote was located in, split so a viewer
+ * can highlight {@link Match} between its surrounding context. Built only from chunk text the reviewer may read.
+ */
+export interface CanonReviewBriefEvidenceHighlight {
+    /** How the quote was located at extraction time: `Exact`, `Normalized` or `Fuzzy`. */
+    readonly Status: string;
+    /** The quote as the model gave it. */
+    readonly Quote: string | null;
+    /** Context before the match (may start with `…`). */
+    readonly Before: string;
+    /** The matching passage, copied from the chunk text. */
+    readonly Match: string;
+    /** Context after the match (may end with `…`). */
+    readonly After: string;
+}
+
 /** One provenance/evidence link supporting or informing a Canon proposal. */
 export interface CanonReviewBriefEvidenceLink {
     readonly SourceEntityName: string;
@@ -56,6 +73,8 @@ export interface CanonReviewBriefEvidenceLink {
     readonly Label: string;
     readonly AuthorityTier: string | null;
     readonly Excerpt: string | null;
+    /** The supporting passage inside this chunk, when the extraction recorded a located evidence quote. */
+    readonly Highlight?: CanonReviewBriefEvidenceHighlight | null;
 }
 
 /** One downstream dependent affected by approving or modifying the proposed Canon item. */
@@ -237,6 +256,7 @@ export function BuildCanonReviewBrief(input: BuildCanonReviewBriefInput): CanonR
         Label: (link.Label ?? '').trim(),
         AuthorityTier: link.AuthorityTier?.trim() ? link.AuthorityTier.trim() : null,
         Excerpt: link.Excerpt?.trim() ? link.Excerpt.trim() : null,
+        ...(link.Highlight ? { Highlight: link.Highlight } : {}),
     }));
 
     const dependents: CanonReviewBriefDependent[] = (input.Dependents ?? []).map((dep) => ({
@@ -279,6 +299,13 @@ function formatScorePercent(score: number | null): string {
         return 'N/A';
     }
     return `${(score * 100).toFixed(1)}% (${score.toFixed(4)})`;
+}
+
+/** Renders a located evidence passage on one line with the supporting quote in bold. */
+function renderHighlightMarkdown(highlight: CanonReviewBriefEvidenceHighlight): string {
+    const oneLine = (text: string) => text.replace(/\s+/g, ' ');
+    const match = oneLine(highlight.Match).trim().replace(/\*/g, '\\*');
+    return `${oneLine(highlight.Before).trimStart()}**${match}**${oneLine(highlight.After).trimEnd()} _(evidence ${highlight.Status.toLowerCase()} match)_`;
 }
 
 function truncateExcerpt(excerpt: string, maxChars: number): string {
@@ -331,7 +358,9 @@ export function RenderCanonReviewBriefMarkdown(
             const tier = ev.AuthorityTier ? ` | Authority: ${ev.AuthorityTier}` : '';
             const label = ev.Label || ev.SourceRecordID;
             lines.push(`- **${label}** (${ev.SourceEntityName} \`${ev.SourceRecordID}\`${tier})`);
-            if (ev.Excerpt) {
+            if (ev.Highlight) {
+                lines.push(`  > ${renderHighlightMarkdown(ev.Highlight)}`);
+            } else if (ev.Excerpt) {
                 lines.push(`  > ${truncateExcerpt(ev.Excerpt, maxExcerptChars)}`);
             }
         }

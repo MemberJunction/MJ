@@ -65,6 +65,7 @@ import {
     type PersistItemOutcomeResult,
 } from './GraphStageItemState.js';
 import { ResolveLiveExtractionPromptFingerprint } from './GraphStagePromptFingerprint.js';
+import { ApplyExtractionPassesToFingerprint, ResolveGraphExtractionPasses } from './MultiPassGraphExtractor.js';
 import { ExecuteMultiTargetExtraction } from './GraphStageMultiTarget.js';
 import {
     AugmentPromptFingerprintWithModels,
@@ -514,12 +515,15 @@ export class GraphStage extends BasePipelineStage {
         }
         const { Shared: shared, CachedHashes: cachedHashes, LegacyInMemoryConcepts: legacyConcepts } = loaded;
         const basePromptFingerprint = await ResolveExtractionPromptFingerprint(overlayConfig.ExtractionPromptName, context);
-        const promptFingerprint = await ResolveLiveExtractionPromptFingerprint(
-            basePromptFingerprint,
-            overlayConfig.ExtractionPromptName,
-            overlayConfig.AIConfigurationID,
-            context,
-            AugmentPromptFingerprintWithModels,
+        const promptFingerprint = ApplyExtractionPassesToFingerprint(
+            await ResolveLiveExtractionPromptFingerprint(
+                basePromptFingerprint,
+                overlayConfig.ExtractionPromptName,
+                overlayConfig.AIConfigurationID,
+                context,
+                AugmentPromptFingerprintWithModels,
+            ),
+            ResolveGraphExtractionPasses(context.Configuration),
         );
         const sections = BuildGraphSectionInputs(record, chunks, overlayConfig, promptFingerprint);
 

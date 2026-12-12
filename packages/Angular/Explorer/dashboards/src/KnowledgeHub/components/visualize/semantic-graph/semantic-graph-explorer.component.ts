@@ -43,6 +43,7 @@ import {
     type NodeActionEventArgs,
     type NodeSelectedEventArgs,
 } from '@memberjunction/ng-graph-view';
+import { BuildProvenanceSnippet } from './canon-review-queue.helpers';
 
 /** Default ranked Canon & Semantic Graph categories used by the Knowledge Hub explorer. */
 export const DEFAULT_SEMANTIC_GRAPH_CATEGORIES: GraphCategoryConfig[] = [
@@ -626,7 +627,7 @@ export class SemanticGraphExplorerComponent extends BaseAngularComponent impleme
                     srcNode.ProvenanceChunks.push({
                         ChunkID: e.TargetRecordID,
                         SourceName: e.TargetEntity || 'MJ: Content Item Chunks',
-                        Snippet: `Chunk ${e.TargetRecordID.slice(0, 8)} (Confidence: ${Math.round((e.Confidence ?? 1) * 100)}%)`,
+                        Snippet: BuildProvenanceSnippet(e.Attributes, e.TargetRecordID, e.Confidence),
                     });
                 } else if (isConflict) {
                     const conflictItem: GraphConflictItem = {

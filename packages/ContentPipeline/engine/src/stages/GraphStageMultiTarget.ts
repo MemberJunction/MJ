@@ -47,6 +47,7 @@ import {
     type PersistItemOutcomeResult,
 } from './GraphStageItemState.js';
 import { ResolveLiveExtractionPromptFingerprint } from './GraphStagePromptFingerprint.js';
+import { ApplyExtractionPassesToFingerprint, ResolveGraphExtractionPasses } from './MultiPassGraphExtractor.js';
 export { IsFatalModelExtractionError, PersistGraphItemOutcome, type PersistItemOutcomeParams, type PersistItemOutcomeResult };
 import {
     AugmentPromptFingerprintWithModels,
@@ -156,12 +157,15 @@ export async function ExecuteMultiTargetExtraction(params: MultiTargetExtraction
     let promptFingerprint: string;
     try {
         const baseFingerprint = await ResolveExtractionPromptFingerprint(primaryConfig.ExtractionPromptName, context);
-        promptFingerprint = await ResolveLiveExtractionPromptFingerprint(
-            baseFingerprint,
-            primaryConfig.ExtractionPromptName,
-            primaryConfig.AIConfigurationID,
-            context,
-            AugmentPromptFingerprintWithModels,
+        promptFingerprint = ApplyExtractionPassesToFingerprint(
+            await ResolveLiveExtractionPromptFingerprint(
+                baseFingerprint,
+                primaryConfig.ExtractionPromptName,
+                primaryConfig.AIConfigurationID,
+                context,
+                AugmentPromptFingerprintWithModels,
+            ),
+            ResolveGraphExtractionPasses(context.Configuration),
         );
         buckets = await loadTargetBuckets(
             itemID,
