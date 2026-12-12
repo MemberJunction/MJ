@@ -8201,16 +8201,25 @@ export class SlideDeckArtifactViewerComponent
     regionId?: string,
     slideId?: string,
   ): PreVerifiedFrozenSnapshotEntry | null {
-    if (!block) {
+    if (!block || !slideId || !regionId) {
       return null;
     }
-    // Never look up bare regionId or bare slideId: RegionID is only unique within a slide,
-    // so bare regionId provenance would collide across slides sharing the same RegionID.
-    const compoundKey = slideId && regionId ? `${slideId}:${regionId}` : undefined;
-    return ResolvePreVerifiedFrozenSnapshotState(this.PreVerifiedFrozenSnapshots, [
-      compoundKey,
-      block.BlockID,
-    ]);
+    // Accept ONLY slide-scoped `${slideId}:${regionId}` provenance — never bare RegionID,
+    // bare SlideID, or bare BlockID (which can collide across slides or with RegionID).
+    const compoundKey = `${slideId}:${regionId}`;
+    const entry = ResolvePreVerifiedFrozenSnapshotState(this.PreVerifiedFrozenSnapshots, [compoundKey]);
+    if (!entry) {
+      return null;
+    }
+    const entryHash = (entry as PreVerifiedFrozenSnapshotEntry & { SnapshotContentHash?: string }).SnapshotContentHash;
+    if (
+      entryHash &&
+      block.FrozenSnapshot?.SnapshotContentHash &&
+      entryHash !== block.FrozenSnapshot.SnapshotContentHash
+    ) {
+      return { ...entry, Verified: false };
+    }
+    return entry;
   }
 
   public IsSnapshotVerified(
@@ -8222,12 +8231,14 @@ export class SlideDeckArtifactViewerComponent
       return false;
     }
     const hostArtifactId = (this.artifactVersion?.ArtifactID ?? '').trim() || undefined;
-    const compoundKey = slideId && regionId ? `${slideId}:${regionId}` : undefined;
-    const preVerified = ResolvePreVerifiedFrozenSnapshotState(this.PreVerifiedFrozenSnapshots, [
-      compoundKey,
+    const preVerified = this.GetBlockPreVerifiedSnapshot(block, regionId, slideId);
+    const explicitBlockDeny = ResolvePreVerifiedFrozenSnapshotState(this.PreVerifiedFrozenSnapshots, [
       block.BlockID,
     ]);
-    if (preVerified !== null && !preVerified.Verified) {
+    if (
+      (preVerified !== null && !preVerified.Verified) ||
+      (explicitBlockDeny !== null && !explicitBlockDeny.Verified)
+    ) {
       return false;
     }
     if (
@@ -8425,8 +8436,10 @@ export class SlideDeckArtifactViewerComponent
           blockResult.Mode === 'Live' &&
           blockResult.FrozenSnapshot?.SnapshotVerified !== false &&
           blockResult.FrozenMetadata?.SnapshotVerified !== false;
-        // Require exact current-payload + host-bound canonical verification (or slide-scoped
-        // pre-verified provenance, never bare RegionID / bare SlideID).
+        // When a HostArtifactID is bound (non-guest export), ONLY exact canonical key verification
+        // (freshly frozen live result, collabService.IsFrozenSnapshotVerified, or verified presentation
+        // projection) may promote the snapshot's canonical key into VerifiedSnapshotKeys.
+        // Guest-share (unbound) exports may honor strictly slide-scoped PreVerifiedFrozenSnapshots.
         const currentSnapshotKey =
           block.FrozenSnapshot && hostArtifactId
             ? DocumentLiveBlockEngine.Instance.BuildFrozenSnapshotCacheKey(block, hostArtifactId)
@@ -8439,22 +8452,21 @@ export class SlideDeckArtifactViewerComponent
               currentSnapshotKey &&
               this.verifiedPresentationProjectedKeys.has(currentSnapshotKey),
           );
-        const slideScopedPreVerified = this.GetBlockPreVerifiedSnapshot(
-          block,
-          region.RegionID,
-          slide.SlideID,
-        );
-        const isPreVerifiedForSlide =
+        const slideScopedPreVerified = !hostArtifactId
+          ? this.GetBlockPreVerifiedSnapshot(block, region.RegionID, slide.SlideID)
+          : null;
+        const isPreVerifiedForGuestSlide =
+          !hostArtifactId &&
           slideScopedPreVerified !== null &&
           slideScopedPreVerified.Verified === true &&
           blockResult?.FrozenSnapshot?.SnapshotVerified !== false;
-        const isVerified = isCanonicallyVerified || isPreVerifiedForSlide;
+        const isVerified = isCanonicallyVerified || isPreVerifiedForGuestSlide;
         if (isVerified) {
           verifiedBlockIds.add(block.BlockID);
           if (slide.SlideID && region.RegionID) {
             verifiedBlockIds.add(`${slide.SlideID}:${region.RegionID}`);
           }
-          if (currentSnapshotKey) {
+          if (isCanonicallyVerified && currentSnapshotKey) {
             verifiedSnapshotKeys.add(currentSnapshotKey);
           }
         }

@@ -2386,8 +2386,22 @@ describe('Wave 2 Slides: SlideDeckExportService, Per-Slide Yjs Session Sync & Sl
       expect(directEntries.get('ppt/slides/slide2.xml') ?? '').not.toContain('Slide2TamperedPoison');
 
       // Host-bound SlideDeckArtifactViewerComponent.OnExportPptx():
-      // Supply slide-scoped provenance for Slide 1 PLUS bare shared RegionID provenance.
-      // Slide 1 MUST verify and export; Slide 2 (tampered payload sharing RegionID) MUST NOT verify or export!
+      // Test BOTH normal BlockID AND colliding `slide2Block.BlockID === sharedRegionId`
+      // with slide-scoped provenance for Slide 1 PLUS bare shared RegionID provenance.
+      // Slide 1 (canonically verified) MUST export; Slide 2 (tampered payload sharing RegionID
+      // AND colliding BlockID === sharedRegionId) MUST NOT verify or export!
+      const slide2CollidingBlock: DocumentBlockSpec = {
+        ...slide2Block,
+        BlockID: sharedRegionId,
+      };
+      const collidingDeck = SlideDeckEngine.Instance.UpsertSlideRegion(deck, slide2Id, {
+        RegionID: sharedRegionId,
+        Kind: 'mj-block',
+        Label: 'Shared Region Slide 2 Colliding BlockID',
+        MarkdownContent: '',
+        BlockSpec: slide2CollidingBlock,
+      }).Deck;
+
       const injector = Injector.create({
         providers: [
           { provide: ChangeDetectorRef, useValue: { detectChanges: () => {}, markForCheck: () => {} } },
@@ -2405,7 +2419,11 @@ describe('Wave 2 Slides: SlideDeckExportService, Per-Slide Yjs Session Sync & Sl
           VersionNumber: 1,
           Content: '',
         } as unknown as MJArtifactVersionEntity;
-        viewerComp.Deck = deck;
+        viewerComp.Deck = collidingDeck;
+        const viewerResultsMap = (
+          viewerComp as unknown as { blockResultsByBlockId: Map<string, DocumentBlockExecutionResult> }
+        ).blockResultsByBlockId;
+        viewerResultsMap.set(slide1Block.BlockID, blockResults.get(slide1Block.BlockID)!);
         viewerComp.PreVerifiedFrozenSnapshots = {
           [`${slide1Id}:${sharedRegionId}`]: { Verified: true, FrozenByUserName: viewerUser.Name },
           [sharedRegionId]: { Verified: true, FrozenByUserName: 'SharedRegionSpoof' },
@@ -2413,6 +2431,7 @@ describe('Wave 2 Slides: SlideDeckExportService, Per-Slide Yjs Session Sync & Sl
 
         expect(viewerComp.IsSnapshotVerified(slide1Block, sharedRegionId, slide1Id)).toBe(true);
         expect(viewerComp.IsSnapshotVerified(slide2Block, sharedRegionId, slide2Id)).toBe(false);
+        expect(viewerComp.IsSnapshotVerified(slide2CollidingBlock, sharedRegionId, slide2Id)).toBe(false);
 
         const viewerPkg = viewerComp.OnExportPptx();
         const viewerEntries = localExport.InspectPptxArchiveEntries(viewerPkg.Bytes);
