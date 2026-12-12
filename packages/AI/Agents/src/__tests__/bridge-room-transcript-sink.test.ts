@@ -47,31 +47,68 @@ interface FakeTranscriptEntity {
 }
 
 /** A minimal fake BaseEntity that records assigned fields as own properties + a settable id. */
-function makeFakeEntity(id: string): FakeTranscriptEntity {
-    return {
+function makeFakeEntity(
+    id: string,
+    savedStore?: Map<string, Partial<FakeTranscriptEntity>>,
+): FakeTranscriptEntity {
+    const entity: FakeTranscriptEntity = {
         ID: id,
         NewRecord: vi.fn(),
-        Load: vi.fn(async () => true),
+        Load: vi.fn(async (targetId: string) => {
+            const existing = savedStore?.get(targetId);
+            if (!existing) {
+                return false;
+            }
+            Object.assign(entity, existing);
+            return true;
+        }),
         MarkServerAuthoredReply: vi.fn(),
-        Save: vi.fn(async () => true),
+        Save: vi.fn(async () => {
+            if (savedStore) {
+                savedStore.set(entity.ID, {
+                    ID: entity.ID,
+                    ConversationID: entity.ConversationID,
+                    Role: entity.Role,
+                    Message: entity.Message,
+                    AgentSessionID: entity.AgentSessionID,
+                    AgentID: entity.AgentID,
+                    ExternalID: entity.ExternalID,
+                    TypeID: entity.TypeID,
+                    ApplicationScope: entity.ApplicationScope,
+                    ApplicationID: entity.ApplicationID,
+                    UserID: entity.UserID,
+                    Name: entity.Name,
+                    HiddenToUser: entity.HiddenToUser,
+                    UtteranceStartMs: entity.UtteranceStartMs,
+                    UtteranceEndMs: entity.UtteranceEndMs,
+                });
+            }
+            return true;
+        }),
         LatestResult: { CompleteMessage: '' },
     };
+    return entity;
 }
 
 /** Provider that returns the same Conversation entity but a FRESH detail per GetEntityObject (no cross-test bleed). */
-function makeProvider(conv: FakeTranscriptEntity): { provider: IMetadataProvider; details: FakeTranscriptEntity[] } {
+function makeProvider(conv: FakeTranscriptEntity): {
+    provider: IMetadataProvider;
+    details: FakeTranscriptEntity[];
+    savedDetails: Map<string, Partial<FakeTranscriptEntity>>;
+} {
     const details: FakeTranscriptEntity[] = [];
+    const savedDetails = new Map<string, Partial<FakeTranscriptEntity>>();
     const provider = {
         GetEntityObject: vi.fn(async (name: string) => {
             if (name === 'MJ: Conversations') {
                 return conv;
             }
-            const d = makeFakeEntity(`detail-${details.length}`);
+            const d = makeFakeEntity(`detail-${details.length}`, savedDetails);
             details.push(d);
             return d;
         }),
     } as unknown as IMetadataProvider;
-    return { provider, details };
+    return { provider, details, savedDetails };
 }
 
 const user: UserInfo = Object.assign(new UserInfo(), { ID: 'user-1' });
@@ -187,39 +224,7 @@ describe('CreateBridgeRoomTranscriptSink', () => {
     it('F11: updates previous row in-place when ReplacesPrevious is true', async () => {
         runViewMock.mockResolvedValue({ Success: true, Results: [{ ID: 'conv-f11' }] });
         const conv = makeFakeEntity('conv-f11');
-        const createdDetails = new Map<string, Record<string, unknown>>();
-        let seq = 0;
-        const provider = {
-            GetEntityObject: vi.fn(async (_name: string) => {
-                const entity: Record<string, unknown> = {
-                    ID: `detail-${seq++}`,
-                    NewRecord: vi.fn(),
-                    Load: vi.fn(async (id: string) => {
-                        const existing = createdDetails.get(id);
-                        if (!existing) {
-                            return false;
-                        }
-                        for (const [k, v] of Object.entries(existing)) {
-                            entity[k] = v;
-                        }
-                        return true;
-                    }),
-                    MarkServerAuthoredReply: vi.fn(),
-                    Save: vi.fn(async () => {
-                        const rowData: Record<string, unknown> = {};
-                        for (const [k, v] of Object.entries(entity)) {
-                            if (typeof v !== 'function') {
-                                rowData[k] = v;
-                            }
-                        }
-                        createdDetails.set(String(entity.ID), rowData);
-                        return true;
-                    }),
-                    LatestResult: { CompleteMessage: '' },
-                };
-                return entity;
-            }),
-        } as never;
+        const { provider, savedDetails } = makeProvider(conv);
 
         const sink = CreateBridgeRoomTranscriptSink({ ConversationType: 'Meeting Room' });
         await sink(
@@ -250,7 +255,7 @@ describe('CreateBridgeRoomTranscriptSink', () => {
             provider,
         );
 
-        const rows = Array.from(createdDetails.values());
+        const rows = Array.from(savedDetails.values());
         expect(rows).toHaveLength(1);
         expect(rows[0].Message).toBe('Let us schedule tomorrow morning');
         expect(rows[0].UtteranceEndMs).toBe(1850);
