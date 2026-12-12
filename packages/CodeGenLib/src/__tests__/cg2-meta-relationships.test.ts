@@ -12,7 +12,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const executed = vi.hoisted(() => ({ statements: [] as string[] }));
 const logs = vi.hoisted(() => ({ warnings: [] as string[] }));
-const relatedEntities = vi.hoisted(() => ({ byName: new Map<string, { ID: string; Name: string }>() }));
+const relatedEntities = vi.hoisted(() => ({ byName: new Map<string, { ID: string; Name: string; Fields?: Array<{ Name: string; IsPrimaryKey: boolean; IsUnique: boolean }> }>() }));
 
 vi.mock('mssql', () => ({}));
 vi.mock('../Config/config', () => ({
@@ -256,5 +256,40 @@ describe('LLM soft FKs respect AutoUpdateRelatedEntityInfo (#3160)', () => {
       const mm = new TestableRelationships();
       expect(await mm.ApplyLLMFKs(virtualEntity(), [fks[1]])).toBe(false);
       expect(executed.statements).toHaveLength(0);
+   });
+
+   it('skips a composite-PK multi-instance target when the source entity lacks __mj_integration_InstanceCode', async () => {
+      relatedEntities.byName.set('Members', {
+         ID: PARENT_ID,
+         Name: 'Members',
+         Fields: [
+            { Name: 'ID', IsPrimaryKey: true, IsUnique: false },
+            { Name: '__mj_integration_InstanceCode', IsPrimaryKey: true, IsUnique: false },
+         ],
+      });
+      const mm = new TestableRelationships();
+      expect(await mm.ApplyLLMFKs(virtualEntity(), [fks[0]])).toBe(false);
+      expect(executed.statements).toHaveLength(0);
+   });
+
+   it('accepts a composite-PK multi-instance target when the source entity also carries __mj_integration_InstanceCode', async () => {
+      relatedEntities.byName.set('Members', {
+         ID: PARENT_ID,
+         Name: 'Members',
+         Fields: [
+            { Name: 'ID', IsPrimaryKey: true, IsUnique: false },
+            { Name: '__mj_integration_InstanceCode', IsPrimaryKey: true, IsUnique: false },
+         ],
+      });
+      const scopedSource = new EntityInfo({
+         ID: CHILD_ID, Name: 'Member Report', SchemaName: 'app', BaseView: 'vwMemberReport', VirtualEntity: true,
+         EntityFields: [
+            { ID: 'f1', Name: 'MemberID', Type: 'uniqueidentifier', Sequence: 1, AutoUpdateRelatedEntityInfo: true, IsVirtual: false },
+            { ID: 'f3', Name: '__mj_integration_InstanceCode', Type: 'nvarchar', Sequence: 2, IsVirtual: false },
+         ],
+      });
+      const mm = new TestableRelationships();
+      expect(await mm.ApplyLLMFKs(scopedSource, [fks[0]])).toBe(true);
+      expect(executed.statements.join('\n')).toContain("Name='MemberID'");
    });
 });

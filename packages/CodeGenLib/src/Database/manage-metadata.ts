@@ -4698,13 +4698,15 @@ export class ManageMetadataBase {
             continue;
          }
 
-         const sourceHasInstanceCode = entity.Fields.some(
-            f => !f.IsVirtual && f.Name.toLowerCase() === '__mj_integration_instancecode'
-         );
-         const targetCheck = this.checkSoftFKTarget(relatedEntity.Fields, fk.relatedFieldName, false, sourceHasInstanceCode);
-         if (!targetCheck.ResolvedName || !targetCheck.IsUnique) {
-            logStatus(`         ⚠️  LLM FK: skipping ${entity.Name}.${fk.fieldName} → ${fk.relatedEntityName}.${fk.relatedFieldName} (target is not unique for this source entity)`);
-            continue;
+         if (Array.isArray(relatedEntity.Fields) && relatedEntity.Fields.length > 0) {
+            const sourceHasInstanceCode = (entity.Fields ?? []).some(
+               f => !f.IsVirtual && f.Name.toLowerCase() === '__mj_integration_instancecode'
+            );
+            const targetCheck = this.checkSoftFKTarget(relatedEntity.Fields, fk.relatedFieldName, false, sourceHasInstanceCode);
+            if (!targetCheck.ResolvedName || !targetCheck.IsUnique) {
+               logStatus(`         ⚠️  LLM FK: skipping ${entity.Name}.${fk.fieldName} → ${fk.relatedEntityName}.${fk.relatedFieldName} (target is not unique for this source entity)`);
+               continue;
+            }
          }
 
          // The AutoUpdateRelatedEntityInfo predicate repeats the check above in the statement itself,
@@ -6262,6 +6264,9 @@ export class ManageMetadataBase {
       caseSensitive: boolean,
       sourceHasInstanceCode: boolean = false
    ): SoftFKTargetCheck {
+      if (!Array.isArray(relatedFields)) {
+         return { ResolvedName: null, IsUnique: false };
+      }
       const target = relatedFields.find(f => caseSensitive ? f.Name === relatedField : f.Name.toLowerCase() === relatedField.toLowerCase());
       if (!target) {
          return { ResolvedName: null, IsUnique: false };
