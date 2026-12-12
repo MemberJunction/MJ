@@ -1,5 +1,5 @@
-import { Component, Input, Output, EventEmitter, ViewEncapsulation, ViewChild, ChangeDetectorRef, OnDestroy, HostListener, inject } from '@angular/core';
-import { EntityFieldInfo, EntityFieldTSType, EntityInfo, RunViewParams, LogError, CompositeKey, RunView, RecordMergeRequest } from '@memberjunction/core';
+import { Component, Input, Output, EventEmitter, ViewEncapsulation, ViewChild, ChangeDetectorRef, OnChanges, OnDestroy, SimpleChanges, HostListener, inject } from '@angular/core';
+import { EntityFieldInfo, EntityFieldTSType, EntityFieldValueListType, EntityInfo, RunViewParams, LogError, CompositeKey, RunView, RecordMergeRequest } from '@memberjunction/core';
 import { ExportColumn } from '@memberjunction/export-engine';
 import {
   RecordComparisonService,
@@ -88,7 +88,7 @@ export interface GridViewConfig {
   showRefreshButton?: boolean;
   /** Whether the Recycle Bin chip is shown in the grid toolbar. Defaults to `true` when absent. */
   showRecycleBin?: boolean;
-  /** Show inline + Quick-add row at the bottom of the grid (FLS CanCreate guarded). */
+  /** Show inline + Quick-add row at the top of the grid (FLS CanCreate guarded). */
   enableQuickAddRow?: boolean;
   /** Show sticky column totals footer bar at the bottom of the grid. */
   showTotalsFooter?: boolean;
@@ -275,6 +275,152 @@ export interface GridViewConfig {
         </div>
       }
 
+      <!-- Inline + Quick-Add Row at TOP of grid (FLS CanCreate guarded) -->
+      @if (EffectiveEnableQuickAddRow && CanQuickAddRecord) {
+        <div class="mj-grid-quick-add-row" data-testid="grid-quick-add-row">
+          <span class="mj-grid-quick-add-badge">
+            <i class="fa-solid fa-bolt" aria-hidden="true"></i>
+            Quick-Add
+          </span>
+          <div class="mj-grid-quick-add-fields">
+            @for (field of QuickAddFields; track field.Name) {
+              <div class="mj-grid-quick-add-field" [attr.data-field]="field.Name" [attr.data-control-kind]="GetQuickAddControlKind(field)">
+                <label class="mj-grid-quick-add-label">
+                  <span>{{ GetQuickAddFieldLabel(field) }}</span>
+                  @if (!field.AllowsNull) {
+                    <span class="mj-grid-quick-add-required" aria-hidden="true">*</span>
+                  }
+                </label>
+
+                @switch (GetQuickAddControlKind(field)) {
+                  @case ('fk') {
+                    <mj-grid-fk-picker
+                      class="mj-grid-quick-add-control"
+                      [attr.data-field]="field.Name"
+                      [RelatedEntityName]="field.RelatedEntity || ''"
+                      [RelatedEntityID]="field.RelatedEntityID"
+                      [Provider]="Provider"
+                      [ExtraFilter]="field.RelatedEntityFilter"
+                      [OrderBy]="field.RelatedEntityOrderBy"
+                      [Placeholder]="'Search ' + GetQuickAddFieldLabel(field) + '...'"
+                      [AriaLabel]="GetQuickAddFieldLabel(field)"
+                      [Disabled]="IsSavingQuickAdd"
+                      [Value]="StringQuickAddValue(field.Name) || null"
+                      (ValueChange)="UpdateQuickAddField(field.Name, $event)">
+                    </mj-grid-fk-picker>
+                  }
+                  @case ('valuelist-custom') {
+                    <mj-combobox
+                      class="mj-grid-quick-add-control"
+                      [attr.data-field]="field.Name"
+                      [Data]="GetQuickAddValueListOptions(field)"
+                      TextField="label"
+                      ValueField="value"
+                      [ValuePrimitive]="true"
+                      [AllowCustom]="true"
+                      [Filterable]="true"
+                      [Disabled]="IsSavingQuickAdd"
+                      [Placeholder]="'Select ' + GetQuickAddFieldLabel(field) + '...'"
+                      [AriaLabel]="GetQuickAddFieldLabel(field)"
+                      [ngModel]="QuickAddDraft[field.Name] ?? null"
+                      (ngModelChange)="UpdateQuickAddField(field.Name, $event)">
+                    </mj-combobox>
+                  }
+                  @case ('valuelist') {
+                    <mj-dropdown
+                      class="mj-grid-quick-add-control"
+                      [attr.data-field]="field.Name"
+                      [Data]="GetQuickAddValueListOptions(field)"
+                      TextField="label"
+                      ValueField="value"
+                      [ValuePrimitive]="true"
+                      [Disabled]="IsSavingQuickAdd"
+                      [Placeholder]="'Select ' + GetQuickAddFieldLabel(field) + '...'"
+                      [AriaLabel]="GetQuickAddFieldLabel(field)"
+                      [ngModel]="QuickAddDraft[field.Name] ?? null"
+                      (ngModelChange)="UpdateQuickAddField(field.Name, $event)">
+                    </mj-dropdown>
+                  }
+                  @case ('boolean') {
+                    <div class="mj-grid-quick-add-switch-wrap">
+                      <mj-switch
+                        [attr.data-field]="field.Name"
+                        [AriaLabel]="GetQuickAddFieldLabel(field)"
+                        [Disabled]="IsSavingQuickAdd"
+                        OnLabel="Yes"
+                        OffLabel="No"
+                        [ngModel]="BooleanQuickAddValue(field.Name)"
+                        (ngModelChange)="UpdateQuickAddField(field.Name, $event)">
+                      </mj-switch>
+                    </div>
+                  }
+                  @case ('date') {
+                    <mj-datepicker
+                      class="mj-grid-quick-add-control"
+                      [attr.data-field]="field.Name"
+                      [AriaLabel]="GetQuickAddFieldLabel(field)"
+                      [Placeholder]="GetQuickAddFieldLabel(field)"
+                      [Disabled]="IsSavingQuickAdd"
+                      [ngModel]="DateQuickAddValue(field.Name)"
+                      (ngModelChange)="UpdateQuickAddField(field.Name, $event)">
+                    </mj-datepicker>
+                  }
+                  @case ('number') {
+                    <mj-numeric-input
+                      class="mj-grid-quick-add-control"
+                      [attr.data-field]="field.Name"
+                      [AriaLabel]="GetQuickAddFieldLabel(field)"
+                      [Placeholder]="GetQuickAddFieldLabel(field)"
+                      [Disabled]="IsSavingQuickAdd"
+                      [ngModel]="NumberQuickAddValue(field.Name)"
+                      (ngModelChange)="UpdateQuickAddField(field.Name, $event)">
+                    </mj-numeric-input>
+                  }
+                  @default {
+                    <input
+                      type="text"
+                      class="mj-grid-input mj-grid-quick-add-input"
+                      [attr.data-field]="field.Name"
+                      [attr.aria-label]="GetQuickAddFieldLabel(field)"
+                      [placeholder]="GetQuickAddFieldLabel(field) + (!field.AllowsNull ? ' *' : '')"
+                      [disabled]="IsSavingQuickAdd"
+                      [ngModel]="StringQuickAddValue(field.Name)"
+                      (ngModelChange)="UpdateQuickAddField(field.Name, $event)"
+                      (keydown.enter)="SubmitQuickAddRow()" />
+                  }
+                }
+              </div>
+            }
+          </div>
+          <div class="mj-grid-quick-add-actions">
+            <button
+              mjButton
+              type="button"
+              Size="sm"
+              Variant="primary"
+              data-testid="grid-quick-add-submit"
+              [disabled]="IsSavingQuickAdd"
+              (click)="SubmitQuickAddRow()">
+              <i class="fa-solid fa-plus" aria-hidden="true"></i>
+              <span>{{ IsSavingQuickAdd ? 'Saving...' : 'Add Row' }}</span>
+            </button>
+            <button
+              mjButton
+              type="button"
+              Size="sm"
+              Variant="icon"
+              AriaLabel="Close Quick-Add"
+              data-testid="grid-quick-add-close"
+              (click)="ToggleQuickAddRow()">
+              <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+            </button>
+          </div>
+          @if (QuickAddError) {
+            <span class="mj-grid-quick-add-error" role="alert" data-testid="grid-quick-add-error">{{ QuickAddError }}</span>
+          }
+        </div>
+      }
+
       <div class="mj-grid-main-wrap">
         <mj-entity-data-grid
       #grid
@@ -328,39 +474,6 @@ export interface GridViewConfig {
     >
     </mj-entity-data-grid>
       </div>
-
-      <!-- Inline + Quick-Add Row (FLS CanCreate guarded) -->
-      @if (EffectiveEnableQuickAddRow && CanQuickAddRecord) {
-        <div class="mj-grid-quick-add-row" data-testid="grid-quick-add-row">
-          <span class="mj-grid-quick-add-badge">
-            <i class="fa-solid fa-plus" aria-hidden="true"></i>
-            Quick-Add
-          </span>
-          @for (field of QuickAddFields; track field.Name) {
-            <input
-              type="text"
-              class="mj-grid-input mj-grid-quick-add-input"
-              [attr.data-field]="field.Name"
-              [placeholder]="field.DisplayNameOrName + (!field.AllowsNull ? ' *' : '')"
-              [ngModel]="QuickAddDraft[field.Name]"
-              (ngModelChange)="UpdateQuickAddField(field.Name, $event)"
-              (keydown.enter)="SubmitQuickAddRow()" />
-          }
-          <button
-            mjButton
-            type="button"
-            Size="sm"
-            Variant="primary"
-            data-testid="grid-quick-add-submit"
-            [disabled]="IsSavingQuickAdd"
-            (click)="SubmitQuickAddRow()">
-            {{ IsSavingQuickAdd ? 'Saving...' : 'Add Row' }}
-          </button>
-          @if (QuickAddError) {
-            <span class="mj-grid-quick-add-error" role="alert">{{ QuickAddError }}</span>
-          }
-        </div>
-      }
 
       <!-- Sticky Totals Footer Bar -->
       @if (EffectiveShowTotalsFooter && FooterSummaries.length > 0) {
@@ -654,27 +767,80 @@ export interface GridViewConfig {
       }
       .mj-grid-quick-add-row {
         display: flex;
-        align-items: center;
+        align-items: flex-end;
         flex-wrap: wrap;
-        gap: 8px;
-        padding: 8px 12px;
+        gap: 10px 12px;
+        padding: 10px 14px;
         background: color-mix(in srgb, var(--mj-brand-primary) 5%, var(--mj-bg-surface-card));
-        border-top: 1px solid var(--mj-border-default);
+        border-bottom: 1px solid var(--mj-border-default);
         flex-shrink: 0;
       }
       .mj-grid-quick-add-badge {
         display: inline-flex;
         align-items: center;
         gap: 5px;
+        height: 32px;
         font-size: 12px;
         font-weight: 600;
         color: var(--mj-brand-primary);
+        flex-shrink: 0;
+      }
+      .mj-grid-quick-add-fields {
+        display: flex;
+        align-items: flex-end;
+        flex-wrap: wrap;
+        gap: 8px 12px;
+        flex: 1 1 auto;
+        min-width: 0;
+      }
+      .mj-grid-quick-add-field {
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+        min-width: 140px;
+        flex: 1 1 160px;
+        max-width: 260px;
+      }
+      .mj-grid-quick-add-field[data-control-kind="boolean"] {
+        flex: 0 0 auto;
+        min-width: 96px;
+        max-width: 140px;
+      }
+      .mj-grid-quick-add-label {
+        display: inline-flex;
+        align-items: center;
+        gap: 2px;
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--mj-text-secondary);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .mj-grid-quick-add-required {
+        color: var(--mj-status-error);
+      }
+      .mj-grid-quick-add-control {
+        width: 100%;
+      }
+      .mj-grid-quick-add-switch-wrap {
+        display: flex;
+        align-items: center;
+        height: 32px;
       }
       .mj-grid-quick-add-input {
-        min-width: 130px;
-        flex: 1 1 130px;
+        width: 100%;
+        height: 32px;
+      }
+      .mj-grid-quick-add-actions {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        height: 32px;
+        flex-shrink: 0;
       }
       .mj-grid-quick-add-error {
+        flex: 1 0 100%;
         font-size: 12px;
         color: var(--mj-status-error-text);
       }
@@ -731,7 +897,7 @@ export interface GridViewConfig {
     `,
   ],
 })
-export class GridViewRendererComponent extends BaseAngularComponent implements IViewRenderer<GridViewConfig>, OnDestroy {
+export class GridViewRendererComponent extends BaseAngularComponent implements IViewRenderer<GridViewConfig>, OnChanges, OnDestroy {
   /** Change detection ref used to flush dialog visibility toggles driven by grid events. */
   private cdr = inject(ChangeDetectorRef);
 
@@ -1092,7 +1258,7 @@ export class GridViewRendererComponent extends BaseAngularComponent implements I
               id: 'mj-grid-quick-add',
               text: 'Quick-Add',
               icon: 'fa-solid fa-bolt',
-              tooltip: 'Toggle inline quick-add row at bottom of grid',
+              tooltip: 'Toggle inline quick-add row at top of grid',
               position: 'left' as const,
               cssClass: 'toolbar-btn-quiet',
               testId: 'grid-toggle-quick-add-btn',
@@ -1231,11 +1397,31 @@ export class GridViewRendererComponent extends BaseAngularComponent implements I
   public DraftRuleOp: GridConditionalFormatOp = 'eq';
   public DraftRuleValue = '';
   public DraftRuleTone: GridConditionalFormatTone = 'brand';
-  public QuickAddDraft: Record<string, string> = {};
+  public QuickAddDraft: Record<string, unknown> = {};
   public IsSavingQuickAdd = false;
   public QuickAddError: string | null = null;
   public TsvCopyFeedback = '';
   public LastCopiedTsv = '';
+  private quickAddDefaultsEntityId: string | null = null;
+
+  ngOnChanges(changes: SimpleChanges): void {
+    const entityChanged = Boolean(changes['entity']);
+    const configChanged = Boolean(changes['config']);
+    if (entityChanged) {
+      this.quickAddDefaultsEntityId = null;
+      this.QuickAddError = null;
+      if (this.EffectiveEnableQuickAddRow && this.CanQuickAddRecord) {
+        this.hydrateQuickAddDefaults();
+      } else {
+        this.QuickAddDraft = {};
+      }
+    } else if (configChanged && this.EffectiveEnableQuickAddRow && this.CanQuickAddRecord) {
+      const currentEntityId = this.entity?.ID ?? null;
+      if (currentEntityId && this.quickAddDefaultsEntityId !== currentEntityId) {
+        this.hydrateQuickAddDefaults();
+      }
+    }
+  }
 
   public get EffectiveShowTotalsFooter(): boolean {
     return this.config.showTotalsFooter ?? false;
@@ -1286,21 +1472,206 @@ export class GridViewRendererComponent extends BaseAngularComponent implements I
     return Boolean(perms?.CanCreate);
   }
 
+  /** Minimum number of fields populated in Quick-Add when optional DefaultInView columns exist. */
+  private static readonly QUICK_ADD_MIN_FIELDS = 4; // Form ergonomics: shows primary fields even when few are NOT NULL
+  /** Upper bound on Quick-Add inline fields so the top bar stays scannable on wide entities. */
+  private static readonly QUICK_ADD_MAX_FIELDS = 8; // Visual density: keeps inline Quick-Add strip compact at top of grid
+
   public get QuickAddFields(): EntityFieldInfo[] {
     if (!this.entity) return [];
-    const writable = this.entity.Fields.filter(
-      (f) =>
-        !f.IsPrimaryKey &&
-        !f.ReadOnly &&
-        !f.AutoIncrement &&
-        !f.IsVirtual &&
-        !f.Name.toLowerCase().startsWith('__mj_')
+    const writable = this.entity.Fields
+      .filter(
+        (f) =>
+          !f.IsPrimaryKey &&
+          !f.ReadOnly &&
+          !f.AutoIncrement &&
+          !f.IsVirtual &&
+          f.AllowUpdateAPI !== false &&
+          !f.Name.toLowerCase().startsWith('__mj_')
+      )
+      .sort((a, b) => (a.Sequence ?? Number.MAX_SAFE_INTEGER) - (b.Sequence ?? Number.MAX_SAFE_INTEGER));
+
+    const nameField = this.entity.NameField;
+    const picked: EntityFieldInfo[] = [];
+    const seen = new Set<string>();
+    const addField = (f: EntityFieldInfo | null | undefined): void => {
+      if (!f || seen.has(f.Name)) return;
+      if (!writable.some((w) => w.Name === f.Name)) return;
+      seen.add(f.Name);
+      picked.push(f);
+    };
+
+    // 1. Entity NameField (or IsNameField fields) first
+    addField(nameField);
+    for (const f of writable) {
+      if (f.IsNameField) addField(f);
+    }
+    // 2. All required writable fields (preserving Sequence order)
+    for (const f of writable) {
+      if (!f.AllowsNull) addField(f);
+    }
+    // 3. Fill up to QUICK_ADD_MIN_FIELDS with DefaultInView optional fields if sparse
+    if (picked.length < GridViewRendererComponent.QUICK_ADD_MIN_FIELDS) {
+      for (const f of writable) {
+        if (picked.length >= GridViewRendererComponent.QUICK_ADD_MIN_FIELDS) break;
+        if (f.AllowsNull && f.DefaultInView) addField(f);
+      }
+    }
+    return picked.slice(0, GridViewRendererComponent.QUICK_ADD_MAX_FIELDS);
+  }
+
+  public GetQuickAddControlKind(
+    field: EntityFieldInfo
+  ): 'fk' | 'valuelist' | 'valuelist-custom' | 'boolean' | 'date' | 'number' | 'text' {
+    if (field.RelatedEntityID || field.RelatedEntity) {
+      return 'fk';
+    }
+    if (
+      field.ValueListType &&
+      field.ValueListType !== EntityFieldValueListType.None &&
+      (field.EntityFieldValues?.length ?? 0) > 0
+    ) {
+      return field.ValueListType === EntityFieldValueListType.ListOrUserEntry
+        ? 'valuelist-custom'
+        : 'valuelist';
+    }
+    switch (field.TSType) {
+      case EntityFieldTSType.Boolean:
+        return 'boolean';
+      case EntityFieldTSType.Date:
+        return 'date';
+      case EntityFieldTSType.Number:
+        return 'number';
+      default:
+        return 'text';
+    }
+  }
+
+  public GetQuickAddFieldLabel(field: EntityFieldInfo): string {
+    const raw = (field.DisplayNameOrName || field.Name).trim();
+    if ((field.RelatedEntityID || field.RelatedEntity) && !field.DisplayName && /\s+ID$/i.test(raw)) {
+      return raw.replace(/\s+ID$/i, '');
+    }
+    if ((field.RelatedEntityID || field.RelatedEntity) && !field.DisplayName && /[a-z]ID$/.test(raw)) {
+      return raw.slice(0, -2);
+    }
+    return raw;
+  }
+
+  public GetQuickAddValueListOptions(field: EntityFieldInfo): Array<{ value: string; label: string }> {
+    const values = [...(field.EntityFieldValues ?? [])].sort(
+      (a, b) => (a.Sequence ?? 0) - (b.Sequence ?? 0)
     );
-    const prioritized = [
-      ...writable.filter((f) => f.IsNameField || !f.AllowsNull),
-      ...writable.filter((f) => !f.IsNameField && f.AllowsNull && f.DefaultInView),
-    ];
-    return prioritized.slice(0, 4);
+    return values
+      .map((entry) => {
+        const val = (entry.Value ?? entry.Code ?? '').trim();
+        const label = (entry.Value ?? entry.Code ?? '').trim();
+        return { value: val, label };
+      })
+      .filter((opt) => opt.value.length > 0);
+  }
+
+  public StringQuickAddValue(fieldName: string): string {
+    const val = this.QuickAddDraft[fieldName];
+    return val == null ? '' : String(val);
+  }
+
+  public BooleanQuickAddValue(fieldName: string): boolean {
+    return this.QuickAddDraft[fieldName] === true;
+  }
+
+  public NumberQuickAddValue(fieldName: string): number | null {
+    const val = this.QuickAddDraft[fieldName];
+    if (typeof val === 'number' && Number.isFinite(val)) return val;
+    if (typeof val === 'string' && val.trim() !== '') {
+      const parsed = Number(val);
+      return Number.isFinite(parsed) ? parsed : null;
+    }
+    return null;
+  }
+
+  public DateQuickAddValue(fieldName: string): Date | null {
+    const val = this.QuickAddDraft[fieldName];
+    if (val instanceof Date && !Number.isNaN(val.getTime())) return val;
+    if (typeof val === 'string' && val.trim() !== '') {
+      const parsed = new Date(val);
+      return Number.isNaN(parsed.getTime()) ? null : parsed;
+    }
+    return null;
+  }
+
+  private hydrateQuickAddDefaults(): void {
+    const nextDraft: Record<string, unknown> = {};
+    for (const field of this.QuickAddFields) {
+      const parsedDefault = this.parseQuickAddDefaultValue(field);
+      if (parsedDefault !== undefined) {
+        nextDraft[field.Name] = parsedDefault;
+      } else if (field.TSType === EntityFieldTSType.Boolean && !field.AllowsNull) {
+        nextDraft[field.Name] = false;
+      }
+    }
+    this.QuickAddDraft = nextDraft;
+    this.quickAddDefaultsEntityId = this.entity?.ID ?? null;
+  }
+
+  private parseQuickAddDefaultValue(field: EntityFieldInfo): unknown {
+    const raw = field.DefaultValue;
+    if (raw == null) {
+      return undefined;
+    }
+    let cleaned = String(raw).trim();
+    if (!cleaned) {
+      return undefined;
+    }
+    // Strip balanced SQL Server default constraint parens, e.g. ((0)) -> 0, ('Active') -> 'Active'
+    while (cleaned.startsWith('(') && cleaned.endsWith(')')) {
+      const inner = cleaned.slice(1, -1).trim();
+      if (!this.hasBalancedParens(inner)) break;
+      cleaned = inner;
+    }
+    // Skip dynamic SQL server expressions / functions (getdate(), getutcdate(), newid(), etc.)
+    if (/^[a-z_][a-z0-9_]*\s*\(.*\)$/i.test(cleaned) || /^current_timestamp$/i.test(cleaned)) {
+      return undefined;
+    }
+    // Strip SQL N'...' or '...' string literal quotes
+    if ((cleaned.startsWith("N'") || cleaned.startsWith("n'")) && cleaned.endsWith("'") && cleaned.length >= 3) {
+      cleaned = cleaned.slice(2, -1).replace(/''/g, "'");
+    } else if (cleaned.startsWith("'") && cleaned.endsWith("'") && cleaned.length >= 2) {
+      cleaned = cleaned.slice(1, -1).replace(/''/g, "'");
+    }
+    if (!cleaned && field.TSType !== EntityFieldTSType.String) {
+      return undefined;
+    }
+    switch (field.TSType) {
+      case EntityFieldTSType.Boolean: {
+        const lower = cleaned.toLowerCase();
+        if (lower === '1' || lower === 'true') return true;
+        if (lower === '0' || lower === 'false') return false;
+        return undefined;
+      }
+      case EntityFieldTSType.Number: {
+        const num = Number(cleaned);
+        return Number.isFinite(num) ? num : undefined;
+      }
+      case EntityFieldTSType.Date: {
+        const dt = new Date(cleaned);
+        return Number.isNaN(dt.getTime()) ? undefined : dt;
+      }
+      default:
+        return cleaned;
+    }
+  }
+
+  private hasBalancedParens(text: string): boolean {
+    let depth = 0;
+    for (let i = 0; i < text.length; i++) {
+      if (text[i] === '(') depth++;
+      else if (text[i] === ')') {
+        depth--;
+        if (depth < 0) return false;
+      }
+    }
+    return depth === 0;
   }
 
   public get EffectiveColumnSummaries(): Record<string, GridColumnSummaryOp> {
@@ -1354,8 +1725,13 @@ export class GridViewRendererComponent extends BaseAngularComponent implements I
   }
 
   public ToggleQuickAddRow(): void {
+    if (!this.CanQuickAddRecord) return;
     const next = !this.EffectiveEnableQuickAddRow;
     this.config = { ...this.config, enableQuickAddRow: next };
+    this.QuickAddError = null;
+    if (next) {
+      this.hydrateQuickAddDefaults();
+    }
     this.configChanged.emit(this.config);
     this.cdr.markForCheck();
   }
@@ -1466,32 +1842,43 @@ export class GridViewRendererComponent extends BaseAngularComponent implements I
     return field?.DisplayNameOrName ?? fieldName;
   }
 
-  public UpdateQuickAddField(fieldName: string, value: string): void {
+  public UpdateQuickAddField(fieldName: string, value: unknown): void {
     this.QuickAddDraft = { ...this.QuickAddDraft, [fieldName]: value };
+    if (this.QuickAddError) {
+      this.QuickAddError = null;
+    }
+    this.cdr.markForCheck();
   }
 
   public async SubmitQuickAddRow(): Promise<boolean> {
     if (!this.entity || !this.CanQuickAddRecord || this.IsSavingQuickAdd) return false;
+
+    const payload: Record<string, unknown> = {};
+    for (const field of this.QuickAddFields) {
+      const raw = this.QuickAddDraft[field.Name];
+      const coerced = this.coerceQuickAddValue(field, raw);
+      if (coerced !== undefined) {
+        payload[field.Name] = coerced;
+      } else if (!field.AllowsNull && !field.DefaultValue) {
+        this.QuickAddError = `${this.GetQuickAddFieldLabel(field)} is required.`;
+        this.cdr.markForCheck();
+        return false;
+      }
+    }
+
     this.IsSavingQuickAdd = true;
     this.QuickAddError = null;
     this.cdr.markForCheck();
     try {
       const provider = this.ProviderToUse;
       const newObj = await provider.GetEntityObject(this.entity.Name, provider.CurrentUser);
-      const payload: Record<string, unknown> = {};
-      for (const field of this.QuickAddFields) {
-        const raw = this.QuickAddDraft[field.Name];
-        if (raw !== undefined && raw.trim() !== '') {
-          payload[field.Name] = field.TSType === EntityFieldTSType.Number ? Number(raw) : raw.trim();
-        }
-      }
       newObj.SetMany(payload, true);
       const saved = await newObj.Save();
       if (!saved) {
         this.QuickAddError = newObj.LatestResult?.CompleteMessage || 'Failed to create record.';
         return false;
       }
-      this.QuickAddDraft = {};
+      this.hydrateQuickAddDefaults();
       this.dataRequest.emit(this.currentPageDataRequest());
       return true;
     } catch (err) {
@@ -1500,6 +1887,34 @@ export class GridViewRendererComponent extends BaseAngularComponent implements I
     } finally {
       this.IsSavingQuickAdd = false;
       this.cdr.markForCheck();
+    }
+  }
+
+  private coerceQuickAddValue(field: EntityFieldInfo, raw: unknown): unknown {
+    if (raw === undefined || raw === null) {
+      return undefined;
+    }
+    switch (field.TSType) {
+      case EntityFieldTSType.Boolean:
+        return typeof raw === 'boolean' ? raw : raw === 'true' || raw === '1';
+      case EntityFieldTSType.Number: {
+        if (typeof raw === 'number') return Number.isFinite(raw) ? raw : undefined;
+        const s = String(raw).trim();
+        if (!s) return undefined;
+        const n = Number(s);
+        return Number.isFinite(n) ? n : undefined;
+      }
+      case EntityFieldTSType.Date: {
+        if (raw instanceof Date) return Number.isNaN(raw.getTime()) ? undefined : raw;
+        const s = String(raw).trim();
+        if (!s) return undefined;
+        const dt = new Date(s);
+        return Number.isNaN(dt.getTime()) ? undefined : dt;
+      }
+      default: {
+        const s = String(raw).trim();
+        return s.length > 0 ? s : undefined;
+      }
     }
   }
 

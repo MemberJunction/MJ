@@ -25,6 +25,7 @@ export * from './lib/entity-data-grid/models/grid-types';
 export * from './lib/entity-data-grid/events/grid-events';
 export * from './lib/entity-data-grid/grid-context-menu/grid-context-menu.component';
 export * from './lib/entity-data-grid/grid-fk-cell-editor/grid-fk-cell-editor.component';
+export * from './lib/entity-data-grid/grid-fk-picker/grid-fk-picker.component';
 export * from './lib/entity-data-grid/grid-bulk-action-bar/grid-bulk-action-bar.component';
 export * from './lib/entity-data-grid/grid-bulk-edit-dialog/grid-bulk-edit-dialog.component';
 

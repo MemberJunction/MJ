@@ -24,8 +24,17 @@ import {
   type ViewingRecord,
 } from '@memberjunction/viewing-core';
 import { RecordComparisonService } from '@memberjunction/ng-record-merge';
-import { MJButtonDirective, MJDialogComponent } from '@memberjunction/ng-ui-components';
+import {
+  MJButtonDirective,
+  MJComboboxComponent,
+  MJDatepickerComponent,
+  MJDialogComponent,
+  MJDropdownComponent,
+  MJNumericInputComponent,
+  MJSwitchComponent,
+} from '@memberjunction/ng-ui-components';
 import { EntityDataGridComponent } from '../../entity-data-grid/entity-data-grid.component';
+import { MjGridFkPickerComponent } from '../../entity-data-grid/grid-fk-picker/grid-fk-picker.component';
 import type { GridColumnPinChangeEvent } from '../../entity-data-grid/models/grid-types';
 import { GridViewRendererComponent, type GridViewConfig } from './grid-view-renderer.component';
 
@@ -113,7 +122,21 @@ function provider(overrides: Partial<Record<string, unknown>> = {}): IMetadataPr
 
 function render(entity: EntityInfo | null, p: IMetadataProvider) {
   return renderComponentFixture(GridViewRendererComponent, {
-    imports: [FormsModule, GridStub, MergePanelStub, ListDialogStub, ConfirmDialogStub, MJDialogComponent, MJButtonDirective],
+    imports: [
+      FormsModule,
+      GridStub,
+      MergePanelStub,
+      ListDialogStub,
+      ConfirmDialogStub,
+      MJDialogComponent,
+      MJButtonDirective,
+      MJDropdownComponent,
+      MJComboboxComponent,
+      MJSwitchComponent,
+      MJDatepickerComponent,
+      MJNumericInputComponent,
+      MjGridFkPickerComponent,
+    ],
     declarations: [GridViewRendererComponent],
     providers: [
       {
@@ -800,6 +823,308 @@ describe('GridViewRendererComponent merge wiring', () => {
       expect(el.classList.contains('mj-cf-badge')).toBe(true);
       expect(el.querySelector('img')).toBeNull();
       expect(el.textContent).toBe(xssPayload);
+    });
+  });
+
+  describe('Grid Quick-Add UX Overhaul (top placement, typed controls, defaults, CanCreate gate)', () => {
+    function makeCommitteeTypeEntity(canRead = true): EntityInfo {
+      const typeEntity = new EntityInfo({
+        ID: 'E-COMM-TYPES',
+        Name: 'MJ_BizApps_Committees: Committee Types',
+        DisplayName: 'Committee Types',
+        Status: 'Active',
+        Fields: [
+          { ID: 'CT1', Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, IsPrimaryKey: true, Sequence: 1 },
+          { ID: 'CT2', Name: 'Name', Type: 'nvarchar', AllowsNull: false, IsNameField: true, Sequence: 2 },
+        ],
+      });
+      typeEntity.GetUserPermisions = () => ({
+        CanRead: canRead,
+        CanCreate: false,
+        CanUpdate: false,
+        CanDelete: false,
+      }) as ReturnType<EntityInfo['GetUserPermisions']>;
+      return typeEntity;
+    }
+
+    function makeCommitteeEntity(canCreate = true): EntityInfo {
+      const entity = new EntityInfo({
+        ID: 'E-COMMITTEES',
+        Name: 'MJ_BizApps_Committees: Committees',
+        DisplayName: 'Committees',
+        Status: 'Active',
+        AllowCreateAPI: true,
+        Fields: [
+          { ID: 'F1', Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, IsPrimaryKey: true, AllowUpdateAPI: false, Sequence: 1 },
+          { ID: 'F2', Name: 'Name', DisplayName: 'Name', Type: 'nvarchar', AllowsNull: false, IsNameField: true, DefaultInView: true, AllowUpdateAPI: true, Sequence: 2 },
+          {
+            ID: 'F3',
+            Name: 'TypeID',
+            Type: 'uniqueidentifier',
+            AllowsNull: false,
+            RelatedEntityID: 'E-COMM-TYPES',
+            RelatedEntity: 'MJ_BizApps_Committees: Committee Types',
+            DefaultInView: true,
+            AllowUpdateAPI: true,
+            Sequence: 3,
+          },
+          {
+            ID: 'F4',
+            Name: 'Status',
+            DisplayName: 'Status',
+            Type: 'nvarchar',
+            AllowsNull: false,
+            DefaultValue: "('Active')",
+            ValueListType: 'List',
+            EntityFieldValues: [
+              { ID: 'V2', Sequence: 2, Value: 'Inactive', Code: 'Inactive' },
+              { ID: 'V1', Sequence: 1, Value: 'Active', Code: 'Active' },
+              { ID: 'V3', Sequence: 3, Value: 'Archived', Code: 'Archived' },
+            ],
+            DefaultInView: true,
+            AllowUpdateAPI: true,
+            Sequence: 4,
+          },
+          {
+            ID: 'F5',
+            Name: 'IsPublic',
+            DisplayName: 'Is Public',
+            Type: 'bit',
+            AllowsNull: false,
+            DefaultValue: '((0))',
+            DefaultInView: true,
+            AllowUpdateAPI: true,
+            Sequence: 5,
+          },
+          {
+            ID: 'F6',
+            Name: 'Category',
+            DisplayName: 'Category',
+            Type: 'nvarchar',
+            AllowsNull: false,
+            DefaultValue: "('Governance')",
+            ValueListType: 'ListOrUserEntry',
+            EntityFieldValues: [
+              { ID: 'C1', Sequence: 1, Value: 'Governance', Code: 'Governance' },
+              { ID: 'C2', Sequence: 2, Value: 'Standards', Code: 'Standards' },
+            ],
+            AllowUpdateAPI: true,
+            Sequence: 6,
+          },
+          {
+            ID: 'F7',
+            Name: 'SeatLimit',
+            DisplayName: 'Seat Limit',
+            Type: 'int',
+            AllowsNull: false,
+            DefaultValue: '((12))',
+            AllowUpdateAPI: true,
+            Sequence: 7,
+          },
+          {
+            ID: 'F8',
+            Name: 'FormedDate',
+            DisplayName: 'Formed Date',
+            Type: 'date',
+            AllowsNull: false,
+            DefaultValue: '(getutcdate())',
+            AllowUpdateAPI: true,
+            Sequence: 8,
+          },
+        ],
+      });
+      entity.GetUserPermisions = () => ({
+        CanRead: true,
+        CanCreate: canCreate,
+        CanUpdate: true,
+        CanDelete: false,
+      }) as ReturnType<EntityInfo['GetUserPermisions']>;
+      return entity;
+    }
+
+    it('renders Quick-Add at the TOP of the grid (before mj-entity-data-grid) with typed controls and hydrated SQL defaults', async () => {
+      const committeeTypeEntity = makeCommitteeTypeEntity(true);
+      const committeeEntity = makeCommitteeEntity(true);
+      const runViewSpy = vi.fn().mockResolvedValue({
+        Success: true,
+        Results: [
+          { ID: 'TYPE-UUID-1', Name: 'Advisory Board' },
+          { ID: 'TYPE-UUID-2', Name: 'Standing Committee' },
+        ],
+      });
+      const fakeProvider = provider({
+        Entities: [committeeEntity, committeeTypeEntity],
+        EntityByName: (name: string) =>
+          [committeeEntity, committeeTypeEntity].find((e) => e.Name === name) ?? null,
+        RunView: runViewSpy,
+      });
+
+      const f = render(committeeEntity, fakeProvider);
+      f.componentRef.setInput('config', { enableQuickAddRow: true });
+      f.detectChanges();
+
+      const quickAddRow = query(f, '[data-testid="grid-quick-add-row"]');
+      const gridEl = query(f, 'mj-entity-data-grid');
+      expect(quickAddRow).not.toBeNull();
+      expect(gridEl).not.toBeNull();
+      // Quick-Add MUST appear BEFORE mj-entity-data-grid in DOM order (top of grid, not bottom!)
+      expect(Boolean(quickAddRow!.compareDocumentPosition(gridEl!) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+
+      // Typed controls rendered per field metadata
+      expect(query(f, '[data-field="Name"] input[type="text"]')).not.toBeNull();
+      expect(query(f, '[data-field="TypeID"] mj-grid-fk-picker')).not.toBeNull();
+      expect(query(f, '[data-field="Status"] mj-dropdown')).not.toBeNull();
+      expect(query(f, '[data-field="IsPublic"] mj-switch')).not.toBeNull();
+      expect(query(f, '[data-field="Category"] mj-combobox')).not.toBeNull();
+      expect(query(f, '[data-field="SeatLimit"] mj-numeric-input')).not.toBeNull();
+      expect(query(f, '[data-field="FormedDate"] mj-datepicker')).not.toBeNull();
+
+      // Auto-label strips trailing ID on FK fields
+      expect(text(f, '[data-field="TypeID"] .mj-grid-quick-add-label')).toContain('Type');
+      expect(text(f, '[data-field="TypeID"] .mj-grid-quick-add-label')).not.toContain('TypeID');
+
+      // ValueList options sorted by Sequence
+      const statusField = committeeEntity.Fields.find((fld) => fld.Name === 'Status')!;
+      expect(f.componentInstance.GetQuickAddValueListOptions(statusField).map((o) => o.value)).toEqual([
+        'Active',
+        'Inactive',
+        'Archived',
+      ]);
+
+      // SQL defaults hydrated cleanly into QuickAddDraft
+      expect(f.componentInstance.QuickAddDraft['Status']).toBe('Active');
+      expect(f.componentInstance.QuickAddDraft['IsPublic']).toBe(false);
+      expect(f.componentInstance.QuickAddDraft['Category']).toBe('Governance');
+      expect(f.componentInstance.QuickAddDraft['SeatLimit']).toBe(12);
+      expect(f.componentInstance.QuickAddDraft['FormedDate']).toBeUndefined(); // getutcdate() skipped
+
+      // FK picker loads options via provider RunView with human-readable labels and stores PK on select
+      const fkPickerDe = f.debugElement.query(By.directive(MjGridFkPickerComponent));
+      const fkPicker = fkPickerDe.componentInstance as MjGridFkPickerComponent;
+      await fkPicker.LoadOptions('Advisory');
+      f.detectChanges();
+
+      expect(runViewSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          EntityName: 'MJ_BizApps_Committees: Committee Types',
+          UserSearchString: 'Advisory',
+          MaxRows: 25,
+          ResultType: 'simple',
+        }),
+        expect.anything()
+      );
+      expect(fkPicker.Options).toEqual([
+        { value: 'TYPE-UUID-1', label: 'Advisory Board' },
+        { value: 'TYPE-UUID-2', label: 'Standing Committee' },
+      ]);
+      fkPicker.OnValueSelected('TYPE-UUID-1');
+      f.detectChanges();
+      expect(f.componentInstance.QuickAddDraft['TypeID']).toBe('TYPE-UUID-1');
+    });
+
+    it('validates required fields, submits typed payload via ProviderToUse.GetEntityObject, refreshes grid, and resets back to defaults', async () => {
+      const committeeTypeEntity = makeCommitteeTypeEntity(true);
+      const committeeEntity = makeCommitteeEntity(true);
+      let submittedPayload: Record<string, unknown> | null = null;
+      const saveSpy = vi.fn().mockResolvedValue(true);
+      const getEntitySpy = vi.fn().mockResolvedValue({
+        SetMany: (payload: Record<string, unknown>) => {
+          submittedPayload = { ...payload };
+        },
+        Save: saveSpy,
+        LatestResult: null,
+      });
+      const fakeProvider = provider({
+        Entities: [committeeEntity, committeeTypeEntity],
+        EntityByName: (name: string) =>
+          [committeeEntity, committeeTypeEntity].find((e) => e.Name === name) ?? null,
+        GetEntityObject: getEntitySpy,
+      });
+
+      const f = render(committeeEntity, fakeProvider);
+      f.componentInstance.ToggleQuickAddRow();
+      f.detectChanges();
+
+      // Missing Name (required, no default) -> surfaces validation error and does NOT call Save
+      const failedValidation = await f.componentInstance.SubmitQuickAddRow();
+      expect(failedValidation).toBe(false);
+      expect(f.componentInstance.QuickAddError).toBe('Name is required.');
+      expect(getEntitySpy).not.toHaveBeenCalled();
+
+      // Populate typed fields and submit
+      f.componentInstance.UpdateQuickAddField('Name', 'AI Ethics Committee');
+      f.componentInstance.UpdateQuickAddField('TypeID', 'TYPE-UUID-1');
+      f.componentInstance.UpdateQuickAddField('IsPublic', true);
+      f.componentInstance.UpdateQuickAddField('SeatLimit', 15);
+      const formed = new Date(2026, 5, 1);
+      f.componentInstance.UpdateQuickAddField('FormedDate', formed);
+
+      const dataRequests: unknown[] = [];
+      f.componentInstance.dataRequest.subscribe((req) => dataRequests.push(req));
+
+      const ok = await f.componentInstance.SubmitQuickAddRow();
+      f.detectChanges();
+
+      expect(ok).toBe(true);
+      expect(saveSpy).toHaveBeenCalledTimes(1);
+      expect(submittedPayload).toEqual({
+        Name: 'AI Ethics Committee',
+        TypeID: 'TYPE-UUID-1',
+        Status: 'Active',
+        IsPublic: true,
+        Category: 'Governance',
+        SeatLimit: 15,
+        FormedDate: formed,
+      });
+      expect(dataRequests.length).toBe(1);
+      // Draft resets cleanly back to defaults after successful create
+      expect(f.componentInstance.QuickAddDraft['Name']).toBeUndefined();
+      expect(f.componentInstance.QuickAddDraft['Status']).toBe('Active');
+      expect(f.componentInstance.QuickAddDraft['IsPublic']).toBe(false);
+      expect(f.componentInstance.QuickAddDraft['SeatLimit']).toBe(12);
+    });
+
+    it('strictly enforces CanCreate === false: hides toolbar Quick-Add button, hides row, and blocks SubmitQuickAddRow', async () => {
+      const readOnlyCommittees = makeCommitteeEntity(false);
+      const getEntitySpy = vi.fn();
+      const fakeProvider = provider({ GetEntityObject: getEntitySpy });
+
+      const f = render(readOnlyCommittees, fakeProvider);
+      f.componentRef.setInput('config', { enableQuickAddRow: true });
+      f.detectChanges();
+
+      expect(f.componentInstance.CanQuickAddRecord).toBe(false);
+      expect(
+        f.componentInstance.EffectiveToolbarConfig.customButtons?.some((b) => b.id === 'mj-grid-quick-add')
+      ).toBe(false);
+      expect(query(f, '[data-testid="grid-quick-add-row"]')).toBeNull();
+
+      f.componentInstance.ToggleQuickAddRow();
+      const submitted = await f.componentInstance.SubmitQuickAddRow();
+      expect(submitted).toBe(false);
+      expect(getEntitySpy).not.toHaveBeenCalled();
+    });
+
+    it('MjGridFkPickerComponent respects CanRead === false on related entity and skips RunView', async () => {
+      const deniedTypeEntity = makeCommitteeTypeEntity(false);
+      const committeeEntity = makeCommitteeEntity(true);
+      const runViewSpy = vi.fn();
+      const fakeProvider = provider({
+        Entities: [committeeEntity, deniedTypeEntity],
+        EntityByName: (name: string) =>
+          [committeeEntity, deniedTypeEntity].find((e) => e.Name === name) ?? null,
+        RunView: runViewSpy,
+      });
+
+      const f = render(committeeEntity, fakeProvider);
+      f.componentRef.setInput('config', { enableQuickAddRow: true });
+      f.detectChanges();
+
+      const fkPickerDe = f.debugElement.query(By.directive(MjGridFkPickerComponent));
+      const fkPicker = fkPickerDe.componentInstance as MjGridFkPickerComponent;
+      await fkPicker.LoadOptions('');
+      expect(runViewSpy).not.toHaveBeenCalled();
+      expect(fkPicker.ErrorMessage).toContain('No read access');
     });
   });
 });
