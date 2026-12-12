@@ -31,6 +31,7 @@ import {
   type DocumentBlockExecutionResult,
   type DocumentBlockKind,
   type DocumentLockedRange,
+  type FrozenBlockSnapshot,
   type MJArtifactEntity,
   type MJArtifactPermissionEntity,
   type MJArtifactVersionEntity,
@@ -58,6 +59,17 @@ import {
   UpsertArtifactSuggestionInVersionConfiguration,
 } from '../../utils/artifact-suggestion-normalizer.util';
 import { MJ_EMBEDDED_ARTIFACT_ANCESTORS, MJ_MAX_EMBED_DEPTH } from '../artifact-type-plugin-viewer.component';
+import type { EmbedOpenInTabEvent } from '../artifact-embed-frame/artifact-embed-frame.component';
+import type {
+  UniversalEmbedPickerTab,
+  UniversalEmbedSelectionEvent,
+} from '../universal-embed-picker/universal-embed-picker.component';
+import {
+  NormalizeBuiltInViewTypeName,
+  type BuiltInViewTypeName,
+  type EmbedContractSpec,
+  type EmbedDisplayMode,
+} from '@memberjunction/viewing-core';
 import { CaptureThumbnailForDriverIfAllowed } from '../../utils/artifact-dom-capture';
 import { DocsVersionDiffComponent } from '../version-diff/docs-version-diff.component';
 import { EscapeHtml } from '../previews/office-preview.logic';
@@ -430,6 +442,19 @@ interface DocsInlineToken {
         </div>
 
         <div class="mj-docs-toolbar__right">
+          @if (CanUserEdit) {
+            <button
+              type="button"
+              class="mj-docs-btn"
+              title="Embed any live User View (all 10 ViewTypes), Artifact, Component, Query, or Sheet (/embed)"
+              data-testid="docs-open-embed-picker-btn"
+              (mousedown)="OnToolbarActionMousedown($event)"
+              (click)="OpenUniversalEmbedPicker('user_views')"
+            >
+              <i class="fa-solid fa-layer-group"></i>
+              <span>Embed</span>
+            </button>
+          }
           @if (IsAiAssistantEnabled && CanUserEdit && !IsToolbarItemShownOnBar('ask-ai')) {
             <button
               type="button"
@@ -2174,128 +2199,25 @@ interface DocsInlineToken {
                                   <i class="fa-solid fa-triangle-exclamation"></i>
                                   <span>{{ execResult.ErrorMessage }}</span>
                                 </div>
-                              } @else if (execResult.Columns.length > 0) {
-                                <div
-                                  class="mj-docs-table-scroll-viewport"
-                                  [attr.data-testid]="'block-scroll-viewport-' + seg.Descriptor.BlockID"
-                                >
-                                  <table class="mj-docs-data-table mj-docs-data-table--sticky">
-                                    <thead>
-                                      <tr>
-                                        @for (col of execResult.Columns; track col.Name) {
-                                          <th>
-                                            <span class="mj-docs-col-hdr">
-                                              <span>{{ col.DisplayName || col.Name }}</span>
-                                              @if (col.IsPrimaryKey) {
-                                                <i
-                                                  class="fa-solid fa-key mj-docs-col-hdr__icon"
-                                                  title="Primary Key — click cell to open record"
-                                                ></i>
-                                              } @else if (col.IsForeignKey) {
-                                                <i
-                                                  class="fa-solid fa-link mj-docs-col-hdr__icon"
-                                                  [title]="'Linked to ' + (col.TargetEntityName || 'related record') + ' — click cell to open'"
-                                                ></i>
-                                              }
-                                            </span>
-                                          </th>
-                                        }
-                                      </tr>
-                                    </thead>
-                                    <tbody>
-                                      @for (row of GetPaginatedBlockRows(seg.Descriptor, execResult.Rows); track $index; let rIdx = $index) {
-                                        <tr>
-                                          @for (col of execResult.Columns; track col.Name) {
-                                            <td>
-                                              @if (IsCellRecordLink(col, row)) {
-                                                <a
-                                                  href="javascript:void(0)"
-                                                  class="mj-docs-record-link"
-                                                  [class.mj-docs-record-link--pk]="col.IsPrimaryKey || col.IsNameField"
-                                                  [class.mj-docs-record-link--fk]="col.IsForeignKey"
-                                                  [title]="
-                                                    'Open ' +
-                                                    (col.TargetEntityName || seg.Descriptor.EntityName || 'Record') +
-                                                    ' record'
-                                                  "
-                                                  [attr.data-testid]="
-                                                    'record-link-' + seg.Descriptor.BlockID + '-' + col.Name
-                                                  "
-                                                  [attr.data-record-col]="col.Name"
-                                                  [attr.data-record-row-idx]="rIdx"
-                                                  (click)="OnBlockRecordCellClick(seg.Descriptor, col, row, $event)"
-                                                >
-                                                  <i
-                                                    class="fa-solid"
-                                                    [ngClass]="
-                                                      col.IsForeignKey
-                                                        ? 'fa-arrow-up-right-from-square'
-                                                        : 'fa-file-lines'
-                                                    "
-                                                  ></i>
-                                                  <span>{{ FormatCellValue(row[col.Name]) }}</span>
-                                                </a>
-                                              } @else {
-                                                {{ FormatCellValue(row[col.Name]) }}
-                                              }
-                                            </td>
-                                          }
-                                        </tr>
-                                      }
-                                    </tbody>
-                                  </table>
-                                </div>
-                                <div class="mj-docs-live-block__footer mj-docs-pager">
-                                  <span class="mj-docs-pager__summary">
-                                    Showing {{ GetBlockPageStartRow(seg.Descriptor, execResult.Rows.length) }}–{{
-                                      GetBlockPageEndRow(seg.Descriptor, execResult.Rows.length)
-                                    }}
-                                    of {{ execResult.TotalRowCount || execResult.Rows.length }} record(s)
-                                  </span>
-
-                                  <div class="mj-docs-pager__controls">
-                                    <label class="mj-docs-pager__size">
-                                      <span>Rows per page:</span>
-                                      <select
-                                        [ngModel]="GetBlockPageSize(seg.Descriptor)"
-                                        (ngModelChange)="SetBlockPageSize(seg.Descriptor, $event)"
-                                        [attr.data-testid]="'block-page-size-' + seg.Descriptor.BlockID"
-                                      >
-                                        <option [ngValue]="10">10</option>
-                                        <option [ngValue]="25">25</option>
-                                        <option [ngValue]="50">50</option>
-                                        <option [ngValue]="100">100</option>
-                                      </select>
-                                    </label>
-                                    <button
-                                      type="button"
-                                      class="mj-docs-btn"
-                                      [disabled]="GetBlockPageNumber(seg.Descriptor) <= 1"
-                                      [attr.data-testid]="'block-prev-page-' + seg.Descriptor.BlockID"
-                                      (click)="ChangeBlockPage(seg.Descriptor, -1, execResult.Rows.length)"
-                                    >
-                                      <i class="fa-solid fa-chevron-left"></i> Prev
-                                    </button>
-                                    <span class="mj-docs-pager__page-num">
-                                      Page {{ GetBlockPageNumber(seg.Descriptor) }} /
-                                      {{ GetBlockTotalPages(seg.Descriptor, execResult.Rows.length) }}
-                                    </span>
-                                    <button
-                                      type="button"
-                                      class="mj-docs-btn"
-                                      [disabled]="
-                                        GetBlockPageNumber(seg.Descriptor) >=
-                                        GetBlockTotalPages(seg.Descriptor, execResult.Rows.length)
-                                      "
-                                      [attr.data-testid]="'block-next-page-' + seg.Descriptor.BlockID"
-                                      (click)="ChangeBlockPage(seg.Descriptor, 1, execResult.Rows.length)"
-                                    >
-                                      Next <i class="fa-solid fa-chevron-right"></i>
-                                    </button>
-                                  </div>
-                                </div>
                               } @else {
-                                <div class="mj-docs-live-block__empty">No records returned for current viewer scope.</div>
+                                <mj-artifact-embed-frame
+                                  [Provider]="Provider"
+                                  [Spec]="GetEmbedSpecForBlock(seg.Descriptor, execResult)"
+                                  [EntityName]="seg.Descriptor.EntityName || execResult.EntityName || null"
+                                  [ExtraFilter]="seg.Descriptor.ExtraFilter || null"
+                                  [QueryParameters]="seg.Descriptor.Parameters || null"
+                                  [FrozenSnapshot]="GetFrozenSnapshotForBlock(seg.Descriptor, execResult)"
+                                  [SnapshotVerified]="IsSnapshotVerified(seg.Descriptor)"
+                                  [Editable]="CanUserEdit && CanEditSegment(seg)"
+                                  [ShowHeader]="false"
+                                  [AncestorArtifactIDs]="EffectiveAncestorArtifactIDs"
+                                  (RefreshRequested)="RefreshLiveBlock(seg.Descriptor)"
+                                  (DisplayModeChanged)="OnBlockEmbedDisplayModeChanged(seg.Descriptor, $event)"
+                                  (ViewTypeOverrideChanged)="OnBlockViewTypeOverrideChanged(seg.Descriptor, $event)"
+                                  (OpenInTabRequested)="OnDocsEmbedOpenInTab($event)"
+                                  (OpenEntityRecord)="OpenEntityRecord.emit($event)"
+                                  (NavigationRequested)="navigationRequest?.emit($event)"
+                                ></mj-artifact-embed-frame>
                               }
                             </div>
                           }
@@ -2641,6 +2563,17 @@ interface DocsInlineToken {
           </div>
         </div>
       }
+
+      <!-- Universal Embed Picker Modal (/embed, /view, + Embed toolbar) -->
+      <mj-universal-embed-picker
+        [Provider]="Provider"
+        [Visible]="ShowUniversalEmbedPicker"
+        [InitialTab]="UniversalEmbedPickerInitialTab"
+        [ExcludeArtifactIDs]="EffectiveAncestorArtifactIDs"
+        Title="Embed Live View or Artifact in Document"
+        (EmbedSelected)="OnUniversalEmbedSelected($event)"
+        (Cancelled)="ShowUniversalEmbedPicker = false"
+      ></mj-universal-embed-picker>
 
       <!-- Insert Live Block / Embedded Artifact Configuration Modal -->
       @if (PendingBlockInsertType) {
@@ -11978,6 +11911,11 @@ export class MarkdownArtifactViewerComponent
       return;
     }
 
+    if (cmd.Command === '/embed' || cmd.Command === '/view') {
+      this.OpenUniversalEmbedPicker('user_views');
+      return;
+    }
+
     if (cmd.Command === '/whiteboard') {
       this.EditingBlockID = null;
       this.PendingBlockInsertType = 'Artifact';
@@ -12735,6 +12673,251 @@ export class MarkdownArtifactViewerComponent
     this.StatusBannerMessage = `Inserted ${descriptor.Title} block into document.`;
   }
 
+  public ShowUniversalEmbedPicker = false;
+  public UniversalEmbedPickerInitialTab: UniversalEmbedPickerTab = 'user_views';
+  private embedSpecCache = new Map<string, { key: string; spec: EmbedContractSpec }>();
+  private pendingFreezeInsertNewBlock = false;
+  private cachedEffectiveAncestorIdsKey = '';
+  private cachedEffectiveAncestorIds: ReadonlySet<string> = new Set<string>();
+
+  public OpenUniversalEmbedPicker(initialTab: UniversalEmbedPickerTab = 'user_views'): void {
+    this.UniversalEmbedPickerInitialTab = initialTab;
+    this.ShowUniversalEmbedPicker = true;
+    this.cdr.markForCheck();
+  }
+
+  public OnUniversalEmbedSelected(event: UniversalEmbedSelectionEvent): void {
+    this.ShowUniversalEmbedPicker = false;
+    const spec = event.Spec;
+    const uniqueSuffix = globalThis.crypto?.randomUUID?.().slice(0, 8) ?? String(Date.now());
+    const blockId = `blk-${Date.now()}-${uniqueSuffix}`;
+    const targetDisplayMode: EmbedDisplayMode = spec.DisplayMode ?? 'live';
+    let descriptor: DocumentBlockSpec;
+
+    if (spec.SourceKind === 'user_view' || spec.SourceKind === 'entity_records') {
+      descriptor = {
+        BlockID: blockId,
+        Kind: 'EntityView',
+        Title: event.Label,
+        Mode: 'Live',
+        EntityName: event.EntityName,
+        ViewID: spec.SourceKind === 'user_view' ? spec.TargetId : undefined,
+        ViewName: event.ViewName,
+        ViewTypeID: event.ViewTypeID,
+        ViewTypeName: event.ViewTypeName ?? undefined,
+        ViewTypeOverride: spec.ViewTypeOverride ?? null,
+        EmbedDisplayMode: targetDisplayMode,
+      };
+    } else if (spec.SourceKind === 'saved_query') {
+      descriptor = {
+        BlockID: blockId,
+        Kind: 'SavedQuery',
+        Title: event.Label,
+        Mode: 'Live',
+        QueryID: spec.TargetId,
+        QueryName: event.QueryName,
+        EmbedDisplayMode: targetDisplayMode,
+      };
+    } else if (spec.SourceKind === 'component_spec') {
+      descriptor = {
+        BlockID: blockId,
+        Kind: 'InteractiveComponent',
+        Title: event.Label,
+        Mode: 'Live',
+        ComponentID: spec.TargetId,
+        ComponentName: event.ComponentName || event.Label,
+        EmbedDisplayMode: targetDisplayMode,
+      };
+    } else {
+      descriptor = {
+        BlockID: blockId,
+        Kind: 'Artifact',
+        Title: event.Label,
+        Mode: 'Live',
+        ArtifactID: spec.TargetId,
+        ArtifactType: event.ArtifactTypeName || 'Artifact',
+        VersionID: spec.VersionId ?? null,
+        EmbedMode: 'Link',
+        EmbedDisplayMode: targetDisplayMode,
+      };
+    }
+
+    // P1 #5: Never write an unsigned/empty Mode:'Frozen' descriptor from the embed picker.
+    // Route snapshot insertion through the acknowledged server freeze workflow first.
+    if (targetDisplayMode === 'snapshot') {
+      this.pendingFreezeInsertNewBlock = true;
+      this.PromptFreezeBlock(descriptor);
+      this.StatusBannerMessage = `Review security acknowledgement to capture a signed snapshot for "${event.Label}".`;
+      this.cdr.markForCheck();
+      return;
+    }
+
+    const directiveText = DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(descriptor);
+    this.insertMarkdownAtTargetSegment(`${directiveText}\n`);
+    this.StatusBannerMessage = `Embedded "${event.Label}" into document.`;
+    this.cdr.markForCheck();
+  }
+
+  public GetEmbedSpecForBlock(
+    desc: DocumentBlockSpec,
+    execResult?: DocumentBlockExecutionResult | null,
+  ): EmbedContractSpec {
+    const viewTypeOverride = NormalizeBuiltInViewTypeName(
+      desc.ViewTypeOverride ?? execResult?.ViewTypeOverride ?? execResult?.ViewTypeName ?? desc.ViewTypeName ?? null,
+    );
+    const displayMode: EmbedDisplayMode =
+      desc.Mode === 'Frozen' ? 'snapshot' : desc.EmbedDisplayMode ?? 'live';
+    const sourceKind =
+      desc.Kind === 'EntityView'
+        ? desc.ViewID || execResult?.ViewID
+          ? 'user_view'
+          : 'entity_records'
+        : desc.Kind === 'SavedQuery'
+          ? 'saved_query'
+          : desc.Kind === 'InteractiveComponent'
+            ? 'component_spec'
+            : 'artifact';
+    const targetId =
+      sourceKind === 'user_view'
+        ? desc.ViewID || execResult?.ViewID || ''
+        : sourceKind === 'entity_records'
+          ? desc.EntityName || execResult?.EntityName || ''
+          : sourceKind === 'saved_query'
+            ? desc.QueryID || desc.QueryName || ''
+            : sourceKind === 'component_spec'
+              ? desc.ComponentID || desc.ComponentName || ''
+              : desc.ArtifactID || '';
+    const cacheKey = `${sourceKind}|${targetId}|${desc.VersionID ?? ''}|${displayMode}|${viewTypeOverride ?? ''}|${desc.Title ?? ''}|${desc.HeightPx ?? ''}`;
+    const existing = this.embedSpecCache.get(desc.BlockID);
+    if (existing && existing.key === cacheKey) {
+      return existing.spec;
+    }
+    const spec: EmbedContractSpec = {
+      SourceKind: sourceKind,
+      TargetId: targetId,
+      VersionId: desc.VersionID ?? null,
+      DisplayMode: displayMode,
+      ViewTypeOverride: viewTypeOverride,
+      TitleOverride: desc.Title ?? null,
+      HeightPx: desc.HeightPx,
+      RefreshPolicy: displayMode === 'snapshot' ? 'manual' : 'on_open',
+    };
+    this.embedSpecCache.set(desc.BlockID, { key: cacheKey, spec });
+    return spec;
+  }
+
+  private projectFrozenBlockForViewer(block: DocumentBlockSpec): {
+    Allowed: boolean;
+    Snapshot: FrozenBlockSnapshot | null;
+    Columns: DocumentBlockColumn[];
+    Rows: DocumentBlockExecutionResult['Rows'];
+    ErrorMessage?: string;
+  } {
+    if (!block.FrozenSnapshot) {
+      return {
+        Allowed: false,
+        Snapshot: null,
+        Columns: [],
+        Rows: [],
+        ErrorMessage: 'Frozen block is missing a valid FrozenSnapshot payload.',
+      };
+    }
+    if (this.isGuestSnapshotMode) {
+      return {
+        Allowed: true,
+        Snapshot: block.FrozenSnapshot,
+        Columns: block.FrozenSnapshot.Columns,
+        Rows: block.FrozenSnapshot.Rows,
+      };
+    }
+    return DocumentLiveBlockEngine.Instance.ProjectFrozenSnapshotForViewer(
+      block,
+      this.getSafeCurrentUser(),
+      this.getSafeProvider(),
+    );
+  }
+
+  public GetFrozenSnapshotForBlock(
+    desc: DocumentBlockSpec,
+    execResult?: DocumentBlockExecutionResult | null,
+  ): FrozenBlockSnapshot | null {
+    if (desc.FrozenSnapshot) {
+      return this.projectFrozenBlockForViewer(desc).Snapshot;
+    }
+    if (execResult && execResult.Success && execResult.Columns.length > 0) {
+      return {
+        FrozenAt: execResult.FrozenMetadata?.FrozenAt ?? new Date().toISOString(),
+        FrozenByUserID: execResult.FrozenMetadata?.FrozenByUserID ?? '',
+        FrozenByUserName: execResult.FrozenMetadata?.FrozenByUserName ?? '',
+        Columns: execResult.Columns,
+        Rows: execResult.Rows,
+        TotalRowCount: execResult.TotalRowCount,
+        EntityName: execResult.EntityName ?? desc.EntityName,
+        ViewID: execResult.ViewID ?? desc.ViewID,
+        ViewName: execResult.ViewName ?? desc.ViewName,
+        ViewTypeID: execResult.ViewTypeID ?? desc.ViewTypeID,
+        ViewTypeName: execResult.ViewTypeName ?? desc.ViewTypeName,
+        ViewTypeOverride: execResult.ViewTypeOverride ?? desc.ViewTypeOverride,
+        DisplayState: execResult.DisplayState ?? desc.DisplayState,
+        SecurityWarningAcknowledged: true,
+      };
+    }
+    return null;
+  }
+
+  public OnBlockEmbedDisplayModeChanged(desc: DocumentBlockSpec, mode: EmbedDisplayMode): void {
+    if (mode === 'snapshot' && desc.Mode !== 'Frozen') {
+      this.PromptFreezeBlock(desc);
+      return;
+    }
+    if (mode !== 'snapshot' && desc.Mode === 'Frozen') {
+      this.UnfreezeLiveBlock({ ...desc, EmbedDisplayMode: mode });
+      return;
+    }
+    const updated: DocumentBlockSpec = { ...desc, EmbedDisplayMode: mode };
+    const res = DocumentLiveBlockEngine.Instance.UpdateBlockInMarkdown(this.MarkdownContent, desc.BlockID, updated);
+    if (res.Found) {
+      this.OnMarkdownChanged(res.Markdown);
+    }
+  }
+
+  public OnBlockViewTypeOverrideChanged(desc: DocumentBlockSpec, viewType: BuiltInViewTypeName | null): void {
+    const updated: DocumentBlockSpec = { ...desc, ViewTypeOverride: viewType };
+    const res = DocumentLiveBlockEngine.Instance.UpdateBlockInMarkdown(this.MarkdownContent, desc.BlockID, updated);
+    if (res.Found) {
+      this.OnMarkdownChanged(res.Markdown);
+    }
+  }
+
+  public OnDocsEmbedOpenInTab(event: EmbedOpenInTabEvent): void {
+    if (event.SourceKind === 'user_view' || event.SourceKind === 'entity_records') {
+      const queryParams: Record<string, string> = {};
+      if (event.EntityName) {
+        queryParams['entity'] = event.EntityName;
+      }
+      if (event.SourceKind === 'user_view' && event.TargetId) {
+        queryParams['viewId'] = event.TargetId;
+      }
+      this.navigationRequest?.emit({
+        appName: 'Data Explorer',
+        navItemName: 'Data',
+        queryParams,
+      });
+    } else if (event.SourceKind === 'saved_query') {
+      this.navigationRequest?.emit({
+        appName: 'Data Explorer',
+        navItemName: 'Queries',
+        queryParams: { queryId: event.TargetId },
+      });
+    } else {
+      this.navigationRequest?.emit({
+        navItemName: 'Artifacts',
+        ArtifactID: event.TargetId,
+        ArtifactName: event.ArtifactTypeName,
+      });
+    }
+  }
+
   /**
    * Two-layer collapse check: returns the current user's personal collapse override (`MJ: User Settings` via `UserInfoEngine`)
    * if set; otherwise falls back to the document author's default (`block.Collapsed`).
@@ -13009,7 +13192,12 @@ export class MarkdownArtifactViewerComponent
     if (hostId) {
       ids.add(hostId);
     }
-    return ids;
+    const key = Array.from(ids).sort().join('|');
+    if (key !== this.cachedEffectiveAncestorIdsKey) {
+      this.cachedEffectiveAncestorIdsKey = key;
+      this.cachedEffectiveAncestorIds = ids;
+    }
+    return this.cachedEffectiveAncestorIds;
   }
 
   public GetEmbeddedArtifactTypeName(block: DocumentBlockSpec | null | undefined): string {
@@ -13844,6 +14032,7 @@ export class MarkdownArtifactViewerComponent
   public PromptFreezeBlock(block: DocumentBlockSpec): void {
     const seg = this.findSegmentForBlockId(block.BlockID);
     if (!this.enforceSegmentLock(seg, 'freeze this block')) {
+      this.pendingFreezeInsertNewBlock = false;
       return;
     }
     this.PendingFreezeBlock = block;
@@ -13859,6 +14048,7 @@ export class MarkdownArtifactViewerComponent
   public CancelFreezeBlock(): void {
     this.PendingFreezeBlock = null;
     this.FreezeWarningAcknowledged = false;
+    this.pendingFreezeInsertNewBlock = false;
     this.cdr.markForCheck();
   }
 
@@ -13878,6 +14068,8 @@ export class MarkdownArtifactViewerComponent
   }
 
   public async FreezeLiveBlock(block: DocumentBlockSpec): Promise<void> {
+    const isNewInsert = this.pendingFreezeInsertNewBlock;
+    this.pendingFreezeInsertNewBlock = false;
     const seg = this.findSegmentForBlockId(block.BlockID);
     if (!this.enforceSegmentLock(seg, 'freeze this block')) {
       return;
@@ -13899,12 +14091,19 @@ export class MarkdownArtifactViewerComponent
       if (this.isComponentDestroyed) {
         return;
       }
-      if (!freezeRes.Success || !freezeRes.UpdatedSpec) {
+      if (!freezeRes.Success || !freezeRes.UpdatedSpec || !freezeRes.UpdatedSpec.FrozenSnapshot) {
         this.notifyError(freezeRes.ErrorMessage || 'Failed to freeze live block.');
         return;
       }
 
       const frozenBlock = freezeRes.UpdatedSpec;
+      if (isNewInsert) {
+        const directiveText = DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(frozenBlock);
+        this.insertMarkdownAtTargetSegment(`${directiveText}\n`);
+        this.StatusBannerMessage = `Embedded signed snapshot "${frozenBlock.Title || frozenBlock.BlockID}" into document.`;
+        this.cdr.markForCheck();
+        return;
+      }
       const updatedRes = DocumentLiveBlockEngine.Instance.UpdateBlockInMarkdown(
         this.MarkdownContent,
         frozenBlock.BlockID,
@@ -14356,13 +14555,45 @@ export class MarkdownArtifactViewerComponent
       const frozenByUserName = verified
         ? block.FrozenSnapshot.FrozenByUserName || preVerified?.FrozenByUserName || ''
         : '';
+      const projected = this.projectFrozenBlockForViewer(block);
+      const cacheKey = DocumentLiveBlockEngine.Instance.BuildFrozenSnapshotCacheKey(
+        block,
+        this.artifactVersion?.ArtifactID,
+      );
+      if (!projected.Allowed) {
+        return {
+          BlockID: block.BlockID,
+          Kind: block.Kind,
+          Mode: 'Frozen',
+          Success: false,
+          AccessDenied: true,
+          ErrorMessage: projected.ErrorMessage ?? 'Cannot enforce field-level security on frozen snapshot.',
+          Columns: [],
+          Rows: [],
+          TotalRowCount: 0,
+          FrozenMetadata: {
+            FrozenAt: frozenAt,
+            FrozenByUserID: frozenByUserId,
+            FrozenByUserName: frozenByUserName,
+            SnapshotVerified: verified,
+          },
+          FrozenSnapshot: {
+            SnapshotVerified: verified,
+            FrozenAt: frozenAt,
+            FrozenByUserID: frozenByUserId,
+            FrozenByUserName: frozenByUserName,
+            SnapshotContentHash: block.FrozenSnapshot.SnapshotContentHash,
+            SnapshotCacheKey: cacheKey,
+          },
+        };
+      }
       return {
         BlockID: block.BlockID,
         Kind: block.Kind,
         Mode: 'Frozen',
         Success: true,
-        Columns: block.FrozenSnapshot.Columns,
-        Rows: block.FrozenSnapshot.Rows,
+        Columns: projected.Columns,
+        Rows: projected.Rows,
         TotalRowCount: block.FrozenSnapshot.TotalRowCount,
         FrozenMetadata: {
           FrozenAt: frozenAt,
@@ -14376,6 +14607,7 @@ export class MarkdownArtifactViewerComponent
           FrozenByUserID: frozenByUserId,
           FrozenByUserName: frozenByUserName,
           SnapshotContentHash: block.FrozenSnapshot.SnapshotContentHash,
+          SnapshotCacheKey: cacheKey,
         },
       };
     }

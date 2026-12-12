@@ -708,7 +708,7 @@ import {
     AngularGraphQLDataProvider,
 } from '@memberjunction/ng-shared-generic';
 
-// @memberjunction/ng-entity-viewer (8 classes)
+// @memberjunction/ng-entity-viewer (9 classes)
 import {
     CalendarViewType,
     CardsViewType,
@@ -717,6 +717,7 @@ import {
     KanbanViewType,
     MapViewType,
     PivotViewType,
+    TagCloudViewType,
     TimelineViewType,
 } from '@memberjunction/ng-entity-viewer';
 
@@ -1736,6 +1737,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
     KanbanViewType,
     MapViewType,
     PivotViewType,
+    TagCloudViewType,
     TimelineViewType,
     FieldSuggestionCardComponent,
     RichRecordInspectorDrawerComponent,
@@ -1879,11 +1881,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     UserOverviewPanel,
     UserViewCategoryHierarchyPanel,
     TagEngineBase,
-    AIAgentActivityWidgetComponent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    AIAgentActivityWidgetComponent,
     AIAnalyticsResourceComponent,
     AIOverviewHubComponent,
     APIKeysResourceComponent,
@@ -2051,7 +2053,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 952;
+export const CLASS_REGISTRATIONS_COUNT = 953;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

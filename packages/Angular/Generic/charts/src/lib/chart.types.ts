@@ -57,3 +57,49 @@ export interface ChartSliceEvent {
 export type BarOrientation = 'horizontal' | 'vertical';
 export type AreaStackMode = 'none' | 'stacked' | 'percent';
 export type AreaCurve = 'smooth' | 'linear';
+
+/** Emitted when a user clicks an interactive legend item to toggle a series or slice. */
+export interface ChartSeriesToggleEvent {
+    SeriesName: string;
+    SeriesIndex: number;
+    /** True if the series is now visible; false if it was muted/hidden. */
+    Visible: boolean;
+}
+
+/** Emitted by `<mj-combo-chart>` when a bar segment or line point is activated. */
+export interface ComboChartPointEvent {
+    CategoryIndex: number;
+    Category: string;
+    SeriesIndex: number;
+    SeriesName: string;
+    Value: number | null;
+    /** `0` for primary left-axis bar series; `1` for secondary right-axis line series. */
+    AxisIndex: 0 | 1;
+}
+
+/** One cartesian datum plotted by `<mj-scatter-chart>`. */
+export interface ScatterChartPoint {
+    X: number;
+    Y: number;
+    Series: string;
+    Label?: string;
+    Color?: ChartColor;
+    Data?: Record<string, unknown>;
+}
+
+/** Ordinary least-squares regression line overlaid on `<mj-scatter-chart>`. */
+export interface ScatterChartTrendline {
+    Slope: number;
+    Intercept: number;
+    R2: number;
+    StartX: number;
+    StartY: number;
+    EndX: number;
+    EndY: number;
+}
+
+/** Emitted by `<mj-scatter-chart>` when a point is clicked or activated via keyboard. */
+export interface ScatterChartPointEvent {
+    PointIndex: number;
+    Point: ScatterChartPoint;
+}

@@ -56,6 +56,7 @@ export interface JustAskGeneratedViewMutation {
     RemoveColumns?: string[] | null;
     ViewTypeName?: string | null;
     GroupByField?: string | null;
+    ViewTypeConfigJson?: string | null;
     UserExplanation: string;
 }
 
@@ -74,6 +75,8 @@ interface JustAskLLMResponse {
     viewType?: string | null;
     viewTypeName?: string | null;
     groupByField?: string | null;
+    viewTypeConfig?: Record<string, unknown> | string | null;
+    viewTypeConfigJson?: string | null;
     userExplanation?: string | null;
     userExplanationMessage?: string | null;
 }
@@ -635,6 +638,13 @@ export class MJUserViewEntityServer extends MJUserViewEntityExtended  {
             const orderBy = llmResponse.orderBy ?? llmResponse.orderByClause ?? null;
             const viewTypeName = llmResponse.viewType ?? llmResponse.viewTypeName ?? null;
             const userExplanation = (llmResponse.userExplanation ?? llmResponse.userExplanationMessage ?? '').trim();
+            const rawConfig = llmResponse.viewTypeConfig ?? llmResponse.viewTypeConfigJson ?? null;
+            let viewTypeConfigJson: string | null = null;
+            if (typeof rawConfig === 'string' && rawConfig.trim().length > 0) {
+                viewTypeConfigJson = rawConfig.trim();
+            } else if (rawConfig && typeof rawConfig === 'object' && !Array.isArray(rawConfig) && Object.keys(rawConfig).length > 0) {
+                viewTypeConfigJson = JSON.stringify(rawConfig);
+            }
 
             return {
                 WhereClause: llmResponse.whereClause ?? null,
@@ -646,6 +656,7 @@ export class MJUserViewEntityServer extends MJUserViewEntityExtended  {
                 RemoveColumns: Array.isArray(llmResponse.removeColumns) ? llmResponse.removeColumns : null,
                 ViewTypeName: viewTypeName,
                 GroupByField: llmResponse.groupByField ?? null,
+                ViewTypeConfigJson: viewTypeConfigJson,
                 UserExplanation: userExplanation,
             };
         }

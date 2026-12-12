@@ -2,27 +2,51 @@ import {
   ChangeDetectionStrategy,
   ChangeDetectorRef,
   Component,
+  ComponentRef,
+  ElementRef,
   EventEmitter,
   Input,
+  OnDestroy,
   OnInit,
   Output,
+  ViewChild,
+  ViewContainerRef,
   ViewEncapsulation,
   inject,
 } from '@angular/core';
-import { EntityInfo, RunViewParams, UserInfo } from '@memberjunction/core';
+import { EntityInfo, IsDateOnlySQLType, RunViewParams, UserInfo } from '@memberjunction/core';
 import { UserInfoEngine } from '@memberjunction/core-entities';
 import { SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
-import type { ChartPointEvent, ChartSeries, ChartSliceEvent, DonutSlice } from '@memberjunction/ng-charts';
 import {
+  ChartPointEvent,
+  ChartSeries,
+  ChartSliceEvent,
+  ChartValueFormatter,
+  ComboChartPointEvent,
+  DonutSlice,
+  MJComboChartComponent,
+  MJScatterChartComponent,
+  ScatterChartPoint,
+  ScatterChartPointEvent,
+} from '@memberjunction/ng-charts';
+import {
+  BuildDateBucketRange,
+  BuildDateBucketSqlPredicate,
   BuildPkString,
   ChartCategorySort,
+  ChartDateBucket,
   ChartProjection,
   ChartScatterPoint,
   ChartSeriesEngine,
   ChartType,
+  DateBucketRange,
+  FormatDateBucket,
+  PivotAggregatorEngine,
   ResolveSmartViewDefaults,
+  ViewingFieldValue,
 } from '@memberjunction/viewing-core';
+import { Subscription } from 'rxjs';
 import { AfterRowClickEventArgs, AfterRowDoubleClickEventArgs } from '../../entity-data-grid/events/grid-events';
 import { IViewRenderer, ViewDataRequest, ViewDrilldownFilterRequest } from '../view-type.contracts';
 import {
@@ -36,7 +60,6 @@ import {
   CloseDrilldownTab,
   DEFAULT_DRILLDOWN_SPLIT_SIZE,
   DrilldownTabPredicate,
-  HydrateDrilldownTabs,
   HydratedDrilldownTab,
   MAX_DRILLDOWN_SPLIT_SIZE,
   MIN_DRILLDOWN_SPLIT_SIZE,
@@ -60,10 +83,9 @@ const CHART_VIZ_TOKENS = [
 
 /** Neutral semantic color token for the rolled-up "Other" bucket in Top-N charts. */
 const CHART_OTHER_SLICE_COLOR = 'var(--mj-text-muted)';
-
 const CHART_DRILLDOWN_SETTING_PREFIX = 'mj.view.drilldown.chart.';
 
-/** Normalized SVG coordinate for scatter-mode rendering. */
+/** Normalized SVG coordinate for scatter-mode rendering (kept for backward compatibility). */
 export interface ChartScatterSvgPoint {
   XPercent: number;
   YPercent: number;
@@ -72,7 +94,7 @@ export interface ChartScatterSvgPoint {
   Source: ChartScatterPoint;
 }
 
-/** Interactive legend entry rendered alongside pie/donut or categorical charts. */
+/** Interactive legend entry rendered alongside pie/donut charts. */
 export interface ChartLegendEntry {
   Label: string;
   Color: string;
@@ -80,14 +102,43 @@ export interface ChartLegendEntry {
   FormattedValue: string;
   PercentLabel: string;
   IsOther: boolean;
+  CategoryIndex?: number;
+}
+
+/** Forward-compatible projection shape exposing index-aligned overflow flags from `@memberjunction/viewing-core`. */
+type ChartProjectionWithOverflow = ChartProjection & {
+  CategoryIsOverflow?: readonly boolean[];
+  OverflowCategoryIndex?: number;
+};
+
+/** Clickable series visibility toggle pill rendered above cartesian / combo / scatter charts. */
+export interface ChartSeriesPill {
+  Name: string;
+  Color: string;
+  IsHidden: boolean;
+  IsSecondaryLine: boolean;
+}
+
+/** Date-bucket range metadata attached to a Chart drill-down grid filter request. */
+export interface ChartDrilldownDateRange extends DateBucketRange {
+  Field: string;
+  Bucket: ChartDateBucket;
+  Negate?: boolean;
+}
+
+/** Chart drill-down grid filter payload carrying prebuilt SQL range predicates for date-bucketed slices. */
+export interface ChartDrilldownFilterRequest extends ViewDrilldownFilterRequest {
+  SqlFilter?: string;
+  DateRanges?: ChartDrilldownDateRange[];
 }
 
 /**
- * Chart view renderer (`ChartViewType`) implementing {@link IViewRenderer}.
- * Uses {@link ResolveSmartViewDefaults} for intelligent low-cardinality defaults,
- * aggregates records through {@link ChartSeriesEngine} with Top-N + `"Other"` rollup,
- * renders a clean right/bottom interactive legend, and opens color-matched multi-tab
- * drill-downs inside a resizable vertical `<mj-split-pane>`.
+ * Next-Gen Chart Studio renderer (`ChartViewType`) implementing {@link IViewRenderer}.
+ * Supports 9 visual chart styles (Bar, Stacked, H-Bar, Line, Area, Donut w/ center KPI,
+ * Pie, Dual-Axis Combo Bar+Line, and Cartesian Scatter w/ OLS Trendline & R²), sleek
+ * floating Chart Studio popover (zero vertical canvas squeeze), clickable series-toggle
+ * legend pills, SVG/PNG export, color-matched multi-tab `<mj-drilldown-tabs-pane>`,
+ * and zero-chrome Compact Dashboard Card Mode.
  */
 @Component({
   standalone: false,
@@ -95,216 +146,299 @@ export interface ChartLegendEntry {
   encapsulation: ViewEncapsulation.None,
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <div class="chart-view-shell">
-      <div class="chart-view-toolbar">
-        <div class="chart-toolbar-left">
-          <i class="fa-solid fa-chart-column" aria-hidden="true"></i>
-          <span class="chart-summary-label">
-            {{ ChartTitle }} · {{ Projection.TotalRecords }} records
-          </span>
-          @if (Projection.TruncatedCategoryCount > 0) {
-            <span class="chart-truncated-badge" data-testid="chart-truncated-badge">
-              @if (EffectiveGroupOther) {
-                +{{ Projection.TruncatedCategoryCount }} grouped in {{ OverflowLabel }}
-              } @else {
-                Top {{ EffectiveTopN }} shown (+{{ Projection.TruncatedCategoryCount }} hidden)
-              }
-            </span>
-          }
-        </div>
-        <div class="chart-toolbar-right">
-          <button
-            mjButton
-            type="button"
-            Variant="outline"
-            Size="sm"
-            AriaLabel="Chart settings"
-            [Toggleable]="true"
-            [(Selected)]="ShowSettings"
-            (click)="Cdr.markForCheck()">
-            <i class="fa-solid fa-sliders" aria-hidden="true"></i>
-            <span>Settings</span>
-          </button>
-        </div>
-      </div>
+    <div class="chart-view-shell" [class.chart-view-shell--compact]="IsCompactCardMode">
+      @if (!IsCompactCardMode) {
+        <div class="chart-view-toolbar" data-testid="chart-toolbar">
+          <div class="chart-toolbar-left">
+            <i class="fa-solid fa-chart-column chart-toolbar-icon" aria-hidden="true"></i>
+            <span class="chart-summary-label">{{ ChartTitle }}</span>
+            <span class="chart-meta-pill">{{ Projection.TotalRecords }} records</span>
+            @if (config.dateBucket) {
+              <span class="chart-meta-pill" data-testid="chart-date-bucket-pill">Bucket: {{ config.dateBucket }}</span>
+            }
+            @if (Projection.TruncatedCategoryCount > 0) {
+              <span class="chart-truncated-badge" data-testid="chart-truncated-badge">
+                @if (EffectiveGroupOther) {
+                  +{{ Projection.TruncatedCategoryCount }} grouped in {{ OverflowLabel }}
+                } @else {
+                  Top {{ EffectiveTopN }} shown (+{{ Projection.TruncatedCategoryCount }} hidden)
+                }
+              </span>
+            }
+          </div>
+          <div class="chart-toolbar-right">
+            <button
+              mjButton
+              type="button"
+              Variant="outline"
+              Size="sm"
+              AriaLabel="Toggle data labels"
+              data-testid="chart-data-labels-btn"
+              [Toggleable]="true"
+              [Selected]="EffectiveShowDataLabels"
+              (click)="ToggleDataLabels()">
+              <span>Data Labels: {{ EffectiveShowDataLabels ? 'On' : 'Off' }}</span>
+            </button>
 
-      @if (ShowSettings) {
-        <mj-chart-view-prop-sheet
-          [Provider]="Provider"
-          [entity]="entity"
-          [config]="config"
-          (configChange)="OnPropSheetConfigChange($event)">
-        </mj-chart-view-prop-sheet>
+            <button
+              mjButton
+              type="button"
+              Variant="outline"
+              Size="sm"
+              AriaLabel="Export chart as SVG"
+              data-testid="chart-export-svg-btn"
+              (click)="ExportChart('svg')">
+              <i class="fa-solid fa-download" aria-hidden="true"></i>
+              <span>SVG</span>
+            </button>
+
+            <button
+              mjButton
+              type="button"
+              Variant="outline"
+              Size="sm"
+              AriaLabel="Export chart as PNG"
+              data-testid="chart-export-png-btn"
+              (click)="ExportChart('png')">
+              <span>PNG</span>
+            </button>
+
+            <button
+              mjButton
+              type="button"
+              Variant="outline"
+              Size="sm"
+              AriaLabel="Chart studio settings"
+              data-testid="chart-studio-btn"
+              [Toggleable]="true"
+              [(Selected)]="ShowSettings"
+              (click)="Cdr.markForCheck()">
+              <i class="fa-solid fa-sliders" aria-hidden="true"></i>
+              <span>Chart Studio</span>
+            </button>
+          </div>
+        </div>
       }
 
       <ng-template #chartCanvas>
-        <div
-          class="chart-plot-layout"
-          [class.chart-plot-layout--legend-right]="ShowCustomLegend && EffectiveLegendPosition === 'right'"
-          [class.chart-plot-layout--legend-bottom]="ShowCustomLegend && EffectiveLegendPosition === 'bottom'">
-          <div class="chart-plot-stage">
-            @switch (EffectiveChartType) {
-              @case ('donut') {
-                <mj-donut-chart
-                  [AriaLabel]="ChartTitle"
-                  [Slices]="ThemedDonutSlices"
-                  [InnerRadiusRatio]="0.68"
-                  [ShowPercentLabels]="true"
-                  [ShowLegend]="false"
-                  [Height]="'fill'"
-                  CenterLabel="Total"
-                  [CenterValue]="FormattedTotal"
-                  (SliceClick)="OnDonutSliceClick($event)">
-                </mj-donut-chart>
-              }
-              @case ('pie') {
-                <mj-donut-chart
-                  [AriaLabel]="ChartTitle"
-                  [Slices]="ThemedDonutSlices"
-                  [InnerRadiusRatio]="0"
-                  [ShowPercentLabels]="true"
-                  [ShowLegend]="false"
-                  [Height]="'fill'"
-                  (SliceClick)="OnDonutSliceClick($event)">
-                </mj-donut-chart>
-              }
-              @case ('area') {
-                <mj-area-chart
-                  [AriaLabel]="ChartTitle"
-                  [Categories]="Projection.Categories"
-                  [Series]="ThemedChartSeries"
-                  [StackMode]="config.stacked ? 'stacked' : 'none'"
-                  [ShowLegend]="EffectiveLegendPosition !== 'hidden'"
-                  [Height]="'fill'"
-                  Curve="smooth"
-                  (PointClick)="OnCategoryPointClick($event)">
-                </mj-area-chart>
-              }
-              @case ('line') {
-                <mj-area-chart
-                  [AriaLabel]="ChartTitle"
-                  [Categories]="Projection.Categories"
-                  [Series]="ThemedChartSeries"
-                  StackMode="none"
-                  Curve="smooth"
-                  [FillOpacity]="0.08"
-                  [ShowLegend]="EffectiveLegendPosition !== 'hidden'"
-                  [Height]="'fill'"
-                  (PointClick)="OnCategoryPointClick($event)">
-                </mj-area-chart>
-              }
-              @case ('scatter') {
-                <svg class="chart-scatter-svg" viewBox="0 0 600 320" role="img" [attr.aria-label]="ChartTitle">
-                  @for (pt of ScatterSvgPoints; track $index) {
-                    <circle
-                      class="chart-scatter-dot"
-                      [attr.cx]="40 + pt.XPercent * 520"
-                      [attr.cy]="280 - pt.YPercent * 240"
-                      r="6"
-                      [style.fill]="pt.Color"
-                      (click)="OnScatterPointClick(pt.Source)"
-                      (dblclick)="recordOpened.emit(pt.Source.Record)">
-                      <title>{{ pt.Tooltip }}</title>
-                    </circle>
-                  }
-                </svg>
-              }
-              @default {
-                <mj-bar-chart
-                  [AriaLabel]="ChartTitle"
-                  [Categories]="Projection.Categories"
-                  [Series]="ThemedChartSeries"
-                  [Orientation]="config.orientation ?? 'vertical'"
-                  [Stacked]="config.stacked ?? false"
-                  [ShowLegend]="EffectiveLegendPosition !== 'hidden'"
-                  [Height]="'fill'"
-                  (SegmentClick)="OnCategoryPointClick($event)">
-                </mj-bar-chart>
-              }
-            }
-          </div>
-
-          @if (ShowCustomLegend) {
-            <div
-              class="chart-legend"
-              [class.chart-legend--right]="EffectiveLegendPosition === 'right'"
-              [class.chart-legend--bottom]="EffectiveLegendPosition === 'bottom'"
-              [attr.data-legend-position]="EffectiveLegendPosition"
-              data-testid="chart-legend"
-              role="list"
-              aria-label="Chart legend">
-              @for (item of LegendEntries; track item.Label) {
+        <div class="chart-stage-outer" #chartStageOuter>
+          @if (ShowSeriesPillBar) {
+            <div class="chart-series-bar" data-testid="chart-series-legend" role="group" aria-label="Toggle chart series">
+              @for (pill of SeriesPills; track pill.Name) {
                 <button
                   type="button"
-                  class="chart-legend-item"
-                  [class.chart-legend-item--other]="item.IsOther"
-                  data-testid="chart-legend-item"
-                  [attr.title]="item.Label + ': ' + item.FormattedValue + ' (' + item.PercentLabel + ')'"
-                  (click)="OnLegendItemClick(item)">
-                  <span class="chart-legend-swatch" [style.background]="item.Color" aria-hidden="true"></span>
-                  <span class="chart-legend-label">{{ item.Label }}</span>
-                  <span class="chart-legend-value">{{ item.FormattedValue }} ({{ item.PercentLabel }})</span>
+                  class="chart-series-pill"
+                  data-testid="chart-series-pill"
+                  [class.chart-series-pill--hidden]="pill.IsHidden"
+                  [attr.aria-pressed]="!pill.IsHidden"
+                  (click)="ToggleSeriesVisibility(pill.Name)">
+                  <span
+                    class="chart-series-pill-swatch"
+                    [class.chart-series-pill-swatch--line]="pill.IsSecondaryLine"
+                    [style.background]="pill.Color"
+                    aria-hidden="true">
+                  </span>
+                  <span>{{ pill.Name }}</span>
                 </button>
               }
             </div>
           }
+
+          <div
+            class="chart-plot-layout"
+            [class.chart-plot-layout--legend-right]="ShowCustomLegend && EffectiveLegendPosition === 'right'"
+            [class.chart-plot-layout--legend-bottom]="ShowCustomLegend && EffectiveLegendPosition === 'bottom'">
+            <div class="chart-plot-stage">
+              @switch (EffectiveChartType) {
+                @case ('donut') {
+                  <mj-donut-chart
+                    [AriaLabel]="ChartTitle"
+                    [Slices]="ThemedDonutSlices"
+                    [InnerRadiusRatio]="0.68"
+                    [ShowPercentLabels]="true"
+                    [ShowDataLabels]="EffectiveShowDataLabels"
+                    [ShowLegend]="false"
+                    [ValueFormatter]="ActiveValueFormatter"
+                    [Height]="'fill'"
+                    CenterLabel="Total"
+                    [CenterValue]="FormattedTotal"
+                    (SliceClick)="OnDonutSliceClick($event)">
+                  </mj-donut-chart>
+                }
+                @case ('pie') {
+                  <mj-donut-chart
+                    [AriaLabel]="ChartTitle"
+                    [Slices]="ThemedDonutSlices"
+                    [InnerRadiusRatio]="0"
+                    [ShowPercentLabels]="true"
+                    [ShowDataLabels]="EffectiveShowDataLabels"
+                    [ShowLegend]="false"
+                    [ValueFormatter]="ActiveValueFormatter"
+                    [Height]="'fill'"
+                    (SliceClick)="OnDonutSliceClick($event)">
+                  </mj-donut-chart>
+                }
+                @case ('area') {
+                  <mj-area-chart
+                    [AriaLabel]="ChartTitle"
+                    [Categories]="Projection.Categories"
+                    [Series]="ThemedChartSeries"
+                    [StackMode]="config.stacked ? 'stacked' : 'none'"
+                    [ShowDataLabels]="EffectiveShowDataLabels"
+                    [ValueFormatter]="ActiveValueFormatter"
+                    [ShowLegend]="false"
+                    [Height]="'fill'"
+                    Curve="smooth"
+                    (PointClick)="OnCategoryPointClick($event)">
+                  </mj-area-chart>
+                }
+                @case ('line') {
+                  <mj-area-chart
+                    [AriaLabel]="ChartTitle"
+                    [Categories]="Projection.Categories"
+                    [Series]="ThemedChartSeries"
+                    StackMode="none"
+                    Curve="smooth"
+                    [FillOpacity]="0.08"
+                    [ShowDataLabels]="EffectiveShowDataLabels"
+                    [ValueFormatter]="ActiveValueFormatter"
+                    [ShowLegend]="false"
+                    [Height]="'fill'"
+                    (PointClick)="OnCategoryPointClick($event)">
+                  </mj-area-chart>
+                }
+                @case ('combo') {
+                  <ng-container #dynamicChartHost></ng-container>
+                }
+                @case ('scatter') {
+                  <ng-container #dynamicChartHost></ng-container>
+                }
+                @default {
+                  <mj-bar-chart
+                    [AriaLabel]="ChartTitle"
+                    [Categories]="Projection.Categories"
+                    [Series]="ThemedChartSeries"
+                    [Orientation]="config.orientation ?? 'vertical'"
+                    [Stacked]="config.stacked ?? false"
+                    [ShowDataLabels]="EffectiveShowDataLabels"
+                    [ValueFormatter]="ActiveValueFormatter"
+                    [ShowLegend]="false"
+                    [Height]="'fill'"
+                    (SegmentClick)="OnCategoryPointClick($event)">
+                  </mj-bar-chart>
+                }
+              }
+            </div>
+
+            @if (ShowCustomLegend) {
+              <div
+                class="chart-legend"
+                [class.chart-legend--right]="EffectiveLegendPosition === 'right'"
+                [class.chart-legend--bottom]="EffectiveLegendPosition === 'bottom'"
+                [attr.data-legend-position]="EffectiveLegendPosition"
+                data-testid="chart-legend"
+                role="list"
+                aria-label="Chart legend">
+                @for (item of LegendEntries; track $index) {
+                  <button
+                    type="button"
+                    class="chart-legend-item"
+                    [class.chart-legend-item--other]="item.IsOther"
+                    data-testid="chart-legend-item"
+                    [attr.title]="item.Label + ': ' + item.FormattedValue + ' (' + item.PercentLabel + ')'"
+                    (click)="OnLegendItemClick(item)">
+                    <span class="chart-legend-swatch" [style.background]="item.Color" aria-hidden="true"></span>
+                    <span class="chart-legend-label">{{ item.Label }}</span>
+                    <span class="chart-legend-value">{{ item.FormattedValue }} ({{ item.PercentLabel }})</span>
+                  </button>
+                }
+              </div>
+            }
+          </div>
         </div>
       </ng-template>
 
-      @if (Projection.RestrictedByFls) {
-        <div class="chart-empty-wrap">
-          <mj-empty-state
-            Icon="fa-solid fa-shield-halved"
-            Title="Chart restricted by field security"
-            Message="Your role does not have read permission for the selected chart field." />
-        </div>
-      } @else if (!EffectiveCategoryField) {
-        <div class="chart-empty-wrap">
-          <mj-empty-state
-            Icon="fa-solid fa-chart-column"
-            Title="No chartable fields available"
-            Message="Configure a category field in Chart settings." />
-        </div>
-      } @else if (HydratedDrilldownTabs.length > 0) {
-        <div class="chart-split-container">
-          <mj-split-pane
-            Direction="vertical"
-            Unit="percent"
-            PrimaryPane="second"
-            [PrimarySize]="DrilldownSplitSize"
-            [DefaultSize]="DefaultDrilldownSplitSize"
-            [MinSize]="MinDrilldownSplitSize"
-            [MaxSize]="MaxDrilldownSplitSize"
-            [Collapsible]="false"
-            AriaLabel="Resize chart drill-down pane"
-            (PrimarySizeChange)="OnDrilldownSplitSizeChange($event)"
-            (ResizeEnd)="OnDrilldownSplitResizeEnd($event)">
-            <div paneFirst class="chart-canvas-wrap chart-canvas-wrap--split">
-              <ng-container *ngTemplateOutlet="chartCanvas"></ng-container>
+      <div class="chart-workspace-body">
+        @if (Projection.RestrictedByFls) {
+          <div class="chart-empty-wrap">
+            <mj-empty-state
+              Icon="fa-solid fa-shield-halved"
+              Title="Chart restricted by field security"
+              Message="Your role does not have read permission for the selected chart field." />
+          </div>
+        } @else if (!EffectiveCategoryField) {
+          <div class="chart-empty-wrap">
+            <mj-empty-state
+              Icon="fa-solid fa-chart-column"
+              Title="No chartable fields available"
+              Message="Configure a category field in Chart Studio." />
+          </div>
+        } @else if (HydratedDrilldownTabs.length > 0 && !IsCompactCardMode) {
+          <div class="chart-split-container">
+            <mj-split-pane
+              Direction="vertical"
+              Unit="percent"
+              PrimaryPane="second"
+              [PrimarySize]="DrilldownSplitSize"
+              [DefaultSize]="DefaultDrilldownSplitSize"
+              [MinSize]="MinDrilldownSplitSize"
+              [MaxSize]="MaxDrilldownSplitSize"
+              [Collapsible]="false"
+              AriaLabel="Resize chart drill-down pane"
+              (PrimarySizeChange)="OnDrilldownSplitSizeChange($event)"
+              (ResizeEnd)="OnDrilldownSplitResizeEnd($event)">
+              <div paneFirst class="chart-canvas-wrap chart-canvas-wrap--split">
+                <ng-container *ngTemplateOutlet="chartCanvas"></ng-container>
+              </div>
+              <div paneSecond class="chart-drilldown-split-pane">
+                <mj-drilldown-tabs-pane
+                  [Provider]="Provider"
+                  [Entity]="entity"
+                  [Tabs]="HydratedDrilldownTabs"
+                  [ActiveTabId]="ActiveDrilldownTabId"
+                  [GridParams]="DrilldownGridParams"
+                  TestIdPrefix="chart"
+                  (TabSelected)="OnDrilldownTabSelected($event)"
+                  (TabClosed)="OnDrilldownTabClosed($event)"
+                  (CloseAllRequested)="ClearDrilldown(true)"
+                  (OpenAsGridFilterRequested)="OnOpenDrilldownTabAsGridFilter($event)"
+                  (RowClicked)="OnDrilldownRowClick($event)"
+                  (RowDoubleClicked)="OnDrilldownRowDoubleClick($event)">
+                </mj-drilldown-tabs-pane>
+              </div>
+            </mj-split-pane>
+          </div>
+        } @else {
+          <div class="chart-canvas-wrap">
+            <ng-container *ngTemplateOutlet="chartCanvas"></ng-container>
+          </div>
+        }
+
+        <!-- FLOATING CHART STUDIO POPOVER (ZERO VERTICAL CANVAS SQUEEZE) -->
+        @if (ShowSettings && !IsCompactCardMode) {
+          <aside class="chart-studio-popover" data-testid="chart-studio-popover" aria-label="Chart Configuration">
+            <div class="chart-popover-header">
+              <span class="chart-popover-title">Chart Configuration</span>
+              <button
+                type="button"
+                class="chart-popover-close"
+                aria-label="Close Chart Configuration"
+                (click)="ToggleSettings()">
+                <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+              </button>
             </div>
-            <div paneSecond class="chart-drilldown-split-pane">
-              <mj-drilldown-tabs-pane
+            <div class="chart-popover-body">
+              <mj-chart-view-prop-sheet
+                [PopoverMode]="true"
                 [Provider]="Provider"
-                [Entity]="entity"
-                [Tabs]="HydratedDrilldownTabs"
-                [ActiveTabId]="ActiveDrilldownTabId"
-                [GridParams]="DrilldownGridParams"
-                TestIdPrefix="chart"
-                (TabSelected)="OnDrilldownTabSelected($event)"
-                (TabClosed)="OnDrilldownTabClosed($event)"
-                (CloseAllRequested)="ClearDrilldown(true)"
-                (OpenAsGridFilterRequested)="OnOpenDrilldownTabAsGridFilter($event)"
-                (RowClicked)="OnDrilldownRowClick($event)"
-                (RowDoubleClicked)="OnDrilldownRowDoubleClick($event)">
-              </mj-drilldown-tabs-pane>
+                [entity]="entity"
+                [config]="config"
+                (configChange)="OnPropSheetConfigChange($event)">
+              </mj-chart-view-prop-sheet>
             </div>
-          </mj-split-pane>
-        </div>
-      } @else {
-        <div class="chart-canvas-wrap">
-          <ng-container *ngTemplateOutlet="chartCanvas"></ng-container>
-        </div>
-      }
+          </aside>
+        }
+      </div>
     </div>
   `,
   styles: [`
@@ -314,32 +448,101 @@ export interface ChartLegendEntry {
       height: 100%;
       min-height: 0;
       background: var(--mj-bg-surface);
+      container-type: inline-size;
+      --mj-chart-axis-color: var(--mj-text-secondary);
+      --mj-chart-label-color: var(--mj-text-primary);
+      --mj-chart-value-color: var(--mj-text-primary);
+      --mj-chart-legend-color: var(--mj-text-primary);
+      --mj-chart-grid-color: var(--mj-border-default);
     }
     .chart-view-toolbar {
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 10px;
       padding: 8px 12px;
       background: var(--mj-bg-surface-card);
       border-bottom: 1px solid var(--mj-border-default);
       flex-shrink: 0;
+      flex-wrap: wrap;
     }
     .chart-toolbar-left,
     .chart-toolbar-right {
       display: flex;
       align-items: center;
       gap: 8px;
+      flex-wrap: wrap;
+    }
+    .chart-toolbar-icon {
+      color: var(--mj-brand-primary);
     }
     .chart-summary-label {
       font-size: 13px;
-      color: var(--mj-text-secondary);
+      font-weight: 600;
+      color: var(--mj-text-primary);
     }
+    .chart-meta-pill,
     .chart-truncated-badge {
       padding: 2px 8px;
       border-radius: 999px;
       font-size: 11px;
       background: var(--mj-bg-surface-sunken);
       color: var(--mj-text-muted);
+    }
+    .chart-workspace-body {
+      position: relative;
+      flex: 1 1 auto;
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      overflow: hidden;
+    }
+    .chart-studio-popover {
+      position: absolute;
+      top: 10px;
+      right: 12px;
+      width: 324px;
+      max-height: calc(100% - 20px);
+      display: flex;
+      flex-direction: column;
+      background: var(--mj-bg-surface-elevated);
+      border: 1px solid var(--mj-border-default);
+      border-radius: 10px;
+      box-shadow: var(--mj-shadow-lg);
+      z-index: 20;
+      overflow: hidden;
+    }
+    .chart-popover-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--mj-border-subtle);
+      background: var(--mj-bg-surface-card);
+      flex-shrink: 0;
+    }
+    .chart-popover-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--mj-text-primary);
+    }
+    .chart-popover-close {
+      border: none;
+      background: transparent;
+      color: var(--mj-text-muted);
+      width: 24px;
+      height: 24px;
+      border-radius: 4px;
+      cursor: pointer;
+    }
+    .chart-popover-close:hover {
+      background: var(--mj-bg-surface-hover);
+      color: var(--mj-text-primary);
+    }
+    .chart-popover-body {
+      flex: 1 1 auto;
+      overflow-y: auto;
+      min-height: 0;
     }
     .chart-split-container {
       flex: 1 1 auto;
@@ -352,7 +555,7 @@ export interface ChartLegendEntry {
       display: flex;
       flex-direction: column;
       height: 100%;
-      min-height: 0;
+      min-height: 360px;
       overflow: hidden;
       padding: 12px 16px;
       box-sizing: border-box;
@@ -360,6 +563,53 @@ export interface ChartLegendEntry {
     .chart-canvas-wrap--split {
       height: 100%;
       min-height: 0;
+    }
+    .chart-stage-outer {
+      flex: 1 1 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      min-height: 0;
+      height: 100%;
+    }
+    .chart-series-bar {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .chart-series-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--mj-border-default);
+      background: var(--mj-bg-surface-card);
+      color: var(--mj-text-primary);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: opacity 120ms ease, background-color 120ms ease;
+    }
+    .chart-series-pill:hover {
+      background: var(--mj-bg-surface-hover);
+    }
+    .chart-series-pill--hidden {
+      opacity: 0.45;
+      text-decoration: line-through;
+    }
+    .chart-series-pill-swatch {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+    .chart-series-pill-swatch--line {
+      width: 12px;
+      height: 3px;
+      border-radius: 999px;
     }
     .chart-plot-layout {
       flex: 1 1 auto;
@@ -387,12 +637,28 @@ export interface ChartLegendEntry {
     }
     .chart-plot-stage > mj-donut-chart,
     .chart-plot-stage > mj-bar-chart,
-    .chart-plot-stage > mj-area-chart {
+    .chart-plot-stage > mj-area-chart,
+    .chart-plot-stage > mj-combo-chart,
+    .chart-plot-stage > mj-scatter-chart {
       display: block;
       flex: 1 1 auto;
       width: 100%;
       height: 100%;
       min-height: 0;
+    }
+    .chart-plot-stage .mj-chart-data-label {
+      fill: var(--mj-text-primary);
+      paint-order: stroke fill;
+      stroke: var(--mj-bg-surface);
+      stroke-width: 3px;
+      stroke-linejoin: round;
+    }
+    .chart-plot-stage .mj-chart-axis-label,
+    .chart-plot-stage .mj-chart-axis-title {
+      fill: var(--mj-text-secondary);
+    }
+    .chart-plot-stage .mj-chart-combo-dot {
+      fill: var(--mj-bg-surface);
     }
     .chart-legend {
       display: flex;
@@ -465,7 +731,7 @@ export interface ChartLegendEntry {
     .chart-legend-value {
       flex-shrink: 0;
       font-size: 11px;
-      color: var(--mj-text-muted);
+      color: var(--mj-text-secondary);
       font-variant-numeric: tabular-nums;
       white-space: nowrap;
     }
@@ -476,21 +742,6 @@ export interface ChartLegendEntry {
       flex-direction: column;
       overflow: hidden;
     }
-    .chart-scatter-svg {
-      width: 100%;
-      height: 100%;
-      min-height: 220px;
-      background: var(--mj-bg-surface-card);
-      border: 1px solid var(--mj-border-default);
-      border-radius: 8px;
-    }
-    .chart-scatter-dot {
-      cursor: pointer;
-      opacity: 0.85;
-    }
-    .chart-scatter-dot:hover {
-      opacity: 1;
-    }
     .chart-empty-wrap {
       flex: 1 1 auto;
       display: flex;
@@ -498,11 +749,42 @@ export interface ChartLegendEntry {
       justify-content: center;
       padding: 24px;
     }
+
+    /* Compact Dashboard Card Mode */
+    .chart-view-shell--compact .chart-canvas-wrap {
+      padding: 8px 10px;
+    }
+    .chart-view-shell--compact .chart-legend--right {
+      width: 165px;
+    }
+    @container (max-width: 420px) {
+      .chart-view-toolbar,
+      .chart-studio-popover {
+        display: none;
+      }
+      .chart-canvas-wrap {
+        padding: 8px 10px;
+      }
+      .chart-plot-layout--legend-right {
+        flex-direction: column;
+      }
+      .chart-legend--right {
+        width: 100%;
+        flex-direction: row;
+        flex-wrap: wrap;
+        border-left: none;
+        border-top: 1px solid var(--mj-border-subtle);
+        padding: 6px 0 0;
+      }
+      .chart-legend--right .chart-legend-item {
+        width: auto;
+      }
+    }
   `],
 })
 export class ChartViewRendererComponent
   extends BaseAngularComponent
-  implements IViewRenderer<ChartViewConfig>, OnInit {
+  implements IViewRenderer<ChartViewConfig>, OnInit, OnDestroy {
   protected readonly Cdr = inject(ChangeDetectorRef);
 
   public readonly DefaultDrilldownSplitSize = DEFAULT_DRILLDOWN_SPLIT_SIZE;
@@ -521,8 +803,23 @@ export class ChartViewRendererComponent
   private keptTopNCategories: string[] = [];
   private hasOtherRollupSlice = false;
   private sliceColorByCategory = new Map<string, string>();
-
   private _savedViewId: string | null = null;
+
+  private dynamicHost: ViewContainerRef | null = null;
+  private dynamicRef: ComponentRef<MJComboChartComponent | MJScatterChartComponent> | null = null;
+  private dynamicKind: 'combo' | 'scatter' | null = null;
+  private dynamicSubs = new Subscription();
+
+  @ViewChild('chartStageOuter') private chartStageOuter?: ElementRef<HTMLElement>;
+
+  @ViewChild('dynamicChartHost', { read: ViewContainerRef })
+  set DynamicChartHost(vcr: ViewContainerRef | undefined) {
+    if (this.dynamicHost !== (vcr ?? null)) {
+      this.destroyDynamicChart();
+      this.dynamicHost = vcr ?? null;
+    }
+    this.syncDynamicChart();
+  }
 
   /** ID of the persisted `MJ: User Views` record backing the active view, or `null` for Default/unsaved views. */
   @Input()
@@ -531,7 +828,6 @@ export class ChartViewRendererComponent
     const changed = !UUIDsEqual(this._savedViewId, normalized);
     this._savedViewId = normalized;
     if (changed && normalized && !this.hasExplicitDrilldownConfig) {
-      // Never leak tabs hydrated from the per-entity default-view setting into a saved view.
       this.clearDrilldownInMemory(false);
       this.applyDrilldownFromConfig(this._config);
       this.Cdr.markForCheck();
@@ -580,6 +876,9 @@ export class ChartViewRendererComponent
     this._config = value ?? {};
     this.rebuildProjection();
     this.applyDrilldownFromConfig(this._config);
+    if (this.drilldownTabs.length > 0 && !Array.isArray(this._config.drilldownTabs) && !this._config.drilldownCategory) {
+      this.rehydrateDrilldownTabs();
+    }
   }
   get config(): ChartViewConfig {
     return this._config;
@@ -605,17 +904,24 @@ export class ChartViewRendererComponent
   @Output() dataRequest = new EventEmitter<ViewDataRequest>();
   @Output() DrilldownToGridRequested = new EventEmitter<ViewDrilldownFilterRequest>();
 
-  /** Latest projection built by `@memberjunction/viewing-core`'s {@link ChartSeriesEngine} (after Top-N rollup). */
+  /** Latest projection built by `@memberjunction/viewing-core`'s {@link ChartSeriesEngine}. */
   public Projection: ChartProjection = {
     Categories: [],
+    CategoryIsOverflow: [],
+    OverflowCategoryIndex: -1,
     Series: [],
+    AllSeriesNames: [],
+    GrandTotal: 0,
     TotalRecords: 0,
     TruncatedCategoryCount: 0,
     RestrictedByFls: false,
   };
 
-  /** Semantic-token-colored series bound into `@memberjunction/ng-charts` components. */
+  /** Semantic-token-colored primary series bound into `@memberjunction/ng-charts` components. */
   public ThemedChartSeries: ChartSeries[] = [];
+
+  /** Secondary overlay line series bound into `<mj-combo-chart>`. */
+  public ThemedComboLineSeries: ChartSeries[] = [];
 
   /** Semantic-token-colored slices bound into `<mj-donut-chart>`. */
   public ThemedDonutSlices: DonutSlice[] = [];
@@ -623,10 +929,16 @@ export class ChartViewRendererComponent
   /** Clickable legend entries aligned 1:1 with {@link ThemedDonutSlices}. */
   public LegendEntries: ChartLegendEntry[] = [];
 
-  /** Normalized SVG scatter plot points when `chartType === 'scatter'`. */
+  /** Clickable series visibility toggle pills rendered above cartesian/combo/scatter charts. */
+  public SeriesPills: ChartSeriesPill[] = [];
+
+  /** Scatter points formatted for `<mj-scatter-chart>`. */
+  public ScatterChartPoints: ScatterChartPoint[] = [];
+
+  /** Backward-compatible normalized scatter SVG points. */
   public ScatterSvgPoints: ChartScatterSvgPoint[] = [];
 
-  /** True when the inline Chart property sheet is expanded. */
+  /** True when the floating Chart Studio popover is open. */
   public ShowSettings = false;
 
   /** Open hydrated drill-down tabs rendered inside `<mj-drilldown-tabs-pane>`. */
@@ -638,17 +950,26 @@ export class ChartViewRendererComponent
   /** Current bottom pane percentage for the vertical `<mj-split-pane>`. */
   public DrilldownSplitSize: number = DEFAULT_DRILLDOWN_SPLIT_SIZE;
 
-  /** Serializable open drill-down tabs (for testing and inspection). */
+  get IsCompactCardMode(): boolean {
+    return Boolean(this._config.compactCardMode);
+  }
+
+  get EffectiveShowDataLabels(): boolean {
+    return Boolean(this._config.showDataLabels);
+  }
+
+  get EffectiveShowTrendline(): boolean {
+    return this._config.showTrendline !== false;
+  }
+
   get DrilldownTabs(): PersistedDrilldownTab[] {
     return this.drilldownTabs;
   }
 
-  /** Active tab's label (kept for backward compatibility with single-tab callers/tests). */
   get DrilldownCategory(): string | null {
     return this.activeHydratedTab?.Tab.label ?? null;
   }
 
-  /** Active tab's matching records (kept for backward compatibility with single-tab callers/tests). */
   get DrilldownRecords(): IViewRenderer['records'] {
     return this.activeHydratedTab?.Records ?? [];
   }
@@ -664,12 +985,14 @@ export class ChartViewRendererComponent
     this.maybeRequestLoadAll();
   }
 
-  /** Effective chart visualization type. */
+  ngOnDestroy(): void {
+    this.destroyDynamicChart();
+  }
+
   get EffectiveChartType(): ChartType {
     return this._config.chartType ?? 'bar';
   }
 
-  /** Effective Top-N slice/category cap (`null` = show all; defaults to `8` for pie/donut). */
   get EffectiveTopN(): number | null {
     if (this._config.topN !== undefined) {
       return this._config.topN != null && this._config.topN > 0 ? Math.round(this._config.topN) : null;
@@ -682,17 +1005,16 @@ export class ChartViewRendererComponent
       : null;
   }
 
-  /** True when tail categories beyond {@link EffectiveTopN} roll into an `"Other"` slice. */
   get EffectiveGroupOther(): boolean {
     return this._config.groupOther !== false;
   }
 
-  /** Label used for the rolled-up overflow bucket. */
   get OverflowLabel(): string {
-    return this._config.groupOverflowLabel?.trim() || 'Other';
+    return typeof this._config.groupOverflowLabel === 'string' && this._config.groupOverflowLabel.trim()
+      ? this._config.groupOverflowLabel.trim()
+      : 'Other';
   }
 
-  /** Effective category sort order (defaults to `'value_desc'` when Top-N rollup or pie/donut is active). */
   get EffectiveSortBy(): ChartCategorySort {
     if (this._config.sortBy) {
       return this._config.sortBy;
@@ -703,7 +1025,6 @@ export class ChartViewRendererComponent
     return 'category';
   }
 
-  /** Effective legend placement (`'right'` by default for pie/donut, `'bottom'` for bar/line/area). */
   get EffectiveLegendPosition(): ChartLegendPosition {
     if (this._config.legendPosition) {
       return this._config.legendPosition;
@@ -711,7 +1032,6 @@ export class ChartViewRendererComponent
     return this.EffectiveChartType === 'pie' || this.EffectiveChartType === 'donut' ? 'right' : 'bottom';
   }
 
-  /** True when our interactive right/bottom legend is rendered alongside pie/donut charts. */
   get ShowCustomLegend(): boolean {
     return (
       (this.EffectiveChartType === 'pie' || this.EffectiveChartType === 'donut') &&
@@ -720,52 +1040,110 @@ export class ChartViewRendererComponent
     );
   }
 
-  /** Effective category / X-axis field name (config override → smart low-cardinality default). */
+  get ShowSeriesPillBar(): boolean {
+    return (
+      this.EffectiveChartType !== 'pie' &&
+      this.EffectiveChartType !== 'donut' &&
+      this.EffectiveLegendPosition !== 'hidden' &&
+      this.SeriesPills.length > 0
+    );
+  }
+
   get EffectiveCategoryField(): string {
-    if (this._config.categoryField) {
-      return this._config.categoryField;
-    }
-    if (this._smartCategoryField) {
-      return this._smartCategoryField;
-    }
+    if (this._config.categoryField) return this._config.categoryField;
+    if (this._smartCategoryField) return this._smartCategoryField;
     const candidate = this._entity?.Fields.find((f) => !f.IsPrimaryKey && !f.Name.startsWith('__mj_'));
     return candidate?.Name ?? '';
   }
 
-  /** Human-readable display label for the effective category field. */
   get EffectiveCategoryFieldLabel(): string {
     const fieldName = this.EffectiveCategoryField;
     const f = this._entity?.Fields.find((x) => x.Name.toLowerCase() === fieldName.toLowerCase());
     return f?.DisplayNameOrName ?? fieldName;
   }
 
-  /** Human-readable chart title derived from entity & configured fields. */
+  get EffectiveValueFieldLabel(): string {
+    const fieldName = this._config.valueField ?? '';
+    if (!fieldName) return 'Count';
+    const f = this._entity?.Fields.find((x) => x.Name.toLowerCase() === fieldName.toLowerCase());
+    return f?.DisplayNameOrName ?? fieldName;
+  }
+
   get ChartTitle(): string {
     const entityLabel = this._entity?.DisplayNameOrName ?? 'Entity';
     const cat = this.EffectiveCategoryFieldLabel || 'Category';
     return `${entityLabel} by ${cat}`;
   }
 
-  /** Formatted grand total displayed inside donut center label. */
+  /** Value formatter function respecting `config.valueFormat`. */
+  public readonly ActiveValueFormatter: ChartValueFormatter = (value: number): string => {
+    return PivotAggregatorEngine.FormatValue(value, {
+      Field: this._config.valueField ?? '*',
+      Op: 'sum',
+      Format: this._config.valueFormat ?? 'number',
+    });
+  };
+
+  /** Formatted grand total displayed inside donut center KPI. */
   get FormattedTotal(): string {
     const sum = this.ThemedDonutSlices.reduce(
       (acc, s) => acc + (s.Value != null && s.Value > 0 ? s.Value : 0),
       0
     );
-    return Number.isInteger(sum) ? sum.toLocaleString() : sum.toLocaleString(undefined, { maximumFractionDigits: 2 });
+    return this.ActiveValueFormatter(sum);
   }
 
-  /** Handles property-sheet edits and propagates config upstream (preserving split size). */
+  /** Toggles data labels visibility and persists in config. */
+  public ToggleDataLabels(): void {
+    this._config = { ...this._config, showDataLabels: !this.EffectiveShowDataLabels };
+    this.configChanged.emit(this._config);
+    this.syncDynamicChart();
+    this.Cdr.markForCheck();
+  }
+
+  /** Toggles a series on or off via the interactive legend pill bar and persists `hiddenSeries`. */
+  public ToggleSeriesVisibility(seriesName: string): void {
+    const lower = seriesName.trim().toLowerCase();
+    const current = [...this.getSafeHiddenSeries()];
+    const idx = current.findIndex((s) => s.trim().toLowerCase() === lower);
+    if (idx >= 0) {
+      current.splice(idx, 1);
+    } else {
+      current.push(seriesName);
+    }
+    this._config = { ...this._config, hiddenSeries: current };
+    this.rebuildProjection();
+    this.configChanged.emit(this._config);
+  }
+
+  /** Exports the rendered chart SVG as `.svg` or rasterized `.png`. */
+  public ExportChart(format: 'svg' | 'png'): void {
+    const svgEl = this.chartStageOuter?.nativeElement.querySelector('svg');
+    if (!svgEl || typeof document === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+      return;
+    }
+    const serialized = this.serializeSvgWithComputedTokens(svgEl);
+    const baseName = `${(this._entity?.Name ?? 'chart').toLowerCase().replace(/[^a-z0-9]+/g, '-')}-chart`;
+    if (format === 'svg') {
+      const blob = new Blob([serialized], { type: 'image/svg+xml;charset=utf-8' });
+      this.downloadBlob(blob, `${baseName}.svg`);
+      return;
+    }
+    this.exportSvgAsPng(serialized, svgEl, `${baseName}.png`);
+  }
+
   public OnPropSheetConfigChange(updated: ChartViewConfig): void {
-    const categoryChanged = updated.categoryField !== this._config.categoryField;
-    if (categoryChanged) {
+    const bucketChanged =
+      updated.categoryField !== this._config.categoryField ||
+      updated.dateBucket !== this._config.dateBucket;
+    if (bucketChanged) {
       this.clearDrilldownInMemory(false);
     }
     this._config = {
       ...updated,
       drilldownCategory: null,
-      drilldownTabs: categoryChanged ? [] : this.drilldownTabs,
-      activeDrilldownTabId: categoryChanged ? null : this.ActiveDrilldownTabId,
+      drilldownTabs: bucketChanged ? [] : this.drilldownTabs,
+      activeDrilldownTabId: bucketChanged ? null : this.ActiveDrilldownTabId,
       drilldownSplitSize: this.DrilldownSplitSize,
     };
     this.rebuildProjection();
@@ -774,22 +1152,18 @@ export class ChartViewRendererComponent
     this.configChanged.emit(this._config);
   }
 
-  /** Handles click on bar/area/line chart segments. */
-  public OnCategoryPointClick(event: ChartPointEvent): void {
-    this.openOrFocusCategoryTab(event.Category);
+  public OnCategoryPointClick(event: ChartPointEvent | ComboChartPointEvent): void {
+    this.openOrFocusCategoryTab(event.Category, event.CategoryIndex);
   }
 
-  /** Handles click on donut/pie slice. */
   public OnDonutSliceClick(event: ChartSliceEvent): void {
-    this.openOrFocusCategoryTab(event.Label);
+    this.openOrFocusCategoryTab(event.Label, event.SliceIndex);
   }
 
-  /** Handles click on an interactive legend row (drills down into that slice or Other rollup). */
   public OnLegendItemClick(entry: ChartLegendEntry): void {
-    this.openOrFocusCategoryTab(entry.Label);
+    this.openOrFocusCategoryTab(entry.Label, entry.CategoryIndex);
   }
 
-  /** Handles click on scatter point. */
   public OnScatterPointClick(point: ChartScatterPoint): void {
     const pkFields = this._entity?.PrimaryKeys ?? [];
     const predicates: DrilldownTabPredicate[] = [];
@@ -816,31 +1190,21 @@ export class ChartViewRendererComponent
     }
   }
 
-  /** Clicking a row in the drill-down grid opens it in the Record Inspector Drawer. */
   public OnDrilldownRowClick(event: AfterRowClickEventArgs): void {
-    if (event.row) {
-      this.recordSelected.emit(event.row);
-    }
+    if (event.row) this.recordSelected.emit(event.row);
   }
 
-  /** Double-clicking a row in the drill-down grid opens the full record. */
   public OnDrilldownRowDoubleClick(event: AfterRowDoubleClickEventArgs): void {
-    if (event.row) {
-      this.recordOpened.emit(event.row);
-    }
+    if (event.row) this.recordOpened.emit(event.row);
   }
 
-  /** Activates an open drill-down tab and persists the active tab ID. */
   public OnDrilldownTabSelected(tabId: string): void {
-    if (tabId === this.ActiveDrilldownTabId || !this.drilldownTabs.some((t) => t.id === tabId)) {
-      return;
-    }
+    if (tabId === this.ActiveDrilldownTabId || !this.drilldownTabs.some((t) => t.id === tabId)) return;
     this.ActiveDrilldownTabId = tabId;
     this.commitDrilldownConfigChange();
     this.Cdr.markForCheck();
   }
 
-  /** Closes a single drill-down tab, focuses an adjacent tab (or hides pane when empty), and persists. */
   public OnDrilldownTabClosed(tabId: string): void {
     const result = CloseDrilldownTab(this.drilldownTabs, this.ActiveDrilldownTabId, tabId);
     this.drilldownTabs = result.Tabs;
@@ -850,56 +1214,77 @@ export class ChartViewRendererComponent
     this.Cdr.markForCheck();
   }
 
-  /** Updates live split size as the vertical gutter is dragged. */
   public OnDrilldownSplitSizeChange(size: number): void {
     this.DrilldownSplitSize = ClampDrilldownSplitSize(size);
     this.Cdr.markForCheck();
   }
 
-  /** Persists the vertical splitter size once drag/keyboard resize completes. */
   public OnDrilldownSplitResizeEnd(size: number): void {
     this.DrilldownSplitSize = ClampDrilldownSplitSize(size);
     this.commitDrilldownConfigChange();
     this.Cdr.markForCheck();
   }
 
-  /** Switches the workspace to Grid mode filtered to the given drill-down tab's predicates. */
-  public OnOpenDrilldownTabAsGridFilter(tab: PersistedDrilldownTab): void {
+  /**
+   * Builds a SQL `WHERE` predicate for a drill-down tab, emitting half-open date range clauses
+   * via {@link BuildDateBucketSqlPredicate} when `config.dateBucket` is active.
+   */
+  public BuildGridFilterSqlForTab(tab: PersistedDrilldownTab): string {
     if (!tab || tab.filterPredicates.length === 0) {
-      return;
+      return '';
     }
-    this.DrilldownToGridRequested.emit({
-      Filters: tab.filterPredicates.map((p) => ({
-        Field: p.Field,
-        Value: p.IsBlank || (p.ExcludeValues && p.ExcludeValues.length > 0) ? null : p.Value,
-        IsBlank: Boolean(p.IsBlank),
-        ...(p.ExcludeValues && p.ExcludeValues.length > 0 ? { ExcludeValues: [...p.ExcludeValues] } : {}),
-      })),
-      Label: tab.label,
-    });
+    return tab.filterPredicates
+      .map((pred) => this.buildSqlClauseForPredicate(pred))
+      .filter((clause) => clause.length > 0)
+      .join(' AND ');
   }
 
-  /** Backward-compatible entry point opening the active tab as a Grid filter. */
+  public OnOpenDrilldownTabAsGridFilter(tab: PersistedDrilldownTab): void {
+    if (!tab || tab.filterPredicates.length === 0) return;
+    const sqlFilter = this.BuildGridFilterSqlForTab(tab);
+    const dateRanges = this.buildDateRangesForTab(tab);
+    const payload: ChartDrilldownFilterRequest = {
+      Filters: tab.filterPredicates.map((p) => {
+        const bucket = this.resolveDateBucketForField(p.Field);
+        const dateOnly = this.isDateOnlyField(p.Field);
+        if (bucket && Array.isArray(p.ExcludeValues) && p.ExcludeValues.length > 0) {
+          // Top-N date-bucket exclusions are expressed as negated half-open DateRanges; only keep
+          // non-range exclusions (such as '(Blank)') as scalar ExcludeValues.
+          const remainingExcludes = p.ExcludeValues.filter(
+            (val) => val === '(Blank)' || !BuildDateBucketRange(val, bucket, { DateOnly: dateOnly })
+          );
+          return {
+            Field: p.Field,
+            Value: null,
+            IsBlank: Boolean(p.IsBlank),
+            ...(remainingExcludes.length > 0 ? { ExcludeValues: remainingExcludes } : {}),
+          };
+        }
+        return {
+          Field: p.Field,
+          Value: p.IsBlank || (p.ExcludeValues && p.ExcludeValues.length > 0) ? null : p.Value,
+          IsBlank: Boolean(p.IsBlank),
+          ...(p.ExcludeValues && p.ExcludeValues.length > 0 ? { ExcludeValues: [...p.ExcludeValues] } : {}),
+        };
+      }),
+      Label: tab.label,
+      SqlFilter: sqlFilter,
+      ...(dateRanges.length > 0 ? { DateRanges: dateRanges } : {}),
+    };
+    this.DrilldownToGridRequested.emit(payload);
+  }
+
   public OnOpenDrilldownAsGridFilter(): void {
     const active = this.activeHydratedTab;
-    if (active) {
-      this.OnOpenDrilldownTabAsGridFilter(active.Tab);
-    }
+    if (active) this.OnOpenDrilldownTabAsGridFilter(active.Tab);
   }
 
-  /** Closes all open drill-down tabs while preserving the user's vertical split size preference. */
   public ClearDrilldown(persist = false): void {
     this.clearDrilldownInMemory(false);
-    if (persist) {
-      this.commitDrilldownConfigChange();
-    }
+    if (persist) this.commitDrilldownConfigChange();
     this.Cdr.markForCheck();
   }
 
-  /**
-   * Implements {@link IViewRenderer.ResetDrilldownTabs}: closes open drill-down tabs when the
-   * view's active filters change so stale slices aren't left hanging, while preserving `DrilldownSplitSize`.
-   */
   public ResetDrilldownTabs(): void {
     const hadTabs = this.drilldownTabs.length > 0 || Boolean(this._config.drilldownCategory);
     this.hasExplicitDrilldownConfig = true;
@@ -911,92 +1296,221 @@ export class ChartViewRendererComponent
       activeDrilldownTabId: null,
       drilldownSplitSize: this.DrilldownSplitSize,
     };
-    if (hadTabs) {
-      this.persistDefaultDrilldownState();
-    }
+    if (hadTabs) this.persistDefaultDrilldownState();
     this.Cdr.markForCheck();
   }
 
-  /** Toggles the inline Chart property sheet cleanly under OnPush. */
   public ToggleSettings(): void {
     this.ShowSettings = !this.ShowSettings;
     this.Cdr.markForCheck();
   }
 
-  /** Readable record summary label for drilldown helpers. */
   public DescribeRecord(record: IViewRenderer['records'][number]): string {
     const nameField = this._entity?.NameField?.Name;
-    if (nameField && record[nameField] != null) {
-      return String(record[nameField]);
-    }
+    if (nameField && record[nameField] != null) return String(record[nameField]);
     if (this._entity) {
       const pk = BuildPkString(record, this._entity);
-      if (pk) {
-        return pk;
-      }
+      if (pk) return pk;
     }
     return 'Record';
   }
 
-  private get activeHydratedTab(): HydratedDrilldownTab | null {
-    if (this.HydratedDrilldownTabs.length === 0) {
-      return null;
+  private syncDynamicChart(): void {
+    const kind = this.EffectiveChartType;
+    if ((kind !== 'combo' && kind !== 'scatter') || !this.dynamicHost) {
+      this.destroyDynamicChart();
+      return;
     }
+    if (this.dynamicKind !== kind || !this.dynamicRef) {
+      this.destroyDynamicChart();
+      this.dynamicHost.clear();
+      this.dynamicKind = kind;
+      if (kind === 'combo') {
+        const ref = this.dynamicHost.createComponent(MJComboChartComponent);
+        this.dynamicRef = ref;
+        this.dynamicSubs.add(ref.instance.SegmentClick.subscribe((e) => this.OnCategoryPointClick(e)));
+      } else {
+        const ref = this.dynamicHost.createComponent(MJScatterChartComponent);
+        this.dynamicRef = ref;
+        this.dynamicSubs.add(
+          ref.instance.PointClick.subscribe((e: ScatterChartPointEvent) => {
+            const match = this.Projection.ScatterPoints?.[e.PointIndex];
+            if (match) this.OnScatterPointClick(match);
+          })
+        );
+        this.dynamicSubs.add(
+          ref.instance.PointDoubleClick.subscribe((e: ScatterChartPointEvent) => {
+            const match = this.Projection.ScatterPoints?.[e.PointIndex];
+            if (match) this.recordOpened.emit(match.Record);
+          })
+        );
+      }
+    }
+    this.applyDynamicChartInputs();
+  }
+
+  private applyDynamicChartInputs(): void {
+    if (!this.dynamicRef) return;
+    if (this.dynamicKind === 'combo') {
+      const ref = this.dynamicRef as ComponentRef<MJComboChartComponent>;
+      ref.setInput('AriaLabel', this.ChartTitle);
+      ref.setInput('Categories', this.Projection.Categories);
+      ref.setInput('BarSeries', this.ThemedChartSeries);
+      ref.setInput('LineSeries', this.ThemedComboLineSeries);
+      ref.setInput('Stacked', this._config.stacked ?? true);
+      ref.setInput('ShowDataLabels', this.EffectiveShowDataLabels);
+      ref.setInput('ShowLegend', false);
+      ref.setInput('ValueFormatter', this.ActiveValueFormatter);
+      ref.setInput('SecondaryValueFormatter', this.ActiveValueFormatter);
+      ref.setInput('Height', 'fill');
+    } else if (this.dynamicKind === 'scatter') {
+      const ref = this.dynamicRef as ComponentRef<MJScatterChartComponent>;
+      ref.setInput('AriaLabel', this.ChartTitle);
+      ref.setInput('Points', this.ScatterChartPoints);
+      ref.setInput('Trendline', this.Projection.Trendline ?? null);
+      ref.setInput('ShowTrendline', this.EffectiveShowTrendline);
+      ref.setInput('ShowDataLabels', this.EffectiveShowDataLabels);
+      ref.setInput('ShowLegend', false);
+      ref.setInput('XAxisLabel', this.EffectiveCategoryFieldLabel);
+      ref.setInput('YAxisLabel', this.EffectiveValueFieldLabel);
+      ref.setInput('XValueFormatter', this.ActiveValueFormatter);
+      ref.setInput('YValueFormatter', this.ActiveValueFormatter);
+      ref.setInput('Height', 'fill');
+    }
+    this.dynamicRef.changeDetectorRef.markForCheck();
+  }
+
+  private destroyDynamicChart(): void {
+    this.dynamicSubs.unsubscribe();
+    this.dynamicSubs = new Subscription();
+    this.dynamicRef?.destroy();
+    this.dynamicRef = null;
+    this.dynamicKind = null;
+  }
+
+  private serializeSvgWithComputedTokens(svgEl: SVGSVGElement): string {
+    const clone = svgEl.cloneNode(true) as SVGSVGElement;
+    if (!clone.getAttribute('xmlns')) {
+      clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    }
+    return new XMLSerializer().serializeToString(clone);
+  }
+
+  private exportSvgAsPng(svgMarkup: string, svgEl: SVGSVGElement, fileName: string): void {
+    const width = Number(svgEl.getAttribute('width')) || svgEl.clientWidth || 640;
+    const height = Number(svgEl.getAttribute('height')) || svgEl.clientHeight || 360;
+    const svgBlob = new Blob([svgMarkup], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(svgBlob);
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = width * 2;
+      canvas.height = height * 2;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.scale(2, 2);
+        ctx.drawImage(img, 0, 0, width, height);
+        canvas.toBlob((pngBlob) => {
+          if (pngBlob) this.downloadBlob(pngBlob, fileName);
+        }, 'image/png');
+      }
+      URL.revokeObjectURL(url);
+    };
+    img.onerror = () => URL.revokeObjectURL(url);
+    img.src = url;
+  }
+
+  private downloadBlob(blob: Blob, fileName: string): void {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  private get activeHydratedTab(): HydratedDrilldownTab | null {
+    if (this.HydratedDrilldownTabs.length === 0) return null;
     if (this.ActiveDrilldownTabId) {
       const match = this.HydratedDrilldownTabs.find((entry) => entry.Tab.id === this.ActiveDrilldownTabId);
-      if (match) {
-        return match;
-      }
+      if (match) return match;
     }
     return this.HydratedDrilldownTabs[0];
   }
 
-  private resolveCategoryColor(categoryLabel: string): string {
+  private getSafeHiddenSeries(): string[] {
+    return Array.isArray(this._config.hiddenSeries)
+      ? this._config.hiddenSeries.filter((h): h is string => typeof h === 'string')
+      : [];
+  }
+
+  private getSafeSecondarySeriesLabel(): string | undefined {
+    return typeof this._config.secondarySeriesLabel === 'string' && this._config.secondarySeriesLabel.trim().length > 0
+      ? this._config.secondarySeriesLabel.trim()
+      : undefined;
+  }
+
+  private isOverflowCategoryIndex(categoryIndex: number | undefined, categoryLabel: string): boolean {
+    const proj = this.Projection as ChartProjectionWithOverflow | null;
+    if (!proj) {
+      return false;
+    }
+    if (categoryIndex !== undefined && categoryIndex >= 0) {
+      if (Array.isArray(proj.CategoryIsOverflow) && categoryIndex < proj.CategoryIsOverflow.length) {
+        return proj.CategoryIsOverflow[categoryIndex] === true;
+      }
+      if (typeof proj.OverflowCategoryIndex === 'number') {
+        return proj.OverflowCategoryIndex >= 0 && categoryIndex === proj.OverflowCategoryIndex;
+      }
+      return (
+        this.hasOtherRollupSlice &&
+        proj.TruncatedCategoryCount > 0 &&
+        categoryIndex === proj.Categories.length - 1
+      );
+    }
     return (
-      this.sliceColorByCategory.get(categoryLabel.trim().toLowerCase()) ??
-      (categoryLabel === this.OverflowLabel && this.hasOtherRollupSlice ? CHART_OTHER_SLICE_COLOR : CHART_VIZ_TOKENS[0])
+      this.hasOtherRollupSlice &&
+      categoryLabel === this.OverflowLabel &&
+      !this.keptTopNCategories.includes(categoryLabel)
     );
   }
 
-  private openOrFocusCategoryTab(categoryLabel: string): void {
-    const fieldName = this.EffectiveCategoryField;
-    if (!fieldName) {
-      return;
+  private resolveCategoryColor(categoryLabel: string, isOverflow = false): string {
+    if (isOverflow) {
+      return CHART_OTHER_SLICE_COLOR;
     }
+    return (
+      this.sliceColorByCategory.get(categoryLabel.trim().toLowerCase()) ??
+      CHART_VIZ_TOKENS[0]
+    );
+  }
+
+  private openOrFocusCategoryTab(categoryLabel: string, categoryIndex?: number): void {
+    const fieldName = this.EffectiveCategoryField;
+    if (!fieldName) return;
+    const resolvedCategory =
+      categoryLabel ||
+      (categoryIndex !== undefined ? this.Projection.Categories[categoryIndex] ?? '' : '');
+    if (!resolvedCategory) return;
+
     const fieldLabel = this.EffectiveCategoryFieldLabel;
     const isOtherRollup =
-      this.hasOtherRollupSlice &&
-      categoryLabel === this.OverflowLabel &&
+      this.isOverflowCategoryIndex(categoryIndex, resolvedCategory) &&
       this.keptTopNCategories.length > 0;
 
     let predicates: DrilldownTabPredicate[];
     if (isOtherRollup) {
-      predicates = [
-        {
-          Field: fieldName,
-          FieldLabel: fieldLabel,
-          Value: null,
-          IsBlank: false,
-          ExcludeValues: [...this.keptTopNCategories],
-        },
-      ];
+      predicates = [{ Field: fieldName, FieldLabel: fieldLabel, Value: null, IsBlank: false, ExcludeValues: [...this.keptTopNCategories] }];
     } else {
-      const isBlank = categoryLabel === '(Blank)';
-      predicates = [
-        {
-          Field: fieldName,
-          FieldLabel: fieldLabel,
-          Value: isBlank ? null : categoryLabel,
-          IsBlank: isBlank,
-        },
-      ];
+      const isBlank = resolvedCategory === '(Blank)';
+      predicates = [{ Field: fieldName, FieldLabel: fieldLabel, Value: isBlank ? null : resolvedCategory, IsBlank: isBlank }];
     }
 
     this.openOrFocusTab({
       id: BuildDrilldownTabId(predicates),
-      label: `${fieldLabel}: ${categoryLabel}`,
+      label: `${fieldLabel}: ${resolvedCategory}`,
       filterPredicates: predicates,
-      accentColor: this.resolveCategoryColor(categoryLabel),
+      accentColor: this.resolveCategoryColor(resolvedCategory, isOtherRollup),
     });
   }
 
@@ -1034,7 +1548,6 @@ export class ChartViewRendererComponent
     if (cfg.drilldownSplitSize != null) {
       this.DrilldownSplitSize = ClampDrilldownSplitSize(cfg.drilldownSplitSize);
     }
-
     if (Array.isArray(cfg.drilldownTabs)) {
       this.hasExplicitDrilldownConfig = true;
       this.drilldownTabs = NormalizePersistedDrilldownTabs(cfg.drilldownTabs);
@@ -1042,19 +1555,15 @@ export class ChartViewRendererComponent
       this.rehydrateDrilldownTabs();
       return;
     }
-
-    // Legacy single-tab migration (`drilldownCategory`)
     if (cfg.drilldownCategory && this.EffectiveCategoryField) {
       this.hasExplicitDrilldownConfig = true;
       const isBlank = cfg.drilldownCategory === '(Blank)';
-      const predicates: DrilldownTabPredicate[] = [
-        {
-          Field: this.EffectiveCategoryField,
-          FieldLabel: this.EffectiveCategoryFieldLabel,
-          Value: isBlank ? null : cfg.drilldownCategory,
-          IsBlank: isBlank,
-        },
-      ];
+      const predicates: DrilldownTabPredicate[] = [{
+        Field: this.EffectiveCategoryField,
+        FieldLabel: this.EffectiveCategoryFieldLabel,
+        Value: isBlank ? null : cfg.drilldownCategory,
+        IsBlank: isBlank,
+      }];
       const migrated: PersistedDrilldownTab = {
         id: BuildDrilldownTabId(predicates),
         label: `${this.EffectiveCategoryFieldLabel}: ${cfg.drilldownCategory}`,
@@ -1077,21 +1586,121 @@ export class ChartViewRendererComponent
   }
 
   private rehydrateDrilldownTabs(): void {
-    // Re-sync each open tab's accentColor against the live rendered chart palette so tabs always
-    // match their corresponding pie slice or bar color even across palette/Top-N changes.
     this.drilldownTabs = this.drilldownTabs.map((tab) => {
       const liveColor = this.resolveAccentColorForTab(tab);
       return liveColor && liveColor !== tab.accentColor ? { ...tab, accentColor: liveColor } : tab;
     });
-    this.HydratedDrilldownTabs = HydrateDrilldownTabs(this.drilldownTabs, this._records);
+    this.HydratedDrilldownTabs = this.drilldownTabs.map((tab) => ({
+      Tab: tab,
+      Records: this.filterRecordsForDrilldownTab(tab.filterPredicates),
+    }));
     this.ActiveDrilldownTabId = ResolveActiveDrilldownTabId(this.drilldownTabs, this.ActiveDrilldownTabId);
+  }
+
+  private filterRecordsForDrilldownTab(predicates: readonly DrilldownTabPredicate[]): IViewRenderer['records'] {
+    if (predicates.length === 0) {
+      return [];
+    }
+    return this._records.filter((rec) =>
+      predicates.every((pred) => this.recordMatchesPredicate(rec, pred))
+    );
+  }
+
+  private recordMatchesPredicate(rec: Record<string, unknown>, pred: DrilldownTabPredicate): boolean {
+    const raw = rec[pred.Field] as ViewingFieldValue;
+    const activeBucket = this.resolveDateBucketForField(pred.Field);
+    const formatted = activeBucket
+      ? FormatDateBucket(raw, activeBucket, this.isDateOnlyField(pred.Field))
+      : this.formatNonBucketedValue(raw);
+
+    if (Array.isArray(pred.ExcludeValues) && pred.ExcludeValues.length > 0) {
+      return !pred.ExcludeValues.some((excluded) => excluded.trim() === formatted);
+    }
+    if (pred.IsBlank || pred.Value == null) {
+      return formatted === '(Blank)';
+    }
+    return formatted === String(pred.Value).trim();
+  }
+
+  private resolveDateBucketForField(fieldName: string): ChartDateBucket | undefined {
+    const bucket = this._config.dateBucket;
+    if (!bucket) return undefined;
+    return fieldName.trim().toLowerCase() === this.EffectiveCategoryField.trim().toLowerCase()
+      ? bucket
+      : undefined;
+  }
+
+  private isDateOnlyField(fieldName: string): boolean {
+    const field = this._entity?.Fields.find((f) => f.Name.toLowerCase() === fieldName.trim().toLowerCase());
+    return Boolean(field && IsDateOnlySQLType(field.Type));
+  }
+
+  private formatNonBucketedValue(raw: ViewingFieldValue): string {
+    if (raw === null || raw === undefined) return '(Blank)';
+    if (raw instanceof Date) return raw.toISOString().split('T')[0];
+    const str = String(raw).trim();
+    return str.length > 0 ? str : '(Blank)';
+  }
+
+  private buildSqlClauseForPredicate(pred: DrilldownTabPredicate): string {
+    const safeField = pred.Field.trim().replace(/\]/g, ']]');
+    const bucket = this.resolveDateBucketForField(pred.Field);
+    const dateOnly = this.isDateOnlyField(pred.Field);
+
+    if (Array.isArray(pred.ExcludeValues) && pred.ExcludeValues.length > 0) {
+      if (bucket) {
+        const excludedClauses = pred.ExcludeValues.map((val) =>
+          BuildDateBucketSqlPredicate(pred.Field, val, bucket, { DateOnly: dateOnly })
+        );
+        return `NOT (${excludedClauses.join(' OR ')})`;
+      }
+      const nonBucketed = pred.ExcludeValues.map((val) =>
+        val === '(Blank)' ? `[${safeField}] IS NOT NULL` : `[${safeField}] <> '${val.replace(/'/g, "''")}'`
+      );
+      return nonBucketed.length > 1 ? `(${nonBucketed.join(' AND ')})` : (nonBucketed[0] ?? '');
+    }
+
+    if (pred.IsBlank || pred.Value == null) {
+      return bucket
+        ? BuildDateBucketSqlPredicate(pred.Field, '(Blank)', bucket, { DateOnly: dateOnly })
+        : `[${safeField}] IS NULL`;
+    }
+    if (bucket) {
+      return BuildDateBucketSqlPredicate(pred.Field, pred.Value, bucket, { DateOnly: dateOnly });
+    }
+    return `[${safeField}] = '${String(pred.Value).replace(/'/g, "''")}'`;
+  }
+
+  private buildDateRangesForTab(tab: PersistedDrilldownTab): ChartDrilldownDateRange[] {
+    const ranges: ChartDrilldownDateRange[] = [];
+    for (const pred of tab.filterPredicates) {
+      const bucket = this.resolveDateBucketForField(pred.Field);
+      if (!bucket) continue;
+      const dateOnly = this.isDateOnlyField(pred.Field);
+      if (Array.isArray(pred.ExcludeValues) && pred.ExcludeValues.length > 0) {
+        for (const excluded of pred.ExcludeValues) {
+          if (excluded === '(Blank)') continue;
+          const range = BuildDateBucketRange(excluded, bucket, { DateOnly: dateOnly });
+          if (range) {
+            ranges.push({ Field: pred.Field, Bucket: bucket, ...range, Negate: true });
+          }
+        }
+        continue;
+      }
+      if (pred.IsBlank || pred.Value == null) {
+        continue;
+      }
+      const range = BuildDateBucketRange(pred.Value, bucket, { DateOnly: dateOnly });
+      if (range) {
+        ranges.push({ Field: pred.Field, Bucket: bucket, ...range });
+      }
+    }
+    return ranges;
   }
 
   private resolveAccentColorForTab(tab: PersistedDrilldownTab): string | undefined {
     const primary = tab.filterPredicates[0];
-    if (!primary) {
-      return tab.accentColor;
-    }
+    if (!primary) return tab.accentColor;
     if (Array.isArray(primary.ExcludeValues) && primary.ExcludeValues.length > 0) {
       return CHART_OTHER_SLICE_COLOR;
     }
@@ -1109,10 +1718,7 @@ export class ChartViewRendererComponent
   }
 
   private persistDefaultDrilldownState(): void {
-    // Only write the per-entity fallback setting for unsaved/default views — saved views persist via DisplayState.viewTypeConfigs.
-    if (this.SavedViewID || !this._entity?.ID) {
-      return;
-    }
+    if (this.SavedViewID || !this._entity?.ID) return;
     try {
       const key = `${CHART_DRILLDOWN_SETTING_PREFIX}${this._entity.ID}`;
       const payload: PersistedDrilldownState = {
@@ -1121,14 +1727,13 @@ export class ChartViewRendererComponent
         drilldownSplitSize: this.DrilldownSplitSize,
       };
       const serialized = JSON.stringify(payload);
-      // Persist immediately so an instant browser refresh after adding/removing tabs never loses the change.
       if (typeof UserInfoEngine.Instance.SetSetting === 'function') {
         void UserInfoEngine.Instance.SetSetting(key, serialized);
       } else {
         UserInfoEngine.Instance.SetSettingDebounced(key, serialized);
       }
     } catch {
-      // Safe fallback in unit tests without UserInfoEngine
+      // Safe fallback in unit tests
     }
   }
 
@@ -1137,14 +1742,10 @@ export class ChartViewRendererComponent
       this.applyDrilldownFromConfig(this._config);
       return;
     }
-    if (this.SavedViewID || !this._entity?.ID) {
-      return;
-    }
+    if (this.SavedViewID || !this._entity?.ID) return;
     try {
       const raw = UserInfoEngine.Instance.GetSetting(`${CHART_DRILLDOWN_SETTING_PREFIX}${this._entity.ID}`);
-      if (!raw || raw.trim().length === 0) {
-        return;
-      }
+      if (!raw || raw.trim().length === 0) return;
       const trimmed = raw.trim();
       if (trimmed.startsWith('{')) {
         const parsed = SafeJSONParse<PersistedDrilldownState>(trimmed, false);
@@ -1158,14 +1759,12 @@ export class ChartViewRendererComponent
         }
       } else if (this.EffectiveCategoryField) {
         const isBlank = trimmed === '(Blank)';
-        const predicates: DrilldownTabPredicate[] = [
-          {
-            Field: this.EffectiveCategoryField,
-            FieldLabel: this.EffectiveCategoryFieldLabel,
-            Value: isBlank ? null : trimmed,
-            IsBlank: isBlank,
-          },
-        ];
+        const predicates: DrilldownTabPredicate[] = [{
+          Field: this.EffectiveCategoryField,
+          FieldLabel: this.EffectiveCategoryFieldLabel,
+          Value: isBlank ? null : trimmed,
+          IsBlank: isBlank,
+        }];
         const tab: PersistedDrilldownTab = {
           id: BuildDrilldownTabId(predicates),
           label: `${this.EffectiveCategoryFieldLabel}: ${trimmed}`,
@@ -1184,141 +1783,186 @@ export class ChartViewRendererComponent
   private rebuildProjection(): void {
     const categoryField = this.EffectiveCategoryField;
     if (!this._entity || !categoryField) {
-      this.Projection = {
-        Categories: [],
-        Series: [],
-        TotalRecords: 0,
-        TruncatedCategoryCount: 0,
-        RestrictedByFls: false,
-      };
-      this.ThemedChartSeries = [];
-      this.ThemedDonutSlices = [];
-      this.LegendEntries = [];
-      this.ScatterSvgPoints = [];
-      this.keptTopNCategories = [];
-      this.hasOtherRollupSlice = false;
-      this.sliceColorByCategory.clear();
-      this.Cdr.markForCheck();
+      this.resetEmptyProjection();
       return;
     }
 
+    const baseConfig = {
+      ChartType: this.EffectiveChartType,
+      CategoryField: categoryField,
+      ValueField: this._config.valueField,
+      SecondaryValueField: this._config.secondaryValueField ?? (this.EffectiveChartType === 'combo' ? this._config.valueField : undefined),
+      SecondaryOp: this._config.secondaryOp ?? 'avg',
+      SecondarySeriesLabel: this.getSafeSecondarySeriesLabel(),
+      SeriesField: this._config.seriesField,
+      Op: this._config.op ?? 'count',
+      DateBucket: this._config.dateBucket,
+      SortBy: this.EffectiveSortBy,
+      HiddenSeries: this.getSafeHiddenSeries(),
+      ComputeTrendline: this.EffectiveChartType === 'scatter' && this.EffectiveShowTrendline,
+    };
+
+    const fullProjection = ChartSeriesEngine.Build(this._records, baseConfig, this._entity, this.currentUser);
+    this.Projection = this.applyTopNRollup(fullProjection, baseConfig);
+    this.buildVisualSeriesModels();
+    this.syncDynamicChart();
+    this.Cdr.markForCheck();
+  }
+
+  private resetEmptyProjection(): void {
+    this.Projection = {
+      Categories: [],
+      CategoryIsOverflow: [],
+      OverflowCategoryIndex: -1,
+      Series: [],
+      AllSeriesNames: [],
+      GrandTotal: 0,
+      TotalRecords: 0,
+      TruncatedCategoryCount: 0,
+      RestrictedByFls: false,
+    };
+    this.ThemedChartSeries = [];
+    this.ThemedComboLineSeries = [];
+    this.ThemedDonutSlices = [];
+    this.LegendEntries = [];
+    this.SeriesPills = [];
+    this.ScatterChartPoints = [];
+    this.ScatterSvgPoints = [];
+    this.keptTopNCategories = [];
+    this.hasOtherRollupSlice = false;
+    this.sliceColorByCategory.clear();
+    this.syncDynamicChart();
+    this.Cdr.markForCheck();
+  }
+
+  private applyTopNRollup(
+    fullProjection: ChartProjection,
+    baseConfig: Parameters<typeof ChartSeriesEngine.Build>[1]
+  ): ChartProjection {
     const topN = this.EffectiveTopN;
-    const groupOther = this.EffectiveGroupOther;
-    const overflowLabel = this.OverflowLabel;
-
-    // Build full sorted projection first so we can deterministically track kept Top-N categories
-    // and support both `groupOther: true` (roll tail into "Other") and `groupOther: false` (drop tail).
-    const fullProjection = ChartSeriesEngine.Build(
-      this._records,
-      {
-        ChartType: this.EffectiveChartType,
-        CategoryField: categoryField,
-        ValueField: this._config.valueField,
-        SeriesField: this._config.seriesField,
-        Op: this._config.op ?? 'count',
-        DateBucket: this._config.dateBucket,
-        SortBy: this.EffectiveSortBy,
-      },
-      this._entity,
-      this.currentUser
-    );
-
     if (
-      !fullProjection.RestrictedByFls &&
-      this.EffectiveChartType !== 'scatter' &&
-      topN != null &&
-      fullProjection.Categories.length > topN
+      fullProjection.RestrictedByFls ||
+      this.EffectiveChartType === 'scatter' ||
+      topN == null ||
+      fullProjection.Categories.length <= topN
     ) {
-      const keptCats = fullProjection.Categories.slice(0, topN);
-      const tailCount = fullProjection.Categories.length - topN;
-      this.keptTopNCategories = keptCats;
-      this.hasOtherRollupSlice = groupOther;
-
-      if (groupOther) {
-        const rollupProjection = ChartSeriesEngine.Build(
-          this._records,
-          {
-            ChartType: this.EffectiveChartType,
-            CategoryField: categoryField,
-            ValueField: this._config.valueField,
-            SeriesField: this._config.seriesField,
-            Op: this._config.op ?? 'count',
-            DateBucket: this._config.dateBucket,
-            SortBy: this.EffectiveSortBy,
-            MaxCategories: topN,
-            GroupOverflowLabel: overflowLabel,
-          },
-          this._entity,
-          this.currentUser
-        );
-        this.Projection = rollupProjection;
-      } else {
-        this.Projection = {
-          ...fullProjection,
-          Categories: keptCats,
-          Series: fullProjection.Series.map((s) => ({
-            Name: s.Name,
-            Data: s.Data.slice(0, topN),
-          })),
-          TruncatedCategoryCount: tailCount,
-        };
-      }
-    } else {
-      this.Projection = fullProjection;
       this.keptTopNCategories = [];
       this.hasOtherRollupSlice = false;
+      return fullProjection;
     }
 
-    this.ThemedChartSeries = this.Projection.Series.map((s, idx) => ({
+    const keptCats = fullProjection.Categories.slice(0, topN);
+    const tailCount = fullProjection.Categories.length - topN;
+    this.keptTopNCategories = keptCats;
+    this.hasOtherRollupSlice = this.EffectiveGroupOther;
+
+    if (this.EffectiveGroupOther) {
+      return ChartSeriesEngine.Build(
+        this._records,
+        { ...baseConfig, MaxCategories: topN, GroupOverflowLabel: this.OverflowLabel },
+        this._entity,
+        this.currentUser
+      );
+    }
+
+    return {
+      ...fullProjection,
+      Categories: keptCats,
+      CategoryIsOverflow: keptCats.map(() => false),
+      OverflowCategoryIndex: -1,
+      Series: fullProjection.Series.map((s) => ({ ...s, Data: s.Data.slice(0, topN) })),
+      TruncatedCategoryCount: tailCount,
+    };
+  }
+
+  private buildVisualSeriesModels(): void {
+    const allNames = this.Projection.AllSeriesNames ?? this.Projection.Series.map((s) => s.Name);
+    const colorByName = new Map<string, string>();
+    allNames.forEach((name, idx) => {
+      colorByName.set(name.toLowerCase(), CHART_VIZ_TOKENS[idx % CHART_VIZ_TOKENS.length]);
+    });
+
+    const primarySeriesList = this.Projection.Series.filter((s) => s.AxisIndex !== 1);
+    const secondarySeriesList = this.Projection.Series.filter((s) => s.AxisIndex === 1);
+
+    this.ThemedChartSeries = primarySeriesList.map((s, idx) => ({
       Name: s.Name,
       Values: s.Data,
-      Color: CHART_VIZ_TOKENS[idx % CHART_VIZ_TOKENS.length],
+      Color: colorByName.get(s.Name.toLowerCase()) ?? CHART_VIZ_TOKENS[idx % CHART_VIZ_TOKENS.length],
     }));
 
-    this.sliceColorByCategory.clear();
-    const primarySeries = this.Projection.Series[0];
-    this.ThemedDonutSlices = this.Projection.Categories.map((label, idx) => {
-      const isOther = this.hasOtherRollupSlice && idx === this.Projection.Categories.length - 1 && label === overflowLabel;
-      const color = isOther ? CHART_OTHER_SLICE_COLOR : CHART_VIZ_TOKENS[idx % CHART_VIZ_TOKENS.length];
-      this.sliceColorByCategory.set(label.trim().toLowerCase(), color);
+    this.ThemedComboLineSeries = secondarySeriesList.map((s) => ({
+      Name: s.Name,
+      Values: s.Data,
+      Color: 'var(--mj-text-primary)',
+    }));
+
+    const hiddenLower = new Set(this.getSafeHiddenSeries().map((h) => h.trim().toLowerCase()));
+    const secondaryNamesLower = new Set(secondarySeriesList.map((s) => s.Name.toLowerCase()));
+    const comboSecLabel = this.getSafeSecondarySeriesLabel()?.toLowerCase();
+    this.SeriesPills = allNames.map((name, idx) => {
+      const lower = name.toLowerCase();
+      const isSecondary =
+        this.EffectiveChartType === 'combo' &&
+        (secondaryNamesLower.has(lower) ||
+          (comboSecLabel != null && lower === comboSecLabel) ||
+          idx === allNames.length - 1 && allNames.length > 1);
       return {
-        Label: label,
-        Value: Number(primarySeries?.Data[idx] ?? 0),
-        Color: color,
+        Name: name,
+        Color: isSecondary ? 'var(--mj-text-primary)' : (colorByName.get(lower) ?? CHART_VIZ_TOKENS[idx % CHART_VIZ_TOKENS.length]),
+        IsHidden: hiddenLower.has(lower),
+        IsSecondaryLine: isSecondary,
       };
     });
 
-    const total = this.ThemedDonutSlices.reduce(
-      (acc, s) => acc + (s.Value != null && s.Value > 0 ? s.Value : 0),
-      0
-    );
+    this.buildDonutAndLegendModels();
+    this.buildScatterModels(colorByName);
+  }
+
+  private buildDonutAndLegendModels(): void {
+    this.sliceColorByCategory.clear();
+    const primarySeries = this.Projection.Series[0];
+    this.ThemedDonutSlices = this.Projection.Categories.map((label, idx) => {
+      const isOther = this.isOverflowCategoryIndex(idx, label);
+      const color = isOther ? CHART_OTHER_SLICE_COLOR : CHART_VIZ_TOKENS[idx % CHART_VIZ_TOKENS.length];
+      if (!isOther) {
+        this.sliceColorByCategory.set(label.trim().toLowerCase(), color);
+      }
+      return { Label: label, Value: Number(primarySeries?.Data[idx] ?? 0), Color: color };
+    });
+
+    const total = this.ThemedDonutSlices.reduce((acc, s) => acc + (s.Value != null && s.Value > 0 ? s.Value : 0), 0);
     this.LegendEntries = this.ThemedDonutSlices.map((slice, idx) => {
       const val = slice.Value != null && Number.isFinite(slice.Value) ? slice.Value : 0;
       const pct = total > 0 ? Math.round((val / total) * 100) : 0;
-      const isOther =
-        this.hasOtherRollupSlice &&
-        idx === this.ThemedDonutSlices.length - 1 &&
-        slice.Label === overflowLabel;
+      const isOther = this.isOverflowCategoryIndex(idx, slice.Label);
       return {
         Label: slice.Label,
         Color: slice.Color ?? CHART_VIZ_TOKENS[idx % CHART_VIZ_TOKENS.length],
         Value: val,
-        FormattedValue: Number.isInteger(val)
-          ? val.toLocaleString()
-          : val.toLocaleString(undefined, { maximumFractionDigits: 2 }),
+        FormattedValue: this.ActiveValueFormatter(val),
         PercentLabel: `${pct}%`,
         IsOther: isOther,
+        CategoryIndex: idx,
       };
     });
+  }
 
-    this.ScatterSvgPoints = this.buildScatterPoints(this.Projection.ScatterPoints ?? []);
-    this.Cdr.markForCheck();
+  private buildScatterModels(colorByName: ReadonlyMap<string, string>): void {
+    const points = this.Projection.ScatterPoints ?? [];
+    this.ScatterChartPoints = points.map((p, idx) => ({
+      X: p.X,
+      Y: p.Y,
+      Series: p.Series,
+      Label: this.DescribeRecord(p.Record),
+      Color: colorByName.get(p.Series.toLowerCase()) ?? CHART_VIZ_TOKENS[idx % CHART_VIZ_TOKENS.length],
+      Data: p.Record as Record<string, unknown>,
+    }));
+    this.ScatterSvgPoints = this.buildScatterPoints(points);
   }
 
   private buildScatterPoints(points: ChartScatterPoint[]): ChartScatterSvgPoint[] {
-    if (points.length === 0) {
-      return [];
-    }
+    if (points.length === 0) return [];
     const xs = points.map((p) => p.X);
     const ys = points.map((p) => p.Y);
     const minX = Math.min(...xs);
@@ -1345,12 +1989,8 @@ export class ChartViewRendererComponent
   }
 
   private maybeRequestLoadAll(): void {
-    if (!this._entity) {
-      return;
-    }
-    if (this._requestedLoadAllForEntityId === this._entity.ID) {
-      return;
-    }
+    if (!this._entity) return;
+    if (this._requestedLoadAllForEntityId === this._entity.ID) return;
     const hasMoreRows = this._totalRecordCount != null && this._totalRecordCount > this._records.length;
     if (this._records.length === 0 || hasMoreRows) {
       this._requestedLoadAllForEntityId = this._entity.ID;

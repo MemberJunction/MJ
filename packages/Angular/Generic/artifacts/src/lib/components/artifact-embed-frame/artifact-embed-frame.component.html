@@ -1,0 +1,402 @@
+<div
+  class="mj-embed-frame"
+  [class.mj-embed-frame--compact]="Compact"
+  [class.mj-embed-frame--snapshot]="EffectiveDisplayMode === 'snapshot'"
+  [class.mj-embed-frame--presentation]="PresentationMode"
+  data-testid="artifact-embed-frame"
+  [attr.data-source-kind]="Spec?.SourceKind || ''"
+  [attr.data-display-mode]="EffectiveDisplayMode"
+>
+  @if (ShowHeader) {
+    <header class="mj-embed-frame__header" data-testid="embed-frame-header">
+      <div class="mj-embed-frame__identity">
+        <span class="mj-embed-frame__icon" aria-hidden="true">
+          <i [class]="SourceIconClass"></i>
+        </span>
+        <span class="mj-embed-frame__title" [title]="HeaderTitle">{{ HeaderTitle }}</span>
+        <span class="mj-embed-frame__type-badge" data-testid="embed-frame-type-badge">
+          {{ SourceBadgeLabel }}
+        </span>
+        <span
+          class="mj-embed-frame__status-pill"
+          [class.mj-embed-frame__status-pill--live]="StatusPillTone === 'live'"
+          [class.mj-embed-frame__status-pill--pinned]="StatusPillTone === 'pinned'"
+          [class.mj-embed-frame__status-pill--frozen]="StatusPillTone === 'frozen'"
+          [class.mj-embed-frame__status-pill--card]="StatusPillTone === 'card'"
+          data-testid="embed-frame-status-pill"
+        >
+          <span class="mj-embed-frame__status-dot" aria-hidden="true"></span>
+          {{ StatusPillLabel }}
+        </span>
+        @if (IsEntityViewSource) {
+          <span class="mj-embed-frame__fls-pill" title="Viewer-scoped Row &amp; Field Level Security enforced">
+            <i class="fa-solid fa-shield-halved" aria-hidden="true"></i> FLS
+          </span>
+        }
+      </div>
+
+      <div class="mj-embed-frame__actions">
+        @if (Editable && !PresentationMode && IsEntityViewSource) {
+          <select
+            class="mj-embed-frame__select"
+            aria-label="Override View Type"
+            title="Switch visual ViewType for this embed"
+            data-testid="embed-viewtype-override"
+            [ngModel]="Spec?.ViewTypeOverride || EffectiveVisualTypeName"
+            (ngModelChange)="OnViewTypeOverrideSelect($event)"
+          >
+            @for (vt of BuiltInViewTypeOptions; track vt) {
+              <option [value]="vt">{{ vt }}</option>
+            }
+          </select>
+        }
+
+        @if (Editable && !PresentationMode) {
+          <div class="mj-embed-frame__mode-group" role="group" aria-label="Embed display mode">
+            <button
+              type="button"
+              mjButton
+              size="sm"
+              [variant]="EffectiveDisplayMode === 'live' ? 'primary' : 'flat'"
+              data-testid="embed-mode-live"
+              (click)="OnDisplayModeSelect('live')"
+            >
+              Live
+            </button>
+            <button
+              type="button"
+              mjButton
+              size="sm"
+              [variant]="EffectiveDisplayMode === 'card' ? 'primary' : 'flat'"
+              data-testid="embed-mode-card"
+              (click)="OnDisplayModeSelect('card')"
+            >
+              Card
+            </button>
+            <button
+              type="button"
+              mjButton
+              size="sm"
+              [variant]="EffectiveDisplayMode === 'snapshot' ? 'primary' : 'flat'"
+              data-testid="embed-mode-snapshot"
+              (click)="OnDisplayModeSelect('snapshot')"
+            >
+              Snapshot
+            </button>
+          </div>
+        }
+
+        @if (!PresentationMode) {
+          <button
+            type="button"
+            mjButton
+            variant="icon"
+            size="sm"
+            title="Refresh embedded content"
+            aria-label="Refresh embedded content"
+            data-testid="embed-refresh-btn"
+            (click)="OnRefreshClick()"
+          >
+            <i class="fa-solid fa-arrows-rotate" [class.fa-spin]="IsLoading" aria-hidden="true"></i>
+          </button>
+        }
+
+        <button
+          type="button"
+          mjButton
+          variant="icon"
+          size="sm"
+          title="Open in Tab"
+          aria-label="Open in Tab"
+          data-testid="embed-open-tab-btn"
+          (click)="OnOpenInTabClick()"
+        >
+          <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i>
+        </button>
+
+        @if (Editable && !PresentationMode) {
+          <button
+            type="button"
+            mjButton
+            variant="icon"
+            size="sm"
+            title="Remove embed"
+            aria-label="Remove embed"
+            data-testid="embed-remove-btn"
+            (click)="OnRemoveClick()"
+          >
+            <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+          </button>
+        }
+      </div>
+    </header>
+  }
+
+  <div
+    class="mj-embed-frame__body"
+    [style.min-height.px]="EffectiveDisplayMode === 'card' ? 88 : EffectiveHeightPx"
+  >
+    @if (CycleBlocked || DepthBlocked) {
+      <div class="mj-embed-frame__callout mj-embed-frame__callout--warning" data-testid="embed-cycle-guard" role="alert">
+        <i class="fa-solid fa-shield-halved" aria-hidden="true"></i>
+        <div class="mj-embed-frame__callout-text">
+          <strong>{{ CycleBlocked ? 'Circular Embed Blocked' : 'Maximum Embed Depth Reached' }}</strong>
+          <span>{{ CycleGuardMessage }}</span>
+        </div>
+        <button type="button" mjButton variant="outline" size="sm" (click)="OnOpenInTabClick()">
+          Open in Tab
+        </button>
+      </div>
+    } @else if (AccessDenied) {
+      <div class="mj-embed-frame__callout mj-embed-frame__callout--error" data-testid="embed-access-denied" role="alert">
+        <i class="fa-solid fa-lock" aria-hidden="true"></i>
+        <div class="mj-embed-frame__callout-text">
+          <strong>Access Restricted</strong>
+          <span>{{ ErrorMessage || 'You do not have permission to view this embedded source.' }}</span>
+        </div>
+      </div>
+    } @else if (ErrorMessage) {
+      <div class="mj-embed-frame__callout mj-embed-frame__callout--error" data-testid="embed-error-state" role="alert">
+        <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+        <div class="mj-embed-frame__callout-text">
+          <strong>Unable to Load Embed</strong>
+          <span>{{ ErrorMessage }}</span>
+        </div>
+      </div>
+    } @else if (EffectiveDisplayMode === 'card') {
+      <div class="mj-embed-frame__card" data-testid="embed-card-view">
+        <div class="mj-embed-frame__card-meta">
+          <div class="mj-embed-frame__card-icon"><i [class]="SourceIconClass" aria-hidden="true"></i></div>
+          <div class="mj-embed-frame__card-info">
+            <div class="mj-embed-frame__card-title">{{ HeaderTitle }}</div>
+            <div class="mj-embed-frame__card-sub">
+              {{ SourceBadgeLabel }}
+              @if (EntityName || EffectiveFrozenSnapshot?.EntityName) {
+                · {{ EntityName || EffectiveFrozenSnapshot?.EntityName }}
+              }
+              @if (EffectiveFrozenSnapshot?.TotalRowCount != null) {
+                · {{ EffectiveFrozenSnapshot?.TotalRowCount }} rows
+              }
+            </div>
+          </div>
+        </div>
+        <div class="mj-embed-frame__card-actions">
+          @if (Editable) {
+            <button type="button" mjButton variant="outline" size="sm" (click)="OnDisplayModeSelect('live')">
+              Expand Live
+            </button>
+          }
+          <button type="button" mjButton variant="primary" size="sm" (click)="OnOpenInTabClick()">
+            Open
+          </button>
+        </div>
+      </div>
+    } @else if (EffectiveDisplayMode === 'snapshot') {
+      <div class="mj-embed-frame__snapshot" data-testid="embed-snapshot-view">
+        <div class="mj-embed-frame__snapshot-bar">
+          <span class="mj-embed-frame__snapshot-meta">
+            <i class="fa-solid fa-snowflake" aria-hidden="true"></i>
+            @if (PresentationMode) {
+              <span>Presentation Frozen · {{ EffectiveVisualTypeName }}</span>
+            } @else {
+              <span>Snapshot · {{ EffectiveVisualTypeName }}</span>
+            }
+            @if (SnapshotVerified === true) {
+              @if (EffectiveFrozenSnapshot?.FrozenByUserName) {
+                <span data-testid="embed-snapshot-attribution">· Frozen by {{ EffectiveFrozenSnapshot?.FrozenByUserName }}</span>
+              }
+              <span class="mj-embed-frame__verified-chip" data-testid="embed-snapshot-verified">
+                <i class="fa-solid fa-shield-halved" aria-hidden="true"></i> Verified HMAC
+              </span>
+            } @else if (EffectiveFrozenSnapshot) {
+              <span class="mj-embed-frame__unverified-chip" data-testid="embed-snapshot-unverified">
+                <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+                {{ SnapshotVerified === false ? 'Signature invalid — attribution suppressed' : 'Unverified snapshot — attribution suppressed' }}
+              </span>
+            }
+          </span>
+          @if (!PresentationMode) {
+            <button
+              type="button"
+              mjButton
+              variant="flat"
+              size="sm"
+              data-testid="embed-snapshot-refresh-btn"
+              (click)="OnRefreshClick()"
+            >
+              <i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i> Refresh
+            </button>
+          }
+        </div>
+
+        @if (SnapshotProjectionError) {
+          <div class="mj-embed-frame__callout mj-embed-frame__callout--error" data-testid="embed-snapshot-fls-blocked" role="alert">
+            <i class="fa-solid fa-lock" aria-hidden="true"></i>
+            <div class="mj-embed-frame__callout-text">
+              <strong>Snapshot Restricted</strong>
+              <span>{{ SnapshotProjectionError }}</span>
+            </div>
+          </div>
+        } @else if (EffectiveFrozenSnapshot && EffectiveFrozenSnapshot.Columns.length > 0 && EffectiveFrozenSnapshot.Rows.length > 0) {
+          @if (EffectiveVisualTypeName === 'Chart' && FrozenChartBars.length > 0) {
+            <div class="mj-embed-frame__frozen-chart" data-testid="embed-snapshot-chart">
+              <div class="mj-embed-frame__frozen-bars">
+                @for (bar of FrozenChartBars; track bar.Label) {
+                  <div class="mj-embed-frame__frozen-bar-col">
+                    <span class="mj-embed-frame__frozen-bar-val">{{ bar.FormattedValue }}</span>
+                    <div class="mj-embed-frame__frozen-bar-track">
+                      <div class="mj-embed-frame__frozen-bar-fill" [style.height.%]="bar.PercentHeight"></div>
+                    </div>
+                    <span class="mj-embed-frame__frozen-bar-label" [title]="bar.Label">{{ bar.Label }}</span>
+                  </div>
+                }
+              </div>
+            </div>
+          } @else if (EffectiveVisualTypeName === 'Kanban' && FrozenKanbanColumns.length > 0) {
+            <div class="mj-embed-frame__frozen-kanban" data-testid="embed-snapshot-kanban">
+              @for (col of FrozenKanbanColumns; track col.Stage) {
+                <div class="mj-embed-frame__frozen-kanban-col">
+                  <div class="mj-embed-frame__frozen-kanban-hdr">
+                    <span>{{ col.Stage }}</span>
+                    <span class="mj-embed-frame__frozen-kanban-count">{{ col.Count }}</span>
+                  </div>
+                  @if (col.SummaryLabel) {
+                    <div class="mj-embed-frame__frozen-kanban-summary">{{ col.SummaryLabel }}</div>
+                  }
+                  @for (cardTitle of col.CardTitles; track $index) {
+                    <div class="mj-embed-frame__frozen-kanban-card">{{ cardTitle }}</div>
+                  }
+                </div>
+              }
+            </div>
+          } @else if (EffectiveVisualTypeName === 'Pivot' && FrozenPivotMatrix; as pivot) {
+            <div class="mj-embed-frame__snapshot-table-wrap" data-testid="embed-snapshot-pivot">
+              <table class="mj-embed-frame__snapshot-table">
+                <thead>
+                  <tr>
+                    <th>{{ pivot.RowLabel }}</th>
+                    @for (ch of pivot.ColHeaders; track ch) {
+                      <th>{{ ch }}</th>
+                    }
+                    @if (pivot.TruncatedColumnCount > 0) {
+                      <th class="mj-embed-frame__pivot-more" data-testid="embed-pivot-more-cols">
+                        +{{ pivot.TruncatedColumnCount }} more {{ pivot.TruncatedColumnCount === 1 ? 'col' : 'cols' }}
+                      </th>
+                    }
+                    <th>Total</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  @for (row of pivot.Rows; track row.Label) {
+                    <tr>
+                      <td class="mj-embed-frame__pivot-row-hdr">{{ row.Label }}</td>
+                      @for (cell of row.Cells; track $index) {
+                        <td>{{ cell }}</td>
+                      }
+                      @if (pivot.TruncatedColumnCount > 0) {
+                        <td class="mj-embed-frame__pivot-more">…</td>
+                      }
+                      <td class="mj-embed-frame__pivot-total" data-testid="embed-pivot-row-total">{{ row.Total }}</td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+          } @else {
+            <div class="mj-embed-frame__snapshot-table-wrap" data-testid="embed-snapshot-table">
+              <table class="mj-embed-frame__snapshot-table">
+                <thead>
+                  <tr>
+                    @for (col of EffectiveFrozenSnapshot.Columns; track col.Name) {
+                      <th>{{ col.DisplayName || col.Name }}</th>
+                    }
+                  </tr>
+                </thead>
+                <tbody>
+                  @for (row of SnapshotTableRows; track $index) {
+                    <tr>
+                      @for (col of EffectiveFrozenSnapshot.Columns; track col.Name) {
+                        <td>{{ FormatSnapshotCell(row[col.Name]) }}</td>
+                      }
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+          }
+        } @else if (EffectiveFrozenSnapshot?.ArtifactContentSnapshot) {
+          <div class="mj-embed-frame__snapshot-artifact" data-testid="embed-snapshot-artifact">
+            <i [class]="SourceIconClass" aria-hidden="true"></i>
+            <span>Frozen {{ EffectiveFrozenSnapshot?.ArtifactTypeSnapshot || SourceBadgeLabel }} snapshot ready.</span>
+          </div>
+        } @else {
+          <div class="mj-embed-frame__snapshot-empty" data-testid="embed-snapshot-empty">
+            <i class="fa-solid fa-snowflake" aria-hidden="true"></i>
+            <span>
+              {{ PresentationMode ? 'Live queries paused during presentation.' : 'No frozen snapshot captured yet.' }}
+            </span>
+          </div>
+        }
+      </div>
+    } @else if (IsLoading) {
+      <div class="mj-embed-frame__loading" data-testid="embed-loading-state">
+        <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
+        <span>Loading {{ SourceBadgeLabel }}…</span>
+      </div>
+    } @else if (IsEntityViewSource && ResolvedEntityInfo) {
+      <div class="mj-embed-frame__viewer-host" [style.height.px]="EffectiveHeightPx" data-testid="embed-entity-viewer-host">
+        <mj-entity-viewer
+          [Provider]="Provider"
+          [Entity]="ResolvedEntityInfo"
+          [ViewEntity]="ResolvedViewEntity"
+          [ViewTypeID]="EffectiveViewTypeID"
+          [ExtraFilter]="ExtraFilter || undefined"
+          [AutoSaveView]="false"
+          [ShowRecycleBin]="false"
+          [Config]="CompactEntityViewerConfig"
+          (RecordOpened)="OnEntityRecordOpened($event)"
+        ></mj-entity-viewer>
+      </div>
+    } @else if (IsComponentSpecSource && ResolvedComponentSpec) {
+      <div class="mj-embed-frame__viewer-host" [style.height.px]="EffectiveHeightPx" data-testid="embed-component-viewer-host">
+        <mj-react-component
+          [Provider]="ProviderToUse"
+          [component]="ResolvedComponentSpec"
+          (OpenEntityRecord)="OnReactOpenEntityRecord($event)"
+        ></mj-react-component>
+      </div>
+    } @else if (IsArtifactSource && ResolvedArtifactVersion) {
+      <div class="mj-embed-frame__viewer-host" [style.height.px]="EffectiveHeightPx" data-testid="embed-artifact-viewer-host">
+        <mj-artifact-type-plugin-viewer
+          [Provider]="Provider"
+          [artifactVersion]="ResolvedArtifactVersion"
+          [ArtifactTypeName]="ResolvedArtifactTypeName"
+          [DriverClass]="DriverClass || undefined"
+          [AncestorArtifactIDs]="ChildAncestorArtifactIDs"
+          [readonly]="!Editable"
+          (OpenEntityRecord)="OpenEntityRecord.emit($event)"
+          (navigationRequest)="NavigationRequested.emit($event)"
+          (ContentCommitted)="ContentCommitted.emit($event)"
+        ></mj-artifact-type-plugin-viewer>
+      </div>
+    } @else if (IsSavedQuerySource && ResolvedQueryId) {
+      <div class="mj-embed-frame__viewer-host" [style.height.px]="EffectiveHeightPx" data-testid="embed-query-viewer-host">
+        <mj-query-viewer
+          [Provider]="Provider"
+          [QueryId]="ResolvedQueryId"
+          [MappedParameters]="EffectiveQueryParameters"
+          [AutoRun]="true"
+          [ShowToolbar]="false"
+          [PersistState]="false"
+          [PersistParameters]="false"
+          (EntityLinkClick)="OnQueryEntityLinkClick($event)"
+        ></mj-query-viewer>
+      </div>
+    } @else {
+      <div class="mj-embed-frame__snapshot-empty" data-testid="embed-empty-state">
+        <i class="fa-solid fa-layer-group" aria-hidden="true"></i>
+        <span>Select a User View, Query, Component, or Artifact to embed.</span>
+      </div>
+    }
+  </div>
+</div>

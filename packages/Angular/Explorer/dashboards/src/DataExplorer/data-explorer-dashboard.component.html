@@ -125,15 +125,6 @@
             <div class="header-right"></div>
           </div>
 
-          @if (ShowDashboardsMovedBanner) {
-            <div class="dx-moved-banner" role="status">
-              <i class="fa-solid fa-gauge-high" aria-hidden="true"></i>
-              <span><b>Dashboards moved.</b> They now live in the Dashboards app.</span>
-              <button mjButton size="sm" (click)="OpenDashboardsApp()">Open Dashboards</button>
-              <button mjButton size="sm" variant="flat" (click)="DismissDashboardsMovedBanner()">Got it</button>
-            </div>
-          }
-
           <div class="content-body">
             <mj-view-workspace
               class="explorer-view-workspace"
@@ -216,16 +207,6 @@
             </div>
           </div>
 
-          @if (ShowDashboardsMovedBanner) {
-            <div class="dx-moved-banner" role="status"
-              [class.panel-open]="State.quickAccessPanelOpen && !SelectedEntity && !IsLoadingEntities">
-              <i class="fa-solid fa-gauge-high" aria-hidden="true"></i>
-              <span><b>Dashboards moved.</b> They now live in the Dashboards app.</span>
-              <button mjButton size="sm" (click)="OpenDashboardsApp()">Open Dashboards</button>
-              <button mjButton size="sm" variant="flat" (click)="DismissDashboardsMovedBanner()">Got it</button>
-            </div>
-          }
-
           <!-- Command Studio Home Body (Pure Option A — NO AI Spotlight Omnibox) -->
           <div class="content-body home-content">
             <div class="home-view-concept-d">
@@ -293,20 +274,49 @@
                           <h3 class="studio-section-title">
                             <i class="fa-solid fa-table-columns" aria-hidden="true"></i>
                             <span>Jump Back In — Saved Views</span>
+                            @if (HomeViewsSearchText.trim()) {
+                              <span class="studio-match-count" data-testid="studio-saved-views-match-count">
+                                {{ MatchingHomeSavedViews.length }} matching
+                              </span>
+                            }
                           </h3>
-                          <div class="studio-filter-pills" role="group" aria-label="Filter saved views">
-                            <button type="button" class="studio-pill" [class.active]="HomeViewsScope === 'all'" (click)="SetHomeViewsScope('all')">
-                              All ({{ SavedViewCounts.All }})
-                            </button>
-                            <button type="button" class="studio-pill" [class.active]="HomeViewsScope === 'mine'" (click)="SetHomeViewsScope('mine')">
-                              My Views ({{ SavedViewCounts.Mine }})
-                            </button>
-                            <button type="button" class="studio-pill" [class.active]="HomeViewsScope === 'shared'" (click)="SetHomeViewsScope('shared')">
-                              Shared ({{ SavedViewCounts.Shared }})
-                            </button>
-                            <button type="button" class="studio-pill" [class.active]="HomeViewsScope === 'favorites'" (click)="SetHomeViewsScope('favorites')">
-                              Pinned ({{ SavedViewCounts.Favorites }})
-                            </button>
+                          <div class="studio-section-controls">
+                            <div class="studio-views-search">
+                              <i class="fa-solid fa-magnifying-glass studio-views-search-icon" aria-hidden="true"></i>
+                              <input
+                                type="text"
+                                class="studio-views-search-input"
+                                data-testid="studio-saved-views-search"
+                                placeholder="Search saved views..."
+                                aria-label="Search saved views"
+                                [ngModel]="HomeViewsSearchText"
+                                (ngModelChange)="OnHomeViewsSearchChanged($event)"
+                              />
+                              @if (HomeViewsSearchText) {
+                                <button
+                                  type="button"
+                                  class="studio-views-search-clear"
+                                  data-testid="studio-saved-views-search-clear"
+                                  aria-label="Clear saved views search"
+                                  (click)="ClearHomeViewsSearch()">
+                                  <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                                </button>
+                              }
+                            </div>
+                            <div class="studio-filter-pills" role="group" aria-label="Filter saved views">
+                              <button type="button" class="studio-pill" [class.active]="HomeViewsScope === 'all'" (click)="SetHomeViewsScope('all')">
+                                All ({{ SavedViewCounts.All }})
+                              </button>
+                              <button type="button" class="studio-pill" [class.active]="HomeViewsScope === 'mine'" (click)="SetHomeViewsScope('mine')">
+                                My Views ({{ SavedViewCounts.Mine }})
+                              </button>
+                              <button type="button" class="studio-pill" [class.active]="HomeViewsScope === 'shared'" (click)="SetHomeViewsScope('shared')">
+                                Shared ({{ SavedViewCounts.Shared }})
+                              </button>
+                              <button type="button" class="studio-pill" [class.active]="HomeViewsScope === 'favorites'" (click)="SetHomeViewsScope('favorites')">
+                                Pinned ({{ SavedViewCounts.Favorites }})
+                              </button>
+                            </div>
                           </div>
                         </div>
 
@@ -322,48 +332,18 @@
                                 Gap="none"
                                 (click)="OnSavedViewCardSelected(view)">
                                 <div class="svc-preview" [attr.data-view-kind]="view.ViewTypeKind">
-                                  <mj-badge class="svc-type-badge" Tone="neutral" Variant="subtle" Size="xs" Pill>
-                                    <i [class]="view.ViewTypeIcon" aria-hidden="true"></i>
-                                    {{ view.ViewTypeLabel }}
-                                  </mj-badge>
-                                  @if (view.IsShared && !view.IsOwnedByCurrentUser) {
-                                    <mj-badge class="svc-shared-badge" Tone="info" Variant="subtle" Size="xs" Pill>
-                                      <i class="fa-solid fa-users" aria-hidden="true"></i> Shared
+                                  <div class="svc-preview-badges">
+                                    <mj-badge class="svc-type-badge" Tone="neutral" Variant="subtle" Size="xs" Pill>
+                                      <i [class]="view.ViewTypeIcon" aria-hidden="true"></i>
+                                      {{ view.PreviewBadgeLabel }}
                                     </mj-badge>
-                                  }
-                                  <div class="svc-motif" aria-hidden="true">
-                                    @switch (view.ViewTypeKind) {
-                                      @case ('kanban') {
-                                        <div class="motif-kanban">
-                                          <div class="mk-col"><span class="mk-bar mk-bar--success"></span><span class="mk-bar"></span></div>
-                                          <div class="mk-col"><span class="mk-bar mk-bar--brand"></span><span class="mk-bar"></span></div>
-                                          <div class="mk-col"><span class="mk-bar mk-bar--warning"></span><span class="mk-bar"></span></div>
-                                        </div>
-                                      }
-                                      @case ('chart') {
-                                        <div class="motif-chart">
-                                          <span class="mc-bar mc-bar--1"></span>
-                                          <span class="mc-bar mc-bar--2"></span>
-                                          <span class="mc-bar mc-bar--3"></span>
-                                          <span class="mc-bar mc-bar--4"></span>
-                                        </div>
-                                      }
-                                      @case ('pivot') {
-                                        <div class="motif-pivot">
-                                          <span class="mp-cell mp-cell--hdr"></span><span class="mp-cell mp-cell--hdr"></span><span class="mp-cell mp-cell--hdr"></span>
-                                          <span class="mp-cell"></span><span class="mp-cell mp-cell--hi"></span><span class="mp-cell"></span>
-                                          <span class="mp-cell"></span><span class="mp-cell"></span><span class="mp-cell mp-cell--hi"></span>
-                                        </div>
-                                      }
-                                      @default {
-                                        <div class="motif-grid">
-                                          <div class="mg-row"><span class="mg-cell mg-cell--hdr"></span><span class="mg-cell mg-cell--hdr"></span><span class="mg-cell mg-cell--hdr"></span></div>
-                                          <div class="mg-row"><span class="mg-cell"></span><span class="mg-cell"></span><span class="mg-pill"></span></div>
-                                          <div class="mg-row"><span class="mg-cell"></span><span class="mg-cell"></span><span class="mg-pill"></span></div>
-                                        </div>
-                                      }
+                                    @if (view.IsShared && !view.IsOwnedByCurrentUser) {
+                                      <mj-badge class="svc-shared-badge" Tone="info" Variant="subtle" Size="xs" Pill>
+                                        <i class="fa-solid fa-users" aria-hidden="true"></i> Shared
+                                      </mj-badge>
                                     }
                                   </div>
+                                  <div class="svc-preview-canvas" aria-hidden="true" [innerHTML]="GetTrustedPreviewSvg(view)"></div>
                                 </div>
                                 <div class="svc-body">
                                   <div class="svc-title-row">
@@ -392,6 +372,31 @@
                               </mj-card>
                             }
                           </div>
+                          @if (HasMoreHomeViews) {
+                            <div class="studio-views-expand-row">
+                              <button
+                                mjButton
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                data-testid="studio-views-expand-btn"
+                                (click)="ToggleHomeViewsExpanded()">
+                                @if (HomeViewsExpanded) {
+                                  <span>Show less</span>
+                                  <i class="fa-solid fa-chevron-up" aria-hidden="true"></i>
+                                } @else {
+                                  <span>Show all {{ MatchingHomeSavedViews.length }} views</span>
+                                  <i class="fa-solid fa-chevron-down" aria-hidden="true"></i>
+                                }
+                              </button>
+                            </div>
+                          }
+                        } @else if (HomeViewsSearchText.trim()) {
+                          <mj-empty-state
+                            Size="compact"
+                            Icon="fa-solid fa-magnifying-glass"
+                            Title="No matching saved views"
+                            Message="Try a different view name, entity, category, or view type." />
                         } @else {
                           <mj-empty-state Size="compact" Icon="fa-solid fa-table-columns" Title="No views in this scope" Message="Switch scope or open any entity to save a new view." />
                         }

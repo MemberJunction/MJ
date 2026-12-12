@@ -26,7 +26,8 @@ mj-entity-cards .data-card:hover:not(.selected) {
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
   transform: translateY(-2px);
 }
-mj-entity-cards .data-card:hover .card-open-btn {
+mj-entity-cards .data-card:hover .card-open-btn,
+mj-entity-cards .data-card:hover .card-action-btn {
   opacity: 1;
 }
 
@@ -109,7 +110,8 @@ mj-entity-cards .card-subtitle {
   text-overflow: ellipsis;
 }
 
-mj-entity-cards .card-open-btn {
+mj-entity-cards .card-open-btn,
+mj-entity-cards .card-action-btn {
   width: 32px;
   height: 32px;
   border: none;
@@ -124,7 +126,8 @@ mj-entity-cards .card-open-btn {
   transition: all 0.15s ease;
   flex-shrink: 0;
 }
-mj-entity-cards .card-open-btn:hover {
+mj-entity-cards .card-open-btn:hover,
+mj-entity-cards .card-action-btn:hover {
   background: var(--mj-bg-surface-card);
   color: var(--mj-brand-primary);
 }
@@ -264,4 +267,125 @@ mj-entity-cards .loading-container {
 /* No results state — span the full grid width */
 mj-entity-cards .no-results {
   grid-column: 1 / -1;
+}
+
+/* Masonry & Compact Layouts */
+mj-entity-cards .cards-container--masonry {
+  display: block;
+  column-width: 280px;
+  column-gap: 18px;
+}
+mj-entity-cards .cards-container--masonry .data-card {
+  break-inside: avoid;
+  margin-bottom: 18px;
+}
+mj-entity-cards .cards-container--compact {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+mj-entity-cards .data-card--compact .card-header {
+  align-items: center;
+  padding: 10px 14px;
+}
+mj-entity-cards .data-card--compact .card-avatar,
+mj-entity-cards .data-card--compact .card-thumbnail {
+  width: 34px;
+  height: 34px;
+  font-size: 13px;
+}
+mj-entity-cards .data-card--compact .card-body {
+  padding: 0 14px 10px 58px;
+}
+mj-entity-cards .data-card--compact .card-fields {
+  padding-top: 6px;
+}
+
+/* Cover Hero Banner */
+mj-entity-cards .card-cover-hero {
+  position: relative;
+  width: 100%;
+  height: 132px;
+  overflow: hidden;
+  background: var(--mj-bg-surface-sunken);
+  border-bottom: 1px solid var(--mj-border-subtle);
+}
+mj-entity-cards .card-cover-hero img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+/* Multi-select Checkbox */
+mj-entity-cards .card-select-check {
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--mj-text-muted);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 15px;
+  flex-shrink: 0;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+mj-entity-cards .card-select-check:hover {
+  background: var(--mj-bg-surface-hover);
+  color: var(--mj-brand-primary);
+}
+mj-entity-cards .card-select-check.checked {
+  color: var(--mj-brand-primary);
+}
+mj-entity-cards .card-select-check--overlay {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  background: color-mix(in srgb, var(--mj-bg-surface) 88%, transparent);
+}
+mj-entity-cards .data-card.multi-selected {
+  border-color: var(--mj-brand-primary);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--mj-brand-primary) 22%, transparent);
+}
+
+/* Prominent KPI Metric Badge */
+mj-entity-cards .card-kpi-badge {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface));
+  border: 1px solid color-mix(in srgb, var(--mj-brand-primary) 22%, var(--mj-border-default));
+  flex-shrink: 0;
+}
+mj-entity-cards .card-kpi-value {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--mj-brand-primary);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+mj-entity-cards .card-kpi-label {
+  font-size: 10px;
+  color: var(--mj-text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.3px;
+}
+
+/* Quick Actions Row */
+mj-entity-cards .card-quick-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+mj-entity-cards .data-card:hover .card-quick-actions .card-open-btn,
+mj-entity-cards .data-card:hover .card-quick-actions .card-action-btn,
+mj-entity-cards .card-quick-actions .card-open-btn:focus-visible,
+mj-entity-cards .card-quick-actions .card-action-btn:focus-visible {
+  opacity: 1;
 }

@@ -2,7 +2,7 @@ import { ChangeDetectionStrategy, Component, EventEmitter, Input, Output } from 
 import { AreaCurve, AreaStackMode, ChartPointEvent, ChartSeries } from '../chart.types';
 import { MJChartFrameComponent } from '../internal/chart-frame.component';
 import { ChartController, ChartPreparation } from '../internal/chart-controller';
-import { ActivePoint, AreaGeometry, ChartAnchor } from '../internal/geometry.types';
+import { ActivePoint, AreaGeometry, ChartAnchor, LegendItem } from '../internal/geometry.types';
 import { ChartIssueLog } from '../internal/issue-log';
 import { ClampInput, DeferredInput } from '../internal/inputs';
 import { LogMissingAriaLabel, LogSoftCap, ResolveFills } from '../internal/prepare-helpers';
@@ -35,14 +35,15 @@ const DefaultFillOpacity = 0.85;
         @let pointer = Controller.Pointer;
         <mj-chart-frame
             [Height]="HeightValue" [AspectRatio]="AspectRatioValue" [AriaLabel]="AriaLabelText" [Status]="view.Status" [EmptyMessage]="EmptyMessage"
-            [ShowLegend]="ShowLegend" [Legend]="view.Legend" [Table]="view.Table"
+            [ShowLegend]="ShowLegend" [Legend]="view.Legend" [InteractiveLegend]="InteractiveLegend" [Table]="view.Table"
             [Announcement]="pointer.KeyboardActive ? (pointer.Description?.Announcement ?? '') : ''"
             [Tooltip]="ShowTooltip && pointer.TooltipOpen ? (pointer.Description?.Tooltip ?? null) : null"
             [TooltipAnchor]="pointer.Description?.Anchor ?? null"
             (SurfaceChange)="Controller.SetSurface($event)"
             (KeyCommand)="OnKeyCommand($event)"
             (FocusChange)="Controller.FocusChange($event)"
-            (TooltipHoverChange)="Controller.TooltipHover($event)">
+            (TooltipHoverChange)="Controller.TooltipHover($event)"
+            (LegendItemClick)="OnAreaLegendClick($event)">
             @if (view.Geometry; as g) {
                 <svg class="mj-chart-svg" aria-hidden="true" [attr.width]="g.Size.Width" [attr.height]="g.Size.Height"
                     (pointermove)="OnPointerMove($event)" (pointerleave)="OnPointerLeave($event)"
@@ -60,6 +61,11 @@ const DefaultFillOpacity = 0.85;
                         @for (dot of layer.LonePoints; track dot.X) {
                             <circle class="mj-chart-point" [attr.cx]="dot.X" [attr.cy]="dot.Y" r="3" [style.fill]="layer.Fill"
                                 [class.mj-chart-mark-inactive]="pointer.Active !== null && pointer.Active.SeriesIndex !== layer.SeriesIndex" />
+                        }
+                    }
+                    @if (ShowDataLabels) {
+                        @for (lbl of DataLabels(g); track lbl.Key) {
+                            <text class="mj-chart-data-label" [attr.x]="lbl.X" [attr.y]="lbl.Y" text-anchor="middle">{{ lbl.Text }}</text>
                         }
                     }
                     @for (tick of g.CategoryAxis; track tick.Key) {
@@ -86,14 +92,17 @@ export class MJAreaChartComponent extends MJBaseChartComponent<AreaGeometry> {
     private readonly fillOpacity = new DeferredInput<number | null | undefined, number>(
         undefined, (v) => (v == null ? DefaultFillOpacity : ClampInput('FillOpacity', v, 0, 1, this.Controller.Log, this.Context())));
     private fills: string[] = [];
+    private visibleSeries: ChartSeries[] = [];
+    private visibleFills: string[] = [];
+    private visibleIndexMap: number[] = [];
     private shares: number[][] | null = null;
 
     public readonly Controller: ChartController<AreaGeometry> = new ChartController<AreaGeometry>({
         Context: () => this.Context(),
         Prepare: (log) => this.prepare(log),
-        Table: () => BuildCategoryTable(this.AriaLabelText, this.categories, this.series, this.formatter, this.shares),
+        Table: () => BuildCategoryTable(this.AriaLabelText, this.categories, this.visibleSeries, this.formatter, this.shares),
         Layout: (surface) => ComputeAreaLayout({
-            Categories: this.categories, Series: this.series, Fills: this.fills, StackMode: this.stackMode,
+            Categories: this.categories, Series: this.visibleSeries, Fills: this.visibleFills, StackMode: this.stackMode,
             Curve: this.curve, Size: surface.Size, Measure: surface.Measure, Type: TypeMetrics(surface.FontSize), Formatter: this.formatter,
             Shares: this.shares,
         }),
@@ -101,9 +110,9 @@ export class MJAreaChartComponent extends MJBaseChartComponent<AreaGeometry> {
         HitTest: (g, x, y) => HitTestArea(g, x, y),
         Navigate: (points, current, key) => NavigateGrid(points, current, key, 'x'),
         Describe: (g, p) => ({
-            Tooltip: BuildCategoryTooltip(p.CategoryIndex, p.SeriesIndex, this.categories, this.series, this.fills, this.formatter, this.shares),
+            Tooltip: BuildCategoryTooltip(p.CategoryIndex, p.SeriesIndex, this.categories, this.visibleSeries, this.visibleFills, this.formatter, this.shares),
             Anchor: AreaCategoryAnchor(g, p.CategoryIndex) ?? { X: 0, Y: 0 },
-            Announcement: DescribeCategoryPoint(p.CategoryIndex, p.SeriesIndex, this.categories, this.series, this.formatter, this.shares),
+            Announcement: DescribeCategoryPoint(p.CategoryIndex, p.SeriesIndex, this.categories, this.visibleSeries, this.formatter, this.shares),
         }),
         RequestRender: () => this.cdr.markForCheck(),
     });
@@ -139,8 +148,38 @@ export class MJAreaChartComponent extends MJBaseChartComponent<AreaGeometry> {
         return AreaAnchor(g, active);
     }
 
+    public OnAreaLegendClick(item: LegendItem): void {
+        const idx = this.series.findIndex((s) => s.Name === item.Label);
+        this.EmitLegendToggle(item, idx >= 0 ? idx : 0);
+    }
+
+    public DataLabels(g: AreaGeometry): Array<{ Key: string; X: number; Y: number; Text: string }> {
+        const labels: Array<{ Key: string; X: number; Y: number; Text: string }> = [];
+        const step = Math.max(1, Math.ceil(this.categories.length / 12));
+        for (const layer of g.Layers) {
+            const s = this.visibleSeries[layer.SeriesIndex];
+            if (!s) continue;
+            for (let c = 0; c < this.categories.length; c += step) {
+                const y = layer.Y1[c];
+                const raw = s.Values[c];
+                if (y === null || y === undefined || raw === null || raw === undefined || !Number.isFinite(raw)) {
+                    continue;
+                }
+                labels.push({
+                    Key: `adl:${layer.SeriesIndex}:${c}`,
+                    X: g.CategoryX[c] ?? 0,
+                    Y: Math.max(g.Type.LineHeight, y - 6),
+                    Text: this.formatter(raw),
+                });
+            }
+        }
+        return labels;
+    }
+
     protected EmitPoint(point: ActivePoint): void {
-        this.PointClick.emit(BuildPointEvent(point, this.categories, this.series, this.shares));
+        const event = BuildPointEvent(point, this.categories, this.visibleSeries, this.shares);
+        const origIndex = this.visibleIndexMap[point.SeriesIndex] ?? point.SeriesIndex;
+        this.PointClick.emit({ ...event, SeriesIndex: origIndex });
     }
 
     private prepare(log: ChartIssueLog): ChartPreparation {
@@ -152,9 +191,28 @@ export class MJAreaChartComponent extends MJBaseChartComponent<AreaGeometry> {
             `${this.categories.length} categories × ${this.series.length} series exceeds the documented cap of ${AreaSoftCaps.Categories} × ${AreaSoftCaps.Series}; decimate before charting.`,
             log, context,
         );
+        this.visibleSeries = [];
+        this.visibleFills = [];
+        this.visibleIndexMap = [];
+        this.series.forEach((s, i) => {
+            if (!this.IsSeriesHidden(s.Name)) {
+                this.visibleSeries.push(s);
+                this.visibleFills.push(this.fills[i]);
+                this.visibleIndexMap.push(i);
+            }
+        });
         const status = ValidateCategorySeries(this.categories, this.series, this.validationMode());
-        this.shares = status.Kind === 'ok' && this.stackMode === 'percent' ? ComputePercentShares(this.series, this.categories.length) : null;
-        return { Status: status, Legend: this.series.map((s, i) => ({ Label: s.Name, Color: this.fills[i], Key: `s${i}` })) };
+        const effectiveStatus = status.Kind === 'ok' && this.visibleSeries.length === 0 ? { Kind: 'empty' as const } : status;
+        this.shares = effectiveStatus.Kind === 'ok' && this.stackMode === 'percent' ? ComputePercentShares(this.visibleSeries, this.categories.length) : null;
+        return {
+            Status: effectiveStatus,
+            Legend: this.series.map((s, i) => ({
+                Label: s.Name,
+                Color: this.fills[i],
+                Key: `s${i}`,
+                Muted: this.IsSeriesHidden(s.Name),
+            })),
+        };
     }
 
     private validationMode(): CategoryChartMode {

@@ -167,6 +167,7 @@
     "@memberjunction/testing-engine": "6.3.0-edge.4",
     "@memberjunction/testing-engine-base": "6.3.0-edge.4",
     "@memberjunction/version-history": "6.3.0-edge.4",
+    "@memberjunction/viewing-core": "6.3.0-edge.4",
     "@memberjunction/work-queue-core": "6.3.0-edge.4",
     "@memberjunction/work-queue-engine": "6.3.0-edge.4",
     "@octokit/auth-app": "^7.1.5",

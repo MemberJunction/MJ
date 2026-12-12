@@ -16,6 +16,7 @@ export * from './descriptors/calendar-view-type';
 export * from './descriptors/kanban-view-type';
 export * from './descriptors/chart-view-type';
 export * from './descriptors/pivot-view-type';
+export * from './descriptors/tag-cloud-view-type';
 
 import { LoadGridViewType } from './descriptors/grid-view-type';
 import { LoadCardsViewType } from './descriptors/cards-view-type';
@@ -25,6 +26,7 @@ import { LoadCalendarViewType } from './descriptors/calendar-view-type';
 import { LoadKanbanViewType } from './descriptors/kanban-view-type';
 import { LoadChartViewType } from './descriptors/chart-view-type';
 import { LoadPivotViewType } from './descriptors/pivot-view-type';
+import { LoadTagCloudViewType } from './descriptors/tag-cloud-view-type';
 
 /**
  * Tree-shaking guard. Call this once (e.g. from the EntityViewer module or a host
@@ -40,4 +42,5 @@ export function LoadViewTypeDescriptors(): void {
   LoadKanbanViewType();
   LoadChartViewType();
   LoadPivotViewType();
+  LoadTagCloudViewType();
 }

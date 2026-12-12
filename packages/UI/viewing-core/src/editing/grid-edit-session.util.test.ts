@@ -10,6 +10,10 @@ import {
 } from '@memberjunction/core';
 import type { ViewingFieldValue, ViewingRecord } from '../types/view-metadata.types.js';
 import {
+  AreViewingRecordKeysEqual,
+  NormalizeViewingRecordKey,
+} from '../utils/record.util.js';
+import {
   BuildEntityFieldEditEligibilityCache,
   CanInlineEditField,
   DescribeFieldReadonlyReason,
@@ -19,6 +23,7 @@ import {
   MAX_BULK_EDIT_RECORDS,
   ReloadLatestEntityRow,
   SaveInlineCellEdit,
+  SaveInlineRecordPatch,
   type GridMutationProvider,
 } from './grid-edit-session.util.js';
 
@@ -92,7 +97,8 @@ class MockEditableEntity extends BaseEntity {
   private readonly saveResultValue: boolean;
   private readonly mockLatestResult: BaseEntityResult;
   private readonly mockRecord: ViewingRecord;
-  private fieldValue: ViewingFieldValue;
+  public readonly SaveSpy = vi.fn<() => Promise<boolean>>();
+  public readonly LoadFromDataSpy = vi.fn<(data: ViewingRecord) => Promise<boolean>>();
 
   constructor(
     entityInfo: EntityInfo,
@@ -107,8 +113,7 @@ class MockEditableEntity extends BaseEntity {
     super(entityInfo);
     this.canUpdateValue = opts.canUpdate ?? true;
     this.saveResultValue = opts.saveResult ?? true;
-    this.fieldValue = opts.initialName ?? 'Acme';
-    this.mockRecord = opts.freshRecord ?? { ID: 'row-1', Name: this.fieldValue };
+    this.mockRecord = { ...(opts.freshRecord ?? { ID: 'row-1', Name: opts.initialName ?? 'Acme' }) };
     const result = new BaseEntityResult(
       this.saveResultValue,
       opts.concurrencyConflictFields
@@ -127,7 +132,9 @@ class MockEditableEntity extends BaseEntity {
     return this.mockLatestResult;
   }
 
-  public override async LoadFromData(): Promise<boolean> {
+  public override async LoadFromData(data: ViewingRecord): Promise<boolean> {
+    await this.LoadFromDataSpy(data);
+    Object.assign(this.mockRecord, data);
     return true;
   }
 
@@ -144,22 +151,23 @@ class MockEditableEntity extends BaseEntity {
   }
 
   public override async Save(): Promise<boolean> {
+    await this.SaveSpy();
     return this.saveResultValue;
   }
 
   public override GetFieldByName(name: string) {
     const field = super.GetFieldByName(name);
-    if (name === 'Name' && field) {
-      Object.defineProperty(field, 'Value', {
-        get: () => this.fieldValue,
-        set: (v: ViewingFieldValue) => {
-          this.fieldValue = String(v);
-          this.mockRecord.Name = v;
-        },
-        configurable: true,
-      });
+    if (!field) {
+      return null;
     }
-    return name === 'Name' ? field : null;
+    Object.defineProperty(field, 'Value', {
+      get: () => this.mockRecord[name],
+      set: (v: ViewingFieldValue) => {
+        this.mockRecord[name] = v;
+      },
+      configurable: true,
+    });
+    return field;
   }
 }
 
@@ -376,5 +384,207 @@ describe('GridEditSessionCore & grid-edit-session.util', () => {
     expect(submitMock).toHaveBeenCalledTimes(3);
     expect(hydratedEntities).toHaveLength(5);
     expect(hydratedEntities.every((item) => item.TransactionGroup != null)).toBe(true);
+  });
+
+  describe('P0 #4: SaveInlineRecordPatch atomic multi-field updates', () => {
+    it('hydrates from unmutated original record, applies all patched fields, and calls Save() ONCE', async () => {
+      const entity = createMockEntity({
+        fields: [
+          createField({ Name: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier' }),
+          createField({ Name: 'Status', AllowUpdateAPI: true }),
+          createField({ Name: 'Owner', AllowUpdateAPI: true }),
+        ],
+      });
+      const mockRecord = new MockEditableEntity(entity, {
+        freshRecord: { ID: 'card-1', Status: 'Pending', Owner: 'Bob' },
+      });
+      const getEntitySpy = vi.fn().mockResolvedValue(mockRecord);
+      const provider: GridMutationProvider = {
+        CurrentUser: user,
+        GetEntityObject: getEntitySpy,
+      };
+
+      const originalSnapshot: ViewingRecord = { ID: 'card-1', Status: 'Pending', Owner: 'Bob' };
+      const res = await GridEditSessionCore.SaveInlineRecordPatch({
+        EntityInfo: entity,
+        Record: originalSnapshot,
+        Patch: { Status: 'Shipped', Owner: 'Alice' },
+        Provider: provider,
+        ContextUser: user,
+      });
+
+      expect(res.Success).toBe(true);
+      expect(res.Code).toBe('SAVED');
+      expect(getEntitySpy).toHaveBeenCalledTimes(1);
+      expect(mockRecord.SaveSpy).toHaveBeenCalledTimes(1);
+      expect(res.UpdatedRecord).toEqual({ ID: 'card-1', Status: 'Shipped', Owner: 'Alice' });
+      // Original snapshot remains untouched
+      expect(originalSnapshot).toEqual({ ID: 'card-1', Status: 'Pending', Owner: 'Bob' });
+    });
+
+    it('preflights ALL fields atomically and aborts BEFORE loading or saving when ANY field fails FLS/eligibility', async () => {
+      const entity = createMockEntity({
+        fields: [
+          createField({ Name: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier' }),
+          createField({ Name: 'Status', AllowUpdateAPI: true }),
+          createField({ Name: 'Owner', AllowUpdateAPI: true }),
+        ],
+        deniedUpdate: ['Owner'],
+      });
+      const getEntitySpy = vi.fn();
+      const provider: GridMutationProvider = {
+        CurrentUser: user,
+        GetEntityObject: getEntitySpy,
+      };
+
+      const res = await SaveInlineRecordPatch({
+        EntityInfo: entity,
+        Record: { ID: 'card-1', Status: 'Pending', Owner: 'Bob' },
+        Patch: { Status: 'Shipped', Owner: 'Alice' },
+        Provider: provider,
+        ContextUser: user,
+      });
+
+      expect(res.Success).toBe(false);
+      expect(res.Code).toBe('PERMISSION_DENIED');
+      expect(res.FailedFieldName).toBe('Owner');
+      expect(res.ErrorMessage).toContain('Owner');
+      // Neither Status nor Owner was loaded or persisted
+      expect(getEntitySpy).not.toHaveBeenCalled();
+    });
+
+    it('propagates concurrency conflicts and short-circuits empty patches cleanly', async () => {
+      const entity = createMockEntity();
+      const emptyRes = await SaveInlineRecordPatch({
+        EntityInfo: entity,
+        Record: { ID: 'row-1', Name: 'Acme' },
+        Patch: {},
+        ContextUser: user,
+      });
+      expect(emptyRes).toEqual({ Success: true, Code: 'NO_CHANGE' });
+
+      const conflictEntity = new MockEditableEntity(entity, {
+        saveResult: false,
+        concurrencyConflictFields: ['Name'],
+      });
+      const provider: GridMutationProvider = {
+        CurrentUser: user,
+        GetEntityObject: vi.fn().mockResolvedValue(conflictEntity),
+      };
+      const conflictRes = await SaveInlineRecordPatch({
+        EntityInfo: entity,
+        Record: { ID: 'row-1', Name: 'Acme' },
+        Patch: { Name: 'Updated' },
+        Provider: provider,
+        ContextUser: user,
+      });
+      expect(conflictRes.Success).toBe(false);
+      expect(conflictRes.Code).toBe('CONCURRENCY_CONFLICT');
+      expect(conflictRes.ConcurrencyConflict).toBe(true);
+      expect(conflictRes.ConflictingFields).toEqual(['Name']);
+    });
+
+    it('P1-D: catches rejected GetEntityObject, Load, and Save promises and returns structured SAVE_FAILED results', async () => {
+      const entity = createMockEntity();
+
+      const getEntityRejectProvider: GridMutationProvider = {
+        CurrentUser: user,
+        GetEntityObject: vi.fn().mockRejectedValue(new Error('Network offline')),
+      };
+      const getObjRes = await SaveInlineRecordPatch({
+        EntityInfo: entity,
+        Record: { ID: 'row-1', Name: 'Acme' },
+        Patch: { Name: 'Beta' },
+        Provider: getEntityRejectProvider,
+        ContextUser: user,
+      });
+      expect(getObjRes.Success).toBe(false);
+      expect(getObjRes.Code).toBe('SAVE_FAILED');
+      expect(getObjRes.ErrorMessage).toContain('Network offline');
+
+      const rejectingSaveEntity = new MockEditableEntity(entity);
+      rejectingSaveEntity.Save = vi.fn().mockRejectedValue(new Error('SQL deadlock'));
+      const saveRejectProvider: GridMutationProvider = {
+        CurrentUser: user,
+        GetEntityObject: vi.fn().mockResolvedValue(rejectingSaveEntity),
+      };
+      const saveRes = await SaveInlineRecordPatch({
+        EntityInfo: entity,
+        Record: { ID: 'row-1', Name: 'Acme' },
+        Patch: { Name: 'Beta' },
+        Provider: saveRejectProvider,
+        ContextUser: user,
+      });
+      expect(saveRes.Success).toBe(false);
+      expect(saveRes.Code).toBe('SAVE_FAILED');
+      expect(saveRes.ErrorMessage).toContain('SQL deadlock');
+
+      const rejectingLoadEntity = new MockEditableEntity(entity);
+      rejectingLoadEntity.LoadFromData = vi.fn().mockRejectedValue(new Error('Hydration crashed'));
+      const loadRejectProvider: GridMutationProvider = {
+        CurrentUser: user,
+        GetEntityObject: vi.fn().mockResolvedValue(rejectingLoadEntity),
+      };
+      const loadRes = await SaveInlineRecordPatch({
+        EntityInfo: entity,
+        Record: { ID: 'row-1', Name: 'Acme' },
+        Patch: { Name: 'Beta' },
+        Provider: loadRejectProvider,
+        ContextUser: user,
+      });
+      expect(loadRes.Success).toBe(false);
+      expect(loadRes.Code).toBe('SAVE_FAILED');
+      expect(loadRes.ErrorMessage).toContain('Hydration crashed');
+    });
+
+    it('P1-D: rejects missing or empty primary keys upfront so Save() is NEVER called', async () => {
+      const entity = createMockEntity();
+      const mockRecord = new MockEditableEntity(entity);
+      const getEntitySpy = vi.fn().mockResolvedValue(mockRecord);
+      const provider: GridMutationProvider = {
+        CurrentUser: user,
+        GetEntityObject: getEntitySpy,
+      };
+
+      for (const badRecord of [
+        { Name: 'Acme' },
+        { ID: null, Name: 'Acme' },
+        { ID: '', Name: 'Acme' },
+        { ID: '   ', Name: 'Acme' },
+      ] as ViewingRecord[]) {
+        const res = await SaveInlineRecordPatch({
+          EntityInfo: entity,
+          Record: badRecord,
+          Patch: { Name: 'Updated' },
+          Provider: provider,
+          ContextUser: user,
+        });
+        expect(res.Success).toBe(false);
+        expect(res.Code).toBe('SAVE_FAILED');
+        expect(res.ErrorMessage).toMatch(/primary key/i);
+      }
+
+      expect(getEntitySpy).not.toHaveBeenCalled();
+      expect(mockRecord.SaveSpy).not.toHaveBeenCalled();
+    });
+
+    it('P1-D: NormalizeViewingRecordKey & AreViewingRecordKeysEqual preserve case on non-UUID PKs while folding RFC-4122 UUIDs', () => {
+      const upperUuid = 'AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE';
+      const lowerUuid = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+
+      expect(NormalizeViewingRecordKey(upperUuid)).toBe(lowerUuid);
+      expect(NormalizeViewingRecordKey(lowerUuid)).toBe(lowerUuid);
+      expect(AreViewingRecordKeysEqual(upperUuid, lowerUuid)).toBe(true);
+      expect(NormalizeViewingRecordKey(`ID|${upperUuid}`)).toBe(`ID|${lowerUuid}`);
+      expect(AreViewingRecordKeysEqual(`ID|${upperUuid}`, `ID|${lowerUuid}`)).toBe(true);
+
+      // Non-UUID string PKs remain strictly case-sensitive
+      expect(NormalizeViewingRecordKey('A')).toBe('A');
+      expect(NormalizeViewingRecordKey('a')).toBe('a');
+      expect(AreViewingRecordKeysEqual('A', 'a')).toBe(false);
+      expect(AreViewingRecordKeysEqual('abc', 'ABC')).toBe(false);
+      expect(AreViewingRecordKeysEqual('Code|abc', 'Code|ABC')).toBe(false);
+      expect(AreViewingRecordKeysEqual('abc', 'abc')).toBe(true);
+    });
   });
 });

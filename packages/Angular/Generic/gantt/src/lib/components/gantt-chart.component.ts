@@ -1,7 +1,7 @@
 import { Component, Input, Output, EventEmitter, ElementRef, ViewChild, AfterViewInit, OnChanges, OnDestroy, SimpleChanges, ChangeDetectionStrategy, ChangeDetectorRef, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { UUIDsEqual } from '@memberjunction/global';
-import { GanttItemData, GanttLinkData, GanttColumnDef, GanttItemClickedEvent, GanttItemChangedEvent } from '../models/gantt.models';
+import { ComputeGanttDisplayDurationDays, GanttItemData, GanttLinkData, GanttColumnDef, GanttItemClickedEvent, GanttItemChangedEvent } from '../models/gantt.models';
 import {
     AfterZoomChangeEventArgs,
     BeforeZoomChangeEventArgs,
@@ -356,12 +356,25 @@ export class MjGanttChartComponent implements AfterViewInit, OnChanges, OnDestro
     ngOnChanges(changes: SimpleChanges): void {
         if (!this.gantt) return;
 
+        if (changes['ReadOnly'] && this.initialized) {
+            this.gantt.config.readonly = this.ReadOnly;
+        }
+        if (changes['ShowProgress'] && this.initialized) {
+            this.gantt.config.show_progress = this.ShowProgress;
+        }
+        if (changes['Columns'] && this.initialized) {
+            this.gantt.config.columns = this.buildGridColumns();
+        }
         if (changes['Height'] && this.initialized) {
             this.gantt.setSizes();
         }
 
         if (this.initialized && this.GanttContainer) {
-            this.updateData();
+            if (changes['Items'] || changes['Links']) {
+                this.updateData();
+            } else if (changes['ReadOnly'] || changes['ShowProgress'] || changes['Columns']) {
+                this.gantt.render();
+            }
         } else if (!this.initialized && this.GanttContainer && this.Items.length > 0) {
             this.initGantt();
         }
@@ -369,8 +382,20 @@ export class MjGanttChartComponent implements AfterViewInit, OnChanges, OnDestro
 
     private destroyDblClick?: () => void;
     private resizeObserver?: ResizeObserver;
+    private attachedEventIds: string[] = [];
+
+    private detachGanttEvents(): void {
+        if (this.gantt) {
+            for (const eventId of this.attachedEventIds) {
+                this.gantt.detachEvent(eventId);
+            }
+        }
+        this.attachedEventIds = [];
+    }
 
     ngOnDestroy(): void {
+        this.detachGanttEvents();
+        this.gantt?.ext?.tooltips?.detach(GANTT_GRID_CELL_TOOLTIP_SELECTOR);
         this.destroyDblClick?.();
         this.destroyDblClick = undefined;
         this.resizeObserver?.disconnect();
@@ -390,6 +415,7 @@ export class MjGanttChartComponent implements AfterViewInit, OnChanges, OnDestro
 
     private initGantt(): void {
         const g = this.gantt!;
+        this.detachGanttEvents();
         g.clearAll();
 
         // Configuration
@@ -425,29 +451,33 @@ export class MjGanttChartComponent implements AfterViewInit, OnChanges, OnDestro
         }
 
         // Event: click
-        g.attachEvent('onTaskClick', (id: string) => {
-            const item = this.Items.find(i => UUIDsEqual(i.ID, id));
-            if (item) {
-                this.ItemClicked.emit({ Item: item });
-            }
-            return true;
-        });
+        this.attachedEventIds.push(
+            g.attachEvent('onTaskClick', (id: string | number) => {
+                const item = this.findItemById(id);
+                if (item) {
+                    this.ItemClicked.emit({ Item: item });
+                }
+                return true;
+            }),
+        );
 
         // Event: dblclick (via DHTMLX attachEvent)
-        g.attachEvent('onTaskDblClick', (id: string) => {
-            const item = this.Items.find(i => UUIDsEqual(i.ID, id));
-            if (item) {
-                this.ItemDoubleClicked.emit({ Item: item });
-            }
-            return false; // Suppress default DHTMLX lightbox
-        });
+        this.attachedEventIds.push(
+            g.attachEvent('onTaskDblClick', (id: string | number) => {
+                const item = this.findItemById(id);
+                if (item) {
+                    this.ItemDoubleClicked.emit({ Item: item });
+                }
+                return false; // Suppress default DHTMLX lightbox
+            }),
+        );
 
         // Native DOM dblclick listener guarantees double click fires even when readonly = true
         this.destroyDblClick?.();
         const dblClickHandler = (e: MouseEvent) => {
             const taskId = g.locate(e);
             if (taskId !== null && taskId !== undefined) {
-                const item = this.Items.find(i => UUIDsEqual(i.ID, String(taskId)));
+                const item = this.findItemById(taskId);
                 if (item) {
                     this.ItemDoubleClicked.emit({ Item: item });
                 }
@@ -458,12 +488,29 @@ export class MjGanttChartComponent implements AfterViewInit, OnChanges, OnDestro
             this.GanttContainer?.nativeElement?.removeEventListener('dblclick', dblClickHandler);
         };
 
-        // Event: drag/resize (only fires if not readonly)
-        if (!this.ReadOnly) {
-            g.attachEvent('onAfterTaskDrag', (id: string) => {
+        // Event: block drag on readonly charts, readonly items, and summary project rows
+        this.attachedEventIds.push(
+            g.attachEvent('onBeforeTaskDrag', (id: string | number) => {
+                if (this.ReadOnly) {
+                    return false;
+                }
+                const item = this.findItemById(id);
+                return Boolean(item && item.ReadOnly !== true && item.Type !== 'project');
+            }),
+        );
+
+        // Event: drag/resize (attached unconditionally so runtime ReadOnly toggles work seamlessly)
+        this.attachedEventIds.push(
+            g.attachEvent('onAfterTaskDrag', (id: string | number) => {
+                if (this.ReadOnly) {
+                    return;
+                }
+                const item = this.findItemById(id);
+                if (!item || item.ReadOnly === true || item.Type === 'project') {
+                    return;
+                }
                 const task = g.getTask(id);
-                const item = this.Items.find(i => UUIDsEqual(i.ID, id));
-                if (item && task) {
+                if (task) {
                     this.ItemChanged.emit({
                         Item: item,
                         NewStartDate: task.start_date as unknown as Date,
@@ -471,8 +518,8 @@ export class MjGanttChartComponent implements AfterViewInit, OnChanges, OnDestro
                         NewDuration: task.duration as number,
                     });
                 }
-            });
-        }
+            }),
+        );
 
         this.updateData();
 
@@ -480,31 +527,60 @@ export class MjGanttChartComponent implements AfterViewInit, OnChanges, OnDestro
         setTimeout(() => g.setSizes(), 0);
     }
 
+    private findItemById(id: string | number): GanttItemData | undefined {
+        const target = String(id);
+        const exact = this.Items.find((item) => {
+            const itemId = item.ID;
+            return itemId === target;
+        });
+        return exact ?? this.Items.find((item) => UUIDsEqual(item.ID, target));
+    }
+
+    private buildDhxTask(item: GanttItemData): Partial<DHTask> {
+        const startDate = item.StartDate instanceof Date ? item.StartDate : new Date(item.StartDate);
+        let duration = item.Duration ?? 1;
+        if (item.Type === 'milestone') {
+            duration = 0;
+        } else if (item.EndDate) {
+            const endDate = item.EndDate instanceof Date ? item.EndDate : new Date(item.EndDate);
+            duration = ComputeGanttDisplayDurationDays(startDate, endDate);
+        }
+
+        const progress = this.normalizeProgress(item.Progress, item.ProgressScale);
+
+        return {
+            id: item.ID,
+            text: item.Name,
+            start_date: this.formatDate(startDate) as unknown as Date,
+            duration,
+            progress,
+            parent: item.ParentID || 0,
+            open: item.Open !== false,
+            ...(item.Color ? { color: item.Color } : {}),
+            ...(item.Type ? { type: item.Type } : {}),
+            ...(item.ReadOnly !== undefined ? { readonly: item.ReadOnly } : {}),
+        };
+    }
+
+    private normalizeProgress(rawProgress: number | undefined, scale?: 'percent' | 'fraction'): number {
+        if (typeof rawProgress !== 'number' || !Number.isFinite(rawProgress) || rawProgress <= 0) {
+            return 0;
+        }
+        if (scale === 'percent') {
+            return Math.max(0, Math.min(1, rawProgress / 100));
+        }
+        if (scale === 'fraction') {
+            return Math.max(0, Math.min(1, rawProgress));
+        }
+        const fraction = rawProgress > 0 && rawProgress < 1 ? rawProgress : rawProgress / 100;
+        return Math.max(0, Math.min(1, fraction));
+    }
+
     private updateData(): void {
         if (!this.initialized || !this.gantt) return;
         const g = this.gantt;
 
-        const data: Partial<DHTask>[] = this.Items.map(item => {
-            const startDate = item.StartDate instanceof Date ? item.StartDate : new Date(item.StartDate);
-            let duration = item.Duration ?? 1;
-            if (item.EndDate) {
-                const endDate = item.EndDate instanceof Date ? item.EndDate : new Date(item.EndDate);
-                duration = Math.max(1, Math.ceil((endDate.getTime() - startDate.getTime()) / 86400000));
-            }
-
-            const rawProgress = item.Progress ?? 0;
-            const progress = rawProgress > 1 ? rawProgress / 100 : rawProgress;
-
-            return {
-                id: item.ID,
-                text: item.Name,
-                start_date: this.formatDate(startDate) as any,
-                duration,
-                progress,
-                parent: item.ParentID || 0,
-                open: item.Open !== false,
-            };
-        });
+        const data: Partial<DHTask>[] = this.Items.map((item) => this.buildDhxTask(item));
 
         const links: Partial<DHLink>[] = this.Links.map(link => ({
             id: link.ID,
@@ -597,35 +673,43 @@ export class MjGanttChartComponent implements AfterViewInit, OnChanges, OnDestro
     }
 
     private bindGridEvents(g: GanttStatic): void {
-        g.attachEvent('onGridResizeStart', (oldWidth: number) => {
-            const before = new BeforeGridResizeEventArgs(oldWidth);
-            this.BeforeGridResize.emit(before);
-            return !before.Cancel;
-        });
-        g.attachEvent('onGridResizeEnd', (oldWidth: number, newWidth: number) => {
-            const width = ClampGanttGridWidth(newWidth);
-            this._gridWidth = width;
-            this.AfterGridResize.emit(new AfterGridResizeEventArgs(width, oldWidth));
-            this.cdr.markForCheck();
-            return true;
-        });
-        g.attachEvent('onColumnResizeStart', (_index: number, column: GridColumn) => {
-            const name = String(column.name ?? '');
-            const before = new BeforeColumnResizeEventArgs(name, Number(column.width) || 0);
-            this.BeforeColumnResize.emit(before);
-            return !before.Cancel;
-        });
-        g.attachEvent('onColumnResizeEnd', (_index: number, column: GridColumn, newWidth: number) => {
-            const name = String(column.name ?? '');
-            this._columnWidths = { ...this._columnWidths, [name]: Math.round(newWidth) };
-            this.AfterColumnResize.emit(new AfterColumnResizeEventArgs(
-                name,
-                Math.round(newWidth),
-                this.CurrentColumnWidths,
-            ));
-            this.cdr.markForCheck();
-            return true;
-        });
+        this.attachedEventIds.push(
+            g.attachEvent('onGridResizeStart', (oldWidth: number) => {
+                const before = new BeforeGridResizeEventArgs(oldWidth);
+                this.BeforeGridResize.emit(before);
+                return !before.Cancel;
+            }),
+        );
+        this.attachedEventIds.push(
+            g.attachEvent('onGridResizeEnd', (oldWidth: number, newWidth: number) => {
+                const width = ClampGanttGridWidth(newWidth);
+                this._gridWidth = width;
+                this.AfterGridResize.emit(new AfterGridResizeEventArgs(width, oldWidth));
+                this.cdr.markForCheck();
+                return true;
+            }),
+        );
+        this.attachedEventIds.push(
+            g.attachEvent('onColumnResizeStart', (_index: number, column: GridColumn) => {
+                const name = String(column.name ?? '');
+                const before = new BeforeColumnResizeEventArgs(name, Number(column.width) || 0);
+                this.BeforeColumnResize.emit(before);
+                return !before.Cancel;
+            }),
+        );
+        this.attachedEventIds.push(
+            g.attachEvent('onColumnResizeEnd', (_index: number, column: GridColumn, newWidth: number) => {
+                const name = String(column.name ?? '');
+                this._columnWidths = { ...this._columnWidths, [name]: Math.round(newWidth) };
+                this.AfterColumnResize.emit(new AfterColumnResizeEventArgs(
+                    name,
+                    Math.round(newWidth),
+                    this.CurrentColumnWidths,
+                ));
+                this.cdr.markForCheck();
+                return true;
+            }),
+        );
     }
 
     private initTooltips(g: GanttStatic): void {

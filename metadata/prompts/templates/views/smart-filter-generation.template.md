@@ -21,8 +21,9 @@ Return a single valid JSON object matching this schema. ONLY populate fields tha
     "columns"?: string[] | null,         // Exact entity field names ONLY when user asks to show EXCLUSIVELY a specific set of columns
     "addColumns"?: string[] | null,      // Exact entity field names to ADD/INCLUDE alongside current visible columns (e.g. "add the Description column")
     "removeColumns"?: string[] | null,   // Exact entity field names to HIDE/REMOVE from current visible columns (e.g. "hide the ID column")
-    "viewType"?: "Grid" | "Cards" | "Kanban" | "Chart" | "Pivot" | "Calendar" | "Timeline" | "Map" | null,
-    "groupByField"?: string | null,      // Exact entity field name to group by in Kanban, Chart, or Pivot view
+    "viewType"?: "Grid" | "Cards" | "Kanban" | "Chart" | "Pivot" | "Timeline" | "Map" | "Calendar" | "Cluster" | "TagCloud" | null,
+    "groupByField"?: string | null,      // Exact entity field name to group by in Kanban, Chart, Pivot, Timeline, or Cards view
+    "viewTypeConfig"?: Record<string, unknown> | null, // Optional strongly-typed partial config for the target viewType (see ViewType Config Schemas below)
     "userExplanation": string            // Concise 1-sentence explanation of the exact changes applied
 }
 ```
@@ -47,9 +48,34 @@ Return a single valid JSON object matching this schema. ONLY populate fields tha
      - **Explicit reset phrasing** (`"instead show..."`, `"start over..."`, `"show all..."`, `"replace filter with..."`) → **Replace** the current filter completely with the new condition.
      - **Explicit clear** (`"clear filters"`, `"remove filters"`, `"show everything"`, `"reset"`) → set `"clearFilter": true`, `"whereClause": null`, `"smartFilterPrompt": null`.
    - **Cumulative filter-only `smartFilterPrompt`**: Whenever `"whereClause"` is set/updated, return a crisp, cumulative plain-English summary of ONLY the resulting data filter (never include non-filter layout/column/sort/view-type actions like `"and add Description"` or `"as a chart"`!). For example, if user says `"active AI models sorted newest first and add Description"`, return `smartFilterPrompt: "Active AI models"`.
-6. **View types & grouping**:
-   - Use ONLY one of: `"Grid"`, `"Cards"`, `"Kanban"`, `"Chart"`, `"Pivot"`, `"Calendar"`, `"Timeline"`, `"Map"`.
-   - When the user asks to switch to a Chart, Kanban, or Pivot grouped by a field (e.g. `"switch to a chart grouped by Status"`), set both `"viewType"` (e.g. `"Chart"`) and `"groupByField"` (e.g. `"Status"`).
+6. **View types, grouping & typed `viewTypeConfig` (ALL 10 ViewTypes)**:
+   - Use ONLY one of the 10 canonical built-in view types: `"Grid"`, `"Cards"`, `"Kanban"`, `"Chart"`, `"Pivot"`, `"Timeline"`, `"Map"`, `"Calendar"`, `"Cluster"`, `"TagCloud"`.
+   - When the user asks for a simple grouping switch (e.g. `"switch to kanban by Status"`), set both `"viewType"` and `"groupByField"` AND optionally emit `"viewTypeConfig"` when richer layout/metric/style options are requested.
+   - Every field name inside `"viewTypeConfig"` MUST be an exact column name from **Available Fields** below.
+
+### ViewType Config Schemas (`viewTypeConfig`)
+
+| ViewType | Key Properties |
+|---|---|
+| **Grid** | `density` (`compact`\|`comfortable`\|`spacious`), `showTotalsFooter`, `columnSummaries` (`{ Field: 'sum'\|'avg'\|'count'\|'min'\|'max' }`), `pinnedLeftFields`, `pinnedRightFields`, `enableQuickAddRow`, `conditionalFormatRules` |
+| **Cards** | `layout` (`magazine`\|`masonry`\|`compact`), `coverField`, `titleField`, `subtitleField`, `metricField`, `metricFormat`, `badgeField`, `footerFields`, `groupByField`, `enableMultiSelect` |
+| **Kanban** | `groupByField`, `swimlaneField`, `summaryField`, `summaryOp` (`sum`\|`avg`\|`min`\|`max`\|`count`), `summaryFormat` (`currency`\|`number`\|`compact`), `titleField`, `subtitleField`, `badgeField`, `dueDateField`, `priorityField`, `wipLimits` (`{ StageName: 3 }`), `enableQuickAdd` |
+| **Chart** | `chartType` (`bar`\|`line`\|`area`\|`pie`\|`donut`\|`scatter`\|`combo`), `categoryField`, `valueField`, `op` (`count`\|`sum`\|`avg`\|`min`\|`max`), `secondaryValueField`, `secondaryOp`, `seriesField`, `dateBucket` (`day`\|`week`\|`month`\|`quarter`\|`year`), `sortBy` (`category`\|`value_desc`\|`value_asc`), `topN`, `groupOther`, `stacked`, `orientation` (`vertical`\|`horizontal`), `showDataLabels`, `showTrendline`, `valueFormat` |
+| **Pivot** | `rowFields` (`string[]`), `columnFields` (`string[]`), `values` (`[{ field, op, showAs?: 'value'\|'percent_of_row'\|'percent_of_col'\|'percent_of_total', format?: 'currency'\|'number'\|'percent'\|'compact' }]`), `showGrandTotals`, `showSubtotals`, `cellVisualization` (`none`\|`heatmap`\|`databars`), `dateBuckets` (`{ DateField: 'quarter' }`) |
+| **Timeline** | `layoutMode` (`feed`\|`gantt`), `dateFieldName`, `endDateFieldName`, `swimlaneField`, `colorByField`, `progressField`, `zoomLevel` (`day`\|`week`\|`month`\|`quarter`\|`year`), `orientation`, `sortOrder`, `showTodayMarker`, `allowDragReschedule` |
+| **Map** | `renderMode` (`point`\|`cluster`\|`choropleth`\|`heatmap`), `colorByField`, `labelField`, `metricField`, `latitudeField`, `longitudeField`, `regionField`, `showUnmappedIndicator` |
+| **Calendar** | `startFieldName`, `endFieldName`, `mode` (`month`\|`week`\|`day`\|`agenda`), `colorByField`, `titleField`, `showMiniMonth`, `allowDragReschedule`, `enableQuickCreate` |
+| **Cluster** | `algorithm` (`kmeans`\|`dbscan`), `k`, `dimensions` (`2`\|`3`), `colorBy` (`cluster`\|`entity`), `nameClusters`, `showConvexHulls`, `showOutlierCallouts`, `showSemanticLabels` |
+| **TagCloud** | `sourceMode` (`field`\|`tagged_items`), `fieldName`, `weightField`, `weightOp` (`count`\|`sum`\|`avg`), `maxTags`, `minFrequency`, `colorScheme` (`brand`\|`categorical`\|`sequential`), `splitDelimiters` |
+
+### Worked Multi-View Examples
+- *"show as a combo chart of revenue and avg order value by month"* → `"viewType": "Chart", "viewTypeConfig": { "chartType": "combo", "categoryField": "OrderDate", "dateBucket": "month", "valueField": "TotalAmount", "op": "sum", "secondaryValueField": "TotalAmount", "secondaryOp": "avg", "valueFormat": "currency" }`
+- *"switch to kanban grouped by status with swimlanes by tier and WIP limit 3"* → `"viewType": "Kanban", "groupByField": "Status", "viewTypeConfig": { "groupByField": "Status", "swimlaneField": "Tier", "wipLimits": { "In Progress": 3 } }`
+- *"pivot region and tier by quarter with heatmap and % of row"* → `"viewType": "Pivot", "viewTypeConfig": { "rowFields": ["Region", "Tier"], "columnFields": ["OrderDate"], "dateBuckets": { "OrderDate": "quarter" }, "values": [{ "field": "TotalAmount", "op": "sum", "showAs": "percent_of_row", "format": "percent" }], "cellVisualization": "heatmap", "showSubtotals": true, "showGrandTotals": true }`
+- *"show on a map colored by tier"* → `"viewType": "Map", "viewTypeConfig": { "renderMode": "point", "colorByField": "Tier", "showUnmappedIndicator": true }`
+- *"tag cloud of tags weighted by revenue"* → `"viewType": "TagCloud", "viewTypeConfig": { "sourceMode": "field", "fieldName": "Tags", "weightField": "TotalAmount", "weightOp": "sum", "colorScheme": "categorical" }`
+- *"show gantt timeline by delivery date grouped by region"* → `"viewType": "Timeline", "viewTypeConfig": { "layoutMode": "gantt", "dateFieldName": "OrderDate", "endDateFieldName": "DeliveryDate", "swimlaneField": "Region", "showTodayMarker": true }`
+- *"calendar agenda view colored by status"* → `"viewType": "Calendar", "viewTypeConfig": { "mode": "agenda", "startFieldName": "DueDate", "colorByField": "Status" }`
 
 {% if currentViewType or currentColumns or currentOrderBy or currentWhereClause or currentSmartFilterPrompt %}
 ---

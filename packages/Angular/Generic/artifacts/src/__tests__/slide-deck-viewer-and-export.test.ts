@@ -16,10 +16,14 @@ import {
 } from '@memberjunction/core';
 import { MJGlobal } from '@memberjunction/global';
 import {
+  BuildBlockIdentityBinding,
+  ComputeFrozenSnapshotHash,
   DocumentLiveBlockEngine,
   MJArtifactVersionEntity,
   SlideDeckEngine,
   type DocumentBlockExecutionResult,
+  type DocumentBlockSpec,
+  type FrozenBlockSnapshot,
   type SlideDeckSpec,
 } from '@memberjunction/core-entities';
 import {
@@ -1474,6 +1478,46 @@ describe('Wave 2 Slides: SlideDeckExportService, Per-Slide Yjs Session Sync & Sl
     const unverifiedSlideXml = exportService.InspectPptxArchiveEntries(unverifiedPkg.Bytes).get('ppt/slides/slide1.xml') ?? '';
     expect(unverifiedSlideXml).not.toContain('FORGED_ROW_VALUE');
 
+    const hostArtifactId = 'a0000000-0000-4000-8000-0000000000a1';
+    const signedBlockSpec: DocumentBlockSpec = {
+      BlockID: frozenRegionBlockId,
+      Kind: 'EntityView',
+      Title: 'Confidential Revenue',
+      EntityName: 'Sales',
+      Mode: 'Frozen',
+      FrozenSnapshot: {
+        FrozenAt: '2026-11-15T00:00:00.000Z',
+        FrozenByUserID: 'user-1',
+        FrozenByUserName: 'Alice',
+        EntityName: 'Sales',
+        SecurityWarningAcknowledged: true,
+        SnapshotContentHash: 'hmac-sha256:valid-server-verified-digest',
+        Binding: {
+          BlockID: frozenRegionBlockId,
+          Kind: 'EntityView',
+          SourceTargetID: 'entity:sales',
+          ArtifactID: hostArtifactId,
+        },
+        Columns: [{ Name: 'Secret', DisplayName: 'Secret', Type: 'nvarchar' }],
+        Rows: [{ Secret: 'VERIFIED_ROW_VALUE' }],
+        TotalRowCount: 1,
+      },
+    };
+    const signedDeck = SlideDeckEngine.Instance.CreateDefaultDeck('Frozen Verification Gate Signed', 'deck-frozen-gate-signed');
+    signedDeck.Slides[0].Regions = [
+      {
+        RegionID: 'reg-frozen-1',
+        Kind: 'mj-block',
+        Label: 'Frozen Data',
+        MarkdownContent: '',
+        BlockSpec: signedBlockSpec,
+      },
+    ];
+    const exactHostCacheKey = DocumentLiveBlockEngine.Instance.BuildFrozenSnapshotCacheKey(
+      signedBlockSpec,
+      hostArtifactId,
+    );
+
     const verifiedResults = new Map<string, DocumentBlockExecutionResult>([
       [
         frozenRegionBlockId,
@@ -1490,6 +1534,8 @@ describe('Wave 2 Slides: SlideDeckExportService, Per-Slide Yjs Session Sync & Sl
             FrozenByUserID: 'user-1',
             FrozenByUserName: 'Alice',
             SnapshotVerified: true,
+            SnapshotContentHash: 'hmac-sha256:valid-server-verified-digest',
+            SnapshotCacheKey: exactHostCacheKey,
           },
           FrozenMetadata: {
             FrozenAt: '2026-11-15T00:00:00.000Z',
@@ -1501,11 +1547,22 @@ describe('Wave 2 Slides: SlideDeckExportService, Per-Slide Yjs Session Sync & Sl
       ],
     ]);
 
+    // Unbound export (no HostArtifactID) must NOT promote into VerifiedBlockIds
     exportSpy.mockClear();
-    exportService.ExportToPptxPackage(deck, verifiedResults, {
+    exportService.ExportToPptxPackage(signedDeck, verifiedResults, {
       ID: 'user-1',
       Name: 'Alice',
     });
+    expect(exportSpy.mock.calls[0]?.[1]?.VerifiedBlockIds?.has(frozenRegionBlockId)).toBe(false);
+
+    // Exact host-bound + current-payload cache key DOES promote into VerifiedBlockIds
+    exportSpy.mockClear();
+    exportService.ExportToPptxPackage(
+      signedDeck,
+      verifiedResults,
+      { ID: 'user-1', Name: 'Alice' },
+      { HostArtifactID: hostArtifactId, CollaborationService: collabService },
+    );
     const secondCallOpts = exportSpy.mock.calls[0]?.[1];
     expect(secondCallOpts?.VerifiedBlockIds?.has(frozenRegionBlockId)).toBe(true);
     exportSpy.mockRestore();
@@ -1630,6 +1687,707 @@ describe('Wave 2 Slides: SlideDeckExportService, Per-Slide Yjs Session Sync & Sl
     } finally {
       (globalThis as { BroadcastChannel?: unknown }).BroadcastChannel = origBC;
       comp.ngOnDestroy();
+    }
+  });
+
+  it('P0-A (Slides Printable HTML & PPTX Export): scrubs FLS-denied Salary field from signed Employees frozen snapshot and fails closed without viewer context', () => {
+    const restrictedUser = new UserInfo(undefined, {
+      ID: '10000000-0000-4000-8000-000000000011',
+      Name: 'Restricted Viewer',
+      Email: 'restricted@example.com',
+    });
+    const adminUser = new UserInfo(undefined, {
+      ID: '10000000-0000-4000-8000-000000000012',
+      Name: 'Admin Owner',
+      Email: 'admin@example.com',
+    });
+
+    const empEntity = {
+      ID: 'e0000000-0000-4000-8000-000000000055',
+      Name: 'Employees',
+      DisplayNameOrName: 'Employees',
+      FieldLevelSecurityApplies: true,
+      GetUserPermisions: () => ({ CanRead: true }),
+      GetDeniedReadFields: (u: UserInfo) =>
+        u.ID === restrictedUser.ID ? new Set(['salary']) : new Set<string>(),
+    } as unknown as EntityInfo;
+
+    const provider = {
+      Entities: [empEntity],
+      EntityByName: (name: string) => (name.toLowerCase() === 'employees' ? empEntity : undefined),
+      EntityByID: (id: string) => (id === empEntity.ID ? empEntity : undefined),
+      CurrentUser: restrictedUser,
+    } as unknown as IMetadataProvider;
+
+    const testSecret = 'slides-fls-p0-a-test-hmac-secret-at-least-32-bytes!!';
+    DocumentLiveBlockEngine.Instance.SetSigningSecret(testSecret);
+    try {
+      const baseBlock: DocumentBlockSpec = {
+        BlockID: 'blk-emp-fls-slides',
+        Kind: 'EntityView',
+        Mode: 'Frozen',
+        Title: 'Employees Roster',
+        EntityName: 'Employees',
+        DisplayMode: 'table',
+      };
+      const snapBase: FrozenBlockSnapshot = {
+        FrozenAt: '2026-12-12T10:00:00.000Z',
+        FrozenByUserID: adminUser.ID,
+        FrozenByUserName: adminUser.Name,
+        EntityName: 'Employees',
+        Columns: [
+          { Name: 'Name', DisplayName: 'Name', Type: 'string' },
+          { Name: 'Salary', DisplayName: 'Salary', Type: 'number' },
+        ],
+        Rows: [{ Name: 'Alex', Salary: 821731 }],
+        TotalRowCount: 1,
+        SecurityWarningAcknowledged: true,
+        Binding: BuildBlockIdentityBinding(baseBlock),
+      };
+      const signedBlock: DocumentBlockSpec = {
+        ...baseBlock,
+        FrozenSnapshot: {
+          ...snapBase,
+          SnapshotContentHash: ComputeFrozenSnapshotHash(snapBase, testSecret),
+        },
+      };
+
+      let deck = SlideDeckEngine.Instance.CreateDefaultDeck('Employees Print & PPTX FLS', 'deck-emp-print');
+      deck = SlideDeckEngine.Instance.UpsertSlideRegion(deck, deck.Slides[0].SlideID, {
+        RegionID: 'reg-emp-fls',
+        Kind: 'mj-block',
+        Label: 'Employees Snapshot',
+        MarkdownContent: '',
+        BlockSpec: signedBlock,
+      }).Deck;
+
+      // 1. Printable HTML scrubs Salary & 821731 while retaining Alex
+      const printableHtml = exportService.BuildPrintableDeckHtml(deck, new Map(), true, restrictedUser, {
+        ContextUser: restrictedUser,
+        Provider: provider,
+      });
+      expect(printableHtml).toContain('Alex');
+      expect(printableHtml).not.toContain('Salary');
+      expect(printableHtml).not.toContain('821731');
+
+      // 2. Printable HTML fails closed when viewer/provider context is missing for pre-existing frozen EntityView
+      const anonHtml = exportService.BuildPrintableDeckHtml(deck, new Map(), true, null);
+      expect(anonHtml).not.toContain('821731');
+      expect(anonHtml).not.toContain('Salary');
+
+      // 3. ExportToPptxPackage scrubs Salary & 821731 from PPTX XML AND returned FrozenDeck
+      const pkg = exportService.ExportToPptxPackage(deck, new Map(), restrictedUser, {
+        ContextUser: restrictedUser,
+        Provider: provider,
+        VerifiedBlockIds: new Set(['blk-emp-fls-slides']),
+      });
+      const entries = exportService.InspectPptxArchiveEntries(pkg.Bytes);
+      const allXml = Array.from(entries.values()).join('\n');
+      expect(allXml).toContain('Alex');
+      expect(allXml).not.toContain('Salary');
+      expect(allXml).not.toContain('821731');
+      const returnedBlock = SlideDeckEngine.Instance.ExtractRegionBlockSpec(
+        pkg.FrozenDeck.Slides[0].Regions.find((r) => r.RegionID === 'reg-emp-fls')!,
+      );
+      expect(returnedBlock?.FrozenSnapshot?.Columns.map((c) => c.Name)).toEqual(['Name']);
+      expect(returnedBlock?.FrozenSnapshot?.Rows).toEqual([{ Name: 'Alex' }]);
+    } finally {
+      DocumentLiveBlockEngine.Instance.SetSigningSecret(null);
+    }
+  });
+
+  it('P1-B (Slides Presentation Mode): ViewID-only live block retains resolved EntityName and non-empty rows after EnterPresentationMode', () => {
+    const viewId = '30000000-0000-4000-8000-000000000077';
+    const viewerUser = new UserInfo(undefined, {
+      ID: '10000000-0000-4000-8000-000000000021',
+      Name: 'Presenter Viewer',
+      Email: 'presenter@example.com',
+    });
+    const ordersEntity = {
+      ID: 'e0000000-0000-4000-8000-000000000077',
+      Name: 'Orders',
+      DisplayNameOrName: 'Orders',
+      FieldLevelSecurityApplies: true,
+      GetUserPermisions: () => ({ CanRead: true }),
+      GetDeniedReadFields: () => new Set(['internalmargin']),
+    } as unknown as EntityInfo;
+    const provider = {
+      Entities: [ordersEntity],
+      EntityByName: (name: string) => (name.toLowerCase() === 'orders' ? ordersEntity : undefined),
+      EntityByID: (id: string) => (id === ordersEntity.ID ? ordersEntity : undefined),
+      CurrentUser: viewerUser,
+    } as unknown as IMetadataProvider;
+
+    const injector = Injector.create({
+      providers: [
+        { provide: ChangeDetectorRef, useValue: { detectChanges: () => {}, markForCheck: () => {} } },
+        { provide: ElementRef, useValue: new ElementRef(document.createElement('div')) },
+        { provide: SlideDeckExportService, useValue: exportService },
+        { provide: DocumentCollaborationService, useValue: collabService },
+      ],
+    });
+    const comp = runInInjectionContext(injector, () => new SlideDeckArtifactViewerComponent());
+    try {
+      comp.Provider = provider;
+      let deck = SlideDeckEngine.Instance.CreateDefaultDeck('ViewID Presentation', 'deck-viewid-only');
+      deck = SlideDeckEngine.Instance.UpsertSlideRegion(deck, deck.Slides[0].SlideID, {
+        RegionID: 'reg-viewid-live',
+        Kind: 'mj-block',
+        Label: 'ViewID Live Block',
+        MarkdownContent: '',
+        BlockSpec: {
+          BlockID: 'blk-viewid-live',
+          Kind: 'EntityView',
+          Mode: 'Live',
+          Title: 'Orders View',
+          ViewID: viewId,
+        },
+      }).Deck;
+      comp.Deck = deck;
+
+      const resultsMap = (comp as unknown as { blockResultsByBlockId: Map<string, DocumentBlockExecutionResult> })
+        .blockResultsByBlockId;
+      resultsMap.set('blk-viewid-live', {
+        BlockID: 'blk-viewid-live',
+        Kind: 'EntityView',
+        Mode: 'Live',
+        Success: true,
+        EntityName: 'Orders',
+        ViewID: viewId,
+        Columns: [{ Name: 'OrderName', DisplayName: 'Order Name', Type: 'string' }],
+        Rows: [{ OrderName: 'ORD-Pres-1' }],
+        TotalRowCount: 1,
+      });
+
+      comp.EnterPresentationMode('present');
+      expect(comp.PresentationFrozenDeck).not.toBeNull();
+      const presRegion = comp.PresentationFrozenDeck!.Slides[0].Regions.find((r) => r.RegionID === 'reg-viewid-live')!;
+      const presBlock = SlideDeckEngine.Instance.ExtractRegionBlockSpec(presRegion)!;
+      expect(presBlock.Mode).toBe('Frozen');
+      expect(presBlock.EntityName).toBe('Orders');
+      expect(presBlock.FrozenSnapshot?.EntityName).toBe('Orders');
+
+      const display = comp.GetDisplayRowsForBlock(presBlock);
+      expect(display.Columns.map((c) => c.Name)).toEqual(['OrderName']);
+      expect(display.Rows).toEqual([{ OrderName: 'ORD-Pres-1' }]);
+    } finally {
+      comp.ngOnDestroy();
+    }
+  });
+
+  it('P0-2 (Slides Async Verification Race & PPTX Export Authorization): rejects mid-request mutation race, metadata-only SnapshotVerified, unbound results, and wrong-host results', async () => {
+    const hostA = 'a1111111-1111-4111-8111-111111111111';
+    const hostB = 'b2222222-2222-4222-8222-222222222222';
+    const secret = 'p0-2-slides-race-export-hmac-secret-at-least-32-bytes!!';
+
+    const viewerUser = new UserInfo(undefined, {
+      ID: 'u-p0-2-viewer',
+      Name: 'Slides Viewer',
+      Email: 'slides-viewer@example.com',
+    });
+    const ordersEntity = {
+      ID: 'e0000000-0000-4000-8000-000000000088',
+      Name: 'Orders',
+      DisplayNameOrName: 'Orders',
+      FieldLevelSecurityApplies: false,
+      GetUserPermisions: () => ({ CanRead: true }),
+      GetDeniedReadFields: () => new Set<string>(),
+    } as unknown as EntityInfo;
+
+    let resolveDeferredGql!: (val: { VerifyFrozenBlockSnapshot: { SnapshotVerified: boolean } }) => void;
+    const deferredGqlPromise = new Promise<{ VerifyFrozenBlockSnapshot: { SnapshotVerified: boolean } }>((resolve) => {
+      resolveDeferredGql = resolve;
+    });
+
+    const gqlProvider = {
+      Entities: [ordersEntity],
+      EntityByName: (name: string) => (name.toLowerCase() === 'orders' ? ordersEntity : undefined),
+      EntityByID: (id: string) => (id === ordersEntity.ID ? ordersEntity : undefined),
+      CurrentUser: viewerUser,
+      ExecuteGQL: vi.fn().mockImplementation(() => deferredGqlPromise),
+    } as unknown as IMetadataProvider;
+
+    const blockBase: DocumentBlockSpec = {
+      BlockID: 'blk-race-probe',
+      Kind: 'EntityView',
+      Mode: 'Frozen',
+      Title: 'Orders Summary',
+      EntityName: 'Orders',
+      DisplayMode: 'table',
+    };
+    const origSnapBase: FrozenBlockSnapshot = {
+      FrozenAt: '2026-12-12T10:00:00.000Z',
+      FrozenByUserID: viewerUser.ID,
+      FrozenByUserName: viewerUser.Name,
+      EntityName: 'Orders',
+      Columns: [{ Name: 'Name', DisplayName: 'Name', Type: 'string' }],
+      Rows: [{ Name: 'Original' }],
+      TotalRowCount: 1,
+      SecurityWarningAcknowledged: true,
+      Binding: BuildBlockIdentityBinding(blockBase, hostA),
+    };
+    const mutableBlock: DocumentBlockSpec = {
+      ...blockBase,
+      FrozenSnapshot: {
+        ...origSnapBase,
+        SnapshotContentHash: ComputeFrozenSnapshotHash(origSnapBase, secret),
+      },
+    };
+
+    let deck = SlideDeckEngine.Instance.CreateDefaultDeck('P0-2 Probes', 'deck-p0-2');
+    deck = SlideDeckEngine.Instance.UpsertSlideRegion(deck, deck.Slides[0].SlideID, {
+      RegionID: 'reg-race-probe',
+      Kind: 'mj-block',
+      Label: 'Orders Probe',
+      MarkdownContent: '',
+      BlockSpec: mutableBlock,
+    }).Deck;
+
+    const localCollab = new DocumentCollaborationService();
+    const localExport = new SlideDeckExportService(localCollab);
+    const injector = Injector.create({
+      providers: [
+        { provide: ChangeDetectorRef, useValue: { detectChanges: () => {}, markForCheck: () => {} } },
+        { provide: ElementRef, useValue: new ElementRef(document.createElement('div')) },
+        { provide: SlideDeckExportService, useValue: localExport },
+        { provide: DocumentCollaborationService, useValue: localCollab },
+      ],
+    });
+    const comp = runInInjectionContext(injector, () => new SlideDeckArtifactViewerComponent());
+
+    const prevEnvMain = process.env.MJ_FROZEN_BLOCK_HMAC_SECRET;
+    const prevEnvAlt = process.env.MJ_FROZEN_SNAPSHOT_SECRET;
+    const prevEngineSecret = DocumentLiveBlockEngine.Instance.GetSigningSecret();
+    try {
+      // Simulate browser runtime with no local HMAC secret
+      DocumentLiveBlockEngine.Instance.SetSigningSecret(null);
+      delete process.env.MJ_FROZEN_BLOCK_HMAC_SECRET;
+      delete process.env.MJ_FROZEN_SNAPSHOT_SECRET;
+
+      comp.Provider = gqlProvider;
+      comp.artifactVersion = {
+        ID: 'ver-p0-2',
+        ArtifactID: hostA,
+        VersionNumber: 1,
+        Content: '',
+      } as unknown as MJArtifactVersionEntity;
+      comp.Deck = deck;
+
+      const slide = comp.Deck.Slides[0];
+      const region = slide.Regions.find((r) => r.RegionID === 'reg-race-probe')!;
+
+      // Probe 1: Defer GraphQL verification, mutate row to 'Modified' mid-request, resolve verification true -> verdict MUST be false!
+      const execPromise = comp.ExecuteSlideRegionBlock(region, mutableBlock, slide.SlideID);
+      mutableBlock.FrozenSnapshot!.Rows[0]['Name'] = 'Modified';
+      resolveDeferredGql({ VerifyFrozenBlockSnapshot: { SnapshotVerified: true } });
+      await execPromise;
+
+      expect(comp.IsSnapshotVerified(mutableBlock, region.RegionID, slide.SlideID)).toBe(false);
+
+      const resultsMap = (comp as unknown as { blockResultsByBlockId: Map<string, DocumentBlockExecutionResult> })
+        .blockResultsByBlockId;
+
+      const assertPptxOmitsModified = (bytes: Uint8Array, probeLabel: string): void => {
+        const entries = localExport.InspectPptxArchiveEntries(bytes);
+        const allXml = Array.from(entries.values()).join('\n');
+        expect(allXml, `${probeLabel} leaked mutated 'Modified' into PPTX XML`).not.toContain('Modified');
+      };
+
+      // Probe 2: Metadata-only FrozenMetadata.SnapshotVerified: true on mutated block -> PPTX XML MUST NOT contain 'Modified'!
+      const metadataOnlyResult: DocumentBlockExecutionResult = {
+        Success: true,
+        BlockID: mutableBlock.BlockID,
+        Kind: 'EntityView',
+        Mode: 'Frozen',
+        Columns: [{ Name: 'Name', DisplayName: 'Name', Type: 'string' }],
+        Rows: [{ Name: 'Modified' }],
+        TotalRowCount: 1,
+        FrozenMetadata: {
+          FrozenAt: mutableBlock.FrozenSnapshot!.FrozenAt,
+          FrozenByUserID: viewerUser.ID,
+          FrozenByUserName: viewerUser.Name,
+          SnapshotVerified: true,
+        },
+      };
+      resultsMap.set(mutableBlock.BlockID, metadataOnlyResult);
+      assertPptxOmitsModified(comp.OnExportPptx().Bytes, 'Probe 2 (viewer OnExportPptx metadata-only)');
+      assertPptxOmitsModified(
+        localExport.ExportToPptxPackage(
+          comp.Deck,
+          new Map([[mutableBlock.BlockID, metadataOnlyResult]]),
+          viewerUser,
+          { HostArtifactID: hostA, ContextUser: viewerUser, Provider: gqlProvider },
+        ).Bytes,
+        'Probe 2 (exportService metadata-only)',
+      );
+
+      // Probe 3: Unbound execution result (no SnapshotCacheKey / unbound cache key) -> PPTX XML MUST NOT contain 'Modified'!
+      const unboundKey = DocumentLiveBlockEngine.Instance.BuildFrozenSnapshotCacheKey(mutableBlock);
+      const unboundResult: DocumentBlockExecutionResult = {
+        ...metadataOnlyResult,
+        FrozenSnapshot: {
+          SnapshotVerified: true,
+          FrozenAt: mutableBlock.FrozenSnapshot!.FrozenAt,
+          FrozenByUserID: viewerUser.ID,
+          FrozenByUserName: viewerUser.Name,
+          SnapshotContentHash: mutableBlock.FrozenSnapshot!.SnapshotContentHash,
+          SnapshotCacheKey: unboundKey,
+        },
+      };
+      resultsMap.set(mutableBlock.BlockID, unboundResult);
+      assertPptxOmitsModified(comp.OnExportPptx().Bytes, 'Probe 3 (viewer OnExportPptx unbound)');
+      assertPptxOmitsModified(
+        localExport.ExportToPptxPackage(
+          comp.Deck,
+          new Map([[mutableBlock.BlockID, unboundResult]]),
+          viewerUser,
+          { HostArtifactID: hostA, ContextUser: viewerUser, Provider: gqlProvider },
+        ).Bytes,
+        'Probe 3 (exportService unbound)',
+      );
+
+      // Probe 4: Wrong-host execution result (keyed for hostB when exporting hostA) -> PPTX XML MUST NOT contain 'Modified'!
+      const wrongHostKey = DocumentLiveBlockEngine.Instance.BuildFrozenSnapshotCacheKey(mutableBlock, hostB);
+      const wrongHostResult: DocumentBlockExecutionResult = {
+        ...metadataOnlyResult,
+        FrozenSnapshot: {
+          SnapshotVerified: true,
+          FrozenAt: mutableBlock.FrozenSnapshot!.FrozenAt,
+          FrozenByUserID: viewerUser.ID,
+          FrozenByUserName: viewerUser.Name,
+          SnapshotContentHash: mutableBlock.FrozenSnapshot!.SnapshotContentHash,
+          SnapshotCacheKey: wrongHostKey,
+        },
+      };
+      resultsMap.set(mutableBlock.BlockID, wrongHostResult);
+      assertPptxOmitsModified(comp.OnExportPptx().Bytes, 'Probe 4 (viewer OnExportPptx wrong-host)');
+      assertPptxOmitsModified(
+        localExport.ExportToPptxPackage(
+          comp.Deck,
+          new Map([[mutableBlock.BlockID, wrongHostResult]]),
+          viewerUser,
+          { HostArtifactID: hostA, ContextUser: viewerUser, Provider: gqlProvider },
+        ).Bytes,
+        'Probe 4 (exportService wrong-host)',
+      );
+    } finally {
+      comp.ngOnDestroy();
+      DocumentLiveBlockEngine.Instance.SetSigningSecret(prevEngineSecret);
+      if (prevEnvMain !== undefined) process.env.MJ_FROZEN_BLOCK_HMAC_SECRET = prevEnvMain;
+      if (prevEnvAlt !== undefined) process.env.MJ_FROZEN_SNAPSHOT_SECRET = prevEnvAlt;
+    }
+  });
+
+  it('P1-14 (Slides Presentation Mode): verifies original signed snapshot BEFORE FLS projection so restricted viewer sees { Name: "First" } (no Salary) AND preserves Verified attribution both before and during presentation mode', async () => {
+    const hostArtifactId = 'c3333333-3333-4333-8333-333333333333';
+    const secret = 'p1-14-slides-presentation-hmac-secret-at-least-32-bytes!!';
+
+    const adminUser = new UserInfo(undefined, {
+      ID: 'u-p1-14-admin',
+      Name: 'HR Admin',
+      Email: 'hr-admin@example.com',
+    });
+    const restrictedUser = new UserInfo(undefined, {
+      ID: 'u-p1-14-restricted',
+      Name: 'Restricted Presenter',
+      Email: 'restricted-presenter@example.com',
+    });
+
+    const empEntity = {
+      ID: 'e0000000-0000-4000-8000-000000000099',
+      Name: 'Employees',
+      DisplayNameOrName: 'Employees',
+      FieldLevelSecurityApplies: true,
+      GetUserPermisions: () => ({ CanRead: true }),
+      GetDeniedReadFields: (u: UserInfo) =>
+        u.ID === restrictedUser.ID ? new Set(['salary']) : new Set<string>(),
+    } as unknown as EntityInfo;
+
+    const gqlProvider = {
+      Entities: [empEntity],
+      EntityByName: (name: string) => (name.toLowerCase() === 'employees' ? empEntity : undefined),
+      EntityByID: (id: string) => (id === empEntity.ID ? empEntity : undefined),
+      CurrentUser: restrictedUser,
+      ExecuteGQL: vi.fn().mockResolvedValue({
+        VerifyFrozenBlockSnapshot: { SnapshotVerified: true },
+      }),
+    } as unknown as IMetadataProvider;
+
+    const blockBase: DocumentBlockSpec = {
+      BlockID: 'blk-emp-pres-verified',
+      Kind: 'EntityView',
+      Mode: 'Frozen',
+      Title: 'Team Roster',
+      EntityName: 'Employees',
+      DisplayMode: 'table',
+    };
+    const origSnapBase: FrozenBlockSnapshot = {
+      FrozenAt: '2026-12-12T10:00:00.000Z',
+      FrozenByUserID: adminUser.ID,
+      FrozenByUserName: adminUser.Name,
+      EntityName: 'Employees',
+      Columns: [
+        { Name: 'Name', DisplayName: 'Name', Type: 'string' },
+        { Name: 'Salary', DisplayName: 'Salary', Type: 'number' },
+      ],
+      Rows: [{ Name: 'First', Salary: 821731 }],
+      TotalRowCount: 1,
+      SecurityWarningAcknowledged: true,
+      Binding: BuildBlockIdentityBinding(blockBase, hostArtifactId),
+    };
+    const signedBlock: DocumentBlockSpec = {
+      ...blockBase,
+      FrozenSnapshot: {
+        ...origSnapBase,
+        SnapshotContentHash: ComputeFrozenSnapshotHash(origSnapBase, secret),
+      },
+    };
+
+    let deck = SlideDeckEngine.Instance.CreateDefaultDeck('P1-14 Verified Presentation', 'deck-p1-14');
+    deck = SlideDeckEngine.Instance.UpsertSlideRegion(deck, deck.Slides[0].SlideID, {
+      RegionID: 'reg-emp-pres',
+      Kind: 'mj-block',
+      Label: 'Team Roster',
+      MarkdownContent: '',
+      BlockSpec: signedBlock,
+    }).Deck;
+
+    const localCollab = new DocumentCollaborationService();
+    const localExport = new SlideDeckExportService(localCollab);
+    const injector = Injector.create({
+      providers: [
+        { provide: ChangeDetectorRef, useValue: { detectChanges: () => {}, markForCheck: () => {} } },
+        { provide: ElementRef, useValue: new ElementRef(document.createElement('div')) },
+        { provide: SlideDeckExportService, useValue: localExport },
+        { provide: DocumentCollaborationService, useValue: localCollab },
+      ],
+    });
+    const comp = runInInjectionContext(injector, () => new SlideDeckArtifactViewerComponent());
+
+    const prevEnvMain = process.env.MJ_FROZEN_BLOCK_HMAC_SECRET;
+    const prevEnvAlt = process.env.MJ_FROZEN_SNAPSHOT_SECRET;
+    const prevEngineSecret = DocumentLiveBlockEngine.Instance.GetSigningSecret();
+    try {
+      // Simulate browser runtime without local HMAC secret
+      DocumentLiveBlockEngine.Instance.SetSigningSecret(null);
+      delete process.env.MJ_FROZEN_BLOCK_HMAC_SECRET;
+      delete process.env.MJ_FROZEN_SNAPSHOT_SECRET;
+
+      comp.Provider = gqlProvider;
+      comp.artifactVersion = {
+        ID: 'ver-p1-14',
+        ArtifactID: hostArtifactId,
+        VersionNumber: 1,
+        Content: '',
+      } as unknown as MJArtifactVersionEntity;
+      comp.Deck = deck;
+
+      const slide = comp.Deck.Slides[0];
+      const origRegion = slide.Regions.find((r) => r.RegionID === 'reg-emp-pres')!;
+      const origBlock = SlideDeckEngine.Instance.ExtractRegionBlockSpec(origRegion)!;
+
+      // Verify original signed snapshot on server BEFORE presentation mode
+      await comp.ExecuteSlideRegionBlock(origRegion, origBlock, slide.SlideID);
+
+      // BEFORE presentation mode: shows { Name: 'First' } (no Salary) AND Verified === true
+      const beforeDisplay = comp.GetDisplayRowsForBlock(origBlock);
+      expect(beforeDisplay.Columns.map((c) => c.Name)).toEqual(['Name']);
+      expect(beforeDisplay.Rows).toEqual([{ Name: 'First' }]);
+      expect(comp.IsSnapshotVerified(origBlock, origRegion.RegionID, slide.SlideID)).toBe(true);
+
+      // Enter presentation mode
+      comp.EnterPresentationMode('present');
+      expect(comp.PresentationFrozenDeck).not.toBeNull();
+      const presSlide = comp.PresentationFrozenDeck!.Slides[0];
+      const presRegion = presSlide.Regions.find((r) => r.RegionID === 'reg-emp-pres')!;
+      const presBlock = SlideDeckEngine.Instance.ExtractRegionBlockSpec(presRegion)!;
+
+      // DURING presentation mode: projected block still has ONLY { Name: 'First' } (no Salary) AND preserves Verified === true!
+      expect(presBlock.FrozenSnapshot?.Columns.map((c) => c.Name)).toEqual(['Name']);
+      expect(presBlock.FrozenSnapshot?.Rows).toEqual([{ Name: 'First' }]);
+      const duringDisplay = comp.GetDisplayRowsForBlock(presBlock);
+      expect(duringDisplay.Columns.map((c) => c.Name)).toEqual(['Name']);
+      expect(duringDisplay.Rows).toEqual([{ Name: 'First' }]);
+      expect(comp.IsSnapshotVerified(presBlock, presRegion.RegionID, presSlide.SlideID)).toBe(true);
+
+      // Exporting PPTX during presentation mode preserves First and omits Salary/821731
+      const pptxPkg = comp.OnExportPptx();
+      const pptxXml = Array.from(localExport.InspectPptxArchiveEntries(pptxPkg.Bytes).values()).join('\n');
+      expect(pptxXml).toContain('First');
+      expect(pptxXml).not.toContain('Salary');
+      expect(pptxXml).not.toContain('821731');
+
+      // Mutating presentation block immediately invalidates Verified attribution
+      presBlock.FrozenSnapshot!.Rows[0]['Name'] = 'TamperedDuringPresentation';
+      expect(comp.IsSnapshotVerified(presBlock, presRegion.RegionID, presSlide.SlideID)).toBe(false);
+    } finally {
+      comp.ngOnDestroy();
+      DocumentLiveBlockEngine.Instance.SetSigningSecret(prevEngineSecret);
+      if (prevEnvMain !== undefined) process.env.MJ_FROZEN_BLOCK_HMAC_SECRET = prevEnvMain;
+      if (prevEnvAlt !== undefined) process.env.MJ_FROZEN_SNAPSHOT_SECRET = prevEnvAlt;
+    }
+  });
+
+  it('P0-2 (Cross-Slide RegionID Collision): Slide 1 valid snapshot exports while Slide 2 tampered snapshot sharing the SAME RegionID is excluded from slide2.xml', () => {
+    const prevEngineSecret = DocumentLiveBlockEngine.Instance.GetSigningSecret();
+    const prevEnvMain = process.env.MJ_FROZEN_BLOCK_HMAC_SECRET;
+    const prevEnvAlt = process.env.MJ_FROZEN_SNAPSHOT_SECRET;
+    const hostArtifactId = 'f9000000-0000-4000-8000-000000000099';
+    const sharedRegionId = 'reg-shared-across-slides';
+
+    const viewerUser = new UserInfo(undefined, {
+      ID: '10000000-0000-4000-8000-000000000099',
+      Name: 'Cross Slide Tester',
+      Email: 'cross-slide@example.com',
+    });
+    const ordersEntity = {
+      ID: 'e0000000-0000-4000-8000-000000000099',
+      Name: 'Orders',
+      DisplayNameOrName: 'Orders',
+      FieldLevelSecurityApplies: false,
+      GetUserPermisions: () => ({ CanRead: true }),
+      GetDeniedReadFields: () => new Set<string>(),
+    } as unknown as EntityInfo;
+    const provider = {
+      Entities: [ordersEntity],
+      EntityByName: (name: string) => (name.toLowerCase() === 'orders' ? ordersEntity : undefined),
+      EntityByID: (id: string) => (id === ordersEntity.ID ? ordersEntity : undefined),
+      CurrentUser: viewerUser,
+    } as unknown as IMetadataProvider;
+
+    try {
+      // Sign Slide 1 snapshot on the server
+      const secret = 'r4-cross-slide-secret-at-least-32-bytes-long!';
+      DocumentLiveBlockEngine.Instance.SetSigningSecret(secret);
+      const slide1Base: DocumentBlockSpec = {
+        BlockID: 'blk-slide1-valid',
+        Kind: 'EntityView',
+        Mode: 'Frozen',
+        Title: 'Slide 1 Verified',
+        EntityName: 'Orders',
+        DisplayMode: 'table',
+      };
+      const slide1SnapBase: FrozenBlockSnapshot = {
+        FrozenAt: '2026-12-12T10:00:00.000Z',
+        FrozenByUserID: viewerUser.ID,
+        FrozenByUserName: viewerUser.Name,
+        EntityName: 'Orders',
+        Columns: [{ Name: 'Label', DisplayName: 'Label', Type: 'string' }],
+        Rows: [{ Label: 'Slide1LegitContent' }],
+        TotalRowCount: 1,
+        SecurityWarningAcknowledged: true,
+        Binding: BuildBlockIdentityBinding(slide1Base, hostArtifactId),
+      };
+      const slide1Snap: FrozenBlockSnapshot = {
+        ...slide1SnapBase,
+        SnapshotContentHash: ComputeFrozenSnapshotHash(slide1SnapBase, secret),
+      };
+      const slide1Block: DocumentBlockSpec = {
+        ...slide1Base,
+        FrozenSnapshot: slide1Snap,
+      };
+
+      // Slide 2 shares the EXACT same RegionID with a tampered snapshot payload
+      const slide2TamperedSnap = {
+        ...slide1Snap,
+        Rows: [{ Label: 'Slide2TamperedPoison' }],
+      };
+      const slide2Block: DocumentBlockSpec = {
+        BlockID: 'blk-slide2-tampered',
+        Kind: 'EntityView',
+        Mode: 'Frozen',
+        Title: 'Slide 2 Tampered',
+        EntityName: 'Orders',
+        FrozenSnapshot: slide2TamperedSnap,
+      };
+
+      // Build 2-slide deck where both slides use the SAME RegionID
+      let deck = SlideDeckEngine.Instance.CreateDefaultDeck('Cross Slide Security Deck', 'deck-cross-slide');
+      deck = SlideDeckEngine.Instance.AddSlide(deck, { Title: 'Slide 2' }).Deck;
+      const slide1Id = deck.Slides[0].SlideID;
+      const slide2Id = deck.Slides[1].SlideID;
+
+      deck = SlideDeckEngine.Instance.UpsertSlideRegion(deck, slide1Id, {
+        RegionID: sharedRegionId,
+        Kind: 'mj-block',
+        Label: 'Shared Region Slide 1',
+        MarkdownContent: '',
+        BlockSpec: slide1Block,
+      }).Deck;
+      deck = SlideDeckEngine.Instance.UpsertSlideRegion(deck, slide2Id, {
+        RegionID: sharedRegionId,
+        Kind: 'mj-block',
+        Label: 'Shared Region Slide 2',
+        MarkdownContent: '',
+        BlockSpec: slide2Block,
+      }).Deck;
+
+      // Switch to browser runtime (no local HMAC secret)
+      DocumentLiveBlockEngine.Instance.SetSigningSecret(null);
+      delete process.env.MJ_FROZEN_BLOCK_HMAC_SECRET;
+      delete process.env.MJ_FROZEN_SNAPSHOT_SECRET;
+
+      // Mark ONLY Slide 1's exact host-bound canonical snapshot key as server-verified
+      const localCollab = new DocumentCollaborationService();
+      const slide1Key = DocumentLiveBlockEngine.Instance.BuildFrozenSnapshotCacheKey(slide1Block, hostArtifactId);
+      expect(slide1Key.length).toBeGreaterThan(0);
+
+      const blockResults = new Map<string, DocumentBlockExecutionResult>([
+        [
+          slide1Block.BlockID,
+          {
+            Success: true,
+            BlockID: slide1Block.BlockID,
+            Kind: 'EntityView',
+            Mode: 'Frozen',
+            EntityName: 'Orders',
+            Columns: slide1Snap.Columns,
+            Rows: slide1Snap.Rows,
+            TotalRowCount: 1,
+            FrozenSnapshot: {
+              FrozenAt: slide1Snap.FrozenAt,
+              FrozenByUserID: slide1Snap.FrozenByUserID,
+              FrozenByUserName: slide1Snap.FrozenByUserName,
+              SnapshotVerified: true,
+              SnapshotContentHash: slide1Snap.SnapshotContentHash,
+              SnapshotCacheKey: slide1Key,
+            },
+          },
+        ],
+      ]);
+
+      const localExport = new SlideDeckExportService();
+      const pkg = localExport.ExportToPptxPackage(deck, blockResults, viewerUser, {
+        HostArtifactID: hostArtifactId,
+        CollaborationService: localCollab,
+        ContextUser: viewerUser,
+        Provider: provider,
+      });
+
+      const entries = localExport.InspectPptxArchiveEntries(pkg.Bytes);
+      const slide1Xml = entries.get('ppt/slides/slide1.xml') ?? '';
+      const slide2Xml = entries.get('ppt/slides/slide2.xml') ?? '';
+
+      expect(slide1Xml).toContain('Slide1LegitContent');
+      expect(slide2Xml).not.toContain('Slide2TamperedPoison');
+
+      // Direct SlideDeckEngine call: even if a caller passes the colliding bare RegionID (or BlockID)
+      // in VerifiedBlockIds alongside VerifiedSnapshotKeys, strict canonical key verification MUST
+      // still reject Slide 2's modified payload!
+      const directBytes = SlideDeckEngine.Instance.ExportDeckToPptxBytes(deck, {
+        HostArtifactID: hostArtifactId,
+        VerifiedSnapshotKeys: new Set([slide1Key]),
+        VerifiedBlockIds: new Set([sharedRegionId, 'blk-slide1-valid', 'blk-slide2-tampered']),
+        ContextUser: viewerUser,
+        Provider: provider,
+      });
+      const directEntries = localExport.InspectPptxArchiveEntries(directBytes);
+      expect(directEntries.get('ppt/slides/slide1.xml') ?? '').toContain('Slide1LegitContent');
+      expect(directEntries.get('ppt/slides/slide2.xml') ?? '').not.toContain('Slide2TamperedPoison');
+    } finally {
+      DocumentLiveBlockEngine.Instance.SetSigningSecret(prevEngineSecret);
+      if (prevEnvMain !== undefined) process.env.MJ_FROZEN_BLOCK_HMAC_SECRET = prevEnvMain;
+      if (prevEnvAlt !== undefined) process.env.MJ_FROZEN_SNAPSHOT_SECRET = prevEnvAlt;
     }
   });
 });

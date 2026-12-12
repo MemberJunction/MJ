@@ -3,7 +3,7 @@ import * as Y from 'yjs';
 import * as encoding from 'lib0/encoding';
 import * as decoding from 'lib0/decoding';
 import type { IMetadataProvider } from '@memberjunction/core';
-import { SpreadsheetEngine, type WorkbookSpec } from '@memberjunction/core-entities';
+import { DocumentLiveBlockEngine, SpreadsheetEngine, type WorkbookSpec } from '@memberjunction/core-entities';
 import {
   COLLAB_SECRET_UNCONFIGURED_CODE,
   DocumentCollaborationService,
@@ -1785,5 +1785,212 @@ describe('DocumentCollaborationService — Round 2 Review (Blocker 1, Blocker 3,
     expect(thrownRes.HandledByServer).toBe(true);
     expect(thrownRes.Success).toBe(false);
     expect(thrownRes.ErrorMessage).toBe('Network unreachable');
+  });
+
+  it('P0 #2: browser verification cache invalidates when ViewTypeName (Chart -> Pivot) or DisplayState is tampered and binds cached execution results to canonical payload key', async () => {
+    const freshService = new DocumentCollaborationService();
+    const hostArtifactId = '77777777-7777-4777-8777-777777777777';
+    let serverCallCount = 0;
+
+    const serverProvider = mockGqlProvider({
+      ExecuteGQL: async (_query, variables) => {
+        serverCallCount++;
+        const parsed = JSON.parse(String(variables?.['specJson'] ?? '{}')) as {
+          FrozenSnapshot?: { ViewTypeName?: string; DisplayState?: string };
+        };
+        const isOriginal =
+          parsed.FrozenSnapshot?.ViewTypeName === 'Chart' &&
+          parsed.FrozenSnapshot?.DisplayState === '{"chartType":"bar"}';
+        return {
+          VerifyFrozenBlockSnapshot: {
+            Valid: isOriginal,
+            SnapshotVerified: isOriginal,
+          },
+        };
+      },
+    });
+
+    const signedChartBlock = {
+      BlockID: 'blk-p0-2-visual',
+      Kind: 'EntityView' as const,
+      Mode: 'Frozen' as const,
+      EntityName: 'Orders',
+      ViewID: '30000000-0000-4000-8000-000000000003',
+      FrozenSnapshot: {
+        FrozenAt: '2026-12-12T10:00:00.000Z',
+        FrozenByUserID: 'u-admin',
+        FrozenByUserName: 'Admin Alice',
+        EntityName: 'Orders',
+        ViewID: '30000000-0000-4000-8000-000000000003',
+        ViewTypeName: 'Chart',
+        DisplayState: '{"chartType":"bar"}',
+        Columns: [{ Name: 'Channel', DisplayName: 'Channel' }],
+        Rows: [{ Channel: 'Enterprise' }],
+        TotalRowCount: 1,
+        SecurityWarningAcknowledged: true,
+        SnapshotContentHash:
+          'hmac-sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789',
+      },
+    };
+
+    // 1. Initial verification succeeds and caches exact canonical payload
+    expect(await freshService.VerifyFrozenSnapshotOnServer(signedChartBlock, hostArtifactId, serverProvider)).toBe(true);
+    expect(serverCallCount).toBe(1);
+    expect(freshService.IsFrozenSnapshotVerified(signedChartBlock, undefined, hostArtifactId)).toBe(true);
+
+    // 2. Identical snapshot hits cache (0 extra server calls)
+    expect(await freshService.VerifyFrozenSnapshotOnServer(signedChartBlock, hostArtifactId, serverProvider)).toBe(true);
+    expect(serverCallCount).toBe(1);
+
+    // 3. Tamper ViewTypeName Chart -> Pivot: MUST miss cache and force fresh server verification!
+    const tamperedPivotBlock = {
+      ...signedChartBlock,
+      FrozenSnapshot: {
+        ...signedChartBlock.FrozenSnapshot,
+        ViewTypeName: 'Pivot',
+      },
+    };
+    expect(freshService.IsFrozenSnapshotVerified(tamperedPivotBlock, undefined, hostArtifactId)).toBe(false);
+    expect(await freshService.VerifyFrozenSnapshotOnServer(tamperedPivotBlock, hostArtifactId, serverProvider)).toBe(false);
+    expect(serverCallCount).toBe(2);
+    expect(freshService.IsFrozenSnapshotVerified(tamperedPivotBlock, undefined, hostArtifactId)).toBe(false);
+
+    // 4. Tamper DisplayState: MUST also miss cache and force fresh server verification!
+    const tamperedDisplayStateBlock = {
+      ...signedChartBlock,
+      FrozenSnapshot: {
+        ...signedChartBlock.FrozenSnapshot,
+        DisplayState: '{"chartType":"pie","valueField":"SecretMargin"}',
+      },
+    };
+    expect(freshService.IsFrozenSnapshotVerified(tamperedDisplayStateBlock, undefined, hostArtifactId)).toBe(false);
+    expect(await freshService.VerifyFrozenSnapshotOnServer(tamperedDisplayStateBlock, hostArtifactId, serverProvider)).toBe(false);
+    expect(serverCallCount).toBe(3);
+  });
+
+  it('P0-B: rejects metadata-only/signature-only/unbound fallbacks, rejects host-A snapshot reused on host-B, and never caches in-flight mutated snapshots as verified', async () => {
+    const freshService = new DocumentCollaborationService();
+    const hostA = '88888888-8888-4888-8888-888888888881';
+    const hostB = '88888888-8888-4888-8888-888888888882';
+    const hashValue = 'hmac-sha256:1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef';
+
+    const baseBlock = {
+      BlockID: 'blk-p0-b-race',
+      Kind: 'EntityView' as const,
+      Mode: 'Frozen' as const,
+      EntityName: 'Employees',
+      FrozenSnapshot: {
+        FrozenAt: '2026-12-12T10:00:00.000Z',
+        FrozenByUserID: 'u-admin',
+        FrozenByUserName: 'Admin',
+        EntityName: 'Employees',
+        Columns: [{ Name: 'Name', DisplayName: 'Name' }],
+        Rows: [{ Name: 'Original Alex' }],
+        TotalRowCount: 1,
+        SecurityWarningAcknowledged: true,
+        SnapshotContentHash: hashValue,
+        Binding: {
+          ArtifactID: hostA,
+          BlockID: 'blk-p0-b-race',
+          Kind: 'EntityView' as const,
+          SourceTargetID: 'employees',
+        },
+      },
+    };
+
+    // (a1) Metadata-only FrozenMetadata.SnapshotVerified: true MUST return false
+    expect(
+      freshService.IsFrozenSnapshotVerified(
+        baseBlock,
+        { FrozenMetadata: { SnapshotVerified: true } },
+        hostA,
+      ),
+    ).toBe(false);
+
+    // (a2) Signature-only FrozenSnapshot (missing SnapshotCacheKey) MUST return false
+    expect(
+      freshService.IsFrozenSnapshotVerified(
+        baseBlock,
+        { FrozenSnapshot: { SnapshotVerified: true, SnapshotContentHash: hashValue } },
+        hostA,
+      ),
+    ).toBe(false);
+
+    // (a3) Unbound execution key MUST return false when checking against hostA
+    const unboundKey = DocumentLiveBlockEngine.Instance.BuildFrozenSnapshotCacheKey(baseBlock);
+    expect(
+      freshService.IsFrozenSnapshotVerified(
+        baseBlock,
+        { FrozenSnapshot: { SnapshotVerified: true, SnapshotCacheKey: unboundKey } },
+        hostA,
+      ),
+    ).toBe(false);
+
+    // (a4) Modified snapshot with hostA's previous exact cache key MUST return false
+    const exactHostAKey = DocumentLiveBlockEngine.Instance.BuildFrozenSnapshotCacheKey(baseBlock, hostA);
+    const modifiedBlock = {
+      ...baseBlock,
+      FrozenSnapshot: {
+        ...baseBlock.FrozenSnapshot,
+        Rows: [{ Name: 'Tampered Bob' }],
+      },
+    };
+    expect(
+      freshService.IsFrozenSnapshotVerified(
+        modifiedBlock,
+        {
+          FrozenMetadata: { SnapshotVerified: true },
+          FrozenSnapshot: { SnapshotVerified: true, SnapshotContentHash: hashValue, SnapshotCacheKey: exactHostAKey },
+        },
+        hostA,
+      ),
+    ).toBe(false);
+
+    // (b) Snapshot bound to hostA reused on hostB MUST return false even with hostA's verified result
+    expect(
+      freshService.IsFrozenSnapshotVerified(
+        baseBlock,
+        { FrozenSnapshot: { SnapshotVerified: true, SnapshotCacheKey: exactHostAKey } },
+        hostB,
+      ),
+    ).toBe(false);
+
+    // (c) In-flight mutation race: block mutated while VerifyFrozenSnapshotOnServer is awaiting server response
+    let resolveServer!: (val: Record<string, object> | null) => void;
+    const deferredServerProvider = mockGqlProvider({
+      ExecuteGQL: () =>
+        new Promise<Record<string, object> | null>((resolve) => {
+          resolveServer = resolve;
+        }),
+    });
+
+    const mutableBlock = {
+      ...baseBlock,
+      FrozenSnapshot: {
+        ...baseBlock.FrozenSnapshot,
+        Rows: [{ Name: 'Original Alex' }],
+      },
+    };
+    const originalSnapshotClone = structuredClone(mutableBlock);
+
+    const verifyPromise = freshService.VerifyFrozenSnapshotOnServer(mutableBlock, hostA, deferredServerProvider);
+
+    // Mutate mutableBlock in-place BEFORE the server responds!
+    mutableBlock.FrozenSnapshot.Rows = [{ Name: 'Injected During In-Flight' }];
+
+    resolveServer({
+      VerifyFrozenBlockSnapshot: {
+        Valid: true,
+        SnapshotVerified: true,
+      },
+    });
+    expect(await verifyPromise).toBe(true);
+
+    // Mutated block MUST NOT be cached as verified!
+    expect(freshService.IsFrozenSnapshotVerified(mutableBlock, undefined, hostA)).toBe(false);
+    // Original immutable request snapshot IS cached under its captured request key
+    expect(freshService.IsFrozenSnapshotVerified(originalSnapshotClone, undefined, hostA)).toBe(true);
+    // And still rejected if reused on hostB
+    expect(freshService.IsFrozenSnapshotVerified(originalSnapshotClone, undefined, hostB)).toBe(false);
   });
 });

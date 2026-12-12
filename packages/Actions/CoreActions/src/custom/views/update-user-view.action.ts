@@ -9,13 +9,16 @@ import {
     MJUserViewEntity_ISortStateItem,
 } from '@memberjunction/core-entities';
 import { RegisterClass, SafeJSONParse } from '@memberjunction/global';
+import { NormalizeViewTypeConfigs } from '@memberjunction/viewing-core';
 import { BaseUserViewAction, type ResolvedViewTypeInfo, type UserViewDraftSpec } from './base-user-view.action';
 import {
     CheckWhereClauseForDeniedFields,
+    MergeViewTypeConfigIntoDisplayState,
     ScrubDeniedColumnSettings,
     ValidateAndBuildColumns,
     ValidateAndNormalizeFilterState,
     ValidateAndNormalizeSortBy,
+    ValidateAndNormalizeViewTypeConfig,
     ValidateDisplayState,
     type ValidatedUserViewDisplayState,
 } from './user-view-validation';
@@ -340,13 +343,43 @@ export class UpdateUserViewAction extends BaseUserViewAction {
             return { error: displayParam.error };
         }
         let displayState: ValidatedUserViewDisplayState | null = this.parseExistingDisplayState(view);
+        const rawDefaultMode =
+            displayParam.provided &&
+            displayParam.value &&
+            typeof displayParam.value === 'object' &&
+            !Array.isArray(displayParam.value) &&
+            typeof displayParam.value['defaultMode'] === 'string'
+                ? displayParam.value['defaultMode']
+                : displayState?.defaultMode;
+
+        const requestedTypeName = this.GetStringParam(params, 'ViewTypeName');
+        const requestedTypeId =
+            this.GetStringParam(params, 'ViewTypeID') ?? (!requestedTypeName ? (view.ViewTypeID ?? undefined) : undefined);
+        const viewTypeResult = await this.ResolveViewType(
+            params,
+            contextUser,
+            requestedTypeName,
+            requestedTypeId,
+            rawDefaultMode
+        );
+        if ('error' in viewTypeResult) {
+            return { error: viewTypeResult.error };
+        }
+        if (requestedTypeName || this.GetStringParam(params, 'ViewTypeID')) {
+            writeFields.push('ViewTypeID');
+        }
+
         if (displayParam.provided) {
             const displayResult = ValidateDisplayState(
                 displayParam.value,
                 entityInfo,
                 deniedReadFields,
                 agentDeniedPatterns,
-                params
+                params,
+                {
+                    ActiveViewTypeName: viewTypeResult.viewType.Name,
+                    ViewTypeNameById: viewTypeResult.viewTypeNameById,
+                }
             );
             if ('error' in displayResult) {
                 return { error: displayResult.error };
@@ -355,20 +388,32 @@ export class UpdateUserViewAction extends BaseUserViewAction {
             writeFields.push('DisplayState');
         }
 
-        const requestedTypeName = this.GetStringParam(params, 'ViewTypeName');
-        const requestedTypeId = this.GetStringParam(params, 'ViewTypeID') ?? (!requestedTypeName ? (view.ViewTypeID ?? undefined) : undefined);
-        const viewTypeResult = await this.ResolveViewType(
-            params,
-            contextUser,
-            requestedTypeName,
-            requestedTypeId,
-            displayState?.defaultMode
-        );
-        if ('error' in viewTypeResult) {
-            return { error: viewTypeResult.error };
+        const viewTypeConfigParam = this.GetJsonParam(params, 'ViewTypeConfigJson', 'ViewTypeConfig');
+        if (viewTypeConfigParam.error) {
+            return { error: viewTypeConfigParam.error };
         }
-        if (requestedTypeName || this.GetStringParam(params, 'ViewTypeID')) {
-            writeFields.push('ViewTypeID');
+        if (viewTypeConfigParam.provided) {
+            const configResult = ValidateAndNormalizeViewTypeConfig(
+                viewTypeResult.viewType.Name,
+                viewTypeConfigParam.value,
+                entityInfo,
+                deniedReadFields,
+                agentDeniedPatterns,
+                params
+            );
+            if ('error' in configResult) {
+                return { error: configResult.error };
+            }
+            displayState = MergeViewTypeConfigIntoDisplayState(
+                displayState,
+                viewTypeResult.viewType.ID,
+                viewTypeResult.viewType.Name,
+                configResult.normalizedConfig,
+                Boolean(requestedTypeName || this.GetStringParam(params, 'ViewTypeID')) || !displayState
+            );
+            if (!writeFields.includes('DisplayState')) {
+                writeFields.push('DisplayState');
+            }
         }
 
         const name = this.GetStringParam(params, 'Name') ?? view.Name;
@@ -523,10 +568,18 @@ export class UpdateUserViewAction extends BaseUserViewAction {
     }
 
     private parseExistingDisplayState(view: MJUserViewEntityExtended): ValidatedUserViewDisplayState | null {
-        if (view.DisplayStateObject) {
-            return view.DisplayStateObject as ValidatedUserViewDisplayState;
+        const parsed = view.DisplayStateObject
+            ? ({ ...view.DisplayStateObject } as ValidatedUserViewDisplayState)
+            : view.DisplayState
+              ? SafeJSONParse<ValidatedUserViewDisplayState>(view.DisplayState)
+              : null;
+        if (parsed) {
+            const rawConfigs = (parsed as Record<string, unknown>)['viewTypeConfigs'];
+            if (rawConfigs && typeof rawConfigs === 'object' && !Array.isArray(rawConfigs)) {
+                (parsed as Record<string, unknown>)['viewTypeConfigs'] = NormalizeViewTypeConfigs(rawConfigs);
+            }
         }
-        return view.DisplayState ? SafeJSONParse<ValidatedUserViewDisplayState>(view.DisplayState) : null;
+        return parsed;
     }
 
     private buildDraftSpec(entityInfo: EntityInfo, input: ValidatedUpdateInput): UserViewDraftSpec {

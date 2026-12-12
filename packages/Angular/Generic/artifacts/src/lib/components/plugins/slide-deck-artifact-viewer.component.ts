@@ -50,7 +50,16 @@ import {
   type DocumentBlockSpec,
   type DocumentBlockColumn,
   type DocumentBlockExecutionResult,
+  type FrozenBlockSnapshot,
 } from '@memberjunction/core-entities';
+import {
+  NormalizeBuiltInViewTypeName,
+  type BuiltInViewTypeName,
+  type EmbedContractSpec,
+  type EmbedDisplayMode,
+} from '@memberjunction/viewing-core';
+import type { EmbedOpenInTabEvent } from '../artifact-embed-frame/artifact-embed-frame.component';
+import type { UniversalEmbedSelectionEvent } from '../universal-embed-picker/universal-embed-picker.component';
 import {
   ArtifactNavigationAnchor,
   ArtifactViewerViewMode,
@@ -1102,6 +1111,17 @@ export interface ResolvedSlidesToolbarItem {
                                 type="button"
                                 class="mj-slides-mini-btn"
                                 [disabled]="!CanEditRegion(region)"
+                                (click)="OpenUniversalEmbedPicker(region)"
+                                title="Embed any Live User View (all 10 ViewTypes), Artifact, Component, Query, or Sheet"
+                                [attr.data-testid]="'region-insert-universal-embed-' + region.RegionID"
+                              >
+                                <i class="fa-solid fa-layer-group"></i> + Embed
+                              </button>
+
+                              <button
+                                type="button"
+                                class="mj-slides-mini-btn"
+                                [disabled]="!CanEditRegion(region)"
                                 (click)="EmbedLiveEntityViewInRegion(region)"
                                 title="Embed Live Viewer-Scoped MJ EntityView Block"
                                 [attr.data-testid]="'region-insert-live-block-' + region.RegionID"
@@ -1325,109 +1345,100 @@ export interface ResolvedSlidesToolbarItem {
                                     </div>
                                   }
                                 </div>
-                              } @else {
-                                <!-- Live or Frozen MJ Data Block Table / SVG Chart / Access-Denied Error State -->
-                                @if (GetBlockExecutionError(block); as blockError) {
-                                  <div
-                                    class="mj-slide-block-error"
-                                    [attr.data-access-denied]="blockError.AccessDenied ? 'true' : 'false'"
-                                    [attr.data-testid]="'slide-block-error-' + region.RegionID"
-                                  >
-                                    <i class="fa-solid fa-triangle-exclamation"></i>
-                                    <span>{{ blockError.ErrorMessage || 'Access denied or block execution failed.' }}</span>
-                                  </div>
-                                } @else if (GetDisplayRowsForBlock(block); as displayData) {
-                                  @if (IsChartDisplayBlock(block) && BuildStageChartModel(block, displayData); as chart) {
-                                    <div class="mj-slide-chart-svg-wrap" [attr.data-testid]="'slide-block-chart-' + region.RegionID">
-                                      <svg
-                                        class="mj-slide-chart-svg"
-                                        viewBox="0 0 360 180"
-                                        role="img"
-                                        [attr.aria-label]="block.Title || region.Label"
-                                      >
-                                        @if (chart.ChartType === 'pie' && chart.PieSlices) {
-                                          @for (slice of chart.PieSlices; track slice.Label) {
-                                            <path [attr.d]="slice.PathData" [attr.fill]="slice.Color"></path>
-                                          }
-                                        } @else if (chart.ChartType === 'line' || chart.ChartType === 'area') {
-                                          @for (ser of chart.Series; track ser.Name) {
-                                            <polyline
-                                              fill="none"
-                                              [attr.stroke]="ser.Color"
-                                              stroke-width="2.5"
-                                              [attr.points]="FormatChartPolylinePoints(ser.Values, chart.MaxValue)"
-                                            ></polyline>
-                                          }
-                                          @for (cat of chart.Categories; track $index) {
-                                            <text
-                                              [attr.x]="GetChartCategoryX($index, chart.Categories.length)"
-                                              y="170"
-                                              text-anchor="middle"
-                                              class="mj-slide-chart-axis-label"
-                                            >{{ cat }}</text>
-                                          }
-                                        } @else {
-                                          @for (ser of chart.Series; track ser.Name; let sIdx = $index) {
-                                            @for (val of ser.Values; track $index; let cIdx = $index) {
-                                              <rect
-                                                [attr.x]="GetChartBarX(cIdx, sIdx, chart.Categories.length, chart.Series.length)"
-                                                [attr.y]="GetChartBarY(val, chart.MaxValue)"
-                                                [attr.width]="GetChartBarWidth(chart.Categories.length, chart.Series.length)"
-                                                [attr.height]="GetChartBarHeight(val, chart.MaxValue)"
-                                                [attr.fill]="ser.Color"
-                                                rx="2"
-                                              ></rect>
-                                            }
-                                          }
-                                          @for (cat of chart.Categories; track $index) {
-                                            <text
-                                              [attr.x]="GetChartCategoryX($index, chart.Categories.length)"
-                                              y="170"
-                                              text-anchor="middle"
-                                              class="mj-slide-chart-axis-label"
-                                            >{{ cat }}</text>
-                                          }
+                              } @else if (GetBlockExecutionError(block); as blockError) {
+                                <div
+                                  class="mj-slide-block-error"
+                                  [attr.data-access-denied]="blockError.AccessDenied ? 'true' : 'false'"
+                                  [attr.data-testid]="'slide-block-error-' + region.RegionID"
+                                >
+                                  <i class="fa-solid fa-triangle-exclamation"></i>
+                                  <span>{{ blockError.ErrorMessage || 'Access denied or block execution failed.' }}</span>
+                                </div>
+                              } @else if (IsLegacyFrozenSlideSvgChart(block) && GetDisplayRowsForBlock(block); as displayData) {
+                                @if (BuildStageChartModel(block, displayData); as chart) {
+                                  <div class="mj-slide-chart-svg-wrap" [attr.data-testid]="'slide-block-chart-' + region.RegionID">
+                                    <svg
+                                      class="mj-slide-chart-svg"
+                                      viewBox="0 0 360 180"
+                                      role="img"
+                                      [attr.aria-label]="block.Title || region.Label"
+                                    >
+                                      @if (chart.ChartType === 'pie' && chart.PieSlices) {
+                                        @for (slice of chart.PieSlices; track slice.Label) {
+                                          <path [attr.d]="slice.PathData" [attr.fill]="slice.Color"></path>
                                         }
-                                      </svg>
-                                      <div class="mj-slide-chart-legend">
+                                      } @else if (chart.ChartType === 'line' || chart.ChartType === 'area') {
                                         @for (ser of chart.Series; track ser.Name) {
-                                          <span class="mj-slide-chart-legend-item">
-                                            <span class="mj-slide-chart-swatch" [style.background]="ser.Color"></span>
-                                            {{ ser.Name }}
-                                          </span>
+                                          <polyline
+                                            fill="none"
+                                            [attr.stroke]="ser.Color"
+                                            stroke-width="2.5"
+                                            [attr.points]="FormatChartPolylinePoints(ser.Values, chart.MaxValue)"
+                                          ></polyline>
                                         }
-                                      </div>
-                                    </div>
-                                  } @else if (displayData.Columns.length > 0) {
-                                    <div class="mj-slide-data-table-wrap">
-                                      <table
-                                        class="mj-slide-data-table"
-                                        [attr.data-testid]="'slide-live-block-table-' + region.RegionID"
-                                      >
-                                        <thead>
-                                          <tr>
-                                            @for (col of displayData.Columns; track col.Name) {
-                                              <th>{{ col.DisplayName || col.Name }}</th>
-                                            }
-                                          </tr>
-                                        </thead>
-                                        <tbody>
-                                          @for (row of displayData.Rows; track $index) {
-                                            <tr>
-                                              @for (col of displayData.Columns; track col.Name) {
-                                                <td>{{ FormatCellValue(row[col.Name]) }}</td>
-                                              }
-                                            </tr>
+                                        @for (cat of chart.Categories; track $index) {
+                                          <text
+                                            [attr.x]="GetChartCategoryX($index, chart.Categories.length)"
+                                            y="170"
+                                            text-anchor="middle"
+                                            class="mj-slide-chart-axis-label"
+                                          >{{ cat }}</text>
+                                        }
+                                      } @else {
+                                        @for (ser of chart.Series; track ser.Name; let sIdx = $index) {
+                                          @for (val of ser.Values; track $index; let cIdx = $index) {
+                                            <rect
+                                              [attr.x]="GetChartBarX(cIdx, sIdx, chart.Categories.length, chart.Series.length)"
+                                              [attr.y]="GetChartBarY(val, chart.MaxValue)"
+                                              [attr.width]="GetChartBarWidth(chart.Categories.length, chart.Series.length)"
+                                              [attr.height]="GetChartBarHeight(val, chart.MaxValue)"
+                                              [attr.fill]="ser.Color"
+                                              rx="2"
+                                            ></rect>
                                           }
-                                        </tbody>
-                                      </table>
+                                        }
+                                        @for (cat of chart.Categories; track $index) {
+                                          <text
+                                            [attr.x]="GetChartCategoryX($index, chart.Categories.length)"
+                                            y="170"
+                                            text-anchor="middle"
+                                            class="mj-slide-chart-axis-label"
+                                          >{{ cat }}</text>
+                                        }
+                                      }
+                                    </svg>
+                                    <div class="mj-slide-chart-legend">
+                                      @for (ser of chart.Series; track ser.Name) {
+                                        <span class="mj-slide-chart-legend-item">
+                                          <span class="mj-slide-chart-swatch" [style.background]="ser.Color"></span>
+                                          {{ ser.Name }}
+                                        </span>
+                                      }
                                     </div>
-                                  } @else {
-                                    <div class="mj-slide-empty-block">
-                                      No rows returned for {{ block.EntityName || block.QueryName || block.Title }}.
-                                    </div>
-                                  }
+                                  </div>
                                 }
+                              } @else {
+                                <mj-artifact-embed-frame
+                                  [Provider]="Provider"
+                                  [Spec]="GetEmbedSpecForSlideBlock(block)"
+                                  [EntityName]="block.EntityName || null"
+                                  [ExtraFilter]="block.ExtraFilter || null"
+                                  [QueryParameters]="block.Parameters || null"
+                                  [ArtifactTypeName]="block.ArtifactType || null"
+                                  [FrozenSnapshot]="GetFrozenSnapshotForSlideBlock(block)"
+                                  [SnapshotVerified]="IsSnapshotVerified(block, region.RegionID, DisplayedSlide.SlideID)"
+                                  [PresentationMode]="IsPresentationActive"
+                                  [Editable]="CanEditRegion(region) && !IsPresentationActive"
+                                  [ShowHeader]="false"
+                                  [Compact]="true"
+                                  [AncestorArtifactIDs]="ChildEmbedAncestorIds"
+                                  (RefreshRequested)="ExecuteSlideRegionBlock(region, block)"
+                                  (DisplayModeChanged)="OnSlideEmbedDisplayModeChanged(region, block, $event)"
+                                  (ViewTypeOverrideChanged)="OnSlideEmbedViewTypeChanged(region, block, $event)"
+                                  (OpenInTabRequested)="OnSlideEmbedOpenInTab($event)"
+                                  (OpenEntityRecord)="OpenEntityRecord.emit($event)"
+                                  (NavigationRequested)="navigationRequest.emit($event)"
+                                ></mj-artifact-embed-frame>
                               }
                             </div>
                           }
@@ -2071,6 +2082,16 @@ export interface ResolvedSlidesToolbarItem {
           </div>
         </div>
       }
+
+      <!-- Universal Embed Picker Modal (+ Embed on Slide Region) -->
+      <mj-universal-embed-picker
+        [Provider]="Provider"
+        [Visible]="ShowUniversalEmbedPicker"
+        [ExcludeArtifactIDs]="ChildEmbedAncestorIds"
+        Title="Embed Live User View, Component, Query, or Artifact on Slide"
+        (EmbedSelected)="OnSlideUniversalEmbedSelected($event)"
+        (Cancelled)="ShowUniversalEmbedPicker = false"
+      ></mj-universal-embed-picker>
 
       <!-- P1.2 Guided Cross-Artifact Sheet Chart / Range Picker Modal -->
       @if (ShowSheetEmbedModal) {
@@ -4010,6 +4031,11 @@ export class SlideDeckArtifactViewerComponent
   public PresentationFrozenDeck: SlideDeckSpec | null = null;
   public PresentationFrozenAt: Date | null = null;
   public PresentationRefreshCount = 0;
+  /**
+   * Host-bound canonical cache keys of presentation-mode FLS-projected frozen snapshots
+   * derived directly from original frozen snapshots verified BEFORE projection (`P1-14`).
+   */
+  private readonly verifiedPresentationProjectedKeys = new Set<string>();
 
   public ActiveSlideID = 'slide-1';
   public FocusedRegionID = 'main';
@@ -4120,6 +4146,11 @@ export class SlideDeckArtifactViewerComponent
     return this.getComparableDeckJson(this.Deck) !== this.lastSavedComparableDeckJson;
   }
 
+  private cachedEffectiveAncestorIdsKey = '';
+  private cachedEffectiveAncestorIds: ReadonlySet<string> = new Set<string>();
+  private cachedChildEmbedAncestorIdsKey = '';
+  private cachedChildEmbedAncestorIds: ReadonlySet<string> = new Set<string>();
+
   public get EffectiveAncestorArtifactIds(): ReadonlySet<string> {
     const merged = new Set<string>();
     if (this.injectedAncestorIds) {
@@ -4136,7 +4167,12 @@ export class SlideDeckArtifactViewerComponent
         }
       }
     }
-    return merged;
+    const key = Array.from(merged).sort().join('|');
+    if (key !== this.cachedEffectiveAncestorIdsKey) {
+      this.cachedEffectiveAncestorIdsKey = key;
+      this.cachedEffectiveAncestorIds = merged;
+    }
+    return this.cachedEffectiveAncestorIds;
   }
 
   public get ChildEmbedAncestorIds(): ReadonlySet<string> {
@@ -4145,7 +4181,12 @@ export class SlideDeckArtifactViewerComponent
     if (currentArtifactId) {
       next.add(currentArtifactId);
     }
-    return next;
+    const key = Array.from(next).sort().join('|');
+    if (key !== this.cachedChildEmbedAncestorIdsKey) {
+      this.cachedChildEmbedAncestorIdsKey = key;
+      this.cachedChildEmbedAncestorIds = next;
+    }
+    return this.cachedChildEmbedAncestorIds;
   }
 
   private getComparableDeckJson(deck: SlideDeckSpec): string {
@@ -4169,6 +4210,9 @@ export class SlideDeckArtifactViewerComponent
   private readonly inFlightEmbeddedVersionKeys = new Set<string>();
 
   public ShowSheetEmbedModal = false;
+  public ShowUniversalEmbedPicker = false;
+  private targetUniversalEmbedRegionID: string | null = null;
+  private slideEmbedSpecCache = new Map<string, { key: string; spec: EmbedContractSpec }>();
   private targetSheetEmbedRegionID: string | null = null;
   public AvailableSpreadsheetArtifacts: Array<{ ID: string; Name: string }> = [];
   public SheetEmbedArtifactID = '';
@@ -4726,6 +4770,48 @@ export class SlideDeckArtifactViewerComponent
     this.cdr.markForCheck();
   }
 
+  private buildPresentationFrozenDeck(sourceDeck: SlideDeckSpec): SlideDeckSpec {
+    const hostArtifactId = (this.artifactVersion?.ArtifactID ?? '').trim() || undefined;
+    const verifiedOriginalSnapshotKeys = new Set<string>();
+    for (const slide of sourceDeck.Slides) {
+      for (const region of slide.Regions) {
+        const block = SlideDeckEngine.Instance.ExtractRegionBlockSpec(region);
+        if (
+          block &&
+          block.Mode === 'Frozen' &&
+          block.FrozenSnapshot &&
+          this.IsSnapshotVerified(block, region.RegionID, slide.SlideID)
+        ) {
+          const origKey = DocumentLiveBlockEngine.Instance.BuildFrozenSnapshotCacheKey(block, hostArtifactId);
+          if (origKey) {
+            verifiedOriginalSnapshotKeys.add(origKey);
+          }
+        }
+      }
+    }
+
+    this.verifiedPresentationProjectedKeys.clear();
+    const presentationViewer = this.getSafeCurrentUser();
+    const presentationProvider = this.getSafeProvider();
+    return SlideDeckEngine.Instance.FreezeDeckLiveBlocksForPresentation(
+      sourceDeck,
+      this.blockResultsByBlockId,
+      this.getCurrentUserSummary(),
+      {
+        ArtifactID: hostArtifactId,
+        VerifiedOriginalSnapshotKeys: verifiedOriginalSnapshotKeys,
+        OutVerifiedProjectedKeys: this.verifiedPresentationProjectedKeys,
+        ...(presentationViewer || presentationProvider
+          ? {
+              ViewerUser: presentationViewer,
+              Provider: presentationProvider,
+              ProjectExistingFrozenForViewer: !this.isGuestSnapshotMode,
+            }
+          : {}),
+      },
+    );
+  }
+
   /**
    * Enters Presentation Mode or Presenter View (`O6`), automatically freezing all live MJ blocks
    * with the viewer's current rendered data so numbers do not shift mid-presentation.
@@ -4739,11 +4825,7 @@ export class SlideDeckArtifactViewerComponent
       this.SelectSlide(startSlideId);
     }
     if (!alreadyPresenting) {
-      this.PresentationFrozenDeck = SlideDeckEngine.Instance.FreezeDeckLiveBlocksForPresentation(
-        this.Deck,
-        this.blockResultsByBlockId,
-        this.getCurrentUserSummary(),
-      );
+      this.PresentationFrozenDeck = this.buildPresentationFrozenDeck(this.Deck);
       this.PresentationRefreshCount = 0;
       this.PresentationFrozenAt = new Date();
       this.CurrentRevealStep = 0;
@@ -4771,11 +4853,7 @@ export class SlideDeckArtifactViewerComponent
    */
   public async RefreshLiveBlocksDuringPresentation(): Promise<void> {
     await this.executeAllLiveBlocksInDeck(this.Deck, true);
-    this.PresentationFrozenDeck = SlideDeckEngine.Instance.FreezeDeckLiveBlocksForPresentation(
-      this.Deck,
-      this.blockResultsByBlockId,
-      this.getCurrentUserSummary(),
-    );
+    this.PresentationFrozenDeck = this.buildPresentationFrozenDeck(this.Deck);
     this.PresentationRefreshCount++;
     const prevTime = this.PresentationFrozenAt?.getTime() ?? 0;
     const nowTime = Date.now();
@@ -4787,6 +4865,7 @@ export class SlideDeckArtifactViewerComponent
   public ExitPresentationMode(): void {
     this.stopPresenterTimer();
     this.PresentationFrozenDeck = null;
+    this.verifiedPresentationProjectedKeys.clear();
     this.PresentationOverlayMode = 'none';
     this.LaserPointerActive = false;
     this.CurrentRevealStep = 0;
@@ -7258,6 +7337,294 @@ export class SlideDeckArtifactViewerComponent
     }));
   }
 
+  public OpenUniversalEmbedPicker(region: SlideRegionSpec): void {
+    if (!this.CanEditRegion(region)) return;
+    this.targetUniversalEmbedRegionID = region.RegionID;
+    this.ShowUniversalEmbedPicker = true;
+    this.cdr.markForCheck();
+  }
+
+  public OnSlideUniversalEmbedSelected(event: UniversalEmbedSelectionEvent): void {
+    this.ShowUniversalEmbedPicker = false;
+    if (!this.IsEditable || !this.targetUniversalEmbedRegionID) {
+      return;
+    }
+    const region = this.ActiveSlide.Regions.find((r) => r.RegionID === this.targetUniversalEmbedRegionID);
+    if (!region || !this.CanEditRegion(region)) {
+      this.targetUniversalEmbedRegionID = null;
+      this.cdr.markForCheck();
+      return;
+    }
+
+    const spec = event.Spec;
+    const blockId = `slide-embed-${Date.now().toString(36)}`;
+    const targetDisplayMode: EmbedDisplayMode = spec.DisplayMode ?? 'live';
+    let blockSpec: DocumentBlockSpec;
+
+    if (spec.SourceKind === 'user_view' || spec.SourceKind === 'entity_records') {
+      blockSpec = {
+        BlockID: blockId,
+        Kind: 'EntityView',
+        Title: event.Label,
+        Mode: 'Live',
+        EntityName: event.EntityName,
+        ViewID: spec.SourceKind === 'user_view' ? spec.TargetId : undefined,
+        ViewName: event.ViewName,
+        ViewTypeID: event.ViewTypeID,
+        ViewTypeName: event.ViewTypeName ?? undefined,
+        ViewTypeOverride: spec.ViewTypeOverride ?? null,
+        EmbedDisplayMode: targetDisplayMode,
+      };
+    } else if (spec.SourceKind === 'saved_query') {
+      blockSpec = {
+        BlockID: blockId,
+        Kind: 'SavedQuery',
+        Title: event.Label,
+        Mode: 'Live',
+        QueryID: spec.TargetId,
+        QueryName: event.QueryName,
+        EmbedDisplayMode: targetDisplayMode,
+      };
+    } else if (spec.SourceKind === 'component_spec') {
+      blockSpec = {
+        BlockID: blockId,
+        Kind: 'InteractiveComponent',
+        Title: event.Label,
+        Mode: 'Live',
+        ComponentID: spec.TargetId,
+        ComponentName: event.ComponentName || event.Label,
+        EmbedDisplayMode: targetDisplayMode,
+      };
+    } else {
+      blockSpec = {
+        BlockID: blockId,
+        Kind: 'Artifact',
+        Title: event.Label,
+        Mode: 'Live',
+        ArtifactID: spec.TargetId,
+        ArtifactType: event.ArtifactTypeName || 'Artifact',
+        VersionID: spec.VersionId ?? null,
+        EmbedMode: 'Link',
+        EmbedDisplayMode: targetDisplayMode,
+      };
+    }
+
+    // P1 #5: Never commit an unsigned/empty Mode:'Frozen' descriptor to the slide deck.
+    // Route snapshot insertion through the acknowledged server freeze workflow first.
+    if (targetDisplayMode === 'snapshot') {
+      this.targetUniversalEmbedRegionID = null;
+      this.PromptFreezeSlideRegionBlock(region, blockSpec);
+      this.StatusBannerMessage = `Review security acknowledgement to capture a signed snapshot for "${event.Label}".`;
+      this.cdr.markForCheck();
+      return;
+    }
+
+    const { Deck: updatedDeck, UpdatedRegion } = SlideDeckEngine.Instance.UpsertSlideRegion(
+      this.Deck,
+      this.ActiveSlide.SlideID,
+      { RegionID: region.RegionID, Kind: 'mj-block', BlockSpec: blockSpec },
+      this.buildLockContext(),
+    );
+    const updatedSlide = updatedDeck.Slides.find((s) => s.SlideID === this.ActiveSlide.SlideID);
+    if (UpdatedRegion && updatedSlide) {
+      this.Deck = updatedDeck;
+      this.session?.UpdateSlideInDeck(updatedSlide, this.Deck);
+      this.syncRawDeckJson();
+      void this.ExecuteSlideRegionBlock(UpdatedRegion, blockSpec);
+    }
+    this.targetUniversalEmbedRegionID = null;
+    this.cdr.markForCheck();
+  }
+
+  public IsLegacyFrozenSlideSvgChart(block: DocumentBlockSpec): boolean {
+    return (
+      block.Mode === 'Frozen' &&
+      this.IsChartDisplayBlock(block) &&
+      !block.ViewTypeID &&
+      !block.ViewTypeName &&
+      !block.ViewTypeOverride
+    );
+  }
+
+  public GetEmbedSpecForSlideBlock(block: DocumentBlockSpec): EmbedContractSpec {
+    const viewTypeOverride = NormalizeBuiltInViewTypeName(
+      block.ViewTypeOverride ?? block.ViewTypeName ?? null,
+    );
+    const displayMode: EmbedDisplayMode =
+      this.IsPresentationActive || block.Mode === 'Frozen'
+        ? 'snapshot'
+        : block.EmbedDisplayMode ?? 'live';
+    const sourceKind =
+      block.Kind === 'EntityView'
+        ? block.ViewID
+          ? 'user_view'
+          : 'entity_records'
+        : block.Kind === 'SavedQuery'
+          ? 'saved_query'
+          : block.Kind === 'InteractiveComponent'
+            ? 'component_spec'
+            : 'artifact';
+    const targetId =
+      sourceKind === 'user_view'
+        ? block.ViewID || ''
+        : sourceKind === 'entity_records'
+          ? block.EntityName || ''
+          : sourceKind === 'saved_query'
+            ? block.QueryID || block.QueryName || ''
+            : sourceKind === 'component_spec'
+              ? block.ComponentID || block.ComponentName || ''
+              : block.ArtifactID || '';
+    const key = `${sourceKind}|${targetId}|${block.VersionID ?? ''}|${displayMode}|${viewTypeOverride ?? ''}|${block.Title ?? ''}|${block.HeightPx ?? ''}`;
+    const existing = this.slideEmbedSpecCache.get(block.BlockID);
+    if (existing && existing.key === key) {
+      return existing.spec;
+    }
+    const spec: EmbedContractSpec = {
+      SourceKind: sourceKind,
+      TargetId: targetId,
+      VersionId: block.VersionID ?? null,
+      DisplayMode: displayMode,
+      ViewTypeOverride: viewTypeOverride,
+      TitleOverride: block.Title ?? null,
+      HeightPx: block.HeightPx ?? 260,
+      RefreshPolicy: displayMode === 'snapshot' ? 'manual' : 'on_open',
+    };
+    this.slideEmbedSpecCache.set(block.BlockID, { key, spec });
+    return spec;
+  }
+
+  private projectFrozenSlideBlockForViewer(block: DocumentBlockSpec): {
+    Allowed: boolean;
+    Snapshot: FrozenBlockSnapshot | null;
+    Columns: DocumentBlockColumn[];
+    Rows: DocumentBlockExecutionResult['Rows'];
+    ErrorMessage?: string;
+  } {
+    if (!block.FrozenSnapshot) {
+      return {
+        Allowed: false,
+        Snapshot: null,
+        Columns: [],
+        Rows: [],
+        ErrorMessage: 'Frozen block is missing a valid FrozenSnapshot payload.',
+      };
+    }
+    if (this.isGuestSnapshotMode) {
+      return {
+        Allowed: true,
+        Snapshot: block.FrozenSnapshot,
+        Columns: block.FrozenSnapshot.Columns,
+        Rows: block.FrozenSnapshot.Rows,
+      };
+    }
+    return DocumentLiveBlockEngine.Instance.ProjectFrozenSnapshotForViewer(
+      block,
+      this.getSafeCurrentUser(),
+      this.getSafeProvider(),
+    );
+  }
+
+  public GetFrozenSnapshotForSlideBlock(block: DocumentBlockSpec): FrozenBlockSnapshot | null {
+    if (block.FrozenSnapshot) {
+      return this.projectFrozenSlideBlockForViewer(block).Snapshot;
+    }
+    const liveResult = this.blockResultsByBlockId.get(block.BlockID);
+    const displayData = this.GetDisplayRowsForBlock(block);
+    if (displayData && displayData.Columns.length > 0) {
+      return {
+        FrozenAt: new Date().toISOString(),
+        FrozenByUserID: '',
+        FrozenByUserName: '',
+        Columns: displayData.Columns,
+        Rows: displayData.Rows,
+        TotalRowCount: displayData.Rows.length,
+        EntityName: liveResult?.EntityName ?? block.EntityName,
+        ViewID: liveResult?.ViewID ?? block.ViewID,
+        ViewName: liveResult?.ViewName ?? block.ViewName,
+        ViewTypeID: liveResult?.ViewTypeID ?? block.ViewTypeID,
+        ViewTypeName: liveResult?.ViewTypeName ?? block.ViewTypeName,
+        ViewTypeOverride:
+          liveResult?.ViewTypeOverride !== undefined ? liveResult.ViewTypeOverride : block.ViewTypeOverride,
+        DisplayState: liveResult?.DisplayState !== undefined ? liveResult.DisplayState : block.DisplayState,
+        SecurityWarningAcknowledged: true,
+      };
+    }
+    return null;
+  }
+
+  public OnSlideEmbedDisplayModeChanged(
+    region: SlideRegionSpec,
+    block: DocumentBlockSpec,
+    mode: EmbedDisplayMode,
+  ): void {
+    if (!this.CanEditRegion(region)) return;
+    if (mode === 'snapshot' && block.Mode !== 'Frozen') {
+      this.PromptFreezeSlideRegionBlock(region, block);
+      return;
+    }
+    const updatedBlock: DocumentBlockSpec = {
+      ...block,
+      Mode: mode === 'snapshot' ? 'Frozen' : 'Live',
+      EmbedDisplayMode: mode,
+    };
+    const { Deck: updatedDeck, UpdatedRegion } = SlideDeckEngine.Instance.UpsertSlideRegion(
+      this.Deck,
+      this.ActiveSlide.SlideID,
+      { RegionID: region.RegionID, Kind: 'mj-block', BlockSpec: updatedBlock },
+      this.buildLockContext(),
+    );
+    const updatedSlide = updatedDeck.Slides.find((s) => s.SlideID === this.ActiveSlide.SlideID);
+    if (UpdatedRegion && updatedSlide) {
+      this.Deck = updatedDeck;
+      this.session?.UpdateSlideInDeck(updatedSlide, this.Deck);
+      this.syncRawDeckJson();
+    }
+    this.cdr.markForCheck();
+  }
+
+  public OnSlideEmbedViewTypeChanged(
+    region: SlideRegionSpec,
+    block: DocumentBlockSpec,
+    viewType: BuiltInViewTypeName | null,
+  ): void {
+    if (!this.CanEditRegion(region)) return;
+    const updatedBlock: DocumentBlockSpec = { ...block, ViewTypeOverride: viewType };
+    const { Deck: updatedDeck, UpdatedRegion } = SlideDeckEngine.Instance.UpsertSlideRegion(
+      this.Deck,
+      this.ActiveSlide.SlideID,
+      { RegionID: region.RegionID, Kind: 'mj-block', BlockSpec: updatedBlock },
+      this.buildLockContext(),
+    );
+    const updatedSlide = updatedDeck.Slides.find((s) => s.SlideID === this.ActiveSlide.SlideID);
+    if (UpdatedRegion && updatedSlide) {
+      this.Deck = updatedDeck;
+      this.session?.UpdateSlideInDeck(updatedSlide, this.Deck);
+      this.syncRawDeckJson();
+    }
+    this.cdr.markForCheck();
+  }
+
+  public OnSlideEmbedOpenInTab(event: EmbedOpenInTabEvent): void {
+    if (event.SourceKind === 'user_view' || event.SourceKind === 'entity_records') {
+      const queryParams: Record<string, string> = {};
+      if (event.EntityName) queryParams['entity'] = event.EntityName;
+      if (event.SourceKind === 'user_view' && event.TargetId) queryParams['viewId'] = event.TargetId;
+      this.navigationRequest.emit({ appName: 'Data Explorer', navItemName: 'Data', queryParams });
+    } else if (event.SourceKind === 'saved_query') {
+      this.navigationRequest.emit({
+        appName: 'Data Explorer',
+        navItemName: 'Queries',
+        queryParams: { queryId: event.TargetId },
+      });
+    } else {
+      this.navigationRequest.emit({
+        navItemName: 'Artifacts',
+        ArtifactID: event.TargetId,
+        ArtifactName: event.ArtifactTypeName,
+      });
+    }
+  }
+
   public async OpenSheetEmbedModal(region: SlideRegionSpec): Promise<void> {
     if (!this.CanEditRegion(region)) return;
     this.targetSheetEmbedRegionID = region.RegionID;
@@ -7624,15 +7991,81 @@ export class SlideDeckArtifactViewerComponent
     }
     if (block.Mode === 'Frozen' && block.FrozenSnapshot) {
       const provider = this.getSafeProvider();
+      const hostArtifactId = (this.artifactVersion?.ArtifactID ?? '').trim();
+      const requestKey = DocumentLiveBlockEngine.Instance.BuildFrozenSnapshotCacheKey(
+        block,
+        hostArtifactId || undefined,
+      );
       const verified =
         !this.isGuestSnapshotMode && provider && this.collabService.HasCollaborationBackend(provider)
           ? await this.collabService.VerifyFrozenSnapshotOnServer(
               block,
-              this.artifactVersion?.ArtifactID ?? '',
+              hostArtifactId,
               provider,
             )
           : this.IsSnapshotVerified(block, _region.RegionID, slideId);
       if (this.isComponentDestroyed) {
+        return;
+      }
+      // Re-compute the canonical key AFTER await; never stamp the pre-request verdict onto a
+      // block whose snapshot or host identity mutated while verification was in-flight (`P0-2`).
+      const currentHostArtifactId = (this.artifactVersion?.ArtifactID ?? '').trim();
+      const currentKey = DocumentLiveBlockEngine.Instance.BuildFrozenSnapshotCacheKey(
+        block,
+        currentHostArtifactId || undefined,
+      );
+      let deckBlockKey: string | null = null;
+      if (slideId && _region.RegionID) {
+        const currentSlide = this.Deck.Slides.find((s) => s.SlideID === slideId);
+        const currentRegion = currentSlide?.Regions.find((r) => r.RegionID === _region.RegionID);
+        const currentDeckBlock = currentRegion
+          ? SlideDeckEngine.Instance.ExtractRegionBlockSpec(currentRegion)
+          : null;
+        if (currentDeckBlock && currentDeckBlock.BlockID === block.BlockID && currentDeckBlock.FrozenSnapshot) {
+          deckBlockKey = DocumentLiveBlockEngine.Instance.BuildFrozenSnapshotCacheKey(
+            currentDeckBlock,
+            currentHostArtifactId || undefined,
+          );
+        }
+      }
+      if (
+        !requestKey ||
+        currentHostArtifactId !== hostArtifactId ||
+        currentKey !== requestKey ||
+        (deckBlockKey !== null && deckBlockKey !== requestKey)
+      ) {
+        this.blockResultsByBlockId.delete(block.BlockID);
+        this.cdr.markForCheck();
+        return;
+      }
+      const projected = this.projectFrozenSlideBlockForViewer(block);
+      if (!projected.Allowed) {
+        this.blockResultsByBlockId.set(block.BlockID, {
+          Success: false,
+          AccessDenied: true,
+          BlockID: block.BlockID,
+          Kind: block.Kind,
+          Mode: 'Frozen',
+          ErrorMessage: projected.ErrorMessage ?? 'Cannot enforce field-level security on frozen snapshot.',
+          Columns: [],
+          Rows: [],
+          TotalRowCount: 0,
+          FrozenMetadata: {
+            FrozenAt: block.FrozenSnapshot.FrozenAt,
+            FrozenByUserID: verified ? block.FrozenSnapshot.FrozenByUserID : '',
+            FrozenByUserName: verified ? block.FrozenSnapshot.FrozenByUserName : '',
+            SnapshotVerified: verified,
+          },
+          FrozenSnapshot: {
+            SnapshotVerified: verified,
+            FrozenAt: block.FrozenSnapshot.FrozenAt,
+            FrozenByUserID: verified ? block.FrozenSnapshot.FrozenByUserID : '',
+            FrozenByUserName: verified ? block.FrozenSnapshot.FrozenByUserName : '',
+            SnapshotContentHash: block.FrozenSnapshot.SnapshotContentHash,
+            SnapshotCacheKey: requestKey,
+          },
+        });
+        this.cdr.markForCheck();
         return;
       }
       this.blockResultsByBlockId.set(block.BlockID, {
@@ -7640,8 +8073,8 @@ export class SlideDeckArtifactViewerComponent
         BlockID: block.BlockID,
         Kind: block.Kind,
         Mode: 'Frozen',
-        Columns: block.FrozenSnapshot.Columns,
-        Rows: block.FrozenSnapshot.Rows,
+        Columns: projected.Columns,
+        Rows: projected.Rows,
         TotalRowCount: block.FrozenSnapshot.TotalRowCount,
         FrozenMetadata: {
           FrozenAt: block.FrozenSnapshot.FrozenAt,
@@ -7655,6 +8088,7 @@ export class SlideDeckArtifactViewerComponent
           FrozenByUserID: verified ? block.FrozenSnapshot.FrozenByUserID : '',
           FrozenByUserName: verified ? block.FrozenSnapshot.FrozenByUserName : '',
           SnapshotContentHash: block.FrozenSnapshot.SnapshotContentHash,
+          SnapshotCacheKey: requestKey,
         },
       });
       this.cdr.markForCheck();
@@ -7722,9 +8156,10 @@ export class SlideDeckArtifactViewerComponent
     Rows: DocumentBlockExecutionResult['Rows'];
   } {
     if (block.Mode === 'Frozen' && block.FrozenSnapshot) {
+      const projected = this.projectFrozenSlideBlockForViewer(block);
       return {
-        Columns: block.FrozenSnapshot.Columns,
-        Rows: block.FrozenSnapshot.Rows,
+        Columns: projected.Columns,
+        Rows: projected.Rows,
       };
     }
     const live = this.blockResultsByBlockId.get(block.BlockID);
@@ -7796,11 +8231,28 @@ export class SlideDeckArtifactViewerComponent
     if (preVerified !== null) {
       return preVerified.Verified;
     }
-    return this.collabService.IsFrozenSnapshotVerified(
-      block,
-      this.blockResultsByBlockId.get(block.BlockID),
-      this.artifactVersion?.ArtifactID,
-    );
+    if (
+      this.collabService.IsFrozenSnapshotVerified(
+        block,
+        this.blockResultsByBlockId.get(block.BlockID),
+        this.artifactVersion?.ArtifactID,
+      )
+    ) {
+      return true;
+    }
+    if (
+      this.PresentationFrozenDeck !== null &&
+      this.verifiedPresentationProjectedKeys.size > 0 &&
+      block.Mode === 'Frozen' &&
+      block.FrozenSnapshot
+    ) {
+      const hostArtifactId = (this.artifactVersion?.ArtifactID ?? '').trim() || undefined;
+      const currentKey = DocumentLiveBlockEngine.Instance.BuildFrozenSnapshotCacheKey(block, hostArtifactId);
+      if (currentKey && this.verifiedPresentationProjectedKeys.has(currentKey)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   public ConfirmFreezeSlideBlock(): void {
@@ -7835,7 +8287,7 @@ export class SlideDeckArtifactViewerComponent
       if (this.isComponentDestroyed) {
         return;
       }
-      if (!serverRes.Success || !serverRes.UpdatedSpec) {
+      if (!serverRes.Success || !serverRes.UpdatedSpec || !serverRes.UpdatedSpec.FrozenSnapshot) {
         this.notifyError(serverRes.ErrorMessage || 'Failed to freeze live block on server.');
         return;
       }
@@ -7953,7 +8405,9 @@ export class SlideDeckArtifactViewerComponent
    */
   public OnExportPptx(): PptxExportPackage {
     const deckToExport = this.PresentationFrozenDeck ?? this.Deck;
+    const hostArtifactId = (this.artifactVersion?.ArtifactID ?? '').trim() || undefined;
     const verifiedBlockIds = new Set<string>();
+    const verifiedSnapshotKeys = new Set<string>();
     for (const slide of deckToExport.Slides) {
       for (const region of slide.Regions) {
         const block = SlideDeckEngine.Instance.ExtractRegionBlockSpec(region);
@@ -7970,29 +8424,41 @@ export class SlideDeckArtifactViewerComponent
           blockResult.Mode === 'Live' &&
           blockResult.FrozenSnapshot?.SnapshotVerified !== false &&
           blockResult.FrozenMetadata?.SnapshotVerified !== false;
+        // Require exact current-payload + host-bound verification via IsSnapshotVerified
+        // (never promote bare FrozenMetadata.SnapshotVerified or unbound/wrong-host results).
         const isVerified =
           isFreshlyFrozenLiveResult ||
-          blockResult?.FrozenSnapshot?.SnapshotVerified === true ||
-          blockResult?.FrozenMetadata?.SnapshotVerified === true ||
           this.IsSnapshotVerified(block, region.RegionID, slide.SlideID);
         if (isVerified) {
           verifiedBlockIds.add(block.BlockID);
-          if (region.RegionID) {
-            verifiedBlockIds.add(region.RegionID);
-            if (slide.SlideID) {
-              verifiedBlockIds.add(`${slide.SlideID}:${region.RegionID}`);
+          if (slide.SlideID && region.RegionID) {
+            verifiedBlockIds.add(`${slide.SlideID}:${region.RegionID}`);
+          }
+          if (block.FrozenSnapshot && hostArtifactId) {
+            const key = DocumentLiveBlockEngine.Instance.BuildFrozenSnapshotCacheKey(block, hostArtifactId);
+            if (key) {
+              verifiedSnapshotKeys.add(key);
             }
           }
         }
       }
     }
     const fileName = `${(deckToExport.Title || 'presentation').toLowerCase().replace(/[^a-z0-9]+/g, '-')}.pptx`;
+    const exportViewer = this.getSafeCurrentUser();
+    const exportProvider = this.getSafeProvider();
     const pkg = this.exportService.DownloadPptxFile(
       deckToExport,
       this.blockResultsByBlockId,
       fileName,
       this.getCurrentUserSummary(),
-      { VerifiedBlockIds: verifiedBlockIds },
+      {
+        VerifiedBlockIds: verifiedBlockIds,
+        VerifiedSnapshotKeys: verifiedSnapshotKeys,
+        HostArtifactID: hostArtifactId ?? null,
+        CollaborationService: this.collabService,
+        ContextUser: exportViewer,
+        Provider: exportProvider,
+      },
     );
     this.LastExportedPptxPackage = pkg;
     this.LastExportedPptxSummary = {
@@ -8011,6 +8477,10 @@ export class SlideDeckArtifactViewerComponent
       this.blockResultsByBlockId,
       true,
       this.getCurrentUserSummary(),
+      {
+        ContextUser: this.getSafeCurrentUser(),
+        Provider: this.getSafeProvider(),
+      },
     );
   }
 

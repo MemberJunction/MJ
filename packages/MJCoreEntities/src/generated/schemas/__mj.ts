@@ -51887,6 +51887,12 @@ export const MJViewTypeSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    Configuration: z.any().nullable().describe(`
+        * * Field Name: Configuration
+        * * Display Name: Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJViewTypeEntity_ViewTypeConfiguration
+        * * Description: Optional JSON configuration (ViewTypeConfiguration) declaring property sheet mode (unified or custom), ordered property sheet tabs (standard keys or pluggable DriverClass tabs), default tab, type-settings label/icon, and capability flags (RequiresVisibleColumns, SupportsSorting, SupportsAggregates, SupportsDrillDown).`),
 });
 
 export type MJViewTypeEntityType = z.infer<typeof MJViewTypeSchema>;

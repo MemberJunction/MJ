@@ -43,6 +43,7 @@ export interface AiFilterPreviewGeneratedEvent {
   RemoveColumns?: string[];
   ViewTypeName?: string;
   GroupByField?: string;
+  ViewTypeConfigJson?: string;
 }
 
 /** Narrow structural contract satisfied by GraphQLDataProvider for Smart Filter / Just Ask preview calls. */
@@ -70,6 +71,7 @@ interface SmartFilterPreviewCapableProvider {
     RemoveColumns?: string[];
     ViewTypeName?: string;
     GroupByField?: string;
+    ViewTypeConfigJson?: string;
   }>;
 }
 
@@ -135,24 +137,33 @@ export class AiFilterBarComponent extends BaseAngularComponent implements OnChan
     return this.PromptHistory.filter((item) => item.toLowerCase().includes(query));
   }
 
-  /** Context-aware starter suggestions derived from the entity's smart defaults and metadata. */
+  /** Context-aware starter suggestions derived from the entity's smart defaults and metadata across all 10 ViewTypes. */
   public get StarterSuggestions(): string[] {
     if (!this.Entity) {
       return [];
     }
     const defaults = ResolveSmartViewDefaults(this.Entity);
     const groupField = defaults.KanbanGroupByField || defaults.ChartCategoryField;
+    const measureField = defaults.ChartMeasureField || defaults.PivotMeasureField;
     const suggestions: string[] = [];
 
-    if (groupField) {
+    if (groupField && measureField) {
+      suggestions.push(`Combo chart of ${measureField} by ${groupField}`);
+      suggestions.push(`Kanban by ${groupField} with ${measureField} totals`);
+    } else if (groupField) {
       suggestions.push(`Group as a kanban by ${groupField}`);
       suggestions.push(`Chart by ${groupField}`);
     }
-    suggestions.push('Sorted by newest');
-    if (defaults.PivotRowField) {
-      suggestions.push(`Pivot by ${defaults.PivotRowField}`);
+    if (defaults.PivotRowField && defaults.PivotColumnField) {
+      suggestions.push(`Pivot ${defaults.PivotRowField} by ${defaults.PivotColumnField} with heatmap`);
+    } else if (defaults.PivotRowField) {
+      suggestions.push(`Pivot by ${defaults.PivotRowField} with heatmap`);
     }
-    suggestions.push('Switch to cards view');
+    suggestions.push('Sorted by newest');
+    suggestions.push('Switch to magazine cards view');
+    if (groupField) {
+      suggestions.push(`Tag cloud of ${groupField}`);
+    }
 
     const query = this.PromptText.trim().toLowerCase();
     const historyLower = new Set(this.PromptHistory.map((h) => h.toLowerCase()));
@@ -341,6 +352,7 @@ export class AiFilterBarComponent extends BaseAngularComponent implements OnChan
         ...(Array.isArray(response.RemoveColumns) && response.RemoveColumns.length > 0 ? { RemoveColumns: response.RemoveColumns } : {}),
         ...(response.ViewTypeName ? { ViewTypeName: response.ViewTypeName } : {}),
         ...(response.GroupByField ? { GroupByField: response.GroupByField } : {}),
+        ...(response.ViewTypeConfigJson ? { ViewTypeConfigJson: response.ViewTypeConfigJson } : {}),
       });
     } catch (error) {
       this.ErrorMessage = error instanceof Error ? error.message : String(error);

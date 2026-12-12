@@ -1,9 +1,11 @@
-import { Component, Input, Output, EventEmitter, OnChanges, OnDestroy, OnInit, SimpleChanges, ChangeDetectorRef, HostListener, ViewChild } from '@angular/core';
+import { Component, ComponentRef, Input, Output, EventEmitter, OnChanges, OnDestroy, OnInit, SimpleChanges, ChangeDetectorRef, HostListener, Type, ViewChild, ViewContainerRef, reflectComponentType } from '@angular/core';
+import { Subscription } from 'rxjs';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { EntityInfo, EntityFieldInfo, EntityAlternateBaseViewInfo, EntityFieldTSType, Metadata, RunView, IsDateOnlySQLType, FormatDateOnly, ToPlainJSON, UserViewProperty, ValidateUserViewProperties, IsListFilter, IsRelatedFilter, LogError, RequiresRuntimeFilterCompilation } from '@memberjunction/core';
-import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IndexByUUID, MJGlobal, UUIDsEqual } from '@memberjunction/global';
 import {
   MJUserViewEntityExtended,
+  MJViewTypeEntity,
   ViewColumnInfo,
   ViewGridState,
   MJUserViewEntity_IGridColumnSetting as ViewGridColumnSetting,
@@ -19,6 +21,23 @@ import {
   DEFAULT_AGGREGATE_DISPLAY,
   UserInfoEngine
 } from '@memberjunction/core-entities';
+import {
+  FindViewTypeConfigEntry,
+  NormalizeViewTypeConfigs,
+  ParseViewTypeConfiguration,
+  UpsertViewTypeConfig,
+  type ViewConfigCustomTabDefinition,
+  type ViewConfigStandardTabKey,
+  type ViewConfigTabEntry,
+  type ViewTypeConfiguration
+} from '@memberjunction/viewing-core';
+import {
+  BaseViewConfigTabPlugin,
+  BaseViewCustomPropSheet,
+  BaseViewTypeDescriptor,
+  type IViewTypeDescriptor,
+  ViewTypeEngine
+} from '../view-types';
 import {
   FilterFieldInfo,
   FilterFieldType,
@@ -115,6 +134,68 @@ export interface ViewSaveEvent {
    * strictly AFTER `BeforeViewSave` passes and `view.Save()` succeeds.
    */
   PersistSharingChanges?: () => Promise<boolean>;
+  /** Selected `MJ: View Types` row ID for this view. */
+  ViewTypeID?: string | null;
+  /** Draft per-ViewType configuration entries preserved non-destructively across ViewType switches. */
+  ViewTypeConfigs?: Array<{ viewTypeId: string; config: Record<string, unknown> }>;
+}
+
+/**
+ * Resolved metadata-driven studio configuration derived from `MJ: View Types.Configuration`
+ * with safe defaults for Grid and non-Grid ViewTypes.
+ */
+export interface ResolvedViewTypeStudioConfig {
+  PropertySheetMode: 'unified' | 'custom';
+  PropSheetTabs: ViewConfigTabEntry[];
+  DefaultPropSheetTab: string;
+  TypeSettingsTabLabel: string;
+  TypeSettingsTabIcon: string;
+  RequiresVisibleColumns: boolean;
+  SupportsSorting: boolean;
+  SupportsAggregates: boolean;
+  SupportsDrillDown: boolean;
+}
+
+/**
+ * Resolved left-navigation rail entry rendered by `<mj-view-config-panel>` in `'unified'` mode.
+ */
+export interface StudioRailTabItem {
+  /** Stable tab key (standard key or custom `ViewConfigCustomTabDefinition.Key`). */
+  Key: string;
+  /** True when backed by a Mode C pluggable custom tab component. */
+  IsCustom: boolean;
+  /** Display label rendered in the left navigation rail. */
+  Label: string;
+  /** Font Awesome icon class rendered in the left navigation rail. */
+  Icon: string;
+  /** ClassFactory driver class when `IsCustom` is true. */
+  DriverClass?: string;
+}
+
+interface DynamicPropSheetHostInstance {
+  Provider?: unknown;
+  provider?: unknown;
+  Entity?: EntityInfo | null;
+  entity?: EntityInfo | null;
+  ViewEntity?: MJUserViewEntityExtended | null;
+  viewEntity?: MJUserViewEntityExtended | null;
+  CanEdit?: boolean;
+  canEdit?: boolean;
+  Config?: Record<string, unknown>;
+  config?: Record<string, unknown>;
+  ConfigChange?: EventEmitter<Record<string, unknown>>;
+  configChange?: EventEmitter<Record<string, unknown>>;
+  SaveRequested?: EventEmitter<void>;
+  saveRequested?: EventEmitter<void>;
+  CloseRequested?: EventEmitter<void>;
+  closeRequested?: EventEmitter<void>;
+}
+
+interface MountedDynamicHost {
+  ref: ComponentRef<unknown>;
+  inputs: Set<string>;
+  subs: Subscription[];
+  componentType: Type<unknown>;
 }
 
 /**
@@ -190,6 +271,16 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
    * Sample data for column format preview (first few records)
    */
   @Input() SampleData: Record<string, unknown>[] = [];
+
+  /**
+   * Pre-selected `MJ: View Types` row ID when opening View Properties (falls back to `ViewEntity.ViewTypeID` or Grid).
+   */
+  @Input() ActiveViewTypeID: string | null = null;
+
+  /**
+   * Initial per-ViewType configuration entries (merged with `ViewEntity.DisplayStateObject.viewTypeConfigs`).
+   */
+  @Input() ViewTypeConfigs: Array<{ viewTypeId: string; config: Record<string, unknown> }> = [];
 
   /**
    * Emitted when the panel should close
@@ -377,8 +468,62 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
   private _localSaving: boolean = false;
 
   // UI state
-  public ActiveTab: 'columns' | 'sorting' | 'filters' | 'aggregates' | 'properties' | 'settings' | 'display' | 'sharing' = 'columns';
+  public ActiveTab: string = 'columns';
   @ViewChild('sharingPanelRef') protected sharingPanelRef?: ViewSharingPanelComponent;
+
+  // Metadata-driven ViewType Studio state (Modes A, B, C)
+  public SelectedViewTypeID: string | null = null;
+  public AvailableViewTypeRows: Array<{ ViewType: MJViewTypeEntity; Descriptor: IViewTypeDescriptor }> = [];
+  private draftViewTypeConfigs: Array<{ viewTypeId: string; config: Record<string, unknown> }> = [];
+  private userManuallySelectedTab = false;
+  private loadingViewTypesAsync = false;
+
+  // Dynamic ViewContainerRefs for Mode A (custom takeover), Mode B (type-settings), and Mode C (custom tab plugin)
+  private typeSettingsHostVcr?: ViewContainerRef;
+  private customTabHostVcr?: ViewContainerRef;
+  private customTakeoverHostVcr?: ViewContainerRef;
+  private typeSettingsMount: MountedDynamicHost | null = null;
+  private customTabMount: MountedDynamicHost | null = null;
+  private customTakeoverMount: MountedDynamicHost | null = null;
+
+  @ViewChild('typeSettingsHost', { read: ViewContainerRef })
+  protected set TypeSettingsHostRef(vcr: ViewContainerRef | undefined) {
+    if (this.typeSettingsHostVcr === vcr) {
+      return;
+    }
+    this.typeSettingsHostVcr = vcr;
+    if (!vcr) {
+      this.destroyDynamicMount('typeSettings');
+    } else {
+      this.syncTypeSettingsMount();
+    }
+  }
+
+  @ViewChild('customTabHost', { read: ViewContainerRef })
+  protected set CustomTabHostRef(vcr: ViewContainerRef | undefined) {
+    if (this.customTabHostVcr === vcr) {
+      return;
+    }
+    this.customTabHostVcr = vcr;
+    if (!vcr) {
+      this.destroyDynamicMount('customTab');
+    } else {
+      this.syncCustomTabMount();
+    }
+  }
+
+  @ViewChild('customTakeoverHost', { read: ViewContainerRef })
+  protected set CustomTakeoverHostRef(vcr: ViewContainerRef | undefined) {
+    if (this.customTakeoverHostVcr === vcr) {
+      return;
+    }
+    this.customTakeoverHostVcr = vcr;
+    if (!vcr) {
+      this.destroyDynamicMount('customTakeover');
+    } else {
+      this.syncCustomTakeoverMount();
+    }
+  }
 
   /** The view's declared properties being edited (a copy; the view changes only on save). */
   public Properties: UserViewProperty[] = [];
@@ -442,6 +587,7 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
 
   ngOnDestroy(): void {
     this._isDestroyed = true;
+    this.destroyAllDynamicMounts();
   }
 
   /**
@@ -502,6 +648,9 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
   ngOnInit(): void {
     this.loadSavedStudioPreferences();
     this.initializeFromEntity();
+    if (this.IsOpen && !this.userManuallySelectedTab) {
+      this.ActiveTab = this.resolveDefaultOpenTab();
+    }
   }
 
   /**
@@ -526,10 +675,9 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
       this._detachedFromBoundView = false;
     }
 
-    // Reset to first tab and clear search when panel opens
+    // Reset to default metadata-driven tab and clear search when panel opens
     if (changes['IsOpen'] && this.IsOpen) {
-      // Unified View Studio: open on Filters & Source when creating a new view, otherwise Columns
-      this.ActiveTab = this.DefaultSaveAsNew ? 'filters' : 'columns';
+      this.userManuallySelectedTab = false;
       this.ColumnSearchText = '';
       this.FormatEditingColumn = null;
       this.ShowAddColumnsDrawer = false;
@@ -547,13 +695,20 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
       // Close filter mode switch confirm
       this.ShowFilterModeSwitchConfirm = false;
       this.PendingFilterModeSwitch = null;
-      // Re-initialize from entity to get fresh state
+      // Re-initialize from entity to get fresh state (including AvailableViewTypeRows & SelectedViewTypeID)
       this.initializeFromEntity();
+      this.ActiveTab = this.resolveDefaultOpenTab();
+      this.cdr.detectChanges();
+      this.syncActiveDynamicMounts();
+    } else if (changes['IsOpen'] && !this.IsOpen) {
+      this.destroyAllDynamicMounts();
     } else if (
       changes['Entity'] ||
       changes['ViewEntity'] ||
       changes['DefaultSaveAsNew'] ||
       changes['PendingNewViewAlternateBaseView'] ||
+      changes['ActiveViewTypeID'] ||
+      (changes['ViewTypeConfigs'] && !this.IsOpen) ||
       (changes['CurrentGridState'] && !this.IsOpen)
     ) {
       if (this._awaitingDefaultLayoutInputSync && this.IsOpen && this.isDefaultLayoutEchoChange(changes)) {
@@ -562,6 +717,12 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
       } else {
         this._awaitingDefaultLayoutInputSync = false;
         this.initializeFromEntity();
+        if (this.IsOpen && !this.userManuallySelectedTab) {
+          this.ActiveTab = this.resolveDefaultOpenTab();
+        }
+        if (this.IsOpen) {
+          this.syncActiveDynamicMounts();
+        }
       }
     }
 
@@ -840,7 +1001,629 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
       this.AggregateDisplay = { ...DEFAULT_AGGREGATE_DISPLAY };
     }
 
+    this.initializeViewTypeState();
+
     this.cdr.detectChanges();
+  }
+
+  // ========================================
+  // METADATA-DRIVEN VIEW TYPE STUDIO (MODES A, B, C)
+  // ========================================
+
+  /** Draft per-ViewType configs currently held in the studio session (non-destructive across switches). */
+  get DraftViewTypeConfigs(): Array<{ viewTypeId: string; config: Record<string, unknown> }> {
+    return (this.draftViewTypeConfigs ?? []).map(entry => ({
+      viewTypeId: entry.viewTypeId,
+      config: { ...entry.config },
+    }));
+  }
+
+  /** Currently active `(ViewType, Descriptor)` row matching `SelectedViewTypeID` (falls back to Grid or first available). */
+  get ActiveViewTypeRow(): { ViewType: MJViewTypeEntity; Descriptor: IViewTypeDescriptor } | null {
+    const rows = this.AvailableViewTypeRows ?? [];
+    if (rows.length === 0) {
+      return null;
+    }
+    if (this.SelectedViewTypeID) {
+      const matched = rows.find(r => UUIDsEqual(r.ViewType.ID, this.SelectedViewTypeID));
+      if (matched) {
+        return matched;
+      }
+    }
+    const gridRow = rows.find(
+      r => r.ViewType.DriverClass === 'GridViewType' || r.Descriptor.Name === 'GridViewType'
+    );
+    return gridRow ?? rows[0] ?? null;
+  }
+
+  /** Current draft config object for the active ViewType (cloned to avoid mutating stored state). */
+  get ActiveViewTypeConfig(): Record<string, unknown> {
+    const activeRow = this.ActiveViewTypeRow;
+    const activeId = this.SelectedViewTypeID ?? activeRow?.ViewType.ID ?? null;
+    if (!activeId) {
+      return {};
+    }
+    const aliases = this.buildAliasesForRow(activeRow);
+    const entry = FindViewTypeConfigEntry(this.draftViewTypeConfigs ?? [], activeId, aliases);
+    return entry ? { ...entry.config } : {};
+  }
+
+  /**
+   * Resolved metadata-driven configuration for the active ViewType, parsing `MJ: View Types.Configuration`
+   * with safe defaults for Grid and non-Grid ViewTypes.
+   */
+  get EffectiveViewTypeConfig(): ResolvedViewTypeStudioConfig {
+    const activeRow = this.ActiveViewTypeRow;
+    const rawConfig = activeRow
+      ? (activeRow.ViewType.ConfigurationObject ?? activeRow.ViewType.Configuration)
+      : null;
+    const parsed: ViewTypeConfiguration | null = ParseViewTypeConfiguration(
+      rawConfig as ViewTypeConfiguration | string | null | undefined
+    );
+
+    const isGridLike =
+      !activeRow ||
+      activeRow.ViewType.DriverClass === 'GridViewType' ||
+      activeRow.Descriptor.Name === 'GridViewType' ||
+      (!activeRow.Descriptor.PropSheetComponent && !activeRow.ViewType.PropertySheetDriverClass);
+
+    const defaultTabs: ViewConfigTabEntry[] = isGridLike
+      ? ['view-type', 'columns', 'filters', 'sorting', 'aggregates', 'sharing', 'properties']
+      : ['view-type', 'type-settings', 'filters', 'sharing', 'properties'];
+
+    const defaultTab = isGridLike ? 'columns' : 'type-settings';
+    const displayName = activeRow?.ViewType.DisplayName || activeRow?.Descriptor.DisplayName || 'View';
+    const defaultLabel = isGridLike ? 'Display Settings' : `${displayName} Settings`;
+    const defaultIcon = activeRow?.ViewType.Icon || activeRow?.Descriptor.Icon || 'fa-solid fa-sliders';
+
+    return {
+      PropertySheetMode: parsed?.PropertySheetMode === 'custom' ? 'custom' : 'unified',
+      PropSheetTabs: parsed?.PropSheetTabs && parsed.PropSheetTabs.length > 0 ? parsed.PropSheetTabs : defaultTabs,
+      DefaultPropSheetTab: parsed?.DefaultPropSheetTab || defaultTab,
+      TypeSettingsTabLabel: parsed?.TypeSettingsTabLabel || defaultLabel,
+      TypeSettingsTabIcon: parsed?.TypeSettingsTabIcon || defaultIcon,
+      RequiresVisibleColumns: parsed?.RequiresVisibleColumns ?? isGridLike,
+      SupportsSorting: parsed?.SupportsSorting ?? isGridLike,
+      SupportsAggregates: parsed?.SupportsAggregates ?? isGridLike,
+      SupportsDrillDown: parsed?.SupportsDrillDown ?? false,
+    };
+  }
+
+  /** Ordered list of left-rail tabs visible for the active ViewType in `'unified'` mode. */
+  get VisibleStudioTabs(): StudioRailTabItem[] {
+    const config = this.EffectiveViewTypeConfig;
+    const isNamedContext = Boolean(this.ViewEntity || this.DefaultSaveAsNew || this.IsCreatingNamedView);
+    const items: StudioRailTabItem[] = [];
+
+    for (const entry of config.PropSheetTabs) {
+      if (typeof entry === 'string') {
+        if ((entry === 'sharing' || entry === 'properties') && !isNamedContext) {
+          continue;
+        }
+        items.push(this.buildStandardRailTabItem(entry, config));
+      } else if (entry && typeof entry === 'object' && typeof entry.Key === 'string' && typeof entry.DriverClass === 'string') {
+        items.push({
+          Key: entry.Key,
+          IsCustom: true,
+          Label: entry.Label || entry.Key,
+          Icon: entry.Icon || 'fa-solid fa-puzzle-piece',
+          DriverClass: entry.DriverClass,
+        });
+      }
+    }
+
+    return items;
+  }
+
+  /** Active Mode C custom tab definition when `ActiveTab` points to a pluggable custom tab. */
+  get ActiveCustomTabDefinition(): ViewConfigCustomTabDefinition | null {
+    const tab = this.VisibleStudioTabs.find(t => t.IsCustom && t.Key === this.ActiveTab);
+    if (!tab || !tab.DriverClass) {
+      return null;
+    }
+    return {
+      Key: tab.Key,
+      Label: tab.Label,
+      Icon: tab.Icon,
+      DriverClass: tab.DriverClass,
+    };
+  }
+
+  /** True when Mode A (`PropertySheetMode === 'custom'`) is active and a takeover component is resolvable. */
+  get IsCustomTakeoverMode(): boolean {
+    return (
+      this.EffectiveViewTypeConfig.PropertySheetMode === 'custom' &&
+      this.resolveCustomTakeoverComponent() !== null
+    );
+  }
+
+  /** True when the active ViewType has a resolvable Mode B `'type-settings'` component. */
+  get HasTypeSettingsComponent(): boolean {
+    return this.resolveTypeSettingsComponent() !== null;
+  }
+
+  /** True when the active Mode C custom tab's `DriverClass` could not be resolved to an Angular component. */
+  get ActiveCustomTabResolutionError(): boolean {
+    const customTab = this.ActiveCustomTabDefinition;
+    return customTab !== null && this.resolveDriverComponent(customTab.DriverClass) === null;
+  }
+
+  /** True when `tabKey` is present in the active ViewType's visible rail tabs. */
+  HasTab(tabKey: string): boolean {
+    return this.VisibleStudioTabs.some(t => t.Key === tabKey);
+  }
+
+  /** True when the given ViewType row ID matches the currently selected ViewType. */
+  IsViewTypeSelected(viewTypeId: string): boolean {
+    const activeId = this.SelectedViewTypeID ?? this.ActiveViewTypeRow?.ViewType.ID ?? null;
+    return Boolean(activeId && UUIDsEqual(activeId, viewTypeId));
+  }
+
+  /**
+   * Non-destructively switches the selected ViewType inside the Studio.
+   * Preserves all Grid columns, sort items, aggregates, filters, and other ViewTypes' configs intact.
+   */
+  SelectViewType(viewTypeId: string): void {
+    if (!this.CanEdit || !viewTypeId) {
+      return;
+    }
+    const activeId = this.SelectedViewTypeID ?? this.ActiveViewTypeRow?.ViewType.ID ?? null;
+    if (activeId && UUIDsEqual(activeId, viewTypeId)) {
+      return;
+    }
+
+    this.SelectedViewTypeID = viewTypeId;
+    const visibleTabs = this.VisibleStudioTabs;
+    const currentStillAvailable = visibleTabs.some(t => t.Key === this.ActiveTab);
+    if (!currentStillAvailable) {
+      this.ActiveTab = this.resolveDefaultOpenTab();
+    }
+
+    this.cdr.detectChanges();
+    this.syncActiveDynamicMounts();
+  }
+
+  /**
+   * Upserts a configuration mutation emitted by a Mode A, Mode B, or Mode C property sheet component
+   * into the studio's non-destructive `draftViewTypeConfigs` collection.
+   */
+  OnActiveViewTypeConfigChanged(updatedConfig: Record<string, unknown>): void {
+    const activeRow = this.ActiveViewTypeRow;
+    const activeId = this.SelectedViewTypeID ?? activeRow?.ViewType.ID ?? null;
+    if (!activeId || !updatedConfig || typeof updatedConfig !== 'object') {
+      return;
+    }
+    const aliases = this.buildAliasesForRow(activeRow);
+    this.draftViewTypeConfigs = UpsertViewTypeConfig(
+      this.draftViewTypeConfigs ?? [],
+      activeId,
+      { ...updatedConfig },
+      'replace',
+      aliases
+    );
+    this.resyncMountedDynamicHostConfigs();
+    this.cdr.markForCheck();
+  }
+
+  private initializeViewTypeState(): void {
+    this.refreshAvailableViewTypes();
+
+    const rows = this.AvailableViewTypeRows ?? [];
+    const preferredId = this.ActiveViewTypeID ?? this.ViewEntity?.ViewTypeID ?? null;
+    if (preferredId) {
+      const matched = rows.find(r => UUIDsEqual(r.ViewType.ID, preferredId));
+      this.SelectedViewTypeID = matched ? matched.ViewType.ID : preferredId;
+    } else {
+      const gridRow = rows.find(
+        r => r.ViewType.DriverClass === 'GridViewType' || r.Descriptor.Name === 'GridViewType'
+      );
+      this.SelectedViewTypeID = gridRow?.ViewType.ID ?? rows[0]?.ViewType.ID ?? null;
+    }
+
+    const aliasResolutions = this.buildViewTypeAliasResolutions();
+    const persistedConfigs =
+      this.ViewEntity?.DisplayStateObject?.viewTypeConfigs ??
+      this.ViewEntity?.ParsedDisplayState?.viewTypeConfigs;
+    let seeded = NormalizeViewTypeConfigs(persistedConfigs, aliasResolutions).map(e => ({
+      viewTypeId: e.viewTypeId,
+      config: { ...e.config },
+    }));
+
+    const inputConfigs = NormalizeViewTypeConfigs(this.ViewTypeConfigs, aliasResolutions);
+    const rowsById = IndexByUUID(rows, r => r.ViewType.ID);
+    for (const entry of inputConfigs) {
+      const row = rowsById.Get(entry.viewTypeId);
+      seeded = UpsertViewTypeConfig(
+        seeded,
+        entry.viewTypeId,
+        { ...entry.config },
+        'merge',
+        this.buildAliasesForRow(row ?? null)
+      );
+    }
+
+    this.draftViewTypeConfigs = seeded;
+  }
+
+  private refreshAvailableViewTypes(): void {
+    if (!this.Entity) {
+      this.AvailableViewTypeRows = [];
+      return;
+    }
+    try {
+      const engine = ViewTypeEngine.Instance;
+      const rows = engine.GetAvailableViewTypeRows(this.Entity, this.ProviderToUse ?? undefined);
+      this.AvailableViewTypeRows = rows;
+      if (rows.length === 0 && engine.ViewTypes.length === 0 && !this.loadingViewTypesAsync) {
+        void this.ensureViewTypesLoadedAsync();
+      }
+    } catch {
+      this.AvailableViewTypeRows = [];
+    }
+  }
+
+  private async ensureViewTypesLoadedAsync(): Promise<void> {
+    if (this.loadingViewTypesAsync || this._isDestroyed) {
+      return;
+    }
+    const provider = this.ProviderToUse ?? undefined;
+    if (provider && typeof (provider as { EntityByName?: unknown }).EntityByName !== 'function') {
+      return;
+    }
+    this.loadingViewTypesAsync = true;
+    try {
+      await ViewTypeEngine.Instance.Config(false, provider?.CurrentUser, provider);
+      await ViewTypeEngine.Instance.EnsureAvailabilityData(provider);
+      if (this._isDestroyed || !this.Entity) {
+        return;
+      }
+      const rows = ViewTypeEngine.Instance.GetAvailableViewTypeRows(this.Entity, provider);
+      if (rows.length > 0) {
+        this.AvailableViewTypeRows = rows;
+        if (!this.SelectedViewTypeID) {
+          const preferredId = this.ActiveViewTypeID ?? this.ViewEntity?.ViewTypeID ?? null;
+          const matched = preferredId ? rows.find(r => UUIDsEqual(r.ViewType.ID, preferredId)) : undefined;
+          const gridRow = rows.find(
+            r => r.ViewType.DriverClass === 'GridViewType' || r.Descriptor.Name === 'GridViewType'
+          );
+          this.SelectedViewTypeID = matched?.ViewType.ID ?? gridRow?.ViewType.ID ?? rows[0].ViewType.ID;
+        }
+        if (this.IsOpen && !this.userManuallySelectedTab) {
+          this.ActiveTab = this.resolveDefaultOpenTab();
+        }
+        this.cdr.detectChanges();
+        if (this.IsOpen) {
+          this.syncActiveDynamicMounts();
+        }
+      }
+    } catch {
+      // Safe fallback when ViewTypeEngine metadata is unavailable (e.g. isolated unit tests)
+    } finally {
+      this.loadingViewTypesAsync = false;
+    }
+  }
+
+  private buildAliasesForRow(
+    row: { ViewType: MJViewTypeEntity; Descriptor: IViewTypeDescriptor } | null
+  ): string[] {
+    if (!row) {
+      return [];
+    }
+    return [row.ViewType.Name, row.ViewType.DisplayName, row.ViewType.DriverClass, row.Descriptor.Name].filter(
+      (v): v is string => typeof v === 'string' && v.trim().length > 0
+    );
+  }
+
+  private buildViewTypeAliasResolutions(): Array<{ CanonicalId: string; Aliases: string[] }> {
+    return (this.AvailableViewTypeRows ?? []).map(row => ({
+      CanonicalId: row.ViewType.ID,
+      Aliases: this.buildAliasesForRow(row),
+    }));
+  }
+
+  private buildStandardRailTabItem(
+    key: ViewConfigStandardTabKey,
+    config: ResolvedViewTypeStudioConfig
+  ): StudioRailTabItem {
+    switch (key) {
+      case 'view-type':
+        return { Key: key, IsCustom: false, Label: 'View Type', Icon: 'fa-solid fa-shapes' };
+      case 'type-settings':
+        return { Key: key, IsCustom: false, Label: config.TypeSettingsTabLabel, Icon: config.TypeSettingsTabIcon };
+      case 'columns':
+        return { Key: key, IsCustom: false, Label: this.IsAdvancedMode ? 'Columns & Format' : 'Columns', Icon: 'fa-solid fa-table-columns' };
+      case 'filters':
+        return { Key: key, IsCustom: false, Label: this.IsAdvancedMode ? 'Filters & Source' : 'Filters', Icon: 'fa-solid fa-filter' };
+      case 'sorting':
+        return { Key: key, IsCustom: false, Label: 'Sorting', Icon: 'fa-solid fa-arrow-up-wide-short' };
+      case 'aggregates':
+        return { Key: key, IsCustom: false, Label: 'Aggregates', Icon: 'fa-solid fa-chart-simple' };
+      case 'sharing':
+        return { Key: key, IsCustom: false, Label: 'Sharing', Icon: 'fa-solid fa-share-nodes' };
+      case 'properties':
+        return { Key: key, IsCustom: false, Label: 'Properties', Icon: 'fa-solid fa-sliders' };
+    }
+  }
+
+  private resolveDefaultOpenTab(): string {
+    const visibleTabs = this.VisibleStudioTabs;
+    const desired = this.EffectiveViewTypeConfig.DefaultPropSheetTab;
+    if (desired && visibleTabs.some(t => t.Key === desired)) {
+      return desired;
+    }
+    return visibleTabs[0]?.Key ?? 'columns';
+  }
+
+  private resolveTypeSettingsComponent(): Type<unknown> | null {
+    const activeRow = this.ActiveViewTypeRow;
+    if (!activeRow) {
+      return null;
+    }
+    if (activeRow.Descriptor.PropSheetComponent) {
+      return activeRow.Descriptor.PropSheetComponent;
+    }
+    return this.resolveDriverComponent(activeRow.ViewType.PropertySheetDriverClass);
+  }
+
+  private resolveCustomTakeoverComponent(): Type<unknown> | null {
+    const activeRow = this.ActiveViewTypeRow;
+    if (!activeRow) {
+      return null;
+    }
+    const driverComponent = this.resolveDriverComponent(activeRow.ViewType.PropertySheetDriverClass);
+    if (driverComponent) {
+      return driverComponent;
+    }
+    return activeRow.Descriptor.PropSheetComponent ?? null;
+  }
+
+  private resolveDriverComponent(driverClass: string | null | undefined): Type<unknown> | null {
+    const key = driverClass?.trim();
+    if (!key) {
+      return null;
+    }
+    const baseClasses: Array<abstract new (...args: never[]) => unknown> = [
+      BaseViewCustomPropSheet,
+      BaseViewConfigTabPlugin,
+      BaseViewTypeDescriptor,
+    ];
+    for (const baseClass of baseClasses) {
+      const resolved = this.resolveRegisteredComponentType(baseClass, key);
+      if (resolved) {
+        return resolved;
+      }
+    }
+    return null;
+  }
+
+  private resolveRegisteredComponentType(
+    baseClass: abstract new (...args: never[]) => unknown,
+    driverClass: string
+  ): Type<unknown> | null {
+    const cf = MJGlobal.Instance.ClassFactory;
+    const allRegs = cf.GetAllRegistrations(baseClass, driverClass);
+    const registration = allRegs.length > 0 ? allRegs[allRegs.length - 1] : cf.GetRegistration(baseClass, driverClass);
+    const subClass = registration?.SubClass as Type<unknown> | undefined;
+    if (!subClass) {
+      return null;
+    }
+    if (reflectComponentType(subClass) !== null) {
+      return subClass;
+    }
+    try {
+      const instance = cf.CreateInstance<Record<string, unknown>>(baseClass, driverClass);
+      const nested = (instance?.['Component'] ?? instance?.['PropSheetComponent']) as Type<unknown> | undefined;
+      if (nested && reflectComponentType(nested) !== null) {
+        return nested;
+      }
+    } catch {
+      // Ignore descriptor instantiation error; caller displays graceful fallback
+    }
+    return null;
+  }
+
+  private syncActiveDynamicMounts(): void {
+    if (!this.IsOpen) {
+      return;
+    }
+    if (this.IsCustomTakeoverMode) {
+      this.syncCustomTakeoverMount();
+      return;
+    }
+    if (this.ActiveTab === 'type-settings') {
+      this.syncTypeSettingsMount();
+    } else if (this.ActiveCustomTabDefinition) {
+      this.syncCustomTabMount();
+    }
+  }
+
+  private syncTypeSettingsMount(): void {
+    if (!this.IsOpen || this.IsCustomTakeoverMode || this.ActiveTab !== 'type-settings') {
+      this.destroyDynamicMount('typeSettings');
+      return;
+    }
+    const componentType = this.resolveTypeSettingsComponent();
+    this.mountOrUpdateDynamicHost('typeSettings', this.typeSettingsHostVcr, componentType, false);
+  }
+
+  private syncCustomTabMount(): void {
+    const customTab = this.ActiveCustomTabDefinition;
+    if (!this.IsOpen || this.IsCustomTakeoverMode || !customTab) {
+      this.destroyDynamicMount('customTab');
+      return;
+    }
+    const componentType = this.resolveDriverComponent(customTab.DriverClass);
+    this.mountOrUpdateDynamicHost('customTab', this.customTabHostVcr, componentType, false);
+  }
+
+  private syncCustomTakeoverMount(): void {
+    if (!this.IsOpen || !this.IsCustomTakeoverMode) {
+      this.destroyDynamicMount('customTakeover');
+      return;
+    }
+    const componentType = this.resolveCustomTakeoverComponent();
+    this.mountOrUpdateDynamicHost('customTakeover', this.customTakeoverHostVcr, componentType, true);
+  }
+
+  private mountOrUpdateDynamicHost(
+    slot: 'typeSettings' | 'customTab' | 'customTakeover',
+    vcr: ViewContainerRef | undefined,
+    componentType: Type<unknown> | null,
+    isTakeover: boolean
+  ): void {
+    if (!vcr || !componentType) {
+      this.destroyDynamicMount(slot);
+      return;
+    }
+    let current = this.getDynamicMount(slot);
+    if (current && current.componentType !== componentType) {
+      this.destroyDynamicMount(slot);
+      current = null;
+    }
+    if (!current) {
+      vcr.clear();
+      const ref = vcr.createComponent(componentType);
+      const inputs = new Set<string>(reflectComponentType(componentType)?.inputs.map(i => i.templateName) ?? []);
+      const subs = this.wireDynamicHostOutputs(ref.instance as DynamicPropSheetHostInstance, isTakeover);
+      current = { ref, inputs, subs, componentType };
+      this.setDynamicMount(slot, current);
+    }
+    this.pushDynamicHostInputs(current);
+    current.ref.changeDetectorRef.detectChanges();
+  }
+
+  private pushDynamicHostInputs(mount: MountedDynamicHost): void {
+    const instance = mount.ref.instance as Record<string, unknown>;
+    const apply = (name: string, value: unknown): void => {
+      if (mount.inputs.has(name)) {
+        mount.ref.setInput(name, value);
+      } else if (instance && name in instance) {
+        instance[name] = value;
+      }
+    };
+
+    const provider = this.ProviderToUse ?? null;
+    const activeConfig = this.ActiveViewTypeConfig;
+    apply('Provider', provider);
+    apply('provider', provider);
+    apply('Entity', this.Entity);
+    apply('entity', this.Entity);
+    apply('ViewEntity', this.ViewEntity);
+    apply('viewEntity', this.ViewEntity);
+    apply('CanEdit', this.CanEdit);
+    apply('canEdit', this.CanEdit);
+    apply('Config', activeConfig);
+    apply('config', activeConfig);
+  }
+
+  private wireDynamicHostOutputs(
+    instance: DynamicPropSheetHostInstance,
+    isTakeover: boolean
+  ): Subscription[] {
+    const subs: Subscription[] = [];
+    const seen = new Set<unknown>();
+    const bindEmitter = <T>(emitter: EventEmitter<T> | undefined, handler: (value: T) => void): void => {
+      if (emitter && typeof emitter.subscribe === 'function' && !seen.has(emitter)) {
+        seen.add(emitter);
+        subs.push(emitter.subscribe(handler));
+      }
+    };
+
+    bindEmitter(instance.ConfigChange, cfg => this.OnActiveViewTypeConfigChanged(cfg));
+    bindEmitter(instance.configChange, cfg => this.OnActiveViewTypeConfigChanged(cfg));
+
+    if (isTakeover) {
+      bindEmitter(instance.SaveRequested, () => this.handleTakeoverSaveRequest());
+      bindEmitter(instance.saveRequested, () => this.handleTakeoverSaveRequest());
+      bindEmitter(instance.CloseRequested, () => this.OnClose());
+      bindEmitter(instance.closeRequested, () => this.OnClose());
+    }
+    return subs;
+  }
+
+  private resyncMountedDynamicHostConfigs(): void {
+    const activeConfig = this.ActiveViewTypeConfig;
+    const mounts: Array<MountedDynamicHost | null> = [
+      this.typeSettingsMount,
+      this.customTabMount,
+      this.customTakeoverMount,
+    ];
+    for (const mount of mounts) {
+      if (!mount) {
+        continue;
+      }
+      const instance = mount.ref.instance as Record<string, unknown>;
+      const applyConfig = (name: 'Config' | 'config'): void => {
+        if (mount.inputs.has(name)) {
+          mount.ref.setInput(name, activeConfig);
+        } else if (instance && name in instance) {
+          instance[name] = activeConfig;
+        }
+      };
+      applyConfig('Config');
+      applyConfig('config');
+      mount.ref.changeDetectorRef.markForCheck();
+      mount.ref.changeDetectorRef.detectChanges();
+    }
+  }
+
+  private handleTakeoverSaveRequest(): void {
+    if (!this.CanEdit || !this.CanSave) {
+      return;
+    }
+    if (this.ViewEntity && !this.IsSaveAsNewFlow) {
+      this.OnSave();
+    } else if (this.IsCreatingNamedView) {
+      this.OnSaveAsNew();
+    } else {
+      this.OnSaveDefaults();
+    }
+  }
+
+  private getDynamicMount(slot: 'typeSettings' | 'customTab' | 'customTakeover'): MountedDynamicHost | null {
+    switch (slot) {
+      case 'typeSettings':
+        return this.typeSettingsMount;
+      case 'customTab':
+        return this.customTabMount;
+      case 'customTakeover':
+        return this.customTakeoverMount;
+    }
+  }
+
+  private setDynamicMount(
+    slot: 'typeSettings' | 'customTab' | 'customTakeover',
+    mount: MountedDynamicHost | null
+  ): void {
+    switch (slot) {
+      case 'typeSettings':
+        this.typeSettingsMount = mount;
+        break;
+      case 'customTab':
+        this.customTabMount = mount;
+        break;
+      case 'customTakeover':
+        this.customTakeoverMount = mount;
+        break;
+    }
+  }
+
+  private destroyDynamicMount(slot: 'typeSettings' | 'customTab' | 'customTakeover'): void {
+    const mount = this.getDynamicMount(slot);
+    if (!mount) {
+      return;
+    }
+    for (const sub of mount.subs) {
+      sub.unsubscribe();
+    }
+    mount.ref.destroy();
+    this.setDynamicMount(slot, null);
+  }
+
+  private destroyAllDynamicMounts(): void {
+    this.destroyDynamicMount('typeSettings');
+    this.destroyDynamicMount('customTab');
+    this.destroyDynamicMount('customTakeover');
   }
 
   /**
@@ -2661,7 +3444,7 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
     if (!this.ViewName || !this.ViewName.trim()) {
       errors.push('View name is required');
     }
-    if (this.VisibleColumns.length === 0) {
+    if (this.EffectiveViewTypeConfig.RequiresVisibleColumns && this.VisibleColumns.length === 0) {
       errors.push('At least one column must be visible');
     }
     errors.push(...this.PropertyErrors);
@@ -2684,7 +3467,25 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
    * Whether the form is valid for save-as-new (name can default to 'New View')
    */
   get IsValidForSaveAsNew(): boolean {
-    return this.VisibleColumns.length > 0 && this.PropertyErrors.length === 0;
+    const columnsValid = !this.EffectiveViewTypeConfig.RequiresVisibleColumns || this.VisibleColumns.length > 0;
+    return columnsValid && this.PropertyErrors.length === 0;
+  }
+
+  /**
+   * Whether the view can currently be saved in its active studio mode (editing existing view,
+   * creating a new named view, or saving personal default layout).
+   */
+  get CanSave(): boolean {
+    if (this.IsSaving || this._localSaving) {
+      return false;
+    }
+    if (this.ViewEntity && !this.IsSaveAsNewFlow) {
+      return this.CanEdit && this.IsValid;
+    }
+    if (this.IsCreatingNamedView) {
+      return this.IsValidForSaveAsNew;
+    }
+    return !this.EffectiveViewTypeConfig.RequiresVisibleColumns || this.VisibleColumns.length > 0;
   }
 
   /**
@@ -2764,6 +3565,11 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
         cardSize: this.CardSize
       },
       TimelineState: timelineState,
+      ViewTypeID: this.SelectedViewTypeID ?? this.ActiveViewTypeRow?.ViewType.ID ?? null,
+      ViewTypeConfigs: (this.draftViewTypeConfigs ?? []).map(entry => ({
+        viewTypeId: entry.viewTypeId,
+        config: { ...entry.config },
+      })),
       ...(includeProperties ? { Properties: [...this.Properties] } : {}),
       ...(this.PendingStagedGrants.length > 0 ? { StagedPermissionGrants: [...this.PendingStagedGrants] } : {}),
       ...(persistSharingChanges ? { PersistSharingChanges: persistSharingChanges } : {})
@@ -2822,6 +3628,7 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
   OnSaveDefaults(): void {
     // BUG-003: Guard against double-clicks with local flag
     if (this.IsSaving || this._localSaving) return;
+    if (!this.CanSave) return;
 
     this._localSaving = true;
     this.SaveDefaults.emit(this.buildSaveEvent(false, 'Default', false));
@@ -2864,7 +3671,8 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
   /**
    * Set the active tab
    */
-  SetActiveTab(tab: 'columns' | 'sorting' | 'filters' | 'aggregates' | 'properties' | 'settings' | 'display' | 'sharing'): void {
+  SetActiveTab(tab: ViewConfigStandardTabKey | 'settings' | 'display' | string): void {
+    this.userManuallySelectedTab = true;
     this.ActiveTab = tab === 'settings' ? 'filters' : tab;
     this.FormatEditingColumn = null; // Close format editor when switching tabs
     this.ShowAddColumnsDrawer = false;
@@ -2873,6 +3681,7 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
     this.OpenSortFieldDropdownIndex = null;
     this.SortFieldSearchText = '';
     this.cdr.detectChanges();
+    this.syncActiveDynamicMounts();
   }
 
   /** Updates the selected User View Category ID. */

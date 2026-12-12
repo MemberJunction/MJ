@@ -20,6 +20,12 @@ export interface ClusterViewConfig {
   maxRecords: number;
   /** Whether to name clusters with an LLM (server-side). */
   nameClusters: boolean;
+  /** Whether to draw translucent dashed 2D convex hull polygons around clusters. */
+  showConvexHulls: boolean;
+  /** Whether to draw 2-sigma outlier callout rings around distant cluster points. */
+  showOutlierCallouts: boolean;
+  /** Whether to render floating semantic cluster name badges above each hull. */
+  showSemanticLabels: boolean;
 }
 
 /** Sensible defaults for a fresh Cluster view. */
@@ -30,6 +36,9 @@ export const DEFAULT_CLUSTER_VIEW_CONFIG: ClusterViewConfig = {
   colorBy: 'cluster',
   maxRecords: 500,
   nameClusters: true,
+  showConvexHulls: true,
+  showOutlierCallouts: true,
+  showSemanticLabels: true,
 };
 
 /**
@@ -49,6 +58,9 @@ export function ToClusterViewConfig(raw: Record<string, unknown> | null | undefi
     colorBy,
     maxRecords: typeof r['maxRecords'] === 'number' ? (r['maxRecords'] as number) : DEFAULT_CLUSTER_VIEW_CONFIG.maxRecords,
     nameClusters: typeof r['nameClusters'] === 'boolean' ? (r['nameClusters'] as boolean) : DEFAULT_CLUSTER_VIEW_CONFIG.nameClusters,
+    showConvexHulls: typeof r['showConvexHulls'] === 'boolean' ? (r['showConvexHulls'] as boolean) : DEFAULT_CLUSTER_VIEW_CONFIG.showConvexHulls,
+    showOutlierCallouts: typeof r['showOutlierCallouts'] === 'boolean' ? (r['showOutlierCallouts'] as boolean) : DEFAULT_CLUSTER_VIEW_CONFIG.showOutlierCallouts,
+    showSemanticLabels: typeof r['showSemanticLabels'] === 'boolean' ? (r['showSemanticLabels'] as boolean) : DEFAULT_CLUSTER_VIEW_CONFIG.showSemanticLabels,
   };
 }
 

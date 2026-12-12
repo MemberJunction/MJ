@@ -191,7 +191,7 @@
             "Type": "Input",
             "ValueType": "Simple Object",
             "IsArray": false,
-            "Description": "Optional display state JSON ({ defaultMode, enabledModes, timeline, cards, grid, alternateBaseView, viewTypeConfigs }).",
+            "Description": "Optional display state JSON ({ defaultMode, enabledModes, timeline, cards, grid, alternateBaseView, viewTypeConfigs }). Entries in viewTypeConfigs are strictly validated against VIEW_TYPE_CONFIG_SCHEMAS and FLS. Prefer ViewTypeConfigJson for setting the active ViewType's typed config directly.",
             "IsRequired": false
           },
           "primaryKey": {
@@ -201,11 +201,25 @@
         {
           "fields": {
             "ActionID": "@parent:ID",
+            "Name": "ViewTypeConfigJson",
+            "Type": "Input",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Optional strongly-typed JSON configuration for the selected ViewTypeName (validated against VIEW_TYPE_CONFIG_SCHEMAS + entity field existence + FLS and merged into DisplayState.viewTypeConfigs). Schemas by ViewType: Grid ({ density, enableInlineEdit, enableQuickAddRow, showTotalsFooter, columnSummaries, conditionalFormatRules, pinnedLeftFields, pinnedRightFields }), Cards ({ layout: 'magazine'|'masonry'|'compact', coverField, titleField, subtitleField, descriptionField, metricField, metricFormat, badgeField, footerFields, groupByField, showQuickActions, enableMultiSelect }), Kanban ({ groupByField, swimlaneField, summaryField, summaryOp, summaryFormat, titleField, subtitleField, badgeField, avatarField, dueDateField, priorityField, progressField, sortByField, sortDirection, wipLimits, collapsedColumns, includeUnassignedColumn, enableQuickAdd }), Chart ({ chartType: 'bar'|'line'|'area'|'pie'|'donut'|'scatter'|'combo', categoryField, valueField, op, secondaryValueField, secondaryOp, seriesField, dateBucket, sortBy, topN, groupOther, stacked, orientation, showDataLabels, showTrendline, legendPosition, valueFormat }), Pivot ({ rowFields, columnFields, values: [{ field, op, label?, showAs?, format? }], showGrandTotals, showSubtotals, cellVisualization: 'none'|'heatmap'|'databars', dateBuckets, collapsedRowKeys }), Timeline ({ layoutMode: 'feed'|'gantt', dateFieldName, endDateFieldName, swimlaneField, colorByField, progressField, zoomLevel, orientation, sortOrder, allowDragReschedule, showTodayMarker }), Map ({ renderMode: 'point'|'cluster'|'choropleth'|'heatmap', colorByField, labelField, metricField, latitudeField, longitudeField, regionField, showUnmappedIndicator }), Calendar ({ startFieldName, endFieldName, mode: 'month'|'week'|'day'|'agenda', colorByField, titleField, showMiniMonth, allowDragReschedule, enableQuickCreate }), Cluster ({ algorithm: 'kmeans'|'dbscan', k, dimensions, colorBy, maxRecords, nameClusters, showConvexHulls, showOutlierCallouts, showSemanticLabels }), TagCloud ({ sourceMode: 'field'|'tagged_items', fieldName, weightField, weightOp: 'count'|'sum'|'avg', maxTags, minFrequency, colorScheme, splitDelimiters }).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F4A8B27A-0336-4D1E-860E-CCF50A1130FE"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
             "Name": "ViewTypeName",
             "Type": "Both",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "Optional MJ: View Types name (e.g. 'Grid', 'Cards', 'Timeline', 'Map', 'Calendar', 'Cluster', 'TagCloud'). Defaults to 'Grid'; returns the resolved View Type name on output.",
+            "Description": "Optional MJ: View Types name — one of all 10 built-in types: 'Grid', 'Cards', 'Kanban', 'Chart', 'Pivot', 'Timeline', 'Map', 'Calendar', 'Cluster', or 'TagCloud'. Defaults to 'Grid'; returns the resolved View Type name on output.",
             "IsRequired": false
           },
           "primaryKey": {
@@ -637,7 +651,7 @@
             "Type": "Input",
             "ValueType": "Simple Object",
             "IsArray": false,
-            "Description": "Optional updated display state JSON.",
+            "Description": "Optional updated display state JSON. Entries in viewTypeConfigs are strictly validated against VIEW_TYPE_CONFIG_SCHEMAS and FLS. Prefer ViewTypeConfigJson for partial updates to the active ViewType's typed config.",
             "IsRequired": false
           },
           "primaryKey": {
@@ -647,11 +661,25 @@
         {
           "fields": {
             "ActionID": "@parent:ID",
+            "Name": "ViewTypeConfigJson",
+            "Type": "Input",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Optional strongly-typed JSON configuration patch for the target ViewType (validated against VIEW_TYPE_CONFIG_SCHEMAS + entity field existence + FLS and shallow-merged into DisplayState.viewTypeConfigs). Supports all 10 ViewTypes: Grid, Cards, Kanban, Chart, Pivot, Timeline, Map, Calendar, Cluster, TagCloud. Call 'Get View Type Schema' to inspect every property.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "41378D8E-4D8C-4F64-819E-852FA87965FE"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
             "Name": "ViewTypeName",
             "Type": "Both",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "Optional updated MJ: View Types name (e.g. 'Grid', 'Cards', 'Timeline'); returns the resolved View Type name on output.",
+            "Description": "Optional updated MJ: View Types name — one of all 10 built-in types: 'Grid', 'Cards', 'Kanban', 'Chart', 'Pivot', 'Timeline', 'Map', 'Calendar', 'Cluster', or 'TagCloud'; returns the resolved View Type name on output.",
             "IsRequired": false
           },
           "primaryKey": {
@@ -1103,6 +1131,179 @@
     },
     "primaryKey": {
       "ID": "5ECA7621-5A5A-4508-A1DD-9B20110C2086"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Get View Type Schema",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
+      "Description": "Returns the strongly-typed ViewTypeConfigJson property schemas (enums, types, field references, descriptions) for one or all 10 built-in MemberJunction ViewTypes (Grid, Cards, Kanban, Chart, Pivot, Timeline, Map, Calendar, Cluster, TagCloud), plus optional FLS-safe smart field defaults for a target entity.",
+      "DriverClass": "Get View Type Schema",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-sliders",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Data"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ViewTypeName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional built-in ViewType name ('Grid', 'Cards', 'Kanban', 'Chart', 'Pivot', 'Timeline', 'Map', 'Calendar', 'Cluster', or 'TagCloud'). Omit to return all 10 schemas.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "E4921947-D510-4708-8E37-804DC855EEA3"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EntityName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional exact MJ entity name to compute FLS-safe RecommendedDefaults (group-by, category, measure, pivot dimensions).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "D88A72A1-54D1-42FD-AF94-6C4449CB4A23"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EntityID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional entity UUID to compute FLS-safe RecommendedDefaults.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "4729E374-7A42-4225-8423-DA50CB22CEFB"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ViewTypeNames",
+            "Type": "Output",
+            "ValueType": "Other",
+            "IsArray": true,
+            "Description": "Ordered list of all 10 built-in ViewType names.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "405344E1-89D2-47D3-A5E7-F9C4ECC7A1D0"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Schemas",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": true,
+            "Description": "Array of strongly-typed ViewTypeConfigSchemaDescriptor objects describing valid properties, enums, and field-reference rules.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "D97F1D1F-8FC5-4B64-A463-4E4B72DADAF6"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RecommendedDefaults",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Optional FLS-safe recommended group-by, category, measure, and pivot fields for the specified entity.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "0361657E-99CA-4F11-94E3-954D29FB1291"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "ViewType schemas returned successfully."
+          },
+          "primaryKey": {
+            "ID": "2C8861EA-CB16-4840-A7B4-B3AFE8B2D7D3"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_CONTEXT_USER",
+            "IsSuccess": false,
+            "Description": "Authenticated ContextUser is required."
+          },
+          "primaryKey": {
+            "ID": "2B2E602A-731B-4E9B-9C08-9FA246136712"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "VIEW_TYPE_NOT_FOUND",
+            "IsSuccess": false,
+            "Description": "Requested ViewTypeName is not one of the 10 built-in ViewTypes."
+          },
+          "primaryKey": {
+            "ID": "C495174F-123D-48B3-8B93-F049B6089FF0"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "ENTITY_NOT_FOUND",
+            "IsSuccess": false,
+            "Description": "Target EntityName or EntityID was not found in metadata."
+          },
+          "primaryKey": {
+            "ID": "F72AA86A-F642-417E-8AA6-7BFE113EA46D"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "PERMISSION_DENIED",
+            "IsSuccess": false,
+            "Description": "Caller lacks CanRead permission on the requested entity."
+          },
+          "primaryKey": {
+            "ID": "A4240091-580B-4E13-B02B-80206CC7AF01"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "POLICY_DENIED",
+            "IsSuccess": false,
+            "Description": "Active agent user policy denied read access to the requested entity."
+          },
+          "primaryKey": {
+            "ID": "A968F287-1A48-4E95-ABF6-8B2AEE8E423A"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "C87D192E-157A-41BB-A791-521B1713E521"
     }
   }
 ]

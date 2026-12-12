@@ -112,4 +112,38 @@ describe('ClusterScatterComponent (DOM)', () => {
     });
     expect(queryAll(fixture, 'circle.selection-ring').length).toBe(1);
   });
+
+  it('renders SVG convex hull polygons, floating semantic badges, 2-sigma outlier rings, and hover k-NN lines', () => {
+    const densePoints: ClusterPoint[] = [
+      { X: 100, Y: 100, ClusterId: 0, Label: 'C1', VectorKey: 'c1', Metadata: { Name: 'C1' } },
+      { X: 110, Y: 105, ClusterId: 0, Label: 'C2', VectorKey: 'c2', Metadata: { Name: 'C2' } },
+      { X: 105, Y: 115, ClusterId: 0, Label: 'C3', VectorKey: 'c3', Metadata: { Name: 'C3' } },
+      { X: 98, Y: 108, ClusterId: 0, Label: 'C4', VectorKey: 'c4', Metadata: { Name: 'C4' } },
+      { X: 102, Y: 102, ClusterId: 0, Label: 'C5', VectorKey: 'c5', Metadata: { Name: 'C5' } },
+      { X: 108, Y: 110, ClusterId: 0, Label: 'C6', VectorKey: 'c6', Metadata: { Name: 'C6' } },
+      { X: 450, Y: 450, ClusterId: 0, Label: 'Outlier', VectorKey: 'out1', Metadata: { Name: 'Outlier' } },
+    ];
+    const fixture = renderScatter({
+      Points: densePoints,
+      Clusters: [{ Id: 0, Label: 'Core Cluster', Color: '#5b8def', MemberCount: 7 }],
+      ShowConvexHulls: true,
+      ShowOutlierCallouts: true,
+      ShowSemanticLabels: true,
+      NeighborHighlightCount: 3,
+    });
+
+    expect(queryAll(fixture, '[data-testid="cluster-hull-polygon"]').length).toBe(1);
+    expect(queryAll(fixture, '[data-testid="cluster-semantic-badge"]').length).toBe(1);
+    expect(queryAll(fixture, '[data-testid="cluster-outlier-ring"]').length).toBe(1);
+
+    // Hovering a point highlights k=3 nearest neighbors with connector lines
+    fixture.componentInstance.OnPointMouseEnter(densePoints[0], new MouseEvent('mouseenter'));
+    expect(queryAll(fixture, '[data-testid="cluster-knn-line"]').length).toBe(3);
+
+    // Clicking the hull emits ClusterSelected
+    const selected = capture<ClusterSelectedEvent>(fixture.componentInstance.ClusterSelected);
+    fixture.componentInstance.OnHullClick(0, new MouseEvent('click'));
+    expect(selected.length).toBe(1);
+    expect(selected[0].Label).toBe('Core Cluster');
+  });
 });

@@ -30,26 +30,6 @@
               }
             </div>
           }
-          <!-- Custom Left Buttons -->
-          @for (button of ToolbarConfig.customButtons; track button) {
-            @if (button.position !== 'right' && isButtonVisible(button)) {
-              <button
-                type="button"
-                class="toolbar-button toolbar-btn-secondary"
-                [class]="button.cssClass"
-                [disabled]="isButtonDisabled(button)"
-                [title]="button.tooltip || button.text || ''"
-                [attr.aria-label]="button.tooltip || button.text || 'Action'"
-                (click)="onToolbarButtonClick(button)">
-                @if (button.icon) {
-                  <i [class]="button.icon" aria-hidden="true"></i>
-                }
-                @if (button.text) {
-                  <span class="button-text">{{ button.text }}</span>
-                }
-              </button>
-            }
-          }
           <!-- Row Density Selector (Compact / Comfortable / Spacious) -->
           @if (ShowDensitySelector) {
             <div
@@ -72,6 +52,28 @@
                 </button>
               }
             </div>
+          }
+          <!-- Custom Left Buttons -->
+          @for (button of ToolbarConfig.customButtons; track button.id) {
+            @if (button.position !== 'right' && isButtonVisible(button)) {
+              <button
+                type="button"
+                [class]="'toolbar-button toolbar-btn-secondary' + (button.cssClass ? ' ' + button.cssClass : '')"
+                [class.toolbar-btn-active]="button.active === true"
+                [attr.data-testid]="button.testId ?? null"
+                [attr.aria-pressed]="button.active !== undefined ? button.active : null"
+                [disabled]="isButtonDisabled(button)"
+                [title]="button.tooltip || button.text || ''"
+                [attr.aria-label]="button.tooltip || button.text || 'Action'"
+                (click)="onToolbarButtonClick(button)">
+                @if (button.icon) {
+                  <i [class]="button.icon" aria-hidden="true"></i>
+                }
+                @if (button.text) {
+                  <span class="button-text">{{ button.text }}</span>
+                }
+              </button>
+            }
           }
         </div>
         <div class="toolbar-center">
@@ -339,12 +341,14 @@
             </button>
           }
           <!-- Custom Right Buttons -->
-          @for (button of ToolbarConfig.customButtons; track button) {
+          @for (button of ToolbarConfig.customButtons; track button.id) {
             @if (button.position === 'right' && isButtonVisible(button)) {
               <button
                 type="button"
-                class="toolbar-button toolbar-btn-secondary"
-                [class]="button.cssClass"
+                [class]="'toolbar-button toolbar-btn-secondary' + (button.cssClass ? ' ' + button.cssClass : '')"
+                [class.toolbar-btn-active]="button.active === true"
+                [attr.data-testid]="button.testId ?? null"
+                [attr.aria-pressed]="button.active !== undefined ? button.active : null"
                 [disabled]="isButtonDisabled(button)"
                 [title]="button.tooltip || button.text || ''"
                 [attr.aria-label]="button.tooltip || button.text || 'Action'"

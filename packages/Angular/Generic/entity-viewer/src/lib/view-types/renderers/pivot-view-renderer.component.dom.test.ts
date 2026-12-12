@@ -8,7 +8,7 @@ import { Capture, Query, QueryAll, RenderComponentFixture } from '@memberjunctio
 import { EntityViewerModule } from '../../../module';
 import { AfterRowClickEventArgs } from '../../entity-data-grid/events/grid-events';
 import { PivotViewConfig } from './pivot-view-prop-sheet.component';
-import { PivotViewRendererComponent } from './pivot-view-renderer.component';
+import { PivotDrilldownFilterRequest, PivotViewRendererComponent } from './pivot-view-renderer.component';
 
 function buildSalesEntity(hideSecretField = false): EntityInfo {
   const entity = new EntityInfo({
@@ -300,5 +300,326 @@ describe('PivotViewRendererComponent (DOM)', () => {
     });
     expect(savedFixture.componentInstance.DrilldownTabs).toHaveLength(0);
     expect(Query(savedFixture, 'mj-split-pane')).toBeNull();
+  });
+
+  it('supports multi-level collapsible row hierarchies with bold parent subtotals', () => {
+    const entity = new EntityInfo({
+      ID: 'E0000103-0000-0000-0000-000000000103',
+      Name: 'Sales',
+      Status: 'Active',
+      BaseTable: 'Sale',
+      BaseView: 'vwSales',
+      Fields: [
+        { ID: 'F1', Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, IsPrimaryKey: true },
+        { ID: 'F2', Name: 'Region', Type: 'nvarchar', Length: 50, AllowsNull: false, Sequence: 1 },
+        { ID: 'F3', Name: 'Tier', Type: 'nvarchar', Length: 50, AllowsNull: false, Sequence: 2 },
+        { ID: 'F4', Name: 'Quarter', Type: 'nvarchar', Length: 20, AllowsNull: false, Sequence: 3 },
+        { ID: 'F5', Name: 'Revenue', Type: 'decimal', AllowsNull: false, Sequence: 4 },
+      ],
+    });
+    const records = [
+      { ID: '1', Region: 'Midwest', Tier: 'Enterprise', Quarter: 'Q1', Revenue: 1400 },
+      { ID: '2', Region: 'Midwest', Tier: 'Specialty', Quarter: 'Q1', Revenue: 600 },
+      { ID: '3', Region: 'West', Tier: 'Enterprise', Quarter: 'Q1', Revenue: 900 },
+    ];
+    const fixture = RenderComponentFixture(PivotViewRendererComponent, {
+      imports: [EntityViewerModule],
+      setup: (_inst, ref) => {
+        ref.setInput('entity', entity);
+        ref.setInput('records', records);
+        ref.setInput('config', {
+          rowFields: ['Region', 'Tier'],
+          columnFields: ['Quarter'],
+          values: [{ field: 'Revenue', op: 'sum', label: 'Sum(Revenue)', format: 'currency' }],
+          showSubtotals: true,
+        });
+      },
+    });
+    const comp = fixture.componentInstance;
+    expect(comp.UseHierarchyColumn).toBe(true);
+    // 2 subtotal rows (Midwest, West) + 3 leaf rows = 5 rows
+    expect(comp.Projection.Rows).toHaveLength(5);
+    expect(QueryAll(fixture, 'tr.pivot-subtotal-row')).toHaveLength(2);
+    expect(Query(fixture, '.pivot-grand-total-cell')?.textContent?.trim()).toBe('$2,900');
+
+    // Collapse Midwest subtotal row -> hides its 2 child rows leaving 3 rows total
+    const collapseBtns = QueryAll(fixture, '[data-testid="pivot-collapse-toggle"]');
+    expect(collapseBtns).toHaveLength(2);
+    (collapseBtns[0] as HTMLElement).click();
+    fixture.detectChanges();
+    expect(comp.Projection.Rows).toHaveLength(3);
+    expect(Query(fixture, '[data-testid="pivot-collapsed-badge"]')).not.toBeNull();
+  });
+
+  it('supports ShowAs percentages, Heatmap shading, Inline Data Bars, and Compact Card Mode', () => {
+    const fixture = renderPivot({
+      rowFields: ['Region'],
+      columnFields: ['Quarter'],
+      values: [{ field: 'Revenue', op: 'sum', label: '% Row', showAs: 'percent_of_row' }],
+      cellVisualization: 'heatmap',
+    });
+    const comp = fixture.componentInstance;
+    const firstCell = QueryAll(fixture, '.pivot-data-cell')[0] as HTMLElement;
+    expect(firstCell.textContent?.trim()).toContain('%');
+    expect(firstCell.style.background).toContain('color-mix');
+
+    // Switch to Inline Data Bars via toolbar toggle
+    (Query(fixture, '[data-testid="pivot-viz-databars"]') as HTMLElement).click();
+    fixture.detectChanges();
+    expect(comp.EffectiveCellVisualization).toBe('databars');
+    expect(QueryAll(fixture, '[data-testid="pivot-data-bar"]').length).toBeGreaterThan(0);
+
+    // Compact Card Mode hides toolbar and Field Wells drawer
+    fixture.componentRef.setInput('config', { ...comp.config, compactCardMode: true });
+    fixture.detectChanges();
+    expect(Query(fixture, '[data-testid="pivot-toolbar"]')).toBeNull();
+    expect(Query(fixture, '[data-testid="pivot-field-wells-drawer"]')).toBeNull();
+  });
+
+  it('P2 #17: normalizes legacy heatmapMode: "data_bars" to canonical cellVisualization: "databars" and emits canonical key on toggle', () => {
+    const fixture = renderPivot({
+      rowFields: ['Region'],
+      columnFields: ['Quarter'],
+      values: [{ field: 'Revenue', op: 'sum', label: 'Sum(Revenue)' }],
+      heatmapMode: 'data_bars',
+    });
+    const comp = fixture.componentInstance;
+    const changes = Capture(comp.configChanged);
+
+    expect(comp.EffectiveCellVisualization).toBe('databars');
+    expect(QueryAll(fixture, '[data-testid="pivot-data-bar"]').length).toBeGreaterThan(0);
+
+    // Toggling to Heatmap emits canonical cellVisualization and removes stale heatmapMode
+    (Query(fixture, '[data-testid="pivot-viz-heatmap"]') as HTMLElement).click();
+    fixture.detectChanges();
+    expect(changes).toHaveLength(1);
+    expect(changes[0].cellVisualization).toBe('heatmap');
+    expect(changes[0].heatmapMode).toBeUndefined();
+  });
+
+  it('P1 #9: formats invalid currencyCode safely without throwing RangeError', () => {
+    const safeCurrencyFixture = renderPivot({
+      rowFields: ['Region'],
+      columnFields: ['Quarter'],
+      values: [{ field: 'Revenue', op: 'sum', label: 'Sum(Revenue)', format: 'currency', currencyCode: '$' }],
+    });
+    expect(Query(safeCurrencyFixture, '.pivot-grand-total-cell')?.textContent?.trim()).toContain('$750');
+  });
+
+  it('P1 #9: handles malformed rowFields: null and non-array values without crashing', () => {
+    expect(() =>
+      renderPivot({
+        rowFields: null as unknown as string[],
+        values: 'Revenue' as unknown as PivotViewConfig['values'],
+      })
+    ).not.toThrow();
+  });
+
+  it('P1 #12: exports display-transformed % Grand Totals and disambiguates colliding "Total" data column headers', () => {
+    const collisionRecords = [
+      { ID: '1', Region: 'East', Quarter: 'Q1', Revenue: 20 },
+      { ID: '2', Region: 'East', Quarter: 'Total', Revenue: 80 },
+    ];
+    const exportFixture = RenderComponentFixture(PivotViewRendererComponent, {
+      imports: [EntityViewerModule],
+      setup: (_inst, ref) => {
+        ref.setInput('entity', buildSalesEntity());
+        ref.setInput('records', collisionRecords);
+        ref.setInput('config', {
+          rowFields: ['Region'],
+          columnFields: ['Quarter'],
+          values: [{ field: 'Revenue', op: 'sum', label: '% Row', showAs: 'percent_of_row' }],
+        });
+      },
+    });
+    const matrix = exportFixture.componentInstance.BuildExportMatrix();
+    const exportObjects = exportFixture.componentInstance.BuildExportRecords(matrix);
+
+    // Headers are unique (data column "Total" vs summary column "Total (Summary)")
+    expect(new Set(matrix.Headers).size).toBe(matrix.Headers.length);
+    expect(matrix.Headers).toContain('Total');
+    expect(matrix.Headers).toContain('Total (Summary)');
+
+    // Body row preserves both the data column "Total" (0.8) and the summary column (1.0) without key collision!
+    const eastObj = exportObjects.find((r) => r['Region'] === 'East')!;
+    expect(eastObj['Q1']).toBeCloseTo(0.2);
+    expect(eastObj['Total']).toBeCloseTo(0.8);
+    expect(eastObj['Total (Summary)']).toBeCloseTo(1.0);
+
+    // Grand Total row emits display-transformed % (1.0), NOT raw 100!
+    const grandTotalObj = exportObjects.find((r) => r['Region'] === 'Grand Total')!;
+    expect(grandTotalObj['Total (Summary)']).toBeCloseTo(1.0);
+  });
+
+  it('P1-I: renders duplicate metric labels distinctly using index-aligned arrays when present on Projection', () => {
+    const fixture = renderPivot({
+      rowFields: ['Region'],
+      columnFields: ['Quarter'],
+      values: [
+        { field: 'Revenue', op: 'sum', label: 'Revenue' },
+        { field: 'Revenue', op: 'avg', label: 'Revenue' },
+      ],
+      cellVisualization: 'heatmap',
+    });
+    const comp = fixture.componentInstance;
+
+    // Populate index-aligned projection arrays (matching the viewing-core contract for duplicate metric labels)
+    const indexedRow = {
+      ...comp.Projection.Rows[0],
+      CellValues: new Map([['Q1', [400, 200]]]),
+      DisplayCellValues: new Map([['Q1', [400, 200]]]),
+      RowTotalValues: [400, 200],
+      DisplayRowTotalValues: [400, 200],
+    };
+    comp.Projection = {
+      ...comp.Projection,
+      MetricLabels: ['Revenue', 'Revenue'],
+      ColumnKeys: ['Q1'],
+      ColumnHeaders: [['Q1']],
+      Rows: [indexedRow],
+      ColumnTotalValues: new Map([['Q1', [400, 200]]]),
+      DisplayColumnTotalValues: new Map([['Q1', [400, 200]]]),
+      GrandTotalValues: [400, 200],
+      DisplayGrandTotalValues: [400, 200],
+      MetricBoundsByIndex: [
+        { Min: 0, Max: 400 },
+        { Min: 0, Max: 400 },
+      ],
+    } as typeof comp.Projection;
+    (comp as unknown as { Cdr: { markForCheck(): void } }).Cdr.markForCheck();
+    fixture.detectChanges();
+
+    const dataCells = QueryAll(fixture, 'tbody .pivot-data-cell .pivot-cell-value').map((el) => el.textContent?.trim());
+    expect(dataCells).toEqual(['400', '200']);
+
+    const rowTotals = QueryAll(fixture, 'tbody .pivot-row-total-cell .pivot-cell-value').map((el) => el.textContent?.trim());
+    expect(rowTotals).toEqual(['400', '200']);
+
+    const grandTotals = QueryAll(fixture, 'tfoot .pivot-grand-total-cell').map((el) => el.textContent?.trim());
+    expect(grandTotals).toEqual(['400', '200']);
+  });
+
+  it('matches date-bucketed Pivot cells (> 0 rows) and emits valid SQL range filter on Open as Grid Filter', () => {
+    const ordersEntity = new EntityInfo({
+      ID: 'E0000203-0000-0000-0000-000000000203',
+      Name: 'Orders',
+      Status: 'Active',
+      BaseTable: 'Order',
+      BaseView: 'vwOrders',
+      Fields: [
+        { ID: 'F1', Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, IsPrimaryKey: true },
+        { ID: 'F2', Name: 'Region', Type: 'nvarchar', Length: 50, AllowsNull: false, Sequence: 1 },
+        { ID: 'F3', Name: 'OrderDate', Type: 'date', AllowsNull: true, Sequence: 2 },
+        { ID: 'F4', Name: 'Revenue', Type: 'decimal', AllowsNull: false, Sequence: 3 },
+      ],
+    });
+    const orderRecords = [
+      { ID: 'p1', Region: 'West', OrderDate: '2025-10-03T12:00:00Z', Revenue: 100 },
+      { ID: 'p2', Region: 'West', OrderDate: '2025-10-28T00:00:00Z', Revenue: 250 },
+      { ID: 'p3', Region: 'West', OrderDate: '2025-11-01T00:00:00Z', Revenue: 400 },
+      { ID: 'p4', Region: 'East', OrderDate: '2025-10-15T00:00:00Z', Revenue: 300 },
+    ];
+
+    const fixture = RenderComponentFixture(PivotViewRendererComponent, {
+      imports: [EntityViewerModule],
+      setup: (_inst, ref) => {
+        ref.setInput('entity', ordersEntity);
+        ref.setInput('records', orderRecords);
+        ref.setInput('config', {
+          rowFields: ['Region'],
+          columnFields: ['OrderDate'],
+          dateBuckets: { OrderDate: 'month' },
+          values: [{ field: 'Revenue', op: 'sum', label: 'Sum(Revenue)' }],
+        });
+      },
+    });
+    const comp = fixture.componentInstance;
+    const openGrid = Capture(comp.DrilldownToGridRequested);
+
+    expect(comp.Projection.ColumnHeaders).toEqual([['2025-10'], ['2025-11']]);
+
+    // Click cell (Region = West, OrderDate = 2025-10) -> 2 matching rows (NOT 0!)
+    comp.OnCellClicked(['West'], comp.Projection.ColumnKeys[0], 0);
+    fixture.detectChanges();
+
+    expect(comp.DrilldownTabs).toHaveLength(1);
+    expect(comp.DrilldownRecords).toHaveLength(2);
+    expect(comp.DrilldownRecords.map((r) => r['ID'])).toEqual(['p1', 'p2']);
+    expect(comp.BuildGridFilterSqlForTab(comp.DrilldownTabs[0])).toBe(
+      "[Region] = 'West' AND ([OrderDate] >= '2025-10-01' AND [OrderDate] < '2025-11-01')"
+    );
+
+    // Open as Grid Filter emits range SQL + DateRanges
+    (Query(fixture, '[data-testid="pivot-drilldown-open-grid-btn"]') as HTMLElement).click();
+    expect(openGrid).toHaveLength(1);
+    const req = openGrid[0] as PivotDrilldownFilterRequest;
+    expect(req.SqlFilter).toBe(
+      "[Region] = 'West' AND ([OrderDate] >= '2025-10-01' AND [OrderDate] < '2025-11-01')"
+    );
+    expect(req.DateRanges).toEqual([
+      { Field: 'OrderDate', Bucket: 'month', StartDate: '2025-10-01', EndExclusiveDate: '2025-11-01' },
+    ]);
+
+    // Column header click (OrderDate = 2025-10) -> all 3 October records across East & West
+    comp.OnColumnHeaderClicked(comp.Projection.ColumnKeys[0], 0);
+    fixture.detectChanges();
+    expect(comp.DrilldownRecords.map((r) => r['ID'])).toEqual(['p1', 'p2', 'p4']);
+    expect(comp.BuildGridFilterSqlForTab(comp.DrilldownTabs[1])).toBe(
+      "([OrderDate] >= '2025-10-01' AND [OrderDate] < '2025-11-01')"
+    );
+  });
+
+  it('P1-11: emits timezone-aligned ISO-8601 instant bounds for datetimeoffset date-bucketed Pivot drill-downs', () => {
+    const dtEntity = new EntityInfo({
+      ID: 'E0000203-0000-0000-0000-000000000209',
+      Name: 'Telemetry',
+      Status: 'Active',
+      BaseTable: 'Telemetry',
+      BaseView: 'vwTelemetry',
+      Fields: [
+        { ID: 'F1', Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, IsPrimaryKey: true },
+        { ID: 'F2', Name: 'Region', Type: 'nvarchar', Length: 50, AllowsNull: false, Sequence: 1 },
+        { ID: 'F3', Name: 'OccurredAt', Type: 'datetimeoffset', AllowsNull: true, Sequence: 2 },
+        { ID: 'F4', Name: 'Revenue', Type: 'decimal', AllowsNull: false, Sequence: 3 },
+      ],
+    });
+    const expectedStart = new Date(2026, 2, 8, 0, 0, 0, 0).toISOString();
+    const expectedEnd = new Date(2026, 2, 9, 0, 0, 0, 0).toISOString();
+
+    const fixture = RenderComponentFixture(PivotViewRendererComponent, {
+      imports: [EntityViewerModule],
+      setup: (_inst, ref) => {
+        ref.setInput('entity', dtEntity);
+        ref.setInput('records', [
+          { ID: 't1', Region: 'West', OccurredAt: new Date(2026, 2, 8, 12, 0, 0, 0).toISOString(), Revenue: 250 },
+        ]);
+        ref.setInput('config', {
+          rowFields: ['Region'],
+          columnFields: ['OccurredAt'],
+          dateBuckets: { OccurredAt: 'day' },
+          values: [{ field: 'Revenue', op: 'sum', label: 'Sum(Revenue)' }],
+        });
+      },
+    });
+    const comp = fixture.componentInstance;
+    const openGrid = Capture(comp.DrilldownToGridRequested);
+
+    comp.OnCellClicked(['West'], comp.Projection.ColumnKeys[0], 0);
+    fixture.detectChanges();
+
+    (Query(fixture, '[data-testid="pivot-drilldown-open-grid-btn"]') as HTMLElement).click();
+    expect(openGrid).toHaveLength(1);
+    const req = openGrid[0] as PivotDrilldownFilterRequest;
+    expect(req.DateRanges).toEqual([
+      {
+        Field: 'OccurredAt',
+        Bucket: 'day',
+        StartDate: expectedStart,
+        EndExclusiveDate: expectedEnd,
+      },
+    ]);
+    expect(req.SqlFilter).toBe(
+      `[Region] = 'West' AND ([OccurredAt] >= '${expectedStart}' AND [OccurredAt] < '${expectedEnd}')`
+    );
   });
 });

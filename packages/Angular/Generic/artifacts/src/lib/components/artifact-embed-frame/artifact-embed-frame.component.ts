@@ -1,0 +1,1665 @@
+import {
+  ChangeDetectionStrategy,
+  ChangeDetectorRef,
+  Component,
+  EventEmitter,
+  Input,
+  OnDestroy,
+  OnInit,
+  Output,
+  inject,
+} from '@angular/core';
+import { BaseAngularComponent } from '@memberjunction/ng-base-types';
+import { CompositeKey, EntityInfo, LogError, RunView, UserInfo } from '@memberjunction/core';
+import { EscapeSQLString, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
+import {
+  ArtifactPermissionEngine,
+  DocumentLiveBlockEngine,
+  MJArtifactVersionEntity,
+  MJUserViewEntityExtended,
+  QueryEngine,
+  type BlockRecord,
+  type FrozenBlockSnapshot,
+} from '@memberjunction/core-entities';
+import type { ComponentSpec } from '@memberjunction/interactive-component-types';
+import {
+  BUILT_IN_VIEW_TYPE_NAMES,
+  ChartSeriesEngine,
+  KanbanGroupingEngine,
+  NormalizeBuiltInViewTypeName,
+  PivotAggregatorEngine,
+  type BuiltInViewTypeName,
+  type ChartAggregateOp,
+  type ChartSeriesConfig,
+  type ChartViewConfigSpec,
+  type EmbedContractSpec,
+  type EmbedDisplayMode,
+  type EmbedSourceKind,
+  type KanbanConfig,
+  type KanbanViewConfigSpec,
+  type PivotAggregateOp,
+  type PivotConfig,
+  type PivotShowAs,
+  type PivotValueConfig,
+  type PivotViewConfigSpec,
+  type ViewingRecord,
+} from '@memberjunction/viewing-core';
+import type { EntityViewerConfig, RecordOpenedEvent } from '@memberjunction/ng-entity-viewer';
+import type {
+  QueryEntityLinkClickEvent,
+  QueryParameterValues,
+} from '@memberjunction/ng-query-viewer';
+import {
+  MJ_EMBEDDED_ARTIFACT_ANCESTORS,
+  MJ_MAX_EMBED_DEPTH,
+} from '../artifact-type-plugin-viewer.component';
+import type { NavigationRequest } from '../base-artifact-viewer.component';
+
+/** Event emitted when a user requests opening the embedded source in its own tab. */
+export interface EmbedOpenInTabEvent {
+  SourceKind: EmbedSourceKind;
+  TargetId: string;
+  EntityName?: string;
+  ArtifactTypeName?: string;
+}
+
+/** Static chart bar item computed from a frozen snapshot without live network calls. */
+export interface FrozenChartBarItem {
+  Label: string;
+  Value: number;
+  PercentHeight: number;
+  FormattedValue: string;
+}
+
+/** Static kanban column summary computed from a frozen snapshot without live network calls. */
+export interface FrozenKanbanColumnItem {
+  Stage: string;
+  Count: number;
+  CardTitles: string[];
+  SummaryLabel?: string;
+  WipLimit?: number;
+  IsOverWipLimit?: boolean;
+}
+
+/** Static pivot matrix computed from a frozen snapshot without live network calls. */
+export interface FrozenPivotPreview {
+  RowLabel: string;
+  ColHeaders: string[];
+  TruncatedColumnCount: number;
+  Rows: Array<{ Label: string; Cells: string[]; Total: string; RawTotal: number | null }>;
+  GrandTotal: string;
+  RawGrandTotal: number | null;
+}
+
+/** Maximum frozen chart bars rendered inside a compact embed frame. */
+const MAX_FROZEN_CHART_BARS = 8; // Visual legibility ceiling for compact frozen chart thumbnails
+
+/** Maximum sample cards shown per column in a static frozen Kanban preview. */
+const MAX_FROZEN_KANBAN_CARDS_PER_COL = 4; // Keeps frozen slide/doc cards scannable without overflow
+
+/** Maximum frozen table rows shown inside a snapshot frame before truncation hint. */
+const MAX_FROZEN_TABLE_ROWS = 25; // Bounds DOM size for static frozen snapshot previews
+
+/** Maximum displayed pivot columns in a compact frozen pivot preview (totals always reflect 100% of columns). */
+const MAX_FROZEN_PIVOT_COLUMNS = 6; // Prevents horizontal overflow in compact embeds while preserving full totals
+
+/** Maximum displayed pivot rows in a compact frozen pivot preview. */
+const MAX_FROZEN_PIVOT_ROWS = 10; // Bounds DOM size for compact frozen pivot thumbnails
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+type RawDisplayStateRecord = Record<string, unknown>;
+
+interface DisplayStateEntry {
+  viewTypeId?: string;
+  viewTypeName?: string;
+  config?: RawDisplayStateRecord;
+}
+
+/**
+ * Shared embed frame component for MJ Docs, MJ Sheets, and MJ Slides.
+ *
+ * Mounts `<mj-entity-viewer>` directly for `user_view` / `entity_records` (supporting all 10 built-in
+ * ViewTypes), `<mj-artifact-type-plugin-viewer>` for `artifact`, `<mj-react-component>` for
+ * `component_spec` (loaded from `MJ: Components`), `<mj-query-viewer>` for `saved_query`
+ * (forwarding `MappedParameters` and resolving name-only queries), and zero-network FLS-projected
+ * static snapshots when `DisplayMode === 'snapshot'` or `PresentationMode === true`.
+ *
+ * Enforces {@link MJ_EMBEDDED_ARTIFACT_ANCESTORS} cycle detection and {@link MJ_MAX_EMBED_DEPTH} (= 3).
+ */
+@Component({
+  standalone: false,
+  selector: 'mj-artifact-embed-frame',
+  templateUrl: './artifact-embed-frame.component.html',
+  styleUrls: ['./artifact-embed-frame.component.css'],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+})
+export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements OnInit, OnDestroy {
+  private readonly cdr = inject(ChangeDetectorRef);
+  private readonly parentAncestors = inject(MJ_EMBEDDED_ARTIFACT_ANCESTORS, {
+    optional: true,
+    skipSelf: true,
+  });
+
+  private initialized = false;
+  private destroyed = false;
+  private loadGeneration = 0;
+  private lastLoadedKey: string | null = null;
+
+  private _spec: EmbedContractSpec | null = null;
+  private _entityName: string | null = null;
+  private _viewEntity: MJUserViewEntityExtended | null = null;
+  private _extraFilter: string | null = null;
+  private _artifactVersion: MJArtifactVersionEntity | null = null;
+  private _artifactTypeName: string | null = null;
+  private _driverClass: string | null = null;
+  private _frozenSnapshot: FrozenBlockSnapshot | null = null;
+  private _snapshotVerified: boolean | null = null;
+  private _presentationMode = false;
+  private _editable = false;
+  private _showHeader = true;
+  private _compact = false;
+  private _ancestorArtifactIDs: ReadonlySet<string> | null = null;
+  private _queryParameters: BlockRecord | null = null;
+  private _serializedQueryParams = '';
+  private _effectiveQueryParameters: QueryParameterValues | null = null;
+
+  private cachedProjectedSnapKey = '';
+  private cachedProjectedSnap: FrozenBlockSnapshot | null = null;
+  private cachedSnapshotProjectionError: string | null = null;
+  private cachedChildAncestorsKey = '';
+  private cachedChildAncestors: ReadonlySet<string> = new Set<string>();
+
+  /** All 10 built-in ViewType names offered in the ViewType override selector. */
+  public readonly BuiltInViewTypeOptions: readonly BuiltInViewTypeName[] = BUILT_IN_VIEW_TYPE_NAMES;
+
+  /** Compact `<mj-entity-viewer>` config removing redundant outer grid chrome inside embeds. */
+  public readonly CompactEntityViewerConfig: Partial<EntityViewerConfig> = {
+    showFilter: false,
+    showViewModeToggle: false,
+    showRecordCount: false,
+    showPagination: true,
+    gridShowToolbar: false,
+    gridShowRecycleBin: false,
+    gridShowNewButton: false,
+    gridShowRefreshButton: false,
+    gridShowAddToListButton: false,
+    gridSelectionMode: 'none',
+  };
+
+  public IsLoading = false;
+  public ErrorMessage: string | null = null;
+  public AccessDenied = false;
+  public CycleBlocked = false;
+  public DepthBlocked = false;
+  public CycleGuardMessage: string | null = null;
+
+  public ResolvedEntityInfo: EntityInfo | null = null;
+  public ResolvedViewEntity: MJUserViewEntityExtended | null = null;
+  public ResolvedViewTypeID: string | null = null;
+  public ResolvedViewTypeName: BuiltInViewTypeName | null = null;
+  public ResolvedArtifactVersion: MJArtifactVersionEntity | null = null;
+  public ResolvedComponentSpec: ComponentSpec | null = null;
+  public ResolvedQueryId: string | null = null;
+  public ResolvedArtifactTypeName: string = '';
+  public ResolvedTitle: string = '';
+  public ResolvedVersionNumber: number | null = null;
+
+  private viewTypeIdByName = new Map<string, string>();
+  private viewTypeNameById = new Map<string, BuiltInViewTypeName>();
+
+  @Input()
+  get Spec(): EmbedContractSpec | null {
+    return this._spec;
+  }
+  set Spec(value: EmbedContractSpec | null) {
+    const changed = JSON.stringify(this._spec) !== JSON.stringify(value);
+    this._spec = value;
+    this.invalidateSnapshotProjectionCache();
+    if (this.initialized && changed) {
+      this.loadTargetIfNeeded();
+    }
+  }
+
+  @Input()
+  get EntityName(): string | null {
+    return this._entityName;
+  }
+  set EntityName(value: string | null) {
+    if (this._entityName !== value) {
+      this._entityName = value;
+      this.invalidateSnapshotProjectionCache();
+      if (this.initialized) {
+        this.loadTargetIfNeeded();
+      }
+    }
+  }
+
+  @Input()
+  get ViewEntity(): MJUserViewEntityExtended | null {
+    return this._viewEntity;
+  }
+  set ViewEntity(value: MJUserViewEntityExtended | null) {
+    if (this._viewEntity !== value) {
+      this._viewEntity = value;
+      if (this.initialized) {
+        this.loadTargetIfNeeded();
+      }
+    }
+  }
+
+  @Input()
+  get ExtraFilter(): string | null {
+    return this._extraFilter;
+  }
+  set ExtraFilter(value: string | null) {
+    if (this._extraFilter !== value) {
+      this._extraFilter = value;
+      this.cdr.markForCheck();
+    }
+  }
+
+  @Input()
+  get ArtifactVersion(): MJArtifactVersionEntity | null {
+    return this._artifactVersion;
+  }
+  set ArtifactVersion(value: MJArtifactVersionEntity | null) {
+    if (this._artifactVersion !== value) {
+      this._artifactVersion = value;
+      if (this.initialized) {
+        this.loadTargetIfNeeded();
+      }
+    }
+  }
+
+  @Input()
+  get ArtifactTypeName(): string | null {
+    return this._artifactTypeName;
+  }
+  set ArtifactTypeName(value: string | null) {
+    this._artifactTypeName = value;
+    if (value) {
+      this.ResolvedArtifactTypeName = value;
+    }
+    this.cdr.markForCheck();
+  }
+
+  @Input()
+  get DriverClass(): string | null {
+    return this._driverClass;
+  }
+  set DriverClass(value: string | null) {
+    this._driverClass = value;
+    this.cdr.markForCheck();
+  }
+
+  @Input()
+  get FrozenSnapshot(): FrozenBlockSnapshot | null {
+    return this._frozenSnapshot;
+  }
+  set FrozenSnapshot(value: FrozenBlockSnapshot | null) {
+    if (this._frozenSnapshot !== value) {
+      this._frozenSnapshot = value;
+      this.invalidateSnapshotProjectionCache();
+      this.cdr.markForCheck();
+    }
+  }
+
+  @Input()
+  get SnapshotVerified(): boolean | null {
+    return this._snapshotVerified;
+  }
+  set SnapshotVerified(value: boolean | null) {
+    if (this._snapshotVerified !== value) {
+      this._snapshotVerified = value;
+      this.cdr.markForCheck();
+    }
+  }
+
+  @Input()
+  get PresentationMode(): boolean {
+    return this._presentationMode;
+  }
+  set PresentationMode(value: boolean) {
+    const next = Boolean(value);
+    if (this._presentationMode !== next) {
+      this._presentationMode = next;
+      if (this.initialized) {
+        this.loadTargetIfNeeded();
+      }
+      this.cdr.markForCheck();
+    }
+  }
+
+  @Input()
+  get Editable(): boolean {
+    return this._editable;
+  }
+  set Editable(value: boolean) {
+    this._editable = Boolean(value);
+    this.cdr.markForCheck();
+  }
+
+  @Input()
+  get ShowHeader(): boolean {
+    return this._showHeader;
+  }
+  set ShowHeader(value: boolean) {
+    this._showHeader = Boolean(value);
+    this.cdr.markForCheck();
+  }
+
+  @Input()
+  get Compact(): boolean {
+    return this._compact;
+  }
+  set Compact(value: boolean) {
+    this._compact = Boolean(value);
+    this.cdr.markForCheck();
+  }
+
+  @Input()
+  get AncestorArtifactIDs(): ReadonlySet<string> | null {
+    return this._ancestorArtifactIDs;
+  }
+  set AncestorArtifactIDs(value: ReadonlySet<string> | null) {
+    if (this.areNormalizedSetsEqual(this._ancestorArtifactIDs, value)) {
+      return;
+    }
+    this._ancestorArtifactIDs = value;
+    if (this.initialized) {
+      this.loadTargetIfNeeded();
+    }
+  }
+
+  @Input()
+  get QueryParameters(): BlockRecord | null {
+    return this._queryParameters;
+  }
+  set QueryParameters(value: BlockRecord | null) {
+    const serialized = this.serializeQueryParams(value);
+    if (serialized === this._serializedQueryParams) {
+      return;
+    }
+    this._queryParameters = value;
+    this._serializedQueryParams = serialized;
+    this._effectiveQueryParameters = this.convertToQueryParameterValues(value);
+    if (this.initialized) {
+      this.loadTargetIfNeeded();
+    }
+    this.cdr.markForCheck();
+  }
+
+  @Output() RefreshRequested = new EventEmitter<void>();
+  @Output() DisplayModeChanged = new EventEmitter<EmbedDisplayMode>();
+  @Output() ViewTypeOverrideChanged = new EventEmitter<BuiltInViewTypeName | null>();
+  @Output() OpenInTabRequested = new EventEmitter<EmbedOpenInTabEvent>();
+  @Output() RemoveRequested = new EventEmitter<void>();
+  @Output() FreezeRequested = new EventEmitter<void>();
+  @Output() OpenEntityRecord = new EventEmitter<{ entityName: string; compositeKey: CompositeKey }>();
+  @Output() NavigationRequested = new EventEmitter<NavigationRequest>();
+  @Output() ContentCommitted = new EventEmitter<string>();
+
+  ngOnInit(): void {
+    this.initialized = true;
+    this.loadTargetIfNeeded();
+  }
+
+  ngOnDestroy(): void {
+    this.destroyed = true;
+    this.loadGeneration++;
+  }
+
+  /** Normalized `MappedParameters` object forwarded to `<mj-query-viewer>`. */
+  public get EffectiveQueryParameters(): QueryParameterValues | null {
+    return this._effectiveQueryParameters;
+  }
+
+  /**
+   * FLS-projected frozen snapshot for the current viewer (`P0 #1` defense-in-depth).
+   * Fails closed (returning empty `Columns` and `Rows`) when entity metadata or viewer context
+   * cannot be established for an entity-backed snapshot.
+   */
+  public get EffectiveFrozenSnapshot(): FrozenBlockSnapshot | null {
+    this.ensureSnapshotProjected();
+    return this.cachedProjectedSnap;
+  }
+
+  /** Non-null when FLS projection failed closed for the active frozen snapshot. */
+  public get SnapshotProjectionError(): string | null {
+    this.ensureSnapshotProjected();
+    return this.cachedSnapshotProjectionError;
+  }
+
+  /** Effective rendering mode: Presentation Mode always forces zero-network `'snapshot'` mode. */
+  public get EffectiveDisplayMode(): EmbedDisplayMode {
+    if (this._presentationMode) {
+      return 'snapshot';
+    }
+    return this._spec?.DisplayMode ?? 'live';
+  }
+
+  /** Effective ViewType name considering explicit override, snapshot metadata, and resolved view type. */
+  public get EffectiveVisualTypeName(): BuiltInViewTypeName {
+    const snap = this.EffectiveFrozenSnapshot;
+    const override = NormalizeBuiltInViewTypeName(
+      this._spec?.ViewTypeOverride ?? snap?.ViewTypeOverride,
+    );
+    if (override) {
+      return override;
+    }
+    const snapType = NormalizeBuiltInViewTypeName(snap?.ViewTypeName);
+    if (snapType) {
+      return snapType;
+    }
+    return this.ResolvedViewTypeName ?? 'Grid';
+  }
+
+  /** Effective `MJ: View Types.ID` passed into `<mj-entity-viewer>`. */
+  public get EffectiveViewTypeID(): string | null {
+    const override = NormalizeBuiltInViewTypeName(this._spec?.ViewTypeOverride);
+    if (override) {
+      const mapped = this.viewTypeIdByName.get(override.toLowerCase());
+      if (mapped) {
+        return mapped;
+      }
+    }
+    return this.ResolvedViewTypeID ?? this._viewEntity?.ViewTypeID ?? this.EffectiveFrozenSnapshot?.ViewTypeID ?? null;
+  }
+
+  /** Display title rendered in the calm chrome header. */
+  public get HeaderTitle(): string {
+    const snap = this.EffectiveFrozenSnapshot;
+    return (
+      this._spec?.TitleOverride?.trim() ||
+      this.ResolvedTitle ||
+      this._viewEntity?.Name ||
+      snap?.ViewName ||
+      this._entityName ||
+      snap?.EntityName ||
+      this._artifactVersion?.Name ||
+      this._spec?.TargetId ||
+      'Embedded Content'
+    );
+  }
+
+  /** Source icon class matching the embedded source kind or active ViewType. */
+  public get SourceIconClass(): string {
+    const kind = this._spec?.SourceKind;
+    if (kind === 'user_view' || kind === 'entity_records') {
+      return this.getIconForViewType(this.EffectiveVisualTypeName);
+    }
+    if (kind === 'saved_query') {
+      return 'fa-solid fa-database';
+    }
+    if (kind === 'component_spec') {
+      return 'fa-solid fa-bolt';
+    }
+    const artType = (this.ResolvedArtifactTypeName || this._artifactTypeName || '').toLowerCase();
+    if (artType.includes('sheet') || artType.includes('excel')) return 'fa-solid fa-file-excel';
+    if (artType.includes('slide') || artType.includes('present')) return 'fa-solid fa-display';
+    if (artType.includes('whiteboard')) return 'fa-solid fa-chalkboard';
+    if (artType.includes('markdown') || artType.includes('doc')) return 'fa-solid fa-file-lines';
+    return 'fa-solid fa-cube';
+  }
+
+  /** Badge showing ViewType or Artifact Type next to the title. */
+  public get SourceBadgeLabel(): string {
+    const kind = this._spec?.SourceKind;
+    if (kind === 'user_view' || kind === 'entity_records') {
+      return this.EffectiveVisualTypeName;
+    }
+    if (kind === 'saved_query') {
+      return 'Saved Query';
+    }
+    if (kind === 'component_spec') {
+      return 'Component';
+    }
+    return this.ResolvedArtifactTypeName || this._artifactTypeName || 'Artifact';
+  }
+
+  /** Human-readable status pill (`Live` / `Pinned vN` / `Snapshot` / `Presentation Frozen` / `Card`). */
+  public get StatusPillLabel(): string {
+    if (this._presentationMode) {
+      return 'Presentation Frozen';
+    }
+    const mode = this.EffectiveDisplayMode;
+    if (mode === 'snapshot') {
+      return 'Snapshot';
+    }
+    if (mode === 'card') {
+      return 'Card';
+    }
+    if (this._spec?.VersionId) {
+      return this.ResolvedVersionNumber ? `Pinned v${this.ResolvedVersionNumber}` : 'Pinned';
+    }
+    return 'Live';
+  }
+
+  /** Visual tone CSS modifier for the status pill. */
+  public get StatusPillTone(): 'live' | 'pinned' | 'frozen' | 'card' {
+    if (this._presentationMode || this.EffectiveDisplayMode === 'snapshot') {
+      return 'frozen';
+    }
+    if (this.EffectiveDisplayMode === 'card') {
+      return 'card';
+    }
+    if (this._spec?.VersionId) {
+      return 'pinned';
+    }
+    return 'live';
+  }
+
+  /** True when this embed is backed by an MJ entity / user view. */
+  public get IsEntityViewSource(): boolean {
+    return this._spec?.SourceKind === 'user_view' || this._spec?.SourceKind === 'entity_records';
+  }
+
+  /** True when this embed delegates to `<mj-artifact-type-plugin-viewer>`. */
+  public get IsArtifactSource(): boolean {
+    return this._spec?.SourceKind === 'artifact';
+  }
+
+  /** True when this embed loads from `MJ: Components` and mounts `<mj-react-component>`. */
+  public get IsComponentSpecSource(): boolean {
+    return this._spec?.SourceKind === 'component_spec';
+  }
+
+  /** True when this embed delegates to `<mj-query-viewer>`. */
+  public get IsSavedQuerySource(): boolean {
+    return this._spec?.SourceKind === 'saved_query';
+  }
+
+  /** Memoized merged ancestor artifact IDs forwarded to nested `<mj-artifact-type-plugin-viewer>` children. */
+  public get ChildAncestorArtifactIDs(): ReadonlySet<string> {
+    const next = this.collectEffectiveAncestors();
+    if (this.IsArtifactSource && this._spec?.TargetId) {
+      const normalized = this._spec.TargetId.trim().toLowerCase();
+      if (normalized) {
+        next.add(normalized);
+      }
+    }
+    const key = Array.from(next).sort().join('|');
+    if (key !== this.cachedChildAncestorsKey) {
+      this.cachedChildAncestorsKey = key;
+      this.cachedChildAncestors = next;
+    }
+    return this.cachedChildAncestors;
+  }
+
+  /** Effective container body height in pixels. */
+  public get EffectiveHeightPx(): number {
+    if (this._spec?.HeightPx && this._spec.HeightPx > 0) {
+      return this._spec.HeightPx;
+    }
+    return this._compact ? 260 : 380;
+  }
+
+  /** Rows sliced to {@link MAX_FROZEN_TABLE_ROWS} for static snapshot tables. */
+  public get SnapshotTableRows(): BlockRecord[] {
+    const rows = this.EffectiveFrozenSnapshot?.Rows ?? [];
+    return rows.slice(0, MAX_FROZEN_TABLE_ROWS);
+  }
+
+  /**
+   * Static bar chart preview computed from FLS-projected frozen snapshot rows via
+   * {@link ChartSeriesEngine}, honoring signed `DisplayState` configuration before heuristics.
+   */
+  public get FrozenChartBars(): FrozenChartBarItem[] {
+    const snap = this.EffectiveFrozenSnapshot;
+    if (!snap || snap.Rows.length === 0 || snap.Columns.length === 0) {
+      return [];
+    }
+    const cfg = this.extractSignedDisplayStateConfig<ChartViewConfigSpec & { groupByField?: string }>(snap, 'Chart');
+    const fallbackLabelCol =
+      snap.Columns.find((c) => (c.Type ?? 'string') === 'string' && !c.IsPrimaryKey)?.Name ??
+      snap.Columns[0]?.Name;
+    const fallbackValueCol =
+      snap.Columns.find((c) => c.Type === 'number')?.Name ??
+      snap.Columns.find((c) => typeof snap.Rows[0]?.[c.Name] === 'number')?.Name;
+
+    const categoryField = cfg?.categoryField || cfg?.groupByField || fallbackLabelCol;
+    if (!categoryField) {
+      return [];
+    }
+    const op: ChartAggregateOp = cfg?.op ?? (cfg?.valueField || fallbackValueCol ? 'sum' : 'count');
+    const valueField = op === 'count' ? cfg?.valueField : cfg?.valueField || fallbackValueCol;
+    const configuredLimit =
+      typeof cfg?.topN === 'number' && cfg.topN > 0
+        ? cfg.topN
+        : typeof cfg?.maxCategories === 'number' && cfg.maxCategories > 0
+          ? cfg.maxCategories
+          : MAX_FROZEN_CHART_BARS;
+    const shouldGroupOther = cfg?.groupOther !== false;
+
+    const hiddenSeries: string[] | undefined = Array.isArray(cfg?.hiddenSeries)
+      ? cfg.hiddenSeries.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+      : undefined;
+
+    const chartConfig: ChartSeriesConfig = {
+      ChartType: cfg?.chartType && cfg.chartType !== 'scatter' ? cfg.chartType : 'bar',
+      CategoryField: categoryField,
+      ValueField: valueField,
+      SeriesField: cfg?.seriesField,
+      Op: op,
+      DateBucket: cfg?.dateBucket,
+      SortBy: cfg?.sortBy ?? 'value_desc',
+      ...(hiddenSeries && hiddenSeries.length > 0 ? { HiddenSeries: hiddenSeries } : {}),
+      ...(shouldGroupOther ? { MaxCategories: configuredLimit, GroupOverflowLabel: cfg?.groupOverflowLabel ?? 'Other' } : {}),
+    };
+
+    const { entityInfo, user } = this.resolveSnapshotSecurityContext(snap);
+    const projection = ChartSeriesEngine.Build(snap.Rows as ViewingRecord[], chartConfig, entityInfo, user);
+    if (projection.RestrictedByFls || projection.Categories.length === 0 || projection.Series.length === 0) {
+      return [];
+    }
+
+    const barLimit = Math.min(configuredLimit, MAX_FROZEN_CHART_BARS);
+    const categories = projection.Categories.slice(0, shouldGroupOther ? MAX_FROZEN_CHART_BARS : barLimit);
+    const totals = categories.map((label, idx) => {
+      let val = 0;
+      for (const s of projection.Series) {
+        const cell = s.Data[idx];
+        if (typeof cell === 'number' && Number.isFinite(cell)) {
+          val += cell;
+        }
+      }
+      return { label, val };
+    });
+
+    const maxVal = totals.reduce((m, item) => Math.max(m, Math.abs(item.val)), 0) || 1;
+    return totals.map(({ label, val }) => ({
+      Label: label,
+      Value: val,
+      PercentHeight: Math.max(8, Math.round((Math.abs(val) / maxVal) * 100)),
+      FormattedValue: this.formatCompactNumber(val),
+    }));
+  }
+
+  /**
+   * Static Kanban columns computed from FLS-projected frozen snapshot rows via
+   * {@link KanbanGroupingEngine}, honoring signed `DisplayState` configuration.
+   */
+  public get FrozenKanbanColumns(): FrozenKanbanColumnItem[] {
+    const snap = this.EffectiveFrozenSnapshot;
+    if (!snap || snap.Rows.length === 0 || snap.Columns.length === 0) {
+      return [];
+    }
+    const cfg = this.extractSignedDisplayStateConfig<KanbanViewConfigSpec>(snap, 'Kanban');
+    const fallbackStageCol =
+      snap.Columns.find((c) => /status|stage|state|phase|priority/i.test(c.Name))?.Name ??
+      snap.Columns.find((c) => (c.Type ?? 'string') === 'string' && !c.IsPrimaryKey && !c.IsNameField)?.Name ??
+      snap.Columns[0]?.Name;
+    const groupByField = cfg?.groupByField || fallbackStageCol;
+    if (!groupByField) {
+      return [];
+    }
+
+    const titleField =
+      cfg?.titleField ||
+      snap.Columns.find((c) => c.IsNameField)?.Name ||
+      snap.Columns.find((c) => c.Name !== groupByField && !c.IsPrimaryKey)?.Name ||
+      snap.Columns[0]?.Name;
+    const subtitleField = cfg?.subtitleField;
+
+    const kanbanConfig: KanbanConfig = {
+      GroupByField: groupByField,
+      ColumnOrder: cfg?.columnOrder,
+      IncludeUnassignedColumn: cfg?.includeUnassignedColumn,
+      UnassignedLabel: cfg?.unassignedLabel,
+      WipLimits: cfg?.wipLimits,
+      SortByField: cfg?.sortByField,
+      SortDirection: cfg?.sortDirection,
+      SwimlaneField: cfg?.swimlaneField ?? undefined,
+      SummaryField: cfg?.summaryField ?? undefined,
+      SummaryOp: cfg?.summaryOp,
+    };
+
+    const { entityInfo, user } = this.resolveSnapshotSecurityContext(snap);
+    const projection = KanbanGroupingEngine.Group(snap.Rows as ViewingRecord[], kanbanConfig, entityInfo, user);
+    if (projection.RestrictedByFls) {
+      return [];
+    }
+
+    return projection.Columns.map((col) => {
+      const cardTitles = col.Records.slice(0, MAX_FROZEN_KANBAN_CARDS_PER_COL).map((rec) => {
+        const main = String(rec[titleField] ?? 'Record');
+        const sub = subtitleField && rec[subtitleField] != null ? String(rec[subtitleField]).trim() : '';
+        return sub ? `${main} · ${sub}` : main;
+      });
+      return {
+        Stage: col.Label,
+        Count: col.Count,
+        CardTitles: cardTitles,
+        ...(col.SummaryValue != null ? { SummaryLabel: this.formatCompactNumber(col.SummaryValue) } : {}),
+        ...(col.WipLimit != null ? { WipLimit: col.WipLimit, IsOverWipLimit: col.IsOverWipLimit } : {}),
+      };
+    });
+  }
+
+  /**
+   * Static Pivot cross-tab matrix computed from FLS-projected frozen snapshot rows via
+   * {@link PivotAggregatorEngine}, honoring signed `DisplayState` and computing 100% of
+   * `RowTotals`, `ColumnTotals`, and `GrandTotals` BEFORE capping displayed columns.
+   */
+  public get FrozenPivotMatrix(): FrozenPivotPreview | null {
+    const snap = this.EffectiveFrozenSnapshot;
+    if (!snap || snap.Rows.length === 0 || snap.Columns.length < 2) {
+      return null;
+    }
+    const cfg = this.extractSignedDisplayStateConfig<
+      PivotViewConfigSpec & { measureField?: string; op?: PivotAggregateOp; showAs?: PivotShowAs }
+    >(snap, 'Pivot');
+
+    const stringCols = snap.Columns.filter((c) => (c.Type ?? 'string') === 'string' && !c.IsPrimaryKey);
+    const fallbackNumCol =
+      snap.Columns.find((c) => c.Type === 'number')?.Name ??
+      snap.Columns.find((c) => typeof snap.Rows[0]?.[c.Name] === 'number')?.Name;
+
+    const rowFields =
+      cfg?.rowFields && cfg.rowFields.length > 0
+        ? cfg.rowFields
+        : stringCols[0]?.Name
+          ? [stringCols[0].Name]
+          : [];
+    const columnFields: string[] = Array.isArray(cfg?.columnFields)
+      ? cfg.columnFields.filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
+      : stringCols[1]?.Name
+        ? [stringCols[1].Name]
+        : [];
+
+    if (rowFields.length === 0 && columnFields.length === 0) {
+      return null;
+    }
+
+    const values: PivotValueConfig[] = this.resolveFrozenPivotValues(cfg, fallbackNumCol);
+    const pivotConfig: PivotConfig = {
+      RowFields: rowFields,
+      ColumnFields: columnFields,
+      Values: values,
+      BlankLabel: cfg?.blankLabel,
+      DateBuckets: cfg?.dateBuckets,
+      SortDirection: cfg?.sortDirection,
+    };
+
+    const { entityInfo, user } = this.resolveSnapshotSecurityContext(snap);
+    const projection = PivotAggregatorEngine.Build(snap.Rows as ViewingRecord[], pivotConfig, entityInfo, user);
+    if (projection.Rows.length === 0 || projection.MetricLabels.length === 0) {
+      return null;
+    }
+
+    const primaryMetricLabel = projection.MetricLabels[0];
+    const primaryMetricCfg = projection.MetricConfigs[0];
+    const totalColCount = projection.ColumnKeys.length;
+    const visibleColKeys = projection.ColumnKeys.slice(0, MAX_FROZEN_PIVOT_COLUMNS);
+    const truncatedColumnCount = Math.max(0, totalColCount - visibleColKeys.length);
+    const colHeaders = projection.ColumnHeaders.slice(0, MAX_FROZEN_PIVOT_COLUMNS).map((parts) =>
+      parts.length > 0 ? parts.join(' / ') : 'Total',
+    );
+
+    const rows = projection.Rows.slice(0, MAX_FROZEN_PIVOT_ROWS).map((pivotRow) => {
+      const cells = visibleColKeys.map((colKey) => {
+        const displayVal = pivotRow.DisplayCells.get(colKey)?.[primaryMetricLabel] ?? 0;
+        return this.formatPivotMetricValue(displayVal, primaryMetricCfg);
+      });
+      // Use PivotAggregatorEngine's full RowTotals computed over 100% of columns BEFORE column cap!
+      const rawTotal = pivotRow.RowTotals[primaryMetricLabel] ?? null;
+      const displayTotal =
+        primaryMetricCfg.ShowAs && primaryMetricCfg.ShowAs !== 'value'
+          ? (pivotRow.DisplayRowTotals[primaryMetricLabel] ?? rawTotal)
+          : rawTotal;
+      return {
+        Label: pivotRow.RowLabels.join(' / ') || 'Total',
+        Cells: cells,
+        Total: displayTotal != null ? this.formatPivotMetricValue(displayTotal, primaryMetricCfg) : '—',
+        RawTotal: rawTotal,
+      };
+    });
+
+    const rawGrandTotal = projection.GrandTotals[primaryMetricLabel] ?? null;
+    const displayGrandTotal =
+      primaryMetricCfg.ShowAs && primaryMetricCfg.ShowAs !== 'value'
+        ? (projection.DisplayGrandTotals[primaryMetricLabel] ?? rawGrandTotal)
+        : rawGrandTotal;
+    const firstRowField = rowFields[0] ?? '';
+    const matchedRowCol = snap.Columns.find((c) => c.Name.toLowerCase() === firstRowField.toLowerCase());
+
+    return {
+      RowLabel: matchedRowCol?.DisplayName || firstRowField || 'Row',
+      ColHeaders: colHeaders,
+      TruncatedColumnCount: truncatedColumnCount,
+      Rows: rows,
+      GrandTotal: displayGrandTotal != null ? this.formatPivotMetricValue(displayGrandTotal, primaryMetricCfg) : '—',
+      RawGrandTotal: rawGrandTotal,
+    };
+  }
+
+  public OnRefreshClick(): void {
+    this.RefreshRequested.emit();
+    if (this.EffectiveDisplayMode === 'live') {
+      this.loadTargetIfNeeded(true);
+    }
+  }
+
+  public OnDisplayModeSelect(mode: EmbedDisplayMode): void {
+    if (this._presentationMode) {
+      return;
+    }
+    if (this._spec) {
+      this._spec = { ...this._spec, DisplayMode: mode };
+    }
+    this.DisplayModeChanged.emit(mode);
+    this.loadTargetIfNeeded();
+    this.cdr.markForCheck();
+  }
+
+  public OnViewTypeOverrideSelect(rawValue: string): void {
+    const normalized = rawValue ? NormalizeBuiltInViewTypeName(rawValue) : null;
+    if (this._spec) {
+      this._spec = { ...this._spec, ViewTypeOverride: normalized };
+    }
+    this.ViewTypeOverrideChanged.emit(normalized);
+    this.cdr.markForCheck();
+  }
+
+  public OnOpenInTabClick(): void {
+    if (!this._spec) {
+      return;
+    }
+    this.OpenInTabRequested.emit({
+      SourceKind: this._spec.SourceKind,
+      TargetId: this._spec.TargetId,
+      EntityName: this.ResolvedEntityInfo?.Name ?? this._entityName ?? this.EffectiveFrozenSnapshot?.EntityName ?? undefined,
+      ArtifactTypeName: this.ResolvedArtifactTypeName || this._artifactTypeName || undefined,
+    });
+  }
+
+  public OnRemoveClick(): void {
+    this.RemoveRequested.emit();
+  }
+
+  public OnFreezeClick(): void {
+    this.FreezeRequested.emit();
+  }
+
+  public OnEntityRecordOpened(event: RecordOpenedEvent): void {
+    if (!event?.entity || !event.record) {
+      return;
+    }
+    const compositeKey = CompositeKey.FromEntityRecord(event.entity, event.record);
+    this.OpenEntityRecord.emit({ entityName: event.entity.Name, compositeKey });
+  }
+
+  public OnReactOpenEntityRecord(event: { entityName: string; key: CompositeKey }): void {
+    if (!event?.entityName || !event.key) {
+      return;
+    }
+    this.OpenEntityRecord.emit({ entityName: event.entityName, compositeKey: event.key });
+  }
+
+  public OnQueryEntityLinkClick(event: QueryEntityLinkClickEvent): void {
+    if (!event?.entityName || !event.recordId) {
+      return;
+    }
+    const entity = this.ProviderToUse?.EntityByName(event.entityName);
+    const compositeKey = entity
+      ? CompositeKey.FromURLSegment(entity, event.recordId)
+      : CompositeKey.FromID(event.recordId); // first-pk-ok: fallback when query link target entity metadata is unavailable
+    this.OpenEntityRecord.emit({ entityName: event.entityName, compositeKey });
+  }
+
+  public FormatSnapshotCell(value: unknown): string {
+    if (value === null || value === undefined) {
+      return '—';
+    }
+    if (typeof value === 'number') {
+      return Number.isInteger(value) ? value.toLocaleString() : value.toLocaleString(undefined, { maximumFractionDigits: 2 });
+    }
+    if (typeof value === 'boolean') {
+      return value ? 'Yes' : 'No';
+    }
+    if (value instanceof Date) {
+      return value.toLocaleDateString();
+    }
+    return String(value);
+  }
+
+  /** Evaluates circular-reference and max-depth guards independently of data loading (`P1 #6`). */
+  private evaluateCycleAndDepthGuards(): boolean {
+    this.CycleBlocked = false;
+    this.DepthBlocked = false;
+    this.CycleGuardMessage = null;
+
+    if (!this._spec) {
+      return false;
+    }
+
+    const ancestors = this.collectEffectiveAncestors();
+    const maxDepth =
+      this._spec.MaxDepth && this._spec.MaxDepth > 0
+        ? Math.min(this._spec.MaxDepth, MJ_MAX_EMBED_DEPTH)
+        : MJ_MAX_EMBED_DEPTH;
+
+    if (this.IsArtifactSource && this._spec.TargetId) {
+      const normalizedTarget = this._spec.TargetId.trim().toLowerCase();
+      if (normalizedTarget && ancestors.has(normalizedTarget)) {
+        this.CycleBlocked = true;
+        this.CycleGuardMessage = `Circular embed blocked: this artifact is already open in an ancestor frame (${[...ancestors].join(' → ')}).`;
+        return true;
+      }
+    }
+
+    if (ancestors.size >= maxDepth) {
+      this.DepthBlocked = true;
+      this.CycleGuardMessage = `Maximum nested embed depth (${maxDepth}) reached. Open this item in a new tab to inspect further.`;
+      return true;
+    }
+
+    return false;
+  }
+
+  /** Runs guards and triggers live source loading ONLY when the effective load key actually changes (`P1 #6`). */
+  private loadTargetIfNeeded(force = false): void {
+    const blocked = this.evaluateCycleAndDepthGuards();
+    if (!this._spec || blocked) {
+      this.loadGeneration++;
+      this.lastLoadedKey = null;
+      this.IsLoading = false;
+      this.cdr.markForCheck();
+      return;
+    }
+
+    // Never fire live network queries when in snapshot, card, or Presentation Mode,
+    // and immediately cancel any in-flight live load via monotonic loadGeneration!
+    if (this.EffectiveDisplayMode === 'snapshot' || this.EffectiveDisplayMode === 'card') {
+      this.loadGeneration++;
+      this.lastLoadedKey = null;
+      this.IsLoading = false;
+      this.ErrorMessage = null;
+      this.AccessDenied = false;
+      this.cdr.markForCheck();
+      return;
+    }
+
+    const nextKey = this.computeEffectiveLoadKey();
+    if (!force && nextKey === this.lastLoadedKey) {
+      return;
+    }
+    this.lastLoadedKey = nextKey;
+    this.ErrorMessage = null;
+    this.AccessDenied = false;
+    void this.loadLiveSource(++this.loadGeneration);
+  }
+
+  private computeEffectiveLoadKey(): string {
+    const s = this._spec;
+    return [
+      s?.SourceKind ?? '',
+      (s?.TargetId ?? '').trim().toLowerCase(),
+      (s?.VersionId ?? '').trim().toLowerCase(),
+      this.EffectiveDisplayMode,
+      s?.ViewTypeOverride ?? '',
+      (this._entityName ?? '').trim().toLowerCase(),
+      this._viewEntity?.ID ?? '',
+      this._artifactVersion?.ID ?? '',
+      this._serializedQueryParams,
+    ].join('|');
+  }
+
+  private async loadLiveSource(gen: number): Promise<void> {
+    if (!this._spec) {
+      return;
+    }
+    try {
+      this.IsLoading = true;
+      this.cdr.markForCheck();
+
+      if (this.IsEntityViewSource) {
+        await this.loadEntityViewSource(gen);
+      } else if (this.IsComponentSpecSource) {
+        await this.loadComponentSpecSource(gen);
+      } else if (this.IsArtifactSource) {
+        await this.loadArtifactSource(gen);
+      } else if (this.IsSavedQuerySource) {
+        await this.loadSavedQuerySource(gen);
+      }
+    } catch (err) {
+      if (gen !== this.loadGeneration || this.destroyed) {
+        return;
+      }
+      LogError(err);
+      this.ErrorMessage = err instanceof Error ? err.message : 'Failed to load embedded content.';
+    } finally {
+      if (gen === this.loadGeneration && !this.destroyed) {
+        this.IsLoading = false;
+        this.cdr.markForCheck();
+      }
+    }
+  }
+
+  private async loadEntityViewSource(gen: number): Promise<void> {
+    const provider = this.ProviderToUse;
+    if (!provider || !this._spec) {
+      return;
+    }
+    const rv = RunView.FromMetadataProvider(provider);
+    const user = provider.CurrentUser;
+
+    await this.ensureViewTypesMapLoaded(rv, user);
+    if (gen !== this.loadGeneration || this.destroyed) {
+      return;
+    }
+
+    if (this._viewEntity) {
+      this.ResolvedViewEntity = this._viewEntity;
+      this.ResolvedTitle = this._viewEntity.Name || this.ResolvedTitle;
+      this.ResolvedViewTypeID = this._viewEntity.ViewTypeID ?? null;
+      this.ResolvedViewTypeName = this.lookupViewTypeName(this.ResolvedViewTypeID);
+      const ent =
+        provider.Entities.find((e) => UUIDsEqual(e.ID, this._viewEntity!.EntityID)) ??
+        (this._entityName ? provider.EntityByName(this._entityName) : undefined);
+      this.ResolvedEntityInfo = ent ?? null;
+      return;
+    }
+
+    if (this._spec.SourceKind === 'user_view' && this._spec.TargetId) {
+      const viewRes = await rv.RunView<MJUserViewEntityExtended>(
+        {
+          EntityName: 'MJ: User Views',
+          ExtraFilter: `ID='${EscapeSQLString(this._spec.TargetId)}'`,
+          MaxRows: 1,
+          ResultType: 'entity_object',
+        },
+        user,
+      );
+      if (gen !== this.loadGeneration || this.destroyed) {
+        return;
+      }
+      if (viewRes.Success && viewRes.Results && viewRes.Results.length > 0) {
+        const viewEnt = viewRes.Results[0];
+        this.ResolvedViewEntity = viewEnt;
+        this.ResolvedTitle = viewEnt.Name;
+        this.ResolvedViewTypeID = viewEnt.ViewTypeID ?? null;
+        this.ResolvedViewTypeName = this.lookupViewTypeName(this.ResolvedViewTypeID);
+        const entityInfo =
+          provider.Entities.find((e) => UUIDsEqual(e.ID, viewEnt.EntityID)) ??
+          (this._entityName ? provider.EntityByName(this._entityName) : undefined);
+        this.ResolvedEntityInfo = entityInfo ?? null;
+        if (entityInfo && !entityInfo.GetUserPermisions(user)?.CanRead) {
+          this.AccessDenied = true;
+          this.ErrorMessage = `You do not have permission to read ${entityInfo.DisplayNameOrName}.`;
+          this.ResolvedEntityInfo = null;
+        }
+        return;
+      }
+    }
+
+    const fallbackEntityName = this._entityName || (this._spec.SourceKind === 'entity_records' ? this._spec.TargetId : '');
+    if (fallbackEntityName) {
+      const ent = provider.EntityByName(fallbackEntityName);
+      if (!ent) {
+        this.ErrorMessage = `Entity '${fallbackEntityName}' was not found.`;
+        return;
+      }
+      if (!ent.GetUserPermisions(user)?.CanRead) {
+        this.AccessDenied = true;
+        this.ErrorMessage = `You do not have permission to read ${ent.DisplayNameOrName}.`;
+        return;
+      }
+      this.ResolvedEntityInfo = ent;
+      this.ResolvedTitle = this._spec.TitleOverride || ent.DisplayNameOrName;
+    }
+  }
+
+  /**
+   * Loads `SourceKind === 'component_spec'` from `MJ: Components` (enforcing read permissions & FLS)
+   * and parses `Specification` JSON for `<mj-react-component>` (`P1 #15`).
+   */
+  private async loadComponentSpecSource(gen: number): Promise<void> {
+    this.ResolvedComponentSpec = null;
+    if (!this._spec) {
+      return;
+    }
+    const provider = this.ProviderToUse;
+    const rawTarget = (this._spec.TargetId ?? '').trim();
+    if (!provider || !rawTarget) {
+      return;
+    }
+    const user = provider.CurrentUser;
+    const compEntityInfo = provider.EntityByName('MJ: Components');
+    if (compEntityInfo && !compEntityInfo.GetUserPermisions(user)?.CanRead) {
+      this.AccessDenied = true;
+      this.ErrorMessage = `You do not have permission to read ${compEntityInfo.DisplayNameOrName}.`;
+      return;
+    }
+
+    const rv = RunView.FromMetadataProvider(provider);
+    const safeTarget = EscapeSQLString(rawTarget);
+    const filter = UUID_PATTERN.test(rawTarget) ? `ID='${safeTarget}'` : `Name='${safeTarget}'`;
+    const compRes = await rv.RunView<{
+      ID?: string;
+      Name?: string;
+      Title?: string | null;
+      Specification?: string | null;
+    }>(
+      {
+        EntityName: 'MJ: Components',
+        ExtraFilter: filter,
+        Fields: ['ID', 'Name', 'Title', 'Specification'],
+        MaxRows: 1,
+        ResultType: 'simple',
+      },
+      user,
+    );
+    if (gen !== this.loadGeneration || this.destroyed) {
+      return;
+    }
+    if (!compRes.Success || !compRes.Results || compRes.Results.length === 0) {
+      this.ErrorMessage = `Component '${rawTarget}' was not found.`;
+      return;
+    }
+
+    const row = compRes.Results[0];
+    this.ResolvedTitle = this._spec.TitleOverride || row.Title || row.Name || 'Component';
+    this.ResolvedArtifactTypeName = 'Component';
+
+    const parsedSpec =
+      typeof row.Specification === 'string' && row.Specification.trim().length > 0
+        ? SafeJSONParse<ComponentSpec>(row.Specification)
+        : null;
+    if (!parsedSpec || typeof parsedSpec !== 'object') {
+      this.ErrorMessage = `Component '${row.Name || rawTarget}' does not contain a valid Specification.`;
+      return;
+    }
+    this.ResolvedComponentSpec = parsedSpec;
+  }
+
+  private async loadArtifactSource(gen: number): Promise<void> {
+    if (!this._spec) {
+      return;
+    }
+    if (this._artifactVersion) {
+      this.ResolvedArtifactVersion = this._artifactVersion;
+      this.ResolvedArtifactTypeName = this._artifactTypeName || 'Artifact';
+      this.ResolvedVersionNumber = this._artifactVersion.VersionNumber ?? null;
+      this.ResolvedTitle = this._artifactVersion.Name || this.ResolvedTitle;
+      return;
+    }
+
+    const provider = this.ProviderToUse;
+    if (!provider || !this._spec.TargetId) {
+      return;
+    }
+    const user = provider.CurrentUser;
+    const perms = await ArtifactPermissionEngine.Instance.ResolvePermissions(provider, this._spec.TargetId, user);
+    if (gen !== this.loadGeneration || this.destroyed) {
+      return;
+    }
+    if (!perms.CanRead) {
+      this.AccessDenied = true;
+      this.ErrorMessage = perms.Reason || 'You do not have permission to view this embedded artifact.';
+      return;
+    }
+
+    const rv = RunView.FromMetadataProvider(provider);
+    const safeId = EscapeSQLString(this._spec.TargetId);
+    const versionFilter = this._spec.VersionId
+      ? `ArtifactID='${safeId}' AND ID='${EscapeSQLString(this._spec.VersionId)}'`
+      : `ArtifactID='${safeId}'`;
+
+    const [artRes, verRes] = await rv.RunViews(
+      [
+        {
+          EntityName: 'MJ: Artifacts',
+          ExtraFilter: `ID='${safeId}'`,
+          Fields: ['ID', 'Name', 'Type'],
+          MaxRows: 1,
+          ResultType: 'simple',
+        },
+        {
+          EntityName: 'MJ: Artifact Versions',
+          ExtraFilter: versionFilter,
+          OrderBy: 'VersionNumber DESC',
+          MaxRows: 1,
+          ResultType: 'entity_object',
+        },
+      ],
+      user,
+    );
+    if (gen !== this.loadGeneration || this.destroyed) {
+      return;
+    }
+
+    const artRow = artRes.Results?.[0] as { ID: string; Name?: string; Type?: string } | undefined;
+    const verEntity = verRes.Results?.[0] as MJArtifactVersionEntity | undefined;
+    if (!artRow || !verEntity) {
+      this.ErrorMessage = 'Embedded artifact or version was not found.';
+      return;
+    }
+
+    this.ResolvedTitle = artRow.Name || verEntity.Name || 'Embedded Artifact';
+    this.ResolvedArtifactTypeName = artRow.Type || this._artifactTypeName || 'Artifact';
+    this.ResolvedVersionNumber = verEntity.VersionNumber ?? null;
+    this.ResolvedArtifactVersion = verEntity;
+  }
+
+  /**
+   * Resolves `SourceKind === 'saved_query'` targets: passes UUID IDs directly and resolves
+   * name-only query references via `QueryEngine` or `RunView('MJ: Queries')` before mounting
+   * `<mj-query-viewer>` (`P1 #15`).
+   */
+  private async loadSavedQuerySource(gen: number): Promise<void> {
+    if (!this._spec) {
+      this.ResolvedQueryId = null;
+      return;
+    }
+    const rawTarget = (this._spec.TargetId ?? '').trim();
+    if (!rawTarget) {
+      this.ResolvedQueryId = null;
+      return;
+    }
+    if (UUID_PATTERN.test(rawTarget)) {
+      this.ResolvedQueryId = rawTarget;
+      this.ResolvedTitle = this._spec.TitleOverride || this.ResolvedTitle || 'Saved Query';
+      return;
+    }
+
+    const provider = this.ProviderToUse;
+    if (!provider) {
+      this.ResolvedQueryId = null;
+      this.ErrorMessage = `Cannot resolve saved query '${rawTarget}': metadata provider unavailable.`;
+      return;
+    }
+
+    // 1. Check already-loaded QueryEngine metadata for a matching Name or ID
+    const lowerTarget = rawTarget.toLowerCase();
+    try {
+      const engine = QueryEngine.GetProviderInstance(provider, QueryEngine) as QueryEngine;
+      const matched = engine?.Queries?.find(
+        (q) => UUIDsEqual(q.ID, rawTarget) || q.Name.trim().toLowerCase() === lowerTarget,
+      );
+      if (matched) {
+        this.ResolvedQueryId = matched.ID;
+        this.ResolvedTitle = this._spec.TitleOverride || matched.Name;
+        return;
+      }
+    } catch {
+      // Fall through to RunView lookup when QueryEngine is not initialized
+    }
+
+    // 2. Resolve by Name via RunView('MJ: Queries') as the current user
+    const rv = RunView.FromMetadataProvider(provider);
+    const res = await rv.RunView<{ ID?: string; Name?: string }>(
+      {
+        EntityName: 'MJ: Queries',
+        ExtraFilter: `Name='${EscapeSQLString(rawTarget)}'`,
+        Fields: ['ID', 'Name'],
+        MaxRows: 1,
+        ResultType: 'simple',
+      },
+      provider.CurrentUser,
+    );
+    if (gen !== this.loadGeneration || this.destroyed) {
+      return;
+    }
+
+    const found = res.Success && res.Results && res.Results.length > 0 ? res.Results[0] : undefined;
+    if (found?.ID) {
+      this.ResolvedQueryId = found.ID;
+      this.ResolvedTitle = this._spec.TitleOverride || found.Name || rawTarget;
+      return;
+    }
+
+    this.ResolvedQueryId = null;
+    this.ErrorMessage = `Saved query '${rawTarget}' was not found.`;
+  }
+
+  private async ensureViewTypesMapLoaded(rv: RunView, user: typeof this.ProviderToUse.CurrentUser): Promise<void> {
+    if (this.viewTypeIdByName.size > 0) {
+      return;
+    }
+    const res = await rv.RunView<{ ID: string; Name: string }>(
+      {
+        EntityName: 'MJ: View Types',
+        Fields: ['ID', 'Name'],
+        ResultType: 'simple',
+      },
+      user,
+    );
+    if (!res.Success || !res.Results) {
+      return;
+    }
+    for (const row of res.Results) {
+      const canonical = NormalizeBuiltInViewTypeName(row.Name);
+      if (row.ID && canonical) {
+        this.viewTypeIdByName.set(canonical.toLowerCase(), row.ID);
+        this.viewTypeNameById.set(row.ID.trim().toLowerCase(), canonical);
+      }
+    }
+  }
+
+  private lookupViewTypeName(viewTypeId: string | null | undefined): BuiltInViewTypeName | null {
+    if (!viewTypeId) {
+      return null;
+    }
+    return this.viewTypeNameById.get(viewTypeId.trim().toLowerCase()) ?? null;
+  }
+
+  private invalidateSnapshotProjectionCache(): void {
+    this.cachedProjectedSnapKey = '';
+  }
+
+  private ensureSnapshotProjected(): void {
+    const snap = this._frozenSnapshot;
+    const provider = this.ProviderToUse;
+    const user = provider?.CurrentUser;
+    const key = [
+      snap ? snap.FrozenAt : 'null',
+      snap?.SnapshotContentHash ?? '',
+      snap?.EntityName ?? '',
+      snap?.Rows?.length ?? 0,
+      snap?.Columns?.length ?? 0,
+      this._entityName ?? '',
+      this._spec?.SourceKind ?? '',
+      this._spec?.TargetId ?? '',
+      user?.ID ?? '',
+    ].join('|');
+
+    if (key === this.cachedProjectedSnapKey) {
+      return;
+    }
+    this.cachedProjectedSnapKey = key;
+
+    if (!snap) {
+      this.cachedProjectedSnap = null;
+      this.cachedSnapshotProjectionError = null;
+      return;
+    }
+
+    const isEntityBacked = this.IsEntityViewSource || Boolean(snap.EntityName?.trim());
+    if (!isEntityBacked) {
+      this.cachedProjectedSnap = snap;
+      this.cachedSnapshotProjectionError = null;
+      return;
+    }
+
+    const projection = DocumentLiveBlockEngine.Instance.ProjectFrozenSnapshotForViewer(
+      {
+        Kind: 'EntityView',
+        EntityName: this._entityName ?? undefined,
+        ViewID: this._spec?.SourceKind === 'user_view' ? this._spec.TargetId : undefined,
+        FrozenSnapshot: snap,
+      },
+      user,
+      provider,
+    );
+    this.cachedProjectedSnap = projection.Snapshot;
+    this.cachedSnapshotProjectionError = projection.Allowed
+      ? null
+      : (projection.ErrorMessage ?? 'Cannot enforce field-level security on frozen snapshot.');
+  }
+
+  private resolveSnapshotSecurityContext(snap: FrozenBlockSnapshot): {
+    entityInfo: EntityInfo | null;
+    user: UserInfo | null;
+  } {
+    const provider = this.ProviderToUse;
+    const user = provider?.CurrentUser ?? null;
+    const entityName = (snap.EntityName ?? '').trim();
+    const entityInfo =
+      entityName && provider && typeof provider.EntityByName === 'function'
+        ? (provider.EntityByName(entityName) ?? null)
+        : null;
+    return { entityInfo, user };
+  }
+
+  private extractSignedDisplayStateConfig<T extends object>(
+    snap: FrozenBlockSnapshot,
+    viewType: 'Chart' | 'Kanban' | 'Pivot',
+  ): T | null {
+    const raw = snap.DisplayState;
+    if (!raw) {
+      return null;
+    }
+    const parsed: RawDisplayStateRecord | null =
+      typeof raw === 'string'
+        ? SafeJSONParse<RawDisplayStateRecord>(raw)
+        : typeof raw === 'object' && !Array.isArray(raw)
+          ? (raw as RawDisplayStateRecord)
+          : null;
+    if (!parsed) {
+      return null;
+    }
+
+    const vtc = parsed['viewTypeConfigs'];
+    if (Array.isArray(vtc)) {
+      const entries = vtc as DisplayStateEntry[];
+      const matched =
+        (snap.ViewTypeID
+          ? entries.find((e) => e?.viewTypeId && UUIDsEqual(e.viewTypeId, snap.ViewTypeID!))
+          : undefined) ??
+        entries.find(
+          (e) =>
+            typeof e?.viewTypeName === 'string' &&
+            e.viewTypeName.trim().toLowerCase() === viewType.toLowerCase(),
+        ) ??
+        entries.find((e) => this.matchesViewTypeConfigShape(e?.config, viewType));
+      if (matched?.config && typeof matched.config === 'object') {
+        return matched.config as T;
+      }
+    } else if (vtc && typeof vtc === 'object') {
+      const keyed = vtc as Record<string, unknown>;
+      const candidates = [
+        snap.ViewTypeID,
+        snap.ViewTypeID?.toLowerCase(),
+        viewType,
+        viewType.toLowerCase(),
+        `${viewType}ViewType`,
+      ].filter((k): k is string => Boolean(k));
+      for (const key of candidates) {
+        const val = keyed[key];
+        if (val && typeof val === 'object' && !Array.isArray(val)) {
+          const rec = val as DisplayStateEntry;
+          return (rec.config && typeof rec.config === 'object' ? rec.config : rec) as T;
+        }
+      }
+    }
+
+    if (this.matchesViewTypeConfigShape(parsed, viewType)) {
+      return parsed as T;
+    }
+    return null;
+  }
+
+  private matchesViewTypeConfigShape(
+    obj: RawDisplayStateRecord | undefined,
+    viewType: 'Chart' | 'Kanban' | 'Pivot',
+  ): boolean {
+    if (!obj || typeof obj !== 'object') {
+      return false;
+    }
+    if (viewType === 'Chart') {
+      return 'chartType' in obj || 'categoryField' in obj || 'valueField' in obj || 'groupByField' in obj;
+    }
+    if (viewType === 'Kanban') {
+      return 'groupByField' in obj || 'wipLimits' in obj || 'swimlaneField' in obj;
+    }
+    return 'rowFields' in obj || 'columnFields' in obj || 'values' in obj || 'measureField' in obj;
+  }
+
+  private resolveFrozenPivotValues(
+    cfg: (PivotViewConfigSpec & { measureField?: string; op?: PivotAggregateOp; showAs?: PivotShowAs }) | null,
+    fallbackNumCol: string | undefined,
+  ): PivotValueConfig[] {
+    if (Array.isArray(cfg?.values) && cfg.values.length > 0) {
+      return cfg.values
+        .filter((v) => v && typeof v.field === 'string' && v.field.trim().length > 0)
+        .map((v) => ({
+          Field: v.field,
+          Op: v.op ?? 'sum',
+          Label: v.label,
+          ShowAs: v.showAs,
+          Format: v.format,
+          CurrencyCode: v.currencyCode,
+          Decimals: v.decimals,
+        }));
+    }
+    if (cfg?.measureField && cfg.measureField.trim().length > 0) {
+      return [
+        {
+          Field: cfg.measureField.trim(),
+          Op: cfg.op ?? 'sum',
+          ShowAs: cfg.showAs,
+        },
+      ];
+    }
+    return [
+      {
+        Field: fallbackNumCol ?? '*',
+        Op: fallbackNumCol ? 'sum' : 'count',
+      },
+    ];
+  }
+
+  private formatPivotMetricValue(val: number, cfg: PivotValueConfig): string {
+    if (cfg.ShowAs && cfg.ShowAs !== 'value') {
+      return `${(val * 100).toFixed(cfg.Decimals ?? 1)}%`;
+    }
+    if (cfg.Format === 'percent') {
+      return `${(val * 100).toFixed(cfg.Decimals ?? 1)}%`;
+    }
+    if (cfg.Format === 'integer') {
+      return Math.round(val).toLocaleString();
+    }
+    return this.formatCompactNumber(val);
+  }
+
+  private areNormalizedSetsEqual(
+    a: ReadonlySet<string> | null,
+    b: ReadonlySet<string> | null,
+  ): boolean {
+    if (a === b) {
+      return true;
+    }
+    const normA = new Set<string>();
+    if (a) {
+      for (const id of a) {
+        const trimmed = id.trim().toLowerCase();
+        if (trimmed) normA.add(trimmed);
+      }
+    }
+    const normB = new Set<string>();
+    if (b) {
+      for (const id of b) {
+        const trimmed = id.trim().toLowerCase();
+        if (trimmed) normB.add(trimmed);
+      }
+    }
+    if (normA.size !== normB.size) {
+      return false;
+    }
+    for (const id of normA) {
+      if (!normB.has(id)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private serializeQueryParams(params: BlockRecord | null): string {
+    if (!params) {
+      return '';
+    }
+    const keys = Object.keys(params).sort();
+    const ordered: BlockRecord = {};
+    for (const k of keys) {
+      ordered[k] = params[k];
+    }
+    return JSON.stringify(ordered);
+  }
+
+  private convertToQueryParameterValues(params: BlockRecord | null): QueryParameterValues | null {
+    if (!params) {
+      return null;
+    }
+    const out: QueryParameterValues = {};
+    let hasAny = false;
+    for (const [key, value] of Object.entries(params)) {
+      if (value === undefined) {
+        continue;
+      }
+      hasAny = true;
+      if (
+        value === null ||
+        typeof value === 'string' ||
+        typeof value === 'number' ||
+        typeof value === 'boolean' ||
+        value instanceof Date
+      ) {
+        out[key] = value;
+      } else if (Array.isArray(value)) {
+        out[key] = value.map((item) => String(item));
+      } else {
+        out[key] = JSON.stringify(value);
+      }
+    }
+    return hasAny ? out : null;
+  }
+
+  private collectEffectiveAncestors(): Set<string> {
+    const ancestors = new Set<string>();
+    if (this.parentAncestors) {
+      for (const id of this.parentAncestors) {
+        const normalized = id.trim().toLowerCase();
+        if (normalized) {
+          ancestors.add(normalized);
+        }
+      }
+    }
+    if (this._ancestorArtifactIDs) {
+      for (const id of this._ancestorArtifactIDs) {
+        const normalized = id.trim().toLowerCase();
+        if (normalized) {
+          ancestors.add(normalized);
+        }
+      }
+    }
+    return ancestors;
+  }
+
+  private getIconForViewType(viewType: BuiltInViewTypeName): string {
+    switch (viewType) {
+      case 'Chart':
+        return 'fa-solid fa-chart-column';
+      case 'Pivot':
+        return 'fa-solid fa-table-cells';
+      case 'Kanban':
+        return 'fa-solid fa-columns';
+      case 'Cards':
+        return 'fa-solid fa-grip';
+      case 'Timeline':
+        return 'fa-solid fa-timeline';
+      case 'Map':
+        return 'fa-solid fa-map-location-dot';
+      case 'Calendar':
+        return 'fa-solid fa-calendar-days';
+      case 'Cluster':
+        return 'fa-solid fa-circle-nodes';
+      case 'TagCloud':
+        return 'fa-solid fa-cloud';
+      case 'Grid':
+      default:
+        return 'fa-solid fa-table';
+    }
+  }
+
+  private formatCompactNumber(val: number): string {
+    if (Math.abs(val) >= 1_000_000) {
+      return `${(val / 1_000_000).toFixed(1)}M`;
+    }
+    if (Math.abs(val) >= 1_000) {
+      return `${(val / 1_000).toFixed(1)}K`;
+    }
+    return Number.isInteger(val) ? val.toLocaleString() : val.toFixed(1);
+  }
+}
