@@ -190,20 +190,63 @@ var MapCore = (function () {
     // Popup Click Handler
     // ================================================================
 
-    function setupPopupClickHandler(map, config) {
-        map.on('popupopen', function () {
-            setTimeout(function () {
-                var links = document.querySelectorAll('.mj-map-popup-record');
-                links.forEach(function (link) {
-                    link.addEventListener('click', function (e) {
-                        var recordId = e.currentTarget.getAttribute('data-record-id') || '';
-                        if (config.onPopupRecordClick) {
-                            config.onPopupRecordClick(recordId);
-                        }
-                    });
-                });
-            }, 50);
-        });
+    function setupPopupClickHandler(map, config, container) {
+        var destroyed = false;
+        var activePopupEl = null;
+        var activePopupClickHandler = null;
+
+        function detachActivePopup() {
+            if (activePopupEl && activePopupClickHandler && typeof activePopupEl.removeEventListener === 'function') {
+                activePopupEl.removeEventListener('click', activePopupClickHandler);
+            }
+            activePopupEl = null;
+            activePopupClickHandler = null;
+        }
+
+        function onPopupOpen(e) {
+            if (destroyed) return;
+            detachActivePopup();
+
+            var popupEl = (e && e.popup && typeof e.popup.getElement === 'function')
+                ? e.popup.getElement()
+                : null;
+            var scopeEl = popupEl || container;
+            if (!scopeEl || typeof scopeEl.addEventListener !== 'function') return;
+
+            activePopupEl = scopeEl;
+            activePopupClickHandler = function (clickEvent) {
+                if (destroyed) return;
+                var target = clickEvent && clickEvent.target;
+                var link = target && typeof target.closest === 'function'
+                    ? target.closest('.mj-map-popup-record')
+                    : null;
+                if (!link) return;
+                if (typeof scopeEl.contains === 'function' && !scopeEl.contains(link)) {
+                    return;
+                }
+                var recordId = link.getAttribute('data-record-id') || '';
+                if (config.onPopupRecordClick) {
+                    config.onPopupRecordClick(recordId);
+                }
+            };
+            scopeEl.addEventListener('click', activePopupClickHandler);
+        }
+
+        function onPopupClose() {
+            detachActivePopup();
+        }
+
+        map.on('popupopen', onPopupOpen);
+        map.on('popupclose', onPopupClose);
+
+        return function cleanupPopupClickHandler() {
+            destroyed = true;
+            detachActivePopup();
+            if (map && typeof map.off === 'function') {
+                map.off('popupopen', onPopupOpen);
+                map.off('popupclose', onPopupClose);
+            }
+        };
     }
 
     // ================================================================
@@ -508,25 +551,29 @@ var MapCore = (function () {
                     if (cl.points[k].lng > maxLng) maxLng = cl.points[k].lng;
                 }
                 var samePoint = (Math.abs(maxLat - minLat) < 1e-6) && (Math.abs(maxLng - minLng) < 1e-6);
-                var popupTitle = cl.records.length + ' records in cluster';
-                clusterMarker.bindPopup(buildClusterPopup(cl.records, popupTitle, config));
 
-                (function (cMarker, latLngList, isSamePoint, maxZ) {
+                (function (cMarker, latLngList, recordsInCluster, isSamePoint, maxZ) {
                     cMarker.on('click', function () {
                         var currentZoom = typeof map.getZoom === 'function' ? map.getZoom() : 0;
                         if (!isSamePoint && currentZoom < maxZ && typeof map.fitBounds === 'function') {
-                            if (typeof cMarker.closePopup === 'function') {
-                                cMarker.closePopup();
-                            }
                             map.fitBounds(L.latLngBounds(latLngList), {
                                 padding: [48, 48],
                                 maxZoom: maxZ
                             });
-                        } else if (typeof cMarker.openPopup === 'function') {
-                            cMarker.openPopup();
+                            return;
+                        }
+                        var popupTitle = recordsInCluster.length + ' records in cluster';
+                        var popupHtml = buildClusterPopup(recordsInCluster, popupTitle, config);
+                        if (typeof cMarker.bindPopup === 'function' && typeof cMarker.openPopup === 'function') {
+                            cMarker.bindPopup(popupHtml).openPopup();
+                        } else if (typeof L.popup === 'function') {
+                            L.popup()
+                                .setLatLng(typeof cMarker.getLatLng === 'function' ? cMarker.getLatLng() : latLngList[0])
+                                .setContent(popupHtml)
+                                .openOn(map);
                         }
                     });
-                })(clusterMarker, clusterLatLngs, samePoint, clusterMaxZoom);
+                })(clusterMarker, clusterLatLngs, cl.records, samePoint, clusterMaxZoom);
 
                 layer.addLayer(clusterMarker);
             }
@@ -891,8 +938,8 @@ var MapCore = (function () {
 
         _markerLayer = L.layerGroup().addTo(_map);
 
-        // Set up popup click handler for record drill-through
-        setupPopupClickHandler(_map, _config);
+        // Set up popup click handler for record drill-through (strictly scoped to this map/popup)
+        var _cleanupPopupClickHandler = setupPopupClickHandler(_map, _config, config.container);
 
         // Set up moveend handler for display state persistence
         if (config.onMoveEnd) {
@@ -1055,6 +1102,10 @@ var MapCore = (function () {
             /** Clean up Leaflet instance and layers. */
             destroy: function () {
                 detachZoomClusterListener();
+                if (_cleanupPopupClickHandler) {
+                    _cleanupPopupClickHandler();
+                    _cleanupPopupClickHandler = null;
+                }
                 if (_map) {
                     _map.remove();
                     _map = null;

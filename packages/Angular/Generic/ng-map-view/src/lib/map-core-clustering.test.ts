@@ -224,13 +224,15 @@ describe('MapCore built-in zoom-aware clustering (@memberjunction/geo-maps)', ()
     expect(harness.addedLayers).toHaveLength(1);
     const clusterBadge = harness.addedLayers[0];
     expect(clusterBadge.options?.icon?.options.html).toContain('>2<');
-    expect(clusterBadge.popupHtml).toContain('Suite 100');
-    expect(clusterBadge.popupHtml).toContain('Suite 200');
+    // Popup is lazily bound ONLY on click when not zooming
+    expect(clusterBadge.popupHtml).toBeUndefined();
 
     const fitCountBeforeClick = harness.fitBoundsCalls.length;
     clusterBadge.click();
     expect(harness.fitBoundsCalls.length).toBe(fitCountBeforeClick);
     expect(clusterBadge.popupOpened).toBe(true);
+    expect(clusterBadge.popupHtml).toContain('Suite 100');
+    expect(clusterBadge.popupHtml).toContain('Suite 200');
 
     engine.destroy();
   });
@@ -272,5 +274,208 @@ describe('MapCore built-in zoom-aware clustering (@memberjunction/geo-maps)', ()
     expect(harness.zoomListeners.size).toBe(0);
 
     engine.destroy();
+  });
+
+  it('P1: zoom-only cluster clicks fire 0 popupopen events and destroyed maps never leak popup clicks into another map', () => {
+    // Simulate Leaflet multi-map DOM where each map has its own container and popup elements,
+    // and where clicking a marker with a bound popup automatically fires `popupopen` (real Leaflet behavior).
+    const mapRecords = new Map<
+      HTMLElement,
+      {
+        zoomLevel: number;
+        popupOpenCount: number;
+        addedLayers: FakeMarker[];
+        listeners: Map<string, Set<(e?: unknown) => void>>;
+      }
+    >();
+
+    const multiMapL = {
+      map: vi.fn((container: HTMLElement) => {
+        const state = {
+          zoomLevel: 2,
+          popupOpenCount: 0,
+          addedLayers: [] as FakeMarker[],
+          listeners: new Map<string, Set<(e?: unknown) => void>>(),
+        };
+        mapRecords.set(container, state);
+
+        const emit = (event: string, payload?: unknown) => {
+          for (const cb of Array.from(state.listeners.get(event) ?? [])) {
+            cb(payload);
+          }
+        };
+
+        const fakeMap = {
+          _container: container,
+          _emit: emit,
+          on: vi.fn((event: string, cb: (e?: unknown) => void) => {
+            let set = state.listeners.get(event);
+            if (!set) {
+              set = new Set();
+              state.listeners.set(event, set);
+            }
+            set.add(cb);
+            return fakeMap;
+          }),
+          off: vi.fn((event: string, cb: (e?: unknown) => void) => {
+            state.listeners.get(event)?.delete(cb);
+            return fakeMap;
+          }),
+          getZoom: () => state.zoomLevel,
+          getCenter: () => ({ lat: 40, lng: -74 }),
+          getBounds: () => ({ getNorth: () => 50, getSouth: () => 30, getEast: () => -60, getWest: () => -90 }),
+          fitBounds: vi.fn(() => fakeMap),
+          latLngToContainerPoint: (ll: FakeLatLng) => {
+            const scale = Math.pow(2, state.zoomLevel) * 2;
+            return { x: (ll.lng + 180) * scale, y: (90 - ll.lat) * scale };
+          },
+          invalidateSize: vi.fn(),
+          remove: vi.fn(),
+        };
+        return fakeMap;
+      }),
+      control: { attribution: vi.fn(() => ({ addTo: vi.fn() })) },
+      tileLayer: vi.fn(() => ({ addTo: vi.fn() })),
+      layerGroup: vi.fn(() => {
+        let boundContainer: HTMLElement | null = null;
+        const group = {
+          addTo: vi.fn((m: { _container: HTMLElement }) => {
+            boundContainer = m._container;
+            return group;
+          }),
+          clearLayers: vi.fn(() => {
+            if (boundContainer) mapRecords.get(boundContainer)!.addedLayers.length = 0;
+          }),
+          addLayer: vi.fn((layer: FakeMarker & { _ownerContainer?: HTMLElement }) => {
+            if (boundContainer) {
+              layer._ownerContainer = boundContainer;
+              mapRecords.get(boundContainer)!.addedLayers.push(layer);
+            }
+          }),
+        };
+        return group;
+      }),
+      latLng: (lat: number, lng: number): FakeLatLng => ({ lat, lng }),
+      latLngBounds: (pts: FakeLatLng[]) => ({ _points: pts }),
+      divIcon: (options: FakeDivIcon['options']): FakeDivIcon => ({ __isDivIcon: true, options }),
+      marker: (pos: FakeLatLng | [number, number], options?: { icon?: FakeDivIcon }): FakeMarker => {
+        const latLng: FakeLatLng = Array.isArray(pos) ? { lat: pos[0], lng: pos[1] } : pos;
+        const handlers = new Map<string, Array<() => void>>();
+        let currentPopupEl: HTMLDivElement | null = null;
+
+        const openPopupOnOwner = (ownerContainer: HTMLElement | undefined, html: string) => {
+          if (!ownerContainer) return;
+          const st = mapRecords.get(ownerContainer);
+          if (!st) return;
+          st.popupOpenCount++;
+          currentPopupEl = document.createElement('div');
+          currentPopupEl.className = 'leaflet-popup';
+          currentPopupEl.innerHTML = html;
+          ownerContainer.appendChild(currentPopupEl);
+          for (const cb of Array.from(st.listeners.get('popupopen') ?? [])) {
+            cb({ popup: { getElement: () => currentPopupEl } });
+          }
+        };
+
+        const marker: FakeMarker & { _ownerContainer?: HTMLElement } = {
+          latLng,
+          options,
+          handlers,
+          popupOpened: false,
+          popupClosed: false,
+          bindPopup(html: string) {
+            this.popupHtml = html;
+            return this;
+          },
+          openPopup() {
+            this.popupOpened = true;
+            if (this.popupHtml) {
+              openPopupOnOwner(this._ownerContainer, this.popupHtml);
+            }
+            return this;
+          },
+          closePopup() {
+            this.popupClosed = true;
+            return this;
+          },
+          on(event: string, cb: () => void) {
+            const list = handlers.get(event) ?? [];
+            list.push(cb);
+            handlers.set(event, list);
+            return this;
+          },
+          click() {
+            // Real Leaflet opens a pre-bound popup BEFORE/ALONGSIDE custom click handlers
+            if (this.popupHtml) {
+              this.openPopup();
+            }
+            for (const cb of handlers.get('click') ?? []) {
+              cb();
+            }
+          },
+        };
+        return marker;
+      },
+    };
+
+    (globalThis as Record<string, unknown>)['L'] = multiMapL;
+
+    const callbacks: string[] = [];
+    const hostRoot = document.createElement('div');
+    document.body.appendChild(hostRoot);
+
+    try {
+      // Mount Map A with an open single-record popup
+      const containerA = document.createElement('div');
+      hostRoot.appendChild(containerA);
+      const engineA = MapCore.createEngine({
+        container: containerA,
+        clusterMarkers: false,
+        onPopupRecordClick: (id) => callbacks.push(`A:${id}`),
+      });
+      engineA.render([{ ID: 'rec-A', Name: 'Map A Record', __mj_Latitude: 40.71, __mj_Longitude: -74.0 }], 'point');
+      const markerA = mapRecords.get(containerA)!.addedLayers[0];
+      markerA.click();
+      expect(mapRecords.get(containerA)!.popupOpenCount).toBe(1);
+
+      // Mount and destroy 4 transient maps B0..B3, clicking a zoomable cluster on each before destroy
+      for (let i = 0; i < 4; i++) {
+        const containerB = document.createElement('div');
+        hostRoot.appendChild(containerB);
+        const engineB = MapCore.createEngine({
+          container: containerB,
+          clusterMarkers: true,
+          onPopupRecordClick: (id) => callbacks.push(`B${i}:${id}`),
+        });
+        engineB.render(
+          [
+            { ID: `b-${i}-1`, Name: `B${i} One`, __mj_Latitude: 40.71, __mj_Longitude: -74.0 },
+            { ID: `b-${i}-2`, Name: `B${i} Two`, __mj_Latitude: 40.75, __mj_Longitude: -74.05 },
+          ],
+          'point',
+        );
+        const clusterB = mapRecords.get(containerB)!.addedLayers[0];
+        clusterB.click();
+
+        // Zoom-only cluster click MUST fire 0 popupopen events
+        expect(mapRecords.get(containerB)!.popupOpenCount).toBe(0);
+
+        engineB.destroy();
+        // Verify popupopen/popupclose listeners were detached on destroy
+        expect(mapRecords.get(containerB)!.listeners.get('popupopen')?.size ?? 0).toBe(0);
+        expect(mapRecords.get(containerB)!.listeners.get('popupclose')?.size ?? 0).toBe(0);
+        containerB.remove();
+      }
+
+      // Clicking the popup record inside Map A MUST invoke ONLY Map A's callback once
+      const linkInA = containerA.querySelector('.mj-map-popup-record') as HTMLElement;
+      expect(linkInA).not.toBeNull();
+      linkInA.click();
+      expect(callbacks).toEqual(['A:rec-A']);
+
+      engineA.destroy();
+    } finally {
+      hostRoot.remove();
+    }
   });
 });
