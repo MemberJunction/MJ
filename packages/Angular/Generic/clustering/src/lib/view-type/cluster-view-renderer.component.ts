@@ -797,6 +797,24 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
     if (!selectedCluster || !entity || membersSnapshot.length === 0 || this.IsSavingClusterList) {
       return false;
     }
+    const validRecordIds: string[] = [];
+    let missingRecordIdCount = 0;
+    for (const pt of membersSnapshot) {
+      const recordId = this.extractValidEntityRecordId(pt);
+      if (recordId) {
+        validRecordIds.push(recordId);
+      } else {
+        missingRecordIdCount++;
+      }
+    }
+
+    if (validRecordIds.length === 0) {
+      this.SaveListNotice =
+        'Cannot save cluster as list: cluster members are missing valid entity RecordID metadata.';
+      this.cdr.detectChanges();
+      return false;
+    }
+
     this.IsSavingClusterList = true;
     this.SaveListNotice = null;
     this.cdr.detectChanges();
@@ -807,7 +825,7 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
       const listEntity = await provider.GetEntityObject<MJListEntity>('MJ: Lists', user);
       const listName = `${selectedCluster.Label} (${entity.DisplayName || entity.Name})`.slice(0, 100);
       listEntity.Name = listName;
-      listEntity.Description = `Saved from Cluster view (${membersSnapshot.length} records)`;
+      listEntity.Description = `Saved from Cluster view (${validRecordIds.length} records)`;
       listEntity.EntityID = entity.ID;
       if (user?.ID) {
         listEntity.UserID = user.ID;
@@ -823,18 +841,12 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
       }
 
       let savedCount = 0;
-      let failedCount = 0;
-      let firstError: string | null = null;
+      let failedCount = missingRecordIdCount;
+      let firstError: string | null =
+        missingRecordIdCount > 0 ? 'One or more cluster members are missing a valid entity RecordID.' : null;
 
-      for (let i = 0; i < membersSnapshot.length; i++) {
-        const pt = membersSnapshot[i];
-        const meta = (pt.Metadata ?? {}) as Record<string, unknown>;
-        const recordId = typeof meta['RecordID'] === 'string' ? meta['RecordID'].trim() : pt.VectorKey?.trim();
-        if (!recordId) {
-          failedCount++;
-          firstError ??= 'One or more cluster members are missing a valid record ID.';
-          continue;
-        }
+      for (let i = 0; i < validRecordIds.length; i++) {
+        const recordId = validRecordIds[i];
         const detail = await provider.GetEntityObject<MJListDetailEntity>('MJ: List Details', user);
         detail.ListID = listEntity.ID;
         detail.RecordID = recordId;
@@ -874,6 +886,19 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
       this.IsSavingClusterList = false;
       this.cdr.detectChanges();
     }
+  }
+
+  /**
+   * Extracts a valid non-empty entity `RecordID` from a cluster point's metadata.
+   * Never falls back to `point.VectorKey`, which identifies a vector/document entry rather than an entity record.
+   */
+  private extractValidEntityRecordId(point: ClusterPoint): string | null {
+    const meta = (point.Metadata ?? {}) as Record<string, unknown>;
+    const raw = meta['RecordID'];
+    if (typeof raw === 'string' && raw.trim().length > 0) {
+      return raw.trim();
+    }
+    return null;
   }
 
   /**

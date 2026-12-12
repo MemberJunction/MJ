@@ -4778,10 +4778,22 @@ export class SlideDeckArtifactViewerComponent
       this.SelectSlide(startSlideId);
     }
     if (!alreadyPresenting) {
+      const presentationViewer = this.getSafeCurrentUser();
+      const presentationProvider = this.getSafeProvider();
       this.PresentationFrozenDeck = SlideDeckEngine.Instance.FreezeDeckLiveBlocksForPresentation(
         this.Deck,
         this.blockResultsByBlockId,
         this.getCurrentUserSummary(),
+        {
+          ArtifactID: this.artifactVersion?.ArtifactID,
+          ...(presentationViewer || presentationProvider
+            ? {
+                ViewerUser: presentationViewer,
+                Provider: presentationProvider,
+                ProjectExistingFrozenForViewer: !this.isGuestSnapshotMode,
+              }
+            : {}),
+        },
       );
       this.PresentationRefreshCount = 0;
       this.PresentationFrozenAt = new Date();
@@ -4810,10 +4822,22 @@ export class SlideDeckArtifactViewerComponent
    */
   public async RefreshLiveBlocksDuringPresentation(): Promise<void> {
     await this.executeAllLiveBlocksInDeck(this.Deck, true);
+    const presentationViewer = this.getSafeCurrentUser();
+    const presentationProvider = this.getSafeProvider();
     this.PresentationFrozenDeck = SlideDeckEngine.Instance.FreezeDeckLiveBlocksForPresentation(
       this.Deck,
       this.blockResultsByBlockId,
       this.getCurrentUserSummary(),
+      {
+        ArtifactID: this.artifactVersion?.ArtifactID,
+        ...(presentationViewer || presentationProvider
+          ? {
+              ViewerUser: presentationViewer,
+              Provider: presentationProvider,
+              ProjectExistingFrozenForViewer: !this.isGuestSnapshotMode,
+            }
+          : {}),
+      },
     );
     this.PresentationRefreshCount++;
     const prevTime = this.PresentationFrozenAt?.getTime() ?? 0;
@@ -7488,6 +7512,7 @@ export class SlideDeckArtifactViewerComponent
     if (block.FrozenSnapshot) {
       return this.projectFrozenSlideBlockForViewer(block).Snapshot;
     }
+    const liveResult = this.blockResultsByBlockId.get(block.BlockID);
     const displayData = this.GetDisplayRowsForBlock(block);
     if (displayData && displayData.Columns.length > 0) {
       return {
@@ -7497,13 +7522,14 @@ export class SlideDeckArtifactViewerComponent
         Columns: displayData.Columns,
         Rows: displayData.Rows,
         TotalRowCount: displayData.Rows.length,
-        EntityName: block.EntityName,
-        ViewID: block.ViewID,
-        ViewName: block.ViewName,
-        ViewTypeID: block.ViewTypeID,
-        ViewTypeName: block.ViewTypeName,
-        ViewTypeOverride: block.ViewTypeOverride,
-        DisplayState: block.DisplayState,
+        EntityName: liveResult?.EntityName ?? block.EntityName,
+        ViewID: liveResult?.ViewID ?? block.ViewID,
+        ViewName: liveResult?.ViewName ?? block.ViewName,
+        ViewTypeID: liveResult?.ViewTypeID ?? block.ViewTypeID,
+        ViewTypeName: liveResult?.ViewTypeName ?? block.ViewTypeName,
+        ViewTypeOverride:
+          liveResult?.ViewTypeOverride !== undefined ? liveResult.ViewTypeOverride : block.ViewTypeOverride,
+        DisplayState: liveResult?.DisplayState !== undefined ? liveResult.DisplayState : block.DisplayState,
         SecurityWarningAcknowledged: true,
       };
     }
@@ -8348,12 +8374,18 @@ export class SlideDeckArtifactViewerComponent
       }
     }
     const fileName = `${(deckToExport.Title || 'presentation').toLowerCase().replace(/[^a-z0-9]+/g, '-')}.pptx`;
+    const exportViewer = this.getSafeCurrentUser();
+    const exportProvider = this.getSafeProvider();
     const pkg = this.exportService.DownloadPptxFile(
       deckToExport,
       this.blockResultsByBlockId,
       fileName,
       this.getCurrentUserSummary(),
-      { VerifiedBlockIds: verifiedBlockIds },
+      {
+        VerifiedBlockIds: verifiedBlockIds,
+        ContextUser: exportViewer,
+        Provider: exportProvider,
+      },
     );
     this.LastExportedPptxPackage = pkg;
     this.LastExportedPptxSummary = {
@@ -8372,6 +8404,10 @@ export class SlideDeckArtifactViewerComponent
       this.blockResultsByBlockId,
       true,
       this.getCurrentUserSummary(),
+      {
+        ContextUser: this.getSafeCurrentUser(),
+        Provider: this.getSafeProvider(),
+      },
     );
   }
 

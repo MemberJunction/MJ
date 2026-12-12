@@ -1,5 +1,7 @@
 import { Injectable } from '@angular/core';
+import { UserInfo, type IMetadataProvider } from '@memberjunction/core';
 import {
+  DocumentLiveBlockEngine,
   SlideDeckEngine,
   SpreadsheetEngine,
   type SlideDeckSpec,
@@ -22,6 +24,20 @@ export interface PptxExportOptions {
    * Optional set of already-authenticated block/region IDs (`BlockID`, `RegionID`, or
    * `${SlideID}:${RegionID}`) passed through to {@link SlideDeckEngine.ExportDeckToPptxBytes}.
    */
+  VerifiedBlockIds?: ReadonlySet<string>;
+  /** Viewer user context for viewer-scoped FLS projection of entity-backed frozen snapshots. */
+  ContextUser?: UserInfo | null;
+  /** Optional metadata provider used for viewer-scoped FLS projection. */
+  Provider?: IMetadataProvider | null;
+}
+
+/** Optional configuration passed to printable HTML / PDF export methods. */
+export interface PrintableDeckExportOptions {
+  /** Viewer user context for viewer-scoped FLS projection of entity-backed frozen snapshots. */
+  ContextUser?: UserInfo | null;
+  /** Optional metadata provider used for viewer-scoped FLS projection. */
+  Provider?: IMetadataProvider | null;
+  /** Optional set of pre-verified frozen block/region IDs. */
   VerifiedBlockIds?: ReadonlySet<string>;
 }
 
@@ -90,6 +106,7 @@ export class SlideDeckExportService {
 
     let frozenBlockCount = 0;
     const verifiedBlockIds = new Set<string>(options?.VerifiedBlockIds ?? []);
+    const preProjectedBlockIds = new Set<string>();
     for (const slide of frozenDeck.Slides) {
       for (const region of slide.Regions) {
         const block = SlideDeckEngine.Instance.ExtractRegionBlockSpec(region);
@@ -104,6 +121,9 @@ export class SlideDeckExportService {
             blockResult.Mode === 'Live' &&
             blockResult.FrozenSnapshot?.SnapshotVerified !== false &&
             blockResult.FrozenMetadata?.SnapshotVerified !== false;
+          if (isFreshlyFrozenLiveResult) {
+            preProjectedBlockIds.add(block.BlockID);
+          }
           const isVerifiedFrozenResult =
             blockResult?.FrozenSnapshot?.SnapshotVerified === true ||
             blockResult?.FrozenMetadata?.SnapshotVerified === true;
@@ -121,14 +141,19 @@ export class SlideDeckExportService {
       }
     }
 
+    const viewerUser = this.resolveViewerContextUser(user, options?.ContextUser, options?.Provider);
     const includeHidden = Boolean(options?.IncludeHiddenSlides);
     const slides = includeHidden ? frozenDeck.Slides : frozenDeck.Slides.filter((s) => !s.Hidden);
 
     // Delegate OpenXML generation (including native DrawingML ppt/charts/chartN.xml vector charts)
-    // to SlideDeckEngine / SlideDeckPptxEngine, keeping untrusted/tampered snapshots failed closed.
+    // to SlideDeckEngine / SlideDeckPptxEngine, keeping untrusted/tampered snapshots failed closed
+    // and scrubbing entity-backed frozen snapshots through viewer-scoped FLS.
     const engineBytes = SlideDeckEngine.Instance.ExportDeckToPptxBytes(frozenDeck, {
       IncludeHiddenSlides: includeHidden,
       VerifiedBlockIds: verifiedBlockIds,
+      ContextUser: viewerUser,
+      Provider: options?.Provider,
+      PreProjectedBlockIds: preProjectedBlockIds,
     });
 
     const bytes = this.augmentEnginePptxWithRasterMedia(
@@ -139,9 +164,23 @@ export class SlideDeckExportService {
       options,
     );
 
+    const scrubbedFrozenDeck =
+      viewerUser || options?.Provider
+        ? SlideDeckEngine.Instance.FreezeDeckLiveBlocksForPresentation(
+            frozenDeck,
+            blockResultsByBlockId,
+            user,
+            {
+              ViewerUser: viewerUser,
+              Provider: options?.Provider,
+              ProjectExistingFrozenForViewer: true,
+            },
+          )
+        : frozenDeck;
+
     return {
       Bytes: bytes,
-      FrozenDeck: frozenDeck,
+      FrozenDeck: scrubbedFrozenDeck,
       SlideCount: slides.length,
       FrozenBlockCount: frozenBlockCount,
     };
@@ -373,9 +412,10 @@ export class SlideDeckExportService {
     deck: SlideDeckSpec,
     blockResultsByBlockId: ReadonlyMap<string, DocumentBlockExecutionResult>,
     includeSpeakerNotes = true,
-    user?: { ID: string; Name: string } | null,
+    user?: { ID: string; Name: string } | UserInfo | null,
+    options?: PrintableDeckExportOptions,
   ): string {
-    const parts = this.buildPrintableDeckParts(deck, blockResultsByBlockId, includeSpeakerNotes, user);
+    const parts = this.buildPrintableDeckParts(deck, blockResultsByBlockId, includeSpeakerNotes, user, options);
     return `<!DOCTYPE html>
 <html>
 <head>
@@ -391,16 +431,52 @@ ${parts.bodyHtml}
 </html>`;
   }
 
+  private resolveViewerContextUser(
+    user?: { ID: string; Name: string } | UserInfo | null,
+    explicitContextUser?: UserInfo | null,
+    provider?: IMetadataProvider | null,
+  ): UserInfo | null {
+    if (explicitContextUser) {
+      return explicitContextUser;
+    }
+    if (user instanceof UserInfo) {
+      return user;
+    }
+    if (user && 'UserRoles' in user && Array.isArray((user as Partial<UserInfo>).UserRoles)) {
+      return user as UserInfo;
+    }
+    return provider?.CurrentUser ?? null;
+  }
+
   private buildPrintableDeckParts(
     deck: SlideDeckSpec,
     blockResultsByBlockId: ReadonlyMap<string, DocumentBlockExecutionResult>,
     includeSpeakerNotes: boolean,
-    user?: { ID: string; Name: string } | null,
+    user?: { ID: string; Name: string } | UserInfo | null,
+    options?: PrintableDeckExportOptions,
   ): { title: string; css: string; bodyHtml: string } {
+    const originallyLiveBlockIds = new Set<string>();
+    for (const origSlide of deck.Slides) {
+      for (const origRegion of origSlide.Regions) {
+        const origBlock = SlideDeckEngine.Instance.ExtractRegionBlockSpec(origRegion);
+        if (origBlock && origBlock.Mode !== 'Frozen') {
+          const liveRes = blockResultsByBlockId.get(origBlock.BlockID);
+          if (liveRes?.Success && liveRes.Mode === 'Live') {
+            originallyLiveBlockIds.add(origBlock.BlockID);
+          }
+        }
+      }
+    }
+    const viewerUser = this.resolveViewerContextUser(user, options?.ContextUser, options?.Provider);
     const frozenDeck = SlideDeckEngine.Instance.FreezeDeckLiveBlocksForPresentation(
       deck,
       blockResultsByBlockId,
       user,
+      {
+        ViewerUser: viewerUser,
+        Provider: options?.Provider,
+        ProjectExistingFrozenForViewer: true,
+      },
     );
     const engine = SlideDeckEngine.Instance;
     const rawTheme = frozenDeck.Theme;
@@ -419,7 +495,9 @@ ${parts.bodyHtml}
     const isFourByThree = frozenDeck.AspectRatio === '4:3';
 
     const slideSections = visibleSlides.map((slide, idx) => {
-      const regionsHtml = slide.Regions.map((r) => this.renderPrintableRegionHtml(r)).join('\n');
+      const regionsHtml = slide.Regions.map((r) =>
+        this.renderPrintableRegionHtml(r, originallyLiveBlockIds, viewerUser, options?.Provider),
+      ).join('\n');
       const notesHtml =
         includeSpeakerNotes && slide.SpeakerNotes
           ? `<div class="print-speaker-notes"><strong>Speaker Notes:</strong> ${EscapeHtml(slide.SpeakerNotes)}</div>`
@@ -556,34 +634,62 @@ ${parts.bodyHtml}
     deck: SlideDeckSpec,
     blockResultsByBlockId: ReadonlyMap<string, DocumentBlockExecutionResult>,
     includeSpeakerNotes = true,
-    user?: { ID: string; Name: string } | null,
+    user?: { ID: string; Name: string } | UserInfo | null,
+    options?: PrintableDeckExportOptions,
   ): string {
-    const parts = this.buildPrintableDeckParts(deck, blockResultsByBlockId, includeSpeakerNotes, user);
+    const parts = this.buildPrintableDeckParts(deck, blockResultsByBlockId, includeSpeakerNotes, user, options);
     PrintHtmlInSandboxedIframe(parts.bodyHtml, {
       Title: parts.title,
       TrustedPrintCss: parts.css,
     });
-    return this.BuildPrintableDeckHtml(deck, blockResultsByBlockId, includeSpeakerNotes, user);
+    return this.BuildPrintableDeckHtml(deck, blockResultsByBlockId, includeSpeakerNotes, user, options);
   }
 
-  private renderPrintableRegionHtml(region: SlideRegionSpec): string {
+  private renderPrintableRegionHtml(
+    region: SlideRegionSpec,
+    originallyLiveBlockIds: ReadonlySet<string>,
+    viewerUser?: UserInfo | null,
+    provider?: IMetadataProvider | null,
+  ): string {
     const block = SlideDeckEngine.Instance.ExtractRegionBlockSpec(region);
     if (block) {
-      if (block.FrozenSnapshot && block.FrozenSnapshot.Columns.length > 0) {
-        const cols = block.FrozenSnapshot.Columns;
-        const ths = cols.map((c) => `<th>${EscapeHtml(c.DisplayName || c.Name)}</th>`).join('');
-        const trs = block.FrozenSnapshot.Rows.map((row) => {
-          const tds = cols.map((c) => `<td>${EscapeHtml(String(row[c.Name] ?? ''))}</td>`).join('');
-          return `<tr>${tds}</tr>`;
-        }).join('');
-        const chartNote =
-          block.DisplayMode === 'chart' || Boolean(block.SheetChartID)
-            ? ` · ${EscapeHtml(block.ChartType || 'bar')} chart`
-            : '';
-        return `<div class="print-region-card">
+      if (block.FrozenSnapshot) {
+        const skipOfflineLiveProjection =
+          originallyLiveBlockIds.has(block.BlockID) && !viewerUser && !provider;
+        let cols = block.FrozenSnapshot.Columns;
+        let rows = block.FrozenSnapshot.Rows;
+        if (!skipOfflineLiveProjection) {
+          const projection = DocumentLiveBlockEngine.Instance.ProjectFrozenSnapshotForViewer(
+            block,
+            viewerUser ?? null,
+            provider,
+          );
+          if (!projection.Allowed) {
+            return `<div class="print-region-card">
+              <h4>${EscapeHtml(block.Title || region.Label)} (${EscapeHtml(block.Kind)})</h4>
+              <p>Frozen snapshot restricted under viewer field-level security.</p>
+            </div>`;
+          }
+          cols = projection.Columns;
+          rows = projection.Rows;
+        }
+        if (cols.length > 0) {
+          const ths = cols.map((c) => `<th>${EscapeHtml(c.DisplayName || c.Name)}</th>`).join('');
+          const trs = rows
+            .map((row) => {
+              const tds = cols.map((c) => `<td>${EscapeHtml(String(row[c.Name] ?? ''))}</td>`).join('');
+              return `<tr>${tds}</tr>`;
+            })
+            .join('');
+          const chartNote =
+            block.DisplayMode === 'chart' || Boolean(block.SheetChartID)
+              ? ` · ${EscapeHtml(block.ChartType || 'bar')} chart`
+              : '';
+          return `<div class="print-region-card">
           <h4>${EscapeHtml(block.Title || region.Label)} (Frozen Snapshot${chartNote})</h4>
           <table><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table>
         </div>`;
+        }
       }
       return `<div class="print-region-card">
         <h4>${EscapeHtml(block.Title || region.Label)} (${EscapeHtml(block.Kind)})</h4>

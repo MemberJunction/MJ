@@ -18,6 +18,7 @@ import { GridBulkEditDialogComponent } from './lib/entity-data-grid/grid-bulk-ed
 import { FilterBuilderModule } from '@memberjunction/ng-filter-builder';
 import { CodeEditorModule } from '@memberjunction/ng-code-editor';
 import { MjKanbanModule } from '@memberjunction/ng-kanban';
+import { MjGanttChartComponent } from '@memberjunction/ng-gantt';
 import { MJBarChartComponent, MJAreaChartComponent, MJDonutChartComponent } from '@memberjunction/ng-charts';
 import { MJWordCloudComponent } from '@memberjunction/ng-word-cloud';
 import { ResourcePermissionsModule } from '@memberjunction/ng-resource-permissions';
@@ -48,7 +49,9 @@ import { CardsViewRendererComponent } from './lib/view-types/renderers/cards-vie
 import { CardsViewPropSheetComponent } from './lib/view-types/renderers/cards-view-prop-sheet.component';
 import { GridViewRendererComponent } from './lib/view-types/renderers/grid-view-renderer.component';
 import { TimelineViewRendererComponent } from './lib/view-types/renderers/timeline-view-renderer.component';
+import { TimelineViewPropSheetComponent } from './lib/view-types/renderers/timeline-view-prop-sheet.component';
 import { MapViewRendererComponent } from './lib/view-types/renderers/map-view-renderer.component';
+import { MapViewPropSheetComponent } from './lib/view-types/renderers/map-view-prop-sheet.component';
 import { CalendarViewRendererComponent } from './lib/view-types/renderers/calendar-view-renderer.component';
 import { CalendarViewPropSheetComponent } from './lib/view-types/renderers/calendar-view-prop-sheet.component';
 import { KanbanViewRendererComponent } from './lib/view-types/renderers/kanban-view-renderer.component';
@@ -122,7 +125,9 @@ LoadEntityActionUX();
     CardsViewPropSheetComponent,
     GridViewRendererComponent,
     TimelineViewRendererComponent,
+    TimelineViewPropSheetComponent,
     MapViewRendererComponent,
+    MapViewPropSheetComponent,
     CalendarViewRendererComponent,
     CalendarViewPropSheetComponent,
     KanbanViewRendererComponent,
@@ -166,6 +171,7 @@ LoadEntityActionUX();
     FilterBuilderModule,
     CodeEditorModule,
     MjKanbanModule,
+    MjGanttChartComponent,
     MJBarChartComponent,
     MJAreaChartComponent,
     MJDonutChartComponent,

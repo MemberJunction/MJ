@@ -1,10 +1,11 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import type { ChangeDetectorRef, ElementRef, NgZone } from '@angular/core';
-import type { ColDef, ICellRendererParams } from 'ag-grid-community';
+import type { CellClassParams, ColDef, ColumnState, GridApi, ICellRendererParams } from 'ag-grid-community';
 import { EntityInfo } from '@memberjunction/core';
 import type { EntityFieldInfo, IMetadataProvider } from '@memberjunction/core';
 import { EntityDataGridComponent } from '../lib/entity-data-grid/entity-data-grid.component';
 import type { MJUserViewEntity_IColumnFormat as ColumnFormat } from '@memberjunction/core-entities';
+import type { GridConditionalFormatRule } from '@memberjunction/viewing-core';
 
 /**
  * Column styles in a saved grid state come from the view's author, not from the viewer.
@@ -83,5 +84,86 @@ describe('EntityDataGridComponent cell style from grid state', () => {
         const headerStyle = (colDef as ColDef & { headerStyle?: Record<string, string> }).headerStyle ?? {};
         expect(headerStyle['color']).toBeUndefined();
         expect(headerStyle['backgroundColor']).toBe('#00ff00');
+    });
+});
+
+describe('EntityDataGridComponent P2 — column unpinning & conditional heatmap reset', () => {
+    function makeScoreEntity(): EntityInfo {
+        return new EntityInfo({
+            ID: 'E0000009-0000-0000-0000-000000000002',
+            Name: 'MJ: Test Deals',
+            Status: 'Active',
+            BaseTable: 'TestDeal',
+            BaseView: 'vwTestDeals',
+            Fields: [
+                { ID: 'F1', Name: 'ID', Type: 'uniqueidentifier', SQLFullType: 'uniqueidentifier', AllowsNull: false, IsPrimaryKey: true, DefaultInView: false },
+                { ID: 'F2', Name: 'Title', Type: 'nvarchar', Length: 100, AllowsNull: false, DefaultInView: true },
+                { ID: 'F3', Name: 'Score', Type: 'int', SQLFullType: 'int', AllowsNull: true, DefaultInView: true },
+            ],
+        });
+    }
+
+    it('explicitly sets pinned: null on columnDefs and applyColumnState when pins are cleared or unpinned', () => {
+        const entity = makeScoreEntity();
+        const grid = makeGrid(entity);
+        const applyColumnState = vi.fn();
+        const setGridOption = vi.fn();
+        const refreshHeader = vi.fn();
+        (grid as unknown as { gridApi: Partial<GridApi> }).gridApi = {
+            isDestroyed: () => false,
+            applyColumnState,
+            setGridOption,
+            refreshHeader,
+            getColumnState: () => [{ colId: 'Title', pinned: 'left' } as ColumnState],
+        };
+
+        grid.AgColumnDefs = [{ field: 'Title', pinned: 'left' }, { field: 'Score', pinned: 'right' }];
+        grid.PinnedLeftFields = ['Title'];
+        grid.PinnedRightFields = ['Score'];
+        applyColumnState.mockClear();
+
+        // Clear all pins -> AG Grid MUST receive explicit pinned: null (never undefined)
+        grid.PinnedLeftFields = [];
+        grid.PinnedRightFields = [];
+
+        expect(grid.AgColumnDefs[0].pinned).toBeNull();
+        expect(grid.AgColumnDefs[1].pinned).toBeNull();
+        expect(applyColumnState).toHaveBeenCalled();
+        const lastCall = applyColumnState.mock.calls[applyColumnState.mock.calls.length - 1][0] as { state: ColumnState[] };
+        expect(lastCall.state).toEqual([
+            { colId: 'Title', pinned: null },
+            { colId: 'Score', pinned: null },
+        ]);
+    });
+
+    it('explicitly clears backgroundColor and conditional inline styles when a heatmap cell value becomes null', () => {
+        const entity = makeScoreEntity();
+        const grid = makeGrid(entity);
+        const rule: GridConditionalFormatRule = {
+            id: 'r-heat',
+            field: 'Score',
+            operator: 'gte',
+            value: 0,
+            style: 'heatmap',
+            tone: 'brand',
+        };
+        grid.RowData = [{ ID: '1', Title: 'High', Score: 100 }, { ID: '2', Title: 'Empty', Score: null }];
+        grid.ConditionalFormatRules = [rule];
+
+        const scoreCol = grid.AgColumnDefs.find((c) => c.field === 'Score');
+        expect(scoreCol).toBeDefined();
+        const styleFn = scoreCol!.cellStyle as (params: CellClassParams) => Record<string, string> | null;
+
+        // First render with numeric value -> heatmap background applied
+        const matchedStyle = styleFn({ value: 100 } as CellClassParams);
+        expect(matchedStyle?.['backgroundColor']).toContain('color-mix(');
+
+        // Recycled cell now receives null -> MUST explicitly reset backgroundColor / color / fontWeight to ''
+        const clearedStyle = styleFn({ value: null } as CellClassParams);
+        expect(clearedStyle).not.toBeNull();
+        expect(clearedStyle?.['backgroundColor']).toBe('');
+        expect(clearedStyle?.['--mj-cf-intensity']).toBe('');
+        expect(clearedStyle?.['color']).toBe('');
+        expect(clearedStyle?.['fontWeight']).toBe('');
     });
 });

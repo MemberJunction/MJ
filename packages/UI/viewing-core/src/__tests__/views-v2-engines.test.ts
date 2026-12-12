@@ -6,7 +6,12 @@ import {
   NormalizeBuiltInViewTypeName,
   NormalizePivotCellVisualization,
   NormalizeViewTypeConfigs,
+  CanonicalizeViewTypeConfigs,
+  FindViewTypeConfigEntry,
   UpsertViewTypeConfig,
+  UpsertViewTypeConfigEntry,
+  NormalizeViewingRecordKey,
+  AreViewingRecordKeysEqual,
   IsValidIsoCurrencyCode,
   SafeFormatCurrency,
   ValidateTypedViewConfig,
@@ -495,18 +500,20 @@ describe('Views v2 L0 viewing-core engines & schemas', () => {
     });
 
     it('P1 #8: TagCloud Tagged Items strictly intersects links with authorized loaded records before aggregating', () => {
+      const uuid1Lower = '11111111-1111-4111-8111-111111111111';
+      const uuid2Lower = '22222222-2222-4222-8222-222222222222';
       const authorizedRecords = [
-        { ID: 'rec-1', TotalAmount: 100 },
-        { ID: 'rec-2', TotalAmount: 300 },
+        { ID: uuid1Lower, TotalAmount: 100 },
+        { ID: uuid2Lower, TotalAmount: 300 },
       ];
-      const byId = new Map(authorizedRecords.map((r) => [r.ID.toLowerCase(), r]));
+      const byId = new Map(authorizedRecords.map((r) => [r.ID, r]));
       const links = [
-        // Authorized records (including uppercase UUID casing)
-        { TagName: 'VIP', RecordID: 'REC-1', Weight: 10 },
-        { TagName: 'VIP', RecordID: 'rec-2', Weight: 30 },
+        // Authorized records (including uppercase RFC-4122 UUID casing)
+        { TagName: 'VIP', RecordID: uuid1Lower.toUpperCase(), Weight: 10 },
+        { TagName: 'VIP', RecordID: uuid2Lower, Weight: 30 },
         // Unauthorized / filtered-out records outside the active view!
-        { TagName: 'VIP', RecordID: 'rec-outside-1', Weight: 999 },
-        { TagName: 'SecretOnlyTag', RecordID: 'rec-outside-2', Weight: 500 },
+        { TagName: 'VIP', RecordID: '99999999-9999-4999-8999-999999999991', Weight: 999 },
+        { TagName: 'SecretOnlyTag', RecordID: '99999999-9999-4999-8999-999999999992', Weight: 500 },
       ];
 
       const proj = TagCloudAggregatorEngine.BuildFromTaggedItems(links, byId, 20);
@@ -709,6 +716,374 @@ describe('Views v2 L0 viewing-core engines & schemas', () => {
 
       const badLegacy = ValidateTypedViewConfig('Pivot', { heatmapMode: 'sparkle' });
       expect(badLegacy.Valid).toBe(false);
+    });
+  });
+
+  describe('GPT 6.3 Astra Round 2 Regression Suite (P0-C, P1-G, P1-H, P1-I, P1-J, P1-K)', () => {
+    it('P0-C: Calendar & Timeline date shifts preserve wall-clock time-of-day across America/Chicago DST spring-forward and fall-back transitions', () => {
+      const previousTz = process.env['TZ'];
+      process.env['TZ'] = 'America/Chicago';
+      try {
+        // Spring-forward: Mar 7, 2026 23:30 CST shifted +1 day MUST land on Mar 8, 2026 23:30 CDT (NOT Mar 9 00:30!)
+        const springLocal = new Date(2026, 2, 7, 23, 30, 0, 0);
+        const springShifted = ShiftDatePreservingTime(springLocal, 1, { SqlType: 'datetimeoffset' });
+        expect(springLocal.getTimezoneOffset()).toBe(360);
+        expect(springShifted.getTimezoneOffset()).toBe(300);
+        expect(springShifted.getFullYear()).toBe(2026);
+        expect(springShifted.getMonth()).toBe(2);
+        expect(springShifted.getDate()).toBe(8);
+        expect(springShifted.getHours()).toBe(23);
+        expect(springShifted.getMinutes()).toBe(30);
+
+        // Same instant arriving as UTC ISO string ('2026-03-08T05:30:00.000Z' == Mar 7 23:30 CST in Chicago)
+        const springRes = ComputeRescheduledDates({
+          StartDate: '2026-03-08T05:30:00.000Z',
+          EndDate: null,
+          DeltaDays: 1,
+          StartFieldSqlType: 'datetimeoffset',
+        })!;
+        expect(springRes.NewStart.getFullYear()).toBe(2026);
+        expect(springRes.NewStart.getMonth()).toBe(2);
+        expect(springRes.NewStart.getDate()).toBe(8);
+        expect(springRes.NewStart.getHours()).toBe(23);
+        expect(springRes.NewStart.getMinutes()).toBe(30);
+        expect(springRes.NewEnd).toBeNull();
+        expect(springRes.FormattedEnd).toBeNull();
+
+        // Fall-back: Nov 1, 2026 00:30 CDT shifted +1 day MUST land on Nov 2, 2026 00:30 CST (NOT Nov 1 23:30!)
+        const fallLocal = new Date(2026, 10, 1, 0, 30, 0, 0);
+        const fallShifted = ShiftDatePreservingTime(fallLocal, 1, { SqlType: 'datetimeoffset' });
+        expect(fallLocal.getTimezoneOffset()).toBe(300);
+        expect(fallShifted.getTimezoneOffset()).toBe(360);
+        expect(fallShifted.getFullYear()).toBe(2026);
+        expect(fallShifted.getMonth()).toBe(10);
+        expect(fallShifted.getDate()).toBe(2);
+        expect(fallShifted.getHours()).toBe(0);
+        expect(fallShifted.getMinutes()).toBe(30);
+
+        // Calendar drag patch across fall-back keeps event on Nov 2 00:30 and preserves null end date
+        const startField = { Name: 'StartAt', DateOnly: false, SqlType: 'datetimeoffset' };
+        const endField = { Name: 'EndAt', DateOnly: false, SqlType: 'datetimeoffset' };
+        const fallItem = CalendarPlacement.BuildCalendarItem(
+          { ID: 'fall-1', StartAt: fallLocal.toISOString(), EndAt: null },
+          startField,
+          endField
+        )!;
+        const fallPatch = CalendarPlacement.ComputeRescheduledDatePatch(
+          fallItem,
+          CalendarPlacement.AddDays(fallItem.FirstDay, 1),
+          startField,
+          endField
+        );
+        const parsedFallStart = new Date(fallPatch['StartAt']);
+        expect(parsedFallStart.getFullYear()).toBe(2026);
+        expect(parsedFallStart.getMonth()).toBe(10);
+        expect(parsedFallStart.getDate()).toBe(2);
+        expect(parsedFallStart.getHours()).toBe(0);
+        expect(parsedFallStart.getMinutes()).toBe(30);
+        expect('EndAt' in fallPatch).toBe(false);
+
+        // Timeline Gantt shift across spring-forward preserves time-of-day AND keeps milestone EndDate null
+        const ganttEntity = new EntityInfo({
+          ID: 'ent-gantt-dst',
+          Name: 'Schedules',
+          Fields: [
+            new EntityFieldInfo({ ID: 'g1', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 }),
+            new EntityFieldInfo({ ID: 'g2', Name: 'Name', Type: 'nvarchar', IsNameField: true, Sequence: 2 }),
+            new EntityFieldInfo({ ID: 'g3', Name: 'StartAt', Type: 'datetimeoffset', Sequence: 3 }),
+            new EntityFieldInfo({ ID: 'g4', Name: 'EndAt', Type: 'datetimeoffset', Sequence: 4 }),
+          ],
+        });
+        const ganttProj = TimelineGanttEngine.Build(
+          [
+            {
+              ID: 'm-1',
+              Name: 'Night Deploy',
+              StartAt: springLocal.toISOString(),
+              EndAt: null,
+            },
+          ],
+          {
+            StartDateField: 'StartAt',
+            EndDateField: 'EndAt',
+            TitleField: 'Name',
+            ZoomLevel: 'week',
+            AnchorDate: springLocal,
+          },
+          ganttEntity
+        );
+        const milestoneBar = ganttProj.Swimlanes[0].Bars[0];
+        const shiftedGantt = TimelineGanttEngine.ComputeShiftedDates({
+          Bar: milestoneBar,
+          DeltaDays: 1,
+          StartDateField: 'StartAt',
+          EndDateField: 'EndAt',
+        });
+        expect(shiftedGantt.NewStart.getFullYear()).toBe(2026);
+        expect(shiftedGantt.NewStart.getMonth()).toBe(2);
+        expect(shiftedGantt.NewStart.getDate()).toBe(8);
+        expect(shiftedGantt.NewStart.getHours()).toBe(23);
+        expect(shiftedGantt.NewStart.getMinutes()).toBe(30);
+        expect(shiftedGantt.NewEnd).toBeNull();
+      } finally {
+        if (previousTz === undefined) {
+          delete process.env['TZ'];
+        } else {
+          process.env['TZ'] = previousTz;
+        }
+      }
+    });
+
+    it('P1-G: ValidateTypedViewConfig rejects malformed chart & renderer properties AND ChartSeriesEngine survives malformed runtime inputs', () => {
+      const entity = makeMockEntity();
+
+      expect(ValidateTypedViewConfig('Chart', { hiddenSeries: 42 }, entity).Valid).toBe(false);
+      expect(ValidateTypedViewConfig('Chart', { hiddenSeries: ['Alpha', 99] }, entity).Valid).toBe(false);
+      expect(ValidateTypedViewConfig('Chart', { hiddenSeries: ['   '] }, entity).Valid).toBe(false);
+      expect(ValidateTypedViewConfig('Chart', { secondarySeriesLabel: 42 }, entity).Valid).toBe(false);
+      expect(ValidateTypedViewConfig('Chart', { groupOverflowLabel: 42 }, entity).Valid).toBe(false);
+      expect(ValidateTypedViewConfig('Chart', { maxCategories: 'five' }, entity).Valid).toBe(false);
+      expect(ValidateTypedViewConfig('Calendar', { maxEventsPerDayCell: 'many' }, entity).Valid).toBe(false);
+      expect(ValidateTypedViewConfig('Grid', { pageSize: -5 }, entity).Valid).toBe(false);
+      expect(ValidateTypedViewConfig('Kanban', { columnOrder: 42 }, entity).Valid).toBe(false);
+
+      const validChart = ValidateTypedViewConfig(
+        'Chart',
+        {
+          chartType: 'combo',
+          categoryField: 'Region',
+          valueField: 'TotalAmount',
+          hiddenSeries: ['West'],
+          secondarySeriesLabel: 'Margin %',
+          groupOverflowLabel: 'Remaining',
+        },
+        entity
+      );
+      expect(validChart.Valid).toBe(true);
+      expect(validChart.NormalizedConfig['hiddenSeries']).toEqual(['West']);
+      expect(validChart.NormalizedConfig['secondarySeriesLabel']).toBe('Margin %');
+      expect(validChart.NormalizedConfig['groupOverflowLabel']).toBe('Remaining');
+
+      // Malformed runtime inputs from unvalidated persisted JSON must NEVER throw .map/.trim errors
+      const malformedComboConfig = {
+        ChartType: 'combo',
+        CategoryField: 'cat',
+        ValueField: 'v',
+        SecondaryValueField: 'm',
+        Op: 'sum',
+        MaxCategories: 1,
+        HiddenSeries: 42,
+        SecondarySeriesLabel: 42,
+        GroupOverflowLabel: 42,
+      } as unknown as Parameters<typeof ChartSeriesEngine.Build>[1];
+      const safeCombo = ChartSeriesEngine.Build(
+        [
+          { cat: 'A', v: 100, m: 10 },
+          { cat: 'B', v: 50, m: 5 },
+        ],
+        malformedComboConfig
+      );
+      expect(safeCombo.Categories).toEqual(['A', 'Other']);
+      expect(safeCombo.Series).toHaveLength(2);
+
+      const malformedScatterConfig = {
+        ChartType: 'scatter',
+        CategoryField: 'x',
+        ValueField: 'y',
+        HiddenSeries: [42, null, 'Points'],
+      } as unknown as Parameters<typeof ChartSeriesEngine.Build>[1];
+      const safeScatter = ChartSeriesEngine.Build([{ x: 1, y: 2 }], malformedScatterConfig);
+      expect(safeScatter.ScatterPoints).toEqual([]);
+      expect(safeScatter.CategoryIsOverflow).toEqual([]);
+      expect(safeScatter.OverflowCategoryIndex).toBe(-1);
+    });
+
+    it('P1-H: CanonicalizeViewTypeConfigs & UpsertViewTypeConfig deduplicate legacy name-alias and UUID siblings across save/action/reload lifecycle', () => {
+      const chartUuid = 'aaaaaaaa-1111-4111-8111-111111111111';
+      const initialKeyed = {
+        Chart: { topN: 2, chartType: 'bar' },
+      };
+
+      // Simulate legacy un-deduplicated viewer save leaving both 'Chart' and chartUuid in array
+      const duplicatedAfterViewerSave = [
+        ...NormalizeViewTypeConfigs(initialKeyed),
+        { viewTypeId: chartUuid, config: { topN: 7, stacked: true } },
+      ];
+      expect(duplicatedAfterViewerSave).toHaveLength(2);
+
+      // Action update with UUID & alias collapses BOTH entries into ONE canonical entry with topN: 3
+      const afterActionUpdate = UpsertViewTypeConfigEntry(
+        duplicatedAfterViewerSave,
+        chartUuid,
+        { topN: 3 },
+        'merge',
+        ['Chart']
+      );
+      expect(afterActionUpdate).toHaveLength(1);
+      expect(afterActionUpdate[0].viewTypeId).toBe(chartUuid);
+      expect(afterActionUpdate[0].config).toEqual({
+        chartType: 'bar',
+        stacked: true,
+        topN: 3,
+      });
+
+      // Reload yields topN: 3 (NEVER stale 7 or stale 2!)
+      const reloaded = CanonicalizeViewTypeConfigs(afterActionUpdate, [
+        { CanonicalId: chartUuid, Aliases: ['Chart', 'chart'] },
+      ]);
+      expect(reloaded).toHaveLength(1);
+      expect(reloaded[0].config['topN']).toBe(3);
+
+      // Even when UUID appears BEFORE stale lowercase alias in raw input, canonical UUID wins on canonicalization/lookup
+      const reversedRaw = [
+        { viewTypeId: chartUuid, config: { topN: 3 } },
+        { viewTypeId: 'chart', config: { topN: 7, chartType: 'bar' } },
+      ];
+      const resolved = FindViewTypeConfigEntry(reversedRaw, chartUuid, ['Chart']);
+      expect(resolved?.viewTypeId).toBe(chartUuid);
+      expect(resolved?.config).toEqual({ chartType: 'bar', topN: 3 });
+    });
+
+    it('P1-I: ChartProjection distinguishes a real "Other" category from the synthetic overflow "Other" bucket', () => {
+      const proj = ChartSeriesEngine.Build(
+        [
+          { cat: 'Other', v: 100 },
+          { cat: 'B', v: 30 },
+          { cat: 'C', v: 20 },
+        ],
+        {
+          ChartType: 'bar',
+          CategoryField: 'cat',
+          ValueField: 'v',
+          Op: 'sum',
+          SortBy: 'value_desc',
+          MaxCategories: 1,
+        }
+      );
+
+      expect(proj.Categories).toEqual(['Other', 'Other']);
+      expect(proj.Series[0].Data).toEqual([100, 50]);
+      expect(proj.CategoryIsOverflow).toEqual([false, true]);
+      expect(proj.OverflowCategoryIndex).toBe(1);
+      expect(proj.TruncatedCategoryCount).toBe(2);
+      expect(proj.GrandTotal).toBe(150);
+
+      // When no overflow bucket is created, all flags are false and OverflowCategoryIndex is -1
+      const noOverflow = ChartSeriesEngine.Build(
+        [
+          { cat: 'Other', v: 100 },
+          { cat: 'B', v: 30 },
+        ],
+        {
+          ChartType: 'bar',
+          CategoryField: 'cat',
+          ValueField: 'v',
+          Op: 'sum',
+          SortBy: 'value_desc',
+          MaxCategories: 5,
+        }
+      );
+      expect(noOverflow.Categories).toEqual(['Other', 'B']);
+      expect(noOverflow.CategoryIsOverflow).toEqual([false, false]);
+      expect(noOverflow.OverflowCategoryIndex).toBe(-1);
+    });
+
+    it('P1-J: PivotAggregatorEngine preserves duplicate-label metrics by index across cells, totals, bounds, and export matrix', () => {
+      // Case 1: SUM(v) alongside SUM(v) % of total -> exports [150, 1] (NOT [1, 1]!)
+      const projShowAs = PivotAggregatorEngine.Build(
+        [
+          { Group: 'Alpha', Col: 'Q1', v: 100 },
+          { Group: 'Alpha', Col: 'Q1', v: 50 },
+        ],
+        {
+          RowFields: ['Group'],
+          ColumnFields: ['Col'],
+          Values: [
+            { Field: 'v', Op: 'sum' },
+            { Field: 'v', Op: 'sum', ShowAs: 'percent_of_total' },
+          ],
+        }
+      );
+      expect(projShowAs.Rows[0].DisplayCellValues.get('Q1')).toEqual([150, 1]);
+      expect(projShowAs.Rows[0].DisplayRowTotalValues).toEqual([150, 1]);
+      expect(projShowAs.DisplayGrandTotalValues).toEqual([150, 1]);
+      expect(projShowAs.MetricBoundsByIndex).toEqual([
+        { Min: 150, Max: 150 },
+        { Min: 1, Max: 1 },
+      ]);
+
+      const matrixShowAs = PivotAggregatorEngine.FlattenToExportMatrix(projShowAs, true);
+      // Row: ['Alpha', 150, 1, 150, 1]
+      expect(matrixShowAs.Rows[0]).toEqual(['Alpha', 150, 1, 150, 1]);
+      // Grand Total: ['Grand Total', 150, 1, 150, 1]
+      expect(matrixShowAs.Rows[1]).toEqual(['Grand Total', 150, 1, 150, 1]);
+
+      // Case 2: Two distinct metrics both explicitly labeled 'Revenue' -> exports [150, 15] (NOT [15, 15]!)
+      const projSameLabel = PivotAggregatorEngine.Build(
+        [
+          { Group: 'Alpha', Col: 'Q1', Gross: 100, Fee: 10 },
+          { Group: 'Alpha', Col: 'Q1', Gross: 50, Fee: 5 },
+        ],
+        {
+          RowFields: ['Group'],
+          ColumnFields: ['Col'],
+          Values: [
+            { Field: 'Gross', Op: 'sum', Label: 'Revenue' },
+            { Field: 'Fee', Op: 'sum', Label: 'Revenue' },
+          ],
+        }
+      );
+      expect(projSameLabel.Rows[0].DisplayCellValues.get('Q1')).toEqual([150, 15]);
+      expect(projSameLabel.Rows[0].DisplayRowTotalValues).toEqual([150, 15]);
+      expect(projSameLabel.DisplayGrandTotalValues).toEqual([150, 15]);
+      expect(projSameLabel.MetricBoundsByIndex).toEqual([
+        { Min: 150, Max: 150 },
+        { Min: 15, Max: 15 },
+      ]);
+
+      const matrixSameLabel = PivotAggregatorEngine.FlattenToExportMatrix(projSameLabel, true);
+      expect(matrixSameLabel.Rows[0]).toEqual(['Alpha', 150, 15, 150, 15]);
+      expect(matrixSameLabel.Rows[1]).toEqual(['Grand Total', 150, 15, 150, 15]);
+    });
+
+    it('P1-K: TagCloud tagged-item intersection preserves case sensitivity on non-UUID PKs while matching mixed-case RFC-4122 UUIDs', () => {
+      const upperUuid = 'AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE';
+      const lowerUuid = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+
+      expect(NormalizeViewingRecordKey('abc')).toBe('abc');
+      expect(NormalizeViewingRecordKey('ABC')).toBe('ABC');
+      expect(AreViewingRecordKeysEqual('abc', 'ABC')).toBe(false);
+      expect(AreViewingRecordKeysEqual(upperUuid, lowerUuid)).toBe(true);
+
+      // Non-UUID string PK: active record Code='abc' MUST NOT match tags for Code='ABC'
+      const nonUuidProj = TagCloudAggregatorEngine.AggregateTaggedItems(
+        [
+          { TagName: 'LowerOnly', RecordID: 'abc', Weight: 5 },
+          { TagName: 'UpperLeaked', RecordID: 'ABC', Weight: 99 },
+          { TagName: 'UpperPrefixedLeaked', RecordID: 'Code|ABC', Weight: 88 },
+        ],
+        {
+          Records: [{ Code: 'abc', Name: 'Lowercase record' }],
+          PkFieldNames: ['Code'],
+        }
+      );
+      expect(nonUuidProj.Items.map((i) => i.Tag)).toEqual(['LowerOnly']);
+      expect(nonUuidProj.Items[0].Weight).toBe(5);
+      expect(nonUuidProj.Items.some((i) => i.Tag === 'UpperLeaked')).toBe(false);
+      expect(nonUuidProj.Items.some((i) => i.Tag === 'UpperPrefixedLeaked')).toBe(false);
+
+      // Mixed-case RFC-4122 UUID PKs MUST still match
+      const uuidProj = TagCloudAggregatorEngine.AggregateTaggedItems(
+        [
+          { TagName: 'UuidMatched', RecordID: lowerUuid, Weight: 7 },
+        ],
+        {
+          Records: [{ ID: upperUuid, Name: 'UUID record' }],
+          PkFieldNames: ['ID'],
+        }
+      );
+      expect(uuidProj.Items.map((i) => i.Tag)).toEqual(['UuidMatched']);
+      expect(uuidProj.Items[0].Weight).toBe(7);
     });
   });
 });

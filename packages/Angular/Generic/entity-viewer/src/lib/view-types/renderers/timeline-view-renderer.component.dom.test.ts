@@ -1,6 +1,8 @@
+import { By } from '@angular/platform-browser';
 import { describe, expect, it, vi } from 'vitest';
 import { BaseEntity, BaseEntityResult, EntityInfo, UserInfo } from '@memberjunction/core';
-import { capture, createFakeProvider, query, queryAll, renderComponentFixture } from '@memberjunction/ng-test-utils';
+import { AfterZoomChangeEventArgs, MjGanttChartComponent } from '@memberjunction/ng-gantt';
+import { capture, createFakeProvider, query, renderComponentFixture } from '@memberjunction/ng-test-utils';
 import type { ViewingRecord } from '@memberjunction/viewing-core';
 import { EntityViewerModule } from '../../../module';
 import { TimelineViewRendererComponent } from './timeline-view-renderer.component';
@@ -82,7 +84,7 @@ describe('TimelineViewRendererComponent (DOM)', () => {
     expect(query(fixture, '.date-field-label')?.textContent?.trim()).toBe('Due Date');
   });
 
-  it('switches to Gantt mode, renders swimlanes, zoom pills, duration bars with progress, and emits configChanged', () => {
+  it('switches to Gantt mode, renders <mj-gantt-chart> with grouped swimlane items, zoom, ReadOnly, and syncs AfterZoomChange', () => {
     const fixture = renderComponentFixture(TimelineViewRendererComponent, {
       imports: [EntityViewerModule],
       setup: (c) => {
@@ -103,14 +105,108 @@ describe('TimelineViewRendererComponent (DOM)', () => {
     });
 
     expect(query(fixture, '[data-testid="timeline-gantt-canvas"]')).not.toBeNull();
-    expect(queryAll(fixture, '[data-testid="gantt-swimlane"]').length).toBe(2);
-    expect(queryAll(fixture, '[data-testid="gantt-bar"]').length).toBe(2);
-    expect(queryAll(fixture, '[data-testid="gantt-bar-progress"]').length).toBe(2);
+    const chartDebugEl = fixture.debugElement.query(By.directive(MjGanttChartComponent));
+    expect(chartDebugEl).not.toBeNull();
+
+    const chart = chartDebugEl.componentInstance as MjGanttChartComponent;
+    // 2 swimlane parent rows ('__lane__Eng', '__lane__UX') + 2 task rows = 4 chart items
+    expect(chart.Items).toHaveLength(4);
+    expect(chart.Items.filter((i) => i.Type === 'project' && i.ReadOnly === true)).toHaveLength(2);
+    expect(chart.Items.filter((i) => i.Type === 'task' && typeof i.Progress === 'number')).toHaveLength(2);
+    expect(chart.ZoomLevel).toBe('week');
+    expect(chart.ReadOnly).toBe(true);
+    expect(chart.ShowProgress).toBe(true);
+
+    const selected = capture(fixture.componentInstance.recordSelected);
+    const opened = capture(fixture.componentInstance.recordOpened);
+    const laneItem = chart.Items.find((i) => i.Type === 'project')!;
+    const taskItem = chart.Items.find((i) => i.Name === 'Design')!;
+
+    // Clicking/double-clicking a swimlane group parent does NOT select/open a record
+    chart.ItemClicked.emit({ Item: laneItem });
+    chart.ItemDoubleClicked.emit({ Item: laneItem });
+    expect(selected).toHaveLength(0);
+    expect(opened).toHaveLength(0);
+
+    // Clicking/double-clicking a task bar selects/opens the underlying record
+    chart.ItemClicked.emit({ Item: taskItem });
+    chart.ItemDoubleClicked.emit({ Item: taskItem });
+    expect(selected).toHaveLength(1);
+    expect((selected[0] as ViewingRecord)['ID']).toBe('P1');
+    expect(opened).toHaveLength(1);
+    expect((opened[0] as ViewingRecord)['ID']).toBe('P1');
 
     const emitted = capture(fixture.componentInstance.configChanged);
     fixture.componentInstance.SetZoomLevel('quarter');
-    expect(emitted.length).toBe(1);
+    expect(emitted).toHaveLength(1);
     expect(emitted[0].zoomLevel).toBe('quarter');
+    expect(chart.ZoomLevel).toBe('quarter');
+
+    // Syncing (AfterZoomChange) from <mj-gantt-chart> updates toolbar zoom + emits configChanged
+    chart.AfterZoomChange.emit(new AfterZoomChangeEventArgs('month', 75, 'quarter'));
+    expect(fixture.componentInstance.ZoomLevel).toBe('month');
+    expect(emitted).toHaveLength(2);
+    expect(emitted[1].zoomLevel).toBe('month');
+  });
+
+  it('wires <mj-gantt-chart> (ItemChanged) through atomic save and snaps GanttChartItems back on save rejection', async () => {
+    const entity = new EntityInfo({
+      ID: 'E-TML-06',
+      Name: 'Deployments',
+      DisplayName: 'Deployments',
+      AllowUpdateAPI: true,
+      Fields: [
+        { ID: 'D1', Name: 'ID', Type: 'nvarchar', Length: 20, AllowsNull: false, IsPrimaryKey: true },
+        { ID: 'D2', Name: 'Title', Type: 'nvarchar', Length: 200, AllowsNull: false, IsNameField: true, AllowUpdateAPI: true, Sequence: 1 },
+        { ID: 'D3', Name: 'StartDate', DisplayName: 'Start', Type: 'date', AllowsNull: true, AllowUpdateAPI: true, Sequence: 2 },
+        { ID: 'D4', Name: 'EndDate', DisplayName: 'End', Type: 'date', AllowsNull: true, AllowUpdateAPI: true, Sequence: 3 },
+      ],
+    });
+    const user = makeTimelineUser();
+    vi.spyOn(entity, 'GetUserPermisions').mockReturnValue({
+      ID: 'p-tml-chart', Entity: entity, User: user, CanCreate: true, CanRead: true, CanUpdate: true, CanDelete: false,
+    });
+
+    const provider = createFakeProvider({ entities: [entity] });
+    (provider as { CurrentUser: UserInfo }).CurrentUser = user;
+    provider.GetEntityObject = async <T extends BaseEntity>(): Promise<T> => {
+      const rejecting = new FakeTimelineEntity(entity, true);
+      rejecting.SaveSpy.mockRejectedValue(new Error('Backend rejected drag'));
+      return rejecting as unknown as T;
+    };
+
+    const fixture = renderComponentFixture(TimelineViewRendererComponent, {
+      imports: [EntityViewerModule],
+      setup: (c) => {
+        c.Provider = provider;
+        c.entity = entity;
+        c.records = [{ ID: 'ORD-1', Title: 'Release', StartDate: '2026-06-01', EndDate: '2026-06-05' }];
+        c.config = { layoutMode: 'gantt', dateFieldName: 'StartDate', endDateFieldName: 'EndDate', zoomLevel: 'week' };
+      },
+    });
+
+    const chart = fixture.debugElement.query(By.directive(MjGanttChartComponent)).componentInstance as MjGanttChartComponent;
+    expect(chart.ReadOnly).toBe(false);
+    const itemsBefore = fixture.componentInstance.GanttChartItems;
+    const item = itemsBefore.find((i) => i.Type === 'task')!;
+    expect(item).toBeDefined();
+
+    const ok = await fixture.componentInstance.OnGanttItemChanged({
+      Item: item,
+      NewStartDate: new Date(2026, 5, 4),
+      NewEndDate: new Date(2026, 5, 8),
+      NewDuration: 4,
+    });
+
+    expect(ok).toBe(false);
+    expect(fixture.componentInstance.GanttNotice).toContain('Backend rejected drag');
+    expect(fixture.componentInstance.records[0]['StartDate']).toBe('2026-06-01');
+    expect(fixture.componentInstance.records[0]['EndDate']).toBe('2026-06-05');
+    // Fresh array reference guarantees <mj-gantt-chart> ngOnChanges snaps the dragged bar back
+    expect(fixture.componentInstance.GanttChartItems).not.toBe(itemsBefore);
+    const snappedTask = fixture.componentInstance.GanttChartItems.find((i) => i.Type === 'task')!;
+    expect(snappedTask.StartDate.getDate()).toBe(1);
+    expect(chart.Items.find((i) => i.Type === 'task')!.StartDate.getDate()).toBe(1);
   });
 
   it('P0 #3 & #4: preserves time-of-day on datetime Gantt drags, saves atomically from unmutated snapshot, and never synthesizes milestone EndDate', async () => {
@@ -219,5 +315,83 @@ describe('TimelineViewRendererComponent (DOM)', () => {
     expect(getEntitySpy).not.toHaveBeenCalled();
     expect(fixture.componentInstance.records[0]['StartAt']).toBe('2026-03-02T09:30:00.000Z');
     expect(fixture.componentInstance.GanttNotice).toContain('EndAt');
+  });
+
+  it('P1-D: rolls back optimistic Gantt drag on rejected save, preserves newer move on same bar, and isolates PK "A" vs "a"', async () => {
+    const entity = new EntityInfo({
+      ID: 'E-TML-05',
+      Name: 'Deployments',
+      DisplayName: 'Deployments',
+      AllowUpdateAPI: true,
+      Fields: [
+        { ID: 'D1', Name: 'ID', Type: 'nvarchar', Length: 20, AllowsNull: false, IsPrimaryKey: true },
+        { ID: 'D2', Name: 'Title', Type: 'nvarchar', Length: 200, AllowsNull: false, IsNameField: true, AllowUpdateAPI: true, Sequence: 1 },
+        { ID: 'D3', Name: 'StartAt', DisplayName: 'Start', Type: 'datetimeoffset', AllowsNull: true, AllowUpdateAPI: true, Sequence: 2 },
+        { ID: 'D4', Name: 'EndAt', DisplayName: 'End', Type: 'datetimeoffset', AllowsNull: true, AllowUpdateAPI: true, Sequence: 3 },
+      ],
+    });
+    const user = makeTimelineUser();
+    vi.spyOn(entity, 'GetUserPermisions').mockReturnValue({
+      ID: 'p-tml3', Entity: entity, User: user, CanCreate: true, CanRead: true, CanUpdate: true, CanDelete: false,
+    });
+
+    const provider = createFakeProvider({ entities: [entity] });
+    (provider as { CurrentUser: UserInfo }).CurrentUser = user;
+    provider.GetEntityObject = async <T extends BaseEntity>(): Promise<T> => {
+      const rejecting = new FakeTimelineEntity(entity, true);
+      rejecting.SaveSpy.mockRejectedValue(new Error('Gantt save rejected'));
+      return rejecting as unknown as T;
+    };
+
+    const origStart = '2026-03-02T09:30:00.000Z';
+    const origEnd = '2026-03-02T10:15:00.000Z';
+    const fixture = renderComponentFixture(TimelineViewRendererComponent, {
+      imports: [EntityViewerModule],
+      setup: (c) => {
+        c.Provider = provider;
+        c.entity = entity;
+        c.records = [
+          { ID: 'A', Title: 'Upper A', StartAt: origStart, EndAt: origEnd },
+          { ID: 'a', Title: 'Lower a', StartAt: origStart, EndAt: origEnd },
+        ];
+        c.config = { layoutMode: 'gantt', dateFieldName: 'StartAt', endDateFieldName: 'EndAt', zoomLevel: 'week' };
+      },
+    });
+
+    // (a) Rejected promise triggers rollback + notice
+    const barA = fixture.componentInstance.GanttProjection.Swimlanes.flatMap((l) => l.Bars).find((b) => b.Title === 'Upper A')!;
+    const rejectedOk = await fixture.componentInstance.RescheduleGanttBar(barA, 2, 'move');
+    expect(rejectedOk).toBe(false);
+    expect(fixture.componentInstance.records.find((r) => r['ID'] === 'A')?.['StartAt']).toBe(origStart);
+    expect(fixture.componentInstance.GanttNotice).toContain('Gantt save rejected');
+
+    // (b) & (c) Older failed move on 'A' does not revert newer successful move on 'A', and 'a' stays untouched
+    let resolveFirstSave!: (ok: boolean) => void;
+    let callIdx = 0;
+    provider.GetEntityObject = async <T extends BaseEntity>(): Promise<T> => {
+      callIdx++;
+      const fake = new FakeTimelineEntity(entity, true, 'Old Gantt save failed');
+      if (callIdx === 1) {
+        fake.SaveSpy.mockImplementation(
+          () => new Promise<boolean>((resolve) => { resolveFirstSave = resolve; }),
+        );
+      }
+      return fake as unknown as T;
+    };
+
+    const firstBarA = fixture.componentInstance.GanttProjection.Swimlanes.flatMap((l) => l.Bars).find((b) => b.Title === 'Upper A')!;
+    const firstMovePromise = fixture.componentInstance.RescheduleGanttBar(firstBarA, 1, 'move');
+
+    const movedBarA = fixture.componentInstance.GanttProjection.Swimlanes.flatMap((l) => l.Bars).find((b) => b.Title === 'Upper A')!;
+    const secondOk = await fixture.componentInstance.RescheduleGanttBar(movedBarA, 3, 'move');
+    expect(secondOk).toBe(true);
+
+    resolveFirstSave(false);
+    await firstMovePromise;
+
+    const updatedStartA = fixture.componentInstance.records.find((r) => r['ID'] === 'A')?.['StartAt'];
+    const isoStartA = updatedStartA instanceof Date ? updatedStartA.toISOString() : String(updatedStartA);
+    expect(isoStartA).toBe('2026-03-06T09:30:00.000Z');
+    expect(fixture.componentInstance.records.find((r) => r['ID'] === 'a')?.['StartAt']).toBe(origStart);
   });
 });

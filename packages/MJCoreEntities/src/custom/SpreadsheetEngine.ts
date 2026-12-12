@@ -13278,15 +13278,48 @@ export class SpreadsheetEngine extends BaseSingleton<SpreadsheetEngine> {
                     }
 
                     const snap = table.FrozenSnapshot;
+                    const projection = DocumentLiveBlockEngine.Instance.ProjectFrozenSnapshotForViewer(
+                        {
+                            Kind: table.SourceType,
+                            EntityName: table.EntityName,
+                            ViewID: table.ViewID,
+                            FrozenSnapshot: snap
+                        },
+                        contextUser,
+                        effectiveProvider
+                    );
+                    if (!projection.Allowed) {
+                        const errMsg =
+                            projection.ErrorMessage ||
+                            'Cannot enforce field-level security on frozen live table snapshot.';
+                        const deniedFrozenRes: DocumentBlockExecutionResult = {
+                            BlockID: table.TableID,
+                            Kind: table.SourceType,
+                            Mode: 'Frozen',
+                            Success: false,
+                            AccessDenied: true,
+                            ErrorMessage: errMsg,
+                            Columns: [],
+                            Rows: [],
+                            TotalRowCount: 0
+                        };
+                        resultsByTableId[table.TableID] = deniedFrozenRes;
+                        table.AccessDenied = true;
+                        table.LastError = errMsg;
+                        table.LastRowCount = 0;
+                        this.clearLiveTableCellsOnAccessDenied(sheet, table);
+                        continue;
+                    }
+
                     const frozenByName = snap.FrozenByUserName || snap.FrozenByUserID;
                     const frozenRes: DocumentBlockExecutionResult = {
                         BlockID: table.TableID,
                         Kind: table.SourceType,
                         Mode: 'Frozen',
                         Success: true,
-                        Columns: snap.Columns,
-                        Rows: snap.Rows,
-                        TotalRowCount: snap.TotalRowCount ?? snap.Rows.length,
+                        Columns: projection.Columns,
+                        Rows: projection.Rows,
+                        TotalRowCount: snap.TotalRowCount ?? projection.Rows.length,
                         FrozenMetadata: {
                             FrozenAt: snap.FrozenAt,
                             FrozenByUserID: snap.FrozenByUserID,
@@ -13304,7 +13337,7 @@ export class SpreadsheetEngine extends BaseSingleton<SpreadsheetEngine> {
                     resultsByTableId[table.TableID] = frozenRes;
                     table.AccessDenied = false;
                     table.LastError = null;
-                    table.LastRowCount = snap.Rows.length;
+                    table.LastRowCount = projection.Rows.length;
                     this.populateSheetCellsFromLiveTable(sheet, table, frozenRes);
                     continue;
                 }
@@ -13612,6 +13645,9 @@ export class SpreadsheetEngine extends BaseSingleton<SpreadsheetEngine> {
         }
         const expectedBinding = BuildLiveTableIdentityBinding(table, hostArtifactId);
         const frozenAt = new Date().toISOString();
+        const resolvedEntityName = (executionResult.EntityName ?? table.EntityName ?? '').trim() || undefined;
+        const resolvedViewId = (executionResult.ViewID ?? table.ViewID ?? '').trim() || undefined;
+        const resolvedViewName = (executionResult.ViewName ?? table.ViewName ?? '').trim() || undefined;
         const baseSnapshot = {
             FrozenAt: frozenAt,
             FrozenByUserID: freezingUser.ID,
@@ -13619,6 +13655,9 @@ export class SpreadsheetEngine extends BaseSingleton<SpreadsheetEngine> {
             Columns: executionResult.Columns,
             Rows: executionResult.Rows,
             TotalRowCount: executionResult.TotalRowCount,
+            ...(resolvedEntityName ? { EntityName: resolvedEntityName } : {}),
+            ...(resolvedViewId ? { ViewID: resolvedViewId } : {}),
+            ...(resolvedViewName ? { ViewName: resolvedViewName } : {}),
             SecurityWarningAcknowledged: true,
             Binding: expectedBinding
         };

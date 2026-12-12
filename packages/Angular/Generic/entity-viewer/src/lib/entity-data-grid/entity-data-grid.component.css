@@ -98,9 +98,11 @@
 .toolbar-left {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  padding-right: 12px;
   min-width: 0;
   flex: 1 1 auto;
+  flex-wrap: wrap;
 }
 
 .toolbar-right {
@@ -115,9 +117,11 @@
   display: flex;
   align-items: center;
   gap: 6px;
+  padding: 0 8px;
   color: var(--mj-text-secondary);
   font-size: 13px;
   white-space: nowrap;
+  flex-shrink: 0;
   flex-shrink: 0;
 }
 

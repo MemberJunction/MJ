@@ -8,7 +8,7 @@ import { Capture, Query, QueryAll, RenderComponentFixture } from '@memberjunctio
 import { EntityViewerModule } from '../../../module';
 import { AfterRowClickEventArgs } from '../../entity-data-grid/events/grid-events';
 import { PivotViewConfig } from './pivot-view-prop-sheet.component';
-import { PivotViewRendererComponent } from './pivot-view-renderer.component';
+import { PivotDrilldownFilterRequest, PivotViewRendererComponent } from './pivot-view-renderer.component';
 
 function buildSalesEntity(hideSecretField = false): EntityInfo {
   const entity = new EntityInfo({
@@ -449,5 +449,123 @@ describe('PivotViewRendererComponent (DOM)', () => {
     // Grand Total row emits display-transformed % (1.0), NOT raw 100!
     const grandTotalObj = exportObjects.find((r) => r['Region'] === 'Grand Total')!;
     expect(grandTotalObj['Total (Summary)']).toBeCloseTo(1.0);
+  });
+
+  it('P1-I: renders duplicate metric labels distinctly using index-aligned arrays when present on Projection', () => {
+    const fixture = renderPivot({
+      rowFields: ['Region'],
+      columnFields: ['Quarter'],
+      values: [
+        { field: 'Revenue', op: 'sum', label: 'Revenue' },
+        { field: 'Revenue', op: 'avg', label: 'Revenue' },
+      ],
+      cellVisualization: 'heatmap',
+    });
+    const comp = fixture.componentInstance;
+
+    // Populate index-aligned projection arrays (matching the viewing-core contract for duplicate metric labels)
+    const indexedRow = {
+      ...comp.Projection.Rows[0],
+      CellValues: new Map([['Q1', [400, 200]]]),
+      DisplayCellValues: new Map([['Q1', [400, 200]]]),
+      RowTotalValues: [400, 200],
+      DisplayRowTotalValues: [400, 200],
+    };
+    comp.Projection = {
+      ...comp.Projection,
+      MetricLabels: ['Revenue', 'Revenue'],
+      ColumnKeys: ['Q1'],
+      ColumnHeaders: [['Q1']],
+      Rows: [indexedRow],
+      ColumnTotalValues: new Map([['Q1', [400, 200]]]),
+      DisplayColumnTotalValues: new Map([['Q1', [400, 200]]]),
+      GrandTotalValues: [400, 200],
+      DisplayGrandTotalValues: [400, 200],
+      MetricBoundsByIndex: [
+        { Min: 0, Max: 400 },
+        { Min: 0, Max: 400 },
+      ],
+    } as typeof comp.Projection;
+    (comp as unknown as { Cdr: { markForCheck(): void } }).Cdr.markForCheck();
+    fixture.detectChanges();
+
+    const dataCells = QueryAll(fixture, 'tbody .pivot-data-cell .pivot-cell-value').map((el) => el.textContent?.trim());
+    expect(dataCells).toEqual(['400', '200']);
+
+    const rowTotals = QueryAll(fixture, 'tbody .pivot-row-total-cell .pivot-cell-value').map((el) => el.textContent?.trim());
+    expect(rowTotals).toEqual(['400', '200']);
+
+    const grandTotals = QueryAll(fixture, 'tfoot .pivot-grand-total-cell').map((el) => el.textContent?.trim());
+    expect(grandTotals).toEqual(['400', '200']);
+  });
+
+  it('matches date-bucketed Pivot cells (> 0 rows) and emits valid SQL range filter on Open as Grid Filter', () => {
+    const ordersEntity = new EntityInfo({
+      ID: 'E0000203-0000-0000-0000-000000000203',
+      Name: 'Orders',
+      Status: 'Active',
+      BaseTable: 'Order',
+      BaseView: 'vwOrders',
+      Fields: [
+        { ID: 'F1', Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, IsPrimaryKey: true },
+        { ID: 'F2', Name: 'Region', Type: 'nvarchar', Length: 50, AllowsNull: false, Sequence: 1 },
+        { ID: 'F3', Name: 'OrderDate', Type: 'date', AllowsNull: true, Sequence: 2 },
+        { ID: 'F4', Name: 'Revenue', Type: 'decimal', AllowsNull: false, Sequence: 3 },
+      ],
+    });
+    const orderRecords = [
+      { ID: 'p1', Region: 'West', OrderDate: '2025-10-03T12:00:00Z', Revenue: 100 },
+      { ID: 'p2', Region: 'West', OrderDate: '2025-10-28T00:00:00Z', Revenue: 250 },
+      { ID: 'p3', Region: 'West', OrderDate: '2025-11-01T00:00:00Z', Revenue: 400 },
+      { ID: 'p4', Region: 'East', OrderDate: '2025-10-15T00:00:00Z', Revenue: 300 },
+    ];
+
+    const fixture = RenderComponentFixture(PivotViewRendererComponent, {
+      imports: [EntityViewerModule],
+      setup: (_inst, ref) => {
+        ref.setInput('entity', ordersEntity);
+        ref.setInput('records', orderRecords);
+        ref.setInput('config', {
+          rowFields: ['Region'],
+          columnFields: ['OrderDate'],
+          dateBuckets: { OrderDate: 'month' },
+          values: [{ field: 'Revenue', op: 'sum', label: 'Sum(Revenue)' }],
+        });
+      },
+    });
+    const comp = fixture.componentInstance;
+    const openGrid = Capture(comp.DrilldownToGridRequested);
+
+    expect(comp.Projection.ColumnHeaders).toEqual([['2025-10'], ['2025-11']]);
+
+    // Click cell (Region = West, OrderDate = 2025-10) -> 2 matching rows (NOT 0!)
+    comp.OnCellClicked(['West'], comp.Projection.ColumnKeys[0], 0);
+    fixture.detectChanges();
+
+    expect(comp.DrilldownTabs).toHaveLength(1);
+    expect(comp.DrilldownRecords).toHaveLength(2);
+    expect(comp.DrilldownRecords.map((r) => r['ID'])).toEqual(['p1', 'p2']);
+    expect(comp.BuildGridFilterSqlForTab(comp.DrilldownTabs[0])).toBe(
+      "[Region] = 'West' AND ([OrderDate] >= '2025-10-01' AND [OrderDate] < '2025-11-01')"
+    );
+
+    // Open as Grid Filter emits range SQL + DateRanges
+    (Query(fixture, '[data-testid="pivot-drilldown-open-grid-btn"]') as HTMLElement).click();
+    expect(openGrid).toHaveLength(1);
+    const req = openGrid[0] as PivotDrilldownFilterRequest;
+    expect(req.SqlFilter).toBe(
+      "[Region] = 'West' AND ([OrderDate] >= '2025-10-01' AND [OrderDate] < '2025-11-01')"
+    );
+    expect(req.DateRanges).toEqual([
+      { Field: 'OrderDate', Bucket: 'month', StartDate: '2025-10-01', EndExclusiveDate: '2025-11-01' },
+    ]);
+
+    // Column header click (OrderDate = 2025-10) -> all 3 October records across East & West
+    comp.OnColumnHeaderClicked(comp.Projection.ColumnKeys[0], 0);
+    fixture.detectChanges();
+    expect(comp.DrilldownRecords.map((r) => r['ID'])).toEqual(['p1', 'p2', 'p4']);
+    expect(comp.BuildGridFilterSqlForTab(comp.DrilldownTabs[1])).toBe(
+      "([OrderDate] >= '2025-10-01' AND [OrderDate] < '2025-11-01')"
+    );
   });
 });

@@ -192,6 +192,7 @@ export interface ChartViewConfigSpec {
   secondaryValueField?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   secondaryOp?: ChartAggregateOp; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   secondaryLabel?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  secondarySeriesLabel?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   seriesField?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   op?: ChartAggregateOp; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   dateBucket?: ChartDateBucket; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
@@ -425,8 +426,15 @@ export const VIEW_TYPE_CONFIG_SCHEMAS: Readonly<Record<BuiltInViewTypeName, View
     Summary: 'Tabular AG Grid with column pinning, inline edit, quick-add row, conditional formatting, and sticky totals footer.',
     Properties: [
       { Name: 'density', Type: 'string', Enum: ['compact', 'comfortable', 'spacious'], Description: 'Row height density preset.' },
+      { Name: 'showToolbar', Type: 'boolean', Description: 'Show grid action toolbar.' },
+      { Name: 'showPager', Type: 'boolean', Description: 'Show grid pagination controls.' },
+      { Name: 'pageSize', Type: 'number', Min: 1, Max: 10_000, Integer: true, Description: 'Default page size for grid pagination.' },
+      { Name: 'rowHeight', Type: 'number', Min: 16, Max: 500, Integer: true, Description: 'Explicit row height in pixels.' },
+      { Name: 'showDensitySelector', Type: 'boolean', Description: 'Show row density toggle in toolbar.' },
+      { Name: 'allowCellFocus', Type: 'boolean', Description: 'Enable spreadsheet-style cell focus navigation.' },
       { Name: 'enableInlineEdit', Type: 'boolean', Description: 'Enable FLS-guarded inline cell editing.' },
       { Name: 'enableQuickAddRow', Type: 'boolean', Description: 'Show inline + Quick-add row at bottom of grid.' },
+      { Name: 'showBulkActionBar', Type: 'boolean', Description: 'Show floating bulk action bar when rows are selected.' },
       { Name: 'showTotalsFooter', Type: 'boolean', Description: 'Show sticky column totals footer bar.' },
       { Name: 'columnSummaries', Type: 'object', RecordKeyIsEntityFieldReference: true, RecordValueEnum: ['none', 'count', 'sum', 'avg', 'min', 'max'], Description: 'Map of FieldName -> count|sum|avg|min|max.' },
       { Name: 'conditionalFormatRules', Type: 'object[]', Description: 'Conditional formatting rules (badge, heatmap, progress_bar, sparkline).' },
@@ -473,9 +481,14 @@ export const VIEW_TYPE_CONFIG_SCHEMAS: Readonly<Record<BuiltInViewTypeName, View
       { Name: 'sortByField', Type: 'string', IsEntityFieldReference: true, Description: 'Within-column card sort field.' },
       { Name: 'sortDirection', Type: 'string', Enum: ['asc', 'desc'], Description: 'Within-column sort direction.' },
       { Name: 'wipLimits', Type: 'object', Description: 'Map of ColumnKey -> positive integer WIP limit.' },
+      { Name: 'columnOrder', Type: 'string[]', Description: 'Explicit ordered list of column keys.' },
       { Name: 'collapsedColumns', Type: 'string[]', Description: 'Column keys collapsed into 44px vertical rails.' },
+      { Name: 'collapsedSwimlanes', Type: 'string[]', Description: 'Swimlane keys collapsed in the board.' },
       { Name: 'includeUnassignedColumn', Type: 'boolean', Description: 'Show Unassigned column for null/blank values.' },
+      { Name: 'unassignedLabel', Type: 'string', Description: 'Display label for the unassigned column.' },
       { Name: 'enableQuickAdd', Type: 'boolean', Description: 'Show inline + Add card action at bottom of columns.' },
+      { Name: 'allowCardDrag', Type: 'boolean', Description: 'Enable drag-and-drop card moves across columns and swimlanes.' },
+      { Name: 'compactMode', Type: 'boolean', Description: 'Render compact Kanban card density.' },
     ],
   },
   Chart: {
@@ -489,17 +502,26 @@ export const VIEW_TYPE_CONFIG_SCHEMAS: Readonly<Record<BuiltInViewTypeName, View
       { Name: 'op', Type: 'string', Enum: ['count', 'sum', 'avg', 'min', 'max'], Description: 'Primary aggregation operator.' },
       { Name: 'secondaryValueField', Type: 'string', IsEntityFieldReference: true, Description: 'Secondary line-axis numeric field for combo charts.' },
       { Name: 'secondaryOp', Type: 'string', Enum: ['count', 'sum', 'avg', 'min', 'max'], Description: 'Secondary aggregation operator for combo charts.' },
+      { Name: 'secondaryLabel', Type: 'string', Description: 'Legacy display label for the secondary combo line series.' },
+      { Name: 'secondarySeriesLabel', Type: 'string', Description: 'Display label for the secondary combo line series.' },
       { Name: 'seriesField', Type: 'string', IsEntityFieldReference: true, Description: 'Optional split/stack series grouping field.' },
       { Name: 'dateBucket', Type: 'string', Enum: ['day', 'week', 'month', 'quarter', 'year'], Description: 'Date bucketing granularity for date categoryField.' },
       { Name: 'sortBy', Type: 'string', Enum: ['category', 'value_desc', 'value_asc'], Description: 'Category sort order.' },
+      { Name: 'maxCategories', Type: 'number', Nullable: true, Min: 1, Max: 100, Integer: true, Description: 'Maximum top categories before collapsing remaining into overflow bucket.' },
       { Name: 'topN', Type: 'number', Nullable: true, Min: 1, Max: 100, Integer: true, Description: 'Maximum top categories before collapsing remaining into Other.' },
       { Name: 'groupOther', Type: 'boolean', Description: 'Roll truncated tail categories into Other bucket.' },
+      { Name: 'groupOverflowLabel', Type: 'string', Description: 'Display label for the synthetic overflow category bucket (default "Other").' },
       { Name: 'stacked', Type: 'boolean', Description: 'Stack multi-series bars or areas.' },
       { Name: 'orientation', Type: 'string', Enum: ['vertical', 'horizontal'], Description: 'Bar orientation.' },
       { Name: 'showDataLabels', Type: 'boolean', Description: 'Render value labels directly on bars/points.' },
       { Name: 'showTrendline', Type: 'boolean', Description: 'Overlay OLS regression trendline on scatter plots.' },
+      { Name: 'hiddenSeries', Type: 'string[]', Description: 'Series names toggled off via interactive legend clicks.' },
       { Name: 'legendPosition', Type: 'string', Enum: ['right', 'bottom', 'hidden'], Description: 'Legend placement.' },
       { Name: 'valueFormat', Type: 'string', Enum: ['number', 'currency', 'percent', 'compact', 'integer'], Description: 'Number format for axis and tooltip values.' },
+      { Name: 'drilldownTabs', Type: 'object[]', Description: 'Persisted interactive drill-down tabs.' },
+      { Name: 'activeDrilldownTabId', Type: 'string', Nullable: true, Description: 'Active drill-down tab identifier.' },
+      { Name: 'drilldownSplitSize', Type: 'number', Min: 10, Max: 90, Description: 'Split pane percentage height for drill-down drawer.' },
+      { Name: 'compactCardMode', Type: 'boolean', Description: 'Compact chrome layout for dashboard cards and embeds.' },
     ],
   },
   Pivot: {
@@ -510,11 +532,18 @@ export const VIEW_TYPE_CONFIG_SCHEMAS: Readonly<Record<BuiltInViewTypeName, View
       { Name: 'rowFields', Type: 'string[]', IsEntityFieldReference: true, Description: 'Ordered row hierarchy dimension fields.' },
       { Name: 'columnFields', Type: 'string[]', IsEntityFieldReference: true, Description: 'Ordered column hierarchy dimension fields.' },
       { Name: 'values', Type: 'object[]', Description: 'Metric specs: [{ field, op, label?, showAs?, format?, currencyCode?, decimals? }].' },
+      { Name: 'blankLabel', Type: 'string', Description: 'Display label for null or blank dimension values.' },
       { Name: 'showGrandTotals', Type: 'boolean', Description: 'Show sticky Grand Total row and column.' },
       { Name: 'showSubtotals', Type: 'boolean', Description: 'Show parent group subtotal rows for multi-level hierarchies.' },
       { Name: 'cellVisualization', Type: 'string', Enum: ['none', 'heatmap', 'databars'], Description: 'Conditional formatting overlay on pivot cells.' },
       { Name: 'dateBuckets', Type: 'object', RecordKeyIsEntityFieldReference: true, RecordValueEnum: ['day', 'week', 'month', 'quarter', 'year'], Description: 'Optional map of DateFieldName -> day|week|month|quarter|year.' },
-      { Name: 'collapsedRowKeys', Type: 'string[]', Description: 'Collapsed hierarchy parent keys.' },
+      { Name: 'collapsedRowKeys', Type: 'string[]', Description: 'Collapsed hierarchy parent row keys.' },
+      { Name: 'collapsedColumnKeys', Type: 'string[]', Description: 'Collapsed hierarchy parent column keys.' },
+      { Name: 'sortDirection', Type: 'string', Enum: ['asc', 'desc'], Description: 'Sort direction across sibling pivot rows.' },
+      { Name: 'drilldownTabs', Type: 'object[]', Description: 'Persisted interactive drill-down tabs.' },
+      { Name: 'activeDrilldownTabId', Type: 'string', Nullable: true, Description: 'Active drill-down tab identifier.' },
+      { Name: 'drilldownSplitSize', Type: 'number', Min: 10, Max: 90, Description: 'Split pane percentage height for drill-down drawer.' },
+      { Name: 'compactCardMode', Type: 'boolean', Description: 'Compact chrome layout for dashboard cards and embeds.' },
     ],
   },
   Timeline: {
@@ -528,6 +557,7 @@ export const VIEW_TYPE_CONFIG_SCHEMAS: Readonly<Record<BuiltInViewTypeName, View
       { Name: 'swimlaneField', Type: 'string', IsEntityFieldReference: true, Description: 'Optional horizontal swimlane grouping field for Gantt.' },
       { Name: 'colorByField', Type: 'string', IsEntityFieldReference: true, Description: 'Categorical color-coding field.' },
       { Name: 'progressField', Type: 'string', IsEntityFieldReference: true, Description: 'Optional numeric 0-100 completion field.' },
+      { Name: 'segmentGrouping', Type: 'string', Enum: ['none', 'day', 'week', 'month', 'quarter', 'year'], Description: 'Time-segment grouping granularity for feed mode.' },
       { Name: 'zoomLevel', Type: 'string', Enum: ['day', 'week', 'month', 'quarter', 'year'], Description: 'Gantt timeline zoom granularity.' },
       { Name: 'orientation', Type: 'string', Enum: ['vertical', 'horizontal'], Description: 'Feed orientation.' },
       { Name: 'sortOrder', Type: 'string', Enum: ['asc', 'desc'], Description: 'Chronological sort order.' },
@@ -547,7 +577,10 @@ export const VIEW_TYPE_CONFIG_SCHEMAS: Readonly<Record<BuiltInViewTypeName, View
       { Name: 'latitudeField', Type: 'string', IsEntityFieldReference: true, Description: 'Explicit latitude coordinate field override.' },
       { Name: 'longitudeField', Type: 'string', IsEntityFieldReference: true, Description: 'Explicit longitude coordinate field override.' },
       { Name: 'regionField', Type: 'string', IsEntityFieldReference: true, Description: 'State/Country region field for choropleth mode.' },
+      { Name: 'clusterEnabled', Type: 'boolean', Description: 'Enable marker clustering on point layers.' },
       { Name: 'showUnmappedIndicator', Type: 'boolean', Description: 'Display geocoded vs unmapped record health pill.' },
+      { Name: 'spatialBoundsFilter', Type: 'object', Nullable: true, Description: 'Persisted geographic bounding box filter.' },
+      { Name: 'displayState', Type: 'object', Description: 'Map viewport and layer display state.' },
     ],
   },
   Calendar: {
@@ -563,6 +596,7 @@ export const VIEW_TYPE_CONFIG_SCHEMAS: Readonly<Record<BuiltInViewTypeName, View
       { Name: 'showMiniMonth', Type: 'boolean', Description: 'Display collapsible mini-month jump navigator.' },
       { Name: 'allowDragReschedule', Type: 'boolean', Description: 'Enable FLS-guarded drag-to-reschedule across day cells.' },
       { Name: 'enableQuickCreate', Type: 'boolean', Description: 'Allow clicking empty day slots to quick-create records.' },
+      { Name: 'maxEventsPerDayCell', Type: 'number', Min: 1, Max: 50, Integer: true, Description: 'Maximum visible stacked event lanes per month cell before "+N more".' },
     ],
   },
   Cluster: {
@@ -594,6 +628,9 @@ export const VIEW_TYPE_CONFIG_SCHEMAS: Readonly<Record<BuiltInViewTypeName, View
       { Name: 'minFrequency', Type: 'number', Min: 1, Max: 100_000, Integer: true, Description: 'Minimum occurrences required to render a tag.' },
       { Name: 'colorScheme', Type: 'string', Enum: ['brand', 'categorical', 'sequential'], Description: 'Semantic token palette applied to tags.' },
       { Name: 'splitDelimiters', Type: 'string', Description: 'Characters used to split multi-tag strings (default ",;|").' },
+      { Name: 'drilldownTabs', Type: 'object[]', Description: 'Persisted interactive drill-down tabs.' },
+      { Name: 'activeDrilldownTabId', Type: 'string', Nullable: true, Description: 'Active drill-down tab identifier.' },
+      { Name: 'drilldownSplitSize', Type: 'number', Min: 10, Max: 90, Description: 'Split pane percentage height for drill-down drawer.' },
     ],
   },
 };
@@ -681,71 +718,226 @@ export function NormalizePivotCellVisualization(
 }
 
 /**
- * Canonicalizes `DisplayState.viewTypeConfigs` from either canonical array form
- * (`Array<{ viewTypeId, config }>`) or legacy keyed-object map form (`Record<string, Record<string, unknown>>`)
- * into a deduplicated array without dropping existing entries.
+ * Alias-to-canonical-ID mapping descriptor for collapsing legacy name-keyed entries
+ * (e.g. `'Chart'`, `'chart'`, `'ChartViewType'`) and canonical UUID entries into a single entry.
  */
-export function NormalizeViewTypeConfigs(raw: unknown): NormalizedViewTypeConfigEntry[] {
+export interface ViewTypeAliasResolution {
+  /** Canonical persisted `viewTypeId` (typically the `MJ: View Types.ID` UUID). */
+  CanonicalId: string;
+  /** Case-insensitive aliases that map to `CanonicalId` (e.g. `['Chart', 'ChartViewType']`). */
+  Aliases: readonly string[];
+}
+
+/** Input form accepted for ViewType alias-to-canonical-ID deduplication. */
+export type ViewTypeAliasMapInput =
+  | readonly ViewTypeAliasResolution[]
+  | ReadonlyMap<string, string>
+  | Readonly<Record<string, string>>;
+
+interface RawViewTypeConfigItem {
+  RawId: string;
+  Config: Record<string, unknown>;
+}
+
+function extractRawViewTypeConfigItems(raw: unknown): RawViewTypeConfigItem[] {
   if (!raw || typeof raw !== 'object') {
     return [];
   }
-
-  const normalized: NormalizedViewTypeConfigEntry[] = [];
-  const mergeEntry = (rawId: string, rawCfg: Record<string, unknown>): void => {
-    const id = rawId.trim();
-    if (!id) {
-      return;
-    }
-    const existingIdx = normalized.findIndex(
-      (entry) => UUIDsEqual(entry.viewTypeId, id) || entry.viewTypeId.trim().toLowerCase() === id.toLowerCase()
-    );
-    if (existingIdx >= 0) {
-      normalized[existingIdx] = {
-        viewTypeId: normalized[existingIdx].viewTypeId,
-        config: {
-          ...normalized[existingIdx].config,
-          ...rawCfg,
-        },
-      };
-    } else {
-      normalized.push({
-        viewTypeId: id,
-        config: { ...rawCfg },
-      });
-    }
-  };
-
+  const items: RawViewTypeConfigItem[] = [];
   if (Array.isArray(raw)) {
     for (const item of raw) {
       if (!item || typeof item !== 'object' || Array.isArray(item)) {
         continue;
       }
       const rec = item as Record<string, unknown>;
-      const rawId = typeof rec['viewTypeId'] === 'string' ? rec['viewTypeId'] : '';
-      if (!rawId.trim()) {
+      const rawId = typeof rec['viewTypeId'] === 'string' ? rec['viewTypeId'].trim() : '';
+      if (!rawId) {
         continue;
       }
       const rawCfg =
         rec['config'] && typeof rec['config'] === 'object' && !Array.isArray(rec['config'])
           ? (rec['config'] as Record<string, unknown>)
           : {};
-      mergeEntry(rawId, rawCfg);
+      items.push({ RawId: rawId, Config: rawCfg });
     }
-    return normalized;
+    return items;
   }
-
   for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    const trimmedKey = key.trim();
+    if (!trimmedKey || !value || typeof value !== 'object' || Array.isArray(value)) {
       continue;
     }
-    mergeEntry(key, value as Record<string, unknown>);
+    items.push({ RawId: trimmedKey, Config: value as Record<string, unknown> });
   }
-  return normalized;
+  return items;
+}
+
+function expandViewTypeAliases(aliases: readonly string[]): string[] {
+  const expanded = new Set<string>();
+  for (const alias of aliases) {
+    const trimmed = alias.trim();
+    if (!trimmed) continue;
+    expanded.add(trimmed.toLowerCase());
+    const builtIn = NormalizeBuiltInViewTypeName(trimmed);
+    if (builtIn) {
+      expanded.add(builtIn.toLowerCase());
+      expanded.add(VIEW_TYPE_DRIVER_BY_NAME[builtIn].toLowerCase());
+    }
+  }
+  return Array.from(expanded);
+}
+
+function buildCanonicalAliasLookup(aliasInput?: ViewTypeAliasMapInput): Map<string, string> {
+  const lookup = new Map<string, string>();
+  if (!aliasInput) {
+    return lookup;
+  }
+  const register = (alias: string, canonicalId: string): void => {
+    const canon = canonicalId.trim();
+    const key = alias.trim().toLowerCase();
+    if (canon && key) {
+      lookup.set(key, canon);
+    }
+  };
+  if (Array.isArray(aliasInput)) {
+    for (const entry of aliasInput) {
+      const canon = entry.CanonicalId.trim();
+      if (!canon) continue;
+      register(canon, canon);
+      for (const alias of expandViewTypeAliases(entry.Aliases)) {
+        register(alias, canon);
+      }
+    }
+    return lookup;
+  }
+  if (aliasInput instanceof Map) {
+    for (const [alias, canonicalId] of aliasInput.entries()) {
+      register(canonicalId, canonicalId);
+      for (const expanded of expandViewTypeAliases([alias])) {
+        register(expanded, canonicalId);
+      }
+    }
+    return lookup;
+  }
+  for (const [alias, canonicalId] of Object.entries(aliasInput as Readonly<Record<string, string>>)) {
+    register(canonicalId, canonicalId);
+    for (const expanded of expandViewTypeAliases([alias])) {
+      register(expanded, canonicalId);
+    }
+  }
+  return lookup;
+}
+
+/**
+ * Canonicalizes `DisplayState.viewTypeConfigs` from either canonical array form
+ * (`Array<{ viewTypeId, config }>`) or legacy keyed-object map form (`Record<string, Record<string, unknown>>`)
+ * into a deduplicated array without dropping existing entries.
+ *
+ * When `aliasResolutions` is provided, legacy name-alias entries (e.g. `'Chart'`, `'chart'`, `'ChartViewType'`)
+ * and canonical UUID entries for the same ViewType are merged into ONE canonical entry, with direct
+ * canonical-ID properties taking precedence over legacy alias properties regardless of input order.
+ */
+export function NormalizeViewTypeConfigs(
+  raw: unknown,
+  aliasResolutions?: ViewTypeAliasMapInput
+): NormalizedViewTypeConfigEntry[] {
+  const rawItems = extractRawViewTypeConfigItems(raw);
+  if (rawItems.length === 0) {
+    return [];
+  }
+
+  const aliasLookup = buildCanonicalAliasLookup(aliasResolutions);
+
+  interface EntryBucket {
+    CanonicalId: string;
+    AliasConfigs: Record<string, unknown>[];
+    DirectConfigs: Record<string, unknown>[];
+  }
+
+  const buckets: EntryBucket[] = [];
+  const findBucket = (canonicalId: string): EntryBucket | undefined =>
+    buckets.find(
+      (b) =>
+        UUIDsEqual(b.CanonicalId, canonicalId) ||
+        b.CanonicalId.trim().toLowerCase() === canonicalId.toLowerCase()
+    );
+
+  for (const item of rawItems) {
+    const resolvedId = aliasLookup.get(item.RawId.toLowerCase()) ?? item.RawId;
+    const isDirectCanonical =
+      UUIDsEqual(item.RawId, resolvedId) || item.RawId.toLowerCase() === resolvedId.toLowerCase();
+
+    let bucket = findBucket(resolvedId);
+    if (!bucket) {
+      bucket = {
+        CanonicalId: resolvedId,
+        AliasConfigs: [],
+        DirectConfigs: [],
+      };
+      buckets.push(bucket);
+    }
+    if (isDirectCanonical) {
+      bucket.DirectConfigs.push(item.Config);
+    } else {
+      bucket.AliasConfigs.push(item.Config);
+    }
+  }
+
+  return buckets.map((bucket) => {
+    const merged: Record<string, unknown> = {};
+    for (const cfg of bucket.AliasConfigs) {
+      Object.assign(merged, cfg);
+    }
+    for (const cfg of bucket.DirectConfigs) {
+      Object.assign(merged, cfg);
+    }
+    return {
+      viewTypeId: bucket.CanonicalId,
+      config: merged,
+    };
+  });
+}
+
+/**
+ * Alias for {@link NormalizeViewTypeConfigs} that canonicalizes and deduplicates ViewType configs
+ * using an optional canonical ID / alias map.
+ */
+export function CanonicalizeViewTypeConfigs(
+  raw: unknown,
+  aliasResolutions?: ViewTypeAliasMapInput
+): NormalizedViewTypeConfigEntry[] {
+  return NormalizeViewTypeConfigs(raw, aliasResolutions);
+}
+
+/**
+ * Finds the single deduplicated configuration entry matching `viewTypeId` or any of `aliases`,
+ * ensuring canonical UUID properties override any stale legacy alias sibling.
+ */
+export function FindViewTypeConfigEntry(
+  raw: unknown,
+  viewTypeId: string,
+  aliases?: readonly string[]
+): NormalizedViewTypeConfigEntry | undefined {
+  const targetId = viewTypeId.trim();
+  if (!targetId) {
+    return undefined;
+  }
+  const canonicalized = NormalizeViewTypeConfigs(raw, [
+    { CanonicalId: targetId, Aliases: aliases ?? [] },
+  ]);
+  return canonicalized.find(
+    (entry) =>
+      UUIDsEqual(entry.viewTypeId, targetId) ||
+      entry.viewTypeId.trim().toLowerCase() === targetId.toLowerCase()
+  );
 }
 
 /**
  * Upserts a single ViewType's configuration into `existing` (accepting both canonical array and
  * legacy keyed-object `DisplayState.viewTypeConfigs` shapes) without losing other ViewTypes' configs.
+ *
+ * Deduplicates ALL matching canonical UUID and name-alias siblings (`alternateKeys`, e.g. `['Chart']`)
+ * into ONE canonical entry keyed by `viewTypeId` so stale shadow duplicates can never survive updates.
  */
 export function UpsertViewTypeConfig(
   existing: unknown,
@@ -754,26 +946,19 @@ export function UpsertViewTypeConfig(
   mergeMode: 'replace' | 'merge' = 'merge',
   alternateKeys?: readonly string[]
 ): NormalizedViewTypeConfigEntry[] {
-  const entries = NormalizeViewTypeConfigs(existing);
   const targetId = viewTypeId.trim();
   if (!targetId) {
-    return entries;
+    return NormalizeViewTypeConfigs(existing);
   }
 
-  const candidateAliases = new Set<string>([targetId.toLowerCase()]);
-  if (alternateKeys) {
-    for (const alias of alternateKeys) {
-      const trimmed = alias.trim().toLowerCase();
-      if (trimmed) {
-        candidateAliases.add(trimmed);
-      }
-    }
-  }
+  const entries = NormalizeViewTypeConfigs(existing, [
+    { CanonicalId: targetId, Aliases: alternateKeys ?? [] },
+  ]);
 
   const matchIdx = entries.findIndex(
     (entry) =>
       UUIDsEqual(entry.viewTypeId, targetId) ||
-      candidateAliases.has(entry.viewTypeId.trim().toLowerCase())
+      entry.viewTypeId.trim().toLowerCase() === targetId.toLowerCase()
   );
 
   if (matchIdx >= 0) {
@@ -795,6 +980,20 @@ export function UpsertViewTypeConfig(
   }
 
   return entries;
+}
+
+/**
+ * Alias for {@link UpsertViewTypeConfig} that upserts and deduplicates a ViewType config entry
+ * across canonical UUID and name-alias siblings.
+ */
+export function UpsertViewTypeConfigEntry(
+  existing: unknown,
+  viewTypeId: string,
+  patch: Record<string, unknown>,
+  mergeMode: 'replace' | 'merge' = 'merge',
+  aliases?: readonly string[]
+): NormalizedViewTypeConfigEntry[] {
+  return UpsertViewTypeConfig(existing, viewTypeId, patch, mergeMode, aliases);
 }
 
 /** Result of {@link ValidateTypedViewConfig}. */

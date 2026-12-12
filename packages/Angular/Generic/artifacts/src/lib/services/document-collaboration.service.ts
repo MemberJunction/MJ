@@ -3728,12 +3728,7 @@ export class DocumentCollaborationService implements OnDestroy {
     return val;
   }
 
-  private recordFrozenSnapshotVerification(
-    block: DocumentBlockSpec,
-    verified: boolean,
-    hostArtifactId?: string | null,
-  ): void {
-    const key = this.computeFrozenVerificationCacheKey(block, hostArtifactId);
+  private recordFrozenSnapshotVerificationByKey(key: string, verified: boolean): void {
     if (!key) {
       return;
     }
@@ -3748,10 +3743,24 @@ export class DocumentCollaborationService implements OnDestroy {
     this.frozenSnapshotVerificationCache.set(key, verified);
   }
 
+  private recordFrozenSnapshotVerification(
+    block: DocumentBlockSpec,
+    verified: boolean,
+    hostArtifactId?: string | null,
+  ): void {
+    const normalizedHostId = (hostArtifactId ?? '').trim();
+    if (!normalizedHostId) {
+      return;
+    }
+    const key = this.computeFrozenVerificationCacheKey(block, normalizedHostId);
+    this.recordFrozenSnapshotVerificationByKey(key, verified);
+  }
+
   /**
    * Returns true ONLY when a frozen block's `FrozenSnapshot` has been verified by the server
-   * (`VerifyFrozenSnapshotOnServer` or `FreezeLiveBlockOnServer`, or an explicit server execution result).
-   * Never uses client-side secrets or format-only regex matching (`Blocker 1`).
+   * (`VerifyFrozenSnapshotOnServer` or `FreezeLiveBlockOnServer`, or an explicit server execution result)
+   * under an exact host-bound canonical verification key.
+   * Never uses client-side secrets, unbound execution keys, signature-only matching, or metadata-only fallbacks.
    */
   public IsFrozenSnapshotVerified(
     block: DocumentBlockSpec | null | undefined,
@@ -3768,6 +3777,10 @@ export class DocumentCollaborationService implements OnDestroy {
     if (!block || block.Mode !== 'Frozen' || !block.FrozenSnapshot) {
       return false;
     }
+    const normalizedHostId = (hostArtifactId ?? '').trim();
+    if (!normalizedHostId) {
+      return false;
+    }
     const snap = block.FrozenSnapshot;
     if (
       snap.SecurityWarningAcknowledged !== true ||
@@ -3776,8 +3789,14 @@ export class DocumentCollaborationService implements OnDestroy {
     ) {
       return false;
     }
-    const currentKey = this.computeFrozenVerificationCacheKey(block, hostArtifactId);
-    const cachedVerdict = currentKey ? this.getCachedFrozenVerification(currentKey) : undefined;
+    if (snap.Binding?.ArtifactID && !UUIDsEqual(normalizedHostId, snap.Binding.ArtifactID)) {
+      return false;
+    }
+    const currentKey = this.computeFrozenVerificationCacheKey(block, normalizedHostId);
+    if (!currentKey) {
+      return false;
+    }
+    const cachedVerdict = this.getCachedFrozenVerification(currentKey);
     if (cachedVerdict === false) {
       return false;
     }
@@ -3786,22 +3805,17 @@ export class DocumentCollaborationService implements OnDestroy {
       if (execSnap.SnapshotVerified === false) {
         return false;
       }
-      if (execSnap.SnapshotVerified === true) {
-        if (execSnap.SnapshotCacheKey) {
-          const unboundKey = hostArtifactId ? this.computeFrozenVerificationCacheKey(block) : currentKey;
-          if (execSnap.SnapshotCacheKey === currentKey || execSnap.SnapshotCacheKey === unboundKey) {
-            return true;
-          }
-        } else if (!execSnap.SnapshotContentHash || execSnap.SnapshotContentHash === snap.SnapshotContentHash) {
-          return true;
-        }
+      if (
+        execSnap.SnapshotVerified === true &&
+        typeof execSnap.SnapshotCacheKey === 'string' &&
+        execSnap.SnapshotCacheKey.length > 0 &&
+        execSnap.SnapshotCacheKey === currentKey
+      ) {
+        return true;
       }
     }
     if (cachedExecutionResult?.FrozenMetadata?.SnapshotVerified === false) {
       return false;
-    }
-    if (cachedExecutionResult?.FrozenMetadata?.SnapshotVerified === true && !execSnap) {
-      return true;
     }
     return cachedVerdict === true;
   }
@@ -3809,7 +3823,8 @@ export class DocumentCollaborationService implements OnDestroy {
   /**
    * Verifies a frozen snapshot strictly on the server via `VerifyFrozenBlockSnapshot` bound to `hostArtifactId`,
    * returning cached verification results immediately and deduplicating concurrent in-flight GraphQL requests
-   * for the same `cacheKey` so rapid editor re-parses emit zero redundant network calls (`E3`, `S-b`).
+   * for the same immutable `requestCacheKey` so rapid editor re-parses emit zero redundant network calls (`E3`, `S-b`)
+   * and in-flight mutations can never poison the verification cache under the mutated snapshot's key.
    */
   public async VerifyFrozenSnapshotOnServer(
     block: DocumentBlockSpec,
@@ -3824,37 +3839,43 @@ export class DocumentCollaborationService implements OnDestroy {
       return false;
     }
     const snap = block.FrozenSnapshot;
+    const requestCacheKey = this.computeFrozenVerificationCacheKey(block, normalizedHostId);
+    if (!requestCacheKey) {
+      return false;
+    }
     if (
       snap.SecurityWarningAcknowledged !== true ||
       typeof snap.SnapshotContentHash !== 'string' ||
       snap.SnapshotContentHash.trim().length === 0
     ) {
-      this.recordFrozenSnapshotVerification(block, false, normalizedHostId);
+      this.recordFrozenSnapshotVerificationByKey(requestCacheKey, false);
       return false;
     }
-    const cacheKey = this.computeFrozenVerificationCacheKey(block, normalizedHostId);
-    if (cacheKey) {
-      const cached = this.getCachedFrozenVerification(cacheKey);
-      if (cached !== undefined) {
-        return cached;
-      }
-      const inFlight = this.inFlightFrozenVerifications.get(cacheKey);
-      if (inFlight) {
-        return inFlight;
-      }
+    if (snap.Binding?.ArtifactID && !UUIDsEqual(normalizedHostId, snap.Binding.ArtifactID)) {
+      this.recordFrozenSnapshotVerificationByKey(requestCacheKey, false);
+      return false;
+    }
+    const cached = this.getCachedFrozenVerification(requestCacheKey);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const inFlight = this.inFlightFrozenVerifications.get(requestCacheKey);
+    if (inFlight) {
+      return inFlight;
     }
 
+    const requestSpecJson = JSON.stringify(block);
     const provider = resolveDefaultMetadataProvider(providerOverride);
     if (isGraphQLCollaborationProvider(provider)) {
       const runVerification = async (): Promise<boolean> => {
         try {
           const gqlRes = await provider.ExecuteGQL(VERIFY_FROZEN_BLOCK_SNAPSHOT_QUERY, {
-            specJson: JSON.stringify(block),
+            specJson: requestSpecJson,
             hostArtifactId: normalizedHostId,
           });
           const verifyPayload = gqlRes?.VerifyFrozenBlockSnapshot;
           if (verifyPayload && typeof verifyPayload.SnapshotVerified === 'boolean') {
-            this.recordFrozenSnapshotVerification(block, verifyPayload.SnapshotVerified, normalizedHostId);
+            this.recordFrozenSnapshotVerificationByKey(requestCacheKey, verifyPayload.SnapshotVerified);
             return verifyPayload.SnapshotVerified;
           }
         } catch (err) {
@@ -3862,17 +3883,13 @@ export class DocumentCollaborationService implements OnDestroy {
           // Do NOT poison verification cache on transient network/GraphQL errors.
           return false;
         } finally {
-          if (cacheKey) {
-            this.inFlightFrozenVerifications.delete(cacheKey);
-          }
+          this.inFlightFrozenVerifications.delete(requestCacheKey);
         }
         return false;
       };
 
       const promise = runVerification();
-      if (cacheKey) {
-        this.inFlightFrozenVerifications.set(cacheKey, promise);
-      }
+      this.inFlightFrozenVerifications.set(requestCacheKey, promise);
       return promise;
     }
     return this.IsFrozenSnapshotVerified(block, undefined, normalizedHostId);

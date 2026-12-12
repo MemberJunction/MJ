@@ -10,6 +10,10 @@ import {
 } from '@memberjunction/core';
 import type { ViewingFieldValue, ViewingRecord } from '../types/view-metadata.types.js';
 import {
+  AreViewingRecordKeysEqual,
+  NormalizeViewingRecordKey,
+} from '../utils/record.util.js';
+import {
   BuildEntityFieldEditEligibilityCache,
   CanInlineEditField,
   DescribeFieldReadonlyReason,
@@ -478,6 +482,109 @@ describe('GridEditSessionCore & grid-edit-session.util', () => {
       expect(conflictRes.Code).toBe('CONCURRENCY_CONFLICT');
       expect(conflictRes.ConcurrencyConflict).toBe(true);
       expect(conflictRes.ConflictingFields).toEqual(['Name']);
+    });
+
+    it('P1-D: catches rejected GetEntityObject, Load, and Save promises and returns structured SAVE_FAILED results', async () => {
+      const entity = createMockEntity();
+
+      const getEntityRejectProvider: GridMutationProvider = {
+        CurrentUser: user,
+        GetEntityObject: vi.fn().mockRejectedValue(new Error('Network offline')),
+      };
+      const getObjRes = await SaveInlineRecordPatch({
+        EntityInfo: entity,
+        Record: { ID: 'row-1', Name: 'Acme' },
+        Patch: { Name: 'Beta' },
+        Provider: getEntityRejectProvider,
+        ContextUser: user,
+      });
+      expect(getObjRes.Success).toBe(false);
+      expect(getObjRes.Code).toBe('SAVE_FAILED');
+      expect(getObjRes.ErrorMessage).toContain('Network offline');
+
+      const rejectingSaveEntity = new MockEditableEntity(entity);
+      rejectingSaveEntity.Save = vi.fn().mockRejectedValue(new Error('SQL deadlock'));
+      const saveRejectProvider: GridMutationProvider = {
+        CurrentUser: user,
+        GetEntityObject: vi.fn().mockResolvedValue(rejectingSaveEntity),
+      };
+      const saveRes = await SaveInlineRecordPatch({
+        EntityInfo: entity,
+        Record: { ID: 'row-1', Name: 'Acme' },
+        Patch: { Name: 'Beta' },
+        Provider: saveRejectProvider,
+        ContextUser: user,
+      });
+      expect(saveRes.Success).toBe(false);
+      expect(saveRes.Code).toBe('SAVE_FAILED');
+      expect(saveRes.ErrorMessage).toContain('SQL deadlock');
+
+      const rejectingLoadEntity = new MockEditableEntity(entity);
+      rejectingLoadEntity.LoadFromData = vi.fn().mockRejectedValue(new Error('Hydration crashed'));
+      const loadRejectProvider: GridMutationProvider = {
+        CurrentUser: user,
+        GetEntityObject: vi.fn().mockResolvedValue(rejectingLoadEntity),
+      };
+      const loadRes = await SaveInlineRecordPatch({
+        EntityInfo: entity,
+        Record: { ID: 'row-1', Name: 'Acme' },
+        Patch: { Name: 'Beta' },
+        Provider: loadRejectProvider,
+        ContextUser: user,
+      });
+      expect(loadRes.Success).toBe(false);
+      expect(loadRes.Code).toBe('SAVE_FAILED');
+      expect(loadRes.ErrorMessage).toContain('Hydration crashed');
+    });
+
+    it('P1-D: rejects missing or empty primary keys upfront so Save() is NEVER called', async () => {
+      const entity = createMockEntity();
+      const mockRecord = new MockEditableEntity(entity);
+      const getEntitySpy = vi.fn().mockResolvedValue(mockRecord);
+      const provider: GridMutationProvider = {
+        CurrentUser: user,
+        GetEntityObject: getEntitySpy,
+      };
+
+      for (const badRecord of [
+        { Name: 'Acme' },
+        { ID: null, Name: 'Acme' },
+        { ID: '', Name: 'Acme' },
+        { ID: '   ', Name: 'Acme' },
+      ] as ViewingRecord[]) {
+        const res = await SaveInlineRecordPatch({
+          EntityInfo: entity,
+          Record: badRecord,
+          Patch: { Name: 'Updated' },
+          Provider: provider,
+          ContextUser: user,
+        });
+        expect(res.Success).toBe(false);
+        expect(res.Code).toBe('SAVE_FAILED');
+        expect(res.ErrorMessage).toMatch(/primary key/i);
+      }
+
+      expect(getEntitySpy).not.toHaveBeenCalled();
+      expect(mockRecord.SaveSpy).not.toHaveBeenCalled();
+    });
+
+    it('P1-D: NormalizeViewingRecordKey & AreViewingRecordKeysEqual preserve case on non-UUID PKs while folding RFC-4122 UUIDs', () => {
+      const upperUuid = 'AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE';
+      const lowerUuid = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+
+      expect(NormalizeViewingRecordKey(upperUuid)).toBe(lowerUuid);
+      expect(NormalizeViewingRecordKey(lowerUuid)).toBe(lowerUuid);
+      expect(AreViewingRecordKeysEqual(upperUuid, lowerUuid)).toBe(true);
+      expect(NormalizeViewingRecordKey(`ID|${upperUuid}`)).toBe(`ID|${lowerUuid}`);
+      expect(AreViewingRecordKeysEqual(`ID|${upperUuid}`, `ID|${lowerUuid}`)).toBe(true);
+
+      // Non-UUID string PKs remain strictly case-sensitive
+      expect(NormalizeViewingRecordKey('A')).toBe('A');
+      expect(NormalizeViewingRecordKey('a')).toBe('a');
+      expect(AreViewingRecordKeysEqual('A', 'a')).toBe(false);
+      expect(AreViewingRecordKeysEqual('abc', 'ABC')).toBe(false);
+      expect(AreViewingRecordKeysEqual('Code|abc', 'Code|ABC')).toBe(false);
+      expect(AreViewingRecordKeysEqual('abc', 'abc')).toBe(true);
     });
   });
 });

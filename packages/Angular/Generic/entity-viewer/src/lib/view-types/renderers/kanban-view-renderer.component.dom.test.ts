@@ -509,4 +509,116 @@ describe('KanbanViewRendererComponent (DOM)', () => {
         expect(fixture.componentInstance.FormattedBoardSummary).toContain('$');
         expect(Query(fixture, '.kanban-kpi-chip')?.textContent).toContain('$54,500');
     });
+
+    it('P1-D: rolls back optimistic move and resets IsSavingMove when provider save promise rejects', async () => {
+        const taskEntity = buildTaskEntity({ canUpdateEntity: true, statusEditable: true });
+        const fakeProvider = CreateFakeProvider({ entities: [taskEntity] });
+        (fakeProvider as { CurrentUser: UserInfo }).CurrentUser = makeFakeUser();
+        fakeProvider.GetEntityObject = async <T extends BaseEntity>(): Promise<T> => {
+            const rejecting = new FakeTaskEntity(taskEntity, true);
+            rejecting.SaveSpy.mockRejectedValue(new Error('Network timeout during save'));
+            return rejecting as unknown as T;
+        };
+
+        const fixture = renderKanban(
+            { groupByField: 'Status', titleField: 'Name' },
+            taskEntity,
+            SAMPLE_RECORDS.map((r) => ({ ...r })),
+            fakeProvider,
+        );
+
+        const card = fixture.componentInstance.BoardCards.find((c) => c.Title === 'Draft PRD')!;
+        await fixture.componentInstance.OnCardMoved({
+            Card: card,
+            FromColumn: 'Backlog',
+            ToColumn: 'Done',
+        });
+        fixture.detectChanges();
+
+        const liveRecords = fixture.componentInstance.records as ViewingRecord[];
+        expect(liveRecords.find((r) => r['ID'] === 't1')?.['Status']).toBe('Backlog');
+        expect(fixture.componentInstance.IsSavingMove).toBe(false);
+        expect(fixture.componentInstance.ErrorBanner).toContain('Network timeout during save');
+    });
+
+    it('P1-D: older failed move on card X never reverts a newer successful move on card X', async () => {
+        const taskEntity = buildTaskEntity({ canUpdateEntity: true, statusEditable: true });
+        let resolveFirstSave!: (ok: boolean) => void;
+        let callIndex = 0;
+
+        const fakeProvider = CreateFakeProvider({ entities: [taskEntity] });
+        (fakeProvider as { CurrentUser: UserInfo }).CurrentUser = makeFakeUser();
+        fakeProvider.GetEntityObject = async <T extends BaseEntity>(): Promise<T> => {
+            callIndex++;
+            const entityObj = new FakeTaskEntity(taskEntity, true, 'Stale first move failed');
+            if (callIndex === 1) {
+                entityObj.SaveSpy.mockImplementation(
+                    () => new Promise<boolean>((resolve) => { resolveFirstSave = resolve; }),
+                );
+            }
+            return entityObj as unknown as T;
+        };
+
+        const fixture = renderKanban(
+            { groupByField: 'Status', titleField: 'Name' },
+            taskEntity,
+            SAMPLE_RECORDS.map((r) => ({ ...r })),
+            fakeProvider,
+        );
+
+        const initialCard = fixture.componentInstance.BoardCards.find((c) => c.Title === 'Draft PRD')!;
+        // Move #1: Backlog -> In Progress (stays in flight)
+        const firstMovePromise = fixture.componentInstance.OnCardMoved({
+            Card: initialCard,
+            FromColumn: 'Backlog',
+            ToColumn: 'In Progress',
+        });
+
+        // Move #2 on SAME card: In Progress -> Done (completes & succeeds before Move #1 settles)
+        const updatedCard = fixture.componentInstance.BoardCards.find((c) => c.Title === 'Draft PRD')!;
+        await fixture.componentInstance.OnCardMoved({
+            Card: updatedCard,
+            FromColumn: 'In Progress',
+            ToColumn: 'Done',
+        });
+
+        // Move #1 now fails — must NOT overwrite Move #2's 'Done' state!
+        resolveFirstSave(false);
+        await firstMovePromise;
+        fixture.detectChanges();
+
+        const liveRecords = fixture.componentInstance.records as ViewingRecord[];
+        expect(liveRecords.find((r) => r['ID'] === 't1')?.['Status']).toBe('Done');
+        expect(fixture.componentInstance.ErrorBanner).toBeNull();
+    });
+
+    it('P1-D: case-sensitive non-UUID PK matching keeps record "A" and record "a" isolated on drag', async () => {
+        const taskEntity = buildTaskEntity({ canUpdateEntity: true, statusEditable: true });
+        const fakeProvider = CreateFakeProvider({ entities: [taskEntity] });
+        (fakeProvider as { CurrentUser: UserInfo }).CurrentUser = makeFakeUser();
+        fakeProvider.GetEntityObject = async <T extends BaseEntity>(): Promise<T> =>
+            new FakeTaskEntity(taskEntity, true) as unknown as T;
+
+        const fixture = renderKanban(
+            { groupByField: 'Status', titleField: 'Name' },
+            taskEntity,
+            [
+                { ID: 'A', Name: 'Upper A', Status: 'Backlog', Priority: 'High' },
+                { ID: 'a', Name: 'Lower a', Status: 'Backlog', Priority: 'Low' },
+            ],
+            fakeProvider,
+        );
+
+        const upperCard = fixture.componentInstance.BoardCards.find((c) => c.Title === 'Upper A')!;
+        await fixture.componentInstance.OnCardMoved({
+            Card: upperCard,
+            FromColumn: 'Backlog',
+            ToColumn: 'Done',
+        });
+        fixture.detectChanges();
+
+        const liveRecords = fixture.componentInstance.records as ViewingRecord[];
+        expect(liveRecords.find((r) => r['ID'] === 'A')?.['Status']).toBe('Done');
+        expect(liveRecords.find((r) => r['ID'] === 'a')?.['Status']).toBe('Backlog');
+    });
 });

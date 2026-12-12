@@ -185,4 +185,42 @@ describe('ClusterViewRendererComponent (DOM)', () => {
     expect(result).toBe(true);
     expect(savedDetailRecordIds).toEqual(['R1', 'R2']);
   });
+
+  it('P1-L: rejects cluster members missing Metadata.RecordID and NEVER saves document/vector keys (DOC-A, DOC-B) as ListDetail.RecordID', async () => {
+    const savedEntities: Array<{ EntityName: string; RecordID?: unknown }> = [];
+    const fakeProvider = createFakeProvider({ runViewResults: [] });
+    const getEntitySpy = vi.fn().mockImplementation(async (entityName: string) => {
+      const obj: Record<string, unknown> = {
+        ID: entityName === 'MJ: Lists' ? 'LIST-BAD' : `DET-${savedEntities.length}`,
+        Save: async () => {
+          savedEntities.push({ EntityName: entityName, RecordID: obj['RecordID'] });
+          return true;
+        },
+      };
+      return obj;
+    });
+    fakeProvider.GetEntityObject = getEntitySpy;
+
+    const fixture = renderComponentFixture(ClusterViewRendererComponent, {
+      imports: [ClusteringModule],
+      setup: (c) => {
+        c.Provider = fakeProvider;
+        c.entity = makeClusterEntity();
+        c.Points = [
+          { X: 10, Y: 10, ClusterId: 0, Label: 'Doc Alpha', VectorKey: 'DOC-A', Metadata: { Title: 'Doc Alpha' } },
+          { X: 20, Y: 20, ClusterId: 0, Label: 'Doc Beta', VectorKey: 'DOC-B', Metadata: { RecordID: '   ' } },
+        ];
+        c.Clusters = [{ Id: 0, Label: 'Vector Docs', Color: '#5b8def', MemberCount: 2 }];
+      },
+    });
+
+    fixture.componentInstance.OnClusterSelected({ ClusterId: 0, Label: 'Vector Docs', Color: '#5b8def', MemberCount: 2 });
+    const result = await fixture.componentInstance.SaveActiveClusterAsList();
+    fixture.detectChanges();
+
+    expect(result).toBe(false);
+    expect(getEntitySpy).not.toHaveBeenCalled();
+    expect(savedEntities).toHaveLength(0);
+    expect(fixture.componentInstance.SaveListNotice).toContain('missing valid entity RecordID');
+  });
 });

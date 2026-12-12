@@ -9,13 +9,18 @@ import {
   ViewEncapsulation,
   inject,
 } from '@angular/core';
-import { EntityInfo, RunViewParams, UserInfo } from '@memberjunction/core';
+import { EntityInfo, IsDateOnlySQLType, RunViewParams, UserInfo } from '@memberjunction/core';
 import { UserInfoEngine } from '@memberjunction/core-entities';
 import { ExportEngine } from '@memberjunction/export-engine';
 import { SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import {
+  BuildDateBucketRange,
+  BuildDateBucketSqlPredicate,
   BuildPkString,
+  ChartDateBucket,
+  DateBucketRange,
+  FormatDateBucket,
   NormalizePivotCellVisualization,
   PivotAggregatorEngine,
   PivotExportMatrix,
@@ -24,6 +29,7 @@ import {
   PivotValueConfig,
   ResolveSmartViewDefaults,
   SafeFormatCurrency,
+  ViewingFieldValue,
 } from '@memberjunction/viewing-core';
 import { AfterRowClickEventArgs, AfterRowDoubleClickEventArgs } from '../../entity-data-grid/events/grid-events';
 import { IViewRenderer, ViewDataRequest, ViewDrilldownFilterRequest } from '../view-type.contracts';
@@ -39,7 +45,6 @@ import {
   CloseDrilldownTab,
   DEFAULT_DRILLDOWN_SPLIT_SIZE,
   DrilldownTabPredicate,
-  HydrateDrilldownTabs,
   HydratedDrilldownTab,
   MAX_DRILLDOWN_SPLIT_SIZE,
   MIN_DRILLDOWN_SPLIT_SIZE,
@@ -60,6 +65,35 @@ export interface PivotDrilldownChip {
   FieldLabel: string;
   Value: string;
 }
+
+/** Date-bucket range metadata attached to a Pivot drill-down grid filter request. */
+export interface PivotDrilldownDateRange extends DateBucketRange {
+  Field: string;
+  Bucket: ChartDateBucket;
+}
+
+/** Pivot drill-down grid filter payload carrying prebuilt SQL range predicates for date-bucketed dimensions. */
+export interface PivotDrilldownFilterRequest extends ViewDrilldownFilterRequest {
+  SqlFilter?: string;
+  DateRanges?: PivotDrilldownDateRange[];
+}
+
+/** Forward-compatible PivotRow shape exposing index-aligned metric arrays from `@memberjunction/viewing-core`. */
+type PivotRowWithIndexedMetrics = PivotRow & {
+  CellValues?: ReadonlyMap<string, ReadonlyArray<number | null>>;
+  DisplayCellValues?: ReadonlyMap<string, ReadonlyArray<number | null>>;
+  RowTotalValues?: ReadonlyArray<number | null>;
+  DisplayRowTotalValues?: ReadonlyArray<number | null>;
+};
+
+/** Forward-compatible PivotTableProjection shape exposing index-aligned totals & bounds. */
+type PivotProjectionWithIndexedMetrics = PivotTableProjection & {
+  ColumnTotalValues?: ReadonlyMap<string, ReadonlyArray<number | null>>;
+  DisplayColumnTotalValues?: ReadonlyMap<string, ReadonlyArray<number | null>>;
+  GrandTotalValues?: ReadonlyArray<number | null>;
+  DisplayGrandTotalValues?: ReadonlyArray<number | null>;
+  MetricBoundsByIndex?: ReadonlyArray<{ Min: number; Max: number } | null | undefined>;
+};
 
 /**
  * Next-Gen Pivot Table view renderer (`PivotViewType`) implementing {@link IViewRenderer}.
@@ -204,11 +238,11 @@ export interface PivotDrilldownChip {
                   }
                 }
                 @for (colKey of Projection.ColumnKeys; track colKey) {
-                  @for (metric of Projection.MetricLabels; track metric) {
+                  @for (metric of Projection.MetricLabels; track $index) {
                     <th class="pivot-metric-sub" scope="col">{{ metric }}</th>
                   }
                 }
-                @for (metric of Projection.MetricLabels; track metric) {
+                @for (metric of Projection.MetricLabels; track $index) {
                   <th class="pivot-metric-sub pivot-total-header pivot-sticky-right" scope="col">{{ metric }}</th>
                 }
               </tr>
@@ -263,33 +297,33 @@ export interface PivotDrilldownChip {
                   }
                 }
                 @for (colKey of Projection.ColumnKeys; track colKey; let ci = $index) {
-                  @for (metric of Projection.MetricLabels; track metric; let mi = $index) {
+                  @for (metric of Projection.MetricLabels; track $index; let mi = $index) {
                     <td
                       class="pivot-data-cell"
                       [class.pivot-data-cell--subtotal]="row.IsSubtotal"
                       [class.selected]="IsCellSelected(row.Key, colKey)"
-                      [style.background]="GetCellHeatmapBackground(row, colKey, metric)"
+                      [style.background]="GetCellHeatmapBackground(row, colKey, metric, mi)"
                       (click)="OnCellClicked(row.RowLabels, colKey, ci)">
-                      <span class="pivot-cell-value">{{ FormatMetricCell(GetDisplayCellValue(row, colKey, metric), mi) }}</span>
+                      <span class="pivot-cell-value">{{ FormatMetricCell(GetDisplayCellValue(row, colKey, metric, mi), mi) }}</span>
                       @if (EffectiveCellVisualization === 'databars' && !row.IsSubtotal) {
                         <span class="pivot-databar-track" aria-hidden="true">
                           <span
                             class="pivot-databar-fill"
                             data-testid="pivot-data-bar"
-                            [style.width.%]="GetDataBarPercent(GetDisplayCellValue(row, colKey, metric), metric)">
+                            [style.width.%]="GetDataBarPercent(GetDisplayCellValue(row, colKey, metric, mi), metric, mi)">
                           </span>
                         </span>
                       }
                     </td>
                   }
                 }
-                @for (metric of Projection.MetricLabels; track metric; let mi = $index) {
+                @for (metric of Projection.MetricLabels; track $index; let mi = $index) {
                   <td
                     class="pivot-row-total-cell pivot-clickable-header pivot-sticky-right"
                     [class.pivot-data-cell--subtotal]="row.IsSubtotal"
                     title="Click to drill down to this row"
                     (click)="OnRowHeaderClicked(row.RowLabels)">
-                    <span class="pivot-cell-value">{{ FormatMetricCell(row.DisplayRowTotals[metric] ?? row.RowTotals[metric] ?? null, mi) }}</span>
+                    <span class="pivot-cell-value">{{ FormatMetricCell(GetDisplayRowTotal(row, metric, mi), mi) }}</span>
                   </td>
                 }
               </tr>
@@ -305,16 +339,16 @@ export interface PivotDrilldownChip {
                   Grand Total
                 </th>
                 @for (colKey of Projection.ColumnKeys; track colKey; let ci = $index) {
-                  @for (metric of Projection.MetricLabels; track metric; let mi = $index) {
+                  @for (metric of Projection.MetricLabels; track $index; let mi = $index) {
                     <td
                       class="pivot-col-total-cell pivot-clickable-header"
                       title="Click to drill down to this column"
                       (click)="OnColumnHeaderClicked(colKey, ci)">
-                      {{ FormatMetricCell(GetDisplayColumnTotal(colKey, metric), mi) }}
+                      {{ FormatMetricCell(GetDisplayColumnTotal(colKey, metric, mi), mi) }}
                     </td>
                   }
                 }
-                @for (metric of Projection.MetricLabels; track metric; let mi = $index) {
+                @for (metric of Projection.MetricLabels; track $index; let mi = $index) {
                   <td class="pivot-grand-total-cell pivot-sticky-right">
                     {{ FormatMetricCell(GetGrandTotalDisplayValue(metric, mi), mi) }}
                   </td>
@@ -826,6 +860,9 @@ export class PivotViewRendererComponent
     this._config = value ?? {};
     this.rebuildProjection();
     this.applyDrilldownFromConfig(this._config);
+    if (this.drilldownTabs.length > 0 && !Array.isArray(this._config.drilldownTabs) && !this._config.drilldown) {
+      this.rehydrateDrilldownTabs();
+    }
   }
   get config(): PivotViewConfig {
     return this._config;
@@ -862,9 +899,14 @@ export class PivotViewRendererComponent
     Rows: [],
     ColumnTotals: new Map(),
     DisplayColumnTotals: new Map(),
+    ColumnTotalValues: new Map(),
+    DisplayColumnTotalValues: new Map(),
     GrandTotals: {},
     DisplayGrandTotals: {},
+    GrandTotalValues: [],
+    DisplayGrandTotalValues: [],
     MetricBounds: {},
+    MetricBoundsByIndex: [],
     TotalInputRecords: 0,
     OmittedFlsFields: [],
   };
@@ -1057,25 +1099,79 @@ export class PivotViewRendererComponent
     return parts.length > 0 ? parts.join(' / ') : 'Total';
   }
 
-  public GetCellValue(row: PivotRow, colKey: string, metric: string): number | null {
+  public GetCellValue(row: PivotRow, colKey: string, metric: string, metricIndex?: number): number | null {
+    if (metricIndex !== undefined) {
+      const indexed = (row as PivotRowWithIndexedMetrics).CellValues?.get(colKey)?.[metricIndex];
+      if (indexed !== undefined) {
+        return indexed;
+      }
+    }
     return row.Cells.get(colKey)?.[metric] ?? null;
   }
 
-  public GetDisplayCellValue(row: PivotRow, colKey: string, metric: string): number | null {
+  public GetDisplayCellValue(row: PivotRow, colKey: string, metric: string, metricIndex?: number): number | null {
+    if (metricIndex !== undefined) {
+      const indexedRow = row as PivotRowWithIndexedMetrics;
+      const indexedDisplay = indexedRow.DisplayCellValues?.get(colKey)?.[metricIndex];
+      if (indexedDisplay !== undefined) {
+        return indexedDisplay;
+      }
+      const indexedRaw = indexedRow.CellValues?.get(colKey)?.[metricIndex];
+      if (indexedRaw !== undefined) {
+        return indexedRaw;
+      }
+    }
     const display = row.DisplayCells?.get(colKey)?.[metric];
     return display !== undefined ? display : (row.Cells.get(colKey)?.[metric] ?? null);
   }
 
-  public GetColumnTotal(colKey: string, metric: string): number | null {
+  public GetDisplayRowTotal(row: PivotRow, metric: string, metricIndex?: number): number | null {
+    if (metricIndex !== undefined) {
+      const indexedRow = row as PivotRowWithIndexedMetrics;
+      const indexedDisplay = indexedRow.DisplayRowTotalValues?.[metricIndex];
+      if (indexedDisplay !== undefined) {
+        return indexedDisplay;
+      }
+      const indexedRaw = indexedRow.RowTotalValues?.[metricIndex];
+      if (indexedRaw !== undefined) {
+        return indexedRaw;
+      }
+    }
+    return row.DisplayRowTotals[metric] ?? row.RowTotals[metric] ?? null;
+  }
+
+  public GetColumnTotal(colKey: string, metric: string, metricIndex?: number): number | null {
+    if (metricIndex !== undefined) {
+      const indexed = (this.Projection as PivotProjectionWithIndexedMetrics).ColumnTotalValues?.get(colKey)?.[metricIndex];
+      if (indexed !== undefined) {
+        return indexed;
+      }
+    }
     return this.Projection.ColumnTotals.get(colKey)?.[metric] ?? null;
   }
 
-  public GetDisplayColumnTotal(colKey: string, metric: string): number | null {
+  public GetDisplayColumnTotal(colKey: string, metric: string, metricIndex?: number): number | null {
+    if (metricIndex !== undefined) {
+      const indexedProj = this.Projection as PivotProjectionWithIndexedMetrics;
+      const indexedDisplay = indexedProj.DisplayColumnTotalValues?.get(colKey)?.[metricIndex];
+      if (indexedDisplay !== undefined) {
+        return indexedDisplay;
+      }
+      const indexedRaw = indexedProj.ColumnTotalValues?.get(colKey)?.[metricIndex];
+      if (indexedRaw !== undefined) {
+        return indexedRaw;
+      }
+    }
     const display = this.Projection.DisplayColumnTotals?.get(colKey)?.[metric];
     return display !== undefined ? display : (this.Projection.ColumnTotals.get(colKey)?.[metric] ?? null);
   }
 
   public GetGrandTotalDisplayValue(metric: string, metricIndex: number): number | null {
+    const indexedProj = this.Projection as PivotProjectionWithIndexedMetrics;
+    const indexedDisplay = indexedProj.DisplayGrandTotalValues?.[metricIndex];
+    if (indexedDisplay !== undefined) {
+      return indexedDisplay;
+    }
     const displayVal = this.Projection.DisplayGrandTotals?.[metric];
     if (displayVal !== undefined) {
       return displayVal;
@@ -1083,6 +1179,10 @@ export class PivotViewRendererComponent
     const cfg = this.Projection.MetricConfigs?.[metricIndex];
     if (cfg?.ShowAs && cfg.ShowAs !== 'value') {
       return 1;
+    }
+    const indexedRaw = indexedProj.GrandTotalValues?.[metricIndex];
+    if (indexedRaw !== undefined) {
+      return indexedRaw;
     }
     return this.Projection.GrandTotals[metric] ?? null;
   }
@@ -1105,20 +1205,20 @@ export class PivotViewRendererComponent
     return PivotAggregatorEngine.FormatValue(value);
   }
 
-  /** Computes semantic `color-mix()` heatmap shading scaled by `MetricBounds`. */
-  public GetCellHeatmapBackground(row: PivotRow, colKey: string, metric: string): string | null {
+  /** Computes semantic `color-mix()` heatmap shading scaled by `MetricBounds` (index-first for duplicate labels). */
+  public GetCellHeatmapBackground(row: PivotRow, colKey: string, metric: string, metricIndex?: number): string | null {
     if (this.EffectiveCellVisualization !== 'heatmap' || row.IsSubtotal) {
       return null;
     }
-    const ratio = this.computeMetricRatio(this.GetDisplayCellValue(row, colKey, metric), metric);
+    const ratio = this.computeMetricRatio(this.GetDisplayCellValue(row, colKey, metric, metricIndex), metric, metricIndex);
     if (ratio === null) return null;
     const pct = Math.round(HEATMAP_MIN_ALPHA_PCT + ratio * (HEATMAP_MAX_ALPHA_PCT - HEATMAP_MIN_ALPHA_PCT));
     return `color-mix(in srgb, var(--mj-brand-primary) ${pct}%, var(--mj-bg-surface))`;
   }
 
   /** Computes 0–100 bar width percentage for inline Data Bars mode. */
-  public GetDataBarPercent(value: number | null, metric: string): number {
-    const ratio = this.computeMetricRatio(value, metric);
+  public GetDataBarPercent(value: number | null, metric: string, metricIndex?: number): number {
+    const ratio = this.computeMetricRatio(value, metric, metricIndex);
     return ratio === null ? 0 : Math.round(ratio * 100);
   }
 
@@ -1187,16 +1287,35 @@ export class PivotViewRendererComponent
     this.Cdr.markForCheck();
   }
 
+  /**
+   * Builds a SQL `WHERE` predicate for a Pivot drill-down tab, emitting half-open date range clauses
+   * via {@link BuildDateBucketSqlPredicate} for any dimension configured in `config.dateBuckets`.
+   */
+  public BuildGridFilterSqlForTab(tab: PersistedDrilldownTab): string {
+    if (!tab || tab.filterPredicates.length === 0) {
+      return '';
+    }
+    return tab.filterPredicates
+      .map((pred) => this.buildSqlClauseForPredicate(pred))
+      .filter((clause) => clause.length > 0)
+      .join(' AND ');
+  }
+
   public OnOpenDrilldownTabAsGridFilter(tab: PersistedDrilldownTab): void {
     if (!tab || tab.filterPredicates.length === 0) return;
-    this.DrilldownToGridRequested.emit({
+    const sqlFilter = this.BuildGridFilterSqlForTab(tab);
+    const dateRanges = this.buildDateRangesForTab(tab);
+    const payload: PivotDrilldownFilterRequest = {
       Filters: tab.filterPredicates.map((p) => ({
         Field: p.Field,
         Value: p.IsBlank ? null : p.Value,
         IsBlank: Boolean(p.IsBlank),
       })),
       Label: tab.label,
-    });
+      SqlFilter: sqlFilter,
+      ...(dateRanges.length > 0 ? { DateRanges: dateRanges } : {}),
+    };
+    this.DrilldownToGridRequested.emit(payload);
   }
 
   public OnOpenDrilldownAsGridFilter(): void {
@@ -1246,9 +1365,13 @@ export class PivotViewRendererComponent
     return 'Record';
   }
 
-  private computeMetricRatio(value: number | null, metric: string): number | null {
+  private computeMetricRatio(value: number | null, metric: string, metricIndex?: number): number | null {
     if (value == null || !Number.isFinite(value)) return null;
-    const bounds = this.Projection.MetricBounds?.[metric];
+    const indexedBounds =
+      metricIndex !== undefined
+        ? (this.Projection as PivotProjectionWithIndexedMetrics).MetricBoundsByIndex?.[metricIndex]
+        : undefined;
+    const bounds = indexedBounds ?? this.Projection.MetricBounds?.[metric];
     if (!bounds) return null;
     const span = bounds.Max - bounds.Min;
     if (span <= 0) {
@@ -1399,8 +1522,92 @@ export class PivotViewRendererComponent
 
   private rehydrateDrilldownTabs(): void {
     const blankLabel = this._config.blankLabel ?? '(Blank)';
-    this.HydratedDrilldownTabs = HydrateDrilldownTabs(this.drilldownTabs, this._records, blankLabel);
+    this.HydratedDrilldownTabs = this.drilldownTabs.map((tab) => ({
+      Tab: tab,
+      Records: this.filterRecordsForDrilldownTab(tab.filterPredicates, blankLabel),
+    }));
     this.ActiveDrilldownTabId = ResolveActiveDrilldownTabId(this.drilldownTabs, this.ActiveDrilldownTabId);
+  }
+
+  private filterRecordsForDrilldownTab(
+    predicates: readonly DrilldownTabPredicate[],
+    blankLabel: string
+  ): IViewRenderer['records'] {
+    if (predicates.length === 0) {
+      return [];
+    }
+    return this._records.filter((rec) =>
+      predicates.every((pred) => this.recordMatchesPredicate(rec, pred, blankLabel))
+    );
+  }
+
+  private recordMatchesPredicate(
+    rec: Record<string, unknown>,
+    pred: DrilldownTabPredicate,
+    blankLabel: string
+  ): boolean {
+    const raw = rec[pred.Field] as ViewingFieldValue;
+    const bucket = this.resolveDateBucketForField(pred.Field);
+    let formatted: string;
+    if (bucket) {
+      formatted = FormatDateBucket(raw, bucket, this.isDateOnlyField(pred.Field), blankLabel);
+    } else if (raw instanceof Date) {
+      formatted = raw.toISOString();
+    } else {
+      formatted = raw == null || String(raw).trim() === '' ? blankLabel : String(raw).trim();
+    }
+
+    if (Array.isArray(pred.ExcludeValues) && pred.ExcludeValues.length > 0) {
+      return !pred.ExcludeValues.some((excluded) => excluded.trim() === formatted);
+    }
+    if (pred.IsBlank || pred.Value == null) {
+      return formatted === blankLabel;
+    }
+    return formatted === String(pred.Value).trim();
+  }
+
+  private resolveDateBucketForField(fieldName: string): ChartDateBucket | undefined {
+    const buckets = this._config.dateBuckets;
+    if (!buckets) return undefined;
+    const target = fieldName.trim().toLowerCase();
+    for (const [key, value] of Object.entries(buckets)) {
+      if (value && key.trim().toLowerCase() === target) {
+        return value;
+      }
+    }
+    return undefined;
+  }
+
+  private isDateOnlyField(fieldName: string): boolean {
+    const field = this._entity?.Fields.find((f) => f.Name.toLowerCase() === fieldName.trim().toLowerCase());
+    return Boolean(field && IsDateOnlySQLType(field.Type));
+  }
+
+  private buildSqlClauseForPredicate(pred: DrilldownTabPredicate): string {
+    const safeField = pred.Field.trim().replace(/\]/g, ']]');
+    const bucket = this.resolveDateBucketForField(pred.Field);
+
+    if (pred.IsBlank || pred.Value == null) {
+      return bucket ? BuildDateBucketSqlPredicate(pred.Field, '(Blank)', bucket) : `[${safeField}] IS NULL`;
+    }
+    if (bucket) {
+      return BuildDateBucketSqlPredicate(pred.Field, pred.Value, bucket);
+    }
+    return `[${safeField}] = '${String(pred.Value).replace(/'/g, "''")}'`;
+  }
+
+  private buildDateRangesForTab(tab: PersistedDrilldownTab): PivotDrilldownDateRange[] {
+    const ranges: PivotDrilldownDateRange[] = [];
+    for (const pred of tab.filterPredicates) {
+      if (pred.IsBlank || pred.Value == null) continue;
+      const bucket = this.resolveDateBucketForField(pred.Field);
+      if (!bucket) continue;
+      const range = BuildDateBucketRange(pred.Value, bucket);
+      if (range) {
+        ranges.push({ Field: pred.Field, Bucket: bucket, ...range });
+      }
+    }
+    return ranges;
   }
 
   private refreshSmartDefaults(): void {

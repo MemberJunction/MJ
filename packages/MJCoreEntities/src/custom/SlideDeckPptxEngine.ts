@@ -1,3 +1,4 @@
+import { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import {
     BuildBlockIdentityBinding,
     DocumentBlockColumn,
@@ -30,6 +31,19 @@ export interface SlideDeckPptxExportOptions {
      * server verification or guest-share provenance (browser contexts cannot hold the server HMAC secret).
      */
     VerifiedBlockIds?: ReadonlySet<string>;
+    /**
+     * Viewer user context used to project entity-backed frozen block snapshots through
+     * field-level security before rendering PPTX tables, native charts, or summary text.
+     */
+    ContextUser?: UserInfo | null;
+    /** Optional metadata provider used for viewer-scoped FLS projection (defaults to `Metadata.Provider`). */
+    Provider?: IMetadataProvider | null;
+    /**
+     * Optional set of block IDs that were freshly frozen from live viewer-scoped results during
+     * export where offline synthetic callers may not supply an `IMetadataProvider`. When `ContextUser`
+     * or `Provider` is supplied, FLS projection still runs on every entity-backed snapshot.
+     */
+    PreProjectedBlockIds?: ReadonlySet<string>;
 }
 
 interface CustomPptxMetaSlide {
@@ -744,7 +758,34 @@ export function ExportDeckToPptxBytesInternal(
                         : ValidateFrozenBlockSnapshot(block.FrozenSnapshot, undefined, BuildBlockIdentityBinding(block))
                     : { Valid: false, SnapshotVerified: false, ErrorMessage: 'FrozenSnapshot missing.' };
                 const canRenderFrozenData = Boolean(block && snapValidation.Valid);
-                const chartData = block && canRenderFrozenData ? tryExtractChartDataFromSnapshot(block, region.Label) : null;
+                const skipOfflineLiveProjection = Boolean(
+                    block &&
+                        options?.PreProjectedBlockIds?.has(block.BlockID) &&
+                        !options?.ContextUser &&
+                        !options?.Provider
+                );
+                let projectedBlock: DocumentBlockSpec | undefined = block;
+                let flsBlocked = false;
+                if (canRenderFrozenData && block?.FrozenSnapshot && !skipOfflineLiveProjection) {
+                    const flsProjection = DocumentLiveBlockEngine.Instance.ProjectFrozenSnapshotForViewer(
+                        block,
+                        options?.ContextUser ?? null,
+                        options?.Provider
+                    );
+                    if (!flsProjection.Allowed || !flsProjection.Snapshot) {
+                        flsBlocked = true;
+                        projectedBlock = undefined;
+                    } else {
+                        projectedBlock = {
+                            ...block,
+                            FrozenSnapshot: flsProjection.Snapshot
+                        };
+                    }
+                }
+                const chartData =
+                    projectedBlock && canRenderFrozenData && !flsBlocked
+                        ? tryExtractChartDataFromSnapshot(projectedBlock, region.Label)
+                        : null;
                 if (chartData) {
                     chartCounter++;
                     const chartFileName = `ppt/charts/chart${chartCounter}.xml`;
@@ -772,7 +813,7 @@ export function ExportDeckToPptxBytesInternal(
                     );
                     return;
                 }
-                const snap = canRenderFrozenData ? block?.FrozenSnapshot : undefined;
+                const snap = canRenderFrozenData && !flsBlocked ? projectedBlock?.FrozenSnapshot : undefined;
                 if (snap && Array.isArray(snap.Columns) && snap.Columns.length > 0 && Array.isArray(snap.Rows)) {
                     const headers = snap.Columns.map((c) => c.DisplayName || c.Name);
                     const tableRows = snap.Rows.map((row) =>
@@ -800,9 +841,11 @@ export function ExportDeckToPptxBytesInternal(
                     return;
                 }
                 const fallbackBlockText = block
-                    ? block.FrozenSnapshot && !snapValidation.Valid
-                        ? `${block.Title || region.Label}\n[${block.Kind} • Frozen snapshot unverified]`
-                        : `${block.Title || region.Label}\n[${block.Kind} • ${block.Mode}]`
+                    ? flsBlocked
+                        ? `${block.Title || region.Label}\n[${block.Kind} • Frozen snapshot restricted]`
+                        : block.FrozenSnapshot && !snapValidation.Valid
+                          ? `${block.Title || region.Label}\n[${block.Kind} • Frozen snapshot unverified]`
+                          : `${block.Title || region.Label}\n[${block.Kind} • ${block.Mode}]`
                     : region.MarkdownContent || region.Label;
                 shapeXmlParts.push(
                     buildTextShapeXml({

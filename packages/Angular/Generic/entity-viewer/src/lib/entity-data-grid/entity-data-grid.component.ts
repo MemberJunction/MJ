@@ -3058,6 +3058,8 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
         this.gridApi.setGridOption('columnDefs', this.AgColumnDefs);
         // Refresh header to apply new header styles
         this.gridApi.refreshHeader();
+        // Explicitly synchronize column pinning (including `pinned: null` for unpinned columns)
+        this.applyPinningToGrid();
       }
 
       // Synchronize _sortState regardless of whether gridApi is ready yet (on browser refresh,
@@ -3636,7 +3638,7 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
         // making its values quick-filterable. (Server-side filtered grids additionally need
         // the field flagged IncludeInUserSearchAPI for the server to return matching rows.)
         hide: colConfig.hidden === true,
-        pinned: colConfig.pinned ?? undefined
+        pinned: colConfig.pinned ?? null
       };
 
       if (isAutoWidth) {
@@ -3678,7 +3680,7 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
       filter: false,
       resizable: col.resizable !== false && this._allowColumnResize,
       hide: col.visible === false,
-      pinned: col.pinned ?? (col.frozen ? col.frozen : undefined)
+      pinned: col.pinned ?? (col.frozen ? col.frozen : null)
     };
 
     if (isAutoWidth) {
@@ -6835,12 +6837,13 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
       }
       const fallback = this.resolveFallbackPinForField(colDef.field);
       const pinned = this.resolvePinnedSideForField(colDef.field, fallback);
-      colDef.pinned = pinned ?? undefined;
+      // Explicitly pass `null` (not `undefined`) so AG Grid clears any previously pinned column state.
+      colDef.pinned = pinned ?? null;
     }
   }
 
   private applyPinningToGrid(): void {
-    if (!this.gridApi || this.gridApi.isDestroyed?.()) {
+    if (!this.gridApi || this.gridApi.isDestroyed?.() || typeof this.gridApi.applyColumnState !== 'function') {
       return;
     }
     const state: ColumnState[] = [];
@@ -6853,6 +6856,19 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
         colId: colDef.colId ?? colDef.field,
         pinned,
       });
+    }
+    if (state.length === 0) {
+      const existingCols =
+        typeof this.gridApi.getColumnState === 'function' ? this.gridApi.getColumnState() : [];
+      for (const col of existingCols) {
+        if (!col.colId || col.colId === ROW_NUMBER_FIELD || col.colId === FILLER_COLUMN_ID) {
+          continue;
+        }
+        state.push({
+          colId: col.colId,
+          pinned: this.resolvePinnedSideForField(col.colId, this.resolveFallbackPinForField(col.colId)),
+        });
+      }
     }
     if (state.length === 0) {
       for (const field of this._pinnedLeftFields) {
@@ -6882,7 +6898,7 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
     this.lastAppliedPinSignature = this.computePinSignature();
     const matchingCol = this.AgColumnDefs.find(c => c.field?.toLowerCase() === lower);
     if (matchingCol) {
-      matchingCol.pinned = pinned ?? undefined;
+      matchingCol.pinned = pinned ?? null;
     }
     this.ColumnPinChange.emit({
       FieldName: fieldName,
@@ -7015,7 +7031,7 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
     params: CellClassParams,
     fieldName: string,
     baseCellStyle: ColDef['cellStyle']
-  ): CellStyle | null {
+  ): CellStyle {
     const baseResult = typeof baseCellStyle === 'function' ? baseCellStyle(params) : baseCellStyle;
     const resolvedBase: CellStyle = baseResult ? { ...baseResult } : {};
     const evaluation = this.evaluateCellConditionalFormat(fieldName, params.value);
@@ -7029,7 +7045,14 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
         '--mj-cf-intensity': `${intensityPct}%`,
       };
     }
-    return Object.keys(resolvedBase).length > 0 ? resolvedBase : null;
+    // Explicitly clear inline conditional-formatting styles so recycled AG Grid cells never keep stale backgrounds.
+    return {
+      backgroundColor: '',
+      '--mj-cf-intensity': '',
+      color: '',
+      fontWeight: '',
+      ...resolvedBase,
+    };
   }
 
   private renderConditionalCell(

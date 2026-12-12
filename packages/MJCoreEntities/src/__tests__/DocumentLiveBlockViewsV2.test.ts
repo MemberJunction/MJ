@@ -16,9 +16,12 @@ import {
   DocumentLiveBlockEngine,
   LoadDocumentLiveBlocks,
   ValidateFrozenBlockSnapshot,
+  type DocumentBlockExecutionResult,
   type DocumentBlockSpec,
   type FrozenBlockSnapshot,
 } from '../custom/DocumentLiveBlockEngine';
+import { SlideDeckEngine } from '../custom/SlideDeckEngine';
+import { BuildLiveTableIdentityBinding, SpreadsheetEngine } from '../custom/SpreadsheetEngine';
 
 LoadDocumentLiveBlocks();
 
@@ -441,5 +444,366 @@ describe('DocumentLiveBlockEngine — Phase 3 Views v2 Visual Metadata & FLS Scr
 
     // Changing hostArtifactId MUST change cache key
     expect(BuildFrozenSnapshotCacheKey(frozenSpec, '60000000-0000-4000-8000-000000000006')).not.toBe(baseKey);
+  });
+
+  it('P0-A (PPTX & Sheets): scrubs FLS-denied Salary field from signed Employees frozen snapshot in PPTX XML (table + native chart) and Sheets RefreshLiveTables', async () => {
+    const empFields: Partial<EntityFieldInfo>[] = [
+      { Name: 'ID', DisplayNameOrName: 'ID', IsPrimaryKey: true, DefaultInView: true, IsBinaryFieldType: false, TSType: EntityFieldTSType.String },
+      { Name: 'Name', DisplayNameOrName: 'Name', IsNameField: true, DefaultInView: true, IsBinaryFieldType: false, TSType: EntityFieldTSType.String },
+      { Name: 'Salary', DisplayNameOrName: 'Salary', DefaultInView: true, IsBinaryFieldType: false, TSType: EntityFieldTSType.Number },
+    ];
+    const employeesEntity = {
+      ID: 'e0000000-0000-4000-8000-000000000099',
+      Name: 'Employees',
+      DisplayNameOrName: 'Employees',
+      Fields: empFields,
+      PrimaryKeys: [empFields[0]],
+      FirstPrimaryKey: empFields[0],
+      FieldLevelSecurityApplies: true,
+      GetUserPermisions: () => ({ CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false }),
+      GetDeniedReadFields: (u: UserInfo) =>
+        UUIDsEqual(u.ID, restrictedUser.ID) ? new Set(['salary']) : new Set<string>(),
+    } as unknown as EntityInfo;
+
+    const empProvider = {
+      Entities: [employeesEntity],
+      EntityByName: (name: string) => (name.toLowerCase() === 'employees' ? employeesEntity : undefined),
+      EntityByID: (id: string) => (UUIDsEqual(id, employeesEntity.ID) ? employeesEntity : undefined),
+    } as unknown as IMetadataProvider;
+
+    const columns = [
+      { Name: 'Name', DisplayName: 'Name', Type: 'string' },
+      { Name: 'Salary', DisplayName: 'Salary', Type: 'number' },
+    ];
+    const rows = [{ Name: 'Alex', Salary: 821731 }];
+
+    // 1. PPTX Table + Chart export
+    const tableBlockBase: DocumentBlockSpec = {
+      BlockID: 'blk-emp-table',
+      Kind: 'EntityView',
+      Mode: 'Frozen',
+      Title: 'Employee Directory',
+      EntityName: 'Employees',
+      DisplayMode: 'table',
+    };
+    const tableSnapBase: FrozenBlockSnapshot = {
+      FrozenAt: '2026-12-12T10:00:00.000Z',
+      FrozenByUserID: adminUser.ID,
+      FrozenByUserName: adminUser.Name,
+      EntityName: 'Employees',
+      Columns: columns,
+      Rows: rows,
+      TotalRowCount: 1,
+      SecurityWarningAcknowledged: true,
+      Binding: BuildBlockIdentityBinding(tableBlockBase),
+    };
+    const tableBlock: DocumentBlockSpec = {
+      ...tableBlockBase,
+      FrozenSnapshot: {
+        ...tableSnapBase,
+        SnapshotContentHash: ComputeFrozenSnapshotHash(tableSnapBase, TEST_HMAC_SECRET),
+      },
+    };
+
+    const chartBlockBase: DocumentBlockSpec = {
+      BlockID: 'blk-emp-chart',
+      Kind: 'EntityView',
+      Mode: 'Frozen',
+      Title: 'Compensation Chart',
+      EntityName: 'Employees',
+      DisplayMode: 'chart',
+      ChartType: 'bar',
+    };
+    const chartSnapBase: FrozenBlockSnapshot = {
+      FrozenAt: '2026-12-12T10:00:00.000Z',
+      FrozenByUserID: adminUser.ID,
+      FrozenByUserName: adminUser.Name,
+      EntityName: 'Employees',
+      Columns: columns,
+      Rows: rows,
+      TotalRowCount: 1,
+      SecurityWarningAcknowledged: true,
+      Binding: BuildBlockIdentityBinding(chartBlockBase),
+    };
+    const chartBlock: DocumentBlockSpec = {
+      ...chartBlockBase,
+      FrozenSnapshot: {
+        ...chartSnapBase,
+        SnapshotContentHash: ComputeFrozenSnapshotHash(chartSnapBase, TEST_HMAC_SECRET),
+      },
+    };
+
+    let deck = SlideDeckEngine.Instance.CreateDefaultDeck('Employees FLS Deck', 'deck-emp-fls');
+    deck = SlideDeckEngine.Instance.UpsertSlideRegion(deck, deck.Slides[0].SlideID, {
+      RegionID: 'r-emp-table',
+      Kind: 'mj-block',
+      Label: 'Employees Table',
+      MarkdownContent: '',
+      BlockSpec: tableBlock,
+    }).Deck;
+    deck = SlideDeckEngine.Instance.UpsertSlideRegion(deck, deck.Slides[1].SlideID, {
+      RegionID: 'r-emp-chart',
+      Kind: 'mj-block',
+      Label: 'Employees Chart',
+      MarkdownContent: '',
+      BlockSpec: chartBlock,
+    }).Deck;
+
+    const restrictedPptx = SlideDeckEngine.Instance.ExportDeckToPptxBytes(deck, {
+      ContextUser: restrictedUser,
+      Provider: empProvider,
+    });
+    const restrictedEntries = SpreadsheetEngine.Instance.ExtractZipArchive(restrictedPptx);
+    const decoder = new TextDecoder();
+    const allRestrictedXml = Array.from(restrictedEntries.values())
+      .map((b) => decoder.decode(b))
+      .join('\n');
+    expect(allRestrictedXml).toContain('Alex');
+    expect(allRestrictedXml).not.toContain('Salary');
+    expect(allRestrictedXml).not.toContain('821731');
+
+    // Fail closed when ContextUser is omitted on entity-backed frozen snapshot
+    const anonPptx = SlideDeckEngine.Instance.ExportDeckToPptxBytes(deck, { Provider: empProvider });
+    const anonXml = Array.from(SpreadsheetEngine.Instance.ExtractZipArchive(anonPptx).values())
+      .map((b) => decoder.decode(b))
+      .join('\n');
+    expect(anonXml).not.toContain('821731');
+    expect(anonXml).not.toContain('Salary');
+
+    // Admin viewer still sees Salary
+    const adminPptx = SlideDeckEngine.Instance.ExportDeckToPptxBytes(deck, {
+      ContextUser: adminUser,
+      Provider: empProvider,
+    });
+    const adminXml = Array.from(SpreadsheetEngine.Instance.ExtractZipArchive(adminPptx).values())
+      .map((b) => decoder.decode(b))
+      .join('\n');
+    expect(adminXml).toContain('Alex');
+    expect(adminXml).toContain('821731');
+
+    // 2. Sheets RefreshLiveTables frozen FLS projection
+    const wb = SpreadsheetEngine.Instance.CreateEmptyWorkbook('Employees FLS Sheet');
+    const ws = wb.Worksheets[0];
+    const tableSpec = {
+      TableID: 'tbl-emp-frozen',
+      Title: 'Frozen Employees',
+      SourceType: 'EntityView' as const,
+      EntityName: 'Employees',
+      Mode: 'Frozen' as const,
+      AnchorCell: 'A1',
+      IncludeHeaders: true,
+    };
+    const sheetSnapBase: FrozenBlockSnapshot = {
+      FrozenAt: '2026-12-12T10:00:00.000Z',
+      FrozenByUserID: adminUser.ID,
+      FrozenByUserName: adminUser.Name,
+      EntityName: 'Employees',
+      Columns: columns,
+      Rows: rows,
+      TotalRowCount: 1,
+      SecurityWarningAcknowledged: true,
+      Binding: BuildLiveTableIdentityBinding(tableSpec),
+    };
+    ws.LiveTables.push({
+      ...tableSpec,
+      FrozenSnapshot: {
+        ...sheetSnapBase,
+        SnapshotContentHash: ComputeFrozenSnapshotHash(sheetSnapBase, TEST_HMAC_SECRET),
+      },
+    });
+
+    const refreshRes = await SpreadsheetEngine.Instance.RefreshLiveTables(wb, restrictedUser, empProvider);
+    expect(refreshRes['tbl-emp-frozen']?.Success).toBe(true);
+    expect(refreshRes['tbl-emp-frozen']?.Columns.map((c) => c.Name)).toEqual(['Name']);
+    expect(refreshRes['tbl-emp-frozen']?.Rows).toEqual([{ Name: 'Alex' }]);
+    const cellValues = Object.values(ws.Cells).map((c) => String(c.DisplayValue ?? c.ComputedValue ?? ''));
+    expect(cellValues).toContain('Alex');
+    expect(cellValues.join(' ')).not.toContain('Salary');
+    expect(cellValues.join(' ')).not.toContain('821731');
+  });
+
+  it('P1-B: accepts legacy Round-1 ViewID-only normalized UUID binding when ViewID matches and entity is consistent, rejects conflicting outer EntityName, and retains resolved EntityName on ViewID-only presentation freeze', () => {
+    const legacySnapBase: FrozenBlockSnapshot = {
+      FrozenAt: '2026-01-15T12:00:00.000Z',
+      FrozenByUserID: adminUser.ID,
+      FrozenByUserName: adminUser.Name,
+      EntityName: 'Orders',
+      ViewID: viewId,
+      Columns: [{ Name: 'OrderName', DisplayName: 'Order Name' }],
+      Rows: [{ OrderName: 'ORD-Legacy' }],
+      TotalRowCount: 1,
+      SecurityWarningAcknowledged: true,
+      Binding: {
+        BlockID: 'blk-legacy-r1',
+        Kind: 'EntityView',
+        // Legacy Round-1 format: bare normalized ViewID UUID (no `entity-view:` prefix)
+        SourceTargetID: viewId.toUpperCase(),
+      },
+    };
+    const legacySignedSnap: FrozenBlockSnapshot = {
+      ...legacySnapBase,
+      SnapshotContentHash: ComputeFrozenSnapshotHash(legacySnapBase, TEST_HMAC_SECRET),
+    };
+
+    // 1. Valid against ViewID-only outer spec
+    const viewOnlySpec: DocumentBlockSpec = {
+      BlockID: 'blk-legacy-r1',
+      Kind: 'EntityView',
+      Mode: 'Frozen',
+      ViewID: viewId,
+      FrozenSnapshot: legacySignedSnap,
+    };
+    expect(
+      ValidateFrozenBlockSnapshot(
+        legacySignedSnap,
+        TEST_HMAC_SECRET,
+        BuildBlockIdentityBinding(viewOnlySpec),
+      ),
+    ).toEqual({ Valid: true, SnapshotVerified: true });
+
+    // 2. Valid against matching outer EntityName + ViewID
+    const matchingEntitySpec: DocumentBlockSpec = {
+      ...viewOnlySpec,
+      EntityName: 'Orders',
+    };
+    expect(
+      ValidateFrozenBlockSnapshot(
+        legacySignedSnap,
+        TEST_HMAC_SECRET,
+        BuildBlockIdentityBinding(matchingEntitySpec),
+      ),
+    ).toEqual({ Valid: true, SnapshotVerified: true });
+
+    // 3. Conflicting outer EntityName MUST still be rejected
+    const conflictingEntitySpec: DocumentBlockSpec = {
+      ...viewOnlySpec,
+      EntityName: 'Contacts',
+    };
+    const conflictValidation = ValidateFrozenBlockSnapshot(
+      legacySignedSnap,
+      TEST_HMAC_SECRET,
+      BuildBlockIdentityBinding(conflictingEntitySpec),
+    );
+    expect(conflictValidation.Valid).toBe(false);
+    expect(conflictValidation.SnapshotVerified).toBe(false);
+
+    // 4. Presentation freeze of ViewID-only live block populates resolved EntityName and retains rows under FLS
+    const { provider } = createMockProvider({ [restrictedUser.ID]: ['InternalMargin'] });
+    let deck = SlideDeckEngine.Instance.CreateDefaultDeck('ViewID Presentation Deck', 'deck-viewid-pres');
+    deck = SlideDeckEngine.Instance.UpsertSlideRegion(deck, deck.Slides[0].SlideID, {
+      RegionID: 'r-viewid-only',
+      Kind: 'mj-block',
+      Label: 'Orders ViewID Only',
+      MarkdownContent: '',
+      BlockSpec: {
+        BlockID: 'blk-viewid-pres',
+        Kind: 'EntityView',
+        Mode: 'Live',
+        Title: 'Orders View',
+        ViewID: viewId,
+      },
+    }).Deck;
+
+    const liveResults = new Map<string, DocumentBlockExecutionResult>([
+      [
+        'blk-viewid-pres',
+        {
+          BlockID: 'blk-viewid-pres',
+          Kind: 'EntityView',
+          Mode: 'Live',
+          Success: true,
+          EntityName: 'Orders',
+          ViewID: viewId,
+          ViewName: 'Q4 Orders',
+          Columns: [
+            { Name: 'OrderName', DisplayName: 'Order Name', Type: 'string' },
+            { Name: 'TotalAmount', DisplayName: 'Total Amount', Type: 'number' },
+          ],
+          Rows: [{ OrderName: 'ORD-101', TotalAmount: 2500 }],
+          TotalRowCount: 1,
+        },
+      ],
+    ]);
+
+    const frozenDeck = SlideDeckEngine.Instance.FreezeDeckLiveBlocksForPresentation(
+      deck,
+      liveResults,
+      restrictedUser,
+      { SigningSecret: TEST_HMAC_SECRET },
+    );
+    const frozenRegion = frozenDeck.Slides[0].Regions.find((r) => r.RegionID === 'r-viewid-only');
+    const frozenBlock = frozenRegion ? SlideDeckEngine.Instance.ExtractRegionBlockSpec(frozenRegion) : null;
+    expect(frozenBlock?.EntityName).toBe('Orders');
+    expect(frozenBlock?.FrozenSnapshot?.EntityName).toBe('Orders');
+    expect(frozenBlock?.FrozenSnapshot?.ViewID).toBe(viewId);
+
+    // ProjectFrozenSnapshotForViewer MUST succeed and retain rows (never drop as empty!)
+    const proj = DocumentLiveBlockEngine.Instance.ProjectFrozenSnapshotForViewer(
+      frozenBlock!,
+      restrictedUser,
+      provider,
+    );
+    expect(proj.Allowed).toBe(true);
+    expect(proj.Rows).toEqual([{ OrderName: 'ORD-101', TotalAmount: 2500 }]);
+  });
+
+  it('P1-C: canonicalizes JS Date row values to ISO strings before HMAC so verification passes both before and after JSON round-trip', () => {
+    const createdDate = new Date('2026-06-15T14:30:00.123Z');
+    const snapWithDates: FrozenBlockSnapshot = {
+      FrozenAt: '2026-12-12T10:00:00.000Z',
+      FrozenByUserID: adminUser.ID,
+      FrozenByUserName: adminUser.Name,
+      EntityName: 'Orders',
+      Columns: [
+        { Name: 'OrderName', DisplayName: 'Order Name', Type: 'string' },
+        { Name: 'CreatedAt', DisplayName: 'Created At', Type: 'date' },
+      ],
+      Rows: [
+        {
+          OrderName: 'ORD-Date-1',
+          CreatedAt: createdDate,
+          InvalidDate: new Date('not-a-valid-date'),
+        },
+      ],
+      TotalRowCount: 1,
+      SecurityWarningAcknowledged: true,
+    };
+
+    const hash = ComputeFrozenSnapshotHash(snapWithDates, TEST_HMAC_SECRET);
+    const signedBeforeJson: FrozenBlockSnapshot = {
+      ...snapWithDates,
+      SnapshotContentHash: hash,
+    };
+
+    // Passes BEFORE JSON round-trip (while rows contain live Date instances)
+    expect(ValidateFrozenBlockSnapshot(signedBeforeJson, TEST_HMAC_SECRET)).toEqual({
+      Valid: true,
+      SnapshotVerified: true,
+    });
+
+    // Passes AFTER JSON round-trip (Date -> ISO string, invalid Date -> null)
+    const roundTripped = JSON.parse(JSON.stringify(signedBeforeJson)) as FrozenBlockSnapshot;
+    expect(roundTripped.Rows[0]['CreatedAt']).toBe('2026-06-15T14:30:00.123Z');
+    expect(roundTripped.Rows[0]['InvalidDate']).toBeNull();
+    expect(ValidateFrozenBlockSnapshot(roundTripped, TEST_HMAC_SECRET)).toEqual({
+      Valid: true,
+      SnapshotVerified: true,
+    });
+
+    // Cache keys also stay identical before and after JSON round-trip
+    const specBefore: DocumentBlockSpec = {
+      BlockID: 'blk-date-hmac',
+      Kind: 'EntityView',
+      Mode: 'Frozen',
+      EntityName: 'Orders',
+      FrozenSnapshot: signedBeforeJson,
+    };
+    const specAfter: DocumentBlockSpec = {
+      ...specBefore,
+      FrozenSnapshot: roundTripped,
+    };
+    expect(BuildFrozenSnapshotCacheKey(specAfter, '50000000-0000-4000-8000-000000000005')).toBe(
+      BuildFrozenSnapshotCacheKey(specBefore, '50000000-0000-4000-8000-000000000005'),
+    );
   });
 });

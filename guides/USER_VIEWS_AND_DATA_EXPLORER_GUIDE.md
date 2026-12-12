@@ -223,38 +223,77 @@ Clicking any Chart slice, bar, scatter point, or legend entry (including `"Other
 - **Draggable Vertical `<mj-split-pane>` & Metadata Persistence**: The chart/pivot canvas sits in the top pane and the drill-down grid in the bottom pane (`20%`–`75%`, default `42%`). Open tab predicates (`drilldownTabs`, never raw row payloads), `activeDrilldownTabId`, and `drilldownSplitSize` persist cleanly in `DisplayState.viewTypeConfigs` for saved views and per-entity `UserInfoEngine` settings for unsaved/default views.
 - **Open as Grid Filter, Automatic Filter Reset & No Unintended Drawer Pop**: Each tab includes an **"Open as Grid Filter"** action that pushes the tab's predicates into the workspace filter pill bar and switches to Grid mode. Changing the workspace filter automatically resets stale drill-down tabs so drill-down rows never diverge from the parent filter, and clicking a drill-down grid row does **not** unexpectedly auto-open the workspace Record Inspector Drawer.
 
-### Visual Showcase Across Built-In View Types
+### Visual Showcase Across Data Explorer & Built-In View Types
+
+#### Data Explorer Command Studio Overview (Metadata-Driven Subtype Previews)
+Data Explorer's **Jump Back In — Saved Views** shelf renders expandable, inline-searchable saved view cards powered 100% by `MJ: View Types.Configuration` (`DefaultPreviewSvg` + `PreviewMotifs`), displaying crisp subtype badges (`Chart · Combo`, `Chart · Donut`, `Timeline · Gantt`, `Timeline · Feed`, `Map · Cluster`, `Map · Choropleth`, `Pivot · Heatmap`, `Pivot · Data Bars`) with zero hardcoded view-type HTML/CSS in Data Explorer and strict allowlist SVG sanitization (`SanitizePreviewSvg`).
+
+![Data Explorer Overview showing searchable expandable Jump Back In Saved Views with metadata-driven subtype SVG previews](assets/user-views-v2/data-explorer-overview.png)
 
 #### Unified Kanban (`<mj-kanban-board>` + `KanbanViewRenderer`)
+Shared across both User Views and vertical BizApps such as `bizapps-tasks` via `@memberjunction/ng-kanban`.
 ![Unified Kanban board with calm-surface stage dots, Sum(Total Gross) column and board totals, and smart default card metrics](assets/user-views-v2/kanban-unified-board.png)
 
-#### Next-Gen Chart Studio (Floating 9-Type Gallery & Dual-Axis Combo Bar + Line)
+#### Next-Gen Chart Studio (Floating 9-Type Gallery, Dual-Axis Combo + Date-Bucketed Drill-Down & Scatter Trendline)
 ![Next-Gen Chart Studio floating 9-type visual gallery popover](assets/user-views-v2/chart-studio-popover.png)
 
-![Next-Gen Chart Studio dual-axis Combo Bar and Line chart](assets/user-views-v2/chart-combo-bar-line.png)
+![Next-Gen Chart Studio dual-axis Combo Bar and Line chart with live month-bucketed drill-down grid](assets/user-views-v2/chart-combo-bar-line.png)
+
+![Next-Gen Chart Studio Scatter plot segmented by tier with OLS linear trendline and R-squared indicator](assets/user-views-v2/chart-scatter-trendline.png)
 
 #### Next-Gen Pivot Studio (Collapsible Field Wells Drawer & Heatmap)
 ![Next-Gen Pivot Studio with collapsible Field Wells drawer, Heatmap shading, and sticky Grand Totals](assets/user-views-v2/pivot-field-wells-heatmap.png)
 
-#### Tag Cloud (`TagCloudViewType`), Spatial Map, Timeline Gantt, Calendar & Cards Gallery
-![Tag Cloud ViewType with click-to-drill-down color-matched tab and Open as Grid Filter action](assets/user-views-v2/tag-cloud-drilldown.png)
+#### Unified Gantt (`@memberjunction/ng-gantt`), Spatial Map, Calendar, Tag Cloud & Cards Gallery
+Timeline Gantt mode mounts the exact same `@memberjunction/ng-gantt` (`<mj-gantt-chart>`) widget used by `bizapps-tasks`, fed by the pure L0 `TimelineGanttEngine.ProjectToChartItems(...)` adapter with collapsible swimlane tree rows, progress fills, DST-safe drag rescheduling, and `cursor: pointer` bar ergonomics.
+
+![Timeline Gantt ViewType powered by unified ng-gantt with collapsible Priority swimlanes, horizontal progress bars, and pointer cursor](assets/user-views-v2/timeline-gantt-swimlanes.png)
 
 ![Spatial Map ViewType with unified floating glass mode bar and spatial health pill](assets/user-views-v2/map-spatial-studio.png)
 
-![Timeline Gantt ViewType with smart default swimlanes, horizontal duration bars, and Today marker](assets/user-views-v2/timeline-gantt-swimlanes.png)
-
 ![Calendar ViewType with Month, Week, Day, and Agenda modes plus mini-month sidebar](assets/user-views-v2/calendar-month-agenda.png)
 
+![Tag Cloud ViewType with click-to-drill-down color-matched tab and Open as Grid Filter action](assets/user-views-v2/tag-cloud-drilldown.png)
+
 ![Cards Gallery ViewType in Magazine layout with hero currency metric and clean field roles](assets/user-views-v2/cards-magazine-view.png)
+
+#### Metadata-Driven View Properties Studio (`MJ: View Types.Configuration`)
+Opening **View Properties** (`<mj-view-config-panel>`) reads `MJ: View Types.Configuration` (`ViewTypeConfiguration`) to drive the exact left-rail tab list, default active tab, type-settings label/icon, and validation rules — supporting **Unified Tabs**, **Per-Tab Pluggable `DriverClass` Components**, and **Full Custom Takeover (`PropertySheetMode: 'custom'`)** while switching ViewTypes non-destructively and never blocking non-Grid views with `"At least one column must be visible"`.
+
+![Metadata-driven View Properties Studio on a Scatter Chart showing View Type and Chart Studio tabs with zero Grid-column validation error](assets/user-views-v2/view-properties-chart-studio.png)
+
+### Real-World Showcase: All 31 MoreCheese Example Views
+
+For a complete production-grade reference library exercising every built-in ViewType and subtype against realistic association/commerce data, see the downstream reference application repository **[`MemberJunction/more-cheese`](https://github.com/MemberJunction/more-cheese)** (`metadata/user-views/.view-types-showcase.json`), which ships **31 verified showcase Saved Views** across all 10 ViewTypes:
+
+| ViewType | Count | Showcase Views in [`MemberJunction/more-cheese`](https://github.com/MemberJunction/more-cheese) |
+|---|---:|---|
+| **Grid** | 3 | *High-Value Orders Ledger (Grid)* (pinned cols, conditional rules, totals footer), *Overdue Receivables & Collections (Grid)*, *Course Enrollments Roster (Grid)* |
+| **Cards** | 3 | *Member Organizations Showcase (Magazine Cards)*, *ICF Product & Membership Catalog (Masonry Cards)*, *Member Organizations Directory (Cards)* |
+| **Kanban** | 4 | *2026 Order Revenue Pipeline (Kanban)* (Origin swimlanes, `Sum(TotalGross)`, WIP limits), *Operations & Renewal Tasks Board (Kanban)*, *Sponsorship & Exhibitor Deals Pipeline (Kanban)*, *Order Pipeline (Kanban)* |
+| **Chart** | 5 | *Monthly Order Revenue & Avg Ticket (Combo Chart)* (month-bucketed dual-axis + drill-down), *Member Tenure vs. Lifetime Spend (Scatter Chart)* (OLS trendline), *Member Segments Distribution (Donut Chart)*, *Members by Segment (Pie Chart)*, *Competition Entries by Style (Bar Chart)* |
+| **Pivot** | 3 | *Order Revenue by Type, Status & Quarter (Pivot Heatmap)* (2-level rows, `% of Row`, sticky totals), *Competition Medals by Style & Outcome (Pivot Data Bars)*, *Orders by Status & Type (Pivot)* |
+| **Map** | 4 | *Global ICF Members Directory (Cluster Map)*, *Global Member Density by Country (Choropleth Map)*, *Creameries & Partner Organizations (Points Map)*, *ICF Members — World Map* |
+| **Timeline** | 3 | *2026 Operations Tasks Schedule (Gantt Timeline)* (Priority swimlanes, progress bars), *Order Fulfillment Schedule (Gantt Timeline)*, *ICF Advocacy & Policy Activity Feed (Timeline)* |
+| **Calendar** | 2 | *2026 Governance Elections Calendar (Month)* (multi-day spanning bars), *Committee Governance Meetings (Agenda Calendar)* |
+| **Cluster** | 2 | *ICF People Semantic Clusters (K-Means)*, *Member Organizations Semantic Clusters (K-Means)* |
+| **Tag Cloud** | 2 | *Spend-Weighted Member Segments (Tag Cloud)*, *Competition Artisan Cheeses Cloud (Tag Cloud)* (+ *Artisan Cheese Job Titles Cloud*) |
+
+*(Note: `MemberJunction/more-cheese` is a downstream reference app repo built on top of MemberJunction — its showcase views are not part of MJ core metadata and serve as live end-to-end authoring examples.)*
 
 ### Per-View-Type Persistence & Authoring Custom ViewTypes
 
 - **Persistence**: `UserView.ViewTypeID` stores the active view type, while `UserView.DisplayState.viewTypeConfigs` (`Array<{ viewTypeId: string; config: Record<string, unknown> }>`) preserves each view type's configuration independently when users switch modes.
+- **Metadata-Driven Studio & Preview Config (`MJ: View Types.Configuration`)**: Each `MJ: View Types` record carries an optional strongly-typed JSON `Configuration` (`MJViewTypeEntity_ViewTypeConfiguration` / `ViewTypeConfiguration`) declaring:
+  - `PropertySheetMode`: `'unified'` (default left-rail studio) or `'custom'` (full custom prop-sheet takeover via `BaseViewCustomPropSheet`).
+  - `PropSheetTabs`: Ordered mix of standard tab keys (`'view-type'`, `'type-settings'`, `'columns'`, `'filters'`, `'sorting'`, `'aggregates'`, `'sharing'`, `'properties'`) and pluggable `{ Key, Label, Icon, DriverClass }` tab plugins (`BaseViewConfigTabPlugin`).
+  - `DefaultPropSheetTab`, `TypeSettingsTabLabel`, `TypeSettingsTabIcon`, `RequiresVisibleColumns`, `SupportsSorting`, `SupportsAggregates`, `SupportsDrillDown`.
+  - `DefaultPreviewSvg` + `PreviewMotifs`: Token-only schematic SVG previews and subtype badge rules for Data Explorer Overview cards (sanitized strictly via `SanitizePreviewSvg`).
 - **Creating a Custom Angular ViewType**:
   1. Implement `IViewRenderer<TConfig>` on your renderer component (optionally returning `GetRequiredFields(entity, config)` so `ViewerQueryPlanner` narrows the wire `Fields` list, and reading `SavedViewID` if you offer saved-view actions).
-  2. Optionally implement `IViewPropSheet<TConfig>` for configuration controls using searchable `<mj-dropdown [Filterable]="true">` pickers.
+  2. Optionally implement `IViewPropSheet<TConfig>` (unified `'type-settings'` tab), `BaseViewConfigTabPlugin<TConfig>` (per-tab plugin), or `BaseViewCustomPropSheet<TConfig>` (full custom takeover).
   3. Extend `BaseViewTypeDescriptor` with `@RegisterClass(BaseViewTypeDescriptor, '<DriverClass>')` (and call its tree-shaking loader during module startup, matching `LoadViewTypeDescriptors()`).
-  4. Add the matching `MJ: View Types` record in `metadata/view-types/.view-types.json` and sync with `mj sync push`.
+  4. Add the matching `MJ: View Types` record (including its `Configuration` JSON) in `metadata/view-types/.view-types.json` and sync with `mj sync push`.
 
 See [`VIEW_TYPE_PLUGINS.md`](../packages/Angular/Generic/entity-viewer/VIEW_TYPE_PLUGINS.md) for the complete worked example.
 

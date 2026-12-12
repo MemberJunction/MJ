@@ -28,6 +28,7 @@ export * from './utils/field-formatter.core.js';
 export * from './utils/column-layout.core.js';
 export * from './utils/card-template.engine.js';
 export * from './utils/smart-view-defaults.js';
+export * from './utils/view-type-preview-motif.util.js';
 
 // Projection Engines (Calendar, Kanban, Pivot, Chart, Timeline Gantt, Grid Formatting, TagCloud, Cluster, Spatial)
 export * from './projections/calendar-placement.js';

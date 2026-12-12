@@ -14,7 +14,7 @@ import {
   ViewEncapsulation,
   inject,
 } from '@angular/core';
-import { EntityInfo, RunViewParams, UserInfo } from '@memberjunction/core';
+import { EntityInfo, IsDateOnlySQLType, RunViewParams, UserInfo } from '@memberjunction/core';
 import { UserInfoEngine } from '@memberjunction/core-entities';
 import { SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
@@ -31,14 +31,20 @@ import {
   ScatterChartPointEvent,
 } from '@memberjunction/ng-charts';
 import {
+  BuildDateBucketRange,
+  BuildDateBucketSqlPredicate,
   BuildPkString,
   ChartCategorySort,
+  ChartDateBucket,
   ChartProjection,
   ChartScatterPoint,
   ChartSeriesEngine,
   ChartType,
+  DateBucketRange,
+  FormatDateBucket,
   PivotAggregatorEngine,
   ResolveSmartViewDefaults,
+  ViewingFieldValue,
 } from '@memberjunction/viewing-core';
 import { Subscription } from 'rxjs';
 import { AfterRowClickEventArgs, AfterRowDoubleClickEventArgs } from '../../entity-data-grid/events/grid-events';
@@ -54,7 +60,6 @@ import {
   CloseDrilldownTab,
   DEFAULT_DRILLDOWN_SPLIT_SIZE,
   DrilldownTabPredicate,
-  HydrateDrilldownTabs,
   HydratedDrilldownTab,
   MAX_DRILLDOWN_SPLIT_SIZE,
   MIN_DRILLDOWN_SPLIT_SIZE,
@@ -97,7 +102,14 @@ export interface ChartLegendEntry {
   FormattedValue: string;
   PercentLabel: string;
   IsOther: boolean;
+  CategoryIndex?: number;
 }
+
+/** Forward-compatible projection shape exposing index-aligned overflow flags from `@memberjunction/viewing-core`. */
+type ChartProjectionWithOverflow = ChartProjection & {
+  CategoryIsOverflow?: readonly boolean[];
+  OverflowCategoryIndex?: number;
+};
 
 /** Clickable series visibility toggle pill rendered above cartesian / combo / scatter charts. */
 export interface ChartSeriesPill {
@@ -105,6 +117,18 @@ export interface ChartSeriesPill {
   Color: string;
   IsHidden: boolean;
   IsSecondaryLine: boolean;
+}
+
+/** Date-bucket range metadata attached to a Chart drill-down grid filter request. */
+export interface ChartDrilldownDateRange extends DateBucketRange {
+  Field: string;
+  Bucket: ChartDateBucket;
+}
+
+/** Chart drill-down grid filter payload carrying prebuilt SQL range predicates for date-bucketed slices. */
+export interface ChartDrilldownFilterRequest extends ViewDrilldownFilterRequest {
+  SqlFilter?: string;
+  DateRanges?: ChartDrilldownDateRange[];
 }
 
 /**
@@ -314,7 +338,7 @@ export interface ChartSeriesPill {
                 data-testid="chart-legend"
                 role="list"
                 aria-label="Chart legend">
-                @for (item of LegendEntries; track item.Label) {
+                @for (item of LegendEntries; track $index) {
                   <button
                     type="button"
                     class="chart-legend-item"
@@ -424,6 +448,11 @@ export interface ChartSeriesPill {
       min-height: 0;
       background: var(--mj-bg-surface);
       container-type: inline-size;
+      --mj-chart-axis-color: var(--mj-text-secondary);
+      --mj-chart-label-color: var(--mj-text-primary);
+      --mj-chart-value-color: var(--mj-text-primary);
+      --mj-chart-legend-color: var(--mj-text-primary);
+      --mj-chart-grid-color: var(--mj-border-default);
     }
     .chart-view-toolbar {
       display: flex;
@@ -616,6 +645,20 @@ export interface ChartSeriesPill {
       height: 100%;
       min-height: 0;
     }
+    .chart-plot-stage .mj-chart-data-label {
+      fill: var(--mj-text-primary);
+      paint-order: stroke fill;
+      stroke: var(--mj-bg-surface);
+      stroke-width: 3px;
+      stroke-linejoin: round;
+    }
+    .chart-plot-stage .mj-chart-axis-label,
+    .chart-plot-stage .mj-chart-axis-title {
+      fill: var(--mj-text-secondary);
+    }
+    .chart-plot-stage .mj-chart-combo-dot {
+      fill: var(--mj-bg-surface);
+    }
     .chart-legend {
       display: flex;
       gap: 4px;
@@ -687,7 +730,7 @@ export interface ChartSeriesPill {
     .chart-legend-value {
       flex-shrink: 0;
       font-size: 11px;
-      color: var(--mj-text-muted);
+      color: var(--mj-text-secondary);
       font-variant-numeric: tabular-nums;
       white-space: nowrap;
     }
@@ -832,6 +875,9 @@ export class ChartViewRendererComponent
     this._config = value ?? {};
     this.rebuildProjection();
     this.applyDrilldownFromConfig(this._config);
+    if (this.drilldownTabs.length > 0 && !Array.isArray(this._config.drilldownTabs) && !this._config.drilldownCategory) {
+      this.rehydrateDrilldownTabs();
+    }
   }
   get config(): ChartViewConfig {
     return this._config;
@@ -860,6 +906,8 @@ export class ChartViewRendererComponent
   /** Latest projection built by `@memberjunction/viewing-core`'s {@link ChartSeriesEngine}. */
   public Projection: ChartProjection = {
     Categories: [],
+    CategoryIsOverflow: [],
+    OverflowCategoryIndex: -1,
     Series: [],
     AllSeriesNames: [],
     GrandTotal: 0,
@@ -961,7 +1009,9 @@ export class ChartViewRendererComponent
   }
 
   get OverflowLabel(): string {
-    return this._config.groupOverflowLabel?.trim() || 'Other';
+    return typeof this._config.groupOverflowLabel === 'string' && this._config.groupOverflowLabel.trim()
+      ? this._config.groupOverflowLabel.trim()
+      : 'Other';
   }
 
   get EffectiveSortBy(): ChartCategorySort {
@@ -1053,7 +1103,7 @@ export class ChartViewRendererComponent
   /** Toggles a series on or off via the interactive legend pill bar and persists `hiddenSeries`. */
   public ToggleSeriesVisibility(seriesName: string): void {
     const lower = seriesName.trim().toLowerCase();
-    const current = [...(this._config.hiddenSeries ?? [])];
+    const current = [...this.getSafeHiddenSeries()];
     const idx = current.findIndex((s) => s.trim().toLowerCase() === lower);
     if (idx >= 0) {
       current.splice(idx, 1);
@@ -1082,15 +1132,17 @@ export class ChartViewRendererComponent
   }
 
   public OnPropSheetConfigChange(updated: ChartViewConfig): void {
-    const categoryChanged = updated.categoryField !== this._config.categoryField;
-    if (categoryChanged) {
+    const bucketChanged =
+      updated.categoryField !== this._config.categoryField ||
+      updated.dateBucket !== this._config.dateBucket;
+    if (bucketChanged) {
       this.clearDrilldownInMemory(false);
     }
     this._config = {
       ...updated,
       drilldownCategory: null,
-      drilldownTabs: categoryChanged ? [] : this.drilldownTabs,
-      activeDrilldownTabId: categoryChanged ? null : this.ActiveDrilldownTabId,
+      drilldownTabs: bucketChanged ? [] : this.drilldownTabs,
+      activeDrilldownTabId: bucketChanged ? null : this.ActiveDrilldownTabId,
       drilldownSplitSize: this.DrilldownSplitSize,
     };
     this.rebuildProjection();
@@ -1100,15 +1152,15 @@ export class ChartViewRendererComponent
   }
 
   public OnCategoryPointClick(event: ChartPointEvent | ComboChartPointEvent): void {
-    this.openOrFocusCategoryTab(event.Category);
+    this.openOrFocusCategoryTab(event.Category, event.CategoryIndex);
   }
 
   public OnDonutSliceClick(event: ChartSliceEvent): void {
-    this.openOrFocusCategoryTab(event.Label);
+    this.openOrFocusCategoryTab(event.Label, event.SliceIndex);
   }
 
   public OnLegendItemClick(entry: ChartLegendEntry): void {
-    this.openOrFocusCategoryTab(entry.Label);
+    this.openOrFocusCategoryTab(entry.Label, entry.CategoryIndex);
   }
 
   public OnScatterPointClick(point: ChartScatterPoint): void {
@@ -1172,9 +1224,25 @@ export class ChartViewRendererComponent
     this.Cdr.markForCheck();
   }
 
+  /**
+   * Builds a SQL `WHERE` predicate for a drill-down tab, emitting half-open date range clauses
+   * via {@link BuildDateBucketSqlPredicate} when `config.dateBucket` is active.
+   */
+  public BuildGridFilterSqlForTab(tab: PersistedDrilldownTab): string {
+    if (!tab || tab.filterPredicates.length === 0) {
+      return '';
+    }
+    return tab.filterPredicates
+      .map((pred) => this.buildSqlClauseForPredicate(pred))
+      .filter((clause) => clause.length > 0)
+      .join(' AND ');
+  }
+
   public OnOpenDrilldownTabAsGridFilter(tab: PersistedDrilldownTab): void {
     if (!tab || tab.filterPredicates.length === 0) return;
-    this.DrilldownToGridRequested.emit({
+    const sqlFilter = this.BuildGridFilterSqlForTab(tab);
+    const dateRanges = this.buildDateRangesForTab(tab);
+    const payload: ChartDrilldownFilterRequest = {
       Filters: tab.filterPredicates.map((p) => ({
         Field: p.Field,
         Value: p.IsBlank || (p.ExcludeValues && p.ExcludeValues.length > 0) ? null : p.Value,
@@ -1182,7 +1250,10 @@ export class ChartViewRendererComponent
         ...(p.ExcludeValues && p.ExcludeValues.length > 0 ? { ExcludeValues: [...p.ExcludeValues] } : {}),
       })),
       Label: tab.label,
-    });
+      SqlFilter: sqlFilter,
+      ...(dateRanges.length > 0 ? { DateRanges: dateRanges } : {}),
+    };
+    this.DrilldownToGridRequested.emit(payload);
   }
 
   public OnOpenDrilldownAsGridFilter(): void {
@@ -1349,35 +1420,79 @@ export class ChartViewRendererComponent
     return this.HydratedDrilldownTabs[0];
   }
 
-  private resolveCategoryColor(categoryLabel: string): string {
+  private getSafeHiddenSeries(): string[] {
+    return Array.isArray(this._config.hiddenSeries)
+      ? this._config.hiddenSeries.filter((h): h is string => typeof h === 'string')
+      : [];
+  }
+
+  private getSafeSecondarySeriesLabel(): string | undefined {
+    return typeof this._config.secondarySeriesLabel === 'string' && this._config.secondarySeriesLabel.trim().length > 0
+      ? this._config.secondarySeriesLabel.trim()
+      : undefined;
+  }
+
+  private isOverflowCategoryIndex(categoryIndex: number | undefined, categoryLabel: string): boolean {
+    const proj = this.Projection as ChartProjectionWithOverflow | null;
+    if (!proj) {
+      return false;
+    }
+    if (categoryIndex !== undefined && categoryIndex >= 0) {
+      if (Array.isArray(proj.CategoryIsOverflow) && categoryIndex < proj.CategoryIsOverflow.length) {
+        return proj.CategoryIsOverflow[categoryIndex] === true;
+      }
+      if (typeof proj.OverflowCategoryIndex === 'number') {
+        return proj.OverflowCategoryIndex >= 0 && categoryIndex === proj.OverflowCategoryIndex;
+      }
+      return (
+        this.hasOtherRollupSlice &&
+        proj.TruncatedCategoryCount > 0 &&
+        categoryIndex === proj.Categories.length - 1
+      );
+    }
     return (
-      this.sliceColorByCategory.get(categoryLabel.trim().toLowerCase()) ??
-      (categoryLabel === this.OverflowLabel && this.hasOtherRollupSlice ? CHART_OTHER_SLICE_COLOR : CHART_VIZ_TOKENS[0])
+      this.hasOtherRollupSlice &&
+      categoryLabel === this.OverflowLabel &&
+      !this.keptTopNCategories.includes(categoryLabel)
     );
   }
 
-  private openOrFocusCategoryTab(categoryLabel: string): void {
+  private resolveCategoryColor(categoryLabel: string, isOverflow = false): string {
+    if (isOverflow) {
+      return CHART_OTHER_SLICE_COLOR;
+    }
+    return (
+      this.sliceColorByCategory.get(categoryLabel.trim().toLowerCase()) ??
+      CHART_VIZ_TOKENS[0]
+    );
+  }
+
+  private openOrFocusCategoryTab(categoryLabel: string, categoryIndex?: number): void {
     const fieldName = this.EffectiveCategoryField;
     if (!fieldName) return;
+    const resolvedCategory =
+      categoryLabel ||
+      (categoryIndex !== undefined ? this.Projection.Categories[categoryIndex] ?? '' : '');
+    if (!resolvedCategory) return;
+
     const fieldLabel = this.EffectiveCategoryFieldLabel;
     const isOtherRollup =
-      this.hasOtherRollupSlice &&
-      categoryLabel === this.OverflowLabel &&
+      this.isOverflowCategoryIndex(categoryIndex, resolvedCategory) &&
       this.keptTopNCategories.length > 0;
 
     let predicates: DrilldownTabPredicate[];
     if (isOtherRollup) {
       predicates = [{ Field: fieldName, FieldLabel: fieldLabel, Value: null, IsBlank: false, ExcludeValues: [...this.keptTopNCategories] }];
     } else {
-      const isBlank = categoryLabel === '(Blank)';
-      predicates = [{ Field: fieldName, FieldLabel: fieldLabel, Value: isBlank ? null : categoryLabel, IsBlank: isBlank }];
+      const isBlank = resolvedCategory === '(Blank)';
+      predicates = [{ Field: fieldName, FieldLabel: fieldLabel, Value: isBlank ? null : resolvedCategory, IsBlank: isBlank }];
     }
 
     this.openOrFocusTab({
       id: BuildDrilldownTabId(predicates),
-      label: `${fieldLabel}: ${categoryLabel}`,
+      label: `${fieldLabel}: ${resolvedCategory}`,
       filterPredicates: predicates,
-      accentColor: this.resolveCategoryColor(categoryLabel),
+      accentColor: this.resolveCategoryColor(resolvedCategory, isOtherRollup),
     });
   }
 
@@ -1457,8 +1572,98 @@ export class ChartViewRendererComponent
       const liveColor = this.resolveAccentColorForTab(tab);
       return liveColor && liveColor !== tab.accentColor ? { ...tab, accentColor: liveColor } : tab;
     });
-    this.HydratedDrilldownTabs = HydrateDrilldownTabs(this.drilldownTabs, this._records);
+    this.HydratedDrilldownTabs = this.drilldownTabs.map((tab) => ({
+      Tab: tab,
+      Records: this.filterRecordsForDrilldownTab(tab.filterPredicates),
+    }));
     this.ActiveDrilldownTabId = ResolveActiveDrilldownTabId(this.drilldownTabs, this.ActiveDrilldownTabId);
+  }
+
+  private filterRecordsForDrilldownTab(predicates: readonly DrilldownTabPredicate[]): IViewRenderer['records'] {
+    if (predicates.length === 0) {
+      return [];
+    }
+    return this._records.filter((rec) =>
+      predicates.every((pred) => this.recordMatchesPredicate(rec, pred))
+    );
+  }
+
+  private recordMatchesPredicate(rec: Record<string, unknown>, pred: DrilldownTabPredicate): boolean {
+    const raw = rec[pred.Field] as ViewingFieldValue;
+    const activeBucket = this.resolveDateBucketForField(pred.Field);
+    const formatted = activeBucket
+      ? FormatDateBucket(raw, activeBucket, this.isDateOnlyField(pred.Field))
+      : this.formatNonBucketedValue(raw);
+
+    if (Array.isArray(pred.ExcludeValues) && pred.ExcludeValues.length > 0) {
+      return !pred.ExcludeValues.some((excluded) => excluded.trim() === formatted);
+    }
+    if (pred.IsBlank || pred.Value == null) {
+      return formatted === '(Blank)';
+    }
+    return formatted === String(pred.Value).trim();
+  }
+
+  private resolveDateBucketForField(fieldName: string): ChartDateBucket | undefined {
+    const bucket = this._config.dateBucket;
+    if (!bucket) return undefined;
+    return fieldName.trim().toLowerCase() === this.EffectiveCategoryField.trim().toLowerCase()
+      ? bucket
+      : undefined;
+  }
+
+  private isDateOnlyField(fieldName: string): boolean {
+    const field = this._entity?.Fields.find((f) => f.Name.toLowerCase() === fieldName.trim().toLowerCase());
+    return Boolean(field && IsDateOnlySQLType(field.Type));
+  }
+
+  private formatNonBucketedValue(raw: ViewingFieldValue): string {
+    if (raw === null || raw === undefined) return '(Blank)';
+    if (raw instanceof Date) return raw.toISOString().split('T')[0];
+    const str = String(raw).trim();
+    return str.length > 0 ? str : '(Blank)';
+  }
+
+  private buildSqlClauseForPredicate(pred: DrilldownTabPredicate): string {
+    const safeField = pred.Field.trim().replace(/\]/g, ']]');
+    const bucket = this.resolveDateBucketForField(pred.Field);
+
+    if (Array.isArray(pred.ExcludeValues) && pred.ExcludeValues.length > 0) {
+      if (bucket) {
+        const excludedClauses = pred.ExcludeValues.map((val) =>
+          BuildDateBucketSqlPredicate(pred.Field, val, bucket)
+        );
+        return `NOT (${excludedClauses.join(' OR ')})`;
+      }
+      const nonBucketed = pred.ExcludeValues.map((val) =>
+        val === '(Blank)' ? `[${safeField}] IS NOT NULL` : `[${safeField}] <> '${val.replace(/'/g, "''")}'`
+      );
+      return nonBucketed.length > 1 ? `(${nonBucketed.join(' AND ')})` : (nonBucketed[0] ?? '');
+    }
+
+    if (pred.IsBlank || pred.Value == null) {
+      return bucket ? BuildDateBucketSqlPredicate(pred.Field, '(Blank)', bucket) : `[${safeField}] IS NULL`;
+    }
+    if (bucket) {
+      return BuildDateBucketSqlPredicate(pred.Field, pred.Value, bucket);
+    }
+    return `[${safeField}] = '${String(pred.Value).replace(/'/g, "''")}'`;
+  }
+
+  private buildDateRangesForTab(tab: PersistedDrilldownTab): ChartDrilldownDateRange[] {
+    const ranges: ChartDrilldownDateRange[] = [];
+    for (const pred of tab.filterPredicates) {
+      if (pred.IsBlank || pred.Value == null || (pred.ExcludeValues && pred.ExcludeValues.length > 0)) {
+        continue;
+      }
+      const bucket = this.resolveDateBucketForField(pred.Field);
+      if (!bucket) continue;
+      const range = BuildDateBucketRange(pred.Value, bucket);
+      if (range) {
+        ranges.push({ Field: pred.Field, Bucket: bucket, ...range });
+      }
+    }
+    return ranges;
   }
 
   private resolveAccentColorForTab(tab: PersistedDrilldownTab): string | undefined {
@@ -1556,12 +1761,12 @@ export class ChartViewRendererComponent
       ValueField: this._config.valueField,
       SecondaryValueField: this._config.secondaryValueField ?? (this.EffectiveChartType === 'combo' ? this._config.valueField : undefined),
       SecondaryOp: this._config.secondaryOp ?? 'avg',
-      SecondarySeriesLabel: this._config.secondarySeriesLabel,
+      SecondarySeriesLabel: this.getSafeSecondarySeriesLabel(),
       SeriesField: this._config.seriesField,
       Op: this._config.op ?? 'count',
       DateBucket: this._config.dateBucket,
       SortBy: this.EffectiveSortBy,
-      HiddenSeries: this._config.hiddenSeries,
+      HiddenSeries: this.getSafeHiddenSeries(),
       ComputeTrendline: this.EffectiveChartType === 'scatter' && this.EffectiveShowTrendline,
     };
 
@@ -1575,6 +1780,8 @@ export class ChartViewRendererComponent
   private resetEmptyProjection(): void {
     this.Projection = {
       Categories: [],
+      CategoryIsOverflow: [],
+      OverflowCategoryIndex: -1,
       Series: [],
       AllSeriesNames: [],
       GrandTotal: 0,
@@ -1629,6 +1836,8 @@ export class ChartViewRendererComponent
     return {
       ...fullProjection,
       Categories: keptCats,
+      CategoryIsOverflow: keptCats.map(() => false),
+      OverflowCategoryIndex: -1,
       Series: fullProjection.Series.map((s) => ({ ...s, Data: s.Data.slice(0, topN) })),
       TruncatedCategoryCount: tailCount,
     };
@@ -1656,9 +1865,9 @@ export class ChartViewRendererComponent
       Color: 'var(--mj-text-primary)',
     }));
 
-    const hiddenLower = new Set((this._config.hiddenSeries ?? []).map((h) => h.trim().toLowerCase()));
+    const hiddenLower = new Set(this.getSafeHiddenSeries().map((h) => h.trim().toLowerCase()));
     const secondaryNamesLower = new Set(secondarySeriesList.map((s) => s.Name.toLowerCase()));
-    const comboSecLabel = this._config.secondarySeriesLabel?.trim().toLowerCase();
+    const comboSecLabel = this.getSafeSecondarySeriesLabel()?.toLowerCase();
     this.SeriesPills = allNames.map((name, idx) => {
       const lower = name.toLowerCase();
       const isSecondary =
@@ -1679,13 +1888,14 @@ export class ChartViewRendererComponent
   }
 
   private buildDonutAndLegendModels(): void {
-    const overflowLabel = this.OverflowLabel;
     this.sliceColorByCategory.clear();
     const primarySeries = this.Projection.Series[0];
     this.ThemedDonutSlices = this.Projection.Categories.map((label, idx) => {
-      const isOther = this.hasOtherRollupSlice && idx === this.Projection.Categories.length - 1 && label === overflowLabel;
+      const isOther = this.isOverflowCategoryIndex(idx, label);
       const color = isOther ? CHART_OTHER_SLICE_COLOR : CHART_VIZ_TOKENS[idx % CHART_VIZ_TOKENS.length];
-      this.sliceColorByCategory.set(label.trim().toLowerCase(), color);
+      if (!isOther) {
+        this.sliceColorByCategory.set(label.trim().toLowerCase(), color);
+      }
       return { Label: label, Value: Number(primarySeries?.Data[idx] ?? 0), Color: color };
     });
 
@@ -1693,7 +1903,7 @@ export class ChartViewRendererComponent
     this.LegendEntries = this.ThemedDonutSlices.map((slice, idx) => {
       const val = slice.Value != null && Number.isFinite(slice.Value) ? slice.Value : 0;
       const pct = total > 0 ? Math.round((val / total) * 100) : 0;
-      const isOther = this.hasOtherRollupSlice && idx === this.ThemedDonutSlices.length - 1 && slice.Label === overflowLabel;
+      const isOther = this.isOverflowCategoryIndex(idx, slice.Label);
       return {
         Label: slice.Label,
         Color: slice.Color ?? CHART_VIZ_TOKENS[idx % CHART_VIZ_TOKENS.length],
@@ -1701,6 +1911,7 @@ export class ChartViewRendererComponent
         FormattedValue: this.ActiveValueFormatter(val),
         PercentLabel: `${pct}%`,
         IsOther: isOther,
+        CategoryIndex: idx,
       };
     });
   }

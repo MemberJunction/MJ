@@ -37,6 +37,7 @@ import {
   ResolveActiveDrilldownTabId,
 } from './drilldown-tabs.helper';
 import { ResolveDefaultTagCloudField } from './tag-cloud-view-prop-sheet.component';
+import { NormalizeRecordKey, NormalizeRecordKeyValue } from './record-key.helper';
 
 /** Semantic token palette matching `<mj-word-cloud>` categorical colors so drill-down tabs align with clicked words. */
 const TAG_CLOUD_ACCENT_TOKENS: readonly string[] = [
@@ -588,12 +589,14 @@ export class TagCloudViewRendererComponent
     const viewingRecords = (this.records ?? []) as ViewingRecord[];
     if (this.config?.sourceMode === 'tagged_items') {
       const pkFieldNames = this.entity?.PrimaryKeys.map((pk) => pk.Name) ?? [];
+      const authorizedRecordsById = this.buildAuthorizedTaggedRecordsMap(viewingRecords, pkFieldNames);
+      const authorizedLinks = this.cachedTaggedLinks.filter((link) => {
+        const normalizedLinkId = NormalizeRecordKey(link.RecordID);
+        return normalizedLinkId.length > 0 && authorizedRecordsById.has(normalizedLinkId);
+      });
       this.Projection = TagCloudAggregatorEngine.AggregateTaggedItems(
-        this.cachedTaggedLinks,
-        {
-          Records: viewingRecords,
-          PkFieldNames: pkFieldNames,
-        },
+        authorizedLinks,
+        authorizedRecordsById,
         {
           MaxTags: this.EffectiveMaxTags,
           MinFrequency: this.config?.minFrequency ?? DEFAULT_MIN_FREQUENCY,
@@ -623,6 +626,36 @@ export class TagCloudViewRendererComponent
     this.rebuildWordCloudItems();
     this.rehydrateDrilldownTabs();
     this.cdr.markForCheck();
+  }
+
+  private buildAuthorizedTaggedRecordsMap(
+    records: readonly ViewingRecord[],
+    pkFieldNames: readonly string[]
+  ): Map<string, ViewingRecord> {
+    const byId = new Map<string, ViewingRecord>();
+    for (const rec of records) {
+      if (pkFieldNames.length === 1) {
+        const pkName = pkFieldNames[0];
+        const rawVal = rec[pkName];
+        if (rawVal !== null && rawVal !== undefined && String(rawVal).trim().length > 0) {
+          const normalizedVal = NormalizeRecordKeyValue(String(rawVal));
+          byId.set(normalizedVal, rec);
+          byId.set(`${pkName.toLowerCase()}|${normalizedVal}`, rec);
+        }
+      } else if (pkFieldNames.length > 1) {
+        const parts: string[] = [];
+        for (const pkName of pkFieldNames) {
+          const rawVal = rec[pkName];
+          if (rawVal !== null && rawVal !== undefined) {
+            parts.push(`${pkName.toLowerCase()}|${NormalizeRecordKeyValue(String(rawVal))}`);
+          }
+        }
+        if (parts.length === pkFieldNames.length) {
+          byId.set(parts.join('||'), rec);
+        }
+      }
+    }
+    return byId;
   }
 
   private rebuildWordCloudItems(): void {

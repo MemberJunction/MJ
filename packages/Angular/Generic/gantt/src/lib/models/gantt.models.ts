@@ -48,6 +48,12 @@ export interface GanttItemData {
     ParentID?: string;
     /** Whether this item's children are expanded in the tree. Default: true. */
     Open?: boolean;
+    /** Optional bar fill color (CSS color or `--mj-*` CSS custom property). */
+    Color?: string;
+    /** Gantt item rendering type: standard `'task'`, summary `'project'`, or diamond `'milestone'`. */
+    Type?: 'task' | 'project' | 'milestone';
+    /** When true, prevents drag/resize edits on this item even when the chart is editable. */
+    ReadOnly?: boolean;
     /** Arbitrary consumer data passed through with events. */
     Data?: any;
 }

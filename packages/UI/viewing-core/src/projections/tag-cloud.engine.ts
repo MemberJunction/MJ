@@ -1,6 +1,7 @@
 import type { EntityInfo, UserInfo } from '@memberjunction/core';
 import type { TagCloudColorScheme, TagCloudWeightOp } from '../types/view-config-schemas.js';
 import type { ViewingFieldValue, ViewingRecord } from '../types/view-metadata.types.js';
+import { NormalizeViewingRecordKey } from '../utils/record.util.js';
 
 /** Default maximum distinct tags rendered in a Tag Cloud. */
 const DEFAULT_MAX_TAGS = 60; // UX density: keeps word-cloud layout legible and non-overlapping
@@ -234,11 +235,12 @@ export class TagCloudAggregatorEngine {
       }
     }
 
-    // Build case-insensitive normalized lookup so SQL Server uppercase and Postgres lowercase UUIDs always match
+    // Normalize keys: lowercase ONLY RFC-4122 UUIDs (SQL Server uppercase vs Postgres lowercase)
+    // while preserving exact case sensitivity on non-UUID string primary keys (e.g. 'abc' !== 'ABC').
     const normalizedRecordsById = new Map<string, ViewingRecord>();
     const distinctAuthorizedRecords = new Set<ViewingRecord>();
     for (const [rawKey, rec] of recordsById.entries()) {
-      const normKey = rawKey.trim().toLowerCase();
+      const normKey = NormalizeViewingRecordKey(rawKey);
       if (normKey) {
         normalizedRecordsById.set(normKey, rec);
       }
@@ -249,7 +251,7 @@ export class TagCloudAggregatorEngine {
     const seenRecordsPerTag = new Map<string, Set<ViewingRecord>>();
 
     for (const link of links) {
-      const rawRecordId = typeof link.RecordID === 'string' ? link.RecordID.trim().toLowerCase() : '';
+      const rawRecordId = typeof link.RecordID === 'string' ? NormalizeViewingRecordKey(link.RecordID) : '';
       if (!rawRecordId) continue;
 
       // STRICT INTERSECTION: ignore any link whose record is not in the authorized loaded record set
@@ -339,20 +341,22 @@ export class TagCloudAggregatorEngine {
         const pkName = source.PkFieldNames[0];
         const rawVal = rec[pkName];
         if (rawVal !== null && rawVal !== undefined && String(rawVal).trim().length > 0) {
-          const valStr = String(rawVal).trim().toLowerCase();
-          byId.set(valStr, rec);
-          byId.set(`${pkName.toLowerCase()}|${valStr}`, rec);
+          const normalizedVal = NormalizeViewingRecordKey(String(rawVal));
+          if (normalizedVal) {
+            byId.set(normalizedVal, rec);
+            byId.set(`${pkName}|${normalizedVal}`, rec);
+          }
         }
       } else if (source.PkFieldNames.length > 1) {
         const parts: string[] = [];
         for (const pkName of source.PkFieldNames) {
           const rawVal = rec[pkName];
-          if (rawVal !== null && rawVal !== undefined) {
-            parts.push(`${pkName}|${String(rawVal)}`);
+          if (rawVal !== null && rawVal !== undefined && String(rawVal).trim().length > 0) {
+            parts.push(`${pkName}|${NormalizeViewingRecordKey(String(rawVal))}`);
           }
         }
         if (parts.length === source.PkFieldNames.length) {
-          byId.set(parts.join('||').toLowerCase(), rec);
+          byId.set(parts.join('||'), rec);
         }
       }
     }

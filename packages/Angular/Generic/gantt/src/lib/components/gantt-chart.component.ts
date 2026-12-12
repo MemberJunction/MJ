@@ -356,12 +356,25 @@ export class MjGanttChartComponent implements AfterViewInit, OnChanges, OnDestro
     ngOnChanges(changes: SimpleChanges): void {
         if (!this.gantt) return;
 
+        if (changes['ReadOnly'] && this.initialized) {
+            this.gantt.config.readonly = this.ReadOnly;
+        }
+        if (changes['ShowProgress'] && this.initialized) {
+            this.gantt.config.show_progress = this.ShowProgress;
+        }
+        if (changes['Columns'] && this.initialized) {
+            this.gantt.config.columns = this.buildGridColumns();
+        }
         if (changes['Height'] && this.initialized) {
             this.gantt.setSizes();
         }
 
         if (this.initialized && this.GanttContainer) {
-            this.updateData();
+            if (changes['Items'] || changes['Links']) {
+                this.updateData();
+            } else if (changes['ReadOnly'] || changes['ShowProgress'] || changes['Columns']) {
+                this.gantt.render();
+            }
         } else if (!this.initialized && this.GanttContainer && this.Items.length > 0) {
             this.initGantt();
         }
@@ -425,8 +438,8 @@ export class MjGanttChartComponent implements AfterViewInit, OnChanges, OnDestro
         }
 
         // Event: click
-        g.attachEvent('onTaskClick', (id: string) => {
-            const item = this.Items.find(i => UUIDsEqual(i.ID, id));
+        g.attachEvent('onTaskClick', (id: string | number) => {
+            const item = this.findItemById(id);
             if (item) {
                 this.ItemClicked.emit({ Item: item });
             }
@@ -434,8 +447,8 @@ export class MjGanttChartComponent implements AfterViewInit, OnChanges, OnDestro
         });
 
         // Event: dblclick (via DHTMLX attachEvent)
-        g.attachEvent('onTaskDblClick', (id: string) => {
-            const item = this.Items.find(i => UUIDsEqual(i.ID, id));
+        g.attachEvent('onTaskDblClick', (id: string | number) => {
+            const item = this.findItemById(id);
             if (item) {
                 this.ItemDoubleClicked.emit({ Item: item });
             }
@@ -447,7 +460,7 @@ export class MjGanttChartComponent implements AfterViewInit, OnChanges, OnDestro
         const dblClickHandler = (e: MouseEvent) => {
             const taskId = g.locate(e);
             if (taskId !== null && taskId !== undefined) {
-                const item = this.Items.find(i => UUIDsEqual(i.ID, String(taskId)));
+                const item = this.findItemById(taskId);
                 if (item) {
                     this.ItemDoubleClicked.emit({ Item: item });
                 }
@@ -458,21 +471,34 @@ export class MjGanttChartComponent implements AfterViewInit, OnChanges, OnDestro
             this.GanttContainer?.nativeElement?.removeEventListener('dblclick', dblClickHandler);
         };
 
-        // Event: drag/resize (only fires if not readonly)
-        if (!this.ReadOnly) {
-            g.attachEvent('onAfterTaskDrag', (id: string) => {
-                const task = g.getTask(id);
-                const item = this.Items.find(i => UUIDsEqual(i.ID, id));
-                if (item && task) {
-                    this.ItemChanged.emit({
-                        Item: item,
-                        NewStartDate: task.start_date as unknown as Date,
-                        NewEndDate: task.end_date as unknown as Date,
-                        NewDuration: task.duration as number,
-                    });
-                }
-            });
-        }
+        // Event: block drag on readonly charts, readonly items, and summary project rows
+        g.attachEvent('onBeforeTaskDrag', (id: string | number) => {
+            if (this.ReadOnly) {
+                return false;
+            }
+            const item = this.findItemById(id);
+            return Boolean(item && item.ReadOnly !== true && item.Type !== 'project');
+        });
+
+        // Event: drag/resize (attached unconditionally so runtime ReadOnly toggles work seamlessly)
+        g.attachEvent('onAfterTaskDrag', (id: string | number) => {
+            if (this.ReadOnly) {
+                return;
+            }
+            const item = this.findItemById(id);
+            if (!item || item.ReadOnly === true || item.Type === 'project') {
+                return;
+            }
+            const task = g.getTask(id);
+            if (task) {
+                this.ItemChanged.emit({
+                    Item: item,
+                    NewStartDate: task.start_date as unknown as Date,
+                    NewEndDate: task.end_date as unknown as Date,
+                    NewDuration: task.duration as number,
+                });
+            }
+        });
 
         this.updateData();
 
@@ -480,31 +506,49 @@ export class MjGanttChartComponent implements AfterViewInit, OnChanges, OnDestro
         setTimeout(() => g.setSizes(), 0);
     }
 
+    private findItemById(id: string | number): GanttItemData | undefined {
+        const target = String(id);
+        const exact = this.Items.find((item) => {
+            const itemId = item.ID;
+            return itemId === target;
+        });
+        return exact ?? this.Items.find((item) => UUIDsEqual(item.ID, target));
+    }
+
+    private buildDhxTask(item: GanttItemData): Partial<DHTask> {
+        const startDate = item.StartDate instanceof Date ? item.StartDate : new Date(item.StartDate);
+        let duration = item.Duration ?? 1;
+        if (item.Type === 'milestone') {
+            duration = 0;
+        } else if (item.EndDate) {
+            const endDate = item.EndDate instanceof Date ? item.EndDate : new Date(item.EndDate);
+            const startUtc = Date.UTC(startDate.getFullYear(), startDate.getMonth(), startDate.getDate());
+            const endUtc = Date.UTC(endDate.getFullYear(), endDate.getMonth(), endDate.getDate());
+            duration = Math.max(1, Math.round((endUtc - startUtc) / 86_400_000));
+        }
+
+        const rawProgress = item.Progress ?? 0;
+        const progress = rawProgress > 1 ? rawProgress / 100 : rawProgress;
+
+        return {
+            id: item.ID,
+            text: item.Name,
+            start_date: this.formatDate(startDate) as unknown as Date,
+            duration,
+            progress,
+            parent: item.ParentID || 0,
+            open: item.Open !== false,
+            ...(item.Color ? { color: item.Color } : {}),
+            ...(item.Type ? { type: item.Type } : {}),
+            ...(item.ReadOnly !== undefined ? { readonly: item.ReadOnly } : {}),
+        };
+    }
+
     private updateData(): void {
         if (!this.initialized || !this.gantt) return;
         const g = this.gantt;
 
-        const data: Partial<DHTask>[] = this.Items.map(item => {
-            const startDate = item.StartDate instanceof Date ? item.StartDate : new Date(item.StartDate);
-            let duration = item.Duration ?? 1;
-            if (item.EndDate) {
-                const endDate = item.EndDate instanceof Date ? item.EndDate : new Date(item.EndDate);
-                duration = Math.max(1, Math.ceil((endDate.getTime() - startDate.getTime()) / 86400000));
-            }
-
-            const rawProgress = item.Progress ?? 0;
-            const progress = rawProgress > 1 ? rawProgress / 100 : rawProgress;
-
-            return {
-                id: item.ID,
-                text: item.Name,
-                start_date: this.formatDate(startDate) as any,
-                duration,
-                progress,
-                parent: item.ParentID || 0,
-                open: item.Open !== false,
-            };
-        });
+        const data: Partial<DHTask>[] = this.Items.map((item) => this.buildDhxTask(item));
 
         const links: Partial<DHLink>[] = this.Links.map(link => ({
             id: link.ID,

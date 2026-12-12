@@ -296,117 +296,214 @@ export function DescribeFieldReadonlyReason(fieldName: string, reason: FieldRead
 /**
  * Atomically validates and persists a multi-field patch against a single record:
  * 1. Preflights entity update permission and EVERY field in `Patch` before touching the provider/DB.
- * 2. Hydrates a single `BaseEntity` from the unmutated `Record` snapshot (or via `InnerLoad` when `UseFreshLoad` is true).
- * 3. Verifies record-level update permission and that every patched field exists on the entity.
- * 4. Applies all fields via `entity.GetFieldByName(f)!.Value` (never `.Set()`) and calls `entity.Save()` ONCE.
+ * 2. Validates primary key fields upfront so `Save()` can never run on an unkeyed (`IsSaved = false`) entity.
+ * 3. Hydrates a single `BaseEntity` from the unmutated `Record` snapshot (or via `InnerLoad` when `UseFreshLoad` is true).
+ * 4. Verifies record-level update permission and that every patched field exists on the entity.
+ * 5. Applies all fields via `entity.GetFieldByName(f)!.Value` (never `.Set()`) and calls `entity.Save()` ONCE.
+ *
+ * Wraps the entire async workflow in `try/catch` so rejected provider/load/save promises always return
+ * `{ Success: false, Code: 'SAVE_FAILED', ErrorMessage }` instead of throwing unhandled rejections.
  */
 export async function SaveInlineRecordPatch(
   params: SaveInlineRecordPatchParams
 ): Promise<SaveInlineRecordPatchResult> {
-  const { EntityInfo: entityInfo, Record: recordSnapshot, Patch: patch } = params;
-  const patchEntries = Object.entries(patch);
-  if (patchEntries.length === 0) {
-    return {
-      Success: true,
-      Code: 'NO_CHANGE',
-    };
-  }
+  const entityName = params?.EntityInfo?.Name ?? 'entity';
+  try {
+    const { EntityInfo: entityInfo, Record: recordSnapshot, Patch: patch } = params;
+    const patchEntries = Object.entries(patch ?? {});
+    if (patchEntries.length === 0) {
+      return {
+        Success: true,
+        Code: 'NO_CHANGE',
+      };
+    }
 
-  const provider = resolveMutationProvider(params.Provider);
-  const user = params.ContextUser ?? provider.CurrentUser;
-  if (!user) {
-    return {
-      Success: false,
-      Code: 'PERMISSION_DENIED',
-      ErrorMessage: `ContextUser is required to update "${entityInfo.Name}" records.`,
-    };
-  }
+    const provider = resolveMutationProvider(params.Provider);
+    if (!provider) {
+      return {
+        Success: false,
+        Code: 'SAVE_FAILED',
+        ErrorMessage: `No data provider is available to update "${entityInfo.Name}" records.`,
+      };
+    }
 
-  // Step 1: Preflight EVERY field in Patch atomically BEFORE loading or mutating anything
-  const cache = IsEligibilityCacheValidFor(params.EligibilityCache, entityInfo, user)
-    ? params.EligibilityCache
-    : BuildEntityFieldEditEligibilityCache(entityInfo, user);
-
-  for (const [fieldName] of patchEntries) {
-    const check = CanInlineEditField(cache, fieldName);
-    if (!check.editable) {
-      const reason = check.reason ?? 'unknown-field';
+    const user = params.ContextUser ?? provider.CurrentUser;
+    if (!user) {
       return {
         Success: false,
         Code: 'PERMISSION_DENIED',
-        FailedFieldName: fieldName,
-        ErrorMessage: DescribeFieldReadonlyReason(fieldName, reason),
+        ErrorMessage: `ContextUser is required to update "${entityInfo.Name}" records.`,
       };
     }
-  }
 
-  // Step 2: Hydrate a SINGLE BaseEntity from the unmutated original snapshot (or fresh InnerLoad)
-  const entity = await provider.GetEntityObject<BaseEntity>(entityInfo.Name, user);
-  const hydrated = await hydrateEntityForPatch(entity, entityInfo, recordSnapshot, Boolean(params.UseFreshLoad));
-  if (!hydrated.success) {
+    // Step 1: Preflight EVERY field in Patch atomically BEFORE loading or mutating anything
+    const cache = IsEligibilityCacheValidFor(params.EligibilityCache, entityInfo, user)
+      ? params.EligibilityCache
+      : BuildEntityFieldEditEligibilityCache(entityInfo, user);
+
+    for (const [fieldName] of patchEntries) {
+      const check = CanInlineEditField(cache, fieldName);
+      if (!check.editable) {
+        const reason = check.reason ?? 'unknown-field';
+        return {
+          Success: false,
+          Code: 'PERMISSION_DENIED',
+          FailedFieldName: fieldName,
+          ErrorMessage: DescribeFieldReadonlyReason(fieldName, reason),
+        };
+      }
+    }
+
+    // Step 2: Reject missing/empty primary key values upfront so Save() can NEVER run as Create
+    const pkCheck = validatePrimaryKeyValuesForUpdate(entityInfo, recordSnapshot);
+    if (!pkCheck.valid) {
+      return {
+        Success: false,
+        Code: 'SAVE_FAILED',
+        ErrorMessage: pkCheck.errorMessage,
+      };
+    }
+
+    // Step 3: Hydrate a SINGLE BaseEntity from the unmutated original snapshot (or fresh InnerLoad)
+    const entity = await provider.GetEntityObject<BaseEntity>(entityInfo.Name, user);
+    if (!entity) {
+      return {
+        Success: false,
+        Code: 'SAVE_FAILED',
+        ErrorMessage: `Failed to instantiate "${entityInfo.Name}" entity for update.`,
+      };
+    }
+
+    const hydrated = await hydrateEntityForPatch(entity, entityInfo, recordSnapshot, Boolean(params.UseFreshLoad));
+    if (!hydrated.success) {
+      return {
+        Success: false,
+        Code: 'SAVE_FAILED',
+        ErrorMessage: hydrated.errorMessage,
+      };
+    }
+
+    if (!entity.CheckPermissions(EntityPermissionType.Update, false)) {
+      return {
+        Success: false,
+        Code: 'PERMISSION_DENIED',
+        ErrorMessage: `Update permission denied for this "${entityInfo.Name}" record.`,
+      };
+    }
+
+    // Step 4: Resolve ALL target EntityField objects before mutating any field, then assign and Save() ONCE
+    const resolvedTargets: Array<{
+      fieldName: string;
+      field: NonNullable<ReturnType<BaseEntity['GetFieldByName']>>;
+      value: unknown;
+    }> = [];
+    for (const [fieldName, nextValue] of patchEntries) {
+      const targetField = entity.GetFieldByName(fieldName);
+      if (!targetField) {
+        return {
+          Success: false,
+          Code: 'PERMISSION_DENIED',
+          FailedFieldName: fieldName,
+          ErrorMessage: `Field "${fieldName}" was not found on "${entityInfo.Name}".`,
+        };
+      }
+      resolvedTargets.push({ fieldName, field: targetField, value: nextValue });
+    }
+
+    for (const target of resolvedTargets) {
+      target.field.Value = target.value;
+    }
+
+    const saved = await entity.Save();
+    if (saved) {
+      return {
+        Success: true,
+        Code: 'SAVED',
+        UpdatedRecord: entity.GetAll(),
+      };
+    }
+
+    const conflict = entity.LatestResult?.ConcurrencyConflict;
+    if (conflict && Array.isArray(conflict.ConflictingFields)) {
+      return {
+        Success: false,
+        Code: 'CONCURRENCY_CONFLICT',
+        ConcurrencyConflict: true,
+        ConflictingFields: conflict.ConflictingFields,
+        ErrorMessage:
+          entity.LatestResult?.CompleteMessage ||
+          `Concurrency conflict on: ${conflict.ConflictingFields.join(', ')}.`,
+      };
+    }
+
     return {
       Success: false,
       Code: 'SAVE_FAILED',
-      ErrorMessage: hydrated.errorMessage,
-    };
-  }
-
-  if (!entity.CheckPermissions(EntityPermissionType.Update, false)) {
-    return {
-      Success: false,
-      Code: 'PERMISSION_DENIED',
-      ErrorMessage: `Update permission denied for this "${entityInfo.Name}" record.`,
-    };
-  }
-
-  // Step 3: Resolve ALL target EntityField objects before mutating any field, then assign and Save() ONCE
-  const resolvedTargets: Array<{ fieldName: string; field: NonNullable<ReturnType<BaseEntity['GetFieldByName']>>; value: unknown }> = [];
-  for (const [fieldName, nextValue] of patchEntries) {
-    const targetField = entity.GetFieldByName(fieldName);
-    if (!targetField) {
-      return {
-        Success: false,
-        Code: 'PERMISSION_DENIED',
-        FailedFieldName: fieldName,
-        ErrorMessage: `Field "${fieldName}" was not found on "${entityInfo.Name}".`,
-      };
-    }
-    resolvedTargets.push({ fieldName, field: targetField, value: nextValue });
-  }
-
-  for (const target of resolvedTargets) {
-    target.field.Value = target.value;
-  }
-
-  const saved = await entity.Save();
-  if (saved) {
-    return {
-      Success: true,
-      Code: 'SAVED',
-      UpdatedRecord: entity.GetAll(),
-    };
-  }
-
-  const conflict = entity.LatestResult?.ConcurrencyConflict;
-  if (conflict && Array.isArray(conflict.ConflictingFields)) {
-    return {
-      Success: false,
-      Code: 'CONCURRENCY_CONFLICT',
-      ConcurrencyConflict: true,
-      ConflictingFields: conflict.ConflictingFields,
       ErrorMessage:
         entity.LatestResult?.CompleteMessage ||
-        `Concurrency conflict on: ${conflict.ConflictingFields.join(', ')}.`,
+        `Failed to save "${entityInfo.Name}" record patch.`,
+    };
+  } catch (error: unknown) {
+    return {
+      Success: false,
+      Code: 'SAVE_FAILED',
+      ErrorMessage: formatCaughtError(error, `Failed to save "${entityName}" record patch.`),
     };
   }
+}
 
-  return {
-    Success: false,
-    Code: 'SAVE_FAILED',
-    ErrorMessage:
-      entity.LatestResult?.CompleteMessage ||
-      `Failed to save "${entityInfo.Name}" record patch.`,
-  };
+function formatCaughtError(error: unknown, fallbackMessage: string): string {
+  if (error instanceof Error && error.message.trim().length > 0) {
+    return error.message;
+  }
+  if (typeof error === 'string' && error.trim().length > 0) {
+    return error.trim();
+  }
+  return fallbackMessage;
+}
+
+function validatePrimaryKeyValuesForUpdate(
+  entityInfo: EntityInfo,
+  recordSnapshot: ViewingRecord | null | undefined
+): { valid: boolean; errorMessage?: string } {
+  if (!recordSnapshot || typeof recordSnapshot !== 'object') {
+    return {
+      valid: false,
+      errorMessage: `Cannot update "${entityInfo.Name}" record because record snapshot is missing.`,
+    };
+  }
+  const primaryKeys = entityInfo.PrimaryKeys;
+  if (!primaryKeys || primaryKeys.length === 0) {
+    return {
+      valid: false,
+      errorMessage: `Cannot update "${entityInfo.Name}" record because entity metadata defines no primary key fields.`,
+    };
+  }
+  const missingFields: string[] = [];
+  for (const pkField of primaryKeys) {
+    const rawValue = recordSnapshot[pkField.Name];
+    if (
+      rawValue === null ||
+      rawValue === undefined ||
+      (typeof rawValue === 'string' && rawValue.trim().length === 0)
+    ) {
+      missingFields.push(pkField.Name);
+    }
+  }
+  if (missingFields.length > 0) {
+    return {
+      valid: false,
+      errorMessage: `Cannot update "${entityInfo.Name}" record because primary key field(s) are missing or empty: ${missingFields.join(', ')}.`,
+    };
+  }
+  const compositeKey = CompositeKey.FromEntityRecord(entityInfo, recordSnapshot);
+  if (!compositeKey.HasValue) {
+    return {
+      valid: false,
+      errorMessage: `Cannot update "${entityInfo.Name}" record because primary key fields are missing or empty.`,
+    };
+  }
+  return { valid: true };
 }
 
 async function hydrateEntityForPatch(

@@ -1898,4 +1898,64 @@ describe('ViewWorkspaceComponent (DOM)', () => {
       { persist: false }
     );
   });
+
+  it('converts date-bucketed DateRanges in OnDrilldownToGridRequested into gte/lt CompositeFilterDescriptor filters and switches to Grid', () => {
+    const entity = makeEntity();
+    const provider = createFakeProvider();
+    const f = renderComponentFixture(ViewWorkspaceComponent, {
+      imports: [EntityViewerModule],
+      inputs: {
+        Entity: entity,
+        Provider: provider,
+      },
+    });
+    const comp = f.componentInstance as ViewWorkspaceComponent;
+    const viewer = comp['entityViewerRef']!;
+    const selectSpy = vi.spyOn(viewer, 'SelectViewTypeByName');
+
+    // Combined categorical + date-bucketed slice (e.g., Pivot cell Status = 'Active' AND OrderDate = '2025-10')
+    comp.OnDrilldownToGridRequested({
+      Filters: [
+        { Field: 'Status', Value: 'Active', IsBlank: false },
+        { Field: 'OrderDate', Value: '2025-10', IsBlank: false },
+      ],
+      DateRanges: [
+        { Field: 'OrderDate', StartDate: '2025-10-01', EndExclusiveDate: '2025-11-01' },
+      ],
+      SqlFilter: "[Status] = 'Active' AND ([OrderDate] >= '2025-10-01' AND [OrderDate] < '2025-11-01')",
+      Label: 'Active · 2025-10',
+    });
+
+    expect(comp.ActiveDraftFilter).toEqual({
+      logic: 'and',
+      filters: [
+        { field: 'Status', operator: 'eq', value: 'Active' },
+        { field: 'OrderDate', operator: 'gte', value: '2025-10-01' },
+        { field: 'OrderDate', operator: 'lt', value: '2025-11-01' },
+      ],
+    });
+    expect(selectSpy).toHaveBeenLastCalledWith('Grid');
+
+    // Negated date range (e.g. excluding a rolled-up date bucket) emits an OR outside-range group
+    comp.OnDrilldownToGridRequested({
+      Filters: [],
+      DateRanges: [
+        { Field: 'OrderDate', StartDate: '2025-10-01', EndExclusiveDate: '2025-11-01', Negate: true },
+      ],
+      Label: 'Other',
+    });
+
+    expect(comp.ActiveDraftFilter).toEqual({
+      logic: 'and',
+      filters: [
+        {
+          logic: 'or',
+          filters: [
+            { field: 'OrderDate', operator: 'lt', value: '2025-10-01' },
+            { field: 'OrderDate', operator: 'gte', value: '2025-11-01' },
+          ],
+        },
+      ],
+    });
+  });
 });

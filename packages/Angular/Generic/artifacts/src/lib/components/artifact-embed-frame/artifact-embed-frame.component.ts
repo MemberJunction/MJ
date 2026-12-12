@@ -632,6 +632,10 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
           : MAX_FROZEN_CHART_BARS;
     const shouldGroupOther = cfg?.groupOther !== false;
 
+    const hiddenSeries: string[] | undefined = Array.isArray(cfg?.hiddenSeries)
+      ? cfg.hiddenSeries.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+      : undefined;
+
     const chartConfig: ChartSeriesConfig = {
       ChartType: cfg?.chartType && cfg.chartType !== 'scatter' ? cfg.chartType : 'bar',
       CategoryField: categoryField,
@@ -640,6 +644,7 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
       Op: op,
       DateBucket: cfg?.dateBucket,
       SortBy: cfg?.sortBy ?? 'value_desc',
+      ...(hiddenSeries && hiddenSeries.length > 0 ? { HiddenSeries: hiddenSeries } : {}),
       ...(shouldGroupOther ? { MaxCategories: configuredLimit, GroupOverflowLabel: cfg?.groupOverflowLabel ?? 'Other' } : {}),
     };
 
@@ -757,12 +762,11 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
         : stringCols[0]?.Name
           ? [stringCols[0].Name]
           : [];
-    const columnFields =
-      cfg?.columnFields && cfg.columnFields.length > 0
-        ? cfg.columnFields
-        : stringCols[1]?.Name
-          ? [stringCols[1].Name]
-          : [];
+    const columnFields: string[] = Array.isArray(cfg?.columnFields)
+      ? cfg.columnFields.filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
+      : stringCols[1]?.Name
+        ? [stringCols[1].Name]
+        : [];
 
     if (rowFields.length === 0 && columnFields.length === 0) {
       return null;
@@ -813,6 +817,10 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     });
 
     const rawGrandTotal = projection.GrandTotals[primaryMetricLabel] ?? null;
+    const displayGrandTotal =
+      primaryMetricCfg.ShowAs && primaryMetricCfg.ShowAs !== 'value'
+        ? (projection.DisplayGrandTotals[primaryMetricLabel] ?? rawGrandTotal)
+        : rawGrandTotal;
     const firstRowField = rowFields[0] ?? '';
     const matchedRowCol = snap.Columns.find((c) => c.Name.toLowerCase() === firstRowField.toLowerCase());
 
@@ -821,7 +829,7 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
       ColHeaders: colHeaders,
       TruncatedColumnCount: truncatedColumnCount,
       Rows: rows,
-      GrandTotal: rawGrandTotal != null ? this.formatPivotMetricValue(rawGrandTotal, primaryMetricCfg) : '—',
+      GrandTotal: displayGrandTotal != null ? this.formatPivotMetricValue(displayGrandTotal, primaryMetricCfg) : '—',
       RawGrandTotal: rawGrandTotal,
     };
   }
@@ -1515,7 +1523,7 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
 
   private formatPivotMetricValue(val: number, cfg: PivotValueConfig): string {
     if (cfg.ShowAs && cfg.ShowAs !== 'value') {
-      return `${(val * 100).toFixed(1)}%`;
+      return `${(val * 100).toFixed(cfg.Decimals ?? 1)}%`;
     }
     if (cfg.Format === 'percent') {
       return `${(val * 100).toFixed(cfg.Decimals ?? 1)}%`;

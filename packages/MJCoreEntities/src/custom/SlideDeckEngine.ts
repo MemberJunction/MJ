@@ -2259,11 +2259,27 @@ export class SlideDeckEngine extends BaseSingleton<SlideDeckEngine> {
         deck: SlideDeckSpec,
         blockResultsByBlockId: ReadonlyMap<string, DocumentBlockExecutionResult>,
         user?: Pick<UserInfo, 'ID' | 'Name'> | null,
-        options?: { SigningSecret?: string; RequireSignature?: boolean; ForceRefreshFrozen?: boolean; ArtifactID?: string }
+        options?: {
+            SigningSecret?: string;
+            RequireSignature?: boolean;
+            ForceRefreshFrozen?: boolean;
+            ArtifactID?: string;
+            /** Optional viewer user used to scrub existing frozen entity-backed snapshots through FLS. */
+            ViewerUser?: UserInfo | null;
+            /** Optional metadata provider used for viewer-scoped FLS projection. */
+            Provider?: IMetadataProvider | null;
+            /** When true, projects already-frozen snapshots through viewer-scoped FLS (failing closed when unavailable). */
+            ProjectExistingFrozenForViewer?: boolean;
+        }
     ): SlideDeckSpec {
         const frozenAt = new Date().toISOString();
         const frozenByUserId = user?.ID ?? 'presenter';
         const frozenByUserName = user?.Name ?? 'Presenter';
+        const shouldProjectExistingFrozen = Boolean(
+            options?.ProjectExistingFrozenForViewer ||
+                options?.ViewerUser !== undefined ||
+                options?.Provider !== undefined
+        );
 
         const nextSlides = deck.Slides.map((slide) => {
             const nextRegions = slide.Regions.map((region) => {
@@ -2271,14 +2287,59 @@ export class SlideDeckEngine extends BaseSingleton<SlideDeckEngine> {
                 if (!block) {
                     return { ...region };
                 }
-                // Preserve existing Frozen snapshots verbatim; never silently resign already-frozen blocks (`S3`).
+                // Preserve existing Frozen snapshots verbatim unless viewer FLS scrubbing is requested;
+                // never silently resign already-frozen blocks (`S3`).
                 if (block.Mode === 'Frozen' && !options?.ForceRefreshFrozen) {
-                    return { ...region };
+                    if (!shouldProjectExistingFrozen || !block.FrozenSnapshot) {
+                        return { ...region };
+                    }
+                    const projection = DocumentLiveBlockEngine.Instance.ProjectFrozenSnapshotForViewer(
+                        block,
+                        options?.ViewerUser ?? null,
+                        options?.Provider
+                    );
+                    const scrubbedSnapshot: FrozenBlockSnapshot =
+                        projection.Allowed && projection.Snapshot
+                            ? projection.Snapshot
+                            : {
+                                  ...block.FrozenSnapshot,
+                                  Columns: [],
+                                  Rows: [],
+                                  TotalRowCount: 0
+                              };
+                    const scrubbedBlock: DocumentBlockSpec = {
+                        ...block,
+                        FrozenSnapshot: scrubbedSnapshot
+                    };
+                    return {
+                        ...region,
+                        Kind: 'mj-block' as const,
+                        BlockSpec: scrubbedBlock,
+                        MarkdownContent: DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(scrubbedBlock)
+                    };
                 }
                 const result = blockResultsByBlockId.get(block.BlockID);
                 if (!result || !result.Success) {
                     return { ...region };
                 }
+                const resolvedEntityName = (result.EntityName ?? block.EntityName ?? '').trim() || undefined;
+                const resolvedViewId = (result.ViewID ?? block.ViewID ?? '').trim() || undefined;
+                const resolvedViewName = (result.ViewName ?? block.ViewName ?? '').trim() || undefined;
+                const resolvedViewTypeId = (result.ViewTypeID ?? block.ViewTypeID ?? '').trim() || undefined;
+                const resolvedViewTypeName = (result.ViewTypeName ?? block.ViewTypeName ?? '').trim() || undefined;
+                const resolvedViewTypeOverride =
+                    result.ViewTypeOverride !== undefined ? result.ViewTypeOverride : block.ViewTypeOverride;
+                const resolvedDisplayState =
+                    result.DisplayState !== undefined ? result.DisplayState : block.DisplayState;
+                const resolvedEmbedDisplayMode = result.EmbedDisplayMode ?? block.EmbedDisplayMode;
+
+                const resolvedBlockForBinding: DocumentBlockSpec = {
+                    ...block,
+                    ...(resolvedEntityName ? { EntityName: resolvedEntityName } : {}),
+                    ...(resolvedViewId ? { ViewID: resolvedViewId } : {}),
+                    ...(resolvedViewName ? { ViewName: resolvedViewName } : {})
+                };
+
                 const snapshotBase: FrozenBlockSnapshot = {
                     FrozenAt: frozenAt,
                     FrozenByUserID: frozenByUserId,
@@ -2288,8 +2349,16 @@ export class SlideDeckEngine extends BaseSingleton<SlideDeckEngine> {
                     TotalRowCount: result.TotalRowCount,
                     ...(result.ArtifactContent !== undefined ? { ArtifactContentSnapshot: result.ArtifactContent } : {}),
                     ...(result.ArtifactType !== undefined ? { ArtifactTypeSnapshot: result.ArtifactType } : {}),
+                    ...(resolvedEntityName ? { EntityName: resolvedEntityName } : {}),
+                    ...(resolvedViewId ? { ViewID: resolvedViewId } : {}),
+                    ...(resolvedViewName ? { ViewName: resolvedViewName } : {}),
+                    ...(resolvedViewTypeId ? { ViewTypeID: resolvedViewTypeId } : {}),
+                    ...(resolvedViewTypeName ? { ViewTypeName: resolvedViewTypeName } : {}),
+                    ...(resolvedViewTypeOverride !== undefined ? { ViewTypeOverride: resolvedViewTypeOverride } : {}),
+                    ...(resolvedDisplayState !== undefined ? { DisplayState: resolvedDisplayState } : {}),
+                    ...(resolvedEmbedDisplayMode ? { EmbedDisplayMode: resolvedEmbedDisplayMode } : {}),
                     SecurityWarningAcknowledged: true,
-                    Binding: BuildBlockIdentityBinding(block, options?.ArtifactID)
+                    Binding: BuildBlockIdentityBinding(resolvedBlockForBinding, options?.ArtifactID)
                 };
                 let snapshotContentHash: string | undefined;
                 try {
@@ -2304,6 +2373,14 @@ export class SlideDeckEngine extends BaseSingleton<SlideDeckEngine> {
                     : snapshotBase;
                 const frozenBlock: DocumentBlockSpec = {
                     ...block,
+                    ...(resolvedEntityName ? { EntityName: resolvedEntityName } : {}),
+                    ...(resolvedViewId ? { ViewID: resolvedViewId } : {}),
+                    ...(resolvedViewName ? { ViewName: resolvedViewName } : {}),
+                    ...(resolvedViewTypeId ? { ViewTypeID: resolvedViewTypeId } : {}),
+                    ...(resolvedViewTypeName ? { ViewTypeName: resolvedViewTypeName } : {}),
+                    ...(resolvedViewTypeOverride !== undefined ? { ViewTypeOverride: resolvedViewTypeOverride } : {}),
+                    ...(resolvedDisplayState !== undefined ? { DisplayState: resolvedDisplayState } : {}),
+                    ...(resolvedEmbedDisplayMode ? { EmbedDisplayMode: resolvedEmbedDisplayMode } : {}),
                     Mode: 'Frozen',
                     FrozenSnapshot: signedSnapshot
                 };

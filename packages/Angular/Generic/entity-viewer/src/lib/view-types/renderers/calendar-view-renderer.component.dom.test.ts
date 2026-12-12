@@ -286,4 +286,86 @@ describe('CalendarViewRendererComponent (DOM)', () => {
     expect(fixture.componentInstance.records[0]['EndsAt']).toBe(origEnd);
     expect(fixture.componentInstance.RescheduleNotice).toContain('EndsAt');
   });
+
+  it('P1-D: rolls back optimistic calendar reschedule when save rejects, preserves newer move on same record, and isolates PK "A" vs "a"', async () => {
+    const entity = new EntityInfo({
+      ID: 'E0000011-0000-0000-0000-000000000097',
+      Name: 'Appointments',
+      Status: 'Active',
+      BaseTable: 'Appointment',
+      BaseView: 'vwAppointments',
+      AllowUpdateAPI: true,
+      Fields: [
+        { ID: 'F1', Name: 'ID', Type: 'nvarchar', Length: 20, AllowsNull: false, IsPrimaryKey: true },
+        { ID: 'F2', Name: 'Title', Type: 'nvarchar', Length: 100, AllowsNull: false, IsNameField: true, AllowUpdateAPI: true, Sequence: 1 },
+        { ID: 'F3', Name: 'StartsAt', Type: 'datetimeoffset', AllowsNull: false, DefaultInView: true, AllowUpdateAPI: true, Sequence: 2 },
+        { ID: 'F4', Name: 'EndsAt', Type: 'datetimeoffset', AllowsNull: true, DefaultInView: true, AllowUpdateAPI: true, Sequence: 3 },
+      ],
+    });
+    const user = makeCalendarUser();
+    vi.spyOn(entity, 'GetUserPermisions').mockReturnValue({
+      ID: 'p-3', Entity: entity, User: user, CanCreate: true, CanRead: true, CanUpdate: true, CanDelete: false,
+    });
+
+    const provider = CreateFakeProvider({ entities: [entity] });
+    (provider as { CurrentUser: UserInfo }).CurrentUser = user;
+
+    // (a) Rejected save promise rolls back optimistic reschedule cleanly
+    provider.GetEntityObject = async <T extends BaseEntity>(): Promise<T> => {
+      const rejecting = new FakeCalendarEntity(entity, true);
+      rejecting.SaveSpy.mockRejectedValue(new Error('Calendar save rejected'));
+      return rejecting as unknown as T;
+    };
+
+    const origStart = '2026-03-02T09:30:00.000Z';
+    const origEnd = '2026-03-02T10:15:00.000Z';
+    const fixture = RenderComponentFixture(CalendarViewRendererComponent, {
+      imports: [EntityViewerModule],
+      setup: (instance, ref) => {
+        instance.Anchor = new Date(2026, 2, 2);
+        ref.setInput('Provider', provider);
+        ref.setInput('entity', entity);
+        ref.setInput('records', [
+          { ID: 'A', Title: 'Upper A', StartsAt: origStart, EndsAt: origEnd },
+          { ID: 'a', Title: 'Lower a', StartsAt: origStart, EndsAt: origEnd },
+        ]);
+        ref.setInput('config', { mode: 'week', startFieldName: 'StartsAt', endFieldName: 'EndsAt' });
+      },
+    });
+
+    const itemA = fixture.componentInstance.ItemsFor(new Date(2026, 2, 2)).find((i) => i.Record['Title'] === 'Upper A')!;
+    const rejectedOk = await fixture.componentInstance.RescheduleItemToDay(itemA, new Date(2026, 2, 4));
+    expect(rejectedOk).toBe(false);
+    expect(fixture.componentInstance.records.find((r) => r['ID'] === 'A')?.['StartsAt']).toBe(origStart);
+    expect(fixture.componentInstance.RescheduleNotice).toContain('Calendar save rejected');
+
+    // (b) & (c) Older failed move on 'A' never reverts newer successful move on 'A', and 'a' is untouched!
+    let resolveFirstSave!: (ok: boolean) => void;
+    let callIdx = 0;
+    provider.GetEntityObject = async <T extends BaseEntity>(): Promise<T> => {
+      callIdx++;
+      const fake = new FakeCalendarEntity(entity, true, 'Old calendar save failed');
+      if (callIdx === 1) {
+        fake.SaveSpy.mockImplementation(
+          () => new Promise<boolean>((resolve) => { resolveFirstSave = resolve; }),
+        );
+      }
+      return fake as unknown as T;
+    };
+
+    const firstItemA = fixture.componentInstance.ItemsFor(new Date(2026, 2, 2)).find((i) => i.Record['Title'] === 'Upper A')!;
+    const firstMovePromise = fixture.componentInstance.RescheduleItemToDay(firstItemA, new Date(2026, 2, 3));
+
+    const movedItemA = fixture.componentInstance.ItemsFor(new Date(2026, 2, 3)).find((i) => i.Record['Title'] === 'Upper A')!;
+    const secondOk = await fixture.componentInstance.RescheduleItemToDay(movedItemA, new Date(2026, 2, 5));
+    expect(secondOk).toBe(true);
+
+    resolveFirstSave(false);
+    await firstMovePromise;
+
+    const updatedStartA = fixture.componentInstance.records.find((r) => r['ID'] === 'A')?.['StartsAt'];
+    const isoStartA = updatedStartA instanceof Date ? updatedStartA.toISOString() : String(updatedStartA);
+    expect(isoStartA).toBe('2026-03-05T09:30:00.000Z');
+    expect(fixture.componentInstance.records.find((r) => r['ID'] === 'a')?.['StartsAt']).toBe(origStart);
+  });
 });

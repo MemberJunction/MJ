@@ -9,7 +9,25 @@
       "Icon": "fa-solid fa-table",
       "Sequence": 10,
       "IsActive": 1,
-      "SupportsConfiguration": 1
+      "SupportsConfiguration": 1,
+      "Configuration": {
+        "PropertySheetMode": "unified",
+        "PropSheetTabs": [
+          "view-type",
+          "columns",
+          "filters",
+          "sorting",
+          "aggregates",
+          "sharing",
+          "properties"
+        ],
+        "DefaultPropSheetTab": "columns",
+        "RequiresVisibleColumns": true,
+        "SupportsSorting": true,
+        "SupportsAggregates": true,
+        "SupportsDrillDown": false,
+        "DefaultPreviewSvg": "<svg viewBox=\"0 0 160 56\" fill=\"none\"><rect x=\"6\" y=\"4\" width=\"148\" height=\"48\" rx=\"6\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"6\" y=\"4\" width=\"148\" height=\"12\" rx=\"6\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.16\"/><rect x=\"14\" y=\"8\" width=\"34\" height=\"4\" rx=\"2\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.75\"/><rect x=\"58\" y=\"8\" width=\"28\" height=\"4\" rx=\"2\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.5\"/><rect x=\"102\" y=\"8\" width=\"24\" height=\"4\" rx=\"2\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.5\"/><rect x=\"14\" y=\"22\" width=\"38\" height=\"4\" rx=\"2\" fill=\"var(--mj-text-muted)\" fill-opacity=\"0.45\"/><rect x=\"58\" y=\"22\" width=\"32\" height=\"4\" rx=\"2\" fill=\"var(--mj-text-muted)\" fill-opacity=\"0.3\"/><rect x=\"102\" y=\"20\" width=\"36\" height=\"8\" rx=\"4\" fill=\"var(--mj-status-success)\" fill-opacity=\"0.28\"/><rect x=\"14\" y=\"33\" width=\"32\" height=\"4\" rx=\"2\" fill=\"var(--mj-text-muted)\" fill-opacity=\"0.45\"/><rect x=\"58\" y=\"33\" width=\"28\" height=\"4\" rx=\"2\" fill=\"var(--mj-text-muted)\" fill-opacity=\"0.3\"/><rect x=\"102\" y=\"31\" width=\"30\" height=\"8\" rx=\"4\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.28\"/><rect x=\"14\" y=\"43\" width=\"36\" height=\"4\" rx=\"2\" fill=\"var(--mj-text-muted)\" fill-opacity=\"0.45\"/><rect x=\"58\" y=\"43\" width=\"34\" height=\"4\" rx=\"2\" fill=\"var(--mj-text-muted)\" fill-opacity=\"0.3\"/><rect x=\"102\" y=\"41\" width=\"26\" height=\"8\" rx=\"4\" fill=\"var(--mj-status-warning)\" fill-opacity=\"0.32\"/></svg>"
+      }
     },
     "primaryKey": {
       "ID": "964FF5F8-E907-42F8-97F7-ED9988FAB5F2"
@@ -25,7 +43,46 @@
       "Icon": "fa-solid fa-grip",
       "Sequence": 20,
       "IsActive": 1,
-      "SupportsConfiguration": 1
+      "SupportsConfiguration": 1,
+      "Configuration": {
+        "PropertySheetMode": "unified",
+        "PropSheetTabs": [
+          "view-type",
+          "type-settings",
+          "filters",
+          "sorting",
+          "sharing",
+          "properties"
+        ],
+        "DefaultPropSheetTab": "type-settings",
+        "TypeSettingsTabLabel": "Card Layout",
+        "TypeSettingsTabIcon": "fa-solid fa-grip",
+        "RequiresVisibleColumns": false,
+        "SupportsSorting": true,
+        "SupportsAggregates": false,
+        "SupportsDrillDown": false,
+        "DefaultPreviewSvg": "<svg viewBox=\"0 0 160 56\" fill=\"none\"><rect x=\"6\" y=\"5\" width=\"45\" height=\"46\" rx=\"6\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"11\" y=\"10\" width=\"35\" height=\"14\" rx=\"3\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.38\"/><rect x=\"11\" y=\"29\" width=\"28\" height=\"4\" rx=\"2\" fill=\"var(--mj-text-primary)\" fill-opacity=\"0.4\"/><rect x=\"11\" y=\"37\" width=\"20\" height=\"4\" rx=\"2\" fill=\"var(--mj-text-muted)\" fill-opacity=\"0.35\"/><rect x=\"57\" y=\"5\" width=\"46\" height=\"46\" rx=\"6\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"62\" y=\"10\" width=\"36\" height=\"14\" rx=\"3\" fill=\"var(--mj-status-success)\" fill-opacity=\"0.38\"/><rect x=\"62\" y=\"29\" width=\"30\" height=\"4\" rx=\"2\" fill=\"var(--mj-text-primary)\" fill-opacity=\"0.4\"/><rect x=\"62\" y=\"37\" width=\"22\" height=\"4\" rx=\"2\" fill=\"var(--mj-text-muted)\" fill-opacity=\"0.35\"/><rect x=\"109\" y=\"5\" width=\"45\" height=\"46\" rx=\"6\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"114\" y=\"10\" width=\"35\" height=\"14\" rx=\"3\" fill=\"var(--mj-status-warning)\" fill-opacity=\"0.4\"/><rect x=\"114\" y=\"29\" width=\"26\" height=\"4\" rx=\"2\" fill=\"var(--mj-text-primary)\" fill-opacity=\"0.4\"/><rect x=\"114\" y=\"37\" width=\"18\" height=\"4\" rx=\"2\" fill=\"var(--mj-text-muted)\" fill-opacity=\"0.35\"/></svg>",
+        "PreviewMotifs": [
+          {
+            "MatchField": "layoutMode",
+            "MatchValue": "masonry",
+            "SubtypeLabel": "Masonry",
+            "PreviewSvg": "<svg viewBox=\"0 0 160 56\" fill=\"none\"><rect x=\"6\" y=\"4\" width=\"45\" height=\"28\" rx=\"5\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"11\" y=\"9\" width=\"35\" height=\"9\" rx=\"2\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.4\"/><rect x=\"11\" y=\"22\" width=\"24\" height=\"4\" rx=\"2\" fill=\"var(--mj-text-muted)\" fill-opacity=\"0.4\"/><rect x=\"6\" y=\"36\" width=\"45\" height=\"16\" rx=\"5\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"11\" y=\"42\" width=\"28\" height=\"4\" rx=\"2\" fill=\"var(--mj-status-success)\" fill-opacity=\"0.45\"/><rect x=\"57\" y=\"4\" width=\"46\" height=\"18\" rx=\"5\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"62\" y=\"10\" width=\"30\" height=\"5\" rx=\"2\" fill=\"var(--mj-status-warning)\" fill-opacity=\"0.45\"/><rect x=\"57\" y=\"26\" width=\"46\" height=\"26\" rx=\"5\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"62\" y=\"31\" width=\"36\" height=\"10\" rx=\"2\" fill=\"var(--mj-status-success)\" fill-opacity=\"0.35\"/><rect x=\"62\" y=\"44\" width=\"24\" height=\"4\" rx=\"2\" fill=\"var(--mj-text-muted)\" fill-opacity=\"0.4\"/><rect x=\"109\" y=\"4\" width=\"45\" height=\"32\" rx=\"5\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"114\" y=\"9\" width=\"35\" height=\"13\" rx=\"2\" fill=\"var(--mj-text-violet)\" fill-opacity=\"0.38\"/><rect x=\"114\" y=\"26\" width=\"26\" height=\"4\" rx=\"2\" fill=\"var(--mj-text-muted)\" fill-opacity=\"0.4\"/><rect x=\"109\" y=\"40\" width=\"45\" height=\"12\" rx=\"5\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/></svg>"
+          },
+          {
+            "MatchField": "layoutMode",
+            "MatchValue": "compact",
+            "SubtypeLabel": "Compact",
+            "PreviewSvg": "<svg viewBox=\"0 0 160 56\" fill=\"none\"><rect x=\"8\" y=\"5\" width=\"68\" height=\"20\" rx=\"5\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><circle cx=\"18\" cy=\"15\" r=\"5\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.55\"/><rect x=\"28\" y=\"11\" width=\"36\" height=\"4\" rx=\"2\" fill=\"var(--mj-text-primary)\" fill-opacity=\"0.45\"/><rect x=\"28\" y=\"17\" width=\"24\" height=\"3\" rx=\"1.5\" fill=\"var(--mj-text-muted)\" fill-opacity=\"0.35\"/><rect x=\"84\" y=\"5\" width=\"68\" height=\"20\" rx=\"5\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><circle cx=\"94\" cy=\"15\" r=\"5\" fill=\"var(--mj-status-success)\" fill-opacity=\"0.55\"/><rect x=\"104\" y=\"11\" width=\"34\" height=\"4\" rx=\"2\" fill=\"var(--mj-text-primary)\" fill-opacity=\"0.45\"/><rect x=\"104\" y=\"17\" width=\"22\" height=\"3\" rx=\"1.5\" fill=\"var(--mj-text-muted)\" fill-opacity=\"0.35\"/><rect x=\"8\" y=\"31\" width=\"68\" height=\"20\" rx=\"5\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><circle cx=\"18\" cy=\"41\" r=\"5\" fill=\"var(--mj-status-warning)\" fill-opacity=\"0.55\"/><rect x=\"28\" y=\"37\" width=\"32\" height=\"4\" rx=\"2\" fill=\"var(--mj-text-primary)\" fill-opacity=\"0.45\"/><rect x=\"28\" y=\"43\" width=\"26\" height=\"3\" rx=\"1.5\" fill=\"var(--mj-text-muted)\" fill-opacity=\"0.35\"/><rect x=\"84\" y=\"31\" width=\"68\" height=\"20\" rx=\"5\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><circle cx=\"94\" cy=\"41\" r=\"5\" fill=\"var(--mj-text-violet)\" fill-opacity=\"0.55\"/><rect x=\"104\" y=\"37\" width=\"36\" height=\"4\" rx=\"2\" fill=\"var(--mj-text-primary)\" fill-opacity=\"0.45\"/><rect x=\"104\" y=\"43\" width=\"20\" height=\"3\" rx=\"1.5\" fill=\"var(--mj-text-muted)\" fill-opacity=\"0.35\"/></svg>"
+          },
+          {
+            "MatchField": "layoutMode",
+            "MatchValue": "magazine",
+            "SubtypeLabel": "Magazine",
+            "PreviewSvg": "<svg viewBox=\"0 0 160 56\" fill=\"none\"><rect x=\"6\" y=\"5\" width=\"45\" height=\"46\" rx=\"6\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"11\" y=\"10\" width=\"35\" height=\"14\" rx=\"3\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.38\"/><rect x=\"11\" y=\"29\" width=\"28\" height=\"4\" rx=\"2\" fill=\"var(--mj-text-primary)\" fill-opacity=\"0.4\"/><rect x=\"11\" y=\"37\" width=\"20\" height=\"4\" rx=\"2\" fill=\"var(--mj-text-muted)\" fill-opacity=\"0.35\"/><rect x=\"57\" y=\"5\" width=\"46\" height=\"46\" rx=\"6\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"62\" y=\"10\" width=\"36\" height=\"14\" rx=\"3\" fill=\"var(--mj-status-success)\" fill-opacity=\"0.38\"/><rect x=\"62\" y=\"29\" width=\"30\" height=\"4\" rx=\"2\" fill=\"var(--mj-text-primary)\" fill-opacity=\"0.4\"/><rect x=\"62\" y=\"37\" width=\"22\" height=\"4\" rx=\"2\" fill=\"var(--mj-text-muted)\" fill-opacity=\"0.35\"/><rect x=\"109\" y=\"5\" width=\"45\" height=\"46\" rx=\"6\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"114\" y=\"10\" width=\"35\" height=\"14\" rx=\"3\" fill=\"var(--mj-status-warning)\" fill-opacity=\"0.4\"/><rect x=\"114\" y=\"29\" width=\"26\" height=\"4\" rx=\"2\" fill=\"var(--mj-text-primary)\" fill-opacity=\"0.4\"/><rect x=\"114\" y=\"37\" width=\"18\" height=\"4\" rx=\"2\" fill=\"var(--mj-text-muted)\" fill-opacity=\"0.35\"/></svg>"
+          }
+        ]
+      }
     },
     "primaryKey": {
       "ID": "0710F394-1FC4-4784-B1B1-9667DE2036E5"
@@ -41,7 +98,52 @@
       "Icon": "fa-solid fa-timeline",
       "Sequence": 30,
       "IsActive": 1,
-      "SupportsConfiguration": 1
+      "SupportsConfiguration": 1,
+      "Configuration": {
+        "PropertySheetMode": "unified",
+        "PropSheetTabs": [
+          "view-type",
+          "type-settings",
+          "filters",
+          "sorting",
+          "sharing",
+          "properties"
+        ],
+        "DefaultPropSheetTab": "type-settings",
+        "TypeSettingsTabLabel": "Timeline & Gantt",
+        "TypeSettingsTabIcon": "fa-solid fa-timeline",
+        "RequiresVisibleColumns": false,
+        "SupportsSorting": true,
+        "SupportsAggregates": false,
+        "SupportsDrillDown": false,
+        "DefaultPreviewSvg": "<svg viewBox=\"0 0 160 56\" fill=\"none\"><line x1=\"34\" y1=\"6\" x2=\"34\" y2=\"50\" stroke=\"var(--mj-border-strong)\" stroke-width=\"2\"/><circle cx=\"34\" cy=\"12\" r=\"4\" fill=\"var(--mj-brand-primary)\"/><rect x=\"46\" y=\"7\" width=\"98\" height=\"10\" rx=\"4\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"52\" y=\"10\" width=\"48\" height=\"4\" rx=\"2\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.55\"/><circle cx=\"34\" cy=\"28\" r=\"4\" fill=\"var(--mj-status-success)\"/><rect x=\"46\" y=\"23\" width=\"82\" height=\"10\" rx=\"4\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"52\" y=\"26\" width=\"42\" height=\"4\" rx=\"2\" fill=\"var(--mj-status-success)\" fill-opacity=\"0.55\"/><circle cx=\"34\" cy=\"44\" r=\"4\" fill=\"var(--mj-status-warning)\"/><rect x=\"46\" y=\"39\" width=\"90\" height=\"10\" rx=\"4\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"52\" y=\"42\" width=\"54\" height=\"4\" rx=\"2\" fill=\"var(--mj-status-warning)\" fill-opacity=\"0.55\"/></svg>",
+        "PreviewMotifs": [
+          {
+            "MatchField": "layoutMode",
+            "MatchValue": "gantt",
+            "SubtypeLabel": "Gantt",
+            "PreviewSvg": "<svg viewBox=\"0 0 160 56\" fill=\"none\"><rect x=\"6\" y=\"5\" width=\"148\" height=\"46\" rx=\"6\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"12\" y=\"11\" width=\"136\" height=\"9\" rx=\"4\" fill=\"var(--mj-bg-surface-sunken)\"/><rect x=\"18\" y=\"13\" width=\"54\" height=\"5\" rx=\"2.5\" fill=\"var(--mj-brand-primary)\"/><rect x=\"12\" y=\"24\" width=\"136\" height=\"9\" rx=\"4\" fill=\"var(--mj-bg-surface-sunken)\"/><rect x=\"46\" y=\"26\" width=\"64\" height=\"5\" rx=\"2.5\" fill=\"var(--mj-status-success)\"/><rect x=\"12\" y=\"37\" width=\"136\" height=\"9\" rx=\"4\" fill=\"var(--mj-bg-surface-sunken)\"/><rect x=\"74\" y=\"39\" width=\"56\" height=\"5\" rx=\"2.5\" fill=\"var(--mj-status-warning)\"/><line x1=\"98\" y1=\"7\" x2=\"98\" y2=\"49\" stroke=\"var(--mj-status-error)\" stroke-width=\"1.5\" stroke-dasharray=\"3 2\"/></svg>"
+          },
+          {
+            "MatchField": "mode",
+            "MatchValue": "gantt",
+            "SubtypeLabel": "Gantt",
+            "PreviewSvg": "<svg viewBox=\"0 0 160 56\" fill=\"none\"><rect x=\"6\" y=\"5\" width=\"148\" height=\"46\" rx=\"6\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"12\" y=\"11\" width=\"136\" height=\"9\" rx=\"4\" fill=\"var(--mj-bg-surface-sunken)\"/><rect x=\"18\" y=\"13\" width=\"54\" height=\"5\" rx=\"2.5\" fill=\"var(--mj-brand-primary)\"/><rect x=\"12\" y=\"24\" width=\"136\" height=\"9\" rx=\"4\" fill=\"var(--mj-bg-surface-sunken)\"/><rect x=\"46\" y=\"26\" width=\"64\" height=\"5\" rx=\"2.5\" fill=\"var(--mj-status-success)\"/><rect x=\"12\" y=\"37\" width=\"136\" height=\"9\" rx=\"4\" fill=\"var(--mj-bg-surface-sunken)\"/><rect x=\"74\" y=\"39\" width=\"56\" height=\"5\" rx=\"2.5\" fill=\"var(--mj-status-warning)\"/><line x1=\"98\" y1=\"7\" x2=\"98\" y2=\"49\" stroke=\"var(--mj-status-error)\" stroke-width=\"1.5\" stroke-dasharray=\"3 2\"/></svg>"
+          },
+          {
+            "MatchField": "layoutMode",
+            "MatchValue": "feed",
+            "SubtypeLabel": "Feed",
+            "PreviewSvg": "<svg viewBox=\"0 0 160 56\" fill=\"none\"><line x1=\"34\" y1=\"6\" x2=\"34\" y2=\"50\" stroke=\"var(--mj-border-strong)\" stroke-width=\"2\"/><circle cx=\"34\" cy=\"12\" r=\"4\" fill=\"var(--mj-brand-primary)\"/><rect x=\"46\" y=\"7\" width=\"98\" height=\"10\" rx=\"4\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"52\" y=\"10\" width=\"48\" height=\"4\" rx=\"2\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.55\"/><circle cx=\"34\" cy=\"28\" r=\"4\" fill=\"var(--mj-status-success)\"/><rect x=\"46\" y=\"23\" width=\"82\" height=\"10\" rx=\"4\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"52\" y=\"26\" width=\"42\" height=\"4\" rx=\"2\" fill=\"var(--mj-status-success)\" fill-opacity=\"0.55\"/><circle cx=\"34\" cy=\"44\" r=\"4\" fill=\"var(--mj-status-warning)\"/><rect x=\"46\" y=\"39\" width=\"90\" height=\"10\" rx=\"4\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"52\" y=\"42\" width=\"54\" height=\"4\" rx=\"2\" fill=\"var(--mj-status-warning)\" fill-opacity=\"0.55\"/></svg>"
+          },
+          {
+            "MatchField": "mode",
+            "MatchValue": "feed",
+            "SubtypeLabel": "Feed",
+            "PreviewSvg": "<svg viewBox=\"0 0 160 56\" fill=\"none\"><line x1=\"34\" y1=\"6\" x2=\"34\" y2=\"50\" stroke=\"var(--mj-border-strong)\" stroke-width=\"2\"/><circle cx=\"34\" cy=\"12\" r=\"4\" fill=\"var(--mj-brand-primary)\"/><rect x=\"46\" y=\"7\" width=\"98\" height=\"10\" rx=\"4\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"52\" y=\"10\" width=\"48\" height=\"4\" rx=\"2\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.55\"/><circle cx=\"34\" cy=\"28\" r=\"4\" fill=\"var(--mj-status-success)\"/><rect x=\"46\" y=\"23\" width=\"82\" height=\"10\" rx=\"4\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"52\" y=\"26\" width=\"42\" height=\"4\" rx=\"2\" fill=\"var(--mj-status-success)\" fill-opacity=\"0.55\"/><circle cx=\"34\" cy=\"44\" r=\"4\" fill=\"var(--mj-status-warning)\"/><rect x=\"46\" y=\"39\" width=\"90\" height=\"10\" rx=\"4\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"52\" y=\"42\" width=\"54\" height=\"4\" rx=\"2\" fill=\"var(--mj-status-warning)\" fill-opacity=\"0.55\"/></svg>"
+          }
+        ]
+      }
     },
     "primaryKey": {
       "ID": "BCD1C1B8-158A-45A4-9525-D4A2BC096AAF"
@@ -57,7 +159,51 @@
       "Icon": "fa-solid fa-map-location-dot",
       "Sequence": 40,
       "IsActive": 1,
-      "SupportsConfiguration": 1
+      "SupportsConfiguration": 1,
+      "Configuration": {
+        "PropertySheetMode": "unified",
+        "PropSheetTabs": [
+          "view-type",
+          "type-settings",
+          "filters",
+          "sharing",
+          "properties"
+        ],
+        "DefaultPropSheetTab": "type-settings",
+        "TypeSettingsTabLabel": "Map Settings",
+        "TypeSettingsTabIcon": "fa-solid fa-map-location-dot",
+        "RequiresVisibleColumns": false,
+        "SupportsSorting": false,
+        "SupportsAggregates": false,
+        "SupportsDrillDown": true,
+        "DefaultPreviewSvg": "<svg viewBox=\"0 0 160 56\" fill=\"none\"><rect x=\"6\" y=\"4\" width=\"148\" height=\"48\" rx=\"6\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><path d=\"M12 18 C28 10, 56 12, 74 24 C66 36, 42 40, 16 34 Z\" fill=\"var(--mj-status-success)\" fill-opacity=\"0.18\"/><path d=\"M86 24 C104 14, 134 16, 148 28 C144 42, 114 46, 88 38 Z\" fill=\"var(--mj-status-success)\" fill-opacity=\"0.18\"/><circle cx=\"40\" cy=\"22\" r=\"4.5\" fill=\"var(--mj-brand-primary)\" stroke=\"var(--mj-bg-surface)\" stroke-width=\"1.5\"/><circle cx=\"86\" cy=\"32\" r=\"4.5\" fill=\"var(--mj-status-success)\" stroke=\"var(--mj-bg-surface)\" stroke-width=\"1.5\"/><circle cx=\"124\" cy=\"20\" r=\"4.5\" fill=\"var(--mj-status-warning)\" stroke=\"var(--mj-bg-surface)\" stroke-width=\"1.5\"/></svg>",
+        "PreviewMotifs": [
+          {
+            "MatchField": "renderMode",
+            "MatchValue": "cluster",
+            "SubtypeLabel": "Cluster",
+            "PreviewSvg": "<svg viewBox=\"0 0 160 56\" fill=\"none\"><rect x=\"6\" y=\"4\" width=\"148\" height=\"48\" rx=\"6\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><circle cx=\"46\" cy=\"28\" r=\"14\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.2\"/><circle cx=\"46\" cy=\"28\" r=\"8\" fill=\"var(--mj-brand-primary)\"/><circle cx=\"96\" cy=\"24\" r=\"11\" fill=\"var(--mj-status-success)\" fill-opacity=\"0.2\"/><circle cx=\"96\" cy=\"24\" r=\"6\" fill=\"var(--mj-status-success)\"/><circle cx=\"128\" cy=\"36\" r=\"9\" fill=\"var(--mj-status-warning)\" fill-opacity=\"0.24\"/><circle cx=\"128\" cy=\"36\" r=\"5\" fill=\"var(--mj-status-warning)\"/></svg>"
+          },
+          {
+            "MatchField": "renderMode",
+            "MatchValue": "choropleth",
+            "SubtypeLabel": "Choropleth",
+            "PreviewSvg": "<svg viewBox=\"0 0 160 56\" fill=\"none\"><rect x=\"6\" y=\"4\" width=\"148\" height=\"48\" rx=\"6\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><polygon points=\"14,12 58,10 52,32 18,36\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.24\" stroke=\"var(--mj-bg-surface)\" stroke-width=\"1.5\"/><polygon points=\"58,10 102,14 96,38 52,32\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.65\" stroke=\"var(--mj-bg-surface)\" stroke-width=\"1.5\"/><polygon points=\"102,14 146,12 142,42 96,38\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.42\" stroke=\"var(--mj-bg-surface)\" stroke-width=\"1.5\"/><polygon points=\"18,36 52,32 96,38 88,48 22,48\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.82\" stroke=\"var(--mj-bg-surface)\" stroke-width=\"1.5\"/></svg>"
+          },
+          {
+            "MatchField": "renderMode",
+            "MatchValue": "heat",
+            "SubtypeLabel": "Heatmap",
+            "PreviewSvg": "<svg viewBox=\"0 0 160 56\" fill=\"none\"><rect x=\"6\" y=\"4\" width=\"148\" height=\"48\" rx=\"6\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><circle cx=\"56\" cy=\"28\" r=\"18\" fill=\"var(--mj-status-error)\" fill-opacity=\"0.16\"/><circle cx=\"56\" cy=\"28\" r=\"11\" fill=\"var(--mj-status-warning)\" fill-opacity=\"0.35\"/><circle cx=\"56\" cy=\"28\" r=\"5\" fill=\"var(--mj-status-error)\" fill-opacity=\"0.78\"/><circle cx=\"112\" cy=\"24\" r=\"15\" fill=\"var(--mj-status-warning)\" fill-opacity=\"0.18\"/><circle cx=\"112\" cy=\"24\" r=\"8\" fill=\"var(--mj-status-warning)\" fill-opacity=\"0.48\"/><circle cx=\"112\" cy=\"24\" r=\"4\" fill=\"var(--mj-status-error)\" fill-opacity=\"0.7\"/></svg>"
+          },
+          {
+            "MatchField": "renderMode",
+            "MatchValue": "point",
+            "SubtypeLabel": "Points",
+            "PreviewSvg": "<svg viewBox=\"0 0 160 56\" fill=\"none\"><rect x=\"6\" y=\"4\" width=\"148\" height=\"48\" rx=\"6\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><path d=\"M12 18 C28 10, 56 12, 74 24 C66 36, 42 40, 16 34 Z\" fill=\"var(--mj-status-success)\" fill-opacity=\"0.18\"/><path d=\"M86 24 C104 14, 134 16, 148 28 C144 42, 114 46, 88 38 Z\" fill=\"var(--mj-status-success)\" fill-opacity=\"0.18\"/><circle cx=\"40\" cy=\"22\" r=\"4.5\" fill=\"var(--mj-brand-primary)\" stroke=\"var(--mj-bg-surface)\" stroke-width=\"1.5\"/><circle cx=\"86\" cy=\"32\" r=\"4.5\" fill=\"var(--mj-status-success)\" stroke=\"var(--mj-bg-surface)\" stroke-width=\"1.5\"/><circle cx=\"124\" cy=\"20\" r=\"4.5\" fill=\"var(--mj-status-warning)\" stroke=\"var(--mj-bg-surface)\" stroke-width=\"1.5\"/></svg>"
+          }
+        ]
+      }
     },
     "primaryKey": {
       "ID": "ECC439A3-2042-4B01-80B0-C64D267684BA"
@@ -73,7 +219,39 @@
       "Icon": "fa-solid fa-calendar-days",
       "Sequence": 45,
       "IsActive": 1,
-      "SupportsConfiguration": 1
+      "SupportsConfiguration": 1,
+      "Configuration": {
+        "PropertySheetMode": "unified",
+        "PropSheetTabs": [
+          "view-type",
+          "type-settings",
+          "filters",
+          "sharing",
+          "properties"
+        ],
+        "DefaultPropSheetTab": "type-settings",
+        "TypeSettingsTabLabel": "Calendar Settings",
+        "TypeSettingsTabIcon": "fa-solid fa-calendar-days",
+        "RequiresVisibleColumns": false,
+        "SupportsSorting": false,
+        "SupportsAggregates": false,
+        "SupportsDrillDown": false,
+        "DefaultPreviewSvg": "<svg viewBox=\"0 0 160 56\" fill=\"none\"><rect x=\"8\" y=\"4\" width=\"144\" height=\"48\" rx=\"6\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"14\" y=\"10\" width=\"22\" height=\"4\" rx=\"2\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.4\"/><rect x=\"41\" y=\"10\" width=\"22\" height=\"4\" rx=\"2\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.4\"/><rect x=\"68\" y=\"10\" width=\"22\" height=\"4\" rx=\"2\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.4\"/><rect x=\"95\" y=\"10\" width=\"22\" height=\"4\" rx=\"2\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.4\"/><rect x=\"122\" y=\"10\" width=\"24\" height=\"4\" rx=\"2\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.4\"/><rect x=\"14\" y=\"19\" width=\"22\" height=\"12\" rx=\"3\" fill=\"var(--mj-bg-surface-sunken)\"/><rect x=\"41\" y=\"19\" width=\"49\" height=\"12\" rx=\"3\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.42\"/><rect x=\"95\" y=\"19\" width=\"22\" height=\"12\" rx=\"3\" fill=\"var(--mj-bg-surface-sunken)\"/><rect x=\"122\" y=\"19\" width=\"24\" height=\"12\" rx=\"3\" fill=\"var(--mj-bg-surface-sunken)\"/><rect x=\"14\" y=\"35\" width=\"22\" height=\"12\" rx=\"3\" fill=\"var(--mj-bg-surface-sunken)\"/><rect x=\"41\" y=\"35\" width=\"22\" height=\"12\" rx=\"3\" fill=\"var(--mj-bg-surface-sunken)\"/><rect x=\"68\" y=\"35\" width=\"22\" height=\"12\" rx=\"3\" fill=\"var(--mj-status-success)\" fill-opacity=\"0.4\"/><rect x=\"95\" y=\"35\" width=\"51\" height=\"12\" rx=\"3\" fill=\"var(--mj-status-warning)\" fill-opacity=\"0.42\"/></svg>",
+        "PreviewMotifs": [
+          {
+            "MatchField": "viewMode",
+            "MatchValue": "agenda",
+            "SubtypeLabel": "Agenda",
+            "PreviewSvg": "<svg viewBox=\"0 0 160 56\" fill=\"none\"><rect x=\"8\" y=\"4\" width=\"144\" height=\"48\" rx=\"6\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"16\" y=\"11\" width=\"22\" height=\"8\" rx=\"3\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.22\"/><rect x=\"46\" y=\"11\" width=\"96\" height=\"8\" rx=\"4\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.55\"/><rect x=\"16\" y=\"24\" width=\"22\" height=\"8\" rx=\"3\" fill=\"var(--mj-status-success)\" fill-opacity=\"0.22\"/><rect x=\"46\" y=\"24\" width=\"76\" height=\"8\" rx=\"4\" fill=\"var(--mj-status-success)\" fill-opacity=\"0.55\"/><rect x=\"16\" y=\"37\" width=\"22\" height=\"8\" rx=\"3\" fill=\"var(--mj-status-warning)\" fill-opacity=\"0.24\"/><rect x=\"46\" y=\"37\" width=\"86\" height=\"8\" rx=\"4\" fill=\"var(--mj-status-warning)\" fill-opacity=\"0.55\"/></svg>"
+          },
+          {
+            "MatchField": "viewMode",
+            "MatchValue": "week",
+            "SubtypeLabel": "Week",
+            "PreviewSvg": "<svg viewBox=\"0 0 160 56\" fill=\"none\"><rect x=\"8\" y=\"4\" width=\"144\" height=\"48\" rx=\"6\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><line x1=\"38\" y1=\"10\" x2=\"38\" y2=\"48\" stroke=\"var(--mj-border-subtle)\" stroke-width=\"1\"/><line x1=\"68\" y1=\"10\" x2=\"68\" y2=\"48\" stroke=\"var(--mj-border-subtle)\" stroke-width=\"1\"/><line x1=\"98\" y1=\"10\" x2=\"98\" y2=\"48\" stroke=\"var(--mj-border-subtle)\" stroke-width=\"1\"/><line x1=\"128\" y1=\"10\" x2=\"128\" y2=\"48\" stroke=\"var(--mj-border-subtle)\" stroke-width=\"1\"/><rect x=\"14\" y=\"12\" width=\"20\" height=\"18\" rx=\"3\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.55\"/><rect x=\"42\" y=\"18\" width=\"22\" height=\"24\" rx=\"3\" fill=\"var(--mj-status-success)\" fill-opacity=\"0.55\"/><rect x=\"72\" y=\"10\" width=\"22\" height=\"16\" rx=\"3\" fill=\"var(--mj-status-warning)\" fill-opacity=\"0.55\"/><rect x=\"102\" y=\"24\" width=\"22\" height=\"20\" rx=\"3\" fill=\"var(--mj-text-violet)\" fill-opacity=\"0.5\"/></svg>"
+          }
+        ]
+      }
     },
     "primaryKey": {
       "ID": "E96278BA-C2FF-49CF-AFA6-5A2674A84526"
@@ -89,7 +267,25 @@
       "Icon": "fa-solid fa-diagram-project",
       "Sequence": 50,
       "IsActive": 1,
-      "SupportsConfiguration": 1
+      "SupportsConfiguration": 1,
+      "Configuration": {
+        "PropertySheetMode": "unified",
+        "PropSheetTabs": [
+          "view-type",
+          "type-settings",
+          "filters",
+          "sharing",
+          "properties"
+        ],
+        "DefaultPropSheetTab": "type-settings",
+        "TypeSettingsTabLabel": "Cluster Settings",
+        "TypeSettingsTabIcon": "fa-solid fa-circle-nodes",
+        "RequiresVisibleColumns": false,
+        "SupportsSorting": false,
+        "SupportsAggregates": false,
+        "SupportsDrillDown": true,
+        "DefaultPreviewSvg": "<svg viewBox=\"0 0 160 56\" fill=\"none\"><ellipse cx=\"42\" cy=\"22\" rx=\"26\" ry=\"15\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.14\" stroke=\"var(--mj-brand-primary)\" stroke-opacity=\"0.4\" stroke-width=\"1\"/><circle cx=\"33\" cy=\"19\" r=\"3\" fill=\"var(--mj-brand-primary)\"/><circle cx=\"45\" cy=\"25\" r=\"3\" fill=\"var(--mj-brand-primary)\"/><circle cx=\"52\" cy=\"18\" r=\"2.5\" fill=\"var(--mj-brand-primary)\"/><ellipse cx=\"90\" cy=\"38\" rx=\"24\" ry=\"13\" fill=\"var(--mj-status-success)\" fill-opacity=\"0.14\" stroke=\"var(--mj-status-success)\" stroke-opacity=\"0.4\" stroke-width=\"1\"/><circle cx=\"82\" cy=\"38\" r=\"3\" fill=\"var(--mj-status-success)\"/><circle cx=\"95\" cy=\"35\" r=\"3\" fill=\"var(--mj-status-success)\"/><circle cx=\"100\" cy=\"42\" r=\"2.5\" fill=\"var(--mj-status-success)\"/><ellipse cx=\"126\" cy=\"19\" rx=\"22\" ry=\"13\" fill=\"var(--mj-status-warning)\" fill-opacity=\"0.15\" stroke=\"var(--mj-status-warning)\" stroke-opacity=\"0.42\" stroke-width=\"1\"/><circle cx=\"119\" cy=\"18\" r=\"3\" fill=\"var(--mj-status-warning)\"/><circle cx=\"132\" cy=\"21\" r=\"3\" fill=\"var(--mj-status-warning)\"/></svg>"
+      }
     },
     "primaryKey": {
       "ID": "FBB362C5-05EE-4CE8-875B-037806392CDD"
@@ -105,7 +301,25 @@
       "Icon": "fa-solid fa-tags",
       "Sequence": 60,
       "IsActive": 1,
-      "SupportsConfiguration": 1
+      "SupportsConfiguration": 1,
+      "Configuration": {
+        "PropertySheetMode": "unified",
+        "PropSheetTabs": [
+          "view-type",
+          "type-settings",
+          "filters",
+          "sharing",
+          "properties"
+        ],
+        "DefaultPropSheetTab": "type-settings",
+        "TypeSettingsTabLabel": "Tag Cloud",
+        "TypeSettingsTabIcon": "fa-solid fa-tags",
+        "RequiresVisibleColumns": false,
+        "SupportsSorting": false,
+        "SupportsAggregates": false,
+        "SupportsDrillDown": true,
+        "DefaultPreviewSvg": "<svg viewBox=\"0 0 160 56\" fill=\"none\"><rect x=\"14\" y=\"10\" width=\"34\" height=\"10\" rx=\"5\" fill=\"var(--mj-status-success)\" fill-opacity=\"0.45\"/><rect x=\"54\" y=\"8\" width=\"54\" height=\"14\" rx=\"7\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.55\"/><rect x=\"114\" y=\"11\" width=\"30\" height=\"9\" rx=\"4.5\" fill=\"var(--mj-text-violet)\" fill-opacity=\"0.45\"/><rect x=\"22\" y=\"26\" width=\"46\" height=\"12\" rx=\"6\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.38\"/><rect x=\"74\" y=\"27\" width=\"38\" height=\"10\" rx=\"5\" fill=\"var(--mj-status-warning)\" fill-opacity=\"0.48\"/><rect x=\"118\" y=\"26\" width=\"28\" height=\"10\" rx=\"5\" fill=\"var(--mj-status-success)\" fill-opacity=\"0.4\"/><rect x=\"38\" y=\"42\" width=\"28\" height=\"8\" rx=\"4\" fill=\"var(--mj-text-violet)\" fill-opacity=\"0.4\"/><rect x=\"72\" y=\"41\" width=\"44\" height=\"9\" rx=\"4.5\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.42\"/></svg>"
+      }
     },
     "primaryKey": {
       "ID": "D817A859-720B-49C7-A0B3-BD8C6C23E189"
@@ -121,7 +335,26 @@
       "Icon": "fa-solid fa-columns",
       "Sequence": 70,
       "IsActive": 1,
-      "SupportsConfiguration": 1
+      "SupportsConfiguration": 1,
+      "Configuration": {
+        "PropertySheetMode": "unified",
+        "PropSheetTabs": [
+          "view-type",
+          "type-settings",
+          "filters",
+          "sorting",
+          "sharing",
+          "properties"
+        ],
+        "DefaultPropSheetTab": "type-settings",
+        "TypeSettingsTabLabel": "Board Settings",
+        "TypeSettingsTabIcon": "fa-solid fa-table-columns",
+        "RequiresVisibleColumns": false,
+        "SupportsSorting": true,
+        "SupportsAggregates": false,
+        "SupportsDrillDown": false,
+        "DefaultPreviewSvg": "<svg viewBox=\"0 0 160 56\" fill=\"none\"><rect x=\"6\" y=\"5\" width=\"45\" height=\"46\" rx=\"6\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"11\" y=\"10\" width=\"35\" height=\"7\" rx=\"3\" fill=\"var(--mj-status-success)\" fill-opacity=\"0.55\"/><rect x=\"11\" y=\"21\" width=\"35\" height=\"10\" rx=\"3\" fill=\"var(--mj-bg-surface-sunken)\"/><rect x=\"11\" y=\"35\" width=\"35\" height=\"10\" rx=\"3\" fill=\"var(--mj-bg-surface-sunken)\"/><rect x=\"57\" y=\"5\" width=\"46\" height=\"46\" rx=\"6\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"62\" y=\"10\" width=\"36\" height=\"7\" rx=\"3\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.55\"/><rect x=\"62\" y=\"21\" width=\"36\" height=\"10\" rx=\"3\" fill=\"var(--mj-bg-surface-sunken)\"/><rect x=\"62\" y=\"35\" width=\"24\" height=\"10\" rx=\"3\" fill=\"var(--mj-bg-surface-sunken)\"/><rect x=\"109\" y=\"5\" width=\"45\" height=\"46\" rx=\"6\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"114\" y=\"10\" width=\"35\" height=\"7\" rx=\"3\" fill=\"var(--mj-status-warning)\" fill-opacity=\"0.55\"/><rect x=\"114\" y=\"21\" width=\"35\" height=\"10\" rx=\"3\" fill=\"var(--mj-bg-surface-sunken)\"/></svg>"
+      }
     },
     "primaryKey": {
       "ID": "AA701F93-EA42-4368-BDDF-E7A7A40DA793"
@@ -137,7 +370,75 @@
       "Icon": "fa-solid fa-chart-column",
       "Sequence": 80,
       "IsActive": 1,
-      "SupportsConfiguration": 1
+      "SupportsConfiguration": 1,
+      "Configuration": {
+        "PropertySheetMode": "unified",
+        "PropSheetTabs": [
+          "view-type",
+          "type-settings",
+          "filters",
+          "sharing",
+          "properties"
+        ],
+        "DefaultPropSheetTab": "type-settings",
+        "TypeSettingsTabLabel": "Chart Studio",
+        "TypeSettingsTabIcon": "fa-solid fa-chart-column",
+        "RequiresVisibleColumns": false,
+        "SupportsSorting": false,
+        "SupportsAggregates": false,
+        "SupportsDrillDown": true,
+        "DefaultPreviewSvg": "<svg viewBox=\"0 0 160 56\" fill=\"none\"><line x1=\"16\" y1=\"48\" x2=\"144\" y2=\"48\" stroke=\"var(--mj-border-default)\" stroke-width=\"1.5\"/><rect x=\"24\" y=\"12\" width=\"20\" height=\"36\" rx=\"4\" fill=\"var(--mj-brand-primary)\"/><rect x=\"54\" y=\"24\" width=\"20\" height=\"24\" rx=\"4\" fill=\"var(--mj-text-violet)\"/><rect x=\"84\" y=\"18\" width=\"20\" height=\"30\" rx=\"4\" fill=\"var(--mj-status-success)\"/><rect x=\"114\" y=\"28\" width=\"20\" height=\"20\" rx=\"4\" fill=\"var(--mj-status-warning)\"/></svg>",
+        "PreviewMotifs": [
+          {
+            "MatchField": "chartType",
+            "MatchValue": "stacked",
+            "SubtypeLabel": "Stacked",
+            "PreviewSvg": "<svg viewBox=\"0 0 160 56\" fill=\"none\"><line x1=\"16\" y1=\"48\" x2=\"144\" y2=\"48\" stroke=\"var(--mj-border-default)\" stroke-width=\"1.5\"/><rect x=\"24\" y=\"28\" width=\"20\" height=\"20\" rx=\"2\" fill=\"var(--mj-brand-primary)\"/><rect x=\"24\" y=\"12\" width=\"20\" height=\"14\" rx=\"3\" fill=\"var(--mj-status-success)\"/><rect x=\"54\" y=\"32\" width=\"20\" height=\"16\" rx=\"2\" fill=\"var(--mj-brand-primary)\"/><rect x=\"54\" y=\"18\" width=\"20\" height=\"12\" rx=\"3\" fill=\"var(--mj-status-warning)\"/><rect x=\"84\" y=\"24\" width=\"20\" height=\"24\" rx=\"2\" fill=\"var(--mj-brand-primary)\"/><rect x=\"84\" y=\"10\" width=\"20\" height=\"12\" rx=\"3\" fill=\"var(--mj-text-violet)\"/><rect x=\"114\" y=\"30\" width=\"20\" height=\"18\" rx=\"2\" fill=\"var(--mj-brand-primary)\"/><rect x=\"114\" y=\"16\" width=\"20\" height=\"12\" rx=\"3\" fill=\"var(--mj-status-success)\"/></svg>"
+          },
+          {
+            "MatchField": "chartType",
+            "MatchValue": "horizontal-bar",
+            "SubtypeLabel": "H-Bar",
+            "PreviewSvg": "<svg viewBox=\"0 0 160 56\" fill=\"none\"><line x1=\"20\" y1=\"6\" x2=\"20\" y2=\"50\" stroke=\"var(--mj-border-default)\" stroke-width=\"1.5\"/><rect x=\"24\" y=\"9\" width=\"112\" height=\"8\" rx=\"3\" fill=\"var(--mj-brand-primary)\"/><rect x=\"24\" y=\"21\" width=\"84\" height=\"8\" rx=\"3\" fill=\"var(--mj-status-success)\"/><rect x=\"24\" y=\"33\" width=\"96\" height=\"8\" rx=\"3\" fill=\"var(--mj-text-violet)\"/><rect x=\"24\" y=\"45\" width=\"60\" height=\"6\" rx=\"3\" fill=\"var(--mj-status-warning)\"/></svg>"
+          },
+          {
+            "MatchField": "chartType",
+            "MatchValue": "line",
+            "SubtypeLabel": "Line",
+            "PreviewSvg": "<svg viewBox=\"0 0 160 56\" fill=\"none\"><line x1=\"16\" y1=\"48\" x2=\"144\" y2=\"48\" stroke=\"var(--mj-border-default)\" stroke-width=\"1.5\"/><polyline points=\"22,38 54,22 86,28 118,12 140,18\" stroke=\"var(--mj-brand-primary)\" stroke-width=\"2.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><circle cx=\"22\" cy=\"38\" r=\"3.5\" fill=\"var(--mj-brand-primary)\"/><circle cx=\"54\" cy=\"22\" r=\"3.5\" fill=\"var(--mj-brand-primary)\"/><circle cx=\"86\" cy=\"28\" r=\"3.5\" fill=\"var(--mj-brand-primary)\"/><circle cx=\"118\" cy=\"12\" r=\"3.5\" fill=\"var(--mj-brand-primary)\"/><circle cx=\"140\" cy=\"18\" r=\"3.5\" fill=\"var(--mj-brand-primary)\"/></svg>"
+          },
+          {
+            "MatchField": "chartType",
+            "MatchValue": "area",
+            "SubtypeLabel": "Area",
+            "PreviewSvg": "<svg viewBox=\"0 0 160 56\" fill=\"none\"><polygon points=\"18,48 18,36 52,22 86,28 120,12 142,18 142,48\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.2\"/><polyline points=\"18,36 52,22 86,28 120,12 142,18\" stroke=\"var(--mj-brand-primary)\" stroke-width=\"2.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><line x1=\"16\" y1=\"48\" x2=\"144\" y2=\"48\" stroke=\"var(--mj-border-default)\" stroke-width=\"1.5\"/></svg>"
+          },
+          {
+            "MatchField": "chartType",
+            "MatchValue": "donut",
+            "SubtypeLabel": "Donut",
+            "PreviewSvg": "<svg viewBox=\"0 0 160 56\" fill=\"none\"><circle cx=\"62\" cy=\"28\" r=\"18\" stroke=\"var(--mj-brand-primary)\" stroke-width=\"8\" stroke-dasharray=\"52 62\" transform=\"rotate(-90 62 28)\"/><circle cx=\"62\" cy=\"28\" r=\"18\" stroke=\"var(--mj-status-success)\" stroke-width=\"8\" stroke-dasharray=\"32 82\" stroke-dashoffset=\"-52\" transform=\"rotate(-90 62 28)\"/><circle cx=\"62\" cy=\"28\" r=\"18\" stroke=\"var(--mj-status-warning)\" stroke-width=\"8\" stroke-dasharray=\"28 86\" stroke-dashoffset=\"-84\" transform=\"rotate(-90 62 28)\"/><rect x=\"96\" y=\"16\" width=\"38\" height=\"5\" rx=\"2.5\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.65\"/><rect x=\"96\" y=\"26\" width=\"30\" height=\"5\" rx=\"2.5\" fill=\"var(--mj-status-success)\" fill-opacity=\"0.65\"/><rect x=\"96\" y=\"36\" width=\"24\" height=\"5\" rx=\"2.5\" fill=\"var(--mj-status-warning)\" fill-opacity=\"0.65\"/></svg>"
+          },
+          {
+            "MatchField": "chartType",
+            "MatchValue": "pie",
+            "SubtypeLabel": "Pie",
+            "PreviewSvg": "<svg viewBox=\"0 0 160 56\" fill=\"none\"><circle cx=\"64\" cy=\"28\" r=\"20\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.85\"/><path d=\"M64 28 L64 8 A20 20 0 0 1 83 34 Z\" fill=\"var(--mj-status-success)\"/><path d=\"M64 28 L83 34 A20 20 0 0 1 52 44 Z\" fill=\"var(--mj-status-warning)\"/><rect x=\"96\" y=\"16\" width=\"38\" height=\"5\" rx=\"2.5\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.65\"/><rect x=\"96\" y=\"26\" width=\"30\" height=\"5\" rx=\"2.5\" fill=\"var(--mj-status-success)\" fill-opacity=\"0.65\"/><rect x=\"96\" y=\"36\" width=\"24\" height=\"5\" rx=\"2.5\" fill=\"var(--mj-status-warning)\" fill-opacity=\"0.65\"/></svg>"
+          },
+          {
+            "MatchField": "chartType",
+            "MatchValue": "combo",
+            "SubtypeLabel": "Combo",
+            "PreviewSvg": "<svg viewBox=\"0 0 160 56\" fill=\"none\"><line x1=\"16\" y1=\"48\" x2=\"144\" y2=\"48\" stroke=\"var(--mj-border-default)\" stroke-width=\"1.5\"/><rect x=\"24\" y=\"26\" width=\"18\" height=\"22\" rx=\"3\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.42\"/><rect x=\"54\" y=\"18\" width=\"18\" height=\"30\" rx=\"3\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.42\"/><rect x=\"84\" y=\"22\" width=\"18\" height=\"26\" rx=\"3\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.42\"/><rect x=\"114\" y=\"14\" width=\"18\" height=\"34\" rx=\"3\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.42\"/><polyline points=\"33,22 63,14 93,18 123,9\" stroke=\"var(--mj-status-warning)\" stroke-width=\"2.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><circle cx=\"33\" cy=\"22\" r=\"3\" fill=\"var(--mj-status-warning)\"/><circle cx=\"63\" cy=\"14\" r=\"3\" fill=\"var(--mj-status-warning)\"/><circle cx=\"93\" cy=\"18\" r=\"3\" fill=\"var(--mj-status-warning)\"/><circle cx=\"123\" cy=\"9\" r=\"3\" fill=\"var(--mj-status-warning)\"/></svg>"
+          },
+          {
+            "MatchField": "chartType",
+            "MatchValue": "scatter",
+            "SubtypeLabel": "Scatter",
+            "PreviewSvg": "<svg viewBox=\"0 0 160 56\" fill=\"none\"><line x1=\"18\" y1=\"48\" x2=\"144\" y2=\"48\" stroke=\"var(--mj-border-default)\" stroke-width=\"1.5\"/><line x1=\"18\" y1=\"8\" x2=\"18\" y2=\"48\" stroke=\"var(--mj-border-default)\" stroke-width=\"1.5\"/><line x1=\"24\" y1=\"42\" x2=\"138\" y2=\"12\" stroke=\"var(--mj-status-warning)\" stroke-width=\"1.5\" stroke-dasharray=\"4 3\"/><circle cx=\"34\" cy=\"38\" r=\"3.5\" fill=\"var(--mj-brand-primary)\"/><circle cx=\"52\" cy=\"32\" r=\"3.5\" fill=\"var(--mj-brand-primary)\"/><circle cx=\"66\" cy=\"36\" r=\"3.5\" fill=\"var(--mj-status-success)\"/><circle cx=\"82\" cy=\"24\" r=\"3.5\" fill=\"var(--mj-brand-primary)\"/><circle cx=\"100\" cy=\"22\" r=\"3.5\" fill=\"var(--mj-status-success)\"/><circle cx=\"118\" cy=\"15\" r=\"3.5\" fill=\"var(--mj-brand-primary)\"/><circle cx=\"132\" cy=\"18\" r=\"3.5\" fill=\"var(--mj-text-violet)\"/></svg>"
+          }
+        ]
+      }
     },
     "primaryKey": {
       "ID": "01F114F2-FABF-4873-B278-93CD1C6C45FB"
@@ -153,7 +454,39 @@
       "Icon": "fa-solid fa-table-cells",
       "Sequence": 90,
       "IsActive": 1,
-      "SupportsConfiguration": 1
+      "SupportsConfiguration": 1,
+      "Configuration": {
+        "PropertySheetMode": "unified",
+        "PropSheetTabs": [
+          "view-type",
+          "type-settings",
+          "filters",
+          "sharing",
+          "properties"
+        ],
+        "DefaultPropSheetTab": "type-settings",
+        "TypeSettingsTabLabel": "Pivot Setup",
+        "TypeSettingsTabIcon": "fa-solid fa-table-cells",
+        "RequiresVisibleColumns": false,
+        "SupportsSorting": false,
+        "SupportsAggregates": false,
+        "SupportsDrillDown": true,
+        "DefaultPreviewSvg": "<svg viewBox=\"0 0 160 56\" fill=\"none\"><rect x=\"8\" y=\"5\" width=\"44\" height=\"12\" rx=\"3\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.24\"/><rect x=\"58\" y=\"5\" width=\"44\" height=\"12\" rx=\"3\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.24\"/><rect x=\"108\" y=\"5\" width=\"44\" height=\"12\" rx=\"3\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.24\"/><rect x=\"8\" y=\"22\" width=\"44\" height=\"12\" rx=\"3\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"58\" y=\"22\" width=\"44\" height=\"12\" rx=\"3\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"108\" y=\"22\" width=\"44\" height=\"12\" rx=\"3\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.14\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"8\" y=\"39\" width=\"44\" height=\"12\" rx=\"3\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"58\" y=\"39\" width=\"44\" height=\"12\" rx=\"3\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"108\" y=\"39\" width=\"44\" height=\"12\" rx=\"3\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.2\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/></svg>",
+        "PreviewMotifs": [
+          {
+            "MatchField": "cellVisualization",
+            "MatchValue": "heatmap",
+            "SubtypeLabel": "Heatmap",
+            "PreviewSvg": "<svg viewBox=\"0 0 160 56\" fill=\"none\"><rect x=\"8\" y=\"5\" width=\"44\" height=\"12\" rx=\"3\" fill=\"var(--mj-bg-surface-sunken)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"58\" y=\"5\" width=\"44\" height=\"12\" rx=\"3\" fill=\"var(--mj-bg-surface-sunken)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"108\" y=\"5\" width=\"44\" height=\"12\" rx=\"3\" fill=\"var(--mj-bg-surface-sunken)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"8\" y=\"22\" width=\"44\" height=\"12\" rx=\"3\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.2\"/><rect x=\"58\" y=\"22\" width=\"44\" height=\"12\" rx=\"3\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.78\"/><rect x=\"108\" y=\"22\" width=\"44\" height=\"12\" rx=\"3\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.42\"/><rect x=\"8\" y=\"39\" width=\"44\" height=\"12\" rx=\"3\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.55\"/><rect x=\"58\" y=\"39\" width=\"44\" height=\"12\" rx=\"3\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.28\"/><rect x=\"108\" y=\"39\" width=\"44\" height=\"12\" rx=\"3\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.9\"/></svg>"
+          },
+          {
+            "MatchField": "cellVisualization",
+            "MatchValue": "databars",
+            "SubtypeLabel": "Data Bars",
+            "PreviewSvg": "<svg viewBox=\"0 0 160 56\" fill=\"none\"><rect x=\"8\" y=\"5\" width=\"144\" height=\"46\" rx=\"6\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"14\" y=\"11\" width=\"32\" height=\"6\" rx=\"2\" fill=\"var(--mj-text-muted)\" fill-opacity=\"0.4\"/><rect x=\"54\" y=\"10\" width=\"82\" height=\"8\" rx=\"3\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.65\"/><rect x=\"14\" y=\"25\" width=\"28\" height=\"6\" rx=\"2\" fill=\"var(--mj-text-muted)\" fill-opacity=\"0.4\"/><rect x=\"54\" y=\"24\" width=\"54\" height=\"8\" rx=\"3\" fill=\"var(--mj-status-success)\" fill-opacity=\"0.65\"/><rect x=\"14\" y=\"39\" width=\"36\" height=\"6\" rx=\"2\" fill=\"var(--mj-text-muted)\" fill-opacity=\"0.4\"/><rect x=\"54\" y=\"38\" width=\"68\" height=\"8\" rx=\"3\" fill=\"var(--mj-status-warning)\" fill-opacity=\"0.65\"/></svg>"
+          }
+        ]
+      }
     },
     "primaryKey": {
       "ID": "0AA349EF-CFA3-4525-AB22-65C99DB3D674"

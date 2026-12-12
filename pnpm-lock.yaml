@@ -8326,6 +8326,9 @@ importers:
       '@memberjunction/ng-filter-builder':
         specifier: 6.3.0-edge.4
         version: link:../filter-builder
+      '@memberjunction/ng-gantt':
+        specifier: 6.3.0-edge.4
+        version: link:../gantt
       '@memberjunction/ng-kanban':
         specifier: 6.3.0-edge.4
         version: link:../kanban

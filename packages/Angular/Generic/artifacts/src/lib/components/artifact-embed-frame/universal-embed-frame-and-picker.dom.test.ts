@@ -101,9 +101,10 @@ class StubQueryViewerComponent {
 @Component({
   standalone: true,
   selector: 'mj-react-component',
-  template: `<div data-testid="stub-react-component" [attr.data-component-name]="component?.name || ''"></div>`,
+  template: `<div data-testid="stub-react-component" [attr.data-component-name]="component?.name || ''" [attr.data-has-provider]="Provider ? 'true' : 'false'"></div>`,
 })
 class StubReactComponent {
+  @Input() Provider: IMetadataProvider | null = null;
   @Input() component: { name?: string; code?: string } | null = null;
   @Output() OpenEntityRecord = new EventEmitter<{ entityName: string; key: CompositeKey }>();
 }
@@ -1328,5 +1329,306 @@ describe('Docs, Sheets & Slides Universal Embed Wiring', () => {
     expect(mockSheets.ActiveSheet.EmbeddedArtifacts![0].FrozenSnapshot?.SnapshotContentHash).toBe(
       signedSnap.SnapshotContentHash,
     );
+  });
+
+  it('P1-A: binds [Provider]="ProviderToUse" onto <mj-react-component> so React embeds execute against the scoped provider', async () => {
+    const compId = '66666666-6666-4666-8666-666666666699';
+    const { provider: scopedProvider } = createMockProvider(async (params) => {
+      if (params.EntityName === 'MJ: Components') {
+        return {
+          Success: true,
+          Results: [
+            {
+              ID: compId,
+              Name: 'ScopedWidget',
+              Title: 'Scoped Widget',
+              Specification: JSON.stringify({
+                name: 'ScopedWidget',
+                code: 'export default function ScopedWidget() { return null; }',
+              }),
+            },
+          ],
+          RowCount: 1,
+          TotalRowCount: 1,
+          ExecutionTime: 0,
+          ErrorMessage: '',
+        };
+      }
+      return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '' };
+    });
+
+    const fixture = renderComponentFixture(ArtifactEmbedFrameComponent, {
+      imports: [
+        CommonModule,
+        FormsModule,
+        MJButtonDirective,
+        StubEntityViewerComponent,
+        StubArtifactPluginViewerComponent,
+        StubQueryViewerComponent,
+        StubReactComponent,
+      ],
+      declarations: [ArtifactEmbedFrameComponent],
+      inputs: {
+        Provider: scopedProvider,
+        Spec: {
+          SourceKind: 'component_spec',
+          TargetId: compId,
+          DisplayMode: 'live',
+        } satisfies EmbedContractSpec,
+      },
+    });
+    fixture.detectChanges();
+    await new Promise((r) => setTimeout(r, 0));
+    fixture.detectChanges();
+
+    const reactDebugEl = fixture.debugElement.query((de) => de.componentInstance instanceof StubReactComponent);
+    expect(reactDebugEl).not.toBeNull();
+    const stubInstance = reactDebugEl.componentInstance as StubReactComponent;
+    expect(stubInstance.Provider).toBe(scopedProvider);
+    expect(stubInstance.component?.name).toBe('ScopedWidget');
+  });
+
+  it('P1-E: captures originating worksheet before awaiting freeze (mid-freeze tab switch) and preserves frozen artifact embeds on reopen without live latest-version fallback', async () => {
+    const wb = SpreadsheetEngine.Instance.CreateEmptyWorkbook('MultiTab Embeds', ['OriginTab', 'OtherTab']);
+    const sheet1 = wb.Worksheets[0];
+    const sheet2 = wb.Worksheets[1];
+    let currentSheet = sheet1;
+
+    const signedSnap: FrozenBlockSnapshot = {
+      FrozenAt: '2026-12-12T10:00:00.000Z',
+      FrozenByUserID: 'u-1',
+      FrozenByUserName: 'Alex',
+      EntityName: 'Orders',
+      Columns: [{ Name: 'Name', DisplayName: 'Name', Type: 'string' }],
+      Rows: [{ Name: 'Frozen Row' }],
+      TotalRowCount: 1,
+      SecurityWarningAcknowledged: true,
+      SnapshotContentHash: `hmac-sha256:${'c'.repeat(64)}`,
+    };
+
+    const runViewSpy = vi.fn().mockResolvedValue({ Success: true, Results: [], TotalRowCount: 0 });
+    const provider = {
+      CurrentUser: createMockUser(),
+      Entities: [],
+      EntityByName: () => undefined,
+      EntityByID: () => undefined,
+      RunView: runViewSpy,
+    } as unknown as IMetadataProvider & IRunViewProvider;
+
+    let resolveFreeze!: (val: unknown) => void;
+    const freezeSpy = vi.fn().mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveFreeze = resolve;
+        }),
+    );
+    const updateWorksheetSpy = vi.fn();
+
+    const mockSheets = Object.create(SpreadsheetArtifactViewerComponent.prototype) as SpreadsheetArtifactViewerComponent;
+    Object.defineProperty(mockSheets, 'CanEdit', { get: () => true });
+    Object.defineProperty(mockSheets, 'ActiveSheet', { get: () => currentSheet });
+    Object.defineProperty(mockSheets, 'ActiveCellAddress', { get: () => 'B2' });
+    Object.defineProperty(mockSheets, 'isGuestSnapshotMode', { get: () => false });
+    Object.assign(mockSheets, {
+      Workbook: wb,
+      ShowUniversalEmbedPicker: true,
+      PendingFreezeSheetEmbed: null,
+      PendingFreezeSheetEmbedIsNew: false,
+      FreezeSheetEmbedAcknowledged: false,
+      EmbeddedArtifactVersions: {},
+      EmbeddedArtifactErrors: {},
+      sheetEmbedSpecCache: new Map(),
+      cachedEffectiveAncestorIdsKey: '',
+      cachedEffectiveAncestorIds: new Set<string>(),
+      isComponentDestroyed: false,
+      sessionInitGeneration: 1,
+      artifactVersion: { ArtifactID: '11111111-1111-4111-8111-111111111111' },
+      SourceJsonText: '',
+      CollaborationSession: { UpdateWorksheetStructure: updateWorksheetSpy },
+      collaborationService: { FreezeLiveBlock: freezeSpy },
+      cdr: { markForCheck: vi.fn() },
+      getSafeProvider: () => provider,
+      resolveCurrentUser: () => provider.CurrentUser,
+      notifyError: vi.fn(),
+    });
+
+    // 1. Mid-freeze worksheet switch: start on OriginTab, switch to OtherTab while FreezeLiveBlock is in-flight
+    mockSheets.OnSheetUniversalEmbedSelected({
+      Spec: { SourceKind: 'user_view', TargetId: 'view-1', DisplayMode: 'snapshot' },
+      Label: 'Frozen Orders',
+      EntityName: 'Orders',
+    });
+    mockSheets.FreezeSheetEmbedAcknowledged = true;
+    const freezePromise = mockSheets.ConfirmFreezeSheetEmbed();
+
+    // User switches tabs mid-freeze!
+    currentSheet = sheet2;
+
+    resolveFreeze({
+      Success: true,
+      UpdatedSpec: {
+        BlockID: 'emb-1',
+        Kind: 'EntityView',
+        Mode: 'Frozen',
+        FrozenSnapshot: signedSnap,
+      },
+    });
+    await freezePromise;
+
+    // Must insert into OriginTab (sheet1), NEVER OtherTab (sheet2)!
+    expect(sheet1.EmbeddedArtifacts).toHaveLength(1);
+    expect(sheet2.EmbeddedArtifacts ?? []).toHaveLength(0);
+    expect(updateWorksheetSpy).toHaveBeenCalledWith(sheet1, wb);
+
+    // 2. Reopening an existing frozen artifact embed MUST NOT query live latest version or bypass frozen snapshot
+    const frozenArtifactEmbed = {
+      EmbedID: 'emb-frozen-art-1',
+      Title: 'Frozen Whiteboard Snapshot',
+      ArtifactID: '22222222-2222-4222-8222-222222222222',
+      ArtifactTypeName: 'Whiteboard',
+      AnchorCell: 'D2',
+      WidthPx: 500,
+      HeightPx: 360,
+      AllowInlineEdit: false,
+      SourceKind: 'artifact' as const,
+      TargetID: '22222222-2222-4222-8222-222222222222',
+      DisplayMode: 'snapshot' as const,
+      FrozenSnapshot: signedSnap,
+    };
+    sheet1.EmbeddedArtifacts = [frozenArtifactEmbed];
+    runViewSpy.mockClear();
+
+    await (mockSheets as unknown as { hydrateEmbeddedArtifactVersions: () => Promise<void> })
+      .hydrateEmbeddedArtifactVersions();
+
+    expect(runViewSpy).not.toHaveBeenCalled();
+    expect(mockSheets.EmbeddedArtifactVersions['emb-frozen-art-1']).toBeUndefined();
+    expect(mockSheets.IsUniversalFrameEmbed(frozenArtifactEmbed)).toBe(true);
+    expect(mockSheets.GetEmbedSpecForSheetEmbed(frozenArtifactEmbed).DisplayMode).toBe('snapshot');
+  });
+
+  it('P1-F: frozen Chart honors signed hiddenSeries, frozen Pivot honors explicitly empty columnFields:[], and frozen Pivot formats percentage ShowAs GrandTotal as 100.0%', () => {
+    const user = createMockUser();
+    const entity = {
+      ID: 'e0000000-0000-4000-8000-000000000088',
+      Name: 'Sales',
+      DisplayNameOrName: 'Sales',
+      Fields: [
+        { Name: 'Region', DisplayNameOrName: 'Region', Type: 'nvarchar', IsPrimaryKey: false },
+        { Name: 'Segment', DisplayNameOrName: 'Segment', Type: 'nvarchar', IsPrimaryKey: false },
+        { Name: 'Department', DisplayNameOrName: 'Department', Type: 'nvarchar', IsPrimaryKey: false },
+        { Name: 'Amount', DisplayNameOrName: 'Amount', Type: 'decimal', IsPrimaryKey: false },
+      ],
+      FieldLevelSecurityApplies: false,
+      GetUserPermisions: () => ({ CanRead: true }),
+      GetDeniedReadFields: () => new Set<string>(),
+    } as unknown as EntityInfo;
+    const provider = {
+      CurrentUser: user,
+      Entities: [entity],
+      EntityByName: (name: string) => (name === 'Sales' ? entity : undefined),
+      EntityByID: (id: string) => (id === entity.ID ? entity : undefined),
+    } as unknown as IMetadataProvider;
+
+    const fixture = renderComponentFixture(ArtifactEmbedFrameComponent, {
+      imports: [
+        CommonModule,
+        FormsModule,
+        MJButtonDirective,
+        StubEntityViewerComponent,
+        StubArtifactPluginViewerComponent,
+        StubQueryViewerComponent,
+        StubReactComponent,
+      ],
+      declarations: [ArtifactEmbedFrameComponent],
+      inputs: {
+        Provider: provider,
+        EntityName: 'Sales',
+        Spec: {
+          SourceKind: 'user_view',
+          TargetId: 'view-sales-1',
+          DisplayMode: 'snapshot',
+        } satisfies EmbedContractSpec,
+      },
+    });
+    const comp = fixture.componentInstance;
+
+    // 1. Frozen Chart with hiddenSeries: ['Hidden'] excludes 22 and yields 3 (not 25)
+    comp.FrozenSnapshot = {
+      FrozenAt: '2026-12-12T10:00:00.000Z',
+      FrozenByUserID: user.ID,
+      FrozenByUserName: user.Name,
+      EntityName: 'Sales',
+      ViewTypeName: 'Chart',
+      DisplayState: JSON.stringify({
+        viewTypeConfigs: [
+          {
+            viewTypeName: 'Chart',
+            config: {
+              chartType: 'bar',
+              categoryField: 'Region',
+              valueField: 'Amount',
+              seriesField: 'Segment',
+              op: 'sum',
+              hiddenSeries: ['Hidden'],
+            },
+          },
+        ],
+      }),
+      Columns: [
+        { Name: 'Region', DisplayName: 'Region', Type: 'string' },
+        { Name: 'Segment', DisplayName: 'Segment', Type: 'string' },
+        { Name: 'Amount', DisplayName: 'Amount', Type: 'number' },
+      ],
+      Rows: [
+        { Region: 'West', Segment: 'Visible', Amount: 3 },
+        { Region: 'West', Segment: 'Hidden', Amount: 22 },
+      ],
+      TotalRowCount: 2,
+      SecurityWarningAcknowledged: true,
+    };
+    const chartBars = comp.FrozenChartBars;
+    expect(chartBars).toHaveLength(1);
+    expect(chartBars[0].Label).toBe('West');
+    expect(chartBars[0].Value).toBe(3);
+
+    // 2. Frozen Pivot with explicitly empty columnFields: [] + percent_of_total ShowAs (raw sum 36 -> 100.0%, NOT 3600.0%)
+    comp.FrozenSnapshot = {
+      FrozenAt: '2026-12-12T10:00:00.000Z',
+      FrozenByUserID: user.ID,
+      FrozenByUserName: user.Name,
+      EntityName: 'Sales',
+      ViewTypeName: 'Pivot',
+      DisplayState: JSON.stringify({
+        viewTypeConfigs: [
+          {
+            viewTypeName: 'Pivot',
+            config: {
+              rowFields: ['Region'],
+              columnFields: [],
+              values: [{ field: 'Amount', op: 'sum', showAs: 'percent_of_total' }],
+            },
+          },
+        ],
+      }),
+      Columns: [
+        { Name: 'Region', DisplayName: 'Region', Type: 'string' },
+        { Name: 'Department', DisplayName: 'Department', Type: 'string' },
+        { Name: 'Amount', DisplayName: 'Amount', Type: 'number' },
+      ],
+      Rows: [
+        { Region: 'West', Department: 'Enterprise', Amount: 12 },
+        { Region: 'East', Department: 'SMB', Amount: 24 },
+      ],
+      TotalRowCount: 2,
+      SecurityWarningAcknowledged: true,
+    };
+    const pivot = comp.FrozenPivotMatrix;
+    expect(pivot).not.toBeNull();
+    // Must honor explicitly empty columnFields: [] -> single 'Total' column, NOT ['Enterprise', 'SMB']!
+    expect(pivot!.ColHeaders).toEqual(['Total']);
+    // Raw grand total is 36, but percentage display grand total MUST be '100.0%' (never '3600.0%')!
+    expect(pivot!.RawGrandTotal).toBe(36);
+    expect(pivot!.GrandTotal).toBe('100.0%');
   });
 });

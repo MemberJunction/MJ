@@ -10,6 +10,221 @@ export type ChartAggregateOp = 'count' | 'sum' | 'avg' | 'min' | 'max';
 /** Date bucketing granularity when `CategoryField` holds temporal values. */
 export type ChartDateBucket = 'day' | 'week' | 'month' | 'quarter' | 'year';
 
+/** Half-open ISO `YYYY-MM-DD` date range (`[StartDate, EndExclusiveDate)`) covering a single date bucket. */
+export interface DateBucketRange {
+  /** Inclusive ISO `YYYY-MM-DD` start bound of the bucket. */
+  StartDate: string;
+  /** Exclusive ISO `YYYY-MM-DD` upper bound of the bucket. */
+  EndExclusiveDate: string;
+}
+
+const ISO_YEAR_PATTERN = /^(\d{4})$/;
+const ISO_QUARTER_PATTERN = /^(\d{4})-Q([1-4])$/i;
+const ISO_MONTH_PATTERN = /^(\d{4})-(\d{2})$/;
+const ISO_DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
+const ISO_WEEK_PATTERN = /^(\d{4})-W(\d{2})$/i;
+const DAYS_PER_WEEK = 7; // Calendar invariant: 7 days in a week
+const MONTHS_PER_QUARTER = 3; // Calendar invariant: 3 months per quarter
+
+function formatUtcIsoDate(date: Date): string {
+  const y = String(date.getUTCFullYear()).padStart(4, '0');
+  const m = String(date.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(date.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function makeStrictUtcDate(year: number, month1Based: number, day: number): Date | null {
+  if (!Number.isInteger(year) || !Number.isInteger(month1Based) || !Number.isInteger(day)) {
+    return null;
+  }
+  if (month1Based < 1 || month1Based > 12 || day < 1 || day > 31) {
+    return null;
+  }
+  const date = new Date(Date.UTC(year, month1Based - 1, day));
+  if (
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month1Based - 1 ||
+    date.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return date;
+}
+
+function parseIsoWeekRange(isoYear: number, isoWeek: number): DateBucketRange | null {
+  if (isoWeek < 1 || isoWeek > 53) {
+    return null;
+  }
+  // ISO-8601 week 1 is the week containing January 4 (first Thursday of the ISO year).
+  const jan4 = new Date(Date.UTC(isoYear, 0, 4));
+  const jan4MondayOffset = (jan4.getUTCDay() + 6) % DAYS_PER_WEEK;
+  const start = new Date(Date.UTC(isoYear, 0, 4 - jan4MondayOffset + (isoWeek - 1) * DAYS_PER_WEEK));
+  const thursday = new Date(start.getTime());
+  thursday.setUTCDate(thursday.getUTCDate() + 3);
+  if (thursday.getUTCFullYear() !== isoYear) {
+    return null;
+  }
+  const end = new Date(start.getTime());
+  end.setUTCDate(end.getUTCDate() + DAYS_PER_WEEK);
+  return { StartDate: formatUtcIsoDate(start), EndExclusiveDate: formatUtcIsoDate(end) };
+}
+
+/**
+ * Formats a raw field value into its canonical date-bucket label (`'YYYY'`, `'YYYY-Q#'`,
+ * `'YYYY-MM'`, Monday `'YYYY-MM-DD'`, or `'YYYY-MM-DD'`).
+ *
+ * Single source of truth shared by {@link ChartSeriesEngine} and Chart/Pivot drill-downs so
+ * bucket aggregation and drill-down record matching always agree 100%.
+ */
+export function FormatDateBucket(
+  raw: ViewingFieldValue,
+  bucket: ChartDateBucket,
+  dateOnly = true,
+  blankLabel = '(Blank)'
+): string {
+  if (raw === null || raw === undefined || raw === '') {
+    return blankLabel;
+  }
+  if (typeof raw === 'string' && raw.trim().length === 0) {
+    return blankLabel;
+  }
+  const date = raw instanceof Date ? raw : new Date(String(raw));
+  if (Number.isNaN(date.getTime())) {
+    return String(raw).trim() || blankLabel;
+  }
+
+  // Use UTC components for SQL date-only fields (and default standalone calls) to prevent timezone day-shift
+  const year = dateOnly ? date.getUTCFullYear() : date.getFullYear();
+  const monthIndex = dateOnly ? date.getUTCMonth() : date.getMonth();
+  const day = dateOnly ? date.getUTCDate() : date.getDate();
+
+  switch (bucket) {
+    case 'year':
+      return String(year);
+    case 'quarter':
+      return `${year}-Q${Math.floor(monthIndex / MONTHS_PER_QUARTER) + 1}`;
+    case 'month':
+      return `${year}-${String(monthIndex + 1).padStart(2, '0')}`;
+    case 'week': {
+      const utcDate = new Date(Date.UTC(year, monthIndex, day));
+      const dayOffset = (utcDate.getUTCDay() + 6) % DAYS_PER_WEEK;
+      utcDate.setUTCDate(utcDate.getUTCDate() - dayOffset);
+      return formatUtcIsoDate(utcDate);
+    }
+    case 'day':
+      return `${String(year).padStart(4, '0')}-${String(monthIndex + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  }
+}
+
+function parseQuarterBucketRange(trimmed: string): DateBucketRange | null {
+  const m = ISO_QUARTER_PATTERN.exec(trimmed);
+  if (!m) return null;
+  const year = Number(m[1]);
+  const quarter = Number(m[2]);
+  const startMonth = (quarter - 1) * MONTHS_PER_QUARTER + 1;
+  const endYear = quarter === 4 ? year + 1 : year;
+  const endMonth = quarter === 4 ? 1 : startMonth + MONTHS_PER_QUARTER;
+  return {
+    StartDate: `${String(year).padStart(4, '0')}-${String(startMonth).padStart(2, '0')}-01`,
+    EndExclusiveDate: `${String(endYear).padStart(4, '0')}-${String(endMonth).padStart(2, '0')}-01`,
+  };
+}
+
+function parseMonthBucketRange(trimmed: string): DateBucketRange | null {
+  const m = ISO_MONTH_PATTERN.exec(trimmed);
+  if (!m) return null;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  if (month < 1 || month > 12) return null;
+  const endYear = month === 12 ? year + 1 : year;
+  const endMonth = month === 12 ? 1 : month + 1;
+  return {
+    StartDate: `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-01`,
+    EndExclusiveDate: `${String(endYear).padStart(4, '0')}-${String(endMonth).padStart(2, '0')}-01`,
+  };
+}
+
+function parseWeekBucketRange(trimmed: string): DateBucketRange | null {
+  const dateMatch = ISO_DATE_PATTERN.exec(trimmed);
+  if (dateMatch) {
+    const start = makeStrictUtcDate(Number(dateMatch[1]), Number(dateMatch[2]), Number(dateMatch[3]));
+    if (!start) return null;
+    const end = new Date(start.getTime());
+    end.setUTCDate(end.getUTCDate() + DAYS_PER_WEEK);
+    return { StartDate: formatUtcIsoDate(start), EndExclusiveDate: formatUtcIsoDate(end) };
+  }
+  const isoWeekMatch = ISO_WEEK_PATTERN.exec(trimmed);
+  return isoWeekMatch ? parseIsoWeekRange(Number(isoWeekMatch[1]), Number(isoWeekMatch[2])) : null;
+}
+
+function parseDayBucketRange(trimmed: string): DateBucketRange | null {
+  const m = ISO_DATE_PATTERN.exec(trimmed);
+  if (!m) return null;
+  const start = makeStrictUtcDate(Number(m[1]), Number(m[2]), Number(m[3]));
+  if (!start) return null;
+  const end = new Date(start.getTime());
+  end.setUTCDate(end.getUTCDate() + 1);
+  return { StartDate: formatUtcIsoDate(start), EndExclusiveDate: formatUtcIsoDate(end) };
+}
+
+/**
+ * Parses a date-bucket label produced by {@link FormatDateBucket} (or an ISO `'YYYY-Www'` week label)
+ * into a half-open ISO date range `[StartDate, EndExclusiveDate)`, or `null` for `'(Blank)'` / invalid labels.
+ */
+export function BuildDateBucketRange(
+  bucketLabel: string,
+  bucket: ChartDateBucket
+): DateBucketRange | null {
+  const trimmed = typeof bucketLabel === 'string' ? bucketLabel.trim() : '';
+  if (!trimmed || trimmed === '(Blank)') {
+    return null;
+  }
+
+  switch (bucket) {
+    case 'year': {
+      const m = ISO_YEAR_PATTERN.exec(trimmed);
+      if (!m) return null;
+      const year = Number(m[1]);
+      return {
+        StartDate: `${String(year).padStart(4, '0')}-01-01`,
+        EndExclusiveDate: `${String(year + 1).padStart(4, '0')}-01-01`,
+      };
+    }
+    case 'quarter':
+      return parseQuarterBucketRange(trimmed);
+    case 'month':
+      return parseMonthBucketRange(trimmed);
+    case 'week':
+      return parseWeekBucketRange(trimmed);
+    case 'day':
+      return parseDayBucketRange(trimmed);
+  }
+}
+
+/**
+ * Builds a MemberJunction SQL `WHERE` predicate for a date-bucketed field and bucket label:
+ * - `'(Blank)'` / empty → `[Field] IS NULL`
+ * - Valid bucket range → `([Field] >= 'YYYY-MM-DD' AND [Field] < 'YYYY-MM-DD')`
+ * - Unparseable fallback → `[Field] = '<escaped>'`
+ */
+export function BuildDateBucketSqlPredicate(
+  fieldName: string,
+  bucketLabel: string,
+  bucket: ChartDateBucket
+): string {
+  const safeField = fieldName.trim().replace(/\]/g, ']]');
+  const trimmed = typeof bucketLabel === 'string' ? bucketLabel.trim() : '';
+  if (!trimmed || trimmed === '(Blank)') {
+    return `[${safeField}] IS NULL`;
+  }
+  const range = BuildDateBucketRange(trimmed, bucket);
+  if (range) {
+    return `([${safeField}] >= '${range.StartDate}' AND [${safeField}] < '${range.EndExclusiveDate}')`;
+  }
+  const escaped = trimmed.replace(/'/g, "''");
+  return `[${safeField}] = '${escaped}'`;
+}
+
 /** Category ordering modes. */
 export type ChartCategorySort = 'category' | 'value_desc' | 'value_asc';
 
@@ -84,6 +299,10 @@ export interface ChartLinearTrendline {
 export interface ChartProjection {
   /** Ordered category labels on the X-axis / slice labels. */
   Categories: string[];
+  /** Aligned 1:1 with `Categories`; `true` ONLY at the synthetic overflow bucket index, `false` for all real categories (including a real category literally named `"Other"`). */
+  CategoryIsOverflow: boolean[];
+  /** Index of the synthetic overflow bucket in `Categories`, or `-1` when no overflow bucket is present. */
+  OverflowCategoryIndex: number;
   /** One or more aligned series (filtered by `HiddenSeries` if provided). */
   Series: ChartDataSeries[];
   /** All available series names before `HiddenSeries` filtering (used to render legend toggles). */
@@ -136,11 +355,13 @@ export class ChartSeriesEngine {
       config.ValueField,
       config.SecondaryValueField,
       config.SeriesField,
-    ].filter((f): f is string => Boolean(f && f.trim().length > 0));
+    ].filter((f): f is string => typeof f === 'string' && f.trim().length > 0);
 
     if (fieldsToCheck.some((f) => denied.has(f.trim().toLowerCase()))) {
       return {
         Categories: [],
+        CategoryIsOverflow: [],
+        OverflowCategoryIndex: -1,
         Series: [],
         AllSeriesNames: [],
         GrandTotal: 0,
@@ -222,7 +443,9 @@ export class ChartSeriesEngine {
     let truncatedCategoryCount = 0;
     const maxCats = config.MaxCategories;
     if (typeof maxCats === 'number' && maxCats > 0 && orderedCategories.length > maxCats) {
-      overflowLabel = config.GroupOverflowLabel?.trim() || 'Other';
+      const rawOverflowLabel =
+        typeof config.GroupOverflowLabel === 'string' ? config.GroupOverflowLabel.trim() : '';
+      overflowLabel = rawOverflowLabel || 'Other';
       const kept = orderedCategories.slice(0, maxCats);
       const overflowCats = orderedCategories.slice(maxCats);
       truncatedCategoryCount = overflowCats.length;
@@ -290,8 +513,10 @@ export class ChartSeriesEngine {
     }));
 
     if (isCombo) {
+      const rawSecondaryLabel =
+        typeof config.SecondarySeriesLabel === 'string' ? config.SecondarySeriesLabel.trim() : '';
       const secondaryLabel =
-        config.SecondarySeriesLabel?.trim() ||
+        rawSecondaryLabel ||
         (config.SecondaryValueField ? `${secondaryOp.toUpperCase()}(${config.SecondaryValueField})` : 'Count (Line)');
       allSeries.push({
         Name: secondaryLabel,
@@ -308,7 +533,7 @@ export class ChartSeriesEngine {
     }
 
     const allSeriesNames = allSeries.map((s) => s.Name);
-    const hiddenSet = new Set((config.HiddenSeries ?? []).map((h) => h.toLowerCase()));
+    const hiddenSet = this.buildHiddenSeriesSet(config.HiddenSeries);
     const visibleSeries = hiddenSet.size > 0
       ? allSeries.filter((s) => !hiddenSet.has(s.Name.toLowerCase()))
       : allSeries;
@@ -323,8 +548,13 @@ export class ChartSeriesEngine {
       }
     }
 
+    const categoryIsOverflow = orderedKeys.map((catKey) => overflowKey !== null && catKey === overflowKey);
+    const overflowCategoryIndex = overflowKey !== null ? orderedKeys.indexOf(overflowKey) : -1;
+
     return {
       Categories: orderedCategories,
+      CategoryIsOverflow: categoryIsOverflow,
+      OverflowCategoryIndex: overflowCategoryIndex,
       Series: visibleSeries,
       AllSeriesNames: allSeriesNames,
       GrandTotal: grandTotal,
@@ -353,7 +583,7 @@ export class ChartSeriesEngine {
     }
 
     const allSeriesNames = Array.from(seriesNamesSet).sort((a, b) => a.localeCompare(b));
-    const hiddenSet = new Set((config.HiddenSeries ?? []).map((h) => h.toLowerCase()));
+    const hiddenSet = this.buildHiddenSeriesSet(config.HiddenSeries);
     const visiblePoints = hiddenSet.size > 0
       ? allPoints.filter((p) => !hiddenSet.has(p.Series.toLowerCase()))
       : allPoints;
@@ -362,6 +592,8 @@ export class ChartSeriesEngine {
 
     return {
       Categories: [],
+      CategoryIsOverflow: [],
+      OverflowCategoryIndex: -1,
       Series: [],
       AllSeriesNames: allSeriesNames,
       ScatterPoints: visiblePoints,
@@ -371,6 +603,22 @@ export class ChartSeriesEngine {
       TruncatedCategoryCount: 0,
       RestrictedByFls: false,
     };
+  }
+
+  private static buildHiddenSeriesSet(hiddenSeries: unknown): Set<string> {
+    const result = new Set<string>();
+    if (!Array.isArray(hiddenSeries)) {
+      return result;
+    }
+    for (const entry of hiddenSeries) {
+      if (typeof entry === 'string') {
+        const normalized = entry.trim().toLowerCase();
+        if (normalized.length > 0) {
+          result.add(normalized);
+        }
+      }
+    }
+    return result;
   }
 
   private static computeLinearTrendline(points: readonly ChartScatterPoint[]): ChartLinearTrendline | null {
@@ -481,34 +729,6 @@ export class ChartSeriesEngine {
     if (!bucket) {
       return raw instanceof Date ? raw.toISOString().split('T')[0] : String(raw);
     }
-
-    const date = raw instanceof Date ? raw : new Date(String(raw));
-    if (Number.isNaN(date.getTime())) {
-      return String(raw);
-    }
-
-    // Use UTC components for SQL date-only fields to avoid timezone day-shift
-    const year = dateOnly ? date.getUTCFullYear() : date.getFullYear();
-    const monthIndex = dateOnly ? date.getUTCMonth() : date.getMonth();
-    const day = dateOnly ? date.getUTCDate() : date.getDate();
-
-    switch (bucket) {
-      case 'year':
-        return String(year);
-      case 'quarter':
-        return `${year}-Q${Math.floor(monthIndex / 3) + 1}`;
-      case 'month':
-        return `${year}-${String(monthIndex + 1).padStart(2, '0')}`;
-      case 'week': {
-        const local = new Date(year, monthIndex, day);
-        const dayOffset = (local.getDay() + 6) % 7;
-        local.setDate(local.getDate() - dayOffset);
-        return `${local.getFullYear()}-${String(local.getMonth() + 1).padStart(2, '0')}-${String(
-          local.getDate()
-        ).padStart(2, '0')}`;
-      }
-      case 'day':
-        return `${year}-${String(monthIndex + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-    }
+    return FormatDateBucket(raw, bucket, dateOnly);
   }
 }

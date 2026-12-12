@@ -234,6 +234,16 @@ function fakeExplorerState(overrides: Partial<DataExplorerState>, holdLoad: bool
     selectView: vi.fn((viewId: string | null) =>
       state$.next({ ...state$.value, selectedViewId: viewId })
     ),
+    SelectEntityAndView: vi.fn((entityName: string, viewId: string | null, smartFilterPrompt?: string) =>
+      state$.next({
+        ...state$.value,
+        selectedEntityName: entityName,
+        selectedViewId: viewId,
+        smartFilterPrompt: smartFilterPrompt ?? '',
+        selectedRecordId: null,
+        detailPanelOpen: false,
+      })
+    ),
     trackEntityAccess: vi.fn(),
     setSmartFilterPrompt: vi.fn((prompt: string) =>
       state$.next({ ...state$.value, smartFilterPrompt: prompt })
@@ -705,18 +715,18 @@ describe('DataExplorerDashboardComponent (DOM)', () => {
     expect(fixture.componentInstance.SavedViewCounts.Favorites).toBe(1);
   });
 
-  it('supports inline search, expand/collapse beyond 8 cards, and distinct mini-thumbnails for all 10 ViewTypes', async () => {
+  it('supports inline search, expand/collapse beyond 8 cards, and metadata-driven SVG previews for all 10 ViewTypes', async () => {
     const viewTypeDefs = [
-      { ID: 'vt-01', Name: 'Grid' },
-      { ID: 'vt-02', Name: 'Cards' },
-      { ID: 'vt-03', Name: 'Kanban' },
-      { ID: 'vt-04', Name: 'Chart' },
-      { ID: 'vt-05', Name: 'Pivot' },
-      { ID: 'vt-06', Name: 'Map' },
-      { ID: 'vt-07', Name: 'Timeline' },
-      { ID: 'vt-08', Name: 'Calendar' },
-      { ID: 'vt-09', Name: 'Cluster' },
-      { ID: 'vt-10', Name: 'TagCloud' },
+      { ID: 'vt-01', Name: 'Grid', DisplayName: 'Grid', Configuration: JSON.stringify({ DefaultPreviewSvg: '<svg viewBox="0 0 160 56"><rect x="1" y="1" width="11" height="11" fill="var(--mj-brand-primary)"/></svg>' }) },
+      { ID: 'vt-02', Name: 'Cards', DisplayName: 'Cards', Configuration: JSON.stringify({ DefaultPreviewSvg: '<svg viewBox="0 0 160 56"><rect x="2" y="2" width="12" height="12" fill="var(--mj-brand-primary)"/></svg>' }) },
+      { ID: 'vt-03', Name: 'Kanban', DisplayName: 'Kanban', Configuration: JSON.stringify({ DefaultPreviewSvg: '<svg viewBox="0 0 160 56"><rect x="3" y="3" width="13" height="13" fill="var(--mj-brand-primary)"/></svg>' }) },
+      { ID: 'vt-04', Name: 'Chart', DisplayName: 'Chart', Configuration: JSON.stringify({ DefaultPreviewSvg: '<svg viewBox="0 0 160 56"><rect x="4" y="4" width="14" height="14" fill="var(--mj-brand-primary)"/></svg>' }) },
+      { ID: 'vt-05', Name: 'Pivot', DisplayName: 'Pivot', Configuration: JSON.stringify({ DefaultPreviewSvg: '<svg viewBox="0 0 160 56"><rect x="5" y="5" width="15" height="15" fill="var(--mj-brand-primary)"/></svg>' }) },
+      { ID: 'vt-06', Name: 'Map', DisplayName: 'Map', Configuration: JSON.stringify({ DefaultPreviewSvg: '<svg viewBox="0 0 160 56"><rect x="6" y="6" width="16" height="16" fill="var(--mj-brand-primary)"/></svg>' }) },
+      { ID: 'vt-07', Name: 'Timeline', DisplayName: 'Timeline', Configuration: JSON.stringify({ DefaultPreviewSvg: '<svg viewBox="0 0 160 56"><rect x="7" y="7" width="17" height="17" fill="var(--mj-brand-primary)"/></svg>' }) },
+      { ID: 'vt-08', Name: 'Calendar', DisplayName: 'Calendar', Configuration: JSON.stringify({ DefaultPreviewSvg: '<svg viewBox="0 0 160 56"><rect x="8" y="8" width="18" height="18" fill="var(--mj-brand-primary)"/></svg>' }) },
+      { ID: 'vt-09', Name: 'Cluster', DisplayName: 'Cluster', Configuration: JSON.stringify({ DefaultPreviewSvg: '<svg viewBox="0 0 160 56"><rect x="9" y="9" width="19" height="19" fill="var(--mj-brand-primary)"/></svg>' }) },
+      { ID: 'vt-10', Name: 'TagCloud', DisplayName: 'Tag Cloud', Configuration: JSON.stringify({ DefaultPreviewSvg: '<svg viewBox="0 0 160 56"><rect x="10" y="10" width="20" height="20" fill="var(--mj-brand-primary)"/></svg>' }) },
     ];
     vi.spyOn(ViewTypeEngine, 'Instance', 'get').mockReturnValue({
       Config: vi.fn().mockResolvedValue(undefined),
@@ -758,21 +768,14 @@ describe('DataExplorerDashboardComponent (DOM)', () => {
     expect(QueryAll(fixture, '[data-testid="studio-view-card"]').length).toBe(14);
     expect(Text(fixture, '[data-testid="studio-views-expand-btn"]')).toContain('Show less');
 
-    // Every one of the 10 ViewTypes renders its dedicated mini-thumbnail motif
-    for (const motifClass of [
-      '.motif-grid',
-      '.motif-cards',
-      '.motif-kanban',
-      '.motif-chart',
-      '.motif-pivot',
-      '.motif-map',
-      '.motif-timeline',
-      '.motif-calendar',
-      '.motif-cluster',
-      '.motif-tagcloud',
-    ]) {
-      expect(Query(fixture, motifClass)).not.toBeNull();
-    }
+    // Every card renders its metadata SVG inside .svc-preview-canvas (zero hardcoded .motif-* HTML)
+    const canvases = QueryAll(fixture, '.svc-preview-canvas');
+    expect(canvases.length).toBe(14);
+    expect(Query(fixture, '.svc-motif')).toBeNull();
+    const renderedWidths = new Set(
+      canvases.map((canvas) => canvas.querySelector('svg rect')?.getAttribute('width'))
+    );
+    expect(renderedWidths.size).toBe(10);
 
     // Collapsing returns to 8 cards
     Click(fixture, '[data-testid="studio-views-expand-btn"]');
@@ -791,5 +794,236 @@ describe('DataExplorerDashboardComponent (DOM)', () => {
     fixture.detectChanges();
     expect(QueryAll(fixture, '[data-testid="studio-view-card"]').length).toBe(8);
     expect(Query(fixture, '[data-testid="studio-views-expand-btn"]')).not.toBeNull();
+  });
+
+  it('opens a Map saved view card atomically without emitting intermediate null viewId and keeps preview badges separate from SVG canvas', async () => {
+    const mapViewTypeId = 'ECC439A3-2042-4B01-80B0-C64D267684BA';
+    vi.spyOn(ViewTypeEngine, 'Instance', 'get').mockReturnValue({
+      Config: vi.fn().mockResolvedValue(undefined),
+      ViewTypes: [
+        {
+          ID: mapViewTypeId,
+          Name: 'Map',
+          DisplayName: 'Map',
+          Configuration: JSON.stringify({
+            DefaultPreviewSvg: '<svg viewBox="0 0 160 56"><circle cx="40" cy="22" r="4.5" fill="var(--mj-brand-primary)"/></svg>',
+            PreviewMotifs: [
+              {
+                MatchField: 'renderMode',
+                MatchValue: 'cluster',
+                SubtypeLabel: 'Cluster',
+                PreviewSvg: '<svg viewBox="0 0 160 56"><circle cx="46" cy="28" r="14" fill="var(--mj-brand-primary)" fill-opacity="0.2"/></svg>',
+              },
+            ],
+          }),
+        },
+      ],
+    } as unknown as ViewTypeEngine);
+
+    const mapView = {
+      ID: '99E510A6-2160-4664-BE08-8EC28A64FA2E',
+      EntityID: ACCOUNTS.ID,
+      UserID: '99999999-9999-4999-8999-999999999999',
+      Name: 'ICF Members — World Map',
+      Description: 'Global member map',
+      IsShared: true,
+      IsDefault: false,
+      ViewTypeID: mapViewTypeId,
+      DisplayStateObject: { viewTypeConfigs: [{ viewTypeId: mapViewTypeId, config: { renderMode: 'cluster' } }] },
+      SmartFilterEnabled: false,
+      UserCanView: true,
+      UserCanEdit: true,
+      UserCanDelete: true,
+      UserFirstLast: 'Other User',
+      __mj_UpdatedAt: new Date('2026-12-12T10:00:00Z'),
+    } as unknown as MJUserViewEntityExtended;
+
+    const { fixture, explorerState } = await renderExplorer({
+      entities: [ACCOUNTS],
+      savedViews: [mapView],
+    });
+
+    // Badges live in dedicated .svc-preview-badges top sibling strictly above .svc-preview-canvas
+    const previewEl = Query(fixture, '.svc-preview');
+    expect(previewEl).not.toBeNull();
+    const badgesHeader = previewEl!.querySelector('.svc-preview-badges');
+    const canvasEl = previewEl!.querySelector('.svc-preview-canvas');
+    expect(badgesHeader).not.toBeNull();
+    expect(canvasEl).not.toBeNull();
+    expect(canvasEl!.querySelector('svg circle')?.getAttribute('r')).toBe('14');
+    expect(badgesHeader!.querySelector('.svc-type-badge')?.textContent).toContain('Map · Cluster');
+    expect(badgesHeader!.querySelector('.svc-shared-badge')?.textContent).toContain('Shared');
+    expect(badgesHeader!.contains(canvasEl!)).toBe(false);
+    expect(previewEl!.children[0]).toBe(badgesHeader);
+    expect(previewEl!.children[1]).toBe(canvasEl);
+
+    // Clicking the Map saved view card calls atomic SelectEntityAndView once
+    // and never calls selectEntity (which would emit an intermediate selectedViewId: null URL).
+    const emittedViewIds: Array<string | null> = [];
+    const sub = explorerState.State.subscribe((s) => emittedViewIds.push(s.selectedViewId));
+    const card = fixture.componentInstance.HomeSpotlightViews[0];
+    explorerState.selectEntity.mockClear();
+    explorerState.SelectEntityAndView.mockClear();
+    emittedViewIds.length = 0;
+
+    fixture.componentInstance.OnSavedViewCardSelected(card);
+    await settle();
+    fixture.detectChanges();
+    sub.unsubscribe();
+
+    expect(explorerState.SelectEntityAndView).toHaveBeenCalledTimes(1);
+    expect(explorerState.SelectEntityAndView).toHaveBeenCalledWith(ACCOUNTS.Name, mapView.ID, '');
+    expect(explorerState.selectEntity).not.toHaveBeenCalled();
+    expect(emittedViewIds).toEqual([mapView.ID]);
+    expect(fixture.componentInstance.SelectedEntity?.Name).toBe(ACCOUNTS.Name);
+    expect(fixture.componentInstance.SelectedViewEntity?.ID).toBe(mapView.ID);
+    expect(fixture.componentInstance.SelectedViewEntity?.ViewTypeID).toBe(mapViewTypeId);
+  });
+
+  it('renders subtype motifs (Donut/Combo/Scatter/Heatmap/Gantt), custom third-party ViewType (SankeyFlow), strips malicious SVG, and memoizes SafeHtml', async () => {
+    const VT_CHART = '01F114F2-FABF-4873-B278-93CD1C6C45FB';
+    const VT_PIVOT = '0AA349EF-CFA3-4525-AB22-65C99DB3D674';
+    const VT_TIMELINE = 'BCD1C1B8-158A-45A4-9525-D4A2BC096AAF';
+    const VT_SANKEY = '66666666-6666-4666-8666-666666666666';
+    const VT_MALICIOUS = '77777777-7777-4777-8777-777777777777';
+
+    vi.spyOn(ViewTypeEngine, 'Instance', 'get').mockReturnValue({
+      Config: vi.fn().mockResolvedValue(undefined),
+      ViewTypes: [
+        {
+          ID: VT_CHART,
+          Name: 'Chart',
+          DisplayName: 'Chart',
+          Configuration: JSON.stringify({
+            DefaultPreviewSvg: '<svg viewBox="0 0 160 56"><rect x="24" y="12" width="20" height="36" fill="var(--mj-brand-primary)"/></svg>',
+            PreviewMotifs: [
+              { MatchField: 'chartType', MatchValue: 'donut', SubtypeLabel: 'Donut', PreviewSvg: '<svg viewBox="0 0 160 56"><circle cx="62" cy="28" r="18" stroke="var(--mj-brand-primary)" stroke-width="8"/></svg>' },
+              { MatchField: 'chartType', MatchValue: 'combo', SubtypeLabel: 'Combo', PreviewSvg: '<svg viewBox="0 0 160 56"><polyline points="33,22 123,9" stroke="var(--mj-status-warning)"/></svg>' },
+              { MatchField: 'chartType', MatchValue: 'scatter', SubtypeLabel: 'Scatter', PreviewSvg: '<svg viewBox="0 0 160 56"><line x1="24" y1="42" x2="138" y2="12" stroke="var(--mj-status-warning)"/></svg>' },
+            ],
+          }),
+        },
+        {
+          ID: VT_PIVOT,
+          Name: 'Pivot',
+          DisplayName: 'Pivot',
+          Configuration: JSON.stringify({
+            DefaultPreviewSvg: '<svg viewBox="0 0 160 56"><rect x="8" y="5" width="44" height="12" fill="var(--mj-brand-primary)"/></svg>',
+            PreviewMotifs: [
+              { MatchField: 'cellVisualization', MatchValue: 'heatmap', SubtypeLabel: 'Heatmap', PreviewSvg: '<svg viewBox="0 0 160 56"><rect x="58" y="22" width="44" height="12" fill="var(--mj-brand-primary)" fill-opacity="0.78"/></svg>' },
+            ],
+          }),
+        },
+        {
+          ID: VT_TIMELINE,
+          Name: 'Timeline',
+          DisplayName: 'Timeline',
+          Configuration: JSON.stringify({
+            DefaultPreviewSvg: '<svg viewBox="0 0 160 56"><line x1="34" y1="6" x2="34" y2="50" stroke="var(--mj-border-strong)"/></svg>',
+            PreviewMotifs: [
+              { MatchField: 'mode', MatchValue: 'gantt', SubtypeLabel: 'Gantt', PreviewSvg: '<svg viewBox="0 0 160 56"><rect x="18" y="13" width="54" height="5" fill="var(--mj-brand-primary)"/></svg>' },
+            ],
+          }),
+        },
+        {
+          ID: VT_SANKEY,
+          Name: 'SankeyFlow',
+          DisplayName: 'Sankey Flow',
+          Icon: 'fa-solid fa-diagram-next',
+          Configuration: JSON.stringify({
+            DefaultPreviewSvg: '<svg viewBox="0 0 160 56"><path d="M10 10 L150 46" stroke="var(--mj-brand-primary)" stroke-width="4"/></svg>',
+          }),
+        },
+        {
+          ID: VT_MALICIOUS,
+          Name: 'CustomUnsafe',
+          DisplayName: 'Custom Unsafe',
+          Configuration: JSON.stringify({
+            DefaultPreviewSvg:
+              '<svg viewBox="0 0 160 56" onload="window.__xss=1"><script>window.__xss=2</script><foreignObject><div>bad</div></foreignObject><rect x="10" y="10" width="30" height="14" fill="var(--mj-status-success)"/></svg>',
+          }),
+        },
+      ],
+    } as unknown as ViewTypeEngine);
+
+    const makeCardView = (id: string, name: string, vtId: string, displayStateObj?: Record<string, unknown>, dayOffset = 0) =>
+      ({
+        ID: id,
+        EntityID: ACCOUNTS.ID,
+        UserID: 'test-user-id',
+        Name: name,
+        Description: '',
+        IsShared: false,
+        IsDefault: false,
+        ViewTypeID: vtId,
+        DisplayStateObject: displayStateObj ?? null,
+        SmartFilterEnabled: false,
+        UserCanView: true,
+        UserCanEdit: true,
+        UserCanDelete: true,
+        UserFirstLast: 'Test User',
+        __mj_UpdatedAt: new Date(Date.UTC(2026, 11, 20 - dayOffset)),
+      }) as unknown as MJUserViewEntityExtended;
+
+    const views = [
+      makeCardView('20000000-0000-4000-8000-000000000001', 'Revenue Mix', VT_CHART, { viewTypeConfigs: [{ viewTypeId: VT_CHART, config: { chartType: 'donut' } }] }, 0),
+      makeCardView('20000000-0000-4000-8000-000000000002', 'ARR vs Churn', VT_CHART, { viewTypeConfigs: { Chart: { chartType: 'combo' } } }, 1),
+      makeCardView('20000000-0000-4000-8000-000000000003', 'Deal Size Dispersion', VT_CHART, { viewTypeConfigs: [{ viewTypeId: VT_CHART.toLowerCase(), config: { chartType: 'scatter' } }] }, 2),
+      makeCardView('20000000-0000-4000-8000-000000000004', 'Plain Chart Fallback', VT_CHART, { viewTypeConfigs: [{ viewTypeId: VT_CHART, config: { chartType: 'bar' } }] }, 3),
+      makeCardView('20000000-0000-4000-8000-000000000005', 'Region Intensity', VT_PIVOT, { viewTypeConfigs: [{ viewTypeId: VT_PIVOT, config: { cellVisualization: 'heatmap' } }] }, 4),
+      makeCardView('20000000-0000-4000-8000-000000000006', 'Q1 Milestones', VT_TIMELINE, { viewTypeConfigs: [{ viewTypeId: VT_TIMELINE, config: { mode: 'gantt' } }] }, 5),
+      makeCardView('20000000-0000-4000-8000-000000000007', 'Pipeline Sankey', VT_SANKEY, undefined, 6),
+      makeCardView('20000000-0000-4000-8000-000000000008', 'Untrusted Metadata', VT_MALICIOUS, undefined, 7),
+    ];
+
+    const { fixture } = await renderExplorer({
+      entities: [ACCOUNTS],
+      savedViews: views,
+    });
+
+    const cards = QueryAll(fixture, '[data-testid="studio-view-card"]');
+    expect(cards.length).toBe(8);
+
+    const cardByTitle = (title: string) =>
+      cards.find((c) => c.querySelector('.svc-title')?.textContent?.trim() === title)!;
+
+    expect(cardByTitle('Revenue Mix').querySelector('.svc-type-badge')?.textContent).toContain('Chart · Donut');
+    expect(cardByTitle('Revenue Mix').querySelector('.svc-preview-canvas svg circle')).not.toBeNull();
+
+    expect(cardByTitle('ARR vs Churn').querySelector('.svc-type-badge')?.textContent).toContain('Chart · Combo');
+    expect(cardByTitle('ARR vs Churn').querySelector('.svc-preview-canvas svg polyline')).not.toBeNull();
+
+    expect(cardByTitle('Deal Size Dispersion').querySelector('.svc-type-badge')?.textContent).toContain('Chart · Scatter');
+    expect(cardByTitle('Deal Size Dispersion').querySelector('.svc-preview-canvas svg line')).not.toBeNull();
+
+    expect(cardByTitle('Plain Chart Fallback').querySelector('.svc-type-badge')?.textContent?.trim()).toBe('Chart');
+    expect(cardByTitle('Plain Chart Fallback').querySelector('.svc-preview-canvas svg rect')?.getAttribute('height')).toBe('36');
+
+    expect(cardByTitle('Region Intensity').querySelector('.svc-type-badge')?.textContent).toContain('Pivot · Heatmap');
+    expect(cardByTitle('Q1 Milestones').querySelector('.svc-type-badge')?.textContent).toContain('Timeline · Gantt');
+
+    // Custom third-party ViewType renders metadata SVG + label with zero Data Explorer code changes
+    const sankeyCard = cardByTitle('Pipeline Sankey');
+    expect(sankeyCard.querySelector('.svc-type-badge')?.textContent).toContain('Sankey Flow');
+    expect(sankeyCard.querySelector('.svc-preview-canvas svg path')?.getAttribute('d')).toBe('M10 10 L150 46');
+
+    // Malicious SVG tags/attributes are stripped cleanly before bypassSecurityTrustHtml
+    const unsafeCanvas = cardByTitle('Untrusted Metadata').querySelector('.svc-preview-canvas')!;
+    expect(unsafeCanvas.querySelector('script')).toBeNull();
+    expect(unsafeCanvas.querySelector('foreignObject')).toBeNull();
+    expect(unsafeCanvas.querySelector('svg')?.getAttribute('onload')).toBeNull();
+    expect(unsafeCanvas.querySelector('svg rect')?.getAttribute('width')).toBe('30');
+
+    // Memoization: repeated GetTrustedPreviewSvg calls return the exact same SafeHtml reference
+    const firstModel = fixture.componentInstance.HomeSpotlightViews[0];
+    const safeA = fixture.componentInstance.GetTrustedPreviewSvg(firstModel);
+    const safeB = fixture.componentInstance.GetTrustedPreviewSvg(firstModel);
+    expect(safeA).toBe(safeB);
+
+    // Search by subtype ("Donut" / "Gantt") filters cards cleanly
+    fixture.componentInstance.OnHomeViewsSearchChanged('Donut');
+    fixture.detectChanges();
+    expect(QueryAll(fixture, '[data-testid="studio-view-card"]').length).toBe(1);
+    expect(Text(fixture, '.svc-title')).toBe('Revenue Mix');
   });
 });

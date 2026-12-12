@@ -57,7 +57,11 @@ import {
   SortDirection
 } from '../types';
 import { EntityViewerComponent, ViewTypeConfigChangeEventArgs } from '../entity-viewer/entity-viewer.component';
-import { ViewRelatedRecordNavigation, ViewDrilldownFilterRequest } from '../view-types';
+import {
+  ViewRelatedRecordNavigation,
+  ViewDrilldownDateRange,
+  ViewDrilldownFilterRequest,
+} from '../view-types';
 import { ViewSelectorComponent, ViewSelectedEvent, SaveViewRequestedEvent } from '../view-selector/view-selector.component';
 import { ViewConfigPanelComponent, ViewSaveEvent } from '../view-config-panel/view-config-panel.component';
 import { SharedViewAction } from '../shared-view-warning-dialog/shared-view-warning-dialog.component';
@@ -1189,6 +1193,19 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     return this.entityViewerRef?.ActiveViewTypeId ?? null;
   }
 
+  /**
+   * Effective active `MJ: View Types` row ID forwarded to `<mj-view-config-panel>` (falls back to
+   * `CurrentViewEntity.ViewTypeID` before the inner viewer finishes resolving).
+   */
+  get ActiveViewTypeID(): string | null {
+    return this.ActiveViewTypeId ?? this.CurrentViewEntity?.ViewTypeID ?? null;
+  }
+
+  /**
+   * Snapshot of merged per-ViewType configurations forwarded to `<mj-view-config-panel>` when opened.
+   */
+  public ActiveViewTypeConfigs: Array<{ viewTypeId: string; config: Record<string, unknown> }> = [];
+
   /** @deprecated Use {@link ActiveViewTypeId}. */
   get activeViewTypeId(): string | null {
     return this.ActiveViewTypeId;
@@ -1595,6 +1612,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
   public OnConfigureViewRequested(): void {
     this.DefaultSaveAsNew = false;
     this.syncPendingNewViewFilterState();
+    this.refreshActiveViewTypeConfigsSnapshot();
     this.IsConfigPanelOpen = true;
     this.cdr.detectChanges();
   }
@@ -1675,6 +1693,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
   public OnSaveViewRequested(event: SaveViewRequestedEvent): void {
     this.DefaultSaveAsNew = event.SaveAsNew || false;
     this.syncPendingNewViewFilterState();
+    this.refreshActiveViewTypeConfigsSnapshot();
     this.IsConfigPanelOpen = true;
     this.cdr.detectChanges();
   }
@@ -2170,11 +2189,36 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
   }
 
   public OnDrilldownToGridRequested(request: ViewDrilldownFilterRequest): void {
-    if (!request || !Array.isArray(request.Filters) || request.Filters.length === 0) {
+    const composite = this.buildDrilldownCompositeFilter(request);
+    if (!composite) {
       return;
     }
+    this.OnFilterPillChanged(composite);
+    this.entityViewerRef?.SelectViewTypeByName('Grid');
+    this.cdr.detectChanges();
+  }
+
+  private buildDrilldownCompositeFilter(request: ViewDrilldownFilterRequest): CompositeFilterDescriptor | null {
+    const rawFilters = Array.isArray(request?.Filters) ? request.Filters : [];
+    const dateRanges = Array.isArray(request?.DateRanges) ? request.DateRanges : [];
+    if (!request || (rawFilters.length === 0 && dateRanges.length === 0)) {
+      return null;
+    }
+
     const filters: CompositeFilterDescriptor['filters'] = [];
-    for (const f of request.Filters) {
+    const rangeFields = new Set(dateRanges.map((r) => r.Field.trim().toLowerCase()));
+
+    for (const f of rawFilters) {
+      if (f.StartDate && f.EndExclusiveDate) {
+        if (!rangeFields.has(f.Field.trim().toLowerCase())) {
+          this.appendDateRangeFilter(filters, {
+            Field: f.Field,
+            StartDate: f.StartDate,
+            EndExclusiveDate: f.EndExclusiveDate,
+          });
+        }
+        continue;
+      }
       if (Array.isArray(f.ExcludeValues) && f.ExcludeValues.length > 0) {
         for (const excluded of f.ExcludeValues) {
           const isBlankExcluded = excluded === '(Blank)';
@@ -2184,6 +2228,9 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
             value: isBlankExcluded ? null : excluded,
           });
         }
+      } else if (!f.IsBlank && rangeFields.has(f.Field.trim().toLowerCase())) {
+        // Handled as half-open [StartDate, EndExclusiveDate) bounds via DateRanges below.
+        continue;
       } else {
         filters.push({
           field: f.Field,
@@ -2192,13 +2239,33 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
         });
       }
     }
-    const composite: CompositeFilterDescriptor = {
-      logic: 'and',
-      filters,
-    };
-    this.OnFilterPillChanged(composite);
-    this.entityViewerRef?.SelectViewTypeByName('Grid');
-    this.cdr.detectChanges();
+
+    for (const range of dateRanges) {
+      this.appendDateRangeFilter(filters, range);
+    }
+
+    return filters.length > 0 ? { logic: 'and', filters } : null;
+  }
+
+  private appendDateRangeFilter(
+    filters: CompositeFilterDescriptor['filters'],
+    range: ViewDrilldownDateRange
+  ): void {
+    if (!range.Field || !range.StartDate || !range.EndExclusiveDate) {
+      return;
+    }
+    if (range.Negate) {
+      filters.push({
+        logic: 'or',
+        filters: [
+          { field: range.Field, operator: 'lt', value: range.StartDate },
+          { field: range.Field, operator: 'gte', value: range.EndExclusiveDate },
+        ],
+      });
+      return;
+    }
+    filters.push({ field: range.Field, operator: 'gte', value: range.StartDate });
+    filters.push({ field: range.Field, operator: 'lt', value: range.EndExclusiveDate });
   }
 
   public get CurrentJustAskColumns(): string[] {
@@ -2732,6 +2799,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
       if (success) {
         this.IsConfigPanelOpen = false;
         this.clearPendingNewViewState();
+        this.syncViewerAfterStudioSave(event);
         // The view selector re-derives its lists reactively from UserViewEngine's cache
         // (BaseEntity save auto-invalidates the engine); we only need to reload the grid data.
         await this.entityViewerRef?.LoadData();
@@ -2776,7 +2844,8 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     }
     this.applyFilterFieldsToView(newView, event);
     newView.AlternateBaseView = event.AlternateBaseView || null;
-    const activeViewTypeId = this.entityViewerRef?.ActiveViewTypeId ?? this.CurrentViewEntity?.ViewTypeID ?? null;
+    const activeViewTypeId =
+      event.ViewTypeID ?? this.entityViewerRef?.ActiveViewTypeId ?? this.CurrentViewEntity?.ViewTypeID ?? null;
     if (activeViewTypeId) {
       newView.ViewTypeID = activeViewTypeId;
     }
@@ -3015,7 +3084,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     }
     this.applyFilterFieldsToView(view, event);
     view.AlternateBaseView = event.AlternateBaseView || null;
-    const activeViewTypeId = this.entityViewerRef?.ActiveViewTypeId;
+    const activeViewTypeId = event.ViewTypeID ?? this.entityViewerRef?.ActiveViewTypeId;
     if (activeViewTypeId) {
       view.ViewTypeID = activeViewTypeId;
     }
@@ -3438,6 +3507,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
 
     this.DefaultSaveAsNew = true;
     this.ShowQuickSaveDialog = false;
+    this.refreshActiveViewTypeConfigsSnapshot();
     this.IsConfigPanelOpen = true;
     this.cdr.detectChanges();
   }
@@ -3776,6 +3846,25 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
       : JSON.stringify({ logic: 'and', filters: [] });
   }
 
+  private refreshActiveViewTypeConfigsSnapshot(): void {
+    const existing = this.CurrentViewEntity?.DisplayStateObject?.viewTypeConfigs;
+    const live = this.entityViewerRef?.GetActiveViewTypeConfigs() ?? [];
+    this.ActiveViewTypeConfigs = this.mergeViewTypeConfigs(existing, live);
+  }
+
+  private syncViewerAfterStudioSave(event: ViewSaveEvent): void {
+    if (!this.entityViewerRef) {
+      return;
+    }
+    this.entityViewerRef.RevertViewTypeConfigs();
+    if (event.ViewTypeID && !UUIDsEqual(this.entityViewerRef.ActiveViewTypeId, event.ViewTypeID)) {
+      this.entityViewerRef.SelectViewTypeById(event.ViewTypeID);
+      // SelectViewTypeById emits AfterViewTypeChange; the save just persisted this exact ViewTypeID.
+      this.cancelPendingPersonalAutoSave();
+      this.ViewModified = false;
+    }
+  }
+
   /**
    * Build an `MJUserViewEntity_IDisplayState` merging existing display state with
    * live viewer `viewTypeConfigs` (Kanban/Chart/Pivot/etc.) and any grid, card, timeline,
@@ -3787,9 +3876,15 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
   ): MJUserViewEntity_IDisplayState | null {
     const existing = view?.DisplayStateObject ?? (event.SaveAsNew ? this.CurrentViewEntity?.DisplayStateObject : undefined);
     const liveViewTypeConfigs = this.entityViewerRef?.GetActiveViewTypeConfigs() ?? [];
-    const mergedViewTypeConfigs = liveViewTypeConfigs.length > 0
-      ? this.mergeViewTypeConfigs(existing?.viewTypeConfigs, liveViewTypeConfigs)
-      : existing?.viewTypeConfigs;
+    const eventViewTypeConfigs = event.ViewTypeConfigs ?? [];
+    const hasConfigUpdates = liveViewTypeConfigs.length > 0 || eventViewTypeConfigs.length > 0;
+    let mergedViewTypeConfigs = existing?.viewTypeConfigs;
+    if (hasConfigUpdates) {
+      const withLive = this.mergeViewTypeConfigs(existing?.viewTypeConfigs, liveViewTypeConfigs);
+      mergedViewTypeConfigs = eventViewTypeConfigs.length > 0
+        ? this.mergeViewTypeConfigs(withLive, eventViewTypeConfigs)
+        : withLive;
+    }
     const activeDefaultMode = this.resolveDefaultModeFromActiveViewType() ?? existing?.defaultMode ?? 'grid';
 
     if (
@@ -3798,7 +3893,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
       !event.TimelineState &&
       !event.AlternateBaseView &&
       !existing &&
-      liveViewTypeConfigs.length === 0
+      !hasConfigUpdates
     ) {
       return null;
     }

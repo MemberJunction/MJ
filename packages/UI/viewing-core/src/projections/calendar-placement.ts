@@ -12,12 +12,10 @@ import type { ViewingFieldValue, ViewingRecord } from '../types/view-metadata.ty
 
 /** Number of days in a standard calendar week. */
 const DAYS_IN_WEEK = 7; // Calendar invariant: 7 days per week
-/** Milliseconds in a standard 24-hour UTC day for timestamp-preserving shifts. */
+/** Milliseconds in a standard 24-hour UTC day for exact UTC calendar-day delta calculation. */
 const MS_PER_DAY = 86_400_000; // Time invariant: 24 * 60 * 60 * 1000 ms
 /** Pattern matching bare ISO calendar date strings without a time component (`YYYY-MM-DD`). */
 const BARE_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
-/** Pattern detecting explicit UTC (`Z`) or numeric timezone offset (`±HH:MM` / `±HHMM`) suffix. */
-const EXPLICIT_TZ_PATTERN = /(?:Z|[+-]\d{2}:?\d{2})$/i;
 /** Maximum number of week rows displayed in a Gregorian month grid. */
 const MAX_MONTH_WEEKS = 6; // Calendar invariant: at most 6 week rows span any month
 /** Default visible event lanes per week row before collapsing extras into "+N more". */
@@ -166,15 +164,17 @@ export function CalendarDayDelta(fromDay: Date, toDay: Date): number {
 }
 
 /**
- * Shifts `date` by `deltaDays` while preserving time-of-day for timestamp fields (`datetime`,
- * `datetime2`, `datetimeoffset`) and normalizing calendar days for SQL `date`-only fields.
+ * Shifts `date` by `deltaDays` while preserving wall-clock time-of-day across DST transitions
+ * (spring-forward and fall-back) for timestamp fields (`datetime`, `datetime2`, `datetimeoffset`)
+ * and normalizing calendar days for SQL `date`-only fields.
+ *
+ * Never adds a fixed `deltaDays * 86_400_000` ms interval, which shifts wall-clock time by ±1 hour
+ * across DST boundaries and can skip or repeat calendar days near midnight.
  *
  * - Date-only fields (`SqlType` is SQL `date`, `DateOnly: true`, or bare `YYYY-MM-DD` string):
  *   shifts calendar day to local midnight (DST-safe).
- * - Local wall-clock datetime strings (no `Z` or `±HH:MM` offset): shifts calendar day while
- *   preserving local `hours:minutes:seconds.milliseconds`.
- * - UTC / offset ISO strings and `Date` instants: adds `deltaDays * 86_400_000` ms so exact UTC
- *   time-of-day is preserved even across host DST transitions.
+ * - Timestamp fields (`Date` instances and ISO strings): shifts local wall-clock calendar date
+ *   components while preserving `hours:minutes:seconds.milliseconds`.
  */
 export function ShiftDatePreservingTime(
   date: Date,
@@ -189,18 +189,23 @@ export function ShiftDatePreservingTime(
   if (steps === 0) {
     return new Date(date.getTime());
   }
-  if (isLocalWallClockDateString(options?.OriginalRawValue)) {
-    return new Date(
-      date.getFullYear(),
-      date.getMonth(),
-      date.getDate() + steps,
-      date.getHours(),
-      date.getMinutes(),
-      date.getSeconds(),
-      date.getMilliseconds()
-    );
+  return shiftLocalWallClockDate(date, steps);
+}
+
+function shiftLocalWallClockDate(date: Date, deltaDays: number): Date {
+  const shifted = new Date(
+    date.getFullYear(),
+    date.getMonth(),
+    date.getDate() + deltaDays,
+    date.getHours(),
+    date.getMinutes(),
+    date.getSeconds(),
+    date.getMilliseconds()
+  );
+  if (date.getFullYear() >= 0 && date.getFullYear() < 100) {
+    shifted.setFullYear(date.getFullYear());
   }
-  return new Date(date.getTime() + steps * MS_PER_DAY);
+  return shifted;
 }
 
 function resolveDateOnlyFlag(
@@ -215,17 +220,6 @@ function resolveDateOnlyFlag(
     return explicitDateOnly;
   }
   return typeof rawValue === 'string' && BARE_DATE_PATTERN.test(rawValue.trim());
-}
-
-function isLocalWallClockDateString(rawValue: ViewingFieldValue | undefined): boolean {
-  if (typeof rawValue !== 'string') {
-    return false;
-  }
-  const trimmed = rawValue.trim();
-  if (!trimmed || BARE_DATE_PATTERN.test(trimmed)) {
-    return false;
-  }
-  return !EXPLICIT_TZ_PATTERN.test(trimmed);
 }
 
 /** Local midnight of the Monday that starts `date`'s week. */

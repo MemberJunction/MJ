@@ -287,11 +287,15 @@ export async function ApplyDeepLinkToDashboard(
   const generation = host.NextUrlApplyGeneration?.();
   host.ResetRecordCounts();
   host.SelectedAlternateBaseView = deepLink.viewId ? null : (deepLink.abv || null);
-  host.StateService.selectEntity(entity.Name);
 
   if (deepLink.viewId) {
-    // Preserve viewId in ExplorerState before awaiting so URL sync never strips it while loading.
-    host.StateService.selectView(deepLink.viewId);
+    // Preserve entity + viewId atomically in ExplorerState before awaiting so URL sync never strips viewId while loading.
+    if (typeof host.StateService.SelectEntityAndView === 'function') {
+      host.StateService.SelectEntityAndView(entity.Name, deepLink.viewId);
+    } else {
+      host.StateService.selectEntity(entity.Name);
+      host.StateService.selectView(deepLink.viewId);
+    }
     const resolvedView = await ResolveViewForUrl(host, deepLink.viewId, entity);
     if (isGenerationStale(host, generation)) {
       return;
@@ -308,6 +312,7 @@ export async function ApplyDeepLinkToDashboard(
       host.StateService.selectView(null);
     }
   } else {
+    host.StateService.selectEntity(entity.Name);
     host.SelectedViewEntity = null;
     host.SelectedEntity = entity;
   }
@@ -380,12 +385,16 @@ export async function ApplyUrlStateToDashboard(
   const viewChanged = entityChanged || !IsSameSelectedViewId(host.SelectedViewEntity?.ID, urlState.viewId);
 
   if (entityChanged && urlState.viewId) {
-    // Cold reload / direct entity+view navigation: preserve entity + viewId in ExplorerState and
-    // resolve the saved view BEFORE mounting <mj-view-workspace> (assigning SelectedEntity), so the
+    // Cold reload / direct entity+view navigation: preserve entity + viewId atomically in ExplorerState
+    // and resolve the saved view BEFORE mounting <mj-view-workspace> (assigning SelectedEntity), so the
     // workspace mounts once with both Entity & SelectedView and never flashes Default or strips viewId.
     host.ResetRecordCounts();
-    host.StateService.selectEntity(entity.Name);
-    host.StateService.selectView(urlState.viewId);
+    if (typeof host.StateService.SelectEntityAndView === 'function') {
+      host.StateService.SelectEntityAndView(entity.Name, urlState.viewId);
+    } else {
+      host.StateService.selectEntity(entity.Name);
+      host.StateService.selectView(urlState.viewId);
+    }
 
     const view = await ResolveViewForUrl(host, urlState.viewId, entity);
     if (isGenerationStale(host, generation)) {

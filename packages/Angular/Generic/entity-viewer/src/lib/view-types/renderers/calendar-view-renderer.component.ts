@@ -12,6 +12,7 @@ import { EntityFieldTSType, EntityInfo, UserInfo } from '@memberjunction/core';
 import { GetMonthYearLabel } from '@memberjunction/ng-ui-components';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { IViewRenderer, ViewDataRequest } from '../view-type.contracts';
+import { NormalizeRecordKey } from './record-key.helper';
 import {
   BuildCalendarItems,
   BuildEntityFieldEditEligibilityCache,
@@ -787,6 +788,7 @@ export class CalendarViewRendererComponent
   set entity(value: EntityInfo | null) {
     this._entity = value;
     this._eligibilityCache = null;
+    this.moveGenerationByRecordKey.clear();
     this.rebuild();
   }
   get entity(): EntityInfo | null {
@@ -856,6 +858,7 @@ export class CalendarViewRendererComponent
   private resolvedEndField: CalendarField | null = null;
   private draggedItem: CalendarItem | null = null;
   private _eligibilityCache: EntityFieldEditEligibilityCache | null = null;
+  private readonly moveGenerationByRecordKey = new Map<string, number>();
   private cdr = inject(ChangeDetectorRef);
 
   ngOnInit(): void {
@@ -1108,18 +1111,39 @@ export class CalendarViewRendererComponent
       previousValues[fieldName] = originalRecord[fieldName];
     }
 
-    const targetPk = BuildPkString(originalRecord, entity).trim().toLowerCase();
+    const targetPk = NormalizeRecordKey(BuildPkString(originalRecord, entity));
+    const genKey = targetPk || '__unkeyed__';
+    const moveGeneration = (this.moveGenerationByRecordKey.get(genKey) ?? 0) + 1;
+    this.moveGenerationByRecordKey.set(genKey, moveGeneration);
+
     this.patchAffectedRecord(entity, item.Record, targetPk, patch);
     this.rebuild();
 
-    const res = await SaveInlineRecordPatch({
-      EntityInfo: entity,
-      Record: originalRecord,
-      Patch: patch,
-      Provider: (this.ProviderToUse as GridMutationProvider) ?? null,
-      ContextUser: user,
-      EligibilityCache: cache,
-    });
+    let res: Awaited<ReturnType<typeof SaveInlineRecordPatch>>;
+    try {
+      res = await SaveInlineRecordPatch({
+        EntityInfo: entity,
+        Record: originalRecord,
+        Patch: patch,
+        Provider: (this.ProviderToUse as GridMutationProvider) ?? null,
+        ContextUser: user,
+        EligibilityCache: cache,
+      });
+    } catch (err) {
+      if (this.moveGenerationByRecordKey.get(genKey) === moveGeneration) {
+        this.patchAffectedRecord(entity, item.Record, targetPk, previousValues);
+        this.RescheduleNotice =
+          err instanceof Error && err.message.trim().length > 0
+            ? err.message
+            : 'Could not save rescheduled date.';
+        this.rebuild();
+      }
+      return false;
+    }
+
+    if (this.moveGenerationByRecordKey.get(genKey) !== moveGeneration) {
+      return res.Success;
+    }
 
     if (!res.Success) {
       // Roll back ONLY the affected record so concurrent reschedules of other events remain intact.
@@ -1152,7 +1176,7 @@ export class CalendarViewRendererComponent
     this._records = this._records.map((rec) => {
       const isMatch =
         rec === sourceRef ||
-        (targetPk.length > 0 && BuildPkString(rec as ViewingRecord, entity).trim().toLowerCase() === targetPk);
+        (targetPk.length > 0 && NormalizeRecordKey(BuildPkString(rec as ViewingRecord, entity)) === targetPk);
       if (!isMatch) {
         return rec;
       }

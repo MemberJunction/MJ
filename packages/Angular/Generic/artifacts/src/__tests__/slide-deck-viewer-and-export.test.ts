@@ -16,10 +16,14 @@ import {
 } from '@memberjunction/core';
 import { MJGlobal } from '@memberjunction/global';
 import {
+  BuildBlockIdentityBinding,
+  ComputeFrozenSnapshotHash,
   DocumentLiveBlockEngine,
   MJArtifactVersionEntity,
   SlideDeckEngine,
   type DocumentBlockExecutionResult,
+  type DocumentBlockSpec,
+  type FrozenBlockSnapshot,
   type SlideDeckSpec,
 } from '@memberjunction/core-entities';
 import {
@@ -1629,6 +1633,191 @@ describe('Wave 2 Slides: SlideDeckExportService, Per-Slide Yjs Session Sync & Sl
       expect(comp.LaserPointerActive).toBe(false);
     } finally {
       (globalThis as { BroadcastChannel?: unknown }).BroadcastChannel = origBC;
+      comp.ngOnDestroy();
+    }
+  });
+
+  it('P0-A (Slides Printable HTML & PPTX Export): scrubs FLS-denied Salary field from signed Employees frozen snapshot and fails closed without viewer context', () => {
+    const restrictedUser = new UserInfo(undefined, {
+      ID: '10000000-0000-4000-8000-000000000011',
+      Name: 'Restricted Viewer',
+      Email: 'restricted@example.com',
+    });
+    const adminUser = new UserInfo(undefined, {
+      ID: '10000000-0000-4000-8000-000000000012',
+      Name: 'Admin Owner',
+      Email: 'admin@example.com',
+    });
+
+    const empEntity = {
+      ID: 'e0000000-0000-4000-8000-000000000055',
+      Name: 'Employees',
+      DisplayNameOrName: 'Employees',
+      FieldLevelSecurityApplies: true,
+      GetUserPermisions: () => ({ CanRead: true }),
+      GetDeniedReadFields: (u: UserInfo) =>
+        u.ID === restrictedUser.ID ? new Set(['salary']) : new Set<string>(),
+    } as unknown as EntityInfo;
+
+    const provider = {
+      Entities: [empEntity],
+      EntityByName: (name: string) => (name.toLowerCase() === 'employees' ? empEntity : undefined),
+      EntityByID: (id: string) => (id === empEntity.ID ? empEntity : undefined),
+      CurrentUser: restrictedUser,
+    } as unknown as IMetadataProvider;
+
+    const testSecret = 'slides-fls-p0-a-test-hmac-secret-at-least-32-bytes!!';
+    DocumentLiveBlockEngine.Instance.SetSigningSecret(testSecret);
+    try {
+      const baseBlock: DocumentBlockSpec = {
+        BlockID: 'blk-emp-fls-slides',
+        Kind: 'EntityView',
+        Mode: 'Frozen',
+        Title: 'Employees Roster',
+        EntityName: 'Employees',
+        DisplayMode: 'table',
+      };
+      const snapBase: FrozenBlockSnapshot = {
+        FrozenAt: '2026-12-12T10:00:00.000Z',
+        FrozenByUserID: adminUser.ID,
+        FrozenByUserName: adminUser.Name,
+        EntityName: 'Employees',
+        Columns: [
+          { Name: 'Name', DisplayName: 'Name', Type: 'string' },
+          { Name: 'Salary', DisplayName: 'Salary', Type: 'number' },
+        ],
+        Rows: [{ Name: 'Alex', Salary: 821731 }],
+        TotalRowCount: 1,
+        SecurityWarningAcknowledged: true,
+        Binding: BuildBlockIdentityBinding(baseBlock),
+      };
+      const signedBlock: DocumentBlockSpec = {
+        ...baseBlock,
+        FrozenSnapshot: {
+          ...snapBase,
+          SnapshotContentHash: ComputeFrozenSnapshotHash(snapBase, testSecret),
+        },
+      };
+
+      let deck = SlideDeckEngine.Instance.CreateDefaultDeck('Employees Print & PPTX FLS', 'deck-emp-print');
+      deck = SlideDeckEngine.Instance.UpsertSlideRegion(deck, deck.Slides[0].SlideID, {
+        RegionID: 'reg-emp-fls',
+        Kind: 'mj-block',
+        Label: 'Employees Snapshot',
+        MarkdownContent: '',
+        BlockSpec: signedBlock,
+      }).Deck;
+
+      // 1. Printable HTML scrubs Salary & 821731 while retaining Alex
+      const printableHtml = exportService.BuildPrintableDeckHtml(deck, new Map(), true, restrictedUser, {
+        ContextUser: restrictedUser,
+        Provider: provider,
+      });
+      expect(printableHtml).toContain('Alex');
+      expect(printableHtml).not.toContain('Salary');
+      expect(printableHtml).not.toContain('821731');
+
+      // 2. Printable HTML fails closed when viewer/provider context is missing for pre-existing frozen EntityView
+      const anonHtml = exportService.BuildPrintableDeckHtml(deck, new Map(), true, null);
+      expect(anonHtml).not.toContain('821731');
+      expect(anonHtml).not.toContain('Salary');
+
+      // 3. ExportToPptxPackage scrubs Salary & 821731 from PPTX XML AND returned FrozenDeck
+      const pkg = exportService.ExportToPptxPackage(deck, new Map(), restrictedUser, {
+        ContextUser: restrictedUser,
+        Provider: provider,
+        VerifiedBlockIds: new Set(['blk-emp-fls-slides']),
+      });
+      const entries = exportService.InspectPptxArchiveEntries(pkg.Bytes);
+      const allXml = Array.from(entries.values()).join('\n');
+      expect(allXml).toContain('Alex');
+      expect(allXml).not.toContain('Salary');
+      expect(allXml).not.toContain('821731');
+      const returnedBlock = SlideDeckEngine.Instance.ExtractRegionBlockSpec(
+        pkg.FrozenDeck.Slides[0].Regions.find((r) => r.RegionID === 'reg-emp-fls')!,
+      );
+      expect(returnedBlock?.FrozenSnapshot?.Columns.map((c) => c.Name)).toEqual(['Name']);
+      expect(returnedBlock?.FrozenSnapshot?.Rows).toEqual([{ Name: 'Alex' }]);
+    } finally {
+      DocumentLiveBlockEngine.Instance.SetSigningSecret(null);
+    }
+  });
+
+  it('P1-B (Slides Presentation Mode): ViewID-only live block retains resolved EntityName and non-empty rows after EnterPresentationMode', () => {
+    const viewId = '30000000-0000-4000-8000-000000000077';
+    const viewerUser = new UserInfo(undefined, {
+      ID: '10000000-0000-4000-8000-000000000021',
+      Name: 'Presenter Viewer',
+      Email: 'presenter@example.com',
+    });
+    const ordersEntity = {
+      ID: 'e0000000-0000-4000-8000-000000000077',
+      Name: 'Orders',
+      DisplayNameOrName: 'Orders',
+      FieldLevelSecurityApplies: true,
+      GetUserPermisions: () => ({ CanRead: true }),
+      GetDeniedReadFields: () => new Set(['internalmargin']),
+    } as unknown as EntityInfo;
+    const provider = {
+      Entities: [ordersEntity],
+      EntityByName: (name: string) => (name.toLowerCase() === 'orders' ? ordersEntity : undefined),
+      EntityByID: (id: string) => (id === ordersEntity.ID ? ordersEntity : undefined),
+      CurrentUser: viewerUser,
+    } as unknown as IMetadataProvider;
+
+    const injector = Injector.create({
+      providers: [
+        { provide: ChangeDetectorRef, useValue: { detectChanges: () => {}, markForCheck: () => {} } },
+        { provide: ElementRef, useValue: new ElementRef(document.createElement('div')) },
+        { provide: SlideDeckExportService, useValue: exportService },
+        { provide: DocumentCollaborationService, useValue: collabService },
+      ],
+    });
+    const comp = runInInjectionContext(injector, () => new SlideDeckArtifactViewerComponent());
+    try {
+      comp.Provider = provider;
+      let deck = SlideDeckEngine.Instance.CreateDefaultDeck('ViewID Presentation', 'deck-viewid-only');
+      deck = SlideDeckEngine.Instance.UpsertSlideRegion(deck, deck.Slides[0].SlideID, {
+        RegionID: 'reg-viewid-live',
+        Kind: 'mj-block',
+        Label: 'ViewID Live Block',
+        MarkdownContent: '',
+        BlockSpec: {
+          BlockID: 'blk-viewid-live',
+          Kind: 'EntityView',
+          Mode: 'Live',
+          Title: 'Orders View',
+          ViewID: viewId,
+        },
+      }).Deck;
+      comp.Deck = deck;
+
+      const resultsMap = (comp as unknown as { blockResultsByBlockId: Map<string, DocumentBlockExecutionResult> })
+        .blockResultsByBlockId;
+      resultsMap.set('blk-viewid-live', {
+        BlockID: 'blk-viewid-live',
+        Kind: 'EntityView',
+        Mode: 'Live',
+        Success: true,
+        EntityName: 'Orders',
+        ViewID: viewId,
+        Columns: [{ Name: 'OrderName', DisplayName: 'Order Name', Type: 'string' }],
+        Rows: [{ OrderName: 'ORD-Pres-1' }],
+        TotalRowCount: 1,
+      });
+
+      comp.EnterPresentationMode('present');
+      expect(comp.PresentationFrozenDeck).not.toBeNull();
+      const presRegion = comp.PresentationFrozenDeck!.Slides[0].Regions.find((r) => r.RegionID === 'reg-viewid-live')!;
+      const presBlock = SlideDeckEngine.Instance.ExtractRegionBlockSpec(presRegion)!;
+      expect(presBlock.Mode).toBe('Frozen');
+      expect(presBlock.EntityName).toBe('Orders');
+      expect(presBlock.FrozenSnapshot?.EntityName).toBe('Orders');
+
+      const display = comp.GetDisplayRowsForBlock(presBlock);
+      expect(display.Columns.map((c) => c.Name)).toEqual(['OrderName']);
+      expect(display.Rows).toEqual([{ OrderName: 'ORD-Pres-1' }]);
+    } finally {
       comp.ngOnDestroy();
     }
   });

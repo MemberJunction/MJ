@@ -16,6 +16,7 @@ import {
     BaseSingleton,
     EscapeSQLString,
     IndexByUUID,
+    IsValidUUID,
     MJGlobal,
     NormalizeUUID,
     RegisterClass,
@@ -2496,7 +2497,7 @@ export function ValidateFrozenBlockSnapshot(
                     ErrorMessage: 'FrozenSnapshot Kind binding mismatch.'
                 };
             }
-            if (normExpected.SourceTargetID !== normActual.SourceTargetID) {
+            if (!isCompatibleSourceTargetID(normExpected, normActual, snap)) {
                 return {
                     Valid: false,
                     SnapshotVerified: false,
@@ -2808,9 +2809,110 @@ function constantTimeStringEqual(a: string, b: string): boolean {
     return diff === 0;
 }
 
+function parseEntityViewSourceTargetId(raw: string): {
+    ViewID?: string;
+    EntityNameLower?: string;
+    IsLegacyViewIdOnly: boolean;
+} {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+        return { IsLegacyViewIdOnly: false };
+    }
+    if (trimmed.toLowerCase().startsWith('entity-view:')) {
+        const rest = trimmed.slice('entity-view:'.length);
+        const pipeIdx = rest.indexOf('|');
+        if (pipeIdx >= 0) {
+            const viewPart = rest.slice(0, pipeIdx).trim();
+            const entityPart = rest.slice(pipeIdx + 1).trim().toLowerCase();
+            return {
+                ViewID: viewPart || undefined,
+                EntityNameLower: entityPart || undefined,
+                IsLegacyViewIdOnly: false
+            };
+        }
+        return {
+            ViewID: rest.trim() || undefined,
+            IsLegacyViewIdOnly: false
+        };
+    }
+    if (IsValidUUID(trimmed)) {
+        return {
+            ViewID: NormalizeUUID(trimmed),
+            IsLegacyViewIdOnly: true
+        };
+    }
+    return {
+        EntityNameLower: trimmed.toLowerCase(),
+        IsLegacyViewIdOnly: false
+    };
+}
+
+/**
+ * Compares normalized `SourceTargetID` identity bindings, accepting legacy Round-1 ViewID-only
+ * normalized UUID bindings for `EntityView` blocks PROVIDED the normalized `ViewID` matches AND
+ * entity consistency holds (conflicting outer `EntityName` is still rejected).
+ */
+function isCompatibleSourceTargetID(
+    normExpected: FrozenSnapshotIdentityBinding,
+    normActual: FrozenSnapshotIdentityBinding,
+    snap: FrozenBlockSnapshot
+): boolean {
+    if (normExpected.SourceTargetID === normActual.SourceTargetID) {
+        return true;
+    }
+    if (
+        normExpected.Kind !== 'EntityView' ||
+        normActual.Kind !== 'EntityView' ||
+        !normExpected.SourceTargetID ||
+        !normActual.SourceTargetID
+    ) {
+        return false;
+    }
+
+    const expectedParsed = parseEntityViewSourceTargetId(normExpected.SourceTargetID);
+    const actualParsed = parseEntityViewSourceTargetId(normActual.SourceTargetID);
+    const snapEntityLower = (snap.EntityName ?? '').trim().toLowerCase();
+    const snapViewId = (snap.ViewID ?? '').trim();
+
+    if (!expectedParsed.ViewID || !actualParsed.ViewID || !UUIDsEqual(expectedParsed.ViewID, actualParsed.ViewID)) {
+        return false;
+    }
+    if (snapViewId && !UUIDsEqual(snapViewId, expectedParsed.ViewID)) {
+        return false;
+    }
+
+    // Legacy Round-1 ViewID-only normalized UUID binding (e.g. `11111111-...` without `entity-view:` prefix)
+    if (actualParsed.IsLegacyViewIdOnly) {
+        if (expectedParsed.EntityNameLower && snapEntityLower && expectedParsed.EntityNameLower !== snapEntityLower) {
+            return false;
+        }
+        return true;
+    }
+
+    // Both use `entity-view:` prefix with matching ViewID: check entity consistency
+    if (expectedParsed.EntityNameLower && actualParsed.EntityNameLower) {
+        return expectedParsed.EntityNameLower === actualParsed.EntityNameLower;
+    }
+    if (!expectedParsed.EntityNameLower && actualParsed.EntityNameLower) {
+        // Outer spec was ViewID-only while signed snapshot authenticated the resolved EntityName
+        if (snapEntityLower && snapEntityLower !== actualParsed.EntityNameLower) {
+            return false;
+        }
+        return true;
+    }
+    if (expectedParsed.EntityNameLower && !actualParsed.EntityNameLower) {
+        // Signed binding had ViewID-only; require signed snap.EntityName to confirm outer EntityName
+        return snapEntityLower.length > 0 && snapEntityLower === expectedParsed.EntityNameLower;
+    }
+    return true;
+}
+
 function canonicalizeForHash(value: BlockDataValue): string {
     if (value === null || value === undefined) {
         return 'null';
+    }
+    if (value instanceof Date) {
+        return Number.isNaN(value.getTime()) ? 'null' : JSON.stringify(value.toISOString());
     }
     if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'string') {
         return JSON.stringify(value);

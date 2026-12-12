@@ -360,6 +360,7 @@
     } @else if (IsComponentSpecSource && ResolvedComponentSpec) {
       <div class="mj-embed-frame__viewer-host" [style.height.px]="EffectiveHeightPx" data-testid="embed-component-viewer-host">
         <mj-react-component
+          [Provider]="ProviderToUse"
           [component]="ResolvedComponentSpec"
           (OpenEntityRecord)="OnReactOpenEntityRecord($event)"
         ></mj-react-component>

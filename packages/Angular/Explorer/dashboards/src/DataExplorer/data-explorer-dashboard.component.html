@@ -332,97 +332,18 @@
                                 Gap="none"
                                 (click)="OnSavedViewCardSelected(view)">
                                 <div class="svc-preview" [attr.data-view-kind]="view.ViewTypeKind">
-                                  <mj-badge class="svc-type-badge" Tone="neutral" Variant="subtle" Size="xs" Pill>
-                                    <i [class]="view.ViewTypeIcon" aria-hidden="true"></i>
-                                    {{ view.ViewTypeLabel }}
-                                  </mj-badge>
-                                  @if (view.IsShared && !view.IsOwnedByCurrentUser) {
-                                    <mj-badge class="svc-shared-badge" Tone="info" Variant="subtle" Size="xs" Pill>
-                                      <i class="fa-solid fa-users" aria-hidden="true"></i> Shared
+                                  <div class="svc-preview-badges">
+                                    <mj-badge class="svc-type-badge" Tone="neutral" Variant="subtle" Size="xs" Pill>
+                                      <i [class]="view.ViewTypeIcon" aria-hidden="true"></i>
+                                      {{ view.PreviewBadgeLabel }}
                                     </mj-badge>
-                                  }
-                                  <div class="svc-motif" aria-hidden="true">
-                                    @switch (view.ViewTypeKind) {
-                                      @case ('cards') {
-                                        <div class="motif-cards">
-                                          <div class="mcard"><span class="mcard-top mcard-top--brand"></span><span class="mcard-line"></span><span class="mcard-line mcard-line--short"></span></div>
-                                          <div class="mcard"><span class="mcard-top mcard-top--success"></span><span class="mcard-line"></span><span class="mcard-line mcard-line--short"></span></div>
-                                          <div class="mcard"><span class="mcard-top mcard-top--warning"></span><span class="mcard-line"></span><span class="mcard-line mcard-line--short"></span></div>
-                                        </div>
-                                      }
-                                      @case ('kanban') {
-                                        <div class="motif-kanban">
-                                          <div class="mk-col"><span class="mk-bar mk-bar--success"></span><span class="mk-bar"></span></div>
-                                          <div class="mk-col"><span class="mk-bar mk-bar--brand"></span><span class="mk-bar"></span></div>
-                                          <div class="mk-col"><span class="mk-bar mk-bar--warning"></span><span class="mk-bar"></span></div>
-                                        </div>
-                                      }
-                                      @case ('chart') {
-                                        <div class="motif-chart">
-                                          <span class="mc-bar mc-bar--1"></span>
-                                          <span class="mc-bar mc-bar--2"></span>
-                                          <span class="mc-bar mc-bar--3"></span>
-                                          <span class="mc-bar mc-bar--4"></span>
-                                        </div>
-                                      }
-                                      @case ('pivot') {
-                                        <div class="motif-pivot">
-                                          <span class="mp-cell mp-cell--hdr"></span><span class="mp-cell mp-cell--hdr"></span><span class="mp-cell mp-cell--hdr"></span>
-                                          <span class="mp-cell"></span><span class="mp-cell mp-cell--hi"></span><span class="mp-cell"></span>
-                                          <span class="mp-cell"></span><span class="mp-cell"></span><span class="mp-cell mp-cell--hi"></span>
-                                        </div>
-                                      }
-                                      @case ('map') {
-                                        <div class="motif-map">
-                                          <span class="mmap-land mmap-land--1"></span>
-                                          <span class="mmap-land mmap-land--2"></span>
-                                          <span class="mmap-pin mmap-pin--1"></span>
-                                          <span class="mmap-pin mmap-pin--2"></span>
-                                          <span class="mmap-pin mmap-pin--3"></span>
-                                        </div>
-                                      }
-                                      @case ('timeline') {
-                                        <div class="motif-timeline">
-                                          <span class="mtl-today"></span>
-                                          <div class="mtl-row"><span class="mtl-bar mtl-bar--1"></span></div>
-                                          <div class="mtl-row"><span class="mtl-bar mtl-bar--2"></span></div>
-                                          <div class="mtl-row"><span class="mtl-bar mtl-bar--3"></span></div>
-                                        </div>
-                                      }
-                                      @case ('calendar') {
-                                        <div class="motif-calendar">
-                                          <div class="mcal-hdr"><span></span><span></span><span></span><span></span><span></span></div>
-                                          <div class="mcal-grid">
-                                            <span class="mcal-cell"></span><span class="mcal-cell mcal-cell--span"></span><span class="mcal-cell mcal-cell--span"></span><span class="mcal-cell"></span><span class="mcal-cell"></span>
-                                            <span class="mcal-cell"></span><span class="mcal-cell"></span><span class="mcal-cell mcal-cell--dot"></span><span class="mcal-cell mcal-cell--accent"></span><span class="mcal-cell"></span>
-                                          </div>
-                                        </div>
-                                      }
-                                      @case ('cluster') {
-                                        <div class="motif-cluster">
-                                          <span class="mcl-hull mcl-hull--1"><span class="mcl-dot"></span><span class="mcl-dot"></span><span class="mcl-dot"></span></span>
-                                          <span class="mcl-hull mcl-hull--2"><span class="mcl-dot"></span><span class="mcl-dot"></span></span>
-                                          <span class="mcl-hull mcl-hull--3"><span class="mcl-dot"></span><span class="mcl-dot"></span></span>
-                                        </div>
-                                      }
-                                      @case ('tagcloud') {
-                                        <div class="motif-tagcloud">
-                                          <span class="mtc-pill mtc-pill--lg"></span>
-                                          <span class="mtc-pill mtc-pill--sm"></span>
-                                          <span class="mtc-pill mtc-pill--md"></span>
-                                          <span class="mtc-pill mtc-pill--sm"></span>
-                                          <span class="mtc-pill mtc-pill--md"></span>
-                                        </div>
-                                      }
-                                      @default {
-                                        <div class="motif-grid">
-                                          <div class="mg-row"><span class="mg-cell mg-cell--hdr"></span><span class="mg-cell mg-cell--hdr"></span><span class="mg-cell mg-cell--hdr"></span></div>
-                                          <div class="mg-row"><span class="mg-cell"></span><span class="mg-cell"></span><span class="mg-pill"></span></div>
-                                          <div class="mg-row"><span class="mg-cell"></span><span class="mg-cell"></span><span class="mg-pill"></span></div>
-                                        </div>
-                                      }
+                                    @if (view.IsShared && !view.IsOwnedByCurrentUser) {
+                                      <mj-badge class="svc-shared-badge" Tone="info" Variant="subtle" Size="xs" Pill>
+                                        <i class="fa-solid fa-users" aria-hidden="true"></i> Shared
+                                      </mj-badge>
                                     }
                                   </div>
+                                  <div class="svc-preview-canvas" aria-hidden="true" [innerHTML]="GetTrustedPreviewSvg(view)"></div>
                                 </div>
                                 <div class="svc-body">
                                   <div class="svc-title-row">

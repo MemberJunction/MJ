@@ -74,10 +74,18 @@ export interface PivotRow {
   Cells: ReadonlyMap<string, Record<string, number | null>>;
   /** Map from serialized column key to display-transformed (`ShowAs`) values (`label -> number | null`). */
   DisplayCells: ReadonlyMap<string, Record<string, number | null>>;
+  /** Map from serialized column key to index-aligned raw aggregate values (lossless with duplicate metric labels). */
+  CellValues: ReadonlyMap<string, Array<number | null>>;
+  /** Map from serialized column key to index-aligned display-transformed (`ShowAs`) values (lossless with duplicate metric labels). */
+  DisplayCellValues: ReadonlyMap<string, Array<number | null>>;
   /** Row-level totals across all columns, keyed by metric label. */
   RowTotals: Record<string, number | null>;
   /** Display-transformed row totals (`ShowAs`) keyed by metric label. */
   DisplayRowTotals: Record<string, number | null>;
+  /** Index-aligned row-level raw totals across all columns. */
+  RowTotalValues: Array<number | null>;
+  /** Index-aligned display-transformed (`ShowAs`) row totals across all columns. */
+  DisplayRowTotalValues: Array<number | null>;
 }
 
 /** Min/max numeric bounds for a single metric across leaf cells (used by Heatmap & Data Bars). */
@@ -114,12 +122,22 @@ export interface PivotTableProjection {
   ColumnTotals: ReadonlyMap<string, Record<string, number | null>>;
   /** Display-transformed column totals keyed by column key -> metric label. */
   DisplayColumnTotals: ReadonlyMap<string, Record<string, number | null>>;
+  /** Index-aligned column raw totals keyed by column key (lossless with duplicate metric labels). */
+  ColumnTotalValues: ReadonlyMap<string, Array<number | null>>;
+  /** Index-aligned display-transformed (`ShowAs`) column totals keyed by column key. */
+  DisplayColumnTotalValues: ReadonlyMap<string, Array<number | null>>;
   /** Grand totals across the entire input set, keyed by metric label. */
   GrandTotals: Record<string, number | null>;
   /** Display-transformed (`ShowAs`) grand totals keyed by metric label (e.g. `1.0` for `%` modes). */
   DisplayGrandTotals: Record<string, number | null>;
+  /** Index-aligned grand raw totals across the entire input set. */
+  GrandTotalValues: Array<number | null>;
+  /** Index-aligned display-transformed (`ShowAs`) grand totals across the entire input set. */
+  DisplayGrandTotalValues: Array<number | null>;
   /** Min/max bounds per metric label across leaf display cells (for heatmap/data-bar scaling). */
   MetricBounds: Readonly<Record<string, PivotMetricBounds>>;
+  /** Index-aligned min/max bounds across leaf display cells (lossless with duplicate metric labels). */
+  MetricBoundsByIndex: PivotMetricBounds[];
   /** Number of input records processed. */
   TotalInputRecords: number;
   /** Field names omitted due to FLS read denial. */
@@ -256,27 +274,37 @@ export class PivotAggregatorEngine {
     const columnKeys = sortedColEntries.map(([k]) => k);
     const columnHeaders = sortedColEntries.map(([, tuple]) => tuple);
 
+    const columnTotalValues = new Map<string, Array<number | null>>();
     const columnTotals = new Map<string, Record<string, number | null>>();
     for (const cKey of columnKeys) {
-      columnTotals.set(cKey, this.finalizeTuple(colTotalAccumulators.get(cKey)!, values, metricLabels));
+      const colVals = this.finalizeTupleValues(colTotalAccumulators.get(cKey)!, values);
+      columnTotalValues.set(cKey, colVals);
+      columnTotals.set(cKey, this.toMetricRecord(colVals, metricLabels));
     }
-    const grandTotals = this.finalizeTuple(grandTotalAccumulators, values, metricLabels);
-    const displayGrandTotals = this.applyShowAs(
-      grandTotals,
-      grandTotals,
-      grandTotals,
-      grandTotals,
-      values,
-      metricLabels
+    const grandTotalValues = this.finalizeTupleValues(grandTotalAccumulators, values);
+    const grandTotals = this.toMetricRecord(grandTotalValues, metricLabels);
+    const displayGrandTotalValues = this.applyShowAsValues(
+      grandTotalValues,
+      grandTotalValues,
+      grandTotalValues,
+      grandTotalValues,
+      values
     );
+    const displayGrandTotals = this.toMetricRecord(displayGrandTotalValues, metricLabels);
 
+    const displayColumnTotalValues = new Map<string, Array<number | null>>();
     const displayColumnTotals = new Map<string, Record<string, number | null>>();
     for (const cKey of columnKeys) {
-      const colRaw = columnTotals.get(cKey)!;
-      displayColumnTotals.set(
-        cKey,
-        this.applyShowAs(colRaw, grandTotals, colRaw, grandTotals, values, metricLabels)
+      const colRawVals = columnTotalValues.get(cKey)!;
+      const colDispVals = this.applyShowAsValues(
+        colRawVals,
+        grandTotalValues,
+        colRawVals,
+        grandTotalValues,
+        values
       );
+      displayColumnTotalValues.set(cKey, colDispVals);
+      displayColumnTotals.set(cKey, this.toMetricRecord(colDispVals, metricLabels));
     }
 
     const sortedRowEntries = Array.from(rowLabelsMap.entries()).sort(
@@ -310,8 +338,8 @@ export class PivotAggregatorEngine {
                 columnKeys,
                 subtotalCellAccs.get(prefixKey)!,
                 subtotalRowAccs.get(prefixKey)!,
-                columnTotals,
-                grandTotals,
+                columnTotalValues,
+                grandTotalValues,
                 values,
                 metricLabels
               )
@@ -344,15 +372,16 @@ export class PivotAggregatorEngine {
           columnKeys,
           cellAccumulators.get(rKey)!,
           rowTotalAccumulators.get(rKey)!,
-          columnTotals,
-          grandTotals,
+          columnTotalValues,
+          grandTotalValues,
           values,
           metricLabels
         )
       );
     }
 
-    const metricBounds = this.computeMetricBounds(rows, columnKeys, metricLabels);
+    const metricBoundsByIndex = this.computeMetricBoundsByIndex(rows, columnKeys, values.length);
+    const metricBounds = this.toMetricBoundsRecord(metricBoundsByIndex, metricLabels);
 
     return {
       RowFields: rowFields,
@@ -364,9 +393,14 @@ export class PivotAggregatorEngine {
       Rows: rows,
       ColumnTotals: columnTotals,
       DisplayColumnTotals: displayColumnTotals,
+      ColumnTotalValues: columnTotalValues,
+      DisplayColumnTotalValues: displayColumnTotalValues,
       GrandTotals: grandTotals,
       DisplayGrandTotals: displayGrandTotals,
+      GrandTotalValues: grandTotalValues,
+      DisplayGrandTotalValues: displayGrandTotalValues,
       MetricBounds: metricBounds,
+      MetricBoundsByIndex: metricBoundsByIndex,
       TotalInputRecords: records.length,
       OmittedFlsFields: Array.from(new Set(omittedFlsFields)),
     };
@@ -460,6 +494,7 @@ export class PivotAggregatorEngine {
       appendUniqueHeader(multiMetric ? `Total — ${label}` : 'Total', true);
     }
 
+    const metricCount = projection.MetricLabels.length;
     const outRows: Array<Array<string | number | null>> = [];
     for (const row of projection.Rows) {
       const line: Array<string | number | null> = [];
@@ -468,39 +503,52 @@ export class PivotAggregatorEngine {
         line.push(lbl);
       }
       for (const cKey of projection.ColumnKeys) {
-        const cell = row.DisplayCells.get(cKey);
-        for (const label of projection.MetricLabels) {
-          line.push(cell?.[label] ?? null);
+        const indexedCell = row.DisplayCellValues?.get(cKey);
+        const fallbackCell = row.DisplayCells.get(cKey);
+        for (let mIdx = 0; mIdx < metricCount; mIdx++) {
+          const val = indexedCell
+            ? (indexedCell[mIdx] ?? null)
+            : (fallbackCell?.[projection.MetricLabels[mIdx]] ?? null);
+          line.push(val);
         }
       }
-      for (const label of projection.MetricLabels) {
-        line.push(row.DisplayRowTotals[label] ?? null);
+      for (let mIdx = 0; mIdx < metricCount; mIdx++) {
+        const val = row.DisplayRowTotalValues
+          ? (row.DisplayRowTotalValues[mIdx] ?? null)
+          : (row.DisplayRowTotals[projection.MetricLabels[mIdx]] ?? null);
+        line.push(val);
       }
       outRows.push(line);
     }
 
     if (includeGrandTotalRow && projection.Rows.length > 0) {
-      const displayGrandTotals =
-        projection.DisplayGrandTotals ??
-        this.applyShowAs(
-          projection.GrandTotals,
-          projection.GrandTotals,
-          projection.GrandTotals,
-          projection.GrandTotals,
-          projection.MetricConfigs,
-          projection.MetricLabels
+      const fallbackGrandRaw =
+        projection.GrandTotalValues ??
+        projection.MetricLabels.map((lbl) => projection.GrandTotals[lbl] ?? null);
+      const displayGrandTotalValues =
+        projection.DisplayGrandTotalValues ??
+        this.applyShowAsValues(
+          fallbackGrandRaw,
+          fallbackGrandRaw,
+          fallbackGrandRaw,
+          fallbackGrandRaw,
+          projection.MetricConfigs
         );
       const totalLine: Array<string | number | null> = rowHeaderLabels.map((_, idx) =>
         idx === 0 ? 'Grand Total' : ''
       );
       for (const cKey of projection.ColumnKeys) {
-        const colTot = projection.DisplayColumnTotals.get(cKey);
-        for (const label of projection.MetricLabels) {
-          totalLine.push(colTot?.[label] ?? null);
+        const indexedColTot = projection.DisplayColumnTotalValues?.get(cKey);
+        const fallbackColTot = projection.DisplayColumnTotals.get(cKey);
+        for (let mIdx = 0; mIdx < metricCount; mIdx++) {
+          const val = indexedColTot
+            ? (indexedColTot[mIdx] ?? null)
+            : (fallbackColTot?.[projection.MetricLabels[mIdx]] ?? null);
+          totalLine.push(val);
         }
       }
-      for (const label of projection.MetricLabels) {
-        totalLine.push(displayGrandTotals[label] ?? null);
+      for (let mIdx = 0; mIdx < metricCount; mIdx++) {
+        totalLine.push(displayGrandTotalValues[mIdx] ?? null);
       }
       outRows.push(totalLine);
     }
@@ -519,22 +567,42 @@ export class PivotAggregatorEngine {
     columnKeys: readonly string[],
     rowCellMap: ReadonlyMap<string, MetricAccumulator[]>,
     rowTotalAccs: readonly MetricAccumulator[],
-    columnTotals: ReadonlyMap<string, Record<string, number | null>>,
-    grandTotals: Record<string, number | null>,
+    columnTotalValues: ReadonlyMap<string, Array<number | null>>,
+    grandTotalValues: readonly (number | null)[],
     values: readonly PivotValueConfig[],
     metricLabels: readonly string[]
   ): PivotRow {
     const finalizedCells = new Map<string, Record<string, number | null>>();
     const displayCells = new Map<string, Record<string, number | null>>();
-    const rowTotals = this.finalizeTuple(rowTotalAccs, values, metricLabels);
-    const displayRowTotals = this.applyShowAs(rowTotals, rowTotals, grandTotals, grandTotals, values, metricLabels);
+    const cellValues = new Map<string, Array<number | null>>();
+    const displayCellValues = new Map<string, Array<number | null>>();
+
+    const rowTotalValues = this.finalizeTupleValues(rowTotalAccs, values);
+    const displayRowTotalValues = this.applyShowAsValues(
+      rowTotalValues,
+      rowTotalValues,
+      grandTotalValues,
+      grandTotalValues,
+      values
+    );
+    const rowTotals = this.toMetricRecord(rowTotalValues, metricLabels);
+    const displayRowTotals = this.toMetricRecord(displayRowTotalValues, metricLabels);
 
     for (const cKey of columnKeys) {
       const accs = rowCellMap.get(cKey);
-      const rawCell = accs ? this.finalizeTuple(accs, values, metricLabels) : this.emptyMetricRecord(metricLabels);
-      finalizedCells.set(cKey, rawCell);
-      const colTot = columnTotals.get(cKey) ?? this.emptyMetricRecord(metricLabels);
-      displayCells.set(cKey, this.applyShowAs(rawCell, rowTotals, colTot, grandTotals, values, metricLabels));
+      const rawCellVals = accs ? this.finalizeTupleValues(accs, values) : this.emptyMetricTuple(values.length);
+      const colTotVals = columnTotalValues.get(cKey) ?? this.emptyMetricTuple(values.length);
+      const dispCellVals = this.applyShowAsValues(
+        rawCellVals,
+        rowTotalValues,
+        colTotVals,
+        grandTotalValues,
+        values
+      );
+      cellValues.set(cKey, rawCellVals);
+      displayCellValues.set(cKey, dispCellVals);
+      finalizedCells.set(cKey, this.toMetricRecord(rawCellVals, metricLabels));
+      displayCells.set(cKey, this.toMetricRecord(dispCellVals, metricLabels));
     }
 
     return {
@@ -547,76 +615,83 @@ export class PivotAggregatorEngine {
       IsCollapsed: isCollapsed,
       Cells: finalizedCells,
       DisplayCells: displayCells,
+      CellValues: cellValues,
+      DisplayCellValues: displayCellValues,
       RowTotals: rowTotals,
       DisplayRowTotals: displayRowTotals,
+      RowTotalValues: rowTotalValues,
+      DisplayRowTotalValues: displayRowTotalValues,
     };
   }
 
-  private static applyShowAs(
-    raw: Record<string, number | null>,
-    rowTotal: Record<string, number | null>,
-    colTotal: Record<string, number | null>,
-    grandTotal: Record<string, number | null>,
-    values: readonly PivotValueConfig[],
-    labels: readonly string[]
-  ): Record<string, number | null> {
-    const out: Record<string, number | null> = {};
-    values.forEach((metric, idx) => {
-      const label = labels[idx];
-      const val = raw[label];
+  private static applyShowAsValues(
+    raw: readonly (number | null)[],
+    rowTotal: readonly (number | null)[],
+    colTotal: readonly (number | null)[],
+    grandTotal: readonly (number | null)[],
+    values: readonly PivotValueConfig[]
+  ): Array<number | null> {
+    return values.map((metric, idx) => {
+      const val = raw[idx];
       if (val === null || val === undefined) {
-        out[label] = null;
-        return;
+        return null;
       }
       switch (metric.ShowAs) {
         case 'percent_of_row': {
-          const denom = rowTotal[label];
-          out[label] = denom && denom !== 0 ? val / denom : null;
-          break;
+          const denom = rowTotal[idx];
+          return denom && denom !== 0 ? val / denom : null;
         }
         case 'percent_of_col': {
-          const denom = colTotal[label];
-          out[label] = denom && denom !== 0 ? val / denom : null;
-          break;
+          const denom = colTotal[idx];
+          return denom && denom !== 0 ? val / denom : null;
         }
         case 'percent_of_total': {
-          const denom = grandTotal[label];
-          out[label] = denom && denom !== 0 ? val / denom : null;
-          break;
+          const denom = grandTotal[idx];
+          return denom && denom !== 0 ? val / denom : null;
         }
         case 'value':
         default:
-          out[label] = val;
+          return val;
       }
     });
-    return out;
   }
 
-  private static computeMetricBounds(
+  private static computeMetricBoundsByIndex(
     rows: readonly PivotRow[],
     columnKeys: readonly string[],
-    metricLabels: readonly string[]
-  ): Record<string, PivotMetricBounds> {
-    const bounds: Record<string, PivotMetricBounds> = {};
-    for (const label of metricLabels) {
+    metricCount: number
+  ): PivotMetricBounds[] {
+    const boundsByIndex: PivotMetricBounds[] = [];
+    for (let mIdx = 0; mIdx < metricCount; mIdx++) {
       let min = Infinity;
       let max = -Infinity;
       for (const row of rows) {
         if (row.IsSubtotal) continue;
         for (const cKey of columnKeys) {
-          const val = row.DisplayCells.get(cKey)?.[label];
+          const val = row.DisplayCellValues.get(cKey)?.[mIdx];
           if (typeof val === 'number' && Number.isFinite(val)) {
             if (val < min) min = val;
             if (val > max) max = val;
           }
         }
       }
-      bounds[label] = {
+      boundsByIndex.push({
         Min: Number.isFinite(min) ? min : 0,
         Max: Number.isFinite(max) ? max : 0,
-      };
+      });
     }
-    return bounds;
+    return boundsByIndex;
+  }
+
+  private static toMetricBoundsRecord(
+    boundsByIndex: readonly PivotMetricBounds[],
+    metricLabels: readonly string[]
+  ): Record<string, PivotMetricBounds> {
+    const record: Record<string, PivotMetricBounds> = {};
+    for (let i = 0; i < metricLabels.length; i++) {
+      record[metricLabels[i]] = boundsByIndex[i] ?? { Min: 0, Max: 0 };
+    }
+    return record;
   }
 
   private static filterPermittedFields(
@@ -724,16 +799,26 @@ export class PivotAggregatorEngine {
     }
   }
 
-  private static finalizeTuple(
+  private static finalizeTupleValues(
     accs: readonly MetricAccumulator[],
-    values: readonly PivotValueConfig[],
+    values: readonly PivotValueConfig[]
+  ): Array<number | null> {
+    return values.map((metric, idx) => this.finalizeSingle(accs[idx], metric.Op));
+  }
+
+  private static toMetricRecord(
+    tupleValues: readonly (number | null)[],
     labels: readonly string[]
   ): Record<string, number | null> {
     const out: Record<string, number | null> = {};
-    values.forEach((metric, idx) => {
-      out[labels[idx]] = this.finalizeSingle(accs[idx], metric.Op);
-    });
+    for (let i = 0; i < labels.length; i++) {
+      out[labels[i]] = tupleValues[i] ?? null;
+    }
     return out;
+  }
+
+  private static emptyMetricTuple(count: number): Array<number | null> {
+    return Array.from({ length: count }, () => null);
   }
 
   private static finalizeSingle(acc: MetricAccumulator, op: PivotAggregateOp): number | null {
@@ -751,13 +836,5 @@ export class PivotAggregatorEngine {
       case 'max':
         return acc.Max;
     }
-  }
-
-  private static emptyMetricRecord(labels: readonly string[]): Record<string, number | null> {
-    const out: Record<string, number | null> = {};
-    for (const label of labels) {
-      out[label] = null;
-    }
-    return out;
   }
 }

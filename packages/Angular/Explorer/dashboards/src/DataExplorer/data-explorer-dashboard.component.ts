@@ -1,4 +1,5 @@
 import { Component, OnInit, OnDestroy, AfterViewInit, ChangeDetectorRef, Input, Output, EventEmitter, HostListener, ElementRef, ViewChild, NgZone, inject } from '@angular/core';
+import { DomSanitizer, SafeHtml } from '@angular/platform-browser';
 
 import { trigger, transition, style, animate } from '@angular/animations';
 import { Subject } from 'rxjs';
@@ -36,7 +37,9 @@ import {
   DATA_EXPLORER_LAYOUT_PREFS_KEY,
   DEFAULT_DATA_EXPLORER_LAYOUT_PREFS,
   DataExplorerLayoutPrefsV1,
+  FALLBACK_VIEW_TYPE_PREVIEW_SVG,
   NormalizeDataExplorerLayoutPrefs,
+  SanitizePreviewSvg,
   buildCompositeKey,
   buildPkString,
 } from '@memberjunction/viewing-core';
@@ -80,6 +83,7 @@ import {
   ReadPinnedViewIdsFromUserSettings,
   SavedViewCardModel,
   SavedViewScope,
+  SavedViewTypeDescriptor,
   SaveExplorerRailModeToUserSettings,
   SavePinnedViewIdsToUserSettings,
   SelectHomeSpotlightViews,
@@ -121,6 +125,8 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
   protected override destroy$ = new Subject<void>();
   private get metadata() { return this.ProviderToUse; }
   private appManager = inject(ApplicationManager);
+  private readonly sanitizer = inject(DomSanitizer, { optional: true });
+  private readonly trustedPreviewSvgCache = new Map<string, SafeHtml>();
   private inputsInitialized = false;
   private _entityFilter: DataExplorerFilter | null = null;
 
@@ -989,6 +995,7 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
 
   override ngOnDestroy(): void {
     this.isDestroyed = true;
+    this.trustedPreviewSvgCache.clear();
     if (this.recentTimeRefreshTimer !== null) {
       clearInterval(this.recentTimeRefreshTimer);
       this.recentTimeRefreshTimer = null;
@@ -1869,13 +1876,15 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
   private rebuildAccessibleSavedViewModels(): void {
     const allowedEntityIds = this.EntityFilter ? new UUIDSet(this.Entities.map(e => e.ID)) : null;
     const allViews = UserViewEngine.Instance.AllViews ?? [];
+    const viewTypes = this.readViewTypesSafely();
     this.AccessibleSavedViews = BuildSavedViewCardModels({
       Views: allViews,
       Entities: this.Entities,
       Categories: this.viewCategories,
       CurrentUserId: this.metadata.CurrentUser?.ID ?? null,
       PinnedViewIds: this.pinnedViewIds,
-      ViewTypeNamesById: BuildViewTypeNameLookup(this.readViewTypesSafely()),
+      ViewTypeNamesById: BuildViewTypeNameLookup(viewTypes),
+      ViewTypes: viewTypes,
       AllowedEntityIds: allowedEntityIds,
     });
     this.EntityViewCounts = CountSavedViewsByEntity(this.AccessibleSavedViews);
@@ -1884,12 +1893,27 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
     }
   }
 
-  private readViewTypesSafely(): ReadonlyArray<{ ID: string; Name: string }> {
+  private readViewTypesSafely(): ReadonlyArray<SavedViewTypeDescriptor> {
     try {
       return ViewTypeEngine.Instance.ViewTypes ?? [];
     } catch {
       return [];
     }
+  }
+
+  /**
+   * Returns a sanitized, memoized `SafeHtml` schematic preview SVG for a Saved View card.
+   * Defense-in-depth re-sanitizes via `SanitizePreviewSvg` and caches by sanitized string so
+   * Angular change detection never reallocates `SafeHtml` objects every cycle.
+   */
+  public GetTrustedPreviewSvg(card: SavedViewCardModel): SafeHtml {
+    const safeSvg = SanitizePreviewSvg(card.PreviewSvg) || FALLBACK_VIEW_TYPE_PREVIEW_SVG;
+    let cached = this.trustedPreviewSvgCache.get(safeSvg);
+    if (cached === undefined) {
+      cached = this.sanitizer ? this.sanitizer.bypassSecurityTrustHtml(safeSvg) : (safeSvg as SafeHtml);
+      this.trustedPreviewSvgCache.set(safeSvg, cached);
+    }
+    return cached;
   }
 
   /** Returns to Command Studio Overview Home from the left rail or breadcrumbs. */
@@ -1909,14 +1933,15 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
     this.SelectedViewEntity = card.View;
     this.SelectedEntity = entity;
     this.reconcileViewModeForEntity(entity);
-    this.StateService.selectEntity(entity.Name);
-    this.StateService.selectView(card.ID);
-    this.StateService.trackEntityAccess(entity.Name, entity.ID);
-    if (card.HasSmartFilter && card.SmartFilterPrompt) {
-      this.StateService.setSmartFilterPrompt(card.SmartFilterPrompt);
+    const smartPrompt = card.HasSmartFilter && card.SmartFilterPrompt ? card.SmartFilterPrompt : '';
+    if (typeof this.StateService.SelectEntityAndView === 'function') {
+      this.StateService.SelectEntityAndView(entity.Name, card.ID, smartPrompt);
     } else {
-      this.StateService.setSmartFilterPrompt('');
+      this.StateService.selectEntity(entity.Name);
+      this.StateService.selectView(card.ID);
+      this.StateService.setSmartFilterPrompt(smartPrompt);
     }
+    this.StateService.trackEntityAccess(entity.Name, entity.ID);
     this.cdr.detectChanges();
   }
 

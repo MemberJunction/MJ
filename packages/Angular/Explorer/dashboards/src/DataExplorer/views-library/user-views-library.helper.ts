@@ -5,6 +5,11 @@ import {
   UserInfoEngine,
 } from '@memberjunction/core-entities';
 import { IndexByUUID, NormalizeUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import {
+  FindViewTypeConfigEntry,
+  ResolveViewTypePreviewMotif,
+  ViewTypeConfiguration,
+} from '@memberjunction/viewing-core';
 import { FormatRelativeTimeLabel } from '../data-explorer-home.helper';
 import { FormatEntityIconClass } from '../data-explorer-navigation.helper';
 
@@ -56,6 +61,16 @@ export interface ResolvedViewTypeMeta {
   Icon: string;
 }
 
+/** Minimal `MJ: View Types` metadata shape consumed when building Saved View cards and previews. */
+export interface SavedViewTypeDescriptor {
+  ID?: string | null;
+  Name?: string | null;
+  DisplayName?: string | null;
+  Icon?: string | null;
+  Configuration?: string | null;
+  ConfigurationObject?: ViewTypeConfiguration | null;
+}
+
 /** Enriched, immutable view-model representing one accessible saved view for UI rendering. */
 export interface SavedViewCardModel {
   View: MJUserViewEntityExtended;
@@ -78,6 +93,9 @@ export interface SavedViewCardModel {
   ViewTypeKind: ResolvedViewTypeKind;
   ViewTypeLabel: string;
   ViewTypeIcon: string;
+  PreviewBadgeLabel: string;
+  PreviewSubtypeLabel?: string;
+  PreviewSvg: string;
   ColumnCount: number;
   ColumnNames: string[];
   UpdatedAt: Date | null;
@@ -276,6 +294,103 @@ export function ExtractSavedViewColumnNames(view: MJUserViewEntityExtended): str
   }
 }
 
+interface IndexedViewTypes {
+  byId: UUIDMap<SavedViewTypeDescriptor>;
+  byName: Map<string, SavedViewTypeDescriptor>;
+  namesById: UUIDMap<string>;
+}
+
+function indexViewTypes(
+  viewTypes?: ReadonlyArray<SavedViewTypeDescriptor>,
+  existingNamesById?: UUIDMap<string>
+): IndexedViewTypes {
+  const byId = new UUIDMap<SavedViewTypeDescriptor>();
+  const byName = new Map<string, SavedViewTypeDescriptor>();
+  const namesById = new UUIDMap<string>(existingNamesById);
+  if (viewTypes) {
+    for (const vt of viewTypes) {
+      if (!vt) continue;
+      if (vt.ID) {
+        byId.Set(vt.ID, vt);
+        if (vt.Name && !namesById.Has(vt.ID)) {
+          namesById.Set(vt.ID, vt.Name);
+        }
+      }
+      const nameKey = vt.Name?.trim().toLowerCase();
+      if (nameKey && !byName.has(nameKey)) {
+        byName.set(nameKey, vt);
+      }
+      const displayKey = vt.DisplayName?.trim().toLowerCase();
+      if (displayKey && !byName.has(displayKey)) {
+        byName.set(displayKey, vt);
+      }
+    }
+  }
+  return { byId, byName, namesById };
+}
+
+function readViewTypeConfiguration(
+  viewType: SavedViewTypeDescriptor | undefined
+): ViewTypeConfiguration | string | null {
+  if (!viewType) {
+    return null;
+  }
+  const withConfig = viewType as {
+    ConfigurationObject?: ViewTypeConfiguration | null;
+    Configuration?: string | null;
+  };
+  return withConfig.ConfigurationObject ?? withConfig.Configuration ?? null;
+}
+
+function extractRawViewTypeConfigs(view: MJUserViewEntityExtended): unknown {
+  try {
+    const fromObj = view.DisplayStateObject;
+    if (fromObj && typeof fromObj === 'object' && fromObj.viewTypeConfigs !== undefined) {
+      return fromObj.viewTypeConfigs;
+    }
+  } catch {
+    // Fall through to ParsedDisplayState / raw DisplayState JSON
+  }
+  try {
+    const fromParsed = view.ParsedDisplayState as { viewTypeConfigs?: unknown } | null;
+    if (fromParsed && typeof fromParsed === 'object' && fromParsed.viewTypeConfigs !== undefined) {
+      return fromParsed.viewTypeConfigs;
+    }
+  } catch {
+    // Fall through to raw DisplayState JSON
+  }
+  if (typeof view.DisplayState === 'string' && view.DisplayState.trim().length > 0) {
+    try {
+      const parsed: unknown = JSON.parse(view.DisplayState);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return (parsed as Record<string, unknown>)['viewTypeConfigs'];
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function resolveSavedViewTypeConfig(
+  view: MJUserViewEntityExtended,
+  viewType: SavedViewTypeDescriptor | undefined,
+  rawTypeName: string
+): Record<string, unknown> | null {
+  const rawConfigs = extractRawViewTypeConfigs(view);
+  if (!rawConfigs) {
+    return null;
+  }
+  const targetId = (viewType?.ID || view.ViewTypeID || viewType?.Name || rawTypeName || '').trim();
+  if (!targetId) {
+    return null;
+  }
+  const aliases = [view.ViewTypeID, viewType?.ID, viewType?.Name, viewType?.DisplayName, rawTypeName]
+    .filter((value): value is string => typeof value === 'string' && value.trim().length > 0);
+  const matched = FindViewTypeConfigEntry(rawConfigs, targetId, aliases);
+  return matched ? matched.config : null;
+}
+
 /** Builds a normalized `SavedViewCardModel[]` list for all views accessible to the current user. */
 export function BuildSavedViewCardModels(params: {
   Views: readonly MJUserViewEntityExtended[];
@@ -284,10 +399,12 @@ export function BuildSavedViewCardModels(params: {
   CurrentUserId: string | null;
   PinnedViewIds: UUIDSet;
   ViewTypeNamesById?: UUIDMap<string>;
+  ViewTypes?: ReadonlyArray<SavedViewTypeDescriptor>;
   AllowedEntityIds?: UUIDSet | null;
 }): SavedViewCardModel[] {
   const entitiesById = IndexByUUID(params.Entities);
   const categoriesById = IndexByUUID(params.Categories);
+  const viewTypeIndex = indexViewTypes(params.ViewTypes, params.ViewTypeNamesById);
 
   const models: SavedViewCardModel[] = [];
   for (const view of params.Views) {
@@ -311,7 +428,20 @@ export function BuildSavedViewCardModels(params: {
       continue;
     }
     const category = view.CategoryID ? categoriesById.Get(view.CategoryID) : undefined;
-    const typeMeta = ResolveSavedViewTypeMeta(view, params.ViewTypeNamesById);
+    const rawTypeName = resolveRawViewTypeName(view, viewTypeIndex.namesById);
+    const matchedViewType =
+      (view.ViewTypeID ? viewTypeIndex.byId.Get(view.ViewTypeID) : undefined) ??
+      viewTypeIndex.byName.get(rawTypeName.trim().toLowerCase());
+    const typeMeta = mapViewTypeNameToMeta(matchedViewType?.Name || rawTypeName);
+    const viewTypeLabel = matchedViewType?.DisplayName?.trim() || typeMeta.Label;
+    const viewTypeIcon = matchedViewType?.Icon?.trim() || typeMeta.Icon;
+    const savedViewTypeConfig = resolveSavedViewTypeConfig(view, matchedViewType, rawTypeName);
+    const previewMotif = ResolveViewTypePreviewMotif(
+      matchedViewType?.Name ?? rawTypeName,
+      viewTypeLabel,
+      readViewTypeConfiguration(matchedViewType),
+      savedViewTypeConfig
+    );
     const columnNames = ExtractSavedViewColumnNames(view);
     const updatedAt = view.__mj_UpdatedAt ? new Date(view.__mj_UpdatedAt) : null;
     const ownerName = (view.UserFirstLast || view.UserName || '').trim() || (isOwned ? 'You' : 'Shared');
@@ -335,8 +465,11 @@ export function BuildSavedViewCardModels(params: {
       HasSmartFilter: Boolean(view.SmartFilterEnabled && view.SmartFilterPrompt?.trim()),
       SmartFilterPrompt: (view.SmartFilterPrompt || '').trim(),
       ViewTypeKind: typeMeta.Kind,
-      ViewTypeLabel: typeMeta.Label,
-      ViewTypeIcon: typeMeta.Icon,
+      ViewTypeLabel: viewTypeLabel,
+      ViewTypeIcon: viewTypeIcon,
+      PreviewBadgeLabel: previewMotif.BadgeLabel || viewTypeLabel,
+      PreviewSubtypeLabel: previewMotif.SubtypeLabel,
+      PreviewSvg: previewMotif.PreviewSvg,
       ColumnCount: columnNames.length,
       ColumnNames: columnNames,
       UpdatedAt: updatedAt,
@@ -397,7 +530,7 @@ export function FilterAndSortSavedViews(
       return false;
     }
     if (search) {
-      const haystack = `${item.Name} ${item.Description} ${item.EntityDisplayName} ${item.EntityName} ${item.CategoryName} ${item.ViewTypeLabel} ${item.OwnerName} ${item.SmartFilterPrompt}`.toLowerCase();
+      const haystack = `${item.Name} ${item.Description} ${item.EntityDisplayName} ${item.EntityName} ${item.CategoryName} ${item.ViewTypeLabel} ${item.PreviewBadgeLabel} ${item.PreviewSubtypeLabel ?? ''} ${item.OwnerName} ${item.SmartFilterPrompt}`.toLowerCase();
       if (!haystack.includes(search)) {
         return false;
       }

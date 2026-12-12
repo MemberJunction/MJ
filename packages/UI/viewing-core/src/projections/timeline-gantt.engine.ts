@@ -119,6 +119,30 @@ export interface TimelineGanttProjection {
   RestrictedByFls: boolean;
 }
 
+/** Pure chart item projection emitted by {@link TimelineGanttEngine.ProjectToChartItems}. */
+export interface GanttChartItemProjection {
+  ID: string;
+  Name: string;
+  StartDate: Date;
+  EndDate?: Date;
+  Duration?: number;
+  Progress?: number;
+  ParentID?: string;
+  Open?: boolean;
+  Type?: 'task' | 'project' | 'milestone';
+  Color?: string;
+  ReadOnly?: boolean;
+  IsSwimlaneGroup?: boolean;
+  Bar?: TimelineGanttBar;
+}
+
+/** Options controlling {@link TimelineGanttEngine.ProjectToChartItems}. */
+export interface ProjectToChartItemsOptions {
+  RecordIdResolver?: (record: ViewingRecord, index: number) => string;
+  ColorResolver?: (colorKey: string) => string | undefined;
+  IncludeSwimlaneParents?: boolean;
+}
+
 /**
  * Framework-agnostic L0 engine for zoomable Gantt timeline swimlanes, duration bar placement,
  * Today marker calculation, and drag-to-reschedule / edge-resize date delta patches.
@@ -418,6 +442,148 @@ export class TimelineGanttEngine {
     return patch;
   }
 
+  /**
+   * Adapts a {@link TimelineGanttProjection} into flat or hierarchically grouped chart items
+   * consumable by L1 Gantt chart components (e.g. `<mj-gantt-chart>`).
+   */
+  public static ProjectToChartItems(
+    projection: TimelineGanttProjection,
+    options?: ProjectToChartItemsOptions
+  ): GanttChartItemProjection[] {
+    const lanes = projection.Swimlanes;
+    if (lanes.length === 0) {
+      return [];
+    }
+
+    const shouldGroupByLane = this.shouldEmitSwimlaneParents(lanes, options?.IncludeSwimlaneParents);
+    const items: GanttChartItemProjection[] = [];
+    let barIndex = 0;
+
+    for (const lane of lanes) {
+      let laneId: string | undefined;
+      if (shouldGroupByLane) {
+        laneId = `__lane__${lane.Key}`;
+        const { minStart, maxEnd } = this.computeLaneBounds(lane, projection);
+        items.push({
+          ID: laneId,
+          Name: lane.Label,
+          StartDate: minStart,
+          EndDate: maxEnd,
+          Open: true,
+          Type: 'project',
+          ReadOnly: true,
+          IsSwimlaneGroup: true,
+        });
+      }
+
+      for (const bar of lane.Bars) {
+        items.push(this.buildChartBarItem(bar, barIndex, laneId, options));
+        barIndex++;
+      }
+    }
+
+    return items;
+  }
+
+  private static isFallbackSwimlaneKey(key: string): boolean {
+    const normalized = key.trim().toLowerCase();
+    return normalized === 'all items' || normalized === '(all items)';
+  }
+
+  private static shouldEmitSwimlaneParents(
+    lanes: readonly TimelineGanttSwimlane[],
+    includeSwimlaneParents?: boolean
+  ): boolean {
+    if (includeSwimlaneParents === false) {
+      return false;
+    }
+    if (lanes.length > 1) {
+      return true;
+    }
+    if (includeSwimlaneParents === true && lanes.length === 1) {
+      return !this.isFallbackSwimlaneKey(lanes[0].Key);
+    }
+    return false;
+  }
+
+  private static computeLaneBounds(
+    lane: TimelineGanttSwimlane,
+    projection: TimelineGanttProjection
+  ): { minStart: Date; maxEnd: Date } {
+    if (lane.Bars.length === 0) {
+      return { minStart: projection.WindowStart, maxEnd: projection.WindowEnd };
+    }
+    let minStart = lane.Bars[0].StartDate;
+    let maxEnd = lane.Bars[0].PersistedEndDate ?? lane.Bars[0].EndDate;
+    for (let i = 1; i < lane.Bars.length; i++) {
+      const bar = lane.Bars[i];
+      if (bar.StartDate.getTime() < minStart.getTime()) {
+        minStart = bar.StartDate;
+      }
+      const barEnd = bar.PersistedEndDate ?? bar.EndDate;
+      if (barEnd.getTime() > maxEnd.getTime()) {
+        maxEnd = barEnd;
+      }
+    }
+    if (maxEnd.getTime() < minStart.getTime()) {
+      maxEnd = minStart;
+    }
+    return { minStart, maxEnd };
+  }
+
+  private static buildChartBarItem(
+    bar: TimelineGanttBar,
+    index: number,
+    parentId: string | undefined,
+    options?: ProjectToChartItemsOptions
+  ): GanttChartItemProjection {
+    const id = this.resolveChartItemId(bar.Record, index, options?.RecordIdResolver);
+    const colorKey = bar.ColorKey ?? (!this.isFallbackSwimlaneKey(bar.SwimlaneKey) ? bar.SwimlaneKey : null);
+    const color = colorKey && options?.ColorResolver ? options.ColorResolver(colorKey) : undefined;
+
+    const item: GanttChartItemProjection = {
+      ID: id,
+      Name: bar.Title,
+      StartDate: bar.StartDate,
+      Type: bar.IsMilestone ? 'milestone' : 'task',
+      Bar: bar,
+    };
+
+    if (bar.IsMilestone) {
+      item.Duration = 0;
+    } else {
+      item.EndDate = bar.PersistedEndDate ?? bar.EndDate;
+    }
+    if (bar.ProgressPct !== null) {
+      item.Progress = bar.ProgressPct;
+    }
+    if (parentId !== undefined) {
+      item.ParentID = parentId;
+    }
+    if (color !== undefined) {
+      item.Color = color;
+    }
+    return item;
+  }
+
+  private static resolveChartItemId(
+    record: ViewingRecord,
+    index: number,
+    resolver?: (record: ViewingRecord, index: number) => string
+  ): string {
+    if (resolver) {
+      const resolved = resolver(record, index);
+      if (resolved && resolved.trim().length > 0) {
+        return resolved;
+      }
+    }
+    const rawId = record['ID'] ?? record['Id'] ?? record['id'];
+    if (rawId !== null && rawId !== undefined && String(rawId).trim().length > 0) {
+      return String(rawId);
+    }
+    return `gantt-item-${index}`;
+  }
+
   private static resolvePersistedEndDate(bar: TimelineGanttBar): Date | null {
     if (bar.HasExplicitEndDate === false) {
       return null;
@@ -439,20 +605,29 @@ export class TimelineGanttEngine {
   } {
     const startSqlType = params.StartFieldSqlType ?? params.Bar.StartFieldSqlType;
     const endSqlType = params.EndFieldSqlType ?? params.Bar.EndFieldSqlType;
+    const rawStart = params.StartDateField ? params.Bar.Record[params.StartDateField] : undefined;
+    const rawEnd = params.EndDateField ? params.Bar.Record[params.EndDateField] : undefined;
+    const isBareDate = (val: ViewingFieldValue | undefined): boolean =>
+      typeof val === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(val.trim());
+
     const startDateOnly = startSqlType
       ? IsDateOnlySQLType(startSqlType)
       : params.StartDateOnly !== undefined
         ? params.StartDateOnly
         : params.Bar.StartDateOnly !== undefined
           ? params.Bar.StartDateOnly
-          : Boolean(params.DateOnly);
+          : params.DateOnly !== undefined
+            ? params.DateOnly
+            : isBareDate(rawStart);
     const endDateOnly = endSqlType
       ? IsDateOnlySQLType(endSqlType)
       : params.EndDateOnly !== undefined
         ? params.EndDateOnly
         : params.Bar.EndDateOnly !== undefined
           ? params.Bar.EndDateOnly
-          : Boolean(params.DateOnly);
+          : params.DateOnly !== undefined
+            ? params.DateOnly
+            : isBareDate(rawEnd);
     return { startDateOnly, endDateOnly, startSqlType, endSqlType };
   }
 

@@ -18,6 +18,14 @@ import {
   AfterEventClickArgs,
 } from '@memberjunction/ng-timeline';
 import {
+  AfterZoomChangeEventArgs,
+  GanttColumnDef,
+  GanttItemChangedEvent,
+  GanttItemClickedEvent,
+  GanttItemData,
+  GanttZoomLevelName,
+} from '@memberjunction/ng-gantt';
+import {
   BuildEntityFieldEditEligibilityCache,
   BuildPkString,
   CanInlineEditField,
@@ -37,6 +45,7 @@ import {
 } from '@memberjunction/viewing-core';
 import { TimelineOrientation } from '../../types';
 import { IViewRenderer } from '../view-type.contracts';
+import { NormalizeRecordKey } from './record-key.helper';
 
 /** Semantic token palette assigned to Gantt bars by ColorKey or SwimlaneKey. */
 const GANTT_BAR_PALETTE: readonly string[] = [
@@ -54,6 +63,11 @@ const MS_PER_DAY = 86_400_000; // Time invariant: 24 * 60 * 60 * 1000 ms
 interface TimelineDropdownOption {
   Value: string;
   Label: string;
+}
+
+interface GanttItemPayload {
+  IsSwimlaneGroup: boolean;
+  Bar: TimelineGanttBar | null;
 }
 
 /**
@@ -241,7 +255,7 @@ export interface TimelineViewConfig extends TimelineViewConfigSpec {
         (afterEventClick)="OnTimelineEventClick($event)">
       </mj-timeline>
     } @else {
-      <!-- Zoomable Gantt Swimlanes Canvas -->
+      <!-- Zoomable Gantt Swimlanes Canvas powered by @memberjunction/ng-gantt -->
       <div class="gantt-canvas" data-testid="timeline-gantt-canvas">
         @if (GanttProjection.RestrictedByFls) {
           <mj-empty-state
@@ -254,104 +268,22 @@ export interface TimelineViewConfig extends TimelineViewConfigSpec {
             Icon="fa-solid fa-bars-staggered"
             Title="No dated records to display on Gantt." />
         } @else {
-          <!-- Axis Header & Scrollable Swimlanes -->
-          <div class="gantt-scroll-container">
-            <div class="gantt-header-row" [style.min-width.px]="GanttRowMinWidthPx">
-              <div class="gantt-lane-label-col gantt-lane-label-header">Swimlane</div>
-              <div class="gantt-track-col gantt-ticks-track">
-                @for (tick of GanttProjection.Ticks; track tick.Label + tick.LeftPct) {
-                  <div
-                    class="gantt-tick"
-                    data-testid="gantt-axis-tick"
-                    [style.left.%]="tick.LeftPct"
-                    [style.width.%]="tick.WidthPct">
-                    {{ tick.Label }}
-                  </div>
-                }
-              </div>
-            </div>
-
-            <!-- Swimlanes Body -->
-            <div class="gantt-lanes-body">
-              @for (lane of GanttProjection.Swimlanes; track lane.Key) {
-                <div class="gantt-lane-row" data-testid="gantt-swimlane" [style.min-width.px]="GanttRowMinWidthPx">
-                <div class="gantt-lane-label-col">
-                  <span class="gantt-lane-name">{{ lane.Label }}</span>
-                  <span class="gantt-lane-count">{{ lane.Bars.length }}</span>
-                </div>
-                <div class="gantt-track-col gantt-lane-track">
-                  @if (ShowTodayMarker && GanttProjection.TodayMarkerPct !== null) {
-                    <div
-                      class="gantt-today-line"
-                      data-testid="gantt-today-marker"
-                      [style.left.%]="GanttProjection.TodayMarkerPct"
-                      title="Today">
-                    </div>
-                  }
-
-                  @for (bar of lane.Bars; track bar.Title + bar.LeftPct + $index) {
-                    <div
-                      class="gantt-bar-row">
-                      <div
-                        class="gantt-bar"
-                        [class.gantt-bar--milestone]="bar.IsMilestone"
-                        [class.gantt-bar--draggable]="CanRescheduleGantt"
-                        data-testid="gantt-bar"
-                        [style.left.%]="bar.LeftPct"
-                        [style.width.%]="bar.WidthPct"
-                        [style.--gantt-bar-color]="GetGanttBarColor(bar)"
-                        (click)="OnGanttBarClick(bar)"
-                        (dblclick)="OnGanttBarDoubleClick(bar)"
-                        (mouseenter)="HoveredBar = bar"
-                        (mouseleave)="HoveredBar = null"
-                        (pointerdown)="OnGanttBarPointerDown($event, bar, 'move')">
-                        @if (CanRescheduleGantt) {
-                          <span
-                            class="gantt-resize-handle gantt-resize-handle--start"
-                            title="Drag to change start date"
-                            (pointerdown)="$event.stopPropagation(); OnGanttBarPointerDown($event, bar, 'resize_start')">
-                          </span>
-                        }
-                        @if (bar.ProgressPct !== null) {
-                          <span
-                            class="gantt-bar-progress"
-                            data-testid="gantt-bar-progress"
-                            [style.width.%]="bar.ProgressPct">
-                          </span>
-                        }
-                        <span class="gantt-bar-label">{{ bar.Title }}</span>
-                        @if (bar.ProgressPct !== null) {
-                          <span class="gantt-bar-pct">{{ bar.ProgressPct }}%</span>
-                        }
-                        @if (CanRescheduleGantt && SelectedEndDateField) {
-                          <span
-                            class="gantt-resize-handle gantt-resize-handle--end"
-                            title="Drag to change end date"
-                            (pointerdown)="$event.stopPropagation(); OnGanttBarPointerDown($event, bar, 'resize_end')">
-                          </span>
-                        }
-                      </div>
-                    </div>
-                  }
-                </div>
-              </div>
-            }
-          </div>
-          </div>
-
-          <!-- Rich Hover Popover -->
-          @if (HoveredBar) {
-            <div class="gantt-hover-popover" data-testid="gantt-hover-popover">
-              <div class="gantt-popover-title">{{ HoveredBar.Title }}</div>
-              <div class="gantt-popover-meta">
-                <span>{{ FormatShortDate(HoveredBar.StartDate) }} → {{ FormatShortDate(HoveredBar.EndDate) }}</span>
-                <span>· {{ HoveredBar.SwimlaneKey }}</span>
-                @if (HoveredBar.ProgressPct !== null) {
-                  <span>· {{ HoveredBar.ProgressPct }}% complete</span>
-                }
-              </div>
-            </div>
-          }
+          <mj-gantt-chart
+            class="timeline-gantt-chart"
+            data-testid="timeline-gantt-chart"
+            [Items]="GanttChartItems"
+            [Height]="'100%'"
+            [ReadOnly]="!CanDragReschedule"
+            [ZoomLevel]="ActiveGanttZoomLevel"
+            [Columns]="GanttColumns"
+            [ShowProgress]="HasProgressField"
+            [EnableZoom]="true"
+            [EnableTooltips]="true"
+            (ItemClicked)="OnGanttItemClicked($event)"
+            (ItemDoubleClicked)="OnGanttItemDoubleClicked($event)"
+            (ItemChanged)="OnGanttItemChanged($event)"
+            (AfterZoomChange)="OnGanttAfterZoomChange($event)">
+          </mj-gantt-chart>
         }
       </div>
     }
@@ -470,231 +402,26 @@ export interface TimelineViewConfig extends TimelineViewConfigSpec {
       .gantt-canvas {
         position: relative;
         flex: 1 1 auto;
-        min-height: 0;
+        min-height: 520px;
+        height: 100%;
         display: flex;
         flex-direction: column;
         overflow: hidden;
         background: var(--mj-bg-surface);
       }
 
-      .gantt-header-row {
-        display: flex;
-        border-bottom: 1px solid var(--mj-border-default);
-        background: var(--mj-bg-surface-card);
-        flex-shrink: 0;
-        min-height: 34px;
-      }
-
-      .gantt-lane-label-col {
-        position: sticky;
-        left: 0;
-        z-index: 5;
-        width: 190px;
-        flex: 0 0 190px;
-        padding: 8px 12px;
-        border-right: 1px solid var(--mj-border-default);
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 6px;
-        box-sizing: border-box;
-        font-size: 12px;
-        font-weight: 600;
-        color: var(--mj-text-primary);
-        background: var(--mj-bg-surface-card);
-      }
-
-      .gantt-lane-row .gantt-lane-label-col {
-        align-items: flex-start;
-        padding-top: 10px;
-      }
-
-      .gantt-lane-label-header {
-        color: var(--mj-text-secondary);
-        text-transform: uppercase;
-        font-size: 11px;
-        letter-spacing: 0.4px;
-      }
-
-      .gantt-lane-name {
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-
-      .gantt-lane-count {
-        padding: 1px 6px;
-        border-radius: 999px;
-        background: var(--mj-bg-surface-sunken);
-        color: var(--mj-text-secondary);
-        font-size: 11px;
-        font-variant-numeric: tabular-nums;
-      }
-
-      .gantt-scroll-container {
+      .timeline-gantt-chart {
+        flex: 1 1 auto;
+        min-height: 520px;
+        height: 100%;
         display: flex;
         flex-direction: column;
+      }
+
+      .timeline-gantt-chart {
         flex: 1 1 auto;
         min-height: 0;
-        overflow-x: auto;
-        overflow-y: hidden;
-      }
-
-      .gantt-track-col {
-        position: relative;
-        flex: 1 1 auto;
-        min-width: 0;
-      }
-
-      .gantt-ticks-track {
-        height: 34px;
-        overflow: hidden;
-      }
-
-      .gantt-tick {
-        position: absolute;
-        top: 0;
-        bottom: 0;
         display: flex;
-        align-items: center;
-        padding-left: 6px;
-        border-left: 1px solid var(--mj-border-subtle);
-        font-size: 11px;
-        font-weight: 500;
-        color: var(--mj-text-secondary);
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        box-sizing: border-box;
-      }
-
-      .gantt-lanes-body {
-        flex: 1 1 auto;
-        overflow-y: auto;
-      }
-
-      .gantt-lane-row {
-        display: flex;
-        border-bottom: 1px solid var(--mj-border-subtle);
-        min-height: 44px;
-      }
-
-      .gantt-lane-track {
-        padding: 6px 0;
-        display: flex;
-        flex-direction: column;
-        gap: 5px;
-      }
-
-      .gantt-today-line {
-        position: absolute;
-        top: 0;
-        bottom: 0;
-        width: 2px;
-        background: var(--mj-status-error);
-        box-shadow: 0 0 8px color-mix(in srgb, var(--mj-status-error) 55%, transparent);
-        z-index: 4;
-        pointer-events: none;
-      }
-
-      .gantt-bar-row {
-        position: relative;
-        height: 26px;
-      }
-
-      .gantt-bar {
-        position: absolute;
-        top: 0;
-        height: 26px;
-        border-radius: 6px;
-        background: color-mix(in srgb, var(--gantt-bar-color, var(--mj-brand-primary)) 86%, var(--mj-bg-surface));
-        color: var(--mj-brand-on-primary);
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        padding: 0 8px;
-        box-sizing: border-box;
-        font-size: 12px;
-        font-weight: 500;
-        cursor: pointer;
-        overflow: hidden;
-        user-select: none;
-        z-index: 2;
-      }
-
-      .gantt-bar--draggable {
-        cursor: grab;
-      }
-
-      .gantt-bar--milestone {
-        border-radius: 999px;
-        min-width: 120px;
-        max-width: 240px;
-      }
-
-      .gantt-bar-progress {
-        position: absolute;
-        left: 0;
-        top: 0;
-        bottom: 0;
-        background: color-mix(in srgb, var(--mj-text-inverse) 22%, transparent);
-        pointer-events: none;
-      }
-
-      .gantt-bar-label {
-        position: relative;
-        z-index: 1;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-        flex: 1 1 auto;
-      }
-
-      .gantt-bar-pct {
-        position: relative;
-        z-index: 1;
-        font-size: 10px;
-        opacity: 0.9;
-        font-variant-numeric: tabular-nums;
-      }
-
-      .gantt-resize-handle {
-        position: absolute;
-        top: 0;
-        bottom: 0;
-        width: 6px;
-        cursor: ew-resize;
-        z-index: 3;
-      }
-      .gantt-resize-handle--start { left: 0; }
-      .gantt-resize-handle--end { right: 0; }
-
-      .gantt-hover-popover {
-        position: absolute;
-        right: 16px;
-        bottom: 16px;
-        z-index: 20;
-        padding: 10px 14px;
-        border-radius: 10px;
-        background: var(--mj-bg-surface-elevated);
-        border: 1px solid var(--mj-border-default);
-        box-shadow: 0 8px 22px rgba(0, 0, 0, 0.16);
-        pointer-events: none;
-      }
-
-      .gantt-popover-title {
-        font-size: 13px;
-        font-weight: 600;
-        color: var(--mj-text-primary);
-        margin-bottom: 3px;
-      }
-
-      .gantt-popover-meta {
-        font-size: 12px;
-        color: var(--mj-text-secondary);
-        display: flex;
-        gap: 6px;
-        flex-wrap: wrap;
       }
     `,
   ],
@@ -710,6 +437,7 @@ export class TimelineViewRendererComponent
     this._entity = value;
     if (changed) {
       this._eligibilityCache = null;
+      this.moveGenerationByRecordKey.clear();
       this.detectDateFields();
       this.rebuildGanttOptionLists();
       this.rebuildGanttProjection();
@@ -794,9 +522,13 @@ export class TimelineViewRendererComponent
     TotalBars: 0,
     RestrictedByFls: false,
   };
+  public GanttChartItems: GanttItemData[] = [];
+  public GanttColumns: GanttColumnDef[] = [];
 
   private _initialized = false;
+  private _ganttColumnsSignature = '';
   private _eligibilityCache: EntityFieldEditEligibilityCache | null = null;
+  private readonly moveGenerationByRecordKey = new Map<string, number>();
   private cdr = inject(ChangeDetectorRef);
 
   ngOnInit(): void {
@@ -839,6 +571,18 @@ export class TimelineViewRendererComponent
     if (!entity || !user || !startField) return false;
     const cache = this.ensureEligibilityCache(entity, user);
     return CanInlineEditField(cache, startField).editable;
+  }
+
+  public get CanDragReschedule(): boolean {
+    return this.CanRescheduleGantt;
+  }
+
+  public get ActiveGanttZoomLevel(): GanttZoomLevelName {
+    return this.ZoomLevel;
+  }
+
+  public get HasProgressField(): boolean {
+    return Boolean(this.SelectedProgressField);
   }
 
   public SetLayoutMode(mode: 'feed' | 'gantt'): void {
@@ -925,13 +669,50 @@ export class TimelineViewRendererComponent
     this.recordOpened.emit(bar.Record);
   }
 
-  public GetGanttBarColor(bar: TimelineGanttBar): string {
-    const key = bar.ColorKey || bar.SwimlaneKey || bar.Title;
-    let hash = 0;
-    for (let i = 0; i < key.length; i++) {
-      hash = key.charCodeAt(i) + ((hash << 5) - hash);
+  public OnGanttItemClicked(event: GanttItemClickedEvent): void {
+    const payload = event.Item.Data as GanttItemPayload | undefined;
+    if (!payload || payload.IsSwimlaneGroup || !payload.Bar) {
+      return;
     }
-    return GANTT_BAR_PALETTE[Math.abs(hash) % GANTT_BAR_PALETTE.length];
+    this.OnGanttBarClick(payload.Bar);
+  }
+
+  public OnGanttItemDoubleClicked(event: GanttItemClickedEvent): void {
+    const payload = event.Item.Data as GanttItemPayload | undefined;
+    if (!payload || payload.IsSwimlaneGroup || !payload.Bar) {
+      return;
+    }
+    this.OnGanttBarDoubleClick(payload.Bar);
+  }
+
+  public OnGanttAfterZoomChange(event: AfterZoomChangeEventArgs): void {
+    if (this.isTimelineZoomLevel(event.Level) && event.Level !== this.ZoomLevel) {
+      this.SetZoomLevel(event.Level);
+    }
+  }
+
+  public async OnGanttItemChanged(event: GanttItemChangedEvent): Promise<boolean> {
+    const payload = event.Item.Data as GanttItemPayload | undefined;
+    if (!payload || payload.IsSwimlaneGroup || !payload.Bar) {
+      return false;
+    }
+    const bar = payload.Bar;
+    const { mode, deltaDays } = this.computeDragDeltaFromChartEvent(bar, event);
+    if (deltaDays === 0) {
+      this.rebuildGanttProjection();
+      this.cdr.detectChanges();
+      return false;
+    }
+    const ok = await this.RescheduleGanttBar(bar, deltaDays, mode);
+    if (!ok) {
+      this.rebuildGanttProjection();
+      this.cdr.detectChanges();
+    }
+    return ok;
+  }
+
+  public GetGanttBarColor(bar: TimelineGanttBar): string {
+    return this.resolveGanttColor(bar.ColorKey || bar.SwimlaneKey || bar.Title);
   }
 
   public FormatShortDate(date: Date): string {
@@ -1016,6 +797,7 @@ export class TimelineViewRendererComponent
       const check = CanInlineEditField(cache, fieldName);
       if (!check.editable) {
         this.GanttNotice = DescribeFieldReadonlyReason(fieldName, check.reason ?? 'unknown-field');
+        this.rebuildGanttProjection();
         this.cdr.detectChanges();
         return false;
       }
@@ -1028,19 +810,41 @@ export class TimelineViewRendererComponent
       previousValues[fieldName] = originalRecord[fieldName];
     }
 
-    const targetPk = BuildPkString(originalRecord, entity).trim().toLowerCase();
+    const targetPk = NormalizeRecordKey(BuildPkString(originalRecord, entity));
+    const genKey = targetPk || '__unkeyed__';
+    const moveGeneration = (this.moveGenerationByRecordKey.get(genKey) ?? 0) + 1;
+    this.moveGenerationByRecordKey.set(genKey, moveGeneration);
+
     this.patchAffectedGanttRecord(entity, bar.Record, targetPk, patch);
     this.rebuildGanttProjection();
     this.cdr.detectChanges();
 
-    const res = await SaveInlineRecordPatch({
-      EntityInfo: entity,
-      Record: originalRecord,
-      Patch: patch,
-      Provider: (this.ProviderToUse as GridMutationProvider) ?? null,
-      ContextUser: user,
-      EligibilityCache: cache,
-    });
+    let res: Awaited<ReturnType<typeof SaveInlineRecordPatch>>;
+    try {
+      res = await SaveInlineRecordPatch({
+        EntityInfo: entity,
+        Record: originalRecord,
+        Patch: patch,
+        Provider: (this.ProviderToUse as GridMutationProvider) ?? null,
+        ContextUser: user,
+        EligibilityCache: cache,
+      });
+    } catch (err) {
+      if (this.moveGenerationByRecordKey.get(genKey) === moveGeneration) {
+        this.patchAffectedGanttRecord(entity, bar.Record, targetPk, previousValues);
+        this.GanttNotice =
+          err instanceof Error && err.message.trim().length > 0
+            ? err.message
+            : 'Could not save rescheduled date.';
+        this.rebuildGanttProjection();
+        this.cdr.detectChanges();
+      }
+      return false;
+    }
+
+    if (this.moveGenerationByRecordKey.get(genKey) !== moveGeneration) {
+      return res.Success;
+    }
 
     if (!res.Success) {
       // Roll back ONLY the affected record so concurrent edits to other Gantt bars remain intact.
@@ -1080,7 +884,7 @@ export class TimelineViewRendererComponent
     this._records = this._records.map((rec) => {
       const isMatch =
         rec === sourceRef ||
-        (targetPk.length > 0 && BuildPkString(rec as ViewingRecord, entity).trim().toLowerCase() === targetPk);
+        (targetPk.length > 0 && NormalizeRecordKey(BuildPkString(rec as ViewingRecord, entity)) === targetPk);
       if (!isMatch) {
         return rec;
       }
@@ -1186,6 +990,8 @@ export class TimelineViewRendererComponent
   }
 
   private rebuildGanttProjection(): void {
+    this.syncGanttColumnsIfNeeded();
+
     if (!this._entity || !this.SelectedTimelineDateField) {
       this.GanttProjection = {
         WindowStart: new Date(),
@@ -1197,6 +1003,7 @@ export class TimelineViewRendererComponent
         TotalBars: 0,
         RestrictedByFls: false,
       };
+      this.GanttChartItems = [];
       return;
     }
 
@@ -1214,6 +1021,124 @@ export class TimelineViewRendererComponent
       this._entity,
       this.ProviderToUse?.CurrentUser ?? null
     );
+    this.GanttChartItems = this.buildGanttChartItems(this.GanttProjection);
+  }
+
+  private buildGanttChartItems(projection: TimelineGanttProjection): GanttItemData[] {
+    const projected = TimelineGanttEngine.ProjectToChartItems(projection, {
+      RecordIdResolver: (record, index) => this.resolveGanttItemId(record, index),
+      ColorResolver: (colorKey) => this.resolveGanttColor(colorKey),
+      IncludeSwimlaneParents: Boolean(this.SelectedSwimlaneField),
+    });
+
+    return projected.map((item): GanttItemData => {
+      const payload: GanttItemPayload = {
+        IsSwimlaneGroup: item.IsSwimlaneGroup === true,
+        Bar: item.Bar ?? null,
+      };
+      return {
+        ID: item.ID,
+        Name: item.Name,
+        StartDate: item.StartDate,
+        ...(item.EndDate ? { EndDate: item.EndDate } : {}),
+        ...(item.Duration !== undefined ? { Duration: item.Duration } : {}),
+        ...(item.Progress !== undefined ? { Progress: item.Progress } : {}),
+        ...(item.ParentID ? { ParentID: item.ParentID } : {}),
+        ...(item.Open !== undefined ? { Open: item.Open } : {}),
+        ...(item.Type ? { Type: item.Type } : {}),
+        ...(item.Color ? { Color: item.Color } : {}),
+        ...(item.ReadOnly !== undefined ? { ReadOnly: item.ReadOnly } : {}),
+        Data: payload,
+      };
+    });
+  }
+
+  private resolveGanttItemId(record: ViewingRecord, index: number): string {
+    if (this._entity) {
+      const pk = BuildPkString(record, this._entity);
+      if (pk.length > 0) {
+        return pk;
+      }
+    }
+    const rawId = record['ID'];
+    if (rawId !== null && rawId !== undefined && String(rawId).trim().length > 0) {
+      return String(rawId);
+    }
+    return `gantt-item-${index}`;
+  }
+
+  private resolveGanttColor(colorKey: string): string {
+    let hash = 0;
+    for (let i = 0; i < colorKey.length; i++) {
+      hash = colorKey.charCodeAt(i) + ((hash << 5) - hash);
+    }
+    return GANTT_BAR_PALETTE[Math.abs(hash) % GANTT_BAR_PALETTE.length];
+  }
+
+  private syncGanttColumnsIfNeeded(): void {
+    const hasSwimlane = Boolean(this.SelectedSwimlaneField);
+    const hasProgress = this.HasProgressField;
+    const signature = `${hasSwimlane}|${hasProgress}`;
+    if (signature === this._ganttColumnsSignature) {
+      return;
+    }
+    this._ganttColumnsSignature = signature;
+
+    const cols: GanttColumnDef[] = [
+      { Name: 'text', Label: hasSwimlane ? 'Lane / Item' : 'Item', Tree: true, Width: 220 },
+      { Name: 'start_date', Label: 'Start', Align: 'center', Width: 96 },
+      { Name: 'duration', Label: 'Days', Align: 'center', Width: 64 },
+    ];
+    if (hasProgress) {
+      cols.push({
+        Name: 'progress',
+        Label: '%',
+        Align: 'center',
+        Width: 52,
+        Template: (task: { progress?: number }) => `${Math.round((task.progress ?? 0) * 100)}%`,
+      });
+    }
+    this.GanttColumns = cols;
+  }
+
+  private computeDragDeltaFromChartEvent(
+    bar: TimelineGanttBar,
+    event: GanttItemChangedEvent
+  ): { mode: 'move' | 'resize_start' | 'resize_end'; deltaDays: number } {
+    const startDeltaDays = this.calendarDayDiff(bar.StartDate, event.NewStartDate);
+    if (!bar.HasExplicitEndDate || bar.IsMilestone) {
+      return { mode: 'move', deltaDays: startDeltaDays };
+    }
+
+    const origEnd = bar.PersistedEndDate ?? bar.EndDate;
+    const initialDuration = Math.max(1, this.calendarDayDiff(bar.StartDate, origEnd));
+    const initialDhxEndUtc =
+      Date.UTC(bar.StartDate.getFullYear(), bar.StartDate.getMonth(), bar.StartDate.getDate()) +
+      initialDuration * MS_PER_DAY;
+    const newEndUtc = Date.UTC(
+      event.NewEndDate.getFullYear(),
+      event.NewEndDate.getMonth(),
+      event.NewEndDate.getDate()
+    );
+    const endDeltaDays = Math.round((newEndUtc - initialDhxEndUtc) / MS_PER_DAY);
+
+    if (startDeltaDays !== 0 && endDeltaDays === 0) {
+      return { mode: 'resize_start', deltaDays: startDeltaDays };
+    }
+    if (startDeltaDays === 0 && endDeltaDays !== 0) {
+      return { mode: 'resize_end', deltaDays: endDeltaDays };
+    }
+    return { mode: 'move', deltaDays: startDeltaDays };
+  }
+
+  private calendarDayDiff(fromDate: Date, toDate: Date): number {
+    const fromUtc = Date.UTC(fromDate.getFullYear(), fromDate.getMonth(), fromDate.getDate());
+    const toUtc = Date.UTC(toDate.getFullYear(), toDate.getMonth(), toDate.getDate());
+    return Math.round((toUtc - fromUtc) / MS_PER_DAY);
+  }
+
+  private isTimelineZoomLevel(level: GanttZoomLevelName): level is TimelineZoomLevel {
+    return level === 'day' || level === 'week' || level === 'month' || level === 'quarter' || level === 'year';
   }
 
   private detectDateFields(): void {

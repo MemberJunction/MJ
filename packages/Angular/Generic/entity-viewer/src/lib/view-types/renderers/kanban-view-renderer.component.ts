@@ -10,7 +10,7 @@ import {
     inject,
 } from '@angular/core';
 import { BaseEntity, EntityFieldInfo, EntityInfo, UserInfo } from '@memberjunction/core';
-import { UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import type {
@@ -45,6 +45,7 @@ import {
 } from '@memberjunction/viewing-core';
 import { IViewRenderer, ViewDataRequest } from '../view-type.contracts';
 import { KanbanViewConfig } from './kanban-view-prop-sheet.component';
+import { NormalizeRecordKey } from './record-key.helper';
 
 const COLUMN_ACCENT_PALETTE = [
     'var(--mj-viz-1)',
@@ -663,6 +664,7 @@ export class KanbanViewRendererComponent
     private _requestedLoadAllForEntityId: string | null = null;
     private _eligibilityCache: EntityFieldEditEligibilityCache | null = null;
     private activeMoveCount = 0;
+    private readonly moveGenerationByRecordKey = new Map<string, number>();
     private readonly cardRecordMap = new Map<string, ViewingRecord>();
 
     @Input()
@@ -673,6 +675,7 @@ export class KanbanViewRendererComponent
         if (changed) {
             this._requestedLoadAllForEntityId = null;
             this.SelectedCardIDs = [];
+            this.moveGenerationByRecordKey.clear();
         }
         this.rebuildProjection();
         if (changed) {
@@ -1027,11 +1030,14 @@ export class KanbanViewRendererComponent
             previousFieldValues[fieldName] = originalRecord[fieldName];
         }
 
-        const targetIdLower = event.Card.ID.trim().toLowerCase();
-        const optimisticApplied = this.patchSingleRecordInPlace(entity, targetIdLower, patch);
+        const targetKey = NormalizeRecordKey(event.Card.ID);
+        const optimisticApplied = this.patchSingleRecordInPlace(entity, targetKey, patch);
         if (!optimisticApplied) {
             return;
         }
+
+        const moveGeneration = (this.moveGenerationByRecordKey.get(targetKey) ?? 0) + 1;
+        this.moveGenerationByRecordKey.set(targetKey, moveGeneration);
 
         this.ErrorBanner = null;
         this.activeMoveCount++;
@@ -1049,6 +1055,10 @@ export class KanbanViewRendererComponent
                 EligibilityCache: cache,
             });
 
+            if (this.moveGenerationByRecordKey.get(targetKey) !== moveGeneration) {
+                return;
+            }
+
             if (!result.Success) {
                 const detail =
                     result.ErrorMessage ||
@@ -1056,7 +1066,7 @@ export class KanbanViewRendererComponent
                         ? DescribeFieldReadonlyReason(result.FailedFieldName, 'fls-update-denied')
                         : `Failed to move card to "${event.ToColumn}".`);
                 // Roll back ONLY the affected record so concurrent moves of other cards remain intact.
-                this.patchSingleRecordInPlace(entity, targetIdLower, previousFieldValues);
+                this.patchSingleRecordInPlace(entity, targetKey, previousFieldValues);
                 this.showError(detail);
                 this.rebuildProjection();
                 return;
@@ -1065,8 +1075,18 @@ export class KanbanViewRendererComponent
             const reconciledValues: Record<string, ViewingFieldValue> = result.UpdatedRecord
                 ? result.UpdatedRecord
                 : patch;
-            this.patchSingleRecordInPlace(entity, targetIdLower, reconciledValues);
+            this.patchSingleRecordInPlace(entity, targetKey, reconciledValues);
             this.rebuildProjection();
+        } catch (err) {
+            if (this.moveGenerationByRecordKey.get(targetKey) === moveGeneration) {
+                const detail =
+                    err instanceof Error && err.message.trim().length > 0
+                        ? err.message
+                        : `Failed to move card to "${event.ToColumn}".`;
+                this.patchSingleRecordInPlace(entity, targetKey, previousFieldValues);
+                this.showError(detail);
+                this.rebuildProjection();
+            }
         } finally {
             this.activeMoveCount = Math.max(0, this.activeMoveCount - 1);
             this.IsSavingMove = this.activeMoveCount > 0;
@@ -1098,12 +1118,12 @@ export class KanbanViewRendererComponent
 
     private patchSingleRecordInPlace(
         entity: EntityInfo,
-        targetIdLower: string,
+        targetKey: string,
         fieldValues: Readonly<Record<string, ViewingFieldValue>>,
     ): boolean {
         let matched = false;
         this._records = this._records.map((rec) => {
-            if (BuildPkString(rec, entity).trim().toLowerCase() !== targetIdLower) {
+            if (NormalizeRecordKey(BuildPkString(rec, entity)) !== targetKey) {
                 return rec;
             }
             matched = true;
@@ -1115,9 +1135,9 @@ export class KanbanViewRendererComponent
     /** Moves all currently selected cards into `targetColumnKey` via FLS-guarded saves. */
     public async MoveSelectedCardsToColumn(targetColumnKey: string): Promise<void> {
         if (this.SelectedCardIDs.length === 0 || this.IsBoardReadOnly) return;
-        const selectedSet = new UUIDSet(this.SelectedCardIDs);
+        const selectedSet = new Set(this.SelectedCardIDs.map((id) => NormalizeRecordKey(id)));
         const selectedCards = this.BoardCards.filter(
-            (c) => selectedSet.Has(c.ID) && c.ColumnKey !== targetColumnKey,
+            (c) => selectedSet.has(NormalizeRecordKey(c.ID)) && c.ColumnKey !== targetColumnKey,
         );
         for (const card of selectedCards) {
             await this.OnCardMoved({

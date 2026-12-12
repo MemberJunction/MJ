@@ -108,4 +108,49 @@ describe('TagCloudViewRendererComponent (DOM)', () => {
       runViewSpy.mockRestore();
     }
   });
+
+  it('P1-K: preserves exact case for non-UUID PKs ("abc" vs "ABC") while matching RFC-4122 UUIDs case-insensitively', async () => {
+    const entity = makeEntity();
+    const fakeProvider = createFakeProvider({ entities: [entity] });
+    const uuidUpper = '38CB433E-F36B-1410-8DA0-00021F8B792E';
+    const uuidLower = uuidUpper.toLowerCase();
+    const runViewSpy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+      RunView: vi.fn().mockResolvedValue({
+        Success: true,
+        Results: [
+          { Tag: 'LowercasePkTag', RecordID: 'abc', Weight: 5 },
+          // Different case non-UUID PK MUST NOT collide with authorized 'abc'
+          { Tag: 'UnauthorizedUpperPkTag', RecordID: 'ABC', Weight: 999 },
+          // RFC-4122 UUID in lowercase MUST still match authorized uppercase UUID
+          { Tag: 'UuidMatchTag', RecordID: uuidLower, Weight: 7 },
+        ],
+      }),
+    } as unknown as RunView);
+
+    try {
+      const fixture = renderComponentFixture(TagCloudViewRendererComponent, {
+        imports: [EntityViewerModule],
+        setup: (c) => {
+          c.Provider = fakeProvider;
+          c.entity = entity;
+          c.records = [
+            { ID: 'abc', Title: 'Lowercase Key Article', Views: 10 },
+            { ID: uuidUpper, Title: 'UUID Key Article', Views: 20 },
+          ];
+          c.config = { sourceMode: 'tagged_items', maxTags: 20 };
+        },
+      });
+
+      await Promise.resolve();
+      await Promise.resolve();
+      fixture.detectChanges();
+
+      const tags = fixture.componentInstance.Projection.Items.map((i) => i.Tag);
+      expect(tags).toContain('LowercasePkTag');
+      expect(tags).toContain('UuidMatchTag');
+      expect(tags).not.toContain('UnauthorizedUpperPkTag');
+    } finally {
+      runViewSpy.mockRestore();
+    }
+  });
 });

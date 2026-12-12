@@ -222,116 +222,43 @@
   </div>
 
   <!-- ============================================================ -->
-  <!-- STUDIO BODY: LEFT NAVIGATION RAIL + WIDE 2-COLUMN WORKBENCH  -->
+  <!-- STUDIO BODY: MODE A TAKEOVER OR MODE B/C RAIL + WORKBENCH    -->
   <!-- ============================================================ -->
+  @if (IsCustomTakeoverMode) {
+    <div class="custom-propsheet-takeover" data-testid="custom-propsheet-takeover">
+      <ng-container #customTakeoverHost></ng-container>
+    </div>
+  } @else {
   <div class="studio-body">
-    <!-- Left Navigation Rail -->
+    <!-- Left Navigation Rail (100% metadata-driven by EffectiveViewTypeConfig.PropSheetTabs) -->
     <div class="studio-rail">
       <div class="rail-nav-list" role="tablist" aria-label="View studio sections">
-        <button
-          type="button"
-          role="tab"
-          class="rail-nav-btn"
-          [class.active]="ActiveTab === 'columns'"
-          [attr.aria-selected]="ActiveTab === 'columns'"
-          (click)="SetActiveTab('columns')">
-          <span class="rail-btn-left">
-            <i class="fa-solid fa-table-columns"></i>
-            <span>{{ IsAdvancedMode ? 'Columns & Format' : 'Columns' }}</span>
-          </span>
-          <span class="rail-badge">{{ VisibleColumns.length }}</span>
-        </button>
-
-        <button
-          type="button"
-          role="tab"
-          class="rail-nav-btn"
-          [class.active]="ActiveTab === 'filters'"
-          [attr.aria-selected]="ActiveTab === 'filters'"
-          (click)="SetActiveTab('filters')">
-          <span class="rail-btn-left">
-            <i class="fa-solid fa-filter"></i>
-            <span>{{ IsAdvancedMode ? 'Filters & Source' : 'Filters' }}</span>
-          </span>
-          @if (HasActiveFilterChip || AlternateBaseView) {
-            <span class="rail-badge active-dot">•</span>
-          }
-        </button>
-
-        <button
-          type="button"
-          role="tab"
-          class="rail-nav-btn"
-          [class.active]="ActiveTab === 'sorting'"
-          [attr.aria-selected]="ActiveTab === 'sorting'"
-          (click)="SetActiveTab('sorting')">
-          <span class="rail-btn-left">
-            <i class="fa-solid fa-arrow-up-wide-short"></i>
-            <span>Sorting</span>
-          </span>
-          @if (SortItems.length > 0) {
-            <span class="rail-badge">{{ SortItems.length }}</span>
-          }
-        </button>
-
-        <button
-          type="button"
-          role="tab"
-          class="rail-nav-btn"
-          [class.active]="ActiveTab === 'aggregates'"
-          [attr.aria-selected]="ActiveTab === 'aggregates'"
-          (click)="SetActiveTab('aggregates')">
-          <span class="rail-btn-left">
-            <i class="fa-solid fa-chart-simple"></i>
-            <span>Aggregates</span>
-          </span>
-          @if (EnabledAggregatesCount > 0) {
-            <span class="rail-badge">{{ EnabledAggregatesCount }}</span>
-          }
-        </button>
-
-        <button
-          type="button"
-          role="tab"
-          class="rail-nav-btn"
-          [class.active]="ActiveTab === 'display'"
-          [attr.aria-selected]="ActiveTab === 'display'"
-          (click)="SetActiveTab('display')">
-          <span class="rail-btn-left">
-            <i class="fa-solid fa-display"></i>
-            <span>{{ IsAdvancedMode ? 'Display & Modes' : 'Display' }}</span>
-          </span>
-        </button>
-
-        @if (ViewEntity || DefaultSaveAsNew || IsCreatingNamedView) {
+        @for (tab of VisibleStudioTabs; track tab.Key) {
           <button
             type="button"
             role="tab"
             class="rail-nav-btn"
-            [class.active]="ActiveTab === 'sharing'"
-            [attr.aria-selected]="ActiveTab === 'sharing'"
-            (click)="SetActiveTab('sharing')">
+            [attr.data-testid]="'rail-tab-' + tab.Key"
+            [class.active]="ActiveTab === tab.Key"
+            [attr.aria-selected]="ActiveTab === tab.Key"
+            (click)="SetActiveTab(tab.Key)">
             <span class="rail-btn-left">
-              <i class="fa-solid fa-share-nodes"></i>
-              <span>Sharing</span>
+              <i [class]="tab.Icon" aria-hidden="true"></i>
+              <span>{{ tab.Label }}</span>
             </span>
-            @if (IsShared || PendingStagedGrants.length > 0) {
+            @if (tab.Key === 'view-type' && ActiveViewTypeRow) {
+              <span class="rail-badge rail-badge-text">{{ ActiveViewTypeRow.ViewType.DisplayName || ActiveViewTypeRow.Descriptor.DisplayName }}</span>
+            } @else if (tab.Key === 'columns') {
+              <span class="rail-badge">{{ VisibleColumns.length }}</span>
+            } @else if (tab.Key === 'filters' && (HasActiveFilterChip || AlternateBaseView)) {
               <span class="rail-badge active-dot">•</span>
-            }
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            class="rail-nav-btn"
-            [class.active]="ActiveTab === 'properties'"
-            [attr.aria-selected]="ActiveTab === 'properties'"
-            (click)="SetActiveTab('properties')">
-            <span class="rail-btn-left">
-              <i class="fa-solid fa-sliders"></i>
-              <span>Properties</span>
-            </span>
-            @if (Properties.length > 0) {
+            } @else if (tab.Key === 'sorting' && SortItems.length > 0) {
+              <span class="rail-badge">{{ SortItems.length }}</span>
+            } @else if (tab.Key === 'aggregates' && EnabledAggregatesCount > 0) {
+              <span class="rail-badge">{{ EnabledAggregatesCount }}</span>
+            } @else if (tab.Key === 'sharing' && (IsShared || PendingStagedGrants.length > 0)) {
+              <span class="rail-badge active-dot">•</span>
+            } @else if (tab.Key === 'properties' && Properties.length > 0) {
               <span class="rail-badge">{{ Properties.length }}</span>
             }
           </button>
@@ -342,6 +269,12 @@
       @if (IsAdvancedMode) {
         <div class="rail-recipe-box">
           <div class="rail-recipe-title">Active View Recipe</div>
+          @if (ActiveViewTypeRow && HasTab('view-type')) {
+            <button type="button" class="rail-recipe-item" (click)="SetActiveTab('view-type')">
+              <i [class]="ActiveViewTypeRow.ViewType.Icon || ActiveViewTypeRow.Descriptor.Icon || 'fa-solid fa-shapes'" aria-hidden="true"></i>
+              <span>{{ ActiveViewTypeRow.ViewType.DisplayName || ActiveViewTypeRow.Descriptor.DisplayName }}</span>
+            </button>
+          }
           @if (AvailableAlternateBaseViews.length > 0 || IsCurrentAlternateBaseViewUnavailable || AlternateBaseView) {
             <button type="button" class="rail-recipe-item" (click)="SetActiveTab('filters')">
               <i class="fa-solid fa-database"></i>
@@ -352,20 +285,142 @@
             <i class="fa-solid fa-filter"></i>
             <span>{{ FilterChipLabel }}</span>
           </button>
-          <button type="button" class="rail-recipe-item" (click)="SetActiveTab('columns')">
-            <i class="fa-solid fa-table-columns"></i>
-            <span>{{ VisibleColumns.length }} Visible{{ PinnedColumnsCount > 0 ? ' (' + PinnedColumnsCount + ' Pinned)' : '' }}</span>
-          </button>
-          <button type="button" class="rail-recipe-item" (click)="SetActiveTab('sorting')">
-            <i class="fa-solid fa-arrow-up-wide-short"></i>
-            <span>{{ SortSummaryLabel }}</span>
-          </button>
+          @if (HasTab('columns')) {
+            <button type="button" class="rail-recipe-item" (click)="SetActiveTab('columns')">
+              <i class="fa-solid fa-table-columns"></i>
+              <span>{{ VisibleColumns.length }} Visible{{ PinnedColumnsCount > 0 ? ' (' + PinnedColumnsCount + ' Pinned)' : '' }}</span>
+            </button>
+          }
+          @if (HasTab('sorting')) {
+            <button type="button" class="rail-recipe-item" (click)="SetActiveTab('sorting')">
+              <i class="fa-solid fa-arrow-up-wide-short"></i>
+              <span>{{ SortSummaryLabel }}</span>
+            </button>
+          }
         </div>
       }
     </div>
 
     <!-- Right Wide Workbench Content -->
     <div class="panel-content">
+    <!-- ========================================================== -->
+    <!-- TAB 0: VIEW TYPE SELECTOR (NON-DESTRUCTIVE SWITCHER)       -->
+    <!-- ========================================================== -->
+    @if (ActiveTab === 'view-type') {
+      <div class="tab-content studio-single-col" data-testid="view-type-tab-panel">
+        <div class="display-mode-card">
+          <div class="display-card-header columns-card-header">
+            <div class="display-card-icon">
+              <i class="fa-solid fa-shapes" aria-hidden="true"></i>
+            </div>
+            <div class="display-card-title-group">
+              <div class="columns-title-row">
+                <h4>View Type</h4>
+                @if (AvailableViewTypeRows.length > 0) {
+                  <span class="column-count">{{ AvailableViewTypeRows.length }}</span>
+                }
+              </div>
+              <p>Choose how records are visualized in this view. Switching view types preserves your columns, sorting, filters, and other view-type settings.</p>
+            </div>
+          </div>
+
+          <div class="display-card-body">
+            @if (AvailableViewTypeRows.length > 0) {
+              <div class="view-type-card-grid" role="radiogroup" aria-label="Select view type" data-testid="view-type-selector-grid">
+                @for (row of AvailableViewTypeRows; track row.ViewType.ID) {
+                  <button
+                    type="button"
+                    role="radio"
+                    class="view-type-choice-card"
+                    [class.active]="IsViewTypeSelected(row.ViewType.ID)"
+                    [attr.aria-checked]="IsViewTypeSelected(row.ViewType.ID)"
+                    [attr.data-testid]="'view-type-card-' + row.ViewType.DriverClass"
+                    [disabled]="!CanEdit"
+                    (click)="SelectViewType(row.ViewType.ID)">
+                    <div class="view-type-card-top">
+                      <div class="view-type-card-icon" [class.active]="IsViewTypeSelected(row.ViewType.ID)">
+                        <i [class]="row.ViewType.Icon || row.Descriptor.Icon || 'fa-solid fa-table'" aria-hidden="true"></i>
+                      </div>
+                      <div class="view-type-card-heading">
+                        <span class="view-type-card-name">{{ row.ViewType.DisplayName || row.Descriptor.DisplayName }}</span>
+                      </div>
+                      @if (IsViewTypeSelected(row.ViewType.ID)) {
+                        <span class="view-type-active-badge" data-testid="view-type-active-badge">
+                          <i class="fa-solid fa-check" aria-hidden="true"></i>
+                          <span>Active</span>
+                        </span>
+                      }
+                    </div>
+                    @if (row.ViewType.Description) {
+                      <p class="view-type-card-desc">{{ row.ViewType.Description }}</p>
+                    }
+                  </button>
+                }
+              </div>
+            } @else {
+              <mj-alert Variant="info" Size="sm">No additional view types are registered for this entity. Using standard Grid layout.</mj-alert>
+            }
+          </div>
+        </div>
+      </div>
+    }
+
+    <!-- ========================================================== -->
+    <!-- TAB: TYPE-SPECIFIC SETTINGS (MODE B DYNAMIC PROP-SHEET)    -->
+    <!-- ========================================================== -->
+    @if (ActiveTab === 'type-settings') {
+      <div class="tab-content studio-single-col" data-testid="type-settings-tab-panel">
+        <div class="display-mode-card">
+          <div class="display-card-header columns-card-header">
+            <div class="display-card-icon">
+              <i [class]="EffectiveViewTypeConfig.TypeSettingsTabIcon" aria-hidden="true"></i>
+            </div>
+            <div class="display-card-title-group">
+              <div class="columns-title-row">
+                <h4>{{ EffectiveViewTypeConfig.TypeSettingsTabLabel }}</h4>
+              </div>
+              @if (ActiveViewTypeRow?.ViewType?.Description) {
+                <p>{{ ActiveViewTypeRow?.ViewType?.Description }}</p>
+              }
+            </div>
+          </div>
+          <div class="display-card-body type-settings-host-body" data-testid="type-settings-host">
+            <ng-container #typeSettingsHost></ng-container>
+            @if (!HasTypeSettingsComponent) {
+              <mj-alert Variant="info" Size="sm">This view type has no additional configurable settings.</mj-alert>
+            }
+          </div>
+        </div>
+      </div>
+    }
+
+    <!-- ========================================================== -->
+    <!-- TAB: MODE C PLUGGABLE CUSTOM TAB COMPONENT                 -->
+    <!-- ========================================================== -->
+    @if (ActiveCustomTabDefinition; as customTab) {
+      <div class="tab-content studio-single-col" data-testid="custom-tab-panel">
+        <div class="display-mode-card">
+          <div class="display-card-header columns-card-header">
+            <div class="display-card-icon">
+              <i [class]="customTab.Icon || 'fa-solid fa-puzzle-piece'" aria-hidden="true"></i>
+            </div>
+            <div class="display-card-title-group">
+              <div class="columns-title-row">
+                <h4>{{ customTab.Label }}</h4>
+              </div>
+            </div>
+          </div>
+          <div class="display-card-body custom-tab-host-body" [attr.data-testid]="'custom-tab-host-' + customTab.Key">
+            <ng-container #customTabHost></ng-container>
+            @if (ActiveCustomTabResolutionError) {
+              <mj-alert Variant="warning" Size="sm">
+                Unable to load tab plugin <code>{{ customTab.DriverClass }}</code>. Confirm the component is registered with ClassFactory.
+              </mj-alert>
+            }
+          </div>
+        </div>
+      </div>
+    }
     <!-- ========================================================== -->
     <!-- TAB 1: FILTERS & SOURCE                                    -->
     <!-- ========================================================== -->
@@ -2195,9 +2250,10 @@
       }
     </div>
   </div>
+  }
 
   <!-- Validation Errors Banner -->
-  @if (ValidationErrors.length > 0 && VisibleColumns.length === 0) {
+  @if (ValidationErrors.length > 0 && EffectiveViewTypeConfig.RequiresVisibleColumns && VisibleColumns.length === 0) {
     <mj-alert Variant="error" Size="sm" class="view-config-validation-pos">At least one column must be visible</mj-alert>
   }
 
