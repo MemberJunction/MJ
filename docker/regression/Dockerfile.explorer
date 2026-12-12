@@ -38,6 +38,8 @@ COPY docker/regression/scripts/lib/open-apps-status.cjs ./docker/regression/scri
 COPY docker/regression/scripts/lib/client-imports.cjs ./docker/regression/scripts/lib/client-imports.cjs
 COPY docker/regression/scripts/lib/app-package-pins.cjs ./docker/regression/scripts/lib/app-package-pins.cjs
 COPY .github/scripts/lib/open-app-gaps.mjs ./.github/scripts/lib/open-app-gaps.mjs
+COPY metadata/entities/JSONType-interfaces/ ./metadata/entities/JSONType-interfaces/
+COPY metadata/prompts/templates/computer-use/_includes/ ./metadata/prompts/templates/computer-use/_includes/
 RUN --mount=type=secret,id=github_token \
     --mount=type=cache,id=pnpm-store,target=/root/.local/share/pnpm/store \
     NODE_OPTIONS=--max-old-space-size=8192 npm_config_store_dir=/root/.local/share/pnpm/store \
