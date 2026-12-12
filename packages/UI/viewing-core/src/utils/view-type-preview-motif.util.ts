@@ -295,6 +295,150 @@ function stripDelimitedBlock(
   return parts.join('');
 }
 
+function isAsciiLetter(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isTagNameChar(code: number): boolean {
+  return isAsciiLetter(code) || (code >= 48 && code <= 57) || code === 58 || code === 45;
+}
+
+function isAttrNameStart(code: number): boolean {
+  return isAsciiLetter(code) || code === 95 || code === 58;
+}
+
+function isAttrNameChar(code: number): boolean {
+  return isAttrNameStart(code) || (code >= 48 && code <= 57) || code === 46 || code === 45;
+}
+
+function isWhitespaceCode(code: number): boolean {
+  return code === 32 || code === 9 || code === 10 || code === 13 || code === 12;
+}
+
+interface ParsedSvgTagToken {
+  IsClosing: boolean;
+  TagName: string;
+  RawAttrs: string;
+  IsSelfClosing: boolean;
+}
+
+/**
+ * Tokenizes `<tag ...>` segments in strictly O(N) linear time without regex backtracking.
+ */
+function tokenizeSvgTags(input: string): ParsedSvgTagToken[] {
+  const tokens: ParsedSvgTagToken[] = [];
+  let cursor = 0;
+  let cachedGt = -1;
+
+  while (cursor < input.length) {
+    const lt = input.indexOf('<', cursor);
+    if (lt === -1) {
+      break;
+    }
+    if (cachedGt <= lt) {
+      cachedGt = input.indexOf('>', lt + 1);
+      if (cachedGt === -1) {
+        break;
+      }
+    }
+    // If another '<' appears before the next '>' (e.g., unclosed '<!--' prefixes),
+    // skip the malformed prefix and continue at the later '<' in O(N) amortized time.
+    const nextLt = input.indexOf('<', lt + 1);
+    if (nextLt !== -1 && nextLt < cachedGt) {
+      cursor = nextLt;
+      continue;
+    }
+    const gt = cachedGt;
+    cursor = gt + 1;
+
+    const inner = input.slice(lt + 1, gt).trim();
+    if (!inner) {
+      continue;
+    }
+
+    const isClosing = inner.startsWith('/');
+    let body = isClosing ? inner.slice(1).trimStart() : inner;
+    const isSelfClosing = !isClosing && body.endsWith('/');
+    if (isSelfClosing) {
+      body = body.slice(0, -1).trimEnd();
+    }
+    if (body.length === 0 || !isAsciiLetter(body.charCodeAt(0))) {
+      continue;
+    }
+
+    let nameEnd = 1;
+    while (nameEnd < body.length && isTagNameChar(body.charCodeAt(nameEnd))) {
+      nameEnd++;
+    }
+    tokens.push({
+      IsClosing: isClosing,
+      TagName: body.slice(0, nameEnd),
+      RawAttrs: body.slice(nameEnd),
+      IsSelfClosing: isSelfClosing,
+    });
+  }
+
+  return tokens;
+}
+
+/**
+ * Extracts quoted `name="value"` / `name='value'` attributes in strictly O(N) linear time
+ * without regex backtracking on repeated non-matching identifier characters (e.g. `::::...`).
+ */
+function parseSvgAttributes(rawAttrs: string): Array<{ Name: string; Value: string }> {
+  const attrs: Array<{ Name: string; Value: string }> = [];
+  let i = 0;
+  const len = rawAttrs.length;
+
+  while (i < len) {
+    while (i < len && isWhitespaceCode(rawAttrs.charCodeAt(i))) {
+      i++;
+    }
+    if (i >= len) {
+      break;
+    }
+    if (!isAttrNameStart(rawAttrs.charCodeAt(i))) {
+      i++;
+      continue;
+    }
+
+    const nameStart = i;
+    i++;
+    while (i < len && isAttrNameChar(rawAttrs.charCodeAt(i))) {
+      i++;
+    }
+    const name = rawAttrs.slice(nameStart, i);
+
+    while (i < len && isWhitespaceCode(rawAttrs.charCodeAt(i))) {
+      i++;
+    }
+    if (i >= len || rawAttrs.charCodeAt(i) !== 61 /* '=' */) {
+      continue;
+    }
+    i++; // consume '='
+
+    while (i < len && isWhitespaceCode(rawAttrs.charCodeAt(i))) {
+      i++;
+    }
+    if (i >= len) {
+      break;
+    }
+    const quoteCode = rawAttrs.charCodeAt(i);
+    if (quoteCode !== 34 /* '"' */ && quoteCode !== 39 /* "'" */) {
+      continue;
+    }
+    const quoteChar = quoteCode === 34 ? '"' : "'";
+    const closeIdx = rawAttrs.indexOf(quoteChar, i + 1);
+    if (closeIdx === -1) {
+      break;
+    }
+    attrs.push({ Name: name, Value: rawAttrs.slice(i + 1, closeIdx) });
+    i = closeIdx + 1;
+  }
+
+  return attrs;
+}
+
 /**
  * Strict allowlist-based schematic SVG sanitizer.
  *
@@ -321,20 +465,18 @@ export function SanitizePreviewSvg(svg: string | null | undefined): string {
     return '';
   }
 
-  // Tokenize strictly into HTML/XML tags; drop any inner text content (including inside <script> / <style> / <foreignObject>)
-  const tagRegex = /<\s*(\/?)\s*([a-zA-Z][a-zA-Z0-9:-]*)([^>]*?)(\/?)\s*>/g;
+  // Tokenize strictly into HTML/XML tags in O(N) linear time; drop any inner text content
+  const tokens = tokenizeSvgTags(cleaned);
   const output: string[] = [];
   const openStack: string[] = [];
   let skipDepth = 0;
   let sawRootSvg = false;
 
-  let match: RegExpExecArray | null;
-  while ((match = tagRegex.exec(cleaned)) !== null) {
-    const isClosing = match[1] === '/';
-    const rawTagName = match[2];
-    const tagLower = rawTagName.toLowerCase();
-    const rawAttrs = match[3] ?? '';
-    const isSelfClosing = match[4] === '/';
+  for (const token of tokens) {
+    const isClosing = token.IsClosing;
+    const tagLower = token.TagName.toLowerCase();
+    const rawAttrs = token.RawAttrs;
+    const isSelfClosing = token.IsSelfClosing;
 
     if (isClosing) {
       if (skipDepth > 0) {
@@ -389,11 +531,9 @@ export function SanitizePreviewSvg(svg: string | null | undefined): string {
     const canonicalTag = CANONICAL_SVG_TAG_NAME[tagLower] ?? tagLower;
     const safeAttrs: string[] = [];
     const seenAttrs = new Set<string>();
-    const attrRegex = /([a-zA-Z_:][a-zA-Z0-9_.:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
-    let attrMatch: RegExpExecArray | null;
-    while ((attrMatch = attrRegex.exec(rawAttrs)) !== null) {
-      const attrLower = attrMatch[1].toLowerCase();
-      const attrValue = attrMatch[2] ?? attrMatch[3] ?? '';
+    for (const attr of parseSvgAttributes(rawAttrs)) {
+      const attrLower = attr.Name.toLowerCase();
+      const attrValue = attr.Value;
       if (attrLower.startsWith('on') || attrLower === 'href' || attrLower.endsWith(':href') || attrLower === 'style') {
         continue;
       }

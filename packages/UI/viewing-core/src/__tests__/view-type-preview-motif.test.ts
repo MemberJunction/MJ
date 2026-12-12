@@ -165,4 +165,18 @@ describe('ResolveViewTypePreviewMotif', () => {
     const result = ResolveViewTypePreviewMotif('Custom', 'Custom', hostileConfig, null);
     expect(result.PreviewSvg).toBe(FALLBACK_VIEW_TYPE_PREVIEW_SVG);
   });
+
+  it('completes in linear O(N) time on ReDoS inputs (<A + 50k tabs and <svg + 50k colons)', () => {
+    const startMs = Date.now();
+    const tabFloodA = '<' + '\t'.repeat(50_000);
+    const tabFloodB = '<A' + '\t'.repeat(50_000);
+    const colonFlood = `<svg ${':'.repeat(50_000)} viewBox="0 0 160 56"><rect x="1" y="2" width="10" height="10" fill="var(--mj-brand-primary)"/></svg>`;
+
+    expect(SanitizePreviewSvg(tabFloodA)).toBe('');
+    expect(SanitizePreviewSvg(tabFloodB)).toBe('');
+    const sanitizedColon = SanitizePreviewSvg(colonFlood);
+    expect(sanitizedColon).toContain('viewBox="0 0 160 56"');
+    expect(sanitizedColon).toContain('<rect');
+    expect(Date.now() - startMs).toBeLessThan(250);
+  });
 });
