@@ -1,10 +1,10 @@
 /**
  * @fileoverview {@link LiveKitParticipantService} — changes a participant in a live room through LiveKit's
  * `RoomServiceClient` (`livekit-server-sdk`). Today it records whether a person lets agents see their camera and shared
- * screen, and marks an agent's bot audio-only when its avatar is taken down. A participant's token can't change its own
- * attributes (agent bots included): MJ's tokens carry no `canUpdateOwnMetadata`, because
- * the same right would let anyone rename themselves and rewrite the metadata that carries their role. So the server
- * sets the attribute for them, once MJAPI has worked out who is asking.
+ * screen, marks an agent's bot audio-only when its avatar is taken down, and enforces server-side track mute. Human,
+ * host, and guest client tokens carry no `canUpdateOwnMetadata`, because the same right would let anyone rename
+ * themselves and rewrite the metadata that carries their role. Bot tokens selectively receive `canUpdateOwnMetadata: true`
+ * to publish `lk.agent.state`, while server-side updates remain authoritative for participant moderation and vision flags.
  *
  * @module @memberjunction/livekit-room-server
  */
@@ -67,8 +67,8 @@ export class LiveKitParticipantService {
   }
 
   /**
-   * Marks an agent's bot audio-only in the room: sets its `mj.agentAvatar` attribute to `audio-only:<reason>`. The bot's
-   * own token cannot change its attributes, so the server does it when the bridge reports the avatar taken down.
+   * Marks an agent's bot audio-only in the room: sets its `mj.agentAvatar` attribute to `audio-only:<reason>`
+   * on the server's authority when the bridge reports the avatar taken down.
    *
    * @param roomName The room the bot is in.
    * @param botIdentity The bot's participant identity.
