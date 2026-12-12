@@ -2384,6 +2384,43 @@ describe('Wave 2 Slides: SlideDeckExportService, Per-Slide Yjs Session Sync & Sl
       const directEntries = localExport.InspectPptxArchiveEntries(directBytes);
       expect(directEntries.get('ppt/slides/slide1.xml') ?? '').toContain('Slide1LegitContent');
       expect(directEntries.get('ppt/slides/slide2.xml') ?? '').not.toContain('Slide2TamperedPoison');
+
+      // Host-bound SlideDeckArtifactViewerComponent.OnExportPptx():
+      // Supply slide-scoped provenance for Slide 1 PLUS bare shared RegionID provenance.
+      // Slide 1 MUST verify and export; Slide 2 (tampered payload sharing RegionID) MUST NOT verify or export!
+      const injector = Injector.create({
+        providers: [
+          { provide: ChangeDetectorRef, useValue: { detectChanges: () => {}, markForCheck: () => {} } },
+          { provide: ElementRef, useValue: new ElementRef(document.createElement('div')) },
+          { provide: SlideDeckExportService, useValue: localExport },
+          { provide: DocumentCollaborationService, useValue: localCollab },
+        ],
+      });
+      const viewerComp = runInInjectionContext(injector, () => new SlideDeckArtifactViewerComponent());
+      try {
+        viewerComp.Provider = provider;
+        viewerComp.artifactVersion = {
+          ID: 'ver-r5-cross-slide',
+          ArtifactID: hostArtifactId,
+          VersionNumber: 1,
+          Content: '',
+        } as unknown as MJArtifactVersionEntity;
+        viewerComp.Deck = deck;
+        viewerComp.PreVerifiedFrozenSnapshots = {
+          [`${slide1Id}:${sharedRegionId}`]: { Verified: true, FrozenByUserName: viewerUser.Name },
+          [sharedRegionId]: { Verified: true, FrozenByUserName: 'SharedRegionSpoof' },
+        };
+
+        expect(viewerComp.IsSnapshotVerified(slide1Block, sharedRegionId, slide1Id)).toBe(true);
+        expect(viewerComp.IsSnapshotVerified(slide2Block, sharedRegionId, slide2Id)).toBe(false);
+
+        const viewerPkg = viewerComp.OnExportPptx();
+        const viewerEntries = localExport.InspectPptxArchiveEntries(viewerPkg.Bytes);
+        expect(viewerEntries.get('ppt/slides/slide1.xml') ?? '').toContain('Slide1LegitContent');
+        expect(viewerEntries.get('ppt/slides/slide2.xml') ?? '').not.toContain('Slide2TamperedPoison');
+      } finally {
+        viewerComp.ngOnDestroy();
+      }
     } finally {
       DocumentLiveBlockEngine.Instance.SetSigningSecret(prevEngineSecret);
       if (prevEnvMain !== undefined) process.env.MJ_FROZEN_BLOCK_HMAC_SECRET = prevEnvMain;

@@ -8204,12 +8204,12 @@ export class SlideDeckArtifactViewerComponent
     if (!block) {
       return null;
     }
+    // Never look up bare regionId or bare slideId: RegionID is only unique within a slide,
+    // so bare regionId provenance would collide across slides sharing the same RegionID.
     const compoundKey = slideId && regionId ? `${slideId}:${regionId}` : undefined;
     return ResolvePreVerifiedFrozenSnapshotState(this.PreVerifiedFrozenSnapshots, [
-      block.BlockID,
-      regionId,
       compoundKey,
-      slideId,
+      block.BlockID,
     ]);
   }
 
@@ -8221,21 +8221,20 @@ export class SlideDeckArtifactViewerComponent
     if (!block) {
       return false;
     }
+    const hostArtifactId = (this.artifactVersion?.ArtifactID ?? '').trim() || undefined;
     const compoundKey = slideId && regionId ? `${slideId}:${regionId}` : undefined;
     const preVerified = ResolvePreVerifiedFrozenSnapshotState(this.PreVerifiedFrozenSnapshots, [
-      block.BlockID,
-      regionId,
       compoundKey,
-      slideId,
+      block.BlockID,
     ]);
-    if (preVerified !== null) {
-      return preVerified.Verified;
+    if (preVerified !== null && !preVerified.Verified) {
+      return false;
     }
     if (
       this.collabService.IsFrozenSnapshotVerified(
         block,
         this.blockResultsByBlockId.get(block.BlockID),
-        this.artifactVersion?.ArtifactID,
+        hostArtifactId,
       )
     ) {
       return true;
@@ -8246,11 +8245,13 @@ export class SlideDeckArtifactViewerComponent
       block.Mode === 'Frozen' &&
       block.FrozenSnapshot
     ) {
-      const hostArtifactId = (this.artifactVersion?.ArtifactID ?? '').trim() || undefined;
       const currentKey = DocumentLiveBlockEngine.Instance.BuildFrozenSnapshotCacheKey(block, hostArtifactId);
       if (currentKey && this.verifiedPresentationProjectedKeys.has(currentKey)) {
         return true;
       }
+    }
+    if (preVerified !== null && preVerified.Verified) {
+      return true;
     }
     return false;
   }
@@ -8424,21 +8425,37 @@ export class SlideDeckArtifactViewerComponent
           blockResult.Mode === 'Live' &&
           blockResult.FrozenSnapshot?.SnapshotVerified !== false &&
           blockResult.FrozenMetadata?.SnapshotVerified !== false;
-        // Require exact current-payload + host-bound verification via IsSnapshotVerified
-        // (never promote bare FrozenMetadata.SnapshotVerified or unbound/wrong-host results).
-        const isVerified =
+        // Require exact current-payload + host-bound canonical verification (or slide-scoped
+        // pre-verified provenance, never bare RegionID / bare SlideID).
+        const currentSnapshotKey =
+          block.FrozenSnapshot && hostArtifactId
+            ? DocumentLiveBlockEngine.Instance.BuildFrozenSnapshotCacheKey(block, hostArtifactId)
+            : '';
+        const isCanonicallyVerified =
           isFreshlyFrozenLiveResult ||
-          this.IsSnapshotVerified(block, region.RegionID, slide.SlideID);
+          this.collabService.IsFrozenSnapshotVerified(block, blockResult, hostArtifactId) ||
+          Boolean(
+            this.PresentationFrozenDeck !== null &&
+              currentSnapshotKey &&
+              this.verifiedPresentationProjectedKeys.has(currentSnapshotKey),
+          );
+        const slideScopedPreVerified = this.GetBlockPreVerifiedSnapshot(
+          block,
+          region.RegionID,
+          slide.SlideID,
+        );
+        const isPreVerifiedForSlide =
+          slideScopedPreVerified !== null &&
+          slideScopedPreVerified.Verified === true &&
+          blockResult?.FrozenSnapshot?.SnapshotVerified !== false;
+        const isVerified = isCanonicallyVerified || isPreVerifiedForSlide;
         if (isVerified) {
           verifiedBlockIds.add(block.BlockID);
           if (slide.SlideID && region.RegionID) {
             verifiedBlockIds.add(`${slide.SlideID}:${region.RegionID}`);
           }
-          if (block.FrozenSnapshot && hostArtifactId) {
-            const key = DocumentLiveBlockEngine.Instance.BuildFrozenSnapshotCacheKey(block, hostArtifactId);
-            if (key) {
-              verifiedSnapshotKeys.add(key);
-            }
+          if (currentSnapshotKey) {
+            verifiedSnapshotKeys.add(currentSnapshotKey);
           }
         }
       }
