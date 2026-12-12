@@ -995,7 +995,7 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
 
   override ngOnDestroy(): void {
     this.isDestroyed = true;
-    this.trustedPreviewSvgCache.clear();
+    this.trustedPreviewSvgCache?.clear();
     if (this.recentTimeRefreshTimer !== null) {
       clearInterval(this.recentTimeRefreshTimer);
       this.recentTimeRefreshTimer = null;
