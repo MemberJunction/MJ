@@ -80,7 +80,7 @@ Both the **Data Explorer** application (`DataExplorerDashboardComponent` in `@me
 - **Deep-Link Query-Param Round-Tripping**: Data Explorer synchronizes `entity`, `viewId`, `filter`, `abv` (alternate base view), and `record` / `recordId` query parameters in the URL via `BuildDeepLinkFromQueryParams` and `BuildQueryParamsFromExplorerState`, restoring both cold-loaded views and open inspector drawers on browser reload and enabling browser back/forward navigation. Consolidated Explorer application routes forward transparently through `MOVED_NAV_ITEMS` while preserving query parameters and fragments.
 - **Agent Awareness**: Both `DataExplorerDashboardComponent` and `UserViewResource` publish live state via `NavigationService.SetAgentContext` and expose interactive tools via `SetAgentClientTools`.
 
-![Data Explorer workspace with decluttered toolbar, Just Ask AI bar, accessible split-pane navigation rail, density controls, and spreadsheet grid](images/user-views/workspace-grid.png)
+![Unified single-row Grid toolbar with density switcher, Totals, Rules, Pin, Quick-Add, and Copy controls](assets/user-views-v2/grid-unified-toolbar.png)
 
 ![Direct UserViewResource tab rendering a saved MJ: User Views record inside ViewWorkspace](images/user-views/user-view-resource.png)
 
@@ -147,7 +147,7 @@ Structured `CompositeFilterDescriptor` trees (`FilterState`) — including neste
 - **FLS Pill Suppression**: Fields present in `entityInfo.GetDeniedReadFields(user)` are omitted from pill labels and descriptions so restricted metadata never leaks into the toolbar.
 - **Draft State Lifecycle (`WorkspaceDraftState`)**: Removing a pill (`FilterPillAdapter.RemovePill`) or editing rules in `<mj-filter-builder-dialog>` (opened from View Studio **Filters** or by clicking a structured pill) updates the workspace's draft filter. For owned personal views with Auto-save enabled, edits persist automatically; otherwise an authorized user (`UserCanEdit`) clicks **Save**, **Save as New**, or **Discard**.
 
-![Just Ask AI view modification bar with per-entity Prompt History popover, applied AI pill, and Alternate Base View switcher](images/user-views/filter-pills-and-ai.png)
+![Just Ask AI natural-language view switch rendering a Donut chart with center KPI total](assets/user-views-v2/just-ask-donut-kpi.png)
 
 ![Structured Filter Builder Dialog editing AND/OR conditions and live filter expressions](images/user-views/filter-builder-dialog.png)
 
@@ -223,11 +223,29 @@ Clicking any Chart slice, bar, scatter point, or legend entry (including `"Other
 - **Draggable Vertical `<mj-split-pane>` & Metadata Persistence**: The chart/pivot canvas sits in the top pane and the drill-down grid in the bottom pane (`20%`–`75%`, default `42%`). Open tab predicates (`drilldownTabs`, never raw row payloads), `activeDrilldownTabId`, and `drilldownSplitSize` persist cleanly in `DisplayState.viewTypeConfigs` for saved views and per-entity `UserInfoEngine` settings for unsaved/default views.
 - **Open as Grid Filter, Automatic Filter Reset & No Unintended Drawer Pop**: Each tab includes an **"Open as Grid Filter"** action that pushes the tab's predicates into the workspace filter pill bar and switches to Grid mode. Changing the workspace filter automatically resets stale drill-down tabs so drill-down rows never diverge from the parent filter, and clicking a drill-down grid row does **not** unexpectedly auto-open the workspace Record Inspector Drawer.
 
-![Pluggable ViewType switcher and live Kanban board renderer grouped by smart default field](images/user-views/pluggable-view-types.png)
+### Visual Showcase Across Built-In View Types
 
-![Pluggable Chart ViewType renderer using semantic visualization tokens, Top-N rollup, and interactive drill-down](images/user-views/chart-view-type.png)
+#### Unified Kanban (`<mj-kanban-board>` + `KanbanViewRenderer`)
+![Unified Kanban board with calm-surface stage dots, Sum(Total Gross) column and board totals, and smart default card metrics](assets/user-views-v2/kanban-unified-board.png)
 
-![Pluggable Pivot ViewType renderer displaying two-dimensional cross-tabulation and drill-down grid](images/user-views/pivot-view-type.png)
+#### Next-Gen Chart Studio (Floating 9-Type Gallery & Dual-Axis Combo Bar + Line)
+![Next-Gen Chart Studio floating 9-type visual gallery popover](assets/user-views-v2/chart-studio-popover.png)
+
+![Next-Gen Chart Studio dual-axis Combo Bar and Line chart](assets/user-views-v2/chart-combo-bar-line.png)
+
+#### Next-Gen Pivot Studio (Collapsible Field Wells Drawer & Heatmap)
+![Next-Gen Pivot Studio with collapsible Field Wells drawer, Heatmap shading, and sticky Grand Totals](assets/user-views-v2/pivot-field-wells-heatmap.png)
+
+#### Tag Cloud (`TagCloudViewType`), Spatial Map, Timeline Gantt, Calendar & Cards Gallery
+![Tag Cloud ViewType with click-to-drill-down color-matched tab and Open as Grid Filter action](assets/user-views-v2/tag-cloud-drilldown.png)
+
+![Spatial Map ViewType with unified floating glass mode bar and spatial health pill](assets/user-views-v2/map-spatial-studio.png)
+
+![Timeline Gantt ViewType with smart default swimlanes, horizontal duration bars, and Today marker](assets/user-views-v2/timeline-gantt-swimlanes.png)
+
+![Calendar ViewType with Month, Week, Day, and Agenda modes plus mini-month sidebar](assets/user-views-v2/calendar-month-agenda.png)
+
+![Cards Gallery ViewType in Magazine layout with hero currency metric and clean field roles](assets/user-views-v2/cards-magazine-view.png)
 
 ### Per-View-Type Persistence & Authoring Custom ViewTypes
 
