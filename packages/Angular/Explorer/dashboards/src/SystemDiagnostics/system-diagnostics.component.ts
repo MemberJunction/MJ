@@ -3035,7 +3035,8 @@ export class SystemDiagnosticsComponent extends BaseResourceComponent implements
                     'Cache': { events: 0, avgMs: 0 },
                     'Coalesce': { events: 0, avgMs: 0 },
                     'Network': { events: 0, avgMs: 0 },
-                    'Custom': { events: 0, avgMs: 0 }
+                    'Custom': { events: 0, avgMs: 0 },
+                    'Integration': { events: 0, avgMs: 0 }
                 };
 
                 for (const cat of stats.byCategory || []) {

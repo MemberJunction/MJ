@@ -26,6 +26,7 @@
     "@memberjunction/core": "6.3.0-edge.4",
     "@memberjunction/core-entities": "6.3.0-edge.4",
     "@memberjunction/global": "6.3.0-edge.4",
+    "@memberjunction/health": "6.3.0-edge.4",
     "@memberjunction/integration-engine": "6.3.0-edge.4",
     "@memberjunction/notifications": "6.3.0-edge.4",
     "@memberjunction/record-set-processor": "6.3.0-edge.4",

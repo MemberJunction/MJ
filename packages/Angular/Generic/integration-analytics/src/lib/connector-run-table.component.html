@@ -1,0 +1,35 @@
+@if (Rows.length === 0) {
+  <div class="empty-message">No runs to show.</div>
+} @else {
+  <table class="run-table">
+    <thead>
+      <tr>
+        <th>Run</th>
+        <th>Connector</th>
+        <th>Status</th>
+        <th>Cause</th>
+        <th class="numeric">HTTP calls</th>
+        <th class="numeric">Objects</th>
+        <th class="numeric">Errored records</th>
+      </tr>
+    </thead>
+    <tbody>
+      @for (row of Rows; track row.RunID) {
+        <tr
+          tabindex="0"
+          [class.is-selected]="IsSelected(row)"
+          [attr.aria-selected]="IsSelected(row)"
+          (click)="SelectRun(row)"
+          (keydown.enter)="SelectRun(row)">
+          <td>{{ row.StartedAt ? (row.StartedAt | date: 'd MMM, HH:mm') : '—' }}</td>
+          <td>{{ row.Connector }}</td>
+          <td><span class="status-badge" [class]="StatusClass(row.Status)">{{ row.Status }}</span></td>
+          <td [class.cause-connector]="row.FailureCause === 'connector'">{{ CauseLabel(row.FailureCause) }}</td>
+          <td class="numeric">{{ row.HTTPCalls === null ? '—' : (row.HTTPCalls | number) }}</td>
+          <td class="numeric">{{ row.ObjectCount === null ? '—' : (row.ObjectCount | number) }}</td>
+          <td class="numeric">{{ row.RecordsErrored === null ? '—' : (row.RecordsErrored | number) }}</td>
+        </tr>
+      }
+    </tbody>
+  </table>
+}

@@ -479,6 +479,10 @@ import type {
   MJTaskDependencyEntityType,
   MJTaskTypeEntityType,
   MJTaskEntityType,
+  MJTelemetryAuditLogEntityType,
+  MJTelemetryConfigEntityType,
+  MJTelemetryOutboundQueueEntityType,
+  MJTelemetryWatermarkEntityType,
   MJTemplateCategoryEntityType,
   MJTemplateContentTypeEntityType,
   MJTemplateContentEntityType,
@@ -17076,6 +17080,57 @@ export class MJAIAgentUserPolicyEntity extends BaseEntity<MJAIAgentUserPolicyEnt
     }
 
     /**
+    * Validate() method override for MJ: AI Agent User Policies entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * AutoApplyConfidenceThreshold: Auto-apply confidence threshold must be between 0 and 1 when specified
+    * * AutoApproveAmountThreshold: Auto-approve amount threshold must be zero or greater when specified
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateAutoApplyConfidenceThresholdRange(result);
+        this.ValidateAutoApproveAmountThresholdNonNegative(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * Auto-apply confidence threshold must be between 0 and 1 when specified
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateAutoApplyConfidenceThresholdRange(result: ValidationResult) {
+    	if (this.AutoApplyConfidenceThreshold != null && (this.AutoApplyConfidenceThreshold < 0 || this.AutoApplyConfidenceThreshold > 1)) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"AutoApplyConfidenceThreshold",
+    			"Auto-apply confidence threshold must be between 0 and 1.",
+    			this.AutoApplyConfidenceThreshold,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * Auto-approve amount threshold must be zero or greater when specified
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateAutoApproveAmountThresholdNonNegative(result: ValidationResult) {
+    	if (this.AutoApproveAmountThreshold != null && this.AutoApproveAmountThreshold < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"AutoApproveAmountThreshold",
+    			"Auto-approve amount threshold must be 0 or greater.",
+    			this.AutoApproveAmountThreshold,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
     * * Field Name: ID
     * * Display Name: ID
     * * SQL Data Type: uniqueidentifier
@@ -18779,7 +18834,9 @@ export class MJAIAgentEntity extends BaseEntity<MJAIAgentEntityType> {
     * * DefaultPromptEffortLevel: This rule ensures that if a default prompt effort level is specified, it must be a number between 1 and 100, inclusive.
     * * MaxExecutionsPerRun: This rule ensures that if 'MaxExecutionsPerRun' is provided, it must be a value greater than zero. If it is left blank, that's acceptable.
     * * MaxMessages: This rule ensures that the maximum number of messages, if specified, must be greater than zero.
+    * * MaxSubAgentConsultRounds: When specified, the maximum number of sub-agent consultation rounds must be greater than zero
     * * MinExecutionsPerRun: This rule ensures that if a minimum executions per run value is specified, it cannot be negative. If the field is not specified, there is no restriction.
+    * * Table-Level: An agent cannot reference itself as its own base agent
     * * Table-Level: This rule ensures that if context compression is enabled, then the message threshold, prompt ID, and message retention count must all be provided. If context compression is not enabled, then these fields can be left empty.
     * * Table-Level: This rule ensures that if both the minimum and maximum number of executions per run are provided, the minimum cannot be greater than the maximum. If either value is not provided, no check is performed.
     * * Table-Level: This rule ensures that if a ParentID is specified, then ExposeAsAction must be set to false. If ParentID is not specified, ExposeAsAction can be either true or false.
@@ -18795,7 +18852,9 @@ export class MJAIAgentEntity extends BaseEntity<MJAIAgentEntityType> {
         this.ValidateDefaultPromptEffortLevelInAllowedRange(result);
         this.ValidateMaxExecutionsPerRunGreaterThanZero(result);
         this.ValidateMaxMessagesGreaterThanZero(result);
+        this.ValidateMaxSubAgentConsultRoundsGreaterThanZero(result);
         this.ValidateMinExecutionsPerRunNonNegative(result);
+        this.ValidateBaseAgentIDNotEqualToID(result);
         this.ValidateContextCompressionFieldsWhenEnabled(result);
         this.ValidateMinExecutionsPerRunLessThanOrEqualToMaxExecutionsPerRun(result);
         this.ValidateParentIDRequiresExposeAsActionFalse(result);
@@ -18892,6 +18951,23 @@ export class MJAIAgentEntity extends BaseEntity<MJAIAgentEntityType> {
     }
 
     /**
+    * When specified, the maximum number of sub-agent consultation rounds must be greater than zero
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateMaxSubAgentConsultRoundsGreaterThanZero(result: ValidationResult) {
+    	if (this.MaxSubAgentConsultRounds != null && this.MaxSubAgentConsultRounds <= 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"MaxSubAgentConsultRounds",
+    			"Max sub-agent consult rounds must be greater than zero.",
+    			this.MaxSubAgentConsultRounds,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
     * This rule ensures that if a minimum executions per run value is specified, it cannot be negative. If the field is not specified, there is no restriction.
     * @param result - the ValidationResult object to add any errors or warnings to
     * @public
@@ -18900,6 +18976,23 @@ export class MJAIAgentEntity extends BaseEntity<MJAIAgentEntityType> {
     public ValidateMinExecutionsPerRunNonNegative(result: ValidationResult) {
     	if (this.MinExecutionsPerRun != null && this.MinExecutionsPerRun < 0) {
     		result.Errors.push(new ValidationErrorInfo("MinExecutionsPerRun", "Minimum executions per run cannot be less than zero.", this.MinExecutionsPerRun, ValidationErrorType.Failure));
+    	}
+    }
+
+    /**
+    * An agent cannot reference itself as its own base agent
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateBaseAgentIDNotEqualToID(result: ValidationResult) {
+    	if (this.BaseAgentID != null && UUIDsEqual(this.BaseAgentID, this.ID)) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"BaseAgentID",
+    			"An agent cannot be its own base agent.",
+    			this.BaseAgentID,
+    			ValidationErrorType.Failure
+    		));
     	}
     }
 
@@ -30956,6 +31049,7 @@ export class MJAIPromptEntity extends BaseEntity<MJAIPromptEntityType> {
     * * CacheSimilarityThreshold: This rule ensures that the "CacheSimilarityThreshold" value, if provided, must be between 0 and 1 (including both 0 and 1). If it is not set, there is no restriction.
     * * CacheTTLSeconds: This rule ensures that if a cache time-to-live (CacheTTLSeconds) value is provided, it must be greater than zero. If it is not set, that's allowed.
     * * EffortLevel: This rule ensures that if an Effort Level is provided, it must be a number between 1 and 100, inclusive.
+    * * TimeoutMS: Timeout in milliseconds must be greater than zero when specified
     * * Table-Level: This rule ensures that if the cache match type is set to 'Vector', a cache similarity threshold must be provided. For other cache match types, the cache similarity threshold can be left blank.
     * * Table-Level: This rule ensures that if the OutputType is set to "object", then an OutputExample must be provided. For all other OutputType values, OutputExample can be left empty.
     * * Table-Level: This rule ensures that if the Parallelization Mode is set to 'ConfigParam', then a configuration parameter must be provided. For all other modes, the configuration parameter can be left blank.
@@ -30970,6 +31064,7 @@ export class MJAIPromptEntity extends BaseEntity<MJAIPromptEntityType> {
         this.ValidateCacheSimilarityThresholdBetweenZeroAndOne(result);
         this.ValidateCacheTTLSecondsIsPositive(result);
         this.ValidateEffortLevelIsBetween1And100(result);
+        this.ValidateTimeoutMSGreaterThanZero(result);
         this.ValidateCacheSimilarityThresholdRequiredForVectorMatchType(result);
         this.ValidateOutputExampleRequiredWhenOutputTypeIsObject(result);
         this.ValidateParallelConfigParamRequiredForConfigParamMode(result);
@@ -31013,6 +31108,23 @@ export class MJAIPromptEntity extends BaseEntity<MJAIPromptEntityType> {
     public ValidateEffortLevelIsBetween1And100(result: ValidationResult) {
     	if (this.EffortLevel != null && (this.EffortLevel < 1 || this.EffortLevel > 100)) {
     		result.Errors.push(new ValidationErrorInfo("EffortLevel", "Effort Level must be between 1 and 100.", this.EffortLevel, ValidationErrorType.Failure));
+    	}
+    }
+
+    /**
+    * Timeout in milliseconds must be greater than zero when specified
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateTimeoutMSGreaterThanZero(result: ValidationResult) {
+    	if (this.TimeoutMS != null && this.TimeoutMS <= 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"TimeoutMS",
+    			"Timeout in milliseconds must be greater than 0.",
+    			this.TimeoutMS,
+    			ValidationErrorType.Failure
+    		));
     	}
     }
 
@@ -38795,6 +38907,95 @@ export class MJAgentChannelEntity extends BaseEntity<MJAgentChannelEntityType> {
     }
 
     /**
+    * Validate() method override for MJ: Agent Channels entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * ConsecutiveAgentTurns: Consecutive agent turns cannot be negative
+    * * HourlyWakeCount: Hourly wake count must be zero or greater to ensure wake counts are never negative.
+    * * MaxConsecutiveAgentTurns: Maximum consecutive agent turns must be at least 1 to ensure the agent can take at least one turn.
+    * * MaxHourlyWakes: Maximum hourly wakes must be at least 1
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateConsecutiveAgentTurnsNonNegative(result);
+        this.ValidateHourlyWakeCountNonNegative(result);
+        this.ValidateMaxConsecutiveAgentTurnsMinimum(result);
+        this.ValidateMaxHourlyWakesMinimum(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * Consecutive agent turns cannot be negative
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateConsecutiveAgentTurnsNonNegative(result: ValidationResult) {
+    	if (this.ConsecutiveAgentTurns < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"ConsecutiveAgentTurns",
+    			"Consecutive agent turns must be 0 or greater.",
+    			this.ConsecutiveAgentTurns,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * Hourly wake count must be zero or greater to ensure wake counts are never negative.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateHourlyWakeCountNonNegative(result: ValidationResult) {
+    	if (this.HourlyWakeCount < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"HourlyWakeCount",
+    			"Hourly wake count must be 0 or greater.",
+    			this.HourlyWakeCount,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * Maximum consecutive agent turns must be at least 1 to ensure the agent can take at least one turn.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateMaxConsecutiveAgentTurnsMinimum(result: ValidationResult) {
+    	if (this.MaxConsecutiveAgentTurns < 1) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"MaxConsecutiveAgentTurns",
+    			"Maximum consecutive agent turns must be at least 1.",
+    			this.MaxConsecutiveAgentTurns,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * Maximum hourly wakes must be at least 1
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateMaxHourlyWakesMinimum(result: ValidationResult) {
+    	if (this.MaxHourlyWakes < 1) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"MaxHourlyWakes",
+    			"Maximum hourly wakes must be at least 1.",
+    			this.MaxHourlyWakes,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
     * * Field Name: ID
     * * Display Name: ID
     * * SQL Data Type: uniqueidentifier
@@ -39384,6 +39585,38 @@ export class MJAgentDecisionLogEntity extends BaseEntity<MJAgentDecisionLogEntit
         const compositeKey: CompositeKey = new CompositeKey();
         compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
         return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * Validate() method override for MJ: Agent Decision Logs entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * Step: Step number must be at least 1
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateStepMinimum(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * Step number must be at least 1
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateStepMinimum(result: ValidationResult) {
+    	if (this.Step < 1) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"Step",
+    			"Step must be at least 1.",
+    			this.Step,
+    			ValidationErrorType.Failure
+    		));
+    	}
     }
 
     /**
@@ -40575,6 +40808,38 @@ export class MJArchiveConfigurationEntityEntity extends BaseEntity<MJArchiveConf
     }
 
     /**
+    * Validate() method override for MJ: Archive Configuration Entities entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * RetentionDays: Retention days must be zero or greater when specified to prevent invalid negative retention periods
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateRetentionDaysMinimum(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * Retention days must be zero or greater when specified to prevent invalid negative retention periods
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateRetentionDaysMinimum(result: ValidationResult) {
+    	if (this.RetentionDays != null && this.RetentionDays < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"RetentionDays",
+    			"Retention days must be 0 or greater.",
+    			this.RetentionDays,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
     * * Field Name: ID
     * * Display Name: ID
     * * SQL Data Type: uniqueidentifier
@@ -40821,6 +41086,38 @@ export class MJArchiveConfigurationEntity extends BaseEntity<MJArchiveConfigurat
         const compositeKey: CompositeKey = new CompositeKey();
         compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
         return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * Validate() method override for MJ: Archive Configurations entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * DefaultRetentionDays: Default retention days must be 0 or greater
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateDefaultRetentionDaysNonNegative(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * Default retention days must be 0 or greater
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateDefaultRetentionDaysNonNegative(result: ValidationResult) {
+    	if (this.DefaultRetentionDays < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"DefaultRetentionDays",
+    			"Default retention days must be 0 or greater.",
+    			this.DefaultRetentionDays,
+    			ValidationErrorType.Failure
+    		));
+    	}
     }
 
     /**
@@ -43202,6 +43499,40 @@ export class MJArtifactEntity extends BaseEntity<MJArtifactEntityType> {
     }
 
     /**
+    * Validate() method override for MJ: Artifacts entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * Table-Level: Delegate entity and delegate record must both be specified together or both left empty
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateDelegateEntityAndRecordID(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * Delegate entity and delegate record must both be specified together or both left empty
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateDelegateEntityAndRecordID(result: ValidationResult) {
+    	const hasEntity = this.DelegateEntityID != null;
+    	const hasRecord = this.DelegateRecordID != null;
+    	if (hasEntity !== hasRecord) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"DelegateEntityID",
+    			"Delegate entity and delegate record must both be provided or both be empty.",
+    			this.DelegateEntityID,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
     * * Field Name: ID
     * * Display Name: ID
     * * SQL Data Type: uniqueidentifier
@@ -44447,6 +44778,40 @@ export class MJBrandKitAssetEntity extends BaseEntity<MJBrandKitAssetEntityType>
         const compositeKey: CompositeKey = new CompositeKey();
         compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
         return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * Validate() method override for MJ: Brand Kit Assets entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * Table-Level: When an asset is marked as a generation reference, its asset type must be Video, LogoMark, Logo, Screenshot, or Image.
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateAssetTypeForGenerationReference(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * When an asset is marked as a generation reference, its asset type must be Video, LogoMark, Logo, Screenshot, or Image.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateAssetTypeForGenerationReference(result: ValidationResult) {
+    	const allowedTypes = ["Video", "LogoMark", "Logo", "Screenshot", "Image"];
+    	if (this.IsGenerationReference && !allowedTypes.includes(this.AssetType)) {
+    		const allowedValues = allowedTypes.join(", ");
+    		result.Errors.push(new ValidationErrorInfo(
+    			"AssetType",
+    			"When IsGenerationReference is enabled, AssetType must be one of: " + allowedValues + ".",
+    			this.AssetType,
+    			ValidationErrorType.Failure
+    		));
+    	}
     }
 
     /**
@@ -48108,6 +48473,40 @@ export class MJCommunicationConsentAuditLogEntity extends BaseEntity<MJCommunica
     }
 
     /**
+    * Validate() method override for MJ: Communication Consent Audit Logs entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * Table-Level: Either Communication Suppression or Communication Principal Preference must be specified, but not both.
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateCommunicationSuppressionAndPrincipalPreference(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * Either Communication Suppression or Communication Principal Preference must be specified, but not both.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateCommunicationSuppressionAndPrincipalPreference(result: ValidationResult) {
+    	const hasSuppression = this.CommunicationSuppressionID != null;
+    	const hasPreference = this.CommunicationPrincipalPreferenceID != null;
+    	if (hasSuppression === hasPreference) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"CommunicationSuppressionID",
+    			"Either Communication Suppression or Communication Principal Preference must be specified, but not both.",
+    			this.CommunicationSuppressionID,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
     * * Field Name: ID
     * * Display Name: ID
     * * SQL Data Type: uniqueidentifier
@@ -48572,6 +48971,64 @@ export class MJCommunicationEndpointEntity extends BaseEntity<MJCommunicationEnd
     }
 
     /**
+    * Validate() method override for MJ: Communication Endpoints entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * SoftBounceCount: Soft bounce count must be zero or greater to ensure accurate bounce tracking
+    * * Table-Level: Erased records must not have a normalized value, while non-erased records must have a normalized value.
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateSoftBounceCountNonNegative(result);
+        this.ValidateNormalizedValueComparedToStatus(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * Soft bounce count must be zero or greater to ensure accurate bounce tracking
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateSoftBounceCountNonNegative(result: ValidationResult) {
+    	if (this.SoftBounceCount < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"SoftBounceCount",
+    			"Soft bounce count cannot be negative.",
+    			this.SoftBounceCount,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * Erased records must not have a normalized value, while non-erased records must have a normalized value.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateNormalizedValueComparedToStatus(result: ValidationResult) {
+    	if (this.Status === 'Erased' && this.NormalizedValue != null) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"NormalizedValue",
+    			"Normalized value must be empty when status is Erased.",
+    			this.NormalizedValue,
+    			ValidationErrorType.Failure
+    		));
+    	} else if (this.Status !== 'Erased' && this.NormalizedValue == null) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"NormalizedValue",
+    			"Normalized value is required when status is not Erased.",
+    			this.NormalizedValue,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
     * * Field Name: ID
     * * Display Name: ID
     * * SQL Data Type: uniqueidentifier
@@ -48784,6 +49241,40 @@ export class MJCommunicationLogEntity extends BaseEntity<MJCommunicationLogEntit
         const compositeKey: CompositeKey = new CompositeKey();
         compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
         return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * Validate() method override for MJ: Communication Logs entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * Table-Level: Entity ID and Record ID must either both be provided or both be left empty.
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateEntityIDAndRecordIDPair(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * Entity ID and Record ID must either both be provided or both be left empty.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateEntityIDAndRecordIDPair(result: ValidationResult) {
+    	const hasEntityID = this.EntityID != null;
+    	const hasRecordID = this.RecordID != null;
+    	if (hasEntityID !== hasRecordID) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"EntityID",
+    			"Entity ID and Record ID must either both be provided or both be empty.",
+    			this.EntityID,
+    			ValidationErrorType.Failure
+    		));
+    	}
     }
 
     /**
@@ -49482,6 +49973,38 @@ export class MJCommunicationPrincipalPreferenceEntity extends BaseEntity<MJCommu
         const compositeKey: CompositeKey = new CompositeKey();
         compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
         return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * Validate() method override for MJ: Communication Principal Preferences entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * Table-Level: Records in a Pending state must use the Double opt-in method and cannot have a confirmation date set
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidatePendingStateOptInMethodAndConfirmedAt(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * Records in a Pending state must use the Double opt-in method and cannot have a confirmation date set
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidatePendingStateOptInMethodAndConfirmedAt(result: ValidationResult) {
+    	if (this.State === 'Pending' && (this.OptInMethod !== 'Double' || this.ConfirmedAt != null)) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"State",
+    			"Records in 'Pending' state must use 'Double' opt-in method and cannot have a confirmation date.",
+    			this.State,
+    			ValidationErrorType.Failure
+    		));
+    	}
     }
 
     /**
@@ -50626,6 +51149,57 @@ export class MJCommunicationRunChunkEntity extends BaseEntity<MJCommunicationRun
     }
 
     /**
+    * Validate() method override for MJ: Communication Run Chunks entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * ChunkIndex: Chunk index must be zero or greater to ensure valid sequential ordering
+    * * RecipientCount: Recipient count must be zero or greater
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateChunkIndexNonNegative(result);
+        this.ValidateRecipientCountNonNegative(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * Chunk index must be zero or greater to ensure valid sequential ordering
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateChunkIndexNonNegative(result: ValidationResult) {
+    	if (this.ChunkIndex != null && this.ChunkIndex < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"ChunkIndex",
+    			"Chunk index must be zero or greater.",
+    			this.ChunkIndex,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * Recipient count must be zero or greater
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateRecipientCountNonNegative(result: ValidationResult) {
+    	if (this.RecipientCount < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"RecipientCount",
+    			"Recipient count must be zero or greater.",
+    			this.RecipientCount,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
     * * Field Name: ID
     * * Display Name: ID
     * * SQL Data Type: uniqueidentifier
@@ -50783,6 +51357,38 @@ export class MJCommunicationRunEntity extends BaseEntity<MJCommunicationRunEntit
         const compositeKey: CompositeKey = new CompositeKey();
         compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
         return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * Validate() method override for MJ: Communication Runs entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * ChunkCount: Chunk count must be greater than 0 when specified
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateChunkCountGreaterThanZero(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * Chunk count must be greater than 0 when specified
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateChunkCountGreaterThanZero(result: ValidationResult) {
+    	if (this.ChunkCount != null && this.ChunkCount <= 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"ChunkCount",
+    			"Chunk count must be greater than 0.",
+    			this.ChunkCount,
+    			ValidationErrorType.Failure
+    		));
+    	}
     }
 
     /**
@@ -50985,6 +51591,40 @@ export class MJCommunicationSenderPermissionEntity extends BaseEntity<MJCommunic
         const compositeKey: CompositeKey = new CompositeKey();
         compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
         return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * Validate() method override for MJ: Communication Sender Permissions entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * Table-Level: Either a Role or a User must be specified, but not both.
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateRoleIDAndUserIDMutualExclusivity(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * Either a Role or a User must be specified, but not both.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateRoleIDAndUserIDMutualExclusivity(result: ValidationResult) {
+    	const hasRole = this.RoleID != null;
+    	const hasUser = this.UserID != null;
+    	if (hasRole === hasUser) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"RoleID",
+    			"Either a Role or a User must be specified, but not both.",
+    			this.RoleID,
+    			ValidationErrorType.Failure
+    		));
+    	}
     }
 
     /**
@@ -51309,6 +51949,38 @@ export class MJCommunicationSenderEntity extends BaseEntity<MJCommunicationSende
         const compositeKey: CompositeKey = new CompositeKey();
         compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
         return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * Validate() method override for MJ: Communication Senders entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * Table-Level: A communication sender cannot be its own parent sender, preventing circular self-references
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateParentSenderIDNotEqualToID(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * A communication sender cannot be its own parent sender, preventing circular self-references
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateParentSenderIDNotEqualToID(result: ValidationResult) {
+    	if (this.ParentSenderID != null && UUIDsEqual(this.ParentSenderID, this.ID)) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"ParentSenderID",
+    			"A communication sender cannot be set as its own parent sender.",
+    			this.ParentSenderID,
+    			ValidationErrorType.Failure
+    		));
+    	}
     }
 
     /**
@@ -52358,6 +53030,102 @@ export class MJCommunicationSuppressionEntity extends BaseEntity<MJCommunication
         const compositeKey: CompositeKey = new CompositeKey();
         compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
         return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * Validate() method override for MJ: Communication Suppressions entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * Table-Level: At least one of Communication Endpoint or Entity must be specified so the record is associated with a valid target.
+    * * Table-Level: When the suppression reason is 'Policy', a communication suppression policy must be specified.
+    * * Table-Level: Entity ID and Record ID must either both be provided or both be left empty to ensure a valid record reference
+    * * Table-Level: A revocation timestamp must be provided when the status is Revoked, and must be empty for all other statuses
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateCommunicationEndpointOrEntityRequired(result);
+        this.ValidateCommunicationSuppressionPolicyIDForPolicyReason(result);
+        this.ValidateEntityIDAndRecordIDPresence(result);
+        this.ValidateRevokedAtComparedToStatus(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * At least one of Communication Endpoint or Entity must be specified so the record is associated with a valid target.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateCommunicationEndpointOrEntityRequired(result: ValidationResult) {
+    	if (this.CommunicationEndpointID == null && this.EntityID == null) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"CommunicationEndpointID",
+    			"Either Communication Endpoint or Entity must be specified.",
+    			this.CommunicationEndpointID,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * When the suppression reason is 'Policy', a communication suppression policy must be specified.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateCommunicationSuppressionPolicyIDForPolicyReason(result: ValidationResult) {
+    	if (this.Reason === 'Policy' && this.CommunicationSuppressionPolicyID == null) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"CommunicationSuppressionPolicyID",
+    			"A communication suppression policy must be specified when the reason is 'Policy'.",
+    			this.CommunicationSuppressionPolicyID,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * Entity ID and Record ID must either both be provided or both be left empty to ensure a valid record reference
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateEntityIDAndRecordIDPresence(result: ValidationResult) {
+    	if ((this.EntityID == null && this.RecordID != null) || (this.EntityID != null && this.RecordID == null)) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"EntityID",
+    			"Entity ID and Record ID must either both be provided or both be left empty.",
+    			this.EntityID,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * A revocation timestamp must be provided when the status is Revoked, and must be empty for all other statuses
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateRevokedAtComparedToStatus(result: ValidationResult) {
+    	if (this.Status === 'Revoked' && this.RevokedAt == null) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			'RevokedAt',
+    			'RevokedAt is required when Status is Revoked.',
+    			this.RevokedAt,
+    			ValidationErrorType.Failure
+    		));
+    	} else if (this.Status !== 'Revoked' && this.RevokedAt != null) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			'RevokedAt',
+    			'RevokedAt must be empty when Status is not Revoked.',
+    			this.RevokedAt,
+    			ValidationErrorType.Failure
+    		));
+    	}
     }
 
     /**
@@ -55152,6 +55920,76 @@ export class MJCompanyIntegrationRunDetailEntity extends BaseEntity<MJCompanyInt
 
 
 /**
+ * What the connector did during one sync run (`CompanyIntegrationRun.AnalyticsJSON`).
+ *
+ * Written one time by the integration engine when the run ends. It holds counts, durations, error
+ * codes and metadata IDs. It holds no URL, no record ID, no query text and no record data.
+ */
+export interface MJCompanyIntegrationRunEntity_IConnectorRunAnalytics {
+    Http: MJCompanyIntegrationRunEntity_IConnectorRunAnalyticsHttp;
+    /** One entry for each object and direction that the run synced. */
+    Objects: MJCompanyIntegrationRunEntity_IConnectorRunAnalyticsObject[];
+    /** Cause of the run failure, or of the first object error. Null when nothing failed. */
+    FailureCause: MJCompanyIntegrationRunEntity_ConnectorRunFailureCause | null;
+    Drift: MJCompanyIntegrationRunEntity_IConnectorRunAnalyticsDrift[];
+    /** Names of source objects that the connector does not declare. */
+    UndeclaredObjectNames: string[];
+    UndeclaredObjectCount: number;
+    /** Version of the connector package that ran. Null when it cannot be read. */
+    ConnectorVersion: string | null;
+    /** What started the run. */
+    Trigger: 'Scheduled' | 'Manual' | 'Webhook' | null;
+}
+
+/** Who is responsible for a failure. Only `connector` counts against the connector. */
+export type MJCompanyIntegrationRunEntity_ConnectorRunFailureCause = 'credential' | 'vendor' | 'configuration' | 'platform' | 'connector' | 'unknown';
+
+/** The HTTP calls of the run to the vendor API. */
+export interface MJCompanyIntegrationRunEntity_IConnectorRunAnalyticsHttp {
+    Calls: number;
+    /** Number of calls for each HTTP status code. Status 0 is a call that got no response. */
+    StatusCodes: Record<string, number>;
+    Retries: number;
+    RateLimitHits: number;
+    RetryAfterSeen: number;
+    AuthFailures: number;
+    ResponseTimeP50Ms: number | null;
+    ResponseTimeP95Ms: number | null;
+}
+
+/** The result of one object in one direction. */
+export interface MJCompanyIntegrationRunEntity_IConnectorRunAnalyticsObject {
+    /** Name of the object in the source system. */
+    ObjectName: string;
+    /** Fixed ID of the declared `MJ: Integration Objects` record, the same on every install. Null when the connector does not declare the object. */
+    ObjectID: string | null;
+    Mode: 'Full' | 'Incremental';
+    Direction: 'Pull' | 'Push';
+    DurationMs: number;
+    RecordsCreated: number;
+    RecordsUpdated: number;
+    RecordsDeleted: number;
+    RecordsSkipped: number;
+    RecordsErrored: number;
+    /** True when the object stopped before all its records were read. */
+    Incomplete: boolean;
+    /** Number of errors for each sync error code. */
+    ErrorClasses: Record<string, number>;
+    /** Cause of the first error, or null when the object had no error. */
+    FailureCause: MJCompanyIntegrationRunEntity_ConnectorRunFailureCause | null;
+}
+
+/** Differences between the declared metadata of an object and what the source returned. */
+export interface MJCompanyIntegrationRunEntity_IConnectorRunAnalyticsDrift {
+    ObjectID: string;
+    /** Names of source fields that the connector does not declare. */
+    UndeclaredFieldNames: string[];
+    UndeclaredFieldCount: number;
+    /** IDs of declared `MJ: Integration Object Fields` that the source did not return. */
+    MissingDeclaredFieldIDs: string[];
+}
+
+/**
  * MJ: Company Integration Runs - strongly typed entity sub-class
  * * Schema: __mj
  * * Base Table: CompanyIntegrationRun
@@ -55428,6 +56266,35 @@ export class MJCompanyIntegrationRunEntity extends BaseEntity<MJCompanyIntegrati
     }
     set ProgressJSON(value: string | null) {
         this.Set('ProgressJSON', value);
+    }
+
+    /**
+    * * Field Name: AnalyticsJSON
+    * * Display Name: Analytics JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * JSON Type: MJCompanyIntegrationRunEntity_IConnectorRunAnalytics
+    * * Description: JSON summary of what the connector did during this run: HTTP call counts and response times, the result of each object, the cause of a failure, and the differences between the declared metadata and what the source returned. Written one time by the integration engine when the run ends. Holds no URL, no record ID, no query text and no record data.
+    */
+    get AnalyticsJSON(): string | null {
+        return this.Get('AnalyticsJSON');
+    }
+    set AnalyticsJSON(value: string | null) {
+        this.Set('AnalyticsJSON', value);
+    }
+
+    /**
+    * Typed accessor for AnalyticsJSON — a live view of the parsed JSON as MJCompanyIntegrationRunEntity_IConnectorRunAnalytics.
+    * Edits made through it, at any depth (`obj.a.b = 1`, `arr.push(x)`, `delete obj.k`), update the
+    * underlying AnalyticsJSON field, so it becomes dirty and Save() persists them. If the raw value changes by
+    * any other route (Load, Set, revert) the next read re-parses, and objects obtained earlier are
+    * detached: writing through one throws. To clone, structuredClone or postMessage the value use
+    * ToPlainJSON() from @memberjunction/core.
+    */
+    get AnalyticsJSONObject(): MJCompanyIntegrationRunEntity_IConnectorRunAnalytics | null {
+        return this.GetJSONFieldObject<MJCompanyIntegrationRunEntity_IConnectorRunAnalytics>('AnalyticsJSON');
+    }
+    set AnalyticsJSONObject(value: MJCompanyIntegrationRunEntity_IConnectorRunAnalytics | null) {
+        this.SetJSONFieldObject<MJCompanyIntegrationRunEntity_IConnectorRunAnalytics>('AnalyticsJSON', value);
     }
 
     /**
@@ -57672,6 +58539,38 @@ export class MJContentItemChunkEntity extends BaseEntity<MJContentItemChunkEntit
     }
 
     /**
+    * Validate() method override for MJ: Content Item Chunks entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * RetryCount: Retry count must be zero or greater to ensure valid retry tracking.
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateRetryCountNonNegative(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * Retry count must be zero or greater to ensure valid retry tracking.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateRetryCountNonNegative(result: ValidationResult) {
+    	if (this.RetryCount < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"RetryCount",
+    			"Retry count must be zero or greater.",
+    			this.RetryCount,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
     * * Field Name: ID
     * * Display Name: ID
     * * SQL Data Type: uniqueidentifier
@@ -58545,6 +59444,38 @@ export class MJContentItemEntity extends BaseEntity<MJContentItemEntityType> {
         const compositeKey: CompositeKey = new CompositeKey();
         compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
         return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * Validate() method override for MJ: Content Items entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * RetryCount: Retry count must be zero or greater to ensure a valid number of retry attempts.
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateRetryCountNonNegative(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * Retry count must be zero or greater to ensure a valid number of retry attempts.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateRetryCountNonNegative(result: ValidationResult) {
+    	if (this.RetryCount < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"RetryCount",
+    			"Retry count must be 0 or greater.",
+    			this.RetryCount,
+    			ValidationErrorType.Failure
+    		));
+    	}
     }
 
     /**
@@ -63555,6 +64486,7 @@ export class MJConversationDetailEntity extends BaseEntity<MJConversationDetailE
     /**
     * Validate() method override for MJ: Conversation Details entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
     * * UserRating: This rule ensures that if a user rating is provided, it must be a whole number between 1 and 10, inclusive.
+    * * Table-Level: Source Entity and Source Record must either both be provided or both be left empty, ensuring a source reference is always complete.
     * @public
     * @method
     * @override
@@ -63562,6 +64494,7 @@ export class MJConversationDetailEntity extends BaseEntity<MJConversationDetailE
     public override Validate(): ValidationResult {
         const result = super.Validate();
         this.ValidateUserRatingBetween1And10(result);
+        this.ValidateSourceEntityIDAndSourceRecordID(result);
         result.Success = result.Success && (result.Errors.length === 0);
 
         return result;
@@ -63576,6 +64509,25 @@ export class MJConversationDetailEntity extends BaseEntity<MJConversationDetailE
     public ValidateUserRatingBetween1And10(result: ValidationResult) {
     	if (this.UserRating != null && (this.UserRating < 1 || this.UserRating > 10)) {
     		result.Errors.push(new ValidationErrorInfo("UserRating", "User rating must be between 1 and 10.", this.UserRating, ValidationErrorType.Failure));
+    	}
+    }
+
+    /**
+    * Source Entity and Source Record must either both be provided or both be left empty, ensuring a source reference is always complete.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateSourceEntityIDAndSourceRecordID(result: ValidationResult) {
+    	const hasSourceEntity = this.SourceEntityID != null;
+    	const hasSourceRecord = this.SourceRecordID != null;
+    	if (hasSourceEntity !== hasSourceRecord) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"SourceEntityID",
+    			"Source Entity and Source Record must either both be provided or both be empty.",
+    			this.SourceEntityID,
+    			ValidationErrorType.Failure
+    		));
     	}
     }
 
@@ -65063,6 +66015,7 @@ export class MJConversationEntity extends BaseEntity<MJConversationEntityType> {
 
     /**
     * Validate() method override for MJ: Conversations entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * Table-Level: When an AnchorType is specified, both LinkedEntityID and LinkedRecordID must be provided so the anchor is properly linked to a record.
     * * Table-Level: Ensures that records scoped as 'Global' do not have an associated Application ID, while records scoped to 'Application' or 'Both' must have a valid Application ID assigned.
     * * Table-Level: Both the linked entity and the linked record must be provided together, or both must be left empty, to ensure that a reference to an external record is complete.
     * @public
@@ -65071,11 +66024,29 @@ export class MJConversationEntity extends BaseEntity<MJConversationEntityType> {
     */
     public override Validate(): ValidationResult {
         const result = super.Validate();
+        this.ValidateAnchorTypeLinkedRecord(result);
         this.ValidateApplicationScopeAndIDConsistency(result);
         this.ValidateLinkedEntityAndRecordCoexistence(result);
         result.Success = result.Success && (result.Errors.length === 0);
 
         return result;
+    }
+
+    /**
+    * When an AnchorType is specified, both LinkedEntityID and LinkedRecordID must be provided so the anchor is properly linked to a record.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateAnchorTypeLinkedRecord(result: ValidationResult) {
+    	if (this.AnchorType != null && (this.LinkedEntityID == null || this.LinkedRecordID == null)) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"AnchorType",
+    			"LinkedEntityID and LinkedRecordID must both be provided when AnchorType is specified.",
+    			this.AnchorType,
+    			ValidationErrorType.Failure
+    		));
+    	}
     }
 
     /**
@@ -74584,6 +75555,65 @@ export class MJEntityAccessPolicyEntity extends BaseEntity<MJEntityAccessPolicyE
     }
 
     /**
+    * Validate() method override for MJ: Entity Access Policies entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * ConditionRulesJSON: Condition rules must be valid JSON when provided
+    * * VisibilityTierMapJSON: If a visibility tier map is provided, it must be formatted as valid JSON
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateConditionRulesJSONFormat(result);
+        this.ValidateVisibilityTierMapJSONIsValidJSON(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * Condition rules must be valid JSON when provided
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateConditionRulesJSONFormat(result: ValidationResult) {
+    	if (this.ConditionRulesJSON != null) {
+    		try {
+    			JSON.parse(this.ConditionRulesJSON);
+    		} catch {
+    			result.Errors.push(new ValidationErrorInfo(
+    				"ConditionRulesJSON",
+    				"Condition rules must be valid JSON.",
+    				this.ConditionRulesJSON,
+    				ValidationErrorType.Failure
+    			));
+    		}
+    	}
+    }
+
+    /**
+    * If a visibility tier map is provided, it must be formatted as valid JSON
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateVisibilityTierMapJSONIsValidJSON(result: ValidationResult) {
+    	if (this.VisibilityTierMapJSON != null) {
+    		try {
+    			JSON.parse(this.VisibilityTierMapJSON);
+    		} catch {
+    			result.Errors.push(new ValidationErrorInfo(
+    				"VisibilityTierMapJSON",
+    				"Visibility Tier Map must be valid JSON.",
+    				this.VisibilityTierMapJSON,
+    				ValidationErrorType.Failure
+    			));
+    		}
+    	}
+    }
+
+    /**
     * * Field Name: ID
     * * Display Name: ID
     * * SQL Data Type: uniqueidentifier
@@ -75766,6 +76796,97 @@ export class MJEntityAlternateBaseViewEntity extends BaseEntity<MJEntityAlternat
         const compositeKey: CompositeKey = new CompositeKey();
         compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
         return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * Validate() method override for MJ: Entity Alternate Base Views entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * Name: Name cannot be empty or contain only whitespace, cannot contain pipe (|) or colon (:) characters, and cannot start with '//' after leading whitespace.
+    * * SchemaName: When provided, the schema name must be between 1 and 128 characters, start with a letter or underscore, and contain only letters, numbers, and underscores
+    * * ViewName: View name must be between 1 and 128 characters long, start with a letter or underscore, and contain only letters, numbers, and underscores
+    * * Table-Level: A record cannot be its own parent, so the Parent ID must be different from the record's own ID
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateNameFormat(result);
+        this.ValidateSchemaNameFormat(result);
+        this.ValidateViewNameFormat(result);
+        this.ValidateParentIDNotEqualToID(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * Name cannot be empty or contain only whitespace, cannot contain pipe (|) or colon (:) characters, and cannot start with '//' after leading whitespace.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateNameFormat(result: ValidationResult) {
+    	if (this.Name == null || this.Name.trim().length === 0 || this.Name.includes('|') || this.Name.includes(':') || this.Name.trimStart().startsWith('//')) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"Name",
+    			"Name cannot be empty, contain '|' or ':', or start with '//'.",
+    			this.Name,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * When provided, the schema name must be between 1 and 128 characters, start with a letter or underscore, and contain only letters, numbers, and underscores
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateSchemaNameFormat(result: ValidationResult) {
+    	if (this.SchemaName != null) {
+    		if (this.SchemaName.trim().length === 0 || this.SchemaName.length > 128 || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(this.SchemaName)) {
+    			result.Errors.push(new ValidationErrorInfo(
+    				"SchemaName",
+    				"Schema name must be 1 to 128 characters, start with a letter or underscore, and contain only letters, numbers, and underscores.",
+    				this.SchemaName,
+    				ValidationErrorType.Failure
+    			));
+    		}
+    	}
+    }
+
+    /**
+    * View name must be between 1 and 128 characters long, start with a letter or underscore, and contain only letters, numbers, and underscores
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateViewNameFormat(result: ValidationResult) {
+    	if (!this.ViewName || this.ViewName.trim().length === 0 || this.ViewName.length > 128 || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(this.ViewName)) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"ViewName",
+    			"View name must be 1 to 128 characters long, start with a letter or underscore, and contain only letters, numbers, and underscores.",
+    			this.ViewName,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * A record cannot be its own parent, so the Parent ID must be different from the record's own ID
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateParentIDNotEqualToID(result: ValidationResult) {
+    	if (this.ParentID != null && UUIDsEqual(this.ParentID, this.ID)) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"ParentID",
+    			"Parent ID cannot be the same as the record's own ID.",
+    			this.ParentID,
+    			ValidationErrorType.Failure
+    		));
+    	}
     }
 
     /**
@@ -79715,6 +80836,38 @@ export class MJEntityIndexFieldEntity extends BaseEntity<MJEntityIndexFieldEntit
         const compositeKey: CompositeKey = new CompositeKey();
         compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
         return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * Validate() method override for MJ: Entity Index Fields entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * Table-Level: Either an entity field or an expression must be specified; both cannot be empty.
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateEntityFieldIDOrExpressionRequired(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * Either an entity field or an expression must be specified; both cannot be empty.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateEntityFieldIDOrExpressionRequired(result: ValidationResult) {
+    	if (this.EntityFieldID == null && this.Expression == null) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"EntityFieldID",
+    			"Either EntityFieldID or Expression must be provided.",
+    			this.EntityFieldID,
+    			ValidationErrorType.Failure
+    		));
+    	}
     }
 
     /**
@@ -84903,6 +86056,84 @@ export class MJFeatureValueEntity extends BaseEntity<MJFeatureValueEntityType> {
     }
 
     /**
+    * Validate() method override for MJ: Feature Values entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * Table-Level: Input As Of date must be on or before the Effective As Of date when both are provided
+    * * Table-Level: Ensures that required tracking and model fields are provided based on the Source: Pipeline sources require a RecordProcessID; Human sources require either a RecordProcessID or an MLModelScoringBindingID; Model sources require MLModelScoringBindingID, MLModelID, MLScoringRunID, EffectiveAsOf, and InTraining.
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateInputAsOfBeforeOrEqualEffectiveAsOf(result);
+        this.ValidateSourceRequiredFields(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * Input As Of date must be on or before the Effective As Of date when both are provided
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateInputAsOfBeforeOrEqualEffectiveAsOf(result: ValidationResult) {
+    	if (this.InputAsOf != null && this.EffectiveAsOf != null && this.InputAsOf > this.EffectiveAsOf) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"InputAsOf",
+    			"Input As Of date must be on or before the Effective As Of date.",
+    			this.InputAsOf,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * Ensures that required tracking and model fields are provided based on the Source: Pipeline sources require a RecordProcessID; Human sources require either a RecordProcessID or an MLModelScoringBindingID; Model sources require MLModelScoringBindingID, MLModelID, MLScoringRunID, EffectiveAsOf, and InTraining.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateSourceRequiredFields(result: ValidationResult) {
+    	if (this.Source === "Pipeline") {
+    		if (this.RecordProcessID == null) {
+    			result.Errors.push(new ValidationErrorInfo(
+    				"RecordProcessID",
+    				"RecordProcessID is required when Source is Pipeline.",
+    				this.RecordProcessID,
+    				ValidationErrorType.Failure
+    			));
+    		}
+    	} else if (this.Source === "Human") {
+    		if (this.RecordProcessID == null && this.MLModelScoringBindingID == null) {
+    			result.Errors.push(new ValidationErrorInfo(
+    				"RecordProcessID",
+    				"Either RecordProcessID or MLModelScoringBindingID is required when Source is Human.",
+    				this.RecordProcessID,
+    				ValidationErrorType.Failure
+    			));
+    		}
+    	} else if (this.Source === "Model") {
+    		if (this.MLModelScoringBindingID == null || this.MLModelID == null || this.MLScoringRunID == null || this.EffectiveAsOf == null || this.InTraining == null) {
+    			result.Errors.push(new ValidationErrorInfo(
+    				"MLModelScoringBindingID",
+    				"MLModelScoringBindingID, MLModelID, MLScoringRunID, EffectiveAsOf, and InTraining are all required when Source is Model.",
+    				this.MLModelScoringBindingID,
+    				ValidationErrorType.Failure
+    			));
+    		}
+    	} else {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"Source",
+    			"Source must be Pipeline, Human, or Model.",
+    			this.Source,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
     * * Field Name: ID
     * * Display Name: ID
     * * SQL Data Type: uniqueidentifier
@@ -85505,6 +86736,59 @@ export class MJFieldSuggestionEntity extends BaseEntity<MJFieldSuggestionEntityT
         const compositeKey: CompositeKey = new CompositeKey();
         compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
         return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * Validate() method override for MJ: Field Suggestions entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * Confidence: Confidence must be between 0 and 1, inclusive, when provided.
+    * * Table-Level: Evidence entity and evidence record must either both be provided or both be left blank so that evidence references are always complete
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateConfidenceRange(result);
+        this.ValidateEvidenceEntityAndRecordPair(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * Confidence must be between 0 and 1, inclusive, when provided.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateConfidenceRange(result: ValidationResult) {
+    	if (this.Confidence != null && (this.Confidence < 0 || this.Confidence > 1)) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"Confidence",
+    			"Confidence must be between 0 and 1.",
+    			this.Confidence,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * Evidence entity and evidence record must either both be provided or both be left blank so that evidence references are always complete
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateEvidenceEntityAndRecordPair(result: ValidationResult) {
+    	const hasEntity = this.EvidenceEntityID != null;
+    	const hasRecord = this.EvidenceRecordID != null;
+    	if (hasEntity !== hasRecord) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"EvidenceEntityID",
+    			"Evidence Entity and Evidence Record must either both be provided or both be blank.",
+    			this.EvidenceEntityID,
+    			ValidationErrorType.Failure
+    		));
+    	}
     }
 
     /**
@@ -88573,6 +89857,57 @@ export class MJGraphContradictionSweepVerdictEntity extends BaseEntity<MJGraphCo
     }
 
     /**
+    * Validate() method override for MJ: Graph Contradiction Sweep Verdicts entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * Confidence: Confidence must be between 0 and 1, inclusive, to represent a valid probability or certainty score.
+    * * Table-Level: Concept A and Concept B must be different concepts, preventing a concept from being compared or linked to itself
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateConfidenceRange(result);
+        this.ValidateConceptAIDNotEqualConceptBID(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * Confidence must be between 0 and 1, inclusive, to represent a valid probability or certainty score.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateConfidenceRange(result: ValidationResult) {
+    	if (this.Confidence != null && (this.Confidence < 0 || this.Confidence > 1)) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"Confidence",
+    			"Confidence must be between 0 and 1.",
+    			this.Confidence,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * Concept A and Concept B must be different concepts, preventing a concept from being compared or linked to itself
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateConceptAIDNotEqualConceptBID(result: ValidationResult) {
+    	if (this.ConceptAID != null && this.ConceptBID != null && UUIDsEqual(this.ConceptAID, this.ConceptBID)) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"ConceptBID",
+    			"Concept A and Concept B must be different concepts.",
+    			this.ConceptBID,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
     * * Field Name: ID
     * * Display Name: ID
     * * SQL Data Type: uniqueidentifier
@@ -89274,6 +90609,38 @@ export class MJGraphEdgeTypeEntity extends BaseEntity<MJGraphEdgeTypeEntityType>
     }
 
     /**
+    * Validate() method override for MJ: Graph Edge Types entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * DefaultWeight: Default weight must be between 0 and 1
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateDefaultWeightRange(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * Default weight must be between 0 and 1
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateDefaultWeightRange(result: ValidationResult) {
+    	if (this.DefaultWeight != null && (this.DefaultWeight < 0 || this.DefaultWeight > 1)) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"DefaultWeight",
+    			"Default weight must be between 0 and 1.",
+    			this.DefaultWeight,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
     * * Field Name: ID
     * * Display Name: ID
     * * SQL Data Type: uniqueidentifier
@@ -89883,6 +91250,92 @@ export class MJGraphExtractionEvaluationItemEntity extends BaseEntity<MJGraphExt
     }
 
     /**
+    * Validate() method override for MJ: Graph Extraction Evaluation Items entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * Table-Level: Gold items (Gold Edge or Gold Concept) must have an outcome of Found, Missed, or Name Matched Type Differs, while Predicted items (Predicted Edge or Predicted Concept) must have an outcome of Judged Supported or Judged Unsupported.
+    * * Table-Level: Concept items (Predicted Concept or Gold Concept) cannot have a target item name, while edge items (Predicted Edge or Gold Edge) must have a target item name.
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateOutcomeByItemKind(result);
+        this.ValidateTargetItemNameForItemKind(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * Gold items (Gold Edge or Gold Concept) must have an outcome of Found, Missed, or Name Matched Type Differs, while Predicted items (Predicted Edge or Predicted Concept) must have an outcome of Judged Supported or Judged Unsupported.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateOutcomeByItemKind(result: ValidationResult) {
+    	const isGold = this.ItemKind === 'Gold Edge' || this.ItemKind === 'Gold Concept';
+    	const isPredicted = this.ItemKind === 'Predicted Edge' || this.ItemKind === 'Predicted Concept';
+    	const validGoldOutcomes = ['Name Matched Type Differs', 'Missed', 'Found'];
+    	const validPredictedOutcomes = ['Judged Unsupported', 'Judged Supported'];
+    
+    	if (isGold && !validGoldOutcomes.includes(this.Outcome)) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			'Outcome',
+    			'For Gold items, Outcome must be one of: ' + validGoldOutcomes.join(', ') + '.',
+    			this.Outcome,
+    			ValidationErrorType.Failure
+    		));
+    	} else if (isPredicted && !validPredictedOutcomes.includes(this.Outcome)) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			'Outcome',
+    			'For Predicted items, Outcome must be one of: ' + validPredictedOutcomes.join(', ') + '.',
+    			this.Outcome,
+    			ValidationErrorType.Failure
+    		));
+    	} else if (!isGold && !isPredicted) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			'ItemKind',
+    			'ItemKind must be Gold Edge, Gold Concept, Predicted Edge, or Predicted Concept.',
+    			this.ItemKind,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * Concept items (Predicted Concept or Gold Concept) cannot have a target item name, while edge items (Predicted Edge or Gold Edge) must have a target item name.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateTargetItemNameForItemKind(result: ValidationResult) {
+    	const isConcept = this.ItemKind === 'Predicted Concept' || this.ItemKind === 'Gold Concept';
+    	const isEdge = this.ItemKind === 'Predicted Edge' || this.ItemKind === 'Gold Edge';
+    	if (isConcept && this.TargetItemName != null) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"TargetItemName",
+    			"Target item name must be empty for concept items (Predicted Concept or Gold Concept).",
+    			this.TargetItemName,
+    			ValidationErrorType.Failure
+    		));
+    	} else if (isEdge && this.TargetItemName == null) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"TargetItemName",
+    			"Target item name is required for edge items (Predicted Edge or Gold Edge).",
+    			this.TargetItemName,
+    			ValidationErrorType.Failure
+    		));
+    	} else if (!isConcept && !isEdge) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"ItemKind",
+    			"Item kind must be Predicted Concept, Gold Concept, Predicted Edge, or Gold Edge.",
+    			this.ItemKind,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
     * * Field Name: ID
     * * Display Name: ID
     * * SQL Data Type: uniqueidentifier
@@ -90168,6 +91621,253 @@ export class MJGraphExtractionEvaluationRunEntity extends BaseEntity<MJGraphExtr
     */
     public override async Delete(): Promise<boolean> {
         throw new Error('Delete is not allowed for MJ: Graph Extraction Evaluation Runs, to enable it set AllowDeleteAPI to 1 in the database.');
+    }
+
+    /**
+    * Validate() method override for MJ: Graph Extraction Evaluation Runs entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * TotalCostUSD: Total cost in USD must be zero or greater when provided
+    * * Table-Level: Concept precision, recall, and F1 scores must each be between 0 and 1
+    * * Table-Level: All document, model call, concept, edge, and mismatch counts must be zero or greater, and the judged sample size must be zero or greater when provided
+    * * Table-Level: Runs in the Replay tier cannot count toward quality metrics.
+    * * Table-Level: Edge precision, edge recall, and edge F1 scores must each be between 0 and 1 inclusive
+    * * Table-Level: Judged precision, human-judged precision, and human judge agreement must each be between 0 and 1 when provided.
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateTotalCostUSDNonNegative(result);
+        this.ValidateConceptScoresRange(result);
+        this.ValidateCountsNonNegative(result);
+        this.ValidateCountsTowardQualityForReplayTier(result);
+        this.ValidateEdgeMetricsRange(result);
+        this.ValidateJudgedPrecisionAndAgreementRanges(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * Total cost in USD must be zero or greater when provided
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateTotalCostUSDNonNegative(result: ValidationResult) {
+    	if (this.TotalCostUSD != null && this.TotalCostUSD < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"TotalCostUSD",
+    			"Total cost in USD must be zero or greater.",
+    			this.TotalCostUSD,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * Concept precision, recall, and F1 scores must each be between 0 and 1
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateConceptScoresRange(result: ValidationResult) {
+    	if (this.ConceptPrecision < 0 || this.ConceptPrecision > 1) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"ConceptPrecision",
+    			"Concept precision must be between 0 and 1.",
+    			this.ConceptPrecision,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    	if (this.ConceptRecall < 0 || this.ConceptRecall > 1) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"ConceptRecall",
+    			"Concept recall must be between 0 and 1.",
+    			this.ConceptRecall,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    	if (this.ConceptF1 < 0 || this.ConceptF1 > 1) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"ConceptF1",
+    			"Concept F1 score must be between 0 and 1.",
+    			this.ConceptF1,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * All document, model call, concept, edge, and mismatch counts must be zero or greater, and the judged sample size must be zero or greater when provided
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateCountsNonNegative(result: ValidationResult) {
+    	if (this.DocumentCount < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"DocumentCount",
+    			"Document count must be zero or greater.",
+    			this.DocumentCount,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    	if (this.ModelCallCount < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"ModelCallCount",
+    			"Model call count must be zero or greater.",
+    			this.ModelCallCount,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    	if (this.GoldConceptCount < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"GoldConceptCount",
+    			"Gold concept count must be zero or greater.",
+    			this.GoldConceptCount,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    	if (this.PredictedConceptCount < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"PredictedConceptCount",
+    			"Predicted concept count must be zero or greater.",
+    			this.PredictedConceptCount,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    	if (this.MatchedConceptCount < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"MatchedConceptCount",
+    			"Matched concept count must be zero or greater.",
+    			this.MatchedConceptCount,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    	if (this.GoldEdgeCount < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"GoldEdgeCount",
+    			"Gold edge count must be zero or greater.",
+    			this.GoldEdgeCount,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    	if (this.PredictedEdgeCount < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"PredictedEdgeCount",
+    			"Predicted edge count must be zero or greater.",
+    			this.PredictedEdgeCount,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    	if (this.MatchedEdgeCount < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"MatchedEdgeCount",
+    			"Matched edge count must be zero or greater.",
+    			this.MatchedEdgeCount,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    	if (this.NameMatchedTypeDiffersCount < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"NameMatchedTypeDiffersCount",
+    			"Name matched type differs count must be zero or greater.",
+    			this.NameMatchedTypeDiffersCount,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    	if (this.JudgedSampleSize != null && this.JudgedSampleSize < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"JudgedSampleSize",
+    			"Judged sample size must be zero or greater.",
+    			this.JudgedSampleSize,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * Runs in the Replay tier cannot count toward quality metrics.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateCountsTowardQualityForReplayTier(result: ValidationResult) {
+    	if (this.Tier === "Replay" && this.CountsTowardQuality) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"CountsTowardQuality",
+    			"Runs in the Replay tier cannot count toward quality.",
+    			this.CountsTowardQuality,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * Edge precision, edge recall, and edge F1 scores must each be between 0 and 1 inclusive
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateEdgeMetricsRange(result: ValidationResult) {
+    	if (this.EdgePrecision < 0 || this.EdgePrecision > 1) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"EdgePrecision",
+    			"Edge precision must be between 0 and 1.",
+    			this.EdgePrecision,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    	if (this.EdgeRecall < 0 || this.EdgeRecall > 1) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"EdgeRecall",
+    			"Edge recall must be between 0 and 1.",
+    			this.EdgeRecall,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    	if (this.EdgeF1 < 0 || this.EdgeF1 > 1) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"EdgeF1",
+    			"Edge F1 must be between 0 and 1.",
+    			this.EdgeF1,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * Judged precision, human-judged precision, and human judge agreement must each be between 0 and 1 when provided.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateJudgedPrecisionAndAgreementRanges(result: ValidationResult) {
+    	if (this.JudgedPrecision != null && (this.JudgedPrecision < 0 || this.JudgedPrecision > 1)) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"JudgedPrecision",
+    			"Judged precision must be between 0 and 1.",
+    			this.JudgedPrecision,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    	if (this.HumanJudgedPrecision != null && (this.HumanJudgedPrecision < 0 || this.HumanJudgedPrecision > 1)) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"HumanJudgedPrecision",
+    			"Human-judged precision must be between 0 and 1.",
+    			this.HumanJudgedPrecision,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    	if (this.HumanJudgeAgreement != null && (this.HumanJudgeAgreement < 0 || this.HumanJudgeAgreement > 1)) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"HumanJudgeAgreement",
+    			"Human judge agreement must be between 0 and 1.",
+    			this.HumanJudgeAgreement,
+    			ValidationErrorType.Failure
+    		));
+    	}
     }
 
     /**
@@ -91039,6 +92739,38 @@ export class MJGraphMetricTriggerEventEntity extends BaseEntity<MJGraphMetricTri
     }
 
     /**
+    * Validate() method override for MJ: Graph Metric Trigger Events entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * Table-Level: An event must either have an EventType of 'Breached' or a Status of 'Resolved'.
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateEventTypeOrStatus(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * An event must either have an EventType of 'Breached' or a Status of 'Resolved'.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateEventTypeOrStatus(result: ValidationResult) {
+    	if (this.EventType !== "Breached" && this.Status !== "Resolved") {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"EventType",
+    			"EventType must be 'Breached' or Status must be 'Resolved'.",
+    			this.EventType,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
     * * Field Name: ID
     * * Display Name: ID
     * * SQL Data Type: uniqueidentifier
@@ -91374,6 +93106,74 @@ export class MJGraphMetricTriggerEntity extends BaseEntity<MJGraphMetricTriggerE
         const compositeKey: CompositeKey = new CompositeKey();
         compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
         return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * Validate() method override for MJ: Graph Metric Triggers entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * CooldownMinutes: Cooldown minutes must be 0 or greater to prevent negative cooldown periods.
+    * * Table-Level: When the comparison operator is 'Inside Range' or 'Outside Range', an upper threshold value is required and must be greater than or equal to the threshold value. For all other comparison operators, the upper threshold value must not be set.
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateCooldownMinutesNonNegative(result);
+        this.ValidateUpperThresholdValueForComparisonOperator(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * Cooldown minutes must be 0 or greater to prevent negative cooldown periods.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateCooldownMinutesNonNegative(result: ValidationResult) {
+    	if (this.CooldownMinutes != null && this.CooldownMinutes < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"CooldownMinutes",
+    			"Cooldown minutes must be 0 or greater.",
+    			this.CooldownMinutes,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * When the comparison operator is 'Inside Range' or 'Outside Range', an upper threshold value is required and must be greater than or equal to the threshold value. For all other comparison operators, the upper threshold value must not be set.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateUpperThresholdValueForComparisonOperator(result: ValidationResult) {
+    	const isRangeOperator = this.ComparisonOperator === 'Inside Range' || this.ComparisonOperator === 'Outside Range';
+    	if (isRangeOperator) {
+    		if (this.UpperThresholdValue == null) {
+    			result.Errors.push(new ValidationErrorInfo(
+    				"UpperThresholdValue",
+    				"Upper threshold value is required when comparison operator is 'Inside Range' or 'Outside Range'.",
+    				this.UpperThresholdValue,
+    				ValidationErrorType.Failure
+    			));
+    		} else if (this.UpperThresholdValue < this.ThresholdValue) {
+    			result.Errors.push(new ValidationErrorInfo(
+    				"UpperThresholdValue",
+    				"Upper threshold value must be greater than or equal to the threshold value.",
+    				this.UpperThresholdValue,
+    				ValidationErrorType.Failure
+    			));
+    		}
+    	} else if (this.UpperThresholdValue != null) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"UpperThresholdValue",
+    			"Upper threshold value must not be set unless comparison operator is 'Inside Range' or 'Outside Range'.",
+    			this.UpperThresholdValue,
+    			ValidationErrorType.Failure
+    		));
+    	}
     }
 
     /**
@@ -91960,6 +93760,38 @@ export class MJGraphScorecardMeasureEntity extends BaseEntity<MJGraphScorecardMe
     }
 
     /**
+    * Validate() method override for MJ: Graph Scorecard Measures entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * SampleSize: Sample size must be zero or greater when provided
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateSampleSizeNonNegative(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * Sample size must be zero or greater when provided
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateSampleSizeNonNegative(result: ValidationResult) {
+    	if (this.SampleSize != null && this.SampleSize < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"SampleSize",
+    			"Sample size must be zero or greater.",
+    			this.SampleSize,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
     * * Field Name: ID
     * * Display Name: ID
     * * SQL Data Type: uniqueidentifier
@@ -92200,6 +94032,94 @@ export class MJGraphScorecardRunEntity extends BaseEntity<MJGraphScorecardRunEnt
     */
     public override async Delete(): Promise<boolean> {
         throw new Error('Delete is not allowed for MJ: Graph Scorecard Runs, to enable it set AllowDeleteAPI to 1 in the database.');
+    }
+
+    /**
+    * Validate() method override for MJ: Graph Scorecard Runs entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * Table-Level: Window days must be at least 1, and all metric counts (stale approvals, unused members, rejected proposals, open contradictions, gap alerts, near-duplicate groups, and policy reversals) must be 0 or greater
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateWindowDaysAndMetricCounts(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * Window days must be at least 1, and all metric counts (stale approvals, unused members, rejected proposals, open contradictions, gap alerts, near-duplicate groups, and policy reversals) must be 0 or greater
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateWindowDaysAndMetricCounts(result: ValidationResult) {
+    	if (this.WindowDays < 1) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"WindowDays",
+    			"Window days must be at least 1.",
+    			this.WindowDays,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    	if (this.StaleApprovalCount < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"StaleApprovalCount",
+    			"Stale approval count must be 0 or greater.",
+    			this.StaleApprovalCount,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    	if (this.UnusedMemberCount < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"UnusedMemberCount",
+    			"Unused member count must be 0 or greater.",
+    			this.UnusedMemberCount,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    	if (this.RejectedProposalCount < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"RejectedProposalCount",
+    			"Rejected proposal count must be 0 or greater.",
+    			this.RejectedProposalCount,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    	if (this.OpenContradictionCount < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"OpenContradictionCount",
+    			"Open contradiction count must be 0 or greater.",
+    			this.OpenContradictionCount,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    	if (this.GapAlertCount < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"GapAlertCount",
+    			"Gap alert count must be 0 or greater.",
+    			this.GapAlertCount,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    	if (this.NearDuplicateGroupCount < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"NearDuplicateGroupCount",
+    			"Near-duplicate group count must be 0 or greater.",
+    			this.NearDuplicateGroupCount,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    	if (this.PolicyReversalCount < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"PolicyReversalCount",
+    			"Policy reversal count must be 0 or greater.",
+    			this.PolicyReversalCount,
+    			ValidationErrorType.Failure
+    		));
+    	}
     }
 
     /**
@@ -95336,6 +97256,7 @@ export class MJInteractionOfferEntity extends BaseEntity<MJInteractionOfferEntit
     /**
     * Validate() method override for MJ: Interaction Offers entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
     * * Table-Level: The expiration date and time must be after the offered date and time to ensure the offer has a valid duration.
+    * * Table-Level: Response date and time, when provided, must be on or after the offered date and time
     * @public
     * @method
     * @override
@@ -95343,6 +97264,7 @@ export class MJInteractionOfferEntity extends BaseEntity<MJInteractionOfferEntit
     public override Validate(): ValidationResult {
         const result = super.Validate();
         this.ValidateExpiresAtAfterOfferedAt(result);
+        this.ValidateRespondedAtOnOrAfterOfferedAt(result);
         result.Success = result.Success && (result.Errors.length === 0);
 
         return result;
@@ -95366,6 +97288,23 @@ export class MJInteractionOfferEntity extends BaseEntity<MJInteractionOfferEntit
     				ValidationErrorType.Failure
     			));
     		}
+    	}
+    }
+
+    /**
+    * Response date and time, when provided, must be on or after the offered date and time
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateRespondedAtOnOrAfterOfferedAt(result: ValidationResult) {
+    	if (this.RespondedAt != null && this.OfferedAt != null && this.RespondedAt < this.OfferedAt) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"RespondedAt",
+    			"Responded at date and time must be on or after the offered at date and time.",
+    			this.RespondedAt,
+    			ValidationErrorType.Failure
+    		));
     	}
     }
 
@@ -95615,6 +97554,7 @@ export class MJInteractionEntity extends BaseEntity<MJInteractionEntityType> {
     * Validate() method override for MJ: Interactions entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
     * * CostEstimate: The cost estimate, if provided, must be greater than or equal to zero.
     * * Table-Level: The time a session is answered must be at or after the time the session started.
+    * * Table-Level: When an end time is provided, it must be on or after the start time.
     * @public
     * @method
     * @override
@@ -95623,6 +97563,7 @@ export class MJInteractionEntity extends BaseEntity<MJInteractionEntityType> {
         const result = super.Validate();
         this.ValidateCostEstimateGreaterThanOrEqualToZero(result);
         this.ValidateAnsweredAtAfterStartedAt(result);
+        this.ValidateEndedAtAfterStartedAt(result);
         result.Success = result.Success && (result.Errors.length === 0);
 
         return result;
@@ -95662,6 +97603,23 @@ export class MJInteractionEntity extends BaseEntity<MJInteractionEntityType> {
     				ValidationErrorType.Failure
     			));
     		}
+    	}
+    }
+
+    /**
+    * When an end time is provided, it must be on or after the start time.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateEndedAtAfterStartedAt(result: ValidationResult) {
+    	if (this.EndedAt != null && this.EndedAt < this.StartedAt) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"EndedAt",
+    			"End time must be on or after the start time.",
+    			this.EndedAt,
+    			ValidationErrorType.Failure
+    		));
     	}
     }
 
@@ -95941,6 +97899,38 @@ export class MJJurisdictionMemberEntity extends BaseEntity<MJJurisdictionMemberE
         const compositeKey: CompositeKey = new CompositeKey();
         compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
         return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * Validate() method override for MJ: Jurisdiction Members entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * Table-Level: A group jurisdiction cannot be a member of itself; the group jurisdiction and member jurisdiction must be different
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateGroupJurisdictionNotEqualToMemberJurisdiction(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * A group jurisdiction cannot be a member of itself; the group jurisdiction and member jurisdiction must be different
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateGroupJurisdictionNotEqualToMemberJurisdiction(result: ValidationResult) {
+    	if (this.GroupJurisdictionID != null && this.MemberJurisdictionID != null && UUIDsEqual(this.GroupJurisdictionID, this.MemberJurisdictionID)) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"MemberJurisdictionID",
+    			"Member jurisdiction cannot be the same as the group jurisdiction.",
+    			this.MemberJurisdictionID,
+    			ValidationErrorType.Failure
+    		));
+    	}
     }
 
     /**
@@ -97596,6 +99586,38 @@ export class MJListEntity extends BaseEntity<MJListEntityType> {
         const compositeKey: CompositeKey = new CompositeKey();
         compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
         return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * Validate() method override for MJ: Lists entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * Table-Level: A record cannot have both a Source View and a Source Query specified at the same time.
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateSourceViewIDAndSourceQueryIDMutualExclusion(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * A record cannot have both a Source View and a Source Query specified at the same time.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateSourceViewIDAndSourceQueryIDMutualExclusion(result: ValidationResult) {
+    	if (this.SourceViewID != null && this.SourceQueryID != null) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"SourceViewID",
+    			"Cannot specify both Source View and Source Query. Please choose only one.",
+    			this.SourceViewID,
+    			ValidationErrorType.Failure
+    		));
+    	}
     }
 
     /**
@@ -100277,6 +102299,78 @@ export class MJMLEvaluationProtocolEntity extends BaseEntity<MJMLEvaluationProto
     }
 
     /**
+    * Validate() method override for MJ: ML Evaluation Protocols entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * MinMinorityClassRows: Minimum minority class rows must be at least 1
+    * * Version: Version must be 1 or greater.
+    * * Table-Level: For version 1, the lineage root ID must match the record's own ID; for versions greater than 1, the lineage root ID must be different from the record's ID
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateMinMinorityClassRowsMinimum(result);
+        this.ValidateVersionMinimum(result);
+        this.ValidateLineageRootIDComparedToVersion(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * Minimum minority class rows must be at least 1
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateMinMinorityClassRowsMinimum(result: ValidationResult) {
+    	if (this.MinMinorityClassRows < 1) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"MinMinorityClassRows",
+    			"Minimum minority class rows must be at least 1.",
+    			this.MinMinorityClassRows,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * Version must be 1 or greater.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateVersionMinimum(result: ValidationResult) {
+    	if (this.Version < 1) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"Version",
+    			"Version must be 1 or greater.",
+    			this.Version,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * For version 1, the lineage root ID must match the record's own ID; for versions greater than 1, the lineage root ID must be different from the record's ID
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateLineageRootIDComparedToVersion(result: ValidationResult) {
+    	const isV1Valid = this.Version === 1 && UUIDsEqual(this.LineageRootID, this.ID);
+    	const isSubsequentValid = this.Version > 1 && !UUIDsEqual(this.LineageRootID, this.ID);
+    	if (!isV1Valid && !isSubsequentValid) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"LineageRootID",
+    			"For version 1, LineageRootID must equal ID. For versions greater than 1, LineageRootID must be different from ID.",
+    			this.LineageRootID,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
     * * Field Name: ID
     * * Display Name: ID
     * * SQL Data Type: uniqueidentifier
@@ -100886,6 +102980,280 @@ export class MJMLModelPublishRecordEntity extends BaseEntity<MJMLModelPublishRec
     }
 
     /**
+    * Validate() method override for MJ: ML Model Publish Records entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * Table-Level: Unless the record kind is a refusal, both evidence and its SHA-256 hash must be provided to ensure integrity.
+    * * Table-Level: A gate decision must be provided whenever the kind is set to 'publish'.
+    * * Table-Level: Initiator and OverridesFlags must contain valid JSON, and Evidence, GateDecision, and Refusal must also contain valid JSON when provided.
+    * * Table-Level: A model must be specified for all purposes except 'evaluate', where a model can only be omitted if the kind is 'refusal'.
+    * * Table-Level: Either a Model or a Training Run must be specified for each record
+    * * Table-Level: When the purpose is 'adopt', the kind must be 'publish'.
+    * * Table-Level: A reason must be provided whenever override flags are present (not empty)
+    * * Table-Level: Refusal details are required when the kind is 'refusal', and for all other kinds, refusal details must be empty and the record cannot be marked as transient.
+    * * Table-Level: Sign-off records must be approved or rejected by a user, while non-sign-off records cannot have a decision and must have empty override flags.
+    * * Table-Level: When the approver kind is 'user', a user must be specified; when the approver kind is 'automated-gate', no user can be specified.
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateEvidenceRequiredForNonRefusal(result);
+        this.ValidateGateDecisionForPublishKind(result);
+        this.ValidateJsonFields(result);
+        this.ValidateModelIDByPurposeAndKind(result);
+        this.ValidateModelIDOrTrainingRunIDRequired(result);
+        this.ValidatePurposeAdoptRequiresPublishKind(result);
+        this.ValidateReasonForOverridesFlags(result);
+        this.ValidateRefusalAndTransientByKind(result);
+        this.ValidateSignOffDecisionAndApprover(result);
+        this.ValidateUserIDComparedToApproverKind(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * Unless the record kind is a refusal, both evidence and its SHA-256 hash must be provided to ensure integrity.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateEvidenceRequiredForNonRefusal(result: ValidationResult) {
+    	if (this.Kind !== "refusal" && (this.Evidence == null || this.EvidenceSha256 == null)) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"Evidence",
+    			"Both Evidence and EvidenceSha256 are required when Kind is not 'refusal'.",
+    			this.Evidence,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * A gate decision must be provided whenever the kind is set to 'publish'.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateGateDecisionForPublishKind(result: ValidationResult) {
+    	if (this.Kind === 'publish' && this.GateDecision == null) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"GateDecision",
+    			"Gate decision is required when kind is 'publish'.",
+    			this.GateDecision,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * Initiator and OverridesFlags must contain valid JSON, and Evidence, GateDecision, and Refusal must also contain valid JSON when provided.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateJsonFields(result: ValidationResult) {
+    	const validateJson = (fieldName: string, value: string | null | undefined, required: boolean) => {
+    		if (value == null) {
+    			if (required) {
+    				result.Errors.push(new ValidationErrorInfo(
+    					fieldName,
+    					fieldName + " must be valid JSON.",
+    					value,
+    					ValidationErrorType.Failure
+    				));
+    			}
+    			return;
+    		}
+    		try {
+    			JSON.parse(value);
+    		} catch {
+    			result.Errors.push(new ValidationErrorInfo(
+    				fieldName,
+    				fieldName + " must contain valid JSON.",
+    				value,
+    				ValidationErrorType.Failure
+    			));
+    		}
+    	};
+    
+    	validateJson("Initiator", this.Initiator, true);
+    	validateJson("OverridesFlags", this.OverridesFlags, true);
+    	validateJson("Evidence", this.Evidence, false);
+    	validateJson("GateDecision", this.GateDecision, false);
+    	validateJson("Refusal", this.Refusal, false);
+    }
+
+    /**
+    * A model must be specified for all purposes except 'evaluate', where a model can only be omitted if the kind is 'refusal'.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateModelIDByPurposeAndKind(result: ValidationResult) {
+    	const isValidWithModel = this.ModelID != null && this.Purpose !== 'evaluate';
+    	const isValidRefusalEvaluation = this.ModelID == null && this.Kind === 'refusal' && this.Purpose === 'evaluate';
+    	if (!isValidWithModel && !isValidRefusalEvaluation) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"ModelID",
+    			"ModelID must be provided when Purpose is not 'evaluate', and may only be omitted when Purpose is 'evaluate' and Kind is 'refusal'.",
+    			this.ModelID,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * Either a Model or a Training Run must be specified for each record
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateModelIDOrTrainingRunIDRequired(result: ValidationResult) {
+    	if (this.ModelID == null && this.TrainingRunID == null) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"ModelID",
+    			"Either a Model or a Training Run must be specified.",
+    			this.ModelID,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * When the purpose is 'adopt', the kind must be 'publish'.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidatePurposeAdoptRequiresPublishKind(result: ValidationResult) {
+    	if (this.Purpose === 'adopt' && this.Kind !== 'publish') {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"Kind",
+    			"When Purpose is 'adopt', Kind must be 'publish'.",
+    			this.Kind,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * A reason must be provided whenever override flags are present (not empty)
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateReasonForOverridesFlags(result: ValidationResult) {
+    	if (this.OverridesFlags !== '[]' && (!this.Reason || this.Reason.trim().length === 0)) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"Reason",
+    			"A reason is required when override flags are specified.",
+    			this.Reason,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * Refusal details are required when the kind is 'refusal', and for all other kinds, refusal details must be empty and the record cannot be marked as transient.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateRefusalAndTransientByKind(result: ValidationResult) {
+    	if (this.Kind === 'refusal') {
+    		if (this.Refusal == null) {
+    			result.Errors.push(new ValidationErrorInfo(
+    				"Refusal",
+    				"Refusal details must be provided when Kind is 'refusal'.",
+    				this.Refusal,
+    				ValidationErrorType.Failure
+    			));
+    		}
+    	} else {
+    		if (this.Refusal != null) {
+    			result.Errors.push(new ValidationErrorInfo(
+    				"Refusal",
+    				"Refusal details can only be set when Kind is 'refusal'.",
+    				this.Refusal,
+    				ValidationErrorType.Failure
+    			));
+    		}
+    		if (this.Transient) {
+    			result.Errors.push(new ValidationErrorInfo(
+    				"Transient",
+    				"Transient can only be true when Kind is 'refusal'.",
+    				this.Transient,
+    				ValidationErrorType.Failure
+    			));
+    		}
+    	}
+    }
+
+    /**
+    * Sign-off records must be approved or rejected by a user, while non-sign-off records cannot have a decision and must have empty override flags.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateSignOffDecisionAndApprover(result: ValidationResult) {
+    	if (this.Kind === 'sign-off') {
+    		if (this.ApproverKind !== 'user') {
+    			result.Errors.push(new ValidationErrorInfo(
+    				"ApproverKind",
+    				"ApproverKind must be 'user' when Kind is 'sign-off'.",
+    				this.ApproverKind,
+    				ValidationErrorType.Failure
+    			));
+    		}
+    		if (this.Decision !== 'reject' && this.Decision !== 'approve') {
+    			result.Errors.push(new ValidationErrorInfo(
+    				"Decision",
+    				"Decision must be 'approve' or 'reject' when Kind is 'sign-off'.",
+    				this.Decision,
+    				ValidationErrorType.Failure
+    			));
+    		}
+    	} else {
+    		if (this.Decision != null) {
+    			result.Errors.push(new ValidationErrorInfo(
+    				"Decision",
+    				"Decision must be empty when Kind is not 'sign-off'.",
+    				this.Decision,
+    				ValidationErrorType.Failure
+    			));
+    		}
+    		if (this.OverridesFlags !== '[]') {
+    			result.Errors.push(new ValidationErrorInfo(
+    				"OverridesFlags",
+    				"OverridesFlags must be '[]' when Kind is not 'sign-off'.",
+    				this.OverridesFlags,
+    				ValidationErrorType.Failure
+    			));
+    		}
+    	}
+    }
+
+    /**
+    * When the approver kind is 'user', a user must be specified; when the approver kind is 'automated-gate', no user can be specified.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateUserIDComparedToApproverKind(result: ValidationResult) {
+    	const isUserApprover = this.ApproverKind === 'user' && this.UserID != null;
+    	const isAutomatedGate = this.ApproverKind === 'automated-gate' && this.UserID == null;
+    	if (!isUserApprover && !isAutomatedGate) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"UserID",
+    			"A user must be specified when ApproverKind is 'user', and no user may be specified when ApproverKind is 'automated-gate'.",
+    			this.UserID,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
     * * Field Name: ID
     * * Display Name: ID
     * * SQL Data Type: uniqueidentifier
@@ -101277,6 +103645,57 @@ export class MJMLModelScoringBindingEntity extends BaseEntity<MJMLModelScoringBi
     }
 
     /**
+    * Validate() method override for MJ: ML Model Scoring Bindings entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * RetentionDays: Retention days must be greater than zero when specified
+    * * Table-Level: When a target column is specified, its target column source must also be provided.
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateRetentionDaysGreaterThanZero(result);
+        this.ValidateTargetColumnRequiresSource(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * Retention days must be greater than zero when specified
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateRetentionDaysGreaterThanZero(result: ValidationResult) {
+    	if (this.RetentionDays != null && this.RetentionDays <= 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"RetentionDays",
+    			"Retention days must be greater than zero.",
+    			this.RetentionDays,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * When a target column is specified, its target column source must also be provided.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateTargetColumnRequiresSource(result: ValidationResult) {
+    	if (this.TargetColumn != null && this.TargetColumnSource == null) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"TargetColumnSource",
+    			"Target column source is required when a target column is specified.",
+    			this.TargetColumnSource,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
     * * Field Name: ID
     * * Display Name: ID
     * * SQL Data Type: uniqueidentifier
@@ -101646,6 +104065,85 @@ export class MJMLModelEntity extends BaseEntity<MJMLModelEntityType> {
         const compositeKey: CompositeKey = new CompositeKey();
         compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
         return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * Validate() method override for MJ: ML Models entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * Table-Level: CodeVersion, OutputSemantics, and Delivery must each contain valid JSON when provided
+    * * Table-Level: A model can only be marked as serving while unevaluated if its status is 'Unevaluated'
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateJsonFields(result);
+        this.ValidateServingWhileUnevaluatedStatus(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * CodeVersion, OutputSemantics, and Delivery must each contain valid JSON when provided
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateJsonFields(result: ValidationResult) {
+    	if (this.CodeVersion != null) {
+    		try {
+    			JSON.parse(this.CodeVersion);
+    		} catch {
+    			result.Errors.push(new ValidationErrorInfo(
+    				"CodeVersion",
+    				"CodeVersion must be valid JSON.",
+    				this.CodeVersion,
+    				ValidationErrorType.Failure
+    			));
+    		}
+    	}
+    	if (this.OutputSemantics != null) {
+    		try {
+    			JSON.parse(this.OutputSemantics);
+    		} catch {
+    			result.Errors.push(new ValidationErrorInfo(
+    				"OutputSemantics",
+    				"OutputSemantics must be valid JSON.",
+    				this.OutputSemantics,
+    				ValidationErrorType.Failure
+    			));
+    		}
+    	}
+    	if (this.Delivery != null) {
+    		try {
+    			JSON.parse(this.Delivery);
+    		} catch {
+    			result.Errors.push(new ValidationErrorInfo(
+    				"Delivery",
+    				"Delivery must be valid JSON.",
+    				this.Delivery,
+    				ValidationErrorType.Failure
+    			));
+    		}
+    	}
+    }
+
+    /**
+    * A model can only be marked as serving while unevaluated if its status is 'Unevaluated'
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateServingWhileUnevaluatedStatus(result: ValidationResult) {
+    	if (this.ServingWhileUnevaluated && this.Status !== "Unevaluated") {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"ServingWhileUnevaluated",
+    			"ServingWhileUnevaluated can only be enabled when Status is 'Unevaluated'.",
+    			this.ServingWhileUnevaluated,
+    			ValidationErrorType.Failure
+    		));
+    	}
     }
 
     /**
@@ -103021,6 +105519,115 @@ export class MJMLPredictionUnitEntity extends BaseEntity<MJMLPredictionUnitEntit
     }
 
     /**
+    * Validate() method override for MJ: ML Prediction Units entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * LabelGapDays: Label gap days must be zero or greater to ensure a valid non-negative gap period
+    * * LabelWindowDays: Label window days must be greater than zero
+    * * Version: Version must be at least 1.
+    * * Table-Level: Label version must be at least 1 and cannot exceed the current version.
+    * * Table-Level: Version 1 records must have their LineageRootID equal to their own ID, while subsequent versions (greater than 1) must reference a different LineageRootID.
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateLabelGapDaysNonNegative(result);
+        this.ValidateLabelWindowDaysGreaterThanZero(result);
+        this.ValidateVersionMinimum(result);
+        this.ValidateLabelVersionRange(result);
+        this.ValidateLineageRootIDByVersion(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * Label gap days must be zero or greater to ensure a valid non-negative gap period
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateLabelGapDaysNonNegative(result: ValidationResult) {
+    	if (this.LabelGapDays < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"LabelGapDays",
+    			"Label gap days must be 0 or greater.",
+    			this.LabelGapDays,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * Label window days must be greater than zero
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateLabelWindowDaysGreaterThanZero(result: ValidationResult) {
+    	if (this.LabelWindowDays <= 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"LabelWindowDays",
+    			"Label window days must be greater than zero.",
+    			this.LabelWindowDays,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * Version must be at least 1.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateVersionMinimum(result: ValidationResult) {
+    	if (this.Version < 1) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"Version",
+    			"Version must be at least 1.",
+    			this.Version,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * Label version must be at least 1 and cannot exceed the current version.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateLabelVersionRange(result: ValidationResult) {
+    	if (this.LabelVersion < 1 || this.LabelVersion > this.Version) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"LabelVersion",
+    			"Label version must be at least 1 and cannot exceed the current version.",
+    			this.LabelVersion,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * Version 1 records must have their LineageRootID equal to their own ID, while subsequent versions (greater than 1) must reference a different LineageRootID.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateLineageRootIDByVersion(result: ValidationResult) {
+    	const isValid = (this.Version === 1 && UUIDsEqual(this.LineageRootID, this.ID)) || (this.Version > 1 && !UUIDsEqual(this.LineageRootID, this.ID));
+    	if (!isValid) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"LineageRootID",
+    			"For Version 1, LineageRootID must equal ID. For Version greater than 1, LineageRootID must be different from ID.",
+    			this.LineageRootID,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
     * * Field Name: ID
     * * Display Name: ID
     * * SQL Data Type: uniqueidentifier
@@ -103474,6 +106081,128 @@ export class MJMLScoringRunEntity extends BaseEntity<MJMLScoringRunEntityType> {
         const compositeKey: CompositeKey = new CompositeKey();
         compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
         return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * Validate() method override for MJ: ML Scoring Runs entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * Table-Level: Dry runs cannot have any written records; when DryRun is enabled, Written must be 0
+    * * Table-Level: Scope, ReadPolicy, and RequestedBy must contain valid JSON, and EntityMapping, Refusal, and FirstErrors must also contain valid JSON when provided
+    * * Table-Level: Both ModelID and ModelVersion must be provided unless the Status is 'refused'
+    * * Table-Level: When the status is 'refused', a refusal reason must be provided and the number of written records must be zero.
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateDryRunWrittenCount(result);
+        this.ValidateJsonFields(result);
+        this.ValidateModelAndVersionRequiredUnlessRefused(result);
+        this.ValidateRefusalStatusRequiresRefusalAndZeroWritten(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * Dry runs cannot have any written records; when DryRun is enabled, Written must be 0
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateDryRunWrittenCount(result: ValidationResult) {
+    	if (this.DryRun && this.Written !== 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"Written",
+    			"Written count must be 0 when DryRun is enabled.",
+    			this.Written,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * Scope, ReadPolicy, and RequestedBy must contain valid JSON, and EntityMapping, Refusal, and FirstErrors must also contain valid JSON when provided
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateJsonFields(result: ValidationResult) {
+    	const checkJson = (fieldName: string, value: string | null | undefined) => {
+    		if (value != null) {
+    			try {
+    				JSON.parse(value);
+    			} catch {
+    				result.Errors.push(new ValidationErrorInfo(
+    					fieldName,
+    					fieldName + " must contain valid JSON.",
+    					value,
+    					ValidationErrorType.Failure
+    				));
+    			}
+    		}
+    	};
+    
+    	checkJson("Scope", this.Scope);
+    	checkJson("ReadPolicy", this.ReadPolicy);
+    	checkJson("RequestedBy", this.RequestedBy);
+    	checkJson("EntityMapping", this.EntityMapping);
+    	checkJson("Refusal", this.Refusal);
+    	checkJson("FirstErrors", this.FirstErrors);
+    }
+
+    /**
+    * Both ModelID and ModelVersion must be provided unless the Status is 'refused'
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateModelAndVersionRequiredUnlessRefused(result: ValidationResult) {
+    	if (this.Status !== 'refused') {
+    		if (this.ModelID == null) {
+    			result.Errors.push(new ValidationErrorInfo(
+    				"ModelID",
+    				"ModelID is required when Status is not 'refused'.",
+    				this.ModelID,
+    				ValidationErrorType.Failure
+    			));
+    		}
+    		if (this.ModelVersion == null) {
+    			result.Errors.push(new ValidationErrorInfo(
+    				"ModelVersion",
+    				"ModelVersion is required when Status is not 'refused'.",
+    				this.ModelVersion,
+    				ValidationErrorType.Failure
+    			));
+    		}
+    	}
+    }
+
+    /**
+    * When the status is 'refused', a refusal reason must be provided and the number of written records must be zero.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateRefusalStatusRequiresRefusalAndZeroWritten(result: ValidationResult) {
+    	if (this.Status === 'refused') {
+    		if (this.Refusal == null) {
+    			result.Errors.push(new ValidationErrorInfo(
+    				"Refusal",
+    				"A refusal reason is required when the status is 'refused'.",
+    				this.Refusal,
+    				ValidationErrorType.Failure
+    			));
+    		}
+    		if (this.Written !== 0) {
+    			result.Errors.push(new ValidationErrorInfo(
+    				"Written",
+    				"Written count must be 0 when the status is 'refused'.",
+    				this.Written,
+    				ValidationErrorType.Failure
+    			));
+    		}
+    	}
     }
 
     /**
@@ -104043,6 +106772,38 @@ export class MJMLSearchStrategyComparisonEntity extends BaseEntity<MJMLSearchStr
     }
 
     /**
+    * Validate() method override for MJ: ML Search Strategy Comparisons entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * ComputeBudgetSecondsPerArm: Compute budget seconds per arm must be greater than zero.
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateComputeBudgetSecondsPerArmGreaterThanZero(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * Compute budget seconds per arm must be greater than zero.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateComputeBudgetSecondsPerArmGreaterThanZero(result: ValidationResult) {
+    	if (this.ComputeBudgetSecondsPerArm != null && this.ComputeBudgetSecondsPerArm <= 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"ComputeBudgetSecondsPerArm",
+    			"Compute budget seconds per arm must be greater than zero.",
+    			this.ComputeBudgetSecondsPerArm,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
     * * Field Name: ID
     * * Display Name: ID
     * * SQL Data Type: uniqueidentifier
@@ -104553,6 +107314,38 @@ export class MJMLTrainingRunEntity extends BaseEntity<MJMLTrainingRunEntityType>
     }
 
     /**
+    * Validate() method override for MJ: ML Training Runs entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * ComputeSeconds: Compute seconds must be zero or greater when specified, ensuring that negative computation durations are not recorded.
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateComputeSecondsNonNegative(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * Compute seconds must be zero or greater when specified, ensuring that negative computation durations are not recorded.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateComputeSecondsNonNegative(result: ValidationResult) {
+    	if (this.ComputeSeconds != null && this.ComputeSeconds < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"ComputeSeconds",
+    			"Compute seconds must be zero or greater.",
+    			this.ComputeSeconds,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
     * * Field Name: ID
     * * Display Name: ID
     * * SQL Data Type: uniqueidentifier
@@ -104895,6 +107688,191 @@ export class MJMLTrainingSnapshotEntity extends BaseEntity<MJMLTrainingSnapshotE
         const compositeKey: CompositeKey = new CompositeKey();
         compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
         return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * Validate() method override for MJ: ML Training Snapshots entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * ReadComplete: ReadComplete must be true, ensuring that only fully completed data reads are recorded
+    * * Table-Level: All hash fields (ContentHash, MatrixSha256, RowManifestSha256, ProvenanceSha256, and FeatureSchemaHash) must be exactly 64 characters long to ensure valid SHA-256 checksums for data integrity.
+    * * Table-Level: Label version and feature spec version must both be at least 1
+    * * Table-Level: Row counts and excluded row counts cannot be negative, holdout row count cannot exceed the manifest row count, and total rows read must be at least the manifest row count
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateReadCompleteIsTrue(result);
+        this.ValidateHashLengths(result);
+        this.ValidateLabelVersionAndFeatureSpecVersionMinimum(result);
+        this.ValidateRowCountsAndExclusions(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * ReadComplete must be true, ensuring that only fully completed data reads are recorded
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateReadCompleteIsTrue(result: ValidationResult) {
+    	if (!this.ReadComplete) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"ReadComplete",
+    			"ReadComplete must be true.",
+    			this.ReadComplete,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * All hash fields (ContentHash, MatrixSha256, RowManifestSha256, ProvenanceSha256, and FeatureSchemaHash) must be exactly 64 characters long to ensure valid SHA-256 checksums for data integrity.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateHashLengths(result: ValidationResult) {
+    	if (this.ContentHash == null || this.ContentHash.length !== 64) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"ContentHash",
+    			"ContentHash must be exactly 64 characters long.",
+    			this.ContentHash,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    	if (this.MatrixSha256 == null || this.MatrixSha256.length !== 64) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"MatrixSha256",
+    			"MatrixSha256 must be exactly 64 characters long.",
+    			this.MatrixSha256,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    	if (this.RowManifestSha256 == null || this.RowManifestSha256.length !== 64) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"RowManifestSha256",
+    			"RowManifestSha256 must be exactly 64 characters long.",
+    			this.RowManifestSha256,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    	if (this.ProvenanceSha256 == null || this.ProvenanceSha256.length !== 64) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"ProvenanceSha256",
+    			"ProvenanceSha256 must be exactly 64 characters long.",
+    			this.ProvenanceSha256,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    	if (this.FeatureSchemaHash == null || this.FeatureSchemaHash.length !== 64) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"FeatureSchemaHash",
+    			"FeatureSchemaHash must be exactly 64 characters long.",
+    			this.FeatureSchemaHash,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * Label version and feature spec version must both be at least 1
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateLabelVersionAndFeatureSpecVersionMinimum(result: ValidationResult) {
+    	if (this.LabelVersion < 1) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"LabelVersion",
+    			"Label version must be at least 1.",
+    			this.LabelVersion,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    	if (this.FeatureSpecVersion < 1) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"FeatureSpecVersion",
+    			"Feature spec version must be at least 1.",
+    			this.FeatureSpecVersion,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * Row counts and excluded row counts cannot be negative, holdout row count cannot exceed the manifest row count, and total rows read must be at least the manifest row count
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateRowCountsAndExclusions(result: ValidationResult) {
+    	if (this.ManifestRowCount < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"ManifestRowCount",
+    			"Manifest row count must be 0 or greater.",
+    			this.ManifestRowCount,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    	if (this.HoldoutRowCount < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"HoldoutRowCount",
+    			"Holdout row count must be 0 or greater.",
+    			this.HoldoutRowCount,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    	if (this.HoldoutRowCount > this.ManifestRowCount) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"HoldoutRowCount",
+    			"Holdout row count cannot exceed the manifest row count.",
+    			this.HoldoutRowCount,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    	if (this.RowsRead < this.ManifestRowCount) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"RowsRead",
+    			"Rows read must be greater than or equal to the manifest row count.",
+    			this.RowsRead,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    	if (this.CensoredRowsExcluded < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"CensoredRowsExcluded",
+    			"Censored rows excluded must be 0 or greater.",
+    			this.CensoredRowsExcluded,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    	if (this.LabelKnownRowsExcluded < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"LabelKnownRowsExcluded",
+    			"Label-known rows excluded must be 0 or greater.",
+    			this.LabelKnownRowsExcluded,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    	if (this.EmptyLabelRowsExcluded < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"EmptyLabelRowsExcluded",
+    			"Empty-label rows excluded must be 0 or greater.",
+    			this.EmptyLabelRowsExcluded,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    	if (this.DuplicateRowsRemoved < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"DuplicateRowsRemoved",
+    			"Duplicate rows removed must be 0 or greater.",
+    			this.DuplicateRowsRemoved,
+    			ValidationErrorType.Failure
+    		));
+    	}
     }
 
     /**
@@ -106892,6 +109870,8 @@ export class MJMeetingParticipantEntity extends BaseEntity<MJMeetingParticipantE
     * Validate() method override for MJ: Meeting Participants entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
     * * ExternalPhone: If an external phone number is provided, it must be in international format starting with '+' followed by a non-zero digit, contain only numbers, and be between 5 and 16 characters in length.
     * * Table-Level: An agent identifier must be provided if and only if the role is set to 'Agent'.
+    * * Table-Level: If a participant has a left at time, they must also have a joined at time, and the left at time must be on or after the joined at time
+    * * Table-Level: Each meeting participant must be identified as exactly one of: a User, an Agent, or an External contact (with an email address or phone number).
     * @public
     * @method
     * @override
@@ -106900,6 +109880,8 @@ export class MJMeetingParticipantEntity extends BaseEntity<MJMeetingParticipantE
         const result = super.Validate();
         this.ValidateExternalPhoneFormat(result);
         this.ValidateAgentIdAndRoleMatch(result);
+        this.ValidateLeftAtAfterJoinedAt(result);
+        this.ValidateParticipantIdentityExactlyOne(result);
         result.Success = result.Success && (result.Errors.length === 0);
 
         return result;
@@ -106950,6 +109932,52 @@ export class MJMeetingParticipantEntity extends BaseEntity<MJMeetingParticipantE
     			"AgentID",
     			"An Agent ID can only be assigned to users with the 'Agent' role.",
     			this.AgentID,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * If a participant has a left at time, they must also have a joined at time, and the left at time must be on or after the joined at time
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateLeftAtAfterJoinedAt(result: ValidationResult) {
+    	if (this.LeftAt != null) {
+    		if (this.JoinedAt == null) {
+    			result.Errors.push(new ValidationErrorInfo(
+    				"LeftAt",
+    				"Left at time cannot be set when joined at time is not set.",
+    				this.LeftAt,
+    				ValidationErrorType.Failure
+    			));
+    		} else if (this.LeftAt < this.JoinedAt) {
+    			result.Errors.push(new ValidationErrorInfo(
+    				"LeftAt",
+    				"Left at time must be on or after the joined at time.",
+    				this.LeftAt,
+    				ValidationErrorType.Failure
+    			));
+    		}
+    	}
+    }
+
+    /**
+    * Each meeting participant must be identified as exactly one of: a User, an Agent, or an External contact (with an email address or phone number).
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateParticipantIdentityExactlyOne(result: ValidationResult) {
+    	const hasUser = this.UserID != null ? 1 : 0;
+    	const hasAgent = this.AgentID != null ? 1 : 0;
+    	const hasExternal = (this.ExternalEmail != null || this.ExternalPhone != null) ? 1 : 0;
+    	if (hasUser + hasAgent + hasExternal !== 1) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"UserID",
+    			"A participant must be exactly one of: a User, an Agent, or an External contact (with Email or Phone).",
+    			this.UserID,
     			ValidationErrorType.Failure
     		));
     	}
@@ -107729,6 +110757,8 @@ export class MJMeetingEntity extends BaseEntity<MJMeetingEntityType> {
     * Validate() method override for MJ: Meetings entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
     * * DialInCode: The dial-in code, if provided, must consist only of numeric digits and be between 6 and 20 characters in length.
     * * Table-Level: If phone dial-in is allowed, both a dial-in phone number and a dial-in code must be provided.
+    * * Table-Level: If an end time is set, a start time must also be set and the end time must be on or after the start time
+    * * Table-Level: If a scheduled end time is set, a scheduled start time must also be provided and the end time must be after the start time
     * @public
     * @method
     * @override
@@ -107737,6 +110767,8 @@ export class MJMeetingEntity extends BaseEntity<MJMeetingEntityType> {
         const result = super.Validate();
         this.ValidateDialInCodeFormatAndLength(result);
         this.ValidateDialInInformationWhenPhoneDialInAllowed(result);
+        this.ValidateEndedAtAfterStartedAt(result);
+        this.ValidateScheduledEndAtAfterScheduledStartAt(result);
         result.Success = result.Success && (result.Errors.length === 0);
 
         return result;
@@ -107781,6 +110813,40 @@ export class MJMeetingEntity extends BaseEntity<MJMeetingEntityType> {
     				ValidationErrorType.Failure
     			));
     		}
+    	}
+    }
+
+    /**
+    * If an end time is set, a start time must also be set and the end time must be on or after the start time
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateEndedAtAfterStartedAt(result: ValidationResult) {
+    	if (this.EndedAt != null && (this.StartedAt == null || this.EndedAt < this.StartedAt)) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"EndedAt",
+    			"End time requires a start time to be set and must be on or after the start time.",
+    			this.EndedAt,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * If a scheduled end time is set, a scheduled start time must also be provided and the end time must be after the start time
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateScheduledEndAtAfterScheduledStartAt(result: ValidationResult) {
+    	if (this.ScheduledEndAt != null && (this.ScheduledStartAt == null || this.ScheduledEndAt <= this.ScheduledStartAt)) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"ScheduledEndAt",
+    			"Scheduled end time must be after the scheduled start time, and a start time must be set when an end time is provided.",
+    			this.ScheduledEndAt,
+    			ValidationErrorType.Failure
+    		));
     	}
     }
 
@@ -117886,6 +120952,46 @@ export class MJRecordAccessGrantEntity extends BaseEntity<MJRecordAccessGrantEnt
     }
 
     /**
+    * Validate() method override for MJ: Record Access Grants entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * Table-Level: Public and Everyone principal types must not have a Principal ID specified, while all other principal types must have a Principal ID.
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidatePrincipalIDByPrincipalType(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * Public and Everyone principal types must not have a Principal ID specified, while all other principal types must have a Principal ID.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidatePrincipalIDByPrincipalType(result: ValidationResult) {
+    	const isPublicOrEveryone = this.PrincipalType === "Public" || this.PrincipalType === "Everyone";
+    	if (isPublicOrEveryone && this.PrincipalID != null) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"PrincipalID",
+    			"Principal ID must be empty when Principal Type is Public or Everyone.",
+    			this.PrincipalID,
+    			ValidationErrorType.Failure
+    		));
+    	} else if (!isPublicOrEveryone && this.PrincipalID == null) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"PrincipalID",
+    			"Principal ID is required when Principal Type is not Public or Everyone.",
+    			this.PrincipalID,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
     * * Field Name: ID
     * * Display Name: ID
     * * SQL Data Type: uniqueidentifier
@@ -119972,6 +123078,38 @@ export class MJRecordHierarchyClosureEntity extends BaseEntity<MJRecordHierarchy
     */
     public override async Delete(): Promise<boolean> {
         throw new Error('Delete is not allowed for MJ: Record Hierarchy Closures, to enable it set AllowDeleteAPI to 1 in the database.');
+    }
+
+    /**
+    * Validate() method override for MJ: Record Hierarchy Closures entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * Depth: Depth must be between 0 and 32 to ensure valid hierarchy levels
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateDepthRange(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * Depth must be between 0 and 32 to ensure valid hierarchy levels
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateDepthRange(result: ValidationResult) {
+    	if (this.Depth < 0 || this.Depth > 32) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"Depth",
+    			"Depth must be between 0 and 32.",
+    			this.Depth,
+    			ValidationErrorType.Failure
+    		));
+    	}
     }
 
     /**
@@ -123610,6 +126748,9 @@ export class MJRubricCriterionEntity extends BaseEntity<MJRubricCriterionEntityT
     * * GateMinimumScore: The gate minimum score must be between 0 and 1 (inclusive) if it is specified.
     * * Weight: The weight value must be greater than or equal to zero. Negative weights are not permitted.
     * * Table-Level: An item cannot be marked as both an Advisory and a Gate at the same time.
+    * * Table-Level: When an item is marked as a gate, a gate minimum score must be provided.
+    * * Table-Level: Rollup method can only be specified when the node type is Group; non-group nodes cannot have a rollup method
+    * * Table-Level: Criteria must have a scale assigned, while groups cannot have a scale assigned.
     * @public
     * @method
     * @override
@@ -123619,6 +126760,9 @@ export class MJRubricCriterionEntity extends BaseEntity<MJRubricCriterionEntityT
         this.ValidateGateMinimumScoreRange(result);
         this.ValidateWeightGreaterThanOrEqualToZero(result);
         this.ValidateAdvisoryAndGateFlags(result);
+        this.ValidateGateMinimumScoreWhenIsGate(result);
+        this.ValidateRollupMethodRequiresGroupNodeType(result);
+        this.ValidateScaleIDByNodeType(result);
         result.Success = result.Success && (result.Errors.length === 0);
 
         return result;
@@ -123670,6 +126814,73 @@ export class MJRubricCriterionEntity extends BaseEntity<MJRubricCriterionEntityT
     			"IsAdvisory",
     			"An item cannot be marked as both an Advisory and a Gate simultaneously.",
     			this.IsAdvisory,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * When an item is marked as a gate, a gate minimum score must be provided.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateGateMinimumScoreWhenIsGate(result: ValidationResult) {
+    	if (this.IsGate && this.GateMinimumScore == null) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"GateMinimumScore",
+    			"Gate minimum score is required when IsGate is enabled.",
+    			this.GateMinimumScore,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * Rollup method can only be specified when the node type is Group; non-group nodes cannot have a rollup method
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateRollupMethodRequiresGroupNodeType(result: ValidationResult) {
+    	if (this.NodeType !== 'Group' && this.RollupMethod != null) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"RollupMethod",
+    			"Rollup method can only be set when NodeType is 'Group'.",
+    			this.RollupMethod,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * Criteria must have a scale assigned, while groups cannot have a scale assigned.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateScaleIDByNodeType(result: ValidationResult) {
+    	if (this.NodeType === 'Criterion' && this.ScaleID == null) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"ScaleID",
+    			"A scale must be selected when NodeType is Criterion.",
+    			this.ScaleID,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    	else if (this.NodeType === 'Group' && this.ScaleID != null) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"ScaleID",
+    			"ScaleID must be empty when NodeType is Group.",
+    			this.ScaleID,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    	else if (this.NodeType !== 'Criterion' && this.NodeType !== 'Group') {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"NodeType",
+    			"NodeType must be either Criterion or Group.",
+    			this.NodeType,
     			ValidationErrorType.Failure
     		));
     	}
@@ -124411,6 +127622,7 @@ export class MJRubricEvaluationScoreEntity extends BaseEntity<MJRubricEvaluation
     /**
     * Validate() method override for MJ: Rubric Evaluation Scores entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
     * * Table-Level: If a record is marked as Not Applicable, it must not have a Scale Level, Raw Value, or Normalized Score associated with it.
+    * * Table-Level: NormalizedScore, EffectiveWeight, OverallContribution, Completeness, and Confidence must each be between 0 and 1 when provided
     * @public
     * @method
     * @override
@@ -124418,6 +127630,7 @@ export class MJRubricEvaluationScoreEntity extends BaseEntity<MJRubricEvaluation
     public override Validate(): ValidationResult {
         const result = super.Validate();
         this.ValidateFieldsWhenNotApplicable(result);
+        this.ValidateScoreAndWeightRanges(result);
         result.Success = result.Success && (result.Errors.length === 0);
 
         return result;
@@ -124439,6 +127652,55 @@ export class MJRubricEvaluationScoreEntity extends BaseEntity<MJRubricEvaluation
     				ValidationErrorType.Failure
     			));
     		}
+    	}
+    }
+
+    /**
+    * NormalizedScore, EffectiveWeight, OverallContribution, Completeness, and Confidence must each be between 0 and 1 when provided
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateScoreAndWeightRanges(result: ValidationResult) {
+    	if (this.NormalizedScore != null && (this.NormalizedScore < 0 || this.NormalizedScore > 1)) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"NormalizedScore",
+    			"Normalized score must be between 0 and 1.",
+    			this.NormalizedScore,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    	if (this.EffectiveWeight != null && (this.EffectiveWeight < 0 || this.EffectiveWeight > 1)) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"EffectiveWeight",
+    			"Effective weight must be between 0 and 1.",
+    			this.EffectiveWeight,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    	if (this.OverallContribution != null && (this.OverallContribution < 0 || this.OverallContribution > 1)) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"OverallContribution",
+    			"Overall contribution must be between 0 and 1.",
+    			this.OverallContribution,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    	if (this.Completeness != null && (this.Completeness < 0 || this.Completeness > 1)) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"Completeness",
+    			"Completeness must be between 0 and 1.",
+    			this.Completeness,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    	if (this.Confidence != null && (this.Confidence < 0 || this.Confidence > 1)) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"Confidence",
+    			"Confidence must be between 0 and 1.",
+    			this.Confidence,
+    			ValidationErrorType.Failure
+    		));
     	}
     }
 
@@ -125090,6 +128352,9 @@ export class MJRubricEvaluationEntity extends BaseEntity<MJRubricEvaluationEntit
     /**
     * Validate() method override for MJ: Rubric Evaluations entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
     * * Table-Level: Context Entity ID and Context Record ID must either both be provided or both be left empty. This ensures that a context reference is never partially defined.
+    * * Table-Level: When the evaluator type is Human, an evaluator user must be specified so the human reviewer can be identified
+    * * Table-Level: Normalized score, pass threshold applied, completeness, and confidence must each be between 0 and 1 when provided.
+    * * Table-Level: Evaluations with a status of Submitted, Superseded, or Withdrawn must have both a submission timestamp and an outcome recorded.
     * @public
     * @method
     * @override
@@ -125097,6 +128362,9 @@ export class MJRubricEvaluationEntity extends BaseEntity<MJRubricEvaluationEntit
     public override Validate(): ValidationResult {
         const result = super.Validate();
         this.ValidateContextEntityAndRecordCoexistence(result);
+        this.ValidateEvaluatorUserIDRequiredForHumanEvaluator(result);
+        this.ValidateScoreAndMetricRanges(result);
+        this.ValidateSubmittedAtAndOutcomeForStatus(result);
         result.Success = result.Success && (result.Errors.length === 0);
 
         return result;
@@ -125120,6 +128388,91 @@ export class MJRubricEvaluationEntity extends BaseEntity<MJRubricEvaluationEntit
                 ValidationErrorType.Failure
             ));
         }
+    }
+
+    /**
+    * When the evaluator type is Human, an evaluator user must be specified so the human reviewer can be identified
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateEvaluatorUserIDRequiredForHumanEvaluator(result: ValidationResult) {
+    	if (this.EvaluatorType === 'Human' && this.EvaluatorUserID == null) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"EvaluatorUserID",
+    			"Evaluator User ID is required when Evaluator Type is 'Human'.",
+    			this.EvaluatorUserID,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * Normalized score, pass threshold applied, completeness, and confidence must each be between 0 and 1 when provided.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateScoreAndMetricRanges(result: ValidationResult) {
+    	if (this.NormalizedScore != null && (this.NormalizedScore < 0 || this.NormalizedScore > 1)) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"NormalizedScore",
+    			"Normalized score must be between 0 and 1.",
+    			this.NormalizedScore,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    	if (this.PassThresholdApplied != null && (this.PassThresholdApplied < 0 || this.PassThresholdApplied > 1)) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"PassThresholdApplied",
+    			"Pass threshold applied must be between 0 and 1.",
+    			this.PassThresholdApplied,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    	if (this.Completeness != null && (this.Completeness < 0 || this.Completeness > 1)) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"Completeness",
+    			"Completeness must be between 0 and 1.",
+    			this.Completeness,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    	if (this.Confidence != null && (this.Confidence < 0 || this.Confidence > 1)) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"Confidence",
+    			"Confidence must be between 0 and 1.",
+    			this.Confidence,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * Evaluations with a status of Submitted, Superseded, or Withdrawn must have both a submission timestamp and an outcome recorded.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateSubmittedAtAndOutcomeForStatus(result: ValidationResult) {
+    	if (this.Status === "Withdrawn" || this.Status === "Superseded" || this.Status === "Submitted") {
+    		if (this.SubmittedAt == null) {
+    			result.Errors.push(new ValidationErrorInfo(
+    				"SubmittedAt",
+    				"SubmittedAt is required when Status is " + this.Status + ".",
+    				this.SubmittedAt,
+    				ValidationErrorType.Failure
+    			));
+    		}
+    		if (this.Outcome == null) {
+    			result.Errors.push(new ValidationErrorInfo(
+    				"Outcome",
+    				"Outcome is required when Status is " + this.Status + ".",
+    				this.Outcome,
+    				ValidationErrorType.Failure
+    			));
+    		}
+    	}
     }
 
     /**
@@ -126399,6 +129752,8 @@ export class MJRubricVersionEntity extends BaseEntity<MJRubricVersionEntityType>
     * * MinimumCompleteness: Minimum completeness, if specified, must be a value between 0 and 1 (inclusive).
     * * PassThreshold: The pass threshold must be a value between 0 and 1 (inclusive) representing a percentage.
     * * Table-Level: If a rubric is not in 'Draft' status, it must have all versioning, hashing, publishing timestamp, and version bump details fully populated to ensure data integrity for published content.
+    * * Table-Level: Maximum display score must be greater than the minimum display score to ensure a valid score range
+    * * Table-Level: Major, minor, and patch version numbers must be zero or greater when specified, ensuring valid semantic versioning.
     * @public
     * @method
     * @override
@@ -126408,6 +129763,8 @@ export class MJRubricVersionEntity extends BaseEntity<MJRubricVersionEntityType>
         this.ValidateMinimumCompletenessRange(result);
         this.ValidatePassThresholdRange(result);
         this.ValidatePublishedMetadataForNonDraftStatus(result);
+        this.ValidateScoreDisplayMaxGreaterThanScoreDisplayMin(result);
+        this.ValidateVersionNumbersNonNegative(result);
         result.Success = result.Success && (result.Errors.length === 0);
 
         return result;
@@ -126472,6 +129829,56 @@ export class MJRubricVersionEntity extends BaseEntity<MJRubricVersionEntityType>
     				ValidationErrorType.Failure
     			));
     		}
+    	}
+    }
+
+    /**
+    * Maximum display score must be greater than the minimum display score to ensure a valid score range
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateScoreDisplayMaxGreaterThanScoreDisplayMin(result: ValidationResult) {
+    	if (this.ScoreDisplayMax <= this.ScoreDisplayMin) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"ScoreDisplayMax",
+    			"Maximum display score must be greater than minimum display score.",
+    			this.ScoreDisplayMax,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * Major, minor, and patch version numbers must be zero or greater when specified, ensuring valid semantic versioning.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateVersionNumbersNonNegative(result: ValidationResult) {
+    	if (this.MajorVersion != null && this.MajorVersion < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"MajorVersion",
+    			"Major version must be zero or greater.",
+    			this.MajorVersion,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    	if (this.MinorVersion != null && this.MinorVersion < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"MinorVersion",
+    			"Minor version must be zero or greater.",
+    			this.MinorVersion,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    	if (this.PatchVersion != null && this.PatchVersion < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"PatchVersion",
+    			"Patch version must be zero or greater.",
+    			this.PatchVersion,
+    			ValidationErrorType.Failure
+    		));
     	}
     }
 
@@ -128304,6 +131711,57 @@ export class MJScopedNotificationConfigEntity extends BaseEntity<MJScopedNotific
         const compositeKey: CompositeKey = new CompositeKey();
         compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
         return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * Validate() method override for MJ: Scoped Notification Configs entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * Table-Level: At least one notification delivery channel (InApp, Email, or SMS) must be specified
+    * * Table-Level: A primary scope record ID cannot be specified without a primary scope entity ID. If a record ID is provided, the corresponding entity ID must also be set.
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateInAppEmailOrSMSRequired(result);
+        this.ValidatePrimaryScopeRecordIDRequiresEntityID(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * At least one notification delivery channel (InApp, Email, or SMS) must be specified
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateInAppEmailOrSMSRequired(result: ValidationResult) {
+    	if (this.InApp == null && this.Email == null && this.SMS == null) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"InApp",
+    			"At least one delivery channel (InApp, Email, or SMS) must be specified.",
+    			this.InApp,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * A primary scope record ID cannot be specified without a primary scope entity ID. If a record ID is provided, the corresponding entity ID must also be set.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidatePrimaryScopeRecordIDRequiresEntityID(result: ValidationResult) {
+    	if (this.PrimaryScopeRecordID != null && this.PrimaryScopeEntityID == null) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"PrimaryScopeEntityID",
+    			"Primary Scope Entity ID is required when Primary Scope Record ID is specified.",
+    			this.PrimaryScopeEntityID,
+    			ValidationErrorType.Failure
+    		));
+    	}
     }
 
     /**
@@ -135483,6 +138941,709 @@ export class MJTaskEntity extends BaseEntity<MJTaskEntityType> {
 
 
 /**
+ * MJ: Telemetry Audit Logs - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: TelemetryAuditLog
+ * * Base View: vwTelemetryAuditLogs
+ * * @description One row for each delivery attempt. Holds counts and the hash, never the document.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Telemetry Audit Logs')
+export class MJTelemetryAuditLogEntity extends BaseEntity<MJTelemetryAuditLogEntityType> {
+    /**
+    * Loads the MJ: Telemetry Audit Logs record from the database
+    * @param ID: string - primary key value to load the MJ: Telemetry Audit Logs record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJTelemetryAuditLogEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: OutboundQueueID
+    * * Display Name: Outbound Queue ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Telemetry Outbound Queues (vwTelemetryOutboundQueues.ID)
+    * * Description: Queued package this attempt delivered.
+    */
+    get OutboundQueueID(): string | null {
+        return this.Get('OutboundQueueID');
+    }
+    set OutboundQueueID(value: string | null) {
+        this.Set('OutboundQueueID', value);
+    }
+
+    /**
+    * * Field Name: SinkKey
+    * * Display Name: Sink Key
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Key of the sink that made the attempt.
+    */
+    get SinkKey(): string {
+        return this.Get('SinkKey');
+    }
+    set SinkKey(value: string) {
+        this.Set('SinkKey', value);
+    }
+
+    /**
+    * * Field Name: ConsentTier
+    * * Display Name: Consent Tier
+    * * SQL Data Type: nvarchar(50)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * HealthAndAggregatedUsage
+    *   * HealthAndMetadataEvents
+    *   * HealthOnly
+    * * Description: Consent tier the package was built for.
+    */
+    get ConsentTier(): 'HealthAndAggregatedUsage' | 'HealthAndMetadataEvents' | 'HealthOnly' {
+        return this.Get('ConsentTier');
+    }
+    set ConsentTier(value: 'HealthAndAggregatedUsage' | 'HealthAndMetadataEvents' | 'HealthOnly') {
+        this.Set('ConsentTier', value);
+    }
+
+    /**
+    * * Field Name: PayloadHash
+    * * Display Name: Payload Hash
+    * * SQL Data Type: nvarchar(64)
+    * * Description: SHA-256 of the sent document, hex.
+    */
+    get PayloadHash(): string {
+        return this.Get('PayloadHash');
+    }
+    set PayloadHash(value: string) {
+        this.Set('PayloadHash', value);
+    }
+
+    /**
+    * * Field Name: ManifestJSON
+    * * Display Name: Manifest JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Section names and row counts of the package.
+    */
+    get ManifestJSON(): string {
+        return this.Get('ManifestJSON');
+    }
+    set ManifestJSON(value: string) {
+        this.Set('ManifestJSON', value);
+    }
+
+    /**
+    * * Field Name: DispatchedAt
+    * * Display Name: Dispatched At
+    * * SQL Data Type: datetimeoffset
+    * * Description: When the attempt was made.
+    */
+    get DispatchedAt(): Date {
+        return this.Get('DispatchedAt');
+    }
+    set DispatchedAt(value: Date) {
+        this.Set('DispatchedAt', value);
+    }
+
+    /**
+    * * Field Name: StatusCode
+    * * Display Name: Status Code
+    * * SQL Data Type: int
+    * * Description: HTTP status code the receiver returned.
+    */
+    get StatusCode(): number {
+        return this.Get('StatusCode');
+    }
+    set StatusCode(value: number) {
+        this.Set('StatusCode', value);
+    }
+
+    /**
+    * * Field Name: Success
+    * * Display Name: Success
+    * * SQL Data Type: bit
+    * * Description: Whether the receiver accepted the package.
+    */
+    get Success(): boolean {
+        return this.Get('Success');
+    }
+    set Success(value: boolean) {
+        this.Set('Success', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+}
+
+
+/**
+ * MJ: Telemetry Configs - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: TelemetryConfig
+ * * Base View: vwTelemetryConfigs
+ * * @description Telemetry consent and sending settings of this install. One row.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Telemetry Configs')
+export class MJTelemetryConfigEntity extends BaseEntity<MJTelemetryConfigEntityType> {
+    /**
+    * Loads the MJ: Telemetry Configs record from the database
+    * @param ID: string - primary key value to load the MJ: Telemetry Configs record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJTelemetryConfigEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * Validate() method override for MJ: Telemetry Configs entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * BatchCadenceMinutes: Batch cadence minutes must be at least 5 minutes
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateBatchCadenceMinutesMinimum(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * Batch cadence minutes must be at least 5 minutes
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateBatchCadenceMinutesMinimum(result: ValidationResult) {
+    	if (this.BatchCadenceMinutes < 5) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"BatchCadenceMinutes",
+    			"Batch cadence minutes must be at least 5.",
+    			this.BatchCadenceMinutes,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: InstallID
+    * * Display Name: Install ID
+    * * SQL Data Type: uniqueidentifier
+    * * Description: Opaque ID of this install, sent in the x-mj-install-id header.
+    */
+    get InstallID(): string {
+        return this.Get('InstallID');
+    }
+    set InstallID(value: string) {
+        this.Set('InstallID', value);
+    }
+
+    /**
+    * * Field Name: ConsentTier
+    * * Display Name: Consent Tier
+    * * SQL Data Type: nvarchar(50)
+    * * Default Value: Off
+    * * Value List Type: List
+    * * Possible Values 
+    *   * HealthAndAggregatedUsage
+    *   * HealthAndMetadataEvents
+    *   * HealthOnly
+    *   * Off
+    * * Description: Consent tier an admin selected. Off sends nothing.
+    */
+    get ConsentTier(): 'HealthAndAggregatedUsage' | 'HealthAndMetadataEvents' | 'HealthOnly' | 'Off' {
+        return this.Get('ConsentTier');
+    }
+    set ConsentTier(value: 'HealthAndAggregatedUsage' | 'HealthAndMetadataEvents' | 'HealthOnly' | 'Off') {
+        this.Set('ConsentTier', value);
+    }
+
+    /**
+    * * Field Name: EndpointURL
+    * * Display Name: Endpoint URL
+    * * SQL Data Type: nvarchar(500)
+    * * Default Value: https://telemetry.memberjunction.org/v1/package
+    * * Description: Address the product sink sends packages to.
+    */
+    get EndpointURL(): string {
+        return this.Get('EndpointURL');
+    }
+    set EndpointURL(value: string) {
+        this.Set('EndpointURL', value);
+    }
+
+    /**
+    * * Field Name: BatchCadenceMinutes
+    * * Display Name: Batch Cadence Minutes
+    * * SQL Data Type: int
+    * * Default Value: 60
+    * * Description: Minutes between sends.
+    */
+    get BatchCadenceMinutes(): number {
+        return this.Get('BatchCadenceMinutes');
+    }
+    set BatchCadenceMinutes(value: number) {
+        this.Set('BatchCadenceMinutes', value);
+    }
+
+    /**
+    * * Field Name: SigningKeyCredentialID
+    * * Display Name: Signing Key Credential
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Credentials (vwCredentials.ID)
+    * * Description: MJ: Credentials record that holds the HMAC signing key.
+    */
+    get SigningKeyCredentialID(): string | null {
+        return this.Get('SigningKeyCredentialID');
+    }
+    set SigningKeyCredentialID(value: string | null) {
+        this.Set('SigningKeyCredentialID', value);
+    }
+
+    /**
+    * * Field Name: KeyRegisteredAt
+    * * Display Name: Key Registered At
+    * * SQL Data Type: datetimeoffset
+    * * Description: When the receiver accepted the first package with the key.
+    */
+    get KeyRegisteredAt(): Date | null {
+        return this.Get('KeyRegisteredAt');
+    }
+    set KeyRegisteredAt(value: Date | null) {
+        this.Set('KeyRegisteredAt', value);
+    }
+
+    /**
+    * * Field Name: ConsentChangedAt
+    * * Display Name: Consent Changed At
+    * * SQL Data Type: datetimeoffset
+    * * Description: When and by whom the consent tier was last changed.
+    */
+    get ConsentChangedAt(): Date | null {
+        return this.Get('ConsentChangedAt');
+    }
+    set ConsentChangedAt(value: Date | null) {
+        this.Set('ConsentChangedAt', value);
+    }
+
+    /**
+    * * Field Name: ConsentChangedByUserID
+    * * Display Name: Consent Changed By User
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    * * Description: When and by whom the consent tier was last changed.
+    */
+    get ConsentChangedByUserID(): string | null {
+        return this.Get('ConsentChangedByUserID');
+    }
+    set ConsentChangedByUserID(value: string | null) {
+        this.Set('ConsentChangedByUserID', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: SigningKeyCredential
+    * * Display Name: Signing Key Credential Details
+    * * SQL Data Type: nvarchar(200)
+    */
+    get SigningKeyCredential(): string | null {
+        return this.Get('SigningKeyCredential');
+    }
+
+    /**
+    * * Field Name: ConsentChangedByUser
+    * * Display Name: Consent Changed By User Details
+    * * SQL Data Type: nvarchar(100)
+    */
+    get ConsentChangedByUser(): string | null {
+        return this.Get('ConsentChangedByUser');
+    }
+}
+
+
+/**
+ * MJ: Telemetry Outbound Queues - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: TelemetryOutboundQueue
+ * * Base View: vwTelemetryOutboundQueues
+ * * @description Signed telemetry packages waiting for a sink to accept them.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Telemetry Outbound Queues')
+export class MJTelemetryOutboundQueueEntity extends BaseEntity<MJTelemetryOutboundQueueEntityType> {
+    /**
+    * Loads the MJ: Telemetry Outbound Queues record from the database
+    * @param ID: string - primary key value to load the MJ: Telemetry Outbound Queues record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJTelemetryOutboundQueueEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: SinkKey
+    * * Display Name: Sink Key
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Key of the sink that sends this package.
+    */
+    get SinkKey(): string {
+        return this.Get('SinkKey');
+    }
+    set SinkKey(value: string) {
+        this.Set('SinkKey', value);
+    }
+
+    /**
+    * * Field Name: ConsentTier
+    * * Display Name: Consent Tier
+    * * SQL Data Type: nvarchar(50)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * HealthAndAggregatedUsage
+    *   * HealthAndMetadataEvents
+    *   * HealthOnly
+    * * Description: Consent tier the package was built for.
+    */
+    get ConsentTier(): 'HealthAndAggregatedUsage' | 'HealthAndMetadataEvents' | 'HealthOnly' {
+        return this.Get('ConsentTier');
+    }
+    set ConsentTier(value: 'HealthAndAggregatedUsage' | 'HealthAndMetadataEvents' | 'HealthOnly') {
+        this.Set('ConsentTier', value);
+    }
+
+    /**
+    * * Field Name: PayloadJSON
+    * * Display Name: Payload JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: The exact document sent.
+    */
+    get PayloadJSON(): string {
+        return this.Get('PayloadJSON');
+    }
+    set PayloadJSON(value: string) {
+        this.Set('PayloadJSON', value);
+    }
+
+    /**
+    * * Field Name: PayloadHash
+    * * Display Name: Payload Hash
+    * * SQL Data Type: nvarchar(64)
+    * * Description: SHA-256 of PayloadJSON, hex.
+    */
+    get PayloadHash(): string {
+        return this.Get('PayloadHash');
+    }
+    set PayloadHash(value: string) {
+        this.Set('PayloadHash', value);
+    }
+
+    /**
+    * * Field Name: WindowEnd
+    * * Display Name: Window End
+    * * SQL Data Type: datetimeoffset
+    * * Description: End of the time window the package covers.
+    */
+    get WindowEnd(): Date {
+        return this.Get('WindowEnd');
+    }
+    set WindowEnd(value: Date) {
+        this.Set('WindowEnd', value);
+    }
+
+    /**
+    * * Field Name: Status
+    * * Display Name: Status
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Pending
+    * * Value List Type: List
+    * * Possible Values 
+    *   * DeadLetter
+    *   * Delivered
+    *   * Pending
+    * * Description: Delivery state of the package: Pending, Delivered or DeadLetter.
+    */
+    get Status(): 'DeadLetter' | 'Delivered' | 'Pending' {
+        return this.Get('Status');
+    }
+    set Status(value: 'DeadLetter' | 'Delivered' | 'Pending') {
+        this.Set('Status', value);
+    }
+
+    /**
+    * * Field Name: AttemptCount
+    * * Display Name: Attempt Count
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Number of delivery attempts made.
+    */
+    get AttemptCount(): number {
+        return this.Get('AttemptCount');
+    }
+    set AttemptCount(value: number) {
+        this.Set('AttemptCount', value);
+    }
+
+    /**
+    * * Field Name: NextAttemptAt
+    * * Display Name: Next Attempt At
+    * * SQL Data Type: datetimeoffset
+    * * Description: Earliest time of the next delivery attempt.
+    */
+    get NextAttemptAt(): Date {
+        return this.Get('NextAttemptAt');
+    }
+    set NextAttemptAt(value: Date) {
+        this.Set('NextAttemptAt', value);
+    }
+
+    /**
+    * * Field Name: DeliveredAt
+    * * Display Name: Delivered At
+    * * SQL Data Type: datetimeoffset
+    * * Description: When the sink accepted the package.
+    */
+    get DeliveredAt(): Date | null {
+        return this.Get('DeliveredAt');
+    }
+    set DeliveredAt(value: Date | null) {
+        this.Set('DeliveredAt', value);
+    }
+
+    /**
+    * * Field Name: LastError
+    * * Display Name: Last Error
+    * * SQL Data Type: nvarchar(1000)
+    * * Description: Error of the last failed delivery attempt.
+    */
+    get LastError(): string | null {
+        return this.Get('LastError');
+    }
+    set LastError(value: string | null) {
+        this.Set('LastError', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+}
+
+
+/**
+ * MJ: Telemetry Watermarks - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: TelemetryWatermark
+ * * Base View: vwTelemetryWatermarks
+ * * @description End of the last window sent for each payload section.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Telemetry Watermarks')
+export class MJTelemetryWatermarkEntity extends BaseEntity<MJTelemetryWatermarkEntityType> {
+    /**
+    * Loads the MJ: Telemetry Watermarks record from the database
+    * @param ID: string - primary key value to load the MJ: Telemetry Watermarks record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJTelemetryWatermarkEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: SectionKey
+    * * Display Name: Section Key
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Payload section key, or Core for the health and usage sections.
+    */
+    get SectionKey(): string {
+        return this.Get('SectionKey');
+    }
+    set SectionKey(value: string) {
+        this.Set('SectionKey', value);
+    }
+
+    /**
+    * * Field Name: LastSentThrough
+    * * Display Name: Last Sent Through
+    * * SQL Data Type: datetimeoffset
+    * * Description: Rows before this time have been queued.
+    */
+    get LastSentThrough(): Date {
+        return this.Get('LastSentThrough');
+    }
+    set LastSentThrough(value: Date) {
+        this.Set('LastSentThrough', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+}
+
+
+/**
  * MJ: Template Categories - strongly typed entity sub-class
  * * Schema: __mj
  * * Base Table: TemplateCategory
@@ -141158,6 +145319,38 @@ export class MJUserConnectedAccountTokenEntity extends BaseEntity<MJUserConnecte
     }
 
     /**
+    * Validate() method override for MJ: User Connected Account Tokens entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * RefreshCount: Refresh count must be 0 or greater
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateRefreshCountNonNegative(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * Refresh count must be 0 or greater
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateRefreshCountNonNegative(result: ValidationResult) {
+    	if (this.RefreshCount < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"RefreshCount",
+    			"Refresh count must be 0 or greater.",
+    			this.RefreshCount,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
     * * Field Name: ID
     * * Display Name: ID
     * * SQL Data Type: uniqueidentifier
@@ -143403,6 +147596,38 @@ export class MJUserRoutineEntity extends BaseEntity<MJUserRoutineEntityType> {
     }
 
     /**
+    * Validate() method override for MJ: User Routines entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * Table-Level: A cron expression is required unless the schedule mode is set to OneShot
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateCronExpressionByScheduleMode(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * A cron expression is required unless the schedule mode is set to OneShot
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateCronExpressionByScheduleMode(result: ValidationResult) {
+    	if (this.ScheduleMode !== 'OneShot' && this.CronExpression == null) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"CronExpression",
+    			"A cron expression is required when Schedule Mode is not 'OneShot'.",
+    			this.CronExpression,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
     * * Field Name: ID
     * * Display Name: ID
     * * SQL Data Type: uniqueidentifier
@@ -145628,6 +149853,57 @@ export class MJUserWorkSurfacePreferenceEntity extends BaseEntity<MJUserWorkSurf
     }
 
     /**
+    * Validate() method override for MJ: User Work Surface Preferences entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * DailyCostCapUSD: Daily cost cap in USD cannot be negative; it must be zero or greater to ensure valid budget limits.
+    * * DailySpendUSD: Daily spend in USD must be 0 or greater and cannot be negative.
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateDailyCostCapUSDNonNegative(result);
+        this.ValidateDailySpendUSDNonNegative(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * Daily cost cap in USD cannot be negative; it must be zero or greater to ensure valid budget limits.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateDailyCostCapUSDNonNegative(result: ValidationResult) {
+    	if (this.DailyCostCapUSD < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"DailyCostCapUSD",
+    			"Daily cost cap in USD must be zero or greater.",
+    			this.DailyCostCapUSD,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * Daily spend in USD must be 0 or greater and cannot be negative.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateDailySpendUSDNonNegative(result: ValidationResult) {
+    	if (this.DailySpendUSD < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"DailySpendUSD",
+    			"Daily spend in USD must be 0 or greater.",
+    			this.DailySpendUSD,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
     * * Field Name: ID
     * * Display Name: ID
     * * SQL Data Type: uniqueidentifier
@@ -147505,6 +151781,54 @@ export class MJVideoArchetypeEntity extends BaseEntity<MJVideoArchetypeEntityTyp
     }
 
     /**
+    * Validate() method override for MJ: Video Archetypes entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * Table-Level: Minimum duration must be greater than 0, default duration must be at least the minimum duration, and maximum duration must be at least the default duration.
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateDurationSecondsRange(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * Minimum duration must be greater than 0, default duration must be at least the minimum duration, and maximum duration must be at least the default duration.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateDurationSecondsRange(result: ValidationResult) {
+    	if (this.MinDurationSeconds <= 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"MinDurationSeconds",
+    			"Minimum duration must be greater than 0.",
+    			this.MinDurationSeconds,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    	if (this.MinDurationSeconds > this.DefaultDurationSeconds) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"DefaultDurationSeconds",
+    			"Default duration must be greater than or equal to minimum duration.",
+    			this.DefaultDurationSeconds,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    	if (this.DefaultDurationSeconds > this.MaxDurationSeconds) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"MaxDurationSeconds",
+    			"Maximum duration must be greater than or equal to default duration.",
+    			this.MaxDurationSeconds,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
     * * Field Name: ID
     * * Display Name: ID
     * * SQL Data Type: uniqueidentifier
@@ -148273,6 +152597,59 @@ export class MJWorkActivityEntity extends BaseEntity<MJWorkActivityEntityType> {
         const compositeKey: CompositeKey = new CompositeKey();
         compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
         return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * Validate() method override for MJ: Work Activities entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * IsObservedContent: IsObservedContent must be true, as only observed content is permitted
+    * * Table-Level: Source Entity and Source Record must either both be provided or both be left blank so that a source reference is always complete.
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateIsObservedContentIsTrue(result);
+        this.ValidateSourceEntityIDAndSourceRecordIDPaired(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * IsObservedContent must be true, as only observed content is permitted
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateIsObservedContentIsTrue(result: ValidationResult) {
+    	if (!this.IsObservedContent) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"IsObservedContent",
+    			"IsObservedContent must be true.",
+    			this.IsObservedContent,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * Source Entity and Source Record must either both be provided or both be left blank so that a source reference is always complete.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateSourceEntityIDAndSourceRecordIDPaired(result: ValidationResult) {
+    	const hasSourceEntity = this.SourceEntityID != null;
+    	const hasSourceRecord = this.SourceRecordID != null;
+    	if (hasSourceEntity !== hasSourceRecord) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"SourceEntityID",
+    			"Source Entity and Source Record must either both be provided or both be left blank.",
+    			this.SourceEntityID,
+    			ValidationErrorType.Failure
+    		));
+    	}
     }
 
     /**
@@ -150283,6 +154660,38 @@ export class MJWorkSurfaceTypeEntity extends BaseEntity<MJWorkSurfaceTypeEntityT
         const compositeKey: CompositeKey = new CompositeKey();
         compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
         return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * Validate() method override for MJ: Work Surface Types entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * DefaultDailyCostCapUSD: Default daily cost cap in USD must be zero or greater to prevent negative spending limits.
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateDefaultDailyCostCapUSDNonNegative(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * Default daily cost cap in USD must be zero or greater to prevent negative spending limits.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateDefaultDailyCostCapUSDNonNegative(result: ValidationResult) {
+    	if (this.DefaultDailyCostCapUSD < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"DefaultDailyCostCapUSD",
+    			"Default daily cost cap (USD) must be 0 or greater.",
+    			this.DefaultDailyCostCapUSD,
+    			ValidationErrorType.Failure
+    		));
+    	}
     }
 
     /**

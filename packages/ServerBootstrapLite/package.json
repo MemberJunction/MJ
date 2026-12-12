@@ -103,6 +103,7 @@
     "@memberjunction/feature-pipelines-engine": "6.3.0-edge.4",
     "@memberjunction/generic-database-provider": "6.3.0-edge.4",
     "@memberjunction/geo-core": "6.3.0-edge.4",
+    "@memberjunction/health": "6.3.0-edge.4",
     "@memberjunction/integration-engine": "6.3.0-edge.4",
     "@memberjunction/meeting-providers": "6.3.0-edge.4",
     "@memberjunction/predictive-studio": "6.3.0-edge.4",

@@ -1,0 +1,114 @@
+@if (Row) {
+  <div class="detail-header">
+    <div class="detail-title">
+      <span class="connector">{{ Row.Connector }}</span>
+      <span class="run-time">{{ Row.StartedAt ? (Row.StartedAt | date: 'd MMM y, HH:mm') : '' }}</span>
+    </div>
+    <button type="button" class="close-button" title="Close" aria-label="Close" (click)="RequestClose()">
+      <i class="fa-solid fa-xmark"></i>
+    </button>
+  </div>
+
+  @if (Row.Analytics; as analytics) {
+    <div class="detail-meta">
+      <span>Status: <strong>{{ Row.Status }}</strong></span>
+      <span>Cause: <strong [class.cause-connector]="Row.FailureCause === 'connector'">{{ CauseLabel(Row.FailureCause) }}</strong></span>
+      @if (analytics.ConnectorVersion) {
+        <span data-meta="version">Version: <strong>{{ analytics.ConnectorVersion }}</strong></span>
+      }
+    </div>
+
+    <section class="detail-section">
+      <h4>HTTP calls</h4>
+      <div class="stat-grid">
+        <div class="stat" data-stat="calls"><span class="stat-value">{{ analytics.Http.Calls | number }}</span><span class="stat-label">Calls</span></div>
+        <div class="stat" data-stat="retries"><span class="stat-value">{{ analytics.Http.Retries | number }}</span><span class="stat-label">Retries</span></div>
+        <div class="stat" data-stat="rate-limit"><span class="stat-value">{{ analytics.Http.RateLimitHits | number }}</span><span class="stat-label">Rate-limit hits</span></div>
+        <div class="stat" data-stat="retry-after"><span class="stat-value">{{ analytics.Http.RetryAfterSeen | number }}</span><span class="stat-label">Retry-After seen</span></div>
+        <div class="stat" data-stat="auth"><span class="stat-value">{{ analytics.Http.AuthFailures | number }}</span><span class="stat-label">Auth failures</span></div>
+        <div class="stat" data-stat="p50"><span class="stat-value">{{ analytics.Http.ResponseTimeP50Ms === null ? '—' : (analytics.Http.ResponseTimeP50Ms | number) + ' ms' }}</span><span class="stat-label">Response p50</span></div>
+        <div class="stat" data-stat="p95"><span class="stat-value">{{ analytics.Http.ResponseTimeP95Ms === null ? '—' : (analytics.Http.ResponseTimeP95Ms | number) + ' ms' }}</span><span class="stat-label">Response p95</span></div>
+      </div>
+      @if (StatusCounts.length > 0) {
+        <div class="status-codes">
+          @for (code of StatusCounts; track code.Status) {
+            <span class="status-code">{{ code.Status }} × {{ code.Count | number }}</span>
+          }
+        </div>
+      }
+    </section>
+
+    <section class="detail-section">
+      <h4>Objects</h4>
+      @if (analytics.Objects.length === 0) {
+        <div class="section-empty">The run synced no objects.</div>
+      } @else {
+        <div class="objects-scroll">
+        <table class="objects-table">
+          <thead>
+            <tr>
+              <th>Object</th>
+              <th>Direction</th>
+              <th>Mode</th>
+              <th class="numeric">Duration</th>
+              <th class="numeric">Created</th>
+              <th class="numeric">Updated</th>
+              <th class="numeric">Deleted</th>
+              <th class="numeric">Skipped</th>
+              <th class="numeric">Errored</th>
+              <th>Cause</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (obj of analytics.Objects; track $index) {
+              <tr>
+                <td>
+                  {{ obj.ObjectName }}
+                  @if (obj.Incomplete) {
+                    <span class="incomplete-flag">Incomplete</span>
+                  }
+                </td>
+                <td>{{ obj.Direction }}</td>
+                <td>{{ obj.Mode }}</td>
+                <td class="numeric">{{ obj.DurationMs | number }} ms</td>
+                <td class="numeric">{{ obj.RecordsCreated | number }}</td>
+                <td class="numeric">{{ obj.RecordsUpdated | number }}</td>
+                <td class="numeric">{{ obj.RecordsDeleted | number }}</td>
+                <td class="numeric">{{ obj.RecordsSkipped | number }}</td>
+                <td class="numeric">{{ obj.RecordsErrored | number }}</td>
+                <td [class.cause-connector]="obj.FailureCause === 'connector'">{{ CauseLabel(obj.FailureCause) }}</td>
+              </tr>
+            }
+          </tbody>
+        </table>
+        </div>
+      }
+    </section>
+
+    @if (DriftRows.length > 0 || analytics.UndeclaredObjectCount > 0) {
+      <section class="detail-section drift-section">
+        <h4>Metadata not declared by the connector</h4>
+        @if (analytics.UndeclaredObjectCount > 0) {
+          <div class="drift-line">
+            Source objects not declared ({{ analytics.UndeclaredObjectCount | number }}):
+            <span class="names">{{ analytics.UndeclaredObjectNames.join(', ') }}</span>
+          </div>
+        }
+        @for (drift of DriftRows; track drift.ObjectID) {
+          <div class="drift-line">
+            <strong>{{ drift.ObjectName }}</strong>:
+            @if (drift.UndeclaredFieldCount > 0) {
+              {{ drift.UndeclaredFieldCount | number }} {{ drift.UndeclaredFieldCount === 1 ? 'source field' : 'source fields' }} not declared
+              (<span class="names">{{ drift.UndeclaredFieldNames.join(', ') }}</span>)
+            }
+            @if (drift.MissingDeclaredFieldCount > 0) {
+              <span class="missing">{{ drift.MissingDeclaredFieldCount | number }} {{ drift.MissingDeclaredFieldCount === 1 ? 'declared field' : 'declared fields' }} not returned</span>
+            }
+          </div>
+        }
+      </section>
+    }
+  } @else {
+    <div class="no-summary">This run has no connector summary.</div>
+  }
+}

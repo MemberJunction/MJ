@@ -37,6 +37,8 @@ export interface SinkExecutionContext {
   InstallId: string;
   /** `sha256=<hex>` — the computed `x-mj-signature` header value for the package. */
   SignatureHeader?: string;
+  /** The signing key, hex. Set only until the receiver has accepted the key of a self-hosted install. */
+  KeyRegistrationHex?: string;
 }
 
 /** Outbound HTTP request parameters for telemetry sinks. */

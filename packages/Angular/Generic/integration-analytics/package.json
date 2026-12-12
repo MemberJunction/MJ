@@ -1,0 +1,48 @@
+{
+  "name": "@memberjunction/ng-integration-analytics",
+  "version": "6.3.0-edge.4",
+  "description": "MemberJunction: Widgets that show what an integration connector did in each sync run (run table, run detail) and the pure row mapping behind them",
+  "main": "./dist/public-api.js",
+  "typings": "./dist/public-api.d.ts",
+  "files": [
+    "/dist"
+  ],
+  "scripts": {
+    "build": "ngc",
+    "test": "vitest run",
+    "test:types": "tsc --noEmit -p tsconfig.spec.json",
+    "test:watch": "vitest"
+  },
+  "keywords": [
+    "memberjunction",
+    "angular",
+    "integration",
+    "connector",
+    "analytics"
+  ],
+  "author": "MemberJunction.com",
+  "license": "BUSL-1.1",
+  "devDependencies": {
+    "@angular/compiler": "21.2.22",
+    "@angular/compiler-cli": "21.2.22",
+    "vitest": "^4.0.18"
+  },
+  "peerDependencies": {
+    "@angular/common": "^21.2.22",
+    "@angular/core": "^21.2.22"
+  },
+  "dependencies": {
+    "@memberjunction/core": "6.3.0-edge.4",
+    "@memberjunction/core-entities": "6.3.0-edge.4",
+    "@memberjunction/global": "6.3.0-edge.4",
+    "@memberjunction/ng-shared-generic": "6.3.0-edge.4",
+    "@memberjunction/ng-ui-components": "6.3.0-edge.4",
+    "tslib": "^2.8.1"
+  },
+  "sideEffects": false,
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MemberJunction/MJ"
+  },
+  "mjUILayer": "widgets"
+}

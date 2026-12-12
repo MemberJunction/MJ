@@ -37,7 +37,7 @@ import {
     SimpleVectorServiceProvider,
 } from '@memberjunction/ai-vectors-memory';
 
-// @memberjunction/core-entities (611 classes)
+// @memberjunction/core-entities (615 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -572,6 +572,10 @@ import {
     MJTaskDependencyEntity,
     MJTaskEntity,
     MJTaskTypeEntity,
+    MJTelemetryAuditLogEntity,
+    MJTelemetryConfigEntity,
+    MJTelemetryOutboundQueueEntity,
+    MJTelemetryWatermarkEntity,
     MJTemplateCategoryEntity,
     MJTemplateContentEntity,
     MJTemplateContentTypeEntity,
@@ -898,7 +902,7 @@ import {
     TagEngineBase,
 } from '@memberjunction/tag-engine-base';
 
-// @memberjunction/ng-dashboards (141 classes)
+// @memberjunction/ng-dashboards (143 classes)
 import {
     AIAgentActivityWidgetComponent,
     AIAnalyticsResourceComponent,
@@ -944,6 +948,7 @@ import {
     ComponentStudioResourceComponent,
     ConnectedAccountsResourceComponent,
     ConnectionsComponent,
+    ConnectorAnalyticsComponent,
     CredentialsAuditResourceComponent,
     CredentialsCategoriesResourceComponent,
     CredentialsDashboardComponent,
@@ -1015,6 +1020,7 @@ import {
     SystemHealthWidgetComponent,
     TabStripLabComponent,
     TagsResourceComponent,
+    TelemetrySharingComponent,
     TelephonyOperationsDashboardComponent,
     TestingAnalyticsResourceComponent,
     TestingDashboardComponent,
@@ -1623,6 +1629,10 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJTaskDependencyEntity,
     MJTaskEntity,
     MJTaskTypeEntity,
+    MJTelemetryAuditLogEntity,
+    MJTelemetryConfigEntity,
+    MJTelemetryOutboundQueueEntity,
+    MJTelemetryWatermarkEntity,
     MJTemplateCategoryEntity,
     MJTemplateContentEntity,
     MJTemplateContentTypeEntity,
@@ -1672,14 +1682,14 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJVersionInstallationEntity,
     MJVersionLabelEntity,
     MJVersionLabelItemEntity,
-    MJVersionLabelRestoreEntity,
-    MJVideoArchetypeEntity,
-    MJViewTypeEntity,
-    MJWebSearchProviderEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJVersionLabelRestoreEntity,
+    MJVideoArchetypeEntity,
+    MJViewTypeEntity,
+    MJWebSearchProviderEntity,
     MJWorkActivityEntity,
     MJWorkQueueDeduplicationEntity,
     MJWorkQueueDeliveryEntity,
@@ -1876,14 +1886,14 @@ const CLASS_REGISTRATIONS_3: any[] = [
     TemplateCategoryHierarchyPanel,
     TestSuiteHierarchyPanel,
     UserHeaderPanel,
-    UserOverviewPanel,
-    UserViewCategoryHierarchyPanel,
-    TagEngineBase,
-    AIAgentActivityWidgetComponent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    UserOverviewPanel,
+    UserViewCategoryHierarchyPanel,
+    TagEngineBase,
+    AIAgentActivityWidgetComponent,
     AIAnalyticsResourceComponent,
     AIOverviewHubComponent,
     APIKeysResourceComponent,
@@ -1927,6 +1937,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
     ComponentStudioResourceComponent,
     ConnectedAccountsResourceComponent,
     ConnectionsComponent,
+    ConnectorAnalyticsComponent,
     CredentialsAuditResourceComponent,
     CredentialsCategoriesResourceComponent,
     CredentialsDashboardComponent,
@@ -1998,6 +2009,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
     SystemHealthWidgetComponent,
     TabStripLabComponent,
     TagsResourceComponent,
+    TelemetrySharingComponent,
     TelephonyOperationsDashboardComponent,
     TestingAnalyticsResourceComponent,
     TestingDashboardComponent,
@@ -2051,7 +2063,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 952;
+export const CLASS_REGISTRATIONS_COUNT = 958;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
