@@ -80,7 +80,7 @@ Both the **Data Explorer** application (`DataExplorerDashboardComponent` in `@me
 - **Deep-Link Query-Param Round-Tripping**: Data Explorer synchronizes `entity`, `viewId`, `filter`, `abv` (alternate base view), and `record` / `recordId` query parameters in the URL via `BuildDeepLinkFromQueryParams` and `BuildQueryParamsFromExplorerState`, restoring both cold-loaded views and open inspector drawers on browser reload and enabling browser back/forward navigation. Consolidated Explorer application routes forward transparently through `MOVED_NAV_ITEMS` while preserving query parameters and fragments.
 - **Agent Awareness**: Both `DataExplorerDashboardComponent` and `UserViewResource` publish live state via `NavigationService.SetAgentContext` and expose interactive tools via `SetAgentClientTools`.
 
-![Unified single-row Grid toolbar with density switcher, Totals, Rules, Pin, Quick-Add, and Copy controls](assets/user-views-v2/grid-unified-toolbar.png)
+![Unified single-row Grid toolbar with density switcher, top Quick-Add bar featuring typed FK autocomplete, dropdown, and boolean controls, plus Totals, Rules, Pin, and Copy controls](assets/user-views-v2/grid-unified-toolbar.png)
 
 ![Direct UserViewResource tab rendering a saved MJ: User Views record inside ViewWorkspace](images/user-views/user-view-resource.png)
 
@@ -241,6 +241,8 @@ Shared across both User Views and vertical BizApps such as `bizapps-tasks` via `
 
 ![Next-Gen Chart Studio Scatter plot segmented by tier with OLS linear trendline and R-squared indicator](assets/user-views-v2/chart-scatter-trendline.png)
 
+![Next-Gen Chart Studio Area chart visualizing quarterly Member Join Growth Trend](assets/user-views-v2/chart-area-growth.png)
+
 #### Next-Gen Pivot Studio (Collapsible Field Wells Drawer & Heatmap)
 ![Next-Gen Pivot Studio with collapsible Field Wells drawer, Heatmap shading, and sticky Grand Totals](assets/user-views-v2/pivot-field-wells-heatmap.png)
 
@@ -249,9 +251,11 @@ Timeline Gantt mode mounts the exact same `@memberjunction/ng-gantt` (`<mj-gantt
 
 ![Timeline Gantt ViewType powered by unified ng-gantt with collapsible Priority swimlanes, horizontal progress bars, and pointer cursor](assets/user-views-v2/timeline-gantt-swimlanes.png)
 
-![Spatial Map ViewType with unified floating glass mode bar and spatial health pill](assets/user-views-v2/map-spatial-studio.png)
+![Spatial Map ViewType with built-in zoom-aware marker clustering, floating glass mode bar, and spatial health pill](assets/user-views-v2/map-spatial-studio.png)
 
 ![Calendar ViewType with Month, Week, Day, and Agenda modes plus mini-month sidebar](assets/user-views-v2/calendar-month-agenda.png)
+
+![Cluster ViewType with K-Means convex hulls, synced semantic LLM labels on both legend and floating canvas badges, and 2-tier cached labeling with Relabel control](assets/user-views-v2/cluster-semantic-hulls.png)
 
 ![Tag Cloud ViewType with click-to-drill-down color-matched tab and Open as Grid Filter action](assets/user-views-v2/tag-cloud-drilldown.png)
 
@@ -262,22 +266,37 @@ Opening **View Properties** (`<mj-view-config-panel>`) reads `MJ: View Types.Con
 
 ![Metadata-driven View Properties Studio on a Scatter Chart showing View Type and Chart Studio tabs with zero Grid-column validation error](assets/user-views-v2/view-properties-chart-studio.png)
 
-### Real-World Showcase: All 31 MoreCheese Example Views
+### Real-World Showcase: Curated 35 Zero-Overlap MoreCheese Example Views
 
-For a complete production-grade reference library exercising every built-in ViewType and subtype against realistic association/commerce data, see the downstream reference application repository **[`MemberJunction/more-cheese`](https://github.com/MemberJunction/more-cheese)** (`metadata/user-views/.view-types-showcase.json`), which ships **31 verified showcase Saved Views** across all 10 ViewTypes:
+For a complete production-grade reference library exercising every built-in ViewType and subtype against realistic association/commerce data, see the downstream reference application repository **[`MemberJunction/more-cheese`](https://github.com/MemberJunction/more-cheese)**, which ships **35 curated zero-overlap Saved Views across all 10 ViewTypes** (**22 flagship showcase & role-dashboard views** + **13 config filter & map views**):
 
-| ViewType | Count | Showcase Views in [`MemberJunction/more-cheese`](https://github.com/MemberJunction/more-cheese) |
-|---|---:|---|
-| **Grid** | 3 | *High-Value Orders Ledger (Grid)* (pinned cols, conditional rules, totals footer), *Overdue Receivables & Collections (Grid)*, *Course Enrollments Roster (Grid)* |
-| **Cards** | 3 | *Member Organizations Showcase (Magazine Cards)*, *ICF Product & Membership Catalog (Masonry Cards)*, *Member Organizations Directory (Cards)* |
-| **Kanban** | 4 | *2026 Order Revenue Pipeline (Kanban)* (Origin swimlanes, `Sum(TotalGross)`, WIP limits), *Operations & Renewal Tasks Board (Kanban)*, *Sponsorship & Exhibitor Deals Pipeline (Kanban)*, *Order Pipeline (Kanban)* |
-| **Chart** | 5 | *Monthly Order Revenue & Avg Ticket (Combo Chart)* (month-bucketed dual-axis + drill-down), *Member Tenure vs. Lifetime Spend (Scatter Chart)* (OLS trendline), *Member Segments Distribution (Donut Chart)*, *Members by Segment (Pie Chart)*, *Competition Entries by Style (Bar Chart)* |
-| **Pivot** | 3 | *Order Revenue by Type, Status & Quarter (Pivot Heatmap)* (2-level rows, `% of Row`, sticky totals), *Competition Medals by Style & Outcome (Pivot Data Bars)*, *Orders by Status & Type (Pivot)* |
-| **Map** | 4 | *Global ICF Members Directory (Cluster Map)*, *Global Member Density by Country (Choropleth Map)*, *Creameries & Partner Organizations (Points Map)*, *ICF Members — World Map* |
-| **Timeline** | 3 | *2026 Operations Tasks Schedule (Gantt Timeline)* (Priority swimlanes, progress bars), *Order Fulfillment Schedule (Gantt Timeline)*, *ICF Advocacy & Policy Activity Feed (Timeline)* |
-| **Calendar** | 2 | *2026 Governance Elections Calendar (Month)* (multi-day spanning bars), *Committee Governance Meetings (Agenda Calendar)* |
-| **Cluster** | 2 | *Operations Tasks Semantic Clusters (K-Means)* (`MJ_BizApps_Tasks: Tasks`), *Analytics Queries Semantic Clusters (K-Means)* (`MJ: Queries`) |
-| **Tag Cloud** | 2 | *Spend-Weighted Member Segments (Tag Cloud)*, *Competition Artisan Cheeses Cloud (Tag Cloud)* (+ *Artisan Cheese Job Titles Cloud*) |
+#### 16 Flagship Showcase Views (`metadata/user-views/.view-types-showcase.json`)
+
+| # | Showcase View | Entity | ViewType & Subtype Highlights |
+|---:|---|---|---|
+| 1 | *MoreCheese — ICF Product & Membership Catalog (Masonry Cards)* | `MJ_BizApps_Orders: Products` | **Cards** (Masonry) |
+| 2 | *MoreCheese — Sponsorship & Exhibitor Deals Pipeline (Kanban)* | `MJ_BizApps_Sales: Deals` | **Kanban** (Swimlanes `DealType` + `Sum(Amount)` + WIP) |
+| 3 | *MoreCheese — Operations & Renewal Tasks Board (Kanban)* | `MJ_BizApps_Tasks: Tasks` | **Kanban** (Swimlanes `Priority` + Hours + Progress + WIP) |
+| 4 | *MoreCheese — Monthly Order Revenue & Avg Ticket (Combo Chart)* | `MJ_BizApps_Orders: Order Headers` | **Chart** (Combo Bar `Sum` + Line `Avg` + Month drill-down) |
+| 5 | *MoreCheese — Member Join Growth Trend (Area Chart)* | `MoreCheese: Member Profiles` | **Chart** (Area quarterly trend) |
+| 6 | *MoreCheese — Member Tenure vs. Lifetime Spend (Scatter Chart)* | `MoreCheese: Member Renewal Signals` | **Chart** (Scatter + OLS trendline) |
+| 7 | *MoreCheese — Order Revenue by Type, Status & Quarter (Pivot Heatmap)* | `MJ_BizApps_Orders: Order Headers` | **Pivot** (Multi-level Heatmap + Subtotals) |
+| 8 | *MoreCheese — Competition Medals by Style & Outcome (Pivot Data Bars)* | `MoreCheese: Competition Entries` | **Pivot** (Data Bars + `% of Row`) |
+| 9 | *MoreCheese — Global ICF Members Directory (Cluster Map)* | `MJ_BizApps_Common: People` | **Map** (Zoom-aware Cluster bubbles) |
+| 10 | *MoreCheese — Creameries & Partner Density (Heat Map)* | `MJ_BizApps_Common: Organizations` | **Map** (Heatmap) |
+| 11 | *MoreCheese — 2026 Operations Tasks Schedule (Gantt Timeline)* | `MJ_BizApps_Tasks: Tasks` | **Timeline** (Gantt Swimlanes via unified `@memberjunction/ng-gantt`) |
+| 12 | *MoreCheese — ICF Advocacy & Policy Activity Feed (Timeline)* | `MoreCheese: Advocacy Actions` | **Timeline** (Chronological Activity Feed) |
+| 13 | *MoreCheese — 2026 Governance Elections Calendar (Month)* | `MJ_BizApps_Voting: Elections` | **Calendar** (Month multi-day spanning bars) |
+| 14 | *MoreCheese — Committee Governance Meetings (Agenda Calendar)* | `MJ_BizApps_Tasks: Meetings` | **Calendar** (Agenda + Mini-Month) |
+| 15 | *MoreCheese — Analytics Queries Semantic Clusters (K-Means)* | `MJ: Queries` | **Cluster** (K-Means `k=5`, convex hulls & 2-tier cached semantic labels) |
+| 16 | *MoreCheese — Competition Artisan Cheeses Cloud (Tag Cloud)* | `MoreCheese: Competition Entries` | **Tag Cloud** (Weighted word cloud + click drill-down) |
+
+#### 6 Role Dashboard Views (`metadata/user-views/.role-dashboard-views.json`)
+- *Members by Segment (Pie Chart)*, *Order Pipeline (Kanban)*, *Orders by Status & Type (Pivot Standard)*, *Competition Entries by Style (Stacked Bar Chart)*, *Member Organizations Directory (Standard Cards)*, and *Course Enrollments Roster (Grid)*.
+
+#### 13 Config Filter & Map Views (`config/user-views/`)
+- **3 Maps**: *ICF Members — World Map* (Points), *ICF Members — United States by State* (Choropleth), and *Organizations — Dissolved or Acquired since 2023* (Points).
+- **10 Filter & Smart-Filter Grids**: Pre-built operational filter and AI Smart Filter grid views across orders, members, events, and organizations.
 
 *(Note: `MemberJunction/more-cheese` is a downstream reference app repo built on top of MemberJunction — its showcase views are not part of MJ core metadata and serve as live end-to-end authoring examples.)*
 

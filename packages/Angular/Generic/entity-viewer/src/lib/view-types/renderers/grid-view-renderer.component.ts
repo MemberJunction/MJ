@@ -1485,7 +1485,6 @@ export class GridViewRendererComponent extends BaseAngularComponent implements I
           !f.IsPrimaryKey &&
           !f.ReadOnly &&
           !f.AutoIncrement &&
-          !f.IsVirtual &&
           f.AllowUpdateAPI !== false &&
           !f.Name.toLowerCase().startsWith('__mj_')
       )
@@ -1549,11 +1548,13 @@ export class GridViewRendererComponent extends BaseAngularComponent implements I
 
   public GetQuickAddFieldLabel(field: EntityFieldInfo): string {
     const raw = (field.DisplayNameOrName || field.Name).trim();
-    if ((field.RelatedEntityID || field.RelatedEntity) && !field.DisplayName && /\s+ID$/i.test(raw)) {
-      return raw.replace(/\s+ID$/i, '');
-    }
-    if ((field.RelatedEntityID || field.RelatedEntity) && !field.DisplayName && /[a-z]ID$/.test(raw)) {
-      return raw.slice(0, -2);
+    if (field.RelatedEntityID || field.RelatedEntity) {
+      if (/\s+ID$/i.test(raw)) {
+        return raw.replace(/\s+ID$/i, '');
+      }
+      if (/[a-z]ID$/.test(raw)) {
+        return raw.slice(0, -2);
+      }
     }
     return raw;
   }

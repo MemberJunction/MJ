@@ -148,7 +148,7 @@ export class MjGridFkPickerComponent implements OnChanges, OnDestroy {
   private searchToken = 0;
   private selectedOption: GridFkPickerOption | null = null;
 
-  private get ProviderToUse(): IMetadataProvider {
+  public get ProviderToUse(): IMetadataProvider {
     return this.Provider ?? Metadata.Provider;
   }
 

@@ -856,10 +856,11 @@ describe('GridViewRendererComponent merge wiring', () => {
         AllowCreateAPI: true,
         Fields: [
           { ID: 'F1', Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, IsPrimaryKey: true, AllowUpdateAPI: false, Sequence: 1 },
-          { ID: 'F2', Name: 'Name', DisplayName: 'Name', Type: 'nvarchar', AllowsNull: false, IsNameField: true, DefaultInView: true, AllowUpdateAPI: true, Sequence: 2 },
+          { ID: 'F2', Name: 'Name', DisplayName: 'Name', Type: 'nvarchar', AllowsNull: false, IsNameField: true, IsVirtual: true, DefaultInView: true, AllowUpdateAPI: true, Sequence: 2 },
           {
             ID: 'F3',
             Name: 'TypeID',
+            DisplayName: 'Type ID',
             Type: 'uniqueidentifier',
             AllowsNull: false,
             RelatedEntityID: 'E-COMM-TYPES',
