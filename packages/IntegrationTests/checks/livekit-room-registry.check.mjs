@@ -190,7 +190,7 @@ export async function runLiveKitRoomRegistryCheck(dbOverride = null) {
     livekitServer.LiveKitWebhookDispatcher.Instance.ResetForTesting();
     livekitServer.RoomAuthorizationService.Instance.SetAuthorizerForTesting(undefined);
     RealtimeBridgeResolver.SetCrossInstanceParticipantService(undefined);
-    if (!dbOverride) {
+    if (typeof db.close === 'function') {
       await db.close();
     }
   };
