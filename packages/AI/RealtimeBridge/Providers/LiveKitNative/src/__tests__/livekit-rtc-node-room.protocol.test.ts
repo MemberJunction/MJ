@@ -1,7 +1,38 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { NativeDataReceivedEvent, NativeTextStreamEvent } from '@memberjunction/ai-bridge-livekit';
-import { LiveKitRtcNodeRoomClient, type RtcNodeModule } from '../livekit-rtc-node-room';
+import { LiveKitRtcNodeRoomClient, type RtcNodeModule, type RtcRoom } from '../livekit-rtc-node-room';
 import { flush, makeFakeRtc } from './fake-rtc-node';
+
+type TextStreamCallback = NonNullable<RtcRoom['registerTextStreamHandler']> extends (topic: string, cb: infer C) => void
+    ? C
+    : never;
+
+function wrapRoomWithOverrides(
+    origRoomCtor: RtcNodeModule['Room'],
+    configure: (room: RtcRoom) => void,
+): RtcNodeModule['Room'] {
+    return class ExtendedRoom implements RtcRoom {
+        private readonly inner: RtcRoom;
+        public get name() { return this.inner.name; }
+        public get localParticipant() { return this.inner.localParticipant; }
+        public get remoteParticipants() { return this.inner.remoteParticipants; }
+        public constructor() {
+            this.inner = new origRoomCtor();
+            configure(this);
+        }
+        public connect(url: string, token: string, options?: Record<string, unknown>): Promise<void> {
+            return this.inner.connect(url, token, options);
+        }
+        public disconnect(): Promise<void> {
+            return this.inner.disconnect();
+        }
+        public on(event: string, listener: (...args: never[]) => void): void {
+            this.inner.on(event, listener);
+        }
+        public registerTextStreamHandler?: RtcRoom['registerTextStreamHandler'];
+        public unregisterTextStreamHandler?: RtcRoom['unregisterTextStreamHandler'];
+    };
+}
 
 describe('LiveKitRtcNodeRoomClient protocol listeners & emitters (F1 repro-first)', () => {
     it('wires DataReceived listener and forwards decoded text, bytes, topic, and senderIdentity', async () => {
@@ -38,19 +69,11 @@ describe('LiveKitRtcNodeRoomClient protocol listeners & emitters (F1 repro-first
         const origRoomCtor = fake.module.Room;
         const extendedModule: RtcNodeModule = {
             ...fake.module,
-            Room: function ExtendedRoom(this: unknown) {
-                const r = new origRoomCtor() as unknown as Record<string, unknown>;
-                r.registerTextStreamHandler = (
-                    topic: string,
-                    cb: (
-                        reader: { info: { id: string; topic?: string; attributes?: Record<string, string> }; readAll(): Promise<string> },
-                        participantInfo: { identity?: string },
-                    ) => Promise<void>,
-                ) => {
-                    textHandlers.set(topic, cb);
+            Room: wrapRoomWithOverrides(origRoomCtor, (r) => {
+                r.registerTextStreamHandler = (topic, cb) => {
+                    textHandlers.set(topic, cb as TextStreamCallback);
                 };
-                return r;
-            } as unknown as RtcNodeModule['Room'],
+            }),
         };
 
         const client = new LiveKitRtcNodeRoomClient(24000, 24000, 1, async () => extendedModule);
@@ -89,8 +112,7 @@ describe('LiveKitRtcNodeRoomClient protocol listeners & emitters (F1 repro-first
         const origRoomCtor = fake.module.Room;
         const extendedModule: RtcNodeModule = {
             ...fake.module,
-            Room: function ExtendedRoom(this: unknown) {
-                const r = new origRoomCtor();
+            Room: wrapRoomWithOverrides(origRoomCtor, (r) => {
                 r.localParticipant.sendText = sendTextMock;
                 r.localParticipant.registerRpcMethod = (method, handler) => {
                     rpcRegistered.set(method, handler);
@@ -99,8 +121,7 @@ describe('LiveKitRtcNodeRoomClient protocol listeners & emitters (F1 repro-first
                     rpcRegistered.delete(method);
                 };
                 r.localParticipant.performRpc = vi.fn(async (p) => `rpc-ok:${p.method}:${p.payload}`);
-                return r;
-            } as unknown as RtcNodeModule['Room'],
+            }),
         };
 
         const client = new LiveKitRtcNodeRoomClient(24000, 24000, 1, async () => extendedModule);

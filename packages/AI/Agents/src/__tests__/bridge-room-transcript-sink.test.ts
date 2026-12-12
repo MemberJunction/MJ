@@ -16,15 +16,38 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
     };
 });
 
+import { UserInfo, type IMetadataProvider } from '@memberjunction/core';
 import {
     CreateBridgeRoomTranscriptSink,
     ParseParticipantIdentity,
     type BridgeTranscriptLineInput,
 } from '../realtime/bridge-room-transcript-sink';
 
+interface FakeTranscriptEntity {
+    ID: string;
+    ConversationID?: string;
+    Role?: string;
+    Message?: string;
+    AgentSessionID?: string;
+    AgentID?: string;
+    ExternalID?: string;
+    TypeID?: string;
+    ApplicationScope?: string;
+    ApplicationID?: string;
+    UserID?: string;
+    Name?: string;
+    HiddenToUser?: boolean;
+    UtteranceStartMs?: number;
+    UtteranceEndMs?: number;
+    NewRecord: ReturnType<typeof vi.fn>;
+    Load: ReturnType<typeof vi.fn>;
+    MarkServerAuthoredReply: ReturnType<typeof vi.fn>;
+    Save: ReturnType<typeof vi.fn>;
+    LatestResult: { CompleteMessage: string };
+}
+
 /** A minimal fake BaseEntity that records assigned fields as own properties + a settable id. */
-function makeFakeEntity(id: string) {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+function makeFakeEntity(id: string): FakeTranscriptEntity {
     return {
         ID: id,
         NewRecord: vi.fn(),
@@ -32,12 +55,12 @@ function makeFakeEntity(id: string) {
         MarkServerAuthoredReply: vi.fn(),
         Save: vi.fn(async () => true),
         LatestResult: { CompleteMessage: '' },
-    } as any;
+    };
 }
 
 /** Provider that returns the same Conversation entity but a FRESH detail per GetEntityObject (no cross-test bleed). */
-function makeProvider(conv: ReturnType<typeof makeFakeEntity>) {
-    const details: ReturnType<typeof makeFakeEntity>[] = [];
+function makeProvider(conv: FakeTranscriptEntity): { provider: IMetadataProvider; details: FakeTranscriptEntity[] } {
+    const details: FakeTranscriptEntity[] = [];
     const provider = {
         GetEntityObject: vi.fn(async (name: string) => {
             if (name === 'MJ: Conversations') {
@@ -47,13 +70,11 @@ function makeProvider(conv: ReturnType<typeof makeFakeEntity>) {
             details.push(d);
             return d;
         }),
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    } as any;
+    } as unknown as IMetadataProvider;
     return { provider, details };
 }
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const user = { ID: 'user-1' } as any;
+const user: UserInfo = Object.assign(new UserInfo(), { ID: 'user-1' });
 
 describe('CreateBridgeRoomTranscriptSink', () => {
     beforeEach(() => {
