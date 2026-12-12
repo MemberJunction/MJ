@@ -1,8 +1,16 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EntityInfo } from '@memberjunction/core';
-import { createFakeProvider, query, queryAll, renderComponentFixture } from '@memberjunction/ng-test-utils';
+import { UserInfoEngine } from '@memberjunction/core-entities';
+import { GraphQLAIClient, GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
+import { AIEngineBase } from '@memberjunction/ai-engine-base';
+import { ClusterLabelCache } from '@memberjunction/viewing-core';
+import { capture, createFakeProvider, query, queryAll, renderComponentFixture, text } from '@memberjunction/ng-test-utils';
 import { ClusteringModule } from '../clustering.module';
+import { ClusteringService } from '../clustering.service';
+import { ClusterPoint, ClusterVisualizationResult, DefaultClusterConfig } from '../clustering.types';
 import { ClusterViewRendererComponent } from './cluster-view-renderer.component';
+import { ComputeClusterMembershipFingerprint, ParseClusterLabelCache, ToClusterViewConfig } from './cluster-view.types';
+import { EntityDocumentAvailabilityEngine } from './entity-document-availability.engine';
 
 function makeClusterEntity(): EntityInfo {
   return new EntityInfo({
@@ -222,5 +230,242 @@ describe('ClusterViewRendererComponent (DOM)', () => {
     expect(getEntitySpy).not.toHaveBeenCalled();
     expect(savedEntities).toHaveLength(0);
     expect(fixture.componentInstance.SaveListNotice).toContain('missing valid entity RecordID');
+  });
+
+  describe('Semantic Hull Badge Sync & 2-Tier Cluster Label Caching', () => {
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    const SAMPLE_DOC_ID = 'DOC-QUERIES-01';
+    const SAMPLE_POINTS: ClusterPoint[] = [
+      { X: 150, Y: 150, ClusterId: 0, Label: 'Q1', VectorKey: 'vec-1', Metadata: { Name: 'Monthly Revenue', RecordID: 'R1' } },
+      { X: 170, Y: 165, ClusterId: 0, Label: 'Q2', VectorKey: 'vec-2', Metadata: { Name: 'Gross Margin', RecordID: 'R2' } },
+      { X: 160, Y: 185, ClusterId: 0, Label: 'Q3', VectorKey: 'vec-3', Metadata: { Name: 'Net ARR', RecordID: 'R3' } },
+      { X: 620, Y: 420, ClusterId: 1, Label: 'Q4', VectorKey: 'vec-4', Metadata: { Name: 'Active Members', RecordID: 'R4' } },
+      { X: 640, Y: 435, ClusterId: 1, Label: 'Q5', VectorKey: 'vec-5', Metadata: { Name: 'Chapter Growth', RecordID: 'R5' } },
+      { X: 630, Y: 455, ClusterId: 1, Label: 'Q6', VectorKey: 'vec-6', Metadata: { Name: 'Renewal Rate', RecordID: 'R6' } },
+    ];
+
+    function buildSampleClusteringResult(): ClusterVisualizationResult {
+      return {
+        Points: SAMPLE_POINTS.map((p) => ({ ...p })),
+        Clusters: [
+          { Id: 0, Label: 'Cluster 1', Color: '#5b8def', MemberCount: 3 },
+          { Id: 1, Label: 'Cluster 2', Color: '#34d399', MemberCount: 3 },
+        ],
+        Metrics: { SilhouetteScore: 0.72, ClusterCount: 2, ComputationTimeMs: 12, RecordCount: 6, OutlierCount: 0 },
+        Config: { ...DefaultClusterConfig(), EntityName: 'Accounts', EntityDocumentID: SAMPLE_DOC_ID, K: 2 },
+      };
+    }
+
+    function stubPipeline(options: {
+      runAIPromptResult?: Array<{ clusterId: number; label: string }>;
+      userSettings?: Map<string, string>;
+    } = {}) {
+      const userSettings = options.userSettings ?? new Map<string, string>();
+      const gqlProvider = Object.create(GraphQLDataProvider.prototype) as GraphQLDataProvider;
+      Object.defineProperty(gqlProvider, 'CurrentUser', { value: { ID: 'U-1', Name: 'Test' }, configurable: true });
+
+      vi.spyOn(EntityDocumentAvailabilityEngine.Instance, 'Config').mockResolvedValue(undefined);
+      vi.spyOn(EntityDocumentAvailabilityEngine.Instance, 'GetActiveEntityDocumentsForEntity').mockReturnValue([
+        { ID: SAMPLE_DOC_ID } as unknown as ReturnType<EntityDocumentAvailabilityEngine['GetActiveEntityDocumentsForEntity']>[number],
+      ]);
+
+      vi.spyOn(GraphQLAIClient.prototype, 'FetchEntityVectors').mockResolvedValue({
+        Success: true,
+        Results: SAMPLE_POINTS.map((p) => ({
+          ID: p.VectorKey,
+          Values: [p.X, p.Y],
+          Metadata: JSON.stringify(p.Metadata),
+        })),
+      } as unknown as Awaited<ReturnType<GraphQLAIClient['FetchEntityVectors']>>);
+
+      const runAIPromptSpy = vi.spyOn(GraphQLAIClient.prototype, 'RunAIPrompt').mockResolvedValue({
+        success: true,
+        parsedResult: options.runAIPromptResult ?? [
+          { clusterId: 0, label: 'Sales and Financial Performance' },
+          { clusterId: 1, label: 'Membership Engagement Metrics' },
+        ],
+      } as unknown as Awaited<ReturnType<GraphQLAIClient['RunAIPrompt']>>);
+
+      vi.spyOn(AIEngineBase.Instance, 'EnsureLoaded').mockResolvedValue(undefined);
+      vi.spyOn(AIEngineBase.Instance, 'Prompts', 'get').mockReturnValue([
+        { ID: 'PROMPT-CLUSTER-NAMING', Name: 'Cluster Naming' } as unknown as AIEngineBase['Prompts'][number],
+      ]);
+
+      const getSettingSpy = vi
+        .spyOn(UserInfoEngine.Instance, 'GetSetting')
+        .mockImplementation((key: string) => userSettings.get(key));
+      const setSettingSpy = vi
+        .spyOn(UserInfoEngine.Instance, 'SetSettingDebounced')
+        .mockImplementation((key: string, value: string) => {
+          userSettings.set(key, value);
+        });
+
+      const runClusteringSpy = vi
+        .spyOn(ClusteringService.prototype, 'RunClustering')
+        .mockImplementation(async () => buildSampleClusteringResult());
+
+      return { gqlProvider, runAIPromptSpy, getSettingSpy, setSettingSpy, runClusteringSpy, userSettings };
+    }
+
+    async function flushClustering(): Promise<void> {
+      await new Promise((resolve) => setTimeout(resolve, 90));
+      await Promise.resolve();
+      await Promise.resolve();
+    }
+
+    it('computes a deterministic, order-independent cluster membership fingerprint and preserves cachedLabels in ToClusterViewConfig', () => {
+      const fp1 = ComputeClusterMembershipFingerprint('kmeans', 2, SAMPLE_DOC_ID, SAMPLE_POINTS);
+      const fp2 = ComputeClusterMembershipFingerprint('kmeans', 2, SAMPLE_DOC_ID.toLowerCase(), [...SAMPLE_POINTS].reverse());
+      const fpDiffK = ComputeClusterMembershipFingerprint('kmeans', 3, SAMPLE_DOC_ID, SAMPLE_POINTS);
+      const fpDiffMember = ComputeClusterMembershipFingerprint('kmeans', 2, SAMPLE_DOC_ID, [
+        { ...SAMPLE_POINTS[0], ClusterId: 1 },
+        ...SAMPLE_POINTS.slice(1),
+      ]);
+
+      expect(fp1).toBe(fp2);
+      expect(fp1).not.toBe(fpDiffK);
+      expect(fp1).not.toBe(fpDiffMember);
+
+      const cache: ClusterLabelCache = {
+        fingerprint: fp1,
+        updatedAt: '2026-12-12T20:00:00.000Z',
+        labels: [{ clusterId: 0, label: 'Revenue' }],
+      };
+      const parsed = ToClusterViewConfig({ k: 2, cachedLabels: cache });
+      expect(parsed.cachedLabels).toEqual(cache);
+      expect(ParseClusterLabelCache({ fingerprint: '', labels: [] })).toBeUndefined();
+    });
+
+    it('Tier 1 cache hit: applies ActiveConfig.cachedLabels immutably to legend + SVG hull badges and skips RunAIPrompt', async () => {
+      const { gqlProvider, runAIPromptSpy } = stubPipeline();
+      const fingerprint = ComputeClusterMembershipFingerprint('kmeans', 2, SAMPLE_DOC_ID, SAMPLE_POINTS);
+      const cachedLabels: ClusterLabelCache = {
+        fingerprint,
+        updatedAt: '2026-12-12T20:00:00.000Z',
+        labels: [
+          { clusterId: 0, label: 'Revenue Analytics', isUserEdited: false },
+          { clusterId: 1, label: 'Member Growth', isUserEdited: false },
+        ],
+      };
+
+      const fixture = renderComponentFixture(ClusterViewRendererComponent, {
+        imports: [ClusteringModule],
+        setup: (c) => {
+          c.Provider = gqlProvider;
+          c.entity = makeClusterEntity();
+          c.config = { algorithm: 'kmeans', k: 2, nameClusters: true, cachedLabels };
+        },
+      });
+
+      await flushClustering();
+      fixture.detectChanges();
+
+      expect(runAIPromptSpy).not.toHaveBeenCalled();
+      const badgeTexts = queryAll(fixture, '[data-testid="cluster-semantic-badge"] text').map((el) => el.textContent?.trim());
+      expect(badgeTexts).toContain('Revenue Analytics (3)');
+      expect(badgeTexts).toContain('Member Growth (3)');
+    });
+
+    it('Tier 2 cache hit: reads UserInfoEngine per-user cache when View JSON lacks cachedLabels and skips RunAIPrompt', async () => {
+      const fingerprint = ComputeClusterMembershipFingerprint('kmeans', 2, SAMPLE_DOC_ID, SAMPLE_POINTS);
+      const entity = makeClusterEntity();
+      const cacheKey = `mj.cluster.labels.${entity.ID.toLowerCase()}.${fingerprint}`;
+      const userSettings = new Map<string, string>([
+        [
+          cacheKey,
+          JSON.stringify({
+            fingerprint,
+            updatedAt: '2026-12-12T20:00:00.000Z',
+            labels: [
+              { clusterId: 0, label: 'Cached Finance Queries', isUserEdited: false },
+              { clusterId: 1, label: 'Cached Member Queries', isUserEdited: false },
+            ],
+          }),
+        ],
+      ]);
+      const { gqlProvider, runAIPromptSpy } = stubPipeline({ userSettings });
+
+      const fixture = renderComponentFixture(ClusterViewRendererComponent, {
+        imports: [ClusteringModule],
+        setup: (c) => {
+          c.Provider = gqlProvider;
+          c.entity = entity;
+          c.config = { algorithm: 'kmeans', k: 2, nameClusters: true };
+        },
+      });
+
+      await flushClustering();
+      fixture.detectChanges();
+
+      expect(runAIPromptSpy).not.toHaveBeenCalled();
+      const badgeTexts = queryAll(fixture, '[data-testid="cluster-semantic-badge"] text').map((el) => el.textContent?.trim());
+      expect(badgeTexts).toContain('Cached Finance Queries (3)');
+      expect(badgeTexts).toContain('Cached Member Queries (3)');
+    });
+
+    it('Cache miss: runs LLM once, refreshes SVG hull badges + open SelectedCluster, persists Tier 1 & Tier 2 without re-cluster loop, and supports Relabel + inline edit', async () => {
+      const { gqlProvider, runAIPromptSpy, setSettingSpy, runClusteringSpy } = stubPipeline();
+
+      const fixture = renderComponentFixture(ClusterViewRendererComponent, {
+        imports: [ClusteringModule],
+        setup: (c) => {
+          c.Provider = gqlProvider;
+          c.entity = makeClusterEntity();
+          c.config = { algorithm: 'kmeans', k: 2, nameClusters: true };
+        },
+      });
+      const emittedConfigs = capture<Record<string, unknown>>(fixture.componentInstance.configChanged);
+
+      // Select Cluster 0 before LLM completes to verify SelectedCluster also updates
+      fixture.componentInstance.OnClusterSelected({ ClusterId: 0, Label: 'Cluster 1', Color: '#5b8def', MemberCount: 3 });
+
+      await flushClustering();
+      fixture.detectChanges();
+
+      expect(runAIPromptSpy).toHaveBeenCalledTimes(1);
+      expect(setSettingSpy).toHaveBeenCalledTimes(1);
+      expect(emittedConfigs.length).toBe(1);
+      expect(fixture.componentInstance.SelectedCluster?.Label).toBe('Sales and Financial Performance');
+
+      const badgeTexts = queryAll(fixture, '[data-testid="cluster-semantic-badge"] text').map((el) => el.textContent?.trim());
+      expect(badgeTexts.some((t) => t?.includes('Sales and Financial Performance'))).toBe(true);
+      expect(badgeTexts.some((t) => t?.includes('Membership Engagement Metrics'))).toBe(true);
+
+      // Feeding the emitted config (with cachedLabels) back into [config] MUST NOT trigger re-clustering!
+      const priorClusterCalls = runClusteringSpy.mock.calls.length;
+      fixture.componentInstance.config = emittedConfigs[0];
+      await flushClustering();
+      expect(runClusteringSpy.mock.calls.length).toBe(priorClusterCalls);
+
+      // Inline label edit updates hull badge + marks isUserEdited: true + emits configChanged
+      fixture.componentInstance.OnLabelEdited({
+        ClusterId: 0,
+        OldLabel: 'Sales and Financial Performance',
+        NewLabel: 'Executive Finance',
+      });
+      fixture.detectChanges();
+
+      expect(fixture.componentInstance.SelectedCluster?.Label).toBe('Executive Finance');
+      const updatedBadgeTexts = queryAll(fixture, '[data-testid="cluster-semantic-badge"] text').map((el) => el.textContent?.trim());
+      expect(updatedBadgeTexts).toContain('Executive Finance (3)');
+      const latestCache = fixture.componentInstance.ActiveConfig.cachedLabels;
+      expect(latestCache?.labels.find((l) => l.clusterId === 0)).toEqual({
+        clusterId: 0,
+        label: 'Executive Finance',
+        isUserEdited: true,
+      });
+
+      // Manual Relabel button bypasses both caches and forces a fresh LLM call
+      const relabelBtn = query(fixture, '[data-testid="cluster-relabel-btn"]') as HTMLButtonElement | null;
+      expect(relabelBtn).not.toBeNull();
+      expect(text(fixture, '[data-testid="cluster-relabel-btn"]')).toContain('Relabel');
+      await fixture.componentInstance.RegenerateLabels();
+      fixture.detectChanges();
+
+      expect(runAIPromptSpy).toHaveBeenCalledTimes(2);
+    });
   });
 });

@@ -1211,5 +1211,46 @@ describe('Views v2 L0 viewing-core engines & schemas', () => {
         }
       }
     });
+
+    it('validates Cluster.cachedLabels schema and rejects malformed entries', () => {
+      const entity = makeMockEntity();
+      const valid = ValidateTypedViewConfig(
+        'Cluster',
+        {
+          algorithm: 'kmeans',
+          k: 4,
+          cachedLabels: {
+            fingerprint: 'v1:kmeans:4:0123456789abcdef',
+            updatedAt: '2026-12-12T20:00:00.000Z',
+            labels: [
+              { clusterId: 0, label: 'Revenue Queries', isUserEdited: false },
+              { clusterId: 1, label: 'Member Growth', isUserEdited: true },
+            ],
+          },
+        },
+        entity
+      );
+      expect(valid.Valid).toBe(true);
+      expect(valid.NormalizedConfig['cachedLabels']).toEqual({
+        fingerprint: 'v1:kmeans:4:0123456789abcdef',
+        updatedAt: '2026-12-12T20:00:00.000Z',
+        labels: [
+          { clusterId: 0, label: 'Revenue Queries', isUserEdited: false },
+          { clusterId: 1, label: 'Member Growth', isUserEdited: true },
+        ],
+      });
+
+      expect(
+        ValidateTypedViewConfig('Cluster', { cachedLabels: { fingerprint: '', updatedAt: 'now', labels: [] } }, entity).Valid
+      ).toBe(false);
+      expect(
+        ValidateTypedViewConfig(
+          'Cluster',
+          { cachedLabels: { fingerprint: 'v1:kmeans:2:abcd', updatedAt: 'now', labels: [{ clusterId: 1.5, label: 'Bad' }] } },
+          entity
+        ).Valid
+      ).toBe(false);
+      expect(ValidateTypedViewConfig('Cluster', { cachedLabels: null }, entity).Valid).toBe(true);
+    });
   });
 });

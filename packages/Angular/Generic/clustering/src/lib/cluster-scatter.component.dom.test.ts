@@ -146,4 +146,50 @@ describe('ClusterScatterComponent (DOM)', () => {
     expect(selected.length).toBe(1);
     expect(selected[0].Label).toBe('Core Cluster');
   });
+
+  it('updates SVG hull badge text, truncates long labels cleanly within max pill width, and refreshes hulls on CommitLabelEdit', () => {
+    const densePoints: ClusterPoint[] = [
+      { X: 200, Y: 200, ClusterId: 0, Label: 'C1', VectorKey: 'c1', Metadata: { Name: 'C1' } },
+      { X: 220, Y: 210, ClusterId: 0, Label: 'C2', VectorKey: 'c2', Metadata: { Name: 'C2' } },
+      { X: 210, Y: 230, ClusterId: 0, Label: 'C3', VectorKey: 'c3', Metadata: { Name: 'C3' } },
+    ];
+    const fixture = renderScatter({
+      Points: densePoints,
+      Clusters: [{ Id: 0, Label: 'Cluster 1', Color: '#5b8def', MemberCount: 3 }],
+      ShowConvexHulls: true,
+      ShowSemanticLabels: true,
+    });
+
+    expect(text(fixture, '[data-testid="cluster-semantic-badge"] text')).toBe('Cluster 1 (3)');
+
+    // Updating Clusters with a fresh immutable array reference refreshes SVG hull badges + truncates long labels
+    const longLabel = 'Sales and Financial Performance Analytics Reporting Queries';
+    fixture.componentRef.setInput('Clusters', [
+      { Id: 0, Label: longLabel, Color: '#5b8def', MemberCount: 3 },
+    ]);
+    fixture.detectChanges();
+
+    const badgeText = text(fixture, '[data-testid="cluster-semantic-badge"] text');
+    const badgeTitle = query(fixture, '[data-testid="cluster-semantic-badge"] title')?.textContent?.trim();
+    const badgeRectWidth = Number(
+      query(fixture, '[data-testid="cluster-semantic-badge"] rect')?.getAttribute('width')
+    );
+
+    expect(badgeText).toContain('… (3)');
+    expect(badgeTitle).toBe(`${longLabel} (3)`);
+    expect(badgeRectWidth).toBeLessThanOrEqual(260);
+    expect(badgeRectWidth).toBeGreaterThanOrEqual(80);
+
+    // Inline CommitLabelEdit immediately refreshes the SVG hull badge and emits LabelEdited
+    const edited = capture<{ ClusterId: number; OldLabel: string; NewLabel: string }>(
+      fixture.componentInstance.LabelEdited
+    );
+    fixture.componentInstance.EditingClusterId = 0;
+    fixture.componentInstance.EditingLabelDraft = 'Revenue Insights';
+    fixture.componentInstance.CommitLabelEdit(fixture.componentInstance.Clusters[0]);
+    fixture.detectChanges();
+
+    expect(edited).toEqual([{ ClusterId: 0, OldLabel: longLabel, NewLabel: 'Revenue Insights' }]);
+    expect(text(fixture, '[data-testid="cluster-semantic-badge"] text')).toBe('Revenue Insights (3)');
+  });
 });

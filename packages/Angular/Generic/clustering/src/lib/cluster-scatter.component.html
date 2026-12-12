@@ -119,6 +119,7 @@
                     <g class="cluster-semantic-badge"
                        data-testid="cluster-semantic-badge"
                        (click)="OnHullClick(hull.ClusterId, $event)">
+                        <title>{{ hull.FullBadgeText }}</title>
                         <rect class="cluster-semantic-badge-bg"
                               [attr.x]="hull.BadgeX - hull.BadgeWidth / 2"
                               [attr.y]="hull.BadgeY - 12"
@@ -129,7 +130,7 @@
                         <text class="cluster-semantic-badge-text"
                               [attr.x]="hull.BadgeX"
                               [attr.y]="hull.BadgeY + 3"
-                              text-anchor="middle">{{ hull.Label }} ({{ hull.PointCount }})</text>
+                              text-anchor="middle">{{ hull.DisplayBadgeText }}</text>
                     </g>
                 }
             }

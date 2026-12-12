@@ -62,6 +62,16 @@ import {
 const HULL_EXPANSION_SVG_UNITS = 14; // Visual clearance: prevents hull stroke from bisecting boundary dots
 /** Vertical clearance (SVG units) placing floating semantic label badges cleanly above the hull apex. */
 const SEMANTIC_BADGE_OFFSET_Y = 18; // Visual legibility: keeps floating badges from overlapping cluster points
+/** Minimum pill width (SVG units) for floating cluster semantic label badges. */
+const MIN_HULL_BADGE_WIDTH = 80; // Visual legibility: fits short labels like "Cluster 1 (5)"
+/** Maximum pill width (SVG units) for floating cluster semantic label badges before ellipsis truncation. */
+const MAX_HULL_BADGE_WIDTH = 260; // Visual density: prevents wide badges from overlapping adjacent clusters
+/** Conservative character advance width (SVG units) at 11px semi-bold font so text never overflows the pill rect. */
+const BADGE_CHAR_WIDTH_SVG = 6.6; // Typography metric: avoids SVG text overflow outside rounded pill rect
+/** Horizontal inner padding (SVG units) inside the floating cluster badge pill. */
+const BADGE_HORIZONTAL_PADDING_SVG = 22; // Visual clearance: keeps text comfortably inside rounded pill border
+/** Horizontal edge margin (SVG units) keeping floating badges from clipping at viewBox left/right edges. */
+const BADGE_EDGE_MARGIN_SVG = 8; // Visual clearance: prevents pill edges clipping at SVG viewBox boundaries
 
 interface ClusterHullRenderModel {
     ClusterId: number;
@@ -73,6 +83,8 @@ interface ClusterHullRenderModel {
     BadgeWidth: number;
     Color: string;
     Label: string;
+    DisplayBadgeText: string;
+    FullBadgeText: string;
     PointCount: number;
 }
 
@@ -417,6 +429,8 @@ export class ClusterScatterComponent implements AfterViewInit, OnDestroy, OnChan
         const newLabel = this.EditingLabelDraft.trim();
         if (newLabel.length > 0 && newLabel !== oldLabel) {
             cluster.Label = newLabel;
+            this.Clusters = this.Clusters.map((c) => (c.Id === cluster.Id ? { ...c, Label: newLabel } : c));
+            this.computeHullsAndOutliers();
             this.LabelEdited.emit({ ClusterId: cluster.Id, OldLabel: oldLabel, NewLabel: newLabel });
         }
         this.EditingClusterId = null;
@@ -1364,8 +1378,19 @@ export class ClusterScatterComponent implements AfterViewInit, OnDestroy, OnChan
             const minY = expanded.length > 0
                 ? Math.min(...expanded.map(v => v.Y))
                 : summary.Centroid.Y - 24;
-            const badgeText = `${label} (${summary.PointCount})`;
-            const badgeWidth = Math.max(76, Math.min(220, badgeText.length * 7.2 + 20));
+            const fullBadgeText = `${label} (${summary.PointCount})`;
+            const maxChars = Math.floor((MAX_HULL_BADGE_WIDTH - BADGE_HORIZONTAL_PADDING_SVG) / BADGE_CHAR_WIDTH_SVG);
+            const countSuffix = ` (${summary.PointCount})`;
+            const maxLabelChars = Math.max(4, maxChars - countSuffix.length - 1);
+            const displayBadgeText = fullBadgeText.length <= maxChars
+                ? fullBadgeText
+                : `${label.slice(0, maxLabelChars).trimEnd()}…${countSuffix}`;
+            const badgeWidth = Math.max(
+                MIN_HULL_BADGE_WIDTH,
+                Math.min(MAX_HULL_BADGE_WIDTH, Math.ceil(displayBadgeText.length * BADGE_CHAR_WIDTH_SVG + BADGE_HORIZONTAL_PADDING_SVG))
+            );
+            const halfBadge = badgeWidth / 2 + BADGE_EDGE_MARGIN_SVG;
+            const badgeX = Math.max(halfBadge, Math.min(this.defaultWidth - halfBadge, summary.Centroid.X));
 
             hulls.push({
                 ClusterId: summary.ClusterId,
@@ -1374,11 +1399,13 @@ export class ClusterScatterComponent implements AfterViewInit, OnDestroy, OnChan
                     : '',
                 CentroidX: summary.Centroid.X,
                 CentroidY: summary.Centroid.Y,
-                BadgeX: summary.Centroid.X,
+                BadgeX: badgeX,
                 BadgeY: Math.max(18, minY - SEMANTIC_BADGE_OFFSET_Y),
                 BadgeWidth: badgeWidth,
                 Color: color,
                 Label: label,
+                DisplayBadgeText: displayBadgeText,
+                FullBadgeText: fullBadgeText,
                 PointCount: summary.PointCount,
             });
         }

@@ -313,6 +313,20 @@ export interface CalendarViewConfigSpec {
   maxEventsPerDayCell?: number; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
 }
 
+/** Persisted semantic label for a single cluster ID. */
+export interface CachedClusterLabelEntry {
+  clusterId: number; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  label: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  isUserEdited?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+}
+
+/** Persisted cluster-label cache keyed by a deterministic clustering membership fingerprint. */
+export interface ClusterLabelCache {
+  fingerprint: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  updatedAt: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  labels: CachedClusterLabelEntry[]; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+}
+
 /** Persisted configuration for `ClusterViewType`. */
 export interface ClusterViewConfigSpec {
   algorithm?: 'kmeans' | 'dbscan'; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
@@ -324,6 +338,7 @@ export interface ClusterViewConfigSpec {
   showConvexHulls?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   showOutlierCallouts?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   showSemanticLabels?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  cachedLabels?: ClusterLabelCache | null; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
 }
 
 /** Weight aggregation mode for Tag Cloud sizing. */
@@ -613,6 +628,7 @@ export const VIEW_TYPE_CONFIG_SCHEMAS: Readonly<Record<BuiltInViewTypeName, View
       { Name: 'showConvexHulls', Type: 'boolean', Description: 'Overlay convex hull polygons around each cluster.' },
       { Name: 'showOutlierCallouts', Type: 'boolean', Description: 'Highlight statistical outlier points.' },
       { Name: 'showSemanticLabels', Type: 'boolean', Description: 'Render floating cluster name badges.' },
+      { Name: 'cachedLabels', Type: 'object', Nullable: true, Description: 'Cached semantic cluster labels keyed by deterministic cluster membership fingerprint.' },
     ],
   },
   TagCloud: {
@@ -1401,6 +1417,14 @@ function validateObjectProperty(
     return;
   }
 
+  if (canonicalType === 'Cluster' && key === 'cachedLabels') {
+    const cleanCache = validateClusterLabelCache(recordVal, errors);
+    if (cleanCache) {
+      normalized[key] = cleanCache;
+    }
+    return;
+  }
+
   if (descriptor.RecordKeyIsEntityFieldReference || descriptor.RecordValueEnum) {
     const cleanMap: Record<string, unknown> = {};
     for (const [entryKey, entryVal] of Object.entries(recordVal)) {
@@ -1713,4 +1737,56 @@ function validateConditionalRules(
       }
     }
   });
+}
+
+function validateClusterLabelCache(
+  raw: Record<string, unknown>,
+  errors: string[]
+): ClusterLabelCache | null {
+  const fingerprint = typeof raw['fingerprint'] === 'string' ? raw['fingerprint'].trim() : '';
+  if (!fingerprint) {
+    errors.push('Cluster.cachedLabels.fingerprint must be a non-empty string.');
+    return null;
+  }
+  const updatedAt = typeof raw['updatedAt'] === 'string' ? raw['updatedAt'].trim() : '';
+  if (!updatedAt) {
+    errors.push('Cluster.cachedLabels.updatedAt must be a non-empty string.');
+    return null;
+  }
+  if (!Array.isArray(raw['labels'])) {
+    errors.push('Cluster.cachedLabels.labels must be an array.');
+    return null;
+  }
+  const cleanLabels: CachedClusterLabelEntry[] = [];
+  for (let i = 0; i < raw['labels'].length; i++) {
+    const item = raw['labels'][i];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      errors.push(`Cluster.cachedLabels.labels[${i}] must be a plain object.`);
+      continue;
+    }
+    const rec = item as Record<string, unknown>;
+    if (typeof rec['clusterId'] !== 'number' || !Number.isInteger(rec['clusterId'])) {
+      errors.push(`Cluster.cachedLabels.labels[${i}].clusterId must be an integer.`);
+      continue;
+    }
+    const label = typeof rec['label'] === 'string' ? rec['label'].trim() : '';
+    if (!label) {
+      errors.push(`Cluster.cachedLabels.labels[${i}].label must be a non-empty string.`);
+      continue;
+    }
+    if (rec['isUserEdited'] !== undefined && typeof rec['isUserEdited'] !== 'boolean') {
+      errors.push(`Cluster.cachedLabels.labels[${i}].isUserEdited must be a boolean.`);
+      continue;
+    }
+    cleanLabels.push({
+      clusterId: rec['clusterId'],
+      label,
+      ...(typeof rec['isUserEdited'] === 'boolean' ? { isUserEdited: rec['isUserEdited'] } : {}),
+    });
+  }
+  return {
+    fingerprint,
+    updatedAt,
+    labels: cleanLabels,
+  };
 }
