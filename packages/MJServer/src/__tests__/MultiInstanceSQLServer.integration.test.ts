@@ -24,9 +24,9 @@
  *
  * Example:
  *   RUN_MULTI_INSTANCE_SQL_INTEGRATION=1 \
- *   DB_HOST=127.0.0.1 DB_PORT=14338 DB_DATABASE=MJ_MultiInstance \
- *   DB_USERNAME=MJ_Connect DB_PASSWORD='...' \
- *   CODEGEN_DB_USERNAME=MJ_CodeGen CODEGEN_DB_PASSWORD='...' \
+ *   MULTI_INSTANCE_TEST_DB_HOST=127.0.0.1 MULTI_INSTANCE_TEST_DB_PORT=14338 MULTI_INSTANCE_TEST_DB_DATABASE=MJ_MultiInstance \
+ *   MULTI_INSTANCE_TEST_DB_USERNAME=MJ_Connect MULTI_INSTANCE_TEST_DB_PASSWORD='...' \
+ *   MULTI_INSTANCE_TEST_CODEGEN_DB_USERNAME=MJ_CodeGen MULTI_INSTANCE_TEST_CODEGEN_DB_PASSWORD='...' \
  *   vitest run src/__tests__/MultiInstanceSQLServer.integration.test.ts
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';

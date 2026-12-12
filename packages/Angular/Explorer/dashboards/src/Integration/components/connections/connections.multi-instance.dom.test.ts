@@ -63,6 +63,8 @@ describe('ConnectionsComponent — multi-instance fields', () => {
         c.ConnectionName = 'Blue Cypress';
         c.ConnectionInstanceCode = 'Invalid-Slug|1';
         expect(c.IsInstanceCodeValid(c.ConnectionInstanceCode)).toBe(false);
+        expect(c.IsInstanceCodeValid('eu__west')).toBe(false);
+        expect(c.IsInstanceCodeValid('eu_west_')).toBe(false);
         expect(c.IsNextDisabled).toBe(true);
 
         c.ConnectionStorageMode = 'Per Instance';

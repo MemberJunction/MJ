@@ -239,6 +239,10 @@ describe('Multi-instance schema-builder & SchemaEngine DDL', () => {
             'sqlserver',
         );
         expect(diff.AddedColumns.length).toBeLessThan(200);
+        expect(diff.DeferredColumns).toBeDefined();
+        expect(diff.DeferredColumns!.length).toBe(200 - diff.AddedColumns.length);
+        const addedNames = new Set(diff.AddedColumns.map(c => c.TargetColumnName));
+        expect(diff.DeferredColumns!.every(name => !addedNames.has(name))).toBe(true);
         expect(diff.Warnings.some(w => /in-row|CustomOverflow/i.test(w))).toBe(true);
     });
 });

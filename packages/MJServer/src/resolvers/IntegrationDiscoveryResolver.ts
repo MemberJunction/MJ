@@ -62,7 +62,7 @@ import type { IntegrationRunSnapshot, IntegrationRunKind } from "@memberjunction
 import { ResolverBase } from "../generic/ResolverBase.js";
 import { IntegrationCustomColumnPromoter } from "../integration/CustomColumnPromoter.js";
 import { CatalogIdentityKey, ClearRekeyedObjectData, ComputeCascadeRemovalSet, ComputeRemovedDependencyWarnings, DecideFieldMapReconcile, DecideRekeyed, DisableUnselectedEntityMaps, IdentityKeyFields, ReenableFieldMapsForEntityMap, ResetPullWatermarks, SetEntityMapEnabled } from "../integration/EntityMapLifecycle.js";
-import { ApplyMultiInstancePrimaryKeys, BuildSchemaInfoPrefixForConnection, CheckLegacySharedTableOverwriteConflict, DeriveConnectionSchemaName, IsTypeFamilyConflict } from "../integration/MultiInstanceResolverHelpers.js";
+import { ApplyMultiInstancePrimaryKeys, BuildSchemaInfoPrefixForConnection, CheckLegacySharedTableOverwriteConflict, CheckNullInstanceCodeCompositePKConflict, DeriveConnectionSchemaName, IsTypeFamilyConflict, ShouldSkipReconciledFieldMap } from "../integration/MultiInstanceResolverHelpers.js";
 import { CollectInactiveRowWarnings } from "../integration/InactiveRowWarnings.js";
 import { DecidePauseWrite, DecideSchedulesToPause, DecideSchedulesToResume, DescribeCancelOutcome, DescribeCancelScope, DescribePauseOutcome, ReadPausedSchedules, WritePausedSchedules } from "../integration/ConnectionPause.js";
 import type { CancelScope, ScheduleJobState } from "../integration/ConnectionPause.js";
@@ -4537,6 +4537,19 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
     ): Promise<void> {
         if ((companyIntegration.StorageMode ?? 'Shared').trim() !== 'Shared') return;
 
+        const derivedSchemaName = this.deriveSchemaName(companyIntegration);
+        const nullCodeConflict = CheckNullInstanceCodeCompositePKConflict(
+            companyIntegration.ID,
+            companyIntegration.StorageMode,
+            companyIntegration.InstanceCode,
+            targetConfigs,
+            existingByKey,
+            derivedSchemaName
+        );
+        if (nullCodeConflict) {
+            throw new Error(nullCodeConflict);
+        }
+
         const candidateEntityIDs: string[] = [];
         for (const cfg of targetConfigs) {
             const entity = existingByKey.get(`${cfg.SchemaName.toLowerCase()}|${cfg.TableName.toLowerCase()}`);
@@ -4562,7 +4575,6 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
         const otherActiveEntityIDs = new Set<string>(
             (otherMaps.Success ? otherMaps.Results : []).map(r => String(r.EntityID).toLowerCase())
         );
-        const derivedSchemaName = this.deriveSchemaName(companyIntegration);
         const conflictMsg = CheckLegacySharedTableOverwriteConflict(
             companyIntegration.ID,
             companyIntegration.StorageMode,
@@ -7562,6 +7574,7 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
             let addedColumns = 0;
             let modifiedColumns = 0;
             const changedObjects: string[] = [];
+            const deferredColsByObjectLower = new Map<string, Set<string>>();
             const evolution = new SchemaEvolution();
             for (const existing of existingTables) {
                 const config = targetConfigs.find(
@@ -7574,6 +7587,12 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
                 const diff = evolution.DiffSchema(sourceObj, config, existing, validatedPlatform);
                 addedColumns += diff.AddedColumns.length;
                 modifiedColumns += diff.ModifiedColumns.length;
+                if (diff.DeferredColumns && diff.DeferredColumns.length > 0) {
+                    deferredColsByObjectLower.set(
+                        config.SourceObjectName.toLowerCase(),
+                        new Set(diff.DeferredColumns.map(c => c.toLowerCase()))
+                    );
+                }
                 if (diff.AddedColumns.length > 0 || diff.ModifiedColumns.length > 0) {
                     changedObjects.push(config.SourceObjectName);
                 }
@@ -7617,7 +7636,8 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
             for (const em of continuingMaps) {
                 const io = iosByLowerName.get((em.ExternalObjectName ?? '').toLowerCase());
                 if (!io) continue;
-                const fmChanges = await this.reconcileFieldMapsForEntityMap(em, io.ID, user, md, autoEnableNewColumns, scopedFields);
+                const deferredCols = deferredColsByObjectLower.get((em.ExternalObjectName ?? '').toLowerCase());
+                const fmChanges = await this.reconcileFieldMapsForEntityMap(em, io.ID, user, md, autoEnableNewColumns, scopedFields, deferredCols);
                 if ((fmChanges.Added > 0 || fmChanges.Disabled > 0) && em.ExternalObjectName && !changedObjects.includes(em.ExternalObjectName)) {
                     changedObjects.push(em.ExternalObjectName);
                 }
@@ -7920,6 +7940,7 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
         // see decideFieldMapReconcile — an omitted argument must not silently adopt
         autoEnableNewColumns = false,
         scopedFields?: ScopedBuildFields | null,
+        deferredColumns?: ReadonlySet<string>,
     ): Promise<{ Added: number; Disabled: number }> {
         const result = { Added: 0, Disabled: 0 };
         const activeFields = FieldsForBuild(integrationObjectID, scopedFields, IntegrationEngineBase.Instance)
@@ -7968,20 +7989,26 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
             if (!field) continue;
             const destName = field.Name.replace(/[^A-Za-z0-9_]/g, '_');
             const existingCol = physicalColByName.get(destName.toLowerCase());
-            if (physicalColByName.size > 0 && !existingCol) {
-                LogStatus(
-                    `[IntegrationSchemaEvolution] Skipping field map '${field.Name}' (${field.Type}) on ${em.ExternalObjectName}: ` +
-                    `destination column '${destName}' was omitted from the physical table (e.g. row-size cap); ` +
-                    `values will route to __mj_integration_CustomOverflow.`
-                );
-                continue;
-            }
-            if (existingCol && IsTypeFamilyConflict(field.Type, existingCol.SQLFullType || existingCol.Type)) {
-                LogStatus(
-                    `[IntegrationSchemaEvolution] Skipping field map '${field.Name}' (${field.Type}) on ${em.ExternalObjectName}: ` +
-                    `type family conflicts with existing column '${existingCol.Name}' (${existingCol.SQLFullType || existingCol.Type}); ` +
-                    `values will route to __mj_integration_CustomOverflow.`
-                );
+            const skipDecision = ShouldSkipReconciledFieldMap(
+                field.Type,
+                destName,
+                existingCol ? (existingCol.SQLFullType || existingCol.Type) : undefined,
+                deferredColumns
+            );
+            if (skipDecision.Skip) {
+                if (skipDecision.Reason === 'deferred') {
+                    LogStatus(
+                        `[IntegrationSchemaEvolution] Skipping field map '${field.Name}' (${field.Type}) on ${em.ExternalObjectName}: ` +
+                        `destination column '${destName}' was omitted from the physical table by the row-size/column budget; ` +
+                        `values will route to __mj_integration_CustomOverflow.`
+                    );
+                } else {
+                    LogStatus(
+                        `[IntegrationSchemaEvolution] Skipping field map '${field.Name}' (${field.Type}) on ${em.ExternalObjectName}: ` +
+                        `type family conflicts with existing column '${existingCol?.Name ?? destName}' (${existingCol?.SQLFullType || existingCol?.Type || ''}); ` +
+                        `values will route to __mj_integration_CustomOverflow.`
+                    );
+                }
                 continue;
             }
             const fm = await md.GetEntityObject<MJCompanyIntegrationFieldMapEntity>('MJ: Company Integration Field Maps', user);

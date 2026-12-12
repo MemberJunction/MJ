@@ -131,7 +131,7 @@ export class SchemaEvolution {
 
         // Enforce dialect row-size and column-count budgets on ALTER TABLE additions so shared-table
         // evolution across multiple instances cannot push a table over SQL Server's ~8060-byte limit.
-        const cappedAdded = this.capAddedColumnsForRowSize(added, existing, targetConfig, platform, warnings);
+        const { kept: cappedAdded, deferred: deferredColumns } = this.capAddedColumnsForRowSize(added, existing, targetConfig, platform, warnings);
 
         const addedIndexes = this.computeAddedIndexes(source, targetConfig, existing, modified);
 
@@ -141,6 +141,7 @@ export class SchemaEvolution {
             RemovedColumns: removed,
             Warnings: warnings,
             AddedIndexes: addedIndexes,
+            DeferredColumns: deferredColumns.length > 0 ? deferredColumns : undefined,
         };
     }
 
@@ -419,13 +420,13 @@ export class SchemaEvolution {
         targetConfig: TargetTableConfig,
         platform: DatabasePlatform,
         warnings: string[]
-    ): TargetColumnConfig[] {
-        if (added.length === 0) return added;
+    ): { kept: TargetColumnConfig[]; deferred: string[] } {
+        if (added.length === 0) return { kept: added, deferred: [] };
 
         const dialect = GetDialect(platform);
         const maxRowBytes = dialect.MaxInRowSizeBytes;
         const maxCols = dialect.MaxColumnCount;
-        if (maxRowBytes == null && maxCols == null) return added;
+        if (maxRowBytes == null && maxCols == null) return { kept: added, deferred: [] };
 
         const pkSet = new Set((targetConfig.PrimaryKeyFields ?? []).map(p => p.toLowerCase()));
         const stdSet = new Set(Object.keys(STANDARD_COLUMN_DESCRIPTIONS).map(c => c.toLowerCase()));
@@ -473,7 +474,7 @@ export class SchemaEvolution {
             );
         }
 
-        return kept;
+        return { kept, deferred };
     }
 
     /**

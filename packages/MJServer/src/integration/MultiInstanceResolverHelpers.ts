@@ -1,3 +1,4 @@
+import { DeriveIntegrationSchemaName } from '@memberjunction/core-entities';
 import type { TargetTableConfig } from '@memberjunction/integration-schema-builder';
 
 const INSTANCE_CODE_COLUMN = '__mj_integration_InstanceCode';
@@ -12,13 +13,7 @@ export function DeriveConnectionSchemaName(
     instanceCode?: string | null,
     storageMode?: string | null
 ): string {
-    const base = (integrationName || 'integration').toLowerCase().replace(/[^a-z0-9_]/g, '_');
-    const mode = (storageMode ?? 'Shared').trim();
-    const slug = (instanceCode ?? '').trim().toLowerCase();
-    if (mode === 'Per Instance' && slug.length > 0) {
-        return `${base}_${slug}`;
-    }
-    return base;
+    return DeriveIntegrationSchemaName(integrationName, instanceCode, storageMode);
 }
 
 function shortStableHash(input: string): string {
@@ -69,7 +64,7 @@ export function BuildSchemaInfoPrefixForConnection(
         const shortBase = baseLabel.slice(0, baseBudget).trimEnd();
         body = `${shortBase} ${instanceLabel}`.trim();
     } else {
-        const hash = shortStableHash(slug);
+        const hash = shortStableHash(resolvedSchema.toLowerCase());
         const labelBudget = maxBody - hash.length - 1;
         body = `${instanceLabel.slice(0, labelBudget).trimEnd()} ${hash}`.trim();
     }
@@ -162,6 +157,76 @@ export function CheckLegacySharedTableOverwriteConflict(
         }
     }
     return null;
+}
+
+/**
+ * Fail-closed check preventing a legacy NULL-code `Shared` connection from targeting a table
+ * whose primary key already includes `__mj_integration_InstanceCode` (built by a coded instance).
+ */
+export function CheckNullInstanceCodeCompositePKConflict(
+    companyIntegrationID: string,
+    storageMode: string | null | undefined,
+    instanceCode: string | null | undefined,
+    targetTables: ReadonlyArray<{ SchemaName: string; TableName: string }>,
+    existingEntitiesByKey: ReadonlyMap<
+        string,
+        { ID: string; Name: string; SchemaName: string; BaseTable: string; PrimaryKeys: ReadonlyArray<{ Name: string }> }
+    >,
+    derivedSchemaName?: string
+): string | null {
+    const mode = (storageMode ?? 'Shared').trim();
+    if (mode !== 'Shared') {
+        return null;
+    }
+    if ((instanceCode ?? '').trim().length > 0) {
+        return null;
+    }
+    const scopedSchema = derivedSchemaName?.trim().toLowerCase();
+    for (const target of targetTables) {
+        if (scopedSchema && target.SchemaName.toLowerCase() !== scopedSchema) {
+            continue;
+        }
+        const key = `${target.SchemaName.toLowerCase()}|${target.TableName.toLowerCase()}`;
+        const existing = existingEntitiesByKey.get(key);
+        if (!existing) continue;
+        const hasInstancePK = existing.PrimaryKeys.some(
+            pk => pk.Name.toLowerCase() === INSTANCE_CODE_COLUMN.toLowerCase()
+        );
+        if (hasInstancePK) {
+            return (
+                `NULL_INSTANCE_CODE_COMPOSITE_PK_CONFLICT: Cannot apply connection '${companyIntegrationID}' in Shared storage mode ` +
+                `without an InstanceCode because table ${existing.SchemaName}.${existing.BaseTable} (${existing.Name}) includes ` +
+                `${INSTANCE_CODE_COLUMN} in its primary key. Assign an InstanceCode to this connection first.`
+            );
+        }
+    }
+    return null;
+}
+
+export interface ReconciledFieldMapSkipDecision {
+    Skip: boolean;
+    Reason?: 'deferred' | 'type_family_conflict';
+}
+
+/**
+ * Decides whether pre-RSU schema-refresh field-map reconciliation should skip creating a field map
+ * for a destination column. Columns omitted by the row-size/column budget or conflicting in SQL
+ * type family with an existing column are skipped so values route to `__mj_integration_CustomOverflow`;
+ * newly added columns awaiting Phase 8 DDL/CodeGen are NOT skipped.
+ */
+export function ShouldSkipReconciledFieldMap(
+    sourceType: string | null | undefined,
+    destColName: string,
+    existingColSqlType: string | null | undefined,
+    deferredColumns?: ReadonlySet<string>
+): ReconciledFieldMapSkipDecision {
+    if (deferredColumns?.has(destColName.toLowerCase())) {
+        return { Skip: true, Reason: 'deferred' };
+    }
+    if (existingColSqlType && IsTypeFamilyConflict(sourceType, existingColSqlType)) {
+        return { Skip: true, Reason: 'type_family_conflict' };
+    }
+    return { Skip: false };
 }
 
 /**

@@ -241,14 +241,29 @@ describe('LLM soft FKs respect AutoUpdateRelatedEntityInfo (#3160)', () => {
    ] as VirtualEntityDecorationResult['foreignKeys'];
 
    it('writes the unpinned field only, with the pin repeated in the UPDATE', async () => {
-      relatedEntities.byName.set('Members', { ID: PARENT_ID, Name: 'Members' });
-      relatedEntities.byName.set('GL Codes', { ID: OTHER_ID, Name: 'GL Codes' });
+      relatedEntities.byName.set('Members', {
+         ID: PARENT_ID,
+         Name: 'Members',
+         Fields: [{ Name: 'ID', IsPrimaryKey: true, IsUnique: false }],
+      });
+      relatedEntities.byName.set('GL Codes', {
+         ID: OTHER_ID,
+         Name: 'GL Codes',
+         Fields: [{ Name: 'Code', IsPrimaryKey: true, IsUnique: false }],
+      });
       const mm = new TestableRelationships();
       expect(await mm.ApplyLLMFKs(virtualEntity(), fks)).toBe(true);
       const sql = executed.statements.join('\n');
       expect(sql).toContain("Name='MemberID'");
       expect(sql).toContain('[AutoUpdateRelatedEntityInfo] = 1');
       expect(sql).not.toContain('GLCode');
+   });
+
+   it('fails closed when a related entity exposes no fields', async () => {
+      relatedEntities.byName.set('Members', { ID: PARENT_ID, Name: 'Members' });
+      const mm = new TestableRelationships();
+      expect(await mm.ApplyLLMFKs(virtualEntity(), [fks[0]])).toBe(false);
+      expect(executed.statements).toHaveLength(0);
    });
 
    it('writes nothing when every proposed field is pinned', async () => {
@@ -291,5 +306,30 @@ describe('LLM soft FKs respect AutoUpdateRelatedEntityInfo (#3160)', () => {
       const mm = new TestableRelationships();
       expect(await mm.ApplyLLMFKs(scopedSource, [fks[0]])).toBe(true);
       expect(executed.statements.join('\n')).toContain("Name='MemberID'");
+   });
+
+   it('FilterLLMFKCandidatesForEntity only offers composite-PK multi-instance tables when the source virtual entity carries __mj_integration_InstanceCode', () => {
+      const regularTarget = entity(PARENT_ID, 'Customers');
+      const multiInstanceTarget = new EntityInfo({
+         ID: OTHER_ID, Name: 'Rasa Blasts', SchemaName: 'rasa', BaseTable: 'Blast', BaseTableCodeName: 'Blast', BaseView: 'vwBlasts',
+         EntityFields: [
+            { ID: 'b-1', Name: 'id', Type: 'int', Sequence: 1, IsPrimaryKey: true, IsVirtual: false },
+            { ID: 'b-2', Name: '__mj_integration_InstanceCode', Type: 'nvarchar', Sequence: 2, IsPrimaryKey: true, IsVirtual: false },
+         ],
+      });
+      const unscopedVirtual = virtualEntity();
+      const unscopedCandidates = ManageMetadataBase.FilterLLMFKCandidatesForEntity([regularTarget, multiInstanceTarget], unscopedVirtual);
+      expect(unscopedCandidates.map(c => c.Name)).toEqual(['Customers']);
+
+      const scopedVirtual = new EntityInfo({
+         ID: CHILD_ID, Name: 'Blast Summary', SchemaName: 'rasa', BaseView: 'vwBlastSummary', VirtualEntity: true,
+         EntityFields: [
+            { ID: 'f1', Name: 'BlastID', Type: 'int', Sequence: 1, IsVirtual: false },
+            { ID: 'f2', Name: '__mj_integration_InstanceCode', Type: 'nvarchar', Sequence: 2, IsVirtual: false },
+         ],
+      });
+      const scopedCandidates = ManageMetadataBase.FilterLLMFKCandidatesForEntity([regularTarget, multiInstanceTarget], scopedVirtual);
+      expect(scopedCandidates.map(c => c.Name)).toEqual(['Customers', 'Rasa Blasts']);
+      expect(scopedCandidates.find(c => c.Name === 'Rasa Blasts')?.PrimaryKeyField).toBe('id');
    });
 });

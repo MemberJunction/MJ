@@ -345,7 +345,7 @@ export class SchemaBuilder {
 
     /**
      * Generates an idempotent `__mj.SchemaInfo` insert so CodeGen applies the prefix
-     * when generating entities for a dedicated PerInstance schema.
+     * when generating entities for a dedicated 'Per Instance' schema.
      */
     private generateSchemaInfoPrefixSQL(
         schemaName: string,

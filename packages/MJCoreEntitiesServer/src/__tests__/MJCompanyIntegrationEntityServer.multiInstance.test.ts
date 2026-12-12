@@ -1,4 +1,7 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { RunView, ValidationResult, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { MJCompanyIntegrationEntity } from '@memberjunction/core-entities';
+import { MJCompanyIntegrationEntityServer } from '../custom/MJCompanyIntegrationEntityServer.server';
 import {
     DeriveIntegrationSchemaName,
     DeriveInstanceCodeSlug,
@@ -17,12 +20,14 @@ describe('CompanyIntegration multi-instance validation helpers', () => {
             expect(IsValidInstanceCode('a'.repeat(32))).toBe(true);
         });
 
-        it('rejects uppercase, hyphens, pipe delimiters, leading underscores, and >32 chars', () => {
+        it('rejects uppercase, hyphens, pipe delimiters, leading/trailing/doubled underscores, and >32 chars', () => {
             expect(IsValidInstanceCode('')).toBe(false);
             expect(IsValidInstanceCode('Sidecar')).toBe(false);
             expect(IsValidInstanceCode('bc-main')).toBe(false);
             expect(IsValidInstanceCode('a|b')).toBe(false);
             expect(IsValidInstanceCode('_leading')).toBe(false);
+            expect(IsValidInstanceCode('trailing_')).toBe(false);
+            expect(IsValidInstanceCode('eu__west')).toBe(false);
             expect(IsValidInstanceCode('a'.repeat(33))).toBe(false);
         });
     });
@@ -194,6 +199,126 @@ describe('CompanyIntegration multi-instance validation helpers', () => {
             }));
             expect(res.Valid).toBe(false);
             expect(res.Errors[0]).toMatch(/__mj_integration_InstanceCode/);
+        });
+    });
+
+    describe('MJCompanyIntegrationEntityServer.ValidateAsync fail-closed guards', () => {
+        afterEach(() => {
+            vi.restoreAllMocks();
+        });
+
+        function makeEntityStub(opts: {
+            isSaved: boolean;
+            instanceCode: string | null;
+            oldInstanceCode: string | null;
+            storageMode: 'Shared' | 'Per Instance';
+            oldStorageMode: 'Shared' | 'Per Instance';
+            contextUser?: UserInfo;
+            provider?: IMetadataProvider;
+        }): MJCompanyIntegrationEntityServer {
+            const entity = Object.create(MJCompanyIntegrationEntityServer.prototype) as MJCompanyIntegrationEntityServer & Record<string, unknown>;
+            const fields = [
+                { Name: 'InstanceCode', Value: opts.instanceCode, OldValue: opts.oldInstanceCode },
+                { Name: 'StorageMode', Value: opts.storageMode, OldValue: opts.oldStorageMode },
+            ];
+            Object.defineProperty(entity, 'Fields', { value: fields, configurable: true });
+            Object.defineProperty(entity, 'IsSaved', { value: opts.isSaved, configurable: true });
+            Object.defineProperty(entity, 'ID', { value: 'ci-1', configurable: true });
+            Object.defineProperty(entity, 'IntegrationID', { value: 'int-1', configurable: true });
+            Object.defineProperty(entity, 'Integration', { value: 'rasa', configurable: true });
+            Object.defineProperty(entity, 'Name', { value: 'Sidecar', configurable: true });
+            Object.defineProperty(entity, 'InstanceCode', {
+                get: () => fields[0].Value,
+                set: (v: string | null) => { fields[0].Value = v; },
+                configurable: true,
+            });
+            Object.defineProperty(entity, 'StorageMode', {
+                get: () => fields[1].Value,
+                set: (v: 'Shared' | 'Per Instance') => { fields[1].Value = v; },
+                configurable: true,
+            });
+            Object.defineProperty(entity, 'ContextCurrentUser', { value: opts.contextUser, configurable: true });
+            Object.defineProperty(entity, 'ProviderToUse', { value: opts.provider, configurable: true });
+            vi.spyOn(MJCompanyIntegrationEntity.prototype, 'ValidateAsync').mockResolvedValue(new ValidationResult());
+            return entity;
+        }
+
+        const mockUser = { ID: 'u-1', Name: 'Admin' } as UserInfo;
+
+        it('fails closed when sibling lookup fails', async () => {
+            vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (params) => {
+                if (params.EntityName === 'MJ: Company Integrations') {
+                    return { Success: false, ErrorMessage: 'db offline', Results: [] } as unknown as Awaited<ReturnType<RunView['RunView']>>;
+                }
+                return { Success: true, Results: [] } as unknown as Awaited<ReturnType<RunView['RunView']>>;
+            });
+            const entity = makeEntityStub({
+                isSaved: false,
+                instanceCode: 'sidecar',
+                oldInstanceCode: null,
+                storageMode: 'Shared',
+                oldStorageMode: 'Shared',
+                contextUser: mockUser,
+            });
+            const res = await entity.ValidateAsync();
+            expect(res.Success).toBe(false);
+            expect(res.Errors[0].Message).toMatch(/Unable to verify InstanceCode uniqueness/i);
+        });
+
+        it('fails closed when entity-map lookup fails while changing InstanceCode or StorageMode', async () => {
+            vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (params) => {
+                if (params.EntityName === 'MJ: Company Integration Entity Maps') {
+                    return { Success: false, ErrorMessage: 'timeout', Results: [] } as unknown as Awaited<ReturnType<RunView['RunView']>>;
+                }
+                return { Success: true, Results: [] } as unknown as Awaited<ReturnType<RunView['RunView']>>;
+            });
+            const entity = makeEntityStub({
+                isSaved: true,
+                instanceCode: 'renamed',
+                oldInstanceCode: 'sidecar',
+                storageMode: 'Shared',
+                oldStorageMode: 'Shared',
+                contextUser: mockUser,
+            });
+            const res = await entity.ValidateAsync();
+            expect(res.Success).toBe(false);
+            expect(res.Errors[0].Message).toMatch(/Unable to verify existing entity maps/i);
+        });
+
+        it('fails closed when a mapped entity is missing from metadata while mutating InstanceCode', async () => {
+            vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (params) => {
+                if (params.EntityName === 'MJ: Company Integration Entity Maps') {
+                    return { Success: true, Results: [{ EntityID: 'ent-missing' }] } as unknown as Awaited<ReturnType<RunView['RunView']>>;
+                }
+                return { Success: true, Results: [] } as unknown as Awaited<ReturnType<RunView['RunView']>>;
+            });
+            const provider = { EntityByID: () => undefined } as unknown as IMetadataProvider;
+            const entity = makeEntityStub({
+                isSaved: true,
+                instanceCode: 'sidecar',
+                oldInstanceCode: null,
+                storageMode: 'Per Instance',
+                oldStorageMode: 'Shared',
+                contextUser: mockUser,
+                provider,
+            });
+            const res = await entity.ValidateAsync();
+            expect(res.Success).toBe(false);
+            expect(res.Errors[0].Message).toMatch(/<unknown>/);
+        });
+
+        it('fails closed on the offline path (no ContextCurrentUser) when changing InstanceCode or StorageMode on a saved record', async () => {
+            const entity = makeEntityStub({
+                isSaved: true,
+                instanceCode: 'renamed',
+                oldInstanceCode: 'sidecar',
+                storageMode: 'Shared',
+                oldStorageMode: 'Shared',
+                contextUser: undefined,
+            });
+            const res = await entity.ValidateAsync();
+            expect(res.Success).toBe(false);
+            expect(res.Errors[0].Message).toMatch(/ContextCurrentUser/i);
         });
     });
 });

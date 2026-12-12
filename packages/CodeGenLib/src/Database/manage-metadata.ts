@@ -4342,25 +4342,7 @@ export class ManageMetadataBase {
          return;
       }
 
-      // Pre-build available entities list once (shared across all virtual entity decorations).
-      // Single-column PKs are offered to every virtual entity; two-column (natural, __mj_integration_InstanceCode)
-      // shared integration tables are only offered when the source virtual entity also carries __mj_integration_InstanceCode.
-      const availableEntities = md.Entities
-         .filter(e => !e.VirtualEntity && (
-            e.PrimaryKeys.length === 1 ||
-            (e.PrimaryKeys.length === 2 && e.PrimaryKeys.some(pk => pk.Name.toLowerCase() === '__mj_integration_instancecode'))
-         ))
-         .map(e => {
-            const pkField = e.PrimaryKeys.find(pk => pk.Name.toLowerCase() !== '__mj_integration_instancecode') ?? e.FirstPrimaryKey; // first-pk-ok: filtered above to one natural PK column (+ optional instance code)
-            return {
-               Name: e.Name,
-               SchemaName: e.SchemaName,
-               BaseTable: e.BaseTable,
-               PrimaryKeyField: pkField.Name,
-               RequiresInstanceCode: e.PrimaryKeys.length === 2,
-            };
-         });
-
+      const allEntities = md.Entities;
       logStatus(`   Decorating virtual entity fields with LLM (${virtualEntities.length} entities)...`);
       let decoratedCount = 0;
       let skippedCount = 0;
@@ -4371,12 +4353,7 @@ export class ManageMetadataBase {
          const batch = virtualEntities.slice(i, i + batchSize);
          const results = await Promise.all(
             batch.map(entity => {
-               const sourceHasInstanceCode = entity.Fields.some(
-                  f => !f.IsVirtual && f.Name.toLowerCase() === '__mj_integration_instancecode'
-               );
-               const scopedAvailable = availableEntities
-                  .filter(c => !c.RequiresInstanceCode || sourceHasInstanceCode)
-                  .map(({ Name, SchemaName, BaseTable, PrimaryKeyField }) => ({ Name, SchemaName, BaseTable, PrimaryKeyField }));
+               const scopedAvailable = ManageMetadataBase.FilterLLMFKCandidatesForEntity(allEntities, entity);
                return this.decorateSingleVirtualEntityWithLLM(pool, entity, ag, currentUser, scopedAvailable);
             })
          );
@@ -4698,15 +4675,13 @@ export class ManageMetadataBase {
             continue;
          }
 
-         if (Array.isArray(relatedEntity.Fields) && relatedEntity.Fields.length > 0) {
-            const sourceHasInstanceCode = (entity.Fields ?? []).some(
-               f => !f.IsVirtual && f.Name.toLowerCase() === '__mj_integration_instancecode'
-            );
-            const targetCheck = this.checkSoftFKTarget(relatedEntity.Fields, fk.relatedFieldName, false, sourceHasInstanceCode);
-            if (!targetCheck.ResolvedName || !targetCheck.IsUnique) {
-               logStatus(`         ⚠️  LLM FK: skipping ${entity.Name}.${fk.fieldName} → ${fk.relatedEntityName}.${fk.relatedFieldName} (target is not unique for this source entity)`);
-               continue;
-            }
+         const sourceHasInstanceCode = (entity.Fields ?? []).some(
+            f => !f.IsVirtual && f.Name.toLowerCase() === '__mj_integration_instancecode'
+         );
+         const targetCheck = this.checkSoftFKTarget(relatedEntity.Fields, fk.relatedFieldName, false, sourceHasInstanceCode);
+         if (!targetCheck.ResolvedName || !targetCheck.IsUnique) {
+            logStatus(`         ⚠️  LLM FK: skipping ${entity.Name}.${fk.fieldName} → ${fk.relatedEntityName}.${fk.relatedFieldName} (target is not unique for this source entity)`);
+            continue;
          }
 
          // The AutoUpdateRelatedEntityInfo predicate repeats the check above in the statement itself,
@@ -4726,6 +4701,34 @@ export class ManageMetadataBase {
 
       await this.logSQLBatchAndExecute(pool, sqlStatements, `Set LLM-identified FKs for ${entity.Name}`);
       return true;
+   }
+
+   /**
+    * Builds the LLM foreign-key candidate list for a virtual entity. Single-column PK entities are
+    * offered to every virtual entity; two-column `(natural, __mj_integration_InstanceCode)` tables
+    * are offered only when `sourceEntity` also carries `__mj_integration_InstanceCode`.
+    */
+   public static FilterLLMFKCandidatesForEntity(
+      entities: ReadonlyArray<EntityInfo>,
+      sourceEntity: Pick<EntityInfo, 'Fields'>
+   ): Array<{ Name: string; SchemaName: string; BaseTable: string; PrimaryKeyField: string }> {
+      const sourceHasInstanceCode = (sourceEntity.Fields ?? []).some(
+         f => !f.IsVirtual && f.Name.toLowerCase() === '__mj_integration_instancecode'
+      );
+      return entities
+         .filter(e => !e.VirtualEntity && (
+            e.PrimaryKeys.length === 1 ||
+            (sourceHasInstanceCode && e.PrimaryKeys.length === 2 && e.PrimaryKeys.some(pk => pk.Name.toLowerCase() === '__mj_integration_instancecode'))
+         ))
+         .map(e => {
+            const pkField = e.PrimaryKeys.find(pk => pk.Name.toLowerCase() !== '__mj_integration_instancecode') ?? e.FirstPrimaryKey; // first-pk-ok: filtered above to one natural PK column (+ optional instance code)
+            return {
+               Name: e.Name,
+               SchemaName: e.SchemaName,
+               BaseTable: e.BaseTable,
+               PrimaryKeyField: pkField.Name,
+            };
+         });
    }
 
    /**

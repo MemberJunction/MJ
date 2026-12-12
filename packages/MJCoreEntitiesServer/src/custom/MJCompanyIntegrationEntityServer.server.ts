@@ -146,6 +146,13 @@ export class MJCompanyIntegrationEntityServer extends MJCompanyIntegrationEntity
         const modeField = this.Fields.find(f => f.Name === 'StorageMode');
         const prevCode = isNew ? null : ((instanceField?.OldValue as string | null | undefined) ?? null);
         const prevMode = isNew ? 'Shared' : ((modeField?.OldValue as CompanyIntegrationStorageMode | undefined) ?? 'Shared');
+        const codeOrModeChanging =
+            !isNew &&
+            ((this.InstanceCode ?? '').trim() !== (prevCode ?? '').trim() ||
+                (this.StorageMode ?? 'Shared') !== prevMode);
+        if (codeOrModeChanging) {
+            return ['Cannot change InstanceCode or StorageMode without a ContextCurrentUser to verify existing entity maps.'];
+        }
         const validation = ValidateCompanyIntegrationMultiInstance({
             IsNewRecord: isNew,
             IntegrationName: this.Integration || 'integration',
@@ -265,6 +272,7 @@ export class MJCompanyIntegrationEntityServer extends MJCompanyIntegrationEntity
             return validation.Errors;
         }
 
+        // Apply auto-resolved defaults on new records here because Save() is intentionally not overridden (#3738).
         if (validation.ResolvedInstanceCode !== this.InstanceCode) {
             this.InstanceCode = validation.ResolvedInstanceCode;
         }

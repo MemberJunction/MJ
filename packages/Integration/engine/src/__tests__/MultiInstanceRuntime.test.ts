@@ -12,7 +12,10 @@ import { IntegrationEngineBase } from '@memberjunction/integration-engine-base';
 import { ComputeContentHash } from '../ContentHash.js';
 import { MatchEngine } from '../MatchEngine.js';
 import { IntegrationEngine } from '../IntegrationEngine.js';
+import { ConnectorFactory } from '../ConnectorFactory.js';
+import { BaseIntegrationConnector } from '../BaseIntegrationConnector.js';
 import { BaseRESTIntegrationConnector } from '../BaseRESTIntegrationConnector.js';
+import { RunOwnershipService } from '../RunOwnershipService.js';
 import type { ICompanyIntegrationEntityMap, ICompanyIntegrationFieldMap, MappedRecord } from '../types.js';
 
 const INSTANCE_CODE_COLUMN = '__mj_integration_InstanceCode';
@@ -366,5 +369,252 @@ describe('Multi-instance runtime isolation', () => {
                 validateSharedSchemaSafety: (ci: MJCompanyIntegrationEntity, maps: ICompanyIntegrationEntityMap[], user: UserInfo) => Promise<void>;
             }).validateSharedSchemaSafety(ci, maps, mockUser)
         ).resolves.toBeUndefined();
+    });
+
+    it('IntegrationEngine fail-closed guard blocks a NULL-code Shared connection targeting a composite-PK table', async () => {
+        const shared = makeSharedBlastEntity();
+        const provider = {
+            Entities: [shared],
+            EntityByName: () => shared,
+            EntityByID: () => shared,
+        } as unknown as IMetadataProvider;
+        vi.spyOn(Metadata, 'Provider', 'get').mockReturnValue(provider);
+
+        const engine = new IntegrationEngine();
+        const ci = { ID: 'ci-legacy-null', Integration: 'rasa', InstanceCode: null, StorageMode: 'Shared' } as unknown as MJCompanyIntegrationEntity;
+        const maps = [{ ID: 'em-legacy', CompanyIntegrationID: 'ci-legacy-null', EntityID: shared.ID, Entity: shared.Name }] as ICompanyIntegrationEntityMap[];
+
+        await expect(
+            (engine as unknown as {
+                validateSharedSchemaSafety: (ci: MJCompanyIntegrationEntity, maps: ICompanyIntegrationEntityMap[], user: UserInfo) => Promise<void>;
+            }).validateSharedSchemaSafety(ci, maps, mockUser)
+        ).rejects.toThrow(/NULL_INSTANCE_CODE_COMPOSITE_PK_CONFLICT/);
+    });
+
+    it('IntegrationEngine loadAllMJRecords scopes NULL-code connections with IS NULL on composite-PK tables', async () => {
+        const shared = makeSharedBlastEntity();
+        const provider = {
+            Entities: [shared],
+            EntityByName: () => shared,
+            EntityByID: () => shared,
+            Dialect: mockDialect,
+        } as unknown as DatabaseProviderBase;
+        vi.spyOn(Metadata, 'Provider', 'get').mockReturnValue(provider);
+
+        let capturedFilter: string | undefined;
+        vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (params) => {
+            if (params.EntityName === 'Rasa Blasts') {
+                capturedFilter = params.ExtraFilter;
+            }
+            return { Success: true, Results: [] } as unknown as Awaited<ReturnType<RunView['RunView']>>;
+        });
+
+        const engine = new IntegrationEngine();
+        const ci = { ID: 'ci-legacy-null', InstanceCode: null, StorageMode: 'Shared' } as unknown as MJCompanyIntegrationEntity;
+        const entityMap = { ID: 'em-1', EntityID: shared.ID, Entity: shared.Name } as ICompanyIntegrationEntityMap;
+
+        await (engine as unknown as {
+            loadAllMJRecords: (m: ICompanyIntegrationEntityMap, ci: MJCompanyIntegrationEntity, u: UserInfo) => Promise<unknown[]>;
+        }).loadAllMJRecords(entityMap, ci, mockUser);
+
+        expect(capturedFilter).toBe('__mj_integration_InstanceCode IS NULL');
+    });
+
+    it('IntegrationEngine loadChangedMJRecords skips another instance rows when instanceCode is NULL on a composite-PK table', async () => {
+        const shared = makeSharedBlastEntity();
+        const loadedEntities: Record<string, Record<string, unknown>> = {
+            '101|bluecypress': { id: 101, [INSTANCE_CODE_COLUMN]: 'bluecypress', email: 'other@bc.io' },
+            '102|': { id: 102, [INSTANCE_CODE_COLUMN]: null, email: 'legacy@bc.io' },
+        };
+        const provider = {
+            Entities: [shared],
+            EntityByName: () => shared,
+            EntityByID: () => shared,
+            Dialect: mockDialect,
+            GetEntityObject: vi.fn(async () => {
+                let current: Record<string, unknown> = {};
+                return {
+                    InnerLoad: async (key: { KeyValuePairs: Array<{ Value: unknown }> }) => {
+                        const lookup = key.KeyValuePairs.map(kv => kv.Value ?? '').join('|');
+                        if (loadedEntities[lookup]) {
+                            current = loadedEntities[lookup];
+                            return true;
+                        }
+                        return false;
+                    },
+                    Get: (f: string) => current[f],
+                    GetAll: () => current,
+                };
+            }),
+        } as unknown as DatabaseProviderBase;
+        vi.spyOn(Metadata, 'Provider', 'get').mockReturnValue(provider);
+
+        vi.spyOn(RunView.prototype, 'RunView').mockResolvedValue({
+            Success: true,
+            Results: [
+                { RecordID: 'id|101||__mj_integration_InstanceCode|bluecypress', Type: 'Update', ChangedAt: '2026-12-11T00:00:00Z' },
+                { RecordID: 'id|102||__mj_integration_InstanceCode|', Type: 'Update', ChangedAt: '2026-12-11T00:00:00Z' },
+                { RecordID: 'id|103||__mj_integration_InstanceCode|bluecypress', Type: 'Delete', ChangedAt: '2026-12-11T00:00:00Z' },
+                { RecordID: 'id|104||__mj_integration_InstanceCode|', Type: 'Delete', ChangedAt: '2026-12-11T00:00:00Z' },
+            ],
+        } as unknown as Awaited<ReturnType<RunView['RunView']>>);
+
+        const engine = new IntegrationEngine();
+        const ci = { ID: 'ci-legacy-null', InstanceCode: null, StorageMode: 'Shared' } as unknown as MJCompanyIntegrationEntity;
+        const entityMap = { ID: 'em-1', EntityID: shared.ID, Entity: shared.Name } as ICompanyIntegrationEntityMap;
+
+        const changes = await (engine as unknown as {
+            loadChangedMJRecords: (m: ICompanyIntegrationEntityMap, since: string | null, u: UserInfo, ci: MJCompanyIntegrationEntity) => Promise<Array<{ RecordID: string; Type: string }>>;
+        }).loadChangedMJRecords(entityMap, null, mockUser, ci);
+
+        expect(changes.map(c => c.RecordID)).toEqual(['102|', '104|']);
+    });
+
+    it('BaseRESTIntegrationConnector prefers ctx.CompanyIntegration.ProviderToUse over IntegrationEngineBase.Instance.ProviderToUse', async () => {
+        const shared = makeSharedBlastEntity();
+        const contextProvider = {
+            Entities: [shared],
+            EntityByName: (name: string) => (name === shared.Name ? shared : undefined),
+            EntityByID: (id: string) => (id === shared.ID ? shared : undefined),
+        } as unknown as IMetadataProvider;
+        const emptyEngineProvider = {
+            Entities: [],
+            EntityByName: () => undefined,
+            EntityByID: () => undefined,
+        } as unknown as IMetadataProvider;
+
+        vi.spyOn(IntegrationEngineBase.Instance, 'ProviderToUse', 'get').mockReturnValue(emptyEngineProvider);
+        vi.spyOn(IntegrationEngineBase.Instance, 'GetIntegrationObjectByID').mockReturnValue({
+            ID: 'obj-blast',
+            Name: 'Blast',
+        } as unknown as ReturnType<IntegrationEngineBase['GetIntegrationObjectByID']>);
+
+        class TestConnector extends BaseRESTIntegrationConnector {
+            public override GetCachedFields() {
+                return [{ Name: 'id', IsPrimaryKey: true }] as unknown as ReturnType<BaseRESTIntegrationConnector['GetCachedFields']>;
+            }
+            public async callLoadParentIDs(ctx: unknown) {
+                return (this as unknown as {
+                    loadParentIDs: (id: string, u: UserInfo, f?: unknown[], c?: unknown, ctx?: unknown) => Promise<string[]>;
+                }).loadParentIDs('obj-blast', mockUser, [], undefined, ctx);
+            }
+        }
+
+        const capturedCalls: Array<{ entityName: string; extraFilter?: string }> = [];
+        vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (params) => {
+            capturedCalls.push({ entityName: params.EntityName ?? '', extraFilter: params.ExtraFilter });
+            if (params.EntityName === 'MJ: Company Integration Entity Maps') {
+                return { Success: true, Results: [{ EntityID: shared.ID, Entity: shared.Name }] } as unknown as Awaited<ReturnType<RunView['RunView']>>;
+            }
+            return { Success: true, Results: [{ id: 144 }] } as unknown as Awaited<ReturnType<RunView['RunView']>>;
+        });
+
+        const connector = new TestConnector();
+        await connector.callLoadParentIDs({
+            CompanyIntegration: { ID: 'ci-sidecar', InstanceCode: 'sidecar', ProviderToUse: contextProvider },
+            ContextUser: mockUser,
+        });
+
+        expect(capturedCalls[1].extraFilter).toContain("__mj_integration_InstanceCode='sidecar'");
+    });
+
+    it('IntegrationEngine pull pipeline stamps __mj_integration_InstanceCode onto mapped records before matching', async () => {
+        const shared = makeSharedBlastEntity();
+        const provider = {
+            Entities: [shared],
+            EntityByName: (name: string) => (name === shared.Name ? shared : undefined),
+            EntityByID: (id: string) => (id === shared.ID ? shared : undefined),
+            Dialect: mockDialect,
+            GetEntityObject: vi.fn(async (entityName: string) => ({
+                EntityInfo: entityName === shared.Name ? shared : undefined,
+                ID: 'rec-1',
+                NewRecord: vi.fn(),
+                Load: vi.fn(async () => true),
+                Save: vi.fn(async () => true),
+                Set: vi.fn(),
+                Get: vi.fn((f: string) => (f === 'ID' ? 'rec-1' : null)),
+                LatestResult: { CompleteMessage: '' },
+            })),
+        } as unknown as DatabaseProviderBase;
+        vi.spyOn(Metadata, 'Provider', 'get').mockReturnValue(provider);
+
+        const capturedMapped: MappedRecord[] = [];
+        vi.spyOn(MatchEngine.prototype, 'Resolve').mockImplementation(async (records) => {
+            capturedMapped.push(...records);
+            return records.map(r => ({
+                MappedRecord: r,
+                Action: 'Skip' as const,
+                MatchedMJRecordID: null,
+                RecordMapID: null,
+            }));
+        });
+
+        const companyIntegration = {
+            ID: 'ci-sidecar',
+            IntegrationID: 'int-rasa',
+            Integration: 'rasa',
+            InstanceCode: 'sidecar',
+            StorageMode: 'Shared',
+            IsActive: true,
+            Get: (f: string) => (f === 'ID' ? 'ci-sidecar' : null),
+        } as unknown as MJCompanyIntegrationEntity;
+
+        const entityMap = {
+            ID: 'em-blast',
+            CompanyIntegrationID: 'ci-sidecar',
+            EntityID: shared.ID,
+            Entity: shared.Name,
+            ExternalObjectName: 'Blast',
+            SyncDirection: 'Pull',
+            SyncEnabled: true,
+            Status: 'Active',
+            Priority: 1,
+            ConflictResolution: 'SourceWins',
+            DeleteBehavior: 'SoftDelete',
+            Get: (f: string) => (f === 'ID' ? 'em-blast' : null),
+        } as unknown as ICompanyIntegrationEntityMap;
+
+        vi.spyOn(RunView.prototype, 'RunViews').mockResolvedValueOnce([
+            { Success: true, Results: [companyIntegration] },
+            { Success: true, Results: [entityMap] },
+            { Success: true, Results: [{ ID: 'int-rasa', Name: 'rasa', ClassName: 'MockRasaConnector' }] },
+            { Success: true, Results: [{ DriverClass: 'MockRasaConnector' }] },
+        ] as unknown as Awaited<ReturnType<RunView['RunViews']>>);
+
+        vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (params) => {
+            if (params.EntityName === 'MJ: Company Integration Field Maps') {
+                return {
+                    Success: true,
+                    Results: [{
+                        ID: 'fm-id',
+                        EntityMapID: 'em-blast',
+                        SourceFieldName: 'id',
+                        DestinationFieldName: 'id',
+                        IsKeyField: true,
+                        Status: 'Active',
+                        Priority: 0,
+                        TransformPipeline: null,
+                    }],
+                } as unknown as Awaited<ReturnType<RunView['RunView']>>;
+            }
+            return { Success: true, Results: [] } as unknown as Awaited<ReturnType<RunView['RunView']>>;
+        });
+
+        const mockConnector = Object.assign(Object.create(BaseIntegrationConnector.prototype), {
+            FetchChanges: vi.fn(async () => ({
+                Records: [{ ExternalID: '144', ObjectType: 'Blast', Fields: { id: 144 }, IsDeleted: false }],
+                HasMore: false,
+            })),
+        });
+        vi.spyOn(ConnectorFactory, 'Resolve').mockReturnValue(mockConnector as unknown as ReturnType<typeof ConnectorFactory.Resolve>);
+        vi.spyOn(RunOwnershipService.prototype, 'Claim').mockResolvedValue(true);
+        vi.spyOn(RunOwnershipService.prototype, 'CheckBoundary').mockResolvedValue({ Owned: true, CancelRequested: false });
+        vi.spyOn(RunOwnershipService.prototype, 'Release').mockResolvedValue(true);
+
+        const engine = new IntegrationEngine();
+        await engine.RunSync('ci-sidecar', mockUser, 'Manual', undefined, undefined, { FullSync: true });
+
+        expect(capturedMapped).toHaveLength(1);
+        expect(capturedMapped[0].MappedFields[INSTANCE_CODE_COLUMN]).toBe('sidecar');
     });
 });

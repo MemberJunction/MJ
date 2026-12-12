@@ -3,7 +3,7 @@ import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { CompositeKey, Metadata, RunView } from '@memberjunction/core';
 import { IntegrationEngineBase } from '@memberjunction/integration-engine-base';
 import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
-import { ResourceData, MJCompanyIntegrationEntity, MJCredentialEntity, MJIntegrationEntity } from '@memberjunction/core-entities';
+import { DeriveIntegrationSchemaName, IsValidInstanceCode, ResourceData, MJCompanyIntegrationEntity, MJCredentialEntity, MJIntegrationEntity } from '@memberjunction/core-entities';
 import { CredentialDialogResult } from '@memberjunction/ng-credentials';
 import { TreeBranchConfig, TreeLeafConfig, TreeNode, TreeDropdownComponent } from '@memberjunction/ng-trees';
 import { SchemaPreviewObjectInput, SchemaPreviewResult } from '@memberjunction/graphql-dataprovider';
@@ -1355,7 +1355,7 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
 
   /** Validates that an instance code is a lowercase SQL-safe slug up to 32 characters. */
   IsInstanceCodeValid(code: string): boolean {
-    return /^[a-z0-9][a-z0-9_]{0,31}$/.test(code);
+    return IsValidInstanceCode(code);
   }
 
   /** Auto-derives a SQL-safe slug from ConnectionName until the user manually edits InstanceCode. */
@@ -1378,12 +1378,7 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
     instanceCode: string,
     storageMode: 'Shared' | 'Per Instance'
   ): string {
-    const base = (integrationName || 'integration').toLowerCase().replace(/[^a-z0-9_]/g, '_');
-    const slug = (instanceCode || '').trim().toLowerCase();
-    if (storageMode === 'Per Instance' && slug) {
-      return `${base}_${slug}`;
-    }
-    return base;
+    return DeriveIntegrationSchemaName(integrationName, instanceCode, storageMode);
   }
 
   private deriveSlug(raw: string): string {

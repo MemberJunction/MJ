@@ -4,7 +4,9 @@ import {
     BuildSchemaInfoPrefixForConnection,
     ApplyMultiInstancePrimaryKeys,
     CheckLegacySharedTableOverwriteConflict,
+    CheckNullInstanceCodeCompositePKConflict,
     IsTypeFamilyConflict,
+    ShouldSkipReconciledFieldMap,
 } from '../integration/MultiInstanceResolverHelpers.js';
 import type { TargetTableConfig } from '@memberjunction/integration-schema-builder';
 
@@ -79,6 +81,16 @@ describe('MultiInstanceResolverHelpers', () => {
             const sfAlpha = BuildSchemaInfoPrefixForConnection('Salesforce Marketing Cloud', 'alpha', 'Per Instance', 'sfmc_alpha');
             const sfBeta = BuildSchemaInfoPrefixForConnection('Salesforce Marketing Cloud', 'beta', 'Per Instance', 'sfmc_beta');
             expect(sfAlpha!['sfmc_alpha']).not.toBe(sfBeta!['sfmc_beta']);
+        });
+
+        it('keeps prefixes distinct across different integrations sharing the same long instance slug', () => {
+            const hub = BuildSchemaInfoPrefixForConnection('HubSpot', 'enterprise_north_america_01', 'Per Instance');
+            const sfmc = BuildSchemaInfoPrefixForConnection('Salesforce Marketing Cloud', 'enterprise_north_america_01', 'Per Instance');
+            const hubVal = hub!['hubspot_enterprise_north_america_01'];
+            const sfmcVal = sfmc!['salesforce_marketing_cloud_enterprise_north_america_01'];
+            expect(hubVal).not.toBe(sfmcVal);
+            expect(hubVal.length).toBeLessThanOrEqual(25);
+            expect(sfmcVal.length).toBeLessThanOrEqual(25);
         });
     });
 
@@ -172,6 +184,101 @@ describe('MultiInstanceResolverHelpers', () => {
                 new Set(['ent-blast'])
             );
             expect(err).toBeNull();
+        });
+
+        it('ignores legacy single-PK tables outside the connection derived schema (cross-integration)', () => {
+            const sharedCoreMap = new Map([
+                ['dbo|contact', { ID: 'ent-contact', Name: 'Contacts', SchemaName: 'dbo', BaseTable: 'Contact', PrimaryKeys: [{ Name: 'ID' }] }],
+            ]);
+            const err = CheckLegacySharedTableOverwriteConflict(
+                'ci-rasa',
+                'Shared',
+                [{ SchemaName: 'dbo', TableName: 'Contact' }],
+                sharedCoreMap,
+                new Set(['ent-contact']),
+                'rasa'
+            );
+            expect(err).toBeNull();
+        });
+    });
+
+    describe('CheckNullInstanceCodeCompositePKConflict', () => {
+        const compositeMap = new Map([
+            ['rasa|blast', { ID: 'ent-blast', Name: 'Rasa Blasts', SchemaName: 'rasa', BaseTable: 'Blast', PrimaryKeys: [{ Name: 'id' }, { Name: INSTANCE_COL }] }],
+        ]);
+        const legacyMap = new Map([
+            ['rasa|blast', { ID: 'ent-blast', Name: 'Rasa Blasts', SchemaName: 'rasa', BaseTable: 'Blast', PrimaryKeys: [{ Name: 'id' }] }],
+        ]);
+
+        it('blocks a NULL-code Shared connection targeting a composite-PK table', () => {
+            const err = CheckNullInstanceCodeCompositePKConflict(
+                'ci-legacy-null',
+                'Shared',
+                null,
+                [{ SchemaName: 'rasa', TableName: 'Blast' }],
+                compositeMap,
+                'rasa'
+            );
+            expect(err).toMatch(/NULL_INSTANCE_CODE_COMPOSITE_PK_CONFLICT/);
+        });
+
+        it('allows a coded Shared connection targeting a composite-PK table', () => {
+            const err = CheckNullInstanceCodeCompositePKConflict(
+                'ci-sidecar',
+                'Shared',
+                'sidecar',
+                [{ SchemaName: 'rasa', TableName: 'Blast' }],
+                compositeMap,
+                'rasa'
+            );
+            expect(err).toBeNull();
+        });
+
+        it('allows a NULL-code Shared connection targeting a legacy single-PK table or out-of-schema table', () => {
+            expect(
+                CheckNullInstanceCodeCompositePKConflict(
+                    'ci-legacy-null',
+                    'Shared',
+                    null,
+                    [{ SchemaName: 'rasa', TableName: 'Blast' }],
+                    legacyMap,
+                    'rasa'
+                )
+            ).toBeNull();
+            expect(
+                CheckNullInstanceCodeCompositePKConflict(
+                    'ci-legacy-null',
+                    'Shared',
+                    null,
+                    [{ SchemaName: 'other', TableName: 'Blast' }],
+                    new Map([['other|blast', { ID: 'ent-other', Name: 'Other', SchemaName: 'other', BaseTable: 'Blast', PrimaryKeys: [{ Name: 'id' }, { Name: INSTANCE_COL }] }]]),
+                    'rasa'
+                )
+            ).toBeNull();
+        });
+    });
+
+    describe('ShouldSkipReconciledFieldMap', () => {
+        it('does NOT skip newly added columns that are not yet in entity metadata', () => {
+            expect(ShouldSkipReconciledFieldMap('string', 'new_col', undefined, undefined)).toEqual({ Skip: false });
+            expect(ShouldSkipReconciledFieldMap('string', 'new_col', undefined, new Set(['other_deferred']))).toEqual({ Skip: false });
+        });
+
+        it('skips columns explicitly deferred by the SchemaEvolution row-size/column budget', () => {
+            expect(ShouldSkipReconciledFieldMap('string', 'WideCol', undefined, new Set(['widecol']))).toEqual({
+                Skip: true,
+                Reason: 'deferred',
+            });
+        });
+
+        it('skips existing columns whose SQL type family conflicts with the incoming source field', () => {
+            expect(ShouldSkipReconciledFieldMap('integer', 'code', 'NVARCHAR(255)', undefined)).toEqual({
+                Skip: true,
+                Reason: 'type_family_conflict',
+            });
+            expect(ShouldSkipReconciledFieldMap('string', 'code', 'NVARCHAR(255)', undefined)).toEqual({
+                Skip: false,
+            });
         });
     });
 

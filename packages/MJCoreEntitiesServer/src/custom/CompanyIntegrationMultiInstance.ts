@@ -1,50 +1,21 @@
-export type CompanyIntegrationStorageMode = 'Shared' | 'Per Instance';
+import {
+    DeriveInstanceCodeSlug,
+    DeriveIntegrationSchemaName,
+    INSTANCE_CODE_COLUMN_NAME,
+    IsValidInstanceCode,
+    TrimUnderscores,
+    type CompanyIntegrationStorageMode,
+} from '@memberjunction/core-entities';
 
-export const INSTANCE_CODE_COLUMN_NAME = '__mj_integration_InstanceCode';
+export {
+    DeriveInstanceCodeSlug,
+    DeriveIntegrationSchemaName,
+    INSTANCE_CODE_COLUMN_NAME,
+    IsValidInstanceCode,
+    type CompanyIntegrationStorageMode,
+};
 
-const INSTANCE_CODE_RE = /^[a-z0-9][a-z0-9_]{0,31}$/;
 const MAX_PG_IDENTIFIER_BYTES = 63; // PostgreSQL NAMEDATALEN (64) minus 1 null-terminator byte
-
-/**
- * Returns true when `code` is a valid SQL-safe lowercase instance slug (1-32 chars, no `|`).
- */
-export function IsValidInstanceCode(code: string | null | undefined): boolean {
-    if (!code) return false;
-    return INSTANCE_CODE_RE.test(code);
-}
-
-function trimUnderscores(value: string): string {
-    let start = 0;
-    let end = value.length;
-    while (start < end && value.charCodeAt(start) === 95) start++;
-    while (end > start && value.charCodeAt(end - 1) === 95) end--;
-    return value.slice(start, end);
-}
-
-/**
- * Derives a SQL-safe lowercase instance slug from a human-readable connection name.
- */
-export function DeriveInstanceCodeSlug(name: string | null | undefined): string {
-    const normalized = (name ?? '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '_');
-    const cleaned = trimUnderscores(trimUnderscores(normalized).slice(0, 32));
-    return cleaned.length > 0 ? cleaned : 'default';
-}
-
-/**
- * Derives the database schema name for an integration connection based on storage mode.
- */
-export function DeriveIntegrationSchemaName(
-    integrationName: string | null | undefined,
-    instanceCode?: string | null,
-    storageMode: CompanyIntegrationStorageMode = 'Shared',
-): string {
-    const base = (integrationName || 'integration').toLowerCase().replace(/[^a-z0-9_]/g, '_');
-    const slug = (instanceCode ?? '').trim().toLowerCase();
-    if (storageMode === 'Per Instance' && slug.length > 0) {
-        return `${base}_${slug}`;
-    }
-    return base;
-}
 
 export interface MultiInstanceValidationInput {
     IsNewRecord: boolean;
@@ -72,7 +43,8 @@ function resolveUniqueSlug(baseSlug: string, takenLower: ReadonlySet<string>): s
     }
     for (let i = 2; i < 1000; i++) {
         const suffix = `_${i}`;
-        const candidate = `${baseSlug.slice(0, 32 - suffix.length)}${suffix}`;
+        const prefix = TrimUnderscores(baseSlug.slice(0, 32 - suffix.length)) || 'conn';
+        const candidate = `${prefix}${suffix}`;
         if (!takenLower.has(candidate.toLowerCase())) {
             return candidate;
         }
@@ -122,7 +94,7 @@ export function ValidateCompanyIntegrationMultiInstance(
 
     if (resolvedCode !== null && !IsValidInstanceCode(resolvedCode)) {
         errors.push(
-            `InstanceCode '${resolvedCode}' must be 1-32 lowercase alphanumeric or underscore characters starting with a letter or digit.`,
+            `InstanceCode '${resolvedCode}' must be 1-32 lowercase alphanumeric or single-underscore characters starting and ending with a letter or digit.`,
         );
     }
 

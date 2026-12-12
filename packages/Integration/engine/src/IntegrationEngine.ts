@@ -4,18 +4,19 @@ import { CompositeKey, DatabaseProviderBase, IMetadataProvider, LogError, LogSta
 import { RunOwnershipLostError, RunOwnershipService, type TerminalRunStatus } from './RunOwnershipService.js';
 import { BaseSingleton, EscapeSQLString, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import { IntegrationEngineBase } from '@memberjunction/integration-engine-base';
-import type {
-    MJCompanyIntegrationEntity,
-    MJCompanyIntegrationEntityMapEntity,
-    MJCompanyIntegrationFieldMapEntity,
-    MJCompanyIntegrationRunEntity,
-    MJCompanyIntegrationRunDetailEntity,
-    MJCompanyIntegrationRecordMapEntity,
-    MJCompanyIntegrationSyncWatermarkEntity,
-    MJIntegrationEntity,
-    MJIntegrationSourceTypeEntity,
-    MJIntegrationObjectEntity,
-    MJIntegrationObjectFieldEntity,
+import {
+    DeriveIntegrationSchemaName,
+    type MJCompanyIntegrationEntity,
+    type MJCompanyIntegrationEntityMapEntity,
+    type MJCompanyIntegrationFieldMapEntity,
+    type MJCompanyIntegrationRunEntity,
+    type MJCompanyIntegrationRunDetailEntity,
+    type MJCompanyIntegrationRecordMapEntity,
+    type MJCompanyIntegrationSyncWatermarkEntity,
+    type MJIntegrationEntity,
+    type MJIntegrationSourceTypeEntity,
+    type MJIntegrationObjectEntity,
+    type MJIntegrationObjectFieldEntity,
 } from '@memberjunction/core-entities';
 import type {
     ICompanyIntegrationEntityMap,
@@ -1936,8 +1937,9 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             return;
         }
         const derivedSchema = companyIntegration.Integration
-            ? companyIntegration.Integration.toLowerCase().replace(/[^a-z0-9_]/g, '_')
+            ? DeriveIntegrationSchemaName(companyIntegration.Integration, null, 'Shared')
             : null;
+        const hasInstanceCode = (companyIntegration.InstanceCode ?? '').trim().length > 0;
 
         const legacyEntities: Array<{ EntityID: string; SchemaName: string; BaseTable: string; Name: string }> = [];
         for (const em of entityMaps) {
@@ -1951,6 +1953,13 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             const hasInstanceCodeInPK = info.PrimaryKeys.some(
                 pk => pk.Name.toLowerCase() === INSTANCE_CODE_COLUMN.toLowerCase()
             );
+            if (hasInstanceCodeInPK && !hasInstanceCode) {
+                throw new Error(
+                    `NULL_INSTANCE_CODE_COMPOSITE_PK_CONFLICT: Cannot sync connection '${companyIntegration.ID}' in Shared storage mode ` +
+                    `without an InstanceCode because table ${info.SchemaName}.${info.BaseTable} (${info.Name}) includes ` +
+                    `${INSTANCE_CODE_COLUMN} in its primary key. Assign an InstanceCode to this connection first.`
+                );
+            }
             if (!hasInstanceCodeInPK) {
                 legacyEntities.push({
                     EntityID: info.ID,
@@ -4468,20 +4477,22 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         // key column (or a made-up `ID`) handed a composite key to one column as "v1|v2" and failed the load.
         const pkFields = entityInfo.PrimaryKeys;
         const instanceCode = companyIntegration?.InstanceCode?.trim() || null;
-        const hasInstanceCol = instanceCode !== null && (entityInfo.Fields ?? []).some(
+        const entityHasInstanceCol = (entityInfo.Fields ?? []).some(
             f => !f.IsVirtual && f.Name.toLowerCase() === INSTANCE_CODE_COLUMN.toLowerCase()
         );
         const instancePKIdx = pkFields.findIndex(
             pk => pk.Name.toLowerCase() === INSTANCE_CODE_COLUMN.toLowerCase()
         );
+        const shouldScopeInstance = entityHasInstanceCol && (instanceCode !== null || instancePKIdx >= 0);
 
         const scopedChanges: Array<{ RecordID: string; Type: string; ChangedAt: string; Fields: Record<string, unknown> }> = [];
         for (const [recordID, change] of latestByRecord) {
             if (change.Type === 'Delete') {
-                if (hasInstanceCol) {
+                if (shouldScopeInstance) {
                     if (instancePKIdx >= 0) {
                         const parts = recordID.split('|');
-                        if (parts[instancePKIdx] !== instanceCode) {
+                        const expectedPart = instanceCode ?? '';
+                        if ((parts[instancePKIdx] ?? '') !== expectedPart) {
                             continue;
                         }
                     } else if (companyIntegration?.ID) {
@@ -4506,8 +4517,9 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
                 const entity = await md.GetEntityObject(entityMap.Entity, contextUser);
                 const loaded = await entity.InnerLoad(this.buildEntityPrimaryKey(recordID, pkFields));
                 if (loaded) {
-                    if (hasInstanceCol) {
-                        const rowInstance = String(entity.Get(INSTANCE_CODE_COLUMN) ?? '').trim();
+                    if (shouldScopeInstance) {
+                        const rawVal = entity.Get(INSTANCE_CODE_COLUMN);
+                        const rowInstance = rawVal == null ? null : (String(rawVal).trim() || null);
                         if (rowInstance !== instanceCode) {
                             continue;
                         }
@@ -4548,12 +4560,18 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             throw new Error(`Cannot push ${entityMap.Entity}: entity not found in metadata.`);
         }
         const instanceCode = companyIntegration.InstanceCode?.trim() || null;
-        const hasInstanceCol = instanceCode !== null && (entityInfo.Fields ?? []).some(
+        const entityHasInstanceCol = (entityInfo.Fields ?? []).some(
             f => !f.IsVirtual && f.Name.toLowerCase() === INSTANCE_CODE_COLUMN.toLowerCase()
         );
-        const instanceFilter = hasInstanceCol
-            ? `${INSTANCE_CODE_COLUMN}='${EscapeSQLString(instanceCode!)}'`
-            : undefined;
+        const hasInstancePK = entityInfo.PrimaryKeys.some(
+            pk => pk.Name.toLowerCase() === INSTANCE_CODE_COLUMN.toLowerCase()
+        );
+        let instanceFilter: string | undefined;
+        if (entityHasInstanceCol && instanceCode !== null) {
+            instanceFilter = `${INSTANCE_CODE_COLUMN}='${EscapeSQLString(instanceCode)}'`;
+        } else if (entityHasInstanceCol && hasInstancePK) {
+            instanceFilter = `${INSTANCE_CODE_COLUMN} IS NULL`;
+        }
 
         const allResult = await rv.RunView<Record<string, unknown>>({
             EntityName: entityMap.Entity,
