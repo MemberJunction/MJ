@@ -230,6 +230,29 @@ These are exposed to the browser via MJServer's `RealtimeBridgeResolver`:
 (returns `RecordingFileID` once registered). Call them from the browser with `GraphQLLiveKitClient` in
 `@memberjunction/graphql-dataprovider`.
 
+## Signed Webhook Handling & Idempotent `egress_ended` Dispatch
+
+`HandleLiveKitWebhookHttp` and `LiveKitWebhookDispatcher` provide a generic HTTP verification and
+asynchronous event dispatch pipeline mounted in `@memberjunction/server` via `ApiRoute('/livekit/webhook')`:
+
+- **Cryptographic verification**: Reads raw payload bytes and validates the LiveKit `Authorization` JWT + SHA-256 body digest via `LiveKitWebhookParser` (`WebhookReceiver`). Rejects non-raw JSON bodies with `400` and invalid/missing signatures with `401` before any dispatch occurs.
+- **Fast acknowledgement**: Responds `200 OK` immediately upon valid verification before scheduling downstream handlers asynchronously.
+- **Idempotent `egress_ended`**: Deduplicates webhook deliveries by `EventID` and `EgressID` (atomically backed by `LiveKitRoomRegistryService.TryClaimEgressProcessing`), invoking the registered `egress_ended` recording handler (`RegisterMeetingRecordingFile`) at most once per egress job and persisting failed egress outcomes in `RoomStateJSON`.
+- **Decoupled consumers**: `SetSipHandler`, `SetEgressEndedHandler`, `SetRegistryHandler`, and `AddListener` allow optional modules (such as `@memberjunction/telephony-adapters`) to subscribe without owning the HTTP route.
+
+## Multi-Instance Coordination (`LiveKitRoomRegistryService`)
+
+`LiveKitRoomRegistryService` (backed by the dual-DB `LiveKitRoomRegistry` entity, SQL Server & PostgreSQL) replaces process-local in-memory maps for horizontal MJAPI deployments:
+
+- **`TryClaimSipRoom` / `RenewSipLease` / `ReleaseSipClaim`**: Optimistic compare-and-set (CAS) leases with server-clock (`GETUTCDATE()` / `NOW()`) expiration bounds prevent split-brain duplicate inbound SIP agent joins.
+- **`TryAcquireWatcherLease` / `RenewWatcherLease` / `ReleaseWatcherLease`**: Ensures at most one MJAPI instance acts as the fallback SIP room watcher using well-known registry key `LIVEKIT_SIP_WATCHER_LEASE_KEY`.
+- **`AdjustSessionBridgeCount` / `UpsertRoomHost`**: Tracks active host instance IDs and agent session bridge counts across instances.
+- **`SetTurnState` / `GetTurnState`**: Persists compact turn-taking snapshots (`TurnStateJSON`) for cross-instance fallback queries.
+
+## Compact `mj.turn` Snapshot Push
+
+`LiveKitParticipantService.SetParticipantTurnSnapshot` and `LiveKitAgentRoomCoordinator.PublishRoomTurnSnapshot` push compact JSON snapshots onto the host bot's `mj.turn` (`LIVEKIT_TURN_ATTRIBUTE_KEY`) participant attribute via native LiveKit room attribute events, eliminating 1-second GraphQL polling (`GetLiveKitRoomTurnState`, now deprecated for in-room viewers). `LiveKitParticipantService.RemoveParticipant` provides server-authoritative bot eviction during cross-instance session stops.
+
 ## License
 
 Business Source License 1.1 — see [LICENSE](../../LICENSE) for details.

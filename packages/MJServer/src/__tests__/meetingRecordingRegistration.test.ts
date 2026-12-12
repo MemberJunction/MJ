@@ -159,6 +159,22 @@ describe('registerMeetingRecordingFile', () => {
     expect(runViewMock).toHaveBeenCalledTimes(1);
   });
 
+  it('returns existing RecordingFileID idempotently when the matched Conversation already recorded the same EgressID', async () => {
+    runViewMock.mockResolvedValueOnce({
+      Success: true,
+      Results: [{ ID: 'conv-by-egress', RecordingFileID: 'existing-file-777', EgressID: 'eg-1' }],
+    });
+    const { provider, created } = makeProvider();
+    const result = await RegisterMeetingRecordingFile(egress, user, provider);
+    expect(result).toEqual({
+      Success: true,
+      RecordingFileID: 'existing-file-777',
+      ConversationID: 'conv-by-egress',
+    });
+    expect(created.file).toHaveLength(0);
+    expect(created.conversation).toHaveLength(0);
+  });
+
   it('creates a Meeting-Room Conversation when none exists', async () => {
     runViewMock.mockResolvedValue({ Success: true, Results: [] }); // neither lookup matches
     const { provider, created } = makeProvider();

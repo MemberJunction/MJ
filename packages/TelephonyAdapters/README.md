@@ -44,6 +44,7 @@ npm install @memberjunction/telephony-adapters
 - **`StartCalendarScheduler`** (`src/telephony/calendar-scheduler.ts`) — polls scheduled calendar invites via Microsoft Graph (`CalendarWatcher` + `ScheduledBridgeRunner`) and starts Teams meeting bridge sessions automatically.
 - **`IAgentSessionManager` / `DefaultAgentSessionManager`** (`src/sessionManager.ts`) — creates `MJ: Conversations` and `MJ: AI Agent Sessions` records when no custom host session manager is supplied.
 - **Security & admission guards** — `ResolveInboundContext` enforces a dedicated least-privilege `inboundRunAsUserEmail` for inbound calls; `AuthorizeOutboundCallOrRelease` and `OutboundRateLimiter` enforce outbound destination policies and per-user rate limits; `TelephonyCapacity` enforces `maxConcurrentCalls` across carriers.
+- **Multi-instance LiveKit SIP coordination & shared webhook ingress** — `LiveKitSipExtension` subscribes to verified LiveKit events through `@memberjunction/livekit-room-server`'s `LiveKitWebhookDispatcher` (fed by MJServer's canonical `ApiRoute('/livekit/webhook')` endpoint) and exposes `CreateLiveKitSipRouter` (delegating to `HandleLiveKitWebhookHttp`) for backwards compatibility. Both `LiveKitSipTelephonyService.ClaimRoom` and `LiveKitSipExtension`'s room watcher lease use optimistic CAS leases backed by `LiveKitRoomRegistryService` (`LiveKitRoomRegistry` table across SQL Server and PostgreSQL) so multi-instance MJAPI deployments never double-admit SIP calls.
 
 ## Configuration
 

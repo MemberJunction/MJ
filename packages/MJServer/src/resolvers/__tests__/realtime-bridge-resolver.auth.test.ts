@@ -1,0 +1,195 @@
+import 'reflect-metadata';
+
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import {
+  InMemoryLiveKitRoomRegistryStore,
+  LiveKitAgentRoomCoordinator,
+  LiveKitParticipantService,
+  LiveKitRoomRegistryService,
+  RoomAuthorizationService,
+} from '@memberjunction/livekit-room-server';
+import { RealtimeBridgeResolver } from '../RealtimeBridgeResolver.js';
+
+const mockState = vi.hoisted(() => ({
+  bridgeRows: new Map<
+    string,
+    {
+      ID: string;
+      ExternalConnectionID: string | null;
+      BotParticipantID: string | null;
+      HostInstanceID: string | null;
+      Status: string;
+      CloseReason: string | null;
+      DisconnectedAt: Date | null;
+      Save: () => Promise<boolean>;
+      LatestResult?: { CompleteMessage?: string };
+    }
+  >(),
+  lastExtraFilter: '' as string,
+  lastBypassCache: false as boolean,
+}));
+
+vi.mock('@memberjunction/core', async () => {
+  const actual = await vi.importActual<typeof import('@memberjunction/core')>('@memberjunction/core');
+  return {
+    ...actual,
+    RunView: class extends actual.RunView {
+      public static override FromMetadataProvider(): actual.RunView {
+        return {
+          RunView: vi.fn(async (params: { ExtraFilter?: string; BypassCache?: boolean }) => {
+            mockState.lastExtraFilter = params.ExtraFilter ?? '';
+            mockState.lastBypassCache = Boolean(params.BypassCache);
+            const idMatch = /ID='([^']+)'/i.exec(params.ExtraFilter ?? '');
+            const id = idMatch ? idMatch[1] : '';
+            const row = mockState.bridgeRows.get(id);
+            return {
+              Success: true,
+              Results: row ? [row] : [],
+            };
+          }),
+        } as unknown as actual.RunView;
+      }
+    },
+  };
+});
+
+class TestableRealtimeBridgeResolver extends RealtimeBridgeResolver {
+  public TestUser: UserInfo | undefined = {
+    ID: 'user-owner-1',
+    Name: 'Owner',
+    Email: 'owner@example.com',
+  } as UserInfo;
+
+  protected override GetUserFromPayload(): UserInfo | undefined {
+    return this.TestUser;
+  }
+}
+
+describe('RealtimeBridgeResolver cross-instance StopLiveKitAgentRoomSession auth & GetLiveKitRoomTurnState fallback', () => {
+  let resolver: TestableRealtimeBridgeResolver;
+  let store: InMemoryLiveKitRoomRegistryStore;
+  const fakeProvider = { PlatformKey: 'sqlserver' } as unknown as IMetadataProvider;
+  const ctx = {
+    providers: [{ provider: fakeProvider, type: 'Read-Write' }],
+    userPayload: { email: 'owner@example.com' },
+  } as never;
+
+  beforeEach(() => {
+    resolver = new TestableRealtimeBridgeResolver();
+    store = new InMemoryLiveKitRoomRegistryStore();
+    LiveKitRoomRegistryService.Instance.SetStore(store);
+    mockState.bridgeRows.clear();
+    mockState.lastExtraFilter = '';
+    mockState.lastBypassCache = false;
+    vi.spyOn(LiveKitAgentRoomCoordinator.Instance, 'GetRoomForBridge').mockReturnValue(undefined);
+    vi.spyOn(LiveKitAgentRoomCoordinator.Instance, 'GetRoomTurnState').mockReturnValue(null);
+    RoomAuthorizationService.Instance.SetAuthorizerForTesting(undefined);
+    RealtimeBridgeResolver.SetCrossInstanceParticipantService(undefined);
+  });
+
+  it('fails closed when bridgeID is absent from local coordinator AND missing in DB (never skips AuthorizeRoomAccess)', async () => {
+    const authSpy = vi.fn(async () => ({ Authorized: true }));
+    RoomAuthorizationService.Instance.SetAuthorizerForTesting(authSpy);
+
+    const removeParticipant = vi.fn(async () => undefined);
+    RealtimeBridgeResolver.SetCrossInstanceParticipantService(
+      new LiveKitParticipantService({ ServerUrl: 'https://lk.test', ApiKey: 'k', ApiSecret: 's' }, {
+        updateParticipant: vi.fn(async () => ({} as never)),
+        removeParticipant,
+      }),
+    );
+
+    const stopped = await resolver.StopLiveKitAgentRoomSession('bridge-does-not-exist', ctx);
+
+    expect(stopped).toBe(false);
+    expect(mockState.lastBypassCache).toBe(true);
+    expect(authSpy).not.toHaveBeenCalled();
+    expect(removeParticipant).not.toHaveBeenCalled();
+  });
+
+  it('enforces AuthorizeRoomAccess on Instance B when bridge was started on Instance A and denies unauthorized callers', async () => {
+    const saveMock = vi.fn(async () => true);
+    mockState.bridgeRows.set('bridge-inst-a', {
+      ID: 'bridge-inst-a',
+      ExternalConnectionID: 'private-meet-99',
+      BotParticipantID: 'agent-bot-99',
+      HostInstanceID: 'mjapi-a:4001',
+      Status: 'Connected',
+      CloseReason: null,
+      DisconnectedAt: null,
+      Save: saveMock,
+    });
+
+    const authSpy = vi.fn(async () => ({ Authorized: false, Reason: 'Not a room participant' }));
+    RoomAuthorizationService.Instance.SetAuthorizerForTesting(authSpy);
+
+    const removeParticipant = vi.fn(async () => undefined);
+    RealtimeBridgeResolver.SetCrossInstanceParticipantService(
+      new LiveKitParticipantService({ ServerUrl: 'https://lk.test', ApiKey: 'k', ApiSecret: 's' }, {
+        updateParticipant: vi.fn(async () => ({} as never)),
+        removeParticipant,
+      }),
+    );
+
+    const stopped = await resolver.StopLiveKitAgentRoomSession('bridge-inst-a', ctx);
+
+    expect(stopped).toBe(false);
+    expect(authSpy).toHaveBeenCalledWith('private-meet-99', resolver.TestUser, fakeProvider);
+    expect(removeParticipant).not.toHaveBeenCalled();
+    expect(saveMock).not.toHaveBeenCalled();
+  });
+
+  it('evicts bot via RoomServiceClient.removeParticipant, marks bridge Disconnected, and decrements registry count for authorized cross-instance stop', async () => {
+    await LiveKitRoomRegistryService.Instance.AdjustSessionBridgeCount('private-meet-99', 'mjapi-a:4001', 2, 'user-owner-1');
+
+    const saveMock = vi.fn(async () => true);
+    const bridgeRow = {
+      ID: 'bridge-inst-a',
+      ExternalConnectionID: 'private-meet-99',
+      BotParticipantID: 'agent-bot-99',
+      HostInstanceID: 'mjapi-a:4001',
+      Status: 'Connected',
+      CloseReason: null as string | null,
+      DisconnectedAt: null as Date | null,
+      Save: saveMock,
+    };
+    mockState.bridgeRows.set('bridge-inst-a', bridgeRow);
+
+    RoomAuthorizationService.Instance.SetAuthorizerForTesting(async () => ({ Authorized: true }));
+
+    const removeParticipant = vi.fn(async () => undefined);
+    RealtimeBridgeResolver.SetCrossInstanceParticipantService(
+      new LiveKitParticipantService({ ServerUrl: 'https://lk.test', ApiKey: 'k', ApiSecret: 's' }, {
+        updateParticipant: vi.fn(async () => ({} as never)),
+        removeParticipant,
+      }),
+    );
+
+    const stopped = await resolver.StopLiveKitAgentRoomSession('bridge-inst-a', ctx);
+
+    expect(stopped).toBe(true);
+    expect(removeParticipant).toHaveBeenCalledWith('private-meet-99', 'agent-bot-99');
+    expect(bridgeRow.Status).toBe('Disconnected');
+    expect(bridgeRow.CloseReason).toBe('Explicit');
+    expect(bridgeRow.DisconnectedAt).toBeInstanceOf(Date);
+    expect(saveMock).toHaveBeenCalledTimes(1);
+
+    const registryRow = await LiveKitRoomRegistryService.Instance.GetRoomRecord('private-meet-99');
+    expect(registryRow?.SessionBridgeCount).toBe(1);
+  });
+
+  it('falls back to LiveKitRoomRegistry TurnStateJSON on Instance B when local GetRoomTurnState is null', async () => {
+    RoomAuthorizationService.Instance.SetAuthorizerForTesting(async () => ({ Authorized: true }));
+    await LiveKitRoomRegistryService.Instance.SetTurnState('cross-turn-room', 'mjapi-a:4001', {
+      V: 1,
+      Room: 'cross-turn-room',
+      Holder: 'Sage',
+      HumanSpeaking: false,
+    });
+
+    const result = await resolver.GetLiveKitRoomTurnState('cross-turn-room', ctx);
+    expect(result.Success).toBe(true);
+    expect(JSON.parse(result.StateJSON ?? '{}')).toMatchObject({ Room: 'cross-turn-room', Holder: 'Sage' });
+  });
+});

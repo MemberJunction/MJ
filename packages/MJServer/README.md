@@ -853,6 +853,12 @@ startup wiring that connects the Communication engine to the work queue, and the
 
 ### Public `/comms` routes
 
+`MountPublicCoreRoutes()` (`src/coreRoutes.ts`) also mounts the signed LiveKit webhook router (`CreateLiveKitWebhookRouter()` from `src/rest/LiveKitWebhookHandler.ts`) at `ApiRoute('/livekit/webhook')` (with `/livekit` reserved in `serverExtensionReservedRoots.ts`). It validates raw-body HMAC/JWT signatures (`401` on invalid signature, `400` on parsed non-raw body), acknowledges `200 OK` immediately, and dispatches `egress_ended` idempotently into `RegisterMeetingRecordingFile`.
+
+In `RealtimeBridgeResolver`, `StopLiveKitAgentRoomSession` enforces `RoomAuthorizationService.Instance.AuthorizeRoomAccess` across every MJAPI instance (looking up durable `MJ: AI Agent Session Bridges` rows when not held locally, failing closed if missing, evicting the bot via `RoomServiceClient.removeParticipant`, and updating `LiveKitRoomRegistry`), while `GetLiveKitRoomTurnState` is deprecated for in-room viewers in favor of native `mj.turn` participant attribute updates with `LiveKitRoomRegistry` cross-instance fallback.
+
+### Communications routes
+
 `MountPublicCoreRoutes()` (`src/coreRoutes.ts`) mounts the router from `CreateCommsWebhookHandler()` at
 `ApiRoute('/comms')`, ahead of the authentication middleware, so the routes sit under `MJAPI_BASE_PATH` like
 every other core route. `/comms` is a reserved root for server extensions. No route requires a signed-in user;

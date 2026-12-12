@@ -1,6 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
-import type { LiveKitRoomWebhookEvent } from '@memberjunction/livekit-room-server';
+import {
+    InMemoryLiveKitRoomRegistryStore,
+    LiveKitRoomRegistryService,
+    type LiveKitRoomWebhookEvent,
+} from '@memberjunction/livekit-room-server';
 
 const runViewMock = vi.hoisted(() => vi.fn());
 vi.mock('@memberjunction/core', async (importOriginal) => ({
@@ -83,6 +87,7 @@ beforeEach(() => {
     runViewMock.mockReset();
     runViewMock.mockResolvedValue({ Success: true, Results: [IDENTITY] });
     vi.mocked(LogError).mockClear();
+    LiveKitRoomRegistryService.Instance.SetStore(new InMemoryLiveKitRoomRegistryStore());
 });
 afterEach(() => vi.useRealTimers());
 

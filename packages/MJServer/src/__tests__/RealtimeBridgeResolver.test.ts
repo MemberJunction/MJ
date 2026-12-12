@@ -82,6 +82,14 @@ vi.mock('@memberjunction/livekit-room-server', () => ({
   })(),
   LiveKitParticipantService: class {
     SetAgentVision = h.setAgentVision;
+    RemoveParticipant = vi.fn(async () => ({ Success: true }));
+    IsConfigured = false;
+  },
+  LiveKitRoomRegistryService: {
+    Instance: {
+      GetTurnState: vi.fn(async () => null),
+      AdjustSessionBridgeCount: vi.fn(async () => null),
+    },
   },
 }));
 
