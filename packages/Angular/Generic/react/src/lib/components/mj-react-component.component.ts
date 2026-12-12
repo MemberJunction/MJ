@@ -18,7 +18,7 @@ import {
 } from '@angular/core';
 import { Subject } from 'rxjs';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
-import { ComponentSpec, ComponentCallbacks, ComponentStyles, ComponentObject, BaseEventArgs, StyleOverrides } from '@memberjunction/interactive-component-types';
+import { ComponentSpec, ComponentCallbacks, ComponentStyles, ComponentObject, BaseEventArgs, StyleOverrides, OpenUserViewOptions } from '@memberjunction/interactive-component-types';
 import { ReactBridgeService } from '../services/react-bridge.service';
 import { AngularAdapterService } from '../services/angular-adapter.service';
 import {
@@ -127,6 +127,7 @@ export interface UserSettingsChangedEvent {
         (ComponentEvent)="OnSandboxComponentEvent($event)"
         (FrameError)="OnSandboxFrameError($event)"
         (OpenEntityRecord)="OpenEntityRecord.emit($event)"
+        (OpenUserView)="OpenUserView.emit($event)"
         (UserSettingsChanged)="OnSandboxUserSettingsChanged($event)">
       </mj-component-frame-host>
     }
@@ -591,6 +592,9 @@ export class MJReactComponent extends BaseAngularComponent implements AfterViewI
    * initialise in order, and the other way round this captures undefined.
    */
   @Output() openEntityRecord = this.OpenEntityRecord;
+  @Output() OpenUserView = new EventEmitter<OpenUserViewOptions>();
+  /** @deprecated Use {@link OpenUserView}. */
+  @Output() openUserView = this.OpenUserView;
   @Output() UserSettingsChanged = new EventEmitter<UserSettingsChangedEvent>();
 
   /**
@@ -1373,6 +1377,9 @@ export class MJReactComponent extends BaseAngularComponent implements AfterViewI
       },
       NotifyEvent: async (eventName: string, args: BaseEventArgs) => {
         this.ComponentEvent.emit({ type: eventName, payload: args });
+      },
+      OpenUserView: (options: OpenUserViewOptions) => {
+        this.OpenUserView.emit(options);
       }
     };
   }

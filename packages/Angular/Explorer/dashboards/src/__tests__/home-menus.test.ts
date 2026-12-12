@@ -8,22 +8,22 @@ import { NextMenuFocusIndex, PlaceMenu } from '../Home/home-menus';
 describe('PlaceMenu', () => {
   const viewport = { Width: 1000, Height: 800 };
   it('right-aligns the menu with the trigger, under it', () => {
-    expect(PlaceMenu({ Left: 700, Right: 724, Top: 100, Bottom: 124 }, 220, 0, 'right', viewport)).toEqual({ Left: 504, Top: 128, MaxHeight: 664 });
+    expect(PlaceMenu({ Left: 700, Right: 724, Top: 100, Bottom: 124 }, 220, 0, 'right', viewport)).toEqual({ Left: 504, Top: 128, MaxHeight: 664, Width: 220 });
   });
   it('left-aligns when right alignment would pass the left edge', () => {
-    expect(PlaceMenu({ Left: 20, Right: 44, Top: 100, Bottom: 124 }, 220, 0, 'right', viewport)).toEqual({ Left: 20, Top: 128, MaxHeight: 664 });
+    expect(PlaceMenu({ Left: 20, Right: 44, Top: 100, Bottom: 124 }, 220, 0, 'right', viewport)).toEqual({ Left: 20, Top: 128, MaxHeight: 664, Width: 220 });
   });
   it('keeps the menu inside the right edge', () => {
-    expect(PlaceMenu({ Left: 900, Right: 990, Top: 100, Bottom: 124 }, 300, 0, 'left', viewport)).toEqual({ Left: 692, Top: 128, MaxHeight: 664 });
+    expect(PlaceMenu({ Left: 900, Right: 990, Top: 100, Bottom: 124 }, 300, 0, 'left', viewport)).toEqual({ Left: 692, Top: 128, MaxHeight: 664, Width: 300 });
   });
   it('opens above the trigger when it does not fit below', () => {
-    expect(PlaceMenu({ Left: 100, Right: 124, Top: 700, Bottom: 724 }, 220, 200, 'right', viewport)).toEqual({ Left: 100, Top: 496, MaxHeight: 688 });
+    expect(PlaceMenu({ Left: 100, Right: 124, Top: 700, Bottom: 724 }, 220, 200, 'right', viewport)).toEqual({ Left: 100, Top: 496, MaxHeight: 688, Width: 220 });
   });
   it('keeps a measured menu that fits below under the trigger', () => {
-    expect(PlaceMenu({ Left: 700, Right: 724, Top: 400, Bottom: 424 }, 220, 200, 'right', viewport)).toEqual({ Left: 504, Top: 428, MaxHeight: 364 });
+    expect(PlaceMenu({ Left: 700, Right: 724, Top: 400, Bottom: 424 }, 220, 200, 'right', viewport)).toEqual({ Left: 504, Top: 428, MaxHeight: 364, Width: 220 });
   });
   it('opens below the trigger when the menu fits neither below nor above', () => {
-    expect(PlaceMenu({ Left: 100, Right: 124, Top: 300, Bottom: 324 }, 220, 600, 'right', viewport)).toEqual({ Left: 100, Top: 328, MaxHeight: 464 });
+    expect(PlaceMenu({ Left: 100, Right: 124, Top: 300, Bottom: 324 }, 220, 600, 'right', viewport)).toEqual({ Left: 100, Top: 328, MaxHeight: 464, Width: 220 });
   });
 });
 
@@ -35,6 +35,7 @@ describe('PlaceMenu: MaxHeight', () => {
       Left: 100,
       Top: 204,
       MaxHeight: 388,
+      Width: 300,
     });
   });
   it('gives a menu that opens above the room over the trigger: trigger top − 4 − 8 (520 − 4 − 8 = 508)', () => {
@@ -42,6 +43,7 @@ describe('PlaceMenu: MaxHeight', () => {
       Left: 500,
       Top: 116,
       MaxHeight: 508,
+      Width: 300,
     });
   });
   it('never limits a menu to less than 120px, below or above the trigger', () => {
@@ -52,6 +54,7 @@ describe('PlaceMenu: MaxHeight', () => {
       Left: 100,
       Top: 16,
       MaxHeight: 120,
+      Width: 220,
     });
   });
 });

@@ -1,7 +1,7 @@
 import { ChangeDetectorRef, Component, OnInit, OnDestroy, AfterViewInit, inject } from '@angular/core';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { RunView, IRunViewProvider } from '@memberjunction/core';
-import { BaseResourceComponent } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { ResourceData } from '@memberjunction/core-entities';
 import {
   IntegrationDataService,
@@ -39,6 +39,9 @@ interface NotificationBanner {
   styleUrls: ['./overview.component.css']
 })
 export class OverviewComponent extends BaseResourceComponent implements OnInit, OnDestroy, AfterViewInit {
+  private static readonly PREFS_SETTING = 'mj.integrations.overview.prefs.v1';
+
+  public SelectedWindowDays = 7;
 
   Summaries: IntegrationSummary[] = [];
   KPIs: IntegrationKPIs = {
@@ -62,14 +65,40 @@ export class OverviewComponent extends BaseResourceComponent implements OnInit, 
 
   async ngOnInit(): Promise<void> {
     super.ngOnInit();
+    const prefs = ReadUserJsonSetting<{ WindowDays?: number }>(
+      OverviewComponent.PREFS_SETTING,
+      {},
+      (raw) => {
+        const d = raw['WindowDays'];
+        return d === 7 || d === 14 || d === 30 ? { WindowDays: d } : {};
+      },
+    );
+    if (prefs.WindowDays) {
+      this.SelectedWindowDays = prefs.WindowDays;
+    }
+    const params = this.GetQueryParams();
+    const qpDays = Number(params['days']);
+    if (qpDays === 7 || qpDays === 14 || qpDays === 30) {
+      this.SelectedWindowDays = qpDays;
+    }
     this.dataService.Provider = this.ProviderToUse;
     await this.LoadData();
     this.NotifyLoadComplete();
   }
 
   ngOnDestroy(): void {
+    void FlushPendingUserJsonSetting(OverviewComponent.PREFS_SETTING);
     super.ngOnDestroy();
     this.clearNotificationTimer();
+  }
+
+  protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+    const qpDays = Number(params['days']);
+    if ((qpDays === 7 || qpDays === 14 || qpDays === 30) && qpDays !== this.SelectedWindowDays) {
+      this.SelectedWindowDays = qpDays;
+      WriteUserJsonSettingDebounced(OverviewComponent.PREFS_SETTING, { WindowDays: qpDays });
+      void this.LoadData();
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -84,7 +113,7 @@ export class OverviewComponent extends BaseResourceComponent implements OnInit, 
       const [summaries, activityFeed, dailyCounts] = await Promise.all([
         this.dataService.LoadIntegrationSummaries(provider),
         this.dataService.LoadRecentRuns(10, provider),
-        this.dataService.LoadDailyRecordCounts(7, provider)
+        this.dataService.LoadDailyRecordCounts(this.SelectedWindowDays, provider)
       ]);
       this.Summaries = summaries;
       this.KPIs = this.dataService.ComputeKPIs(summaries);

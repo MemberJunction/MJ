@@ -1,7 +1,8 @@
 {
   "fields": {
-    "Name": "Theme Studio",
-    "Description": "Author organization brand themes: tune a few seeds and see the full --mj-* token contract derived live across chrome and generated components, with per-mode accessibility validation.",
+    "Name": "Appearance Studio",
+    "Path": "appearance-studio",
+    "Description": "Design organization brand themes and customize the Explorer sign-in page with live --mj-* token derivation and per-mode accessibility validation.",
     "Icon": "fa-solid fa-palette",
     "DefaultForNewUser": false,
     "Color": "#8b5cf6",
@@ -19,6 +20,12 @@
         "Icon": "fa-solid fa-swatchbook",
         "ResourceType": "Custom",
         "DriverClass": "ThemeManagerResource"
+      },
+      {
+        "Label": "Sign-in Page",
+        "Icon": "fa-solid fa-right-to-bracket",
+        "ResourceType": "Custom",
+        "DriverClass": "LoginStudioResource"
       }
     ]
   },

@@ -133,11 +133,11 @@ import { AgentHandoffChecks } from '../checks/agent-handoff.checks';
 import { VideoDataSnapshotChecks } from '../checks/video-data-snapshot.checks';
 import { VideoGenerationCostChecks } from '../checks/video-generation-cost.checks';
 import { VideoStudioHandoffChecks } from '../checks/video-studio-handoff.checks';
-import { CommsV2CoreChecks } from '../checks/comms-v2-core.checks';
-import { CommsV2ComplianceChecks } from '../checks/comms-v2-compliance.checks';
-import { CommsV2SendChecks } from '../checks/comms-v2-send.checks';
-import { CommsV2ActivityChecks } from '../checks/comms-v2-activity.checks';
-import { CommsV2WireChecks } from '../checks/comms-v2-wire.checks';
+import { CommsCoreChecks } from '../checks/comms-core.checks';
+import { CommsComplianceChecks } from '../checks/comms-compliance.checks';
+import { CommsSendChecks } from '../checks/comms-send.checks';
+import { CommsActivityChecks } from '../checks/comms-activity.checks';
+import { CommsWireChecks } from '../checks/comms-wire.checks';
 import { VideoStudioProductionChecks } from '../checks/video-studio-production.checks';
 import { VideoStudioLiveSmokeChecks } from '../checks/video-studio-live-smoke.checks';
 import { SemanticGraphChecks } from '../checks/semantic-graph.checks';
@@ -175,6 +175,8 @@ import { RLSPerformanceChecks } from '../checks/rls-performance.checks';
 import { RLSSecurityPenTestChecks } from '../checks/rls-security-pentest.checks';
 import { RLSTransactionPerfGuardChecks } from '../checks/rls-transaction-perf-guards.checks';
 import { MessagingAdaptersChecks } from '../checks/messaging-adapters.checks';
+import { UserViewsPlatformChecks } from '../checks/user-views-platform.checks';
+import { ListsAndViewsGraphQLChecks } from '../checks/lists-and-views-graphql.checks';
 
 const makeCheck = (id: string): NamedCheck => ({ Id: id, Name: id, Fn: async () => { /* pass */ } });
 
@@ -240,7 +242,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['server-cache', ServerCacheChecks, 35],
         ['cache-immutability', CacheImmutabilityChecks, 15], // F1-F15 freeze-on-write runtime contract (IT81); F13/F14 cover review findings C1/C2, F15 covers M3 (dataset key collision)
         ['client-cache', ClientCacheChecks, 26],
-        ['runquery-cache', RunQueryCacheChecks, 21], // Q11 (B46 category collision) + Q12 (B45 hit-vs-miss permission parity) added 2026-07-20; Q13–Q21 (query definition changes) added 2026-10-14
+        ['runquery-cache', RunQueryCacheChecks, 22], // Q11 (B46 category collision) + Q12 (B45 hit-vs-miss permission parity) added 2026-07-20; Q13–Q21 (query definition changes) added 2026-10-14; Q22 (#7528 cross-user RunQuery cache isolation)
         // RLS1–RLS14 (rls-isolation.checks.ts) + KF1–KF6 (keyrowfilter.checks.ts, API-key row filters)
         // + RF1–RF3 (rolerowfilter.checks.ts, role filter edits) share one bundle
         ['rls-isolation', [...RlsIsolationChecks, ...KeyRowFilterChecks, ...RoleRowFilterChecks], 22],
@@ -270,11 +272,11 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['list-refresh', ListRefreshChecks, 7], // LR1-LR7 source fingerprint, routine, approval (IT175)
         ['list-from-query', ListFromQueryChecks, 5], // LQ1-LQ5 conversation SQL saved Pending, list linked, refresh, edit stops it (IT179)
         ['open-app-local-source', OpenAppLocalSourceChecks, 11], // OLS1-OLS11 install, upgrade and remove from a local folder (IT178)
-        ['comms-v2-core', CommsV2CoreChecks, 3], // CV2C1-CV2C3 Comms V2 schema, seeds, endpoint resolution (IT187)
-        ['comms-v2-compliance', CommsV2ComplianceChecks, 4], // CV2G1-CV2G4 Comms V2 compliance gate & jurisdiction rollup (IT188)
-        ['comms-v2-send', CommsV2SendChecks, 7], // CV2S1-CV2S7 Comms V2 send pipeline, chunking, templated delivery, suppressed recipient never reaches the provider, run-chunk completion, delivery guarantee on a stuck log, Admin Block uniqueness and append-only audit log on SQL Server (IT189)
-        ['comms-v2-activity', CommsV2ActivityChecks, 4], // CV2A1-CV2A4 Comms V2 activity worker, soft bounce policy, GDPR erasure, verified click (IT190)
-        ['comms-v2-wire', CommsV2WireChecks, 6], // CV2W1-CV2W6 one-click unsubscribe POST, signed webhook POST, V1 RunEntityCommunication and V2 Send to a suppressed recipient, over HTTP and GraphQL (IT191)
+        ['comms-core', CommsCoreChecks, 3], // CV2C1-CV2C3 Communications schema, seeds, endpoint resolution (IT187)
+        ['comms-compliance', CommsComplianceChecks, 4], // CV2G1-CV2G4 Communications compliance gate & jurisdiction rollup (IT188)
+        ['comms-send', CommsSendChecks, 7], // CV2S1-CV2S7 Communications send pipeline, chunking, templated delivery, suppressed recipient never reaches the provider, run-chunk completion, delivery guarantee on a stuck log, Admin Block uniqueness and append-only audit log on SQL Server (IT189)
+        ['comms-activity', CommsActivityChecks, 4], // CV2A1-CV2A4 Communications activity worker, soft bounce policy, GDPR erasure, verified click (IT190)
+        ['comms-wire', CommsWireChecks, 6], // CV2W1-CV2W6 one-click unsubscribe POST, signed webhook POST, direct RunEntityCommunication and compliance-pipeline Send to a suppressed recipient, over HTTP and GraphQL (IT191)
         ['open-app-teardown', OpenAppTeardownChecks, 2],
         ['user-routines', UserRoutinesChecks, 18],
         ['chief-of-staff', ChiefOfStaffChecks, 14], // COS1-COS14 ownership guards, run-now, policy cache, email approval-before-transport, extensible skills, rhythms, agent channels, two-user inter-agent round-trip, sub-agent policy ceiling (IT157)
@@ -415,6 +417,8 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['canon-wave8-importers-triggers-skip', CanonWave8ImportersTriggersSkipChecks, 3], // W8_1-W8_3 Wave 8 Slices 8.1-8.4: SKOS, Portable Bundles, Ossie 0.1.1, Metric Triggers, Skip Bridge (IT228)
         ['rls-transaction-perf-guards', RLSTransactionPerfGuardChecks, 6], // TPG1-TPG6 Live dual-DB RLS transaction-speed, I/O, plan-cache reuse & cold-compile regression guards (IT233)
         ['messaging-adapters', MessagingAdaptersChecks, 6], // MA1-MA6 UserCache singleton integrity, fail-closed sender resolution, IsDirectlyDiscoverable, AllowedAgentIDs, and live RBAC on @mention & thread affinity (IT236)
+        ['user-views-platform', UserViewsPlatformChecks, 6], // UVP1-UVP6 PR #7533 ViewTypes & ViewTypeRegistryCore, consolidated apps & UserInfoEngine prefs, FLS pill suppression & SQL gate, Create/List/Update User View CoreActions, ViewerQueryPlanner + GridEditSessionCore, and viewing ComponentSpecs (IT237)
+        ['lists-and-views-graphql', ListsAndViewsGraphQLChecks, 6], // LVG1-LVG6 Full-stack GraphQL Lists & User Views: multi-entity view CRUD + RunView + UserViewEngine, Lists/Categories CRUD, List Details management, ComposeLists set ops, MaterializeFromView/ApproveSource rehydration, and cross-user sharing + RLS (IT238)
     ];
 
     for (const [prefix, checks, expectedCount] of bundles) {
@@ -544,11 +548,11 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'cloudflare-clef': 6,
         'codegen-determinism': 6,
         'communication': 5,
-        'comms-v2-activity': 4,
-        'comms-v2-compliance': 4,
-        'comms-v2-core': 3,
-        'comms-v2-send': 7,
-        'comms-v2-wire': 6,
+        'comms-activity': 4,
+        'comms-compliance': 4,
+        'comms-core': 3,
+        'comms-send': 7,
+        'comms-wire': 6,
         'concurrency-conflict-client': 5,
         'concurrent': 2,
         'content-pipeline': 25,
@@ -597,6 +601,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'list-from-query': 5,
         'list-refresh': 7,
         'lists': 4,
+        'lists-and-views-graphql': 6,
         'lists-members-client': 1,
         'livekit-room': 1,
         'materialized-entity-read': 2,
@@ -756,7 +761,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'rls-transaction-perf-guards': 6,
         'role-elevation': 6,
         'rubrics': 15,
-        'runquery-cache': 21,
+        'runquery-cache': 22,
         'runquery-catalog': 6,
         'runquery-features': 17,
         'runquery-params': 10,
@@ -798,6 +803,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'user-elevation': 5,
         'user-impersonation': 5,
         'user-routines': 18,
+        'user-views-platform': 6,
         'video-data-snapshot': 3,
         'video-generation-cost': 2,
         'video-studio-handoff': 3,
@@ -833,7 +839,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(348);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(350);
     });
 });
 
@@ -1445,6 +1451,8 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'transaction-groups.TG5',
         'transaction-groups.TG6',
         'user-elevation.UE4',
+        'user-views-platform.UVP2',
+        'user-views-platform.UVP4',
         'view-execution.V8',
         'view-security.VS1',
         'view-security.VS2',

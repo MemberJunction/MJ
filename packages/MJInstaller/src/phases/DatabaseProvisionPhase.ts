@@ -263,6 +263,13 @@ export function BuildPostgresSetupSteps(config: PartialInstallConfig): PgSetupSt
   const maintenance = POSTGRES_MAINTENANCE_DB;
   const roleExists = 'SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = $1';
 
+  /**
+   * Privileged role created up front so schema-admin / CodeGen / migration logins can bypass
+   * database-level RLS policies (`mj_rls_bypass`), keeping `LOGIN` roles non-superuser on PostgreSQL
+   * and matching `V202612031300` on SQL Server.
+   */
+  const RLS_BYPASS_ROLE = 'mj_rls_bypass';
+
   const steps: PgSetupStep[] = [
     // (a) Server level, connected to the maintenance database.
     {
@@ -285,15 +292,31 @@ export function BuildPostgresSetupSteps(config: PartialInstallConfig): PgSetupSt
     })),
     {
       Database: maintenance,
+      Description: `Create RLS bypass role ${RLS_BYPASS_ROLE}`,
+      Sql: `CREATE ROLE ${QuotePgIdentifier(RLS_BYPASS_ROLE)} NOLOGIN`,
+      SkipIf: { Sql: roleExists, Param: RLS_BYPASS_ROLE },
+    },
+    {
+      Database: maintenance,
       Description: `Create CodeGen login role ${codeGenUser}`,
       Sql: `CREATE ROLE ${codeGen} LOGIN PASSWORD ${QuotePgLiteral(codeGenPassword)}`,
       SkipIf: { Sql: roleExists, Param: codeGenUser },
     },
     {
       Database: maintenance,
-      Description: `Create API login role ${apiUser}`,
-      Sql: `CREATE ROLE ${api} LOGIN PASSWORD ${QuotePgLiteral(apiPassword)}`,
+      Description: `Grant ${RLS_BYPASS_ROLE} to CodeGen login ${codeGenUser} so migrations and sync can bypass RLS`,
+      Sql: `GRANT ${QuotePgIdentifier(RLS_BYPASS_ROLE)} TO ${codeGen}`,
+    },
+    {
+      Database: maintenance,
+      Description: `Create API login role ${apiUser} (non-bypass, non-superuser)`,
+      Sql: `CREATE ROLE ${api} LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD ${QuotePgLiteral(apiPassword)}`,
       SkipIf: { Sql: roleExists, Param: apiUser },
+    },
+    {
+      Database: maintenance,
+      Description: `Grant cdp_UI role to API login ${apiUser}`,
+      Sql: `GRANT ${QuotePgIdentifier('cdp_UI')} TO ${api}`,
     },
   ];
 
@@ -395,6 +418,19 @@ export function GeneratePostgresValidateScript(config: PartialInstallConfig): st
           + `AND EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = '__mj') `
           + `THEN has_schema_privilege(${QuotePgLiteral(apiUser)}, '__mj', 'USAGE') ELSE false END)`,
         `API login ${apiUser} can use schema __mj`
+      ),
+      check(
+        `EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = ${QuotePgLiteral(codeGenUser)} `
+          + `AND (rolsuper OR rolbypassrls OR (EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') `
+          + `AND pg_has_role(${QuotePgLiteral(codeGenUser)}, 'mj_rls_bypass', 'MEMBER'))))`,
+        `CodeGen login ${codeGenUser} can bypass MJ RLS (mj_rls_bypass / BYPASSRLS)`
+      ),
+      check(
+        `EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = ${QuotePgLiteral(apiUser)} `
+          + `AND NOT rolsuper AND NOT rolbypassrls AND NOT (`
+          + `EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') `
+          + `AND pg_has_role(${QuotePgLiteral(apiUser)}, 'mj_rls_bypass', 'MEMBER')))`,
+        `API login ${apiUser} is non-exempt from MJ RLS (NOSUPERUSER, NOBYPASSRLS, not in mj_rls_bypass)`
       ),
     ].join('\nUNION ALL\n') + ';',
     '',
@@ -847,6 +883,86 @@ GO`;
   }
 
   /**
+   * SQL granting `VIEW DEFINITION ON SCHEMA::[__mj]` to the API runtime login so
+   * `VerifyRLSEnforcementRuntimeHealth` can inspect `sys.security_policies` and
+   * `sys.sql_modules` without `db_owner` privileges, or a skip-comment for `sa`.
+   */
+  private grantViewDefinitionBlock(user: string): string {
+    if (this.isBuiltInSysadmin(user)) {
+      return `-- Skipping GRANT VIEW DEFINITION ON SCHEMA::[__mj] TO [${user}] — sa is sysadmin (WARNING: sa/dbo bypasses RLS).
+GO`;
+    }
+    return `GRANT VIEW DEFINITION ON SCHEMA::[__mj] TO ${QuoteSqlIdentifier(user)};
+GO`;
+  }
+
+  /**
+   * SQL creating an idempotent database role (`mj_rls_bypass` or `cdp_UI`) before users join it.
+   */
+  private ensureDatabaseRoleBlock(role: string): string {
+    return `IF DATABASE_PRINCIPAL_ID(N'${EscapeSqlString(role)}') IS NULL
+BEGIN
+    CREATE ROLE ${QuoteSqlIdentifier(role)};
+    PRINT 'Created role: ${EscapeSqlString(role)}';
+END
+GO`;
+  }
+
+  /**
+   * Explicit `OBJECT_ID`-guarded grants on internal RLS substrate & System-only runtime objects
+   * (used by server-side `System` code and native RLS predicates; never exposes rows without a
+   * matching session context while RLS is active). Safe both before and after `mj migrate`.
+   */
+  private grantRuntimeSystemObjectsBlock(user: string): string {
+    if (this.isBuiltInSysadmin(user)) {
+      return `-- Skipping explicit System-only / UEP object grants for [${user}] — sa is sysadmin.
+GO`;
+    }
+    const qUser = QuoteSqlIdentifier(user);
+    const viewOrTableSelects = [
+      'UserEffectivePrincipal',
+      'vwNotetakerRecordingShards',
+      'vwUserConnectedAccountTokens',
+      'vwCommunicationSubscriptions',
+      'vwRecordAccessGrants',
+    ];
+    const execProcs = [
+      'spRefreshUserEffectivePrincipals',
+      'spCreateNotetakerRecordingShard',
+      'spUpdateNotetakerRecordingShard',
+      'spDeleteNotetakerRecordingShard',
+      'spCreateUserConnectedAccountToken',
+      'spUpdateUserConnectedAccountToken',
+      'spDeleteUserConnectedAccountToken',
+      'spCreateCommunicationSubscription',
+      'spUpdateCommunicationSubscription',
+      'spDeleteCommunicationSubscription',
+      'spCreateRecordAccessGrant',
+      'spUpdateRecordAccessGrant',
+      'spDeleteRecordAccessGrant',
+    ];
+    const tableSelectLines = viewOrTableSelects.map(
+      (obj) =>
+        `IF OBJECT_ID(N'[__mj].[${EscapeSqlString(obj)}]') IS NOT NULL GRANT SELECT ON [__mj].${QuoteSqlIdentifier(obj)} TO ${qUser};`
+    );
+    const fnLines = [
+      `IF OBJECT_ID(N'[__mj].[fn_mj_rls_user_effective_principals]', N'TF') IS NOT NULL GRANT SELECT ON [__mj].[fn_mj_rls_user_effective_principals] TO ${qUser};`,
+    ];
+    const procLines = execProcs.map(
+      (proc) =>
+        `IF OBJECT_ID(N'[__mj].[${EscapeSqlString(proc)}]', N'P') IS NOT NULL GRANT EXECUTE ON [__mj].${QuoteSqlIdentifier(proc)} TO ${qUser};`
+    );
+    return [
+      '-- Explicit grants for UEP / System-only server objects (safe on fresh DBs and re-runs post-migrate)',
+      '-- Note: if you omit db_datareader/db_datawriter in favor of cdp_UI-only isolation, re-run this block after `mj migrate`.',
+      ...tableSelectLines,
+      ...fnLines,
+      ...procLines,
+      'GO',
+    ].join('\n');
+  }
+
+  /**
    * SQL asserting that `user` exists in the database, or a self-reporting
    * pass-comment for a built-in sysadmin.
    *
@@ -925,17 +1041,33 @@ ${this.userBlock(codeGenUser)}
 ${this.userBlock(apiUser)}
 
 --============================================================================
--- 5. Grant roles
+-- 5. Create roles & grant least-privilege RLS-safe permissions
 --============================================================================
--- CodeGen needs elevated permissions for schema modifications
+-- Ensure RLS bypass & runtime entity roles exist (safe both pre- and post-migrate)
+${this.ensureDatabaseRoleBlock('mj_rls_bypass')}
+
+${this.ensureDatabaseRoleBlock('cdp_UI')}
+
+-- CodeGen needs db_owner + mj_rls_bypass for schema modifications, migrations, and sync push
+-- Note: SQL Server forbids adding built-in dbo (sa) to mj_rls_bypass; use a dedicated bypass login when RLS is active.
 ${this.roleGrantBlock(codeGenUser, 'db_owner')}
 
--- API user needs read/write + execute
+${this.roleGrantBlock(codeGenUser, 'mj_rls_bypass')}
+
+-- API user MUST NEVER receive db_owner or mj_rls_bypass (so native sp_rls_* predicates enforce per-request isolation).
+-- Grants cdp_UI, read/write/execute, VIEW DEFINITION ON SCHEMA::[__mj] (for startup RLS health checks),
+-- plus explicit UEP / System-only grants.
+${this.roleGrantBlock(apiUser, 'cdp_UI')}
+
 ${this.roleGrantBlock(apiUser, 'db_datareader')}
 
 ${this.roleGrantBlock(apiUser, 'db_datawriter')}
 
 ${this.grantExecuteBlock(apiUser)}
+
+${this.grantViewDefinitionBlock(apiUser)}
+
+${this.grantRuntimeSystemObjectsBlock(apiUser)}
 
 PRINT '';
 PRINT '=== MemberJunction database setup complete ===';
@@ -970,6 +1102,41 @@ ELSE
 ${this.validateUserBlock(codeGenUser)}
 
 ${this.validateUserBlock(apiUser)}
+
+-- Check RLS role & least-privilege API separation
+${
+  this.isBuiltInSysadmin(codeGenUser)
+    ? `PRINT '[WARN] CodeGen user ${EscapeSqlString(codeGenUser)} maps to dbo/sysadmin; use a dedicated mj_rls_bypass login when native RLS is active.';`
+    : `IF EXISTS (SELECT 1 FROM sys.database_role_members rm
+    JOIN sys.database_principals rp ON rm.role_principal_id = rp.principal_id
+    JOIN sys.database_principals mp ON rm.member_principal_id = mp.principal_id
+    WHERE rp.name = 'mj_rls_bypass' AND mp.name = '${EscapeSqlString(codeGenUser)}')
+    PRINT '[PASS] CodeGen user ${EscapeSqlString(codeGenUser)} is a member of mj_rls_bypass';
+ELSE
+    PRINT '[FAIL] CodeGen user ${EscapeSqlString(codeGenUser)} is NOT in mj_rls_bypass';`
+}
+
+${
+  this.isBuiltInSysadmin(apiUser)
+    ? `PRINT '[WARN] API user ${EscapeSqlString(apiUser)} is built-in sysadmin (bypasses native DB RLS). Use a dedicated non-exempt login (e.g. MJ_Connect) in production.';`
+    : `IF NOT EXISTS (SELECT 1 FROM sys.database_role_members rm
+    JOIN sys.database_principals rp ON rm.role_principal_id = rp.principal_id
+    JOIN sys.database_principals mp ON rm.member_principal_id = mp.principal_id
+    WHERE rp.name IN ('db_owner', 'mj_rls_bypass') AND mp.name = '${EscapeSqlString(apiUser)}')
+    PRINT '[PASS] API user ${EscapeSqlString(apiUser)} is neither db_owner nor mj_rls_bypass (RLS-safe)';
+ELSE
+    PRINT '[FAIL] API user ${EscapeSqlString(apiUser)} MUST NOT be in db_owner or mj_rls_bypass';
+
+IF EXISTS (
+    SELECT 1 FROM sys.database_permissions p
+    JOIN sys.schemas s ON p.major_id = s.schema_id AND p.class = 3
+    JOIN sys.database_principals mp ON p.grantee_principal_id = mp.principal_id
+    WHERE s.name = '__mj' AND p.permission_name = 'VIEW DEFINITION' AND mp.name = '${EscapeSqlString(apiUser)}'
+)
+    PRINT '[PASS] API user ${EscapeSqlString(apiUser)} holds VIEW DEFINITION ON SCHEMA::[__mj]';
+ELSE
+    PRINT '[FAIL] API user ${EscapeSqlString(apiUser)} lacks VIEW DEFINITION ON SCHEMA::[__mj]';`
+}
 
 PRINT '';
 PRINT '=== Validation complete ===';

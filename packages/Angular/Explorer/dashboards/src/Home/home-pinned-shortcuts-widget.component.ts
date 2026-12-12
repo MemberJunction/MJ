@@ -84,7 +84,7 @@ export interface PinnedMenuPositionStyle {
  * to medium 2-column compact cards to a dense horizontal row list in narrow sidebars, paired with a
  * clean clickable `Pinned` title dropdown trigger and opt-in collapse toggle (off by default).
  */
-@RegisterClass(BaseDashboardPart, HOME_PINNED_SHORTCUTS_WIDGET_CLASS)
+@RegisterClass(BaseDashboardPart, 'HomePinnedShortcutsWidget')
 @Component({
     standalone: false,
     selector: 'mj-home-pinned-shortcuts-widget',

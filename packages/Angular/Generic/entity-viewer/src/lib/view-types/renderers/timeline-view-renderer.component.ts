@@ -82,14 +82,18 @@ export interface TimelineViewConfig {
         @if (AvailableDateFields.length === 1) {
           <span class="date-field-label">{{ SelectedDateFieldDisplayName }}</span>
         } @else if (AvailableDateFields.length > 1) {
-          <select
-            class="date-field-select"
-            [value]="SelectedTimelineDateField"
-            (change)="SetTimelineDateField($any($event.target).value)">
-            @for (field of AvailableDateFields; track field.Name) {
-              <option [value]="field.Name">{{ field.DisplayNameOrName }}</option>
-            }
-          </select>
+          <mj-dropdown
+            class="date-field-dropdown"
+            AriaLabel="Timeline date field"
+            data-testid="timeline-date-field-select"
+            [Data]="DateFieldDropdownOptions"
+            TextField="Label"
+            ValueField="Value"
+            [ValuePrimitive]="true"
+            [Filterable]="true"
+            [ngModel]="SelectedTimelineDateField"
+            (ValueChange)="OnTimelineDateFieldDropdownChange($event)">
+          </mj-dropdown>
         }
       </div>
 
@@ -403,6 +407,18 @@ export class TimelineViewRendererComponent
     this.TimelineSortOrderState = this.TimelineSortOrderState === 'desc' ? 'asc' : 'desc';
     this.emitConfigChange();
     this.cdr.detectChanges();
+  }
+
+  /** Dropdown items bound to `<mj-dropdown>` for selecting the timeline date field. */
+  get DateFieldDropdownOptions(): Array<{ Value: string; Label: string }> {
+    return this.AvailableDateFields.map((f) => ({ Value: f.Name, Label: f.DisplayNameOrName }));
+  }
+
+  /** Handles `<mj-dropdown>` value selection for the timeline date field. */
+  public OnTimelineDateFieldDropdownChange(val: unknown): void {
+    if (typeof val === 'string' && val) {
+      this.SetTimelineDateField(val);
+    }
   }
 
   /** Change the date field used for the timeline, rebuild groups, then persist via config. */

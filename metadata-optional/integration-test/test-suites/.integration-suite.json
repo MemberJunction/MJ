@@ -682,7 +682,7 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
-            "TestID": "@lookup:MJ: Tests.Name=IT188 - Comms V2 Schema, Seeds and Endpoint Resolution",
+            "TestID": "@lookup:MJ: Tests.Name=IT188 - Communications Schema, Seeds and Endpoint Resolution",
             "Sequence": 15,
             "Status": "Active"
           },
@@ -697,7 +697,7 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
-            "TestID": "@lookup:MJ: Tests.Name=IT189 - Comms V2 Compliance Gate and Jurisdiction Rollup",
+            "TestID": "@lookup:MJ: Tests.Name=IT189 - Communications Compliance Gate and Jurisdiction Rollup",
             "Sequence": 15,
             "Status": "Active"
           },
@@ -712,7 +712,7 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
-            "TestID": "@lookup:MJ: Tests.Name=IT190 - Comms V2 Send Pipeline and Templated Delivery",
+            "TestID": "@lookup:MJ: Tests.Name=IT190 - Communications Send Pipeline and Templated Delivery",
             "Sequence": 15,
             "Status": "Active"
           },
@@ -727,7 +727,7 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
-            "TestID": "@lookup:MJ: Tests.Name=IT191 - Comms V2 Activity Worker and GDPR Erasure",
+            "TestID": "@lookup:MJ: Tests.Name=IT191 - Communications Activity Worker and GDPR Erasure",
             "Sequence": 15,
             "Status": "Active"
           },
@@ -742,7 +742,7 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
-            "TestID": "@lookup:MJ: Tests.Name=IT192 - Comms V2 Public Routes and Sends over the Wire (client transport)",
+            "TestID": "@lookup:MJ: Tests.Name=IT192 - Communications Public Routes and Sends over the Wire (client transport)",
             "Sequence": 87,
             "Status": "Active"
           },
@@ -3087,6 +3087,32 @@
           },
           "primaryKey": {
             "ID": "9EEB89B9-60A5-44CE-9CED-BE4011AE7A0A"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT237 - User Views, Data Explorer and Viewing Core Platform Seams",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "93461BDD-9318-40BE-9A43-295D5D7E6EE8"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT238 - Lists and User Views Full Stack (GraphQL)",
+            "Sequence": 88,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "96EA17C1-F7A7-41D3-81B1-8DA7F899E002"
+          },
+          "sync": {
+            "lastModified": "2026-12-11T13:07:30.472Z",
+            "checksum": "c6b01bace2af7496db73e6c592994ded2602901232cbdc52691a0a7ea3d05cb5"
           }
         }
       ]

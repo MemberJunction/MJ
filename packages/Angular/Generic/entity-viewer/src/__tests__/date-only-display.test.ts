@@ -7,7 +7,7 @@ import { EntityCardsComponent } from '../lib/entity-cards/entity-cards.component
 import { EntityRecordDetailPanelComponent } from '../lib/entity-record-detail-panel/entity-record-detail-panel.component';
 import { EntityDataGridComponent } from '../lib/entity-data-grid/entity-data-grid.component';
 import { ViewConfigPanelComponent } from '../lib/view-config-panel/view-config-panel.component';
-import { ExportColumnTypeForSQLType } from '../lib/utils/export-column.util';
+import { ExportColumnTypeForSQLType } from '@memberjunction/viewing-core';
 
 /**
  * A DATE-ONLY COLUMN IS A CALENDAR DAY, NOT AN INSTANT (MJ#4210).

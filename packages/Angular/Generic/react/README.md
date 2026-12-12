@@ -106,8 +106,8 @@ When `[SandboxMode]="'iframe-opaque'"` is enabled on `<mj-react-component>` (or 
 - **Strict Isolation (`SandboxFrameConfig`)**: Always emits `sandbox="allow-scripts"` (never `allow-same-origin`, `allow-top-navigation`, or `allow-forms`) and locks CSP down (`default-src 'none'; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'`) while supporting `https://` and packaged `app://` Desktop/Mobile origins, plus an automatic internal `BootstrapScriptNonce` for the `MessagePort` port-transfer listener even when no caller `ScriptNonce` is supplied.
 - **Multi-Window Electron Safety (`ComponentFrameHost`)**: Uses `inject(DOCUMENT)` and `doc.defaultView` (`MessageChannel`, `MessagePort`, `crypto`) with zero bare global `document`/`window` references.
 - **Versioned RPC & Pluggable Transports (`SandboxProtocol`)**: Versioned (`v1`) discriminated messages (`init`, `ready`, `rpc-request`, `rpc-response`, `event`, `height`, `error`, `destroy`) over `MessagePortSandboxTransport` (Web/Electron) or `WebViewSandboxTransport` (Mobile WebView JSON bridge).
-- **Fail-Closed Governance (`ComponentAccessPolicy`)**: Enforces `ComponentDataRequirements` for entity CRUD, stored query names, and `utilities.ops` (`ComponentOperationDataRequirement` exact-key allowlist with default-deny), plus `AssertClientInputWritableForUser` field-level security checks before applying bridged `SaveEntity` mutations.
-- **P11 Data Bridge Parity (`BridgeDataProvider` / `BridgeHostDispatcher`)**: Uniformly deserializes `RunView` simple-mode date/datetime fields into `Date` instances from entity metadata while preserving `RunQuery` date columns as ISO strings, and routes `utilities.ops.Execute` strictly through `ComponentAccessPolicy`.
+- **Fail-Closed Governance (`ComponentAccessPolicy`)**: Enforces `ComponentDataRequirements` for entity CRUD, stored query names, saved views (`dataRequirements.views` allowlist with default-deny), and `utilities.ops` (`ComponentOperationDataRequirement` exact-key allowlist with default-deny), plus `AssertClientInputWritableForUser` field-level security checks before applying bridged `SaveEntity` mutations.
+- **Host-Side FLS Scrubbing & Viewing Bridge (`BridgeDataProvider` / `BridgeHostDispatcher`)**: Uniformly deserializes `RunView` simple-mode date/datetime fields into `Date` instances, strips `GetDeniedReadFields(user)` from serialized `EntityMetadata` and all `RunView` / `RunViews` / `GetView` / `ListViewsForEntity` / `ExecuteView` payloads on the host before crossing `MessagePort`, exposes `utilities.views` RPC methods alongside FLS-safe pure helpers, and routes `utilities.ops.Execute` through `ComponentAccessPolicy`.
 
 ### MJReactComponent Outputs
 
@@ -117,6 +117,7 @@ When `[SandboxMode]="'iframe-opaque'"` is enabled on `<mj-react-component>` (or 
 | `StateChange` | `EventEmitter<StateChangeEvent>` | React component state changes |
 | `ComponentError` | `EventEmitter<Error>` | Errors during rendering or transpilation |
 | `ComponentReady` | `EventEmitter<void>` | React component has mounted |
+| `OpenUserView` | `EventEmitter<OpenUserViewOptions>` | Component requested opening a saved `MJ: User Views` view via `callbacks.OpenUserView` |
 
 ### MJReactComponent Methods
 

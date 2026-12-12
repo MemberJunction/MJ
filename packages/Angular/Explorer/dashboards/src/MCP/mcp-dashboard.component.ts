@@ -3723,24 +3723,13 @@ export class MCPDashboardComponent extends BaseDashboard implements OnInit, Afte
      * @param connectionId - The MCP connection ID requiring OAuth
      */
     public async InitiateOAuthFlow(connectionId: string): Promise<void> {
-        // Store current URL for return after OAuth completion
-        // Store both full URL and path-only version for cross-origin scenarios
-        const currentUrl = window.location.href;
+        // Store current path via UserInfoEngine so OAuthCallbackComponent returns cleanly without browser storage
         const currentPath = window.location.pathname + window.location.search;
-
-        // Store in both localStorage and sessionStorage for redundancy
-        localStorage.setItem('oauth_return_url', currentUrl);
-        localStorage.setItem('oauth_return_path', currentPath);
-        sessionStorage.setItem('oauth_return_url', currentUrl);
-        sessionStorage.setItem('oauth_return_path', currentPath);
-
-        console.log('[MCPDashboard] Stored OAuth return URL:', currentUrl);
-        console.log('[MCPDashboard] Stored OAuth return path:', currentPath);
+        await UserInfoEngine.Instance.SetSetting('mj.mcp.oauthReturnPath.v1', currentPath);
 
         // Initiate OAuth via GraphQL to get the URL with frontend callback
         const result = await this.initiateMCPOAuth(connectionId);
         if (result.Success && result.AuthorizationUrl) {
-            console.log('[MCPDashboard] Redirecting to OAuth provider:', result.AuthorizationUrl);
             window.location.href = result.AuthorizationUrl;
         } else {
             this.ErrorMessage = result.ErrorMessage || 'Failed to initiate OAuth authorization';
@@ -3762,8 +3751,6 @@ export class MCPDashboardComponent extends BaseDashboard implements OnInit, Afte
         ErrorMessage?: string;
     }> {
         try {
-            const { GraphQLDataProvider, gql } = await import('@memberjunction/graphql-dataprovider');
-
             const mutation = gql`
                 mutation InitiateMCPOAuth($input: InitiateMCPOAuthInput!) {
                     InitiateMCPOAuth(input: $input) {

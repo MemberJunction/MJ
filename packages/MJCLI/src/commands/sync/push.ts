@@ -17,12 +17,11 @@
 import { Flags } from '@oclif/core';
 import type { MJCLIResult, PluginUsage } from '@memberjunction/cli-core';
 import { SyncPushPlugin } from '@memberjunction/metadata-sync/plugins';
-import { GetDataProvider, GetSystemUser, PushAbortedError } from '@memberjunction/metadata-sync';
+import { GetDataProvider, GetSystemUser, LoadMJConfig, PushAbortedError } from '@memberjunction/metadata-sync';
 import { MetadataOverrideApplierService } from '@memberjunction/core-entities-server';
 import { AppendSharedCacheClear, ClearSharedCacheAfterWrite, SKIP_CACHE_CLEAR_ENV } from '../../lib/shared-cache.js';
 import type { SharedCacheClearReport } from '../../lib/shared-cache.js';
-import { GetValidatedConfig } from '../../config.js';
-import { CheckCLILoginRLSExemption } from '../../lib/rls-login-guard.js';
+import { CheckSyncPushLoginRLSExemption, RLSLoginExemptionError } from '../../lib/rls-login-guard.js';
 
 type SyncPushCacheFlags = { 'dry-run'?: boolean; 'skip-cache-clear'?: boolean };
 
@@ -43,20 +42,48 @@ export default class SyncPush extends SyncPushPlugin {
   };
 
   protected override async Execute(): Promise<MJCLIResult> {
-    // W2: Refuse pushing metadata against a database with active MJ RLS policies unless the login is exempt.
+    // W2 (#7509): Refuse pushing metadata against a database with active MJ RLS policies unless
+    // the login `mj sync push` actually connects with (`LoadMJConfig().dbUsername`) is exempt.
     const preFlags = this.GetFlags<SyncPushCacheFlags>();
     if (!preFlags['dry-run']) {
+      let syncConfig: ReturnType<typeof LoadMJConfig> = null;
+      let configLoadFailed = false;
       try {
-        const config = GetValidatedConfig();
-        const rlsExemption = await CheckCLILoginRLSExemption(config);
-        if (rlsExemption.HasActivePolicies && !rlsExemption.IsLoginExempt) {
-          throw new Error(rlsExemption.ErrorMessage ?? 'Metadata sync login is not exempt from active Row-Level Security policies.');
+        syncConfig = LoadMJConfig();
+      } catch (configError: unknown) {
+        configLoadFailed = true;
+        this.Host.Log(
+          `Warning: RLS login preflight could not load MetadataSync configuration (${configError instanceof Error ? configError.message : String(configError)}).`,
+          'warn'
+        );
+      }
+      if (syncConfig?.dbHost && syncConfig?.dbDatabase && syncConfig?.dbUsername) {
+        let rlsExemption: Awaited<ReturnType<typeof CheckSyncPushLoginRLSExemption>>;
+        try {
+          rlsExemption = await CheckSyncPushLoginRLSExemption(syncConfig);
+        } catch (connError: unknown) {
+          throw new Error(
+            `RLS login preflight failed to verify login '${syncConfig.dbUsername}' on ${syncConfig.dbHost}/${syncConfig.dbDatabase}: ${connError instanceof Error ? connError.message : String(connError)}`,
+            { cause: connError }
+          );
         }
-      } catch (guardErr) {
-        if (guardErr instanceof Error && guardErr.message.includes('Row-Level Security')) {
-          throw guardErr;
+        if (rlsExemption.CouldNotVerify || (rlsExemption.HasActivePolicies && !rlsExemption.IsLoginExempt) || rlsExemption.ErrorMessage) {
+          throw new RLSLoginExemptionError(
+            rlsExemption.ErrorMessage ??
+              `Metadata sync login '${syncConfig.dbUsername}' cannot safely push against active Row-Level Security policies. Override DB_USERNAME/DB_PASSWORD with your CodeGen bypass login.`
+          );
         }
-        // Non-RLS config/connection errors are handled by SyncPushPlugin's own bootstrap.
+      } else if (!configLoadFailed) {
+        const missingFields = [
+          !syncConfig?.dbHost ? 'dbHost' : null,
+          !syncConfig?.dbDatabase ? 'dbDatabase' : null,
+          !syncConfig?.dbUsername ? 'dbUsername' : null,
+        ].filter((field): field is string => field !== null);
+        this.Host.Log(
+          `Warning: RLS login preflight skipped because MetadataSync configuration is missing ${missingFields.join(', ')}. ` +
+            `Set DB_USERNAME/DB_PASSWORD to your CodeGen (mj_rls_bypass) login before pushing to an RLS-enabled database.`,
+          'warn'
+        );
       }
     }
     let result: MJCLIResult;

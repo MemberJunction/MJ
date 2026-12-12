@@ -9,7 +9,7 @@ import { QueryEngine } from '@memberjunction/core-entities';
 import { UserCache, resolveDbPlatformFromEnv, GenericDatabaseProvider, SummarizeSqlParameters } from '@memberjunction/generic-database-provider';
 import { MJGlobal, MJEventType, IndexByUUID, UUIDsEqual, ShutdownRegistry } from '@memberjunction/global';
 import { setupSQLServerClient, SQLServerDataProvider, SQLServerProviderConfigData } from '@memberjunction/sqlserver-dataprovider';
-import { extendConnectionPoolWithQuery } from './util.js';
+import { extendConnectionPoolWithQuery, RegisterPoolQueryExecutor } from './util.js';
 import { ResolveOriginSessionId } from './requestSessionContext.js';
 import { ImportResolverModules } from './resolverModuleImport.js';
 import { registerIntegrationCustomColumnPromoter, IntegrationCustomColumnPromoter } from './integration/CustomColumnPromoter.js';
@@ -53,6 +53,7 @@ import { TranslateBracketsToPG } from './postgresqlCompat.js';
 import { BuildPostgreSQLConnectionConfig, DescribeReadOnlyLoginOverreach, PostgreSQLReadOnlyPool, ResolvePostgreSQLEndpoint, ResolvePostgreSQLReadOnlyCredentials, ToPGPoolConfig, WarnIfPostgreSQLConnectionBudgetExceeded, ResolvePostgreSQLReadOnlyEndpoints } from './postgresqlPoolSettings.js';
 import { default as jwt } from 'jsonwebtoken';
 import { contextFunction, CreateReadOnlyProvider, CreateUnifiedAuthMiddleware, getUserPayload } from './context.js';
+import { AssertRLSEnforcementStartupHealth } from '@memberjunction/generic-database-provider';
 import { UserPayload } from './types.js';
 import {
   CreateCompressionAndEtagMiddleware,
@@ -118,6 +119,7 @@ import { CreateAdhocSQLAuthorizer } from './resolvers/AdhocQueryResolver.js';
 import { CacheManagerConfigFromSettings, CreateSharedCacheFromEnvironment, PublishEntityInvalidationToPeers, StartEngineSweeper, StartMetadataSweep, StartUserCacheChecks, WarmupLeaseMsFromSettings, WireEntityInvalidationFanOut, WirePushStatusFanOut, WireSharedCacheEvents, WrapSharedCacheWithL1 } from './sharedCache.js';
 import { PubSubManager } from './generic/PubSubManager.js';
 import { RegisterUserNotificationPushBridge } from './generic/UserNotificationPushBridge.js';
+import { ConfigureListDeltaSecret } from './listDeltaSecret.js';
 import { StartOrphanedConversationDetailReconciler } from './generic/OrphanedConversationDetailReconciler.js';
 import {
   HANDOFF_OFFER_FANOUT_CHANNEL,
@@ -143,7 +145,7 @@ import { RegisterAudienceActionHostBindings } from './services/HostGrantedWorkfl
 import { InitializeConversationDetailWritePermissionProviders } from './services/ConversationDetailWritePermissionWiring.js';
 import { RegisterSemanticGraphExpansionService } from './services/RegisterSemanticGraphExpansion.js';
 import { MJServerWorkQueueProviderSource, StartWorkQueueHost } from './services/WorkQueueHostService.js';
-import { ConfigureCommsV2WorkQueue } from './services/CommsWorkQueueHandlers.js';
+import { ConfigureCommsWorkQueue } from './services/CommsWorkQueueHandlers.js';
 import { GetAttachmentService } from '@memberjunction/aiengine';
 import { MJStorageBlobStore } from './services/MJStorageBlobStore.js';
 import { CACHE_INVALIDATION_TOPIC, MayBroadcastRecordData, ConfigureRecordDataBroadcast } from './generic/CacheInvalidationResolver.js';
@@ -387,6 +389,7 @@ export * from './resolvers/UserFavoriteResolver.js';
 export * from './resolvers/UserImpersonationResolver.js';
 export * from './resolvers/UserResolver.js';
 export * from './resolvers/UserViewResolver.js';
+export * from './resolvers/SmartFilterPreviewResolver.js';
 export * from './resolvers/VersionHistoryResolver.js';
 export * from './resolvers/CurrentUserContextResolver.js';
 export * from './resolvers/RSUResolver.js';
@@ -653,6 +656,9 @@ const serveBehindStartupGate = async (
   // service; register the engine-backed one before any search configures its providers (GraphEngine
   // itself loads lazily on first use).
   RegisterSemanticGraphExpansionService();
+  // Configure HMAC signing secret for Lists delta previews & set-operation commits (explicit env var
+  // in production, ephemeral per-process secret in single-instance dev/CI).
+  ConfigureListDeltaSecret();
   // Level-gated startup logger. Resolves verbosity from telemetry.level (single
   // operator knob). At `standard` (default), per-phase timings are collapsed into
   // the one-line summary; at `verbose`+ each phase prints inline as before.
@@ -754,20 +760,22 @@ function configureRLSEnforcementOnServerProvider(provider: GenericDatabaseProvid
 /**
  * Verifies live database RLS enforcement parity, rule-hash alignment, and non-exempt MJAPI login
  * status at startup (W1, W2, W5). Logs errors with actionable fix hints and exposes degraded
- * status on `/healthcheck`. Refuses startup by default whenever `rlsEnforcement.mode !== 'off'`
- * (unless `rlsEnforcement.strictStartupCheck` is explicitly set to `false`).
+ * status on `/healthcheck`. Refuses startup whenever active policies exist while session stamping
+ * is off (fatal regardless of `strictStartupCheck`), and refuses elevated DDL / owner logins
+ * (`db_owner`, `dbo`, `sysadmin`, `SUPERUSER`) or misconfigured enforcement under `strictStartupCheck`.
  */
 async function verifyRLSEnforcementRuntimeHealthAtStartup(provider: GenericDatabaseProvider): Promise<void> {
   const rlsCfg = configInfo.rlsEnforcement;
   const effectiveMode = rlsCfg?.mode ?? 'sensitive';
-  const strictStartup = rlsCfg?.strictStartupCheck ?? effectiveMode !== 'off';
-  const report = await provider.VerifyRLSEnforcementRuntimeHealth(rlsCfg?.bypassRoleName);
-  if (report.Status === 'misconfigured' && strictStartup) {
-    throw new Error(
-      `MJAPI startup refused due to RLS enforcement misconfiguration: ${report.Errors.join(' | ')}` +
-      (report.FixHint ? ` Fix: ${report.FixHint}` : '')
-    );
-  }
+  const strictStartup = rlsCfg?.strictStartupCheck ?? provider.EnableRLSSessionStamping;
+  const bypassRoleName = rlsCfg?.bypassRoleName ?? 'mj_rls_bypass';
+  const report = await provider.VerifyRLSEnforcementRuntimeHealth(bypassRoleName);
+  AssertRLSEnforcementStartupHealth(report, {
+    Mode: effectiveMode,
+    EnableRLSSessionStamping: provider.EnableRLSSessionStamping,
+    StrictStartupCheck: strictStartup,
+    BypassRoleName: bypassRoleName,
+  });
 }
 
 /**
@@ -814,6 +822,8 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
     prev?.(callerLabel);
   };
 }
+
+  RegisterPoolQueryExecutor((p, q, params) => SQLServerDataProvider.ExecuteSQLWithPool(p, q, params) as Promise<Record<string, unknown>[]>);
 
   if (dbType === 'postgresql') {
     // ─── PostgreSQL Path ───────────────────────────────────────────
@@ -2425,8 +2435,8 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   // re-plans on a timer, and self-registers with ShutdownRegistry, so gracefulShutdown's awaited
   // ShutdownAll() drains it (up to 2 × shutdownDrainMs) before the HTTP server closes.
   // Not awaited: a slow engine load must not delay readiness, and a failure never stops the API.
-  // Configure Comms V2 tracking URL, HMAC secret, and WorkQueue enqueue hook on all nodes (including API-only nodes)
-  ConfigureCommsV2WorkQueue(ApiRoute('/comms', { absolute: true }), undefined, Boolean(configInfo.workQueue?.enabled));
+  // Configure Communications tracking URL, HMAC secret, and WorkQueue enqueue hook on all nodes (including API-only nodes)
+  ConfigureCommsWorkQueue(ApiRoute('/comms', { absolute: true }), undefined, Boolean(configInfo.workQueue?.enabled));
 
   const workQueueProvider = Metadata.Provider; // global-provider-ok: server startup — the work-queue host runs on the server's own provider
   if (runBackgroundWorkers && configInfo.workQueue?.enabled && workQueueProvider instanceof DatabaseProviderBase) {

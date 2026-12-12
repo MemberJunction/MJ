@@ -133,10 +133,16 @@ class DefinitionTestProvider extends ProviderBase {
     protected get Metadata(): IMetadataProvider { return this as unknown as IMetadataProvider; }
 }
 
+const TEST_USER = new UserInfo(null as unknown as IMetadataProvider, { ID: 'user-cache-def-1', Email: 'u1@example.com' });
+
 let storage: MockCacheStorageProvider;
 
-async function run(provider: DefinitionTestProvider, identity: Pick<RunQueryParams, 'QueryID' | 'QueryName'>): Promise<RunQueryResult> {
-    const result = await provider.RunQuery({ ...identity, CacheLocal: true });
+async function run(
+    provider: DefinitionTestProvider,
+    identity: Pick<RunQueryParams, 'QueryID' | 'QueryName'>,
+    contextUser?: UserInfo
+): Promise<RunQueryResult> {
+    const result = await provider.RunQuery({ ...identity, CacheLocal: true }, contextUser);
     // Slot writes are fire-and-forget; let them land before the next request.
     await new Promise(resolve => setTimeout(resolve, 0));
     return result;
@@ -156,9 +162,9 @@ describe('ProviderBase.RunQuery cache and query definitions', () => {
     it('serves one slot whether the query is requested by ID, by name, or by both', async () => {
         const provider = new DefinitionTestProvider(true);
 
-        await run(provider, { QueryID: QUERY_ID });
-        const byName = await run(provider, { QueryName: QUERY_NAME });
-        const byBoth = await run(provider, { QueryID: QUERY_ID, QueryName: QUERY_NAME });
+        await run(provider, { QueryID: QUERY_ID }, TEST_USER);
+        const byName = await run(provider, { QueryName: QUERY_NAME }, TEST_USER);
+        const byBoth = await run(provider, { QueryID: QUERY_ID, QueryName: QUERY_NAME }, TEST_USER);
 
         expect(provider.Executions).toBe(1);
         expect(byName.CacheHit).toBe(true);
@@ -168,16 +174,37 @@ describe('ProviderBase.RunQuery cache and query definitions', () => {
 
     it('misses after the query is edited and returns the new SQL\'s rows', async () => {
         const provider = new DefinitionTestProvider(true);
-        await run(provider, { QueryID: QUERY_ID });
+        await run(provider, { QueryID: QUERY_ID }, TEST_USER);
 
         provider.Edit();
-        const afterEdit = await run(provider, { QueryName: QUERY_NAME });
-        const again = await run(provider, { QueryID: QUERY_ID });
+        const afterEdit = await run(provider, { QueryName: QUERY_NAME }, TEST_USER);
+        const again = await run(provider, { QueryID: QUERY_ID }, TEST_USER);
 
         expect(afterEdit.CacheHit).not.toBe(true);
         expect(afterEdit.Results).toEqual([{ Version: 2 }]);
         expect(again.CacheHit).toBe(true);
         expect(again.Results).toEqual([{ Version: 2 }]);
+        expect(provider.Executions).toBe(2);
+    });
+
+    it('never serves a server-mode TTL cache slot when no caller identity is resolved (no-user TTL gate)', async () => {
+        const provider = new DefinitionTestProvider(true);
+        // Even if an unstamped slot is pre-populated in storage, a no-user TTL call must not hit without permission check.
+        const fp = LocalCacheManager.Instance.GenerateRunQueryFingerprint(
+            QUERY_ID,
+            QUERY_NAME,
+            { __maxRows: -1, __startRow: 0 },
+            provider.InstanceConnectionString,
+            '',
+            'unstamped'
+        );
+        await LocalCacheManager.Instance.SetRunQueryResult(fp, QUERY_NAME, [{ Version: 99 }], '', 1, QUERY_ID);
+
+        const first = await run(provider, { QueryID: QUERY_ID }, undefined);
+        const second = await run(provider, { QueryID: QUERY_ID }, undefined);
+
+        expect(first.CacheHit).not.toBe(true);
+        expect(second.CacheHit).not.toBe(true);
         expect(provider.Executions).toBe(2);
     });
 

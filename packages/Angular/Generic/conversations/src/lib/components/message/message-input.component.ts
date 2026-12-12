@@ -58,7 +58,7 @@ import {
   PairingsAllowTarget
 } from '../../services/realtime-pairing';
 import { Subscription } from 'rxjs';
-import { IndexByUUID, UUIDSet, UUIDsEqual, CleanAndParseJSON } from '@memberjunction/global';
+import { IndexByUUID, NormalizeUUID, UUIDSet, UUIDsEqual, CleanAndParseJSON } from '@memberjunction/global';
 import { InjectFrameZone } from '../../util/frame-zone';
 
 /** Streamed-delta render cadence where no animation frame will come (hidden tab, no rAF). */
@@ -4277,14 +4277,39 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
         const currentName = this.engine.Conversations.find(c => UUIDsEqual(c.ID, task.conversationId))?.Name
           ?? task.conversationName;
         const conversationName = currentName && currentName !== 'New Conversation' ? currentName : null;
+        const conversationId = task.conversationId ?? conversationDetail.ConversationID;
+        const messageId = conversationDetail.ID;
+        const AGENT_COMPLETION_DEDUPE_WINDOW_MS = 8000; // Matches MJNotificationService push dedupe window to prevent duplicate agent-completion toasts
         MJNotificationService.Instance?.CreateRichNotification({
           title: `${task.agentName} finished`,
           message: conversationName ? `in ${conversationName}` : null,
           imageUrl: agent?.LogoURL ?? null,
           iconClass: agent?.IconClass ?? 'fa-solid fa-robot',
           hideAfter: 5000,
-          dedupeKey: `agent-completion:${task.conversationId ?? task.id}`,
-          context: { conversationId: task.conversationId, agentId: task.agentId, agentName: task.agentName }
+          dedupeKey: `agent-completion:${NormalizeUUID(conversationId ?? task.id)}`,
+          dedupeWindowMs: AGENT_COMPLETION_DEDUPE_WINDOW_MS,
+          context: {
+            conversationId,
+            messageId,
+            agentId: task.agentId,
+            agentName: task.agentName
+          },
+          onClick: conversationId
+            ? () => {
+                const notifSvc = MJNotificationService.Instance;
+                if (notifSvc?.OnPushNotificationClick) {
+                  notifSvc.OnPushNotificationClick({
+                    conversationId,
+                    ...(messageId ? { messageId } : {}),
+                  });
+                } else {
+                  this.bridge.NavigateToConversation({
+                    ConversationID: conversationId,
+                    ...(messageId ? { MessageID: messageId } : {}),
+                  });
+                }
+              }
+            : undefined
         });
       }
     } else {

@@ -28,6 +28,7 @@ import { ListManagementModule } from '@memberjunction/ng-list-management';
 
 // Local Components
 import { DashboardEditorModule } from '@memberjunction/ng-dashboards/dashboard-editor.module';
+import { AddViewToDashboardDialogComponent } from '@memberjunction/ng-dashboards/data-explorer-dashboards.module';
 import { DashboardViewerModule } from '@memberjunction/ng-dashboard-viewer';
 import { ArtifactsModule } from '@memberjunction/ng-artifacts';
 import { LazyModuleRegistry } from './lib/services/lazy-module-registry';
@@ -133,7 +134,8 @@ import { PaginationComponent } from '@memberjunction/ng-pagination';
     MJWindowTitlebarComponent,
     PaginationComponent,
     MJEmptyStateComponent,
-    MJAlertComponent
+    MJAlertComponent,
+    AddViewToDashboardDialogComponent
   ],
   exports: [
     ResourceContainerComponent,

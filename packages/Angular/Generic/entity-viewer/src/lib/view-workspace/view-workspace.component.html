@@ -5,8 +5,9 @@
       [Provider]="Provider"
       [Entity]="Entity"
       [SelectedViewID]="selectedViewId"
+      [SelectedViewEntity]="currentViewEntity"
       [SelectedAlternateBaseView]="AlternateBaseView"
-      [ViewModified]="viewModified"
+      [ViewModified]="ShowViewModifiedIndicator"
       [ShowExportButton]="ShowFallbackExportButton"
       (ViewSelected)="onViewSelected($event)"
       (AlternateBaseViewSelected)="OnAlternateBaseViewSelected($event)"
@@ -20,7 +21,102 @@
       (RevertRequested)="onRevertView()">
     </mj-view-selector>
 
+    @if (ShowFavoriteButton && HasSavedViewSelected && CurrentViewEntity) {
+      <button
+        mjButton
+        type="button"
+        Variant="flat"
+        Size="sm"
+        [Toggleable]="true"
+        [Selected]="IsCurrentViewFavorited"
+        class="workspace-favorite-btn"
+        data-testid="workspace-favorite-view-btn"
+        [class.is-favorited]="IsCurrentViewFavorited"
+        [title]="IsCurrentViewFavorited ? 'Remove view from favorites' : 'Add view to favorites'"
+        [AriaLabel]="IsCurrentViewFavorited ? 'Remove view from favorites' : 'Add view to favorites'"
+        (click)="OnToggleFavoriteView()">
+        <i [class]="IsCurrentViewFavorited ? 'fa-solid fa-star' : 'fa-regular fa-star'" aria-hidden="true"></i>
+      </button>
+    }
+
     <span class="workspace-toolbar-spacer"></span>
+
+    <ng-content select="[workspaceActions]"></ng-content>
+
+    @if (ShowSaveAsListButton && CurrentViewEntity) {
+      <button
+        mjButton
+        type="button"
+        variant="outline"
+        size="sm"
+        data-workspace-action="save-as-list"
+        (click)="SaveAsListRequested.emit()">
+        <i class="fa-solid fa-list-check" aria-hidden="true"></i>
+        <span>Save as List</span>
+      </button>
+    }
+
+    @if (ShowNewInStandardFormButton && Entity) {
+      <button
+        mjButton
+        type="button"
+        variant="outline"
+        size="sm"
+        data-workspace-action="new-standard-form"
+        title="Create a new record using the standard generated form"
+        (click)="OnNewInStandardFormClicked()">
+        <i class="fa-solid fa-plus" aria-hidden="true"></i>
+        <span>New in Standard Form</span>
+      </button>
+    }
+
+    @if (UsableAlternateBaseViews.length > 0) {
+      <div class="workspace-abv-pill" title="Select base view data source">
+        <i class="fa-solid fa-database" aria-hidden="true"></i>
+        <mj-dropdown
+          class="workspace-abv-dropdown"
+          AriaLabel="Alternate base view"
+          data-testid="workspace-abv-switcher"
+          [Data]="AlternateBaseViewDropdownOptions"
+          TextField="Label"
+          ValueField="Value"
+          [ValuePrimitive]="true"
+          [Filterable]="true"
+          [ngModel]="EffectiveAlternateBaseView ?? ''"
+          (ValueChange)="OnAlternateBaseViewDropdownChanged($event)">
+        </mj-dropdown>
+      </div>
+    }
+
+    @if (IsPersonalUnsharedSavedView) {
+      <div class="workspace-autosave-control" data-testid="workspace-autosave-control">
+        <mj-switch
+          class="workspace-autosave-switch"
+          AriaLabel="Auto-save changes to this personal view"
+          OnLabel="Auto-save"
+          OffLabel="Auto-save"
+          data-testid="workspace-autosave-toggle"
+          [ngModel]="AutoSavePersonalViews"
+          (ngModelChange)="OnAutoSavePersonalViewsChanged($event)">
+        </mj-switch>
+        @if (AutoSavePersonalViews && PersonalAutoSaveStatus === 'saving') {
+          <span class="workspace-autosave-status" data-testid="workspace-autosave-status" role="status" aria-live="polite">
+            <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
+            <span>Saving…</span>
+          </span>
+        } @else if (AutoSavePersonalViews && PersonalAutoSaveStatus === 'saved') {
+          <span class="workspace-autosave-status workspace-autosave-status--saved" data-testid="workspace-autosave-status" role="status" aria-live="polite">
+            <i class="fa-solid fa-check" aria-hidden="true"></i>
+            <span>Saved</span>
+          </span>
+        } @else if (AutoSavePersonalViews && PersonalAutoSaveStatus === 'error') {
+          <span class="workspace-autosave-status workspace-autosave-status--error" data-testid="workspace-autosave-status" role="alert">
+            <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+            <span>Save failed</span>
+          </span>
+        }
+      </div>
+    }
 
     <!-- View-type switcher lifted into the top toolbar (same row as the selector). The inner
          entity-viewer's own header switcher is suppressed via innerViewerConfig so it appears
@@ -33,29 +129,117 @@
     </mj-view-type-switcher>
   </div>
 
-  <!-- Data renderer -->
-  <div class="workspace-body">
+  <!-- Ephemeral AI "Just Ask" view bar (filter, sort, columns, view type) -->
+  <mj-ai-filter-bar
+    [Provider]="Provider"
+    [Entity]="Entity"
+    [AlternateBaseView]="EffectiveAlternateBaseView"
+    [ActivePrompt]="LastJustAskPrompt || (DraftSmartFilterPreview?.Prompt ?? '')"
+    [ActiveExplanation]="LastJustAskExplanation || (DraftSmartFilterPreview?.UserExplanation ?? '')"
+    [CurrentColumns]="CurrentJustAskColumns"
+    [CurrentOrderBy]="CurrentJustAskOrderBy"
+    [CurrentViewType]="CurrentJustAskViewType"
+    [CurrentWhereClause]="CurrentJustAskWhereClause"
+    [CurrentSmartFilterPrompt]="EffectiveSmartFilterPrompt"
+    (GeneratingChange)="OnJustAskGeneratingChanged($event)"
+    (PreviewGenerated)="OnAiFilterPreviewGenerated($event)"
+    (PreviewCleared)="OnAiFilterPreviewCleared()">
+  </mj-ai-filter-bar>
+
+  <!-- Visual filter pills & draft action controls (collapses to 0px when empty) -->
+  <mj-filter-pill-bar
+    [Provider]="Provider"
+    [Entity]="Entity"
+    [FilterState]="ActiveDraftFilter"
+    [CustomWhereClause]="EffectiveCustomWhereClause"
+    [SmartFilterEnabled]="EffectiveSmartFilterEnabled"
+    [SmartFilterPrompt]="EffectiveSmartFilterPrompt"
+    [HasDraftChanges]="ShowManualDraftBanner"
+    [HasSavedView]="HasSavedViewSelected"
+    [UserCanEdit]="UserCanEditCurrentView"
+    [IsSaving]="IsSavingView"
+    (FilterChange)="OnFilterPillChanged($event)"
+    (OpenFilterBuilder)="OnOpenFilterDialogFromPillBar()"
+    (ClearAllFilters)="OnClearAllFilterPills()"
+    (ClearCustomOrSmartFilter)="OnClearCustomOrSmartFilter()"
+    (SaveView)="OnQuickSaveFromPillBar()"
+    (SaveAsNewView)="OnSaveAsNewFromPillBar()"
+    (DiscardChanges)="OnDiscardDraftChanges()">
+  </mj-filter-pill-bar>
+
+  <!-- Data renderer + integrated record detail drawer inside split-pane -->
+  <div class="workspace-body" [class.workspace-body-updating]="IsJustAskUpdating">
     @if (Entity) {
-      <mj-entity-viewer
-        [Provider]="Provider"
-        [Entity]="Entity"
-        [ViewEntity]="currentViewEntity"
-        [AlternateBaseView]="EffectiveAlternateBaseView"
-        [FilterText]="filterText"
-        [SelectedRecordID]="selectedRecordId"
-        [GridState]="currentGridState"
-        [AutoSaveView]="AutoSaveView"
-        [Config]="innerViewerConfig"
-        (FilterTextChange)="onFilterTextChanged($event)"
-        (RecordSelected)="onRecordSelected($event)"
-        (RecordOpened)="onRecordOpened($event)"
-        (DataLoaded)="onDataLoaded($event)"
-        (FilteredCountChanged)="onFilteredCountChanged($event)"
-        (OpenRelatedRecordRequested)="onOpenRelatedRecordRequested($event)"
-        (CreateRecordRequested)="onCreateRecordRequested()"
-        (ConfigureRequested)="onConfigureViewRequested()"
-        (ActiveViewTypeResolved)="OnActiveViewTypeResolved()">
-      </mj-entity-viewer>
+      <mj-split-pane
+        Direction="horizontal"
+        PrimaryPane="second"
+        [PrimarySize]="DetailWidth"
+        [DefaultSize]="420"
+        [MinSize]="280"
+        [MaxSize]="720"
+        [Collapsed]="!IsDrawerVisible"
+        [Collapsible]="true"
+        AriaLabel="Resize record detail drawer"
+        (PrimarySizeChange)="DetailWidth = $event; DetailWidthChange.emit($event)"
+        (ResizeEnd)="OnDetailWidthSaved($event)"
+        (CollapsedChange)="OnDetailCollapsedChanged($event)">
+        <div paneFirst class="workspace-viewer-pane">
+          <mj-entity-viewer
+            [Provider]="Provider"
+            [Entity]="Entity"
+            [ViewEntity]="currentViewEntity"
+            [AlternateBaseView]="EffectiveAlternateBaseView"
+            [FilterText]="filterText"
+            [OverrideFilterState]="OverrideFilterStateForViewer"
+            [OverrideWhereClause]="OverrideWhereClauseForViewer"
+            [ReplaceViewWhereClause]="ReplaceViewWhereClauseForViewer"
+            [SelectedRecordID]="selectedRecordId"
+            [GridState]="currentGridState"
+            [AutoSaveView]="AutoSaveView && !currentViewEntity"
+            [Config]="innerViewerConfig"
+            (FilterTextChange)="onFilterTextChanged($event)"
+            (RecordSelected)="onRecordSelected($event)"
+            (RecordOpened)="onRecordOpened($event)"
+            (DataLoaded)="onDataLoaded($event)"
+            (FilteredCountChanged)="onFilteredCountChanged($event)"
+            (OpenRelatedRecordRequested)="onOpenRelatedRecordRequested($event)"
+            (DrilldownToGridRequested)="OnDrilldownToGridRequested($event)"
+            (CreateRecordRequested)="onCreateRecordRequested()"
+            (ConfigureRequested)="onConfigureViewRequested()"
+            (AfterViewTypeChange)="OnAfterViewTypeChange()"
+            (AfterViewTypeConfigChange)="OnAfterViewTypeConfigChange($event)"
+            (ActiveViewTypeResolved)="OnActiveViewTypeResolved()">
+          </mj-entity-viewer>
+        </div>
+        <div paneSecond class="workspace-drawer-pane">
+          <ng-container #recordDrawerHost></ng-container>
+          @if (!HasCustomDrawerDriver && IsDrawerVisible) {
+            <mj-entity-record-detail-panel
+              [Provider]="Provider"
+              [entity]="Entity"
+              [record]="SelectedRecord"
+              (close)="OnCloseDetailDrawer()"
+              (openRecord)="OnDrawerOpenRecord($event)"
+              (navigateToRelated)="OnDrawerNavigateToRelated($event)"
+              (openRelatedRecord)="OnDrawerOpenRelatedRecord($event)"
+              (openForeignKeyRecord)="OnDrawerOpenForeignKeyRecord($event)">
+            </mj-entity-record-detail-panel>
+          }
+        </div>
+      </mj-split-pane>
+    }
+
+    @if (IsJustAskUpdating) {
+      <div
+        class="workspace-updating-overlay"
+        role="status"
+        aria-live="polite"
+        data-workspace-updating-overlay="true">
+        <div class="workspace-updating-pill">
+          <i class="fa-solid fa-wand-magic-sparkles fa-spin workspace-updating-spinner" aria-hidden="true"></i>
+          <span>Updating view...</span>
+        </div>
+      </div>
     }
   </div>
 
@@ -77,6 +261,13 @@
     [PendingNewViewSmartFilterEnabled]="PendingNewViewSmartFilterEnabled"
     [PendingNewViewSmartFilterPrompt]="PendingNewViewSmartFilterPrompt"
     [PendingNewViewAlternateBaseView]="PendingNewViewAlternateBaseView"
+    [DraftFilterOverrideActive]="HasDraftFilterOverrides"
+    [DraftSmartFilterEnabled]="EffectiveSmartFilterEnabled"
+    [DraftSmartFilterPrompt]="EffectiveSmartFilterPrompt"
+    [DraftSmartFilterWhereClause]="DraftSmartFilterPreview?.WhereClause ?? ''"
+    [DraftSmartFilterExplanation]="DraftSmartFilterPreview?.UserExplanation ?? ''"
+    [DraftFilterState]="ActiveDraftCompositeFilter"
+    [DraftCustomWhereCleared]="SupersededCustomOrSmartFilter"
     (Close)="onCloseConfigPanel()"
     (Save)="onSaveView($event)"
     (SaveDefaults)="onSaveDefaultViewSettings($event)"
@@ -86,39 +277,19 @@
     (OpenFilterDialogRequest)="onOpenFilterDialogRequest($event)">
   </mj-view-config-panel>
 
-  <!-- Full-width filter dialog -->
-  @if (isFilterDialogOpen) {
-    <div class="filter-dialog-backdrop" (click)="onCloseFilterDialog()"></div>
-    <div class="filter-dialog" role="dialog" aria-modal="true">
-      <div class="filter-dialog-header">
-        <div class="filter-dialog-title">
-          <i class="fa-solid fa-filter"></i>
-          <span>Edit Filters</span>
-        </div>
-        <button class="filter-dialog-close" type="button" (click)="onCloseFilterDialog()" title="Close">
-          <i class="fa-solid fa-times"></i>
-        </button>
-      </div>
-      <div class="filter-dialog-content">
-        <mj-filter-builder
-          [fields]="filterDialogFields"
-          [filter]="filterDialogState"
-          [showSummary]="true"
-          (apply)="onFilterApplied($event)"
-          (filterChange)="filterDialogState = $event">
-        </mj-filter-builder>
-      </div>
-      <div class="filter-dialog-footer">
-        <button mjButton variant="primary" size="sm" type="button"
-          (click)="filterDialogState && onFilterApplied(filterDialogState)">
-          <i class="fa-solid fa-check"></i> Apply Filters
-        </button>
-        <button mjButton variant="flat" size="sm" type="button" (click)="onCloseFilterDialog()">
-          Cancel
-        </button>
-      </div>
-    </div>
-  }
+  <!-- Full-width filter builder dialog (wraps <mj-filter-builder> inside <mj-dialog>) -->
+  <mj-filter-builder-dialog
+    [Provider]="Provider"
+    [Visible]="isFilterDialogOpen"
+    [Entity]="Entity"
+    [Fields]="filterDialogFields"
+    [Filter]="filterDialogState"
+    [SmartFilterEnabled]="EffectiveSmartFilterEnabled"
+    [SmartFilterPrompt]="EffectiveSmartFilterPrompt"
+    (ClearSmartFilter)="OnClearCustomOrSmartFilter()"
+    (Apply)="onFilterApplied($event)"
+    (Close)="onCloseFilterDialog()">
+  </mj-filter-builder-dialog>
 
   <!-- Quick save dialog -->
   <mj-quick-save-dialog

@@ -25,11 +25,18 @@
 /* ============================== THE EDITOR ============================== */
 
 .ls {
+  display: block;
+  height: 100%;
+  min-height: 0;
+}
+
+.ls__canvas {
   display: grid;
-  grid-template-columns: 11rem minmax(0, 1fr) 20rem;
-  grid-template-areas: 'palette stage side';
+  grid-template-columns: 11rem minmax(0, 1fr);
+  grid-template-areas: 'palette stage';
   gap: var(--mj-space-4);
   align-items: start;
+  padding-right: var(--mj-space-4);
 }
 
 .ls__heading {

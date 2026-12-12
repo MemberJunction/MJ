@@ -58,6 +58,7 @@ import {
       <button class="rbc-chip"
         type="button"
         (click)="Toggle()"
+        [attr.aria-label]="'Recycle Bin, ' + DeletedCount + ' deleted record' + (DeletedCount === 1 ? '' : 's')"
         [attr.title]="'Recycle Bin · ' + DeletedCount + ' deleted record' + (DeletedCount === 1 ? '' : 's')">
         <i class="fa-solid fa-trash-can-arrow-up" aria-hidden="true"></i>
         <span class="rbc-chip-label">Recycle Bin</span>
@@ -80,14 +81,21 @@ import {
     }
   `,
   styles: [`
+    mj-recycle-bin-chip {
+      display: inline-flex;
+      flex-shrink: 0;
+    }
     .rbc-chip {
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      padding: 6px 11px;
+      padding: 5px 10px;
       border-radius: 16px;
       font-size: 12px;
       font-weight: 500;
+      line-height: 1.2;
+      white-space: nowrap;
+      flex-shrink: 0;
       background: color-mix(in srgb, var(--mj-status-info) 8%, var(--mj-bg-surface));
       color: color-mix(in srgb, var(--mj-status-info) 80%, var(--mj-text-secondary));
       border: 1px solid color-mix(in srgb, var(--mj-status-info) 25%, var(--mj-border-default));
@@ -100,7 +108,7 @@ import {
       border-color: var(--mj-status-info);
     }
     .rbc-chip-label {
-      /* always show on wider screens; hide on narrow if needed */
+      white-space: nowrap;
     }
     .rbc-chip-count {
       background: var(--mj-status-info);
@@ -109,6 +117,8 @@ import {
       padding: 1px 7px;
       font-size: 10px;
       font-weight: 700;
+      white-space: nowrap;
+      flex-shrink: 0;
     }
   `],
   changeDetection: ChangeDetectionStrategy.OnPush,

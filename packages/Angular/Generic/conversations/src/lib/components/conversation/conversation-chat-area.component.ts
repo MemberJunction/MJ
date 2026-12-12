@@ -4812,32 +4812,30 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
         this.RatingsByDetailId.set(detailId, ratings);
       }
 
-      // Load attachments (still separate — not part of GetConversationComplete query)
+      // Load attachments, realtime session meta, and handoff steps concurrently
       this.AttachmentsByDetailId.clear();
       const messageIds = cacheEntry.Details.map(d => d.ID).filter((id): id is string => !!id);
-      if (messageIds.length > 0) {
-        const attachmentsMap = await this.attachmentService.loadAttachmentsForMessages(messageIds, this.CurrentUser);
-        if (!this.isCurrentConversationContext(conversationId, loadToken)) {
-          return;
-        }
+      const runIds = Array.from(this.AgentRunsByDetailId.values())
+        .map(r => r?.ID)
+        .filter((id): id is string => !!id);
+
+      const [attachmentsMap, sessionMeta] = await Promise.all([
+        messageIds.length > 0
+          ? this.attachmentService.loadAttachmentsForMessages(messageIds, this.CurrentUser)
+          : Promise.resolve(null),
+        this.fetchRealtimeSessionMeta(cacheEntry.Details, conversationId, loadToken),
+        this.loadHandoffStepsForRunIds(runIds, conversationId, loadToken),
+      ]);
+      if (!this.isCurrentConversationContext(conversationId, loadToken)) {
+        return;
+      }
+      if (attachmentsMap) {
         for (const [detailId, attachments] of attachmentsMap) {
           this.AttachmentsByDetailId.set(detailId, attachments);
         }
       }
-
-      // Load session-row meta for any realtime SESSION BLOCKS in the timeline
-      // (agent name + status/close-reason chip on the collapsed session cards)
-      await this.loadRealtimeSessionMeta(cacheEntry.Details, conversationId, loadToken);
-      if (!this.isCurrentConversationContext(conversationId, loadToken)) {
-        return;
-      }
-
-      const runIds = Array.from(this.AgentRunsByDetailId.values())
-        .map(r => r?.ID)
-        .filter((id): id is string => !!id);
-      await this.loadHandoffStepsForRunIds(runIds, conversationId, loadToken);
-      if (!this.isCurrentConversationContext(conversationId, loadToken)) {
-        return;
+      if (sessionMeta !== null) {
+        this.RealtimeSessionMetaMap = sessionMeta;
       }
 
       // Create new Map references to trigger Angular change detection

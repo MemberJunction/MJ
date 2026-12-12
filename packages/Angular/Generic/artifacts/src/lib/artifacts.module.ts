@@ -10,6 +10,7 @@ import { ComposerModule } from '@memberjunction/ng-composer';
 import { MJReactModule } from '@memberjunction/ng-react';
 import { MJNotificationsModule } from '@memberjunction/ng-notifications';
 import { QueryViewerModule } from '@memberjunction/ng-query-viewer';
+import { EntityViewerModule } from '@memberjunction/ng-entity-viewer';
 import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
 import { NgTreesModule } from '@memberjunction/ng-trees';
 // BaseFormsModule supplies `<mj-interactive-form>` for the form-aware
@@ -152,6 +153,7 @@ import { QueryVersionDiffComponent } from './components/version-diff/query-versi
     MJReactModule,
     MJNotificationsModule,
     QueryViewerModule,
+    EntityViewerModule,
     SharedGenericModule,
     NgTreesModule,
     BaseFormsModule,

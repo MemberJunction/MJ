@@ -49,8 +49,9 @@ export interface InstallConfig {
   // ── CodeGen credentials ───────────────────────────────────────────────
 
   /**
-   * SQL login used by `mj codegen` to read/write schema metadata.
-   * Typically granted `db_owner` role (common value: `"MJ_CodeGen"`; no auto-applied default).
+   * SQL login used by `mj codegen` and `mj migrate` to read/write schema metadata.
+   * Granted `db_owner` and `mj_rls_bypass` on SQL Server (schema owner + `mj_rls_bypass`
+   * on PostgreSQL) (common value: `"MJ_CodeGen"`; no auto-applied default).
    */
   CodeGenUser: string;
 
@@ -61,8 +62,9 @@ export interface InstallConfig {
 
   /**
    * SQL login used by MJAPI at runtime for read/write data access.
-   * Typically granted `db_datareader`, `db_datawriter`, and `EXECUTE`
-   * (common value: `"MJ_Connect"`; no auto-applied default).
+   * Granted least-privilege runtime access (`cdp_UI`, read/write/execute, and
+   * `VIEW DEFINITION ON SCHEMA::[__mj]` on SQL Server; schema DML/EXECUTE on PostgreSQL),
+   * never `db_owner` and never `mj_rls_bypass` (common value: `"MJ_Connect"`; no auto-applied default).
    */
   APIUser: string;
 

@@ -1,0 +1,61 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
+    "Name": "T165 - Data Explorer Command Studio Home and Persistent Rail",
+    "Description": "Verifies Data Explorer Command Studio Home opens with the persistent left navigation rail expanded (By App, Favs, A-Z mode switcher, instant filter, Workspace shortcuts, Record Types with saved-view count badges), 4 KPI stat tiles with crisp icons, Jump Back In saved views with scope pills, Recent Records workbench, zero AI spotlight omnibox on Home, and smooth transition to ViewWorkspace with URL reload restoration.",
+    "InputDefinition": "{\n  \"goal\": \"Open Data Explorer at http://localhost:4200/app/data-explorer. Wait patiently for Command Studio Home and the persistent left rail to load. Verify the left rail is expanded with the instant filter box, the By App / Favs / A–Z mode switcher, Workspace shortcuts (Overview, Pinned Views, Shared with Me), and the Record Types list with badges. Toggle between By App, Favs, and A–Z in the left rail and type 'AI Models' into the rail filter box to confirm instant filtering, then clear the filter. On the Home canvas, verify the 4 KPI stat tiles (Accessible Entities, Saved Views, Shared Views, Favorites & Recents) render with crisp icons, verify there is no AI spotlight omnibox on Home, inspect the Jump Back In — Saved Views section with its scope pills (All, My Views, Shared, Pinned) (or Day-0 onboarding cards if no views exist yet), and inspect the Workbench Activity section if present. Finally, click MJ: AI Models in the left rail (or click a saved view card) to transition smoothly into the live ViewWorkspace grid, confirm the URL updates with ?entity=, and reload the page to verify the entity workspace restores cleanly. Pages can take 10-30s to load — wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200/app/data-explorer\",\n  \"allowedDomains\": [\n    \"localhost\",\n    \"*.auth0.com\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\",\n          \"*.auth0.com\"\n        ],\n        \"method\": {\n          \"Type\": \"Basic\",\n          \"Username\": \"{{authUsername}}\",\n          \"Password\": \"{{authPassword}}\",\n          \"Strategy\": \"FormLogin\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200/app/data-explorer\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 35,\n  \"judgeValidationCriteria\": [\n    \"Data Explorer Command Studio Home opens with the persistent left navigation rail expanded showing the By App / Favs / A–Z switcher, instant filter, Workspace shortcuts, and Record Types directory\",\n    \"Four KPI stat tiles render with crisp icons and the Home canvas shows Jump Back In — Saved Views with scope pills (or Day-0 onboarding cards) and Recent Records without any AI spotlight omnibox\",\n    \"Clicking an entity or saved view transitions smoothly into the live ViewWorkspace data grid and updates the URL query parameters\",\n    \"Reloading the browser restores the selected entity workspace cleanly with no error messages, blank screens, or crash pages\"\n  ]\n}",
+    "Configuration": {
+      "headless": true,
+      "maxSteps": 35,
+      "maxExecutionTime": 420000,
+      "screenshotHistoryDepth": 3,
+      "viewportWidth": 1280,
+      "viewportHeight": 720,
+      "controllerPromptName": "Computer Use - Controller",
+      "judgePromptName": "Computer Use - Judge",
+      "judgeFrequency": "EveryNSteps:3",
+      "oracles": [
+        {
+          "type": "goal-completion",
+          "weight": 0.5,
+          "config": {
+            "minConfidence": 0.7
+          }
+        },
+        {
+          "type": "step-count",
+          "weight": 0.3,
+          "config": {
+            "maxSteps": 35
+          }
+        },
+        {
+          "type": "url-match",
+          "weight": 0.2,
+          "config": {
+            "pattern": "^http://localhost:4200/app/data-explorer"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "goal-completion": 0.5,
+        "step-count": 0.3,
+        "url-match": 0.2
+      }
+    },
+    "Status": "Active",
+    "Tags": "P1,regression,data-explorer,command-studio,navigation-rail",
+    "Priority": 0,
+    "EstimatedDurationSeconds": null,
+    "EstimatedCostUSD": null,
+    "RepeatCount": null,
+    "MaxExecutionTimeMS": null,
+    "Variables": null,
+    "SkipEmbeddings": false,
+    "RubricID": null
+  },
+  "primaryKey": {
+    "ID": "08B45217-D608-443A-BD73-B488095A76D2"
+  }
+}

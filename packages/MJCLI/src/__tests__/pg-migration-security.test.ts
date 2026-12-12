@@ -14,7 +14,7 @@ vi.mock('simple-git', () => ({
   simpleGit: vi.fn().mockReturnValue({}),
 }));
 
-import { GetSkywayConfig, ResolvePostgresMigrationSecurity, type MJConfig } from '../config';
+import { GetSkywayConfig, ResolvePostgresMigrationSecurity, WrapPostgresProviderForSessionReset, type MJConfig } from '../config';
 
 const issued = { count: 0 };
 
@@ -85,5 +85,102 @@ describe('ResolvePostgresMigrationSecurity — password login', () => {
     const config = await GetSkywayConfig({ ...pgConfig, codeGenPassword: 'secret' }, undefined, undefined, './migrations-pg');
     expect(config.Database.PasswordProvider).toBeUndefined();
     expect(config.Database.Password).toBe('secret');
+  });
+});
+
+describe('WrapPostgresProviderForSessionReset', () => {
+  it('resets row_security on BeginTransaction and after each batch execution without leaking baseline session state', async () => {
+    const executed: string[] = [];
+    const rollback = vi.fn(async () => undefined);
+    const commit = vi.fn(async () => undefined);
+    const mockInnerProvider = {
+      Dialect: 'postgresql' as const,
+      DefaultSchema: 'public',
+      DefaultPort: 5432,
+      IsConnected: true,
+      Config: { Dialect: 'postgresql' as const, Server: 'localhost', Database: 'mj', User: 'mj_codegen', Password: 'pw' },
+      Connect: vi.fn(async () => undefined),
+      Disconnect: vi.fn(async () => undefined),
+      DatabaseExists: vi.fn(async () => true),
+      CreateDatabase: vi.fn(async () => undefined),
+      DropDatabase: vi.fn(async () => undefined),
+      BeginTransaction: vi.fn(async () => ({
+        Execute: vi.fn(async (sql: string) => {
+          executed.push(sql);
+        }),
+        Query: vi.fn(async () => []),
+        Commit: commit,
+        Rollback: rollback,
+      })),
+      Execute: vi.fn(async () => undefined),
+      Query: vi.fn(async () => []),
+      SplitScript: vi.fn(() => []),
+      History: {
+        EnsureExists: vi.fn(async () => undefined),
+        Exists: vi.fn(async () => true),
+        GetAllRecords: vi.fn(async () => []),
+        GetNextRank: vi.fn(async () => 1),
+        InsertRecord: vi.fn(async () => undefined),
+        DeleteRecord: vi.fn(async () => undefined),
+        UpdateChecksum: vi.fn(async () => undefined),
+      },
+      GetCleanOperations: vi.fn(async () => []),
+      DropSchema: vi.fn(async () => undefined),
+    };
+
+    const wrapped = WrapPostgresProviderForSessionReset(mockInnerProvider);
+    const txn = await wrapped.BeginTransaction();
+    await txn.Execute('SET row_security = off; SELECT 1;');
+    await txn.Commit();
+
+    expect(executed).toEqual([
+      'RESET row_security',
+      'SET row_security = off; SELECT 1;',
+      'RESET row_security',
+    ]);
+    expect(commit).toHaveBeenCalledTimes(1);
+    expect(rollback).not.toHaveBeenCalled();
+  });
+
+  it('rolls back and releases transaction if initial RESET row_security throws', async () => {
+    const rollback = vi.fn(async () => undefined);
+    const mockInnerProvider = {
+      Dialect: 'postgresql' as const,
+      DefaultSchema: 'public',
+      DefaultPort: 5432,
+      IsConnected: true,
+      Config: { Dialect: 'postgresql' as const, Server: 'localhost', Database: 'mj', User: 'mj_codegen', Password: 'pw' },
+      Connect: vi.fn(async () => undefined),
+      Disconnect: vi.fn(async () => undefined),
+      DatabaseExists: vi.fn(async () => true),
+      CreateDatabase: vi.fn(async () => undefined),
+      DropDatabase: vi.fn(async () => undefined),
+      BeginTransaction: vi.fn(async () => ({
+        Execute: vi.fn(async () => {
+          throw new Error('connection terminated');
+        }),
+        Query: vi.fn(async () => []),
+        Commit: vi.fn(async () => undefined),
+        Rollback: rollback,
+      })),
+      Execute: vi.fn(async () => undefined),
+      Query: vi.fn(async () => []),
+      SplitScript: vi.fn(() => []),
+      History: {
+        EnsureExists: vi.fn(async () => undefined),
+        Exists: vi.fn(async () => true),
+        GetAllRecords: vi.fn(async () => []),
+        GetNextRank: vi.fn(async () => 1),
+        InsertRecord: vi.fn(async () => undefined),
+        DeleteRecord: vi.fn(async () => undefined),
+        UpdateChecksum: vi.fn(async () => undefined),
+      },
+      GetCleanOperations: vi.fn(async () => []),
+      DropSchema: vi.fn(async () => undefined),
+    };
+
+    const wrapped = WrapPostgresProviderForSessionReset(mockInnerProvider);
+    await expect(wrapped.BeginTransaction()).rejects.toThrow('connection terminated');
+    expect(rollback).toHaveBeenCalledTimes(1);
   });
 });

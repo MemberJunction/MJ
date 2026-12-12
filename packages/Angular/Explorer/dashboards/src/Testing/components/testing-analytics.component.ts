@@ -9,7 +9,7 @@ import {
   VersionMetrics
 } from '../services/testing-instrumentation.service';
 import { CompositeKey, RunView } from '@memberjunction/core';
-import { SharedService } from '@memberjunction/ng-shared';
+import { SharedService, UserSettingObject } from '@memberjunction/ng-shared';
 import { CriterionFailureRates, CriterionIdentity, RubricScoreTrend } from '@memberjunction/ng-testing';
 
 // ---------------------------------------------------------------------------
@@ -817,7 +817,7 @@ export class TestingAnalyticsComponent implements OnInit, OnDestroy {
   }
   /** When true, the inner bespoke .page-header is hidden — the parent shell owns the chrome. */
   @Input() HideToolbar = false;
-  @Output() StateChange = new EventEmitter<Record<string, unknown>>();
+  @Output() StateChange = new EventEmitter<UserSettingObject>();
 
   /**
    * @deprecated Use {@link StateChange}.

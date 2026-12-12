@@ -1,52 +1,13 @@
 {
   "fields": {
     "Name": "Lists",
-    "Description": "Manage user defined collections of records across the system",
+    "Description": "Manage user defined collections of records across the system — consolidated into Data Explorer's Lists tab",
     "Icon": "fa-solid fa-list-check",
     "DefaultForNewUser": false,
     "Color": "#009688",
     "DefaultSequence": 80,
-    "Status": "Active",
-    "NavigationStyle": "App Switcher",
-    "HideNavBarIconWhenActive": true,
-    "TopNavLocation": "Left of User Menu",
-    "DefaultNavItems": [
-      {
-        "Label": "Lists",
-        "Icon": "fa-solid fa-list-check",
-        "ResourceType": "Custom",
-        "DriverClass": "ListsBrowseResource",
-        "isDefault": true
-      },
-      {
-        "Label": "Refreshes",
-        "Icon": "fa-solid fa-rotate",
-        "ResourceType": "Custom",
-        "DriverClass": "ListsRefreshesResource",
-        "isDefault": false
-      },
-      {
-        "Label": "Operations",
-        "Icon": "fa-solid fa-diagram-project",
-        "ResourceType": "Custom",
-        "DriverClass": "ListsOperationsResource",
-        "isDefault": false
-      },
-      {
-        "Label": "Shared With Me",
-        "Icon": "fa-solid fa-share-nodes",
-        "ResourceType": "Custom",
-        "DriverClass": "ListsSharedWithMeResource",
-        "isDefault": false
-      },
-      {
-        "Label": "Categories",
-        "Icon": "fa-solid fa-tags",
-        "ResourceType": "Custom",
-        "DriverClass": "ListsCategoriesResource",
-        "isDefault": false
-      }
-    ]
+    "Status": "Deprecated",
+    "DefaultNavItems": null
   },
   "relatedEntities": {
     "MJ: Application Entities": []

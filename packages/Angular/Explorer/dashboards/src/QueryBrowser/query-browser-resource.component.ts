@@ -9,7 +9,8 @@ import { ResourceData, UserInfoEngine, MJQueryEntityExtended, MJQueryCategoryEnt
 import type { QueryDiagnosticLine } from '@memberjunction/core-entities';
 import {
     QueryEntityLinkClickEvent,
-    QueryRowClickEvent
+    QueryRowClickEvent,
+    ResolveQueryByCompositionPath
 } from '@memberjunction/ng-query-viewer';
 import { CompositionTokenClickEvent } from '@memberjunction/ng-code-editor';
 import { MJConfirmService } from '@memberjunction/ng-ui-components';
@@ -263,6 +264,12 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
     /** Whether the current user may approve queries (the `Queries: Approve` authorization). */
     public get CanApproveQueries(): boolean {
         return UserCanApproveQueries(this.metadata.CurrentUser, this.metadata);
+    }
+
+    /** True when hosted inside another resource shell (e.g. AdminDataSchema) so we avoid a doubled page header. */
+    public get IsEmbeddedInAdminShell(): boolean {
+        const driver = this.Data?.Configuration?.['driverClass'];
+        return typeof driver === 'string' && driver.length > 0 && driver !== 'QueryBrowserResource';
     }
 
     private initialDrawerSnapshot = '';
@@ -1449,30 +1456,11 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
     }
 
     /**
-     * Find a query by its composition path (e.g., "Demos/Active Users").
-     * Matches the last segment as query name and preceding segments as category hierarchy.
+     * Find a query by its composition path (e.g., "Demos/Active Users" or parameterized "Common/Lookup(Term=a)").
+     * Delegates to the shared {@link ResolveQueryByCompositionPath} helper from `@memberjunction/ng-query-viewer`.
      */
     private findQueryByCompositionPath(fullPath: string): MJQueryEntityExtended | null {
-        const segments = fullPath.split('/').map(s => s.trim()).filter(s => s.length > 0);
-        if (segments.length === 0) return null;
-
-        const queryName = segments[segments.length - 1];
-        const categorySegments = segments.slice(0, -1);
-
-        // First try: exact match on Name + CategoryPath
-        let result = this.Queries.find(q => {
-            if (q.Name !== queryName) return false;
-            if (categorySegments.length === 0) return true;
-            const expectedPath = '/' + categorySegments.join('/') + '/';
-            return q.CategoryPath === expectedPath;
-        });
-
-        // Fallback: match on Name alone if category path didn't match
-        if (!result) {
-            result = this.Queries.find(q => q.Name === queryName);
-        }
-
-        return result ?? null;
+        return ResolveQueryByCompositionPath(fullPath, this.Queries);
     }
 
     /**

@@ -20,11 +20,16 @@ import {
   inject,
 } from '@angular/core';
 import { CompositeKey, KeyValuePair } from '@memberjunction/core';
-import { ComponentSpec, JsonArray, JsonObject } from '@memberjunction/interactive-component-types';
+import { ComponentSpec, JsonArray, JsonObject, OpenUserViewOptions } from '@memberjunction/interactive-component-types';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { resolveEntityRecordKey } from '@memberjunction/react-runtime';
-import { BridgeHostDispatcher, SandboxHostMetadataProvider, SandboxHostOperationExecutor } from './bridge-data-provider';
+import {
+  BridgeHostDispatcher,
+  SandboxHostMetadataProvider,
+  SandboxHostOperationExecutor,
+  SerializeBridgeEntityMetadataToJsonArray,
+} from './bridge-data-provider';
 import { ComponentAccessPolicy } from './component-access-policy';
 import { BuildSandboxFrameConfig, BuildSandboxSrcDocHtml, GenerateSandboxNonce, SandboxFrameConfig, SandboxFrameConfigOptions } from './sandbox-frame-config';
 import {
@@ -296,6 +301,7 @@ export class ComponentFrameHost extends BaseAngularComponent implements AfterVie
   @Output() public HeightChanged = new EventEmitter<SandboxHeightPayload>();
   @Output() public FrameError = new EventEmitter<SandboxErrorPayload>();
   @Output() public OpenEntityRecord = new EventEmitter<{ entityName: string; key: CompositeKey }>();
+  @Output() public OpenUserView = new EventEmitter<OpenUserViewOptions>();
   @Output() public UserSettingsChanged = new EventEmitter<JsonObject>();
 
   ngAfterViewInit(): void {
@@ -409,6 +415,9 @@ export class ComponentFrameHost extends BaseAngularComponent implements AfterVie
       OnOpenEntityRecord: async (entityName, primaryKey) => {
         await this.forwardOpenEntityRecord(entityName, primaryKey);
       },
+      OnOpenUserView: (options) => {
+        this.OpenUserView.emit(options);
+      },
       OnCreateSimpleNotification: (message, style, hideAfter) => {
         this.notificationService?.CreateSimpleNotification(message, style, hideAfter);
       },
@@ -463,22 +472,21 @@ export class ComponentFrameHost extends BaseAngularComponent implements AfterVie
     }
     const entityMeta = this.activeDispatcher?.SerializePermittedEntityMetadata() ?? [];
     const allowedOps = this.activePolicy?.GetAllowedOperationKeys() ?? [];
-    const serializedEntities: JsonArray = entityMeta.map((entity) => ({
-      Name: entity.Name,
-      Fields: entity.Fields.map((field) => ({
-        Name: field.Name,
-        ...(field.CodeName ? { CodeName: field.CodeName } : {}),
-        ...(field.Type ? { Type: field.Type } : {}),
-        ...(field.TSType ? { TSType: field.TSType } : {}),
-      })),
-    }));
+    const serializedEntities: JsonArray = SerializeBridgeEntityMetadataToJsonArray(entityMeta);
+
+    const language =
+      this._component.language === 'tsx'
+        ? 'tsx'
+        : this._component.language === 'ts'
+          ? 'ts'
+          : 'jsx';
 
     const initMsg = CreateInitMessage(this.activeChannelId, {
       ComponentName: this._component.name,
       ComponentNamespace: this._component.namespace,
       ComponentVersion: this._component.version,
       Code: this._component.code ?? '',
-      Language: this._component.language === 'tsx' ? 'tsx' : 'jsx',
+      Language: language,
       ComponentProps: this._componentProps,
       SavedUserSettings: this._savedUserSettings,
       Styles: this._styles,

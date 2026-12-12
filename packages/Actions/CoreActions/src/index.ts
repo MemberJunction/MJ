@@ -218,5 +218,8 @@ export * from './custom/data/evaluate-canon-metric-triggers.action';
 // Meeting Transcript Sources & Actions
 export * from './custom/meetings';
 
+// User View Actions
+export * from './custom/views';
+
 
 

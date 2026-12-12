@@ -23,6 +23,7 @@ import { QueryPivotComponent } from './query-pivot/query-pivot.component';
 import { QueryDiagnosticsComponent } from './query-diagnostics/query-diagnostics.component';
 import { QueryRefreshReportComponent } from './query-refresh/query-refresh-report.component';
 import { QueryRefreshDialogComponent } from './query-refresh/query-refresh-dialog.component';
+import { QuerySqlViewerComponent } from './query-sql-viewer/query-sql-viewer.component';
 
 @NgModule({
     declarations: [
@@ -31,7 +32,8 @@ import { QueryRefreshDialogComponent } from './query-refresh/query-refresh-dialo
         QueryViewerComponent,
         QueryRowDetailComponent,
         QueryInfoPanelComponent,
-        QueryPivotComponent
+        QueryPivotComponent,
+        QuerySqlViewerComponent
     ],
     imports: [
         CommonModule,
@@ -55,6 +57,7 @@ import { QueryRefreshDialogComponent } from './query-refresh/query-refresh-dialo
         QueryRowDetailComponent,
         QueryInfoPanelComponent,
         QueryPivotComponent,
+        QuerySqlViewerComponent,
         QueryDiagnosticsComponent,
         QueryRefreshReportComponent,
         QueryRefreshDialogComponent

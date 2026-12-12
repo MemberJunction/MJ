@@ -468,6 +468,31 @@
   color: var(--mj-status-warning);
 }
 
+.studio-category-select {
+  height: 36px;
+  padding: 0 28px 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--mj-border-default);
+  background: var(--mj-bg-surface);
+  color: var(--mj-text-primary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  min-width: 136px;
+  max-width: 200px;
+  transition: border-color 0.15s ease;
+}
+
+.studio-category-select:hover:not(:disabled) {
+  border-color: var(--mj-border-strong, var(--mj-border-default));
+}
+
+.studio-category-select:focus {
+  outline: none;
+  border-color: var(--mj-brand-primary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--mj-brand-primary) 15%, transparent);
+}
+
 /* ============================================================
    2-COLUMN STUDIO BODY (LEFT NAV RAIL + WIDE WORKBENCH)
    ============================================================ */
@@ -883,8 +908,12 @@
 }
 
 .tab-content {
-  padding: 18px 20px;
+  padding: 20px 24px;
   min-width: 0;
+}
+
+.tab-content.studio-single-col {
+  max-width: 980px;
 }
 
 /* Config Sections */
@@ -2224,13 +2253,13 @@
   flex-shrink: 0;
 }
 
-/* Panel Footer */
+/* Panel Footer — generous right padding clears the bottom-right floating Chat FAB */
 .panel-footer {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 12px 20px;
+  padding: 12px 92px 12px 20px;
   border-top: 1px solid var(--mj-border-default);
   background: var(--mj-bg-surface-card);
   flex-shrink: 0;
@@ -3598,14 +3627,15 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  padding: 10px 12px;
+  gap: 6px;
+  padding: 9px 10px;
   border-radius: 9px;
   border: 1px solid var(--mj-border-default);
   background: var(--mj-bg-surface);
   color: var(--mj-text-secondary);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
   transition: all 0.14s ease;
 }

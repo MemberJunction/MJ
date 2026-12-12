@@ -1,0 +1,21 @@
+{
+  "name": "ViewingFilterHelpers",
+  "title": "Viewing Filter Helpers",
+  "description": "@file:../../descriptions/generic/viewing-filter-helpers.md",
+  "type": "utility",
+  "language": "ts",
+  "erasableSyntaxOnly": true,
+  "location": "embedded",
+  "functionalRequirements": "@file:../../functional-requirements/generic/viewing-filter-helpers.md",
+  "technicalDesign": "@file:../../technical-design/generic/viewing-filter-helpers.md",
+  "dataRequirements": {
+    "mode": "views",
+    "entities": [],
+    "queries": []
+  },
+  "properties": [],
+  "events": [],
+  "dependencies": [],
+  "code": "@file:../../code/generic/viewing-filter-helpers.ts",
+  "exampleUsage": "const next = ViewingFilterHelpers.appendFilterCondition(currentFilter, { field: 'Status', operator: 'eq', value: 'Active' });\nconst summary = ViewingFilterHelpers.summarizeFilterGroup(next);"
+}

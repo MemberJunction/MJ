@@ -3,12 +3,16 @@ import { CommonModule } from '@angular/common';
 import { FormsModule, ReactiveFormsModule } from '@angular/forms';
 import { ConversationsModule } from '@memberjunction/ng-conversations';
 import { ArtifactsModule } from '@memberjunction/ng-artifacts';
+import { FileStorageModule } from '@memberjunction/ng-file-storage';
 import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
 import { PaginationComponent } from '@memberjunction/ng-pagination';
 import {
   MJAlertComponent,
   MJButtonDirective,
   MJEmptyStateComponent,
+  MJPageBodyComponent,
+  MJPageHeaderComponent,
+  MJPageLayoutComponent,
 } from '@memberjunction/ng-ui-components';
 
 import { ChatConversationsResource } from './chat-conversations-resource.component';
@@ -17,6 +21,7 @@ import { LibraryResource, LibraryDriveResource } from './library-resource.compon
 import { ChatTasksResource } from './chat-tasks-resource.component';
 import { ArtifactResource } from './artifact-resource.component';
 import { ConversationFeedbackResource } from '../conversation-feedback/conversation-feedback';
+import { FileBrowserResource } from './file-browser-resource.component';
 import { DashboardCopilotChatHostComponent } from './dashboard-copilot-chat-host.component';
 
 /**
@@ -33,6 +38,7 @@ import { DashboardCopilotChatHostComponent } from './dashboard-copilot-chat-host
     ChatTasksResource,
     ArtifactResource,
     ConversationFeedbackResource,
+    FileBrowserResource,
     DashboardCopilotChatHostComponent,
   ],
   imports: [
@@ -41,11 +47,15 @@ import { DashboardCopilotChatHostComponent } from './dashboard-copilot-chat-host
     ReactiveFormsModule,
     ConversationsModule,
     ArtifactsModule,
+    FileStorageModule,
     SharedGenericModule,
     PaginationComponent,
     MJAlertComponent,
     MJButtonDirective,
     MJEmptyStateComponent,
+    MJPageBodyComponent,
+    MJPageHeaderComponent,
+    MJPageLayoutComponent,
   ],
   exports: [
     ChatConversationsResource,
@@ -55,6 +65,7 @@ import { DashboardCopilotChatHostComponent } from './dashboard-copilot-chat-host
     ChatTasksResource,
     ArtifactResource,
     ConversationFeedbackResource,
+    FileBrowserResource,
     DashboardCopilotChatHostComponent,
   ],
 })
@@ -66,4 +77,5 @@ export { LibraryResource, LibraryDriveResource } from './library-resource.compon
 export { ChatTasksResource } from './chat-tasks-resource.component';
 export { ArtifactResource } from './artifact-resource.component';
 export { ConversationFeedbackResource } from '../conversation-feedback/conversation-feedback';
+export { FileBrowserResource } from './file-browser-resource.component';
 export { DashboardCopilotChatHostComponent } from './dashboard-copilot-chat-host.component';
