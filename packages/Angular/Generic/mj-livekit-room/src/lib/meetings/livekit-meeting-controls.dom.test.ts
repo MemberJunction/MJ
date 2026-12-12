@@ -164,4 +164,36 @@ describe('LiveKitMeetingControlsComponent (DOM)', () => {
     expect(noHandlerFixture.nativeElement.querySelector('[data-testid="controls-error"]')?.textContent).toContain('Server mute handler');
     expect(sendData).not.toHaveBeenCalled();
   });
+
+  it('rebinds subscriptions cleanly when Controller input changes and tears down on clear', async () => {
+    const first = makeFakeController([makeParticipant('alice', true)]);
+    const second = makeFakeController([makeParticipant('bob', true)]);
+    const f = renderComponentFixture(LiveKitMeetingControlsComponent, {
+      inputs: { Controller: first.controller, IsHost: true },
+    });
+
+    expect(f.nativeElement.querySelector('[data-participant="alice"]')).not.toBeNull();
+
+    f.componentInstance.Controller = second.controller;
+    f.detectChanges();
+    expect(f.nativeElement.querySelector('[data-participant="alice"]')).toBeNull();
+    expect(f.nativeElement.querySelector('[data-participant="bob"]')).not.toBeNull();
+
+    // Events emitted on the detached controller must no longer mutate the view
+    first.events.Emit('dataReceived', {
+      Text: JSON.stringify({ participantId: 'bob', raised: true }),
+      Bytes: new Uint8Array(),
+      Topic: 'mj.handRaised',
+      FromIdentity: 'bob',
+      ReceivedAt: Date.now(),
+    });
+    f.detectChanges();
+    const bobRow = f.nativeElement.querySelector('[data-participant="bob"]') as HTMLElement;
+    expect(bobRow.querySelector('.mj-lk-controls__hand-badge')).toBeNull();
+
+    f.componentInstance.Controller = null;
+    f.detectChanges();
+    const toggleBtn = f.nativeElement.querySelector('[data-testid="toggle-hand-raise"]') as HTMLButtonElement;
+    expect(toggleBtn.disabled).toBe(true);
+  });
 });

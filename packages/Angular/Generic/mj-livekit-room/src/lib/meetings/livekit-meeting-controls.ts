@@ -4,10 +4,8 @@ import {
   Component,
   EventEmitter,
   Input,
-  OnChanges,
   OnDestroy,
   Output,
-  SimpleChanges,
   inject,
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
@@ -172,11 +170,23 @@ export type LiveKitServerMuteHandler = (participantIdentity: string) => Promise<
     `,
   ],
 })
-export class LiveKitMeetingControlsComponent implements OnChanges, OnDestroy {
+export class LiveKitMeetingControlsComponent implements OnDestroy {
   private readonly cdr = inject(ChangeDetectorRef);
 
+  private _controller: ILiveKitRoomController | null = null;
+
   /** Active room controller driving state & `mj.handRaised` data packets. */
-  @Input() public Controller: ILiveKitRoomController | null = null;
+  @Input()
+  public set Controller(value: ILiveKitRoomController | null) {
+    if (value !== this._controller) {
+      this._controller = value;
+      this.teardownControllerSubscriptions();
+      this.bindController(value);
+    }
+  }
+  public get Controller(): ILiveKitRoomController | null {
+    return this._controller;
+  }
   /** Whether the local participant acts as host and may trigger server-side mute. */
   @Input() public IsHost = false;
   /** Server-backed mute actuator (`RoomServiceClient.mutePublishedTrack`). */
@@ -200,17 +210,12 @@ export class LiveKitMeetingControlsComponent implements OnChanges, OnDestroy {
   private stateSub: Subscription | null = null;
   private unsubData: (() => void) | null = null;
 
+  /** Whether a bound controller and local participant identity are active so hand-raise can be toggled. */
   public get CanToggleHand(): boolean {
     return this.Controller !== null && this.LocalIdentity !== null;
   }
 
-  public ngOnChanges(changes: SimpleChanges): void {
-    if (changes['Controller']) {
-      this.teardownControllerSubscriptions();
-      this.bindController(this.Controller);
-    }
-  }
-
+  /** Releases active controller event and state subscriptions on component destroy. */
   public ngOnDestroy(): void {
     this.teardownControllerSubscriptions();
   }
