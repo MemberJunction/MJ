@@ -98,6 +98,8 @@ export interface LiveKitParticipantView {
    * `REALTIME_AGENT_AVATAR_TRACK_NAME` (`@memberjunction/ai`), which `ToMediaParticipant` shows as the avatar.
    */
   AvatarAudioOnly?: LiveKitAvatarAudioOnly;
+  /** LiveKit participant attributes map (e.g. `lk.agent.state`, `mj.agentCanSee`). */
+  Attributes?: Readonly<Record<string, string>>;
   /**
    * The underlying livekit-client participant, exposed ONLY so a UI layer can attach media tracks
    * (`view.Raw.getTrackPublication(...)?.track?.attach(el)`). Do not mutate it directly — drive the
@@ -250,3 +252,126 @@ export interface LiveKitRoomState {
 
 /** Maps a livekit-client `Track.Source` to a normalized {@link LiveKitTrackKind}. */
 export type LiveKitTrackSourceMapper = (source: Track.Source) => LiveKitTrackKind;
+
+/** Context supplied to a registered LiveKit RPC method handler. */
+export interface LiveKitRpcInvocation {
+  /** Unique LiveKit RPC request identifier matching caller and callee logs. */
+  RequestId: string;
+  /** Identity of the remote participant invoking the RPC method. */
+  CallerIdentity: string;
+  /** RPC method name invoked. */
+  Method: string;
+  /** UTF-8 string payload sent by the caller (typically JSON). */
+  Payload: string;
+  /** Maximum response timeout in milliseconds configured by the caller. */
+  ResponseTimeoutMs: number;
+}
+
+/** Handler callback registered via {@link ILiveKitRoomController.RegisterRpcMethod}. */
+export type LiveKitRpcHandler = (invocation: LiveKitRpcInvocation) => Promise<string> | string;
+
+/** Parameters passed to {@link ILiveKitRoomController.PerformRpc}. */
+export interface LiveKitPerformRpcOptions {
+  /** Identity of the destination participant handling the RPC method. */
+  DestinationIdentity: string;
+  /** Registered RPC method name. */
+  Method: string;
+  /** UTF-8 payload string (typically serialized JSON). */
+  Payload: string;
+  /** Optional response timeout in milliseconds (clamped by LiveKit client SDK when below 8000ms). */
+  ResponseTimeoutMs?: number;
+}
+
+/** Options for publishing a one-shot text stream via {@link ILiveKitRoomController.SendText}. */
+export interface LiveKitSendTextOptions {
+  /** Target topic (defaults to `'mj.chat'` when omitted if desired by callers). */
+  Topic?: string;
+  /** Optional recipient participant identities; broadcasts to the room when omitted. */
+  DestinationIdentities?: string[];
+  /** Custom stream metadata attributes. */
+  Attributes?: Record<string, string>;
+}
+
+/** Options for opening an incremental text stream writer via {@link ILiveKitRoomController.StreamText}. */
+export interface LiveKitStreamTextOptions {
+  /** Stream topic identifier. */
+  Topic?: string;
+  /** Optional recipient participant identities. */
+  DestinationIdentities?: string[];
+  /** Custom stream metadata attributes. */
+  Attributes?: Record<string, string>;
+  /** Optional caller-chosen stream identifier. */
+  StreamId?: string;
+  /** Expected total UTF-8 byte length if known ahead of time. */
+  TotalSize?: number;
+}
+
+/** Streaming handle returned by {@link ILiveKitRoomController.StreamText}. */
+export interface LiveKitTextStreamHandle {
+  /** LiveKit stream identifier. */
+  readonly StreamId: string;
+  /** Topic under which chunks are streamed. */
+  readonly Topic: string;
+  /** Writes a text chunk into the open LiveKit stream. */
+  Write(chunk: string): Promise<void>;
+  /** Completes and closes the text stream. */
+  Close(): Promise<void>;
+}
+
+/** Options for sending binary/file attachments via {@link ILiveKitRoomController.SendFile}. */
+export interface LiveKitSendFileOptions {
+  /** Stream topic identifier. */
+  Topic?: string;
+  /** Optional filename override when uploading raw `Blob` or `Uint8Array` payloads. */
+  FileName?: string;
+  /** MIME type override (for `File` inputs this defaults to `file.type`). */
+  MimeType?: string;
+  /** Optional recipient participant identities. */
+  DestinationIdentities?: string[];
+  /** Optional upload progress callback (`0` to `1`). */
+  OnProgress?: (progress: number) => void;
+}
+
+/** Inbound completed text stream received on a registered topic. */
+export interface LiveKitTextStreamEvent {
+  /** Stream topic identifier. */
+  Topic: string;
+  /** Unique LiveKit stream identifier. */
+  StreamId: string;
+  /** Sender participant identity, if reported by LiveKit. */
+  FromIdentity?: string;
+  /** Sender display name or identity fallback. */
+  FromDisplayName?: string;
+  /** Full UTF-8 text body assembled from the stream. */
+  Text: string;
+  /** Reported total byte size when supplied by the sender. */
+  Size?: number;
+  /** Stream attributes attached by the sender. */
+  Attributes?: Readonly<Record<string, string>>;
+  /** Local epoch timestamp in milliseconds when assembly completed. */
+  ReceivedAt: number;
+}
+
+/** Inbound completed byte stream received on a registered topic. */
+export interface LiveKitByteStreamEvent {
+  /** Stream topic identifier. */
+  Topic: string;
+  /** Unique LiveKit stream identifier. */
+  StreamId: string;
+  /** Original filename attached to the stream, if any. */
+  Name?: string;
+  /** Reported MIME type, if any. */
+  MimeType?: string;
+  /** Sender participant identity, if reported by LiveKit. */
+  FromIdentity?: string;
+  /** Sender display name or identity fallback. */
+  FromDisplayName?: string;
+  /** Reassembled raw payload bytes. */
+  Bytes: Uint8Array;
+  /** Reported total byte size when supplied by the sender. */
+  Size?: number;
+  /** Stream attributes attached by the sender. */
+  Attributes?: Readonly<Record<string, string>>;
+  /** Local epoch timestamp in milliseconds when assembly completed. */
+  ReceivedAt: number;
+}

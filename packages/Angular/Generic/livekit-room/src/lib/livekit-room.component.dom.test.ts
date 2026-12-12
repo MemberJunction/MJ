@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { ChangeDetectorRef } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
-import { BehaviorSubject } from 'rxjs';
+import { BehaviorSubject, EMPTY } from 'rxjs';
 import { CameraCheckComponent, LOCAL_MEDIA_CONTROLLER_FACTORY, MediaStageComponent, SharePanelRegistry } from '@memberjunction/ng-realtime-media';
 import type {
   ILocalMediaController,
@@ -70,6 +70,8 @@ describe('LiveKitRoomComponent (DOM, fake controller)', () => {
     const controller: ILiveKitRoomController = {
       Events: events,
       State$: state.asObservable(),
+      TextStreams$: EMPTY,
+      ByteStreams$: EMPTY,
       get State() {
         return state.value;
       },
@@ -91,6 +93,20 @@ describe('LiveKitRoomComponent (DOM, fake controller)', () => {
       SetNoiseFilterEnabled: vi.fn(() => Promise.resolve(true)),
       SetBackgroundEffect: vi.fn(() => Promise.resolve(true)),
       SendData: vi.fn(() => Promise.resolve(true)),
+      SendText: vi.fn(() => Promise.resolve(true)),
+      StreamText: vi.fn(() => Promise.resolve(null)),
+      SendFile: vi.fn(() => Promise.resolve(true)),
+      RegisterRpcMethod: vi.fn(() => () => undefined),
+      UnregisterRpcMethod: vi.fn(),
+      PerformRpc: vi.fn(() => Promise.resolve('')),
+      GetTelemetrySnapshot: vi.fn(() => ({
+        CapturedAt: 0,
+        ConnectedCount: 0,
+        DisconnectedCount: 0,
+        ReconnectCount: 0,
+        Topics: {},
+        RpcMethods: {},
+      })),
       ListDevices: vi.fn(() => Promise.resolve([])),
       GetActiveDeviceId: vi.fn(() => null),
     };

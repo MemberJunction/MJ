@@ -24,13 +24,16 @@ import {
   Room,
   RoomEvent,
   Track,
+  type ByteStreamHandler,
   type LocalAudioTrack,
   type LocalParticipant,
   type LocalTrackPublication,
   type LocalVideoTrack,
   type RoomOptions,
+  type RpcInvocationData,
+  type TextStreamHandler,
 } from 'livekit-client';
-import { BehaviorSubject, Observable } from 'rxjs';
+import { BehaviorSubject, Observable, Subject } from 'rxjs';
 import { AllowsAgentVision, IsAgentWatching } from '@memberjunction/ai';
 import {
   CapturedSurfaceOf,
@@ -44,8 +47,11 @@ import { LiveKitRoomEventBus } from './events';
 import { ApplyBackgroundEffect, ApplyNoiseFilter } from './livekit-effects';
 import { LiveKitScreenShare } from './livekit-screen-share';
 import { ToMediaDeviceKind } from './media-adapters';
+import { LiveKitRoomTelemetryTracker, type LiveKitRoomTelemetrySnapshot } from './room-telemetry';
+import { LIVEKIT_CANONICAL_TOPICS, LIVEKIT_LEGACY_TOPICS } from './topic-registry';
 import {
   LiveKitBackgroundEffect,
+  LiveKitByteStreamEvent,
   LiveKitConnectionStatus,
   LiveKitDevice,
   LiveKitDisconnectReason,
@@ -53,9 +59,16 @@ import {
   LiveKitLocalMediaState,
   LiveKitParticipantRole,
   LiveKitParticipantView,
+  LiveKitPerformRpcOptions,
   LiveKitRoomConnectOptions,
   LiveKitRoomError,
   LiveKitRoomState,
+  LiveKitRpcHandler,
+  LiveKitSendFileOptions,
+  LiveKitSendTextOptions,
+  LiveKitStreamTextOptions,
+  LiveKitTextStreamEvent,
+  LiveKitTextStreamHandle,
 } from './types';
 
 /**
@@ -153,12 +166,30 @@ export interface ILiveKitRoomController {
   ToggleScreenShare(): Promise<boolean>;
   /** Shares something else: stops the current share, then asks the browser's picker again, with `request` as above. */
   ChangeScreenShare(request?: DisplayCaptureSurface | DisplayCaptureOptions): Promise<void>;
+  /** Stream of inbound completed text streams on registered topics. */
+  readonly TextStreams$: Observable<LiveKitTextStreamEvent>;
+  /** Stream of inbound completed byte streams on registered topics. */
+  readonly ByteStreams$: Observable<LiveKitByteStreamEvent>;
   /**
    * Sends a text message to the room on the data channel. Resolves `true` when the message went out, and `false` when it
    * did not: no room, a `beforeSendData` handler canceled it, or the send failed (also raised as an `error` of kind
    * `data`).
    */
   SendData(text: string, topic?: string): Promise<boolean>;
+  /** Publishes a one-shot text stream (`livekit-client` `sendText`). Honor cancelable `beforeSendText` hook. */
+  SendText(text: string, options?: LiveKitSendTextOptions): Promise<boolean>;
+  /** Opens an incremental text stream writer (`livekit-client` `streamText`). Honor cancelable `beforeSendText` hook. */
+  StreamText(options?: LiveKitStreamTextOptions): Promise<LiveKitTextStreamHandle | null>;
+  /** Uploads a file/binary stream (`livekit-client` `sendFile`). Honor cancelable `beforeSendFile` hook. */
+  SendFile(file: File | Blob | Uint8Array, options?: LiveKitSendFileOptions): Promise<boolean>;
+  /** Registers an incoming LiveKit RPC method handler and returns an unregister callback. */
+  RegisterRpcMethod(method: string, handler: LiveKitRpcHandler): () => void;
+  /** Unregisters a previously registered RPC method handler. */
+  UnregisterRpcMethod(method: string): void;
+  /** Invokes an RPC method on a remote participant (`beforePerformRpc` cancelable). */
+  PerformRpc(options: LiveKitPerformRpcOptions): Promise<string>;
+  /** Returns a point-in-time snapshot of per-topic and per-RPC protocol counters. */
+  GetTelemetrySnapshot(): LiveKitRoomTelemetrySnapshot;
   /** Resumes audio playback after a browser autoplay block (call from a user gesture). */
   StartAudio(): Promise<void>;
   /** Turns the noise filter on or off; resolves `false` when it cannot be applied. */
@@ -207,6 +238,23 @@ export class LiveKitRoomController implements ILiveKitRoomController {
   private readonly screenShare: LiveKitScreenShare;
 
   private readonly stateSubject: BehaviorSubject<LiveKitRoomState>;
+  private readonly textStreamsSubject = new Subject<LiveKitTextStreamEvent>();
+  private readonly byteStreamsSubject = new Subject<LiveKitByteStreamEvent>();
+  private readonly rpcHandlers = new Map<string, LiveKitRpcHandler>();
+  private readonly registeredTextTopics = new Set<string>([
+    LIVEKIT_CANONICAL_TOPICS.Chat,
+    LIVEKIT_LEGACY_TOPICS.Chat,
+    LIVEKIT_CANONICAL_TOPICS.Whiteboard,
+    LIVEKIT_LEGACY_TOPICS.Whiteboard,
+    LIVEKIT_CANONICAL_TOPICS.HandRaised,
+    'lk.transcription',
+  ]);
+  private readonly registeredByteTopics = new Set<string>([
+    LIVEKIT_CANONICAL_TOPICS.Chat,
+    LIVEKIT_CANONICAL_TOPICS.Whiteboard,
+  ]);
+  /** Per-topic and per-RPC protocol telemetry tracker for this room controller. */
+  public readonly Telemetry = new LiveKitRoomTelemetryTracker();
   private readonly textDecoder = new TextDecoder();
   private readonly textEncoder = new TextEncoder();
 
@@ -248,6 +296,21 @@ export class LiveKitRoomController implements ILiveKitRoomController {
   /** The current room-state snapshot (synchronous). */
   public get State(): LiveKitRoomState {
     return this.stateSubject.value;
+  }
+
+  /** Stream of inbound completed text streams across registered topics. */
+  public get TextStreams$(): Observable<LiveKitTextStreamEvent> {
+    return this.textStreamsSubject.asObservable();
+  }
+
+  /** Stream of inbound completed byte streams across registered topics. */
+  public get ByteStreams$(): Observable<LiveKitByteStreamEvent> {
+    return this.byteStreamsSubject.asObservable();
+  }
+
+  /** Returns a cloned snapshot of accumulated per-topic data/stream/error and RPC counters. */
+  public GetTelemetrySnapshot(): LiveKitRoomTelemetrySnapshot {
+    return this.Telemetry.GetSnapshot();
   }
 
   /** The current connection status (synchronous convenience). */
@@ -301,6 +364,7 @@ export class LiveKitRoomController implements ILiveKitRoomController {
     }
     await this.applyInitialEffects(before.Options);
     this.rebuildState();
+    this.Telemetry.RecordConnected();
     this.Events.Emit('connected', { State: this.stateSubject.value });
   }
 
@@ -349,7 +413,10 @@ export class LiveKitRoomController implements ILiveKitRoomController {
       this.speakingHoldTimer = null;
     }
     this.speakingLastTrueMs.clear();
+    this.rpcHandlers.clear();
     this.stateSubject.complete();
+    this.textStreamsSubject.complete();
+    this.byteStreamsSubject.complete();
     this.Events.Clear();
   }
 
@@ -431,10 +498,218 @@ export class LiveKitRoomController implements ILiveKitRoomController {
     try {
       const payload = this.textEncoder.encode(before.Text);
       await this.room.localParticipant.publishData(payload, { reliable: true, topic: before.Topic });
+      this.Telemetry.RecordDataSent(before.Topic, payload.byteLength);
       return true;
     } catch (err) {
+      this.Telemetry.RecordSendError(before.Topic);
       this.emitError('data', 'Failed to send data message.', err);
       return false;
+    }
+  }
+
+  /**
+   * Publishes a one-shot text stream via LiveKit `sendText`. Resolves `false` when disconnected,
+   * canceled by `beforeSendText`, or when sending throws.
+   */
+  public async SendText(text: string, options: LiveKitSendTextOptions = {}): Promise<boolean> {
+    if (!this.room) {
+      return false;
+    }
+    const before = this.Events.Emit('beforeSendText', {
+      Text: text,
+      Topic: options.Topic,
+      DestinationIdentities: options.DestinationIdentities,
+      Cancel: false,
+    });
+    if (before.Cancel) {
+      return false;
+    }
+    try {
+      const bytes = this.textEncoder.encode(before.Text).byteLength;
+      await this.room.localParticipant.sendText(before.Text, {
+        topic: before.Topic,
+        destinationIdentities: before.DestinationIdentities,
+        attributes: options.Attributes,
+      });
+      this.Telemetry.RecordTextSent(before.Topic, bytes);
+      return true;
+    } catch (err) {
+      this.Telemetry.RecordSendError(before.Topic);
+      this.emitError('data', 'Failed to send text stream.', err);
+      return false;
+    }
+  }
+
+  /**
+   * Opens an incremental text stream writer via LiveKit `streamText`. Returns `null` when disconnected,
+   * canceled by `beforeSendText`, or when opening the stream fails.
+   */
+  public async StreamText(options: LiveKitStreamTextOptions = {}): Promise<LiveKitTextStreamHandle | null> {
+    if (!this.room) {
+      return null;
+    }
+    const before = this.Events.Emit('beforeSendText', {
+      Text: '',
+      Topic: options.Topic,
+      DestinationIdentities: options.DestinationIdentities,
+      Cancel: false,
+    });
+    if (before.Cancel) {
+      return null;
+    }
+    try {
+      const writer = await this.room.localParticipant.streamText({
+        topic: before.Topic,
+        destinationIdentities: before.DestinationIdentities,
+        attributes: options.Attributes,
+        streamId: options.StreamId,
+        totalSize: options.TotalSize,
+      });
+      const resolvedTopic = writer.info?.topic ?? before.Topic ?? '';
+      const streamId = writer.info?.id ?? options.StreamId ?? '';
+      let streamedBytes = 0;
+      return {
+        StreamId: streamId,
+        Topic: resolvedTopic,
+        Write: async (chunk: string): Promise<void> => {
+          streamedBytes += this.textEncoder.encode(chunk).byteLength;
+          await writer.write(chunk);
+        },
+        Close: async (): Promise<void> => {
+          await writer.close();
+          this.Telemetry.RecordTextSent(resolvedTopic || undefined, streamedBytes);
+        },
+      };
+    } catch (err) {
+      this.Telemetry.RecordSendError(before.Topic);
+      this.emitError('data', 'Failed to open text stream.', err);
+      return null;
+    }
+  }
+
+  /**
+   * Uploads a file or binary payload over LiveKit's byte stream API (`sendFile`). Resolves `false` when
+   * disconnected, canceled by `beforeSendFile`, or when the upload fails.
+   */
+  public async SendFile(file: File | Blob | Uint8Array, options: LiveKitSendFileOptions = {}): Promise<boolean> {
+    if (!this.room) {
+      return false;
+    }
+    const fileName = readUploadFileName(file, options.FileName);
+    const mimeType = readUploadMimeType(file, options.MimeType);
+    const size = file instanceof Uint8Array ? file.byteLength : file.size;
+    const before = this.Events.Emit('beforeSendFile', {
+      FileName: fileName,
+      MimeType: mimeType,
+      Size: size,
+      Topic: options.Topic,
+      DestinationIdentities: options.DestinationIdentities,
+      Cancel: false,
+    });
+    if (before.Cancel) {
+      return false;
+    }
+    try {
+      const upload = coerceUploadFile(file, before.FileName, before.MimeType);
+      await this.room.localParticipant.sendFile(upload, {
+        topic: before.Topic,
+        mimeType: before.MimeType,
+        destinationIdentities: before.DestinationIdentities,
+        onProgress: options.OnProgress,
+      });
+      this.Telemetry.RecordFileSent(before.Topic, size);
+      return true;
+    } catch (err) {
+      this.Telemetry.RecordSendError(before.Topic);
+      this.emitError('data', 'Failed to send file.', err);
+      return false;
+    }
+  }
+
+  /**
+   * Registers an RPC method handler on the room. When connected, binds immediately to `room.registerRpcMethod`;
+   * handlers registered before `Connect` are automatically wired once the room is created.
+   */
+  public RegisterRpcMethod(method: string, handler: LiveKitRpcHandler): () => void {
+    this.rpcHandlers.set(method, handler);
+    if (this.room && typeof this.room.registerRpcMethod === 'function') {
+      this.bindRpcMethod(this.room, method, handler);
+    }
+    return () => {
+      if (this.rpcHandlers.get(method) === handler) {
+        this.UnregisterRpcMethod(method);
+      }
+    };
+  }
+
+  /** Unregisters a previously registered RPC method handler from both the controller and live room. */
+  public UnregisterRpcMethod(method: string): void {
+    this.rpcHandlers.delete(method);
+    if (this.room && typeof this.room.unregisterRpcMethod === 'function') {
+      try {
+        this.room.unregisterRpcMethod(method);
+      } catch {
+        // Ignore duplicate/missing unregister calls on room teardown.
+      }
+    }
+  }
+
+  /**
+   * Invokes a remote participant's RPC method through `room.localParticipant.performRpc`.
+   * Throws when disconnected, canceled by `beforePerformRpc`, or when the remote handler errors/times out.
+   */
+  public async PerformRpc(options: LiveKitPerformRpcOptions): Promise<string> {
+    if (!this.room) {
+      throw new Error('Cannot perform RPC when not connected to a room.');
+    }
+    const before = this.Events.Emit('beforePerformRpc', {
+      DestinationIdentity: options.DestinationIdentity,
+      Method: options.Method,
+      Payload: options.Payload,
+      ResponseTimeoutMs: options.ResponseTimeoutMs,
+      Cancel: false,
+    });
+    if (before.Cancel) {
+      throw new Error(`RPC invocation for method "${before.Method}" canceled by beforePerformRpc hook.`);
+    }
+    const startedAt = Date.now();
+    try {
+      const response = await this.room.localParticipant.performRpc({
+        destinationIdentity: before.DestinationIdentity,
+        method: before.Method,
+        payload: before.Payload,
+        responseTimeout: before.ResponseTimeoutMs,
+      });
+      this.Telemetry.RecordRpcCall(before.Method, 'success', Date.now() - startedAt);
+      return response;
+    } catch (err) {
+      const outcome = isRpcTimeoutError(err) ? 'timeout' : 'error';
+      this.Telemetry.RecordRpcCall(before.Method, outcome, Date.now() - startedAt);
+      throw err;
+    }
+  }
+
+  /** Ensures incoming text streams on `topic` are observed on {@link TextStreams$} and `textStreamReceived`. */
+  public RegisterTextStreamTopic(topic: string): void {
+    const trimmed = topic.trim();
+    if (!trimmed || this.registeredTextTopics.has(trimmed)) {
+      return;
+    }
+    this.registeredTextTopics.add(trimmed);
+    if (this.room) {
+      this.bindTextStreamTopic(this.room, trimmed);
+    }
+  }
+
+  /** Ensures incoming byte streams on `topic` are observed on {@link ByteStreams$} and `byteStreamReceived`. */
+  public RegisterByteStreamTopic(topic: string): void {
+    const trimmed = topic.trim();
+    if (!trimmed || this.registeredByteTopics.has(trimmed)) {
+      return;
+    }
+    this.registeredByteTopics.add(trimmed);
+    if (this.room) {
+      this.bindByteStreamTopic(this.room, trimmed);
     }
   }
 
@@ -571,10 +846,12 @@ export class LiveKitRoomController implements ILiveKitRoomController {
       .on(RoomEvent.ActiveSpeakersChanged, (speakers: Participant[]) => this.handleActiveSpeakers(speakers))
       .on(RoomEvent.ConnectionStateChanged, (state: ConnectionState) => this.handleConnectionState(state))
       .on(RoomEvent.Reconnecting, () => {
+        this.Telemetry.RecordReconnecting();
         this.patchState({ Status: 'reconnecting' });
         this.Events.Emit('reconnecting', {});
       })
       .on(RoomEvent.Reconnected, () => {
+        this.Telemetry.RecordConnected();
         this.rebuildState();
         this.Events.Emit('reconnected', { State: this.stateSubject.value });
       })
@@ -586,6 +863,136 @@ export class LiveKitRoomController implements ILiveKitRoomController {
         this.emitError('device', err.message, err, kind ? { Media: ToMediaDeviceKind(kind) } : undefined),
       )
       .on(RoomEvent.AudioPlaybackStatusChanged, () => this.handleAudioPlayback());
+
+    for (const topic of this.registeredTextTopics) {
+      this.bindTextStreamTopic(room, topic);
+    }
+    for (const topic of this.registeredByteTopics) {
+      this.bindByteStreamTopic(room, topic);
+    }
+    for (const [method, handler] of this.rpcHandlers) {
+      this.bindRpcMethod(room, method, handler);
+    }
+  }
+
+  private bindTextStreamTopic(room: Room, topic: string): void {
+    if (typeof room.registerTextStreamHandler !== 'function') {
+      return;
+    }
+    if (typeof room.unregisterTextStreamHandler === 'function') {
+      try {
+        room.unregisterTextStreamHandler(topic);
+      } catch {
+        // Handler may not yet exist on this Room instance.
+      }
+    }
+    const callback: TextStreamHandler = async (reader, participantInfo) => {
+      try {
+        const text = await reader.readAll();
+        const byteLength = this.textEncoder.encode(text).byteLength;
+        const resolvedTopic = reader.info?.topic ?? topic;
+        this.Telemetry.RecordTextStreamReceived(resolvedTopic, byteLength);
+        const event: LiveKitTextStreamEvent = {
+          Topic: resolvedTopic,
+          StreamId: reader.info?.id ?? '',
+          FromIdentity: participantInfo?.identity,
+          FromDisplayName: this.resolveDisplayName(room, participantInfo?.identity),
+          Text: text,
+          Size: reader.info?.size,
+          Attributes: reader.info?.attributes,
+          ReceivedAt: Date.now(),
+        };
+        this.textStreamsSubject.next(event);
+        this.Events.Emit('textStreamReceived', event);
+      } catch (err) {
+        this.Telemetry.RecordSendError(topic);
+        this.emitError('data', `Failed to read incoming text stream on "${topic}".`, err);
+      }
+    };
+    room.registerTextStreamHandler(topic, callback);
+  }
+
+  private bindByteStreamTopic(room: Room, topic: string): void {
+    if (typeof room.registerByteStreamHandler !== 'function') {
+      return;
+    }
+    if (typeof room.unregisterByteStreamHandler === 'function') {
+      try {
+        room.unregisterByteStreamHandler(topic);
+      } catch {
+        // Handler may not yet exist on this Room instance.
+      }
+    }
+    const callback: ByteStreamHandler = async (reader, participantInfo) => {
+      try {
+        const chunks = await reader.readAll();
+        const bytes = concatUint8Arrays(chunks);
+        const resolvedTopic = reader.info?.topic ?? topic;
+        this.Telemetry.RecordByteStreamReceived(resolvedTopic, bytes.byteLength);
+        const event: LiveKitByteStreamEvent = {
+          Topic: resolvedTopic,
+          StreamId: reader.info?.id ?? '',
+          Name: reader.info?.name,
+          MimeType: reader.info?.mimeType,
+          FromIdentity: participantInfo?.identity,
+          FromDisplayName: this.resolveDisplayName(room, participantInfo?.identity),
+          Bytes: bytes,
+          Size: reader.info?.size,
+          Attributes: reader.info?.attributes,
+          ReceivedAt: Date.now(),
+        };
+        this.byteStreamsSubject.next(event);
+        this.Events.Emit('byteStreamReceived', event);
+      } catch (err) {
+        this.Telemetry.RecordSendError(topic);
+        this.emitError('data', `Failed to read incoming byte stream on "${topic}".`, err);
+      }
+    };
+    room.registerByteStreamHandler(topic, callback);
+  }
+
+  private bindRpcMethod(room: Room, method: string, handler: LiveKitRpcHandler): void {
+    if (typeof room.registerRpcMethod !== 'function') {
+      return;
+    }
+    if (typeof room.unregisterRpcMethod === 'function') {
+      try {
+        room.unregisterRpcMethod(method);
+      } catch {
+        // Handler may not yet exist on this Room instance.
+      }
+    }
+    room.registerRpcMethod(method, async (data: RpcInvocationData): Promise<string> => {
+      const startedAt = Date.now();
+      try {
+        const result = await handler({
+          RequestId: data.requestId,
+          CallerIdentity: data.callerIdentity,
+          Method: method,
+          Payload: data.payload,
+          ResponseTimeoutMs: data.responseTimeout,
+        });
+        this.Telemetry.RecordRpcCall(method, 'success', Date.now() - startedAt);
+        return result;
+      } catch (err) {
+        this.Telemetry.RecordRpcCall(method, isRpcTimeoutError(err) ? 'timeout' : 'error', Date.now() - startedAt);
+        throw err;
+      }
+    });
+  }
+
+  private resolveDisplayName(room: Room, identity: string | undefined): string | undefined {
+    if (!identity) {
+      return undefined;
+    }
+    const remote = room.remoteParticipants?.get?.(identity);
+    if (remote) {
+      return remote.name ?? remote.identity;
+    }
+    if (room.localParticipant?.identity === identity) {
+      return room.localParticipant.name ?? room.localParticipant.identity;
+    }
+    return identity;
   }
 
   /** Reflects browser autoplay-policy changes into state + the `audioPlaybackChanged` event. */
@@ -641,6 +1048,7 @@ export class LiveKitRoomController implements ILiveKitRoomController {
     } catch {
       text = '';
     }
+    this.Telemetry.RecordDataReceived(topic, payload.byteLength);
     this.Events.Emit('dataReceived', {
       Text: text,
       Bytes: payload,
@@ -653,6 +1061,7 @@ export class LiveKitRoomController implements ILiveKitRoomController {
 
   /** Handles a room disconnect — records the reason and resets to disconnected state. */
   private handleDisconnected(reason: DisconnectReason | undefined): void {
+    this.Telemetry.RecordDisconnected();
     this.room = null;
     const mapped = this.mapDisconnectReason(reason);
     this.patchState({
@@ -707,6 +1116,7 @@ export class LiveKitRoomController implements ILiveKitRoomController {
       ConnectionQuality: this.mapConnectionQuality(participant.connectionQuality),
       AgentCanSee: AllowsAgentVision(participant.attributes) && this.room !== null && agentWatchesIn(this.room),
       ...(avatarAudioOnly ? { AvatarAudioOnly: avatarAudioOnly } : {}),
+      ...(participant.attributes && Object.keys(participant.attributes).length > 0 ? { Attributes: { ...participant.attributes } } : {}),
       Raw: participant,
     };
   }
@@ -1002,4 +1412,61 @@ type LiveKitRoomResetState = { [K in Exclude<keyof LiveKitRoomState, 'Disconnect
 /** Whether an agent in the room watches the cameras and screens people let it see (its bot's attributes say so). */
 function agentWatchesIn(room: Room): boolean {
   return Array.from(room.remoteParticipants.values()).some((p) => IsAgentWatching(p.attributes));
+}
+
+function readUploadFileName(file: File | Blob | Uint8Array, overrideName?: string): string {
+  if (overrideName && overrideName.trim().length > 0) {
+    return overrideName.trim();
+  }
+  if (!(file instanceof Uint8Array) && 'name' in file && typeof file.name === 'string' && file.name.trim().length > 0) {
+    return file.name;
+  }
+  return 'attachment.bin';
+}
+
+function readUploadMimeType(file: File | Blob | Uint8Array, overrideMime?: string): string {
+  if (overrideMime && overrideMime.trim().length > 0) {
+    return overrideMime.trim();
+  }
+  if (!(file instanceof Uint8Array) && file.type && file.type.trim().length > 0) {
+    return file.type;
+  }
+  return 'application/octet-stream';
+}
+
+function coerceUploadFile(file: File | Blob | Uint8Array, fileName: string, mimeType: string): File {
+  if (typeof File === 'function' && file instanceof File) {
+    return file;
+  }
+  const blobPart: BlobPart = file instanceof Uint8Array ? new Uint8Array(file) : file;
+  if (typeof File === 'function') {
+    return new File([blobPart], fileName, { type: mimeType });
+  }
+  // Environments without global File (e.g. bare Node without DOM globals) still pass the underlying object through.
+  return file as File;
+}
+
+function concatUint8Arrays(chunks: readonly Uint8Array[]): Uint8Array {
+  let totalLength = 0;
+  for (const chunk of chunks) {
+    totalLength += chunk.byteLength;
+  }
+  const merged = new Uint8Array(totalLength);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return merged;
+}
+
+function isRpcTimeoutError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') {
+    return false;
+  }
+  const record = err as { code?: unknown; message?: unknown };
+  if (record.code === 1502 || record.code === 'RESPONSE_TIMEOUT') {
+    return true;
+  }
+  return typeof record.message === 'string' && /timeout|timed out/i.test(record.message);
 }

@@ -20,7 +20,7 @@
  */
 
 import { Participant } from 'livekit-client';
-import { BehaviorSubject, skip, type Observable, type Subscription } from 'rxjs';
+import { BehaviorSubject, Subject, skip, type Observable, type Subscription } from 'rxjs';
 import {
   LocalMediaController,
   MediaPreview,
@@ -39,17 +39,26 @@ import { LiveKitRoomEventBus } from './events';
 import type { ILiveKitRoomController } from './livekit-room-controller';
 import { ToDisplayCaptureOptions } from './livekit-screen-share';
 import { ToMediaDeviceKind } from './media-adapters';
+import { LiveKitRoomTelemetryTracker, type LiveKitRoomTelemetrySnapshot } from './room-telemetry';
 import type {
   LiveKitBackgroundEffect,
+  LiveKitByteStreamEvent,
   LiveKitConnectionStatus,
   LiveKitDevice,
   LiveKitErrorDevice,
   LiveKitLocalMediaState,
   LiveKitParticipantRole,
   LiveKitParticipantView,
+  LiveKitPerformRpcOptions,
   LiveKitRoomConnectOptions,
   LiveKitRoomError,
   LiveKitRoomState,
+  LiveKitRpcHandler,
+  LiveKitSendFileOptions,
+  LiveKitSendTextOptions,
+  LiveKitStreamTextOptions,
+  LiveKitTextStreamEvent,
+  LiveKitTextStreamHandle,
 } from './types';
 
 /** A simulated person in a preview room. */
@@ -128,6 +137,11 @@ export class LiveKitPreviewRoomController implements ILiveKitRoomController {
   public readonly Events: LiveKitRoomEventBus;
 
   private readonly state = new BehaviorSubject<LiveKitRoomState>(initialState());
+  private readonly textStreams = new Subject<LiveKitTextStreamEvent>();
+  private readonly byteStreams = new Subject<LiveKitByteStreamEvent>();
+  private readonly rpcHandlers = new Map<string, LiveKitRpcHandler>();
+  private readonly telemetry = new LiveKitRoomTelemetryTracker();
+  private readonly textEncoder = new TextEncoder();
   private readonly localMedia: () => ILocalMediaController;
   private readonly people: readonly LiveKitPreviewPerson[];
   private readonly turnMs: number;
@@ -149,6 +163,21 @@ export class LiveKitPreviewRoomController implements ILiveKitRoomController {
   /** The room-state snapshot: the current value on subscribe, then every change. */
   public get State$(): Observable<LiveKitRoomState> {
     return this.state.asObservable();
+  }
+
+  /** Stream of inbound text streams (never emits in preview mode). */
+  public get TextStreams$(): Observable<LiveKitTextStreamEvent> {
+    return this.textStreams.asObservable();
+  }
+
+  /** Stream of inbound byte streams (never emits in preview mode). */
+  public get ByteStreams$(): Observable<LiveKitByteStreamEvent> {
+    return this.byteStreams.asObservable();
+  }
+
+  /** Returns the preview room's protocol telemetry snapshot. */
+  public GetTelemetrySnapshot(): LiveKitRoomTelemetrySnapshot {
+    return this.telemetry.GetSnapshot();
   }
 
   /** The current room-state snapshot. */
@@ -214,7 +243,10 @@ export class LiveKitPreviewRoomController implements ILiveKitRoomController {
   /** Leaves the room, frees your devices, completes {@link State$} and clears the event bus. */
   public Dispose(): void {
     void this.Disconnect(false);
+    this.rpcHandlers.clear();
     this.state.complete();
+    this.textStreams.complete();
+    this.byteStreams.complete();
     this.Events.Clear();
   }
 
@@ -291,7 +323,115 @@ export class LiveKitPreviewRoomController implements ILiveKitRoomController {
     if (!this.session) {
       return false;
     }
-    return !this.Events.Emit('beforeSendData', { Text: text, Topic: topic, Cancel: false }).Cancel;
+    const before = this.Events.Emit('beforeSendData', { Text: text, Topic: topic, Cancel: false });
+    if (before.Cancel) {
+      return false;
+    }
+    this.telemetry.RecordDataSent(before.Topic, this.textEncoder.encode(before.Text).byteLength);
+    return true;
+  }
+
+  /** Preview no-op: fires cancelable `beforeSendText` and records telemetry when in a session. */
+  public async SendText(text: string, options: LiveKitSendTextOptions = {}): Promise<boolean> {
+    if (!this.session) {
+      return false;
+    }
+    const before = this.Events.Emit('beforeSendText', {
+      Text: text,
+      Topic: options.Topic,
+      DestinationIdentities: options.DestinationIdentities,
+      Cancel: false,
+    });
+    if (before.Cancel) {
+      return false;
+    }
+    this.telemetry.RecordTextSent(before.Topic, this.textEncoder.encode(before.Text).byteLength);
+    return true;
+  }
+
+  /** Preview no-op: fires cancelable `beforeSendText` and returns an in-memory writer handle. */
+  public async StreamText(options: LiveKitStreamTextOptions = {}): Promise<LiveKitTextStreamHandle | null> {
+    if (!this.session) {
+      return null;
+    }
+    const before = this.Events.Emit('beforeSendText', {
+      Text: '',
+      Topic: options.Topic,
+      DestinationIdentities: options.DestinationIdentities,
+      Cancel: false,
+    });
+    if (before.Cancel) {
+      return null;
+    }
+    let bytesWritten = 0;
+    const resolvedTopic = before.Topic ?? '';
+    return {
+      StreamId: options.StreamId ?? `preview-stream-${Date.now()}`,
+      Topic: resolvedTopic,
+      Write: async (chunk: string): Promise<void> => {
+        bytesWritten += this.textEncoder.encode(chunk).byteLength;
+      },
+      Close: async (): Promise<void> => {
+        this.telemetry.RecordTextSent(resolvedTopic || undefined, bytesWritten);
+      },
+    };
+  }
+
+  /** Preview no-op: fires cancelable `beforeSendFile` and records file telemetry. */
+  public async SendFile(file: File | Blob | Uint8Array, options: LiveKitSendFileOptions = {}): Promise<boolean> {
+    if (!this.session) {
+      return false;
+    }
+    const size = file instanceof Uint8Array ? file.byteLength : file.size;
+    const fileName = options.FileName ?? (!(file instanceof Uint8Array) && 'name' in file ? file.name : 'attachment.bin');
+    const mimeType = options.MimeType ?? (!(file instanceof Uint8Array) && file.type ? file.type : 'application/octet-stream');
+    const before = this.Events.Emit('beforeSendFile', {
+      FileName: fileName,
+      MimeType: mimeType,
+      Size: size,
+      Topic: options.Topic,
+      DestinationIdentities: options.DestinationIdentities,
+      Cancel: false,
+    });
+    if (before.Cancel) {
+      return false;
+    }
+    this.telemetry.RecordFileSent(before.Topic, size);
+    return true;
+  }
+
+  /** Preview no-op: registers handler locally and returns an unregister callback. */
+  public RegisterRpcMethod(method: string, handler: LiveKitRpcHandler): () => void {
+    this.rpcHandlers.set(method, handler);
+    return () => {
+      if (this.rpcHandlers.get(method) === handler) {
+        this.UnregisterRpcMethod(method);
+      }
+    };
+  }
+
+  /** Preview no-op: removes locally registered RPC handler. */
+  public UnregisterRpcMethod(method: string): void {
+    this.rpcHandlers.delete(method);
+  }
+
+  /** Preview no-op: fires cancelable `beforePerformRpc`; resolves empty string when connected. */
+  public async PerformRpc(options: LiveKitPerformRpcOptions): Promise<string> {
+    if (!this.session) {
+      throw new Error('Cannot perform RPC when not in a preview room.');
+    }
+    const before = this.Events.Emit('beforePerformRpc', {
+      DestinationIdentity: options.DestinationIdentity,
+      Method: options.Method,
+      Payload: options.Payload,
+      ResponseTimeoutMs: options.ResponseTimeoutMs,
+      Cancel: false,
+    });
+    if (before.Cancel) {
+      throw new Error(`RPC invocation for method "${before.Method}" canceled by beforePerformRpc hook.`);
+    }
+    this.telemetry.RecordRpcCall(before.Method, 'success', 0);
+    return '';
   }
 
   /** Nothing to do: the simulated people make no sound, so the browser never blocks it. */

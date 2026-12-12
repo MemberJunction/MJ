@@ -52,21 +52,25 @@ export interface LiveKitDeviceLists {
   Speakers: LiveKitDevice[];
 }
 
-/** The data-channel topic the chat panel publishes/consumes under. */
-export const LIVEKIT_CHAT_TOPIC = 'lk-chat';
+import { LIVEKIT_CANONICAL_TOPICS } from '@memberjunction/livekit-room-core';
+
+/** The data-channel topic the chat panel publishes under (`mj.chat`). Legacy `lk-chat` is still accepted on read. */
+export const LIVEKIT_CHAT_TOPIC = LIVEKIT_CANONICAL_TOPICS.Chat;
 
 /**
- * The data-channel topic an agent publishes its conversational state on (`idle`/`listening`/`thinking`/
- * `speaking`). The room UI listens on this topic to drive the agent-state visualizer when the server
- * bridge emits explicit state, falling back to speaking-activity heuristics otherwise.
+ * The canonical agent-state key/topic (`lk.agent.state`). Legacy `lk-agent-state` data messages are still accepted
+ * on read for one release while modern bots publish `lk.agent.state` via participant attributes.
  */
-export const LIVEKIT_AGENT_STATE_TOPIC = 'lk-agent-state';
+export const LIVEKIT_AGENT_STATE_TOPIC = LIVEKIT_CANONICAL_TOPICS.AgentState;
 
 /**
- * The data-channel topic collaborative whiteboard snapshots are broadcast on. Each client applies inbound
- * snapshots to its `WhiteboardState`; an agent in a realtime session co-authors via the same topic.
+ * The data-channel topic collaborative whiteboard snapshots are published under (`mj.whiteboard`). Legacy
+ * `lk-whiteboard` is still accepted on read.
  */
-export const LIVEKIT_WHITEBOARD_TOPIC = 'lk-whiteboard';
+export const LIVEKIT_WHITEBOARD_TOPIC = LIVEKIT_CANONICAL_TOPICS.Whiteboard;
+
+/** The canonical data-channel topic used to publish participant hand-raise state toggles (`mj.handRaised`). */
+export const LIVEKIT_HAND_RAISED_TOPIC = LIVEKIT_CANONICAL_TOPICS.HandRaised;
 
 // ── Turn-taking display models ─────────────────────────────────────────────────────
 // Structurally identical to the shapes the MJ binding reads from the server (see

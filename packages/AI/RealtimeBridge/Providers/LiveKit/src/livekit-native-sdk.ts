@@ -47,6 +47,9 @@ import {
     LiveKitConnectResult,
     LiveKitParticipant,
     LiveKitParticipantRole,
+    LiveKitSdkDataMessage,
+    LiveKitSdkRpcHandler,
+    LiveKitSdkTextStreamMessage,
     LiveKitVideoFrame,
     LiveKitVideoSourceEnd,
 } from './livekit-sdk';
@@ -205,6 +208,49 @@ export interface NativeConnectResult {
  * the native SDK's own (lower-cased) vocabulary; this adapter maps between the two. VERIFY against the
  * native LiveKit Node SDK wrapper.
  */
+/** Inbound data-channel message reported by a {@link NativeRoomClient}. */
+export interface NativeDataReceivedEvent {
+    /** Decoded UTF-8 message text. */
+    text: string;  // case-violation-ok-legacy-back-compat: native lower-case vocabulary, like NativeRoomAudioFrame
+    /** Raw payload bytes when forwarded natively. */
+    bytes?: Uint8Array;  // case-violation-ok-legacy-back-compat: native lower-case vocabulary, like NativeRoomAudioFrame
+    /** Data-channel topic (for example `'mj.chat'`, `'mj.handRaised'`, `'lk-chat'`). */
+    topic?: string;  // case-violation-ok-legacy-back-compat: native lower-case vocabulary, like NativeRoomAudioFrame
+    /** Sender participant identity, if known. */
+    senderIdentity?: string;  // case-violation-ok-legacy-back-compat: native lower-case vocabulary, like NativeRoomAudioFrame
+}
+
+/** Inbound text stream reported by a {@link NativeRoomClient}. */
+export interface NativeTextStreamEvent {
+    /** LiveKit stream identifier. */
+    streamId: string;  // case-violation-ok-legacy-back-compat: native lower-case vocabulary, like NativeRoomAudioFrame
+    /** Stream topic (for example `'mj.chat'`, `'lk.transcription'`). */
+    topic: string;  // case-violation-ok-legacy-back-compat: native lower-case vocabulary, like NativeRoomAudioFrame
+    /** Assembled UTF-8 text payload. */
+    text: string;  // case-violation-ok-legacy-back-compat: native lower-case vocabulary, like NativeRoomAudioFrame
+    /** Sender participant identity, if known. */
+    senderIdentity?: string;  // case-violation-ok-legacy-back-compat: native lower-case vocabulary, like NativeRoomAudioFrame
+    /** Stream metadata attributes, if supplied. */
+    attributes?: Readonly<Record<string, string>>;  // case-violation-ok-legacy-back-compat: native lower-case vocabulary, like NativeRoomAudioFrame
+}
+
+/** Inbound RPC invocation forwarded from a {@link NativeRoomClient}. */
+export interface NativeRpcRequest {
+    /** Unique LiveKit RPC request identifier. */
+    requestId: string;  // case-violation-ok-legacy-back-compat: native lower-case vocabulary, like NativeRoomAudioFrame
+    /** Identity of the calling remote participant. */
+    callerIdentity: string;  // case-violation-ok-legacy-back-compat: native lower-case vocabulary, like NativeRoomAudioFrame
+    /** Registered RPC method name. */
+    method: string;  // case-violation-ok-legacy-back-compat: native lower-case vocabulary, like NativeRoomAudioFrame
+    /** UTF-8 string payload supplied by the caller. */
+    payload: string;  // case-violation-ok-legacy-back-compat: native lower-case vocabulary, like NativeRoomAudioFrame
+    /** Caller response timeout budget in milliseconds. */
+    responseTimeoutMs: number;  // case-violation-ok-legacy-back-compat: native lower-case vocabulary, like NativeRoomAudioFrame
+}
+
+/** Handler invoked for inbound RPC requests on a {@link NativeRoomClient}. */
+export type NativeRpcHandler = (request: NativeRpcRequest) => Promise<string>;
+
 export interface NativeRoomClient {
     /** Connects to the room (async — the native connect handshake is network-bound). */
     connect(args: NativeConnectArgs): Promise<NativeConnectResult>;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
@@ -222,8 +268,22 @@ export interface NativeRoomClient {
     onParticipantDisconnected(cb: (participantIdentity: string) => void): void;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
     /** Returns the current participant roster (including the bot). */
     getParticipants(): Promise<NativeRoomParticipant[]>;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
-    /** Publishes a reliable message on the room data channel (the room-native "chat"). */
-    publishData(text: string): Promise<void>;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+    /** Publishes a reliable message on the room data channel (the room-native "chat" or control topic). */
+    publishData(text: string, topic?: string): Promise<void>;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+    /** Publishes a one-shot text stream (`sendText`). Optional. */
+    sendText?(text: string, topic?: string, attributes?: Record<string, string>): Promise<void>;  // case-violation-ok-legacy-back-compat: a new member of this lower-case seam; the seam's other members are lower-case, and an interface has no runtime carrier for a stub
+    /** Updates the local participant's attributes (`lk.agent.state`, etc.). Optional. */
+    setAttributes?(attributes: Record<string, string>): Promise<void>;  // case-violation-ok-legacy-back-compat: a new member of this lower-case seam; the seam's other members are lower-case, and an interface has no runtime carrier for a stub
+    /** Subscribes inbound data-channel messages. Optional. "Latest handler wins." */
+    onDataReceived?(cb: (message: NativeDataReceivedEvent) => void): void;  // case-violation-ok-legacy-back-compat: a new member of this lower-case seam; the seam's other members are lower-case, and an interface has no runtime carrier for a stub
+    /** Subscribes inbound completed text streams. Optional. "Latest handler wins." */
+    onTextStream?(cb: (stream: NativeTextStreamEvent) => void): void;  // case-violation-ok-legacy-back-compat: a new member of this lower-case seam; the seam's other members are lower-case, and an interface has no runtime carrier for a stub
+    /** Registers an incoming RPC method handler. Optional. */
+    registerRpcMethod?(method: string, handler: NativeRpcHandler): void;  // case-violation-ok-legacy-back-compat: a new member of this lower-case seam; the seam's other members are lower-case, and an interface has no runtime carrier for a stub
+    /** Unregisters an incoming RPC method handler. Optional. */
+    unregisterRpcMethod?(method: string): void;  // case-violation-ok-legacy-back-compat: a new member of this lower-case seam; the seam's other members are lower-case, and an interface has no runtime carrier for a stub
+    /** Invokes an RPC method on a remote participant. Optional. */
+    performRpc?(destinationIdentity: string, method: string, payload: string, responseTimeoutMs?: number): Promise<string>;  // case-violation-ok-legacy-back-compat: a new member of this lower-case seam; the seam's other members are lower-case, and an interface has no runtime carrier for a stub
     /** Registers the room-disconnected callback (SFU closed / the bot was removed); `reason` is the disconnect reason when known. */
     onDisconnected(cb: (reason?: string) => void): void;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
     /**
@@ -605,6 +665,15 @@ export class LiveKitNativeMeetingSdk implements ILiveKitRoomSdk {
     /** The handler for a change in what the room client shows of the avatar. */
     private avatarStatusHandler?: (status: LiveKitAvatarStatus) => void;
 
+    /** The inbound data-channel handler registered by the bridge. */
+    private dataReceivedHandler?: (message: LiveKitSdkDataMessage) => void;
+
+    /** The inbound text-stream handler registered by the bridge. */
+    private textStreamHandler?: (stream: LiveKitSdkTextStreamMessage) => void;
+
+    /** RPC handlers registered before or during the active room session. */
+    private readonly rpcHandlers = new Map<string, LiveKitSdkRpcHandler>();
+
     /**
      * @param config Resolved credentials + the native module specifier.
      * @param loadModule The native-module loader (defaults to the lazy specifier loader).
@@ -756,8 +825,61 @@ export class LiveKitNativeMeetingSdk implements ILiveKitRoomSdk {
      *
      * @param text The data/chat message text.
      */
-    public async sendDataMessage(text: string): Promise<void> {
-        await this.client?.publishData(text);
+    public async sendDataMessage(text: string, topic?: string): Promise<void> {
+        await this.client?.publishData(text, topic);
+    }
+
+    /** Sends a one-shot text stream via the native client (`sendText`). No-ops when disconnected or unsupported. */
+    public async sendText(text: string, topic?: string, attributes?: Record<string, string>): Promise<void> {
+        await this.client?.sendText?.(text, topic, attributes);
+    }
+
+    /** Updates the bot participant's own attributes (`lk.agent.state`, etc.). No-ops when disconnected or unsupported. */
+    public async setAttributes(attributes: Record<string, string>): Promise<void> {
+        await this.client?.setAttributes?.(attributes);
+    }
+
+    /** Subscribes inbound data-channel packets from the room. */
+    public onDataReceived(cb: (message: LiveKitSdkDataMessage) => void): void {
+        this.dataReceivedHandler = cb;
+    }
+
+    /** Subscribes inbound text streams from the room. */
+    public onTextStream(cb: (stream: LiveKitSdkTextStreamMessage) => void): void {
+        this.textStreamHandler = cb;
+    }
+
+    /** Registers an incoming LiveKit RPC handler on the bot participant. */
+    public registerRpcMethod(method: string, handler: LiveKitSdkRpcHandler): void {
+        this.rpcHandlers.set(method, handler);
+        this.client?.registerRpcMethod?.(method, (req) =>
+            handler({
+                RequestId: req.requestId,
+                CallerIdentity: req.callerIdentity,
+                Method: req.method,
+                Payload: req.payload,
+                ResponseTimeoutMs: req.responseTimeoutMs,
+            }),
+        );
+    }
+
+    /** Unregisters an incoming LiveKit RPC handler from the bot participant. */
+    public unregisterRpcMethod(method: string): void {
+        this.rpcHandlers.delete(method);
+        this.client?.unregisterRpcMethod?.(method);
+    }
+
+    /** Invokes a remote participant's RPC method through the native room client. */
+    public async performRpc(
+        destinationIdentity: string,
+        method: string,
+        payload: string,
+        responseTimeoutMs?: number,
+    ): Promise<string> {
+        if (!this.client?.performRpc) {
+            throw new Error('LiveKitNativeMeetingSdk.performRpc: native room client does not implement performRpc.');
+        }
+        return this.client.performRpc(destinationIdentity, method, payload, responseTimeoutMs);
     }
 
     // ── internals ────────────────────────────────────────────────────────────────────
@@ -772,6 +894,34 @@ export class LiveKitNativeMeetingSdk implements ILiveKitRoomSdk {
         client.onVideoFrame?.((frame) => this.videoHandler?.(MapNativeVideoFrame(frame)));
         client.onVideoSourceEnded?.((source) => this.videoSourceEndedHandler?.(MapNativeVideoSourceEnd(source)));
         client.onAvatarStatus?.((status) => this.avatarStatusHandler?.(MapNativeAvatarStatus(status)));
+        client.onDataReceived?.((msg) =>
+            this.dataReceivedHandler?.({
+                Text: msg.text,
+                Bytes: msg.bytes,
+                Topic: msg.topic,
+                SenderIdentity: msg.senderIdentity,
+            }),
+        );
+        client.onTextStream?.((stream) =>
+            this.textStreamHandler?.({
+                StreamId: stream.streamId,
+                Topic: stream.topic,
+                Text: stream.text,
+                SenderIdentity: stream.senderIdentity,
+                Attributes: stream.attributes,
+            }),
+        );
+        for (const [method, handler] of this.rpcHandlers) {
+            client.registerRpcMethod?.(method, (req) =>
+                handler({
+                    RequestId: req.requestId,
+                    CallerIdentity: req.callerIdentity,
+                    Method: req.method,
+                    Payload: req.payload,
+                    ResponseTimeoutMs: req.responseTimeoutMs,
+                }),
+            );
+        }
     }
 }
 

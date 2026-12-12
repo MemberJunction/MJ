@@ -17,6 +17,9 @@ import {
   InjectionToken,
 } from '@angular/core';
 import {
+  IsAgentStateTopic,
+  IsChatTopic,
+  IsWhiteboardTopic,
   LiveKitRoomController,
   type ILiveKitRoomController,
   type LiveKitActiveSpeakersEvent,
@@ -1219,15 +1222,15 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
   private handleData(msg: LiveKitDataMessage): void {
     this.runInZone(() => {
       this.DataReceived.emit(msg);
-      if (msg.Topic === LIVEKIT_AGENT_STATE_TOPIC) {
+      if (IsAgentStateTopic(msg.Topic)) {
         this.applyAgentStateSignal(msg.Text);
         return;
       }
-      if (msg.Topic === LIVEKIT_WHITEBOARD_TOPIC) {
+      if (IsWhiteboardTopic(msg.Topic)) {
         this.applyWhiteboardSnapshot(msg.Text);
         return;
       }
-      if (msg.Topic === LIVEKIT_CHAT_TOPIC) {
+      if (IsChatTopic(msg.Topic)) {
         this.addChatMessage({
           Sender: msg.FromDisplayName ?? msg.FromIdentity ?? 'Participant',
           SenderIdentity: msg.FromIdentity,
@@ -1254,10 +1257,12 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
 
   /** Applies an explicit agent-state signal from the data channel, auto-clearing after a short idle. */
   private applyAgentStateSignal(raw: string): void {
-    if (!IsAgentVisualState(raw)) {
+    const trimmed = raw.trim();
+    const mapped = trimmed === 'initializing' ? 'idle' : trimmed;
+    if (!IsAgentVisualState(mapped)) {
       return;
     }
-    this.agentStateSignal = raw;
+    this.agentStateSignal = mapped;
     if (this.agentStateTimer) {
       clearTimeout(this.agentStateTimer);
     }

@@ -17,6 +17,7 @@
 
 import type {
   LiveKitBackgroundEffect,
+  LiveKitByteStreamEvent,
   LiveKitDataMessage,
   LiveKitDevice,
   LiveKitDisconnectReason,
@@ -25,6 +26,7 @@ import type {
   LiveKitRoomConnectOptions,
   LiveKitRoomError,
   LiveKitRoomState,
+  LiveKitTextStreamEvent,
 } from './types';
 
 /** Base shape for every cancelable Before-event. Set {@link Cancel} to `true` to veto the action. */
@@ -71,6 +73,42 @@ export interface LiveKitBeforeDeviceSwitchEvent extends LiveKitCancelableEvent {
   DeviceId: string;
 }
 
+/** Fired before publishing a text stream (`SendText` / `StreamText`). Cancelable; {@link Text} and {@link Topic} are mutable. */
+export interface LiveKitBeforeSendTextEvent extends LiveKitCancelableEvent {
+  /** Text payload (empty string for streaming `StreamText` opens). Handlers MAY mutate this before send. */
+  Text: string;
+  /** Target topic identifier, if any. Handlers MAY mutate this before send. */
+  Topic?: string;
+  /** Optional recipient participant identities. */
+  DestinationIdentities?: string[];
+}
+
+/** Fired before uploading a file via `SendFile`. Cancelable. */
+export interface LiveKitBeforeSendFileEvent extends LiveKitCancelableEvent {
+  /** Original filename or generated fallback. */
+  FileName: string;
+  /** MIME content type. */
+  MimeType: string;
+  /** File size in bytes. */
+  Size: number;
+  /** Target topic identifier, if any. */
+  Topic?: string;
+  /** Optional recipient participant identities. */
+  DestinationIdentities?: string[];
+}
+
+/** Fired before invoking a remote LiveKit RPC method via `PerformRpc`. Cancelable. */
+export interface LiveKitBeforePerformRpcEvent extends LiveKitCancelableEvent {
+  /** Destination participant identity. */
+  DestinationIdentity: string;
+  /** Registered RPC method name. */
+  Method: string;
+  /** UTF-8 string payload — handlers MAY mutate this before send. */
+  Payload: string;
+  /** Optional response timeout in milliseconds. */
+  ResponseTimeoutMs?: number;
+}
+
 /** Fired when a participant joins the room. */
 export interface LiveKitParticipantJoinedEvent {
   /** The participant that joined. */
@@ -110,6 +148,9 @@ export interface LiveKitRoomEventMap {
   beforeMediaToggle: LiveKitBeforeMediaToggleEvent;
   beforeSendData: LiveKitBeforeSendDataEvent;
   beforeDeviceSwitch: LiveKitBeforeDeviceSwitchEvent;
+  beforeSendText: LiveKitBeforeSendTextEvent;
+  beforeSendFile: LiveKitBeforeSendFileEvent;
+  beforePerformRpc: LiveKitBeforePerformRpcEvent;
 
   // Informational notifications
   connected: { State: LiveKitRoomState };
@@ -120,6 +161,8 @@ export interface LiveKitRoomEventMap {
   participantLeft: LiveKitParticipantLeftEvent;
   activeSpeakersChanged: LiveKitActiveSpeakersEvent;
   dataReceived: LiveKitDataMessage;
+  textStreamReceived: LiveKitTextStreamEvent;
+  byteStreamReceived: LiveKitByteStreamEvent;
   localMediaChanged: LiveKitLocalMediaState;
   stateChanged: LiveKitRoomState;
   error: LiveKitRoomError;

@@ -21,7 +21,7 @@
  */
 
 import { performance } from 'node:perf_hooks';
-import type { NativeConnectArgs, NativeRoomAudioFrame } from '@memberjunction/ai-bridge-livekit';
+import type { NativeConnectArgs, NativeRoomAudioFrame, NativeRpcRequest } from '@memberjunction/ai-bridge-livekit';
 import { LogError } from '@memberjunction/core';
 import { LiveKitRtcNodeRoomClient, DefaultRtcNodeLoader, type RtcNodeLoader } from './livekit-rtc-node-room';
 import { ReadEventLoop, type RoomAudioTelemetrySnapshot, type TelemetryRoomClient } from './room-telemetry';
@@ -56,6 +56,14 @@ interface OutboundQueueEntry {
 const DEFAULT_PREBUFFER_MS = 150;
 /** Timers firing within this many ms of their due time are treated as on-time. */
 const TIMER_SLACK_MS = 1;
+/** Fallback RPC response timeout inside the media worker when the caller does not specify one. */
+const DEFAULT_WORKER_RPC_TIMEOUT_MS = 15_000;
+
+interface PendingWorkerRpcEntry {
+    resolve: (result: string) => void;
+    reject: (err: Error) => void;
+    timer: NodeJS.Timeout;
+}
 
 /**
  * The native room client a worker session builds for a connect (the session's default factory): the in-process
@@ -109,6 +117,8 @@ export class MediaWorkerSession {
     /** Cumulative audio duration released to the native source in the current response. */
     private sentMs = 0;
     private isPacing = false;
+    /** Pending worker->main RPC invocations awaiting response or expiration. */
+    private readonly pendingRpcRequests = new Map<string, PendingWorkerRpcEntry>();
 
     constructor(private readonly port: MediaWorkerPort, deps: MediaWorkerSessionDeps = {}) {
         this.now = deps.now ?? (() => performance.now());
@@ -135,7 +145,31 @@ export class MediaWorkerSession {
                     this.client?.publishAvatarMedia?.(command.chunk);
                     break;
                 case 'publishData':
-                    await this.handlePublishData(command.id, command.text);
+                    await this.handlePublishData(command.id, command.text, command.topic);
+                    break;
+                case 'sendText':
+                    await this.handleSendText(command.id, command.text, command.topic, command.attributes);
+                    break;
+                case 'setAttributes':
+                    await this.handleSetAttributes(command.id, command.attributes);
+                    break;
+                case 'registerRpcMethod':
+                    this.handleRegisterRpcMethod(command.id, command.method);
+                    break;
+                case 'unregisterRpcMethod':
+                    this.handleUnregisterRpcMethod(command.id, command.method);
+                    break;
+                case 'performRpc':
+                    await this.handlePerformRpc(
+                        command.id,
+                        command.destinationIdentity,
+                        command.method,
+                        command.payload,
+                        command.responseTimeoutMs,
+                    );
+                    break;
+                case 'rpcResponse':
+                    this.handleRpcResponse(command.requestId, command.result, command.error);
                     break;
                 case 'disconnect':
                     await this.handleDisconnect(command.id);
@@ -222,7 +256,16 @@ export class MediaWorkerSession {
 
         client.onDisconnected((reason) => {
             this.resetPacing();
+            this.rejectPendingRpcRequests(new Error(reason ?? 'room disconnected'));
             this.port.postMessage({ type: 'disconnected', reason: reason ?? 'room disconnected' });
+        });
+
+        client.onDataReceived?.((message) => {
+            this.port.postMessage({ type: 'dataReceived', message });
+        });
+
+        client.onTextStream?.((stream) => {
+            this.port.postMessage({ type: 'textStream', stream });
         });
     }
 
@@ -310,15 +353,92 @@ export class MediaWorkerSession {
         this.client?.flushOutbound();
     }
 
-    private async handlePublishData(id: string, text: string): Promise<void> {
+    private async handlePublishData(id: string, text: string, topic?: string): Promise<void> {
         if (this.client) {
-            await this.client.publishData(text);
+            await this.client.publishData(text, topic);
         }
         this.port.postMessage({ type: 'commandSuccess', id });
     }
 
+    private async handleSendText(
+        id: string,
+        text: string,
+        topic?: string,
+        attributes?: Record<string, string>,
+    ): Promise<void> {
+        if (this.client?.sendText) {
+            await this.client.sendText(text, topic, attributes);
+        }
+        this.port.postMessage({ type: 'commandSuccess', id });
+    }
+
+    private async handleSetAttributes(id: string, attributes: Record<string, string>): Promise<void> {
+        if (this.client?.setAttributes) {
+            await this.client.setAttributes(attributes);
+        }
+        this.port.postMessage({ type: 'commandSuccess', id });
+    }
+
+    private handleRegisterRpcMethod(id: string, method: string): void {
+        this.client?.registerRpcMethod?.(method, (request: NativeRpcRequest): Promise<string> => {
+            return new Promise<string>((resolve, reject) => {
+                const timeoutMs = request.responseTimeoutMs > 0 ? request.responseTimeoutMs : DEFAULT_WORKER_RPC_TIMEOUT_MS;
+                const timer = setTimeout(() => {
+                    this.pendingRpcRequests.delete(request.requestId);
+                    reject(new Error(`RPC request ${request.requestId} (${request.method}) timed out after ${timeoutMs}ms.`));
+                }, timeoutMs);
+                timer.unref?.();
+                this.pendingRpcRequests.set(request.requestId, { resolve, reject, timer });
+                this.port.postMessage({ type: 'rpcRequest', request });
+            });
+        });
+        this.port.postMessage({ type: 'commandSuccess', id });
+    }
+
+    private handleUnregisterRpcMethod(id: string, method: string): void {
+        this.client?.unregisterRpcMethod?.(method);
+        this.port.postMessage({ type: 'commandSuccess', id });
+    }
+
+    private async handlePerformRpc(
+        id: string,
+        destinationIdentity: string,
+        method: string,
+        payload: string,
+        responseTimeoutMs?: number,
+    ): Promise<void> {
+        if (!this.client?.performRpc) {
+            throw new Error('MediaWorkerSession: connected room client does not implement performRpc.');
+        }
+        const result = await this.client.performRpc(destinationIdentity, method, payload, responseTimeoutMs);
+        this.port.postMessage({ type: 'rpcResult', id, result });
+    }
+
+    private handleRpcResponse(requestId: string, result?: string, error?: string): void {
+        const entry = this.pendingRpcRequests.get(requestId);
+        if (!entry) {
+            return; // Timed out or session torn down before main-thread reply arrived.
+        }
+        this.pendingRpcRequests.delete(requestId);
+        clearTimeout(entry.timer);
+        if (error !== undefined) {
+            entry.reject(new Error(error));
+        } else {
+            entry.resolve(result ?? '');
+        }
+    }
+
+    private rejectPendingRpcRequests(err: Error): void {
+        for (const [requestId, entry] of this.pendingRpcRequests) {
+            clearTimeout(entry.timer);
+            entry.reject(err);
+            this.pendingRpcRequests.delete(requestId);
+        }
+    }
+
     private async handleDisconnect(id: string): Promise<void> {
         this.resetPacing();
+        this.rejectPendingRpcRequests(new Error('media worker disconnecting'));
         const client = this.client;
         this.client = null;
         if (client) {

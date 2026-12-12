@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { BehaviorSubject, of, type Observable } from 'rxjs';
+import { BehaviorSubject, EMPTY, of, type Observable } from 'rxjs';
 import { ConnectionQuality, ConnectionState, DisconnectReason, RoomEvent, Track, type Room } from 'livekit-client';
 import { ChangeDetectorRef, ErrorHandler, type Provider } from '@angular/core';
 import type { ComponentFixture } from '@angular/core/testing';
@@ -78,6 +78,8 @@ function fakeController(over: Partial<LiveKitRoomState> = {}): ILiveKitRoomContr
   return {
     Events: new LiveKitRoomEventBus(),
     State$: of(state),
+    TextStreams$: EMPTY,
+    ByteStreams$: EMPTY,
     State: state,
     Status: state.Status,
     ToggleMicrophone: vi.fn(() => Promise.resolve(true)),
@@ -95,6 +97,20 @@ function fakeController(over: Partial<LiveKitRoomState> = {}): ILiveKitRoomContr
     SetNoiseFilterEnabled: vi.fn(() => Promise.resolve(true)),
     SetBackgroundEffect: vi.fn(() => Promise.resolve(true)),
     SendData: vi.fn(() => Promise.resolve(true)),
+    SendText: vi.fn(() => Promise.resolve(true)),
+    StreamText: vi.fn(() => Promise.resolve(null)),
+    SendFile: vi.fn(() => Promise.resolve(true)),
+    RegisterRpcMethod: vi.fn(() => () => undefined),
+    UnregisterRpcMethod: vi.fn(),
+    PerformRpc: vi.fn(() => Promise.resolve('')),
+    GetTelemetrySnapshot: vi.fn(() => ({
+      CapturedAt: 0,
+      ConnectedCount: 0,
+      DisconnectedCount: 0,
+      ReconnectCount: 0,
+      Topics: {},
+      RpcMethods: {},
+    })),
     ListDevices: vi.fn(() => Promise.resolve([])),
     GetActiveDeviceId: vi.fn(() => null),
   };
