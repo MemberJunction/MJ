@@ -323,6 +323,13 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
   set entity(value: EntityInfo | null) {
     const changed = !UUIDsEqual(value?.ID, this._entity?.ID);
     this._entity = value;
+    if (this.entityHasFieldLevelSecurity(value)) {
+      this._config = this.stripCachedLabelsIfFls(this._config, value);
+      if (this.ActiveConfig.cachedLabels !== undefined) {
+        const { cachedLabels: _removed, ...rest } = this.ActiveConfig;
+        this.ActiveConfig = rest;
+      }
+    }
     if (changed) {
       this.scheduleRecluster();
     }
@@ -342,11 +349,12 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
   @Input()
   set config(value: Record<string, unknown>) {
     const prev = this.ActiveConfig;
-    const next = ToClusterViewConfig(value ?? {});
+    const sanitizedRaw = this.stripCachedLabelsIfFls(value ?? {}, this._entity);
+    const next = ToClusterViewConfig(sanitizedRaw);
     // Only re-cluster when clustering-affecting inputs actually changed. Updating cachedLabels,
     // overlay toggles, or colorBy must NOT trigger a re-cluster loop or recompute UMAP/K-Means.
     const clusteringChanged = this.hasClusteringInputsChanged(prev, next);
-    this._config = value ?? {};
+    this._config = sanitizedRaw;
     this.ActiveConfig = next;
     if (clusteringChanged) {
       this.scheduleRecluster();
@@ -1053,10 +1061,37 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
     }
   }
 
+  /** Strips `cachedLabels` from outgoing/incoming view config maps on FLS-protected entities. */
+  private stripCachedLabelsIfFls(
+    raw: Record<string, unknown>,
+    entity: EntityInfo | null = this._entity
+  ): Record<string, unknown> {
+    if (!this.entityHasFieldLevelSecurity(entity) || !('cachedLabels' in raw)) {
+      return raw;
+    }
+    const sanitized = { ...raw };
+    delete sanitized['cachedLabels'];
+    return sanitized;
+  }
+
+  /** Captures the active user + FLS policy context to detect mid-flight permission changes across awaits. */
+  private captureFlsSecurityContext(entity: EntityInfo): {
+    flsApplies: boolean;
+    userId: string | null;
+    deniedFieldsHash: string;
+  } {
+    const flsApplies = this.entityHasFieldLevelSecurity(entity);
+    const rawId = this.ProviderToUse?.CurrentUser?.ID;
+    const userId = typeof rawId === 'string' && rawId.trim().length > 0 ? rawId.trim().toLowerCase() : null;
+    const deniedFieldsHash = this.computeFlsPolicyHash(this.getDeniedReadFieldSet(entity));
+    return { flsApplies, userId, deniedFieldsHash };
+  }
+
   /**
    * Sends FLS-scrubbed sample records per cluster to the "Cluster Naming" AI prompt and returns
-   * the parsed labels. Best-effort: failures are logged and return `null` so provisional
-   * "Cluster N" labels remain intact. Returns `null` if the run became stale or destroyed.
+   * the parsed labels. Revalidates FLS context after `EnsureLoaded()` and again after
+   * `RunAIPrompt()` so any permission revocation mid-flight scrubs the prompt or discards the
+   * response fail-closed.
    */
   private async requestClusterLabelsFromLLM(
     gqlProvider: GraphQLDataProvider,
@@ -1065,12 +1100,8 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
     result: ClusterVisualizationResult
   ): Promise<ClusterLabel[] | null> {
     try {
-      const clusterData = this.buildClusterDataForPrompt(result, entity);
-      if (!clusterData) {
-        return null;
-      }
-
-      // AIEngineBase is deferred at startup; ensure it's loaded before reading .Prompts.
+      // AIEngineBase is deferred at startup; load BEFORE reading FLS-scrubbed prompt data so
+      // permissions revoked during EnsureLoaded() are reflected in the outbound prompt.
       await AIEngineBase.Instance.EnsureLoaded();
       if (this.isStale(token)) {
         return null;
@@ -1081,6 +1112,14 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
         return null;
       }
 
+      const clusterData = this.buildClusterDataForPrompt(result, entity);
+      if (!clusterData) {
+        return null;
+      }
+
+      // Capture security snapshot immediately before dispatching the LLM request
+      const dispatchSecurity = this.captureFlsSecurityContext(entity);
+
       const aiClient = new GraphQLAIClient(gqlProvider);
       const promptResult = await aiClient.RunAIPrompt({
         promptId: promptEntity.ID,
@@ -1088,6 +1127,16 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
       });
 
       if (this.isStale(token) || !promptResult.success || !promptResult.parsedResult) {
+        return null;
+      }
+
+      // Revalidate FLS context after RunAIPrompt resolves: discard fail-closed if user or policy changed
+      const postSecurity = this.captureFlsSecurityContext(entity);
+      if (
+        postSecurity.flsApplies !== dispatchSecurity.flsApplies ||
+        postSecurity.userId !== dispatchSecurity.userId ||
+        postSecurity.deniedFieldsHash !== dispatchSecurity.deniedFieldsHash
+      ) {
         return null;
       }
 
@@ -1209,8 +1258,9 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
 
   public ToggleOverlay(key: 'showConvexHulls' | 'showOutlierCallouts' | 'showSemanticLabels'): void {
     const nextValue = !this.ActiveConfig[key];
-    this.ActiveConfig = { ...this.ActiveConfig, [key]: nextValue };
-    this._config = { ...this._config, [key]: nextValue };
+    const nextRaw = this.stripCachedLabelsIfFls({ ...this._config, [key]: nextValue }, this._entity);
+    this._config = nextRaw;
+    this.ActiveConfig = ToClusterViewConfig(nextRaw);
     this.configChanged.emit(this._config);
     this.cdr.detectChanges();
   }
