@@ -235,6 +235,7 @@ describe('ArtifactEmbedFrameComponent (<mj-artifact-embed-frame>)', () => {
       CanDelete: false,
       CanShare: false,
       Source: 'Owner',
+      Reason: 'Artifact owner',
     });
 
     const { provider } = createMockProvider(async (params) => {

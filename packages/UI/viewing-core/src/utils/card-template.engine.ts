@@ -37,13 +37,23 @@ export class CardTemplateEngine {
     const fields = entity?.Fields;
     if (!entity || !fields || fields.length === 0) return null;
 
+    const titleFields = this.findTitleFields(entity, fields);
+    const subtitleField = this.findSubtitleField(fields, titleFields);
+    const descriptionField = this.findDescriptionField(fields, titleFields);
+    const badgeField = this.findBadgeField(fields, titleFields);
+    const assignedFields = new Set<string>(
+      [...titleFields, subtitleField, descriptionField, badgeField]
+        .filter((f): f is string => Boolean(f))
+        .map((f) => f.toLowerCase())
+    );
+
     return {
-      titleFields: this.findTitleFields(entity, fields),
-      subtitleField: this.findSubtitleField(fields),
-      descriptionField: this.findDescriptionField(fields),
-      displayFields: this.findDisplayFields(fields),
+      titleFields,
+      subtitleField,
+      descriptionField,
+      displayFields: this.findDisplayFields(fields, assignedFields),
       thumbnailFields: this.findThumbnailFields(fields),
-      badgeField: this.findBadgeField(fields),
+      badgeField,
     };
   }
 
@@ -213,27 +223,57 @@ export class CardTemplateEngine {
     return [pk?.Name || 'ID'];
   }
 
-  private static findSubtitleField(fields: readonly EntityFieldInfo[]): string | null {
-    const keywords = ['status', 'type', 'category', 'state', 'stage'];
+  private static isGuidOrRawForeignKey(field: EntityFieldInfo): boolean {
+    const sqlType = (field.Type ?? '').trim().toLowerCase();
+    if (sqlType === 'uniqueidentifier' || sqlType === 'uuid') return true;
+    return Boolean(field.RelatedEntityID && !field.IsVirtual);
+  }
+
+  private static findSubtitleField(
+    fields: readonly EntityFieldInfo[],
+    titleFields: readonly string[] = []
+  ): string | null {
+    const titleSet = new Set(titleFields.map((t) => t.toLowerCase()));
+    const keywords = [
+      'status', 'type', 'category', 'state', 'stage',
+      'company', 'billto', 'customer', 'account', 'organization', 'client',
+    ];
     for (const keyword of keywords) {
       const field = fields.find(
-        (f) => f.Name.toLowerCase().includes(keyword) && f.TSType === 'string' && !f.IsPrimaryKey
+        (f) =>
+          f.Name.toLowerCase().includes(keyword) &&
+          f.TSType === 'string' &&
+          !f.IsPrimaryKey &&
+          !this.isGuidOrRawForeignKey(f) &&
+          !titleSet.has(f.Name.toLowerCase())
       );
       if (field) return field.Name;
     }
     return null;
   }
 
-  private static findDescriptionField(fields: readonly EntityFieldInfo[]): string | null {
+  private static findDescriptionField(
+    fields: readonly EntityFieldInfo[],
+    titleFields: readonly string[] = []
+  ): string | null {
+    const titleSet = new Set(titleFields.map((t) => t.toLowerCase()));
     const keywords = ['description', 'desc', 'summary', 'notes', 'comments'];
     for (const keyword of keywords) {
-      const field = fields.find((f) => f.Name.toLowerCase().includes(keyword) && f.TSType === 'string');
+      const field = fields.find(
+        (f) =>
+          f.Name.toLowerCase().includes(keyword) &&
+          f.TSType === 'string' &&
+          !titleSet.has(f.Name.toLowerCase())
+      );
       if (field) return field.Name;
     }
     return null;
   }
 
-  private static findDisplayFields(fields: readonly EntityFieldInfo[]): CardDisplayField[] {
+  private static findDisplayFields(
+    fields: readonly EntityFieldInfo[],
+    assignedFields: ReadonlySet<string> = new Set()
+  ): CardDisplayField[] {
     const displayFields: CardDisplayField[] = [];
     const excludePatterns = [
       'id', 'name', 'title', 'description', 'desc', 'summary', 'notes',
@@ -245,11 +285,49 @@ export class CardTemplateEngine {
       (f) =>
         f.DefaultInView === true &&
         !f.IsPrimaryKey &&
+        !f.IsNameField &&
+        !this.isGuidOrRawForeignKey(f) &&
+        !assignedFields.has(f.Name.toLowerCase()) &&
         !excludePatterns.some((p) => f.Name.toLowerCase().includes(p))
     );
 
-    for (const field of defaultInViewFields) {
+    // Also allow readable descriptive DefaultInView fields (e.g. CompanyName, BillToName) that aren't title/PK
+    const descriptiveFallbackFields = fields.filter(
+      (f) =>
+        f.DefaultInView === true &&
+        !f.IsPrimaryKey &&
+        !f.IsNameField &&
+        !this.isGuidOrRawForeignKey(f) &&
+        !assignedFields.has(f.Name.toLowerCase()) &&
+        f.TSType === 'string' &&
+        !f.Name.toLowerCase().startsWith('__mj_') &&
+        !f.Name.toLowerCase().includes('password') &&
+        !f.Name.toLowerCase().includes('secret') &&
+        (f.Name.toLowerCase().includes('company') ||
+          f.Name.toLowerCase().includes('billto') ||
+          f.Name.toLowerCase().includes('customer') ||
+          f.Name.toLowerCase().includes('account') ||
+          f.Name.toLowerCase().includes('organization'))
+    );
+
+    // Prioritize primary currency/amount DefaultInView fields (e.g. TotalGross, Amount) + descriptive fields
+    const primaryMetricFields = defaultInViewFields.filter((f) => {
+      const lower = f.Name.toLowerCase();
+      return (
+        f.TSType === 'number' &&
+        (lower.includes('total') ||
+          lower.includes('amount') ||
+          lower.includes('price') ||
+          lower.includes('revenue') ||
+          lower.includes('gross') ||
+          lower.includes('net'))
+      );
+    });
+    const remainingDefaultFields = defaultInViewFields.filter((f) => !primaryMetricFields.includes(f));
+
+    for (const field of [...primaryMetricFields, ...descriptiveFallbackFields, ...remainingDefaultFields]) {
       if (displayFields.length >= MAX_CARD_DISPLAY_FIELDS) break;
+      if (displayFields.some((df) => df.name === field.Name)) continue;
       displayFields.push({
         name: field.Name,
         type: this.GetCardFieldType(field),
@@ -265,6 +343,7 @@ export class CardTemplateEngine {
     ];
     for (const field of fields) {
       if (displayFields.length >= MAX_CARD_DISPLAY_FIELDS) break;
+      if (assignedFields.has(field.Name.toLowerCase())) continue;
       if (displayFields.some((df) => df.name === field.Name)) continue;
       if (metricKeywords.some((kw) => field.Name.toLowerCase().includes(kw))) {
         displayFields.push({
@@ -289,10 +368,16 @@ export class CardTemplateEngine {
     return [...images, ...icons];
   }
 
-  private static findBadgeField(fields: readonly EntityFieldInfo[]): string | null {
+  private static findBadgeField(
+    fields: readonly EntityFieldInfo[],
+    titleFields: readonly string[] = []
+  ): string | null {
+    const titleSet = new Set(titleFields.map((t) => t.toLowerCase()));
     const keywords = ['priority', 'severity', 'importance', 'rating', 'rank', 'level'];
     for (const keyword of keywords) {
-      const field = fields.find((f) => f.Name.toLowerCase().includes(keyword));
+      const field = fields.find(
+        (f) => f.Name.toLowerCase().includes(keyword) && !titleSet.has(f.Name.toLowerCase())
+      );
       if (field) return field.Name;
     }
     return null;

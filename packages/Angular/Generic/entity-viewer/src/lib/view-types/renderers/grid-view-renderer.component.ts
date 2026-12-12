@@ -165,70 +165,8 @@ export interface GridViewConfig {
   encapsulation: ViewEncapsulation.None,
   template: `
     <div class="mj-grid-renderer-shell">
-      @if (entity && EffectiveShowToolbar) {
-        <div class="mj-grid-power-strip" data-testid="grid-power-strip">
-          <div class="mj-grid-power-left">
-            <button
-              mjButton
-              type="button"
-              Size="sm"
-              [Variant]="EffectiveShowTotalsFooter ? 'primary' : 'outline'"
-              data-testid="grid-toggle-totals-btn"
-              (click)="ToggleTotalsFooter()">
-              <i class="fa-solid fa-sigma" aria-hidden="true"></i>
-              <span>Totals</span>
-            </button>
-
-            <button
-              mjButton
-              type="button"
-              Size="sm"
-              [Variant]="ShowRulesPopover || ConditionalFormatRules.length > 0 ? 'primary' : 'outline'"
-              data-testid="grid-toggle-rules-btn"
-              (click)="ToggleRulesPopover()">
-              <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
-              <span>Rules ({{ ConditionalFormatRules.length }})</span>
-            </button>
-
-            <button
-              mjButton
-              type="button"
-              Size="sm"
-              [Variant]="ShowPinPopover || PinnedFieldCount > 0 ? 'primary' : 'outline'"
-              data-testid="grid-toggle-pin-btn"
-              (click)="TogglePinPopover()">
-              <i class="fa-solid fa-thumbtack" aria-hidden="true"></i>
-              <span>Pin ({{ PinnedFieldCount }})</span>
-            </button>
-
-            @if (CanQuickAddRecord) {
-              <button
-                mjButton
-                type="button"
-                Size="sm"
-                [Variant]="EffectiveEnableQuickAddRow ? 'primary' : 'outline'"
-                data-testid="grid-toggle-quick-add-btn"
-                (click)="ToggleQuickAddRow()">
-                <i class="fa-solid fa-plus" aria-hidden="true"></i>
-                <span>Quick-Add</span>
-              </button>
-            }
-          </div>
-
-          <div class="mj-grid-power-right">
-            <button
-              mjButton
-              type="button"
-              Size="sm"
-              Variant="outline"
-              data-testid="grid-copy-tsv-btn"
-              title="Copy selected rows (or visible rows) as TSV (Cmd+C)"
-              (click)="CopySelectionAsTsv()">
-              <i class="fa-solid fa-copy" aria-hidden="true"></i>
-              <span>{{ TsvCopyFeedback || 'Copy TSV' }}</span>
-            </button>
-          </div>
-
+      @if (entity && EffectiveShowToolbar && (ShowRulesPopover || ShowPinPopover)) {
+        <div class="mj-grid-popover-anchor">
           @if (ShowRulesPopover) {
             <div class="mj-grid-popover" data-testid="grid-rules-popover">
               <div class="mj-grid-popover-header">
@@ -355,7 +293,7 @@ export interface GridViewConfig {
       [ShowNewButton]="EffectiveShowNewButton"
       [ShowRefreshButton]="EffectiveShowRefreshButton"
       [ShowRecycleBin]="EffectiveShowRecycleBin"
-      [ToolbarConfig]="config.toolbarConfig ?? {}"
+      [ToolbarConfig]="EffectiveToolbarConfig"
       [SelectionMode]="effectiveSelectionMode"
       [ShowAddToListButton]="effectiveShowAddToListButton"
       [ShowPager]="effectiveShowPager"
@@ -571,6 +509,16 @@ export interface GridViewConfig {
 
       .mj-ev-merge-notice-dismiss:hover {
         color: var(--mj-text-primary);
+      }
+
+      .mj-grid-popover-anchor {
+        position: relative;
+        height: 0;
+        z-index: 40;
+      }
+
+      .mj-grid-popover-anchor .mj-grid-popover {
+        top: 44px;
       }
 
       .mj-grid-renderer-shell {
@@ -1092,6 +1040,80 @@ export class GridViewRendererComponent extends BaseAngularComponent implements I
     return null;
   }
 
+  /**
+   * Unified single-row Grid toolbar config merging subtle power toggles (`Totals`, `Rules`, `Pin`,
+   * `Quick-Add`, `Copy TSV`) into `<mj-entity-data-grid>`'s native toolbar (eliminating a stacked
+   * second toolbar row).
+   */
+  public get EffectiveToolbarConfig(): GridToolbarConfig {
+    const base = this.config.toolbarConfig ?? {};
+    const existing = base.customButtons ?? [];
+    const powerButtons = [
+      {
+        id: 'mj-grid-totals',
+        text: 'Totals',
+        icon: 'fa-solid fa-calculator',
+        tooltip: 'Toggle sticky column totals footer',
+        position: 'left' as const,
+        cssClass: 'toolbar-btn-quiet',
+        testId: 'grid-toggle-totals-btn',
+        active: this.EffectiveShowTotalsFooter,
+        onClick: () => this.ToggleTotalsFooter(),
+      },
+      {
+        id: 'mj-grid-rules',
+        text: this.ConditionalFormatRules.length > 0 ? `Rules (${this.ConditionalFormatRules.length})` : 'Rules',
+        icon: 'fa-solid fa-wand-magic-sparkles',
+        tooltip: 'Configure conditional formatting rules',
+        position: 'left' as const,
+        cssClass: 'toolbar-btn-quiet',
+        testId: 'grid-toggle-rules-btn',
+        active: this.ShowRulesPopover || this.ConditionalFormatRules.length > 0,
+        onClick: () => this.ToggleRulesPopover(),
+      },
+      {
+        id: 'mj-grid-pin',
+        text: this.PinnedFieldCount > 0 ? `Pin (${this.PinnedFieldCount})` : 'Pin',
+        icon: 'fa-solid fa-thumbtack',
+        tooltip: 'Pin columns to left or right edge',
+        position: 'left' as const,
+        cssClass: 'toolbar-btn-quiet',
+        testId: 'grid-toggle-pin-btn',
+        active: this.ShowPinPopover || this.PinnedFieldCount > 0,
+        onClick: () => this.TogglePinPopover(),
+      },
+      ...(this.CanQuickAddRecord
+        ? [
+            {
+              id: 'mj-grid-quick-add',
+              text: 'Quick-Add',
+              icon: 'fa-solid fa-bolt',
+              tooltip: 'Toggle inline quick-add row at bottom of grid',
+              position: 'left' as const,
+              cssClass: 'toolbar-btn-quiet',
+              testId: 'grid-toggle-quick-add-btn',
+              active: this.EffectiveEnableQuickAddRow,
+              onClick: () => this.ToggleQuickAddRow(),
+            },
+          ]
+        : []),
+      {
+        id: 'mj-grid-copy-tsv',
+        text: this.TsvCopyFeedback || 'Copy',
+        icon: 'fa-solid fa-copy',
+        tooltip: 'Copy selected rows (or visible rows) as TSV (Cmd+C)',
+        position: 'left' as const,
+        cssClass: 'toolbar-btn-quiet',
+        testId: 'grid-copy-tsv-btn',
+        onClick: () => void this.CopySelectionAsTsv(),
+      },
+    ];
+    return {
+      ...base,
+      customButtons: [...existing, ...powerButtons],
+    };
+  }
+
   /** @deprecated Use {@link EffectiveParams}. */
   get effectiveParams(): RunViewParams | null {
     return this.EffectiveParams;
@@ -1318,8 +1340,9 @@ export class GridViewRendererComponent extends BaseAngularComponent implements I
   public AddConditionalFormatRule(): void {
     const field = this.DraftRuleField || this.AvailableGridFields[0]?.Name;
     if (!field) return;
+    const ruleSuffix = globalThis.crypto?.randomUUID?.().slice(0, 8) ?? String(this.ConditionalFormatRules.length + 1);
     const rule: GridConditionalFormatRule = {
-      id: `rule_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      id: `rule_${Date.now()}_${ruleSuffix}`,
       field,
       style: this.DraftRuleStyle,
       op: this.DraftRuleOp,

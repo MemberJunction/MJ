@@ -18,6 +18,7 @@ import {
   AfterEventClickArgs,
 } from '@memberjunction/ng-timeline';
 import {
+  ResolveSmartViewDefaults,
   SaveInlineCellEdit,
   TimelineGanttBar,
   TimelineGanttEngine,
@@ -478,6 +479,9 @@ export interface TimelineViewConfig extends TimelineViewConfigSpec {
       }
 
       .gantt-lane-label-col {
+        position: sticky;
+        left: 0;
+        z-index: 5;
         width: 190px;
         flex: 0 0 190px;
         padding: 8px 12px;
@@ -491,6 +495,11 @@ export interface TimelineViewConfig extends TimelineViewConfigSpec {
         font-weight: 600;
         color: var(--mj-text-primary);
         background: var(--mj-bg-surface-card);
+      }
+
+      .gantt-lane-row .gantt-lane-label-col {
+        align-items: flex-start;
+        padding-top: 10px;
       }
 
       .gantt-lane-label-header {
@@ -828,6 +837,9 @@ export class TimelineViewRendererComponent
   public SetLayoutMode(mode: 'feed' | 'gantt'): void {
     if (this.LayoutMode === mode) return;
     this.LayoutMode = mode;
+    if (mode === 'gantt') {
+      this.applySmartGanttDefaults();
+    }
     this.rebuildGanttProjection();
     this.emitConfigChange();
     this.cdr.detectChanges();
@@ -1055,7 +1067,12 @@ export class TimelineViewRendererComponent
     ];
 
     const nonAudit = (this._entity?.Fields ?? []).filter(
-      (f) => !f.IsPrimaryKey && !f.Name.toLowerCase().startsWith('__mj_')
+      (f) =>
+        !f.IsPrimaryKey &&
+        !f.Name.toLowerCase().startsWith('__mj_') &&
+        (f.Type ?? '').trim().toLowerCase() !== 'uniqueidentifier' &&
+        (f.Type ?? '').trim().toLowerCase() !== 'uuid' &&
+        !(f.RelatedEntityID && !f.IsVirtual)
     );
     this.SwimlaneDropdownOptions = [
       { Value: '', Label: '(All Items)' },
@@ -1069,6 +1086,42 @@ export class TimelineViewRendererComponent
         .filter((f) => f.TSType === EntityFieldTSType.Number)
         .map((f) => ({ Value: f.Name, Label: f.DisplayNameOrName })),
     ];
+
+    if (this.LayoutMode === 'gantt') {
+      this.applySmartGanttDefaults();
+    }
+  }
+
+  private applySmartGanttDefaults(): void {
+    if (!this._entity) return;
+    if (this._config.endDateFieldName === undefined && !this.SelectedEndDateField) {
+      const candidates = this.AvailableDateFields.filter((f) => f.Name !== this.SelectedTimelineDateField);
+      const endKeywords = ['due', 'end', 'finish', 'complete', 'close', 'delivery', 'expire', 'target'];
+      const preferredEnd =
+        candidates.find((f) => endKeywords.some((kw) => f.Name.toLowerCase().includes(kw))) ??
+        candidates.find((f) => f.DefaultInView) ??
+        candidates[0];
+      if (preferredEnd) {
+        this.SelectedEndDateField = preferredEnd.Name;
+      }
+    }
+
+    if (this._config.swimlaneField === undefined && !this.SelectedSwimlaneField) {
+      const smart = ResolveSmartViewDefaults(this._entity, this.ProviderToUse?.CurrentUser);
+      const candidateNames = [smart.KanbanGroupByField, smart.ChartCategoryField].filter(
+        (n): n is string => Boolean(n)
+      );
+      const validSet = new Set(this.SwimlaneDropdownOptions.map((o) => o.Value.toLowerCase()).filter(Boolean));
+      const matched = candidateNames.find((n) => validSet.has(n.toLowerCase()));
+      if (matched) {
+        const canonical = this.SwimlaneDropdownOptions.find((o) => o.Value.toLowerCase() === matched.toLowerCase());
+        if (canonical) {
+          this.SelectedSwimlaneField = canonical.Value;
+        }
+      } else if (this.SwimlaneDropdownOptions.length > 1) {
+        this.SelectedSwimlaneField = this.SwimlaneDropdownOptions[1].Value;
+      }
+    }
   }
 
   private rebuildGanttProjection(): void {

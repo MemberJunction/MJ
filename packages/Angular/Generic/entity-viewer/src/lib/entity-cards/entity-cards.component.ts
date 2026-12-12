@@ -630,6 +630,10 @@ export class EntityCardsComponent extends BaseAngularComponent implements OnChan
     const metricLabel = metricMeta?.DisplayNameOrName ?? this.MetricField ?? '';
     const metricValue = this.MetricField ? this.formatMetricValue(record[this.MetricField]) : '';
 
+    const rawDescription = descriptionField ? this.GetFieldValue(record, descriptionField).trim() : '';
+    const truncatedDescription =
+      rawDescription.length > 100 ? rawDescription.substring(0, 100) + '...' : rawDescription;
+
     return {
       record,
       pkString,
@@ -644,10 +648,8 @@ export class EntityCardsComponent extends BaseAngularComponent implements OnChan
       initials: this.GetInitials(record),
       highlightedTitle: this.HighlightMatch(this.GetCombinedTitle(record)),
       subtitleValue,
-      highlightedSubtitle: this.HighlightMatch(subtitleValue),
-      highlightedDescription: descriptionField
-        ? this.HighlightMatch(this.GetTextValue(record, descriptionField, 100))
-        : '',
+      highlightedSubtitle: subtitleValue ? this.HighlightMatch(subtitleValue) : '',
+      highlightedDescription: truncatedDescription ? this.HighlightMatch(truncatedDescription) : '',
       displayFields: this.buildDisplayFieldVMs(record, template),
       badgeValue: template?.badgeField ? this.GetFieldValue(record, template.badgeField) : '',
       hasHiddenFieldMatch: this.computeHasHiddenFieldMatch(pkString),

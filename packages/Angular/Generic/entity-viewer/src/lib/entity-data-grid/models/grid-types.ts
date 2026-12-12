@@ -289,6 +289,12 @@ export interface GridToolbarButton {
   /** Button position: 'left' | 'right' */
   position?: 'left' | 'right';
 
+  /** Optional test identifier bound to `data-testid`. */
+  testId?: string;
+
+  /** Highlights the toolbar button as an active toggle. */
+  active?: boolean;
+
   /** Click handler (if not using event) */
   onClick?: () => void;
 }

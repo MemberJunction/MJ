@@ -12685,7 +12685,8 @@ export class MarkdownArtifactViewerComponent
   public OnUniversalEmbedSelected(event: UniversalEmbedSelectionEvent): void {
     this.ShowUniversalEmbedPicker = false;
     const spec = event.Spec;
-    const blockId = `blk-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const uniqueSuffix = globalThis.crypto?.randomUUID?.().slice(0, 8) ?? String(Date.now());
+    const blockId = `blk-${Date.now()}-${uniqueSuffix}`;
     let descriptor: DocumentBlockSpec;
 
     if (spec.SourceKind === 'user_view' || spec.SourceKind === 'entity_records') {

@@ -1199,13 +1199,16 @@ export class KanbanViewRendererComponent
             return;
         }
 
+        const smartDefaults = ResolveSmartViewDefaults(this._entity, this.currentUser);
+        const effectiveSummaryField = this.resolveEffectiveSummaryField(smartDefaults.ChartMeasureField);
+
         this.Projection = KanbanGroupingEngine.Group(
             this._records,
             {
                 GroupByField: this.EffectiveGroupByField,
                 SwimlaneField: this.EffectiveSwimlaneField || undefined,
-                SummaryField: this._config.summaryField || undefined,
-                SummaryOp: this._config.summaryOp,
+                SummaryField: effectiveSummaryField || undefined,
+                SummaryOp: this._config.summaryOp ?? (effectiveSummaryField ? 'sum' : undefined),
                 IncludeUnassignedColumn: this._config.includeUnassignedColumn ?? true,
                 UnassignedLabel: this._config.unassignedLabel,
                 WipLimits: this._config.wipLimits,
@@ -1291,12 +1294,17 @@ export class KanbanViewRendererComponent
         this.cardRecordMap.set(cardId, rec);
 
         const titleField = this.resolveTitleField(entity);
+        const subtitleField = this.resolveEffectiveSubtitleField(entity, titleField);
+        const badgeField = this.resolveEffectiveBadgeField(entity, titleField, subtitleField);
+        const dueDateField = this.resolveEffectiveDueDateField(entity);
+        const avatarField = this.resolveEffectiveAvatarField(entity, titleField, subtitleField);
+
         const titleStr = this.readNonEmptyString(rec, titleField) || cardId;
-        const subtitleStr = this.readNonEmptyString(rec, this._config.subtitleField);
-        const badgeStr = this.readNonEmptyString(rec, this._config.badgeField);
+        const subtitleStr = this.readNonEmptyString(rec, subtitleField);
+        const badgeStr = this.readNonEmptyString(rec, badgeField);
         const priorityStr = this.readNonEmptyString(rec, this._config.priorityField);
-        const avatarRaw = this.readNonEmptyString(rec, this._config.avatarField);
-        const dueDateInfo = this.formatDueDate(this._config.dueDateField ? rec[this._config.dueDateField] : undefined);
+        const avatarRaw = this.readNonEmptyString(rec, avatarField);
+        const dueDateInfo = this.formatDueDate(dueDateField ? rec[dueDateField] : undefined);
         const progressNum = this.readNumericValue(rec, this._config.progressField);
         const summaryMetricText = this.formatRecordMetric(rec);
         const colColor =
@@ -1319,6 +1327,110 @@ export class KanbanViewRendererComponent
             Color: colColor,
             Data: { Record: rec, SummaryValueText: summaryMetricText },
         };
+    }
+
+    private isReadableNonGuidField(field: EntityFieldInfo, denied: ReadonlySet<string>): boolean {
+        if (field.IsPrimaryKey || field.Name.startsWith('__mj_')) return false;
+        if (denied.has(field.Name.toLowerCase())) return false;
+        const sqlType = (field.Type ?? '').trim().toLowerCase();
+        if (sqlType === 'uniqueidentifier' || sqlType === 'uuid') return false;
+        if (field.RelatedEntityID && !field.IsVirtual) return false;
+        return true;
+    }
+
+    private resolveEffectiveSummaryField(smartMeasureField: string | null): string | null {
+        if (this._config.summaryField !== undefined) {
+            return this._config.summaryField?.trim() || null;
+        }
+        return smartMeasureField;
+    }
+
+    private resolveEffectiveSubtitleField(entity: EntityInfo, titleField: string): string | undefined {
+        if (this._config.subtitleField !== undefined) {
+            return this._config.subtitleField || undefined;
+        }
+        const user = this.currentUser;
+        const denied = user ? entity.GetDeniedReadFields(user) : new Set<string>();
+        const excluded = new Set([titleField.toLowerCase(), this.EffectiveGroupByField.toLowerCase()]);
+        const readableStrings = entity.Fields.filter(
+            (f) => f.TSType === 'string' && !excluded.has(f.Name.toLowerCase()) && this.isReadableNonGuidField(f, denied),
+        );
+        const preferred = ['company', 'billto', 'customer', 'account', 'organization', 'client', 'ordertype', 'category', 'description'];
+        for (const kw of preferred) {
+            const match = readableStrings.find((f) => f.Name.toLowerCase().includes(kw) && f.DefaultInView)
+                ?? readableStrings.find((f) => f.Name.toLowerCase().includes(kw));
+            if (match) return match.Name;
+        }
+        return readableStrings.find((f) => f.DefaultInView)?.Name;
+    }
+
+    private resolveEffectiveBadgeField(
+        entity: EntityInfo,
+        titleField: string,
+        subtitleField?: string,
+    ): string | undefined {
+        if (this._config.badgeField !== undefined) {
+            return this._config.badgeField || undefined;
+        }
+        const user = this.currentUser;
+        const denied = user ? entity.GetDeniedReadFields(user) : new Set<string>();
+        const excluded = new Set(
+            [titleField, subtitleField, this.EffectiveGroupByField]
+                .filter((v): v is string => Boolean(v))
+                .map((v) => v.toLowerCase()),
+        );
+        const preferred = ['priority', 'tier', 'ordertype', 'type', 'category', 'stage', 'severity'];
+        const readableStrings = entity.Fields.filter(
+            (f) => f.TSType === 'string' && !excluded.has(f.Name.toLowerCase()) && this.isReadableNonGuidField(f, denied),
+        );
+        for (const kw of preferred) {
+            const match = readableStrings.find((f) => f.Name.toLowerCase().includes(kw));
+            if (match) return match.Name;
+        }
+        return undefined;
+    }
+
+    private resolveEffectiveDueDateField(entity: EntityInfo): string | undefined {
+        if (this._config.dueDateField !== undefined) {
+            return this._config.dueDateField || undefined;
+        }
+        const user = this.currentUser;
+        const denied = user ? entity.GetDeniedReadFields(user) : new Set<string>();
+        const dateFields = entity.Fields.filter(
+            (f) => f.TSType === 'Date' && this.isReadableNonGuidField(f, denied),
+        );
+        const preferred = ['due', 'target', 'delivery', 'orderdate', 'scheduled', 'start'];
+        for (const kw of preferred) {
+            const match = dateFields.find((f) => f.Name.toLowerCase().includes(kw));
+            if (match) return match.Name;
+        }
+        return dateFields.find((f) => f.DefaultInView)?.Name ?? dateFields[0]?.Name;
+    }
+
+    private resolveEffectiveAvatarField(
+        entity: EntityInfo,
+        titleField: string,
+        subtitleField?: string,
+    ): string | undefined {
+        if (this._config.avatarField !== undefined) {
+            return this._config.avatarField || undefined;
+        }
+        const user = this.currentUser;
+        const denied = user ? entity.GetDeniedReadFields(user) : new Set<string>();
+        const excluded = new Set(
+            [titleField, subtitleField, this.EffectiveGroupByField]
+                .filter((v): v is string => Boolean(v))
+                .map((v) => v.toLowerCase()),
+        );
+        const preferred = ['assignee', 'owner', 'billto', 'contact', 'person', 'assignedto'];
+        const readableStrings = entity.Fields.filter(
+            (f) => f.TSType === 'string' && !excluded.has(f.Name.toLowerCase()) && this.isReadableNonGuidField(f, denied),
+        );
+        for (const kw of preferred) {
+            const match = readableStrings.find((f) => f.Name.toLowerCase().includes(kw));
+            if (match) return match.Name;
+        }
+        return undefined;
     }
 
     private buildSummaryDescriptor(
@@ -1357,11 +1469,13 @@ export class KanbanViewRendererComponent
     }
 
     private inferSummaryFormat(): PivotNumberFormat {
-        const fieldName = (this._config.summaryField ?? '').toLowerCase();
+        const fieldName = (this._config.summaryField ?? this.Projection.SummaryField ?? '').toLowerCase();
         if (
             fieldName.includes('amount') ||
             fieldName.includes('price') ||
             fieldName.includes('total') ||
+            fieldName.includes('gross') ||
+            fieldName.includes('net') ||
             fieldName.includes('revenue') ||
             fieldName.includes('cost')
         ) {
@@ -1371,8 +1485,9 @@ export class KanbanViewRendererComponent
     }
 
     private formatRecordMetric(rec: ViewingRecord): string | undefined {
-        if (!this._config.summaryField) return undefined;
-        const num = this.readNumericValue(rec, this._config.summaryField);
+        const summaryField = this._config.summaryField ?? this.Projection.SummaryField;
+        if (!summaryField) return undefined;
+        const num = this.readNumericValue(rec, summaryField);
         return num !== null ? this.formatSummaryNumber(num) : undefined;
     }
 

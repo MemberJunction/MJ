@@ -74,7 +74,7 @@
 
             <div class="card-header-content">
               <h3 class="card-title" [innerHTML]="vm.highlightedTitle"></h3>
-              @if (effectiveTemplate?.subtitleField) {
+              @if (effectiveTemplate?.subtitleField && vm.subtitleValue) {
                 @if (subtitleIsPill) {
                   <mj-pill [value]="vm.subtitleValue"></mj-pill>
                 } @else {
@@ -114,7 +114,7 @@
 
           <!-- Card Body -->
           <div class="card-body">
-            @if (effectiveTemplate?.descriptionField) {
+            @if (effectiveTemplate?.descriptionField && vm.highlightedDescription) {
               <p class="card-description" [innerHTML]="vm.highlightedDescription"></p>
             }
 
