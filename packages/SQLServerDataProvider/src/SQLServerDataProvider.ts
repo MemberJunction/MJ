@@ -169,6 +169,23 @@ export function escapeRegExpLiteral(literal: string): string {
   return EscapeRegExpLiteral(literal);
 }
 /**
+ * The lowest error number SQL Server gives a message raised by T-SQL code (`THROW` requires
+ * 50000 or more; `RAISERROR` with message text uses 50000). System errors are below it.
+ */
+const FIRST_USER_DEFINED_ERROR_NUMBER = 50000;
+
+/**
+ * Whether an error was raised on purpose by T-SQL code — a trigger or procedure `THROW` /
+ * `RAISERROR` — rather than by the engine (constraint, conversion, deadlock, connection).
+ * Its message is text a developer wrote for whoever's change was refused, so it is passed on as
+ * written; see {@link executeSQLCore}.
+ */
+export function IsRaisedByDatabaseCode(error: { number?: number } | null | undefined): boolean {
+  const n = error?.number;
+  return typeof n === 'number' && n >= FIRST_USER_DEFINED_ERROR_NUMBER;
+}
+
+/**
  * Checks whether an error indicates a stale/dead database connection that
  * could be resolved by retrying with a fresh connection from the pool.
  * Common in Azure environments where load balancers or SQL connection
@@ -659,6 +676,15 @@ async function executeSQLCore(
     Error: ${error?.message ? error.message : error}${precedingMsgs}
     Query: ${literalSQL ?? query}
     Parameters: ${literalSQL || !parameters ? 'None' : FormatSqlParameterTypesForError(parameters)}`;
+
+    // An error the database code raised on purpose (THROW / RAISERROR from a trigger or
+    // procedure) is a business refusal written for the person whose change was refused.
+    // Its text reaches them unchanged; the statement that hit it stays on the error as
+    // `SQLDetail` for a caller that wants it, instead of in the message a save result shows.
+    if (IsRaisedByDatabaseCode(error)) {
+      error.SQLDetail = errorMessage;
+      throw error;
+    }
 
     // Preserve the original error type (ConnectionError vs RequestError) so callers
     // can structurally distinguish infrastructure failures from query-level errors.

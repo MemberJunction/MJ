@@ -350,6 +350,65 @@ describe('SQLServerDataProvider save path (real Save() → GenerateSaveSQL → m
     expect(message).toContain('Parameters: None');
   });
 
+  it('a save refused by a trigger THROW reports the raised text alone, with the statement kept on SQLDetail', async () => {
+    const provider = makeProvider();
+    const entity = makeSavedWidgetEntity(makeWidgetEntityInfo(), TEST_USER);
+    entity.Set('Name', 'Frozen');
+    const refusal = 'Widget cannot be changed once it is Confirmed. Use a reversal.';
+    mssqlState.QueueResult({ error: Object.assign(new Error(refusal), { number: 51003 }) });
+
+    const error = await provider.Save(entity, TEST_USER, new EntitySaveOptions()).then(
+      () => null,
+      (e: Error & { SQLDetail?: string }) => e,
+    );
+
+    expect(error?.message).toBe(refusal);
+    expect(entity.LatestResult?.Message).toBe(refusal);
+    expect(error?.SQLDetail).toContain(refusal);
+    expect(error?.SQLDetail).toMatch(/Query: [\s\S]*N'Frozen'/);
+  });
+
+  it('a save refused by a trigger THROW inside a transaction group reports the raised text alone', async () => {
+    const previousProvider = Metadata.Provider;
+    try {
+      const provider = makeProvider();
+      const info = makeWidgetEntityInfo();
+      provider.SetTestEntities([info]);
+      Metadata.Provider = provider as object as IMetadataProvider;
+      const group = new SQLServerTransactionGroup();
+      const entity = makeSavedWidgetEntity(info, TEST_USER);
+      entity.Set('Name', 'Frozen');
+      entity.TransactionGroup = group;
+      expect(await provider.Save(entity, TEST_USER, new EntitySaveOptions())).toBeTruthy(); // queued, not run
+      const refusal = 'Widget cannot be changed once it is Confirmed. Use a reversal.';
+      mssqlState.QueueResult({ error: Object.assign(new Error(refusal), { number: 51003 }) });
+
+      expect(await group.Submit()).toBe(false);
+
+      const message = entity.LatestResult?.Message ?? '';
+      expect(message).toContain(refusal);
+      expect(message).not.toContain('Query:');
+      expect(message).not.toContain("N'Frozen'");
+    } finally {
+      Metadata.Provider = previousProvider as IMetadataProvider;
+    }
+  });
+
+  it('an engine error below 50000 keeps the statement in the message', async () => {
+    const provider = makeProvider();
+    const entity = makeSavedWidgetEntity(makeWidgetEntityInfo(), TEST_USER);
+    entity.Set('Name', 'Doomed');
+    mssqlState.QueueResult({ error: Object.assign(new Error('Violation of UNIQUE KEY constraint'), { number: 2627 }) });
+
+    const error = await provider.Save(entity, TEST_USER, new EntitySaveOptions()).then(
+      () => null,
+      (e: Error) => e,
+    );
+
+    expect(error?.message).toContain('Error executing SQL');
+    expect(error?.message).toContain('Query:');
+  });
+
   it('a failed save gives a caller denied a field of the entity the message without the SQL or the quoted values', async () => {
     const provider = makeProvider();
     const entityInfo = makeWidgetEntityInfo();
