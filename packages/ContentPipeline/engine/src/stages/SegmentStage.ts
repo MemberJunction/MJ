@@ -16,6 +16,9 @@ import {
     ContentCleaningResult,
     ContentPage,
     ContentSegment,
+    CountLeadingPageBreaks,
+    DetectTextStructure,
+    HtmlContentCleaningOptions,
     LooksLikeCaptionText,
     MediaReference,
     PAGED_CONTENT_SEGMENTER_KEY,
@@ -23,7 +26,11 @@ import {
     ResolveSegmenter,
     SegmentationOptions,
     SegmentationParams,
+    SplitTextIntoPages,
+    STRUCTURAL_TEXT_SEGMENTER_KEY,
+    StructuralTextSegmentationOptions,
     SuggestCleanerKey,
+    TextStructure,
     TRANSCRIPT_SEGMENTER_KEY,
     TranscriptCue,
 } from '@memberjunction/ai-segmentation';
@@ -54,6 +61,9 @@ const HTML_EXTRACTOR_KEY = 'Html';
 
 /** Maximum length of `MJContentItemChunkEntity.SegmentTitle` (`nvarchar(500)`). */
 const MAX_SEGMENT_TITLE_LENGTH = 500; // Matches nvarchar(500) column limit on MJContentItemChunkEntity.SegmentTitle
+
+/** Structure of a record with no text. */
+const NO_TEXT_STRUCTURE: TextStructure = { HasMarkdownHeadings: false, HasHtmlHeadings: false, HasPageBreaks: false };
 
 /** What Segment resolved for one record. */
 interface ResolvedSegmentation {
@@ -112,20 +122,29 @@ export class SegmentStage extends BasePipelineStage {
             return Outcome.Skipped('no text to segment');
         }
 
-        const resolved = await this.resolveSegmentation(record, context);
+        const configured = await this.resolveSegmentation(record, context);
         const mimeType = this.resolveMimeType(record, media);
         const isHtmlExtractor = record.GetExtension<string>('Pipeline', 'extractorKey') === HTML_EXTRACTOR_KEY;
+        const structure = storedText ? DetectTextStructure(storedText) : NO_TEXT_STRUCTURE;
+        const resolved = this.applyStructure(configured, structure, storedText, mimeType, isHtmlExtractor, hasCues);
         const cleaned = storedText ? this.clean(record, storedText, resolved, context, mimeType, isHtmlExtractor) : null;
         const text = cleaned ? (cleaned.Content.trim().length > 0 ? cleaned.Content : undefined) : undefined;
         if (cleaned && !text && !hasCues && !hasPages) {
             return Outcome.Skipped(`no text left to segment after cleaning with '${cleaned.CleanerKey}'`);
         }
 
+        // Cleaning trims the text, so page breaks in front of the first text (blank leading pages) are lost;
+        // count them first so page numbers still match the source document.
+        const firstPageNumber = structure.HasPageBreaks && storedText ? 1 + CountLeadingPageBreaks(storedText) : undefined;
+        const derivedPages = !hasPages && text !== undefined && resolved.SegmenterKey === PAGED_CONTENT_SEGMENTER_KEY && structure.HasPageBreaks
+            ? SplitTextIntoPages(text, firstPageNumber)
+            : undefined;
         const segParams: SegmentationParams = {
             ...(text !== undefined ? { Text: text } : {}),
             ...(hasCues ? { Cues: cues } : {}),
-            ...(hasPages ? { Pages: pages } : {}),
+            ...(hasPages ? { Pages: pages } : derivedPages && derivedPages.length > 0 ? { Pages: derivedPages } : {}),
             ...(media ? { Media: media } : {}),
+            ...(firstPageNumber !== undefined ? { FirstPageNumber: firstPageNumber } : {}),
             MimeType: mimeType,
             ContextUser: context.ContextUser,
             Options: resolved.Options,
@@ -137,7 +156,8 @@ export class SegmentStage extends BasePipelineStage {
             : hasPages
                 ? PAGED_CONTENT_SEGMENTER_KEY
                 : undefined;
-        // An unresolvable or unconfigured key keeps FixedWindow for plain prose while auto-routing cues, pages, and captions.
+        // An unresolvable or unconfigured key keeps FixedWindow for unstructured prose while auto-routing cues, pages,
+        // captions, headed text and paged text (see applyStructure).
         const segmenter = ResolveSegmenter(resolved.SegmenterKey ?? undefined, multimodalFallbackKey);
 
         let result;
@@ -241,6 +261,43 @@ export class SegmentStage extends BasePipelineStage {
         record.SetExtension(SEGMENT_STAGE, 'segmentCount', 1);
         context.ReportProgress(`segmented into 1 chunk(s) with ${MEDIA_PASSTHROUGH_SEGMENTER_KEY}`);
         return Outcome.Complete(`1 chunk(s) via ${MEDIA_PASSTHROUGH_SEGMENTER_KEY}`);
+    }
+
+    /**
+     * Fold the text's own structure into the resolved settings.
+     *
+     * - **No segmenter configured**: text with headings (Markdown lines, or `<h1>`-`<h6>` in HTML) is split by
+     *   structure (`StructuralText`); text with page breaks but no headings is split by page (`PagedContent`).
+     *   Anything else, and every caption transcript, keeps the previous default. A configured key always wins,
+     *   so `SegmenterKey: 'FixedWindow'` restores fixed windows for a source.
+     * - **HTML split by structure**: the HTML cleaner would turn `<h1>`-`<h6>` into plain text, losing the very
+     *   sections the segmenter needs, so it renders them as Markdown headings instead (`HeadingsAsMarkdown`,
+     *   unless the source set it) and the segmenter reads Markdown (`HeadingSyntax`, unless set).
+     */
+    private applyStructure(
+        configured: ResolvedSegmentation,
+        structure: TextStructure,
+        storedText: string | undefined,
+        mimeType: string | undefined,
+        isHtmlExtractor: boolean,
+        hasCues: boolean,
+    ): ResolvedSegmentation {
+        const isHtml = isHtmlExtractor || mimeType === 'text/html';
+        const isCaption = !isHtmlExtractor
+            && (mimeType === 'text/vtt' || mimeType === 'application/x-subrip' || (storedText !== undefined && LooksLikeCaptionText(storedText)));
+        let segmenterKey = configured.SegmenterKey;
+        if (!segmenterKey && !hasCues && !isCaption) {
+            const hasHeadings = structure.HasMarkdownHeadings || (isHtml && structure.HasHtmlHeadings);
+            segmenterKey = hasHeadings ? STRUCTURAL_TEXT_SEGMENTER_KEY : structure.HasPageBreaks ? PAGED_CONTENT_SEGMENTER_KEY : null;
+        }
+        if (segmenterKey !== STRUCTURAL_TEXT_SEGMENTER_KEY || !isHtml || !structure.HasHtmlHeadings) {
+            return { ...configured, SegmenterKey: segmenterKey };
+        }
+        const cleaning: HtmlContentCleaningOptions = { ...configured.CleaningOptions };
+        cleaning.HeadingsAsMarkdown = cleaning.HeadingsAsMarkdown ?? true;
+        const options: StructuralTextSegmentationOptions = { ...configured.Options };
+        options.HeadingSyntax = options.HeadingSyntax ?? 'markdown';
+        return { ...configured, SegmenterKey: segmenterKey, CleaningOptions: cleaning, Options: options };
     }
 
     /**

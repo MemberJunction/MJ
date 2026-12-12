@@ -5,7 +5,15 @@
  */
 
 import { RegisterClass } from '@memberjunction/global';
-import { ParsePdf, ParseSpreadsheet, ParseWord, SheetsToText } from '@memberjunction/document-parsing';
+import {
+    BuildStructuredPdfText,
+    ParsePdf,
+    ParsePdfPages,
+    ParseSpreadsheet,
+    ParseWord,
+    ParseWordToStructuredText,
+    SheetsToText,
+} from '@memberjunction/document-parsing';
 import {
     BaseContentExtractor,
     ContentBlock,
@@ -19,30 +27,58 @@ export const PDF_EXTRACTOR = 'Pdf';
 export const WORD_EXTRACTOR = 'Word';
 export const SPREADSHEET_EXTRACTOR = 'Spreadsheet';
 
-/** Reads text out of a PDF. */
+/**
+ * True unless this extractor's options set `PreserveStructure: false`
+ * (`ExtractorOptions.Pdf.PreserveStructure` / `ExtractorOptions.Word.PreserveStructure`).
+ */
+function preserveStructure(request: ExtractRequest): boolean {
+    return request.Options?.PreserveStructure !== false;
+}
+
+/**
+ * Reads text out of a PDF, page by page.
+ *
+ * The stored text keeps the document's structure for Segment to use: pages are separated by a form
+ * feed (`\f`) on its own line, and each bookmark in a trustworthy outline becomes a Markdown heading on
+ * the page it points at. Segment then splits by section and never lets a chunk cross a page, so every
+ * chunk records its page. Set `ExtractorOptions.Pdf.PreserveStructure: false` for the old flat text.
+ */
 @RegisterClass(BaseContentExtractor, PDF_EXTRACTOR)
 export class PdfExtractor extends BaseContentExtractor {
     public readonly Key = PDF_EXTRACTOR;
     public readonly SupportedFileTypes = ['pdf'];
 
     public async Extract(request: ExtractRequest): Promise<ExtractResult> {
-        const parsed = await ParsePdf(request.Content);
-        if (parsed.Text.length === 0) {
+        if (!preserveStructure(request)) {
+            const flat = await ParsePdf(request.Content);
+            return flat.Text.length === 0 ? { Blocks: [] } : { Blocks: [{ Text: flat.Text, ...(flat.Title ? { Title: flat.Title } : {}) }] };
+        }
+        const parsed = await ParsePdfPages(request.Content);
+        const structured = BuildStructuredPdfText(parsed);
+        if (structured.Text.length === 0) {
             // A scanned PDF has no text; an empty block would read as a successful extraction.
             return { Blocks: [] };
         }
-        return { Blocks: [{ Text: parsed.Text, ...(parsed.Title ? { Title: parsed.Title } : {}) }] };
+        request.ReportProgress(
+            `${structured.PageCount} page(s); outline ${structured.OutlineVerdict.toLowerCase()}, ${structured.HeadingCount} heading(s)`,
+        );
+        return { Blocks: [{ Text: structured.Text, ...(parsed.Title ? { Title: parsed.Title } : {}) }] };
     }
 }
 
-/** Reads text out of a Word document. `.docx` only: mammoth cannot read the binary `.doc` format. */
+/**
+ * Reads text out of a Word document. `.docx` only: mammoth cannot read the binary `.doc` format.
+ *
+ * Word's heading styles become Markdown headings, so Segment can split by section. Set
+ * `ExtractorOptions.Word.PreserveStructure: false` for raw text without headings.
+ */
 @RegisterClass(BaseContentExtractor, WORD_EXTRACTOR)
 export class WordExtractor extends BaseContentExtractor {
     public readonly Key = WORD_EXTRACTOR;
     public readonly SupportedFileTypes = ['docx'];
 
     public async Extract(request: ExtractRequest): Promise<ExtractResult> {
-        const parsed = await ParseWord(request.Content);
+        const parsed = preserveStructure(request) ? await ParseWordToStructuredText(request.Content) : await ParseWord(request.Content);
         return { Blocks: parsed.Text.length > 0 ? [{ Text: parsed.Text }] : [] };
     }
 }

@@ -489,7 +489,7 @@ describe('SegmentStage', () => {
         expect(combined).toContain('Another important paragraph.');
     });
 
-    it('lets the Html extractor win over caption sniffing and keeps FixedWindow without markup leakage', async () => {
+    it('lets the Html extractor win over caption sniffing and splits the page by its headings without markup leakage', async () => {
         const html = [
             '<!doctype html>',
             '<html><head><style>.hidden { display: none; }</style><script>console.log("ad")</script></head>',
@@ -504,12 +504,64 @@ describe('SegmentStage', () => {
         const outcome = await new SegmentStage().Run(record, contextWith());
         expect(outcome.Status).toBe('Complete');
         expect(record.GetExtension<string>('Segment', 'cleanerKey')).toBe('Html');
-        expect(record.GetExtension<string>('Segment', 'segmenterKey')).toBe('FixedWindow');
+        // The page has an <h1>, so with no segmenter configured it is split by structure, and the cleaner keeps
+        // the heading as a Markdown line instead of flattening it into the body.
+        expect(record.GetExtension<string>('Segment', 'segmenterKey')).toBe('StructuralText');
+        expect(record.Children[0].GetExtension<string>('Pipeline', 'segmentTitle')).toBe('Caption Spec Guide');
         const combined = record.Children.map((c) => String(c.Get('Text') ?? '')).join('\n');
         expect(combined).toContain('Caption Spec Guide');
         expect(combined).toContain('Important closing guidance.');
         expect(combined).not.toContain('<!doctype html>');
         expect(combined).not.toContain('console.log');
+    });
+
+    describe('document structure', () => {
+        const titles = (record: WorkingRecord) => record.Children.map((c) => c.GetExtension<string>('Pipeline', 'segmentTitle') ?? null);
+        const pageNumbers = (record: WorkingRecord) => record.Children.map((c) => c.GetExtension<number>('Pipeline', 'pageNumber') ?? null);
+        /** Pages joined the way the PDF extractor joins them. */
+        const paged = (...pages: string[]) => pages.join('\n\f\n');
+
+        it('splits unconfigured Markdown by its headings and links subsections to their section', async () => {
+            const record = item('# Intake\nWeigh every animal.\n\n## Triage\nStabilize first.\n\n# Release\nRelease at dawn.');
+            await new SegmentStage().Run(record, contextWith());
+            expect(record.GetExtension<string>('Segment', 'segmenterKey')).toBe('StructuralText');
+            expect(titles(record)).toEqual(['Intake', 'Triage', 'Release']);
+            expect(record.Children[1].GetExtension<number>('Pipeline', 'parentSequence')).toBe(0);
+        });
+
+        it('gives every chunk of a structured PDF its page, splitting sections that cross a page', async () => {
+            const record = item(paged('# Welcome\nRead this first.', 'More welcome.\n## Safety\nWear gloves.', '# Scheduling\nBook ahead.'));
+            await new SegmentStage().Run(record, contextWith());
+            expect(titles(record)).toEqual(['Welcome', 'Welcome', 'Safety', 'Scheduling']);
+            expect(pageNumbers(record)).toEqual([1, 2, 2, 3]);
+            expect(record.Children.every((c) => !String(c.Get('Text')).includes('\f'))).toBe(true);
+        });
+
+        it('splits a PDF with no headings by page', async () => {
+            const record = item(paged('First page text.', 'Second page text.'));
+            await new SegmentStage().Run(record, contextWith());
+            expect(record.GetExtension<string>('Segment', 'segmenterKey')).toBe('PagedContent');
+            expect(pageNumbers(record)).toEqual([1, 2]);
+        });
+
+        it('keeps page numbers true to the source when the first pages are blank', async () => {
+            const record = item(`\n\f\n\n\f\n${paged('# Body\nText on page three.', 'Page four.')}`);
+            await new SegmentStage().Run(record, contextWith());
+            expect(pageNumbers(record)).toEqual([3, 4]);
+        });
+
+        it('lets a configured segmenter win over the detected structure, and still keeps pages', async () => {
+            const record = item(paged('# A\nalpha', '# B\nbeta'));
+            await new SegmentStage().Run(record, contextWith({ SegmenterKey: 'FixedWindow' }));
+            expect(record.GetExtension<string>('Segment', 'segmenterKey')).toBe('FixedWindow');
+            expect(pageNumbers(record)).toEqual([1, 2]);
+        });
+
+        it('leaves unstructured prose on the previous default', async () => {
+            const record = item('Just a paragraph.\n\nAnd another one.');
+            await new SegmentStage().Run(record, contextWith());
+            expect(record.GetExtension<string>('Segment', 'segmenterKey')).toBe('FixedWindow');
+        });
     });
 
     it('truncates SegmentTitle to 500 characters in chunk columns and Pipeline.segmentTitle extension', async () => {
