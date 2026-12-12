@@ -1,8 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { Component, EventEmitter, Input, Output } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import { ComponentFixture } from '@angular/core/testing';
 import { provideNoopAnimations } from '@angular/platform-browser/animations';
 import { BehaviorSubject, of, Subject } from 'rxjs';
 import { PermissionConstrainedError } from '@memberjunction/core';
@@ -11,7 +10,7 @@ import { UserInfoEngine, UserViewEngine } from '@memberjunction/core-entities';
 import type { MJUserViewEntityExtended } from '@memberjunction/core-entities';
 import type { UUIDMap, UUIDSet } from '@memberjunction/global';
 import { ApplicationManager } from '@memberjunction/ng-base-application';
-import type { BaseApplication } from '@memberjunction/ng-base-application';
+import { ViewTypeEngine } from '@memberjunction/ng-entity-viewer';
 import type {
   DataLoadedEvent,
   EntityViewerConfig,
@@ -36,8 +35,7 @@ import {
   MJStatTileComponent,
   MJSurfaceComponent,
 } from '@memberjunction/ui-primitives-core/angular';
-import { RenderComponentFixture, UseFakeGlobalProvider, StubLoadingComponent, Click, HasClass, Query, QueryAll, Text } from '@memberjunction/ng-test-utils';
-import { EnsureDashboardsApp } from '../shared/dashboards-app.helpers';
+import { RenderComponentFixture, UseFakeGlobalProvider, StubLoadingComponent, Click, Query, QueryAll, Text } from '@memberjunction/ng-test-utils';
 import type { OpenRecordEvent, SelectRecordEvent } from './components/navigation-panel/navigation-panel.component';
 import { DataExplorerDashboardComponent } from './data-explorer-dashboard.component';
 import { ExplorerStateService } from './services/explorer-state.service';
@@ -45,15 +43,10 @@ import { DEFAULT_EXPLORER_STATE } from './models/explorer-state.interface';
 import type { AppEntityGroup, DataExplorerFilter, DataExplorerState, FavoriteItem, RecentItem } from './models/explorer-state.interface';
 import type { ExplorerRailMode, SavedViewCardModel, SavedViewScope } from './views-library/user-views-library.helper';
 
-vi.mock('../shared/dashboards-app.helpers', () => ({ EnsureDashboardsApp: vi.fn(), DASHBOARDS_LIBRARY_NAV_ITEM: 'Library' }));
-
 /**
- * DOM coverage for the "Dashboards moved" banner on the Data tab of Data Explorer
- * (<mj-data-explorer-dashboard>). The template, the button directive, the empty state and the
- * accordion are real. The explorer state, the user settings (UserInfoEngine), the saved views
- * (UserViewEngine), navigation, the app list, the Dashboards app install helper, notifications,
- * the left navigation panel and the record view are doubles. By default the global provider has
- * no entities, so the home view shows its empty state.
+ * DOM coverage for Data Explorer (<mj-data-explorer-dashboard>) Command Studio Home,
+ * Jump Back In — Saved Views (search, expand/collapse, all 10 ViewType mini-thumbnails),
+ * split-pane layout persistence, and workspace integration.
  */
 
 /** Inert <mj-explorer-navigation-panel>: the persistent Command Studio left rail. */
@@ -124,10 +117,7 @@ class ViewWorkspaceStub {
   @Output() FilteredCountChanged = new EventEmitter<FilteredCountChangedEvent>();
 }
 
-const BANNER_SETTING = 'DataExplorer.DashboardsMovedBanner';
-const BANNER_BETWEEN_HEADER_AND_BODY = '.content-area > .content-header + .dx-moved-banner + .content-body';
 const TAB_ID = 'data-tab';
-const DASHBOARDS_APP = { ID: 'A0000000-0000-4000-8000-000000000001', Name: 'Dashboards' } as unknown as BaseApplication;
 
 /** An entity the user can read. */
 const ACCOUNTS = {
@@ -277,24 +267,8 @@ function stubNotifications() {
 /** Lets the async load and any follow-up work finish. */
 const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
-type Fixture = ComponentFixture<DataExplorerDashboardComponent>;
-
-const bannerButtons = (fixture: Fixture): HTMLButtonElement[] => QueryAll(fixture, '.dx-moved-banner button') as HTMLButtonElement[];
-
-function clickBannerButton(fixture: Fixture, label: string): void {
-  const button = bannerButtons(fixture).find((b) => b.textContent?.trim() === label);
-  if (!button) {
-    throw new Error(`No banner button is labeled "${label}"`);
-  }
-  button.click();
-}
-
-describe('DataExplorerDashboardComponent: Dashboards moved banner (DOM)', () => {
+describe('DataExplorerDashboardComponent (DOM)', () => {
   const installProvider = UseFakeGlobalProvider();
-
-  beforeEach(() => {
-    vi.mocked(EnsureDashboardsApp).mockReset();
-  });
 
   /** Renders the Data tab of Data Explorer and waits for its load to finish. */
   async function renderExplorer({
@@ -354,31 +328,22 @@ describe('DataExplorerDashboardComponent: Dashboards moved banner (DOM)', () => 
     return { fixture, settings, views, notifications, navigation, appManager, explorerState };
   }
 
-  it('shows the banner between the header and the body when the user has not dismissed it', async () => {
-    const { fixture } = await renderExplorer();
-
-    expect(Query(fixture, '.home-main-area')).not.toBeNull();
-    expect(Query(fixture, BANNER_BETWEEN_HEADER_AND_BODY)).not.toBeNull();
-    expect(Query(fixture, '.dx-moved-banner')?.getAttribute('role')).toBe('status');
-    expect(Text(fixture, '.dx-moved-banner span')).toBe('Dashboards moved. They now live in the Dashboards app.');
-    expect(bannerButtons(fixture).map((b) => b.textContent?.trim())).toEqual(['Open Dashboards', 'Got it']);
+  it('never renders the removed legacy Dashboards moved banner on Home', async () => {
+    const home = await renderExplorer();
+    expect(Query(home.fixture, '.home-main-area')).not.toBeNull();
+    expect(Query(home.fixture, '.dx-moved-banner')).toBeNull();
   });
 
-  it('shows the banner while an entity is selected, such as the entity restored from the last visit', async () => {
-    const { fixture } = await renderExplorer({ entities: [ACCOUNTS], state: { selectedEntityName: 'Accounts' } });
-
-    expect(Text(fixture, '.entity-title')).toBe('Accounts');
-    expect(Query(fixture, 'mj-view-workspace')).not.toBeNull();
-    expect(Query(fixture, '.home-main-area')).toBeNull();
-    expect(Query(fixture, BANNER_BETWEEN_HEADER_AND_BODY)).not.toBeNull();
-    expect(bannerButtons(fixture).map((b) => b.textContent?.trim())).toEqual(['Open Dashboards', 'Got it']);
+  it('never renders the removed legacy Dashboards moved banner on Entity workspace', async () => {
+    const entity = await renderExplorer({ entities: [ACCOUNTS], state: { selectedEntityName: 'Accounts' } });
+    expect(Text(entity.fixture, '.entity-title')).toBe('Accounts');
+    expect(Query(entity.fixture, 'mj-view-workspace')).not.toBeNull();
+    expect(Query(entity.fixture, '.dx-moved-banner')).toBeNull();
   });
 
-  it('makes room for the Quick Access panel only while the panel shows on the home view', async () => {
-    // The panel was open on the last visit, so it opens again once the entities load.
+  it('shows bootstrap loading state until entities finish loading, then toggles Quick Access panel cleanly', async () => {
     const { fixture, explorerState } = await renderExplorer({ state: { quickAccessPanelOpen: true }, holdLoad: true });
 
-    // While bootstrapping, show only the clean centered loading state (never flash Home header/banner/cards).
     expect(Query(fixture, '[data-testid="dx-bootstrap-loading"]')).not.toBeNull();
     expect(Query(fixture, 'mj-loading')).not.toBeNull();
     expect(Query(fixture, '.quick-access-panel')).toBeNull();
@@ -390,26 +355,15 @@ describe('DataExplorerDashboardComponent: Dashboards moved banner (DOM)', () => 
 
     expect(Query(fixture, '[data-testid="dx-bootstrap-loading"]')).toBeNull();
     expect(Query(fixture, '.quick-access-panel.open')).not.toBeNull();
-    expect(HasClass(fixture, '.dx-moved-banner', 'panel-open')).toBe(true);
+    expect(Query(fixture, '.dx-moved-banner')).toBeNull();
 
     Click(fixture, 'button[title="Recents & Favorites"]');
     fixture.detectChanges();
 
     expect(Query(fixture, '.quick-access-panel.open')).toBeNull();
-    expect(Query(fixture, '.dx-moved-banner')).not.toBeNull();
-    expect(HasClass(fixture, '.dx-moved-banner', 'panel-open')).toBe(false);
   });
 
-  it('does not make room in the entity view, where the Quick Access panel does not show', async () => {
-    const { fixture } = await renderExplorer({ entities: [ACCOUNTS], state: { selectedEntityName: 'Accounts', quickAccessPanelOpen: true } });
-
-    expect(Query(fixture, 'mj-view-workspace')).not.toBeNull();
-    expect(Query(fixture, '.quick-access-panel')).toBeNull();
-    expect(Query(fixture, '.dx-moved-banner')).not.toBeNull();
-    expect(HasClass(fixture, '.dx-moved-banner', 'panel-open')).toBe(false);
-  });
-
-  it('never shows in an explorer that has an entity filter (an application-scoped explorer)', async () => {
+  it('renders application-scoped home header when an entityFilter is provided', async () => {
     const { fixture } = await renderExplorer({ entityFilter: { applicationId: 'A0000000-0000-4000-8000-0000000000c1', applicationName: 'CRM' } });
 
     expect(Text(fixture, '.entity-title')).toBe('CRM');
@@ -418,67 +372,12 @@ describe('DataExplorerDashboardComponent: Dashboards moved banner (DOM)', () => 
     expect(Query(fixture, '.dx-moved-banner')).toBeNull();
   });
 
-  it('stays hidden for a user who dismissed it, reading the setting after the user settings load', async () => {
-    const { fixture, settings } = await renderExplorer({ settings: { saved: { [BANNER_SETTING]: 'dismissed' } } });
-
-    expect(Query(fixture, '[data-testid="studio-kpi-strip"]')).not.toBeNull();
-    expect(Query(fixture, '[data-testid="studio-entity-directory"]')).toBeNull();
-    expect(Query(fixture, '.dx-moved-banner')).toBeNull();
-    expect(settings.GetSetting).toHaveBeenCalledWith(BANNER_SETTING);
-  });
-
-  it('stays hidden, and the home view still loads, when the user settings cannot be read', async () => {
+  it('still loads the home view when user settings cannot be read', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const { fixture } = await renderExplorer({ settings: { unreadable: true } });
 
     expect(Query(fixture, '[data-testid="studio-kpi-strip"]')).not.toBeNull();
-    expect(Query(fixture, '[data-testid="studio-entity-directory"]')).toBeNull();
     expect(Query(fixture, '.dx-moved-banner')).toBeNull();
-  });
-
-  it('Got it hides the banner and saves the dismissal', async () => {
-    const { fixture, settings } = await renderExplorer();
-
-    clickBannerButton(fixture, 'Got it');
-    fixture.detectChanges();
-
-    expect(Query(fixture, '.dx-moved-banner')).toBeNull();
-    expect(settings.SetSetting).toHaveBeenCalledWith(BANNER_SETTING, 'dismissed');
-  });
-
-  it('Open Dashboards installs the Dashboards app if needed, then opens its Library page', async () => {
-    let finishInstall: (app: BaseApplication | undefined) => void = () => undefined;
-    vi.mocked(EnsureDashboardsApp).mockReturnValue(new Promise((resolve) => (finishInstall = resolve)));
-    const { fixture, navigation, notifications, appManager } = await renderExplorer();
-
-    clickBannerButton(fixture, 'Open Dashboards');
-    await settle();
-
-    expect(EnsureDashboardsApp).toHaveBeenCalledWith(appManager);
-    expect(navigation.SwitchToApp).not.toHaveBeenCalled();
-
-    finishInstall(DASHBOARDS_APP);
-    await settle();
-
-    expect(navigation.SwitchToApp).toHaveBeenCalledTimes(1);
-    expect(navigation.SwitchToApp).toHaveBeenCalledWith(DASHBOARDS_APP.ID, 'Library');
-    expect(notifications.CreateSimpleNotification).not.toHaveBeenCalled();
-  });
-
-  it('Open Dashboards warns the user to try again or ask for access when the app cannot be opened', async () => {
-    vi.mocked(EnsureDashboardsApp).mockResolvedValue(undefined);
-    const { fixture, navigation, notifications } = await renderExplorer();
-
-    clickBannerButton(fixture, 'Open Dashboards');
-    await settle();
-
-    expect(navigation.SwitchToApp).not.toHaveBeenCalled();
-    expect(notifications.CreateSimpleNotification).toHaveBeenCalledTimes(1);
-    expect(notifications.CreateSimpleNotification).toHaveBeenCalledWith(
-      'Could not open the Dashboards app. Try again, or ask your administrator for access.',
-      'warning',
-      4000,
-    );
   });
 
   it('renders <mj-split-pane> for an active entity and persists nav width & collapse via UserInfoEngine without localStorage', async () => {
@@ -804,5 +703,93 @@ describe('DataExplorerDashboardComponent: Dashboards moved banner (DOM)', () => 
 
     expect(fixture.componentInstance.RailPinnedViews.some(v => v.ID === targetViewId)).toBe(false);
     expect(fixture.componentInstance.SavedViewCounts.Favorites).toBe(1);
+  });
+
+  it('supports inline search, expand/collapse beyond 8 cards, and distinct mini-thumbnails for all 10 ViewTypes', async () => {
+    const viewTypeDefs = [
+      { ID: 'vt-01', Name: 'Grid' },
+      { ID: 'vt-02', Name: 'Cards' },
+      { ID: 'vt-03', Name: 'Kanban' },
+      { ID: 'vt-04', Name: 'Chart' },
+      { ID: 'vt-05', Name: 'Pivot' },
+      { ID: 'vt-06', Name: 'Map' },
+      { ID: 'vt-07', Name: 'Timeline' },
+      { ID: 'vt-08', Name: 'Calendar' },
+      { ID: 'vt-09', Name: 'Cluster' },
+      { ID: 'vt-10', Name: 'TagCloud' },
+    ];
+    vi.spyOn(ViewTypeEngine, 'Instance', 'get').mockReturnValue({
+      Config: vi.fn().mockResolvedValue(undefined),
+      ViewTypes: viewTypeDefs,
+    } as unknown as ViewTypeEngine);
+
+    const fourteenViews = Array.from({ length: 14 }, (_, idx) => {
+      const vt = viewTypeDefs[idx % viewTypeDefs.length];
+      return {
+        ID: `10000000-0000-4000-8000-${String(idx + 1).padStart(12, '0')}`,
+        EntityID: ACCOUNTS.ID,
+        UserID: 'test-user-id',
+        Name: `Saved View ${idx + 1} (${vt.Name})`,
+        Description: `Description ${idx + 1}`,
+        IsShared: true,
+        IsDefault: false,
+        ViewTypeID: vt.ID,
+        SmartFilterEnabled: false,
+        UserCanView: true,
+        UserCanEdit: true,
+        UserCanDelete: true,
+        UserFirstLast: 'Test User',
+        __mj_UpdatedAt: new Date(Date.UTC(2026, 11, 20 - idx)),
+      } as unknown as MJUserViewEntityExtended;
+    });
+
+    const { fixture } = await renderExplorer({
+      entities: [ACCOUNTS],
+      savedViews: fourteenViews,
+    });
+
+    // Initially capped at 8 with "Show all 14 views" expand button
+    expect(QueryAll(fixture, '[data-testid="studio-view-card"]').length).toBe(8);
+    expect(Text(fixture, '[data-testid="studio-views-expand-btn"]')).toContain('Show all 14 views');
+
+    // Expanding shows all 14 views + switches label to "Show less"
+    Click(fixture, '[data-testid="studio-views-expand-btn"]');
+    fixture.detectChanges();
+    expect(QueryAll(fixture, '[data-testid="studio-view-card"]').length).toBe(14);
+    expect(Text(fixture, '[data-testid="studio-views-expand-btn"]')).toContain('Show less');
+
+    // Every one of the 10 ViewTypes renders its dedicated mini-thumbnail motif
+    for (const motifClass of [
+      '.motif-grid',
+      '.motif-cards',
+      '.motif-kanban',
+      '.motif-chart',
+      '.motif-pivot',
+      '.motif-map',
+      '.motif-timeline',
+      '.motif-calendar',
+      '.motif-cluster',
+      '.motif-tagcloud',
+    ]) {
+      expect(Query(fixture, motifClass)).not.toBeNull();
+    }
+
+    // Collapsing returns to 8 cards
+    Click(fixture, '[data-testid="studio-views-expand-btn"]');
+    fixture.detectChanges();
+    expect(QueryAll(fixture, '[data-testid="studio-view-card"]').length).toBe(8);
+
+    // Searching by ViewType ("Tag Cloud") shows all matching views automatically with count
+    fixture.componentInstance.OnHomeViewsSearchChanged('Tag Cloud');
+    fixture.detectChanges();
+    expect(QueryAll(fixture, '[data-testid="studio-view-card"]').length).toBe(1);
+    expect(Text(fixture, '[data-testid="studio-saved-views-match-count"]')).toBe('1 matching');
+    expect(Query(fixture, '[data-testid="studio-views-expand-btn"]')).toBeNull();
+
+    // Clearing search restores the 8-card fold and expand button
+    fixture.componentInstance.ClearHomeViewsSearch();
+    fixture.detectChanges();
+    expect(QueryAll(fixture, '[data-testid="studio-view-card"]').length).toBe(8);
+    expect(Query(fixture, '[data-testid="studio-views-expand-btn"]')).not.toBeNull();
   });
 });

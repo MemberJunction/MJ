@@ -69,10 +69,10 @@ import {
   MatchesExplorerRecordKey,
   ResolveRecordDisplayName,
 } from './data-explorer-navigation.helper';
-import { DASHBOARDS_LIBRARY_NAV_ITEM, EnsureDashboardsApp } from '../shared/dashboards-app.helpers';
 import {
   BuildSavedViewCardModels,
   BuildViewTypeNameLookup,
+  COMMAND_STUDIO_HOME_VIEWS_LIMIT,
   ComputeSavedViewScopeCounts,
   CountSavedViewsByEntity,
   ExplorerRailMode,
@@ -264,6 +264,12 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
   /** Active scope filter for the Command Studio Home "Jump Back In — Saved Views" section. */
   public HomeViewsScope: SavedViewScope = 'all';
 
+  /** Inline search text filtering the Command Studio Home "Jump Back In — Saved Views" grid. */
+  public HomeViewsSearchText = '';
+
+  /** True when the user expands "Jump Back In — Saved Views" beyond the initial 8-card fold. */
+  public HomeViewsExpanded = false;
+
   /** Active tab in the Command Studio Home lower Workbench Activity card. */
   public HomeWorkbenchTab: 'recentRecords' | 'recentEntities' | 'favoriteRecords' = 'recentRecords';
 
@@ -282,20 +288,6 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
 
   /** Loaded `MJ: User View Categories` for resolving saved view category names. */
   private viewCategories: MJUserViewCategoryEntity[] = [];
-
-  /** User setting that records the dismissal of the "Dashboards moved" banner. */
-  private static readonly DASHBOARDS_MOVED_KEY = 'DataExplorer.DashboardsMovedBanner';
-
-  /** True until the user dismisses the "Dashboards moved" banner. ngOnInit sets it from the user's settings. */
-  private dashboardsMovedBannerOpen = false;
-
-  /**
-   * Shows the "Dashboards moved" banner on the Data tab, with or without a selected entity.
-   * An explorer that has an entity filter (an application's own scoped explorer) never shows it.
-   */
-  public get ShowDashboardsMovedBanner(): boolean {
-    return this.dashboardsMovedBannerOpen && !this.EntityFilter;
-  }
 
   async GetResourceDisplayName(data: ResourceData): Promise<string> {
     return "Data Explorer"
@@ -402,9 +394,29 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
     return schemas.size;
   }
 
-  /** Saved view cards featured on Command Studio Home (filtered by {@link HomeViewsScope}). */
+  /** All saved view cards matching the active Command Studio Home scope + search query. */
+  public get MatchingHomeSavedViews(): SavedViewCardModel[] {
+    return SelectHomeSpotlightViews(this.AccessibleSavedViews, this.HomeViewsScope, {
+      Limit: null,
+      SearchText: this.HomeViewsSearchText,
+    });
+  }
+
+  /**
+   * Saved view cards rendered in Command Studio Home "Jump Back In — Saved Views".
+   * Shows all matches when searching or expanded, otherwise highlights the top 8 views.
+   */
   public get HomeSpotlightViews(): SavedViewCardModel[] {
-    return SelectHomeSpotlightViews(this.AccessibleSavedViews, this.HomeViewsScope);
+    const allMatching = this.MatchingHomeSavedViews;
+    if (this.HomeViewsExpanded || this.HomeViewsSearchText.trim().length > 0) {
+      return allMatching;
+    }
+    return allMatching.slice(0, COMMAND_STUDIO_HOME_VIEWS_LIMIT);
+  }
+
+  /** True when the active scope contains more saved views than the initial 8-card fold (and no search query is active). */
+  public get HasMoreHomeViews(): boolean {
+    return this.HomeViewsSearchText.trim().length === 0 && this.MatchingHomeSavedViews.length > COMMAND_STUDIO_HOME_VIEWS_LIMIT;
   }
 
   /** Pinned saved views surfaced in the persistent left rail. */
@@ -579,7 +591,6 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
     // This prevents race conditions where we try to load default view settings
     // before the user settings have been loaded from the server
     await UserInfoEngine.Instance.Config(false);
-    this.dashboardsMovedBannerOpen = !this.isDashboardsMovedBannerDismissed();
     this.pinnedViewIds = ReadPinnedViewIdsFromUserSettings();
     this.RailMode = ReadExplorerRailModeFromUserSettings();
 
@@ -1741,35 +1752,6 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
     this.StateService.toggleShowAllEntities();
   }
 
-  /** Opens the Library page of the Dashboards app. */
-  public async OpenDashboardsApp(): Promise<void> {
-    const app = await EnsureDashboardsApp(this.appManager);
-    if (app) {
-      await this.navigationService.SwitchToApp(app.ID, DASHBOARDS_LIBRARY_NAV_ITEM);
-    } else {
-      MJNotificationService.Instance.CreateSimpleNotification(
-        'Could not open the Dashboards app. Try again, or ask your administrator for access.',
-        'warning',
-        4000,
-      );
-    }
-  }
-
-  /** Hides the "Dashboards moved" banner and saves the dismissal in the user's settings. */
-  public async DismissDashboardsMovedBanner(): Promise<void> {
-    this.dashboardsMovedBannerOpen = false;
-    await UserInfoEngine.Instance.SetSetting(DataExplorerDashboardComponent.DASHBOARDS_MOVED_KEY, 'dismissed');
-  }
-
-  private isDashboardsMovedBannerDismissed(): boolean {
-    try {
-      return UserInfoEngine.Instance.GetSetting(DataExplorerDashboardComponent.DASHBOARDS_MOVED_KEY) === 'dismissed';
-    } catch (error) {
-      LogError(`Data Explorer: cannot read the Dashboards moved banner setting: ${error instanceof Error ? error.message : String(error)}`);
-      return true;
-    }
-  }
-
   /** Toggle an application group's expanded/collapsed state */
   public ToggleAppGroup(groupId: string): void {
     this.StateService.toggleAppGroupExpanded(groupId);
@@ -1965,6 +1947,25 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
   /** Switches the scope filter on the Command Studio Home saved views section. */
   public SetHomeViewsScope(scope: SavedViewScope): void {
     this.HomeViewsScope = scope;
+    this.HomeViewsExpanded = false;
+    this.cdr.detectChanges();
+  }
+
+  /** Updates the inline search query for Command Studio Home saved views. */
+  public OnHomeViewsSearchChanged(value: string): void {
+    this.HomeViewsSearchText = value ?? '';
+    this.cdr.detectChanges();
+  }
+
+  /** Clears the inline search query for Command Studio Home saved views. */
+  public ClearHomeViewsSearch(): void {
+    this.HomeViewsSearchText = '';
+    this.cdr.detectChanges();
+  }
+
+  /** Expands or collapses Command Studio Home saved views beyond the initial 8-card fold. */
+  public ToggleHomeViewsExpanded(): void {
+    this.HomeViewsExpanded = !this.HomeViewsExpanded;
     this.cdr.detectChanges();
   }
 

@@ -249,6 +249,52 @@ describe('user-views-library.helper', () => {
 
     const spotlight = SelectHomeSpotlightViews(models, 'all', 4);
     expect(spotlight[0].Name).toBe('Alpha Kanban'); // pinned + newer
+
+    // SearchText matches by ViewTypeLabel and returns all matches without cap
+    const byType = SelectHomeSpotlightViews(models, 'all', { SearchText: 'kanban', Limit: 1 });
+    expect(byType.map((v) => v.Name)).toEqual(['Alpha Kanban']);
+
+    // Limit: null returns all views in scope without truncation
+    const expanded = SelectHomeSpotlightViews(models, 'all', { Limit: null });
+    expect(expanded.length).toBe(2);
+  });
+
+  it('maps all 10 built-in ViewTypes to distinct ResolvedViewTypeKind descriptors', () => {
+    const entities = [makeEntity(ENTITY_MODELS_ID, 'MJ: AI Models', 'AI Models')];
+    const types = [
+      ['vt-1', 'Grid', 'grid'],
+      ['vt-2', 'Cards', 'cards'],
+      ['vt-3', 'Kanban', 'kanban'],
+      ['vt-4', 'Chart', 'chart'],
+      ['vt-5', 'Pivot', 'pivot'],
+      ['vt-6', 'Map', 'map'],
+      ['vt-7', 'Timeline', 'timeline'],
+      ['vt-8', 'Calendar', 'calendar'],
+      ['vt-9', 'Cluster', 'cluster'],
+      ['vt-10', 'TagCloud', 'tagcloud'],
+    ] as const;
+    const vtLookup = new UUIDMap<string>();
+    for (const [id, name] of types) {
+      vtLookup.Set(id, name);
+    }
+    const views = types.map(([id, name], idx) =>
+      makeView({
+        ID: `11111111-1111-4111-8111-${String(idx + 1).padStart(12, '0')}`,
+        Name: `View ${name}`,
+        EntityID: ENTITY_MODELS_ID,
+        UserID: USER_A,
+        ViewTypeID: id,
+      })
+    );
+    const models = BuildSavedViewCardModels({
+      Views: views,
+      Entities: entities,
+      Categories: [],
+      CurrentUserId: USER_A,
+      PinnedViewIds: new UUIDSet(),
+      ViewTypeNamesById: vtLookup,
+    });
+    expect(models.map((m) => m.ViewTypeKind)).toEqual(types.map(([, , kind]) => kind));
   });
 
   it('persists and reads pinned views via UserInfoEngine and normalizes prefs cleanly', async () => {

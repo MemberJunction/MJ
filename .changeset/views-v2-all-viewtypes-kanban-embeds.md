@@ -13,8 +13,10 @@
 "@memberjunction/ng-kanban": minor
 "@memberjunction/ng-charts": minor
 "@memberjunction/ng-clustering": minor
+"@memberjunction/ng-map-view": minor
 "@memberjunction/ng-entity-viewer": minor
 "@memberjunction/ng-artifacts": minor
+"@memberjunction/ng-dashboards": minor
 ---
 
 World-class User Views v2 across all 10 built-in ViewTypes, unified L0/L1 Kanban, Next-Gen Pivot & Chart Studio, Universal Live/Frozen Embeds in MJ Docs/Sheets/Slides, strongly-typed Agent Actions, Just Ask multi-view intelligence, and general-purpose ComponentSpec API documentation:

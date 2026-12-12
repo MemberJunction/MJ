@@ -35,8 +35,19 @@ export type SavedViewDisplayMode = 'cards' | 'table';
 /** Left rail organization mode on the Command Studio Data tab. */
 export type ExplorerRailMode = 'apps' | 'favs' | 'flat';
 
-/** Canonical visual key for a saved view's primary presentation type. */
-export type ResolvedViewTypeKind = 'grid' | 'cards' | 'kanban' | 'chart' | 'pivot' | 'timeline' | 'map' | 'other';
+/** Canonical visual key for a saved view's primary presentation type across all 10 built-in ViewTypes. */
+export type ResolvedViewTypeKind =
+  | 'grid'
+  | 'cards'
+  | 'kanban'
+  | 'chart'
+  | 'pivot'
+  | 'timeline'
+  | 'calendar'
+  | 'map'
+  | 'cluster'
+  | 'tagcloud'
+  | 'other';
 
 /** Normalized view-type descriptor for badges and mini-previews. */
 export interface ResolvedViewTypeMeta {
@@ -223,11 +234,20 @@ function mapViewTypeNameToMeta(rawName: string): ResolvedViewTypeMeta {
   if (normalized.includes('pivot')) {
     return { Kind: 'pivot', Label: 'Pivot', Icon: 'fa-solid fa-table-cells' };
   }
-  if (normalized.includes('timeline') || normalized.includes('calendar')) {
+  if (normalized.includes('calendar')) {
+    return { Kind: 'calendar', Label: 'Calendar', Icon: 'fa-solid fa-calendar-days' };
+  }
+  if (normalized.includes('timeline') || normalized.includes('gantt')) {
     return { Kind: 'timeline', Label: 'Timeline', Icon: 'fa-solid fa-timeline' };
   }
   if (normalized.includes('map') || normalized.includes('geo')) {
     return { Kind: 'map', Label: 'Map', Icon: 'fa-solid fa-map-location-dot' };
+  }
+  if (normalized.includes('cluster') || normalized.includes('network')) {
+    return { Kind: 'cluster', Label: 'Cluster', Icon: 'fa-solid fa-diagram-project' };
+  }
+  if (normalized.includes('tag') || normalized.includes('cloud')) {
+    return { Kind: 'tagcloud', Label: 'Tag Cloud', Icon: 'fa-solid fa-tags' };
   }
   if (normalized.includes('grid') || normalized.includes('table') || normalized === '') {
     return { Kind: 'grid', Label: 'Grid', Icon: 'fa-solid fa-table' };
@@ -377,7 +397,7 @@ export function FilterAndSortSavedViews(
       return false;
     }
     if (search) {
-      const haystack = `${item.Name} ${item.Description} ${item.EntityDisplayName} ${item.EntityName} ${item.CategoryName} ${item.OwnerName} ${item.SmartFilterPrompt}`.toLowerCase();
+      const haystack = `${item.Name} ${item.Description} ${item.EntityDisplayName} ${item.EntityName} ${item.CategoryName} ${item.ViewTypeLabel} ${item.OwnerName} ${item.SmartFilterPrompt}`.toLowerCase();
       if (!haystack.includes(search)) {
         return false;
       }
@@ -412,18 +432,33 @@ function sortSavedViews(
   return copy;
 }
 
-/** Selects the top saved views to feature on the Command Studio Home overview (pinned first, then recent). */
+/** Options for selecting saved views in the Command Studio Home spotlight section. */
+export interface HomeSpotlightViewsOptions {
+  Limit?: number | null;
+  SearchText?: string;
+}
+
+/**
+ * Selects saved views to feature on the Command Studio Home overview (pinned first, then recent).
+ * Pass `Limit: null` (or a non-empty `SearchText`) to return all matching views without truncation.
+ */
 export function SelectHomeSpotlightViews(
   models: readonly SavedViewCardModel[],
   scope: SavedViewScope,
-  limit: number = COMMAND_STUDIO_HOME_VIEWS_LIMIT
+  limitOrOptions: number | null | HomeSpotlightViewsOptions = COMMAND_STUDIO_HOME_VIEWS_LIMIT
 ): SavedViewCardModel[] {
+  const isOptionsObj = limitOrOptions !== null && typeof limitOrOptions === 'object';
+  const searchText = isOptionsObj ? (limitOrOptions.SearchText ?? '') : '';
+  const rawLimit = isOptionsObj
+    ? (limitOrOptions.Limit === undefined ? COMMAND_STUDIO_HOME_VIEWS_LIMIT : limitOrOptions.Limit)
+    : limitOrOptions;
+
   const filtered = FilterAndSortSavedViews(models, {
     Scope: scope,
     EntityID: null,
     CategoryID: null,
     ViewTypeKind: 'all',
-    SearchText: '',
+    SearchText: searchText,
     SortBy: 'updated',
   });
   const sorted = [...filtered].sort((a, b) => {
@@ -434,7 +469,10 @@ export function SelectHomeSpotlightViews(
     const bTime = b.UpdatedAt ? b.UpdatedAt.getTime() : 0;
     return bTime - aTime;
   });
-  return sorted.slice(0, limit);
+  if (rawLimit === null || searchText.trim().length > 0) {
+    return sorted;
+  }
+  return sorted.slice(0, rawLimit);
 }
 
 /** Builds a UUIDMap of `EntityID -> saved view count` for left-rail badges without N*M scans. */
