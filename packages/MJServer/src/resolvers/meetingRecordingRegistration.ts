@@ -143,9 +143,16 @@ export async function RegisterMeetingRecordingFile(
       };
     }
 
-    const conversationID = await ResolveMeetingConversation(egress, contextUser, provider);
+    const resolved = await resolveMeetingConversationWithRecording(egress, contextUser, provider);
+    const conversationID = resolved.ConversationID;
     if (!conversationID) {
       return { Success: false, ErrorMessage: 'Could not resolve or create the Meeting-Room Conversation for the recording.' };
+    }
+
+    // Idempotency guard: if this egress already registered a File on the Conversation, return it without duplicate creation.
+    if (resolved.ExistingRecordingFileID) {
+      LogStatus(`registerMeetingRecordingFile: egress ${egress.EgressID} already registered as file ${resolved.ExistingRecordingFileID} on conversation ${conversationID}.`);
+      return { Success: true, RecordingFileID: resolved.ExistingRecordingFileID, ConversationID: conversationID };
     }
 
     // v1: point the Files row directly at the egress output in the sink account (no byte copy). The
@@ -204,12 +211,12 @@ export async function registerMeetingRecordingFile(
  */
 export async function CorrelateRecordingStart(roomName: string, egressID: string, contextUser: UserInfo, provider: IMetadataProvider): Promise<boolean> {
   try {
-    const conversationID = await findConversationByRoomName(roomName, contextUser, provider);
-    if (!conversationID) {
+    const conversationMatch = await findConversationByRoomName(roomName, contextUser, provider);
+    if (!conversationMatch) {
       return false; // not created yet — stop-flow resolves/creates it
     }
     const conversation = await provider.GetEntityObject<MJConversationEntity>(CONVERSATION_ENTITY, contextUser);
-    if (!(await conversation.Load(conversationID))) {
+    if (!(await conversation.Load(conversationMatch.ID))) {
       return false;
     }
     conversation.EgressID = egressID;
@@ -242,11 +249,11 @@ export async function ResolveMeetingConversation(
 ): Promise<string | null> {
   const byEgress = await findConversationByEgressID(egress.EgressID, contextUser, provider);
   if (byEgress) {
-    return byEgress;
+    return byEgress.ID;
   }
   const byRoom = await findConversationByRoomName(egress.RoomName, contextUser, provider);
   if (byRoom) {
-    return byRoom;
+    return byRoom.ID;
   }
   return createMeetingConversation(egress.RoomName, contextUser, provider);
 }
@@ -260,46 +267,77 @@ export async function resolveMeetingConversation(
   return ResolveMeetingConversation(egress, contextUser, provider);
 }
 
+interface ConversationMatchRow {
+  ID: string;
+  RecordingFileID?: string | null;
+  EgressID?: string | null;
+}
+
+async function resolveMeetingConversationWithRecording(
+  egress: MeetingRecordingEgressResult,
+  contextUser: UserInfo,
+  provider: IMetadataProvider,
+): Promise<{ ConversationID: string | null; ExistingRecordingFileID?: string }> {
+  const byEgress = await findConversationByEgressID(egress.EgressID, contextUser, provider);
+  if (byEgress) {
+    const existingFile =
+      byEgress.RecordingFileID && (!byEgress.EgressID || byEgress.EgressID === egress.EgressID)
+        ? byEgress.RecordingFileID
+        : undefined;
+    return { ConversationID: byEgress.ID, ExistingRecordingFileID: existingFile };
+  }
+  const byRoom = await findConversationByRoomName(egress.RoomName, contextUser, provider);
+  if (byRoom) {
+    const existingFile =
+      byRoom.RecordingFileID && byRoom.EgressID === egress.EgressID ? byRoom.RecordingFileID : undefined;
+    return { ConversationID: byRoom.ID, ExistingRecordingFileID: existingFile };
+  }
+  const created = await createMeetingConversation(egress.RoomName, contextUser, provider);
+  return { ConversationID: created };
+}
+
 /** Finds a non-archived Meeting-Room Conversation by its `EgressID`. */
-async function findConversationByEgressID(egressID: string, contextUser: UserInfo, provider: IMetadataProvider): Promise<string | null> {
+async function findConversationByEgressID(egressID: string, contextUser: UserInfo, provider: IMetadataProvider): Promise<ConversationMatchRow | null> {
   if (!egressID) {
     return null;
   }
   const rv = RunView.FromMetadataProvider(provider);
-  const found = await rv.RunView<{ ID: string }>(
+  const found = await rv.RunView<ConversationMatchRow>(
     {
       EntityName: CONVERSATION_ENTITY,
       ExtraFilter: `EgressID='${EscapeSQLString(egressID)}' AND Type='${EscapeSQLString(MEETING_ROOM_CONVERSATION_TYPE)}' AND (IsArchived IS NULL OR IsArchived=0)`,
-      Fields: ['ID'],
+      Fields: ['ID', 'RecordingFileID', 'EgressID'],
       OrderBy: '__mj_CreatedAt DESC',
       MaxRows: 1,
       SkipTotalRowCount: true,
+      BypassCache: true,
       ResultType: 'simple',
     },
     contextUser,
   );
-  return found.Success && found.Results.length > 0 ? found.Results[0].ID : null;
+  return found.Success && found.Results.length > 0 ? found.Results[0] : null;
 }
 
 /** Finds a non-archived Meeting-Room Conversation by room name (`ExternalID` + `Type`). */
-async function findConversationByRoomName(roomName: string, contextUser: UserInfo, provider: IMetadataProvider): Promise<string | null> {
+async function findConversationByRoomName(roomName: string, contextUser: UserInfo, provider: IMetadataProvider): Promise<ConversationMatchRow | null> {
   if (!roomName) {
     return null;
   }
   const rv = RunView.FromMetadataProvider(provider);
-  const found = await rv.RunView<{ ID: string }>(
+  const found = await rv.RunView<ConversationMatchRow>(
     {
       EntityName: CONVERSATION_ENTITY,
       ExtraFilter: `ExternalID='${EscapeSQLString(roomName)}' AND Type='${EscapeSQLString(MEETING_ROOM_CONVERSATION_TYPE)}' AND (IsArchived IS NULL OR IsArchived=0)`,
-      Fields: ['ID'],
+      Fields: ['ID', 'RecordingFileID', 'EgressID'],
       OrderBy: '__mj_CreatedAt DESC',
       MaxRows: 1,
       SkipTotalRowCount: true,
+      BypassCache: true,
       ResultType: 'simple',
     },
     contextUser,
   );
-  return found.Success && found.Results.length > 0 ? found.Results[0].ID : null;
+  return found.Success && found.Results.length > 0 ? found.Results[0] : null;
 }
 
 /** Creates a Meeting-Room Conversation for a room (scoped `Application`, keyed by room name) — mirrors the transcript sink. */

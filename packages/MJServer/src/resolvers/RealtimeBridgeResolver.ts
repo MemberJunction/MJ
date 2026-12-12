@@ -8,6 +8,7 @@ import {
   LiveKitAgentRoomCoordinator,
   LiveKitEgressService,
   LiveKitParticipantService,
+  LiveKitRoomRegistryService,
   LiveKitUserIdentity,
   RoomHandoffEngine,
   type AgentRoomHostOptions,
@@ -26,6 +27,8 @@ import { RegisterMeetingRecordingFile } from './meetingRecordingRegistration.js'
 import { StartMeetingRoomRecording } from './meetingRecordingStorage.js';
 import { WriteAgentVisionConsentAudit } from './agentVisionConsentAudit.js';
 import { RoomAuthorizationService, type RoomAuthorizationResult } from '@memberjunction/livekit-room-server';
+
+import { MJAIAgentSessionBridgeEntity } from '@memberjunction/core-entities';
 
 /**
  * Binds the agent realtime-session factory onto the LiveKit room coordinator's model-session creation seam.
@@ -485,19 +488,102 @@ export class RealtimeBridgeResolver extends ResolverBase {
         return false;
       }
       const provider = GetReadWriteProvider(context.providers) as IMetadataProvider;
-      const roomName = LiveKitAgentRoomCoordinator.Instance.GetRoomForBridge(sessionBridgeID);
-      if (roomName) {
-        const auth = await RoomAuthorizationService.Instance.AuthorizeRoomAccess(roomName, user, provider);
+      const localRoomName = LiveKitAgentRoomCoordinator.Instance.GetRoomForBridge(sessionBridgeID);
+      if (localRoomName) {
+        const auth = await RoomAuthorizationService.Instance.AuthorizeRoomAccess(localRoomName, user, provider);
         if (!auth.Authorized) {
-          LogError(`StopLiveKitAgentRoomSession unauthorized: user ${user.ID} cannot access room ${roomName} (${auth.Reason})`);
+          LogError(`StopLiveKitAgentRoomSession unauthorized: user ${user.ID} cannot access room ${localRoomName} (${auth.Reason})`);
           return false;
         }
+        return await LiveKitAgentRoomCoordinator.Instance.StopAgentRoomSession(sessionBridgeID, 'Explicit', user, provider);
       }
-      return await LiveKitAgentRoomCoordinator.Instance.StopAgentRoomSession(sessionBridgeID, 'Explicit', user, provider);
+
+      // Cross-instance fallback: look up the durable bridge row so Instance B NEVER skips AuthorizeRoomAccess
+      // and always evicts the participant + updates registry/DB state even when Instance A started the bridge.
+      if (!provider) {
+        LogError(`StopLiveKitAgentRoomSession fail-closed: cannot resolve bridge ${sessionBridgeID} without database provider.`);
+        return false;
+      }
+      const bridgeRow = await this.loadBridgeEntity(sessionBridgeID, user, provider);
+      const roomName = bridgeRow?.ExternalConnectionID?.trim();
+      if (!bridgeRow || !roomName) {
+        LogError(`StopLiveKitAgentRoomSession fail-closed: bridge ${sessionBridgeID} or room name not found for authorization.`);
+        return false;
+      }
+
+      const auth = await RoomAuthorizationService.Instance.AuthorizeRoomAccess(roomName, user, provider);
+      if (!auth.Authorized) {
+        LogError(`StopLiveKitAgentRoomSession unauthorized: user ${user.ID} cannot access room ${roomName} (${auth.Reason})`);
+        return false;
+      }
+
+      const botIdentity = bridgeRow.BotParticipantID?.trim();
+      if (botIdentity) {
+        const participantSvc = RealtimeBridgeResolver.getCrossInstanceParticipantService();
+        if (participantSvc.IsConfigured) {
+          await participantSvc.RemoveParticipant(roomName, botIdentity);
+        }
+      }
+
+      bridgeRow.Status = 'Disconnected';
+      bridgeRow.CloseReason = 'Explicit';
+      bridgeRow.DisconnectedAt = new Date();
+      const saved = await bridgeRow.Save();
+      if (!saved) {
+        LogError(`StopLiveKitAgentRoomSession failed to save Disconnected state on bridge ${sessionBridgeID}: ${bridgeRow.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+        return false;
+      }
+
+      try {
+        await LiveKitRoomRegistryService.Instance.AdjustSessionBridgeCount(
+          roomName,
+          bridgeRow.HostInstanceID ?? 'cross-instance',
+          -1,
+          null,
+          user,
+          provider,
+        );
+      } catch (registryErr) {
+        LogError(`StopLiveKitAgentRoomSession: failed to decrement registry bridge count for room ${roomName}: ${registryErr instanceof Error ? registryErr.message : String(registryErr)}`);
+      }
+      return true;
     } catch (error) {
       LogError(`StopLiveKitAgentRoomSession failed: ${error instanceof Error ? error.message : String(error)}`);
       return false;
     }
+  }
+
+  private static crossInstanceParticipantServiceOverride?: LiveKitParticipantService;
+
+  /** Overrides the {@link LiveKitParticipantService} used for cross-instance `RemoveParticipant` eviction (tests). */
+  public static SetCrossInstanceParticipantService(service: LiveKitParticipantService | undefined): void {
+    RealtimeBridgeResolver.crossInstanceParticipantServiceOverride = service;
+  }
+
+  private static getCrossInstanceParticipantService(): LiveKitParticipantService {
+    return RealtimeBridgeResolver.crossInstanceParticipantServiceOverride ?? new LiveKitParticipantService();
+  }
+
+  private async loadBridgeEntity(
+    sessionBridgeID: string,
+    user: UserInfo,
+    provider: IMetadataProvider,
+  ): Promise<MJAIAgentSessionBridgeEntity | null> {
+    const rv = RunView.FromMetadataProvider(provider);
+    const result = await rv.RunView<MJAIAgentSessionBridgeEntity>(
+      {
+        EntityName: 'MJ: AI Agent Session Bridges',
+        ExtraFilter: `ID='${EscapeSQLString(sessionBridgeID)}'`,
+        ResultType: 'entity_object',
+        BypassCache: true,
+        MaxRows: 1,
+      },
+      user,
+    );
+    if (!result.Success || result.Results.length === 0) {
+      return null;
+    }
+    return result.Results[0];
   }
 
   /**
@@ -534,13 +620,16 @@ export class RealtimeBridgeResolver extends ResolverBase {
   }
 
   /**
-   * A room's live turn-taking state — who holds the floor, whether a person is speaking, any pending hand-off,
-   * the agent-to-agent loop-cap progress, the most recent floor/backchannel/yield events, and who is seated. The
-   * agent test bed polls it. Read-only. `StateJSON` is `null` when no agent is in the room.
+   * @deprecated For in-room viewers, subscribe to the compact `mj.turn` participant attribute pushed by
+   *   `LiveKitAgentRoomCoordinator.PublishRoomTurnSnapshot` instead of polling this query every second.
+   *   Retained as a cross-instance fallback that consults both the local coordinator and `LiveKitRoomRegistry`.
    *
    * @param roomName The LiveKit room.
    */
-  @Query(() => LiveKitRoomTurnStateResult)
+  @Query(() => LiveKitRoomTurnStateResult, {
+    description:
+      'DEPRECATED for in-room viewers: prefer reading the pushed mj.turn participant attribute. Cross-instance fallback returning live or persisted turn-taking JSON.',
+  })
   async GetLiveKitRoomTurnState(
     @Arg('roomName', () => String) roomName: string,
     @Ctx() context: AppContext = {} as AppContext,
@@ -555,8 +644,12 @@ export class RealtimeBridgeResolver extends ResolverBase {
       if (!auth.Authorized) {
         return { Success: false, ErrorMessage: auth.Reason ?? 'Unauthorized room access.' };
       }
-      const snapshot = LiveKitAgentRoomCoordinator.Instance.GetRoomTurnState(roomName);
-      return { Success: true, StateJSON: snapshot ? JSON.stringify(snapshot) : undefined };
+      const localSnapshot = LiveKitAgentRoomCoordinator.Instance.GetRoomTurnState(roomName);
+      if (localSnapshot) {
+        return { Success: true, StateJSON: JSON.stringify(localSnapshot) };
+      }
+      const persistedSnapshot = await LiveKitRoomRegistryService.Instance.GetTurnState(roomName, user, provider);
+      return { Success: true, StateJSON: persistedSnapshot ? JSON.stringify(persistedSnapshot) : undefined };
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       LogError(`GetLiveKitRoomTurnState failed: ${msg}`);
