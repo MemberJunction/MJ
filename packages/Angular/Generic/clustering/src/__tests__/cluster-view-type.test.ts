@@ -34,8 +34,28 @@ describe('toClusterViewConfig', () => {
   });
 
   it('preserves valid provided values', () => {
-    const cfg = ToClusterViewConfig({ algorithm: 'dbscan', k: 8, dimensions: 3, colorBy: 'entity', maxRecords: 1000, nameClusters: false });
-    expect(cfg).toEqual({ algorithm: 'dbscan', k: 8, dimensions: 3, colorBy: 'entity', maxRecords: 1000, nameClusters: false });
+    const cfg = ToClusterViewConfig({
+      algorithm: 'dbscan',
+      k: 8,
+      dimensions: 3,
+      colorBy: 'entity',
+      maxRecords: 1000,
+      nameClusters: false,
+      showConvexHulls: false,
+      showOutlierCallouts: false,
+      showSemanticLabels: false,
+    });
+    expect(cfg).toEqual({
+      algorithm: 'dbscan',
+      k: 8,
+      dimensions: 3,
+      colorBy: 'entity',
+      maxRecords: 1000,
+      nameClusters: false,
+      showConvexHulls: false,
+      showOutlierCallouts: false,
+      showSemanticLabels: false,
+    });
   });
 
   it('coerces invalid enum-ish values to safe defaults', () => {

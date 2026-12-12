@@ -3083,6 +3083,20 @@ export class DocumentCollaborationService implements OnDestroy {
       Snippet: '```typescript\n// Code snippet\n```\n',
     },
     {
+      Command: '/embed',
+      Label: 'Embed View or Artifact',
+      Description: 'Open the universal picker for any User View (all 10 ViewTypes), Artifact, Component, Query, or Sheet',
+      Category: 'Embedded Artifact',
+      Icon: 'fa-layer-group',
+    },
+    {
+      Command: '/view',
+      Label: 'Embed User View',
+      Description: 'Pick any saved MemberJunction User View (Grid, Cards, Kanban, Chart, Pivot, Timeline, Map, Calendar, Cluster, TagCloud)',
+      Category: 'Embedded Artifact',
+      Icon: 'fa-table-cells-large',
+    },
+    {
       Command: '/entity-view',
       Label: 'Live View',
       Description: 'Embed a live MemberJunction View (Default View or Saved View)',

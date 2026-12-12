@@ -2,6 +2,7 @@ import { Component, Input, Output, EventEmitter, ChangeDetectorRef, OnInit, OnDe
 import { Subject } from 'rxjs';
 import { debounceTime, takeUntil } from 'rxjs/operators';
 import { EntityInfo, IMetadataProvider } from '@memberjunction/core';
+import { MJListDetailEntity, MJListEntity } from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
 import { GraphQLDataProvider, GraphQLAIClient } from '@memberjunction/graphql-dataprovider';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
@@ -14,6 +15,7 @@ import {
   ClusterInfo,
   ClusterInputVector,
   ClusterLabel,
+  ClusterSelectedEvent,
   ClusterVisualizationResult,
   DefaultClusterConfig,
 } from '../clustering.types';
@@ -51,7 +53,7 @@ import { EntityDocumentAvailabilityEngine } from './entity-document-availability
   selector: 'mj-cluster-view-renderer',
   encapsulation: ViewEncapsulation.None,
   template: `
-    <div class="cluster-view-renderer">
+    <div class="cluster-view-renderer" data-testid="cluster-view-renderer">
       @if (errorMessage) {
         <div class="cluster-view-message cluster-view-error">
           <i class="fa-solid fa-triangle-exclamation"></i>
@@ -63,18 +65,105 @@ import { EntityDocumentAvailabilityEngine } from './entity-document-availability
           <span>No vectors available to cluster for this entity yet.</span>
         </div>
       } @else {
+        <div class="cluster-overlay-bar" data-testid="cluster-overlay-bar">
+          <button
+            mjButton
+            type="button"
+            Size="sm"
+            [Variant]="ActiveConfig.showConvexHulls ? 'primary' : 'outline'"
+            data-testid="cluster-toggle-hulls"
+            (click)="ToggleOverlay('showConvexHulls')">
+            <i class="fa-solid fa-draw-polygon" aria-hidden="true"></i>
+            <span>Hulls</span>
+          </button>
+          <button
+            mjButton
+            type="button"
+            Size="sm"
+            [Variant]="ActiveConfig.showOutlierCallouts ? 'primary' : 'outline'"
+            data-testid="cluster-toggle-outliers"
+            (click)="ToggleOverlay('showOutlierCallouts')">
+            <i class="fa-solid fa-bullseye" aria-hidden="true"></i>
+            <span>Outliers</span>
+          </button>
+          <button
+            mjButton
+            type="button"
+            Size="sm"
+            [Variant]="ActiveConfig.showSemanticLabels ? 'primary' : 'outline'"
+            data-testid="cluster-toggle-labels"
+            (click)="ToggleOverlay('showSemanticLabels')">
+            <i class="fa-solid fa-tag" aria-hidden="true"></i>
+            <span>Labels</span>
+          </button>
+          @if (SaveListNotice) {
+            <span class="cluster-save-notice" role="status" data-testid="cluster-save-notice">{{ SaveListNotice }}</span>
+          }
+        </div>
+
         <mj-cluster-scatter
           [Points]="points"
           [Clusters]="clusters"
           [ColorBy]="activeConfig.colorBy"
+          [ShowConvexHulls]="ActiveConfig.showConvexHulls"
+          [ShowOutlierCallouts]="ActiveConfig.showOutlierCallouts"
+          [ShowSemanticLabels]="ActiveConfig.showSemanticLabels"
           [EntityName]="entity?.Name ?? null"
           [FieldPriority]="fieldPriority"
           [FieldDisplayNames]="fieldDisplayNames"
           [IsLoading]="isLoading"
           (PointClicked)="onPointClicked($event)"
           (OpenRecordRequested)="onOpenRecordRequested($event)"
+          (ClusterSelected)="OnClusterSelected($event)"
         >
         </mj-cluster-scatter>
+
+        @if (SelectedCluster) {
+          <div class="cluster-drilldown-panel" data-testid="cluster-drilldown-panel">
+            <div class="cluster-drilldown-header">
+              <div class="cluster-drilldown-title">
+                <span class="cluster-drilldown-dot" [style.background]="SelectedCluster.Color"></span>
+                <strong>{{ SelectedCluster.Label }}</strong>
+                <span class="cluster-drilldown-count">({{ SelectedClusterMembers.length }} records)</span>
+              </div>
+              <div class="cluster-drilldown-actions">
+                <button
+                  mjButton
+                  type="button"
+                  Size="sm"
+                  Variant="primary"
+                  data-testid="cluster-save-as-list-btn"
+                  [disabled]="IsSavingClusterList || SelectedClusterMembers.length === 0"
+                  (click)="SaveActiveClusterAsList()">
+                  <i class="fa-solid fa-list-check" aria-hidden="true"></i>
+                  <span>{{ IsSavingClusterList ? 'Saving...' : 'Save Cluster as List' }}</span>
+                </button>
+                <button
+                  mjButton
+                  type="button"
+                  Size="sm"
+                  Variant="icon"
+                  AriaLabel="Close cluster drill-down"
+                  (click)="CloseClusterDrilldown()">
+                  <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                </button>
+              </div>
+            </div>
+            <div class="cluster-drilldown-list">
+              @for (member of SelectedClusterMembers; track member.VectorKey) {
+                <button
+                  type="button"
+                  class="cluster-drilldown-row"
+                  data-testid="cluster-drilldown-member"
+                  (click)="OnPointClicked(member)"
+                  (dblclick)="OnOpenRecordRequested(member)">
+                  <span class="cluster-drilldown-row-label">{{ member.Label }}</span>
+                  <i class="fa-solid fa-arrow-up-right-from-square cluster-drilldown-row-icon" aria-hidden="true"></i>
+                </button>
+              }
+            </div>
+          </div>
+        }
       }
     </div>
   `,
@@ -107,6 +196,95 @@ import { EntityDocumentAvailabilityEngine } from './entity-document-availability
       }
       .cluster-view-error {
         color: var(--mj-status-error-text);
+      }
+      .cluster-overlay-bar {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 6px;
+        padding: 6px 12px;
+        background: var(--mj-bg-surface-card);
+        border-bottom: 1px solid var(--mj-border-default);
+        flex-shrink: 0;
+      }
+      .cluster-save-notice {
+        margin-left: auto;
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--mj-status-success-text);
+        background: var(--mj-status-success-bg);
+        border: 1px solid var(--mj-status-success-border);
+        border-radius: 999px;
+        padding: 2px 10px;
+      }
+      .cluster-drilldown-panel {
+        flex: 0 0 210px;
+        display: flex;
+        flex-direction: column;
+        border-top: 2px solid var(--mj-brand-primary);
+        background: var(--mj-bg-surface);
+        min-height: 0;
+      }
+      .cluster-drilldown-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 6px 12px;
+        background: var(--mj-bg-surface-card);
+        border-bottom: 1px solid var(--mj-border-default);
+      }
+      .cluster-drilldown-title,
+      .cluster-drilldown-actions {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 13px;
+        color: var(--mj-text-primary);
+      }
+      .cluster-drilldown-dot {
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+      }
+      .cluster-drilldown-count {
+        font-size: 12px;
+        color: var(--mj-text-muted);
+      }
+      .cluster-drilldown-list {
+        flex: 1 1 auto;
+        overflow-y: auto;
+        padding: 6px 12px;
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+        gap: 6px;
+      }
+      .cluster-drilldown-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 6px 10px;
+        border-radius: 6px;
+        border: 1px solid var(--mj-border-subtle);
+        background: var(--mj-bg-surface-card);
+        color: var(--mj-text-primary);
+        font-size: 12px;
+        text-align: left;
+        cursor: pointer;
+      }
+      .cluster-drilldown-row:hover {
+        border-color: var(--mj-brand-primary);
+        background: var(--mj-bg-surface-hover);
+      }
+      .cluster-drilldown-row-label {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .cluster-drilldown-row-icon {
+        font-size: 10px;
+        color: var(--mj-text-muted);
       }
     `,
   ],
@@ -216,6 +394,10 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
   }
   public isLoading = false;
   public errorMessage: string | null = null;
+  public SelectedCluster: ClusterSelectedEvent | null = null;
+  public SelectedClusterMembers: ClusterPoint[] = [];
+  public IsSavingClusterList = false;
+  public SaveListNotice: string | null = null;
 
   private recluster$ = new Subject<void>();
   private destroy$ = new Subject<void>();
@@ -577,6 +759,85 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
   /** @deprecated Use {@link OnOpenRecordRequested}. */
   onOpenRecordRequested(point: ClusterPoint): void {
     return this.OnOpenRecordRequested(point);
+  }
+
+  public ToggleOverlay(key: 'showConvexHulls' | 'showOutlierCallouts' | 'showSemanticLabels'): void {
+    const nextValue = !this.ActiveConfig[key];
+    this.ActiveConfig = { ...this.ActiveConfig, [key]: nextValue };
+    this._config = { ...this._config, [key]: nextValue };
+    this.configChanged.emit(this._config);
+    this.cdr.detectChanges();
+  }
+
+  public OnClusterSelected(event: ClusterSelectedEvent): void {
+    this.SelectedCluster = event;
+    this.SelectedClusterMembers = this.Points
+      .filter((p) => p.ClusterId === event.ClusterId)
+      .sort((a, b) => a.Label.localeCompare(b.Label));
+    this.SaveListNotice = null;
+    this.cdr.detectChanges();
+  }
+
+  public CloseClusterDrilldown(): void {
+    this.SelectedCluster = null;
+    this.SelectedClusterMembers = [];
+    this.cdr.detectChanges();
+  }
+
+  /**
+   * Creates a new `MJ: Lists` record and `MJ: List Details` rows for every member in the
+   * currently inspected cluster using `this.ProviderToUse` and strongly-typed generated entities.
+   */
+  public async SaveActiveClusterAsList(): Promise<boolean> {
+    if (!this.SelectedCluster || !this._entity || this.SelectedClusterMembers.length === 0 || this.IsSavingClusterList) {
+      return false;
+    }
+    this.IsSavingClusterList = true;
+    this.SaveListNotice = null;
+    this.cdr.detectChanges();
+
+    try {
+      const provider = this.ProviderToUse;
+      const user = provider.CurrentUser;
+      const listEntity = await provider.GetEntityObject<MJListEntity>('MJ: Lists', user);
+      const listName = `${this.SelectedCluster.Label} (${this._entity.DisplayName || this._entity.Name})`.slice(0, 100);
+      listEntity.Name = listName;
+      listEntity.Description = `Saved from Cluster view (${this.SelectedClusterMembers.length} records)`;
+      listEntity.EntityID = this._entity.ID;
+      if (user?.ID) {
+        listEntity.UserID = user.ID;
+      }
+
+      const listSaved = await listEntity.Save();
+      if (!listSaved) {
+        this.SaveListNotice = listEntity.LatestResult?.CompleteMessage || 'Could not create list.';
+        return false;
+      }
+
+      let addedCount = 0;
+      for (let i = 0; i < this.SelectedClusterMembers.length; i++) {
+        const pt = this.SelectedClusterMembers[i];
+        const meta = (pt.Metadata ?? {}) as Record<string, unknown>;
+        const recordId = typeof meta['RecordID'] === 'string' ? meta['RecordID'] : pt.VectorKey;
+        if (!recordId) continue;
+        const detail = await provider.GetEntityObject<MJListDetailEntity>('MJ: List Details', user);
+        detail.ListID = listEntity.ID;
+        detail.RecordID = recordId;
+        detail.Sequence = i + 1;
+        if (await detail.Save()) {
+          addedCount++;
+        }
+      }
+
+      this.SaveListNotice = `Saved ${addedCount} records to list "${listName}"`;
+      return true;
+    } catch (err) {
+      this.SaveListNotice = err instanceof Error ? err.message : 'Failed to save cluster as list.';
+      return false;
+    } finally {
+      this.IsSavingClusterList = false;
+      this.cdr.detectChanges();
+    }
   }
 
   /**

@@ -488,4 +488,85 @@ describe('ChartViewRendererComponent (DOM)', () => {
     expect(emitted.drilldownTabs).toEqual([]);
     expect(emitted.activeDrilldownTabId).toBeNull();
   });
+
+  it('renders dual-axis <mj-combo-chart> with bar + secondary line series and supports series pill visibility toggle', () => {
+    const fixture = renderChart({
+      chartType: 'combo',
+      categoryField: 'Stage',
+      valueField: 'Amount',
+      op: 'sum',
+      secondaryValueField: 'Amount',
+      secondaryOp: 'avg',
+      secondarySeriesLabel: 'Avg Deal',
+      stacked: true,
+    });
+    const comp = fixture.componentInstance;
+    const changes = Capture(comp.configChanged);
+
+    expect(Query(fixture, 'mj-combo-chart')).not.toBeNull();
+    expect(comp.ThemedChartSeries).toHaveLength(1);
+    expect(comp.ThemedComboLineSeries).toHaveLength(1);
+    expect(comp.ThemedComboLineSeries[0].Name).toBe('Avg Deal');
+
+    // Interactive series toggle pills hide/show series and persist in config.hiddenSeries
+    const pills = QueryAll(fixture, '[data-testid="chart-series-pill"]');
+    expect(pills).toHaveLength(2);
+    (pills[1] as HTMLElement).click();
+    fixture.detectChanges();
+
+    expect((changes[changes.length - 1] as ChartViewConfig).hiddenSeries).toEqual(['Avg Deal']);
+    expect(comp.ThemedComboLineSeries).toHaveLength(0);
+    expect(QueryAll(fixture, '[data-testid="chart-series-pill"]')[1].classList.contains('chart-series-pill--hidden')).toBe(true);
+  });
+
+  it('renders cartesian <mj-scatter-chart> with OLS regression trendline, floating studio popover, and compact card mode', () => {
+    const scatterEntity = new EntityInfo({
+      ID: 'E0000199-0000-0000-0000-000000000199',
+      Name: 'Deals',
+      Status: 'Active',
+      BaseTable: 'Deal',
+      BaseView: 'vwDeals',
+      Fields: [
+        { ID: 'F1', Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, IsPrimaryKey: true },
+        { ID: 'F2', Name: 'DealName', Type: 'nvarchar', Length: 200, AllowsNull: false, IsNameField: true, Sequence: 1 },
+        { ID: 'F3', Name: 'Score', Type: 'decimal', AllowsNull: false, Sequence: 2 },
+        { ID: 'F4', Name: 'Amount', Type: 'decimal', AllowsNull: false, Sequence: 3 },
+        { ID: 'F5', Name: 'Stage', Type: 'nvarchar', Length: 50, AllowsNull: false, Sequence: 4 },
+      ],
+    });
+    const fixture = RenderComponentFixture(ChartViewRendererComponent, {
+      imports: [EntityViewerModule],
+      setup: (_inst, ref) => {
+        ref.setInput('entity', scatterEntity);
+        ref.setInput('records', [
+          { ID: 'd1', DealName: 'A', Score: 10, Amount: 1000, Stage: 'Won' },
+          { ID: 'd2', DealName: 'B', Score: 20, Amount: 2100, Stage: 'Won' },
+          { ID: 'd3', DealName: 'C', Score: 30, Amount: 2900, Stage: 'Open' },
+        ]);
+        ref.setInput('config', {
+          chartType: 'scatter',
+          categoryField: 'Score',
+          valueField: 'Amount',
+          seriesField: 'Stage',
+          showTrendline: true,
+        });
+      },
+    });
+    const comp = fixture.componentInstance;
+
+    expect(Query(fixture, 'mj-scatter-chart')).not.toBeNull();
+    expect(comp.Projection.Trendline).not.toBeNull();
+    expect(comp.Projection.Trendline!.R2).toBeGreaterThan(0.95);
+
+    // Floating Chart Studio popover opens cleanly without removing chart canvas
+    comp.ToggleSettings();
+    fixture.detectChanges();
+    expect(Query(fixture, '[data-testid="chart-studio-popover"]')).not.toBeNull();
+
+    // Compact Dashboard Card Mode hides toolbar and studio popover
+    fixture.componentRef.setInput('config', { ...comp.config, compactCardMode: true });
+    fixture.detectChanges();
+    expect(Query(fixture, '[data-testid="chart-toolbar"]')).toBeNull();
+    expect(Query(fixture, '[data-testid="chart-studio-popover"]')).toBeNull();
+  });
 });

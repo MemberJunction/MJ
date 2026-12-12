@@ -148,6 +148,11 @@ export type DocumentBlockKind =
 export type DocumentBlockMode = 'Live' | 'Frozen';
 
 /**
+ * Visual presentation mode for embedded views and artifacts (`live` interactive, `card` compact, or `snapshot` frozen).
+ */
+export type DocumentEmbedDisplayMode = 'live' | 'card' | 'snapshot';
+
+/**
  * OLE embedding mode for `Kind === 'Artifact'` blocks:
  * - `'Link'`: Links to an existing standalone `MJ: Artifacts` record.
  * - `'Inline'`: Owns a child `MJ: Artifacts` record whose `DelegateEntityID = 'MJ: Artifacts'`
@@ -292,6 +297,22 @@ export interface FrozenBlockSnapshot {
     ArtifactTypeSnapshot?: string;
     /** Must be `true` to confirm the user accepted the RLS/FLS visibility warning modal (`O5`). */
     SecurityWarningAcknowledged: boolean;
+    /** Target MJ entity name captured at freeze time for `EntityView` blocks. */
+    EntityName?: string;
+    /** Target `MJ: User Views.ID` captured at freeze time for `EntityView` blocks. */
+    ViewID?: string;
+    /** Target `MJ: User Views.Name` captured at freeze time for `EntityView` blocks. */
+    ViewName?: string;
+    /** Resolved `MJ: View Types.ID` captured at freeze time so frozen blocks retain their visual type. */
+    ViewTypeID?: string;
+    /** Resolved `MJ: View Types.Name` (e.g. `'Chart'`, `'Pivot'`, `'Kanban'`) captured at freeze time. */
+    ViewTypeName?: string;
+    /** Optional per-embed ViewType override active at freeze time. */
+    ViewTypeOverride?: string | null;
+    /** Serialized or parsed `MJ: User Views.DisplayState` preserved inside the HMAC-signed snapshot. */
+    DisplayState?: string | BlockRecord;
+    /** Embed presentation mode active when the snapshot was captured (`'live' | 'card' | 'snapshot'`). */
+    EmbedDisplayMode?: DocumentEmbedDisplayMode;
     /** Optional identity binding covered by `SnapshotContentHash` to stop snapshot transplants (`S3`). */
     Binding?: FrozenSnapshotIdentityBinding;
     /** Deterministic HMAC-SHA256 content hash over the snapshot payload computed at freeze time (`B7`). */
@@ -327,6 +348,16 @@ export interface DocumentBlockSpec {
     Fields?: string[];
     /** Presentation layout for `EntityView` or `SavedQuery` (`'grid' | 'cards' | 'summary' | 'table' | 'chart' | 'kpi'`). */
     DisplayMode?: 'grid' | 'cards' | 'summary' | 'table' | 'chart' | 'kpi';
+    /** Optional `MJ: View Types.ID` associated with the referenced `MJ: User Views` record. */
+    ViewTypeID?: string;
+    /** Optional `MJ: View Types.Name` (e.g., `'Grid'`, `'Chart'`, `'Pivot'`, `'Kanban'`). */
+    ViewTypeName?: string;
+    /** Optional serialized or parsed `MJ: User Views.DisplayState` JSON payload. */
+    DisplayState?: string | BlockRecord;
+    /** Optional per-embed ViewType override (e.g., render a Grid view as `'Chart'` or `'Pivot'`). */
+    ViewTypeOverride?: string | null;
+    /** Universal embed presentation mode (`'live' | 'card' | 'snapshot'`). */
+    EmbedDisplayMode?: DocumentEmbedDisplayMode;
 
     // --- SavedQuery Configuration ---
     /** Target `MJ: Queries` ID when `Kind === 'SavedQuery'`. */
@@ -434,6 +465,22 @@ export interface DocumentBlockExecutionResult {
     Rows: BlockRecord[];
     /** Total matching rows. */
     TotalRowCount: number;
+    /** Resolved target entity name when `Kind === 'EntityView'`. */
+    EntityName?: string;
+    /** Resolved `MJ: User Views.ID` when `Kind === 'EntityView'`. */
+    ViewID?: string;
+    /** Resolved `MJ: User Views.Name` when `Kind === 'EntityView'`. */
+    ViewName?: string;
+    /** Resolved `MJ: View Types.ID` when `Kind === 'EntityView'`. */
+    ViewTypeID?: string;
+    /** Resolved `MJ: View Types.Name` (e.g., `'Grid'`, `'Chart'`, `'Pivot'`, `'Kanban'`). */
+    ViewTypeName?: string;
+    /** Resolved `MJ: User Views.DisplayState` when `Kind === 'EntityView'`. */
+    DisplayState?: string | BlockRecord;
+    /** Optional per-embed ViewType override echoed from the spec or snapshot. */
+    ViewTypeOverride?: string | null;
+    /** Effective embed presentation mode (`'live' | 'card' | 'snapshot'`). */
+    EmbedDisplayMode?: DocumentEmbedDisplayMode;
     /** Names of any client-supplied parameters that were stripped because `IsServerSet === true`. */
     StrippedServerSetParameters?: string[];
     /** Resolved artifact content when `Kind === 'Artifact'`. */
@@ -510,7 +557,7 @@ export class EntityViewDocumentBlock extends BaseDocumentBlock {
         user: UserInfo
     ): Promise<DocumentBlockExecutionResult> {
         if (spec.Mode === 'Frozen') {
-            return buildFrozenExecutionResult(spec);
+            return buildFrozenExecutionResult(spec, provider, user);
         }
 
         const validation = this.ValidateSpec(spec);
@@ -518,40 +565,14 @@ export class EntityViewDocumentBlock extends BaseDocumentBlock {
             return buildErrorResult(spec, validation.ErrorMessage ?? 'Invalid EntityView specification.');
         }
 
-        let targetEntityName = (spec.EntityName ?? '').trim();
-        let resolvedViewId = spec.ViewID;
         const rv = RunView.FromMetadataProvider(provider);
-
-        // If ViewID or ViewName is provided without EntityName, look up the UserView's Entity first.
-        if (!targetEntityName && (spec.ViewID || spec.ViewName)) {
-            const viewFilter = spec.ViewID
-                ? `ID='${EscapeSQLString(spec.ViewID)}'`
-                : `Name='${EscapeSQLString(spec.ViewName ?? '')}'`;
-            const viewLookup = await rv.RunView<{ ID: string; Entity?: string; EntityID?: string }>(
-                {
-                    EntityName: 'MJ: User Views',
-                    ExtraFilter: viewFilter,
-                    Fields: ['ID', 'Entity', 'EntityID'],
-                    MaxRows: 1,
-                    SkipTotalRowCount: true,
-                    ResultType: 'simple'
-                },
-                user
-            );
-            if (viewLookup.Success && viewLookup.Results && viewLookup.Results.length > 0) {
-                const matchedView = viewLookup.Results[0];
-                targetEntityName = (matchedView.Entity ?? '').trim();
-                if (!targetEntityName && matchedView.EntityID) {
-                    const matchedEntity = provider.EntityByID(matchedView.EntityID);
-                    if (matchedEntity) {
-                        targetEntityName = matchedEntity.Name;
-                    }
-                }
-                if (!resolvedViewId && matchedView.ID) {
-                    resolvedViewId = matchedView.ID;
-                }
-            }
-        }
+        const viewMeta = await resolveEntityViewMetadata(rv, spec, provider, user);
+        const targetEntityName = viewMeta.EntityName;
+        const resolvedViewId = viewMeta.ViewID;
+        const resolvedViewName = viewMeta.ViewName;
+        const resolvedViewTypeId = viewMeta.ViewTypeID;
+        const resolvedViewTypeName = viewMeta.ViewTypeName;
+        const resolvedDisplayState = viewMeta.DisplayState;
 
         const entityInfo = targetEntityName ? provider.EntityByName(targetEntityName) : undefined;
 
@@ -723,7 +744,15 @@ export class EntityViewDocumentBlock extends BaseDocumentBlock {
             Success: true,
             Columns: columns,
             Rows: projectedRows,
-            TotalRowCount: viewResult.TotalRowCount ?? projectedRows.length
+            TotalRowCount: viewResult.TotalRowCount ?? projectedRows.length,
+            EntityName: entityInfo.Name,
+            ...(resolvedViewId ? { ViewID: resolvedViewId } : {}),
+            ...(resolvedViewName ? { ViewName: resolvedViewName } : {}),
+            ...(resolvedViewTypeId ? { ViewTypeID: resolvedViewTypeId } : {}),
+            ...(resolvedViewTypeName ? { ViewTypeName: resolvedViewTypeName } : {}),
+            ...(resolvedDisplayState !== undefined ? { DisplayState: resolvedDisplayState } : {}),
+            ...(spec.ViewTypeOverride !== undefined ? { ViewTypeOverride: spec.ViewTypeOverride } : {}),
+            EmbedDisplayMode: spec.EmbedDisplayMode ?? 'live'
         };
     }
 }
@@ -1604,7 +1633,7 @@ export class DocumentLiveBlockEngine extends BaseSingleton<DocumentLiveBlockEngi
             return buildErrorResult(spec, 'Authenticated user context is required to execute a block.');
         }
         if (spec.Mode === 'Frozen') {
-            return buildFrozenExecutionResult(spec);
+            return buildFrozenExecutionResult(spec, provider ?? Metadata.Provider, user);
         }
         const activeProvider = provider ?? Metadata.Provider;
         if (!activeProvider) {
@@ -1649,6 +1678,16 @@ export class DocumentLiveBlockEngine extends BaseSingleton<DocumentLiveBlockEngi
         }
 
         const binding = BuildBlockIdentityBinding(spec, hostArtifactId);
+        const resolvedEntityName = result.EntityName ?? spec.EntityName;
+        const resolvedViewId = result.ViewID ?? spec.ViewID;
+        const resolvedViewName = result.ViewName ?? spec.ViewName;
+        const resolvedViewTypeId = result.ViewTypeID ?? spec.ViewTypeID;
+        const resolvedViewTypeName = result.ViewTypeName ?? spec.ViewTypeName;
+        const resolvedViewTypeOverride = result.ViewTypeOverride !== undefined ? result.ViewTypeOverride : spec.ViewTypeOverride;
+        const resolvedDisplayState = result.DisplayState !== undefined ? result.DisplayState : spec.DisplayState;
+        const resolvedEmbedDisplayMode: DocumentEmbedDisplayMode | undefined =
+            spec.EmbedDisplayMode ?? (result.Kind === 'EntityView' ? 'snapshot' : undefined);
+
         const snapshotBase: FrozenBlockSnapshot = {
             FrozenAt: new Date().toISOString(),
             FrozenByUserID: user.ID,
@@ -1659,6 +1698,14 @@ export class DocumentLiveBlockEngine extends BaseSingleton<DocumentLiveBlockEngi
             ArtifactContentSnapshot: result.ArtifactContent,
             ArtifactTypeSnapshot: result.ArtifactType,
             SecurityWarningAcknowledged: true,
+            ...(resolvedEntityName ? { EntityName: resolvedEntityName } : {}),
+            ...(resolvedViewId ? { ViewID: resolvedViewId } : {}),
+            ...(resolvedViewName ? { ViewName: resolvedViewName } : {}),
+            ...(resolvedViewTypeId ? { ViewTypeID: resolvedViewTypeId } : {}),
+            ...(resolvedViewTypeName ? { ViewTypeName: resolvedViewTypeName } : {}),
+            ...(resolvedViewTypeOverride !== undefined ? { ViewTypeOverride: resolvedViewTypeOverride } : {}),
+            ...(resolvedDisplayState !== undefined ? { DisplayState: resolvedDisplayState } : {}),
+            ...(resolvedEmbedDisplayMode ? { EmbedDisplayMode: resolvedEmbedDisplayMode } : {}),
             Binding: binding
         };
         const snapshot: FrozenBlockSnapshot = {
@@ -1671,6 +1718,12 @@ export class DocumentLiveBlockEngine extends BaseSingleton<DocumentLiveBlockEngi
             UpdatedSpec: {
                 ...spec,
                 Mode: 'Frozen',
+                ...(resolvedEntityName ? { EntityName: resolvedEntityName } : {}),
+                ...(resolvedViewId ? { ViewID: resolvedViewId } : {}),
+                ...(resolvedViewName ? { ViewName: resolvedViewName } : {}),
+                ...(resolvedViewTypeId ? { ViewTypeID: resolvedViewTypeId } : {}),
+                ...(resolvedViewTypeName ? { ViewTypeName: resolvedViewTypeName } : {}),
+                ...(resolvedDisplayState !== undefined ? { DisplayState: resolvedDisplayState } : {}),
                 FrozenSnapshot: snapshot
             }
         };
@@ -2371,6 +2424,14 @@ export function ComputeFrozenSnapshotHash(
         | 'ArtifactContentSnapshot'
         | 'ArtifactTypeSnapshot'
         | 'SecurityWarningAcknowledged'
+        | 'EntityName'
+        | 'ViewID'
+        | 'ViewName'
+        | 'ViewTypeID'
+        | 'ViewTypeName'
+        | 'ViewTypeOverride'
+        | 'DisplayState'
+        | 'EmbedDisplayMode'
         | 'Binding'
     >,
     signingSecret?: string
@@ -2392,6 +2453,14 @@ export function ComputeFrozenSnapshotHash(
         ArtifactContentSnapshot: snap.ArtifactContentSnapshot ?? null,
         ArtifactTypeSnapshot: snap.ArtifactTypeSnapshot ?? null,
         SecurityWarningAcknowledged: snap.SecurityWarningAcknowledged === true,
+        ...(snap.EntityName !== undefined ? { EntityName: snap.EntityName } : {}),
+        ...(snap.ViewID !== undefined ? { ViewID: snap.ViewID } : {}),
+        ...(snap.ViewName !== undefined ? { ViewName: snap.ViewName } : {}),
+        ...(snap.ViewTypeID !== undefined ? { ViewTypeID: snap.ViewTypeID } : {}),
+        ...(snap.ViewTypeName !== undefined ? { ViewTypeName: snap.ViewTypeName } : {}),
+        ...(snap.ViewTypeOverride !== undefined ? { ViewTypeOverride: snap.ViewTypeOverride } : {}),
+        ...(snap.DisplayState !== undefined ? { DisplayState: snap.DisplayState } : {}),
+        ...(snap.EmbedDisplayMode !== undefined ? { EmbedDisplayMode: snap.EmbedDisplayMode } : {}),
         ...(normalizedBinding ? { Binding: normalizedBinding } : {})
     });
     return `hmac-sha256:${hmacSha256HexUtf8(secret, payload)}`;
@@ -3015,7 +3084,152 @@ function validateEntityViewExtraFilter(
     return { Valid: true };
 }
 
-function buildFrozenExecutionResult(spec: DocumentBlockSpec): DocumentBlockExecutionResult {
+interface ResolvedEntityViewMetadata {
+    EntityName: string;
+    ViewID?: string;
+    ViewName?: string;
+    ViewTypeID?: string;
+    ViewTypeName?: string;
+    DisplayState?: string | BlockRecord;
+}
+
+/**
+ * Loads `MJ: User Views` visual metadata (`ViewTypeID`, `DisplayState`, `Entity`, `Name`)
+ * and resolves `ViewTypeName` from `MJ: View Types` as `user` (`contextUser`).
+ */
+async function resolveEntityViewMetadata(
+    rv: RunView,
+    spec: DocumentBlockSpec,
+    provider: IMetadataProvider,
+    user: UserInfo
+): Promise<ResolvedEntityViewMetadata> {
+    let targetEntityName = (spec.EntityName ?? '').trim();
+    let resolvedViewId = spec.ViewID?.trim() || undefined;
+    let resolvedViewName = spec.ViewName?.trim() || undefined;
+    let resolvedViewTypeId = spec.ViewTypeID?.trim() || undefined;
+    let resolvedViewTypeName = spec.ViewTypeName?.trim() || undefined;
+    let resolvedDisplayState: string | BlockRecord | undefined = spec.DisplayState;
+
+    if (resolvedViewId || resolvedViewName) {
+        const viewFilter = resolvedViewId
+            ? `ID='${EscapeSQLString(resolvedViewId)}'`
+            : `Name='${EscapeSQLString(resolvedViewName ?? '')}'`;
+        const viewLookup = await rv.RunView<{
+            ID?: string;
+            Name?: string;
+            Entity?: string;
+            EntityID?: string;
+            ViewTypeID?: string | null;
+            DisplayState?: string | BlockRecord | null;
+        }>(
+            {
+                EntityName: 'MJ: User Views',
+                ExtraFilter: viewFilter,
+                Fields: ['ID', 'Name', 'Entity', 'EntityID', 'ViewTypeID', 'DisplayState'],
+                MaxRows: 1,
+                SkipTotalRowCount: true,
+                ResultType: 'simple'
+            },
+            user
+        );
+        if (viewLookup.Success && viewLookup.Results && viewLookup.Results.length > 0) {
+            const matchedView = viewLookup.Results[0];
+            if (!targetEntityName) {
+                targetEntityName = (matchedView.Entity ?? '').trim();
+                if (!targetEntityName && matchedView.EntityID) {
+                    const matchedEntity = provider.EntityByID(matchedView.EntityID);
+                    if (matchedEntity) {
+                        targetEntityName = matchedEntity.Name;
+                    }
+                }
+            }
+            if (!resolvedViewId && matchedView.ID) {
+                resolvedViewId = matchedView.ID;
+            }
+            if (!resolvedViewName && matchedView.Name) {
+                resolvedViewName = matchedView.Name;
+            }
+            if (!resolvedViewTypeId && matchedView.ViewTypeID) {
+                resolvedViewTypeId = matchedView.ViewTypeID;
+            }
+            if (resolvedDisplayState === undefined && matchedView.DisplayState != null && matchedView.DisplayState !== '') {
+                resolvedDisplayState = matchedView.DisplayState;
+            }
+        }
+    }
+
+    if (resolvedViewTypeId && !resolvedViewTypeName) {
+        const typeLookup = await rv.RunView<{ ID?: string; Name?: string }>(
+            {
+                EntityName: 'MJ: View Types',
+                ExtraFilter: `ID='${EscapeSQLString(resolvedViewTypeId)}'`,
+                Fields: ['ID', 'Name'],
+                MaxRows: 1,
+                SkipTotalRowCount: true,
+                ResultType: 'simple'
+            },
+            user
+        );
+        if (typeLookup.Success && typeLookup.Results && typeLookup.Results.length > 0 && typeLookup.Results[0].Name) {
+            resolvedViewTypeName = typeLookup.Results[0].Name;
+        }
+    }
+
+    return {
+        EntityName: targetEntityName,
+        ViewID: resolvedViewId,
+        ViewName: resolvedViewName,
+        ViewTypeID: resolvedViewTypeId,
+        ViewTypeName: resolvedViewTypeName,
+        DisplayState: resolvedDisplayState
+    };
+}
+
+/**
+ * Projects frozen snapshot columns and rows through viewer-scoped FLS so denied entity fields
+ * never leak to a restricted viewer even when reading a previously frozen snapshot.
+ */
+function scrubFrozenSnapshotForViewer(
+    snap: FrozenBlockSnapshot,
+    spec: DocumentBlockSpec,
+    provider?: IMetadataProvider | null,
+    user?: UserInfo
+): { Columns: DocumentBlockColumn[]; Rows: BlockRecord[] } {
+    if (!provider || !user) {
+        return { Columns: snap.Columns, Rows: snap.Rows };
+    }
+    const entityName = (spec.EntityName || snap.EntityName || '').trim();
+    if (!entityName || typeof provider.EntityByName !== 'function') {
+        return { Columns: snap.Columns, Rows: snap.Rows };
+    }
+    const entityInfo = provider.EntityByName(entityName);
+    if (!entityInfo || !entityInfo.FieldLevelSecurityApplies) {
+        return { Columns: snap.Columns, Rows: snap.Rows };
+    }
+    // fls-guard: project FrozenBlockSnapshot rows and columns against viewer FLS before returning
+    const deniedFields = new Set(Array.from(entityInfo.GetDeniedReadFields(user)).map((f) => f.trim().toLowerCase()));
+    if (deniedFields.size === 0) {
+        return { Columns: snap.Columns, Rows: snap.Rows };
+    }
+    const visibleColumns = snap.Columns.filter((col) => !deniedFields.has(col.Name.trim().toLowerCase()));
+    const projected = (ProjectEntityValueRowsForUser(provider, entityInfo, snap.Rows, user) ?? []) as BlockRecord[];
+    const scrubbedRows = projected.map((row) => {
+        const clean: BlockRecord = {};
+        for (const [k, v] of Object.entries(row)) {
+            if (!deniedFields.has(k.trim().toLowerCase())) {
+                clean[k] = v;
+            }
+        }
+        return clean;
+    });
+    return { Columns: visibleColumns, Rows: scrubbedRows };
+}
+
+function buildFrozenExecutionResult(
+    spec: DocumentBlockSpec,
+    provider?: IMetadataProvider | null,
+    user?: UserInfo
+): DocumentBlockExecutionResult {
     const validation = ValidateFrozenBlockSnapshot(
         spec.FrozenSnapshot,
         undefined,
@@ -3035,15 +3249,33 @@ function buildFrozenExecutionResult(spec: DocumentBlockSpec): DocumentBlockExecu
     }
 
     const snap = spec.FrozenSnapshot;
+    const { Columns: safeColumns, Rows: safeRows } = scrubFrozenSnapshotForViewer(snap, spec, provider, user);
     const frozenByUserName = snap.FrozenByUserName || snap.FrozenByUserID;
+    const entityName = snap.EntityName ?? spec.EntityName;
+    const viewId = snap.ViewID ?? spec.ViewID;
+    const viewName = snap.ViewName ?? spec.ViewName;
+    const viewTypeId = snap.ViewTypeID ?? spec.ViewTypeID;
+    const viewTypeName = snap.ViewTypeName ?? spec.ViewTypeName;
+    const displayState = snap.DisplayState !== undefined ? snap.DisplayState : spec.DisplayState;
+    const viewTypeOverride = snap.ViewTypeOverride !== undefined ? snap.ViewTypeOverride : spec.ViewTypeOverride;
+    const embedDisplayMode = snap.EmbedDisplayMode ?? spec.EmbedDisplayMode ?? 'snapshot';
+
     return {
         BlockID: spec.BlockID,
         Kind: spec.Kind,
         Mode: 'Frozen',
         Success: true,
-        Columns: snap.Columns,
-        Rows: snap.Rows,
-        TotalRowCount: snap.TotalRowCount ?? snap.Rows.length,
+        Columns: safeColumns,
+        Rows: safeRows,
+        TotalRowCount: snap.TotalRowCount ?? safeRows.length,
+        ...(entityName ? { EntityName: entityName } : {}),
+        ...(viewId ? { ViewID: viewId } : {}),
+        ...(viewName ? { ViewName: viewName } : {}),
+        ...(viewTypeId ? { ViewTypeID: viewTypeId } : {}),
+        ...(viewTypeName ? { ViewTypeName: viewTypeName } : {}),
+        ...(displayState !== undefined ? { DisplayState: displayState } : {}),
+        ...(viewTypeOverride !== undefined ? { ViewTypeOverride: viewTypeOverride } : {}),
+        EmbedDisplayMode: embedDisplayMode,
         ArtifactContent: snap.ArtifactContentSnapshot,
         ArtifactType: snap.ArtifactTypeSnapshot ?? spec.ArtifactType,
         CanEditArtifact: false,

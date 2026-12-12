@@ -19,6 +19,7 @@ import { FilterBuilderModule } from '@memberjunction/ng-filter-builder';
 import { CodeEditorModule } from '@memberjunction/ng-code-editor';
 import { MjKanbanModule } from '@memberjunction/ng-kanban';
 import { MJBarChartComponent, MJAreaChartComponent, MJDonutChartComponent } from '@memberjunction/ng-charts';
+import { MJWordCloudComponent } from '@memberjunction/ng-word-cloud';
 import { ResourcePermissionsModule } from '@memberjunction/ng-resource-permissions';
 
 import { EntityCardsComponent } from './lib/entity-cards/entity-cards.component';
@@ -44,6 +45,7 @@ import { FilterPillBarComponent } from './lib/view-workspace/filter-pill-bar/fil
 import { AiFilterBarComponent } from './lib/view-workspace/ai-filter-bar/ai-filter-bar.component';
 import { ViewTypeSwitcherComponent } from './lib/view-type-switcher/view-type-switcher.component';
 import { CardsViewRendererComponent } from './lib/view-types/renderers/cards-view-renderer.component';
+import { CardsViewPropSheetComponent } from './lib/view-types/renderers/cards-view-prop-sheet.component';
 import { GridViewRendererComponent } from './lib/view-types/renderers/grid-view-renderer.component';
 import { TimelineViewRendererComponent } from './lib/view-types/renderers/timeline-view-renderer.component';
 import { MapViewRendererComponent } from './lib/view-types/renderers/map-view-renderer.component';
@@ -55,6 +57,8 @@ import { ChartViewRendererComponent } from './lib/view-types/renderers/chart-vie
 import { ChartViewPropSheetComponent } from './lib/view-types/renderers/chart-view-prop-sheet.component';
 import { PivotViewRendererComponent } from './lib/view-types/renderers/pivot-view-renderer.component';
 import { PivotViewPropSheetComponent } from './lib/view-types/renderers/pivot-view-prop-sheet.component';
+import { TagCloudViewRendererComponent } from './lib/view-types/renderers/tag-cloud-view-renderer.component';
+import { TagCloudViewPropSheetComponent } from './lib/view-types/renderers/tag-cloud-view-prop-sheet.component';
 import { DrilldownTabsPaneComponent } from './lib/view-types/renderers/drilldown-tabs-pane.component';
 import { ViewSharingPanelComponent } from './lib/view-config-panel/view-sharing-panel/view-sharing-panel.component';
 import { LoadViewTypeDescriptors } from './lib/view-types';
@@ -115,6 +119,7 @@ LoadEntityActionUX();
     AiFilterBarComponent,
     ViewTypeSwitcherComponent,
     CardsViewRendererComponent,
+    CardsViewPropSheetComponent,
     GridViewRendererComponent,
     TimelineViewRendererComponent,
     MapViewRendererComponent,
@@ -126,6 +131,8 @@ LoadEntityActionUX();
     ChartViewPropSheetComponent,
     PivotViewRendererComponent,
     PivotViewPropSheetComponent,
+    TagCloudViewRendererComponent,
+    TagCloudViewPropSheetComponent,
     DrilldownTabsPaneComponent,
     ViewSharingPanelComponent
   ],
@@ -162,6 +169,7 @@ LoadEntityActionUX();
     MJBarChartComponent,
     MJAreaChartComponent,
     MJDonutChartComponent,
+    MJWordCloudComponent,
     ResourcePermissionsModule,
     EntityActionUXHostComponent
   ],

@@ -1,7 +1,23 @@
 import { describe, expect, it } from 'vitest';
-import { query, renderComponentFixture } from '@memberjunction/ng-test-utils';
+import { EntityInfo } from '@memberjunction/core';
+import { capture, query, queryAll, renderComponentFixture } from '@memberjunction/ng-test-utils';
 import { EntityViewerModule } from '../../../module';
 import { MapViewRendererComponent } from './map-view-renderer.component';
+
+function makeGeoEntity(): EntityInfo {
+  return new EntityInfo({
+    ID: 'E-MAP-01',
+    Name: 'Locations',
+    DisplayName: 'Locations',
+    Fields: [
+      { ID: 'F1', Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, IsPrimaryKey: true },
+      { ID: 'F2', Name: 'Name', DisplayName: 'Name', Type: 'nvarchar', AllowsNull: false, IsNameField: true, DefaultInView: true },
+      { ID: 'F3', Name: 'Region', DisplayName: 'Region', Type: 'nvarchar', AllowsNull: true, DefaultInView: true },
+      { ID: 'F4', Name: '__mj_Latitude', DisplayName: 'Latitude', Type: 'decimal', AllowsNull: true, ExtendedType: 'GeoLatitude' },
+      { ID: 'F5', Name: '__mj_Longitude', DisplayName: 'Longitude', Type: 'decimal', AllowsNull: true, ExtendedType: 'GeoLongitude' },
+    ],
+  });
+}
 
 describe('MapViewRendererComponent (DOM)', () => {
   it('renders empty state gracefully when no entity is provided', () => {
@@ -14,5 +30,54 @@ describe('MapViewRendererComponent (DOM)', () => {
     const empty = query(fixture, 'mj-empty-state');
     expect(empty).not.toBeNull();
     expect(fixture.nativeElement.textContent).toContain('No entity selected to map.');
+  });
+
+  it('computes spatial health, renders color legend, filters bounding-box into drill-down, and opens pin preview card', () => {
+    const entity = makeGeoEntity();
+    const records: Record<string, unknown>[] = [
+      { ID: '1', Name: 'NYC HQ', Region: 'East', __mj_Latitude: 40.71, __mj_Longitude: -74.0 },
+      { ID: '2', Name: 'SF Office', Region: 'West', __mj_Latitude: 37.77, __mj_Longitude: -122.41 },
+      { ID: '3', Name: 'Remote', Region: 'West', __mj_Latitude: null, __mj_Longitude: null },
+    ];
+
+    const fixture = renderComponentFixture(MapViewRendererComponent, {
+      imports: [EntityViewerModule],
+      setup: (c) => {
+        c.entity = entity;
+        c.records = records;
+        c.config = { renderMode: 'cluster', colorByField: 'Region' };
+      },
+    });
+
+    const healthPill = query(fixture, '[data-testid="map-spatial-health-pill"]');
+    expect(healthPill?.textContent).toContain('2/3 Geocoded');
+    expect(healthPill?.textContent).toContain('1 Unmapped');
+
+    expect(queryAll(fixture, '[data-testid="map-legend-item"]').length).toBe(2);
+
+    // Spatial bounding-box filter opens drill-down tab with NYC HQ only
+    const matched = fixture.componentInstance.ApplySpatialBoundsFilter({
+      North: 42,
+      South: 39,
+      East: -72,
+      West: -76,
+    });
+    fixture.detectChanges();
+    expect(matched.length).toBe(1);
+    expect(matched[0]['Name']).toBe('NYC HQ');
+    expect(query(fixture, '[data-testid="map-drilldown-panel"]')).not.toBeNull();
+
+    // Clicking marker opens preview card and "Open Record" emits recordOpened
+    const opened = capture(fixture.componentInstance.recordOpened);
+    fixture.componentInstance.OnMarkerClick({
+      RecordID: '1',
+      Latitude: 40.71,
+      Longitude: -74.0,
+      Record: records[0],
+    });
+    fixture.detectChanges();
+    expect(query(fixture, '[data-testid="map-pin-preview-card"]')).not.toBeNull();
+    fixture.componentInstance.OpenPreviewRecord();
+    expect(opened).toEqual([records[0]]);
   });
 });

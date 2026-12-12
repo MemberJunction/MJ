@@ -2,7 +2,7 @@ import { EntityInfo, IsDateOnlySQLType, UserInfo } from '@memberjunction/core';
 import type { ViewingFieldValue, ViewingRecord } from '../types/view-metadata.types.js';
 
 /** Supported chart visualizations in {@link ChartSeriesEngine}. */
-export type ChartType = 'bar' | 'line' | 'area' | 'pie' | 'donut' | 'scatter';
+export type ChartType = 'bar' | 'line' | 'area' | 'pie' | 'donut' | 'scatter' | 'combo';
 
 /** Aggregation functions supported per category/series bucket. */
 export type ChartAggregateOp = 'count' | 'sum' | 'avg' | 'min' | 'max';
@@ -23,6 +23,12 @@ export interface ChartSeriesConfig {
   CategoryField: string;
   /** Numeric Y-axis field (required for `sum`/`avg`/`min`/`max` and `'scatter'`; optional for `count`). */
   ValueField?: string;
+  /** Secondary numeric Y-axis field plotted as an overlay line when `ChartType === 'combo'`. */
+  SecondaryValueField?: string;
+  /** Aggregation operator for `SecondaryValueField` in `'combo'` mode (default `'avg'`). */
+  SecondaryOp?: ChartAggregateOp;
+  /** Display label for the secondary combo line series. */
+  SecondarySeriesLabel?: string;
   /** Optional grouping field producing multiple series. */
   SeriesField?: string;
   /** Aggregation operator applied per bucket (default `'count'`). */
@@ -35,6 +41,10 @@ export interface ChartSeriesConfig {
   MaxCategories?: number;
   /** Label for collapsed overflow categories (default `'Other'`). */
   GroupOverflowLabel?: string;
+  /** Optional series names toggled off by interactive legend clicks. */
+  HiddenSeries?: readonly string[];
+  /** When true on `'scatter'` charts, computes an OLS linear trendline and R² fit. */
+  ComputeTrendline?: boolean;
 }
 
 /** A single named data series aligned 1:1 with {@link ChartProjection.Categories}. */
@@ -43,6 +53,10 @@ export interface ChartDataSeries {
   Name: string;
   /** Aggregated values aligned with `Categories`. */
   Data: Array<number | null>;
+  /** Explicit visual mark type for combo charts (`'bar'` vs `'line'`). */
+  SeriesRenderType?: 'bar' | 'line' | 'area';
+  /** Axis index (`0` = primary left axis, `1` = secondary right axis for combo charts). */
+  AxisIndex?: 0 | 1;
 }
 
 /** A single XY point emitted when `ChartType === 'scatter'`. */
@@ -53,16 +67,33 @@ export interface ChartScatterPoint {
   Record: ViewingRecord;
 }
 
+/** Ordinary least-squares regression line computed for scatter plots. */
+export interface ChartLinearTrendline {
+  Slope: number;
+  Intercept: number;
+  R2: number;
+  StartX: number;
+  StartY: number;
+  EndX: number;
+  EndY: number;
+}
+
 /**
  * Framework-agnostic chart dataset projection returned by {@link ChartSeriesEngine.Build}.
  */
 export interface ChartProjection {
   /** Ordered category labels on the X-axis / slice labels. */
   Categories: string[];
-  /** One or more aligned series. */
+  /** One or more aligned series (filtered by `HiddenSeries` if provided). */
   Series: ChartDataSeries[];
+  /** All available series names before `HiddenSeries` filtering (used to render legend toggles). */
+  AllSeriesNames: string[];
   /** Scatter XY points when `ChartType === 'scatter'`. */
   ScatterPoints?: ChartScatterPoint[];
+  /** Optional OLS linear regression trendline when `ChartType === 'scatter'` and `ComputeTrendline` is true. */
+  Trendline?: ChartLinearTrendline | null;
+  /** Sum of primary visible series values (useful for Donut center KPI total). */
+  GrandTotal: number;
   /** Number of input records processed. */
   TotalRecords: number;
   /** Number of distinct categories folded into the overflow bucket, if any. */
@@ -79,10 +110,13 @@ interface BucketStats {
   Max: number | null;
 }
 
+/** Minimum number of distinct X points required to compute a meaningful linear regression trendline. */
+const MIN_TRENDLINE_POINTS = 2; // Geometric invariant: 2 points define a line
+
 /**
  * Framework-agnostic L0 engine transforming entity records into category/series datasets
- * (bar, line, area, pie/donut, scatter) with SQL date-only-safe bucketing, top-N overflow
- * aggregation, and FLS read-denial protection.
+ * (bar, line, area, pie/donut, combo bar+line, scatter w/ trendline) with SQL date-only-safe
+ * bucketing, top-N overflow aggregation, legend visibility filtering, and FLS read-denial protection.
  */
 export class ChartSeriesEngine {
   /**
@@ -95,13 +129,19 @@ export class ChartSeriesEngine {
     user?: UserInfo | null
   ): ChartProjection {
     const denied = entityInfo && user ? entityInfo.GetDeniedReadFields(user) : new Set<string>();
-    const fieldsToCheck = [config.CategoryField, config.ValueField, config.SeriesField].filter(
-      (f): f is string => Boolean(f && f.trim().length > 0)
-    );
+    const fieldsToCheck = [
+      config.CategoryField,
+      config.ValueField,
+      config.SecondaryValueField,
+      config.SeriesField,
+    ].filter((f): f is string => Boolean(f && f.trim().length > 0));
+
     if (fieldsToCheck.some((f) => denied.has(f.trim().toLowerCase()))) {
       return {
         Categories: [],
         Series: [],
+        AllSeriesNames: [],
+        GrandTotal: 0,
         TotalRecords: 0,
         TruncatedCategoryCount: 0,
         RestrictedByFls: true,
@@ -118,9 +158,11 @@ export class ChartSeriesEngine {
     );
     const dateOnly = Boolean(categoryFieldInfo && IsDateOnlySQLType(categoryFieldInfo.Type));
 
-    const categoryTotals = new Map<string, number>();
     const seriesNamesSet = new Set<string>();
     const matrix = new Map<string, Map<string, BucketStats>>();
+    const secondaryMatrix = new Map<string, BucketStats>();
+    const isCombo = config.ChartType === 'combo';
+    const secondaryOp: ChartAggregateOp = config.SecondaryOp ?? (config.SecondaryValueField ? 'avg' : 'count');
 
     for (const record of records) {
       const category = this.formatCategory(record[config.CategoryField], config.DateBucket, dateOnly);
@@ -140,23 +182,19 @@ export class ChartSeriesEngine {
         stats = { Count: 0, NumericCount: 0, Sum: 0, Min: null, Max: null };
         catMap.set(seriesName, stats);
       }
+      this.pushBucketValue(stats, config.ValueField ? record[config.ValueField] : undefined);
 
-      stats.Count++;
-      if (config.ValueField) {
-        const num = this.toFiniteNumber(record[config.ValueField]);
-        if (num !== null) {
-          stats.NumericCount++;
-          stats.Sum += num;
-          stats.Min = stats.Min === null ? num : Math.min(stats.Min, num);
-          stats.Max = stats.Max === null ? num : Math.max(stats.Max, num);
+      if (isCombo) {
+        let secStats = secondaryMatrix.get(category);
+        if (!secStats) {
+          secStats = { Count: 0, NumericCount: 0, Sum: 0, Min: null, Max: null };
+          secondaryMatrix.set(category, secStats);
         }
+        this.pushBucketValue(secStats, config.SecondaryValueField ? record[config.SecondaryValueField] : undefined);
       }
-
-      const currentVal = this.finalizeBucket(stats, op) ?? 0;
-      categoryTotals.set(category, currentVal);
     }
 
-    // Recompute combined total across all series per category for sorting & top-N truncation
+    // Recompute combined total across all primary series per category for sorting & top-N truncation
     const combinedTotals = new Map<string, number>();
     for (const [cat, seriesMap] of matrix.entries()) {
       let total = 0;
@@ -185,37 +223,49 @@ export class ChartSeriesEngine {
       truncatedCategoryCount = overflowCats.length;
 
       const overflowMap = matrix.get(overflowLabel) ?? new Map<string, BucketStats>();
+      const overflowSec = secondaryMatrix.get(overflowLabel) ?? {
+        Count: 0,
+        NumericCount: 0,
+        Sum: 0,
+        Min: null,
+        Max: null,
+      };
       for (const droppedCat of overflowCats) {
         const droppedMap = matrix.get(droppedCat);
-        if (!droppedMap) continue;
-        for (const [sName, droppedStats] of droppedMap.entries()) {
-          const target = overflowMap.get(sName) ?? {
-            Count: 0,
-            NumericCount: 0,
-            Sum: 0,
-            Min: null,
-            Max: null,
-          };
-          target.Count += droppedStats.Count;
-          target.NumericCount += droppedStats.NumericCount;
-          target.Sum += droppedStats.Sum;
-          if (droppedStats.Min !== null) {
-            target.Min = target.Min === null ? droppedStats.Min : Math.min(target.Min, droppedStats.Min);
+        if (droppedMap) {
+          for (const [sName, droppedStats] of droppedMap.entries()) {
+            const target = overflowMap.get(sName) ?? {
+              Count: 0,
+              NumericCount: 0,
+              Sum: 0,
+              Min: null,
+              Max: null,
+            };
+            this.mergeBucketStats(target, droppedStats);
+            overflowMap.set(sName, target);
           }
-          if (droppedStats.Max !== null) {
-            target.Max = target.Max === null ? droppedStats.Max : Math.max(target.Max, droppedStats.Max);
-          }
-          overflowMap.set(sName, target);
+          matrix.delete(droppedCat);
         }
-        matrix.delete(droppedCat);
+        if (isCombo) {
+          const droppedSec = secondaryMatrix.get(droppedCat);
+          if (droppedSec) {
+            this.mergeBucketStats(overflowSec, droppedSec);
+            secondaryMatrix.delete(droppedCat);
+          }
+        }
       }
       matrix.set(overflowLabel, overflowMap);
+      if (isCombo) {
+        secondaryMatrix.set(overflowLabel, overflowSec);
+      }
       orderedCategories = [...kept, overflowLabel];
     }
 
-    const seriesNames = Array.from(seriesNamesSet).sort((a, b) => a.localeCompare(b));
-    const series: ChartDataSeries[] = seriesNames.map((sName) => ({
+    const primarySeriesNames = Array.from(seriesNamesSet).sort((a, b) => a.localeCompare(b));
+    const allSeries: ChartDataSeries[] = primarySeriesNames.map((sName) => ({
       Name: sName,
+      SeriesRenderType: isCombo ? 'bar' : config.ChartType === 'line' ? 'line' : config.ChartType === 'area' ? 'area' : 'bar',
+      AxisIndex: 0,
       Data: orderedCategories.map((cat) => {
         const stats = matrix.get(cat)?.get(sName);
         if (!stats) {
@@ -225,9 +275,45 @@ export class ChartSeriesEngine {
       }),
     }));
 
+    if (isCombo) {
+      const secondaryLabel =
+        config.SecondarySeriesLabel?.trim() ||
+        (config.SecondaryValueField ? `${secondaryOp.toUpperCase()}(${config.SecondaryValueField})` : 'Count (Line)');
+      allSeries.push({
+        Name: secondaryLabel,
+        SeriesRenderType: 'line',
+        AxisIndex: 1,
+        Data: orderedCategories.map((cat) => {
+          const stats = secondaryMatrix.get(cat);
+          if (!stats) {
+            return secondaryOp === 'count' || secondaryOp === 'sum' ? 0 : null;
+          }
+          return this.finalizeBucket(stats, secondaryOp);
+        }),
+      });
+    }
+
+    const allSeriesNames = allSeries.map((s) => s.Name);
+    const hiddenSet = new Set((config.HiddenSeries ?? []).map((h) => h.toLowerCase()));
+    const visibleSeries = hiddenSet.size > 0
+      ? allSeries.filter((s) => !hiddenSet.has(s.Name.toLowerCase()))
+      : allSeries;
+
+    let grandTotal = 0;
+    for (const s of visibleSeries) {
+      if (s.AxisIndex === 1) continue;
+      for (const v of s.Data) {
+        if (typeof v === 'number' && Number.isFinite(v)) {
+          grandTotal += v;
+        }
+      }
+    }
+
     return {
       Categories: orderedCategories,
-      Series: series,
+      Series: visibleSeries,
+      AllSeriesNames: allSeriesNames,
+      GrandTotal: grandTotal,
       TotalRecords: records.length,
       TruncatedCategoryCount: truncatedCategoryCount,
       RestrictedByFls: false,
@@ -238,7 +324,8 @@ export class ChartSeriesEngine {
     records: readonly ViewingRecord[],
     config: ChartSeriesConfig
   ): ChartProjection {
-    const points: ChartScatterPoint[] = [];
+    const allPoints: ChartScatterPoint[] = [];
+    const seriesNamesSet = new Set<string>();
     const yField = config.ValueField ?? config.CategoryField;
     for (const record of records) {
       const x = this.toFiniteNumber(record[config.CategoryField]);
@@ -247,17 +334,99 @@ export class ChartSeriesEngine {
       const series = config.SeriesField
         ? this.formatSimpleLabel(record[config.SeriesField], 'Default')
         : 'Points';
-      points.push({ X: x, Y: y, Series: series, Record: record });
+      seriesNamesSet.add(series);
+      allPoints.push({ X: x, Y: y, Series: series, Record: record });
     }
+
+    const allSeriesNames = Array.from(seriesNamesSet).sort((a, b) => a.localeCompare(b));
+    const hiddenSet = new Set((config.HiddenSeries ?? []).map((h) => h.toLowerCase()));
+    const visiblePoints = hiddenSet.size > 0
+      ? allPoints.filter((p) => !hiddenSet.has(p.Series.toLowerCase()))
+      : allPoints;
+
+    const trendline = config.ComputeTrendline ? this.computeLinearTrendline(visiblePoints) : null;
 
     return {
       Categories: [],
       Series: [],
-      ScatterPoints: points,
+      AllSeriesNames: allSeriesNames,
+      ScatterPoints: visiblePoints,
+      Trendline: trendline,
+      GrandTotal: visiblePoints.length,
       TotalRecords: records.length,
       TruncatedCategoryCount: 0,
       RestrictedByFls: false,
     };
+  }
+
+  private static computeLinearTrendline(points: readonly ChartScatterPoint[]): ChartLinearTrendline | null {
+    const n = points.length;
+    if (n < MIN_TRENDLINE_POINTS) return null;
+
+    let sumX = 0;
+    let sumY = 0;
+    let minX = Infinity;
+    let maxX = -Infinity;
+    for (const pt of points) {
+      sumX += pt.X;
+      sumY += pt.Y;
+      if (pt.X < minX) minX = pt.X;
+      if (pt.X > maxX) maxX = pt.X;
+    }
+    if (minX === maxX) return null;
+
+    const meanX = sumX / n;
+    const meanY = sumY / n;
+    let ssXX = 0;
+    let ssYY = 0;
+    let ssXY = 0;
+    for (const pt of points) {
+      const dx = pt.X - meanX;
+      const dy = pt.Y - meanY;
+      ssXX += dx * dx;
+      ssYY += dy * dy;
+      ssXY += dx * dy;
+    }
+    if (ssXX === 0) return null;
+
+    const slope = ssXY / ssXX;
+    const intercept = meanY - slope * meanX;
+    const r2 = ssYY === 0 ? 1 : Math.min(1, Math.max(0, (ssXY * ssXY) / (ssXX * ssYY)));
+
+    return {
+      Slope: slope,
+      Intercept: intercept,
+      R2: r2,
+      StartX: minX,
+      StartY: slope * minX + intercept,
+      EndX: maxX,
+      EndY: slope * maxX + intercept,
+    };
+  }
+
+  private static pushBucketValue(stats: BucketStats, rawValue: ViewingFieldValue | undefined): void {
+    stats.Count++;
+    if (rawValue !== undefined) {
+      const num = this.toFiniteNumber(rawValue);
+      if (num !== null) {
+        stats.NumericCount++;
+        stats.Sum += num;
+        stats.Min = stats.Min === null ? num : Math.min(stats.Min, num);
+        stats.Max = stats.Max === null ? num : Math.max(stats.Max, num);
+      }
+    }
+  }
+
+  private static mergeBucketStats(target: BucketStats, incoming: BucketStats): void {
+    target.Count += incoming.Count;
+    target.NumericCount += incoming.NumericCount;
+    target.Sum += incoming.Sum;
+    if (incoming.Min !== null) {
+      target.Min = target.Min === null ? incoming.Min : Math.min(target.Min, incoming.Min);
+    }
+    if (incoming.Max !== null) {
+      target.Max = target.Max === null ? incoming.Max : Math.max(target.Max, incoming.Max);
+    }
   }
 
   private static finalizeBucket(stats: BucketStats, op: ChartAggregateOp): number | null {

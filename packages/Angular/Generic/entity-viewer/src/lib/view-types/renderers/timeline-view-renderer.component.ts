@@ -17,74 +17,94 @@ import {
   TimelineSortOrder,
   AfterEventClickArgs,
 } from '@memberjunction/ng-timeline';
+import {
+  SaveInlineCellEdit,
+  TimelineGanttBar,
+  TimelineGanttEngine,
+  TimelineGanttProjection,
+  TimelineViewConfigSpec,
+  TimelineZoomLevel,
+  ViewingFieldValue,
+  ViewingRecord,
+} from '@memberjunction/viewing-core';
 import { TimelineOrientation } from '../../types';
 import { IViewRenderer } from '../view-type.contracts';
 
+/** Semantic token palette assigned to Gantt bars by ColorKey or SwimlaneKey. */
+const GANTT_BAR_PALETTE: readonly string[] = [
+  'var(--mj-brand-primary)',
+  'var(--mj-status-success)',
+  'var(--mj-status-info)',
+  'var(--mj-status-warning)',
+  'var(--mj-brand-primary-hover)',
+  'var(--mj-status-error)',
+];
+
+/** Milliseconds in one day for converting drag pixel delta to calendar days. */
+const MS_PER_DAY = 86_400_000; // Time invariant: 24 * 60 * 60 * 1000 ms
+
+interface TimelineDropdownOption {
+  Value: string;
+  Label: string;
+}
+
 /**
- * The persisted configuration shape for the Timeline view type.
- *
- * This is the `config` payload the host hands to the renderer on mount and that the
- * renderer emits back (in full) via {@link TimelineViewRendererComponent.configChanged}
- * whenever the user changes any of the timeline chrome controls. The host treats it as an
- * opaque blob — only this renderer (and an eventual prop-sheet) understands its keys — and
- * persists it per `MJ: View Types` row.
- *
- * All fields are optional: on first mount the renderer falls back to sensible defaults
- * (first available date field, vertical orientation, descending sort, monthly segments).
+ * The persisted configuration shape for the Timeline view type (Chronological Feed + Gantt Swimlanes).
  */
-export interface TimelineViewConfig {
-  /** The entity date-field used to place records on the timeline (e.g. `__mj_CreatedAt`). */
-  dateFieldName?: string;
-  /** Vertical (alternating) vs. horizontal (single-row) timeline layout. */
+export interface TimelineViewConfig extends TimelineViewConfigSpec {
   orientation?: TimelineOrientation;
-  /** Newest-first (`desc`) vs. oldest-first (`asc`) event ordering. */
   sortOrder?: TimelineSortOrder;
-  /** How events are bucketed into collapsible segments (day/week/month/...). */
   segmentGrouping?: TimeSegmentGrouping;
 }
 
 /**
  * TimelineViewRendererComponent
  * -----------------------------
- * The Timeline **view type** as a self-contained {@link IViewRenderer} plug-in. Where the
- * Timeline view used to be hard-wired into the generic `mj-entity-viewer` host (which owned
- * the date-field detection, the record→{@link TimelineGroup} transformation, and the
- * date-field / orientation / sort chrome), this component now OWNS all of it. The host simply
- * dynamic-mounts this renderer when Timeline is the active view type and feeds it the standard
- * renderer inputs (`entity` / `records` / `selectedRecordId` / `filterText` / `config`).
- *
- * It renders a small chrome header row (date-field selector + orientation toggle + sort toggle)
- * above a flex-filling `<mj-timeline>`, exactly reproducing the host's previous timeline chrome
- * and bindings. Because the host only mounts this plug-in when Timeline is active, the chrome
- * always renders — no extra `EffectiveViewMode === 'timeline'` guard is needed.
- *
- * **What was absorbed from the host** (`EntityViewerComponent`): `detectDateFields()`,
- * `sortDateFieldsByPriority()`, `AvailableDateFields`/`HasDateFields`, `configureTimeline()`,
- * `updateTimelineGroups()` (+ `findTitleField`/`findDescriptionField`/`findSubtitleField`),
- * `ToggleTimelineOrientation()`, `ToggleTimelineSortOrder()`, `SetTimelineDateField()`,
- * `SelectedDateFieldDisplayName`, `OnTimelineEventClick()`, and the `TimelineSelectedEventID`
- * composite-key→raw-id derivation.
- *
- * Inputs use the camelCase names mandated by the {@link IViewRenderer} contract (the host binds
- * them by those exact names) rather than MJ's usual PascalCase for public members.
+ * Renders entity records in either **Chronological Feed** mode (`<mj-timeline>`) or
+ * **Zoomable Gantt Swimlanes** mode (powered by {@link TimelineGanttEngine}), featuring
+ * Day/Wk/Month/Qtr/Year zoom pills, optional End Date / Swimlane / Progress pickers,
+ * completion overlays, a vertical Today marker line, rich hover popover, and FLS-guarded
+ * drag-to-reschedule & edge-resize persisting date patches via {@link SaveInlineCellEdit}.
  */
 @Component({
   standalone: false,
   selector: 'mj-timeline-view-renderer',
   encapsulation: ViewEncapsulation.None,
   template: `
-    <!-- Chrome row: date-field selector + orientation toggle + sort toggle.
-         Always rendered — this plug-in only mounts when Timeline is the active view. -->
     <div class="timeline-view-chrome">
+      <!-- Mode Switcher: Feed | Gantt -->
+      <div class="timeline-mode-switcher" role="group" aria-label="Timeline mode">
+        <button
+          mjButton
+          type="button"
+          Size="sm"
+          [Variant]="LayoutMode === 'feed' ? 'primary' : 'outline'"
+          data-testid="timeline-mode-feed"
+          (click)="SetLayoutMode('feed')">
+          <i class="fa-solid fa-timeline" aria-hidden="true"></i>
+          <span>Feed</span>
+        </button>
+        <button
+          mjButton
+          type="button"
+          Size="sm"
+          [Variant]="LayoutMode === 'gantt' ? 'primary' : 'outline'"
+          data-testid="timeline-mode-gantt"
+          (click)="SetLayoutMode('gantt')">
+          <i class="fa-solid fa-bars-staggered" aria-hidden="true"></i>
+          <span>Gantt</span>
+        </button>
+      </div>
+
       <!-- Date Field Selector -->
       <div class="timeline-date-selector">
-        <i class="fa-solid fa-calendar-days"></i>
+        <i class="fa-solid fa-calendar-days" aria-hidden="true"></i>
         @if (AvailableDateFields.length === 1) {
           <span class="date-field-label">{{ SelectedDateFieldDisplayName }}</span>
         } @else if (AvailableDateFields.length > 1) {
           <mj-dropdown
             class="date-field-dropdown"
-            AriaLabel="Timeline date field"
+            AriaLabel="Timeline start date field"
             data-testid="timeline-date-field-select"
             [Data]="DateFieldDropdownOptions"
             TextField="Label"
@@ -97,28 +117,110 @@ export interface TimelineViewConfig {
         }
       </div>
 
-      <!-- Orientation Toggle -->
-      <div class="timeline-orientation-toggle">
-        <button
-          class="toggle-btn"
-          (click)="ToggleTimelineOrientation()"
-          [title]="TimelineOrientationState === 'vertical' ? 'Switch to Horizontal' : 'Switch to Vertical'">
-          <i [class]="TimelineOrientationState === 'vertical' ? 'fa-solid fa-ellipsis-vertical' : 'fa-solid fa-ellipsis'"></i>
-        </button>
-      </div>
+      @if (LayoutMode === 'feed') {
+        <!-- Orientation Toggle -->
+        <div class="timeline-orientation-toggle">
+          <button
+            class="toggle-btn"
+            (click)="ToggleTimelineOrientation()"
+            [title]="TimelineOrientationState === 'vertical' ? 'Switch to Horizontal' : 'Switch to Vertical'">
+            <i [class]="TimelineOrientationState === 'vertical' ? 'fa-solid fa-ellipsis-vertical' : 'fa-solid fa-ellipsis'"></i>
+          </button>
+        </div>
 
-      <!-- Sort Order Toggle -->
-      <div class="timeline-sort-toggle">
-        <button
-          class="toggle-btn"
-          (click)="ToggleTimelineSortOrder()"
-          [title]="TimelineSortOrderState === 'desc' ? 'Showing Newest First (click for Oldest First)' : 'Showing Oldest First (click for Newest First)'">
-          <i [class]="TimelineSortOrderState === 'desc' ? 'fa-solid fa-arrow-down-wide-short' : 'fa-solid fa-arrow-up-wide-short'"></i>
-        </button>
-      </div>
+        <!-- Sort Order Toggle -->
+        <div class="timeline-sort-toggle">
+          <button
+            class="toggle-btn"
+            (click)="ToggleTimelineSortOrder()"
+            [title]="TimelineSortOrderState === 'desc' ? 'Showing Newest First (click for Oldest First)' : 'Showing Oldest First (click for Newest First)'">
+            <i [class]="TimelineSortOrderState === 'desc' ? 'fa-solid fa-arrow-down-wide-short' : 'fa-solid fa-arrow-up-wide-short'"></i>
+          </button>
+        </div>
+      } @else {
+        <!-- Gantt Zoom Pills -->
+        <div class="gantt-zoom-pills" role="group" aria-label="Gantt zoom level" data-testid="gantt-zoom-pills">
+          @for (z of ZoomLevels; track z.Value) {
+            <button
+              mjButton
+              type="button"
+              Size="sm"
+              [Variant]="ZoomLevel === z.Value ? 'primary' : 'outline'"
+              [attr.data-testid]="'gantt-zoom-' + z.Value"
+              (click)="SetZoomLevel(z.Value)">
+              {{ z.Label }}
+            </button>
+          }
+        </div>
+
+        <!-- Optional Gantt Field Pickers -->
+        @if (EndDateDropdownOptions.length > 1) {
+          <div class="gantt-picker-inline">
+            <span class="gantt-picker-label">End</span>
+            <mj-dropdown
+              AriaLabel="Gantt end date field"
+              data-testid="gantt-end-field-select"
+              [Data]="EndDateDropdownOptions"
+              TextField="Label"
+              ValueField="Value"
+              [ValuePrimitive]="true"
+              [Filterable]="true"
+              [ngModel]="SelectedEndDateField"
+              (ValueChange)="OnEndDateFieldChange($event)">
+            </mj-dropdown>
+          </div>
+        }
+
+        <div class="gantt-picker-inline">
+          <span class="gantt-picker-label">Lane</span>
+          <mj-dropdown
+            AriaLabel="Gantt swimlane field"
+            data-testid="gantt-swimlane-select"
+            [Data]="SwimlaneDropdownOptions"
+            TextField="Label"
+            ValueField="Value"
+            [ValuePrimitive]="true"
+            [Filterable]="true"
+            [ngModel]="SelectedSwimlaneField"
+            (ValueChange)="OnSwimlaneFieldChange($event)">
+          </mj-dropdown>
+        </div>
+
+        @if (ProgressDropdownOptions.length > 1) {
+          <div class="gantt-picker-inline">
+            <span class="gantt-picker-label">Progress</span>
+            <mj-dropdown
+              AriaLabel="Gantt progress field"
+              data-testid="gantt-progress-select"
+              [Data]="ProgressDropdownOptions"
+              TextField="Label"
+              ValueField="Value"
+              [ValuePrimitive]="true"
+              [Filterable]="true"
+              [ngModel]="SelectedProgressField"
+              (ValueChange)="OnProgressFieldChange($event)">
+            </mj-dropdown>
+          </div>
+        }
+      }
     </div>
 
-    @if (HasDateFields) {
+    @if (GanttNotice) {
+      <div class="gantt-notice-bar" role="status" data-testid="gantt-notice-bar">
+        <span>{{ GanttNotice }}</span>
+        <button type="button" class="gantt-notice-close" (click)="GanttNotice = null" aria-label="Dismiss">
+          <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+        </button>
+      </div>
+    }
+
+    @if (!HasDateFields) {
+      <mj-empty-state
+        class="timeline-view-empty-fill"
+        Variant="warning"
+        Icon="fa-solid fa-calendar-xmark"
+        Title="This entity has no date fields to plot on a timeline." />
+    } @else if (LayoutMode === 'feed') {
       <mj-timeline
         [groups]="TimelineGroups"
         [orientation]="TimelineOrientationState"
@@ -131,11 +233,119 @@ export interface TimelineViewConfig {
         (afterEventClick)="OnTimelineEventClick($event)">
       </mj-timeline>
     } @else {
-      <mj-empty-state
-        class="timeline-view-empty-fill"
-        Variant="warning"
-        Icon="fa-solid fa-calendar-xmark"
-        Title="This entity has no date fields to plot on a timeline." />
+      <!-- Zoomable Gantt Swimlanes Canvas -->
+      <div class="gantt-canvas" data-testid="timeline-gantt-canvas">
+        @if (GanttProjection.RestrictedByFls) {
+          <mj-empty-state
+            class="timeline-view-empty-fill"
+            Icon="fa-solid fa-lock"
+            Title="Date field access restricted" />
+        } @else if (GanttProjection.TotalBars === 0) {
+          <mj-empty-state
+            class="timeline-view-empty-fill"
+            Icon="fa-solid fa-bars-staggered"
+            Title="No dated records to display on Gantt." />
+        } @else {
+          <!-- Axis Header & Scrollable Swimlanes -->
+          <div class="gantt-scroll-container">
+            <div class="gantt-header-row" [style.min-width.px]="GanttRowMinWidthPx">
+              <div class="gantt-lane-label-col gantt-lane-label-header">Swimlane</div>
+              <div class="gantt-track-col gantt-ticks-track">
+                @for (tick of GanttProjection.Ticks; track tick.Label + tick.LeftPct) {
+                  <div
+                    class="gantt-tick"
+                    data-testid="gantt-axis-tick"
+                    [style.left.%]="tick.LeftPct"
+                    [style.width.%]="tick.WidthPct">
+                    {{ tick.Label }}
+                  </div>
+                }
+              </div>
+            </div>
+
+            <!-- Swimlanes Body -->
+            <div class="gantt-lanes-body">
+              @for (lane of GanttProjection.Swimlanes; track lane.Key) {
+                <div class="gantt-lane-row" data-testid="gantt-swimlane" [style.min-width.px]="GanttRowMinWidthPx">
+                <div class="gantt-lane-label-col">
+                  <span class="gantt-lane-name">{{ lane.Label }}</span>
+                  <span class="gantt-lane-count">{{ lane.Bars.length }}</span>
+                </div>
+                <div class="gantt-track-col gantt-lane-track">
+                  @if (ShowTodayMarker && GanttProjection.TodayMarkerPct !== null) {
+                    <div
+                      class="gantt-today-line"
+                      data-testid="gantt-today-marker"
+                      [style.left.%]="GanttProjection.TodayMarkerPct"
+                      title="Today">
+                    </div>
+                  }
+
+                  @for (bar of lane.Bars; track bar.Title + bar.LeftPct + $index) {
+                    <div
+                      class="gantt-bar-row">
+                      <div
+                        class="gantt-bar"
+                        [class.gantt-bar--milestone]="bar.IsMilestone"
+                        [class.gantt-bar--draggable]="CanRescheduleGantt"
+                        data-testid="gantt-bar"
+                        [style.left.%]="bar.LeftPct"
+                        [style.width.%]="bar.WidthPct"
+                        [style.--gantt-bar-color]="GetGanttBarColor(bar)"
+                        (click)="OnGanttBarClick(bar)"
+                        (dblclick)="OnGanttBarDoubleClick(bar)"
+                        (mouseenter)="HoveredBar = bar"
+                        (mouseleave)="HoveredBar = null"
+                        (pointerdown)="OnGanttBarPointerDown($event, bar, 'move')">
+                        @if (CanRescheduleGantt) {
+                          <span
+                            class="gantt-resize-handle gantt-resize-handle--start"
+                            title="Drag to change start date"
+                            (pointerdown)="$event.stopPropagation(); OnGanttBarPointerDown($event, bar, 'resize_start')">
+                          </span>
+                        }
+                        @if (bar.ProgressPct !== null) {
+                          <span
+                            class="gantt-bar-progress"
+                            data-testid="gantt-bar-progress"
+                            [style.width.%]="bar.ProgressPct">
+                          </span>
+                        }
+                        <span class="gantt-bar-label">{{ bar.Title }}</span>
+                        @if (bar.ProgressPct !== null) {
+                          <span class="gantt-bar-pct">{{ bar.ProgressPct }}%</span>
+                        }
+                        @if (CanRescheduleGantt && SelectedEndDateField) {
+                          <span
+                            class="gantt-resize-handle gantt-resize-handle--end"
+                            title="Drag to change end date"
+                            (pointerdown)="$event.stopPropagation(); OnGanttBarPointerDown($event, bar, 'resize_end')">
+                          </span>
+                        }
+                      </div>
+                    </div>
+                  }
+                </div>
+              </div>
+            }
+          </div>
+          </div>
+
+          <!-- Rich Hover Popover -->
+          @if (HoveredBar) {
+            <div class="gantt-hover-popover" data-testid="gantt-hover-popover">
+              <div class="gantt-popover-title">{{ HoveredBar.Title }}</div>
+              <div class="gantt-popover-meta">
+                <span>{{ FormatShortDate(HoveredBar.StartDate) }} → {{ FormatShortDate(HoveredBar.EndDate) }}</span>
+                <span>· {{ HoveredBar.SwimlaneKey }}</span>
+                @if (HoveredBar.ProgressPct !== null) {
+                  <span>· {{ HoveredBar.ProgressPct }}% complete</span>
+                }
+              </div>
+            </div>
+          }
+        }
+      </div>
     }
   `,
   styles: [
@@ -149,9 +359,32 @@ export interface TimelineViewConfig {
       .timeline-view-chrome {
         display: flex;
         align-items: center;
-        gap: 12px;
+        flex-wrap: wrap;
+        gap: 10px;
         padding: 8px 12px;
         flex: 0 0 auto;
+        background: var(--mj-bg-surface-card);
+        border-bottom: 1px solid var(--mj-border-default);
+      }
+
+      .timeline-mode-switcher,
+      .gantt-zoom-pills {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+      }
+
+      .gantt-picker-inline {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 145px;
+      }
+
+      .gantt-picker-label {
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--mj-text-secondary);
       }
 
       .timeline-view-renderer mj-timeline,
@@ -160,7 +393,6 @@ export interface TimelineViewConfig {
         min-height: 0;
       }
 
-      /* Timeline Date Field Selector */
       .timeline-date-selector {
         display: flex;
         align-items: center;
@@ -178,38 +410,18 @@ export interface TimelineViewConfig {
         font-weight: 500;
       }
 
-      .date-field-select {
-        padding: 4px 8px;
-        border: 1px solid var(--mj-border-default);
-        border-radius: 4px;
-        font-size: 13px;
-        background: var(--mj-bg-surface);
-        color: var(--mj-text-secondary);
-        cursor: pointer;
-        outline: none;
-        transition: border-color 0.15s ease;
-      }
-
-      .date-field-select:hover {
-        border-color: var(--mj-border-strong);
-      }
-
-      .date-field-select:focus {
-        border-color: var(--mj-brand-primary);
-      }
-
-      /* Orientation / Sort toggles */
       .timeline-orientation-toggle,
       .timeline-sort-toggle {
         display: flex;
-        background: var(--mj-bg-surface-card);
+        background: var(--mj-bg-surface);
+        border: 1px solid var(--mj-border-default);
         border-radius: 6px;
         padding: 2px;
       }
 
       .toggle-btn {
-        width: 32px;
-        height: 32px;
+        width: 30px;
+        height: 28px;
         border: none;
         background: transparent;
         border-radius: 4px;
@@ -225,16 +437,248 @@ export interface TimelineViewConfig {
         color: var(--mj-text-secondary);
       }
 
-      .toggle-btn.active {
-        background: var(--mj-bg-surface);
-        color: var(--mj-brand-primary);
-        box-shadow: 0 1px 3px color-mix(in srgb, var(--mj-text-primary) 10%, transparent);
-      }
-
-      /* Flex-fill so the empty-state placeholder occupies the timeline area
-         (the host centers its content but does not grow to fill the parent). */
       .timeline-view-empty-fill {
         flex: 1 1 auto;
+      }
+
+      .gantt-notice-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 6px 12px;
+        background: var(--mj-status-warning-bg);
+        border-bottom: 1px solid var(--mj-status-warning-border);
+        color: var(--mj-status-warning-text);
+        font-size: 12px;
+      }
+      .gantt-notice-close {
+        border: none;
+        background: transparent;
+        color: inherit;
+        cursor: pointer;
+      }
+
+      /* Gantt Swimlane Canvas */
+      .gantt-canvas {
+        position: relative;
+        flex: 1 1 auto;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+        background: var(--mj-bg-surface);
+      }
+
+      .gantt-header-row {
+        display: flex;
+        border-bottom: 1px solid var(--mj-border-default);
+        background: var(--mj-bg-surface-card);
+        flex-shrink: 0;
+        min-height: 34px;
+      }
+
+      .gantt-lane-label-col {
+        width: 190px;
+        flex: 0 0 190px;
+        padding: 8px 12px;
+        border-right: 1px solid var(--mj-border-default);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        box-sizing: border-box;
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--mj-text-primary);
+        background: var(--mj-bg-surface-card);
+      }
+
+      .gantt-lane-label-header {
+        color: var(--mj-text-secondary);
+        text-transform: uppercase;
+        font-size: 11px;
+        letter-spacing: 0.4px;
+      }
+
+      .gantt-lane-name {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .gantt-lane-count {
+        padding: 1px 6px;
+        border-radius: 999px;
+        background: var(--mj-bg-surface-sunken);
+        color: var(--mj-text-secondary);
+        font-size: 11px;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .gantt-scroll-container {
+        display: flex;
+        flex-direction: column;
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow-x: auto;
+        overflow-y: hidden;
+      }
+
+      .gantt-track-col {
+        position: relative;
+        flex: 1 1 auto;
+        min-width: 0;
+      }
+
+      .gantt-ticks-track {
+        height: 34px;
+        overflow: hidden;
+      }
+
+      .gantt-tick {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        display: flex;
+        align-items: center;
+        padding-left: 6px;
+        border-left: 1px solid var(--mj-border-subtle);
+        font-size: 11px;
+        font-weight: 500;
+        color: var(--mj-text-secondary);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        box-sizing: border-box;
+      }
+
+      .gantt-lanes-body {
+        flex: 1 1 auto;
+        overflow-y: auto;
+      }
+
+      .gantt-lane-row {
+        display: flex;
+        border-bottom: 1px solid var(--mj-border-subtle);
+        min-height: 44px;
+      }
+
+      .gantt-lane-track {
+        padding: 6px 0;
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+      }
+
+      .gantt-today-line {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        width: 2px;
+        background: var(--mj-status-error);
+        box-shadow: 0 0 8px color-mix(in srgb, var(--mj-status-error) 55%, transparent);
+        z-index: 4;
+        pointer-events: none;
+      }
+
+      .gantt-bar-row {
+        position: relative;
+        height: 26px;
+      }
+
+      .gantt-bar {
+        position: absolute;
+        top: 0;
+        height: 26px;
+        border-radius: 6px;
+        background: color-mix(in srgb, var(--gantt-bar-color, var(--mj-brand-primary)) 86%, var(--mj-bg-surface));
+        color: var(--mj-brand-on-primary);
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 0 8px;
+        box-sizing: border-box;
+        font-size: 12px;
+        font-weight: 500;
+        cursor: pointer;
+        overflow: hidden;
+        user-select: none;
+        z-index: 2;
+      }
+
+      .gantt-bar--draggable {
+        cursor: grab;
+      }
+
+      .gantt-bar--milestone {
+        border-radius: 999px;
+        min-width: 120px;
+        max-width: 240px;
+      }
+
+      .gantt-bar-progress {
+        position: absolute;
+        left: 0;
+        top: 0;
+        bottom: 0;
+        background: color-mix(in srgb, var(--mj-text-inverse) 22%, transparent);
+        pointer-events: none;
+      }
+
+      .gantt-bar-label {
+        position: relative;
+        z-index: 1;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        flex: 1 1 auto;
+      }
+
+      .gantt-bar-pct {
+        position: relative;
+        z-index: 1;
+        font-size: 10px;
+        opacity: 0.9;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .gantt-resize-handle {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        width: 6px;
+        cursor: ew-resize;
+        z-index: 3;
+      }
+      .gantt-resize-handle--start { left: 0; }
+      .gantt-resize-handle--end { right: 0; }
+
+      .gantt-hover-popover {
+        position: absolute;
+        right: 16px;
+        bottom: 16px;
+        z-index: 20;
+        padding: 10px 14px;
+        border-radius: 10px;
+        background: var(--mj-bg-surface-elevated);
+        border: 1px solid var(--mj-border-default);
+        box-shadow: 0 8px 22px rgba(0, 0, 0, 0.16);
+        pointer-events: none;
+      }
+
+      .gantt-popover-title {
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--mj-text-primary);
+        margin-bottom: 3px;
+      }
+
+      .gantt-popover-meta {
+        font-size: 12px;
+        color: var(--mj-text-secondary);
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
       }
     `,
   ],
@@ -243,18 +687,15 @@ export class TimelineViewRendererComponent
   extends BaseAngularComponent
   implements IViewRenderer<TimelineViewConfig>, OnInit
 {
-  // ========================================
-  // IViewRenderer inputs (camelCase per the host contract)
-  // ========================================
-
   private _entity: EntityInfo | null = null;
-  /** The entity whose records are being rendered. Re-detects date fields + rebuilds groups on change. */
   @Input()
   set entity(value: EntityInfo | null) {
     const changed = !UUIDsEqual(value?.ID, this._entity?.ID);
     this._entity = value;
     if (changed) {
       this.detectDateFields();
+      this.rebuildGanttOptionLists();
+      this.rebuildGanttProjection();
       this.cdr.detectChanges();
     }
   }
@@ -263,34 +704,27 @@ export class TimelineViewRendererComponent
   }
 
   private _records: Record<string, unknown>[] = [];
-  /** The records to render (already loaded/filtered by the host). Rebuilds groups on change. */
   @Input()
   set records(value: Record<string, unknown>[]) {
     this._records = value ?? [];
     this.updateTimelineGroups();
+    this.rebuildGanttProjection();
     this.cdr.detectChanges();
   }
   get records(): Record<string, unknown>[] {
     return this._records;
   }
 
-  /** Primary-key string of the currently selected record, if any (composite-key encoded). */
   @Input() selectedRecordId: string | null = null;
-
-  /** Active filter text — accepted for contract uniformity; the host pre-filters `records`. */
   @Input() filterText: string | null = null;
 
   private _config: TimelineViewConfig = {};
-  /**
-   * This view's persisted configuration. Seeding the chrome controls from it is deferred to
-   * {@link applyConfigToState}, called both here (for late updates) and in {@link ngOnInit}
-   * (for the initial mount, where the host sets `config` via `setInput` before init runs).
-   */
   @Input()
   set config(value: TimelineViewConfig) {
     this._config = value ?? {};
     if (this._initialized) {
       this.applyConfigToState();
+      this.rebuildGanttProjection();
       this.cdr.detectChanges();
     }
   }
@@ -298,88 +732,72 @@ export class TimelineViewRendererComponent
     return this._config;
   }
 
-  // ========================================
-  // IViewRenderer outputs
-  // ========================================
-
-  /** Emitted when a timeline event is clicked — payload is the RAW record object. */
+  // ---- IViewRenderer outputs ----
   @Output() recordSelected = new EventEmitter<unknown>();
-
-  /** Emitted when a record should be opened — payload is the RAW record object. */
   @Output() recordOpened = new EventEmitter<unknown>();
-
-  /** Emitted (with the FULL updated config) whenever the user changes a chrome control. */
   @Output() configChanged = new EventEmitter<TimelineViewConfig>();
 
-  // ========================================
-  // RENDER STATE (absorbed from the host)
-  // ========================================
+  // ---- Feed & Gantt State ----
+  public readonly ZoomLevels: ReadonlyArray<{ Value: TimelineZoomLevel; Label: string }> = [
+    { Value: 'day', Label: 'Day' },
+    { Value: 'week', Label: 'Wk' },
+    { Value: 'month', Label: 'Month' },
+    { Value: 'quarter', Label: 'Qtr' },
+    { Value: 'year', Label: 'Year' },
+  ];
 
-  /** Whether the current entity has any date fields available for timeline view. */
+  public LayoutMode: 'feed' | 'gantt' = 'feed';
+  public ZoomLevel: TimelineZoomLevel = 'month';
+  public SelectedEndDateField = '';
+  public SelectedSwimlaneField = '';
+  public SelectedProgressField = '';
+  public ShowTodayMarker = true;
+  public HoveredBar: TimelineGanttBar | null = null;
+  public GanttNotice: string | null = null;
+
   public HasDateFields = false;
-
-  /** Available date fields from the entity, sorted by priority. */
   public AvailableDateFields: EntityFieldInfo[] = [];
-
-  /** The currently selected date field name for the timeline. */
   public SelectedTimelineDateField: string | null = null;
-
-  /** The built timeline groups handed to `<mj-timeline>`. */
   public TimelineGroups: TimelineGroup<Record<string, unknown>>[] = [];
-
-  /**
-   * Timeline sort order. Named `…State` (not `TimelineSortOrder`) to avoid colliding with the
-   * imported {@link TimelineSortOrder} type symbol used in the template / signatures.
-   */
   public TimelineSortOrderState: TimelineSortOrder = 'desc';
-
-  /** Timeline segment grouping (day/week/month/...). */
   public TimelineSegmentGrouping: TimeSegmentGrouping = 'month';
-
-  /**
-   * Timeline orientation. Named `…State` to avoid colliding with the imported
-   * {@link TimelineOrientation} type symbol.
-   */
   public TimelineOrientationState: TimelineOrientation = 'vertical';
+
+  public EndDateDropdownOptions: TimelineDropdownOption[] = [];
+  public SwimlaneDropdownOptions: TimelineDropdownOption[] = [];
+  public ProgressDropdownOptions: TimelineDropdownOption[] = [];
+
+  public GanttProjection: TimelineGanttProjection = {
+    WindowStart: new Date(),
+    WindowEnd: new Date(),
+    ZoomLevel: 'month',
+    Ticks: [],
+    Swimlanes: [],
+    TodayMarkerPct: null,
+    TotalBars: 0,
+    RestrictedByFls: false,
+  };
 
   private _initialized = false;
   private cdr = inject(ChangeDetectorRef);
 
-  // ========================================
-  // LIFECYCLE
-  // ========================================
-
   ngOnInit(): void {
-    // The host sets entity/records/config via setInput BEFORE ngOnInit, so detection may have
-    // already run. Apply the seeded config now (controls + defaults), then (re)build groups.
     this._initialized = true;
     this.applyConfigToState();
     this.detectDateFields();
+    this.rebuildGanttOptionLists();
+    this.rebuildGanttProjection();
     this.cdr.detectChanges();
   }
 
-  // ========================================
-  // COMPUTED
-  // ========================================
-
-  /** Display name of the currently selected timeline date field. */
-  get SelectedDateFieldDisplayName(): string {
-    if (!this.SelectedTimelineDateField) {
-      return '';
-    }
+  public get SelectedDateFieldDisplayName(): string {
+    if (!this.SelectedTimelineDateField) return '';
     const field = this.AvailableDateFields.find((f) => f.Name === this.SelectedTimelineDateField);
     return field?.DisplayNameOrName || this.SelectedTimelineDateField;
   }
 
-  /**
-   * The raw ID value derived from {@link selectedRecordId} for timeline selection. The host
-   * passes the selection in composite-key format (`ID|abc-123` or `ID=abc-123`), but the
-   * timeline stores just the raw ID value — so strip the field-name prefix.
-   */
-  get TimelineSelectedEventID(): string | null {
-    if (!this.selectedRecordId) {
-      return null;
-    }
+  public get TimelineSelectedEventID(): string | null {
+    if (!this.selectedRecordId) return null;
     if (this.selectedRecordId.includes('|')) {
       const parts = this.selectedRecordId.split('|');
       return parts.length > 1 ? parts[1] : this.selectedRecordId;
@@ -391,82 +809,235 @@ export class TimelineViewRendererComponent
     return this.selectedRecordId;
   }
 
-  // ========================================
-  // CHROME ACTIONS (absorbed from the host)
-  // ========================================
+  public get DateFieldDropdownOptions(): TimelineDropdownOption[] {
+    return this.AvailableDateFields.map((f) => ({ Value: f.Name, Label: f.DisplayNameOrName }));
+  }
 
-  /** Toggle timeline orientation between vertical and horizontal, then persist via config. */
-  ToggleTimelineOrientation(): void {
+  public get CanRescheduleGantt(): boolean {
+    if (this._config.allowDragReschedule === false) return false;
+    const entity = this._entity;
+    const user = this.ProviderToUse?.CurrentUser;
+    const startField = this.SelectedTimelineDateField;
+    if (!entity || !user || !startField || !entity.AllowUpdateAPI) return false;
+    const perms = entity.GetUserPermisions(user);
+    if (!perms?.CanUpdate) return false;
+    const deniedUpdate = entity.GetDeniedUpdateFields(user);
+    return !deniedUpdate.has(startField.toLowerCase());
+  }
+
+  public SetLayoutMode(mode: 'feed' | 'gantt'): void {
+    if (this.LayoutMode === mode) return;
+    this.LayoutMode = mode;
+    this.rebuildGanttProjection();
+    this.emitConfigChange();
+    this.cdr.detectChanges();
+  }
+
+  public SetZoomLevel(zoom: TimelineZoomLevel): void {
+    if (this.ZoomLevel === zoom) return;
+    this.ZoomLevel = zoom;
+    this.rebuildGanttProjection();
+    this.emitConfigChange();
+    this.cdr.detectChanges();
+  }
+
+  public OnEndDateFieldChange(val: unknown): void {
+    this.SelectedEndDateField = typeof val === 'string' ? val : '';
+    this.rebuildGanttProjection();
+    this.emitConfigChange();
+    this.cdr.detectChanges();
+  }
+
+  public OnSwimlaneFieldChange(val: unknown): void {
+    this.SelectedSwimlaneField = typeof val === 'string' ? val : '';
+    this.rebuildGanttProjection();
+    this.emitConfigChange();
+    this.cdr.detectChanges();
+  }
+
+  public OnProgressFieldChange(val: unknown): void {
+    this.SelectedProgressField = typeof val === 'string' ? val : '';
+    this.rebuildGanttProjection();
+    this.emitConfigChange();
+    this.cdr.detectChanges();
+  }
+
+  public ToggleTimelineOrientation(): void {
     this.TimelineOrientationState = this.TimelineOrientationState === 'vertical' ? 'horizontal' : 'vertical';
     this.emitConfigChange();
     this.cdr.detectChanges();
   }
 
-  /** Toggle timeline sort order between newest-first (desc) and oldest-first (asc), then persist. */
-  ToggleTimelineSortOrder(): void {
+  public ToggleTimelineSortOrder(): void {
     this.TimelineSortOrderState = this.TimelineSortOrderState === 'desc' ? 'asc' : 'desc';
     this.emitConfigChange();
     this.cdr.detectChanges();
   }
 
-  /** Dropdown items bound to `<mj-dropdown>` for selecting the timeline date field. */
-  get DateFieldDropdownOptions(): Array<{ Value: string; Label: string }> {
-    return this.AvailableDateFields.map((f) => ({ Value: f.Name, Label: f.DisplayNameOrName }));
-  }
-
-  /** Handles `<mj-dropdown>` value selection for the timeline date field. */
   public OnTimelineDateFieldDropdownChange(val: unknown): void {
     if (typeof val === 'string' && val) {
       this.SetTimelineDateField(val);
     }
   }
 
-  /** Change the date field used for the timeline, rebuild groups, then persist via config. */
-  SetTimelineDateField(fieldName: string): void {
+  public SetTimelineDateField(fieldName: string): void {
     if (this.AvailableDateFields.some((f) => f.Name === fieldName)) {
       this.SelectedTimelineDateField = fieldName;
       this.updateTimelineGroups();
+      this.rebuildGanttOptionLists();
+      this.rebuildGanttProjection();
       this.emitConfigChange();
       this.cdr.detectChanges();
     }
   }
 
-  // ========================================
-  // TIMELINE EVENT → RECORD MAPPING
-  // ========================================
-
-  /**
-   * Handle a timeline event click. Maps the {@link AfterEventClickArgs} to the underlying raw
-   * record (`event.event.entity`) and emits it on {@link recordSelected}. The host's dynamic
-   * handler builds the composite key from the raw record, so we emit the record object as-is.
-   */
-  OnTimelineEventClick(event: AfterEventClickArgs): void {
+  public OnTimelineEventClick(event: AfterEventClickArgs): void {
     const record = event.event.entity as Record<string, unknown> | undefined;
     if (record) {
       this.recordSelected.emit(record);
     }
   }
 
-  // ========================================
-  // CONFIG <-> STATE
-  // ========================================
+  public OnGanttBarClick(bar: TimelineGanttBar): void {
+    this.recordSelected.emit(bar.Record);
+  }
+
+  public OnGanttBarDoubleClick(bar: TimelineGanttBar): void {
+    this.recordOpened.emit(bar.Record);
+  }
+
+  public GetGanttBarColor(bar: TimelineGanttBar): string {
+    const key = bar.ColorKey || bar.SwimlaneKey || bar.Title;
+    let hash = 0;
+    for (let i = 0; i < key.length; i++) {
+      hash = key.charCodeAt(i) + ((hash << 5) - hash);
+    }
+    return GANTT_BAR_PALETTE[Math.abs(hash) % GANTT_BAR_PALETTE.length];
+  }
+
+  public FormatShortDate(date: Date): string {
+    return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+  }
+
+  public OnGanttBarPointerDown(
+    event: PointerEvent,
+    bar: TimelineGanttBar,
+    mode: 'move' | 'resize_start' | 'resize_end'
+  ): void {
+    if (!this.CanRescheduleGantt) return;
+    const barEl = event.currentTarget as HTMLElement | null;
+    const trackEl = barEl?.closest('.gantt-lane-track') as HTMLElement | null;
+    if (!trackEl) return;
+    const startX = event.clientX;
+    const trackWidth = Math.max(1, trackEl.getBoundingClientRect().width);
+    const totalDays = Math.max(
+      1,
+      (this.GanttProjection.WindowEnd.getTime() - this.GanttProjection.WindowStart.getTime()) / MS_PER_DAY
+    );
+
+    const onUp = (upEvent: PointerEvent): void => {
+      window.removeEventListener('pointerup', onUp);
+      const dx = upEvent.clientX - startX;
+      const deltaDays = Math.round((dx / trackWidth) * totalDays);
+      if (deltaDays !== 0) {
+        void this.RescheduleGanttBar(bar, deltaDays, mode);
+      }
+    };
+    window.addEventListener('pointerup', onUp);
+  }
 
   /**
-   * Seed the chrome control state from {@link config}, applying sensible defaults where the
-   * config is silent (vertical orientation, descending sort, monthly segments). The selected
-   * date field is resolved against the currently-available date fields in {@link detectDateFields}.
+   * Minimum row width in pixels ensuring every Gantt axis tick has readable spacing (~78px/tick)
+   * and scrolls smoothly when spanning many months/quarters.
    */
+  public get GanttRowMinWidthPx(): number {
+    const tickCount = this.GanttProjection?.Ticks.length ?? 0;
+    const minPxPerTick = 78; // UX readability: fits "Jan 2026" without clipping
+    const laneLabelWidthPx = 190; // matches .gantt-lane-label-col flex basis
+    return Math.max(820, laneLabelWidthPx + tickCount * minPxPerTick);
+  }
+
+  /**
+   * Computes and persists a Gantt bar drag/resize patch via {@link TimelineGanttEngine.ComputeDragDatePatch}
+   * and {@link SaveInlineCellEdit}, rolling back optimistically on permission/save failure.
+   */
+  public async RescheduleGanttBar(
+    bar: TimelineGanttBar,
+    deltaDays: number,
+    mode: 'move' | 'resize_start' | 'resize_end'
+  ): Promise<boolean> {
+    if (!this.CanRescheduleGantt || !this._entity || !this.SelectedTimelineDateField) {
+      return false;
+    }
+    const patch = TimelineGanttEngine.ComputeDragDatePatch({
+      Bar: bar,
+      DeltaDays: deltaDays,
+      Mode: mode,
+      StartDateField: this.SelectedTimelineDateField,
+      EndDateField: this.SelectedEndDateField || undefined,
+      DateOnly: this.isDateOnlyField(this.SelectedTimelineDateField),
+    });
+    const entries = Object.entries(patch);
+    if (entries.length === 0) return false;
+
+    const record = bar.Record as Record<string, ViewingFieldValue>;
+    const originals: Record<string, ViewingFieldValue> = {};
+    for (const [field, nextVal] of entries) {
+      originals[field] = record[field];
+      record[field] = nextVal;
+    }
+    this.rebuildGanttProjection();
+    this.cdr.detectChanges();
+
+    const user = this.ProviderToUse.CurrentUser;
+    for (const [field, nextVal] of entries) {
+      const res = await SaveInlineCellEdit({
+        entityInfo: this._entity,
+        user,
+        provider: this.ProviderToUse,
+        rowSnapshot: record as ViewingRecord,
+        fieldName: field,
+        newValue: nextVal,
+        originalValue: originals[field],
+      });
+      if (!res.success) {
+        for (const [f, orig] of Object.entries(originals)) {
+          record[f] = orig;
+        }
+        this.GanttNotice = res.errorMessage ?? 'Could not save rescheduled date.';
+        this.rebuildGanttProjection();
+        this.cdr.detectChanges();
+        return false;
+      }
+    }
+
+    this.GanttNotice = null;
+    return true;
+  }
+
   private applyConfigToState(): void {
     const c = this._config;
+    this.LayoutMode = c.layoutMode ?? 'feed';
+    this.ZoomLevel = c.zoomLevel ?? 'month';
+    this.SelectedEndDateField = c.endDateFieldName ?? '';
+    this.SelectedSwimlaneField = c.swimlaneField ?? '';
+    this.SelectedProgressField = c.progressField ?? '';
+    this.ShowTodayMarker = c.showTodayMarker ?? true;
     this.TimelineOrientationState = c.orientation ?? 'vertical';
     this.TimelineSortOrderState = c.sortOrder ?? 'desc';
     this.TimelineSegmentGrouping = c.segmentGrouping ?? 'month';
   }
 
-  /** Emit the FULL current config object so the host can persist the change. */
   private emitConfigChange(): void {
     this._config = {
+      ...this._config,
+      layoutMode: this.LayoutMode,
+      zoomLevel: this.ZoomLevel,
       dateFieldName: this.SelectedTimelineDateField ?? undefined,
+      endDateFieldName: this.SelectedEndDateField || undefined,
+      swimlaneField: this.SelectedSwimlaneField || undefined,
+      progressField: this.SelectedProgressField || undefined,
+      showTodayMarker: this.ShowTodayMarker,
       orientation: this.TimelineOrientationState,
       sortOrder: this.TimelineSortOrderState,
       segmentGrouping: this.TimelineSegmentGrouping,
@@ -474,15 +1045,63 @@ export class TimelineViewRendererComponent
     this.configChanged.emit(this._config);
   }
 
-  // ========================================
-  // DATE-FIELD DETECTION (absorbed from the host)
-  // ========================================
+  private rebuildGanttOptionLists(): void {
+    const startField = this.SelectedTimelineDateField;
+    this.EndDateDropdownOptions = [
+      { Value: '', Label: '(Milestone)' },
+      ...this.AvailableDateFields
+        .filter((f) => f.Name !== startField)
+        .map((f) => ({ Value: f.Name, Label: f.DisplayNameOrName })),
+    ];
 
-  /**
-   * Detect the entity's date fields and configure the timeline. Resolves the selected date
-   * field (preferring the configured one, falling back to the highest-priority available field)
-   * and rebuilds the groups. No-ops to an empty state when the entity has no date fields.
-   */
+    const nonAudit = (this._entity?.Fields ?? []).filter(
+      (f) => !f.IsPrimaryKey && !f.Name.toLowerCase().startsWith('__mj_')
+    );
+    this.SwimlaneDropdownOptions = [
+      { Value: '', Label: '(All Items)' },
+      ...nonAudit
+        .filter((f) => f.TSType === EntityFieldTSType.String || f.TSType === EntityFieldTSType.Boolean)
+        .map((f) => ({ Value: f.Name, Label: f.DisplayNameOrName })),
+    ];
+    this.ProgressDropdownOptions = [
+      { Value: '', Label: '(None)' },
+      ...nonAudit
+        .filter((f) => f.TSType === EntityFieldTSType.Number)
+        .map((f) => ({ Value: f.Name, Label: f.DisplayNameOrName })),
+    ];
+  }
+
+  private rebuildGanttProjection(): void {
+    if (!this._entity || !this.SelectedTimelineDateField) {
+      this.GanttProjection = {
+        WindowStart: new Date(),
+        WindowEnd: new Date(),
+        ZoomLevel: this.ZoomLevel,
+        Ticks: [],
+        Swimlanes: [],
+        TodayMarkerPct: null,
+        TotalBars: 0,
+        RestrictedByFls: false,
+      };
+      return;
+    }
+
+    this.GanttProjection = TimelineGanttEngine.Build(
+      (this._records ?? []) as ViewingRecord[],
+      {
+        StartDateField: this.SelectedTimelineDateField,
+        EndDateField: this.SelectedEndDateField || undefined,
+        TitleField: this.findTitleField(),
+        SwimlaneField: this.SelectedSwimlaneField || undefined,
+        ColorByField: this._config.colorByField || this.SelectedSwimlaneField || undefined,
+        ProgressField: this.SelectedProgressField || undefined,
+        ZoomLevel: this.ZoomLevel,
+      },
+      this._entity,
+      this.ProviderToUse?.CurrentUser ?? null
+    );
+  }
+
   private detectDateFields(): void {
     if (!this._entity) {
       this.HasDateFields = false;
@@ -505,52 +1124,27 @@ export class TimelineViewRendererComponent
     this.updateTimelineGroups();
   }
 
-  /**
-   * Sort date fields by priority: `DefaultInView` fields first (by Sequence), then the rest
-   * (by Sequence).
-   */
   private sortDateFieldsByPriority(dateFields: EntityFieldInfo[]): EntityFieldInfo[] {
     const defaultInView = dateFields.filter((f) => f.DefaultInView).sort((a, b) => a.Sequence - b.Sequence);
     const others = dateFields.filter((f) => !f.DefaultInView).sort((a, b) => a.Sequence - b.Sequence);
     return [...defaultInView, ...others];
   }
 
-  /**
-   * Resolve which date field to use: the configured `dateFieldName` when it's still a valid
-   * available field, otherwise the first (highest-priority) available date field.
-   */
   private getEffectiveTimelineDateField(): string {
     if (this._config.dateFieldName) {
       const configField = this.AvailableDateFields.find((f) => f.Name === this._config.dateFieldName);
-      if (configField) {
-        return configField.Name;
-      }
+      if (configField) return configField.Name;
     }
     return this.AvailableDateFields[0].Name;
   }
 
-  // ========================================
-  // GROUP BUILDING (absorbed from the host)
-  // ========================================
-
-  /**
-   * Build the single {@link TimelineGroup} for the current entity + records + selected date
-   * field, mirroring the host's previous `updateTimelineGroups()`. No-ops to an empty state
-   * when there is no entity or no selected date field.
-   */
   private updateTimelineGroups(): void {
-    // Emit NO group until there is an entity, a resolved date field, AND records. Emitting an empty
-    // group (records not loaded yet) makes the inner <mj-timeline> run its first refresh with zero
-    // events and mark itself loaded; the later records-populated update can then be dropped by its
-    // concurrent-refresh / already-loaded guards, leaving "No events to display". Waiting for records
-    // means its first real load happens with data.
     if (!this._entity || !this.SelectedTimelineDateField || this._records.length === 0) {
       this.TimelineGroups = [];
       return;
     }
 
     const titleField = this.findTitleField();
-
     const group = new TimelineGroup<Record<string, unknown>>();
     group.DataSourceType = 'array';
     group.EntityObjects = this._records;
@@ -558,52 +1152,34 @@ export class TimelineViewRendererComponent
     group.DateFieldName = this.SelectedTimelineDateField;
     group.IdFieldName = 'ID';
     group.GroupLabel = this._entity.Name;
-    // The records are plain `simple` rows with no EntityInfo of their own: the group needs the
-    // entity's metadata to know a SQL `date` field is a calendar day, not an instant.
     group.EntityInfo = this._entity;
 
     const descField = this.findDescriptionField();
-    if (descField) {
-      group.DescriptionFieldName = descField;
-    }
+    if (descField) group.DescriptionFieldName = descField;
 
     const subtitleField = this.findSubtitleField(titleField);
-    if (subtitleField) {
-      group.SubtitleFieldName = subtitleField;
-    }
+    if (subtitleField) group.SubtitleFieldName = subtitleField;
 
     const imageField = this.findImageField();
     group.CardConfig = {
       collapsible: true,
       defaultExpanded: false,
       showDate: true,
-      // A calendar day has no time: "12:00 AM" on it would be invented.
       dateFormat: this.isDateOnlyField(this.SelectedTimelineDateField) ? 'MMM d, yyyy' : 'MMM d, yyyy h:mm a',
-      ...(imageField
-        ? { imageField, imagePosition: 'left' as const, imageSize: 'small' as const }
-        : {}),
+      ...(imageField ? { imageField, imagePosition: 'left' as const, imageSize: 'small' as const } : {}),
     };
 
     this.TimelineGroups = [group];
   }
 
-  /** Whether the named field of the current entity is a SQL `date` column (a calendar day). */
   private isDateOnlyField(fieldName: string): boolean {
     const field = this._entity?.Fields.find((f) => f.Name.toLowerCase() === fieldName.toLowerCase());
     return IsDateOnlySQLType(field?.Type);
   }
 
-  /**
-   * Find the best field to use as the event title: the entity's NameField, then a
-   * `DefaultInView` string field matching a common name pattern, then the first string field.
-   */
   private findTitleField(): string {
-    if (!this._entity) {
-      return 'ID';
-    }
-    if (this._entity.NameField) {
-      return this._entity.NameField.Name;
-    }
+    if (!this._entity) return 'ID';
+    if (this._entity.NameField) return this._entity.NameField.Name;
 
     const stringFields = this._entity.Fields.filter(
       (f) => f.TSType === EntityFieldTSType.String && f.DefaultInView && !f.Name.startsWith('__mj_'),
@@ -612,41 +1188,27 @@ export class TimelineViewRendererComponent
     const namePatterns = ['name', 'title', 'subject', 'label'];
     for (const pattern of namePatterns) {
       const match = stringFields.find((f) => f.Name.toLowerCase().includes(pattern));
-      if (match) {
-        return match.Name;
-      }
+      if (match) return match.Name;
     }
 
     return stringFields.length > 0 ? stringFields[0].Name : 'ID';
   }
 
-  /** Find a suitable description field by common naming pattern, or null. */
   private findDescriptionField(): string | null {
-    if (!this._entity) {
-      return null;
-    }
+    if (!this._entity) return null;
     const descPatterns = ['description', 'notes', 'summary', 'content', 'body', 'details'];
     const textFields = this._entity.Fields.filter(
       (f) => f.TSType === EntityFieldTSType.String && !f.Name.startsWith('__mj_'),
     );
     for (const pattern of descPatterns) {
       const match = textFields.find((f) => f.Name.toLowerCase().includes(pattern));
-      if (match) {
-        return match.Name;
-      }
+      if (match) return match.Name;
     }
     return null;
   }
 
-  /**
-   * Find a suitable subtitle field (different from the title): a `DefaultInView` string field
-   * matching a classification pattern (status/type/category/...), else the first other string
-   * field, else null.
-   */
   private findSubtitleField(excludeField: string): string | null {
-    if (!this._entity) {
-      return null;
-    }
+    if (!this._entity) return null;
     const patterns = ['status', 'type', 'category', 'state', 'priority'];
     const fields = this._entity.Fields.filter(
       (f) =>
@@ -658,20 +1220,15 @@ export class TimelineViewRendererComponent
 
     for (const pattern of patterns) {
       const match = fields.find((f) => f.Name.toLowerCase().includes(pattern));
-      if (match) {
-        return match.Name;
-      }
+      if (match) return match.Name;
     }
 
     const firstOther = fields.find((f) => f.Name !== excludeField);
     return firstOther?.Name || null;
   }
 
-  /** Image field (ExtendedType='Image') so timeline cards crop a thumbnail, same as grid/cards. */
   private findImageField(): string | null {
-    if (!this._entity) {
-      return null;
-    }
+    if (!this._entity) return null;
     const match = this._entity.Fields.find(
       (f) => f.ExtendedType === 'Image' && f.TSType === EntityFieldTSType.String,
     );
@@ -679,11 +1236,7 @@ export class TimelineViewRendererComponent
   }
 }
 
-/**
- * Tree-shaking guard. Force-references the component class so bundlers don't drop this module
- * when it's only mounted dynamically via the view-type descriptor's `RendererComponent`.
- */
+/** Tree-shaking guard. */
 export function LoadTimelineViewRenderer(): void {
-  // no-op; presence prevents tree-shaking of the dynamically-mounted renderer
   void TimelineViewRendererComponent;
 }

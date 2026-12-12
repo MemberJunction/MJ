@@ -18,6 +18,10 @@ import { ArtifactAgentPresenceBarComponent } from '../presence/artifact-agent-pr
 import { ArtifactCommandPaletteComponent } from './artifact-command-palette.component';
 import { ArtifactAgentRegionIndicatorComponent } from '../presence/artifact-agent-region-indicator.component';
 import { MjContextMenuComponent } from '../context-menu/mj-context-menu.component';
+import {
+  StubArtifactEmbedFrameComponent,
+  StubUniversalEmbedPickerComponent,
+} from '../artifact-embed-frame/embed-test-stubs';
 
 @Component({
   standalone: true,
@@ -62,6 +66,8 @@ function makeDeckFixture(options: { readonly?: boolean; customDeck?: SlideDeckSp
     imports: [
       FormsModule,
       SlidePluginViewerStubComponent,
+      StubArtifactEmbedFrameComponent,
+      StubUniversalEmbedPickerComponent,
       ArtifactAgentPresenceBarComponent,
       ArtifactCommandPaletteComponent,
       ArtifactAgentRegionIndicatorComponent,
@@ -126,6 +132,8 @@ describe('SlideDeckArtifactViewerComponent DOM', () => {
       imports: [
         FormsModule,
         SlidePluginViewerStubComponent,
+      StubArtifactEmbedFrameComponent,
+      StubUniversalEmbedPickerComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
         ArtifactAgentRegionIndicatorComponent,
@@ -892,6 +900,8 @@ describe('SlideDeckArtifactViewerComponent DOM', () => {
       imports: [
         FormsModule,
         SlidePluginViewerStubComponent,
+      StubArtifactEmbedFrameComponent,
+      StubUniversalEmbedPickerComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
         ArtifactAgentRegionIndicatorComponent,
@@ -928,6 +938,8 @@ describe('SlideDeckArtifactViewerComponent DOM', () => {
       imports: [
         FormsModule,
         SlidePluginViewerStubComponent,
+      StubArtifactEmbedFrameComponent,
+      StubUniversalEmbedPickerComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
         ArtifactAgentRegionIndicatorComponent,

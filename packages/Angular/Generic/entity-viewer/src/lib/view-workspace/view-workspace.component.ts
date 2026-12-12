@@ -31,7 +31,15 @@ import { FilterFieldInfo } from '@memberjunction/ng-filter-builder';
 import type { CompositeFilterDescriptor } from '@memberjunction/core';
 import { ExportDialogConfig, ExportDialogResult } from '@memberjunction/ng-export-service';
 import { ExportColumn } from '@memberjunction/export-engine';
-import { BuildPkString, ColumnLayoutCore, ExportColumnTypeForSQLType, WorkspaceDraftState, type ExtendedCompositeFilterDescriptor } from '@memberjunction/viewing-core';
+import {
+  BuildPkString,
+  ColumnLayoutCore,
+  ExportColumnTypeForSQLType,
+  NormalizeBuiltInViewTypeName,
+  ValidateTypedViewConfig,
+  WorkspaceDraftState,
+  type ExtendedCompositeFilterDescriptor,
+} from '@memberjunction/viewing-core';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import type { AiFilterPreviewGeneratedEvent } from './ai-filter-bar/ai-filter-bar.component';
 import type { StagedViewPermissionGrant } from '../view-config-panel/view-sharing-panel/view-sharing-panel.component';
@@ -2307,9 +2315,13 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
       void this.entityViewerRef?.LoadData();
     }
 
-    if (preview.ViewTypeName || preview.GroupByField) {
-      const targetViewType = preview.ViewTypeName || this.resolveGroupableViewTypeForJustAsk();
-      const configPatch = this.buildJustAskViewTypeConfigPatch(targetViewType, preview.GroupByField);
+    if (preview.ViewTypeName || preview.GroupByField || preview.ViewTypeConfigJson) {
+      const targetViewType = preview.ViewTypeName || this.resolveTargetViewTypeForJustAsk(preview);
+      const configPatch = this.buildJustAskViewTypeConfigPatch(
+        targetViewType,
+        preview.GroupByField,
+        preview.ViewTypeConfigJson
+      );
       if (targetViewType) {
         this.entityViewerRef?.SelectViewTypeByName(targetViewType, configPatch, { persist: false });
       }
@@ -2462,9 +2474,18 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     return items;
   }
 
-  private resolveGroupableViewTypeForJustAsk(): string {
+  private resolveTargetViewTypeForJustAsk(preview: AiFilterPreviewGeneratedEvent): string {
+    if (preview.ViewTypeConfigJson && !preview.GroupByField) {
+      return this.CurrentJustAskViewType || 'Grid';
+    }
     const currentLower = this.CurrentJustAskViewType.toLowerCase();
-    if (currentLower.includes('chart') || currentLower.includes('pivot') || currentLower.includes('kanban')) {
+    if (
+      currentLower.includes('chart') ||
+      currentLower.includes('pivot') ||
+      currentLower.includes('kanban') ||
+      currentLower.includes('timeline') ||
+      currentLower.includes('cards')
+    ) {
       return this.CurrentJustAskViewType;
     }
     return 'Kanban';
@@ -2472,19 +2493,48 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
 
   private buildJustAskViewTypeConfigPatch(
     viewTypeName?: string,
-    groupByField?: string
+    groupByField?: string,
+    viewTypeConfigJson?: string
   ): Record<string, unknown> | undefined {
-    if (!groupByField) {
-      return undefined;
+    const merged: Record<string, unknown> = {};
+    const canonicalType = NormalizeBuiltInViewTypeName(viewTypeName);
+
+    if (groupByField) {
+      const lower = (canonicalType ?? viewTypeName ?? '').toLowerCase();
+      if (lower.includes('pivot')) {
+        merged['rowFields'] = [groupByField];
+      } else if (lower.includes('chart')) {
+        merged['categoryField'] = groupByField;
+      } else if (lower.includes('timeline')) {
+        merged['swimlaneField'] = groupByField;
+      } else if (lower.includes('tagcloud')) {
+        merged['fieldName'] = groupByField;
+      } else {
+        merged['groupByField'] = groupByField;
+      }
     }
-    const lower = (viewTypeName ?? '').toLowerCase();
-    if (lower.includes('pivot')) {
-      return { rowFields: [groupByField] };
+
+    if (viewTypeConfigJson?.trim()) {
+      try {
+        const parsed: unknown = JSON.parse(viewTypeConfigJson);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const typeKey = canonicalType ?? viewTypeName ?? 'Grid';
+          const validated = ValidateTypedViewConfig(
+            typeKey,
+            parsed as Record<string, unknown>,
+            this._entity,
+            this.ProviderToUse?.CurrentUser
+          );
+          if (validated.Valid && Object.keys(validated.NormalizedConfig).length > 0) {
+            Object.assign(merged, validated.NormalizedConfig);
+          }
+        }
+      } catch {
+        // Ignore malformed JSON gracefully; preserve any valid GroupByField patch
+      }
     }
-    if (lower.includes('chart')) {
-      return { categoryField: groupByField };
-    }
-    return { groupByField };
+
+    return Object.keys(merged).length > 0 ? merged : undefined;
   }
 
   private scheduleJustAskOverlayFallback(): void {

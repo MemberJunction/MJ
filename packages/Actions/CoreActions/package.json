@@ -71,6 +71,7 @@
     "@memberjunction/sql-dialect": "6.3.0-edge.4",
     "@memberjunction/sqlserver-dataprovider": "6.3.0-edge.4",
     "@memberjunction/storage": "6.3.0-edge.4",
+    "@memberjunction/viewing-core": "6.3.0-edge.4",
     "@memberjunction/web-search-engine": "6.3.0-edge.4",
     "@types/d3-cloud": "^1.2.9",
     "@types/d3-force": "^3.0.10",

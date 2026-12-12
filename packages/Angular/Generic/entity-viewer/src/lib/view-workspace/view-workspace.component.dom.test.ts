@@ -1846,4 +1846,56 @@ describe('ViewWorkspaceComponent (DOM)', () => {
     f.detectChanges(false);
     expect(query(f, '[data-testid="workspace-favorite-view-btn"]')).toBeNull();
   });
+
+  it('applies validated Just Ask ViewTypeConfigJson into the active ViewType while preserving existing filter pills', () => {
+    const entity = makeEntity();
+    const provider = createFakeProvider();
+    const f = renderComponentFixture(ViewWorkspaceComponent, {
+      imports: [EntityViewerModule],
+      inputs: {
+        Entity: entity,
+        Provider: provider,
+      },
+    });
+    const comp = f.componentInstance as ViewWorkspaceComponent;
+    const viewer = comp['entityViewerRef']!;
+    const selectSpy = vi.spyOn(viewer, 'SelectViewTypeByName');
+
+    // First set an active AI filter
+    comp.OnAiFilterPreviewGenerated({
+      Prompt: 'active contacts',
+      WhereClause: "Status = 'Active'",
+      HasWhereClauseChange: true,
+      SmartFilterPrompt: 'Active contacts',
+      UserExplanation: 'Filtered to Active contacts.',
+    });
+
+    // Then apply a complex Pivot ViewTypeConfigJson without modifying the filter
+    comp.OnAiFilterPreviewGenerated({
+      Prompt: 'pivot by status with heatmap',
+      WhereClause: '',
+      HasWhereClauseChange: false,
+      ViewTypeName: 'Pivot',
+      ViewTypeConfigJson: JSON.stringify({
+        rowFields: ['Status'],
+        heatmapMode: 'heatmap',
+        showGrandTotals: true,
+        showSubtotals: true,
+      }),
+      UserExplanation: 'Switched to Pivot grouped by Status with heatmap shading.',
+    });
+
+    // Filter pill stays intact while Pivot typed config is forwarded cleanly
+    expect(comp.EffectiveSmartFilterPrompt).toBe('Active contacts');
+    expect(selectSpy).toHaveBeenLastCalledWith(
+      'Pivot',
+      {
+        rowFields: ['Status'],
+        heatmapMode: 'heatmap',
+        showGrandTotals: true,
+        showSubtotals: true,
+      },
+      { persist: false }
+    );
+  });
 });

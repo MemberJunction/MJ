@@ -2,7 +2,7 @@ import { EntityFieldInfo, EntityFieldTSType, EntityInfo, IsDateOnlySQLType } fro
 import type { ViewingFieldValue, ViewingRecord } from '../types/view-metadata.types.js';
 
 /**
- * Calendar view type — placement logic.
+ * Calendar view type — placement, continuous multi-day span-bar lane packing, and Agenda grouping.
  *
  * Pure L0 functions (no Angular or DOM dependency) that turn plain record rows into items on
  * calendar days. Weeks start on Monday (ISO 8601). Days are local-time midnights: a timestamp
@@ -14,11 +14,15 @@ import type { ViewingFieldValue, ViewingRecord } from '../types/view-metadata.ty
 const DAYS_IN_WEEK = 7; // Calendar invariant: 7 days per week
 /** Maximum number of week rows displayed in a Gregorian month grid. */
 const MAX_MONTH_WEEKS = 6; // Calendar invariant: at most 6 week rows span any month
+/** Default visible event lanes per week row before collapsing extras into "+N more". */
+const DEFAULT_MAX_VISIBLE_LANES = 3; // UX density: fits comfortably inside standard month-cell height
+/** Default number of days displayed forward in Agenda mode. */
+const DEFAULT_AGENDA_WINDOW_DAYS = 30; // UX balance: one month horizon for chronological agenda scan
 
 const WEEK_DAYS = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
 
-/** The three calendar layouts. */
-export type CalendarMode = 'day' | 'week' | 'month';
+/** The four calendar layouts. */
+export type CalendarMode = 'day' | 'week' | 'month' | 'agenda';
 
 /**
  * The persisted configuration for the Calendar view type.
@@ -30,6 +34,18 @@ export interface CalendarViewConfig {
   endFieldName?: string; // case-violation-ok-legacy-back-compat: persisted view-type config keys are camelCase in DisplayState.viewTypeConfigs
   /** The layout the view opens in. Defaults to `'month'`. */
   mode?: CalendarMode; // case-violation-ok-legacy-back-compat: persisted view-type config keys are camelCase in DisplayState.viewTypeConfigs
+  /** Optional categorical field used to color-code event pills. */
+  colorByField?: string; // case-violation-ok-legacy-back-compat: persisted view-type config keys are camelCase in DisplayState.viewTypeConfigs
+  /** Optional explicit title field rendered on event pills. */
+  titleField?: string; // case-violation-ok-legacy-back-compat: persisted view-type config keys are camelCase in DisplayState.viewTypeConfigs
+  /** Show collapsible Mini-Month jump navigator sidebar. */
+  showMiniMonth?: boolean; // case-violation-ok-legacy-back-compat: persisted view-type config keys are camelCase in DisplayState.viewTypeConfigs
+  /** Enable FLS-guarded drag-to-reschedule across day cells. */
+  allowDragReschedule?: boolean; // case-violation-ok-legacy-back-compat: persisted view-type config keys are camelCase in DisplayState.viewTypeConfigs
+  /** Enable clicking empty slots to quick-create records. */
+  enableQuickCreate?: boolean; // case-violation-ok-legacy-back-compat: persisted view-type config keys are camelCase in DisplayState.viewTypeConfigs
+  /** Maximum visible stacked lanes per month day cell before showing `+N more`. */
+  maxEventsPerDayCell?: number; // case-violation-ok-legacy-back-compat: persisted view-type config keys are camelCase in DisplayState.viewTypeConfigs
 }
 
 /** A date field resolved for placement: its name and whether it holds a calendar day. */
@@ -50,6 +66,36 @@ export interface CalendarItem {
   LastDay: Date;
   /** True when the start field is date-only, so the item has no time of day. */
   AllDay: boolean;
+}
+
+/** A single continuous horizontal bar placed inside a 7-day calendar week row. */
+export interface CalendarWeekSpanSegment {
+  Item: CalendarItem;
+  /** Zero-based start column inside the week (`0..6`). */
+  StartCol: number;
+  /** Number of columns spanned inside this week (`1..7`). */
+  SpanCols: number;
+  /** Zero-based vertical stacking lane index (`0..maxVisibleLanes-1`). */
+  LaneIndex: number;
+  /** True if the event started before Monday of this week. */
+  ContinuesBefore: boolean;
+  /** True if the event continues past Sunday of this week. */
+  ContinuesAfter: boolean;
+}
+
+/** Result of {@link PackWeekSpanLanes} for a single week row. */
+export interface CalendarWeekSpanLayout {
+  /** Visible continuous bar segments positioned in CSS Grid columns. */
+  VisibleSegments: CalendarWeekSpanSegment[];
+  /** Hidden overflow items grouped by {@link DayKey} for the `+N more` popover. */
+  OverflowByDay: Map<number, CalendarItem[]>;
+}
+
+/** Single day group inside Agenda mode. */
+export interface CalendarAgendaDayGroup {
+  Day: Date;
+  DayKey: number;
+  Items: CalendarItem[];
 }
 
 /** Day-of-week labels in Monday-first order. */
@@ -207,7 +253,7 @@ export function GetMonthWeeks(anchor: Date): Date[][] {
   return weeks;
 }
 
-/** The days a layout shows: one day, the Monday-to-Sunday week, or the month grid. */
+/** The days a layout shows: one day, the Monday-to-Sunday week, month grid, or 30-day agenda window. */
 export function GetVisibleDays(mode: CalendarMode, anchor: Date): Date[] {
   if (mode === 'day') {
     return [StartOfDay(anchor)];
@@ -215,6 +261,10 @@ export function GetVisibleDays(mode: CalendarMode, anchor: Date): Date[] {
   if (mode === 'week') {
     const monday = StartOfWeek(anchor);
     return Array.from({ length: DAYS_IN_WEEK }, (_, i) => AddDays(monday, i));
+  }
+  if (mode === 'agenda') {
+    const start = StartOfDay(anchor);
+    return Array.from({ length: DEFAULT_AGENDA_WINDOW_DAYS }, (_, i) => AddDays(start, i));
   }
   return GetMonthWeeks(anchor).flat();
 }
@@ -248,16 +298,173 @@ export function GroupItemsByDay(items: CalendarItem[], days: Date[]): Map<number
   return byDay;
 }
 
-/** Moves the anchor one layout back (-1) or forward (1): a day, a week, or a month. */
+/**
+ * Packs multi-day and single-day items into non-overlapping horizontal lane rows for a 7-day week.
+ * Longer multi-day bars pack first so continuous spanning bars remain visually unbroken; items
+ * exceeding `maxVisibleLanes` are collected per day in `OverflowByDay` for `+N more` popovers.
+ */
+export function PackWeekSpanLanes(
+  items: readonly CalendarItem[],
+  weekDays: readonly Date[],
+  maxVisibleLanes: number = DEFAULT_MAX_VISIBLE_LANES
+): CalendarWeekSpanLayout {
+  const overflowByDay = new Map<number, CalendarItem[]>();
+  for (const day of weekDays) {
+    overflowByDay.set(DayKey(day), []);
+  }
+  if (weekDays.length === 0) {
+    return { VisibleSegments: [], OverflowByDay: overflowByDay };
+  }
+
+  const weekStart = StartOfDay(weekDays[0]);
+  const weekEnd = StartOfDay(weekDays[weekDays.length - 1]);
+  const dayKeyToCol = new Map<number, number>();
+  weekDays.forEach((d, idx) => dayKeyToCol.set(DayKey(d), idx));
+
+  const candidates: Array<{
+    Item: CalendarItem;
+    StartCol: number;
+    EndCol: number;
+    SpanCols: number;
+    ContinuesBefore: boolean;
+    ContinuesAfter: boolean;
+  }> = [];
+
+  for (const item of items) {
+    if (item.LastDay < weekStart || item.FirstDay > weekEnd) continue;
+    const clampedStart = item.FirstDay < weekStart ? weekStart : item.FirstDay;
+    const clampedEnd = item.LastDay > weekEnd ? weekEnd : item.LastDay;
+    const startCol = dayKeyToCol.get(DayKey(clampedStart)) ?? 0;
+    const endCol = dayKeyToCol.get(DayKey(clampedEnd)) ?? weekDays.length - 1;
+    candidates.push({
+      Item: item,
+      StartCol: startCol,
+      EndCol: endCol,
+      SpanCols: endCol - startCol + 1,
+      ContinuesBefore: item.FirstDay < weekStart,
+      ContinuesAfter: item.LastDay > weekEnd,
+    });
+  }
+
+  // Sort by StartCol ascending, then longer span first, then chronological Start time
+  candidates.sort((a, b) => {
+    if (a.StartCol !== b.StartCol) return a.StartCol - b.StartCol;
+    if (b.SpanCols !== a.SpanCols) return b.SpanCols - a.SpanCols;
+    return a.Item.Start.getTime() - b.Item.Start.getTime();
+  });
+
+  const laneOccupancy: boolean[][] = [];
+  const visibleSegments: CalendarWeekSpanSegment[] = [];
+
+  for (const seg of candidates) {
+    let assignedLane = -1;
+    for (let lane = 0; lane < maxVisibleLanes; lane++) {
+      if (!laneOccupancy[lane]) {
+        laneOccupancy[lane] = Array(weekDays.length).fill(false);
+      }
+      let free = true;
+      for (let col = seg.StartCol; col <= seg.EndCol; col++) {
+        if (laneOccupancy[lane][col]) {
+          free = false;
+          break;
+        }
+      }
+      if (free) {
+        for (let col = seg.StartCol; col <= seg.EndCol; col++) {
+          laneOccupancy[lane][col] = true;
+        }
+        assignedLane = lane;
+        break;
+      }
+    }
+
+    if (assignedLane >= 0) {
+      visibleSegments.push({
+        Item: seg.Item,
+        StartCol: seg.StartCol,
+        SpanCols: seg.SpanCols,
+        LaneIndex: assignedLane,
+        ContinuesBefore: seg.ContinuesBefore,
+        ContinuesAfter: seg.ContinuesAfter,
+      });
+    } else {
+      for (let col = seg.StartCol; col <= seg.EndCol; col++) {
+        overflowByDay.get(DayKey(weekDays[col]))?.push(seg.Item);
+      }
+    }
+  }
+
+  return { VisibleSegments: visibleSegments, OverflowByDay: overflowByDay };
+}
+
+/**
+ * Groups items chronologically by day for Agenda mode, omitting empty days.
+ */
+export function GroupItemsForAgenda(
+  items: readonly CalendarItem[],
+  days: readonly Date[]
+): CalendarAgendaDayGroup[] {
+  const byDay = GroupItemsByDay([...items], [...days]);
+  const groups: CalendarAgendaDayGroup[] = [];
+  for (const day of days) {
+    const key = DayKey(day);
+    const list = byDay.get(key);
+    if (list && list.length > 0) {
+      groups.push({ Day: day, DayKey: key, Items: list });
+    }
+  }
+  return groups;
+}
+
+/**
+ * Computes shifted start/end field patch values when dragging a calendar event to `targetDay`.
+ */
+export function ComputeRescheduledDatePatch(
+  item: CalendarItem,
+  targetDay: Date,
+  startField: CalendarField,
+  endField: CalendarField | null
+): Record<string, string> {
+  const deltaDays = Math.round(
+    (StartOfDay(targetDay).getTime() - item.FirstDay.getTime()) / (24 * 60 * 60 * 1000)
+  );
+  const nextStart = AddDays(item.Start, deltaDays);
+  const patch: Record<string, string> = {
+    [startField.Name]: formatPatchDate(nextStart, startField.DateOnly),
+  };
+  if (endField) {
+    const origEnd = ToCalendarDate(item.Record[endField.Name], endField.DateOnly);
+    if (origEnd) {
+      const nextEnd = AddDays(origEnd, deltaDays);
+      patch[endField.Name] = formatPatchDate(nextEnd, endField.DateOnly);
+    }
+  }
+  return patch;
+}
+
+function formatPatchDate(date: Date, dateOnly: boolean): string {
+  if (dateOnly) {
+    const y = date.getFullYear();
+    const m = String(date.getMonth() + 1).padStart(2, '0');
+    const d = String(date.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+  return date.toISOString();
+}
+
+/** Moves the anchor one layout back (-1) or forward (1): a day, a week, a month, or a 30-day agenda page. */
 export function ShiftAnchor(mode: CalendarMode, anchor: Date, step: -1 | 1): Date {
   if (mode === 'month') {
     return new Date(anchor.getFullYear(), anchor.getMonth() + step, 1);
+  }
+  if (mode === 'agenda') {
+    return AddDays(anchor, DEFAULT_AGENDA_WINDOW_DAYS * step);
   }
   return AddDays(anchor, mode === 'week' ? DAYS_IN_WEEK * step : step);
 }
 
 /**
- * Class facade over the pure calendar placement primitives.
+ * Class facade over the pure calendar placement, lane-packing, and agenda primitives.
  */
 export class CalendarPlacement {
   public static readonly WeekDays = CALENDAR_WEEK_DAYS;
@@ -274,5 +481,8 @@ export class CalendarPlacement {
   public static GetMonthWeeks = GetMonthWeeks;
   public static GetVisibleDays = GetVisibleDays;
   public static GroupItemsByDay = GroupItemsByDay;
+  public static PackWeekSpanLanes = PackWeekSpanLanes;
+  public static GroupItemsForAgenda = GroupItemsForAgenda;
+  public static ComputeRescheduledDatePatch = ComputeRescheduledDatePatch;
   public static ShiftAnchor = ShiftAnchor;
 }

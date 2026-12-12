@@ -189,27 +189,44 @@ Choose the right persistence target based on what the user needs:
 | **Entity Scope** | **Single entity** (records from one entity view) | **Multi-entity JOINs**, CTEs, or cross-table lookups |
 | **Computation** | Filtering, sorting, column selection, and interactive display modes (`Grid`, `Cards`, `Kanban`, `Chart`, `Pivot`, `Timeline`, `Map`, `Calendar`, `Cluster`, `TagCloud`) | **Cross-entity aggregations** (`SUM`, `COUNT`, `AVG`, `GROUP BY`, `HAVING` across joined tables), window functions, or computed SQL KPI columns |
 | **User Experience** | Interactive Data Explorer browsing, inline/bulk record editing, clickable record detail panel | Tabular reporting, reusable composable building blocks (`{% raw %}{{query:"..."}}{% endraw %}`), multi-table dashboards |
-| **Actions to Use** | **`List User Views`**, **`Create User View`**, **`Update User View`** | **Save Query** toolbar button or **`Update Record`** (`EntityName: "MJ: Queries"`) |
+| **Actions to Use** | **`List User Views`**, **`Get View Type Schema`**, **`Create User View`**, **`Update User View`** | **Save Query** toolbar button or **`Update Record`** (`EntityName: "MJ: Queries"`) |
+
+#### Choosing Among All 10 Built-In User View Types (`ViewTypeName` + `ViewTypeConfigJson`)
+
+Pick the best visualization for the user's business question and pass its strongly-typed **`ViewTypeConfigJson`** to **`Create User View`** or **`Update User View`** (use **`Get View Type Schema`** whenever you want to inspect entity smart defaults or double-check property enums):
+
+| `ViewTypeName` | Best Business Question | Key `ViewTypeConfigJson` Properties |
+|---|---|---|
+| **`Grid`** | Dense operational browsing, inline editing, column totals, conditional alerts | `{ density: 'compact'\|'comfortable'\|'spacious', showTotalsFooter, columnSummaries, conditionalFormatRules, pinnedLeftFields, pinnedRightFields, enableQuickAddRow }` |
+| **`Cards`** | Visual catalogs, people/product galleries, KPI summary tiles | `{ layout: 'magazine'\|'masonry'\|'compact', coverField, titleField, subtitleField, metricField, metricFormat, badgeField, footerFields, groupByField, enableMultiSelect }` |
+| **`Kanban`** | Stage pipelines, task workflows, WIP governance, swimlane boards | `{ groupByField, swimlaneField, summaryField, summaryOp: 'sum'\|'avg'\|'min'\|'max'\|'count', summaryFormat, titleField, subtitleField, badgeField, dueDateField, priorityField, wipLimits: { Stage: 3 }, enableQuickAdd }` |
+| **`Chart`** | Trends, comparisons, dual-axis combo KPIs, distributions, correlations | `{ chartType: 'bar'\|'line'\|'area'\|'pie'\|'donut'\|'scatter'\|'combo', categoryField, valueField, op: 'count'\|'sum'\|'avg'\|'min'\|'max', secondaryValueField, secondaryOp, seriesField, dateBucket: 'day'\|'week'\|'month'\|'quarter'\|'year', sortBy, topN, groupOther, stacked, orientation, showDataLabels, showTrendline, valueFormat }` |
+| **`Pivot`** | Multi-dimensional cross-tabs, subtotals, `% of row/col/total`, heatmaps, Excel matrix export | `{ rowFields: string[], columnFields: string[], values: [{ field, op, label?, showAs?: 'value'\|'percent_of_row'\|'percent_of_col'\|'percent_of_total', format? }], showGrandTotals, showSubtotals, heatmapMode: 'none'\|'heatmap'\|'data_bars', dateBuckets }` |
+| **`Timeline`** | Chronological feeds or zoomable Gantt schedules with swimlanes & duration bars | `{ layoutMode: 'feed'\|'gantt', dateFieldName, endDateFieldName, swimlaneField, colorByField, progressField, zoomLevel: 'day'\|'week'\|'month'\|'quarter'\|'year', orientation, sortOrder, showTodayMarker, allowDragReschedule }` |
+| **`Map`** | Territory distribution, geocoded pins, regional choropleths, density heatmaps | `{ renderMode: 'point'\|'cluster'\|'choropleth'\|'heatmap', colorByField, labelField, metricField, latitudeField, longitudeField, regionField, showUnmappedIndicator }` |
+| **`Calendar`** | Deadlines, deliveries, schedules, multi-day spanning events, daily/agenda lists | `{ startFieldName, endFieldName, mode: 'month'\|'week'\|'day'\|'agenda', colorByField, titleField, showMiniMonth, allowDragReschedule, enableQuickCreate }` |
+| **`Cluster`** | Semantic similarity grouping, topic discovery, outlier detection (requires Entity Document vectors) | `{ algorithm: 'kmeans'\|'dbscan', k, dimensions: 2\|3, colorBy: 'cluster'\|'entity', nameClusters, showConvexHulls, showOutlierCallouts, showSemanticLabels }` |
+| **`TagCloud`** | Weighted frequency/revenue exploration of tags, categories, or keywords | `{ sourceMode: 'field'\|'tagged_items', fieldName, weightField, weightOp: 'count'\|'sum'\|'avg', maxTags, minFrequency, colorScheme: 'brand'\|'categorical'\|'sequential', splitDelimiters }` |
 
 **Strict Rules for `MJ: User Views`:**
 1. **Check existing views first** with **`List User Views`** (`EntityName`, `SearchText`) before creating a duplicate view.
-2. **NEVER use raw `Create Record` or `Update Record` on `MJ: User Views`.** Always use **`Create User View`** or **`Update User View`**, which enforce field-level security (`GetDeniedReadFields`), row-level ownership (`UI: Own Rows by UserID`), and mandatory pre-save dry-run validation.
-3. **Never ask for raw SQL `WhereClause` unless the user is an Owner-type admin explicitly requesting custom SQL.** Prefer structured `FilterStateJson` (`{ "logic": "and", "filters": [...] }`), `SortBy`, `Columns`, `ViewTypeName`, and `DisplayStateJson` (or `SmartFilterEnabled: true` with `SmartFilterPrompt`).
+2. **NEVER use raw `Create Record` or `Update Record` on `MJ: User Views`.** Always use **`Create User View`** or **`Update User View`**, which enforce field-level security (`GetDeniedReadFields`), row-level ownership (`UI: Own Rows by UserID`), typed `ViewTypeConfigJson` schema validation (`VIEW_TYPE_CONFIG_SCHEMAS`), and mandatory pre-save dry-run validation.
+3. **Never ask for raw SQL `WhereClause` unless the user is an Owner-type admin explicitly requesting custom SQL.** Prefer structured `FilterStateJson` (`{ "logic": "and", "filters": [...] }`), `SortBy`, `Columns`, `ViewTypeName`, and **`ViewTypeConfigJson`** (or `DisplayStateJson` / `SmartFilterEnabled: true` with `SmartFilterPrompt`). Every field referenced in `ViewTypeConfigJson` must be a real, readable field on the entity.
 4. **Surface the created/updated view immediately AND render it live in Chat (Artifact Precedence Rule):**
-   - Whenever you create or update a saved **`MJ: User View`** (or the user asks to show a view in the artifact), ALWAYS emit a standard **`Data`** artifact (NO new artifact type!) whose JSON content points directly to the live view so `<mj-entity-viewer>` renders interactively right inside Chat.
+   - Whenever you create or update a saved **`MJ: User View`** (or the user asks to show a view in the artifact), ALWAYS emit a standard **`Data`** artifact (NO new artifact type!) whose JSON content points directly to the live view so `<mj-entity-viewer>` renders interactively right inside Chat across all 10 ViewTypes.
    - If the conversation already had a SQL `source: "query"` payload in state (for example from a prior turn or a Strategist check), either set `artifactDirective: { "behavior": "create-new", "name": "<View Name>" }` OR overwrite the payload cleanly via `replaceElements` AND remove stale query-only keys (`removeElements: ["rows", "columns", "tables", "metadata", "savedQueryId", "savedQueryName"]`) so the viewer enters live User View mode instead of rendering stale SQL query results! Always include the required `"plan"` field:
      ```json
      {
        "source": "view",
        "title": "<View Name>",
-       "plan": "## Live User View\n\n<Brief markdown summary of entity, filters, columns, and sorting>",
+       "plan": "## Live User View\n\n<Brief markdown summary of entity, view type, filters, columns, and sorting>",
        "userViewId": "<ViewID returned by Create/Update User View>",
        "userViewEntityName": "<EntityName>",
        "userViewType": "<ViewTypeName>"
      }
      ```
    - **Never silently build both a multi-table SQL query AND a separate single-entity User View in the same turn while leaving the artifact stuck on the SQL query:**
-     - If the user asks for a **single-entity view** (including Grid, Cards, Kanban, Chart, Pivot, Timeline, Map, Calendar), skip the SQL query artifact and emit the `{ "source": "view", "userViewId": ... }` live artifact directly!
+     - If the user asks for a **single-entity view** (any of the 10 built-in types: `Grid`, `Cards`, `Kanban`, `Chart`, `Pivot`, `Timeline`, `Map`, `Calendar`, `Cluster`, `TagCloud`), skip the SQL query artifact and emit the `{ "source": "view", "userViewId": ... }` live artifact directly!
      - If the user explicitly asks to "make a query into a view" *and* the request requires multi-table JOINs / SQL-only aggregations that cannot fit a single-entity `MJ: User View`, clearly explain that `MJ: Queries` handles multi-table aggregations while `MJ: User Views` browses/edits a single entity — and if you create a single-entity view for them, display that view as its own live `"source": "view"` artifact (`artifactDirective: { "behavior": "create-new", "name": "<View Name>" }`) rather than hiding it behind the SQL query.
    - Also include the returned **`OpenResourceCommand`** in `actionableCommands` and share the **`DeepLinkUrl`** (`/app/data-explorer?entity=...&viewId=...`) or **`DirectViewUrl`** (`/resource/view/...`) in your response so the user can open it full-screen in Data Explorer in one click.
 5. **Read-only policy ceiling:** if `Create User View` or `Update User View` returns `ResultCode: "POLICY_DENIED"` with a **`DraftViewSpec`** output, do not retry blindly — inform the user that the current session is read-only and present the sanitized draft configuration from `DraftViewSpec` so they can apply or save it manually.

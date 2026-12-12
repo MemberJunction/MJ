@@ -13,10 +13,6 @@
     },
     "primaryKey": {
       "ID": "964FF5F8-E907-42F8-97F7-ED9988FAB5F2"
-    },
-    "sync": {
-      "lastModified": "2026-06-09T06:32:37.161Z",
-      "checksum": "6c2754ca24a6d8e97f0fea33bdb2c937f5a52f74df0ec84e6fda5cfe72b11110"
     }
   },
   {
@@ -25,18 +21,14 @@
       "DisplayName": "Cards",
       "Description": "Renders each record as a card in a responsive grid layout, surfacing key fields visually. Useful for browsing image- or summary-oriented data.",
       "DriverClass": "CardsViewType",
-      "PropertySheetDriverClass": null,
+      "PropertySheetDriverClass": "CardsViewPropSheet",
       "Icon": "fa-solid fa-grip",
       "Sequence": 20,
       "IsActive": 1,
-      "SupportsConfiguration": 0
+      "SupportsConfiguration": 1
     },
     "primaryKey": {
       "ID": "0710F394-1FC4-4784-B1B1-9667DE2036E5"
-    },
-    "sync": {
-      "lastModified": "2026-06-09T06:32:37.176Z",
-      "checksum": "666dbfbba2b30b79cfe10aa468b175de4bbe654e667265583908bfb81a29d776"
     }
   },
   {
@@ -53,10 +45,6 @@
     },
     "primaryKey": {
       "ID": "BCD1C1B8-158A-45A4-9525-D4A2BC096AAF"
-    },
-    "sync": {
-      "lastModified": "2026-06-09T06:32:37.191Z",
-      "checksum": "95e9b4a9cde71cd7418518e1ceec6d84c8a640c6bb798946ce346dd1929880bc"
     }
   },
   {
@@ -73,10 +61,6 @@
     },
     "primaryKey": {
       "ID": "ECC439A3-2042-4B01-80B0-C64D267684BA"
-    },
-    "sync": {
-      "lastModified": "2026-06-09T06:32:37.204Z",
-      "checksum": "80dca52612e462619c6db5d4d4e7b5aeae98ba44792ddd24424cac97798397f8"
     }
   },
   {
@@ -93,10 +77,6 @@
     },
     "primaryKey": {
       "ID": "E96278BA-C2FF-49CF-AFA6-5A2674A84526"
-    },
-    "sync": {
-      "lastModified": "2026-10-28T00:36:10.279Z",
-      "checksum": "be833a1e6798d35a55902aa6d2e155013e4f8065f28c98fabded742085757da3"
     }
   },
   {
@@ -113,10 +93,6 @@
     },
     "primaryKey": {
       "ID": "FBB362C5-05EE-4CE8-875B-037806392CDD"
-    },
-    "sync": {
-      "lastModified": "2026-06-09T06:32:37.220Z",
-      "checksum": "a6907cbb1529128a6599f31d4865261ddd703511515effddf3e9bae024447188"
     }
   },
   {
@@ -133,10 +109,6 @@
     },
     "primaryKey": {
       "ID": "D817A859-720B-49C7-A0B3-BD8C6C23E189"
-    },
-    "sync": {
-      "lastModified": "2026-06-09T06:32:37.233Z",
-      "checksum": "cedf27a5c36cacbaeccc6a82d70486b145f9dc637e561bc848aac20451a57033"
     }
   },
   {

@@ -74,6 +74,7 @@ import { ClientClauseScreen } from '@memberjunction/generic-database-provider';
 import { CreateUserViewAction } from '../custom/views/create-user-view.action';
 import { UpdateUserViewAction } from '../custom/views/update-user-view.action';
 import { ListUserViewsAction } from '../custom/views/list-user-views.action';
+import { GetViewTypeSchemaAction } from '../custom/views/get-view-type-schema.action';
 import { CheckWhereClauseForDeniedFields, CollectDeniedReadFieldNames } from '../custom/views/user-view-validation';
 
 const HR_ROLE_ID = 'A0000000-0000-0000-0000-000000000001';
@@ -85,6 +86,13 @@ const SECRET_ENTITY_ID = 'E0000000-0000-0000-0000-000000000003';
 const GRID_VIEW_TYPE_ID = 'VT000000-0000-0000-0000-000000000001';
 const CARDS_VIEW_TYPE_ID = 'VT000000-0000-0000-0000-000000000002';
 const TIMELINE_VIEW_TYPE_ID = 'VT000000-0000-0000-0000-000000000003';
+const KANBAN_VIEW_TYPE_ID = 'VT000000-0000-0000-0000-000000000004';
+const CHART_VIEW_TYPE_ID = 'VT000000-0000-0000-0000-000000000005';
+const PIVOT_VIEW_TYPE_ID = 'VT000000-0000-0000-0000-000000000006';
+const MAP_VIEW_TYPE_ID = 'VT000000-0000-0000-0000-000000000007';
+const CALENDAR_VIEW_TYPE_ID = 'VT000000-0000-0000-0000-000000000008';
+const CLUSTER_VIEW_TYPE_ID = 'VT000000-0000-0000-0000-000000000009';
+const TAGCLOUD_VIEW_TYPE_ID = 'VT000000-0000-0000-0000-000000000010';
 const AGENT_ID = 'AG000000-0000-0000-0000-000000000001';
 
 function buildUser(
@@ -340,6 +348,13 @@ function setupDefaultRunView(dryRunOverride?: (p: RunViewParams) => MockRunViewR
         { ID: GRID_VIEW_TYPE_ID, Name: 'Grid', DisplayName: 'Grid', DriverClass: 'GridViewType', IsActive: true },
         { ID: CARDS_VIEW_TYPE_ID, Name: 'Cards', DisplayName: 'Cards', DriverClass: 'CardsViewType', IsActive: true },
         { ID: TIMELINE_VIEW_TYPE_ID, Name: 'Timeline', DisplayName: 'Timeline', DriverClass: 'TimelineViewType', IsActive: true },
+        { ID: KANBAN_VIEW_TYPE_ID, Name: 'Kanban', DisplayName: 'Kanban', DriverClass: 'KanbanViewType', IsActive: true },
+        { ID: CHART_VIEW_TYPE_ID, Name: 'Chart', DisplayName: 'Chart', DriverClass: 'ChartViewType', IsActive: true },
+        { ID: PIVOT_VIEW_TYPE_ID, Name: 'Pivot', DisplayName: 'Pivot', DriverClass: 'PivotViewType', IsActive: true },
+        { ID: MAP_VIEW_TYPE_ID, Name: 'Map', DisplayName: 'Map', DriverClass: 'MapViewType', IsActive: true },
+        { ID: CALENDAR_VIEW_TYPE_ID, Name: 'Calendar', DisplayName: 'Calendar', DriverClass: 'CalendarViewType', IsActive: true },
+        { ID: CLUSTER_VIEW_TYPE_ID, Name: 'Cluster', DisplayName: 'Cluster', DriverClass: 'ClusterViewType', IsActive: true },
+        { ID: TAGCLOUD_VIEW_TYPE_ID, Name: 'TagCloud', DisplayName: 'Tag Cloud', DriverClass: 'TagCloudViewType', IsActive: true },
     ];
     runViewMock.mockImplementation(async (params: RunViewParams) => {
         if (params.EntityName === 'MJ: View Types') {
@@ -873,13 +888,17 @@ describe('Query Builder MJ: User Views CoreActions', () => {
             'Create User View',
             'Update User View',
             'List User Views',
+            'Get View Type Schema',
         ]);
         const uuidRegex = /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/;
         for (const action of actionsJson) {
             expect(action.primaryKey?.ID).toMatch(uuidRegex);
             expect(action.sync).toBeUndefined();
             expect(action.fields.DriverClass).toBe(action.fields.Name);
-            const expectedLevel = action.fields.Name === 'List User Views' ? 'read' : 'write-recoverable';
+            const expectedLevel =
+                action.fields.Name === 'List User Views' || action.fields.Name === 'Get View Type Schema'
+                    ? 'read'
+                    : 'write-recoverable';
             expect(action.fields.Config?.sideEffectLevel).toBe(expectedLevel);
             const paramNames = (action.relatedEntities?.['MJ: Action Params'] ?? []).map((p) => p.fields.Name);
             expect(new Set(paramNames).size).toBe(paramNames.length);
@@ -903,6 +922,12 @@ describe('Query Builder MJ: User Views CoreActions', () => {
         expect(
             actionsJson[1].relatedEntities?.['MJ: Action Params']?.find((p) => p.fields.Name === 'ViewID')?.fields.Type
         ).toBe('Both');
+        expect(
+            actionsJson[0].relatedEntities?.['MJ: Action Params']?.find((p) => p.fields.Name === 'ViewTypeConfigJson')?.fields.Type
+        ).toBe('Input');
+        expect(
+            actionsJson[1].relatedEntities?.['MJ: Action Params']?.find((p) => p.fields.Name === 'ViewTypeConfigJson')?.fields.Type
+        ).toBe('Input');
         expect(
             actionsJson[1].relatedEntities?.['MJ: Action Params']?.find((p) => p.fields.Name === 'ViewTypeName')?.fields.Type
         ).toBe('Both');
@@ -1401,5 +1426,333 @@ describe('Query Builder MJ: User Views CoreActions', () => {
         const smartDryRun = runViewMock.mock.calls.find(([rvParams]) => rvParams.EntityName === 'Employees')?.[0] as RunViewParams;
         expect(smartDryRun.ExtraFilter).toBe("Department = 'Engineering'");
         expect(existingView.SmartFilterWhereClause).toBe("Department = 'Engineering'");
+    });
+
+    it('creates strongly-typed User Views with ViewTypeConfigJson across all 10 built-in ViewTypes', async () => {
+        const employees = buildEmployeesEntity();
+        setupDefaultRunView();
+
+        const cases: Array<{ viewTypeName: string; expectedId: string; config: Record<string, unknown> }> = [
+            {
+                viewTypeName: 'Grid',
+                expectedId: GRID_VIEW_TYPE_ID,
+                config: {
+                    density: 'compact',
+                    showTotalsFooter: true,
+                    enableQuickAddRow: true,
+                    pinnedLeftFields: ['Name'],
+                    conditionalFormatRules: [{ id: 'r1', field: 'Department', style: 'badge', op: 'eq', value: 'Engineering', tone: 'brand' }],
+                },
+            },
+            {
+                viewTypeName: 'Cards',
+                expectedId: CARDS_VIEW_TYPE_ID,
+                config: {
+                    layout: 'magazine',
+                    titleField: 'Name',
+                    subtitleField: 'Department',
+                    metricField: 'Salary',
+                    metricFormat: 'currency',
+                    footerFields: ['HireDate'],
+                    enableMultiSelect: true,
+                },
+            },
+            {
+                viewTypeName: 'Kanban',
+                expectedId: KANBAN_VIEW_TYPE_ID,
+                config: {
+                    groupByField: 'Department',
+                    summaryField: 'Salary',
+                    summaryOp: 'sum',
+                    summaryFormat: 'currency',
+                    titleField: 'Name',
+                    dueDateField: 'HireDate',
+                    wipLimits: { Engineering: 5, Sales: 3 },
+                    enableQuickAdd: true,
+                },
+            },
+            {
+                viewTypeName: 'Chart',
+                expectedId: CHART_VIEW_TYPE_ID,
+                config: {
+                    chartType: 'combo',
+                    categoryField: 'Department',
+                    valueField: 'Salary',
+                    op: 'sum',
+                    secondaryValueField: 'Salary',
+                    secondaryOp: 'avg',
+                    sortBy: 'value_desc',
+                    topN: 10,
+                    groupOther: true,
+                    showDataLabels: true,
+                    valueFormat: 'currency',
+                },
+            },
+            {
+                viewTypeName: 'Pivot',
+                expectedId: PIVOT_VIEW_TYPE_ID,
+                config: {
+                    rowFields: ['Department'],
+                    columnFields: ['HireDate'],
+                    values: [{ field: 'Salary', op: 'sum', showAs: 'percent_of_row', format: 'currency' }],
+                    showGrandTotals: true,
+                    showSubtotals: true,
+                    heatmapMode: 'heatmap',
+                    dateBuckets: { HireDate: 'quarter' },
+                },
+            },
+            {
+                viewTypeName: 'Timeline',
+                expectedId: TIMELINE_VIEW_TYPE_ID,
+                config: {
+                    layoutMode: 'gantt',
+                    dateFieldName: 'HireDate',
+                    swimlaneField: 'Department',
+                    colorByField: 'Department',
+                    zoomLevel: 'month',
+                    showTodayMarker: true,
+                },
+            },
+            {
+                viewTypeName: 'Map',
+                expectedId: MAP_VIEW_TYPE_ID,
+                config: {
+                    renderMode: 'point',
+                    colorByField: 'Department',
+                    labelField: 'Name',
+                    metricField: 'Salary',
+                    showUnmappedIndicator: true,
+                },
+            },
+            {
+                viewTypeName: 'Calendar',
+                expectedId: CALENDAR_VIEW_TYPE_ID,
+                config: {
+                    startFieldName: 'HireDate',
+                    mode: 'agenda',
+                    colorByField: 'Department',
+                    titleField: 'Name',
+                    showMiniMonth: true,
+                    enableQuickCreate: true,
+                },
+            },
+            {
+                viewTypeName: 'Cluster',
+                expectedId: CLUSTER_VIEW_TYPE_ID,
+                config: {
+                    algorithm: 'kmeans',
+                    k: 4,
+                    dimensions: 2,
+                    colorBy: 'cluster',
+                    showConvexHulls: true,
+                    showSemanticLabels: true,
+                },
+            },
+            {
+                viewTypeName: 'TagCloud',
+                expectedId: TAGCLOUD_VIEW_TYPE_ID,
+                config: {
+                    sourceMode: 'field',
+                    fieldName: 'Department',
+                    weightField: 'Salary',
+                    weightOp: 'sum',
+                    maxTags: 50,
+                    minFrequency: 1,
+                    colorScheme: 'categorical',
+                },
+            },
+        ];
+
+        for (const testCase of cases) {
+            const viewStub = makeMockViewEntity();
+            const provider = makeProvider([employees, buildUserViewsEntityInfo()], () => viewStub);
+            const params = makeRunParams(
+                'Create User View',
+                hrUser,
+                [
+                    { Name: 'EntityName', Type: 'Input', Value: 'Employees' },
+                    { Name: 'Name', Type: 'Input', Value: `Typed ${testCase.viewTypeName}` },
+                    { Name: 'ViewTypeName', Type: 'Input', Value: testCase.viewTypeName },
+                    { Name: 'ViewTypeConfigJson', Type: 'Input', Value: testCase.config },
+                ],
+                provider
+            );
+
+            const res = await new CreateUserViewAction().Run(params);
+            expect(res.Success, `${testCase.viewTypeName} failed: ${res.Message}`).toBe(true);
+            expect(viewStub.ViewTypeID).toBe(testCase.expectedId);
+            const persisted = JSON.parse(viewStub.DisplayState ?? '{}') as {
+                defaultMode?: string;
+                viewTypeConfigs?: Array<{ viewTypeId: string; config: Record<string, unknown> }>;
+            };
+            expect(persisted.defaultMode).toBe(testCase.viewTypeName.toLowerCase());
+            const entry = persisted.viewTypeConfigs?.find((c) => UUIDsEqual(c.viewTypeId, testCase.expectedId));
+            expect(entry, `${testCase.viewTypeName} config missing`).toBeDefined();
+            expect(entry?.config).toMatchObject(testCase.config);
+        }
+    });
+
+    it('merges partial ViewTypeConfigJson updates on Update User View without clobbering existing keys', async () => {
+        const employees = buildEmployeesEntity();
+        const existingView = makeMockViewEntity({
+            ID: 'V-KANBAN-UPD',
+            UserID: hrUser.ID,
+            EntityID: EMPLOYEES_ENTITY_ID,
+            Name: 'Engineering Board',
+            ViewTypeID: KANBAN_VIEW_TYPE_ID,
+            DisplayState: JSON.stringify({
+                defaultMode: 'kanban',
+                viewTypeConfigs: [
+                    {
+                        viewTypeId: KANBAN_VIEW_TYPE_ID,
+                        config: { groupByField: 'Department', titleField: 'Name' },
+                    },
+                ],
+            }),
+        });
+        const provider = makeProvider([employees, buildUserViewsEntityInfo()], () => existingView);
+        setupDefaultRunView();
+
+        const res = await new UpdateUserViewAction().Run(
+            makeRunParams(
+                'Update User View',
+                hrUser,
+                [
+                    { Name: 'ViewID', Type: 'Input', Value: 'V-KANBAN-UPD' },
+                    { Name: 'ViewTypeConfigJson', Type: 'Input', Value: { wipLimits: { Engineering: 3 }, enableQuickAdd: true } },
+                ],
+                provider
+            )
+        );
+        expect(res.Success).toBe(true);
+        const persisted = JSON.parse(existingView.DisplayState ?? '{}') as {
+            viewTypeConfigs?: Array<{ viewTypeId: string; config: Record<string, unknown> }>;
+        };
+        const entry = persisted.viewTypeConfigs?.find((c) => UUIDsEqual(c.viewTypeId, KANBAN_VIEW_TYPE_ID));
+        expect(entry?.config).toEqual({
+            groupByField: 'Department',
+            titleField: 'Name',
+            wipLimits: { Engineering: 3 },
+            enableQuickAdd: true,
+        });
+    });
+
+    it('rejects invalid enums, unknown fields, negative WIP limits, and FLS-denied fields in ViewTypeConfigJson', async () => {
+        const employees = buildEmployeesEntity();
+        const viewStub = makeMockViewEntity();
+        const provider = makeProvider([employees, buildUserViewsEntityInfo()], () => viewStub);
+        setupDefaultRunView();
+
+        // 1. Invalid enum value in Chart.chartType
+        const badEnum = await new CreateUserViewAction().Run(
+            makeRunParams(
+                'Create User View',
+                hrUser,
+                [
+                    { Name: 'EntityName', Type: 'Input', Value: 'Employees' },
+                    { Name: 'Name', Type: 'Input', Value: 'Bad Chart' },
+                    { Name: 'ViewTypeName', Type: 'Input', Value: 'Chart' },
+                    { Name: 'ViewTypeConfigJson', Type: 'Input', Value: { chartType: 'radar', categoryField: 'Department' } },
+                ],
+                provider
+            )
+        );
+        expect(badEnum.Success).toBe(false);
+        expect(badEnum.ResultCode).toBe('INVALID_FILTER');
+        expect(badEnum.Message).toContain('Chart.chartType');
+        expect(badEnum.ErrorRecovery?.RecoverySuggestion).toContain('Valid Chart keys');
+
+        // 2. Unknown field in Kanban.swimlaneField
+        const unknownField = await new CreateUserViewAction().Run(
+            makeRunParams(
+                'Create User View',
+                hrUser,
+                [
+                    { Name: 'EntityName', Type: 'Input', Value: 'Employees' },
+                    { Name: 'Name', Type: 'Input', Value: 'Unknown Field' },
+                    { Name: 'ViewTypeName', Type: 'Input', Value: 'Kanban' },
+                    { Name: 'ViewTypeConfigJson', Type: 'Input', Value: { groupByField: 'Department', swimlaneField: 'GhostField' } },
+                ],
+                provider
+            )
+        );
+        expect(unknownField.Success).toBe(false);
+        expect(unknownField.ResultCode).toBe('INVALID_FILTER');
+        expect(unknownField.Message).toContain('GhostField');
+
+        // 3. Negative WIP limit in Kanban.wipLimits
+        const badWip = await new CreateUserViewAction().Run(
+            makeRunParams(
+                'Create User View',
+                hrUser,
+                [
+                    { Name: 'EntityName', Type: 'Input', Value: 'Employees' },
+                    { Name: 'Name', Type: 'Input', Value: 'Negative WIP' },
+                    { Name: 'ViewTypeName', Type: 'Input', Value: 'Kanban' },
+                    { Name: 'ViewTypeConfigJson', Type: 'Input', Value: { groupByField: 'Department', wipLimits: { Engineering: -2 } } },
+                ],
+                provider
+            )
+        );
+        expect(badWip.Success).toBe(false);
+        expect(badWip.ResultCode).toBe('INVALID_FILTER');
+        expect(badWip.Message).toContain('wipLimits');
+
+        // 4. FLS-denied field (Salary) for internUser across multiple ViewTypes
+        const flsPayloads: Array<{ viewTypeName: string; config: Record<string, unknown> }> = [
+            { viewTypeName: 'Kanban', config: { groupByField: 'Department', summaryField: 'Salary', summaryOp: 'sum' } },
+            { viewTypeName: 'Chart', config: { chartType: 'combo', categoryField: 'Department', valueField: 'Salary', op: 'sum' } },
+            { viewTypeName: 'Pivot', config: { rowFields: ['Department'], values: [{ field: 'Salary', op: 'avg' }] } },
+            { viewTypeName: 'Cards', config: { layout: 'magazine', titleField: 'Name', metricField: 'Salary' } },
+            { viewTypeName: 'TagCloud', config: { sourceMode: 'field', fieldName: 'Department', weightField: 'Salary', weightOp: 'sum' } },
+            { viewTypeName: 'Grid', config: { pinnedLeftFields: ['Salary'] } },
+        ];
+        for (const payload of flsPayloads) {
+            const flsRes = await new CreateUserViewAction().Run(
+                makeRunParams(
+                    'Create User View',
+                    internUser,
+                    [
+                        { Name: 'EntityName', Type: 'Input', Value: 'Employees' },
+                        { Name: 'Name', Type: 'Input', Value: `FLS ${payload.viewTypeName}` },
+                        { Name: 'ViewTypeName', Type: 'Input', Value: payload.viewTypeName },
+                        { Name: 'ViewTypeConfigJson', Type: 'Input', Value: payload.config },
+                    ],
+                    provider
+                )
+            );
+            expect(flsRes.Success, `FLS ${payload.viewTypeName} must fail`).toBe(false);
+            expect(flsRes.ResultCode, `FLS ${payload.viewTypeName} code`).toBe('PERMISSION_DENIED');
+        }
+        expect(viewStub.Save).not.toHaveBeenCalled();
+    });
+
+    it('returns all 10 ViewType schemas and FLS-safe smart defaults via GetViewTypeSchemaAction', async () => {
+        const employees = buildEmployeesEntity();
+        const provider = makeProvider([employees, buildUserViewsEntityInfo()], () => makeMockViewEntity());
+
+        // 1. All 10 schemas
+        const allParams = makeRunParams('Get View Type Schema', hrUser, [], provider);
+        const allRes = await new GetViewTypeSchemaAction().Run(allParams);
+        expect(allRes.Success).toBe(true);
+        const names = getOutput(allParams, 'ViewTypeNames') as string[];
+        expect(names).toHaveLength(10);
+        expect(names).toEqual(['Grid', 'Cards', 'Kanban', 'Chart', 'Pivot', 'Timeline', 'Map', 'Calendar', 'Cluster', 'TagCloud']);
+
+        // 2. Single schema + FLS-safe entity defaults for internUser (Salary omitted)
+        const singleParams = makeRunParams(
+            'Get View Type Schema',
+            internUser,
+            [
+                { Name: 'ViewTypeName', Type: 'Input', Value: 'Pivot' },
+                { Name: 'EntityName', Type: 'Input', Value: 'Employees' },
+            ],
+            provider
+        );
+        const singleRes = await new GetViewTypeSchemaAction().Run(singleParams);
+        expect(singleRes.Success).toBe(true);
+        const defaults = getOutput(singleParams, 'RecommendedDefaults') as Record<string, string | null>;
+        expect(defaults.ChartMeasureField).not.toBe('Salary');
+        expect(defaults.PivotMeasureField).not.toBe('Salary');
     });
 });

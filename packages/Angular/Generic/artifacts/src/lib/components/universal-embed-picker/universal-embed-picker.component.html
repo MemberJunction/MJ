@@ -1,0 +1,231 @@
+@if (Visible) {
+  <div class="mj-embed-picker-backdrop" data-testid="universal-embed-picker-backdrop" (click)="OnCancel()">
+    <div
+      class="mj-embed-picker-dialog"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="mj-embed-picker-title"
+      data-testid="universal-embed-picker"
+      (click)="$event.stopPropagation()"
+    >
+      <header class="mj-embed-picker__header">
+        <div class="mj-embed-picker__title-group">
+          <i class="fa-solid fa-layer-group" aria-hidden="true"></i>
+          <h3 id="mj-embed-picker-title">{{ Title }}</h3>
+        </div>
+        <button
+          type="button"
+          mjButton
+          variant="icon"
+          size="sm"
+          aria-label="Close embed picker"
+          (click)="OnCancel()"
+        >
+          <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+        </button>
+      </header>
+
+      <div class="mj-embed-picker__search-bar">
+        <i class="fa-solid fa-magnifying-glass mj-embed-picker__search-icon" aria-hidden="true"></i>
+        <input
+          type="text"
+          class="mj-embed-picker__search-input"
+          placeholder="Search User Views, Artifacts, Components, Queries, or Sheets…"
+          aria-label="Search embed catalog"
+          data-testid="universal-embed-search"
+          [(ngModel)]="SearchQuery"
+        />
+      </div>
+
+      <div class="mj-embed-picker__tabs" role="tablist" aria-label="Embed source category">
+        @for (tab of VisibleTabs; track tab.Id) {
+          <button
+            type="button"
+            role="tab"
+            class="mj-embed-picker__tab"
+            [class.mj-embed-picker__tab--active]="ActiveTab === tab.Id"
+            [attr.aria-selected]="ActiveTab === tab.Id"
+            [attr.data-testid]="'embed-picker-tab-' + tab.Id"
+            (click)="SelectTab(tab.Id)"
+          >
+            <i [class]="tab.Icon" aria-hidden="true"></i>
+            <span>{{ tab.Label }}</span>
+            <span class="mj-embed-picker__tab-count">{{ GetTabCount(tab.Id) }}</span>
+          </button>
+        }
+      </div>
+
+      @if (ActiveTab === 'user_views') {
+        <div class="mj-embed-picker__chips" role="group" aria-label="Filter by ViewType">
+          <button
+            type="button"
+            class="mj-embed-picker__chip"
+            [class.mj-embed-picker__chip--active]="SelectedViewTypeFilter === 'All'"
+            data-testid="embed-picker-vt-All"
+            (click)="SelectViewTypeFilter('All')"
+          >
+            All Types
+          </button>
+          @for (vt of BuiltInViewTypeOptions; track vt) {
+            <button
+              type="button"
+              class="mj-embed-picker__chip"
+              [class.mj-embed-picker__chip--active]="SelectedViewTypeFilter === vt"
+              [attr.data-testid]="'embed-picker-vt-' + vt"
+              (click)="SelectViewTypeFilter(vt)"
+            >
+              {{ vt }}
+            </button>
+          }
+        </div>
+      }
+
+      <div class="mj-embed-picker__body">
+        <div class="mj-embed-picker__list" role="listbox" aria-label="Embeddable items">
+          @if (IsLoading) {
+            <div class="mj-embed-picker__empty">
+              <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
+              <span>Loading catalog…</span>
+            </div>
+          } @else if (LoadError) {
+            <div class="mj-embed-picker__empty mj-embed-picker__empty--error">
+              <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+              <span>{{ LoadError }}</span>
+            </div>
+          } @else if (FilteredItems.length === 0) {
+            <div class="mj-embed-picker__empty" data-testid="embed-picker-empty">
+              <i class="fa-solid fa-inbox" aria-hidden="true"></i>
+              <span>No matching items found.</span>
+            </div>
+          } @else {
+            @for (item of FilteredItems; track item.Tab + ':' + item.Id) {
+              <button
+                type="button"
+                role="option"
+                class="mj-embed-picker__item"
+                [class.mj-embed-picker__item--selected]="SelectedItem?.Id === item.Id && SelectedItem?.Tab === item.Tab"
+                [attr.aria-selected]="SelectedItem?.Id === item.Id && SelectedItem?.Tab === item.Tab"
+                [attr.data-testid]="'embed-picker-item-' + item.Id"
+                (click)="SelectItem(item)"
+              >
+                <span class="mj-embed-picker__item-icon" aria-hidden="true">
+                  <i [class]="item.Icon"></i>
+                </span>
+                <span class="mj-embed-picker__item-content">
+                  <span class="mj-embed-picker__item-title">{{ item.Title }}</span>
+                  <span class="mj-embed-picker__item-sub">{{ item.Subtitle }}</span>
+                </span>
+                <span class="mj-embed-picker__item-badge">{{ item.Badge }}</span>
+              </button>
+            }
+          }
+        </div>
+
+        <aside class="mj-embed-picker__preview" data-testid="embed-picker-preview">
+          @if (SelectedItem; as sel) {
+            <div class="mj-embed-picker__preview-head">
+              <span class="mj-embed-picker__preview-icon"><i [class]="sel.Icon" aria-hidden="true"></i></span>
+              <div>
+                <div class="mj-embed-picker__preview-title">{{ sel.Title }}</div>
+                <div class="mj-embed-picker__preview-sub">{{ sel.Subtitle }}</div>
+              </div>
+            </div>
+
+            @if (sel.Description) {
+              <p class="mj-embed-picker__preview-desc">{{ sel.Description }}</p>
+            }
+
+            <div class="mj-embed-picker__field">
+              <label class="mj-embed-picker__label">Display Mode</label>
+              <div class="mj-embed-picker__mode-options" role="radiogroup" aria-label="Display Mode">
+                <button
+                  type="button"
+                  class="mj-embed-picker__mode-btn"
+                  [class.mj-embed-picker__mode-btn--active]="SelectedDisplayMode === 'live'"
+                  data-testid="embed-picker-mode-live"
+                  (click)="SelectDisplayMode('live')"
+                >
+                  <i class="fa-solid fa-bolt" aria-hidden="true"></i> Live Interactive
+                </button>
+                <button
+                  type="button"
+                  class="mj-embed-picker__mode-btn"
+                  [class.mj-embed-picker__mode-btn--active]="SelectedDisplayMode === 'card'"
+                  data-testid="embed-picker-mode-card"
+                  (click)="SelectDisplayMode('card')"
+                >
+                  <i class="fa-solid fa-id-card" aria-hidden="true"></i> Compact Card
+                </button>
+                <button
+                  type="button"
+                  class="mj-embed-picker__mode-btn"
+                  [class.mj-embed-picker__mode-btn--active]="SelectedDisplayMode === 'snapshot'"
+                  data-testid="embed-picker-mode-snapshot"
+                  (click)="SelectDisplayMode('snapshot')"
+                >
+                  <i class="fa-solid fa-snowflake" aria-hidden="true"></i> Frozen Snapshot
+                </button>
+              </div>
+            </div>
+
+            @if (sel.SourceKind === 'user_view') {
+              <div class="mj-embed-picker__field">
+                <label class="mj-embed-picker__label" for="mj-embed-vt-override">ViewType Override (optional)</label>
+                <select
+                  id="mj-embed-vt-override"
+                  class="mj-embed-picker__input"
+                  data-testid="embed-picker-vt-override"
+                  [(ngModel)]="SelectedViewTypeOverride"
+                >
+                  <option value="">Use Saved ViewType ({{ sel.ViewTypeName || 'Grid' }})</option>
+                  @for (vt of BuiltInViewTypeOptions; track vt) {
+                    <option [value]="vt">{{ vt }}</option>
+                  }
+                </select>
+              </div>
+            }
+
+            <div class="mj-embed-picker__field">
+              <label class="mj-embed-picker__label" for="mj-embed-title-override">Custom Title (optional)</label>
+              <input
+                id="mj-embed-title-override"
+                type="text"
+                class="mj-embed-picker__input"
+                [placeholder]="sel.Title"
+                data-testid="embed-picker-title-override"
+                [(ngModel)]="CustomTitle"
+              />
+            </div>
+          } @else {
+            <div class="mj-embed-picker__empty">
+              <i class="fa-solid fa-hand-pointer" aria-hidden="true"></i>
+              <span>Select an item to preview embed options.</span>
+            </div>
+          }
+        </aside>
+      </div>
+
+      <footer class="mj-embed-picker__footer">
+        <button
+          type="button"
+          mjButton
+          variant="primary"
+          [disabled]="!SelectedItem"
+          data-testid="embed-picker-confirm-btn"
+          (click)="OnConfirm()"
+        >
+          <i class="fa-solid fa-plus" aria-hidden="true"></i> Insert Embed
+        </button>
+        <button
+          type="button"
+          mjButton
+          variant="outline"
+          data-testid="embed-picker-cancel-btn"
+          (click)="OnCancel()"
+        >
+          Cancel
+        </button>
+      </footer>
+    </div>
+  </div>
+}

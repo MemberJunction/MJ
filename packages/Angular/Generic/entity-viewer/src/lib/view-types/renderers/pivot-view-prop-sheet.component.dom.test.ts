@@ -36,4 +36,29 @@ describe('PivotViewPropSheetComponent (DOM)', () => {
 
     expect(emitted[0]).toMatchObject({ rowFields: ['Quarter'] });
   });
+
+  it('supports adding multi-level rows, adding metrics, and updating ShowAs / Format', () => {
+    const fixture = renderComponentFixture(PivotViewPropSheetComponent, {
+      imports: [EntityViewerModule],
+      setup: (c) => {
+        c.entity = makePivotEntity();
+        c.config = { rowFields: ['Region'], columnFields: ['Quarter'], values: [{ field: 'Total', op: 'sum' }] };
+      },
+    });
+    const comp = fixture.componentInstance;
+    const emitted = capture(comp.configChange);
+
+    comp.AddNextRowField();
+    expect(comp.EffectiveRowFields).toHaveLength(2);
+    expect(emitted[emitted.length - 1].showSubtotals).toBe(true);
+
+    comp.AddMetric();
+    expect(comp.EffectiveMetrics).toHaveLength(2);
+    expect(comp.EffectiveMetrics[1].showAs).toBe('percent_of_row');
+
+    comp.UpdateMetricAt(0, { format: 'currency' });
+    const engineVals = PivotViewPropSheetComponent.ToEngineValues(comp.config);
+    expect(engineVals[0].Format).toBe('currency');
+    expect(engineVals[1].ShowAs).toBe('percent_of_row');
+  });
 });

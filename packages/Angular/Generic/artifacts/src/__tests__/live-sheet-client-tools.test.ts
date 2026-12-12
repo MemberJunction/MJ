@@ -429,8 +429,9 @@ describe('live-sheet-client-tool.helper', () => {
         RowCount: 2,
       });
 
-      expect(capturedRunViews).toHaveLength(1);
-      expect(capturedRunViews[0]).toMatchObject({
+      const usersRunView = capturedRunViews.find((r) => r.EntityName === 'MJ: Users');
+      expect(usersRunView).toBeDefined();
+      expect(usersRunView).toMatchObject({
         EntityName: 'MJ: Users',
         ExtraFilter: "Type='Owner'",
         Fields: ['Name', 'Email', 'ID'],

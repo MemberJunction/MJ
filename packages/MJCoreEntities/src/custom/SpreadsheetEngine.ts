@@ -1797,11 +1797,11 @@ export interface SpreadsheetEmbeddedArtifactSpec {
     EmbedID: string;
     /** Display title. */
     Title: string;
-    /** Target `MJ: Artifacts` ID. */
+    /** Target `MJ: Artifacts` ID (empty when embedding a non-artifact source like `user_view` or `saved_query`). */
     ArtifactID: string;
     /** Optional pinned `MJ: Artifact Versions` ID. */
     ArtifactVersionID?: string | null;
-    /** Target artifact type name (e.g. `'Whiteboard'`). */
+    /** Target artifact type name (e.g. `'Whiteboard'`, `'User View'`, `'Saved Query'`). */
     ArtifactTypeName: string;
     /** Viewer plugin driver class (e.g. `'WhiteboardArtifactViewerPlugin'`). */
     DriverClass?: string;
@@ -1815,6 +1815,18 @@ export interface SpreadsheetEmbeddedArtifactSpec {
     AllowInlineEdit: boolean;
     /** Latest inline JSON payload (e.g. serialized Whiteboard state). */
     InlineContentJSON?: string | null;
+    /** Universal embed source kind (defaults to `'artifact'` when omitted). */
+    SourceKind?: 'user_view' | 'saved_query' | 'artifact' | 'component_spec' | 'entity_records';
+    /** Target identifier for non-artifact embeds (`ViewID`, `QueryID`, `ComponentID`, or `EntityName`). */
+    TargetID?: string;
+    /** Target MJ entity name when `SourceKind` is `'user_view'` or `'entity_records'`. */
+    EntityName?: string;
+    /** Optional ViewType override (e.g. `'Chart'`, `'Pivot'`, `'Kanban'`) for User View embeds. */
+    ViewTypeOverride?: string | null;
+    /** Visual presentation mode (`'live' | 'card' | 'snapshot'`). */
+    DisplayMode?: 'live' | 'card' | 'snapshot';
+    /** Optional frozen snapshot payload when `DisplayMode === 'snapshot'`. */
+    FrozenSnapshot?: FrozenBlockSnapshot | null;
 }
 
 /**

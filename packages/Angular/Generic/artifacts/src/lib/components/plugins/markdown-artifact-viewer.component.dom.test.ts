@@ -22,6 +22,10 @@ import { ArtifactCommandPaletteComponent } from './artifact-command-palette.comp
 import { ArtifactAgentRegionIndicatorComponent } from '../presence/artifact-agent-region-indicator.component';
 import { DocumentCollaborationService } from '../../services/document-collaboration.service';
 import { DocumentImportExportService } from '../../services/document-import-export.service';
+import {
+  StubArtifactEmbedFrameComponent,
+  StubUniversalEmbedPickerComponent,
+} from '../artifact-embed-frame/embed-test-stubs';
 
 @Component({
   standalone: true,
@@ -336,6 +340,8 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
         ComposerModule,
         StubMarkdownComponent,
         StubArtifactTypePluginViewerComponent,
+      StubArtifactEmbedFrameComponent,
+      StubUniversalEmbedPickerComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
         ArtifactAgentRegionIndicatorComponent,
@@ -1551,6 +1557,8 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
         ComposerModule,
         StubMarkdownComponent,
         StubArtifactTypePluginViewerComponent,
+      StubArtifactEmbedFrameComponent,
+      StubUniversalEmbedPickerComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
         ArtifactAgentRegionIndicatorComponent,
@@ -1885,6 +1893,8 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
         ComposerModule,
         StubMarkdownComponent,
         StubArtifactTypePluginViewerComponent,
+      StubArtifactEmbedFrameComponent,
+      StubUniversalEmbedPickerComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
         ArtifactAgentRegionIndicatorComponent,
@@ -1930,6 +1940,8 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
         ComposerModule,
         StubMarkdownComponent,
         StubArtifactTypePluginViewerComponent,
+      StubArtifactEmbedFrameComponent,
+      StubUniversalEmbedPickerComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
         ArtifactAgentRegionIndicatorComponent,
@@ -1967,6 +1979,8 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
         ComposerModule,
         StubMarkdownComponent,
         StubArtifactTypePluginViewerComponent,
+      StubArtifactEmbedFrameComponent,
+      StubUniversalEmbedPickerComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
         ArtifactAgentRegionIndicatorComponent,

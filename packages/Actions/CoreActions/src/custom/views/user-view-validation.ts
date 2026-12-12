@@ -22,6 +22,14 @@ import { AgentUserPolicyEngine, type OpenResourceCommand } from '@memberjunction
 import { ClientClauseScreen } from '@memberjunction/generic-database-provider';
 import type { SQLParserDialect } from '@memberjunction/sql-dialect';
 import type { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
+import { UUIDMap, UUIDsEqual } from '@memberjunction/global';
+import {
+    BUILT_IN_VIEW_TYPE_NAMES,
+    NormalizeBuiltInViewTypeName,
+    ValidateTypedViewConfig,
+    VIEW_TYPE_CONFIG_SCHEMAS,
+    type BuiltInViewTypeName,
+} from '@memberjunction/viewing-core';
 
 /** DisplayState payload preserving all active view-type defaultMode keys (grid, cards, timeline, chart, pivot, kanban, calendar, map, etc.). */
 export type ValidatedUserViewDisplayState = Omit<MJUserViewEntity_IDisplayState, 'defaultMode'> & {
@@ -55,15 +63,23 @@ const DISPLAY_STATE_FIELD_KEYS: ReadonlySet<string> = new Set([
     'datefieldname',
     'datefield',
     'startdatefield',
+    'startfieldname',
     'enddatefield',
+    'enddatefieldname',
+    'endfieldname',
     'latitudefield',
     'longitudefield',
     'latfield',
     'lngfield',
     'locationfield',
+    'regionfield',
     'groupbyfield',
+    'swimlanefield',
+    'summaryfield',
     'tagfield',
     'colorfield',
+    'colorbyfield',
+    'coverfield',
     'labelfield',
     'titlefield',
     'subtitlefield',
@@ -75,9 +91,15 @@ const DISPLAY_STATE_FIELD_KEYS: ReadonlySet<string> = new Set([
     'dimensionfields',
     'dimensions',
     'displayfields',
+    'footerfields',
     'fields',
     'columns',
+    'pinnedleftfields',
+    'pinnedrightfields',
     'valuefield',
+    'secondaryvaluefield',
+    'weightfield',
+    'metricfield',
     'categoryfield',
     'seriesfield',
     'rowfields',
@@ -85,6 +107,10 @@ const DISPLAY_STATE_FIELD_KEYS: ReadonlySet<string> = new Set([
     'metricfields',
     'values',
     'badgefield',
+    'avatarfield',
+    'duedatefield',
+    'priorityfield',
+    'progressfield',
     'cardfields',
     'titlefields',
     'thumbnailfields',
@@ -889,8 +915,156 @@ function validateStructuralCompositeFilter(
     };
 }
 
+/** Optional context allowing `ValidateDisplayState` to type-check `viewTypeConfigs` entries against `VIEW_TYPE_CONFIG_SCHEMAS`. */
+export interface DisplayStateValidationContext {
+    ActiveViewTypeName?: string;
+    ViewTypeNameById?: UUIDMap<string>;
+}
+
+/**
+ * Validates and normalizes a strongly-typed `ViewTypeConfigJson` object for a specific built-in
+ * ViewType against `VIEW_TYPE_CONFIG_SCHEMAS`, enforcing enum constraints, entity field existence,
+ * role-level FLS read-denials, and active agent policy `deniedFieldPatterns`.
+ */
+export function ValidateAndNormalizeViewTypeConfig(
+    viewTypeName: string,
+    rawConfig: UserViewJsonValue | undefined,
+    entityInfo: EntityInfo,
+    deniedReadFields: ReadonlySet<string>,
+    agentDeniedPatterns: readonly string[],
+    params: RunActionParams,
+    paramName: string = 'ViewTypeConfigJson'
+): { normalizedConfig: Record<string, unknown>; viewType: BuiltInViewTypeName } | { error: ActionResultSimple } {
+    if (!rawConfig || typeof rawConfig !== 'object' || Array.isArray(rawConfig)) {
+        return {
+            error: {
+                Success: false,
+                ResultCode: 'INVALID_FILTER',
+                Message: `${paramName} must be a JSON object matching the schema for view type '${viewTypeName}'.`,
+                Params: params.Params,
+            },
+        };
+    }
+
+    const canonicalType = NormalizeBuiltInViewTypeName(viewTypeName);
+    if (!canonicalType) {
+        return {
+            error: {
+                Success: false,
+                ResultCode: 'INVALID_FILTER',
+                Message: `Unsupported view type '${viewTypeName}' in ${paramName}. Valid built-in types: ${BUILT_IN_VIEW_TYPE_NAMES.join(', ')}.`,
+                Params: params.Params,
+            },
+        };
+    }
+
+    // Check role FLS + agent-policy denied patterns over any field references first so restricted fields fail with PERMISSION_DENIED
+    const deepFieldRefs = extractDisplayStateFieldRefs(rawConfig);
+    for (const fieldRef of deepFieldRefs) {
+        if (IsFieldReadDenied(fieldRef, deniedReadFields, agentDeniedPatterns)) {
+            return { error: flsDeniedError(fieldRef, entityInfo.Name, paramName, params) };
+        }
+    }
+
+    const validation = ValidateTypedViewConfig(
+        canonicalType,
+        rawConfig as Record<string, unknown>,
+        entityInfo,
+        deniedReadFields
+    );
+
+    // Also verify all schema-resolved field references against agent-policy patterns
+    for (const fieldRef of validation.ReferencedFields) {
+        if (IsFieldReadDenied(fieldRef, deniedReadFields, agentDeniedPatterns)) {
+            return { error: flsDeniedError(fieldRef, entityInfo.Name, paramName, params) };
+        }
+    }
+
+    if (!validation.Valid) {
+        const hasFlsError = validation.Errors.some((e) => e.toLowerCase().includes('fls-restricted'));
+        const validProps = VIEW_TYPE_CONFIG_SCHEMAS[canonicalType].Properties.map((p) => p.Name).join(', ');
+        return {
+            error: {
+                Success: false,
+                ResultCode: hasFlsError ? 'PERMISSION_DENIED' : 'INVALID_FILTER',
+                Message: `Invalid ${canonicalType} configuration in ${paramName}: ${validation.Errors.join(' ')}`,
+                Params: params.Params,
+                ErrorRecovery: {
+                    Retryable: true,
+                    RecoverySuggestion: `Fix the ${canonicalType} properties and retry. Valid ${canonicalType} keys: ${validProps}.`,
+                    InvalidParams: [
+                        {
+                            ParamName: paramName,
+                            Reason: validation.Errors.join('; '),
+                        },
+                    ],
+                },
+            },
+        };
+    }
+
+    return {
+        normalizedConfig: validation.NormalizedConfig,
+        viewType: canonicalType,
+    };
+}
+
+/**
+ * Merges a validated, normalized view-type configuration object into `DisplayState.viewTypeConfigs`
+ * for the target ViewType (preserving other ViewTypes' configs and shallow-merging existing keys).
+ */
+export function MergeViewTypeConfigIntoDisplayState(
+    existingDisplayState: ValidatedUserViewDisplayState | null,
+    viewTypeId: string | null,
+    viewTypeName: string,
+    normalizedConfig: Record<string, unknown>,
+    updateDefaultMode: boolean = true
+): ValidatedUserViewDisplayState {
+    const base: ValidatedUserViewDisplayState = existingDisplayState
+        ? { ...existingDisplayState }
+        : { defaultMode: normalizeDefaultMode(viewTypeName) };
+
+    if (updateDefaultMode) {
+        base.defaultMode = normalizeDefaultMode(viewTypeName);
+    }
+
+    const configKey = viewTypeId ?? viewTypeName;
+    const rawEntries = (base as Record<string, unknown>)['viewTypeConfigs'];
+    const entries: Array<{ viewTypeId: string; config: Record<string, unknown> }> = Array.isArray(rawEntries)
+        ? rawEntries
+              .filter((e): e is { viewTypeId: string; config: Record<string, unknown> } =>
+                  Boolean(e && typeof e === 'object' && typeof (e as Record<string, unknown>)['viewTypeId'] === 'string')
+              )
+              .map((e) => ({ viewTypeId: e.viewTypeId, config: { ...(e.config ?? {}) } }))
+        : [];
+
+    const existingIdx = entries.findIndex(
+        (e) =>
+            UUIDsEqual(e.viewTypeId, configKey) ||
+            e.viewTypeId.trim().toLowerCase() === viewTypeName.trim().toLowerCase()
+    );
+    if (existingIdx >= 0) {
+        entries[existingIdx] = {
+            viewTypeId: configKey,
+            config: {
+                ...entries[existingIdx].config,
+                ...normalizedConfig,
+            },
+        };
+    } else {
+        entries.push({
+            viewTypeId: configKey,
+            config: { ...normalizedConfig },
+        });
+    }
+
+    (base as Record<string, unknown>)['viewTypeConfigs'] = entries;
+    return base;
+}
+
 /**
  * Validates `DisplayStateJson` structure, alternateBaseView usability (if pinned),
+ * per-view-type `viewTypeConfigs` against `VIEW_TYPE_CONFIG_SCHEMAS`,
  * and ensures no field-referencing properties inside `DisplayState` touch FLS-denied fields.
  */
 export function ValidateDisplayState(
@@ -898,7 +1072,8 @@ export function ValidateDisplayState(
     entityInfo: EntityInfo,
     deniedReadFields: ReadonlySet<string>,
     agentDeniedPatterns: readonly string[],
-    params: RunActionParams
+    params: RunActionParams,
+    context?: DisplayStateValidationContext
 ): { displayState: ValidatedUserViewDisplayState } | { error: ActionResultSimple } {
     if (!rawDisplayState || typeof rawDisplayState !== 'object' || Array.isArray(rawDisplayState)) {
         return {
@@ -911,7 +1086,7 @@ export function ValidateDisplayState(
         };
     }
 
-    const state: UserViewJsonObject = rawDisplayState;
+    const state: UserViewJsonObject = { ...rawDisplayState };
     const altBaseView = state['alternateBaseView'] ?? state['AlternateBaseView'];
     if (typeof altBaseView === 'string' && altBaseView.trim().length > 0) {
         const abv = entityInfo.GetAlternateBaseView?.(altBaseView.trim());
@@ -936,23 +1111,130 @@ export function ValidateDisplayState(
         }
     }
 
+    const normalizedMode = normalizeDefaultMode(state['defaultMode']);
+    const fallbackViewType = context?.ActiveViewTypeName ?? normalizedMode;
+    const configValidationError = validateDisplayStateViewTypeConfigs(
+        state,
+        entityInfo,
+        deniedReadFields,
+        agentDeniedPatterns,
+        params,
+        fallbackViewType,
+        context?.ViewTypeNameById
+    );
+    if (configValidationError) {
+        return { error: configValidationError };
+    }
+
     const normalized: ValidatedUserViewDisplayState = {
         ...(state as Partial<ValidatedUserViewDisplayState>),
-        defaultMode: normalizeDefaultMode(state['defaultMode']),
+        defaultMode: normalizedMode,
     };
     return { displayState: normalized };
 }
 
-const KNOWN_DISPLAY_MODES: ReadonlySet<string> = new Set([
-    'grid',
-    'cards',
-    'timeline',
-    'chart',
-    'pivot',
-    'kanban',
-    'calendar',
-    'map',
-]);
+function validateDisplayStateViewTypeConfigs(
+    state: UserViewJsonObject,
+    entityInfo: EntityInfo,
+    deniedReadFields: ReadonlySet<string>,
+    agentDeniedPatterns: readonly string[],
+    params: RunActionParams,
+    fallbackViewType: string,
+    viewTypeNameById?: UUIDMap<string>
+): ActionResultSimple | null {
+    const rawConfigs = state['viewTypeConfigs'];
+    if (!rawConfigs || typeof rawConfigs !== 'object') {
+        return null;
+    }
+
+    if (Array.isArray(rawConfigs)) {
+        const normalizedEntries: UserViewJsonValue[] = [];
+        for (let i = 0; i < rawConfigs.length; i++) {
+            const entry = rawConfigs[i];
+            if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+                normalizedEntries.push(entry);
+                continue;
+            }
+            const rawId = typeof entry['viewTypeId'] === 'string' ? entry['viewTypeId'].trim() : '';
+            const rawCfg = entry['config'];
+            const resolvedType = resolveViewTypeForConfigEntry(rawId, fallbackViewType, viewTypeNameById, rawConfigs.length === 1);
+            if (resolvedType && rawCfg && typeof rawCfg === 'object' && !Array.isArray(rawCfg)) {
+                const checked = ValidateAndNormalizeViewTypeConfig(
+                    resolvedType,
+                    rawCfg,
+                    entityInfo,
+                    deniedReadFields,
+                    agentDeniedPatterns,
+                    params,
+                    `DisplayStateJson.viewTypeConfigs[${i}].config`
+                );
+                if ('error' in checked) {
+                    return checked.error;
+                }
+                normalizedEntries.push({
+                    ...entry,
+                    config: checked.normalizedConfig as UserViewJsonObject,
+                });
+            } else {
+                normalizedEntries.push(entry);
+            }
+        }
+        state['viewTypeConfigs'] = normalizedEntries;
+        return null;
+    }
+
+    // Also support keyed object map format `{ [viewTypeIdOrName]: config }`
+    const mapEntries: UserViewJsonObject = { ...rawConfigs };
+    for (const [key, value] of Object.entries(rawConfigs)) {
+        if (!value || typeof value !== 'object' || Array.isArray(value)) {
+            continue;
+        }
+        const resolvedType = resolveViewTypeForConfigEntry(key, fallbackViewType, viewTypeNameById, Object.keys(rawConfigs).length === 1);
+        if (resolvedType) {
+            const checked = ValidateAndNormalizeViewTypeConfig(
+                resolvedType,
+                value,
+                entityInfo,
+                deniedReadFields,
+                agentDeniedPatterns,
+                params,
+                `DisplayStateJson.viewTypeConfigs['${key}']`
+            );
+            if ('error' in checked) {
+                return checked.error;
+            }
+            mapEntries[key] = checked.normalizedConfig as UserViewJsonObject;
+        }
+    }
+    state['viewTypeConfigs'] = mapEntries;
+    return null;
+}
+
+function resolveViewTypeForConfigEntry(
+    keyOrId: string,
+    fallbackViewType: string,
+    viewTypeNameById: UUIDMap<string> | undefined,
+    allowFallback: boolean
+): BuiltInViewTypeName | null {
+    if (keyOrId) {
+        const direct = NormalizeBuiltInViewTypeName(keyOrId);
+        if (direct) {
+            return direct;
+        }
+        const fromId = viewTypeNameById?.Get(keyOrId);
+        if (fromId) {
+            return NormalizeBuiltInViewTypeName(fromId);
+        }
+    }
+    if (allowFallback) {
+        return NormalizeBuiltInViewTypeName(fallbackViewType);
+    }
+    return null;
+}
+
+const KNOWN_DISPLAY_MODES: ReadonlySet<string> = new Set(
+    BUILT_IN_VIEW_TYPE_NAMES.map((name) => name.toLowerCase())
+);
 
 function normalizeDefaultMode(rawMode: UserViewJsonValue | undefined): string {
     if (typeof rawMode === 'string') {

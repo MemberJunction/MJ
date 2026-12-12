@@ -8,6 +8,7 @@
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { Component, Input, Output, EventEmitter } from '@angular/core';
+import { FormsModule } from '@angular/forms';
 import { By } from '@angular/platform-browser';
 import { renderComponentFixture, query, text, createFakeProvider } from '@memberjunction/ng-test-utils';
 import { EntityInfo, type IMetadataProvider, type RecordMergeRequest } from '@memberjunction/core';
@@ -102,7 +103,7 @@ function provider(overrides: Partial<Record<string, unknown>> = {}): IMetadataPr
 
 function render(entity: EntityInfo | null, p: IMetadataProvider) {
   return renderComponentFixture(GridViewRendererComponent, {
-    imports: [GridStub, MergePanelStub, ListDialogStub, ConfirmDialogStub, MJDialogComponent, MJButtonDirective],
+    imports: [FormsModule, GridStub, MergePanelStub, ListDialogStub, ConfirmDialogStub, MJDialogComponent, MJButtonDirective],
     declarations: [GridViewRendererComponent],
     providers: [
       {
@@ -464,6 +465,61 @@ describe('GridViewRendererComponent merge wiring', () => {
       await vi.advanceTimersByTimeAsync(450);
       const persisted = JSON.parse(settingsStore.get(DATA_EXPLORER_LAYOUT_PREFS_KEY) ?? '{}');
       expect(persisted.density).toBe('compact');
+    });
+  });
+
+  describe('power-user grid upgrades', () => {
+    it('renders sticky totals footer, cycles summary op, manages rules & pinning, copies TSV, and guards Quick-Add by CanCreate', () => {
+      const entity = new EntityInfo({
+        ID: 'E-GRID-PWR',
+        Name: 'Invoices',
+        Status: 'Active',
+        AllowCreateAPI: true,
+        Fields: [
+          { ID: 'G1', Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, IsPrimaryKey: true },
+          { ID: 'G2', Name: 'Title', DisplayName: 'Title', Type: 'nvarchar', AllowsNull: false, IsNameField: true, DefaultInView: true },
+          { ID: 'G3', Name: 'Amount', DisplayName: 'Amount', Type: 'money', AllowsNull: true, DefaultInView: true },
+        ],
+      });
+      entity.GetUserPermisions = () => ({
+        CanRead: true,
+        CanCreate: true,
+        CanUpdate: true,
+        CanDelete: true,
+      }) as ReturnType<EntityInfo['GetUserPermisions']>;
+
+      const f = render(entity, provider());
+      const comp = f.componentInstance;
+      f.componentRef.setInput('records', [
+        { ID: '1', Title: 'Inv A', Amount: 100 },
+        { ID: '2', Title: 'Inv B', Amount: 300 },
+      ]);
+      f.componentRef.setInput('config', { showTotalsFooter: true, enableQuickAddRow: true });
+      f.detectChanges();
+
+      expect(query(f, '[data-testid="grid-totals-footer"]')).not.toBeNull();
+      expect(query(f, '[data-testid="grid-quick-add-row"]')).not.toBeNull();
+      expect(comp.FooterSummaries[0].Value).toBe(400);
+
+      comp.CycleColumnSummaryOp('Amount');
+      expect(comp.FooterSummaries[0].Op).toBe('avg');
+      expect(comp.FooterSummaries[0].Value).toBe(200);
+
+      comp.DraftRuleField = 'Amount';
+      comp.DraftRuleStyle = 'badge';
+      comp.DraftRuleOp = 'gt';
+      comp.DraftRuleValue = '150';
+      comp.AddConditionalFormatRule();
+      expect(comp.ConditionalFormatRules.length).toBe(1);
+      expect(comp.EvaluateCellConditionalFormat('Amount', 300).Matched).toBe(true);
+      expect(comp.EvaluateCellConditionalFormat('Amount', 100).Matched).toBe(false);
+
+      comp.SetColumnPin('Title', 'left');
+      expect(comp.GetColumnPinSide('Title')).toBe('left');
+
+      const tsv = comp.CopySelectionAsTsv();
+      expect(tsv).toContain('Title\tAmount');
+      expect(tsv).toContain('Inv A\t100');
     });
   });
 });

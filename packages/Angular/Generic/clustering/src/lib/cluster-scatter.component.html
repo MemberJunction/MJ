@@ -49,7 +49,7 @@
                 }
             </g>
 
-            <!-- Cluster glow + labels (2D only; centroids are 2D aesthetics) -->
+            <!-- Cluster glow + convex hulls + floating semantic badges (2D only) -->
             @if (!Is3D) {
                 @for (centroid of ClusterCentroids; track TrackCentroidBy($index, centroid)) {
                     <circle [attr.cx]="centroid.Cx"
@@ -57,15 +57,33 @@
                             [attr.r]="centroid.R"
                             [attr.fill]="'url(#cluster-glow-' + centroid.ClusterId + ')'"/>
                 }
-                @for (centroid of ClusterCentroids; track TrackCentroidBy($index, centroid)) {
-                    @if (GetClusterLabelById(centroid.ClusterId); as label) {
-                        <text class="cluster-label"
-                              [attr.x]="centroid.Cx"
-                              [attr.y]="centroid.Cy - centroid.R - 8"
-                              text-anchor="middle"
-                              [attr.fill]="centroid.Color">{{ label }}</text>
+
+                @if (ShowConvexHulls) {
+                    @for (hull of ClusterHulls; track hull.ClusterId) {
+                        @if (hull.PointsAttr) {
+                            <polygon class="cluster-hull-polygon"
+                                     data-testid="cluster-hull-polygon"
+                                     [attr.points]="hull.PointsAttr"
+                                     [attr.fill]="hull.Color"
+                                     [attr.stroke]="hull.Color"
+                                     (click)="OnHullClick(hull.ClusterId, $event)"/>
+                        }
                     }
                 }
+            }
+
+            <!-- k-NN hover similarity connector lines -->
+            @if (HoveredNeighborLines.length > 0) {
+                <g class="knn-connectors">
+                    @for (line of HoveredNeighborLines; track line.Key) {
+                        <line class="knn-connector-line"
+                              data-testid="cluster-knn-line"
+                              [attr.x1]="line.X1"
+                              [attr.y1]="line.Y1"
+                              [attr.x2]="line.X2"
+                              [attr.y2]="line.Y2"/>
+                    }
+                </g>
             }
 
             <!-- Data points (RenderPoints is depth-sorted in 3D) -->
@@ -79,6 +97,41 @@
                         (mouseenter)="OnPointMouseEnter(point, $event)"
                         (mouseleave)="OnPointMouseLeave()"
                         (click)="OnPointClick(point); $event.stopPropagation()"/>
+                @if (ShowOutlierCallouts && IsOutlier(point)) {
+                    <circle class="outlier-callout-ring"
+                            data-testid="cluster-outlier-ring"
+                            [attr.cx]="PX(point)"
+                            [attr.cy]="PY(point)"
+                            [attr.r]="GetPointRadius(point) + 4"/>
+                }
+                @if (IsHoveredNeighbor(point)) {
+                    <circle class="knn-neighbor-ring"
+                            data-testid="cluster-knn-neighbor-ring"
+                            [attr.cx]="PX(point)"
+                            [attr.cy]="PY(point)"
+                            [attr.r]="GetPointRadius(point) + 3"/>
+                }
+            }
+
+            <!-- Floating semantic cluster name badges positioned above each hull -->
+            @if (!Is3D && ShowSemanticLabels) {
+                @for (hull of ClusterHulls; track hull.ClusterId) {
+                    <g class="cluster-semantic-badge"
+                       data-testid="cluster-semantic-badge"
+                       (click)="OnHullClick(hull.ClusterId, $event)">
+                        <rect class="cluster-semantic-badge-bg"
+                              [attr.x]="hull.BadgeX - hull.BadgeWidth / 2"
+                              [attr.y]="hull.BadgeY - 12"
+                              [attr.width]="hull.BadgeWidth"
+                              height="22"
+                              rx="11"
+                              [attr.stroke]="hull.Color"/>
+                        <text class="cluster-semantic-badge-text"
+                              [attr.x]="hull.BadgeX"
+                              [attr.y]="hull.BadgeY + 3"
+                              text-anchor="middle">{{ hull.Label }} ({{ hull.PointCount }})</text>
+                    </g>
+                }
             }
 
             <!-- 3D cluster labels (at projected centroids; follow rotation) -->

@@ -1,7 +1,12 @@
 import { Component, Input, Output, EventEmitter, ViewEncapsulation } from '@angular/core';
-import { EntityFieldInfo, EntityInfo } from '@memberjunction/core';
+import { EntityFieldInfo, EntityFieldTSType, EntityInfo } from '@memberjunction/core';
 import { IViewPropSheet } from '../view-type.contracts';
-import { CalendarMode, CalendarViewConfig, GetCalendarDateFields, ResolveCalendarFields } from '@memberjunction/viewing-core';
+import {
+  CalendarMode,
+  CalendarViewConfig,
+  GetCalendarDateFields,
+  ResolveCalendarFields,
+} from '@memberjunction/viewing-core';
 
 interface CalendarDropdownOption {
   Value: string;
@@ -12,13 +17,15 @@ const CALENDAR_MODE_OPTIONS: readonly CalendarDropdownOption[] = [
   { Value: 'day', Label: 'Day' },
   { Value: 'week', Label: 'Week' },
   { Value: 'month', Label: 'Month' },
+  { Value: 'agenda', Label: 'Agenda' },
 ];
 
 /**
  * CalendarViewPropSheetComponent
  * ------------------------------
- * The Calendar view type's configuration sheet ({@link IViewPropSheet}): the start field, the
- * optional end field, and the layout the view opens in. Uses searchable `<mj-dropdown [Filterable]="true">`.
+ * Configuration sheet for {@link CalendarViewType} (`IViewPropSheet<CalendarViewConfig>`):
+ * start date, optional end date, opening mode (Day/Week/Month/Agenda), Color By categorical
+ * field, Mini-Month toggle, Drag-to-Reschedule toggle, and Quick-Create toggle.
  */
 @Component({
   standalone: false,
@@ -70,17 +77,81 @@ const CALENDAR_MODE_OPTIONS: readonly CalendarDropdownOption[] = [
           (ValueChange)="OnModeChange($event)">
         </mj-dropdown>
       </div>
+
+      <div class="calendar-prop-row">
+        <span class="calendar-prop-label">Color by</span>
+        <mj-dropdown
+          AriaLabel="Color by"
+          data-testid="calendar-colorby-select"
+          [Data]="ColorByOptions"
+          TextField="Label"
+          ValueField="Value"
+          [ValuePrimitive]="true"
+          [Filterable]="true"
+          [ngModel]="ColorByField"
+          (ValueChange)="OnColorByChange($event)">
+        </mj-dropdown>
+      </div>
+
+      <div class="calendar-prop-toggles">
+        <label class="calendar-prop-toggle">
+          <mj-switch
+            [ngModel]="ShowMiniMonth"
+            (ngModelChange)="Patch({ showMiniMonth: $event })">
+          </mj-switch>
+          <span>Mini-Month Sidebar</span>
+        </label>
+
+        <label class="calendar-prop-toggle">
+          <mj-switch
+            [ngModel]="AllowDragReschedule"
+            (ngModelChange)="Patch({ allowDragReschedule: $event })">
+          </mj-switch>
+          <span>Drag to Reschedule</span>
+        </label>
+
+        <label class="calendar-prop-toggle">
+          <mj-switch
+            [ngModel]="EnableQuickCreate"
+            (ngModelChange)="Patch({ enableQuickCreate: $event })">
+          </mj-switch>
+          <span>Click Day to Create</span>
+        </label>
+      </div>
     </div>
   `,
   styles: [`
-    .calendar-prop-sheet { display: flex; flex-wrap: wrap; gap: 12px; padding: 12px; }
-    .calendar-prop-row { display: flex; flex-direction: column; gap: 4px; min-width: 180px; }
+    .calendar-prop-sheet {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      padding: 12px;
+      background: var(--mj-bg-surface-card);
+      border-bottom: 1px solid var(--mj-border-default);
+    }
+    .calendar-prop-row { display: flex; flex-direction: column; gap: 4px; min-width: 170px; }
     .calendar-prop-label { font-size: 12px; font-weight: 500; color: var(--mj-text-secondary); }
+    .calendar-prop-toggles {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 16px;
+      width: 100%;
+      padding-top: 6px;
+      border-top: 1px solid var(--mj-border-subtle);
+    }
+    .calendar-prop-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--mj-text-primary);
+      cursor: pointer;
+    }
   `],
 })
 export class CalendarViewPropSheetComponent implements IViewPropSheet<CalendarViewConfig> {
   private _entity: EntityInfo | null = null;
-  /** The entity whose date fields are offered. */
   @Input()
   set entity(value: EntityInfo | null) {
     this._entity = value;
@@ -90,15 +161,10 @@ export class CalendarViewPropSheetComponent implements IViewPropSheet<CalendarVi
     return this._entity;
   }
 
-  /** The current configuration. */
   @Input() config: CalendarViewConfig = {};
-
-  /** Emitted with the full updated configuration on every change. */
   @Output() configChange = new EventEmitter<CalendarViewConfig>();
 
   public readonly ModeOptions = CALENDAR_MODE_OPTIONS;
-
-  /** The entity's date fields, in the order the calendar falls back through them. */
   public DateFields: EntityFieldInfo[] = [];
 
   get StartDateOptions(): CalendarDropdownOption[] {
@@ -115,19 +181,45 @@ export class CalendarViewPropSheetComponent implements IViewPropSheet<CalendarVi
     ];
   }
 
-  /** The effective start field (the configured one, or the default the calendar uses). */
+  get ColorByOptions(): CalendarDropdownOption[] {
+    const categorical = (this._entity?.Fields ?? []).filter(
+      (f) =>
+        (f.TSType === EntityFieldTSType.String || f.TSType === EntityFieldTSType.Boolean) &&
+        !f.IsPrimaryKey &&
+        !f.Name.toLowerCase().startsWith('__mj_')
+    );
+    return [
+      { Value: '', Label: '(Single color)' },
+      ...categorical.map((f) => ({ Value: f.Name, Label: f.DisplayNameOrName })),
+    ];
+  }
+
   get StartFieldName(): string {
     return ResolveCalendarFields(this._entity, this.config ?? {}).Start?.Name ?? '';
   }
 
-  /** The effective end field, or '' for none. */
   get EndFieldName(): string {
     return ResolveCalendarFields(this._entity, this.config ?? {}).End?.Name ?? '';
   }
 
-  /** The layout the view opens in. */
   get Mode(): CalendarMode {
     return this.config?.mode ?? 'month';
+  }
+
+  get ColorByField(): string {
+    return this.config?.colorByField ?? '';
+  }
+
+  get ShowMiniMonth(): boolean {
+    return this.config?.showMiniMonth ?? false;
+  }
+
+  get AllowDragReschedule(): boolean {
+    return this.config?.allowDragReschedule ?? true;
+  }
+
+  get EnableQuickCreate(): boolean {
+    return this.config?.enableQuickCreate ?? true;
   }
 
   public OnStartFieldChange(val: unknown): void {
@@ -142,13 +234,17 @@ export class CalendarViewPropSheetComponent implements IViewPropSheet<CalendarVi
   }
 
   public OnModeChange(val: unknown): void {
-    if (val === 'day' || val === 'week' || val === 'month') {
+    if (val === 'day' || val === 'week' || val === 'month' || val === 'agenda') {
       this.Patch({ mode: val });
     }
   }
 
-  /** Apply a partial change and emit the full config. */
-  Patch(change: Partial<CalendarViewConfig>): void {
+  public OnColorByChange(val: unknown): void {
+    const str = typeof val === 'string' ? val.trim() : '';
+    this.Patch({ colorByField: str || undefined });
+  }
+
+  public Patch(change: Partial<CalendarViewConfig>): void {
     this.config = { ...this.config, ...change };
     this.configChange.emit(this.config);
   }

@@ -121,4 +121,29 @@ describe('CalendarViewRendererComponent (DOM)', () => {
     expect(Query(fixture, 'mj-empty-state')).not.toBeNull();
     expect(Query(fixture, '.calendar-view-chrome')).toBeNull();
   });
+
+  it('renders continuous multi-day spanning bars in Month mode, supports Agenda mode, Mini-Month, and Quick Create', () => {
+    const fixture = render({
+      mode: 'month',
+      startFieldName: 'StartsAt',
+      endFieldName: 'EndsAt',
+      showMiniMonth: true,
+    });
+
+    const spanBars = QueryAll(fixture, '[data-testid="calendar-span-bar"]');
+    expect(spanBars.length).toBe(2);
+    expect(Query(fixture, '[data-testid="calendar-mini-month"]')).not.toBeNull();
+
+    // Switch to Agenda mode
+    fixture.componentInstance.SetMode('agenda');
+    fixture.detectChanges();
+    expect(Query(fixture, '[data-testid="calendar-agenda"]')).not.toBeNull();
+    expect(QueryAll(fixture, '[data-testid="calendar-agenda-group"]').length).toBeGreaterThan(0);
+
+    // Quick create emits target date and createRecordRequested
+    const created = Capture(fixture.componentInstance.QuickCreateRequested);
+    fixture.componentInstance.TriggerQuickCreate(new Date(2026, 10, 20));
+    expect(created.length).toBe(1);
+    expect(created[0].StartFieldName).toBe('StartsAt');
+  });
 });

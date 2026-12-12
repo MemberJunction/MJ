@@ -2,7 +2,7 @@ import { ChangeDetectionStrategy, Component, EventEmitter, Input, Output } from 
 import { BarOrientation, ChartPointEvent, ChartSeries } from '../chart.types';
 import { MJChartFrameComponent, TooltipPlacement } from '../internal/chart-frame.component';
 import { ChartController, ChartPreparation } from '../internal/chart-controller';
-import { ActivePoint, BarGeometry, BarSegment } from '../internal/geometry.types';
+import { ActivePoint, BarGeometry, BarSegment, LegendItem } from '../internal/geometry.types';
 import { ChartIssueLog } from '../internal/issue-log';
 import { LogMissingAriaLabel, LogSoftCap, ResolveFills } from '../internal/prepare-helpers';
 import { MJBaseChartComponent } from '../internal/base-chart.component';
@@ -33,7 +33,7 @@ export const BarSoftCaps = { Categories: 200, Series: 10 } as const;
         @let pointer = Controller.Pointer;
         <mj-chart-frame
             [Height]="HeightValue" [AspectRatio]="AspectRatioValue" [AriaLabel]="AriaLabelText" [Status]="view.Status" [EmptyMessage]="EmptyMessage"
-            [ShowLegend]="ShowLegend" [Legend]="view.Legend" [Table]="view.Table"
+            [ShowLegend]="ShowLegend" [Legend]="view.Legend" [InteractiveLegend]="InteractiveLegend" [Table]="view.Table"
             [Announcement]="pointer.KeyboardActive ? (pointer.Description?.Announcement ?? '') : ''"
             [Tooltip]="ShowTooltip && pointer.TooltipOpen ? (pointer.Description?.Tooltip ?? null) : null"
             [TooltipAnchor]="pointer.Description?.Anchor ?? null"
@@ -41,7 +41,8 @@ export const BarSoftCaps = { Categories: 200, Series: 10 } as const;
             (SurfaceChange)="Controller.SetSurface($event)"
             (KeyCommand)="OnKeyCommand($event)"
             (FocusChange)="Controller.FocusChange($event)"
-            (TooltipHoverChange)="Controller.TooltipHover($event)">
+            (TooltipHoverChange)="Controller.TooltipHover($event)"
+            (LegendItemClick)="OnBarLegendClick($event)">
             @if (view.Geometry; as g) {
                 <svg class="mj-chart-svg" aria-hidden="true" [attr.width]="g.Size.Width" [attr.height]="g.Size.Height"
                     (pointermove)="OnPointerMove($event)" (pointerleave)="OnPointerLeave($event)"
@@ -62,6 +63,12 @@ export const BarSoftCaps = { Categories: 200, Series: 10 } as const;
                     @for (seg of g.Segments; track seg.Key) {
                         <path class="mj-chart-mark" [attr.d]="seg.Path" [style.fill]="seg.Fill"
                             [class.mj-chart-mark-inactive]="pointer.Active !== null && !IsActive(seg, pointer.Active)" />
+                    }
+                    @if (ShowDataLabels) {
+                        @for (lbl of DataLabels(g); track lbl.Key) {
+                            <text class="mj-chart-data-label" [attr.x]="lbl.X" [attr.y]="lbl.Y"
+                                [attr.text-anchor]="lbl.Anchor" [attr.dominant-baseline]="lbl.Baseline">{{ lbl.Text }}</text>
+                        }
                     }
                     @for (tick of g.CategoryAxis; track tick.Key) {
                         @if (g.Orientation === 'horizontal') {
@@ -88,22 +95,25 @@ export class MJBarChartComponent extends MJBaseChartComponent<BarGeometry> {
     private stacked = false;
     private showGridlines = true;
     private fills: string[] = [];
+    private visibleSeries: ChartSeries[] = [];
+    private visibleFills: string[] = [];
+    private visibleIndexMap: number[] = [];
 
     public readonly Controller: ChartController<BarGeometry> = new ChartController<BarGeometry>({
         Context: () => this.Context(),
         Prepare: (log) => this.prepare(log),
-        Table: () => BuildCategoryTable(this.AriaLabelText, this.categories, this.series, this.formatter, null),
+        Table: () => BuildCategoryTable(this.AriaLabelText, this.categories, this.visibleSeries, this.formatter, null),
         Layout: (surface) => ComputeBarLayout({
-            Categories: this.categories, Series: this.series, Fills: this.fills, Orientation: this.orientation,
+            Categories: this.categories, Series: this.visibleSeries, Fills: this.visibleFills, Orientation: this.orientation,
             Stacked: this.stacked, Size: surface.Size, Measure: surface.Measure, Type: TypeMetrics(surface.FontSize), Formatter: this.formatter,
         }),
         Points: (g) => BarPoints(g),
         HitTest: (g, x, y) => HitTestBar(g, x, y),
         Navigate: (points, current, key) => NavigateGrid(points, current, key, this.orientation === 'horizontal' ? 'y' : 'x'),
         Describe: (g, p) => ({
-            Tooltip: BuildCategoryTooltip(p.CategoryIndex, p.SeriesIndex, this.categories, this.series, this.fills, this.formatter, null),
+            Tooltip: BuildCategoryTooltip(p.CategoryIndex, p.SeriesIndex, this.categories, this.visibleSeries, this.visibleFills, this.formatter, null),
             Anchor: BarCategoryAnchor(g, p.CategoryIndex) ?? { X: 0, Y: 0 },
-            Announcement: DescribeCategoryPoint(p.CategoryIndex, p.SeriesIndex, this.categories, this.series, this.formatter, null),
+            Announcement: DescribeCategoryPoint(p.CategoryIndex, p.SeriesIndex, this.categories, this.visibleSeries, this.formatter, null),
         }),
         RequestRender: () => this.cdr.markForCheck(),
     });
@@ -140,8 +150,61 @@ export class MJBarChartComponent extends MJBaseChartComponent<BarGeometry> {
         return g.Segments.find((s) => this.IsActive(s, active));
     }
 
+    public OnBarLegendClick(item: LegendItem): void {
+        const idx = this.series.findIndex((s) => s.Name === item.Label);
+        this.EmitLegendToggle(item, idx >= 0 ? idx : 0);
+    }
+
+    public DataLabels(g: BarGeometry): Array<{ Key: string; X: number; Y: number; Anchor: string; Baseline: string; Text: string }> {
+        const horizontal = g.Orientation === 'horizontal';
+        if (this.stacked) {
+            return this.buildStackedDataLabels(g, horizontal);
+        }
+        return g.Segments.map((seg) => ({
+            Key: `dl:${seg.Key}`,
+            X: horizontal ? seg.X + seg.Width + 6 : seg.X + seg.Width / 2,
+            Y: horizontal ? seg.Y + seg.Height / 2 : Math.max(g.Type.LineHeight, seg.Y - 5),
+            Anchor: horizontal ? 'start' : 'middle',
+            Baseline: horizontal ? 'middle' : 'auto',
+            Text: this.formatter(seg.Value),
+        }));
+    }
+
     protected EmitPoint(point: ActivePoint): void {
-        this.SegmentClick.emit(BuildPointEvent(point, this.categories, this.series, null));
+        const event = BuildPointEvent(point, this.categories, this.visibleSeries, null);
+        const origIndex = this.visibleIndexMap[point.SeriesIndex] ?? point.SeriesIndex;
+        this.SegmentClick.emit({ ...event, SeriesIndex: origIndex });
+    }
+
+    private buildStackedDataLabels(
+        g: BarGeometry,
+        horizontal: boolean
+    ): Array<{ Key: string; X: number; Y: number; Anchor: string; Baseline: string; Text: string }> {
+        const byCat = new Map<number, { sum: number; topY: number; rightX: number; midX: number; midY: number }>();
+        for (const seg of g.Segments) {
+            const cur = byCat.get(seg.CategoryIndex);
+            if (!cur) {
+                byCat.set(seg.CategoryIndex, {
+                    sum: seg.Value,
+                    topY: seg.Y,
+                    rightX: seg.X + seg.Width,
+                    midX: seg.X + seg.Width / 2,
+                    midY: seg.Y + seg.Height / 2,
+                });
+            } else {
+                cur.sum += seg.Value;
+                if (seg.Y < cur.topY) cur.topY = seg.Y;
+                if (seg.X + seg.Width > cur.rightX) cur.rightX = seg.X + seg.Width;
+            }
+        }
+        return Array.from(byCat.entries()).map(([catIdx, info]) => ({
+            Key: `dl-stack:${catIdx}`,
+            X: horizontal ? info.rightX + 6 : info.midX,
+            Y: horizontal ? info.midY : Math.max(g.Type.LineHeight, info.topY - 5),
+            Anchor: horizontal ? 'start' : 'middle',
+            Baseline: horizontal ? 'middle' : 'auto',
+            Text: this.formatter(info.sum),
+        }));
     }
 
     private prepare(log: ChartIssueLog): ChartPreparation {
@@ -153,9 +216,26 @@ export class MJBarChartComponent extends MJBaseChartComponent<BarGeometry> {
             `${this.categories.length} categories × ${this.series.length} series exceeds the documented cap of ${BarSoftCaps.Categories} × ${BarSoftCaps.Series}; aggregate before charting.`,
             log, context,
         );
+        this.visibleSeries = [];
+        this.visibleFills = [];
+        this.visibleIndexMap = [];
+        this.series.forEach((s, i) => {
+            if (!this.IsSeriesHidden(s.Name)) {
+                this.visibleSeries.push(s);
+                this.visibleFills.push(this.fills[i]);
+                this.visibleIndexMap.push(i);
+            }
+        });
+        const status = ValidateCategorySeries(this.categories, this.series, 'bar');
+        const effectiveStatus = status.Kind === 'ok' && this.visibleSeries.length === 0 ? { Kind: 'empty' as const } : status;
         return {
-            Status: ValidateCategorySeries(this.categories, this.series, 'bar'),
-            Legend: this.series.map((s, i) => ({ Label: s.Name, Color: this.fills[i], Key: `s${i}` })),
+            Status: effectiveStatus,
+            Legend: this.series.map((s, i) => ({
+                Label: s.Name,
+                Color: this.fills[i],
+                Key: `s${i}`,
+                Muted: this.IsSeriesHidden(s.Name),
+            })),
         };
     }
 }

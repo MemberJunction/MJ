@@ -1,5 +1,13 @@
 import type { EntityFieldInfo, EntityInfo } from '@memberjunction/core';
+import type { CardsViewConfigSpec } from '../types/view-config-schemas.js';
 import type { CardDisplayField, CardFieldType, CardTemplate, ViewingRecord } from '../types/view-metadata.types.js';
+
+/** Grouped card section returned by {@link CardTemplateEngine.GroupCardsByField}. */
+export interface CardRecordGroup {
+  Key: string;
+  Label: string;
+  Records: ViewingRecord[];
+}
 
 /** Maximum number of secondary display fields shown inside an auto-generated card. */
 const MAX_CARD_DISPLAY_FIELDS = 4; // UX density: keeps record cards scannable at standard grid heights
@@ -79,6 +87,86 @@ export class CardTemplateEngine {
       })
       .filter((v) => v.trim().length > 0);
     return parts.join(' ');
+  }
+
+  /**
+   * Applies explicit field-role overrides from {@link CardsViewConfigSpec} onto an auto-generated
+   * {@link CardTemplate}, respecting entity field types for display/footer fields.
+   */
+  public static ApplyRoleConfig(
+    entity: EntityInfo | null | undefined,
+    baseTemplate: CardTemplate | null,
+    config: CardsViewConfigSpec | null | undefined
+  ): CardTemplate | null {
+    const resolved = baseTemplate ?? this.GenerateTemplate(entity);
+    if (!resolved) return null;
+    if (!config) return resolved;
+
+    const fieldMap = new Map<string, EntityFieldInfo>();
+    for (const f of entity?.Fields ?? []) {
+      fieldMap.set(f.Name.toLowerCase(), f);
+    }
+
+    const toDisplayField = (name: string): CardDisplayField => {
+      const meta = fieldMap.get(name.toLowerCase());
+      return {
+        name: meta?.Name ?? name,
+        type: meta ? this.GetCardFieldType(meta) : 'text',
+        label: meta?.DisplayNameOrName ?? name,
+      };
+    };
+
+    const nextDisplayFields: CardDisplayField[] =
+      config.footerFields && config.footerFields.length > 0
+        ? config.footerFields.map(toDisplayField)
+        : [...resolved.displayFields];
+
+    if (config.metricField) {
+      const metricLower = config.metricField.toLowerCase();
+      const filtered = nextDisplayFields.filter((df) => df.name.toLowerCase() !== metricLower);
+      nextDisplayFields.length = 0;
+      nextDisplayFields.push(toDisplayField(config.metricField), ...filtered);
+    }
+
+    return {
+      titleFields: config.titleField ? [config.titleField] : resolved.titleFields,
+      subtitleField: config.subtitleField !== undefined ? config.subtitleField : resolved.subtitleField,
+      descriptionField: config.descriptionField !== undefined ? config.descriptionField : resolved.descriptionField,
+      displayFields: nextDisplayFields,
+      thumbnailFields: config.coverField ? [config.coverField] : resolved.thumbnailFields,
+      badgeField: config.badgeField !== undefined ? config.badgeField : resolved.badgeField,
+    };
+  }
+
+  /**
+   * Groups records into labeled sections by `groupByField` for sectioned Cards galleries.
+   */
+  public static GroupCardsByField(
+    records: readonly ViewingRecord[],
+    groupByField: string | null | undefined,
+    blankLabel: string = 'Unassigned'
+  ): CardRecordGroup[] {
+    const trimmed = groupByField?.trim();
+    if (!trimmed) {
+      return [{ Key: '__all__', Label: 'All', Records: [...records] }];
+    }
+    const buckets = new Map<string, ViewingRecord[]>();
+    for (const rec of records) {
+      const raw = rec[trimmed];
+      const key =
+        raw !== null && raw !== undefined && String(raw).trim().length > 0
+          ? String(raw).trim()
+          : blankLabel;
+      let list = buckets.get(key);
+      if (!list) {
+        list = [];
+        buckets.set(key, list);
+      }
+      list.push(rec);
+    }
+    return Array.from(buckets.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([key, list]) => ({ Key: key, Label: key, Records: list }));
   }
 
   /**

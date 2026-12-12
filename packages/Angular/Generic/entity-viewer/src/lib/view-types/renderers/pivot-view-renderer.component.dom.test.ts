@@ -301,4 +301,78 @@ describe('PivotViewRendererComponent (DOM)', () => {
     expect(savedFixture.componentInstance.DrilldownTabs).toHaveLength(0);
     expect(Query(savedFixture, 'mj-split-pane')).toBeNull();
   });
+
+  it('supports multi-level collapsible row hierarchies with bold parent subtotals', () => {
+    const entity = new EntityInfo({
+      ID: 'E0000103-0000-0000-0000-000000000103',
+      Name: 'Sales',
+      Status: 'Active',
+      BaseTable: 'Sale',
+      BaseView: 'vwSales',
+      Fields: [
+        { ID: 'F1', Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, IsPrimaryKey: true },
+        { ID: 'F2', Name: 'Region', Type: 'nvarchar', Length: 50, AllowsNull: false, Sequence: 1 },
+        { ID: 'F3', Name: 'Tier', Type: 'nvarchar', Length: 50, AllowsNull: false, Sequence: 2 },
+        { ID: 'F4', Name: 'Quarter', Type: 'nvarchar', Length: 20, AllowsNull: false, Sequence: 3 },
+        { ID: 'F5', Name: 'Revenue', Type: 'decimal', AllowsNull: false, Sequence: 4 },
+      ],
+    });
+    const records = [
+      { ID: '1', Region: 'Midwest', Tier: 'Enterprise', Quarter: 'Q1', Revenue: 1400 },
+      { ID: '2', Region: 'Midwest', Tier: 'Specialty', Quarter: 'Q1', Revenue: 600 },
+      { ID: '3', Region: 'West', Tier: 'Enterprise', Quarter: 'Q1', Revenue: 900 },
+    ];
+    const fixture = RenderComponentFixture(PivotViewRendererComponent, {
+      imports: [EntityViewerModule],
+      setup: (_inst, ref) => {
+        ref.setInput('entity', entity);
+        ref.setInput('records', records);
+        ref.setInput('config', {
+          rowFields: ['Region', 'Tier'],
+          columnFields: ['Quarter'],
+          values: [{ field: 'Revenue', op: 'sum', label: 'Sum(Revenue)', format: 'currency' }],
+          showSubtotals: true,
+        });
+      },
+    });
+    const comp = fixture.componentInstance;
+    expect(comp.UseHierarchyColumn).toBe(true);
+    // 2 subtotal rows (Midwest, West) + 3 leaf rows = 5 rows
+    expect(comp.Projection.Rows).toHaveLength(5);
+    expect(QueryAll(fixture, 'tr.pivot-subtotal-row')).toHaveLength(2);
+    expect(Query(fixture, '.pivot-grand-total-cell')?.textContent?.trim()).toBe('$2,900');
+
+    // Collapse Midwest subtotal row -> hides its 2 child rows leaving 3 rows total
+    const collapseBtns = QueryAll(fixture, '[data-testid="pivot-collapse-toggle"]');
+    expect(collapseBtns).toHaveLength(2);
+    (collapseBtns[0] as HTMLElement).click();
+    fixture.detectChanges();
+    expect(comp.Projection.Rows).toHaveLength(3);
+    expect(Query(fixture, '[data-testid="pivot-collapsed-badge"]')).not.toBeNull();
+  });
+
+  it('supports ShowAs percentages, Heatmap shading, Inline Data Bars, and Compact Card Mode', () => {
+    const fixture = renderPivot({
+      rowFields: ['Region'],
+      columnFields: ['Quarter'],
+      values: [{ field: 'Revenue', op: 'sum', label: '% Row', showAs: 'percent_of_row' }],
+      cellVisualization: 'heatmap',
+    });
+    const comp = fixture.componentInstance;
+    const firstCell = QueryAll(fixture, '.pivot-data-cell')[0] as HTMLElement;
+    expect(firstCell.textContent?.trim()).toContain('%');
+    expect(firstCell.style.background).toContain('color-mix');
+
+    // Switch to Inline Data Bars via toolbar toggle
+    (Query(fixture, '[data-testid="pivot-viz-databars"]') as HTMLElement).click();
+    fixture.detectChanges();
+    expect(comp.EffectiveCellVisualization).toBe('databars');
+    expect(QueryAll(fixture, '[data-testid="pivot-data-bar"]').length).toBeGreaterThan(0);
+
+    // Compact Card Mode hides toolbar and Field Wells drawer
+    fixture.componentRef.setInput('config', { ...comp.config, compactCardMode: true });
+    fixture.detectChanges();
+    expect(Query(fixture, '[data-testid="pivot-toolbar"]')).toBeNull();
+    expect(Query(fixture, '[data-testid="pivot-field-wells-drawer"]')).toBeNull();
+  });
 });

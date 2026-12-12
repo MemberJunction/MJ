@@ -1,96 +1,312 @@
-import { Component, Input, Output, EventEmitter, ViewEncapsulation } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  ChangeDetectorRef,
+  Component,
+  EventEmitter,
+  inject,
+  Input,
+  OnChanges,
+  OnInit,
+  Output,
+  SimpleChanges,
+  ViewEncapsulation,
+} from '@angular/core';
 import { EntityInfo } from '@memberjunction/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
+import {
+  BuildPkString,
+  CardRecordGroup,
+  CardTemplateEngine,
+  CardsLayoutMode,
+  CardsViewConfigSpec,
+  GridConditionalFormatEngine,
+  PivotNumberFormat,
+  ViewingRecord,
+} from '@memberjunction/viewing-core';
 import { IViewRenderer } from '../view-type.contracts';
-import { CardTemplate, RecordSelectedEvent, RecordOpenedEvent } from '../../types';
-import { EntityCardsComponent } from '../../entity-cards/entity-cards.component';
+import { CardTemplate, RecordOpenedEvent, RecordSelectedEvent } from '../../types';
 
 /**
  * CardsViewRendererComponent
  * --------------------------
- * The Cards **view type** renderer — a thin {@link IViewRenderer} adapter that hosts the
- * existing {@link EntityCardsComponent} (`<mj-entity-cards>`) inside the entity-viewer's
- * pluggable view-type system. It is the dynamic-mounted plug-in that the `CardsViewType`
- * descriptor points at, replacing the descriptor's previous direct reference to
- * `EntityCardsComponent` (which did not honor the {@link IViewRenderer} contract).
- *
- * The host feeds the standard renderer inputs (`entity` / `records` / `selectedRecordId` /
- * `filterText` / `config`) via `setInput` and listens for `recordSelected` / `recordOpened`.
- * Two extra inputs (`cardTemplate`, `hiddenFieldMatches`) reproduce the host-level bindings
- * that `<mj-entity-cards>` was previously given directly in `entity-viewer.component.html` —
- * the host sets them via a guarded `setInput`.
- *
- * **Payload normalization:** `<mj-entity-cards>` emits the rich {@link RecordSelectedEvent} /
- * {@link RecordOpenedEvent} objects (`{ record, entity, compositeKey }`), but the host's
- * dynamic renderer handler expects the **raw record** and builds the composite key itself.
- * This adapter therefore extracts `.record` and re-emits just that object, matching the
- * other plug-in renderers (e.g. the Cluster renderer emits raw record objects).
- *
- * This is an NgModule-declared (`standalone: false`) component, declared in `EntityViewerModule`
- * alongside {@link EntityCardsComponent} — so it renders `<mj-entity-cards>` directly from the
- * module's compilation scope with no `imports` array and no self-import of the module (the module
- * loads the view-type descriptors, which reference these wrappers, so a wrapper importing the
- * module back would form a runtime import cycle — NG0919).
- *
- * Inputs use the camelCase names mandated by the {@link IViewRenderer} contract (the host
- * binds them by those exact names via `setInput`), rather than MJ's usual PascalCase for public
- * members — mirroring the Cluster renderer.
+ * World-class Cards gallery renderer honoring {@link IViewRenderer<CardsViewConfigSpec>}.
+ * Supports Magazine / Masonry / Compact layouts, explicit Field-Role mapping via
+ * {@link CardTemplateEngine.ApplyRoleConfig}, sectioned GroupBy headers via
+ * {@link CardTemplateEngine.GroupCardsByField}, prominent KPI badges, hover quick actions
+ * (Open, Copy Link), and multi-select checkboxes + floating batch bar.
  */
 @Component({
   standalone: false,
   selector: 'mj-cards-view-renderer',
   encapsulation: ViewEncapsulation.None,
+  changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <mj-entity-cards
-      [Provider]="Provider"
-      [entity]="entity"
-      [records]="records"
-      [selectedRecordId]="selectedRecordId"
-      [cardTemplate]="cardTemplate"
-      [hiddenFieldMatches]="hiddenFieldMatches"
-      [filterText]="filterText ?? ''"
-      (recordSelected)="onRecordSelected($event)"
-      (recordOpened)="onRecordOpened($event)"
-    >
-    </mj-entity-cards>
-  `,
-  styles: [
-    `
-      :host {
-        display: block;
-        height: 100%;
+    <div class="cards-renderer-shell" data-testid="cards-view-renderer">
+      <div class="cards-gallery-toolbar">
+        <div class="cards-toolbar-left">
+          <div class="cards-layout-switcher" role="group" aria-label="Cards layout">
+            <button
+              mjButton
+              type="button"
+              Size="sm"
+              [Variant]="Layout === 'magazine' ? 'primary' : 'outline'"
+              data-testid="cards-layout-magazine"
+              (click)="SetLayout('magazine')">
+              <i class="fa-solid fa-table-cells-large" aria-hidden="true"></i>
+              <span>Magazine</span>
+            </button>
+            <button
+              mjButton
+              type="button"
+              Size="sm"
+              [Variant]="Layout === 'masonry' ? 'primary' : 'outline'"
+              data-testid="cards-layout-masonry"
+              (click)="SetLayout('masonry')">
+              <i class="fa-solid fa-grip" aria-hidden="true"></i>
+              <span>Masonry</span>
+            </button>
+            <button
+              mjButton
+              type="button"
+              Size="sm"
+              [Variant]="Layout === 'compact' ? 'primary' : 'outline'"
+              data-testid="cards-layout-compact"
+              (click)="SetLayout('compact')">
+              <i class="fa-solid fa-list" aria-hidden="true"></i>
+              <span>Compact</span>
+            </button>
+          </div>
+
+          @if (GroupByField) {
+            <span class="cards-group-chip" data-testid="cards-groupby-chip">
+              <i class="fa-solid fa-layer-group" aria-hidden="true"></i>
+              <span>Grouped by {{ GroupByFieldLabel }} ({{ RecordGroups.length }})</span>
+            </span>
+          }
+        </div>
+
+        <div class="cards-toolbar-right">
+          <button
+            mjButton
+            type="button"
+            Size="sm"
+            [Variant]="EnableMultiSelect ? 'primary' : 'outline'"
+            data-testid="cards-toggle-multiselect-btn"
+            (click)="ToggleMultiSelectMode()">
+            <i class="fa-regular fa-square-check" aria-hidden="true"></i>
+            <span>Select</span>
+          </button>
+          <button
+            mjButton
+            type="button"
+            Variant="outline"
+            Size="sm"
+            data-testid="cards-configure-btn"
+            (click)="configureRequested.emit()">
+            <i class="fa-solid fa-sliders" aria-hidden="true"></i>
+            <span>Configure</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="cards-gallery-body">
+        @if (IsGrouped) {
+          @for (group of RecordGroups; track group.Key) {
+            <section class="cards-group-section" data-testid="cards-group-section">
+              <header class="cards-group-header">
+                <span class="cards-group-title">{{ group.Label }}</span>
+                <span class="cards-group-count">{{ group.Records.length }}</span>
+              </header>
+              <mj-entity-cards
+                [Provider]="Provider"
+                [entity]="entity"
+                [records]="group.Records"
+                [selectedRecordId]="selectedRecordId"
+                [CardTemplate]="ResolvedTemplate"
+                [HiddenFieldMatches]="HiddenFieldMatches"
+                [filterText]="filterText ?? ''"
+                [Layout]="Layout"
+                [MetricField]="MetricField"
+                [MetricFormat]="MetricFormat"
+                [ShowQuickActions]="ShowQuickActions"
+                [EnableMultiSelect]="EnableMultiSelect"
+                [MultiSelectedIds]="MultiSelectedIds"
+                (recordSelected)="OnRecordSelected($event)"
+                (recordOpened)="OnRecordOpened($event)"
+                (MultiSelectToggled)="OnMultiSelectToggled($event)"
+                (CopyLinkRequested)="OnCopyLinkRequested($event)">
+              </mj-entity-cards>
+            </section>
+          }
+        } @else {
+          <mj-entity-cards
+            [Provider]="Provider"
+            [entity]="entity"
+            [records]="records"
+            [selectedRecordId]="selectedRecordId"
+            [CardTemplate]="ResolvedTemplate"
+            [HiddenFieldMatches]="HiddenFieldMatches"
+            [filterText]="filterText ?? ''"
+            [Layout]="Layout"
+            [MetricField]="MetricField"
+            [MetricFormat]="MetricFormat"
+            [ShowQuickActions]="ShowQuickActions"
+            [EnableMultiSelect]="EnableMultiSelect"
+            [MultiSelectedIds]="MultiSelectedIds"
+            (recordSelected)="OnRecordSelected($event)"
+            (recordOpened)="OnRecordOpened($event)"
+            (MultiSelectToggled)="OnMultiSelectToggled($event)"
+            (CopyLinkRequested)="OnCopyLinkRequested($event)">
+          </mj-entity-cards>
+        }
+      </div>
+
+      @if (EnableMultiSelect && MultiSelectedIds.size > 0) {
+        <div class="cards-batch-bar" data-testid="cards-batch-bar">
+          <span class="cards-batch-count">{{ MultiSelectedIds.size }} selected</span>
+          <button
+            mjButton
+            type="button"
+            Size="sm"
+            Variant="outline"
+            data-testid="cards-batch-select-all"
+            (click)="SelectAllVisible()">
+            Select All ({{ records.length }})
+          </button>
+          <button
+            mjButton
+            type="button"
+            Size="sm"
+            Variant="outline"
+            data-testid="cards-batch-copy-tsv"
+            (click)="CopySelectedAsTsv()">
+            <i class="fa-solid fa-copy" aria-hidden="true"></i>
+            <span>{{ BatchFeedback || 'Copy TSV' }}</span>
+          </button>
+          <button
+            mjButton
+            type="button"
+            Size="sm"
+            Variant="outline"
+            data-testid="cards-batch-clear"
+            (click)="ClearMultiSelection()">
+            Clear
+          </button>
+        </div>
       }
-    `,
-  ],
+    </div>
+  `,
+  styles: [`
+    mj-cards-view-renderer {
+      display: block;
+      height: 100%;
+      min-height: 0;
+    }
+    .cards-renderer-shell {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+      min-height: 0;
+      background: var(--mj-bg-surface);
+    }
+    .cards-gallery-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 8px 12px;
+      background: var(--mj-bg-surface-card);
+      border-bottom: 1px solid var(--mj-border-default);
+      flex-shrink: 0;
+    }
+    .cards-toolbar-left,
+    .cards-toolbar-right,
+    .cards-layout-switcher {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .cards-group-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: color-mix(in srgb, var(--mj-brand-primary) 12%, var(--mj-bg-surface));
+      color: var(--mj-brand-primary);
+      font-size: 12px;
+      font-weight: 500;
+    }
+    .cards-gallery-body {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 12px;
+    }
+    .cards-group-section {
+      margin-bottom: 20px;
+    }
+    .cards-group-header {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 4px 10px 4px;
+      margin-bottom: 8px;
+      border-bottom: 1px solid var(--mj-border-default);
+    }
+    .cards-group-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--mj-text-primary);
+    }
+    .cards-group-count {
+      padding: 1px 8px;
+      border-radius: 999px;
+      background: var(--mj-bg-surface-sunken);
+      color: var(--mj-text-secondary);
+      font-size: 11px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+    .cards-batch-bar {
+      position: sticky;
+      bottom: 12px;
+      align-self: center;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 14px;
+      border-radius: 999px;
+      background: var(--mj-bg-surface-elevated);
+      border: 1px solid var(--mj-brand-primary);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
+      z-index: 10;
+    }
+    .cards-batch-count {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--mj-brand-primary);
+      padding-right: 4px;
+    }
+  `],
 })
-export class CardsViewRendererComponent extends BaseAngularComponent implements IViewRenderer<Record<string, unknown>> {
-  // ---- IViewRenderer inputs (camelCase per the host contract) ----
+export class CardsViewRendererComponent
+  extends BaseAngularComponent
+  implements OnInit, OnChanges, IViewRenderer<CardsViewConfigSpec>
+{
+  private readonly cdr = inject(ChangeDetectorRef);
 
-  /** The entity whose records are being rendered. */
+  // ---- IViewRenderer inputs (camelCase per host contract) ----
   @Input() entity: EntityInfo | null = null;
-
-  /** The records to render (already loaded/filtered by the host). */
   @Input() records: Record<string, unknown>[] = [];
-
-  /** Primary-key string of the currently selected record, if any. */
   @Input() selectedRecordId: string | null = null;
-
-  /** Active filter text (used by the cards view for match highlighting). */
   @Input() filterText: string | null = null;
+  @Input() config: CardsViewConfigSpec = {};
 
-  /**
-   * View-type-specific configuration. Cards has no per-view config — this is accepted to
-   * satisfy the {@link IViewRenderer} contract and is otherwise unused (no-op).
-   */
-  @Input() config: Record<string, unknown> = {};
-
-  // ---- Host-level inputs for <mj-entity-cards> (not per-view config) ----
-
-  /**
-   * Optional custom card template. This is host-level configuration (not stored in the view
-   * type's `config`), so the host sets it via a guarded `setInput`. Type matches
-   * {@link EntityCardsComponent.cardTemplate}.
-   */
+  // ---- Host-level inputs for <mj-entity-cards> ----
   @Input() CardTemplate: CardTemplate | null = null;
 
   /** @deprecated Use {@link CardTemplate}. */
@@ -102,12 +318,6 @@ export class CardsViewRendererComponent extends BaseAngularComponent implements 
     return this.CardTemplate;
   }
 
-  /**
-   * Optional map of record primary-key strings → hidden field names that matched the active
-   * filter, used by the cards view to flag matches in non-visible fields. Host-level config,
-   * set by the host via a guarded `setInput`. Type matches
-   * {@link EntityCardsComponent.hiddenFieldMatches}.
-   */
   @Input() HiddenFieldMatches: Map<string, string> = new Map();
 
   /** @deprecated Use {@link HiddenFieldMatches}. */
@@ -120,23 +330,130 @@ export class CardsViewRendererComponent extends BaseAngularComponent implements 
   }
 
   // ---- IViewRenderer outputs ----
-
-  /** Emitted when a record is selected (single click) — payload is the raw record object. */
   @Output() recordSelected = new EventEmitter<unknown>();
-
-  /** Emitted when a record should be opened (double-click / open) — payload is the raw record object. */
   @Output() recordOpened = new EventEmitter<unknown>();
+  @Output() configChanged = new EventEmitter<CardsViewConfigSpec>();
+  @Output() configureRequested = new EventEmitter<void>();
 
-  /**
-   * Required by {@link IViewRenderer}; the cards view never mutates its own config, so this
-   * never emits. Declared so the host's uniform output subscription is satisfied.
-   */
-  @Output() configChanged = new EventEmitter<Record<string, unknown>>();
+  // ---- Computed gallery state ----
+  public ResolvedTemplate: CardTemplate | null = null;
+  public RecordGroups: CardRecordGroup[] = [];
+  public MultiSelectedIds = new Set<string>();
+  public BatchFeedback = '';
 
-  /**
-   * Relay `<mj-entity-cards>`'s selection event, normalizing to the raw record the host
-   * expects (the host builds the composite key itself).
-   */
+  public get Layout(): CardsLayoutMode {
+    return this.config?.layout ?? 'magazine';
+  }
+
+  public get MetricField(): string | null {
+    return this.config?.metricField ?? null;
+  }
+
+  public get MetricFormat(): PivotNumberFormat {
+    return this.config?.metricFormat ?? 'compact';
+  }
+
+  public get ShowQuickActions(): boolean {
+    return this.config?.showQuickActions ?? true;
+  }
+
+  public get EnableMultiSelect(): boolean {
+    return this.config?.enableMultiSelect ?? false;
+  }
+
+  public get GroupByField(): string | null {
+    return this.config?.groupByField?.trim() || null;
+  }
+
+  public get GroupByFieldLabel(): string {
+    if (!this.GroupByField) return '';
+    const field = this.entity?.Fields.find(
+      (f) => f.Name.toLowerCase() === this.GroupByField!.toLowerCase()
+    );
+    return field?.DisplayNameOrName ?? this.GroupByField;
+  }
+
+  public get IsGrouped(): boolean {
+    return Boolean(this.GroupByField) && this.RecordGroups.length > 0;
+  }
+
+  ngOnInit(): void {
+    this.rebuildGalleryState();
+  }
+
+  ngOnChanges(_changes: SimpleChanges): void {
+    this.rebuildGalleryState();
+  }
+
+  public SetLayout(layout: CardsLayoutMode): void {
+    if (this.Layout === layout) return;
+    this.config = { ...this.config, layout };
+    this.configChanged.emit(this.config);
+    this.cdr.markForCheck();
+  }
+
+  public ToggleMultiSelectMode(): void {
+    const next = !this.EnableMultiSelect;
+    this.config = { ...this.config, enableMultiSelect: next };
+    if (!next) {
+      this.MultiSelectedIds = new Set<string>();
+    }
+    this.configChanged.emit(this.config);
+    this.cdr.markForCheck();
+  }
+
+  public OnMultiSelectToggled(event: { Record: Record<string, unknown>; PkString: string; Selected: boolean }): void {
+    const next = new Set(this.MultiSelectedIds);
+    if (event.Selected && event.PkString) {
+      next.add(event.PkString);
+    } else if (event.PkString) {
+      next.delete(event.PkString);
+    }
+    this.MultiSelectedIds = next;
+    this.cdr.markForCheck();
+  }
+
+  public SelectAllVisible(): void {
+    const next = new Set<string>();
+    if (this.entity) {
+      for (const rec of this.records) {
+        const pk = BuildPkString(rec, this.entity);
+        if (pk) next.add(pk);
+      }
+    }
+    this.MultiSelectedIds = next;
+    this.cdr.markForCheck();
+  }
+
+  public ClearMultiSelection(): void {
+    this.MultiSelectedIds = new Set<string>();
+    this.BatchFeedback = '';
+    this.cdr.markForCheck();
+  }
+
+  public CopySelectedAsTsv(): void {
+    if (!this.entity || this.MultiSelectedIds.size === 0) return;
+    const selectedRecords = this.records.filter((r) =>
+      this.MultiSelectedIds.has(BuildPkString(r, this.entity!))
+    ) as ViewingRecord[];
+    const fields = this.entity.Fields.filter((f) => f.DefaultInView || f.IsNameField).map((f) => f.Name);
+    const fieldNames = fields.length > 0 ? fields : Object.keys(selectedRecords[0] ?? {});
+    const tsv = GridConditionalFormatEngine.FormatRangeAsTsv(selectedRecords, fieldNames, true);
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(tsv);
+    }
+    this.BatchFeedback = `Copied ${selectedRecords.length}`;
+    this.cdr.markForCheck();
+  }
+
+  public OnCopyLinkRequested(event: { Record: Record<string, unknown>; PkString: string }): void {
+    if (!this.entity || !event.PkString) return;
+    const linkText = `${this.entity.Name}:${event.PkString}`;
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(linkText);
+    }
+  }
+
   OnRecordSelected(event: RecordSelectedEvent): void {
     this.recordSelected.emit(event.record);
   }
@@ -146,10 +463,6 @@ export class CardsViewRendererComponent extends BaseAngularComponent implements 
     return this.OnRecordSelected(event);
   }
 
-  /**
-   * Relay `<mj-entity-cards>`'s open event, normalizing to the raw record the host expects
-   * (the host builds the composite key itself).
-   */
   OnRecordOpened(event: RecordOpenedEvent): void {
     this.recordOpened.emit(event.record);
   }
@@ -158,13 +471,21 @@ export class CardsViewRendererComponent extends BaseAngularComponent implements 
   onRecordOpened(event: RecordOpenedEvent): void {
     return this.OnRecordOpened(event);
   }
+
+  private rebuildGalleryState(): void {
+    this.ResolvedTemplate = CardTemplateEngine.ApplyRoleConfig(
+      this.entity,
+      this.CardTemplate,
+      this.config
+    );
+    this.RecordGroups = CardTemplateEngine.GroupCardsByField(
+      (this.records ?? []) as ViewingRecord[],
+      this.GroupByField
+    );
+  }
 }
 
-/**
- * Tree-shaking guard. Force-references this renderer so bundlers (ESBuild/Vite) don't drop the
- * component in builds that only mount it dynamically via the ClassFactory/descriptor. Mirrors
- * the Cluster renderer's load guard; the parent wires this into a barrel/module load path.
- */
+/** Tree-shaking guard. */
 export function LoadCardsViewRenderer(): void {
   // no-op; presence prevents tree-shaking of this component
 }

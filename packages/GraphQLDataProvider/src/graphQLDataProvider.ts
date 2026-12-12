@@ -216,6 +216,7 @@ export interface SmartFilterPreviewResult {
     RemoveColumns?: string[];
     ViewTypeName?: string;
     GroupByField?: string;
+    ViewTypeConfigJson?: string;
 }
 
 /**
@@ -2609,6 +2610,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                 RemoveColumns
                 ViewTypeName
                 GroupByField
+                ViewTypeConfigJson
             }
         }`;
 
@@ -2651,6 +2653,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                 ...(Array.isArray(result.RemoveColumns) && result.RemoveColumns.length > 0 ? { RemoveColumns: result.RemoveColumns } : {}),
                 ...(result.ViewTypeName ? { ViewTypeName: result.ViewTypeName } : {}),
                 ...(result.GroupByField ? { GroupByField: result.GroupByField } : {}),
+                ...(result.ViewTypeConfigJson ? { ViewTypeConfigJson: result.ViewTypeConfigJson } : {}),
             };
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);

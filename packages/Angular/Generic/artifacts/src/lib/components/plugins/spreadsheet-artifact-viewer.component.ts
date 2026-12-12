@@ -59,6 +59,14 @@ import {
   type DocumentBlockSpec,
   type DocumentBlockExecutionResult,
 } from '@memberjunction/core-entities';
+import {
+  NormalizeBuiltInViewTypeName,
+  type BuiltInViewTypeName,
+  type EmbedContractSpec,
+  type EmbedDisplayMode,
+} from '@memberjunction/viewing-core';
+import type { EmbedOpenInTabEvent } from '../artifact-embed-frame/artifact-embed-frame.component';
+import type { UniversalEmbedSelectionEvent } from '../universal-embed-picker/universal-embed-picker.component';
 import type { ContextMenuItem, TouchContextMenuTrigger } from '../context-menu/context-menu.types';
 import {
   ComputeElementContextMenuAnchor,
@@ -143,6 +151,7 @@ export type SheetsToolbarItemKey =
   | 'insert-query'
   | 'insert-view'
   | 'add-chart'
+  | 'add-embed'
   | 'add-whiteboard'
   | 'refresh-data'
   | 'import'
@@ -1481,7 +1490,27 @@ export interface ResolvedSheetsToolbarItem {
                             [attr.data-testid]="'sheet-ole-host-' + emb.EmbedID"
                           >
                             @let embError = EmbeddedArtifactErrors[emb.EmbedID];
-                            @if (childVer) {
+                            @if (IsUniversalFrameEmbed(emb)) {
+                              <mj-artifact-embed-frame
+                                [Provider]="Provider"
+                                [Spec]="GetEmbedSpecForSheetEmbed(emb)"
+                                [EntityName]="emb.EntityName || null"
+                                [ArtifactTypeName]="emb.ArtifactTypeName || null"
+                                [DriverClass]="emb.DriverClass || null"
+                                [FrozenSnapshot]="emb.FrozenSnapshot || null"
+                                [Editable]="CanEdit"
+                                [ShowHeader]="false"
+                                [Compact]="true"
+                                [AncestorArtifactIDs]="EffectiveAncestorArtifactIDs"
+                                (DisplayModeChanged)="OnSheetEmbedDisplayModeChanged(emb, $event)"
+                                (ViewTypeOverrideChanged)="OnSheetEmbedViewTypeChanged(emb, $event)"
+                                (OpenInTabRequested)="OnSheetEmbedOpenInTab($event)"
+                                (RemoveRequested)="RemoveEmbeddedArtifact(emb)"
+                                (OpenEntityRecord)="OpenEntityRecord.emit($event)"
+                                (NavigationRequested)="navigationRequest?.emit($event)"
+                                (ContentCommitted)="OnEmbeddedArtifactCommitted(emb, $event)"
+                              ></mj-artifact-embed-frame>
+                            } @else if (childVer) {
                               <mj-artifact-type-plugin-viewer
                                 [Provider]="Provider"
                                 [artifactVersion]="childVer"
@@ -1888,6 +1917,20 @@ export interface ResolvedSheetsToolbarItem {
               </div>
               @if (NewLiveTableSourceType === 'EntityView') {
                 <div class="mj-sheets-form-row">
+                  <label>Saved User View (optional)</label>
+                  <select
+                    class="mj-sheets-modal-input"
+                    [ngModel]="NewLiveTableViewID"
+                    (ngModelChange)="OnLiveTableSavedViewSelected($event)"
+                    data-testid="sheet-new-table-saved-view"
+                  >
+                    <option value="">— Custom Entity &amp; Filter —</option>
+                    @for (sv of AvailableSavedViewsForLiveTable; track sv.ID) {
+                      <option [value]="sv.ID">{{ sv.Name }} ({{ sv.Entity }})</option>
+                    }
+                  </select>
+                </div>
+                <div class="mj-sheets-form-row">
                   <label>Entity Name</label>
                   <input
                     type="text"
@@ -1972,6 +2015,16 @@ export interface ResolvedSheetsToolbarItem {
           </div>
         </div>
       }
+
+      <!-- Universal Embed Picker Modal (+ Embed) -->
+      <mj-universal-embed-picker
+        [Provider]="Provider"
+        [Visible]="ShowUniversalEmbedPicker"
+        [ExcludeArtifactIDs]="EffectiveAncestorArtifactIDs"
+        Title="Embed Live View, Chart, Pivot, or Artifact on Sheet"
+        (EmbedSelected)="OnSheetUniversalEmbedSelected($event)"
+        (Cancelled)="ShowUniversalEmbedPicker = false"
+      ></mj-universal-embed-picker>
 
       <!-- Reusable Chart Card & SVG Templates (shared by Docked Strip, Floating Sheet Overlay, and Properties Preview) -->
       <ng-template #chartCardTpl let-chart="chart" let-floating="floating">
@@ -5201,6 +5254,11 @@ export class SpreadsheetArtifactViewerComponent
   public ShowAddLiveTableModal = false;
   public EditingLiveTableID: string | null = null;
   public NewLiveTableTitle = 'Active AI Agents';
+  public NewLiveTableViewID = '';
+  public NewLiveTableViewName = '';
+  public AvailableSavedViewsForLiveTable: Array<{ ID: string; Name: string; Entity: string }> = [];
+  public ShowUniversalEmbedPicker = false;
+  private sheetEmbedSpecCache = new Map<string, { key: string; spec: EmbedContractSpec }>();
   public NewLiveTableSourceType: 'EntityView' | 'SavedQuery' = 'EntityView';
   public NewLiveTableEntityName = 'AI Agents';
   public NewLiveTableExtraFilter = '';
@@ -7220,6 +7278,18 @@ export class SpreadsheetArtifactViewerComponent
         Visible: canGridEdit,
       },
       {
+        Key: 'add-embed',
+        Label: '+ Embed',
+        ShortLabel: '+ Embed',
+        Description: 'Embed a Live User View (Chart, Pivot, Kanban, etc.), Component, Query, or Artifact',
+        Icon: 'fa-layer-group',
+        Category: 'Insert & Data',
+        Placement: 'left',
+        TestId: 'sheet-add-embed-btn',
+        Active: false,
+        Visible: canGridEdit,
+      },
+      {
         Key: 'add-whiteboard',
         Label: '+ Whiteboard',
         ShortLabel: 'Whiteboard',
@@ -7483,6 +7553,9 @@ export class SpreadsheetArtifactViewerComponent
         break;
       case 'add-chart':
         this.AddRangeChartFromSelection();
+        break;
+      case 'add-embed':
+        this.OpenUniversalEmbedPicker();
         break;
       case 'add-whiteboard':
         this.AddEmbeddedWhiteboardOnSheet();
@@ -8752,8 +8825,53 @@ export class SpreadsheetArtifactViewerComponent
   public OpenAddLiveTableModal(): void {
     this.EditingLiveTableID = null;
     this.NewLiveTableAnchorCell = this.ActiveCellAddress;
+    this.NewLiveTableViewID = '';
+    this.NewLiveTableViewName = '';
     this.ShowAddLiveTableModal = true;
+    void this.loadSavedViewsForLiveTable();
     this.cdr.markForCheck();
+  }
+
+  public OnLiveTableSavedViewSelected(viewId: string): void {
+    this.NewLiveTableViewID = viewId || '';
+    const matched = this.AvailableSavedViewsForLiveTable.find((v) => UUIDsEqual(v.ID, viewId));
+    if (matched) {
+      this.NewLiveTableViewName = matched.Name;
+      this.NewLiveTableEntityName = matched.Entity;
+      this.NewLiveTableTitle = matched.Name;
+    } else {
+      this.NewLiveTableViewName = '';
+    }
+    this.cdr.markForCheck();
+  }
+
+  private async loadSavedViewsForLiveTable(): Promise<void> {
+    const md = this.getSafeProvider();
+    const user = this.resolveCurrentUser();
+    if (!md || !user) return;
+    try {
+      const rv = RunView.FromMetadataProvider(md);
+      const res = await rv.RunView<{ ID: string; Name: string; Entity?: string }>(
+        {
+          EntityName: 'MJ: User Views',
+          Fields: ['ID', 'Name', 'Entity'],
+          OrderBy: 'Name',
+          MaxRows: 150,
+          ResultType: 'simple',
+        },
+        user,
+      );
+      if (res.Success && res.Results) {
+        this.AvailableSavedViewsForLiveTable = res.Results.filter((r) => Boolean(r.ID && r.Name)).map((r) => ({
+          ID: r.ID,
+          Name: r.Name,
+          Entity: r.Entity || '',
+        }));
+        this.cdr.markForCheck();
+      }
+    } catch (err) {
+      LogError(err);
+    }
   }
 
   public CancelLiveTableModal(): void {
@@ -8821,6 +8939,14 @@ export class SpreadsheetArtifactViewerComponent
       EntityName:
         this.NewLiveTableSourceType === 'EntityView'
           ? this.NewLiveTableEntityName.trim()
+          : undefined,
+      ViewID:
+        this.NewLiveTableSourceType === 'EntityView' && this.NewLiveTableViewID.trim()
+          ? this.NewLiveTableViewID.trim()
+          : undefined,
+      ViewName:
+        this.NewLiveTableSourceType === 'EntityView' && this.NewLiveTableViewName.trim()
+          ? this.NewLiveTableViewName.trim()
           : undefined,
       ExtraFilter:
         this.NewLiveTableSourceType === 'EntityView' && this.NewLiveTableExtraFilter.trim()
@@ -10469,6 +10595,132 @@ export class SpreadsheetArtifactViewerComponent
       user,
     );
     return typeRes.Success ? typeRes.Results?.[0]?.ID : undefined;
+  }
+
+  public OpenUniversalEmbedPicker(): void {
+    if (!this.CanEdit) return;
+    this.ShowUniversalEmbedPicker = true;
+    this.cdr.markForCheck();
+  }
+
+  public OnSheetUniversalEmbedSelected(event: UniversalEmbedSelectionEvent): void {
+    this.ShowUniversalEmbedPicker = false;
+    if (!this.CanEdit) return;
+    const spec = event.Spec;
+    const embedId = `emb-${Date.now()}-${(this.ActiveSheet.EmbeddedArtifacts?.length ?? 0) + 1}`;
+    const embedSpec: SpreadsheetEmbeddedArtifactSpec = {
+      EmbedID: embedId,
+      Title: event.Label,
+      ArtifactID: spec.SourceKind === 'artifact' || spec.SourceKind === 'component_spec' ? spec.TargetId : '',
+      ArtifactVersionID: spec.VersionId ?? null,
+      ArtifactTypeName:
+        event.ArtifactTypeName ||
+        (spec.SourceKind === 'user_view'
+          ? event.ViewTypeName || 'User View'
+          : spec.SourceKind === 'saved_query'
+            ? 'Saved Query'
+            : 'Artifact'),
+      AnchorCell: this.ActiveCellAddress,
+      WidthPx: 560,
+      HeightPx: 380,
+      AllowInlineEdit: true,
+      SourceKind: spec.SourceKind,
+      TargetID: spec.TargetId,
+      EntityName: event.EntityName,
+      ViewTypeOverride: spec.ViewTypeOverride ?? null,
+      DisplayMode: spec.DisplayMode,
+    };
+
+    if (!this.ActiveSheet.EmbeddedArtifacts) {
+      this.ActiveSheet.EmbeddedArtifacts = [];
+    }
+    this.ActiveSheet.EmbeddedArtifacts.push(embedSpec);
+    this.CollaborationSession?.UpdateWorksheetStructure(this.ActiveSheet, this.Workbook);
+    this.SourceJsonText = SpreadsheetEngine.Instance.SerializeWorkbook(this.Workbook);
+    this.cdr.markForCheck();
+  }
+
+  public IsUniversalFrameEmbed(emb: SpreadsheetEmbeddedArtifactSpec): boolean {
+    if (emb.SourceKind && emb.SourceKind !== 'artifact') {
+      return true;
+    }
+    if (emb.SourceKind === 'artifact' && !this.EmbeddedArtifactVersions[emb.EmbedID]) {
+      return true;
+    }
+    return false;
+  }
+
+  public GetEmbedSpecForSheetEmbed(emb: SpreadsheetEmbeddedArtifactSpec): EmbedContractSpec {
+    const sourceKind = emb.SourceKind ?? 'artifact';
+    const targetId = emb.TargetID || emb.ArtifactID || '';
+    const displayMode: EmbedDisplayMode = emb.DisplayMode ?? 'live';
+    const viewTypeOverride = NormalizeBuiltInViewTypeName(emb.ViewTypeOverride ?? null);
+    const key = `${sourceKind}|${targetId}|${emb.ArtifactVersionID ?? ''}|${displayMode}|${viewTypeOverride ?? ''}|${emb.Title}|${emb.HeightPx}`;
+    const cached = this.sheetEmbedSpecCache.get(emb.EmbedID);
+    if (cached && cached.key === key) {
+      return cached.spec;
+    }
+    const spec: EmbedContractSpec = {
+      SourceKind: sourceKind,
+      TargetId: targetId,
+      VersionId: emb.ArtifactVersionID ?? null,
+      DisplayMode: displayMode,
+      ViewTypeOverride: viewTypeOverride,
+      TitleOverride: emb.Title,
+      HeightPx: emb.HeightPx && emb.HeightPx > 0 ? emb.HeightPx : 360,
+    };
+    this.sheetEmbedSpecCache.set(emb.EmbedID, { key, spec });
+    return spec;
+  }
+
+  public OnSheetEmbedDisplayModeChanged(emb: SpreadsheetEmbeddedArtifactSpec, mode: EmbedDisplayMode): void {
+    emb.DisplayMode = mode;
+    this.CollaborationSession?.UpdateWorksheetStructure(this.ActiveSheet, this.Workbook);
+    this.SourceJsonText = SpreadsheetEngine.Instance.SerializeWorkbook(this.Workbook);
+    this.cdr.markForCheck();
+  }
+
+  public OnSheetEmbedViewTypeChanged(
+    emb: SpreadsheetEmbeddedArtifactSpec,
+    viewType: BuiltInViewTypeName | null,
+  ): void {
+    emb.ViewTypeOverride = viewType;
+    this.CollaborationSession?.UpdateWorksheetStructure(this.ActiveSheet, this.Workbook);
+    this.SourceJsonText = SpreadsheetEngine.Instance.SerializeWorkbook(this.Workbook);
+    this.cdr.markForCheck();
+  }
+
+  public OnSheetEmbedOpenInTab(event: EmbedOpenInTabEvent): void {
+    if (event.SourceKind === 'user_view' || event.SourceKind === 'entity_records') {
+      const queryParams: Record<string, string> = {};
+      if (event.EntityName) queryParams['entity'] = event.EntityName;
+      if (event.SourceKind === 'user_view' && event.TargetId) queryParams['viewId'] = event.TargetId;
+      this.navigationRequest?.emit({ appName: 'Data Explorer', navItemName: 'Data', queryParams });
+    } else if (event.SourceKind === 'saved_query') {
+      this.navigationRequest?.emit({
+        appName: 'Data Explorer',
+        navItemName: 'Queries',
+        queryParams: { queryId: event.TargetId },
+      });
+    } else {
+      this.navigationRequest?.emit({
+        navItemName: 'Artifacts',
+        ArtifactID: event.TargetId,
+        ArtifactName: event.ArtifactTypeName,
+      });
+    }
+  }
+
+  public RemoveEmbeddedArtifact(emb: SpreadsheetEmbeddedArtifactSpec): void {
+    if (!this.CanEdit || !this.ActiveSheet.EmbeddedArtifacts) return;
+    this.ActiveSheet.EmbeddedArtifacts = this.ActiveSheet.EmbeddedArtifacts.filter(
+      (e) => e.EmbedID !== emb.EmbedID,
+    );
+    delete this.EmbeddedArtifactVersions[emb.EmbedID];
+    this.sheetEmbedSpecCache.delete(emb.EmbedID);
+    this.CollaborationSession?.UpdateWorksheetStructure(this.ActiveSheet, this.Workbook);
+    this.SourceJsonText = SpreadsheetEngine.Instance.SerializeWorkbook(this.Workbook);
+    this.cdr.markForCheck();
   }
 
   public async AddEmbeddedWhiteboardOnSheet(): Promise<void> {
@@ -14310,6 +14562,8 @@ export class SpreadsheetArtifactViewerComponent
     this.NewLiveTableTitle = table.Title;
     this.NewLiveTableSourceType = table.SourceType;
     this.NewLiveTableEntityName = table.EntityName ?? 'AI Agents';
+    this.NewLiveTableViewID = table.ViewID ?? '';
+    this.NewLiveTableViewName = table.ViewName ?? '';
     this.NewLiveTableExtraFilter = table.ExtraFilter ?? '';
     this.NewLiveTableQueryName = table.QueryName ?? 'Renewals by Month';
     this.NewLiveTableAnchorCell = table.AnchorCell || 'A1';
@@ -14317,6 +14571,7 @@ export class SpreadsheetArtifactViewerComponent
     this.NewLiveTableCalcHeader = firstCalc?.Header ?? '';
     this.NewLiveTableCalcFormula = firstCalc?.FormulaTemplate ?? '';
     this.ShowAddLiveTableModal = true;
+    void this.loadSavedViewsForLiveTable();
     this.cdr.markForCheck();
   }
 
