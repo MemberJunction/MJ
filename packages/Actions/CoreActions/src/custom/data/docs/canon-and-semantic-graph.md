@@ -2,7 +2,7 @@
 
 > [Core Actions Root](../../../../README.md) / [Data](../README.md) / **Canon & Semantic Graph**
 
-Provides governed semantic-graph context retrieval, weighted pathfinding, automated domain/retrospective proposals, AI proposal review, metric trigger evaluation, taxonomy import/export, and continuous Canon health & dreaming cycles.
+Provides governed semantic-graph context retrieval, weighted pathfinding, document outline and section reading, automated domain/retrospective proposals, AI proposal review, metric trigger evaluation, taxonomy import/export, and continuous Canon health & dreaming cycles.
 
 ---
 
@@ -41,6 +41,80 @@ When `Get Graph Context` resolves to `NO_MATCH` or `AMBIGUOUS_CONCEPT`, it recor
 | `Run Canon Workflow Health` | `run-canon-workflow-health.action.ts` | `canon-workflow-health.service.ts` | Computes workflow health diagnostics for a Canon graph |
 | `Import Canon Taxonomy` | `import-canon-taxonomy.action.ts` | Canon import pipeline | Enforces payload size (`PAYLOAD_TOO_LARGE`) and format validation (`UNSUPPORTED_FORMAT`) |
 | `Export Canon Bundle` | `export-canon-bundle.action.ts` | Canon export pipeline | Exports portable bundle (`EXPORT_FAILED` on error) |
+
+---
+
+## 4. Document Outline Actions (`document-outline.action.ts`)
+
+Two actions let an agent find and read the part of a long document (a `MJ: Content Items` record) that
+answers a question, instead of searching passages blind. Both read as the calling `ContextUser`, so a
+caller sees only the documents and chunks they can read. Both use the outline functions in
+`@memberjunction/content-pipeline-base` (`LoadDocumentOutline`, `ReadDocumentSection`). They are granted
+to the Research Agent, Database Research Agent and File Research Agent.
+
+### `Get Document Outline` (`GetDocumentOutlineAction`)
+
+| Param | Direction | Notes |
+|---|---|---|
+| `ContentItemID` | Input, required | The document |
+| `IncludePreviews` | Input | First words of each section's text. Default `true` |
+| `MaxSections` | Input | 1 to 1000, default 200 |
+| `Outline` | Output | Sections in reading order: `Number`, `SectionID`, `Title`, `HeadingPath`, `Depth`, `ParentNumber`, `StartPage`, `EndPage`, `Summary`, `Preview`, `ChunkCount` |
+| `DocumentName`, `SectionCount`, `PageCount`, `HasHeadings`, `Truncated` | Output | `SectionCount` counts every section, even past `MaxSections`. `PageCount` is null when the document has no pages. `HasHeadings` false means one untitled section: read by page range |
+
+`Summary` is filled once the Section Summary pipeline stage has run for the document's source. The result
+message is the outline as indented text.
+
+### `Read Document Section` (`ReadDocumentSectionAction`)
+
+| Param | Direction | Notes |
+|---|---|---|
+| `ContentItemID` | Input, required | The document |
+| `Section` | Input | A section's `Number` or `SectionID` from the outline. Give this or a page range |
+| `StartPage`, `EndPage` | Input | A page range; `EndPage` defaults to `StartPage` |
+| `IncludeSubsections` | Input | Default `true` |
+| `MaxCharacters` | Input | 1 to 50000, default 8000 |
+| `ContinueAfterChunkID` | Both | Input: resume after this chunk. Output: where the next call resumes when `Truncated` |
+| `Text` | Output | Chunks in reading order, joined by blank lines |
+| `SectionNumber`, `SectionTitle`, `HeadingPath` | Output | When reading by section |
+| `FirstPage`, `LastPage` | Output | Pages the returned text is on; null when the document has no pages |
+| `Chunks` | Output | `ChunkID`, `PageNumber`, `Title` of each chunk returned, for citations |
+| `Truncated` | Output | True when the text stopped at `MaxCharacters` and there is more |
+
+A long section comes back in parts: call again with the returned `ContinueAfterChunkID` until `Truncated`
+is false.
+
+### Result codes
+
+| Code | Success | Actions | Meaning |
+|---|---|---|---|
+| `SUCCESS` | Yes | Both | Outline or text returned |
+| `NO_TEXT` | Yes | Read | The section or range has no text, or a previous call already read to its end |
+| `SECTION_NOT_FOUND` | No | Read | No section has that number or ID |
+| `NO_PAGES` | No | Read | A page range was asked for, but the document has no page numbers |
+| `MISSING_PARAMETER` | No | Both | `ContentItemID` missing, or neither `Section` nor a page range given |
+| `INVALID_PARAMETER` | No | Both | `ContentItemID` is not a valid ID, or `EndPage` is before `StartPage` |
+| `ITEM_NOT_FOUND` | No | Both | The item does not exist, is deleted, or the caller cannot read it (reported the same way on purpose) |
+| `NO_CHUNKS` | No | Both | The item is not segmented yet, or the caller cannot read its chunks |
+| `READ_FAILED` | No | Both | A database read failed |
+| `UNEXPECTED_ERROR` | No | Both | Anything else |
+
+### The `Document Structure` graph
+
+`Document Structure` (a `Knowledge` graph, `LoadMode` `OnDemand`, metadata in `metadata/graphs/.graphs.json`)
+exposes the same outline as a graph: a Content Item `Contains` its top-level sections, and each section
+`Contains` its subsections. It stores no edges. Two `ForeignKeyEdgeProvider` rows derive them on read from
+`MJ: Content Item Chunks`, as the caller:
+
+| Provider | Foreign key | `ExtraFilter` |
+|---|---|---|
+| `Document Sections` | `ContentItemID` → `MJ: Content Items` | `[ParentChunkID] IS NULL AND [DeleteStatus] IS NULL` |
+| `Subsections` | `ParentChunkID` → `MJ: Content Item Chunks` | `[DeleteStatus] IS NULL` |
+
+Both set `Reverse: true` (the edge runs from the parent to the chunk) and `MaxRowsPerStep: 1000`.
+`ExtraFilter` is an administrator's SQL predicate ANDed onto every read; it narrows rows and never widens
+access. The `Contains` edge type (inverse `Contained In`) cannot be stored. Name the graph in
+`Get Graph Context` to walk it; it is not a Canon graph, so it is never in the default scope.
 
 ---
 

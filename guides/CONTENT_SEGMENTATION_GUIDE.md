@@ -82,6 +82,30 @@ hierarchy: **a real transcript beats document structure, which beats uniform win
 | `PagedContent` | `PagedContentSegmenter` | none | PDFs and slide decks — one segment per page, with `PageNumber`. |
 | `FixedWindow` | `FixedWindowSegmenter` | none | Universal fallback — logs, machine text, untranscribed media. |
 
+### Page-aware text
+
+Extractors that know where pages end write a form feed (`PAGE_BREAK_CHAR`, `\f`) between pages; the
+content pipeline's PDF extractor does. That one character survives storage, cleaning and
+segmentation, so page numbers need no side channel:
+
+- **Every segmenter keeps pages.** Before normalizing, `BaseSegmenter` splits each raw segment at the
+  page breaks inside it (`SplitSegmentsAtPageBreaks`), so **no segment crosses a page**, and gives
+  each piece its `PageNumber`. A `StructuralText` split of a PDF therefore has exact page numbers
+  too. A section that runs over a page boundary becomes two sibling pieces with the same `Title`,
+  exactly like pieces split for the token ceiling. A segment that already has a `PageNumber`, or one
+  with no `StartOffset` to place it by, is left alone.
+- **Merging never crosses a page.** `MinSegmentTokens` merging refuses two segments with different
+  page numbers, since the merged segment could carry only one.
+- **Trimmed text keeps its numbering.** Cleaning trims leading whitespace, which drops the breaks of
+  blank first pages. Pass `FirstPageNumber` in `SegmentationParams` (`1 + CountLeadingPageBreaks(text)`
+  computed before cleaning) so numbers still match the source document.
+- **`PagedContent` can take its pages from the text.** It reads `SegmentationParams.Pages`;
+  `SplitTextIntoPages(text, firstPageNumber)` builds that list from page-aware text, dropping blank
+  pages but keeping every other page's true number.
+- **`DetectTextStructure(text)`** reports `HasMarkdownHeadings`, `HasHtmlHeadings` and
+  `HasPageBreaks` in three regex tests. The content pipeline uses it to pick a default when nothing is
+  configured: headings → `StructuralText`, page breaks only → `PagedContent`, neither → `FixedWindow`.
+
 ### Size chunks to your queries, not to your model
 
 The embedding model's context window is an **upper bound, not a target**. A chunk should be
@@ -144,7 +168,7 @@ const cleaned = cleaner.Clean({ Content: rawHtml, MimeType: mimeType, Options: c
 
 | Key | Best for |
 |---|---|
-| `Html` | Markup. CSS-selector-driven extraction with a sensible default exclusion list. |
+| `Html` | Markup. CSS-selector-driven extraction with a sensible default exclusion list. Set `HeadingsAsMarkdown: true` to keep `<h1>`–`<h6>` as Markdown heading lines (`#` per level), so a structure-aware segmenter still finds the sections after the markup is gone; the content pipeline sets it whenever it splits HTML by structure. |
 | `PlainText` | Everything else — whitespace normalization and optional truncation only. |
 
 **`IncludeSelectors` is the highest-leverage knob.** Naming the one element that holds the
@@ -369,7 +393,8 @@ export class SlideDeckSegmenter extends BaseSegmenter {
 |---|---|
 | Input validation | One place to decide what "segmentable" means |
 | Token ceiling | Subclasses emit oversized segments freely; the base splits via `TextChunker`, preserving `Title` and rebasing offsets |
-| Undersized merging | `MinSegmentTokens` prevents a spray of near-empty vectors |
+| Page placement | When the text carries page breaks, segments are split at them and numbered, so no strategy has to know about pages |
+| Undersized merging | `MinSegmentTokens` prevents a spray of near-empty vectors (never across a page) |
 | Sequence numbering | Assigned after splitting, so numbers are always contiguous |
 | `ParentIndex` → `ParentSequence` | Subclasses reference siblings by raw array index and never reason about post-split numbering |
 | Depth + cycle safety | A malformed parent chain can't hang ingestion |

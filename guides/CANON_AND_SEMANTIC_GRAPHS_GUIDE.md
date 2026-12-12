@@ -300,6 +300,31 @@ Beyond concept-to-concept dependencies, derived edge providers project `DependsO
 - **AI Skill → Action & AI Skill → Sub-Agent (`AISkillMetadataEdgeProvider`)**: `MJ: AI Skill Actions` connects an active `MJ: AI Skills` record to each approved `MJ: Actions` tool it invokes, and `MJ: AI Skill Sub Agents` connects a skill to each active `MJ: AI Agents` sub-agent it delegates to.
 - **AI Agent → AI Skill (`AISkillMetadataEdgeProvider`)**: Active `MJ: AI Agent Skills` grants connect an active `MJ: AI Agents` record to each active `MJ: AI Skills` capability it relies on.
 
+### Foreign-Key Edges and `ExtraFilter`
+
+`ForeignKeyEdgeProvider` ([`ForeignKeyEdgeProvider.ts`](../packages/MJCoreEntities/src/graph/providers/ForeignKeyEdgeProvider.ts)) derives edges from a foreign-key column: one row of `SourceEntity` whose `ForeignKeyField` points at a `TargetEntity` record is one edge. Its `Configuration` names `SourceEntity`, `ForeignKeyField`, `TargetEntity`, `EdgeType`, `Weight`, `MaxRowsPerStep` and `Reverse` (`true` points the edge from the referenced record to the row that references it, so a parent `Contains` its child).
+
+- **`ExtraFilter`** (optional) narrows which rows become edges, for example to leave out soft-deleted rows. It is ANDed onto every read the provider makes.
+- It is written by an administrator in the provider's metadata, never taken from a request.
+- The provider still reads as the calling user, one `RunView` per expansion step, so entity permissions and row-level security apply on top of it.
+
+### The Document Structure Graph
+
+**Document Structure** (`metadata/graphs/.graphs.json`) shows each Content Item's outline as a tree: a document `Contains` its top-level sections, and each section `Contains` its subsections. Nodes are `MJ: Content Items` and `MJ: Content Item Chunks`; nothing is stored, every edge is derived on read from the chunk columns the Segment stage writes.
+
+| Setting | Value |
+|---|---|
+| Graph type | `Knowledge` (not Canon) |
+| `LoadMode` | `OnDemand` |
+| Edge provider "Document Sections" | `ForeignKeyEdgeProvider`: `MJ: Content Item Chunks.ContentItemID` → `MJ: Content Items`, `Reverse: true`, `EdgeType: Contains`, `ExtraFilter: [ParentChunkID] IS NULL AND [DeleteStatus] IS NULL` |
+| Edge provider "Subsections" | `ForeignKeyEdgeProvider`: `MJ: Content Item Chunks.ParentChunkID` → `MJ: Content Item Chunks`, `Reverse: true`, `EdgeType: Contains`, `ExtraFilter: [DeleteStatus] IS NULL` |
+| Permissions | `UI` Read, `Developer` Use, `Integration` Use |
+
+- **New edge type `Contains`** (inverse `Contained In`): global, directed, `DefaultWeight` 1, `AllowStored = false`. It is derived only, so like other derived types it has no endpoint rows.
+- **Read as the caller**: a reader sees only the documents and sections they can read, and a chunk marked for deletion drops out of the tree at once.
+- **Agents**: `Get Graph Context` searches only Canon graphs when no graph is named, so name this one (`GraphName: "Document Structure"`). For reading a document, the `Get Document Outline` and `Read Document Section` actions are usually simpler; see [Document outlines and section reading](CONTENT_PIPELINE_GUIDE.md#document-outlines-and-section-reading).
+- **Tested by** `IT237` (`document-structure`, check `DS4`): the edge count matches the chunks, and a chunk marked for deletion leaves the tree.
+
 ### Graph Links (`MJ: Graph Links`)
 
 `MJ: Graph Links` (`MJGraphLinkEntity`) attaches any MJ record to a graph via a polymorphic `(EntityID, RecordID)` pair decorated with `EntityField.EntityIDFieldName = 'EntityID'`. Graph links are pure organizational and context pointers (`Owns`, `Scope`, `References`, `Source`, `Other`) and have zero side effects on subgraph traversal, concept resolution, authority ranking, or `GraphStage` extraction.
@@ -420,7 +445,7 @@ Because `GraphStage` and `GraphEvidenceRetractor` execute under the pipeline cal
 3. **Strict Validation & Proposed Governance (`ValidateModelExtractionOutput`)**:
    - Strips any prompt-injected status or approval overrides and enforces `Status = 'Proposed'` on every newly extracted concept and edge pending steward review (leaving existing `Approved`/`Deprecated` concepts untouched).
    - Rejects malformed JSON entries, self-loops, unknown edge types, and edges violating `MJ: Graph Edge Type Endpoints` rules before writing.
-4. **Evidence Grounding (`EvidenceAligner`)**: the prompt asks for a verbatim `evidenceQuote` on every concept and edge, and the validator locates each quote in the section text without an LLM. This is the approach of Google's LangExtract resolver.
+4. **Evidence Grounding (`AlignEvidenceQuote`)**: the prompt asks for a verbatim `evidenceQuote` on every concept and edge, and the validator locates each quote in the section text without an LLM. This is the approach of Google's LangExtract resolver.
    - **How a quote is located**, in three tiers:
      - `Exact` — found character for character.
      - `Normalized` — found after case, whitespace, curly quotes, dashes and markdown emphasis are normalized.
@@ -434,6 +459,7 @@ Because `GraphStage` and `GraphEvidenceRetractor` execute under the pipeline cal
      - When the model gives no confidence, the default follows the evidence: `0.85` verbatim, `0.7` fuzzy, `0.4` not found.
      - To reject ungrounded items instead, set `GraphRejectUngroundedEvidence: true` in the stage configuration (default `false`, because rejection lowers recall).
    - **Where reviewers see it**: the Steward Review Queue shows the supporting passage with the quote highlighted, and the graph explorer shows it for each `SourcedFrom` chunk.
+   - **Tested by** the `AlignEvidenceQuote` unit tests (`graph/EvidenceAligner.test.ts`) and integration check `W1B_24` in `IT201` (`canon-wave1b-extraction`): a real quote is stored with offsets that slice the chunk back to the passage; a made-up quote is stored as `NotFound` with confidence at most `0.5`.
 5. **Multi-Pass Extraction (`MultiPassGraphExtractor`)**: set `GraphExtractionPasses` in the stage configuration (integer `1`–`3`, default `1`) to read each text section more than once. This is LangExtract's `extraction_passes`, extended so that each later pass is shown what earlier passes found and asked only for what they missed.
    - Passes are merged with earlier items winning. Passes stop as soon as one adds nothing new.
    - A failed later pass keeps what the earlier passes found.

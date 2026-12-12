@@ -2,8 +2,8 @@
 
 > Part of [`@memberjunction/core-actions`](../../../README.md) (`src/custom/data/`)
 
-A major branch (33 files, 25 actions) split into two rich domains:
-1. **Canon & Semantic Graph** — Governed knowledge-graph context expansion, pathfinding, taxonomy import/export, metric triggers, AI proposal review, dreaming/refiner cycles, scorecards, and workflow health.
+A major branch split into two domains:
+1. **Canon & Semantic Graph** — Governed knowledge-graph context expansion, pathfinding, document outlines and section reading, taxonomy import/export, metric triggers, AI proposal review, dreaming/refiner cycles, scorecards, and workflow health.
 2. **Database Querying, Entity Inspection & Data Transformation** — Schema discovery, semantic entity/query-catalog search, stored queries, safety-gated ad-hoc SQL, bulk record processes, and CSV/XML/JSON/aggregation/template transformations.
 
 ---
@@ -12,7 +12,7 @@ A major branch (33 files, 25 actions) split into two rich domains:
 
 | Area | Documentation | Scope |
 |---|---|---|
-| **Canon & Semantic Graph** | [Canon & Semantic Graph Guide](./docs/canon-and-semantic-graph.md) | All 12 Canon & graph actions, graph scoping rules (D52), gap alerts, dreaming/refiner/scorecard/trigger services |
+| **Canon & Semantic Graph** | [Canon & Semantic Graph Guide](./docs/canon-and-semantic-graph.md) | All 12 Canon & graph actions, the 2 document outline actions and the `Document Structure` graph, graph scoping rules (D52), gap alerts, dreaming/refiner/scorecard/trigger services |
 | **Querying & Data Transforms** | [Querying & Data Transforms Guide](./docs/querying-and-transforms.md) | Schema exploration, `Run Stored Query`, `Run Ad-hoc Query` (`adhoc-sql-gate`), `Search Entity`, `Run Record Process`, CSV/XML/JSON/Aggregate/DataMapper (`mapping-template-guard`) |
 
 ---
@@ -35,6 +35,13 @@ A major branch (33 files, 25 actions) split into two rich domains:
 | `Run Canon Workflow Health` | `RunCanonWorkflowHealthAction` | Assess Canon workflow health metrics (`canon-workflow-health.service.ts`) |
 | `Import Canon Taxonomy` | `ImportCanonTaxonomyAction` | Import taxonomy definitions into a Canon graph with format & payload-size validation |
 | `Export Canon Bundle` | `ExportCanonBundleAction` | Export a governed Canon graph bundle |
+
+### Document Outlines (2 actions)
+
+| Action Name | Class Name | Purpose |
+|---|---|---|
+| `Get Document Outline` | `GetDocumentOutlineAction` | A Content Item's sections in reading order, with heading paths, page ranges, summaries and previews |
+| `Read Document Section` | `ReadDocumentSectionAction` | The text of one section (by number or ID) or a page range, in parts when long, with chunk IDs and pages for citations |
 
 ### Database Querying & Entity Inspection (8 actions)
 

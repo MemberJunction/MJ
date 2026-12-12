@@ -18,6 +18,7 @@ This package provides helper functions and mock utilities to simplify unit testi
 - **Entity mocking** - Mock BaseEntity behavior without database
 - **RunView mocking** - Mock data loading operations
 - **Custom matchers** - Additional Vitest assertions
+- **Fixture PDFs** - Build small PDFs, with or without bookmarks, inside a test
 
 ## Utilities
 
@@ -198,6 +199,45 @@ beforeAll(() => {
 // Now use custom matchers in your tests
 // (See vitest.d.ts for available custom matchers)
 ```
+
+### Fixture PDFs
+
+#### `BuildFixturePdf(spec)`
+
+Builds a small PDF 1.4 file in memory, so a test needs no committed binary. Each page is a list of text
+lines drawn in Helvetica, one line per baseline, so a text extractor returns each on its own line. An
+optional bookmark outline makes the PDF's outline (what `@memberjunction/document-parsing` reads as
+headings).
+
+```typescript
+import { BuildFixturePdf } from '@memberjunction/unit-testing';
+
+const pdf: Uint8Array = BuildFixturePdf({
+  Title: 'Handbook',
+  Pages: [
+    ['1. Introduction', 'Welcome to the handbook.'],
+    ['2. Policies', '2.1 Retention', 'Records are kept for seven years.'],
+    [], // a blank page
+  ],
+  Outline: [
+    { Title: 'Introduction', PageNumber: 1, Depth: 1 },
+    { Title: 'Policies', PageNumber: 2, Depth: 1 },
+    { Title: 'Retention', PageNumber: 2, Depth: 2 },
+  ],
+});
+```
+
+| `FixturePdfSpec` field | Meaning |
+|---|---|
+| `Pages` | Each page as its lines, top to bottom. An empty array is a blank page |
+| `Outline` | Optional bookmarks in document order: `Title`, one-based `PageNumber`, one-based `Depth` |
+| `Title` | Optional title for the document's info dictionary |
+
+- **ASCII only.** Characters outside printable ASCII are written as `?`.
+- **Deterministic.** Objects are numbered in order, so the same spec gives the same bytes. The integration
+  suite relies on this to check a committed fixture PDF against its spec.
+- **Outline depth.** Each bookmark may be at most one level deeper than the entry before it. This is not
+  checked; a deeper jump nests the bookmark under the previous entry.
 
 ## Common Patterns
 

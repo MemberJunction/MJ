@@ -2,7 +2,7 @@
 
 ## Status
 
-- **Status**: Part 1 is built in [MJ 7595](https://github.com/MemberJunction/MJ/pull/7595). Parts 2 to 5 are a plan; nothing is built yet.
+- **Status**: Parts 1 to 5 are built in [MJ 7595](https://github.com/MemberJunction/MJ/pull/7595). Each part below says what shipped and where it departs from the plan. What is left is listed under [Open questions](#open-questions) and [Not built](#not-built).
 - **Created**: 2026-12-12
 - **Sponsor**: Amith Nagarajan (`AN-BC`)
 - **Checked against**: `next` at `dea38d449`. Paths are relative to the repo root.
@@ -21,6 +21,8 @@ Two consequences follow:
 - **Retrieval can only find chunks, not read documents.** An agent can search for similar text, but it can't open a document's outline, pick the section that answers the question, and read it the way a person would.
 
 This plan keeps the structure documents already have, turns it into a navigable outline, and connects that outline to the Canon graph. The result is one traversal from a concept, to the passage that defines it, to its section, to the document's outline.
+
+The table under [Where MJ stood](#where-mj-stood) describes the code before this work. Each part below then says what shipped.
 
 ## Part 1: grounded extraction (built in MJ 7595)
 
@@ -47,9 +49,9 @@ PageIndex builds one outline tree per document: title, page range and a short su
 
 **Conclusion:** keep hybrid search for *finding* documents, and add outlines for *reading* them.
 
-## Where MJ stands today
+## Where MJ stood
 
-| Need | Today |
+| Need | Before MJ 7595 |
 |---|---|
 | Page numbers on chunks | `ContentItemChunk.PageNumber` exists but is never set for PDFs. `ParsePdf` (`packages/DocumentParsing/src/parse.ts`, pdf-parse 1.1.4) returns one flat string. |
 | PDF bookmarks | Not read. |
@@ -71,6 +73,15 @@ No model needed, and it helps everything downstream.
 
 Scanned PDFs (no text layer) stay out of scope here; they need the multimodal path.
 
+**Shipped:**
+
+- **PDF**: `ParsePdfPages` and `BuildStructuredPdfText` (`packages/DocumentParsing/src/pdf-structure.ts`) read each page's text and the outline through pdf-parse's page renderer (pdf.js inside pdf-parse), not pdfjs-dist. Pages are joined with a form feed (`PAGE_SEPARATOR`). `AssessPdfOutline` trusts an outline unless it has fewer than two entries (`TooFewEntries`), mostly "Page 12" titles (`GenericTitles`), targets that go backwards (`NonMonotonic`), or one numbered template across 80% of its entries (`Enumeration`; "Chapter 1"-style templates are exempt). A trusted outline becomes Markdown headings, replacing the printed heading line when `NormalizeHeadingText` finds it on the page, else inserted at that point. `PdfExtractor` uses it unless `ExtractorOptions.Pdf.PreserveStructure` is `false`.
+- **Word**: `ParseWordToStructuredText` (`packages/DocumentParsing/src/structured-text.ts`) converts to HTML with mammoth, then to Markdown headings with `HtmlToStructuredText`. `WordExtractor` uses it unless `ExtractorOptions.Word.PreserveStructure` is `false`.
+- **Segmentation default**: `SegmentStage` checks the text with `DetectTextStructure` (`packages/AI/Segmentation/src/PageBreaks.ts`) instead of calling `SuggestSegmenterKey`. With no segmenter configured, headed text goes to `StructuralText` and paged text without headings to the new `PagedContent` segmenter; a configured key always wins. HTML split by structure is cleaned with `HeadingsAsMarkdown`.
+- **Pages**: every segmenter splits at form feeds (`BaseSegmenter`), so each chunk lies on one page and records it in `PageNumber`. `SegmentationParams.FirstPageNumber` handles text that starts mid-document.
+
+**Deviations:** no `EndPageNumber` column; a chunk never crosses a page, so a section's page range comes from its chunks (open question 2 is settled that way). The "chapter-only outline as a frame, detected headings under it" rule was not built: an outline is used whole or not at all, and the extractor does not detect headings from layout.
+
 ## Part 3: sections, summaries and page ranges
 
 - **A section is a run of chunks.** When a section is too long, `BaseSegmenter` splits it into several chunks with the same title, and its subsections point at the first one. The outline merges those runs into one section.
@@ -79,6 +90,14 @@ Scanned PDFs (no text layer) stay out of scope here; they need the multimodal pa
 - **Shape the outline for reading** (later): PageIndex's `tree_optimize.py` merges or splits nodes by the worst-case number of pages an agent would read, and keeps merged-away titles as routing hints. Worth borrowing once outlines exist.
 
 Summaries are re-made only when a section's text changes, using the same fingerprint approach as graph extraction, so re-runs don't re-pay.
+
+**Shipped:**
+
+- **Outline**: `BuildDocumentOutline` in `packages/ContentPipeline/base/src/outline/` merges each run of same-titled chunks into one section, numbers the sections, nests them by `ParentChunkID`, widens a parent's page range over its subsections, and adds a preview of each section's opening text. Text before the first heading becomes an untitled section. `BuildHeadingPaths` gives each chunk its full heading path; `LoadDocumentOutline` and `ReadDocumentSection` read a stored item as the calling user.
+- **Summaries**: `SectionSummaryStage` (`packages/ContentPipeline/engine/src/stages/SectionSummaryStage.ts`) writes one summary per section to `Description` on the section's first chunk, with `ManagedPromptSectionSummarizer` and the `Content Section Summary` prompt. It runs under the `Content Pipeline — Section Summary` record process, opt-in per content source with `Configuration.SectionSummaries.Enabled`. Sections under 400 characters are skipped (the preview shows them whole).
+- **Full heading paths in graph extraction**: `ApplyFullHeadingPaths` (`packages/ContentPipeline/engine/src/graph/GraphStageSectionLoader.ts`) gives the extraction prompt "Policies > Retention > Appeals" instead of only the nearest heading.
+
+**Deviations:** summaries use `Description` (open question 1 is settled that way). There is no fingerprint: re-segmenting recreates the chunks, so a changed section has no summary and is selected again, while an unchanged item is never re-segmented. Outline shaping (`tree_optimize.py`) was not built.
 
 ## Part 4: the outline as a graph, plus two agent actions
 
@@ -111,6 +130,19 @@ The intended flow: **Search** finds the documents → **Get Document Outline** s
 - **Stored `Contains` edges**: rejected. They duplicate the foreign keys and must be rewritten on every re-segmentation.
 - **Where stored edges do fit, later**: cross-references inside a document ("see Section 4.2") as `References` edges between sections. That structure isn't in any foreign key, and PageIndex doesn't capture it.
 
+### Shipped
+
+- **Graph**: `Document Structure` (`metadata/graphs/.graphs.json`, a `Knowledge` graph, `OnDemand`) with two `ForeignKeyEdgeProvider` rows: `Document Sections` (`ContentItemID`, `ExtraFilter` `[ParentChunkID] IS NULL AND [DeleteStatus] IS NULL`) and `Subsections` (`ParentChunkID`, `ExtraFilter` `[DeleteStatus] IS NULL`), both `Reverse` with `MaxRowsPerStep` 1000. The `Contains` edge type has inverse `Contained In` and cannot be stored. Permissions: UI read, Developer and Integration use.
+- **`ForeignKeyEdgeProvider` gained `ExtraFilter`**: an administrator's predicate ANDed onto every read, still run as the caller. Without it the providers would count deleted chunks and make every chunk a top-level section.
+- **Actions**: `Get Document Outline` and `Read Document Section` (`packages/Actions/CoreActions/src/custom/data/document-outline.action.ts`, metadata in `metadata/actions/.document-outline-actions.json`), granted to the Research, Database Research and File Research agents. The outline lists up to `MaxSections` (default 200, at most 1000). A section or page range comes back in parts of `MaxCharacters` (default 8000, at most 50000), resumed with `ContinueAfterChunkID`, and reports `FirstPage` and `LastPage` for citations.
+
+**Deviations:**
+
+- `Contains` has no `MJ: Graph Edge Type Endpoints` rows, like the other derived edge types; the providers fix the endpoints.
+- `ForeignKeyEdgeProvider` did not gain an `InverseTypeName` setting; the edge type's own inverse name is used.
+- The outline is cut at `MaxSections` with `Truncated`, not returned in parts. Next steps are in the result messages (an outline is the indented text; a cut-short read says how to continue), not a structured field.
+- `Get Graph Context` and `GraphSearchProvider` were not extended to return a concept's surrounding section. Walking `Document Structure` by name in `Get Graph Context` works.
+
 ## Part 5: measure it
 
 Build the benchmark before tuning anything:
@@ -122,17 +154,34 @@ Build the benchmark before tuning anything:
 
 `MJ: Search Scope Test Queries` can hold the questions. Part 1's effect on the Canon gold set (Wave 1b strong tier: 0.54 concept and 0.46 edge recall against targets of 0.70 and 0.50) is measured separately with the existing harness.
 
+### Shipped
+
+- **Harness**: `packages/ContentPipeline/engine/src/evaluation/document-retrieval/` (see its README). Any retriever implementing `IDocumentRetriever` returns `k` hits per question; the scorer reports `SectionHitAt1`, `SectionHitAtK`, `SectionMRR`, `PageHitAtK` and `AnswerFoundAtK`.
+- **Baselines**: `PassageSearchRetriever` (BM25 over chunks) and `OutlineRetriever` (BM25 over heading paths, summaries and previews), plus a headings-only variant.
+- **World model**: the CWRS Volunteer and Facility Handbook, an 11-page PDF with a 15-entry outline, built from a committed spec (`metadata-optional/canon-eval-demo/documents/`), with 12 questions in `document-structure-questions-v1.json` and a fifth CWRS content source with `SectionSummaries.Enabled`.
+- **Integration**: `IT237 - Document Structure: Pages, Outlines and Sections` (checks DS1 to DS6) runs the handbook through the real pipeline and the benchmark over its chunks. At `k` = 3: `Search` and `Outline` both score 100% on every measure; `Outline (headings only)` scores 67% section@1, 83% section@3, 0.74 MRR, 83% page@3 and 83% answer@3.
+
+**Deviations:**
+
+- The baselines are offline and lexical. There is no LLM navigator, no hybrid-search-with-reranking baseline, no answer grading and no token or cost measure yet. An LLM navigator is the next step: it plugs in as an `IDocumentRetriever`.
+- The questions live in a JSON file, not `MJ: Search Scope Test Queries`.
+- The handbook's sections are short, so previews cover nearly all their text and `Outline` reads almost what `Search` reads. The result shows that headings alone are not enough, not that outline navigation beats search. A document with long sections is needed for that comparison.
+
 ## Order of work
 
-1. Part 1: done, in MJ 7595. Run the gold-set baseline before turning on `GraphExtractionPasses` or `GraphRejectUngroundedEvidence`.
-2. Part 2, as its own PR. No schema change beyond what already exists, unless chunks need an end page.
-3. Part 5's question set, so parts 3 and 4 are judged against a baseline.
-4. Part 3.
-5. Part 4.
+All five parts shipped together in MJ 7595, with no schema change. Before turning on `GraphExtractionPasses` or `GraphRejectUngroundedEvidence`, run the gold-set baseline.
+
+## Not built
+
+- An LLM retriever for the benchmark, a longer test document, answer grading and cost per question (part 5).
+- Outline shaping by pages read (part 3).
+- A chapter-only outline used as a frame for detected headings (part 2).
+- Returning a concept's surrounding section from `Get Graph Context` (part 4).
+- `References` edges for cross-references inside a document (part 4).
 
 ## Open questions
 
-1. Should section summaries live in `ContentItemChunk.Description`, or in a new column so media descriptions and text summaries stay separate?
-2. Does a chunk need `EndPageNumber`, or is a page range computed from consecutive chunks enough?
+1. ~~Should section summaries live in `ContentItemChunk.Description`?~~ Settled: they do. The Section Summary process selects only chunks with a `SegmentTitle` and no `Description`, so it never overwrites a media description.
+2. ~~Does a chunk need `EndPageNumber`?~~ Settled: no. Chunks never cross a page, so ranges come from consecutive chunks.
 3. Should outline navigation be offered automatically when a search hit lands in a long document, or only when the agent asks?
 4. Is one `Document Structure` graph right for every tenant and content source, or one per content source so graph permissions can follow source ownership?

@@ -44,9 +44,10 @@ outside a server, call `RegisterPipelineWorkType()` and `LoadContentPipelineStag
 | Discover | Content Source | The source type's existing driver (`ContentSourceType.DriverClass`, an `AutotagBase` subclass) and its `Discover` method (`Options.Mode`: `'Discover'` incremental via `LastDiscoveredAt` minus `ClockSkewOverlapMs`, or `'Sync'` exhaustive orphan sweep via `LastSyncedAt`); session access via `AccessResolver` (`BaseAccessDriver`, including `CredentialAccessDriver`) |
 | Extract | Content Item | Detection rules from `MJ: Content File Types`; `AccessResolver` + the driver's `Fetch` or `HttpGet`; `@memberjunction/document-parsing`; SHA-256 content checksum reconciliation; durable copies through `FileStorageEngine.UploadFile` |
 | Tag | Content Item | `BaseContentClassifier` registry (`ClassifierKey`), defaulting to `ManagedPromptClassifier` wrapping the shared Content Autotagging prompt (`ContentAutotagPrompt`), plus `DecisionTaxonomyClassifier` (`ClassifierKey: 'DecisionTaxonomy'`, `SupportsMedia = true`) for single-pass multimodal (video, audio, image, PDF, text) taxonomy classification, closed-set attributes, triage flags, and shadow evaluation (`ShadowDecisionClassifier: true`) via `AIDecisionRunner` / `GeminiDecision`; media loaded through `ContentMediaLoader`; tags promoted through `TagEngine` |
-| Segment | Content Item | `@memberjunction/ai-segmentation` (`SegmenterKey`) |
+| Segment | Content Item | `@memberjunction/ai-segmentation` (`SegmenterKey`); with no key configured, headed text goes to `StructuralText` and paged text without headings to `PagedContent` (see [Document structure](#document-structure-pages-headings-and-section-summaries)) |
+| SectionSummary | Content Item Chunk | `ManagedPromptSectionSummarizer` (the `Content Section Summary` managed prompt) and `BuildDocumentOutline` from `content-pipeline-base`; writes `Description` on each section's first chunk |
 | Embed / Delete | Chunk or Item | `ContentVectorInfrastructure` (shared with the autotagger) for index, model, credential and namespace; `AIEmbeddingRunner`; the vector providers |
-| Graph | Content Item | `ResolveGraphOverlayConfig` (`ContentSource.GraphID` + `Configuration.GraphOverlay`), model-backed `ManagedPromptConceptSynthesizer` (`Graph Concept Extraction` managed prompt via `AIPromptRunner` + `AIConfigurationID`), `ValidateModelExtractionOutput` (prompt-injection safe, `Status = 'Proposed'`, edge-type endpoint checks, no document tags in `Synonyms`), SHA-256 section caching (`MJ: Content Item Attributes`), `MaxCostPerRunUSD` cap, and `Outcome.Skipped` when unconfigured so upstream ingestion & vectorization still complete. See the **[Canon-First Methodology & Semantic Graphs Guide](../../../guides/CANON_AND_SEMANTIC_GRAPHS_GUIDE.md)** |
+| Graph | Content Item | `ResolveGraphOverlayConfig` (`ContentSource.GraphID` + `Configuration.GraphOverlay`), model-backed `ManagedPromptConceptSynthesizer` (`Graph Concept Extraction` managed prompt via `AIPromptRunner` + `AIConfigurationID`), `ValidateModelExtractionOutput` (prompt-injection safe, `Status = 'Proposed'`, edge-type endpoint checks, no document tags in `Synonyms`), SHA-256 section caching (`MJ: Content Item Attributes`), `MaxCostPerRunUSD` cap, full heading paths on each section (`ApplyFullHeadingPaths`), and `Outcome.Skipped` when unconfigured so upstream ingestion & vectorization still complete. See the **[Canon-First Methodology & Semantic Graphs Guide](../../../guides/CANON_AND_SEMANTIC_GRAPHS_GUIDE.md)** |
 
 Every stage resolves its settings in the same precedence order:
 **Item override → Run `Configuration` (`Options`) → Content Source → Content Source Type / Content Type → File Type / Default**.
@@ -69,6 +70,48 @@ then the source type, the same in Extract and the website crawl. This package pr
 When a page is rendered is the source's `BasePageRenderPolicy` (`PageRenderMode`, in `content-pipeline-base`).
 An extractor reading a single document may return its `Date` and `Decorator` as block `Fields`; Extract applies them
 to the item. Details: the guide's Stage 2.
+
+## Document structure: pages, headings and section summaries
+
+PDF and Word text keeps its structure through extraction and segmentation, so chunks know their page and
+their heading, and an item's chunks form an outline (`BuildDocumentOutline` in `content-pipeline-base`).
+
+- **Extract.** `PdfExtractor` uses `BuildStructuredPdfText` from `@memberjunction/document-parsing`: pages are
+  separated by a form feed, and a trusted PDF outline (bookmarks) becomes Markdown headings. `WordExtractor`
+  uses `ParseWordToStructuredText`, which turns Word heading styles into Markdown headings. Set
+  `ExtractorOptions.Pdf.PreserveStructure: false` (or `ExtractorOptions.Word.PreserveStructure: false`) for
+  the old flat text.
+- **Segment.** When no `SegmenterKey` is configured, `SegmentStage` looks at the text: Markdown headings (or
+  `<h1>`-`<h6>` in HTML) go to `StructuralText`; page breaks without headings go to `PagedContent`; anything
+  else, and every caption transcript, keeps `FixedWindow`. A configured key always wins. HTML split by
+  structure is cleaned with `HeadingsAsMarkdown` and segmented with `HeadingSyntax: 'markdown'`, so the
+  cleaner does not flatten the headings the segmenter needs. Every segmenter splits at page breaks and stamps
+  `PageNumber` on each chunk.
+- **Section summaries (opt-in).** `SectionSummaryStage` (`SectionSummary`, runs over `MJ: Content Item
+  Chunks`) summarizes each section and writes the summary to `Description` on the section's first chunk. It
+  skips, without a model call: chunks that already have a summary, continuation chunks, items without
+  headings, and sections shorter than `MinSectionCharacters`. A dry run (`IsTest`) calls no model. The
+  summarizer is an `ISectionSummarizer`; the default, `ManagedPromptSectionSummarizer`, runs the
+  `Content Section Summary` prompt, which answers `NONE` when a section has nothing to summarize.
+  Re-segmenting makes new chunks, so a changed section is summarized again.
+
+  The `Content Pipeline — Section Summary` record process selects chunks with no `Description`, a
+  `SegmentTitle` and no `DeleteStatus`, whose item finished segmentation and whose Content Source sets
+  `Configuration.SectionSummaries.Enabled` to `true`. Settings go in its `Configuration.Options`, at the top
+  level or under `SectionSummaries`:
+
+  | Option | Default | Meaning |
+  |---|---|---|
+  | `MinSectionCharacters` | 400 | Shorter sections are skipped; the outline preview already shows them whole |
+  | `MaxInputCharacters` | 12000 | How much of the section the model reads |
+  | `MaxWords` | 60 | The summary's word budget |
+
+- **Graph extraction.** When an item's chunks form a heading tree, the Graph stage gives each section its
+  full heading path ("Policies > Retention > Appeals") instead of only its nearest heading
+  (`ApplyFullHeadingPaths` in `graph/GraphStageSectionLoader.ts`).
+
+Agents read the outline and individual sections through the `Get Document Outline` and `Read Document
+Section` actions in `@memberjunction/core-actions`.
 
 ## Hydrate and commit
 
@@ -99,3 +142,10 @@ to remove pipeline-inferred evidence without leaving edgeless approved concepts 
 - **Inverted concept field governance**: `MJGraphConceptEntityServer` governs every updatable non-`Status`,
   non-`__mj*` column on `Approved`, `Deprecated`, and `Provisional` concepts by default (`IsGovernedConceptFieldName` /
   `HasGovernedConceptFieldChanges`) so newly added schema columns cannot bypass governance.
+
+## Document retrieval benchmark
+
+`src/evaluation/document-retrieval/` measures how well a retriever finds the section of a document that
+answers a question: search over chunks, against navigation by outline. It runs offline, with no model, and
+takes any retriever that implements `IDocumentRetriever`. See its
+[README](src/evaluation/document-retrieval/README.md) for the metrics, the baselines and the measured numbers.
