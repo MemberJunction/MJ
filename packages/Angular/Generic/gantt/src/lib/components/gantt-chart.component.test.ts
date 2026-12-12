@@ -5,7 +5,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { renderComponentFixture, capture } from '@memberjunction/ng-test-utils';
 import type { GanttStatic, Task as DHTask } from 'dhtmlx-gantt';
 import { MjGanttChartComponent } from './gantt-chart.component';
-import { GANTT_GRID_CELL_TOOLTIP_SELECTOR, type GanttItemData } from '../models/gantt.models';
+import { ComputeGanttDisplayDurationDays, GANTT_GRID_CELL_TOOLTIP_SELECTOR, type GanttItemData } from '../models/gantt.models';
 
 interface AngularCmpDef {
   outputs: Record<string, string>;
@@ -462,5 +462,15 @@ describe('MjGanttChartComponent', () => {
     expect(progressCol.template!(byId.get('IMPLICIT-100') as DHTask)).toBe('100%');
     expect(byId.get('FRAC-EXPLICIT-1')?.progress).toBe(1);
     expect(progressCol.template!(byId.get('FRAC-EXPLICIT-1') as DHTask)).toBe('100%');
+  });
+
+  it('P1-10: ComputeGanttDisplayDurationDays applies exclusive-midnight rule consistently for date-only and datetime spans', () => {
+    // Date-only midnight end: exclusive (Jun 1 -> Jun 3 = 2 days)
+    expect(ComputeGanttDisplayDurationDays(new Date(2026, 5, 1, 0, 0, 0), new Date(2026, 5, 3, 0, 0, 0))).toBe(2);
+    expect(ComputeGanttDisplayDurationDays(new Date(2026, 5, 1, 0, 0, 0), new Date(2026, 5, 2, 0, 0, 0))).toBe(1);
+    // Same-day datetime: 1 day
+    expect(ComputeGanttDisplayDurationDays(new Date(2026, 5, 1, 9, 30, 0), new Date(2026, 5, 1, 10, 15, 0))).toBe(1);
+    // Cross-day non-midnight datetime: inclusive (+1 day)
+    expect(ComputeGanttDisplayDurationDays(new Date(2026, 5, 1, 9, 30, 0), new Date(2026, 5, 2, 10, 15, 0))).toBe(2);
   });
 });

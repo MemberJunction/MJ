@@ -1115,6 +1115,13 @@ export class KanbanViewRendererComponent
         } finally {
             const remaining = Math.max(0, (this.inFlightMovesByKey.get(targetKey) ?? 1) - 1);
             if (remaining === 0) {
+                const latestGen = this.moveGenerationByRecordKey.get(targetKey) ?? 0;
+                const confirmedGen = this.confirmedGenerationByKey.get(targetKey) ?? 0;
+                const confirmedSnapshot = this.confirmedRecordSnapshotByKey.get(targetKey);
+                if (confirmedGen !== latestGen && confirmedSnapshot) {
+                    this.replaceSingleRecordInPlace(entity, targetKey, confirmedSnapshot);
+                    this.rebuildProjection();
+                }
                 this.inFlightMovesByKey.delete(targetKey);
                 this.confirmedRecordSnapshotByKey.delete(targetKey);
                 this.confirmedGenerationByKey.delete(targetKey);

@@ -778,15 +778,19 @@ export function ExportDeckToPptxBytesInternal(
                         currentSnapshotKey &&
                         verifiedKeys.has(currentSnapshotKey)
                 );
+                // When host-bound VerifiedSnapshotKeys are supplied, the exact canonical snapshot
+                // key is strictly authoritative — never allow a bare BlockID or cross-slide RegionID
+                // in VerifiedBlockIds to verify a different/modified snapshot payload.
+                const useStrictKeyVerification = Boolean(verifiedKeys && hostArtifactId && rawSnap);
                 const isPreVerifiedById = Boolean(
-                    hasValidSnapshotEnvelope &&
+                    !useStrictKeyVerification &&
+                        hasValidSnapshotEnvelope &&
                         verifiedIds &&
                         block &&
                         ((block.BlockID && verifiedIds.has(block.BlockID)) ||
-                            (region.RegionID && verifiedIds.has(region.RegionID)) ||
                             (slide.SlideID && region.RegionID && verifiedIds.has(`${slide.SlideID}:${region.RegionID}`)))
                 );
-                const isPreVerified = isPreVerifiedByKey || isPreVerifiedById;
+                const isPreVerified = useStrictKeyVerification ? isPreVerifiedByKey : isPreVerifiedByKey || isPreVerifiedById;
                 const snapValidation = rawSnap
                     ? isPreVerified
                         ? { Valid: true, SnapshotVerified: true }

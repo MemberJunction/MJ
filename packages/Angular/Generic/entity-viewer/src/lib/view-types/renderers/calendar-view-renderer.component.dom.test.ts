@@ -439,4 +439,80 @@ describe('CalendarViewRendererComponent (DOM)', () => {
     expect(fixture.componentInstance.ItemsFor(new Date(2026, 2, 3))).toHaveLength(0);
     expect(fixture.componentInstance.ItemsFor(new Date(2026, 2, 5))).toHaveLength(0);
   });
+
+  it('P1-3 (Mixed Out-of-Order Drag): Move 2 rejects first then Move 1 succeeds -> reconciles displayed date to Move 1 confirmed day', async () => {
+    const entity = new EntityInfo({
+      ID: 'E-CAL-R4-P13',
+      Name: 'Appointments',
+      Status: 'Active',
+      BaseTable: 'Appointment',
+      BaseView: 'vwAppointments',
+      AllowUpdateAPI: true,
+      Fields: [
+        { ID: 'F1', Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, IsPrimaryKey: true },
+        { ID: 'F2', Name: 'Title', Type: 'nvarchar', Length: 100, AllowsNull: false, IsNameField: true, AllowUpdateAPI: true, Sequence: 1 },
+        { ID: 'F3', Name: 'StartsAt', Type: 'datetimeoffset', AllowsNull: false, DefaultInView: true, AllowUpdateAPI: true, Sequence: 2 },
+        { ID: 'F4', Name: 'EndsAt', Type: 'datetimeoffset', AllowsNull: true, DefaultInView: true, AllowUpdateAPI: true, Sequence: 3 },
+      ],
+    });
+    const user = makeCalendarUser();
+    vi.spyOn(entity, 'GetUserPermisions').mockReturnValue({
+      ID: 'p-r4-13', Entity: entity, User: user, CanCreate: true, CanRead: true, CanUpdate: true, CanDelete: false,
+    });
+
+    let resolveMove1!: (ok: boolean) => void;
+    let resolveMove2!: (ok: boolean) => void;
+    const move1Save = new Promise<boolean>((resolve) => { resolveMove1 = resolve; });
+    const move2Save = new Promise<boolean>((resolve) => { resolveMove2 = resolve; });
+    let callIndex = 0;
+
+    const provider = CreateFakeProvider({ entities: [entity] });
+    (provider as { CurrentUser: UserInfo }).CurrentUser = user;
+    provider.GetEntityObject = async <T extends BaseEntity>(): Promise<T> => {
+      callIndex++;
+      const idx = callIndex;
+      const fake = new FakeCalendarEntity(entity, true, idx === 2 ? 'Move 2 rejected' : '');
+      fake.SaveSpy.mockImplementation(() => (idx === 1 ? move1Save : move2Save));
+      return fake as unknown as T;
+    };
+
+    const origStart = new Date(2026, 2, 2, 10, 0, 0).toISOString();
+    const origEnd = new Date(2026, 2, 2, 11, 0, 0).toISOString();
+    const expectedDay3Start = new Date(2026, 2, 3, 10, 0, 0).toISOString();
+    const expectedDay3End = new Date(2026, 2, 3, 11, 0, 0).toISOString();
+
+    const fixture = RenderComponentFixture(CalendarViewRendererComponent, {
+      imports: [EntityViewerModule],
+      setup: (instance, ref) => {
+        instance.Anchor = new Date(2026, 2, 2);
+        ref.setInput('Provider', provider);
+        ref.setInput('entity', entity);
+        ref.setInput('records', [
+          { ID: 'a1', Title: 'Sync', StartsAt: origStart, EndsAt: origEnd },
+        ]);
+        ref.setInput('config', { mode: 'week', startFieldName: 'StartsAt', endFieldName: 'EndsAt' });
+      },
+    });
+
+    // Move 1: March 2 -> March 3 (gen 1)
+    const itemDay2 = fixture.componentInstance.ItemsFor(new Date(2026, 2, 2))[0];
+    const move1 = fixture.componentInstance.RescheduleItemToDay(itemDay2, new Date(2026, 2, 3));
+
+    // Move 2: March 3 -> March 5 (gen 2)
+    const itemDay3 = fixture.componentInstance.ItemsFor(new Date(2026, 2, 3))[0];
+    const move2 = fixture.componentInstance.RescheduleItemToDay(itemDay3, new Date(2026, 2, 5));
+
+    // Reject Move 2 FIRST, then resolve Move 1 as SUCCESS -> final displayed date MUST be March 3!
+    resolveMove2(false);
+    await move2;
+    resolveMove1(true);
+    await move1;
+    fixture.detectChanges();
+
+    expect(new Date(String(fixture.componentInstance.records[0]['StartsAt'])).toISOString()).toBe(expectedDay3Start);
+    expect(new Date(String(fixture.componentInstance.records[0]['EndsAt'])).toISOString()).toBe(expectedDay3End);
+    expect(fixture.componentInstance.ItemsFor(new Date(2026, 2, 3)).map((i) => i.Record['ID'])).toEqual(['a1']);
+    expect(fixture.componentInstance.ItemsFor(new Date(2026, 2, 2))).toHaveLength(0);
+    expect(fixture.componentInstance.ItemsFor(new Date(2026, 2, 5))).toHaveLength(0);
+  });
 });

@@ -1,7 +1,7 @@
 import { Component, Input, Output, EventEmitter, ElementRef, ViewChild, AfterViewInit, OnChanges, OnDestroy, SimpleChanges, ChangeDetectionStrategy, ChangeDetectorRef, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { UUIDsEqual } from '@memberjunction/global';
-import { GanttItemData, GanttLinkData, GanttColumnDef, GanttItemClickedEvent, GanttItemChangedEvent } from '../models/gantt.models';
+import { ComputeGanttDisplayDurationDays, GanttItemData, GanttLinkData, GanttColumnDef, GanttItemClickedEvent, GanttItemChangedEvent } from '../models/gantt.models';
 import {
     AfterZoomChangeEventArgs,
     BeforeZoomChangeEventArgs,
@@ -543,17 +543,7 @@ export class MjGanttChartComponent implements AfterViewInit, OnChanges, OnDestro
             duration = 0;
         } else if (item.EndDate) {
             const endDate = item.EndDate instanceof Date ? item.EndDate : new Date(item.EndDate);
-            const startUtc = Date.UTC(startDate.getFullYear(), startDate.getMonth(), startDate.getDate());
-            const endUtc = Date.UTC(endDate.getFullYear(), endDate.getMonth(), endDate.getDate());
-            const calendarDayDiff = Math.round((endUtc - startUtc) / 86_400_000);
-            const endHasTimeOfDay =
-                endDate.getHours() !== 0 ||
-                endDate.getMinutes() !== 0 ||
-                endDate.getSeconds() !== 0 ||
-                endDate.getMilliseconds() !== 0;
-            duration = calendarDayDiff <= 0
-                ? 1
-                : (endHasTimeOfDay ? calendarDayDiff + 1 : calendarDayDiff);
+            duration = ComputeGanttDisplayDurationDays(startDate, endDate);
         }
 
         const progress = this.normalizeProgress(item.Progress, item.ProgressScale);

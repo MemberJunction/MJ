@@ -150,11 +150,8 @@ export class SlideDeckExportService {
           const isSnapshotVerified = isFreshlyFrozenLiveResult || isVerifiedFrozenResult;
           if (isSnapshotVerified) {
             verifiedBlockIds.add(block.BlockID);
-            if (region.RegionID) {
-              verifiedBlockIds.add(region.RegionID);
-              if (slide.SlideID) {
-                verifiedBlockIds.add(`${slide.SlideID}:${region.RegionID}`);
-              }
+            if (slide.SlideID && region.RegionID) {
+              verifiedBlockIds.add(`${slide.SlideID}:${region.RegionID}`);
             }
             if (hostArtifactId) {
               const snapKey = DocumentLiveBlockEngine.Instance.BuildFrozenSnapshotCacheKey(block, hostArtifactId);

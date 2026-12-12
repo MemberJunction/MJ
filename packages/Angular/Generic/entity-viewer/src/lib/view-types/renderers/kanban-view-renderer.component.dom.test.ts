@@ -675,4 +675,58 @@ describe('KanbanViewRendererComponent (DOM)', () => {
         expect(liveRecords.find((r) => r['ID'] === 't1')?.['Status']).toBe('Backlog');
         expect(fixture.componentInstance.BoardCards.find((c) => c.Title === 'Draft PRD')?.ColumnKey).toBe('Backlog');
     });
+
+    it('P1-3 (Mixed Out-of-Order Drag): Move 2 rejects first then Move 1 succeeds -> reconciles displayed card to Move 1 confirmed column', async () => {
+        const taskEntity = buildTaskEntity({ canUpdateEntity: true, statusEditable: true });
+        let resolveMove1!: (ok: boolean) => void;
+        let resolveMove2!: (ok: boolean) => void;
+        const move1Save = new Promise<boolean>((resolve) => { resolveMove1 = resolve; });
+        const move2Save = new Promise<boolean>((resolve) => { resolveMove2 = resolve; });
+        let callIndex = 0;
+
+        const fakeProvider = CreateFakeProvider({ entities: [taskEntity] });
+        (fakeProvider as { CurrentUser: UserInfo }).CurrentUser = makeFakeUser();
+        fakeProvider.GetEntityObject = async <T extends BaseEntity>(): Promise<T> => {
+            callIndex++;
+            const idx = callIndex;
+            const entityObj = new FakeTaskEntity(taskEntity, true, idx === 2 ? 'Move 2 rejected' : '');
+            entityObj.SaveSpy.mockImplementation(() => (idx === 1 ? move1Save : move2Save));
+            return entityObj as unknown as T;
+        };
+
+        const fixture = renderKanban(
+            { groupByField: 'Status', titleField: 'Name' },
+            taskEntity,
+            SAMPLE_RECORDS.map((r) => ({ ...r })),
+            fakeProvider,
+        );
+
+        const initialCard = fixture.componentInstance.BoardCards.find((c) => c.Title === 'Draft PRD')!;
+        // Move 1: Backlog -> In Progress (gen 1)
+        const move1 = fixture.componentInstance.OnCardMoved({
+            Card: initialCard,
+            FromColumn: 'Backlog',
+            ToColumn: 'In Progress',
+        });
+
+        // Move 2: In Progress -> Done (gen 2)
+        const intermediateCard = fixture.componentInstance.BoardCards.find((c) => c.Title === 'Draft PRD')!;
+        expect(intermediateCard.ColumnKey).toBe('In Progress');
+        const move2 = fixture.componentInstance.OnCardMoved({
+            Card: intermediateCard,
+            FromColumn: 'In Progress',
+            ToColumn: 'Done',
+        });
+
+        // Reject Move 2 FIRST (UI rolls back to Backlog), then resolve Move 1 as SUCCESS
+        resolveMove2(false);
+        await move2;
+        resolveMove1(true);
+        await move1;
+        fixture.detectChanges();
+
+        const liveRecords = fixture.componentInstance.records as ViewingRecord[];
+        expect(liveRecords.find((r) => r['ID'] === 't1')?.['Status']).toBe('In Progress');
+        expect(fixture.componentInstance.BoardCards.find((c) => c.Title === 'Draft PRD')?.ColumnKey).toBe('In Progress');
+    });
 });

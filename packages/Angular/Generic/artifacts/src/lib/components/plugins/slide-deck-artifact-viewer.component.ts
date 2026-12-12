@@ -8431,11 +8431,8 @@ export class SlideDeckArtifactViewerComponent
           this.IsSnapshotVerified(block, region.RegionID, slide.SlideID);
         if (isVerified) {
           verifiedBlockIds.add(block.BlockID);
-          if (region.RegionID) {
-            verifiedBlockIds.add(region.RegionID);
-            if (slide.SlideID) {
-              verifiedBlockIds.add(`${slide.SlideID}:${region.RegionID}`);
-            }
+          if (slide.SlideID && region.RegionID) {
+            verifiedBlockIds.add(`${slide.SlideID}:${region.RegionID}`);
           }
           if (block.FrozenSnapshot && hostArtifactId) {
             const key = DocumentLiveBlockEngine.Instance.BuildFrozenSnapshotCacheKey(block, hostArtifactId);

@@ -1180,6 +1180,13 @@ export class CalendarViewRendererComponent
     } finally {
       const remaining = Math.max(0, (this.inFlightMovesByKey.get(genKey) ?? 1) - 1);
       if (remaining === 0) {
+        const latestGen = this.moveGenerationByRecordKey.get(genKey) ?? 0;
+        const confirmedGen = this.confirmedGenerationByKey.get(genKey) ?? 0;
+        const confirmedSnapshot = this.confirmedRecordSnapshotByKey.get(genKey);
+        if (confirmedGen !== latestGen && confirmedSnapshot) {
+          this.replaceAffectedRecord(entity, item.Record, targetPk, confirmedSnapshot);
+          this.rebuild();
+        }
         this.inFlightMovesByKey.delete(genKey);
         this.confirmedRecordSnapshotByKey.delete(genKey);
         this.confirmedGenerationByKey.delete(genKey);

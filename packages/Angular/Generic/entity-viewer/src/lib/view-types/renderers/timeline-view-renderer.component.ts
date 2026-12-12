@@ -19,6 +19,7 @@ import {
 } from '@memberjunction/ng-timeline';
 import {
   AfterZoomChangeEventArgs,
+  ComputeGanttDisplayDurationDays,
   GanttColumnDef,
   GanttItemChangedEvent,
   GanttItemClickedEvent,
@@ -890,6 +891,14 @@ export class TimelineViewRendererComponent
     } finally {
       const remaining = Math.max(0, (this.inFlightMovesByKey.get(genKey) ?? 1) - 1);
       if (remaining === 0) {
+        const latestGen = this.moveGenerationByRecordKey.get(genKey) ?? 0;
+        const confirmedGen = this.confirmedGenerationByKey.get(genKey) ?? 0;
+        const confirmedSnapshot = this.confirmedRecordSnapshotByKey.get(genKey);
+        if (confirmedGen !== latestGen && confirmedSnapshot) {
+          this.replaceAffectedGanttRecord(entity, bar.Record, targetPk, confirmedSnapshot);
+          this.rebuildGanttProjection();
+          this.cdr.detectChanges();
+        }
         this.inFlightMovesByKey.delete(genKey);
         this.confirmedRecordSnapshotByKey.delete(genKey);
         this.confirmedGenerationByKey.delete(genKey);
@@ -1176,9 +1185,10 @@ export class TimelineViewRendererComponent
     }
 
     const origEnd = bar.PersistedEndDate ?? bar.EndDate;
-    // DHTMLX Gantt uses exclusive end-of-last-day dates: an inclusive span [StartDay..EndDay]
-    // renders with duration = (EndDay - StartDay) + 1 days and exclusive end = (EndDay + 1) 00:00.
-    const initialDuration = Math.max(1, this.calendarDayDiff(bar.StartDate, origEnd) + 1);
+    // Share the exact same exclusive-midnight duration helper used by MjGanttChartComponent.buildDhxTask
+    // so both date-only spans (midnight exclusive end) and datetime spans (non-midnight inclusive end)
+    // compute identical drag/resize deltas without off-by-one drift.
+    const initialDuration = ComputeGanttDisplayDurationDays(bar.StartDate, origEnd);
     const initialDhxEndUtc =
       Date.UTC(bar.StartDate.getFullYear(), bar.StartDate.getMonth(), bar.StartDate.getDate()) +
       initialDuration * MS_PER_DAY;

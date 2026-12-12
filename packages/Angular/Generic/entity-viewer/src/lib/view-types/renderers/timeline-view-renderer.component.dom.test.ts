@@ -1,7 +1,7 @@
 import { By } from '@angular/platform-browser';
 import { describe, expect, it, vi } from 'vitest';
 import { BaseEntity, BaseEntityResult, EntityInfo, UserInfo } from '@memberjunction/core';
-import { AfterZoomChangeEventArgs, MjGanttChartComponent } from '@memberjunction/ng-gantt';
+import { AfterZoomChangeEventArgs, ComputeGanttDisplayDurationDays, MjGanttChartComponent } from '@memberjunction/ng-gantt';
 import { capture, createFakeProvider, query, renderComponentFixture } from '@memberjunction/ng-test-utils';
 import type { ViewingRecord } from '@memberjunction/viewing-core';
 import { EntityViewerModule } from '../../../module';
@@ -622,5 +622,154 @@ describe('TimelineViewRendererComponent (DOM)', () => {
           86_400_000,
       ) + 1;
     expect(inclusiveDays).toBe(2);
+    expect(ComputeGanttDisplayDurationDays(rebuiltBar.StartDate, rebuiltEnd)).toBe(2);
+  });
+
+  it('P1-3 (Mixed Out-of-Order Gantt Drag): Move 2 rejects first then Move 1 succeeds -> reconciles displayed bar to Move 1 confirmed dates', async () => {
+    const entity = new EntityInfo({
+      ID: 'ent-timeline-r4-p13',
+      Name: 'Tasks',
+      AllowUpdateAPI: true,
+      Fields: [
+        { ID: 'f1', Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, IsPrimaryKey: true },
+        { ID: 'f2', Name: 'Title', Type: 'nvarchar', AllowsNull: false, IsNameField: true, DefaultInView: true, AllowUpdateAPI: true },
+        { ID: 'f3', Name: 'StartDate', Type: 'date', SQLFullType: 'date', AllowsNull: false, DefaultInView: true, AllowUpdateAPI: true, ReadOnly: false },
+        { ID: 'f4', Name: 'DueDate', Type: 'date', SQLFullType: 'date', AllowsNull: true, DefaultInView: true, AllowUpdateAPI: true, ReadOnly: false },
+      ],
+    });
+    const user = makeTimelineUser();
+    vi.spyOn(entity, 'GetUserPermisions').mockReturnValue({
+      ID: 'p-r4-13', Entity: entity, User: user, CanCreate: true, CanRead: true, CanUpdate: true, CanDelete: false,
+    });
+    vi.spyOn(entity, 'GetDeniedReadFields').mockReturnValue(new Set<string>());
+
+    let resolveMove1!: (ok: boolean) => void;
+    let resolveMove2!: (ok: boolean) => void;
+    const move1Save = new Promise<boolean>((resolve) => { resolveMove1 = resolve; });
+    const move2Save = new Promise<boolean>((resolve) => { resolveMove2 = resolve; });
+    let callIndex = 0;
+
+    const provider = createFakeProvider({ entities: [entity] });
+    (provider as { CurrentUser: UserInfo }).CurrentUser = user;
+    provider.GetEntityObject = async <T extends BaseEntity>(): Promise<T> => {
+      callIndex++;
+      const idx = callIndex;
+      const fake = new FakeTimelineEntity(entity, true, idx === 2 ? 'Move 2 rejected' : '');
+      fake.SaveSpy.mockImplementation(() => (idx === 1 ? move1Save : move2Save));
+      return fake as unknown as T;
+    };
+
+    const fixture = renderComponentFixture(TimelineViewRendererComponent, {
+      imports: [EntityViewerModule],
+      setup: (c) => {
+        c.Provider = provider;
+        c.entity = entity;
+        c.records = [
+          { ID: 'g-1', Title: 'Build UI', StartDate: '2026-06-01', DueDate: '2026-06-03' },
+        ];
+        c.config = { layoutMode: 'gantt', dateFieldName: 'StartDate', endDateFieldName: 'DueDate', swimlaneField: '' };
+      },
+    });
+    const comp = fixture.componentInstance;
+
+    const bar1 = comp.GanttProjection.Swimlanes[0].Bars[0];
+    // Move 1: +1 day (Jun 1-3 -> Jun 2-4, gen 1)
+    const move1 = comp.RescheduleGanttBar(bar1, 1, 'move');
+
+    const bar2 = comp.GanttProjection.Swimlanes[0].Bars[0];
+    expect(comp.records[0]['StartDate']).toBe('2026-06-02');
+    // Move 2: +2 days (Jun 2-4 -> Jun 4-6, gen 2)
+    const move2 = comp.RescheduleGanttBar(bar2, 2, 'move');
+
+    // Reject Move 2 FIRST, then resolve Move 1 as SUCCESS -> final displayed record MUST be Jun 2-4!
+    resolveMove2(false);
+    await move2;
+    resolveMove1(true);
+    await move1;
+    fixture.detectChanges();
+
+    const toIsoDay = (v: unknown): string =>
+      v instanceof Date ? v.toISOString().slice(0, 10) : String(v ?? '').slice(0, 10);
+    expect(toIsoDay(comp.records[0]['StartDate'])).toBe('2026-06-02');
+    expect(toIsoDay(comp.records[0]['DueDate'])).toBe('2026-06-04');
+  });
+
+  it('P1-10 (Shared Exclusive-Midnight Duration Helper): date-only June 1-3 supports extend +1d, move +1d, and shorten -1d without off-by-one drift', async () => {
+    const entity = new EntityInfo({
+      ID: 'ent-timeline-r4-p10',
+      Name: 'Tasks',
+      AllowUpdateAPI: true,
+      Fields: [
+        { ID: 'f1', Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, IsPrimaryKey: true },
+        { ID: 'f2', Name: 'Title', Type: 'nvarchar', AllowsNull: false, IsNameField: true, DefaultInView: true, AllowUpdateAPI: true },
+        { ID: 'f3', Name: 'StartDate', Type: 'date', SQLFullType: 'date', AllowsNull: false, DefaultInView: true, AllowUpdateAPI: true, ReadOnly: false },
+        { ID: 'f4', Name: 'DueDate', Type: 'date', SQLFullType: 'date', AllowsNull: true, DefaultInView: true, AllowUpdateAPI: true, ReadOnly: false },
+      ],
+    });
+    const user = makeTimelineUser();
+    vi.spyOn(entity, 'GetUserPermisions').mockReturnValue({
+      ID: 'p-r4-10', Entity: entity, User: user, CanCreate: true, CanRead: true, CanUpdate: true, CanDelete: false,
+    });
+    vi.spyOn(entity, 'GetDeniedReadFields').mockReturnValue(new Set<string>());
+
+    const savedEntities: FakeTimelineEntity[] = [];
+    const provider = createFakeProvider({ entities: [entity] });
+    (provider as { CurrentUser: UserInfo }).CurrentUser = user;
+    provider.GetEntityObject = async <T extends BaseEntity>(): Promise<T> => {
+      const fake = new FakeTimelineEntity(entity, true);
+      savedEntities.push(fake);
+      return fake as unknown as T;
+    };
+
+    const fixture = renderComponentFixture(TimelineViewRendererComponent, {
+      imports: [EntityViewerModule],
+      setup: (c) => {
+        c.Provider = provider;
+        c.entity = entity;
+        c.records = [{ ID: 'd-1', Title: 'Sprint', StartDate: '2026-06-01', DueDate: '2026-06-03' }];
+        c.config = { layoutMode: 'gantt', dateFieldName: 'StartDate', endDateFieldName: 'DueDate', swimlaneField: '' };
+      },
+    });
+    const comp = fixture.componentInstance;
+    const toIsoDay = (v: unknown): string =>
+      v instanceof Date ? v.toISOString().slice(0, 10) : String(v ?? '').slice(0, 10);
+
+    // 1. Date-only Jun 1-3 (exclusive midnight end -> duration 2): extend right edge +1d -> Jun 1-4
+    const okExtend = await comp.OnGanttItemChanged({
+      Item: comp.GanttChartItems[0],
+      NewStartDate: new Date(2026, 5, 1, 0, 0, 0),
+      NewEndDate: new Date(2026, 5, 4, 0, 0, 0),
+      NewDuration: 3,
+    });
+    expect(okExtend).toBe(true);
+    expect(toIsoDay(comp.records[0]['StartDate'])).toBe('2026-06-01');
+    expect(toIsoDay(comp.records[0]['DueDate'])).toBe('2026-06-04');
+
+    // 2. Reset to Jun 1-3: move entire task +1d (Jun 2-4) -> saves Jun 2-4 (NOT Jun 2-3!)
+    comp.records = [{ ID: 'd-1', Title: 'Sprint', StartDate: '2026-06-01', DueDate: '2026-06-03' }];
+    fixture.detectChanges();
+    const okMove = await comp.OnGanttItemChanged({
+      Item: comp.GanttChartItems[0],
+      NewStartDate: new Date(2026, 5, 2, 0, 0, 0),
+      NewEndDate: new Date(2026, 5, 4, 0, 0, 0),
+      NewDuration: 2,
+    });
+    expect(okMove).toBe(true);
+    expect(toIsoDay(comp.records[0]['StartDate'])).toBe('2026-06-02');
+    expect(toIsoDay(comp.records[0]['DueDate'])).toBe('2026-06-04');
+
+    // 3. Reset to Jun 1-3: shorten right edge -1d (Jun 1-2) -> delta -1 -> saves Jun 1-2!
+    comp.records = [{ ID: 'd-1', Title: 'Sprint', StartDate: '2026-06-01', DueDate: '2026-06-03' }];
+    fixture.detectChanges();
+    const okShorten = await comp.OnGanttItemChanged({
+      Item: comp.GanttChartItems[0],
+      NewStartDate: new Date(2026, 5, 1, 0, 0, 0),
+      NewEndDate: new Date(2026, 5, 2, 0, 0, 0),
+      NewDuration: 1,
+    });
+    expect(okShorten).toBe(true);
+    expect(toIsoDay(comp.records[0]['StartDate'])).toBe('2026-06-01');
+    expect(toIsoDay(comp.records[0]['DueDate'])).toBe('2026-06-02');
+    expect(savedEntities).toHaveLength(3);
   });
 });

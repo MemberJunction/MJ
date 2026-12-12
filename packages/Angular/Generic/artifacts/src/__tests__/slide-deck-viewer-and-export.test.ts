@@ -2227,4 +2227,167 @@ describe('Wave 2 Slides: SlideDeckExportService, Per-Slide Yjs Session Sync & Sl
       if (prevEnvAlt !== undefined) process.env.MJ_FROZEN_SNAPSHOT_SECRET = prevEnvAlt;
     }
   });
+
+  it('P0-2 (Cross-Slide RegionID Collision): Slide 1 valid snapshot exports while Slide 2 tampered snapshot sharing the SAME RegionID is excluded from slide2.xml', () => {
+    const prevEngineSecret = DocumentLiveBlockEngine.Instance.GetSigningSecret();
+    const prevEnvMain = process.env.MJ_FROZEN_BLOCK_HMAC_SECRET;
+    const prevEnvAlt = process.env.MJ_FROZEN_SNAPSHOT_SECRET;
+    const hostArtifactId = 'f9000000-0000-4000-8000-000000000099';
+    const sharedRegionId = 'reg-shared-across-slides';
+
+    const viewerUser = new UserInfo(undefined, {
+      ID: '10000000-0000-4000-8000-000000000099',
+      Name: 'Cross Slide Tester',
+      Email: 'cross-slide@example.com',
+    });
+    const ordersEntity = {
+      ID: 'e0000000-0000-4000-8000-000000000099',
+      Name: 'Orders',
+      DisplayNameOrName: 'Orders',
+      FieldLevelSecurityApplies: false,
+      GetUserPermisions: () => ({ CanRead: true }),
+      GetDeniedReadFields: () => new Set<string>(),
+    } as unknown as EntityInfo;
+    const provider = {
+      Entities: [ordersEntity],
+      EntityByName: (name: string) => (name.toLowerCase() === 'orders' ? ordersEntity : undefined),
+      EntityByID: (id: string) => (id === ordersEntity.ID ? ordersEntity : undefined),
+      CurrentUser: viewerUser,
+    } as unknown as IMetadataProvider;
+
+    try {
+      // Sign Slide 1 snapshot on the server
+      const secret = 'r4-cross-slide-secret-at-least-32-bytes-long!';
+      DocumentLiveBlockEngine.Instance.SetSigningSecret(secret);
+      const slide1Base: DocumentBlockSpec = {
+        BlockID: 'blk-slide1-valid',
+        Kind: 'EntityView',
+        Mode: 'Frozen',
+        Title: 'Slide 1 Verified',
+        EntityName: 'Orders',
+        DisplayMode: 'table',
+      };
+      const slide1SnapBase: FrozenBlockSnapshot = {
+        FrozenAt: '2026-12-12T10:00:00.000Z',
+        FrozenByUserID: viewerUser.ID,
+        FrozenByUserName: viewerUser.Name,
+        EntityName: 'Orders',
+        Columns: [{ Name: 'Label', DisplayName: 'Label', Type: 'string' }],
+        Rows: [{ Label: 'Slide1LegitContent' }],
+        TotalRowCount: 1,
+        SecurityWarningAcknowledged: true,
+        Binding: BuildBlockIdentityBinding(slide1Base, hostArtifactId),
+      };
+      const slide1Snap: FrozenBlockSnapshot = {
+        ...slide1SnapBase,
+        SnapshotContentHash: ComputeFrozenSnapshotHash(slide1SnapBase, secret),
+      };
+      const slide1Block: DocumentBlockSpec = {
+        ...slide1Base,
+        FrozenSnapshot: slide1Snap,
+      };
+
+      // Slide 2 shares the EXACT same RegionID with a tampered snapshot payload
+      const slide2TamperedSnap = {
+        ...slide1Snap,
+        Rows: [{ Label: 'Slide2TamperedPoison' }],
+      };
+      const slide2Block: DocumentBlockSpec = {
+        BlockID: 'blk-slide2-tampered',
+        Kind: 'EntityView',
+        Mode: 'Frozen',
+        Title: 'Slide 2 Tampered',
+        EntityName: 'Orders',
+        FrozenSnapshot: slide2TamperedSnap,
+      };
+
+      // Build 2-slide deck where both slides use the SAME RegionID
+      let deck = SlideDeckEngine.Instance.CreateDefaultDeck('Cross Slide Security Deck', 'deck-cross-slide');
+      deck = SlideDeckEngine.Instance.AddSlide(deck, { Title: 'Slide 2' }).Deck;
+      const slide1Id = deck.Slides[0].SlideID;
+      const slide2Id = deck.Slides[1].SlideID;
+
+      deck = SlideDeckEngine.Instance.UpsertSlideRegion(deck, slide1Id, {
+        RegionID: sharedRegionId,
+        Kind: 'mj-block',
+        Label: 'Shared Region Slide 1',
+        MarkdownContent: '',
+        BlockSpec: slide1Block,
+      }).Deck;
+      deck = SlideDeckEngine.Instance.UpsertSlideRegion(deck, slide2Id, {
+        RegionID: sharedRegionId,
+        Kind: 'mj-block',
+        Label: 'Shared Region Slide 2',
+        MarkdownContent: '',
+        BlockSpec: slide2Block,
+      }).Deck;
+
+      // Switch to browser runtime (no local HMAC secret)
+      DocumentLiveBlockEngine.Instance.SetSigningSecret(null);
+      delete process.env.MJ_FROZEN_BLOCK_HMAC_SECRET;
+      delete process.env.MJ_FROZEN_SNAPSHOT_SECRET;
+
+      // Mark ONLY Slide 1's exact host-bound canonical snapshot key as server-verified
+      const localCollab = new DocumentCollaborationService();
+      const slide1Key = DocumentLiveBlockEngine.Instance.BuildFrozenSnapshotCacheKey(slide1Block, hostArtifactId);
+      expect(slide1Key.length).toBeGreaterThan(0);
+
+      const blockResults = new Map<string, DocumentBlockExecutionResult>([
+        [
+          slide1Block.BlockID,
+          {
+            Success: true,
+            BlockID: slide1Block.BlockID,
+            Kind: 'EntityView',
+            Mode: 'Frozen',
+            EntityName: 'Orders',
+            Columns: slide1Snap.Columns,
+            Rows: slide1Snap.Rows,
+            TotalRowCount: 1,
+            FrozenSnapshot: {
+              FrozenAt: slide1Snap.FrozenAt,
+              FrozenByUserID: slide1Snap.FrozenByUserID,
+              FrozenByUserName: slide1Snap.FrozenByUserName,
+              SnapshotVerified: true,
+              SnapshotContentHash: slide1Snap.SnapshotContentHash,
+              SnapshotCacheKey: slide1Key,
+            },
+          },
+        ],
+      ]);
+
+      const localExport = new SlideDeckExportService();
+      const pkg = localExport.ExportToPptxPackage(deck, blockResults, viewerUser, {
+        HostArtifactID: hostArtifactId,
+        CollaborationService: localCollab,
+        ContextUser: viewerUser,
+        Provider: provider,
+      });
+
+      const entries = localExport.InspectPptxArchiveEntries(pkg.Bytes);
+      const slide1Xml = entries.get('ppt/slides/slide1.xml') ?? '';
+      const slide2Xml = entries.get('ppt/slides/slide2.xml') ?? '';
+
+      expect(slide1Xml).toContain('Slide1LegitContent');
+      expect(slide2Xml).not.toContain('Slide2TamperedPoison');
+
+      // Direct SlideDeckEngine call: even if a caller passes the colliding bare RegionID (or BlockID)
+      // in VerifiedBlockIds alongside VerifiedSnapshotKeys, strict canonical key verification MUST
+      // still reject Slide 2's modified payload!
+      const directBytes = SlideDeckEngine.Instance.ExportDeckToPptxBytes(deck, {
+        HostArtifactID: hostArtifactId,
+        VerifiedSnapshotKeys: new Set([slide1Key]),
+        VerifiedBlockIds: new Set([sharedRegionId, 'blk-slide1-valid', 'blk-slide2-tampered']),
+        ContextUser: viewerUser,
+        Provider: provider,
+      });
+      const directEntries = localExport.InspectPptxArchiveEntries(directBytes);
+      expect(directEntries.get('ppt/slides/slide1.xml') ?? '').toContain('Slide1LegitContent');
+      expect(directEntries.get('ppt/slides/slide2.xml') ?? '').not.toContain('Slide2TamperedPoison');
+    } finally {
+      DocumentLiveBlockEngine.Instance.SetSigningSecret(prevEngineSecret);
+      if (prevEnvMain !== undefined) process.env.MJ_FROZEN_BLOCK_HMAC_SECRET = prevEnvMain;
+      if (prevEnvAlt !== undefined) process.env.MJ_FROZEN_SNAPSHOT_SECRET = prevEnvAlt;
+    }
+  });
 });
