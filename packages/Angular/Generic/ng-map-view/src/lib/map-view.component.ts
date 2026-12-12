@@ -103,8 +103,14 @@ export class MapViewComponent implements OnInit, AfterViewInit, OnDestroy, OnCha
     private visibilityObserver: IntersectionObserver | null = null;
     private pendingRender = false;
     private autoModeApplied = false;
+    private lastClusterMarkers = false;
     IsLoading = true;
     MarkerCount = 0;
+
+    /** Effective point clustering setting derived from DisplayState. */
+    private get effectiveClusterMarkers(): boolean {
+        return this.DisplayState?.ClusterMarkers === true;
+    }
 
     /** Whether the displayed records are truncated (more exist than were loaded). */
     get IsTruncated(): boolean {
@@ -182,16 +188,37 @@ export class MapViewComponent implements OnInit, AfterViewInit, OnDestroy, OnCha
             return;
         }
 
+        const nextCluster = this.effectiveClusterMarkers;
+        const clusterChanged = Boolean(changes['DisplayState']) && nextCluster !== this.lastClusterMarkers;
+        if (clusterChanged) {
+            this.lastClusterMarkers = nextCluster;
+        }
+
         if (changes['Records'] || changes['RenderMode']) {
             if (this.engine) {
                 setTimeout(() => {
                     if (this.engine) {
                         this.engine.invalidateSize();
+                        if (clusterChanged && typeof this.engine.setClusterMarkers === 'function') {
+                            this.engine.setClusterMarkers(this.lastClusterMarkers);
+                        }
                         this.doRender();
                     }
                 }, 100);
             } else {
                 // Map not initialized yet — mark for render when visible
+                this.pendingRender = true;
+            }
+        } else if (clusterChanged) {
+            if (this.engine) {
+                if (typeof this.engine.setClusterMarkers === 'function') {
+                    this.engine.setClusterMarkers(this.lastClusterMarkers);
+                } else {
+                    this.doRender();
+                }
+                this.MarkerCount = this.engine.getStats().markerCount;
+                this.cdr.detectChanges();
+            } else {
                 this.pendingRender = true;
             }
         }
@@ -214,6 +241,8 @@ export class MapViewComponent implements OnInit, AfterViewInit, OnDestroy, OnCha
     private initializeMap(): void {
         if (!this.mapContainer?.nativeElement || this.engine) return;
 
+        this.lastClusterMarkers = this.effectiveClusterMarkers;
+
         this.engine = MapCore.createEngine({
             container: this.mapContainer.nativeElement,
             center: {
@@ -224,6 +253,7 @@ export class MapViewComponent implements OnInit, AfterViewInit, OnDestroy, OnCha
             latitudeField: this.effectiveLatitudeField,
             longitudeField: this.effectiveLongitudeField,
             boundaryField: this.BoundaryField,
+            clusterMarkers: this.lastClusterMarkers,
             geoResolver: GeoDataEngine.Instance,
             getRecordId: (record: Record<string, unknown>) => {
                 const pkFields = this.Entity?.PrimaryKeys ?? [];
@@ -256,8 +286,8 @@ export class MapViewComponent implements OnInit, AfterViewInit, OnDestroy, OnCha
                     return id === recordId;
                 });
                 if (record) {
-                    const lat = this.getNumericField(record, this.LatitudeField) ?? 0;
-                    const lng = this.getNumericField(record, this.LongitudeField) ?? 0;
+                    const lat = this.getNumericField(record, this.effectiveLatitudeField) ?? 0;
+                    const lng = this.getNumericField(record, this.effectiveLongitudeField) ?? 0;
                     this.MarkerClick.emit({
                         RecordID: recordId,
                         Latitude: lat,
@@ -271,7 +301,7 @@ export class MapViewComponent implements OnInit, AfterViewInit, OnDestroy, OnCha
                     ZoomLevel: state.zoom,
                     CenterLat: state.centerLat,
                     CenterLng: state.centerLng,
-                    ClusterMarkers: true
+                    ClusterMarkers: this.effectiveClusterMarkers
                 });
             },
             maxPopupRecords: 5

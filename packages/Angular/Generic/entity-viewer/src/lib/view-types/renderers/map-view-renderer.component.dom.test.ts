@@ -197,4 +197,50 @@ describe('MapViewRendererComponent (DOM)', () => {
     expect(comp.SpatialHealth.MappedCount).toBe(1);
     expect(comp.SpatialHealth.UnmappedCount).toBe(1);
   });
+
+  it('syncs ActiveDisplayState.ClusterMarkers accurately from saved renderMode="cluster" and toggles live between Points and Cluster', () => {
+    const entity = new EntityInfo({
+      ID: 'E-MAP-03',
+      Name: 'Organizations',
+      DisplayName: 'Organizations',
+      Fields: [
+        { ID: 'F1', Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, IsPrimaryKey: true },
+        { ID: 'F2', Name: 'Name', DisplayName: 'Name', Type: 'nvarchar', AllowsNull: false, IsNameField: true, DefaultInView: true },
+        { ID: 'F3', Name: '__mj_Latitude', DisplayName: 'Latitude', Type: 'decimal', AllowsNull: true },
+        { ID: 'F4', Name: '__mj_Longitude', DisplayName: 'Longitude', Type: 'decimal', AllowsNull: true },
+      ],
+    });
+
+    const fixture = renderComponentFixture(MapViewRendererComponent, {
+      imports: [EntityViewerModule],
+      setup: (c) => {
+        c.entity = entity;
+        c.records = [
+          { ID: '1', Name: 'Org A', __mj_Latitude: 40.71, __mj_Longitude: -74.0 },
+          { ID: '2', Name: 'Org B', __mj_Latitude: 40.72, __mj_Longitude: -74.01 },
+        ];
+        // Saved view has renderMode='cluster' WITHOUT an explicit displayState object
+        c.config = { renderMode: 'cluster' };
+      },
+    });
+    const comp = fixture.componentInstance;
+
+    expect(comp.SelectedStudioMode).toBe('cluster');
+    expect(comp.ActiveRenderMode).toBe('point');
+    expect(comp.ActiveDisplayState?.ClusterMarkers).toBe(true);
+    expect(comp.MapView?.DisplayState?.ClusterMarkers).toBe(true);
+
+    // Switch Cluster -> Points: produces a new ActiveDisplayState reference with ClusterMarkers=false
+    const clusterRef = comp.ActiveDisplayState;
+    comp.SetStudioMode('point');
+    fixture.detectChanges();
+    expect(comp.SelectedStudioMode).toBe('point');
+    expect(comp.ActiveDisplayState).not.toBe(clusterRef);
+    expect(comp.ActiveDisplayState?.ClusterMarkers).toBe(false);
+    expect(comp.MapView?.DisplayState?.ClusterMarkers).toBe(false);
+
+    // Pan/zoom persistence in Points mode never flips ClusterMarkers back to true
+    comp.OnDisplayStateChange({ ZoomLevel: 6, CenterLat: 40.7, CenterLng: -74.0, ClusterMarkers: true });
+    expect(comp.ActiveDisplayState?.ClusterMarkers).toBe(false);
+  });
 });

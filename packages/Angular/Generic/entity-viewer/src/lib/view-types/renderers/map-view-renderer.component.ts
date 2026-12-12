@@ -907,9 +907,25 @@ export class MapViewRendererComponent
   }
 
   OnRenderModeChange(mode: MapRenderMode): void {
-    this._config = { ...this._config, renderMode: mode };
+    const clusterEnabled = mode === 'point' && this.SelectedStudioMode === 'cluster';
+    const nextStudioMode: MapViewRenderMode = clusterEnabled
+      ? 'cluster'
+      : mode === 'boundary'
+        ? 'point'
+        : mode;
+    const nextDisplayState: MapDisplayState = {
+      ...(this.ActiveDisplayState ?? {}),
+      ClusterMarkers: clusterEnabled,
+    };
     this.ActiveRenderMode = mode;
-    this.SelectedStudioMode = mode === 'boundary' ? 'point' : mode;
+    this.SelectedStudioMode = nextStudioMode;
+    this.ActiveDisplayState = nextDisplayState;
+    this._config = {
+      ...this._config,
+      renderMode: clusterEnabled ? 'cluster' : mode,
+      clusterEnabled,
+      displayState: nextDisplayState,
+    };
     this.configChanged.emit(this._config);
     this.cdr.markForCheck();
   }
@@ -920,8 +936,12 @@ export class MapViewRendererComponent
   }
 
   OnDisplayStateChange(state: MapDisplayState): void {
-    this._config = { ...this._config, displayState: state };
-    this.ActiveDisplayState = state;
+    const normalized: MapDisplayState = {
+      ...state,
+      ClusterMarkers: this.SelectedStudioMode === 'cluster',
+    };
+    this._config = { ...this._config, displayState: normalized };
+    this.ActiveDisplayState = normalized;
     this.configChanged.emit(this._config);
   }
 
@@ -990,7 +1010,11 @@ export class MapViewRendererComponent
       this.SelectedStudioMode = this._config.clusterEnabled ? 'cluster' : 'point';
       this.ActiveRenderMode = 'point';
     }
-    this.ActiveDisplayState = this._config.displayState ?? null;
+    const clusterEnabled = this.SelectedStudioMode === 'cluster';
+    this.ActiveDisplayState = {
+      ...(this._config.displayState ?? {}),
+      ClusterMarkers: clusterEnabled,
+    };
     this.recomputeSpatialState();
   }
 

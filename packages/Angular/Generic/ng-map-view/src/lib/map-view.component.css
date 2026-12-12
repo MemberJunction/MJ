@@ -124,3 +124,19 @@
 :host ::ng-deep .leaflet-control-attribution a {
     color: #666;
 }
+
+/* Built-in zoom-aware cluster badge markers */
+:host ::ng-deep .mj-map-cluster-icon {
+    background: transparent;
+    border: none;
+}
+
+:host ::ng-deep .mj-map-cluster-badge {
+    cursor: pointer;
+    transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+:host ::ng-deep .mj-map-cluster-badge:hover {
+    transform: scale(1.08);
+    box-shadow: 0 0 0 7px color-mix(in srgb, var(--mj-brand-primary) 32%, transparent), 0 4px 14px color-mix(in srgb, var(--mj-text-primary) 24%, transparent);
+}

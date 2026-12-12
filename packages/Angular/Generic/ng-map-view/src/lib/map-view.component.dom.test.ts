@@ -1,9 +1,11 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { SimpleChange } from '@angular/core';
 import { CommonModule } from '@angular/common';
+import * as MapCore from '@memberjunction/geo-maps';
 import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
 import { renderComponentFixture, query, queryAll, text, capture } from '@memberjunction/ng-test-utils';
 import { MapViewComponent } from './map-view.component';
-import { MapRenderMode } from './map-view.types';
+import { MapDisplayState, MapRenderMode } from './map-view.types';
 
 /**
  * DOM tests for the MapViewComponent toolbar / info surface.
@@ -233,6 +235,91 @@ describe('MapViewComponent (DOM)', () => {
         West: 0,
         East: 10,
       });
+    });
+  });
+
+  describe('Points vs Cluster DisplayState synchronization', () => {
+    it('calls engine.setClusterMarkers() when DisplayState.ClusterMarkers changes without full re-init', () => {
+      const fixture = render({
+        Entity: makeEntity([]),
+        RenderMode: 'point' as MapRenderMode,
+        DisplayState: { ClusterMarkers: false },
+      });
+      const setClusterMarkers = vi.fn();
+      const comp = fixture.componentInstance as unknown as {
+        engine: {
+          setClusterMarkers: (enabled: boolean) => void;
+          getStats: () => { markerCount: number };
+          destroy: () => void;
+        };
+      };
+      comp.engine = {
+        setClusterMarkers,
+        getStats: () => ({ markerCount: 12 }),
+        destroy: () => undefined,
+      };
+
+      const prevState: Partial<MapDisplayState> = { ClusterMarkers: false };
+      const nextState: Partial<MapDisplayState> = { ClusterMarkers: true };
+      fixture.componentInstance.DisplayState = nextState;
+      fixture.componentInstance.ngOnChanges({
+        DisplayState: new SimpleChange(prevState, nextState, false),
+      });
+
+      expect(setClusterMarkers).toHaveBeenCalledTimes(1);
+      expect(setClusterMarkers).toHaveBeenCalledWith(true);
+      expect(fixture.componentInstance.MarkerCount).toBe(12);
+
+      // Flipping back to Points calls setClusterMarkers(false)
+      const pointsState: Partial<MapDisplayState> = { ClusterMarkers: false };
+      fixture.componentInstance.DisplayState = pointsState;
+      fixture.componentInstance.ngOnChanges({
+        DisplayState: new SimpleChange(nextState, pointsState, false),
+      });
+      expect(setClusterMarkers).toHaveBeenCalledTimes(2);
+      expect(setClusterMarkers).toHaveBeenLastCalledWith(false);
+    });
+
+    it('passes initial DisplayState.ClusterMarkers into MapCore.createEngine and preserves it in onMoveEnd', () => {
+      let capturedConfig: MapCore.MapConfig | null = null;
+      const createSpy = vi.spyOn(MapCore, 'createEngine').mockImplementation((cfg) => {
+        capturedConfig = cfg;
+        return {
+          render: vi.fn(),
+          setRenderMode: vi.fn(),
+          setClusterMarkers: vi.fn(),
+          invalidateSize: vi.fn(),
+          destroy: vi.fn(),
+          getStats: () => ({ markerCount: 0 }),
+          getMap: () => null,
+        };
+      });
+
+      try {
+        const fixture = render({
+          Entity: makeEntity([]),
+          RenderMode: 'point' as MapRenderMode,
+          DisplayState: { ClusterMarkers: false, ZoomLevel: 5, CenterLat: 39, CenterLng: -98 },
+        });
+        const emittedStates = capture(fixture.componentInstance.DisplayStateChange);
+        (fixture.componentInstance as unknown as { initializeMap: () => void }).initializeMap();
+
+        expect(capturedConfig).not.toBeNull();
+        expect(capturedConfig!.clusterMarkers).toBe(false);
+
+        // Moving the map in Points mode MUST emit ClusterMarkers: false (NOT hardcoded true)
+        capturedConfig!.onMoveEnd?.({ zoom: 6, centerLat: 40, centerLng: -97 });
+        expect(emittedStates).toHaveLength(1);
+        expect(emittedStates[0].ClusterMarkers).toBe(false);
+
+        // Switching DisplayState to Cluster mode causes subsequent moveEnd to emit ClusterMarkers: true
+        fixture.componentInstance.DisplayState = { ClusterMarkers: true };
+        capturedConfig!.onMoveEnd?.({ zoom: 7, centerLat: 41, centerLng: -96 });
+        expect(emittedStates).toHaveLength(2);
+        expect(emittedStates[1].ClusterMarkers).toBe(true);
+      } finally {
+        createSpy.mockRestore();
+      }
     });
   });
 });

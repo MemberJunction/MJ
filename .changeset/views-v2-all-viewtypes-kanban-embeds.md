@@ -14,6 +14,7 @@
 "@memberjunction/ng-gantt": minor
 "@memberjunction/ng-charts": minor
 "@memberjunction/ng-clustering": minor
+"@memberjunction/geo-maps": minor
 "@memberjunction/ng-map-view": minor
 "@memberjunction/ng-entity-viewer": minor
 "@memberjunction/ng-artifacts": minor
