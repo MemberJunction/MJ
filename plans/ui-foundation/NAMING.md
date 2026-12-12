@@ -165,10 +165,13 @@ Property vocabulary. Fixed list; a new word needs a reason and goes in the index
 | `shadow` | box-shadow | matches `--mj-shadow-*`; a custom focus ring is `-shadow-focus`, no separate `ring` word |
 | `height` / `min-height` | height / min-height | `height` on fixed controls (`--mj-button-height`), `min-height` on content-growing rows (`--mj-row-min-height`) |
 | `width` / `max-width` | width / max-width | `max-width` on bounded containers and overlays (`--mj-layer-max-width`) |
+| `min-width` | min-width | menus have a floor so short labels don't produce a sliver; `width` / `max-width` already exist |
 | `padding` | padding (all sides, or `-x` / `-y` / `-inline` / `-block`) | `--mj-card-body-padding-x`, `--mj-row-padding-inline` |
 | `gap` | gap | between children |
 | `font-size` | font-size | `--mj-chart-font-size` is the one existing precedent |
+| `font-family` | font-family | an overlay or pattern can sit under a different type scope than its app; one token, one property |
 | `font-weight` | font-weight |  |
+| `line-height` | line-height | an app that raises item `font-size` needs the matching leading |
 | `icon-size` | icon width/height / font-size | never stack the `icon` variant or `icon` part with `icon-size` (`--mj-button-icon-icon-size` is disallowed; scale by size variant such as `--mj-button-sm-icon-size`) |
 | `opacity` | opacity | disabled controls (`--mj-button-opacity-disabled`) and state attenuation where a color swap does not apply |
 | `transform` | transform | micro-interaction motion such as hover lift and press (`--mj-button-transform-hover`, `--mj-button-transform-active`), gated by `prefers-reduced-motion: no-preference` |
@@ -188,6 +191,10 @@ Worked examples, with the default chain each one ships with:
 | `--mj-dialog-radius` | `--mj-radius-overlay` | `--mj-radius-lg` |
 | `--mj-dialog-header-bg` | `--mj-bg-surface-elevated` | palette |
 | `--mj-filter-chip-radius` | `--mj-radius-pill` | `--mj-radius-full` |
+| `--mj-menu-bg` | `--mj-surface-overlay-bg` | `--mj-bg-surface-elevated` |
+| `--mj-menu-item-min-height` | 36px | 44px floor on coarse pointers |
+| `--mj-menu-item-bg-focus` | `--mj-menu-item-bg-hover` | `--mj-bg-surface-hover` |
+| `--mj-empty-state-message-max-width` | 420px | |
 
 ```css
 /* inside the primitive: every value exposed, defaulting to today
@@ -230,6 +237,7 @@ Parts vocabulary. Shared across components so `header` means the same thing on a
 | --- | --- | --- |
 | `header` | top band of the component | `mj-dialog-titlebar`, `mj-window-titlebar`, `mj-page-header` |
 | `title` | the heading text inside the header | `[mjCardTitle]`, `[mjAccordionTitle]` |
+| `message` | the supporting text under a title | `.mj-empty-state__message` |
 | `tools` | controls at the right of the header | `[mjCardTools]` |
 | `body` | the main content region of a stacked container (card, surface, dialog, page), between `header` and `footer`. For the middle column of a horizontal row use `content` | `[mjAccordionBody]`, `mj-page-body` |
 | `footer` | bottom band | `[mjCardFooter]` |
