@@ -12,9 +12,11 @@ import { BaseUserViewAction, type ResolvedViewTypeInfo, type UserViewDraftSpec }
 import {
     BuildDefaultColumnSettings,
     CheckWhereClauseForDeniedFields,
+    MergeViewTypeConfigIntoDisplayState,
     ValidateAndBuildColumns,
     ValidateAndNormalizeFilterState,
     ValidateAndNormalizeSortBy,
+    ValidateAndNormalizeViewTypeConfig,
     ValidateDisplayState,
     type ValidatedUserViewDisplayState,
 } from './user-view-validation';
@@ -273,6 +275,26 @@ export class CreateUserViewAction extends BaseUserViewAction {
         if (displayParam.error) {
             return { error: displayParam.error };
         }
+        const rawDefaultMode =
+            displayParam.provided &&
+            displayParam.value &&
+            typeof displayParam.value === 'object' &&
+            !Array.isArray(displayParam.value) &&
+            typeof displayParam.value['defaultMode'] === 'string'
+                ? displayParam.value['defaultMode']
+                : undefined;
+
+        const viewTypeResult = await this.ResolveViewType(
+            params,
+            contextUser,
+            this.GetStringParam(params, 'ViewTypeName'),
+            this.GetStringParam(params, 'ViewTypeID'),
+            rawDefaultMode
+        );
+        if ('error' in viewTypeResult) {
+            return { error: viewTypeResult.error };
+        }
+
         let displayState: ValidatedUserViewDisplayState | null = null;
         if (displayParam.provided) {
             const displayResult = ValidateDisplayState(
@@ -280,7 +302,11 @@ export class CreateUserViewAction extends BaseUserViewAction {
                 entityInfo,
                 deniedReadFields,
                 agentDeniedPatterns,
-                params
+                params,
+                {
+                    ActiveViewTypeName: viewTypeResult.viewType.Name,
+                    ViewTypeNameById: viewTypeResult.viewTypeNameById,
+                }
             );
             if ('error' in displayResult) {
                 return { error: displayResult.error };
@@ -288,15 +314,29 @@ export class CreateUserViewAction extends BaseUserViewAction {
             displayState = displayResult.displayState;
         }
 
-        const viewTypeResult = await this.ResolveViewType(
-            params,
-            contextUser,
-            this.GetStringParam(params, 'ViewTypeName'),
-            this.GetStringParam(params, 'ViewTypeID'),
-            displayState?.defaultMode
-        );
-        if ('error' in viewTypeResult) {
-            return { error: viewTypeResult.error };
+        const viewTypeConfigParam = this.GetJsonParam(params, 'ViewTypeConfigJson', 'ViewTypeConfig');
+        if (viewTypeConfigParam.error) {
+            return { error: viewTypeConfigParam.error };
+        }
+        if (viewTypeConfigParam.provided) {
+            const configResult = ValidateAndNormalizeViewTypeConfig(
+                viewTypeResult.viewType.Name,
+                viewTypeConfigParam.value,
+                entityInfo,
+                deniedReadFields,
+                agentDeniedPatterns,
+                params
+            );
+            if ('error' in configResult) {
+                return { error: configResult.error };
+            }
+            displayState = MergeViewTypeConfigIntoDisplayState(
+                displayState,
+                viewTypeResult.viewType.ID,
+                viewTypeResult.viewType.Name,
+                configResult.normalizedConfig,
+                true
+            );
         }
 
         const smartFilterEnabled = this.GetBooleanParam(params, 'SmartFilterEnabled') ?? false;

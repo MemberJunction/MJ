@@ -1,20 +1,17 @@
 import { EntityFieldInfo, EntityInfo, UserInfo } from '@memberjunction/core';
+import {
+    BUILT_IN_VIEW_TYPE_NAMES,
+    NormalizeBuiltInViewTypeName,
+    ValidateTypedViewConfig,
+    type BuiltInViewTypeName,
+} from '@memberjunction/viewing-core';
 
 /**
- * Canonical Data Explorer view types supported by Just Ask view mutations.
+ * Canonical Data Explorer view types supported by Just Ask view mutations (all 10 built-in ViewTypes).
  */
-export const VALID_JUST_ASK_VIEW_TYPES = [
-    'Grid',
-    'Cards',
-    'Kanban',
-    'Chart',
-    'Pivot',
-    'Calendar',
-    'Timeline',
-    'Map',
-] as const;
+export const VALID_JUST_ASK_VIEW_TYPES: readonly BuiltInViewTypeName[] = BUILT_IN_VIEW_TYPE_NAMES;
 
-export type JustAskViewTypeName = (typeof VALID_JUST_ASK_VIEW_TYPES)[number];
+export type JustAskViewTypeName = BuiltInViewTypeName;
 
 /**
  * Raw structured view mutation output returned by the LLM before deterministic validation.
@@ -29,6 +26,8 @@ export interface RawJustAskViewMutation {
     RemoveColumns?: string[] | null;
     ViewTypeName?: string | null;
     GroupByField?: string | null;
+    ViewTypeConfigJson?: string | null;
+    ViewTypeConfig?: Record<string, unknown> | null;
     UserExplanation?: string | null;
 }
 
@@ -48,12 +47,9 @@ export interface ValidatedJustAskViewMutation {
     RemoveColumns?: string[];
     ViewTypeName?: JustAskViewTypeName;
     GroupByField?: string;
+    ViewTypeConfigJson?: string;
     UserExplanation: string;
 }
-
-const VALID_VIEW_TYPE_MAP = new Map<string, JustAskViewTypeName>(
-    VALID_JUST_ASK_VIEW_TYPES.map((name) => [name.toLowerCase(), name])
-);
 
 const ORDER_BY_SEGMENT_PATTERN =
     /^(?:\[([A-Za-z_][A-Za-z0-9_]*)\]|"([A-Za-z_][A-Za-z0-9_]*)"|([A-Za-z_][A-Za-z0-9_]*))(?:\s+(ASC|DESC))?$/i;
@@ -184,13 +180,51 @@ function validateViewTypeName(rawViewType: string | null | undefined): JustAskVi
     if (!trimmed) {
         return undefined;
     }
-    const canonical = VALID_VIEW_TYPE_MAP.get(trimmed.toLowerCase());
+    const canonical = NormalizeBuiltInViewTypeName(trimmed);
     if (!canonical) {
         throw new Error(
             `Unsupported view type '${trimmed}'. Supported view types: ${VALID_JUST_ASK_VIEW_TYPES.join(', ')}.`
         );
     }
     return canonical;
+}
+
+function validateViewTypeConfigJson(
+    raw: RawJustAskViewMutation,
+    targetViewType: JustAskViewTypeName | undefined,
+    entityInfo: EntityInfo,
+    deniedLower: Set<string>
+): string | undefined {
+    let parsedConfig: Record<string, unknown> | null = null;
+    if (raw.ViewTypeConfig && typeof raw.ViewTypeConfig === 'object' && !Array.isArray(raw.ViewTypeConfig)) {
+        parsedConfig = raw.ViewTypeConfig;
+    } else if (typeof raw.ViewTypeConfigJson === 'string' && raw.ViewTypeConfigJson.trim().length > 0) {
+        let parsed: unknown;
+        try {
+            parsed = JSON.parse(raw.ViewTypeConfigJson);
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            throw new Error(`Invalid ViewTypeConfigJson: ${msg}`);
+        }
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            throw new Error('Invalid ViewTypeConfigJson: expected a JSON object.');
+        }
+        parsedConfig = parsed as Record<string, unknown>;
+    }
+
+    if (!parsedConfig || Object.keys(parsedConfig).length === 0) {
+        return undefined;
+    }
+
+    const effectiveType = targetViewType ?? 'Grid';
+    const result = ValidateTypedViewConfig(effectiveType, parsedConfig, entityInfo, deniedLower);
+    if (!result.Valid) {
+        throw new Error(`Invalid ${effectiveType} ViewTypeConfigJson: ${result.Errors.join(' ')}`);
+    }
+    if (Object.keys(result.NormalizedConfig).length === 0) {
+        return undefined;
+    }
+    return JSON.stringify(result.NormalizedConfig);
 }
 
 function normalizeWhereClause(rawWhere: string | null | undefined): string {
@@ -212,7 +246,8 @@ function normalizeWhereClause(rawWhere: string | null | undefined): string {
 export function ValidateJustAskViewMutationResult(
     raw: RawJustAskViewMutation,
     entityInfo: EntityInfo,
-    user: UserInfo
+    user: UserInfo,
+    currentViewType?: string
 ): ValidatedJustAskViewMutation {
     const deniedLower = buildDeniedFieldSet(entityInfo, user);
 
@@ -229,6 +264,8 @@ export function ValidateJustAskViewMutationResult(
     const groupByField = raw.GroupByField?.trim()
         ? resolveReadableField(raw.GroupByField, 'GroupByField', entityInfo, deniedLower).Name
         : undefined;
+    const effectiveTypeForConfig = viewTypeName ?? (currentViewType ? NormalizeBuiltInViewTypeName(currentViewType) ?? undefined : undefined);
+    const viewTypeConfigJson = validateViewTypeConfigJson(raw, effectiveTypeForConfig, entityInfo, deniedLower);
     const userExplanation = raw.UserExplanation?.trim() ?? '';
 
     return {
@@ -242,6 +279,7 @@ export function ValidateJustAskViewMutationResult(
         ...(removeColumns ? { RemoveColumns: removeColumns } : {}),
         ...(viewTypeName ? { ViewTypeName: viewTypeName } : {}),
         ...(groupByField ? { GroupByField: groupByField } : {}),
+        ...(viewTypeConfigJson ? { ViewTypeConfigJson: viewTypeConfigJson } : {}),
         UserExplanation: userExplanation,
     };
 }

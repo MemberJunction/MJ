@@ -12,6 +12,54 @@ import type { ViewingFieldValue, ViewingRecord } from '../types/view-metadata.ty
 const DEFAULT_FALLBACK_FIELD_LIMIT = 10; // UX: bounds initial auto-generated table width when DefaultInView is unconfigured
 /** Maximum field length included in default fallback columns unless unlimited (`Length < 0`). */
 const DEFAULT_FALLBACK_MAX_TEXT_LENGTH = 500; // UX: excludes long-text columns from default grid column sets
+/** RFC-4122 UUID pattern (8-4-4-4-12 hexadecimal digits, case-insensitive). */
+const RFC4122_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Normalizes a viewing record key for lookup and comparison:
+ * - Lowercases ONLY RFC-4122 UUID-shaped strings (bridging SQL Server uppercase vs PostgreSQL lowercase UUIDs).
+ * - Preserves exact case sensitivity for all non-UUID string primary keys (`'A'` !== `'a'`, `'abc'` !== `'ABC'`).
+ * - For concatenated composite keys (`Field|Value` or `Field1|Val1||Field2|Val2`), lowercases only
+ *   RFC-4122 UUID value segments while leaving non-UUID values and field names case-exact.
+ */
+export function NormalizeViewingRecordKey(key: string): string {
+  if (typeof key !== 'string') {
+    return '';
+  }
+  const trimmed = key.trim();
+  if (trimmed.length === 0) {
+    return '';
+  }
+  if (RFC4122_UUID_PATTERN.test(trimmed)) {
+    return trimmed.toLowerCase();
+  }
+  if (!trimmed.includes('|')) {
+    return trimmed;
+  }
+  return trimmed
+    .split('||')
+    .map((segment) => {
+      const sepIndex = segment.indexOf('|');
+      if (sepIndex <= 0) {
+        return RFC4122_UUID_PATTERN.test(segment) ? segment.toLowerCase() : segment;
+      }
+      const fieldPart = segment.slice(0, sepIndex);
+      const valuePart = segment.slice(sepIndex + 1);
+      const normalizedValue = RFC4122_UUID_PATTERN.test(valuePart) ? valuePart.toLowerCase() : valuePart;
+      return `${fieldPart}|${normalizedValue}`;
+    })
+    .join('||');
+}
+
+/**
+ * Compares two viewing record keys using UUID-only case insensitivity and exact case sensitivity
+ * for non-UUID string keys (`'A'` !== `'a'`, `'abc'` !== `'ABC'`).
+ */
+export function AreViewingRecordKeysEqual(a: string, b: string): boolean {
+  const normA = NormalizeViewingRecordKey(a);
+  const normB = NormalizeViewingRecordKey(b);
+  return normA.length > 0 && normA === normB;
+}
 
 /**
  * Build a `CompositeKey` from a plain record using `EntityInfo` primary key fields.

@@ -7,8 +7,9 @@ import { MJDropdownComponent, MJSplitPaneComponent } from '@memberjunction/ng-ui
 import { Capture, Query, QueryAll, RenderComponentFixture } from '@memberjunction/ng-test-utils';
 import { EntityViewerModule } from '../../../module';
 import { AfterRowClickEventArgs } from '../../entity-data-grid/events/grid-events';
+import { ChartDateBucket } from '@memberjunction/viewing-core';
 import { ChartViewConfig } from './chart-view-prop-sheet.component';
-import { ChartViewRendererComponent } from './chart-view-renderer.component';
+import { ChartDrilldownFilterRequest, ChartViewRendererComponent } from './chart-view-renderer.component';
 
 function buildDealsEntity(categoryReadable = true): EntityInfo {
   const entity = new EntityInfo({
@@ -487,5 +488,506 @@ describe('ChartViewRendererComponent (DOM)', () => {
     expect(emitted.drilldownCategory).toBeNull();
     expect(emitted.drilldownTabs).toEqual([]);
     expect(emitted.activeDrilldownTabId).toBeNull();
+  });
+
+  it('renders dual-axis <mj-combo-chart> with bar + secondary line series and supports series pill visibility toggle', () => {
+    const fixture = renderChart({
+      chartType: 'combo',
+      categoryField: 'Stage',
+      valueField: 'Amount',
+      op: 'sum',
+      secondaryValueField: 'Amount',
+      secondaryOp: 'avg',
+      secondarySeriesLabel: 'Avg Deal',
+      stacked: true,
+    });
+    const comp = fixture.componentInstance;
+    const changes = Capture(comp.configChanged);
+
+    expect(Query(fixture, 'mj-combo-chart')).not.toBeNull();
+    expect(comp.ThemedChartSeries).toHaveLength(1);
+    expect(comp.ThemedComboLineSeries).toHaveLength(1);
+    expect(comp.ThemedComboLineSeries[0].Name).toBe('Avg Deal');
+
+    // Interactive series toggle pills hide/show series and persist in config.hiddenSeries
+    const pills = QueryAll(fixture, '[data-testid="chart-series-pill"]');
+    expect(pills).toHaveLength(2);
+    (pills[1] as HTMLElement).click();
+    fixture.detectChanges();
+
+    expect((changes[changes.length - 1] as ChartViewConfig).hiddenSeries).toEqual(['Avg Deal']);
+    expect(comp.ThemedComboLineSeries).toHaveLength(0);
+    expect(QueryAll(fixture, '[data-testid="chart-series-pill"]')[1].classList.contains('chart-series-pill--hidden')).toBe(true);
+  });
+
+  it('renders cartesian <mj-scatter-chart> with OLS regression trendline, floating studio popover, and compact card mode', () => {
+    const scatterEntity = new EntityInfo({
+      ID: 'E0000199-0000-0000-0000-000000000199',
+      Name: 'Deals',
+      Status: 'Active',
+      BaseTable: 'Deal',
+      BaseView: 'vwDeals',
+      Fields: [
+        { ID: 'F1', Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, IsPrimaryKey: true },
+        { ID: 'F2', Name: 'DealName', Type: 'nvarchar', Length: 200, AllowsNull: false, IsNameField: true, Sequence: 1 },
+        { ID: 'F3', Name: 'Score', Type: 'decimal', AllowsNull: false, Sequence: 2 },
+        { ID: 'F4', Name: 'Amount', Type: 'decimal', AllowsNull: false, Sequence: 3 },
+        { ID: 'F5', Name: 'Stage', Type: 'nvarchar', Length: 50, AllowsNull: false, Sequence: 4 },
+      ],
+    });
+    const fixture = RenderComponentFixture(ChartViewRendererComponent, {
+      imports: [EntityViewerModule],
+      setup: (_inst, ref) => {
+        ref.setInput('entity', scatterEntity);
+        ref.setInput('records', [
+          { ID: 'd1', DealName: 'A', Score: 10, Amount: 1000, Stage: 'Won' },
+          { ID: 'd2', DealName: 'B', Score: 20, Amount: 2100, Stage: 'Won' },
+          { ID: 'd3', DealName: 'C', Score: 30, Amount: 2900, Stage: 'Open' },
+        ]);
+        ref.setInput('config', {
+          chartType: 'scatter',
+          categoryField: 'Score',
+          valueField: 'Amount',
+          seriesField: 'Stage',
+          showTrendline: true,
+        });
+      },
+    });
+    const comp = fixture.componentInstance;
+
+    expect(Query(fixture, 'mj-scatter-chart')).not.toBeNull();
+    expect(comp.Projection.Trendline).not.toBeNull();
+    expect(comp.Projection.Trendline!.R2).toBeGreaterThan(0.95);
+
+    // Floating Chart Studio popover opens cleanly without removing chart canvas
+    comp.ToggleSettings();
+    fixture.detectChanges();
+    expect(Query(fixture, '[data-testid="chart-studio-popover"]')).not.toBeNull();
+
+    // Compact Dashboard Card Mode hides toolbar and studio popover
+    fixture.componentRef.setInput('config', { ...comp.config, compactCardMode: true });
+    fixture.detectChanges();
+    expect(Query(fixture, '[data-testid="chart-toolbar"]')).toBeNull();
+    expect(Query(fixture, '[data-testid="chart-studio-popover"]')).toBeNull();
+  });
+
+  it('P1-G: handles malformed non-array hiddenSeries and non-string secondarySeriesLabel/groupOverflowLabel without throwing', () => {
+    const malformedConfig = {
+      chartType: 'combo',
+      categoryField: 'Stage',
+      valueField: 'Amount',
+      op: 'sum',
+      hiddenSeries: 'Amount',
+      secondarySeriesLabel: 42,
+      groupOverflowLabel: 99,
+    } as unknown as ChartViewConfig;
+
+    const fixture = renderChart(malformedConfig);
+    expect(fixture.componentInstance.OverflowLabel).toBe('Other');
+    expect(() => fixture.componentInstance.ToggleSeriesVisibility('Amount')).not.toThrow();
+
+    // Array with mixed non-string elements also stays safe
+    const mixedHiddenConfig = {
+      chartType: 'bar',
+      categoryField: 'Stage',
+      valueField: 'Amount',
+      op: 'sum',
+      hiddenSeries: [123, null, 'Amount'],
+    } as unknown as ChartViewConfig;
+    expect(() => {
+      fixture.componentRef.setInput('config', mixedHiddenConfig);
+      fixture.detectChanges();
+    }).not.toThrow();
+  });
+
+  it('P1-I: distinguishes real "Other" category (index 0) from synthetic overflow "Other" bucket (index 1) on drill-down', () => {
+    const recordsWithRealOther = [
+      { ID: 'r-other', DealName: 'Real Other Deal', Stage: 'Other', Amount: 100 },
+      { ID: 'r-b', DealName: 'Deal B', Stage: 'B', Amount: 30 },
+      { ID: 'r-c', DealName: 'Deal C', Stage: 'C', Amount: 20 },
+    ];
+    const fixture = RenderComponentFixture(ChartViewRendererComponent, {
+      imports: [EntityViewerModule],
+      setup: (_inst, ref) => {
+        ref.setInput('entity', buildDealsEntity());
+        ref.setInput('records', recordsWithRealOther);
+        ref.setInput('config', {
+          chartType: 'pie',
+          categoryField: 'Stage',
+          valueField: 'Amount',
+          op: 'sum',
+          sortBy: 'value_desc',
+          topN: 1,
+          groupOther: true,
+        });
+      },
+    });
+    const comp = fixture.componentInstance;
+
+    expect(comp.Projection.Categories).toEqual(['Other', 'Other']);
+    expect(comp.ThemedDonutSlices[0].Color).toBe('var(--mj-viz-1)');
+    expect(comp.ThemedDonutSlices[1].Color).toBe('var(--mj-text-muted)');
+    expect(comp.LegendEntries[0].IsOther).toBe(false);
+    expect(comp.LegendEntries[1].IsOther).toBe(true);
+
+    // 1. Clicking index 0 (real "Other") selects ONLY the real "Other" record
+    comp.OnCategoryPointClick({
+      CategoryIndex: 0,
+      SeriesIndex: 0,
+      Category: 'Other',
+      SeriesName: 'Amount',
+      Value: 100,
+      Percent: null,
+    });
+    fixture.detectChanges();
+
+    expect(comp.DrilldownRecords.map((r) => r['ID'])).toEqual(['r-other']);
+    expect(comp.DrilldownTabs[0].accentColor).toBe('var(--mj-viz-1)');
+
+    // 2. Clicking index 1 (synthetic overflow "Other") selects B and C via NOT IN ('Other')
+    comp.OnCategoryPointClick({
+      CategoryIndex: 1,
+      SeriesIndex: 0,
+      Category: 'Other',
+      SeriesName: 'Amount',
+      Value: 50,
+      Percent: null,
+    });
+    fixture.detectChanges();
+
+    expect(comp.DrilldownTabs).toHaveLength(2);
+    expect(comp.DrilldownRecords.map((r) => r['ID'])).toEqual(['r-b', 'r-c']);
+    expect(comp.DrilldownTabs[1].accentColor).toBe('var(--mj-text-muted)');
+  });
+
+  it('date-bucketed Combo Chart drill-down matches 2 rows for 2025-10 (primary bar + secondary line) and emits range SQL filter', () => {
+    const ordersEntity = new EntityInfo({
+      ID: 'E0000201-0000-0000-0000-000000000201',
+      Name: 'Orders',
+      Status: 'Active',
+      BaseTable: 'Order',
+      BaseView: 'vwOrders',
+      Fields: [
+        { ID: 'F1', Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, IsPrimaryKey: true },
+        { ID: 'F2', Name: 'OrderDate', Type: 'date', AllowsNull: true, Sequence: 1 },
+        { ID: 'F3', Name: 'Amount', Type: 'decimal', AllowsNull: false, Sequence: 2 },
+      ],
+    });
+    const orderRecords = [
+      { ID: 'o-oct-1', OrderDate: '2025-10-03T12:00:00Z', Amount: 100 },
+      { ID: 'o-oct-2', OrderDate: '2025-10-28T00:00:00Z', Amount: 250 },
+      { ID: 'o-nov-1', OrderDate: '2025-11-01T00:00:00Z', Amount: 400 },
+    ];
+
+    const fixture = RenderComponentFixture(ChartViewRendererComponent, {
+      imports: [EntityViewerModule],
+      setup: (_inst, ref) => {
+        ref.setInput('entity', ordersEntity);
+        ref.setInput('records', orderRecords);
+        ref.setInput('config', {
+          chartType: 'combo',
+          categoryField: 'OrderDate',
+          valueField: 'Amount',
+          op: 'sum',
+          secondaryValueField: 'Amount',
+          secondaryOp: 'avg',
+          dateBucket: 'month',
+          showDataLabels: true,
+        });
+      },
+    });
+    const comp = fixture.componentInstance;
+    const openGrid = Capture(comp.DrilldownToGridRequested);
+
+    expect(comp.Projection.Categories).toEqual(['2025-10', '2025-11']);
+
+    // 1. Primary bar click (AxisIndex: 0) on '2025-10' -> 2 matching rows (NOT 0!)
+    comp.OnCategoryPointClick({
+      CategoryIndex: 0,
+      SeriesIndex: 0,
+      Category: '2025-10',
+      SeriesName: 'Amount',
+      Value: 350,
+      AxisIndex: 0,
+    });
+    fixture.detectChanges();
+
+    expect(comp.DrilldownTabs).toHaveLength(1);
+    expect(comp.DrilldownRecords).toHaveLength(2);
+    expect(comp.DrilldownRecords.map((r) => r['ID'])).toEqual(['o-oct-1', 'o-oct-2']);
+    expect(comp.BuildGridFilterSqlForTab(comp.DrilldownTabs[0])).toBe(
+      "([OrderDate] >= '2025-10-01' AND [OrderDate] < '2025-11-01')"
+    );
+
+    // 2. Open as Grid Filter emits range SQL filter and DateRanges
+    (Query(fixture, '[data-testid="chart-drilldown-open-grid-btn"]') as HTMLElement).click();
+    expect(openGrid).toHaveLength(1);
+    const gridReq = openGrid[0] as ChartDrilldownFilterRequest;
+    expect(gridReq.SqlFilter).toBe("([OrderDate] >= '2025-10-01' AND [OrderDate] < '2025-11-01')");
+    expect(gridReq.DateRanges).toEqual([
+      { Field: 'OrderDate', Bucket: 'month', StartDate: '2025-10-01', EndExclusiveDate: '2025-11-01' },
+    ]);
+
+    // 3. Secondary line point click (AxisIndex: 1) on '2025-11' -> opens 2nd tab with 1 matching row
+    comp.OnCategoryPointClick({
+      CategoryIndex: 1,
+      SeriesIndex: 1,
+      Category: '2025-11',
+      SeriesName: 'AVG(Amount)',
+      Value: 400,
+      AxisIndex: 1,
+    });
+    fixture.detectChanges();
+
+    expect(comp.DrilldownTabs).toHaveLength(2);
+    expect(comp.DrilldownRecords.map((r) => r['ID'])).toEqual(['o-nov-1']);
+    expect(comp.BuildGridFilterSqlForTab(comp.DrilldownTabs[1])).toBe(
+      "([OrderDate] >= '2025-11-01' AND [OrderDate] < '2025-12-01')"
+    );
+  });
+
+  it('matches records and emits valid SQL range predicates across all 5 date buckets (day, week, month, quarter, year) and overflow Other', () => {
+    const ordersEntity = new EntityInfo({
+      ID: 'E0000202-0000-0000-0000-000000000202',
+      Name: 'Orders',
+      Status: 'Active',
+      BaseTable: 'Order',
+      BaseView: 'vwOrders',
+      Fields: [
+        { ID: 'F1', Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, IsPrimaryKey: true },
+        { ID: 'F2', Name: 'OrderDate', Type: 'date', AllowsNull: true, Sequence: 1 },
+        { ID: 'F3', Name: 'Amount', Type: 'decimal', AllowsNull: false, Sequence: 2 },
+      ],
+    });
+    const orderRecords = [
+      { ID: 'o1', OrderDate: '2025-10-14T08:00:00Z', Amount: 100 },
+      { ID: 'o2', OrderDate: '2025-10-14T20:00:00Z', Amount: 200 },
+      { ID: 'o3', OrderDate: '2025-10-17T10:00:00Z', Amount: 150 },
+      { ID: 'o4', OrderDate: '2025-12-05T10:00:00Z', Amount: 300 },
+      { ID: 'o5', OrderDate: '2026-01-15T10:00:00Z', Amount: 500 },
+    ];
+
+    const cases: Array<{ bucket: ChartDateBucket; category: string; expectedIds: string[]; expectedSql: string }> = [
+      {
+        bucket: 'day',
+        category: '2025-10-14',
+        expectedIds: ['o1', 'o2'],
+        expectedSql: "([OrderDate] >= '2025-10-14' AND [OrderDate] < '2025-10-15')",
+      },
+      {
+        bucket: 'week',
+        category: '2025-10-13',
+        expectedIds: ['o1', 'o2', 'o3'],
+        expectedSql: "([OrderDate] >= '2025-10-13' AND [OrderDate] < '2025-10-20')",
+      },
+      {
+        bucket: 'month',
+        category: '2025-12',
+        expectedIds: ['o4'],
+        expectedSql: "([OrderDate] >= '2025-12-01' AND [OrderDate] < '2026-01-01')",
+      },
+      {
+        bucket: 'quarter',
+        category: '2025-Q4',
+        expectedIds: ['o1', 'o2', 'o3', 'o4'],
+        expectedSql: "([OrderDate] >= '2025-10-01' AND [OrderDate] < '2026-01-01')",
+      },
+      {
+        bucket: 'year',
+        category: '2025',
+        expectedIds: ['o1', 'o2', 'o3', 'o4'],
+        expectedSql: "([OrderDate] >= '2025-01-01' AND [OrderDate] < '2026-01-01')",
+      },
+    ];
+
+    const fixture = RenderComponentFixture(ChartViewRendererComponent, {
+      imports: [EntityViewerModule],
+      setup: (_inst, ref) => {
+        ref.setInput('entity', ordersEntity);
+        ref.setInput('records', orderRecords);
+        ref.setInput('config', {
+          chartType: 'bar',
+          categoryField: 'OrderDate',
+          valueField: 'Amount',
+          op: 'sum',
+          dateBucket: 'day',
+        });
+      },
+    });
+    const comp = fixture.componentInstance;
+
+    for (const c of cases) {
+      comp.ClearDrilldown();
+      fixture.componentRef.setInput('config', {
+        chartType: 'bar',
+        categoryField: 'OrderDate',
+        valueField: 'Amount',
+        op: 'sum',
+        dateBucket: c.bucket,
+      });
+      fixture.detectChanges();
+
+      const catIndex = comp.Projection.Categories.indexOf(c.category);
+      expect(catIndex).toBeGreaterThanOrEqual(0);
+
+      comp.OnCategoryPointClick({
+        CategoryIndex: catIndex,
+        SeriesIndex: 0,
+        Category: c.category,
+        SeriesName: 'Amount',
+        Value: 1,
+        Percent: null,
+      });
+      fixture.detectChanges();
+
+      expect(comp.DrilldownRecords.map((r) => r['ID'])).toEqual(c.expectedIds);
+      expect(comp.BuildGridFilterSqlForTab(comp.DrilldownTabs[0])).toBe(c.expectedSql);
+    }
+
+    // Overflow "Other" bucket with dateBucket='month' & topN=1 -> excludes top month ('2026-01' = 500) via NOT (...)
+    comp.ClearDrilldown();
+    fixture.componentRef.setInput('config', {
+      chartType: 'bar',
+      categoryField: 'OrderDate',
+      valueField: 'Amount',
+      op: 'sum',
+      dateBucket: 'month',
+      sortBy: 'value_desc',
+      topN: 1,
+      groupOther: true,
+    });
+    fixture.detectChanges();
+
+    expect(comp.Projection.Categories).toEqual(['2026-01', 'Other']);
+    comp.OnCategoryPointClick({
+      CategoryIndex: 1,
+      SeriesIndex: 0,
+      Category: 'Other',
+      SeriesName: 'Amount',
+      Value: 750,
+      Percent: null,
+    });
+    fixture.detectChanges();
+
+    expect(comp.DrilldownRecords.map((r) => r['ID'])).toEqual(['o1', 'o2', 'o3', 'o4']);
+    expect(comp.BuildGridFilterSqlForTab(comp.DrilldownTabs[0])).toBe(
+      "NOT (([OrderDate] >= '2026-01-01' AND [OrderDate] < '2026-02-01'))"
+    );
+  });
+
+  it('P1-11 & P1-12: emits timezone-aligned ISO instants for datetime buckets and negated DateRanges (no scalar neq) for date-bucketed Other across day/week/month/quarter/year', () => {
+    const dtEntity = new EntityInfo({
+      ID: 'E0000202-0000-0000-0000-000000000209',
+      Name: 'Events',
+      Status: 'Active',
+      BaseTable: 'Event',
+      BaseView: 'vwEvents',
+      Fields: [
+        { ID: 'F1', Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, IsPrimaryKey: true },
+        { ID: 'F2', Name: 'OccurredAt', Type: 'datetimeoffset', AllowsNull: true, Sequence: 1 },
+        { ID: 'F3', Name: 'Amount', Type: 'decimal', AllowsNull: false, Sequence: 2 },
+      ],
+    });
+    const localStartIso = (y: number, m: number, d: number): string => new Date(y, m - 1, d, 0, 0, 0, 0).toISOString();
+
+    const records = [
+      { ID: 'e1', OccurredAt: new Date(2026, 2, 8, 12, 0, 0, 0).toISOString(), Amount: 900 },
+      { ID: 'e2', OccurredAt: new Date(2026, 4, 15, 12, 0, 0, 0).toISOString(), Amount: 200 },
+      { ID: 'e3', OccurredAt: new Date(2025, 7, 10, 12, 0, 0, 0).toISOString(), Amount: 100 },
+    ];
+
+    const fixture = RenderComponentFixture(ChartViewRendererComponent, {
+      imports: [EntityViewerModule],
+      setup: (_inst, ref) => {
+        ref.setInput('entity', dtEntity);
+        ref.setInput('records', records);
+        ref.setInput('config', {
+          chartType: 'bar',
+          categoryField: 'OccurredAt',
+          valueField: 'Amount',
+          op: 'sum',
+          dateBucket: 'day',
+        });
+      },
+    });
+    const comp = fixture.componentInstance;
+    const emitted = Capture(comp.DrilldownToGridRequested);
+
+    // P1-11: datetimeoffset day bucket emits exact local-midnight UTC ISO instant bounds
+    const mar8Idx = comp.Projection.Categories.indexOf('2026-03-08');
+    expect(mar8Idx).toBeGreaterThanOrEqual(0);
+    comp.OnCategoryPointClick({
+      CategoryIndex: mar8Idx,
+      SeriesIndex: 0,
+      Category: '2026-03-08',
+      SeriesName: 'Amount',
+      Value: 900,
+      Percent: null,
+    });
+    fixture.detectChanges();
+    comp.OnOpenDrilldownTabAsGridFilter(comp.DrilldownTabs[0]);
+    expect(emitted).toHaveLength(1);
+    expect(emitted[0].DateRanges).toEqual([
+      {
+        Field: 'OccurredAt',
+        Bucket: 'day',
+        StartDate: localStartIso(2026, 3, 8),
+        EndExclusiveDate: localStartIso(2026, 3, 9),
+      },
+    ]);
+    expect(emitted[0].SqlFilter).toBe(
+      `([OccurredAt] >= '${localStartIso(2026, 3, 8)}' AND [OccurredAt] < '${localStartIso(2026, 3, 9)}')`
+    );
+
+    // P1-12: Date-bucketed "Other" emits negated DateRanges across day, week, month, quarter, year
+    // and NEVER leaves raw date-bucket strings inside Filters[0].ExcludeValues!
+    const bucketCases: Array<{ bucket: ChartDateBucket; expectedStart: string; expectedEnd: string }> = [
+      { bucket: 'day', expectedStart: localStartIso(2026, 3, 8), expectedEnd: localStartIso(2026, 3, 9) },
+      { bucket: 'week', expectedStart: localStartIso(2026, 3, 2), expectedEnd: localStartIso(2026, 3, 9) },
+      { bucket: 'month', expectedStart: localStartIso(2026, 3, 1), expectedEnd: localStartIso(2026, 4, 1) },
+      { bucket: 'quarter', expectedStart: localStartIso(2026, 1, 1), expectedEnd: localStartIso(2026, 4, 1) },
+      { bucket: 'year', expectedStart: localStartIso(2026, 1, 1), expectedEnd: localStartIso(2027, 1, 1) },
+    ];
+
+    for (const c of bucketCases) {
+      emitted.length = 0;
+      comp.ClearDrilldown();
+      fixture.componentRef.setInput('config', {
+        chartType: 'bar',
+        categoryField: 'OccurredAt',
+        valueField: 'Amount',
+        op: 'sum',
+        dateBucket: c.bucket,
+        sortBy: 'value_desc',
+        topN: 1,
+        groupOther: true,
+      });
+      fixture.detectChanges();
+
+      const otherIdx = comp.Projection.Categories.indexOf('Other');
+      expect(otherIdx).toBeGreaterThanOrEqual(0);
+      comp.OnCategoryPointClick({
+        CategoryIndex: otherIdx,
+        SeriesIndex: 0,
+        Category: 'Other',
+        SeriesName: 'Amount',
+        Value: 300,
+        Percent: null,
+      });
+      fixture.detectChanges();
+
+      comp.OnOpenDrilldownTabAsGridFilter(comp.DrilldownTabs[0]);
+      expect(emitted).toHaveLength(1);
+      expect(emitted[0].DateRanges).toEqual([
+        {
+          Field: 'OccurredAt',
+          Bucket: c.bucket,
+          StartDate: c.expectedStart,
+          EndExclusiveDate: c.expectedEnd,
+          Negate: true,
+        },
+      ]);
+      expect(emitted[0].Filters[0].ExcludeValues).toBeUndefined();
+    }
   });
 });

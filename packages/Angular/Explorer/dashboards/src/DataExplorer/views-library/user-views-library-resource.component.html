@@ -148,7 +148,7 @@
                 <div class="vlc-header">
                   <mj-badge Tone="info" Variant="subtle" Size="xs" Pill>
                     <i [class]="view.ViewTypeIcon" aria-hidden="true"></i>
-                    {{ view.ViewTypeLabel }}
+                    {{ view.PreviewBadgeLabel }}
                   </mj-badge>
                   <div class="vlc-header-right">
                     @if (view.HasSmartFilter) {
@@ -284,7 +284,7 @@
                       </mj-badge>
                     </td>
                     <td>
-                      <mj-badge Tone="info" Variant="subtle" Size="xs" Pill>{{ view.ViewTypeLabel }}</mj-badge>
+                      <mj-badge Tone="info" Variant="subtle" Size="xs" Pill>{{ view.PreviewBadgeLabel }}</mj-badge>
                     </td>
                     <td class="vt-muted">{{ view.CategoryName }}</td>
                     <td class="vt-muted">{{ view.IsShared ? 'Shared' : 'Personal' }}</td>
@@ -354,7 +354,7 @@
                 <span class="vpd-field-label">View Type</span>
                 <mj-badge Tone="info" Variant="subtle" Size="xs" Pill>
                   <i [class]="pv.ViewTypeIcon" aria-hidden="true"></i>
-                  {{ pv.ViewTypeLabel }}
+                  {{ pv.PreviewBadgeLabel }}
                 </mj-badge>
               </div>
               <div class="vpd-field">

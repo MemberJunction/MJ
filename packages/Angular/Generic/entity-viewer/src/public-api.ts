@@ -25,6 +25,7 @@ export * from './lib/entity-data-grid/models/grid-types';
 export * from './lib/entity-data-grid/events/grid-events';
 export * from './lib/entity-data-grid/grid-context-menu/grid-context-menu.component';
 export * from './lib/entity-data-grid/grid-fk-cell-editor/grid-fk-cell-editor.component';
+export * from './lib/entity-data-grid/grid-fk-picker/grid-fk-picker.component';
 export * from './lib/entity-data-grid/grid-bulk-action-bar/grid-bulk-action-bar.component';
 export * from './lib/entity-data-grid/grid-bulk-edit-dialog/grid-bulk-edit-dialog.component';
 
@@ -79,8 +80,11 @@ export * from './lib/view-types';
 // Exported so downstream apps can strongly type a view's `config` blob or register custom view types.
 export * from './lib/view-types/renderers/grid-view-renderer.component';
 export * from './lib/view-types/renderers/cards-view-renderer.component';
+export * from './lib/view-types/renderers/cards-view-prop-sheet.component';
 export * from './lib/view-types/renderers/timeline-view-renderer.component';
+export * from './lib/view-types/renderers/timeline-view-prop-sheet.component';
 export * from './lib/view-types/renderers/map-view-renderer.component';
+export * from './lib/view-types/renderers/map-view-prop-sheet.component';
 export * from './lib/view-types/renderers/calendar-view-renderer.component';
 export * from './lib/view-types/renderers/calendar-view-prop-sheet.component';
 export * from './lib/view-types/renderers/kanban-view-renderer.component';
@@ -89,6 +93,8 @@ export * from './lib/view-types/renderers/chart-view-renderer.component';
 export * from './lib/view-types/renderers/chart-view-prop-sheet.component';
 export * from './lib/view-types/renderers/pivot-view-renderer.component';
 export * from './lib/view-types/renderers/pivot-view-prop-sheet.component';
+export * from './lib/view-types/renderers/tag-cloud-view-renderer.component';
+export * from './lib/view-types/renderers/tag-cloud-view-prop-sheet.component';
 export * from './lib/view-types/renderers/drilldown-tabs.helper';
 export * from './lib/view-types/renderers/drilldown-tabs-pane.component';
 

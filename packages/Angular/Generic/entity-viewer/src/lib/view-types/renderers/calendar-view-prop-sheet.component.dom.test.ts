@@ -13,12 +13,13 @@ function makeDateEntity(): EntityInfo {
       { ID: 'F1', Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, IsPrimaryKey: true },
       { ID: 'F2', Name: 'StartDate', DisplayName: 'Start Date', Type: 'datetime', AllowsNull: false, Sequence: 1 },
       { ID: 'F3', Name: 'EndDate', DisplayName: 'End Date', Type: 'datetime', AllowsNull: true, Sequence: 2 },
+      { ID: 'F4', Name: 'Category', DisplayName: 'Category', Type: 'nvarchar', AllowsNull: true, Sequence: 3 },
     ],
   });
 }
 
 describe('CalendarViewPropSheetComponent (DOM)', () => {
-  it('renders date fields and mode selector and emits configChange when Patched', () => {
+  it('renders date fields, mode selector (incl. Agenda), Color By selector, and emits configChange when Patched', () => {
     const fixture = renderComponentFixture(CalendarViewPropSheetComponent, {
       imports: [EntityViewerModule],
       setup: (c) => {
@@ -27,12 +28,13 @@ describe('CalendarViewPropSheetComponent (DOM)', () => {
       },
     });
     const dropdowns = queryAll(fixture, 'mj-dropdown');
-    expect(dropdowns.length).toBe(3);
+    expect(dropdowns.length).toBe(4);
+    expect(fixture.componentInstance.ModeOptions.map((o) => o.Value)).toContain('agenda');
 
     const emitted = capture(fixture.componentInstance.configChange);
-    fixture.componentInstance.Patch({ mode: 'week' });
+    fixture.componentInstance.Patch({ mode: 'agenda', colorByField: 'Category' });
 
-    expect(emitted).toEqual([{ startFieldName: 'StartDate', mode: 'week' }]);
+    expect(emitted).toEqual([{ startFieldName: 'StartDate', mode: 'agenda', colorByField: 'Category' }]);
     expect(fixture.componentInstance.StartDateOptions.map((o) => o.Label)).toContain('Start Date');
     expect(query(fixture, '.calendar-prop-sheet')).not.toBeNull();
   });
