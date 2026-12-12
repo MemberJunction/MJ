@@ -18,6 +18,8 @@ import {
   type UserInfo,
 } from '@memberjunction/core';
 import type { MJLiveKitRoomRegistryEntity } from '@memberjunction/core-entities';
+import type { RoomTurnSnapshot } from '@memberjunction/ai-bridge-server';
+import type { CompactTurnStateSnapshot } from './livekit-participant-service';
 
 /** Canonical MJ entity name for the LiveKit room coordination registry. */
 export const LIVEKIT_ROOM_REGISTRY_ENTITY_NAME = 'MJ: Live Kit Room Registries';
@@ -100,12 +102,25 @@ export interface RecordEgressOutcomeInput {
   Outcome: EgressOutcomeRecord;
 }
 
+/** Primitive SQL parameter value accepted by `LiveKitSqlCapableProvider.ExecuteSQL`. */
+export type LiveKitSqlParam = string | number | boolean | Date | null | undefined;
+
+/** Default row shape returned by `LiveKitSqlCapableProvider.ExecuteSQL`. */
+export type LiveKitSqlRow = Record<string, LiveKitSqlParam>;
+
+/** Accepted turn-state snapshot inputs persisted to `LiveKitRoomRegistry.TurnStateJSON`. */
+export type LiveKitTurnStateInput =
+  | RoomTurnSnapshot
+  | CompactTurnStateSnapshot
+  | Omit<CompactTurnStateSnapshot, 'UpdatedAt'>
+  | string;
+
 /** Structural interface for providers supporting parameterized `ExecuteSQL`. */
 export interface LiveKitSqlCapableProvider extends IMetadataProvider {
   PlatformKey?: string;
-  ExecuteSQL<T = Record<string, unknown>>(
+  ExecuteSQL<T = LiveKitSqlRow>(
     query: string,
-    parameters?: unknown[],
+    parameters?: LiveKitSqlParam[],
     options?: { description?: string; ignoreLogging?: boolean; isMutation?: boolean },
     contextUser?: UserInfo,
   ): Promise<T[]>;
@@ -287,8 +302,7 @@ function escapeSqlLiteral(value: string): string {
   return value.replace(/'/g, "''");
 }
 
-function isUniqueConstraintError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
+function isUniqueConstraintErrorMessage(message: string): boolean {
   return (
     message.includes('UQ_LiveKitRoomRegistry_RoomName') ||
     message.includes('2627') ||
@@ -439,7 +453,8 @@ export class DatabaseLiveKitRoomRegistryStore implements ILiveKitRoomRegistrySto
           };
         }
       } catch (err) {
-        if (!isUniqueConstraintError(err)) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (!isUniqueConstraintErrorMessage(msg)) {
           throw err;
         }
       }
@@ -650,7 +665,8 @@ export class DatabaseLiveKitRoomRegistryStore implements ILiveKitRoomRegistrySto
       );
       return Array.isArray(insertRows) && insertRows.length > 0 ? normalizeRow(insertRows[0]) : null;
     } catch (err) {
-      if (isUniqueConstraintError(err)) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (isUniqueConstraintErrorMessage(msg)) {
         return this.AdjustSessionBridgeCount(roomName, hostInstanceID, delta, ownerUserID, contextUser, provider);
       }
       throw err;
@@ -714,7 +730,8 @@ export class DatabaseLiveKitRoomRegistryStore implements ILiveKitRoomRegistrySto
         contextUser,
       );
     } catch (err) {
-      if (isUniqueConstraintError(err)) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (isUniqueConstraintErrorMessage(msg)) {
         await sqlProvider.ExecuteSQL<RawRegistryRow>(
           `UPDATE [${schema}].[LiveKitRoomRegistry]
            SET [HostInstanceID] = COALESCE(?, [HostInstanceID]),
@@ -767,7 +784,8 @@ export class DatabaseLiveKitRoomRegistryStore implements ILiveKitRoomRegistrySto
           );
           return true;
         } catch (err) {
-          if (isUniqueConstraintError(err)) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (isUniqueConstraintErrorMessage(msg)) {
             return false;
           }
           throw err;
@@ -803,7 +821,8 @@ export class DatabaseLiveKitRoomRegistryStore implements ILiveKitRoomRegistrySto
         );
         return true;
       } catch (err) {
-        if (isUniqueConstraintError(err)) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (isUniqueConstraintErrorMessage(msg)) {
           return false;
         }
         throw err;
@@ -939,7 +958,8 @@ export class DatabaseLiveKitRoomRegistryStore implements ILiveKitRoomRegistrySto
       );
       return Array.isArray(insertRows) && insertRows.length > 0 ? normalizeRow(insertRows[0]) : null;
     } catch (err) {
-      if (isUniqueConstraintError(err)) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (isUniqueConstraintErrorMessage(msg)) {
         return this.sqlServerUpsertHost(provider, schema, input, mergedState, contextUser);
       }
       throw err;
@@ -1377,7 +1397,7 @@ export class LiveKitRoomRegistryService extends BaseSingleton<LiveKitRoomRegistr
   public async SetTurnState(
     roomName: string,
     hostInstanceID: string | null,
-    turnState: unknown | null,
+    turnState: LiveKitTurnStateInput | null,
     contextUser?: UserInfo,
     provider?: IMetadataProvider,
   ): Promise<void> {

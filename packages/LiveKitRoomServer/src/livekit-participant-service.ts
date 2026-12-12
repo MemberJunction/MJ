@@ -9,7 +9,7 @@
  * @module @memberjunction/livekit-room-server
  */
 
-import { RoomServiceClient, TrackSource, TrackType, TwirpError } from 'livekit-server-sdk';
+import { ParticipantInfo, RoomServiceClient, TrackSource, TrackType, TwirpError } from 'livekit-server-sdk';
 import { AgentAvatarAudioOnlyAttributes, AgentVisionAttributes, type RealtimeAvatarUnavailableReason } from '@memberjunction/ai';
 import { LiveKitTokenService, type LiveKitServerConfig } from './livekit-token-service';
 import { WsToHttpUrl } from './livekit-egress-service';
@@ -75,8 +75,18 @@ export function SerializeCompactTurnSnapshot(snapshot: CompactTurnStateSnapshot)
 }
 
 /** The subset of {@link RoomServiceClient} the service drives — an injectable seam for unit testing. */
-export type ParticipantUpdateClientLike = Pick<RoomServiceClient, 'updateParticipant'> &
-  Partial<Pick<RoomServiceClient, 'mutePublishedTrack' | 'getParticipant' | 'listRooms' | 'removeParticipant' | 'updateRoomMetadata'>>;
+export interface ParticipantUpdateClientLike {
+  updateParticipant: (
+    room: string,
+    identity: string,
+    options: { attributes?: Record<string, string>; metadata?: string; name?: string },
+  ) => Promise<Partial<ParticipantInfo> | ParticipantInfo | void>;
+  mutePublishedTrack?: RoomServiceClient['mutePublishedTrack'];
+  getParticipant?: RoomServiceClient['getParticipant'];
+  listRooms?: RoomServiceClient['listRooms'];
+  removeParticipant?: RoomServiceClient['removeParticipant'];
+  updateRoomMetadata?: RoomServiceClient['updateRoomMetadata'];
+}
 
 /** The outcome of changing a participant. */
 export interface ParticipantUpdateResult {

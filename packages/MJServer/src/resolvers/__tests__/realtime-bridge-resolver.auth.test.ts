@@ -1,7 +1,28 @@
 import 'reflect-metadata';
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import sql from 'mssql';
+import {
+  DatabaseProviderBase,
+  RunView,
+  UserInfo,
+  type DatasetResultType,
+  type DatasetStatusResultType,
+  type DeleteSQLResult,
+  type EntityRecordNameResult,
+  type ILocalStorageProvider,
+  type IMetadataProvider,
+  type PotentialDuplicateResponse,
+  type ProviderType,
+  type RecordDependency,
+  type RecordMergeResult,
+  type RunQueryResult,
+  type RunViewParams,
+  type RunViewResult,
+  type SaveSQLResult,
+  type ScoredCandidate,
+  type TransactionGroupBase,
+} from '@memberjunction/core';
 import {
   InMemoryLiveKitRoomRegistryStore,
   LiveKitAgentRoomCoordinator,
@@ -10,6 +31,7 @@ import {
   RoomAuthorizationService,
 } from '@memberjunction/livekit-room-server';
 import { RealtimeBridgeResolver } from '../RealtimeBridgeResolver.js';
+import type { AppContext } from '../../types.js';
 
 const mockState = vi.hoisted(() => ({
   bridgeRows: new Map<
@@ -32,34 +54,93 @@ const mockState = vi.hoisted(() => ({
 
 vi.mock('@memberjunction/core', async () => {
   const actual = await vi.importActual<typeof import('@memberjunction/core')>('@memberjunction/core');
+  class FakeRunView extends actual.RunView {
+    public override async RunView<T>(params: RunViewParams): Promise<RunViewResult<T>> {
+      mockState.lastExtraFilter = params.ExtraFilter ?? '';
+      mockState.lastBypassCache = Boolean(params.BypassCache);
+      const idMatch = /ID='([^']+)'/i.exec(params.ExtraFilter ?? '');
+      const id = idMatch ? idMatch[1] : '';
+      const row = mockState.bridgeRows.get(id);
+      return {
+        Success: true,
+        Results: (row ? [row] : []) as T[],
+        UserView: null,
+        RowCount: row ? 1 : 0,
+        TotalRowCount: row ? 1 : 0,
+        ExecutionTime: 0,
+        ErrorMessage: '',
+      };
+    }
+  }
   return {
     ...actual,
     RunView: class extends actual.RunView {
       public static override FromMetadataProvider(): actual.RunView {
-        return {
-          RunView: vi.fn(async (params: { ExtraFilter?: string; BypassCache?: boolean }) => {
-            mockState.lastExtraFilter = params.ExtraFilter ?? '';
-            mockState.lastBypassCache = Boolean(params.BypassCache);
-            const idMatch = /ID='([^']+)'/i.exec(params.ExtraFilter ?? '');
-            const id = idMatch ? idMatch[1] : '';
-            const row = mockState.bridgeRows.get(id);
-            return {
-              Success: true,
-              Results: row ? [row] : [],
-            };
-          }),
-        } as unknown as actual.RunView;
+        return new FakeRunView();
       }
     },
   };
 });
 
+class FakeDatabaseProvider extends DatabaseProviderBase {
+  public override get PlatformKey(): 'sqlserver' { return 'sqlserver'; }
+  public get ProviderType(): ProviderType { return 'Database'; }
+  public get DatabaseConnection(): null { return null; }
+  public get InstanceConnectionString(): string { return ''; }
+  public get LocalStorageProvider(): ILocalStorageProvider { throw new Error('not used'); }
+  protected get AllowRefresh(): boolean { return false; }
+  protected get Metadata(): IMetadataProvider { return this; }
+  protected async InternalGetEntityRecordName(): Promise<string> { return ''; }
+  protected async InternalGetEntityRecordNames(): Promise<EntityRecordNameResult[]> { return []; }
+  public async GetRecordFavoriteStatus(): Promise<boolean> { return false; }
+  public async SetRecordFavoriteStatus(): Promise<void> { return; }
+  protected async InternalRunView<T>(): Promise<RunViewResult<T>> { return { Success: true, Results: [], UserView: null, RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '' }; }
+  protected async InternalRunViews<T>(): Promise<RunViewResult<T>[]> { return []; }
+  protected async InternalRunQuery(): Promise<RunQueryResult> { return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '' }; }
+  protected async InternalRunQueries(): Promise<RunQueryResult[]> { return []; }
+  protected async searchEntitiesSemanticPass(): Promise<ScoredCandidate[]> { return []; }
+  protected async GetCurrentUser(): Promise<UserInfo> { return new UserInfo(); }
+  public async GetRecordDependencies(): Promise<RecordDependency[]> { return []; }
+  public async GetRecordDuplicates(): Promise<PotentialDuplicateResponse> { return { Status: 'Success', PotentialDuplicateResult: [] }; }
+  public async MergeRecords(): Promise<RecordMergeResult> { return { Success: true, OverallStatus: 'Success', RecordStatus: [] }; }
+  public async GetDatasetByName(): Promise<DatasetResultType> { throw new Error('not used'); }
+  public async GetDatasetStatusByName(): Promise<DatasetStatusResultType> { throw new Error('not used'); }
+  public async CreateTransactionGroup(): Promise<TransactionGroupBase> { throw new Error('not used'); }
+  public async BeginTransaction(): Promise<void> { return; }
+  public async CommitTransaction(): Promise<void> { return; }
+  public async RollbackTransaction(): Promise<void> { return; }
+  public async ExecuteSQL<T>(): Promise<Array<T>> { return []; }
+  public QuoteIdentifier(name: string): string { return `[${name}]`; }
+  public QuoteSchemaAndView(schema: string, name: string): string { return `[${schema}].[${name}]`; }
+  protected async InternalExecuteQueryFromSpec(): Promise<RunQueryResult> { return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '' }; }
+  protected BuildChildDiscoverySQL(): string { return ''; }
+  protected BuildHardLinkDependencySQL(): string { return ''; }
+  protected BuildSoftLinkDependencySQL(): string { return ''; }
+  protected async GenerateSaveSQL(): Promise<SaveSQLResult> { throw new Error('not used'); }
+  protected GenerateDeleteSQL(): DeleteSQLResult { throw new Error('not used'); }
+  protected get UUIDFunctionPattern(): RegExp { return /^newid\(\)$/i; }
+  protected get DBDefaultFunctionPattern(): RegExp { return /^getdate\(\)$/i; }
+  protected async CheckRecordRLS(): Promise<boolean> { return true; }
+  protected async CheckCreateRLS(): Promise<boolean> { return true; }
+  protected async CheckUpdateRLSPostImage(): Promise<boolean> { return true; }
+  protected BuildRecordChangeSQL(): null { return null; }
+  protected BuildSiblingRecordChangeSQL(): string { return ''; }
+}
+
+function makeUser(fields: { ID: string; Name: string; Email: string }): UserInfo {
+  const user = new UserInfo();
+  user.ID = fields.ID;
+  user.Name = fields.Name;
+  user.Email = fields.Email;
+  return user;
+}
+
 class TestableRealtimeBridgeResolver extends RealtimeBridgeResolver {
-  public TestUser: UserInfo | undefined = {
+  public TestUser: UserInfo | undefined = makeUser({
     ID: 'user-owner-1',
     Name: 'Owner',
     Email: 'owner@example.com',
-  } as UserInfo;
+  });
 
   protected override GetUserFromPayload(): UserInfo | undefined {
     return this.TestUser;
@@ -69,11 +150,13 @@ class TestableRealtimeBridgeResolver extends RealtimeBridgeResolver {
 describe('RealtimeBridgeResolver cross-instance StopLiveKitAgentRoomSession auth & GetLiveKitRoomTurnState fallback', () => {
   let resolver: TestableRealtimeBridgeResolver;
   let store: InMemoryLiveKitRoomRegistryStore;
-  const fakeProvider = { PlatformKey: 'sqlserver' } as unknown as IMetadataProvider;
-  const ctx = {
+  const fakeProvider = new FakeDatabaseProvider();
+  const ctx: AppContext = {
+    dataSource: new sql.ConnectionPool('Server=localhost;Database=test;User Id=u;Password=p;'),
+    dataSources: [],
     providers: [{ provider: fakeProvider, type: 'Read-Write' }],
-    userPayload: { email: 'owner@example.com' },
-  } as never;
+    userPayload: { email: 'owner@example.com', userRecord: null, sessionId: 'test-session' },
+  };
 
   beforeEach(() => {
     resolver = new TestableRealtimeBridgeResolver();
@@ -95,7 +178,7 @@ describe('RealtimeBridgeResolver cross-instance StopLiveKitAgentRoomSession auth
     const removeParticipant = vi.fn(async () => undefined);
     RealtimeBridgeResolver.SetCrossInstanceParticipantService(
       new LiveKitParticipantService({ ServerUrl: 'https://lk.test', ApiKey: 'k', ApiSecret: 's' }, {
-        updateParticipant: vi.fn(async () => ({} as never)),
+        updateParticipant: vi.fn(async () => ({})),
         removeParticipant,
       }),
     );
@@ -127,7 +210,7 @@ describe('RealtimeBridgeResolver cross-instance StopLiveKitAgentRoomSession auth
     const removeParticipant = vi.fn(async () => undefined);
     RealtimeBridgeResolver.SetCrossInstanceParticipantService(
       new LiveKitParticipantService({ ServerUrl: 'https://lk.test', ApiKey: 'k', ApiSecret: 's' }, {
-        updateParticipant: vi.fn(async () => ({} as never)),
+        updateParticipant: vi.fn(async () => ({})),
         removeParticipant,
       }),
     );
@@ -161,7 +244,7 @@ describe('RealtimeBridgeResolver cross-instance StopLiveKitAgentRoomSession auth
     const removeParticipant = vi.fn(async () => undefined);
     RealtimeBridgeResolver.SetCrossInstanceParticipantService(
       new LiveKitParticipantService({ ServerUrl: 'https://lk.test', ApiKey: 'k', ApiSecret: 's' }, {
-        updateParticipant: vi.fn(async () => ({} as never)),
+        updateParticipant: vi.fn(async () => ({})),
         removeParticipant,
       }),
     );

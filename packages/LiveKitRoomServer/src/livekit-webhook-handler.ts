@@ -34,9 +34,24 @@ export const HTTP_STATUS_OK = 200;
 /** Bound on in-memory seen webhook EventIDs to avoid unbounded memory growth under steady traffic. */
 const MAX_RECENT_WEBHOOK_EVENT_IDS = 1000;
 
+/** Accepted raw or parsed request body values reaching {@link HandleLiveKitWebhookHttp}. */
+export type LiveKitWebhookRawBody =
+  | string
+  | Buffer
+  | Record<string, string | number | boolean | object | null | undefined>
+  | null;
+
+/** Structured JSON payload emitted by {@link HandleLiveKitWebhookHttp}. */
+export interface LiveKitWebhookResponsePayload {
+  received?: boolean;
+  event?: string;
+  eventId?: string;
+  error?: string;
+}
+
 /** Minimal framework-agnostic HTTP request contract compatible with Express and unit test doubles. */
 export interface LiveKitWebhookHttpRequest {
-  body?: unknown;
+  body?: LiveKitWebhookRawBody;
   headers?: Record<string, string | string[] | undefined>;
   get?(headerName: string): string | undefined;
 }
@@ -44,8 +59,8 @@ export interface LiveKitWebhookHttpRequest {
 /** Minimal framework-agnostic HTTP response contract compatible with Express and unit test doubles. */
 export interface LiveKitWebhookHttpResponse {
   status(code: number): LiveKitWebhookHttpResponse;
-  json?(body: unknown): unknown;
-  send?(body: unknown): unknown;
+  json?(body: LiveKitWebhookResponsePayload): LiveKitWebhookHttpResponse | void;
+  send?(body: string | Buffer | LiveKitWebhookResponsePayload): LiveKitWebhookHttpResponse | void;
 }
 
 /** Handler invoked asynchronously for generic webhook lifecycle events. */
@@ -337,7 +352,7 @@ export class LiveKitWebhookDispatcher extends BaseSingleton<LiveKitWebhookDispat
   }
 }
 
-function readRawBody(body: unknown): string | null {
+function readRawBody(body: LiveKitWebhookRawBody | undefined): string | null {
   if (typeof body === 'string') {
     return body;
   }
@@ -358,7 +373,7 @@ function readAuthorizationHeader(req: LiveKitWebhookHttpRequest): string | undef
   return typeof raw === 'string' ? raw : undefined;
 }
 
-function sendJson(res: LiveKitWebhookHttpResponse, statusCode: number, body: Record<string, unknown>): void {
+function sendJson(res: LiveKitWebhookHttpResponse, statusCode: number, body: LiveKitWebhookResponsePayload): void {
   const target = res.status(statusCode);
   if (typeof target.json === 'function') {
     target.json(body);

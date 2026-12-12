@@ -87,6 +87,8 @@ export {
   HTTP_STATUS_SERVICE_UNAVAILABLE,
   type LiveKitWebhookHttpRequest,
   type LiveKitWebhookHttpResponse,
+  type LiveKitWebhookRawBody,
+  type LiveKitWebhookResponsePayload,
   type LiveKitWebhookEventHandler,
   type LiveKitEgressEndedHandler,
   type LiveKitEgressDispatchOutcome,
@@ -109,6 +111,9 @@ export {
   type UpsertRoomHostInput,
   type RecordEgressOutcomeInput,
   type LiveKitSqlCapableProvider,
+  type LiveKitSqlParam,
+  type LiveKitSqlRow,
+  type LiveKitTurnStateInput,
   type ILiveKitRoomRegistryStore,
 } from './livekit-room-registry';
 

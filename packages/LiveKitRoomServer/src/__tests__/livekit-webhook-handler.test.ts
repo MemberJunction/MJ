@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { EgressStatus } from 'livekit-server-sdk';
+import { EgressStatus, ParticipantInfo } from 'livekit-server-sdk';
 import {
   BuildCompactTurnSnapshot,
   HandleLiveKitWebhookHttp,
@@ -15,6 +15,7 @@ import {
   LiveKitWebhookParser,
   SerializeCompactTurnSnapshot,
   type LiveKitWebhookHttpResponse,
+  type LiveKitWebhookResponsePayload,
   type ParticipantUpdateClientLike,
   type WebhookReceiverLike,
 } from '../index';
@@ -22,16 +23,16 @@ import {
 function createResponseDouble(): {
   res: LiveKitWebhookHttpResponse;
   statusCode: () => number;
-  jsonBody: () => unknown;
+  jsonBody: () => LiveKitWebhookResponsePayload | undefined;
 } {
   let code = 0;
-  let body: unknown;
+  let body: LiveKitWebhookResponsePayload | undefined;
   const res: LiveKitWebhookHttpResponse = {
     status(nextCode: number) {
       code = nextCode;
       return res;
     },
-    json(payload: unknown) {
+    json(payload: LiveKitWebhookResponsePayload) {
       body = payload;
       return res;
     },
@@ -233,7 +234,7 @@ describe('LiveKit webhook handler & mj.turn snapshot push', () => {
   });
 
   it('pushes compact mj.turn attribute snapshot via ParticipantService and removes participants on cross-instance stop', async () => {
-    const updateParticipant = vi.fn(async () => ({} as never));
+    const updateParticipant = vi.fn(async (room: string, identity: string) => new ParticipantInfo({ identity, name: room }));
     const removeParticipant = vi.fn(async () => undefined);
     const fakeClient: ParticipantUpdateClientLike = {
       updateParticipant,
