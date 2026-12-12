@@ -41,6 +41,7 @@ export * from './graph/CanonSemanticConceptSearchProvider.js';
 export * from './DecisionTaxonomyClassifier.js';
 export * from './ManagedPromptClassifier.js';
 export * from './ManagedPromptConceptSynthesizer.js';
+export * from './ManagedPromptSectionSummarizer.js';
 export * from './VectorRouting.js';
 export * from './ContentUploadIngestor.js';
 export * from './GraphEvidenceRetractor.js';

@@ -194,6 +194,37 @@
   },
   {
     "fields": {
+      "Name": "Content Pipeline — Section Summary",
+      "Description": "Writes a short summary of each document section onto the section's first Content Item Chunk (its Description), so a document outline shows what each section says. Opt-in: selects chunks only from Content Sources whose Configuration sets SectionSummaries.Enabled to true, and only chunks under a heading that have no summary yet. Continuation chunks and sections shorter than MinSectionCharacters are skipped without a model call. Re-segmenting an item makes new chunks, so a changed section is summarized again.",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Content Item Chunks",
+      "Status": "Active",
+      "WorkType": "Pipeline Stage",
+      "ScopeType": "Filter",
+      "ScopeFilter": "(Description IS NULL) AND (SegmentTitle IS NOT NULL) AND (DeleteStatus IS NULL) AND ContentItemID IN (SELECT ci.[ID] FROM [__mj].[ContentItem] ci INNER JOIN [__mj].[ContentSource] cs ON cs.[ID] = ci.[ContentSourceID] WHERE ci.[DeleteStatus] IS NULL AND ci.[SegmentationStatus] = 'Complete' AND CASE WHEN ISJSON(cs.[Configuration]) = 1 THEN JSON_VALUE(cs.[Configuration], '$.SectionSummaries.Enabled') ELSE NULL END = 'true')",
+      "OnChangeEnabled": false,
+      "ScheduleEnabled": false,
+      "OnDemandEnabled": true,
+      "SkipUnchanged": false,
+      "WatermarkStrategy": "Checksum",
+      "BatchSize": 50,
+      "MaxConcurrency": 2,
+      "Configuration": {
+        "Stages": [
+          "SectionSummary"
+        ],
+        "Options": {
+          "MinSectionCharacters": 400,
+          "MaxInputCharacters": 12000,
+          "MaxWords": 60
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "BB5CFFD0-B694-4F00-A1F0-DE5BB274E373"
+    }
+  },
+  {
+    "fields": {
       "Name": "Content Pipeline — Settle Item Embedding",
       "Description": "Sets a Content Item's EmbeddingStatus from its chunks for an item the Embed run did not settle (the process stopped between committing the chunks and settling the item). Selects items that were cut into chunks, are not yet settled and whose live chunks have all settled; the item becomes Failed if any chunk failed, Skipped if every chunk was skipped, and Complete otherwise. Items waiting on a retry are left until the wait is over and the retrying stage has settled them.",
       "EntityID": "@lookup:MJ: Entities.Name=MJ: Content Items",

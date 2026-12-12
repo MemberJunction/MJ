@@ -24,6 +24,7 @@ import {
     MJTemplateContentEntity,
 } from '@memberjunction/core-entities';
 import {
+    BuildHeadingPaths,
     ClassifiedTag,
     ContentChunkSeedInput,
     GraphAuthorityTier,
@@ -31,6 +32,7 @@ import {
     GraphExtractionModality,
     GraphExtractionSectionInput,
     MediaChunkRange,
+    OutlineChunkRow,
     ResolvedGraphOverlayConfig,
     StageContext,
     WellKnownField,
@@ -148,7 +150,8 @@ export async function LoadChunksForGraphRecord(
             })
             .filter(({ Chunk: c }) => c.Text.trim().length > 0 || IsNonTextModality(c.Modality));
 
-        return hydrateChunksWithMedia(record, mapped.map((m) => m.Chunk), context, mapped.map((m) => m.Child));
+        const pathed = ApplyFullHeadingPaths(mapped.map((m) => m.Chunk), inMemoryOutlineRows(childChunks));
+        return hydrateChunksWithMedia(record, pathed, context, mapped.map((m) => m.Child));
     }
 
     if (store?.LoadItemChunks && record.Identity.RecordID) {
@@ -202,7 +205,7 @@ export async function LoadChunksForGraphRecord(
                 };
             }).filter((c) => c.Text.trim().length > 0 || IsNonTextModality(c.Modality));
 
-            return hydrateChunksWithMedia(record, mapped, context);
+            return hydrateChunksWithMedia(record, ApplyFullHeadingPaths(mapped, res.Results.map(storedOutlineRow)), context);
         }
     }
 
@@ -234,6 +237,61 @@ export async function LoadChunksForGraphRecord(
     }
 
     return [];
+}
+
+/**
+ * Give each chunk its full heading path ("Policies > Retention > Appeals") when the item's chunks
+ * carry a heading tree. A chunk under no heading keeps what it had (its decorator). The extraction prompt
+ * reads `HeadingPath`, so a section is described by where it sits, not just by its nearest heading.
+ */
+export function ApplyFullHeadingPaths(chunks: ContentChunkSeedInput[], rows: readonly OutlineChunkRow[]): ContentChunkSeedInput[] {
+    if (!rows.some((r) => r.ParentChunkID)) {
+        return chunks; // a flat heading list: the nearest heading already is the full path
+    }
+    const paths = BuildHeadingPaths(rows);
+    return chunks.map((chunk) => {
+        const path = paths.Get(chunk.ChunkID);
+        return path ? { ...chunk, HeadingPath: path } : chunk;
+    });
+}
+
+/** A saved chunk row as an outline row. */
+function storedOutlineRow(row: MJContentItemChunkEntity, index: number): OutlineChunkRow {
+    return {
+        ID: row.ID,
+        Sequence: typeof row.Sequence === 'number' ? row.Sequence : index,
+        SegmentTitle: row.SegmentTitle ?? null,
+        ParentChunkID: row.ParentChunkID ?? null,
+        PageNumber: row.PageNumber ?? null,
+        Description: null,
+    };
+}
+
+/**
+ * Chunks Segment made in this run, as outline rows. They have no saved IDs yet and name their parent by
+ * sequence (`Pipeline.parentSequence`), so the parent's ID is looked up from its sequence.
+ */
+function inMemoryOutlineRows(children: readonly WorkingRecord[]): OutlineChunkRow[] {
+    const idOf = (child: WorkingRecord) => child.Identity.RecordID ?? child.Identity.EphemeralID;
+    const sequenceOf = (child: WorkingRecord, index: number): number => {
+        const cols = child.GetExtension<Record<string, unknown>>('Pipeline', 'columns');
+        return readOptionalNumber(cols?.Sequence) ?? readOptionalNumber(child.GetExtension<number>('Pipeline', 'sequence')) ?? index;
+    };
+    const idBySequence = new Map<number, string>(children.map((child, i) => [sequenceOf(child, i), idOf(child)]));
+    return children.map((child, i) => {
+        const cols = child.GetExtension<Record<string, unknown>>('Pipeline', 'columns');
+        const title = typeof cols?.SegmentTitle === 'string' ? cols.SegmentTitle : child.GetExtension<string>('Pipeline', 'segmentTitle') ?? null;
+        const parentSequence = readOptionalNumber(child.GetExtension<number>('Pipeline', 'parentSequence'));
+        const storedParent = child.GetExtension<string>('Pipeline', 'parentChunkID') ?? null;
+        return {
+            ID: idOf(child),
+            Sequence: sequenceOf(child, i),
+            SegmentTitle: title,
+            ParentChunkID: storedParent ?? (parentSequence != null ? idBySequence.get(parentSequence) ?? null : null),
+            PageNumber: readOptionalNumber(child.GetExtension<number>('Pipeline', 'pageNumber')) ?? readOptionalNumber(cols?.PageNumber),
+            Description: null,
+        };
+    });
 }
 
 /**

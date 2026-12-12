@@ -28,6 +28,7 @@ export * from './GraphStageConceptWriter.js';
 export * from './EntityConceptReadabilityReader.js';
 export * from './DeleteStage.js';
 export * from './SettleItemEmbeddingStage.js';
+export * from './SectionSummaryStage.js';
 
 /** Static import target that keeps the built-in stages out of the bundler's tree-shaker. */
 export function LoadContentPipelineStages(): void {
