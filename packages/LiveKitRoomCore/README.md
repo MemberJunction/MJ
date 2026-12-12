@@ -122,7 +122,7 @@ vetoed (`event.Cancel = true`) or mutated; **notification events** report what h
 
 ## Testability
 
-Inject a fake `Room` or `FakeLiveKitRoomSdk` via the factory seam — no WebRTC needed:
+Inject a fake `Room`, custom `ILiveKitRoomSdk`, or `FakeLiveKitRoomSdk` via the `RoomFactory` seam — no WebRTC needed:
 
 ```typescript
 const controller = new LiveKitRoomController({ RoomFactory: () => new FakeLiveKitRoomSdk() });

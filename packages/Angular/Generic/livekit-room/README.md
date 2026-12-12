@@ -128,12 +128,15 @@ When the bot says the avatar can't be shown, the room shows nothing itself. The 
 (`StateChanged`) carries `AvatarAudioOnly`, and [`@memberjunction/ng-mj-livekit-room`](../mj-livekit-room) shows a
 notice from it.
 
-## Components exported
+## Components and constants exported
 
 `LiveKitRoomComponent`, `LiveKitParticipantTileComponent`, `LiveKitControlBarComponent`,
 `LiveKitChatPanelComponent`, `LiveKitDeviceMenuComponent`, `LiveKitParticipantsPanelComponent`,
 `LiveKitConnectionOverlayComponent`, `LiveKitAudioMeterComponent`, `LiveKitPreJoinComponent`,
-`LiveKitAgentStateComponent`, `LiveKitWhiteboardSurfaceComponent`.
+`LiveKitAgentStateComponent`, `LiveKitWhiteboardSurfaceComponent`, and canonical topic constants
+`LIVEKIT_CHAT_TOPIC` (`mj.chat`), `LIVEKIT_WHITEBOARD_TOPIC` (`mj.whiteboard`),
+`LIVEKIT_HAND_RAISED_TOPIC` (`mj.handRaised`), and `LIVEKIT_AGENT_STATE_TOPIC` (`lk.agent.state`)
+(with read compatibility for legacy `lk-*` topic names via `@memberjunction/livekit-room-core`).
 
 ## License
 

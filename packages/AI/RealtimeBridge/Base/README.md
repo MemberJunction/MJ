@@ -27,7 +27,7 @@ session (the transport seam, bot lifecycle, janitor, the `LoopbackBridge`) lives
 | `TurnTakingPolicy` + `RegexAddressedMatcher` | Pure, platform-agnostic turn-taking (`Passive` / `Active` / `Hybrid`) with injected matcher/scorer/clock — fully unit-testable, no I/O. |
 | `BridgeCapabilityNotSupportedError` | The defense-in-depth error thrown when a capability-gated method is called on a driver that doesn't support it (carries `FeatureName` + `ProviderName`). |
 | Media-track types | `BridgeMediaFrame`, `BridgeMediaTrackKind` (`audio-in` … `screen-out`), `BridgeParticipantInfo`, `BridgeParticipantRole` — the typed, directional, **media-agnostic** transport payloads. `BridgeVideoSourceEnd` and `BridgeAvatarFailure` are what a driver reports when a camera or screen stops or the agent's avatar can't be shown (see [Video on the bridge](#video-on-the-bridge)). |
-| Driver contract types | `RealtimeBridgeContext`, `BridgeConnectResult`, `BridgeDisconnectReason`, `IBridgeProviderFeatures` (typed alias of the generated `MJ: AI Bridge Providers.SupportedFeatures` shape). |
+| Driver contract types | `RealtimeBridgeContext`, `BridgeConfiguration`, `BridgeConfigurationValue`, `BridgeConnectResult`, `BridgeDisconnectReason`, `IBridgeProviderFeatures` (typed alias of the generated `MJ: AI Bridge Providers.SupportedFeatures` shape). |
 
 ## Installation
 
@@ -54,8 +54,7 @@ Protected helpers for driver authors: `applyContext(ctx)` (capture features + pr
 first in `Connect`), `RequireFeature(flag)` (re-assert a flag at the top of an overriding method), and
 `notSupported(name)` (build the standard error).
 
-Outside the two tiers, a few hooks are no-ops by default and not capability-gated. The two for video,
-`OnVideoSourceEnded` and `OnAvatarUnavailable`, are described below.
+Outside the two tiers, a few hooks are no-ops by default and not capability-gated: `SendChatMessage(text)` publishes a chat message on chat-capable bridges (default `false`), `SetAgentState(state)` advertises conversational state (`'idle' | 'initializing' | 'listening' | 'thinking' | 'speaking'`, default no-op), and the two video hooks, `OnVideoSourceEnded` and `OnAvatarUnavailable`, are described below.
 
 ## Video on the bridge
 
