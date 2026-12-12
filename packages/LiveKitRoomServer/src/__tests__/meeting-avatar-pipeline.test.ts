@@ -22,12 +22,25 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
     return { ...actual, RunView: { FromMetadataProvider: () => ({ RunView: runViewMock }) } };
 });
 
-import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { EntityInfo, Metadata, UserInfo, type IMetadataProvider } from '@memberjunction/core';
 import { Fmp4PieceToVideoFrame, ReadFmp4Init, type Fmp4Init, type IRealtimeSession, type RealtimeSessionCapabilities, type RealtimeVideoFrame } from '@memberjunction/ai';
-import type { MJAIBridgeProviderEntity } from '@memberjunction/core-entities';
+import { MJAIBridgeProviderEntity } from '@memberjunction/core-entities';
 import { RegisterNativeRoomModule } from '@memberjunction/ai-bridge-livekit';
 import { AIBridgeEngine, type ActiveBridgeSession, type BridgeRealtimeSessionRecoveryRequest } from '@memberjunction/ai-bridge-server';
-import { CreateLiveKitRtcNodeModule, FfmpegLocator, type RtcNodeModule } from '@memberjunction/ai-bridge-livekit-native';
+import {
+    CreateLiveKitRtcNodeModule,
+    FfmpegLocator,
+    type RtcAudioFrame,
+    type RtcAudioSource,
+    type RtcAudioStream,
+    type RtcNodeModule,
+    type RtcRoom,
+    type RtcTrackPublishOptions,
+    type RtcVideoFrame,
+    type RtcVideoSource,
+    type RtcVideoStream,
+    type RtcVideoStreamReader,
+} from '@memberjunction/ai-bridge-livekit-native';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FIXTURE = resolve(HERE, '../../../AI/RealtimeBridge/Providers/LiveKitNative/src/__tests__/fixtures/avatar-sync-flash-beep.mp4');
@@ -73,62 +86,108 @@ function fakeRtcRoom(): { module: RtcNodeModule; room: RoomRecord } {
         },
         publishData: async () => undefined,
     };
-    const rtcRoom = { name: 'avatar-room', localParticipant, remoteParticipants: [], connect: async () => undefined, disconnect: async () => undefined, on: () => undefined };
-    function Room(): unknown {
-        return rtcRoom;
+    const rtcRoom: RtcRoom = { name: 'avatar-room', localParticipant, remoteParticipants: [], connect: async () => undefined, disconnect: async () => undefined, on: () => undefined };
+    class FakeRoom implements RtcRoom {
+        public get name() { return rtcRoom.name; }
+        public get localParticipant() { return rtcRoom.localParticipant; }
+        public get remoteParticipants() { return rtcRoom.remoteParticipants; }
+        public connect() { return rtcRoom.connect('', ''); }
+        public disconnect() { return rtcRoom.disconnect(); }
+        public on(event: string, listener: (...args: never[]) => void) { rtcRoom.on(event, listener); }
     }
-    function AudioSource(): unknown {
-        return {
-            captureFrame: async (frame: { data: Int16Array; samplesPerChannel: number; sampleRate: number }) => {
-                startedAt ||= performance.now();
-                capturedMs += (frame.samplesPerChannel / frame.sampleRate) * 1000;
-                room.VoiceSamples.push(...frame.data);
-            },
-            clearQueue: () => {
-                room.Cleared++;
-            },
-            get queuedDuration(): number {
-                return Math.max(0, capturedMs - room.PlayedMs());
-            },
-        };
+    class FakeAudioSource implements RtcAudioSource {
+        public async captureFrame(frame: RtcAudioFrame): Promise<void> {
+            startedAt ||= performance.now();
+            capturedMs += (frame.samplesPerChannel / frame.sampleRate) * 1000;
+            room.VoiceSamples.push(...frame.data);
+        }
+        public clearQueue(): void {
+            room.Cleared++;
+        }
+        public get queuedDuration(): number {
+            return Math.max(0, capturedMs - room.PlayedMs());
+        }
     }
-    function AudioFrame(data: Int16Array, sampleRate: number, channels: number, samplesPerChannel: number): unknown {
-        return { data, sampleRate, channels, samplesPerChannel };
+    class FakeAudioFrame implements RtcAudioFrame {
+        public constructor(
+            public data: Int16Array,
+            public sampleRate: number,
+            public channels: number,
+            public samplesPerChannel: number,
+        ) {}
     }
-    function VideoSource(): unknown {
-        return {
-            captureFrame: (frame: { data: Uint8Array; width: number; height: number }) => {
-                const luma = frame.data.subarray(0, frame.width * frame.height);
-                let sum = 0;
-                for (let i = 0; i < luma.length; i += 97) sum += luma[i];
-                room.Frames.push({ Luma: sum / Math.ceil(luma.length / 97), PlayedMs: room.PlayedMs() });
-            },
-        };
+    class FakeVideoSource implements RtcVideoSource {
+        public captureFrame(frame: RtcVideoFrame): void {
+            const luma = frame.data.subarray(0, frame.width * frame.height);
+            let sum = 0;
+            for (let i = 0; i < luma.length; i += 97) sum += luma[i];
+            room.Frames.push({ Luma: sum / Math.ceil(luma.length / 97), PlayedMs: room.PlayedMs() });
+        }
     }
-    function VideoFrame(data: Uint8Array, width: number, height: number, type: number): unknown {
-        return { data, width, height, type };
+    class FakeVideoFrame implements RtcVideoFrame {
+        public constructor(
+            public data: Uint8Array,
+            public width: number,
+            public height: number,
+            public type: number,
+        ) {}
+        public convert(): RtcVideoFrame {
+            throw new Error('unexpected convert');
+        }
     }
-    function TrackPublishOptions(this: { source?: number; simulcast?: boolean }, data: { source?: number; simulcast?: boolean }): void {
-        this.source = data.source;
-        this.simulcast = data.simulcast;
+    class FakeTrackPublishOptions implements RtcTrackPublishOptions {
+        public source?: number;
+        public simulcast?: boolean;
+        public constructor(data?: { source?: number; simulcast?: boolean }) {
+            this.source = data?.source;
+            this.simulcast = data?.simulcast;
+        }
     }
-    const module = {
-        Room,
-        AudioSource,
-        AudioFrame,
-        AudioStream: function AudioStream(): unknown { return { [Symbol.asyncIterator]: async function* () {} }; },
-        LocalAudioTrack: { createAudioTrack: () => ({}) },
-        VideoStream: function VideoStream(): unknown { return {}; },
+    class FakeAudioStream implements RtcAudioStream {
+        public getReader() {
+            return { read: async () => ({ done: true as const }), cancel: async () => undefined };
+        }
+    }
+    class FakeVideoStream implements RtcVideoStream {
+        public getReader(): RtcVideoStreamReader {
+            return { read: async () => ({ done: true as const }), cancel: async () => undefined };
+        }
+    }
+    const module: RtcNodeModule = {
+        Room: FakeRoom,
+        AudioSource: FakeAudioSource,
+        AudioFrame: FakeAudioFrame,
+        AudioStream: FakeAudioStream,
+        LocalAudioTrack: { createAudioTrack: () => ({ __isLocalAudioTrack: true as const }) },
+        VideoStream: FakeVideoStream,
         VideoBufferType: { I420: 5 },
         VideoRotation: { VIDEO_ROTATION_0: 0, VIDEO_ROTATION_90: 1, VIDEO_ROTATION_180: 2, VIDEO_ROTATION_270: 3 },
-        VideoSource,
-        VideoFrame,
-        LocalVideoTrack: { createVideoTrack: (name: string) => ({ video: name, close: async () => undefined }) },
-        RoomEvent: { TrackSubscribed: 'a', TrackUnsubscribed: 'b', TrackSubscriptionFailed: 'c', TrackUnpublished: 'd', TrackMuted: 'e', TrackUnmuted: 'f', ParticipantConnected: 'g', ParticipantDisconnected: 'h', ParticipantAttributesChanged: 'i', Disconnected: 'j' },
+        VideoSource: FakeVideoSource,
+        VideoFrame: FakeVideoFrame,
+        LocalVideoTrack: {
+            createVideoTrack: (name: string) => {
+                const track: { video: string; close: () => Promise<void> } = { video: name, close: async () => undefined };
+                return track;
+            },
+        },
+        RoomEvent: {
+            TrackSubscribed: 'a',
+            TrackUnsubscribed: 'b',
+            TrackSubscriptionFailed: 'c',
+            TrackPublished: 'p',
+            TrackUnpublished: 'd',
+            TrackMuted: 'e',
+            TrackUnmuted: 'f',
+            ParticipantConnected: 'g',
+            ParticipantDisconnected: 'h',
+            ParticipantAttributesChanged: 'i',
+            ActiveSpeakersChanged: 'k',
+            Disconnected: 'j',
+        },
         TrackKind: { KIND_AUDIO: 1, KIND_VIDEO: 2 },
-        TrackPublishOptions,
-        TrackSource: { SOURCE_CAMERA: 1, SOURCE_MICROPHONE: 2, SOURCE_SCREENSHARE: 3 },
-    } as unknown as RtcNodeModule;
+        TrackPublishOptions: FakeTrackPublishOptions,
+        TrackSource: { SOURCE_CAMERA: 1, SOURCE_MICROPHONE: 2, SOURCE_SCREENSHARE: 3, SOURCE_SCREENSHARE_AUDIO: 4 },
+    };
     return { module, room };
 }
 
@@ -192,16 +251,26 @@ class AvatarFixtureSession implements IRealtimeSession {
 // ── The engine's metadata doubles ────────────────────────────────────────────────
 
 let rowSeq = 0;
-const metadata = {
+const metadata: IMetadataProvider = Object.assign(new Metadata(), {
     GetEntityObject: vi.fn(async () => ({ ID: `avatar-e2e-${++rowSeq}`, Status: 'Pending', NewRecord: vi.fn(), Save: vi.fn(async () => true), Load: vi.fn(async () => true), LatestResult: { CompleteMessage: '' } })),
-} as unknown as IMetadataProvider;
-const user = { ID: 'user-1', Email: 'tester@example.com' } as unknown as UserInfo;
-const liveKitProvider = {
+});
+const user: UserInfo = Object.assign(new UserInfo(), { ID: 'user-1', Email: 'tester@example.com' });
+const providerEntityInfo = new EntityInfo({
+    Name: 'MJ: AI Bridge Providers',
+    Status: 'Active',
+    Fields: [
+        { Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true },
+        { Name: 'Name', Type: 'nvarchar' },
+        { Name: 'DriverClass', Type: 'nvarchar' },
+        { Name: 'SupportedFeatures', Type: 'nvarchar' },
+    ],
+});
+const liveKitProvider: MJAIBridgeProviderEntity = Object.assign(new MJAIBridgeProviderEntity(providerEntityInfo), {
     ID: 'provider-livekit',
     Name: 'LiveKit',
     DriverClass: 'LiveKitBridge',
     SupportedFeaturesObject: { OnDemandJoin: true, AudioIn: true, AudioOut: true, VideoOut: true },
-} as unknown as MJAIBridgeProviderEntity;
+});
 
 let moduleSeq = 0;
 async function startMeeting(session: IRealtimeSession, replace?: (r: BridgeRealtimeSessionRecoveryRequest) => Promise<IRealtimeSession>): Promise<{ active: ActiveBridgeSession; room: RoomRecord; hostTold: string[] }> {

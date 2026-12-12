@@ -21,6 +21,7 @@ import type {
     MJAIBridgeProviderEntity_IBridgeProviderFeatures,
 } from '@memberjunction/core-entities';
 import {
+    type BridgeConfiguration,
     RealtimeBridgeContext,
     BridgeMediaFrame,
     BridgeCapabilityNotSupportedError,
@@ -277,7 +278,7 @@ describe('LiveKitBridge — video in (what the agent sees)', () => {
     });
 
     it("passes the provider's video flags to the SDK with the session configuration", async () => {
-        const configs: Array<Record<string, unknown> | undefined> = [];
+        const configs: Array<BridgeConfiguration | undefined> = [];
         const bridge = new LiveKitBridge();
         bridge.SetSdkFactory((config) => {
             configs.push(config);
@@ -584,7 +585,7 @@ describe('LiveKitBridge — the provider row metadata ships', () => {
     });
 
     it("with the row's flags, the bot reads cameras and screens, publishes the avatar, and drops a screen-out frame without a log line", async () => {
-        const configs: Array<Record<string, unknown> | undefined> = [];
+        const configs: Array<BridgeConfiguration | undefined> = [];
         const bridge = new LiveKitBridge();
         bridge.SetSdkFactory((config) => {
             configs.push(config);

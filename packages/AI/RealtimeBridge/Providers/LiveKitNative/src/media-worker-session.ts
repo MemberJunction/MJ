@@ -35,7 +35,7 @@ import type {
 /** Minimal port interface allowing both real worker parentPort and test ports. */
 export interface MediaWorkerPort {
     postMessage(message: MediaWorkerEvent, transferList?: ReadonlyArray<ArrayBuffer>): void;
-    on(event: 'message', listener: (msg: MediaWorkerCommand) => void): unknown;
+    on(event: 'message', listener: (msg: MediaWorkerCommand) => void): this | void;
 }
 
 /** Injectable collaborators (defaults are the real native client and the monotonic clock). */

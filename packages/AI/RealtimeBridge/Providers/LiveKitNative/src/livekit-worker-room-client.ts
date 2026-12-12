@@ -931,12 +931,18 @@ export class LiveKitWorkerRoomClient implements TelemetryRoomClient {
             return;
         }
         this.telemetryTimer = setInterval(() => {
-            this.RefreshTelemetry().catch((err: unknown) => {
-                // Telemetry is best-effort: a missed poll (worker restarting) just leaves the last snapshot in place.
-                LogStatus(`[LiveKitWorkerRoomClient] telemetry poll skipped: ${err instanceof Error ? err.message : String(err)}`);
-            });
+            void this.refreshTelemetrySafe();
         }, this.telemetryPollMs);
         this.telemetryTimer.unref?.();
+    }
+
+    private async refreshTelemetrySafe(): Promise<void> {
+        try {
+            await this.RefreshTelemetry();
+        } catch (err) {
+            // Telemetry is best-effort: a missed poll (worker restarting) just leaves the last snapshot in place.
+            LogStatus(`[LiveKitWorkerRoomClient] telemetry poll skipped: ${err instanceof Error ? err.message : String(err)}`);
+        }
     }
 
     private stopTelemetryPolling(): void {

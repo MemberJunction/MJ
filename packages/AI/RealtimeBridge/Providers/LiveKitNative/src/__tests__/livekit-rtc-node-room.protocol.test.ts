@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { NativeDataReceivedEvent, NativeTextStreamEvent } from '@memberjunction/ai-bridge-livekit';
-import { LiveKitRtcNodeRoomClient, type RtcNodeModule, type RtcRoom } from '../livekit-rtc-node-room';
+import { LiveKitRtcNodeRoomClient, type RtcNodeModule, type RtcOptionsBag, type RtcRoom } from '../livekit-rtc-node-room';
 import { flush, makeFakeRtc } from './fake-rtc-node';
 
 type TextStreamCallback = NonNullable<RtcRoom['registerTextStreamHandler']> extends (topic: string, cb: infer C) => void
@@ -20,7 +20,7 @@ function wrapRoomWithOverrides(
             this.inner = new origRoomCtor();
             configure(this);
         }
-        public connect(url: string, token: string, options?: Record<string, unknown>): Promise<void> {
+        public connect(url: string, token: string, options?: RtcOptionsBag): Promise<void> {
             return this.inner.connect(url, token, options);
         }
         public disconnect(): Promise<void> {

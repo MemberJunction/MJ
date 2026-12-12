@@ -260,9 +260,9 @@ export interface RtcLocalParticipant {
     /** Updates the local participant's attributes (`lk.agent.state`, `mj.agentAvatar`, etc.). */
     setAttributes?(attributes: Record<string, string>): Promise<void>;
     /** Publishes a reliable data message. VERIFY: `(payload: Uint8Array, options)`. */
-    publishData(payload: Uint8Array, options?: unknownRecord): Promise<void>;
+    publishData(payload: Uint8Array, options?: RtcOptionsBag): Promise<void>;
     /** Publishes a one-shot UTF-8 text stream (`sendText`). Optional for legacy fakes. */
-    sendText?(text: string, options?: { topic?: string; destinationIdentities?: string[]; attributes?: Record<string, string> }): Promise<unknown>;
+    sendText?(text: string, options?: { topic?: string; destinationIdentities?: string[]; attributes?: Record<string, string> }): Promise<{ id?: string } | void>;
     /** Invokes an RPC method on a remote participant. */
     performRpc?(params: { destinationIdentity: string; method: string; payload: string; responseTimeout?: number }): Promise<string>;
     /** Registers an incoming RPC method handler on `@livekit/rtc-node` localParticipant. */
@@ -271,8 +271,14 @@ export interface RtcLocalParticipant {
     unregisterRpcMethod?(method: string): void;
 }
 
-/** A loose record for SDK option bags we pass through but don't model field-by-field. */
-type unknownRecord = Record<string, unknown>;
+/** Option bag for `@livekit/rtc-node` `connect` and `publishData` calls. */
+export interface RtcOptionsBag {
+    reliable?: boolean;
+    topic?: string;
+    autoSubscribe?: boolean;
+    dynacast?: boolean;
+    [key: string]: string | number | boolean | object | undefined;
+}
 
 /** The LiveKit `Room` surface this wrapper drives. VERIFY against @livekit/rtc-node. */
 export interface RtcRoom {
@@ -283,7 +289,7 @@ export interface RtcRoom {
     /** Remote participants keyed by identity (or an iterable of them). */
     remoteParticipants: Map<string, RtcParticipant> | RtcParticipant[];
     /** Connects to the room. VERIFY: `(url, token, options?)`. */
-    connect(url: string, token: string, options?: unknownRecord): Promise<void>;
+    connect(url: string, token: string, options?: RtcOptionsBag): Promise<void>;
     /** Disconnects from the room. */
     disconnect(): Promise<void>;
     /** Subscribes to a room event. VERIFY: event names from `RoomEvent`. */
@@ -292,7 +298,7 @@ export interface RtcRoom {
     registerTextStreamHandler?(
         topic: string,
         callback: (
-            reader: { info: { id: string; topic?: string; attributes?: Record<string, string> }; readAll(): Promise<string> },
+            reader: { info: { id?: string; topic?: string; attributes?: Record<string, string> }; readAll(): Promise<string> },
             participantInfo: { identity?: string },
         ) => Promise<void> | void,
     ): void;
@@ -490,10 +496,15 @@ export function participantsToArray(
  * must not force on installs). Throws an actionable error when absent so a misconfigured deployment fails
  * loudly. VERIFY: the module's default/namespace interop shape.
  */
+interface RtcNodeImportInterop {
+    default?: RtcNodeModule;
+    Room?: RtcNodeModule['Room'];
+}
+
 export const DefaultRtcNodeLoader: RtcNodeLoader = async (): Promise<RtcNodeModule> => {
     try {
-        const mod = (await import(/* @vite-ignore */ '@livekit/rtc-node')) as unknownRecord;
-        const resolved = (mod.default && typeof mod.default === 'object' ? mod.default : mod) as unknown as RtcNodeModule;
+        const mod = (await import(/* @vite-ignore */ '@livekit/rtc-node')) as RtcNodeImportInterop;
+        const resolved = (mod.default && typeof mod.default === 'object' ? mod.default : mod) as RtcNodeModule;
         if (typeof resolved.Room !== 'function') {
             throw new Error('resolved @livekit/rtc-node has no Room constructor');
         }
@@ -763,7 +774,7 @@ export class LiveKitRtcNodeRoomClient implements NativeRoomClient {
                     });
                 }
             }
-        } catch (err: unknown) {
+        } catch (err) {
             LogError(`[LiveKitRtcNodeRoomClient] captureFrame failed: ${err instanceof Error ? err.message : String(err)}`);
         } finally {
             this.draining = false;
@@ -790,7 +801,7 @@ export class LiveKitRtcNodeRoomClient implements NativeRoomClient {
         this.lastCaptureFinishMs = undefined;
         try {
             this.audioSource?.clearQueue();
-        } catch (err: unknown) {
+        } catch (err) {
             LogError(`[LiveKitRtcNodeRoomClient] flushOutbound clearQueue failed: ${err instanceof Error ? err.message : String(err)}`);
         }
         // The avatar's queued frames and in-flight decodes go too; its last frame stays on screen.
@@ -1024,7 +1035,7 @@ export class LiveKitRtcNodeRoomClient implements NativeRoomClient {
             this.participantDisconnectedHandler?.(participant.identity);
         }) as (...args: never[]) => void);
 
-        room.on(rtc.RoomEvent.Disconnected, ((reason?: unknown) => {
+        room.on(rtc.RoomEvent.Disconnected, ((reason?: string | number) => {
             this.stopHearing('the room disconnected');
             this.videoWatcher?.Stop();
             this.disconnectedHandler?.(reason === undefined ? undefined : String(reason));
@@ -1033,7 +1044,7 @@ export class LiveKitRtcNodeRoomClient implements NativeRoomClient {
         room.on(rtc.RoomEvent.DataReceived ?? 'dataReceived', ((
             payload: Uint8Array,
             participant?: RtcParticipant,
-            _kind?: unknown,
+            _kind?: number | string | object,
             topic?: string,
         ) => {
             const text = this.textDecoder.decode(payload);
@@ -1256,12 +1267,12 @@ export class LiveKitRtcNodeRoomClient implements NativeRoomClient {
             return;
         }
         stream.cancelled = true;
-        const logFailure = (err: unknown): void =>
+        const logFailure = (err: Error | string | object): void =>
             LogError(`[LiveKitRtcNodeRoomClient] cancelling the audio stream of '${stream.participant.identity}' failed: ${err instanceof Error ? err.message : String(err)}`);
         try {
-            stream.reader.cancel(reason).catch(logFailure);
+            stream.reader.cancel(reason).catch((err) => logFailure(err instanceof Error ? err : String(err)));
         } catch (err) {
-            logFailure(err);
+            logFailure(err instanceof Error ? err : String(err));
         }
     }
 

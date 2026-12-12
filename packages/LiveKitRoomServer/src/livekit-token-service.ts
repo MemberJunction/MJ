@@ -44,7 +44,7 @@ export interface MintTokenParams {
   /** Token lifetime in seconds. Default: 3600 (1 hour). */
   TtlSeconds?: number;
   /** Extra metadata merged into the participant metadata JSON. */
-  Metadata?: Record<string, unknown>;
+  Metadata?: Record<string, string | number | boolean | object | null | undefined>;
   /**
    * LiveKit participant attributes the participant carries from the moment it joins (e.g. `mj.agentWatches` on an
    * agent's bot). Attributes are shared with every participant and announced on change.

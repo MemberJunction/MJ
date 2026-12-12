@@ -616,6 +616,14 @@ export function LoadLiveKitBridge(): void {
     // Intentionally empty — referencing the module is what prevents tree-shaking.
 }
 
+interface HandRaiseJsonPayload {
+    participantId?: string;
+    ParticipantId?: string;
+    identity?: string;
+    raised?: boolean;
+    Raised?: boolean;
+}
+
 function parseHandRaisePayload(
     rawText: string,
     senderIdentity?: string,
@@ -625,13 +633,7 @@ function parseHandRaisePayload(
         return senderIdentity ? { ParticipantId: senderIdentity, Raised: true } : null;
     }
     try {
-        const parsed = JSON.parse(trimmed) as {
-            participantId?: unknown;
-            ParticipantId?: unknown;
-            identity?: unknown;
-            raised?: unknown;
-            Raised?: unknown;
-        };
+        const parsed = JSON.parse(trimmed) as HandRaiseJsonPayload;
         const idRaw = parsed.participantId ?? parsed.ParticipantId ?? parsed.identity ?? senderIdentity;
         if (typeof idRaw !== 'string' || idRaw.trim().length === 0) {
             return null;

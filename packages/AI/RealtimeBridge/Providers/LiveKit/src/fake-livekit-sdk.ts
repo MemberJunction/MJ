@@ -76,11 +76,11 @@ export class FakeLiveKitRoomSdk implements ILiveKitRoomSdk {
         this.Connected = false;
     }
 
-    public publishAudioFrame(pcm: ArrayBuffer): void {
+    public publishAudioFrame(pcm: ArrayBuffer): void { // case-violation-ok-legacy-back-compat: implements Providers/LiveKit ILiveKitRoomSdk
         this.PublishedAudio.push(pcm);
     }
 
-    public flushOutboundAudio(): void {
+    public flushOutboundAudio(): void { // case-violation-ok-legacy-back-compat: implements Providers/LiveKit ILiveKitRoomSdk
         /* cleared in-memory */
     }
 
@@ -102,11 +102,11 @@ export class FakeLiveKitRoomSdk implements ILiveKitRoomSdk {
         this.avatarStatusCb = cb;
     }
 
-    public onAudioTrack(cb: (frame: LiveKitAudioFrame) => void): void {
+    public onAudioTrack(cb: (frame: LiveKitAudioFrame) => void): void { // case-violation-ok-legacy-back-compat: implements Providers/LiveKit ILiveKitRoomSdk
         this.audioCb = cb;
     }
 
-    public onVideoTrack(cb: (frame: LiveKitVideoFrame) => void): void {
+    public onVideoTrack(cb: (frame: LiveKitVideoFrame) => void): void { // case-violation-ok-legacy-back-compat: implements Providers/LiveKit ILiveKitRoomSdk
         this.videoCb = cb;
     }
 
@@ -126,7 +126,7 @@ export class FakeLiveKitRoomSdk implements ILiveKitRoomSdk {
         return [...this.participants];
     }
 
-    public async sendDataMessage(text: string, topic?: string): Promise<void> {
+    public async sendDataMessage(text: string, topic?: string): Promise<void> { // case-violation-ok-legacy-back-compat: implements Providers/LiveKit ILiveKitRoomSdk
         this.DataMessages.push(text);
         this.PublishedDataPackets.push({ Text: text, Topic: topic });
     }

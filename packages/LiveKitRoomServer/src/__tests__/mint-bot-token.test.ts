@@ -12,22 +12,28 @@ const CONFIG = {
   ApiSecret: 'devsecret-1234567890abcdef1234567890abcdef',
 };
 
-function decodeJwtPayload(jwt: string): Record<string, unknown> {
+interface DecodedJwtPayload {
+  video?: {
+    canUpdateOwnMetadata?: boolean;
+  };
+}
+
+function decodeJwtPayload(jwt: string): DecodedJwtPayload {
   const [, body] = jwt.split('.');
-  return JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as Record<string, unknown>;
+  return JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as DecodedJwtPayload;
 }
 
 describe('LiveKit server protocol & D7/E2EE/Mute security (F3, F4, F5 repro-first)', () => {
   it('selectively grants canUpdateOwnMetadata:true ONLY to bot/agent tokens (D7) and locks down humans/hosts', async () => {
     const svc = new LiveKitTokenService(CONFIG);
     const bot = decodeJwtPayload((await svc.MintBotToken('room-d7', 'agent-1', 'Sage', { 'lk.agent.state': 'initializing' })).Token);
-    expect((bot.video as Record<string, unknown>).canUpdateOwnMetadata).toBe(true);
+    expect(bot.video?.canUpdateOwnMetadata).toBe(true);
 
     const participant = decodeJwtPayload((await svc.MintClientToken('room-d7', 'user-1', 'Ada')).Token);
-    expect((participant.video as Record<string, unknown>).canUpdateOwnMetadata).toBeUndefined();
+    expect(participant.video?.canUpdateOwnMetadata).toBeUndefined();
 
     const host = decodeJwtPayload((await svc.MintToken({ RoomName: 'room-d7', Identity: 'host-1', DisplayName: 'Host', Role: 'host' })).Token);
-    expect((host.video as Record<string, unknown>).canUpdateOwnMetadata).toBeUndefined();
+    expect(host.video?.canUpdateOwnMetadata).toBeUndefined();
   });
 
   it('refuses MintBotToken and StartAgentRoomSession when the room uses E2EE (F4)', async () => {

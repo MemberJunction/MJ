@@ -12,11 +12,11 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
     };
 });
 
-import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { EntityInfo, Metadata, UserInfo, type IMetadataProvider } from '@memberjunction/core';
 import type { IRealtimeSession, RealtimeTranscript } from '@memberjunction/ai';
-import type {
+import {
     MJAIBridgeProviderEntity,
-    MJAIBridgeProviderEntity_IBridgeProviderFeatures,
+    type MJAIBridgeProviderEntity_IBridgeProviderFeatures,
 } from '@memberjunction/core-entities';
 import {
     IBridgeChannelHost,
@@ -166,7 +166,8 @@ class FakeChannelHost implements IBridgeChannelHost {
 }
 
 interface FakeEntity {
-    [key: string]: unknown;
+    ID: string;
+    Status: string;
     NewRecord: () => void;
     Save: () => Promise<boolean>;
     Load: (id: string) => Promise<boolean>;
@@ -186,13 +187,13 @@ function makeBridgeRow(): FakeEntity {
 }
 
 function makeProvider(): IMetadataProvider {
-    return {
+    return Object.assign(new Metadata(), {
         GetEntityObject: vi.fn(async () => makeBridgeRow()),
-    } as unknown as IMetadataProvider;
+    });
 }
 
 function makeUser(): UserInfo {
-    return { ID: 'user-1', Email: 'tester@example.com' } as unknown as UserInfo;
+    return Object.assign(new UserInfo(), { ID: 'user-1', Email: 'tester@example.com' });
 }
 
 const FEATURES: MJAIBridgeProviderEntity_IBridgeProviderFeatures = {
@@ -201,13 +202,24 @@ const FEATURES: MJAIBridgeProviderEntity_IBridgeProviderFeatures = {
     SpeakerDiarization: true,
 };
 
+const PROVIDER_ENTITY_INFO = new EntityInfo({
+    Name: 'MJ: AI Bridge Providers',
+    Status: 'Active',
+    Fields: [
+        { Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true },
+        { Name: 'Name', Type: 'nvarchar' },
+        { Name: 'DriverClass', Type: 'nvarchar' },
+        { Name: 'SupportedFeatures', Type: 'nvarchar' },
+    ],
+});
+
 function makeProviderEntity(driverClass: string = LOOPBACK_BRIDGE_DRIVER_CLASS): MJAIBridgeProviderEntity {
-    return {
+    return Object.assign(new MJAIBridgeProviderEntity(PROVIDER_ENTITY_INFO), {
         ID: 'provider-loopback',
         Name: 'Loopback',
         DriverClass: driverClass,
         SupportedFeaturesObject: FEATURES,
-    } as unknown as MJAIBridgeProviderEntity;
+    });
 }
 
 const HOST: IHostInstanceIdentity = {

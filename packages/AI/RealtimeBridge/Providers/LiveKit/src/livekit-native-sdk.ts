@@ -35,6 +35,7 @@
  * @author MemberJunction.com
  */
 
+import type { BridgeConfiguration, BridgeConfigurationValue } from '@memberjunction/ai-bridge-base';
 import { LogError } from '@memberjunction/core';
 import { ImportFromHost } from '@memberjunction/dynamic-packages';
 import { GetGlobalObjectStore } from '@memberjunction/global';
@@ -527,19 +528,24 @@ export function MapNativeVideoSourceEnd(source: NativeRoomVideoSourceEnd): LiveK
  */
 export type NativeModuleLoader = (specifier: string) => Promise<NativeRoomModule>;
 
+interface NativeModuleInterop {
+    default?: NativeRoomModule;
+    createRoomClient?: NativeRoomModule['createRoomClient'];
+}
+
 /** Structural guard: a value is a {@link NativeRoomModule} when it exposes a `createRoomClient` function. */
-function isNativeModule(value: unknown): value is NativeRoomModule {
+function isNativeModule(value: object | null | undefined): value is NativeRoomModule {
     return (
         value != null &&
         typeof value === 'object' &&
-        typeof (value as { createRoomClient?: unknown }).createRoomClient === 'function'
+        typeof (value as NativeModuleInterop).createRoomClient === 'function'
     );
 }
 
 /** Unwraps a `{ default }` interop wrapper (CJS-with-default), returning the inner value or the input. */
-function unwrapDefault(mod: unknown): unknown {
+function unwrapDefault(mod: object | null | undefined): object | null | undefined {
     if (mod && typeof mod === 'object' && 'default' in mod) {
-        const inner = (mod as { default: unknown }).default;
+        const inner = (mod as NativeModuleInterop).default;
         if (isNativeModule(inner)) {
             return inner;
         }
@@ -559,7 +565,7 @@ function nativeModuleRegistry(): Map<string, NativeRoomModule> {
     if (!store) {
         return fallbackRegistry;
     }
-    const existing: unknown = store[NATIVE_MODULE_REGISTRY_KEY];
+    const existing = store[NATIVE_MODULE_REGISTRY_KEY];
     if (existing instanceof Map) {
         return existing as Map<string, NativeRoomModule>;
     }
@@ -609,7 +615,7 @@ export const DefaultNativeLoader: NativeModuleLoader = async (specifier: string)
     try {
         // A bare package name is installed by the host application, not by this package, so it loads
         // through ImportFromHost (#3741); a path specifier imports as before.
-        const mod: unknown = await ImportFromHost(specifier);
+        const mod = (await ImportFromHost(specifier)) as NativeModuleInterop;
         const resolved = unwrapDefault(mod);
         if (!isNativeModule(resolved)) {
             throw new Error('resolved module has no createRoomClient() factory');
@@ -754,12 +760,12 @@ export class LiveKitNativeMeetingSdk implements ILiveKitRoomSdk {
      *
      * @param pcm The PCM audio bytes to publish into the room.
      */
-    public publishAudioFrame(pcm: ArrayBuffer): void {
+    public publishAudioFrame(pcm: ArrayBuffer): void { // case-violation-ok-legacy-back-compat: implements Providers/LiveKit ILiveKitRoomSdk
         this.client?.publishAudio(pcm);
     }
 
     /** Flushes the agent's queued outbound audio (barge-in). No-ops before connect. */
-    public flushOutboundAudio(): void {
+    public flushOutboundAudio(): void { // case-violation-ok-legacy-back-compat: implements Providers/LiveKit ILiveKitRoomSdk
         this.client?.flushOutbound();
     }
 
@@ -779,12 +785,12 @@ export class LiveKitNativeMeetingSdk implements ILiveKitRoomSdk {
     }
 
     /** Registers the inbound per-participant audio handler (the diarized hearing path). */
-    public onAudioTrack(cb: (frame: LiveKitAudioFrame) => void): void {
+    public onAudioTrack(cb: (frame: LiveKitAudioFrame) => void): void { // case-violation-ok-legacy-back-compat: implements Providers/LiveKit ILiveKitRoomSdk
         this.audioHandler = cb;
     }
 
     /** Registers the inbound video handler: sampled frames from people who let agents see them (the seeing path). */
-    public onVideoTrack(cb: (frame: LiveKitVideoFrame) => void): void {
+    public onVideoTrack(cb: (frame: LiveKitVideoFrame) => void): void { // case-violation-ok-legacy-back-compat: implements Providers/LiveKit ILiveKitRoomSdk
         this.videoHandler = cb;
     }
 
@@ -827,7 +833,7 @@ export class LiveKitNativeMeetingSdk implements ILiveKitRoomSdk {
      *
      * @param text The data/chat message text.
      */
-    public async sendDataMessage(text: string, topic?: string): Promise<void> {
+    public async sendDataMessage(text: string, topic?: string): Promise<void> { // case-violation-ok-legacy-back-compat: implements Providers/LiveKit ILiveKitRoomSdk
         await this.client?.publishData(text, topic);
     }
 
@@ -955,8 +961,8 @@ export class LiveKitNativeMeetingSdk implements ILiveKitRoomSdk {
  */
 export function BindLiveKitNative(
     loadModule: NativeModuleLoader = DefaultNativeLoader,
-): (config?: Record<string, unknown>) => LiveKitNativeMeetingSdk {
-    return (config?: Record<string, unknown>) => new LiveKitNativeMeetingSdk(ReadNativeConfig(config), loadModule);
+): (config?: BridgeConfiguration) => LiveKitNativeMeetingSdk {
+    return (config?: BridgeConfiguration) => new LiveKitNativeMeetingSdk(ReadNativeConfig(config), loadModule);
 }
 
 /**
@@ -965,7 +971,7 @@ export function BindLiveKitNative(
  * clean, partially-resolved object (and {@link LiveKitNativeMeetingSdk.connect} then throws a precise
  * error if the required specifier is absent) rather than a half-typed blob.
  */
-export function ReadNativeConfig(config?: Record<string, unknown>): LiveKitNativeSdkConfig {
+export function ReadNativeConfig(config?: BridgeConfiguration): LiveKitNativeSdkConfig {
     const cfg = config ?? {};
     return {
         Url: readString(cfg.Url),
@@ -991,25 +997,25 @@ export function ReadNativeConfig(config?: Record<string, unknown>): LiveKitNativ
 }
 
 /** @deprecated Use {@link ReadNativeConfig}. */
-export function readNativeConfig(config?: Record<string, unknown>): LiveKitNativeSdkConfig {
+export function readNativeConfig(config?: BridgeConfiguration): LiveKitNativeSdkConfig {
     return ReadNativeConfig(config);
 }
 
 /** Reads a value as a non-empty string, or `undefined`. */
-function readString(value: unknown): string | undefined {
+function readString(value: BridgeConfigurationValue): string | undefined {
     return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
 /** Reads a positive finite number from a free-form config value, or `undefined`. */
-function readNumber(value: unknown): number | undefined {
+function readNumber(value: BridgeConfigurationValue): number | undefined {
     return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
 }
 
 /** Reads a boolean from a free-form config value, or `undefined` (only real booleans count, never `'true'`). */
-function readBoolean(value: unknown): boolean | undefined {
+function readBoolean(value: BridgeConfigurationValue): boolean | undefined {
     return typeof value === 'boolean' ? value : undefined;
 }
 
-function readMuteParticipant(value: unknown): ((participantId: string) => Promise<void>) | undefined {
+function readMuteParticipant(value: BridgeConfigurationValue): ((participantId: string) => Promise<void>) | undefined {
     return typeof value === 'function' ? (value as (participantId: string) => Promise<void>) : undefined;
 }

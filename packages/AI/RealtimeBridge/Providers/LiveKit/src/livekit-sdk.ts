@@ -1,3 +1,5 @@
+import type { BridgeConfiguration } from '@memberjunction/ai-bridge-base';
+
 /**
  * The injectable **LiveKit room SDK seam** — the minimal set of operations
  * {@link import('./livekit-bridge').LiveKitBridge} needs from LiveKit, declared as an interface so the
@@ -387,4 +389,4 @@ export interface ILiveKitRoomSdk {
  *   resolved upstream into a signed token).
  * @returns The LiveKit room SDK instance to drive the room with.
  */
-export type LiveKitRoomSdkFactory = (config?: Record<string, unknown>) => ILiveKitRoomSdk;
+export type LiveKitRoomSdkFactory = (config?: BridgeConfiguration) => ILiveKitRoomSdk;

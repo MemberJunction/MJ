@@ -14,6 +14,13 @@ import { AgentAvatarAudioOnlyAttributes, AgentVisionAttributes, type RealtimeAva
 import { LiveKitTokenService, type LiveKitServerConfig } from './livekit-token-service';
 import { WsToHttpUrl } from './livekit-egress-service';
 
+/** Metadata JSON flags inspected on a LiveKit room to detect E2EE. */
+interface RoomE2eeMetadata {
+  e2eeEnabled?: boolean;
+  e2ee?: boolean;
+  encryption?: string;
+}
+
 /** The subset of {@link RoomServiceClient} the service drives — an injectable seam for unit testing. */
 export type ParticipantUpdateClientLike = Pick<RoomServiceClient, 'updateParticipant'> &
   Partial<Pick<RoomServiceClient, 'mutePublishedTrack' | 'getParticipant' | 'listRooms'>>;
@@ -106,7 +113,7 @@ export class LiveKitParticipantService {
       await this.client.mutePublishedTrack(roomName, identity, resolvedTrackSid, muted);
       return { Success: true };
     } catch (error) {
-      if (isNotFound(error)) {
+      if (error instanceof TwirpError && error.code === 'not_found') {
         return { Success: false, NotInRoom: true, ErrorMessage: `${identity} is not in room ${roomName}.` };
       }
       return { Success: false, ErrorMessage: error instanceof Error ? error.message : String(error) };
@@ -128,7 +135,7 @@ export class LiveKitParticipantService {
       if (!raw) {
         return false;
       }
-      const parsed = JSON.parse(raw) as { e2eeEnabled?: unknown; e2ee?: unknown; encryption?: unknown };
+      const parsed = JSON.parse(raw) as RoomE2eeMetadata;
       if (parsed.e2eeEnabled === true || parsed.e2ee === true) {
         return true;
       }
@@ -147,18 +154,10 @@ export class LiveKitParticipantService {
       await this.client.updateParticipant(roomName, identity, { attributes });
       return { Success: true };
     } catch (error) {
-      if (isNotFound(error)) {
+      if (error instanceof TwirpError && error.code === 'not_found') {
         return { Success: false, NotInRoom: true, ErrorMessage: `${identity} is not in room ${roomName}.` };
       }
       return { Success: false, ErrorMessage: error instanceof Error ? error.message : String(error) };
     }
   }
-}
-
-/**
- * Whether LiveKit refused because the room or the participant does not exist. Only LiveKit's own `not_found` code
- * counts: a bare HTTP 404 more likely means the server URL is wrong.
- */
-function isNotFound(error: unknown): boolean {
-  return error instanceof TwirpError && error.code === 'not_found';
 }

@@ -40,6 +40,7 @@ import {
     BaseRealtimeBridge,
     BaseTelephonyBridge,
     BridgeAvatarFailure,
+    type BridgeConfiguration,
     BridgeMediaFrame,
     BridgeMediaTrackKind,
     BridgeParticipantInfo,
@@ -425,7 +426,7 @@ export interface StartBridgeSessionParams {
     DisableAutoResponse?: boolean;
 
     /** Per-session bridge configuration (resolved credential refs, region, …) passed to the driver. */
-    Configuration?: Record<string, unknown>;
+    Configuration?: BridgeConfiguration;
 
     /**
      * Optional server-side channel-plane host (Part A — the generic channel wiring). When supplied,
@@ -3309,7 +3310,7 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
     private async failBridgeRow(
         row: MJAIAgentSessionBridgeEntity,
         params: StartBridgeSessionParams,
-        cause: unknown,
+        cause: Error | string | object,
     ): Promise<void> {
         LogError(
             `[AIBridgeEngine] Bridge ${row.ID} failed to connect via ${params.Provider.Name}: ` +

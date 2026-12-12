@@ -640,7 +640,11 @@ export class LiveKitAgentRoomCoordinator extends BaseSingleton<LiveKitAgentRoomC
         },
       });
     } catch (err) {
-      await this.closeModelSessionOfFailedStart(session, err);
+      const normalizedError: string | object | Error =
+        err instanceof Error || typeof err === 'string' || (typeof err === 'object' && err !== null)
+          ? err
+          : String(err);
+      await this.closeModelSessionOfFailedStart(session, normalizedError);
       throw err;
     }
     started.SessionBridgeID = active.SessionBridgeID;
@@ -758,7 +762,7 @@ export class LiveKitAgentRoomCoordinator extends BaseSingleton<LiveKitAgentRoomC
    * session's co-agent run first ({@link FailedStartRecorder}), since the close alone would finalize that run as completed.
    * Neither step throws: a failure is logged, so the caller sees why the start failed and the session is still closed.
    */
-  private async closeModelSessionOfFailedStart(session: IRealtimeSession, startError: unknown): Promise<void> {
+  private async closeModelSessionOfFailedStart(session: IRealtimeSession, startError: Error | string | object): Promise<void> {
     try {
       await this.failedStartRecorder?.(session, startError instanceof Error ? startError.message : String(startError));
     } catch (err) {
