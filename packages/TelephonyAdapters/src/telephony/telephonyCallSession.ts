@@ -231,7 +231,8 @@ export class TelephonyCallSessionStarter {
             return await this.startWithSession(args, carrier, coAgentID, agentSession, ref, interaction?.ID);
         } catch (e) {
             args.Lease.Release();
-            await this.closeFailedStartSession(ref.Initial, e);
+            const startErrorMessage = e instanceof Error ? e.message : String(e);
+            await this.closeFailedStartSession(ref.Initial, startErrorMessage);
             if (agentSession) {
                 await this.closeAgentSession(agentSession.ID, 'Error', args.ContextUser, args.MetadataProvider);
             }
@@ -431,12 +432,12 @@ export class TelephonyCallSessionStarter {
      * failed with the start's error: the close alone would finalize that run as completed. Neither step throws; a failure
      * is logged, so the caller still sees why the start failed.
      */
-    private async closeFailedStartSession(session: IRealtimeSession | undefined, startError: unknown): Promise<void> {
+    private async closeFailedStartSession(session: IRealtimeSession | undefined, startErrorMessage: string): Promise<void> {
         if (!session) {
             return;
         }
         try {
-            await GetBridgeRealtimeRuntime(session)?.Finalize(false, startError instanceof Error ? startError.message : String(startError));
+            await GetBridgeRealtimeRuntime(session)?.Finalize(false, startErrorMessage);
         } catch (e) {
             LogError(`[Telephony] recording a failed start on the call's agent run failed: ${e instanceof Error ? e.message : String(e)}`);
         }
