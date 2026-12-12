@@ -188,9 +188,88 @@
               </div>
             }
           } @else {
-            <div class="lk-room__grid" [attr.data-count]="DisplayParticipants.length">
-              @for (p of DisplayParticipants; track p.Identity) {
-                <div class="lk-room__grid-tile">
+            @if (EnableGalleryToolbar && AllParticipants.length > 0) {
+              <div class="lk-room__gallery-bar" data-testid="lk-gallery-toolbar">
+                <div class="lk-room__gallery-controls">
+                  <label class="lk-room__gallery-size">
+                    <span>Tiles</span>
+                    <select
+                      class="lk-room__gallery-select"
+                      data-testid="lk-gallery-page-size"
+                      [ngModel]="GalleryPageSize"
+                      (ngModelChange)="OnGalleryPageSizeChange($event)"
+                    >
+                      @for (size of GalleryPageSizeOptions; track size) {
+                        <option [ngValue]="size">{{ size }}</option>
+                      }
+                    </select>
+                  </label>
+                  @if (ShowSelfView) {
+                    <button
+                      type="button"
+                      mjButton
+                      [Variant]="SelfViewHidden ? 'primary' : 'outline'"
+                      Size="sm"
+                      data-testid="lk-filter-hide-self"
+                      (click)="SelfViewHidden ? OnShowSelfView() : OnHideSelfView()"
+                    >
+                      {{ SelfViewHidden ? 'Show self' : 'Hide self' }}
+                    </button>
+                  }
+                  <button
+                    type="button"
+                    mjButton
+                    [Variant]="HideNonVideo ? 'primary' : 'outline'"
+                    Size="sm"
+                    data-testid="lk-filter-hide-non-video"
+                    (click)="OnToggleHideNonVideo()"
+                  >
+                    {{ HideNonVideo ? 'Show non-video' : 'Hide non-video' }}
+                  </button>
+                  @if (GalleryResult.SpotlightIdentity; as spotlightId) {
+                    <span class="lk-room__spotlight-badge" data-testid="lk-host-spotlight-badge">
+                      <i class="fa-solid fa-star" aria-hidden="true"></i>
+                      <span>Spotlight: {{ spotlightId }}</span>
+                      @if (IsHost && State.HostSpotlightIdentity) {
+                        <button type="button" mjButton Variant="flat" Size="sm" (click)="OnSetHostSpotlight(null)">Clear</button>
+                      }
+                    </span>
+                  }
+                </div>
+                @if (GalleryResult.TotalPages > 1) {
+                  <div class="lk-room__gallery-pager" data-testid="lk-gallery-pagination">
+                    <button
+                      type="button"
+                      mjButton
+                      Variant="outline"
+                      Size="sm"
+                      data-testid="lk-gallery-prev"
+                      [disabled]="!GalleryResult.HasPrev"
+                      (click)="OnGalleryPrevPage()"
+                    >
+                      Prev
+                    </button>
+                    <span class="lk-room__gallery-page" data-testid="lk-gallery-page-indicator">
+                      {{ GalleryResult.PageIndex + 1 }} / {{ GalleryResult.TotalPages }}
+                    </span>
+                    <button
+                      type="button"
+                      mjButton
+                      Variant="outline"
+                      Size="sm"
+                      data-testid="lk-gallery-next"
+                      [disabled]="!GalleryResult.HasNext"
+                      (click)="OnGalleryNextPage()"
+                    >
+                      Next
+                    </button>
+                  </div>
+                }
+              </div>
+            }
+            <div class="lk-room__grid" [attr.data-count]="PaginatedGridParticipants.length" [attr.data-page-size]="GalleryResult.PageSize">
+              @for (p of PaginatedGridParticipants; track p.Identity) {
+                <div class="lk-room__grid-tile" [class.lk-room__grid-tile--spotlight]="GalleryResult.SpotlightIdentity === p.Identity">
                   <ng-container [ngTemplateOutlet]="participantTile" [ngTemplateOutletContext]="{ $implicit: p, Place: 'grid' }"></ng-container>
                 </div>
               } @empty {

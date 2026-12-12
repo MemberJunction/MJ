@@ -363,6 +363,7 @@ Key exports include:
 | `BaseShellChromePolicy` | Class | Host hook narrowing the shell chrome per user/tenant (`ShellChromeFlags`, `ApplyShellChromePolicy`) |
 | `BaseAppShellRegion` | Class | Base class for application-supplied shell regions (`AppShellContext`, `ResolveAppShellLayout`) |
 | `RecordsHubPillComponent` | Component | Standalone pill (`<mj-records-hub-pill>`) for resuming open records from custom shell regions |
+| `MeetFloatingPipComponent` | Component | Global Floating Picture-in-Picture mini-controller (`<mj-meet-floating-pip>`) with Document PiP popout |
 | `UserMenuItem`, `UserMenuContext` | Interfaces | User menu type definitions |
 | `DashboardPreferencesDialogComponent` | Component | Dashboard preferences editor |
 | `SingleRecordComponent` | Component | Single record viewer/editor |

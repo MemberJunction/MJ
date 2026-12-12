@@ -436,3 +436,11 @@ next to each component and next to the share-panel registry and directive; a fil
 `tsconfig.spec.json`. Video in the DOM specs uses element sources that only record calls; real media is checked live.
 jsdom has no `requestVideoFrameCallback`, so the tile's frame specs define one on `HTMLVideoElement.prototype` and
 deliver frames by calling it.
+
+## Paginated Gallery Mode (`<mj-media-stage>`)
+
+`<mj-media-stage>` supports large-room paginated gallery mode (`[GalleryMode]="true"`) powered by `SortAndPaginateMediaStageSurfaces`:
+
+- **Configurable Page Size & Navigation**: `GalleryPageSize` (`9 | 16 | 25`), `GalleryPageIndex`, Prev/Next pagination controls, and toolbar visibility (`ShowGalleryToolbar`).
+- **Active-Speaker Page-1 Bubbling & Filters**: `ActiveSpeakerIdentities` and `LastSpokeAtByIdentity` bubble active and recent speakers onto Page 1 alongside `HideSelfView` and `HideNonVideo` toggles.
+- **Spotlight Precedence**: `HostSpotlightIdentity` takes priority over `LocalPinnedIdentity`; hosts can emit `HostSpotlightRequested` from tiles or clear spotlight directly from the stage toolbar.

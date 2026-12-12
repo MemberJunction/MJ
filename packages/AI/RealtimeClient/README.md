@@ -317,3 +317,11 @@ The OpenAI-protocol drivers share two stacked layers in `generic/openAIProtocolC
 `OpenAIRealtimeClient` (WebRTC) extends the brain directly; `xAIRealtimeClient` and `HuggingFaceRealtimeClient` are thin subclasses of the websocket layer.
 
 **Turn-discipline guarantees** (all drivers): a cancelled turn's trailing `response.done` cannot release the busy lock out from under a locally-initiated replacement response (stale-done protection); a TRUE user barge-in drops the queued tool-result auto-trigger — the result item is already in the conversation and the user's next turn voices it, so the model never speaks over a user who just took the floor.
+
+## Green Room Media Utilities (`/media`)
+
+`@memberjunction/ai-realtime-client/media` exports vendor-neutral pre-join helpers alongside `MediaPreview` and `LocalMediaController`:
+
+- **Preference Store (`GreenRoomMediaPrefs`)**: Serializes per-user mic/cam/speaker IDs, blur/virtual background settings (`GreenRoomBackgroundMode`), and noise suppression defaults under `mj.meet.greenRoom.defaults.v1` via `UserInfoEngine` without browser storage.
+- **Speaker Testing & iOS Unlock**: `EnumerateSpeakerDevices`, `ApplyAudioSinkId`, `TestSpeakerTone` (WebAudio verification chime routed through `setSinkId`), `IsIosAudioUnlockNeeded`, and `UnlockIosAudio`.
+- **Screen Wake Lock (`GreenRoomWakeLockManager`)**: Acquires `navigator.wakeLock.request('screen')`, re-acquires when returning to visible tabs, and deterministically releases on `Dispose()`.

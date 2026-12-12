@@ -274,6 +274,8 @@ export interface LiveKitRoomConnectOptions {
   MicrophoneDeviceId?: string;
   /** Preferred camera device id. */
   CameraDeviceId?: string;
+  /** Preferred speaker (`audiooutput`) device id. */
+  SpeakerDeviceId?: string;
   /** Advanced livekit-client room options merged into the constructed `Room`. */
   RoomOptions?: RoomOptions;
 }
@@ -314,6 +316,10 @@ export interface LiveKitRoomState {
    * `@memberjunction/ai`, on its bot's attributes). The room offers the choice only then. Absent means no.
    */
   AgentWatching?: boolean;
+  /** Host-pinned participant identity synchronized over `mj.roomState`, or `null`/`undefined` when none. */
+  HostSpotlightIdentity?: string | null;
+  /** Epoch-ms timestamps of recent speech activity per participant identity (drives gallery page-1 bubbling). */
+  LastSpokeAtByIdentity?: Readonly<Record<string, number>>;
 }
 
 /** Maps a livekit-client `Track.Source` to a normalized {@link LiveKitTrackKind}. */

@@ -55,7 +55,8 @@ import { LiveKitScreenShare } from './livekit-screen-share';
 import { ToMediaDeviceKind } from './media-adapters';
 import { MutedSpeechDetector } from './muted-speech-detector';
 import { LiveKitRoomTelemetryTracker, type LiveKitRoomTelemetrySnapshot } from './room-telemetry';
-import { LIVEKIT_CANONICAL_TOPICS, LIVEKIT_LEGACY_TOPICS } from './topic-registry';
+import { ParseRoomStateMessage, SerializeRoomStateMessage } from './room-state-sync';
+import { IsRoomStateTopic, LIVEKIT_CANONICAL_TOPICS, LIVEKIT_LEGACY_TOPICS, LIVEKIT_ROOM_STATE_TOPIC } from './topic-registry';
 import {
   LiveKitBackgroundEffect,
   LiveKitByteStreamEvent,
@@ -269,6 +270,8 @@ export interface ILiveKitRoomController {
   GetActiveDeviceId(kind: LiveKitDevice['Kind']): string | null;
   /** Moves a kind to another device. */
   SwitchDevice(kind: LiveKitDevice['Kind'], deviceId: string): Promise<void>;
+  /** Sets or clears the Host Spotlight participant and broadcasts via `mj.roomState`. */
+  SetHostSpotlight?(identity: string | null): Promise<boolean>;
 }
 
 /**
@@ -318,6 +321,8 @@ export class LiveKitRoomController implements ILiveKitRoomController {
   private e2eeKeyProvider: ExternalE2EEKeyProvider | null = null;
   private connectedServerUrl: string | undefined;
   private hasKrispLicenseOverride: boolean | undefined;
+  private hostSpotlightIdentity: string | null = null;
+  private readonly lastSpokeAtByIdentity = new Map<string, number>();
   private readonly rnnoiseWorkletFactory?: LiveKitNoiseFilterApplyOptions['RnnoiseWorkletFactory'];
   private readonly mediaDevicesOverride?: MediaDevicesHotSwapSource | null;
   private hotSwapMonitor: LiveKitDeviceHotSwapMonitor | null = null;
@@ -495,6 +500,9 @@ export class LiveKitRoomController implements ILiveKitRoomController {
     if (this.room !== room) {
       return; // left while the devices were starting
     }
+    if (before.Options.SpeakerDeviceId) {
+      await this.SwitchDevice('audiooutput', before.Options.SpeakerDeviceId);
+    }
     await this.applyInitialEffects(before.Options);
     await this.startDeviceHotSwapMonitor();
     this.syncMutedSpeechMonitor();
@@ -545,6 +553,8 @@ export class LiveKitRoomController implements ILiveKitRoomController {
     this.e2eeEnabled = false;
     this.connectedServerUrl = undefined;
     this.hasKrispLicenseOverride = undefined;
+    this.hostSpotlightIdentity = null;
+    this.lastSpokeAtByIdentity.clear();
   }
 
   /** Disposes the controller, tears down the connection, and clears all subscribers. */
@@ -619,6 +629,26 @@ export class LiveKitRoomController implements ILiveKitRoomController {
   }
 
   // ── Data channel ────────────────────────────────────────────────────────────────
+
+  /**
+   * Broadcasts a Host Spotlight update over canonical `mj.roomState` and updates local state immediately.
+   * Pass `null` to clear Host Spotlight.
+   */
+  public async SetHostSpotlight(identity: string | null): Promise<boolean> {
+    const normalized = typeof identity === 'string' && identity.trim().length > 0 ? identity.trim() : null;
+    this.hostSpotlightIdentity = normalized;
+    this.patchState({ HostSpotlightIdentity: normalized });
+    if (!this.room) {
+      return false;
+    }
+    const payload = SerializeRoomStateMessage({
+      Version: 1,
+      SpotlightIdentity: normalized,
+      UpdatedByIdentity: this.room.localParticipant?.identity,
+      UpdatedAt: Date.now(),
+    });
+    return this.SendData(payload, LIVEKIT_ROOM_STATE_TOPIC);
+  }
 
   /**
    * Sends a text message on the LiveKit data channel (reliable publish to all participants).
@@ -1180,9 +1210,16 @@ export class LiveKitRoomController implements ILiveKitRoomController {
 
   /** Handles the `ActiveSpeakersChanged` event — updates the active-speaker identity list. */
   private handleActiveSpeakers(speakers: Participant[]): void {
+    const now = Date.now();
     const identities = speakers.map((s) => s.identity);
+    for (const id of identities) {
+      this.lastSpokeAtByIdentity.set(id, now);
+    }
     const views = speakers.map((s) => this.buildView(s));
-    this.patchState({ ActiveSpeakerIdentities: identities });
+    this.patchState({
+      ActiveSpeakerIdentities: identities,
+      LastSpokeAtByIdentity: Object.fromEntries(this.lastSpokeAtByIdentity),
+    });
     this.rebuildState();
     this.Events.Emit('activeSpeakersChanged', { Identities: identities, Speakers: views });
   }
@@ -1201,6 +1238,13 @@ export class LiveKitRoomController implements ILiveKitRoomController {
       text = '';
     }
     this.Telemetry.RecordDataReceived(topic, payload.byteLength);
+    if (IsRoomStateTopic(topic)) {
+      const parsed = ParseRoomStateMessage(text);
+      if (parsed) {
+        this.hostSpotlightIdentity = parsed.SpotlightIdentity;
+        this.patchState({ HostSpotlightIdentity: parsed.SpotlightIdentity });
+      }
+    }
     this.Events.Emit('dataReceived', {
       Text: text,
       Bytes: payload,
@@ -1252,6 +1296,8 @@ export class LiveKitRoomController implements ILiveKitRoomController {
       BackgroundEffect: this.backgroundEffect,
       E2EEEnabled: this.e2eeEnabled,
       AgentWatching: agentWatchesIn(room),
+      HostSpotlightIdentity: this.hostSpotlightIdentity,
+      LastSpokeAtByIdentity: Object.fromEntries(this.lastSpokeAtByIdentity),
     });
   }
 
@@ -1561,6 +1607,8 @@ export class LiveKitRoomController implements ILiveKitRoomController {
       BackgroundEffect: { Kind: 'none' },
       E2EEEnabled: false,
       AgentWatching: false,
+      HostSpotlightIdentity: null,
+      LastSpokeAtByIdentity: undefined,
     };
   }
 

@@ -18,13 +18,19 @@ import {
   InjectionToken,
 } from '@angular/core';
 import {
+  DEFAULT_GALLERY_PAGE_SIZE,
+  GALLERY_PAGE_SIZES,
   IsAgentStateTopic,
   IsChatTopic,
   IsWhiteboardTopic,
   LiveKitRoomController,
   MUTED_SPEECH_ALERT_MESSAGE,
+  SortAndPaginateGalleryTiles,
+  type GalleryPageSize,
+  type GallerySortResult,
   type ILiveKitRoomController,
   type LiveKitActiveSpeakersEvent,
+  type LiveKitBackgroundEffect,
   type LiveKitBeforeConnectEvent,
   type LiveKitBeforeDeviceSwitchEvent,
   type LiveKitBeforeDisconnectEvent,
@@ -45,6 +51,7 @@ import {
   ToMediaDevice,
   ToMediaParticipant,
 } from '@memberjunction/livekit-room-core';
+import { FormsModule } from '@angular/forms';
 import { NgTemplateOutlet } from '@angular/common';
 import type { Subscription } from 'rxjs';
 import {
@@ -165,6 +172,7 @@ export interface LiveKitLayoutOption {
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
+    FormsModule,
     NgTemplateOutlet,
     MediaTileComponent,
     MediaMoveMenuComponent,
@@ -237,6 +245,14 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
   @Input() public StartWithMicrophone = true;
   /** Start with the camera enabled. */
   @Input() public StartWithCamera = false;
+  /** Preferred microphone device id applied on connect (e.g., from Green Room). */
+  @Input() public PreferredMicrophoneDeviceId: string | null = null;
+  /** Preferred camera device id applied on connect (e.g., from Green Room). */
+  @Input() public PreferredCameraDeviceId: string | null = null;
+  /** Preferred speaker (`audiooutput`) device id applied on connect (e.g., from Green Room). */
+  @Input() public PreferredSpeakerDeviceId: string | null = null;
+  /** Initial camera background effect applied on connect (e.g., from Green Room). */
+  @Input() public InitialBackgroundEffect: LiveKitBackgroundEffect | null = null;
 
   // ── Layout & chrome gates ──────────────────────────────────────────────────────
   /** The stage layout mode. */
@@ -313,6 +329,16 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
   @Input() public IsRecording = false;
   /** Show the layout switcher (gallery / active speaker / split / audio-only). */
   @Input() public EnableLayoutSwitcher = true;
+  /** Show the paginated gallery toolbar (9/16/25, Prev/Next, view filters) in grid layout. */
+  @Input() public EnableGalleryToolbar = true;
+  /** Gallery page size (`9`, `16`, or `25` tiles per page). */
+  @Input() public GalleryPageSize: GalleryPageSize = DEFAULT_GALLERY_PAGE_SIZE;
+  /** Zero-based gallery page index. */
+  @Input() public GalleryPageIndex = 0;
+  /** Hide participants without active video in the gallery grid. */
+  @Input() public HideNonVideo = false;
+  /** True when the local user is host/co-host and may pin Host Spotlight via `mj.roomState`. */
+  @Input() public IsHost = false;
 
   // ── Behavior ──────────────────────────────────────────────────────────────────
   /** Open the chat panel by default on connect. */
@@ -401,6 +427,17 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
   @Output() public DeviceHotSwap = new EventEmitter<LiveKitDeviceHotSwapEvent>();
   /** Fired when the user toggles hand-raise via the `H` keyboard shortcut or room controls. */
   @Output() public HandRaiseToggled = new EventEmitter<boolean>();
+  /** Fired when the gallery page size (`9 | 16 | 25`) changes. */
+  @Output() public GalleryPageSizeChange = new EventEmitter<GalleryPageSize>();
+  /** Fired when the gallery page index changes. */
+  @Output() public GalleryPageIndexChange = new EventEmitter<number>();
+  /** Fired when the Hide Non-Video gallery filter changes. */
+  @Output() public HideNonVideoChange = new EventEmitter<boolean>();
+  /** Fired when Host Spotlight (`mj.roomState`) changes. */
+  @Output() public HostSpotlightChange = new EventEmitter<string | null>();
+
+  /** Available gallery page sizes (`9 | 16 | 25`). */
+  public readonly GalleryPageSizeOptions = GALLERY_PAGE_SIZES;
 
   /**
    * Where the user moved participants' tiles, as {@link TileMovesChange} gave them to the host: oldest first, one per
@@ -580,9 +617,11 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
       DisplayName: choices?.DisplayName ?? this.DisplayName ?? undefined,
       EnableMicrophone: choices?.MicrophoneEnabled ?? this.StartWithMicrophone,
       EnableCamera: choices?.CameraEnabled ?? this.StartWithCamera,
-      MicrophoneDeviceId: choices?.MicrophoneDeviceId,
-      CameraDeviceId: choices?.CameraDeviceId,
+      MicrophoneDeviceId: choices?.MicrophoneDeviceId ?? this.PreferredMicrophoneDeviceId ?? undefined,
+      CameraDeviceId: choices?.CameraDeviceId ?? this.PreferredCameraDeviceId ?? undefined,
+      SpeakerDeviceId: this.PreferredSpeakerDeviceId ?? undefined,
       NoiseFilterEnabled: this.EnableNoiseFilter,
+      BackgroundEffect: this.InitialBackgroundEffect ?? undefined,
       E2EE: this.buildE2EEOptions(),
       RoomOptions: this.RoomOptions,
     });
@@ -1221,6 +1260,86 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
   public get DisplayParticipants(): LiveKitParticipantView[] {
     const stage = this.stage;
     return stage.Shown.map((p) => stage.ViewOf(p.Identity));
+  }
+
+  /** Resolved paginated & speaker-bubbled gallery state for `Layout === 'grid'`. */
+  public get GalleryResult(): GallerySortResult<LiveKitParticipantView> {
+    return SortAndPaginateGalleryTiles({
+      Participants: this.DisplayParticipants,
+      ActiveSpeakerIdentities: this.State.ActiveSpeakerIdentities,
+      LastSpokeAtByIdentity: this.State.LastSpokeAtByIdentity,
+      HostSpotlightIdentity: this.State.HostSpotlightIdentity ?? null,
+      LocalPinnedIdentity: this.PinnedIdentity,
+      HideSelfView: !this.ShowSelfView || this.SelfViewHidden,
+      HideNonVideo: this.HideNonVideo,
+      PageSize: this.GalleryPageSize,
+      PageIndex: this.GalleryPageIndex,
+    });
+  }
+
+  /** Participants visible on the current paginated gallery page. */
+  public get PaginatedGridParticipants(): LiveKitParticipantView[] {
+    const displayed = this.DisplayParticipants;
+    const spotlightActive = Boolean(this.State.HostSpotlightIdentity ?? this.PinnedIdentity);
+    if (
+      displayed.length <= this.GalleryPageSize &&
+      !this.HideNonVideo &&
+      !spotlightActive &&
+      this.GalleryPageIndex === 0
+    ) {
+      return displayed;
+    }
+    return this.GalleryResult.PageItems;
+  }
+
+  /** Updates gallery page size (`9 | 16 | 25`) and resets to page 0. */
+  public OnGalleryPageSizeChange(size: GalleryPageSize): void {
+    this.GalleryPageSize = size;
+    this.GalleryPageIndex = 0;
+    this.GalleryPageSizeChange.emit(size);
+    this.GalleryPageIndexChange.emit(0);
+    this.cdr.markForCheck();
+  }
+
+  /** Navigates to the previous gallery page. */
+  public OnGalleryPrevPage(): void {
+    const res = this.GalleryResult;
+    if (!res.HasPrev) {
+      return;
+    }
+    this.GalleryPageIndex = res.PageIndex - 1;
+    this.GalleryPageIndexChange.emit(this.GalleryPageIndex);
+    this.cdr.markForCheck();
+  }
+
+  /** Navigates to the next gallery page. */
+  public OnGalleryNextPage(): void {
+    const res = this.GalleryResult;
+    if (!res.HasNext) {
+      return;
+    }
+    this.GalleryPageIndex = res.PageIndex + 1;
+    this.GalleryPageIndexChange.emit(this.GalleryPageIndex);
+    this.cdr.markForCheck();
+  }
+
+  /** Toggles Hide Non-Video gallery filter and resets to page 0. */
+  public OnToggleHideNonVideo(): void {
+    this.HideNonVideo = !this.HideNonVideo;
+    this.GalleryPageIndex = 0;
+    this.HideNonVideoChange.emit(this.HideNonVideo);
+    this.GalleryPageIndexChange.emit(0);
+    this.cdr.markForCheck();
+  }
+
+  /** Sets or clears Host Spotlight via `mj.roomState` when permitted. */
+  public async OnSetHostSpotlight(identity: string | null): Promise<void> {
+    if (!this.IsHost) {
+      return;
+    }
+    await this.controller.SetHostSpotlight?.(identity);
+    this.HostSpotlightChange.emit(identity);
+    this.cdr.markForCheck();
   }
 
   /** Whether the "Self-view hidden" chip shows: the host allows a self-view and the user hid theirs. */

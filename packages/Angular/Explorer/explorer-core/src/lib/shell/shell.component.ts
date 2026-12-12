@@ -13,7 +13,9 @@ import {
   WorkspaceTab,
   AppAccessResult,
   NavItem,
-  NOTETAKER_APPLICATION_ID
+  NOTETAKER_APPLICATION_ID,
+  MEET_APPLICATION_ID,
+  MeetActiveSessionService
 } from '@memberjunction/ng-base-application';
 import { Metadata, EntityInfo, LogStatus, LogError, StartupManager, CompositeKey, EncodeNewRecordValuesForURL, IsNewEntityRecordUrlId, NEW_ENTITY_RECORD_URL_ID, NEW_RECORD_VALUES_QUERY_PARAM, RecordUrlMatchesTab, ResourceUrlsEquivalent } from '@memberjunction/core';
 import { MJEventType, MJGlobal, uuidv4 , UUIDsEqual } from '@memberjunction/global';
@@ -112,6 +114,56 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       return;
     }
     await this.OnAppSwitch(NOTETAKER_APPLICATION_ID);
+  }
+
+  /** Optional singleton tracking an active live Meet LiveKit call across Explorer navigation. */
+  private readonly meetActiveSession = inject(MeetActiveSessionService, { optional: true });
+
+  /** True when the user is currently viewing the active MJ Meet call workspace tab. */
+  public get IsViewingMeetCallTab(): boolean {
+    if (this.IsViewingSystemTab) {
+      return false;
+    }
+    const activeCall = this.meetActiveSession?.Current;
+    const targetAppId = MEET_APPLICATION_ID;
+    const config = this.workspaceManager?.GetConfiguration?.();
+    if (config?.activeTabId && Array.isArray(config.tabs)) {
+      const activeTab = config.tabs.find((t) => t.id === config.activeTabId);
+      if (activeTab && activeCall) {
+        const driverMatches = activeTab.configuration?.['driverClass'] === activeCall.SourceDriverClass;
+        if (driverMatches) {
+          return true;
+        }
+        return UUIDsEqual(activeTab.applicationId, targetAppId) && !IsRecordsRegionTab(activeTab.configuration);
+      }
+      if (activeTab) {
+        return UUIDsEqual(activeTab.applicationId, targetAppId) && !IsRecordsRegionTab(activeTab.configuration);
+      }
+    }
+    return Boolean(this.ActiveApp && UUIDsEqual(this.ActiveApp.ID, targetAppId));
+  }
+
+  /** Switches directly back to the tab hosting the currently active MJ Meet call. */
+  public async OnReturnToMeetCall(): Promise<void> {
+    const activeCall = this.meetActiveSession?.Current;
+    const config = this.workspaceManager?.GetConfiguration?.();
+    const existingTab = config?.tabs?.find((t) => {
+      if (IsRecordsRegionTab(t.configuration)) {
+        return false;
+      }
+      if (activeCall?.SourceDriverClass && t.configuration?.['driverClass'] === activeCall.SourceDriverClass) {
+        return true;
+      }
+      return UUIDsEqual(t.applicationId, MEET_APPLICATION_ID);
+    });
+    if (existingTab) {
+      if (!this.ActiveApp || !UUIDsEqual(this.ActiveApp.ID, existingTab.applicationId)) {
+        await this.appManager.SetActiveApp(existingTab.applicationId);
+      }
+      this.workspaceManager.SetActiveTab(existingTab.id);
+      return;
+    }
+    await this.OnAppSwitch(MEET_APPLICATION_ID);
   }
 
   /** @deprecated Use {@link ActiveApp}. */

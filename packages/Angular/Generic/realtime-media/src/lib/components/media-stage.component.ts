@@ -14,8 +14,17 @@ import {
   TemplateRef,
   inject,
 } from '@angular/core';
+import { FormsModule } from '@angular/forms';
 import { NgTemplateOutlet } from '@angular/common';
-import type { MediaPipRect, MediaPlacement } from '@memberjunction/ai-realtime-client/media';
+import type { MediaParticipant, MediaPipRect, MediaPlacement } from '@memberjunction/ai-realtime-client/media';
+import { MJButtonDirective } from '@memberjunction/ng-ui-components';
+import {
+  DEFAULT_MEDIA_STAGE_GALLERY_PAGE_SIZE,
+  MEDIA_STAGE_GALLERY_PAGE_SIZES,
+  SortAndPaginateMediaStageSurfaces,
+  type MediaStageGalleryPageSize,
+  type MediaStageGallerySortResult,
+} from '../gallery-pagination';
 import {
   DefaultPipBox,
   MovePipBox,
@@ -45,6 +54,14 @@ export interface MediaStageSurface {
    * corner (above {@link MediaStageComponent.PipKeepClear} when that is in the way) and the others stack upward.
    */
   PipIndex?: number;
+  /** Optional participant metadata for gallery pagination, active-speaker page-1 bubbling, and view filters. */
+  Participant?: MediaParticipant;
+  /** Optional explicit self-view marker when {@link Participant} is omitted. */
+  IsSelf?: boolean;
+  /** Optional explicit active-video marker when {@link Participant} is omitted. */
+  HasVideo?: boolean;
+  /** Optional explicit speaking marker when {@link Participant} is omitted. */
+  IsSpeaking?: boolean;
 }
 
 /** A picture-in-picture box the user moved or resized, as fractions of the stage. */
@@ -144,9 +161,145 @@ let nextStageId = 0;
 @Component({
   selector: 'mj-media-stage',
   standalone: true,
-  imports: [NgTemplateOutlet],
+  imports: [NgTemplateOutlet, FormsModule, MJButtonDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
+    @if (GalleryMode) {
+      <div class="stage-gallery" data-testid="media-stage-gallery">
+        @if (ShowGalleryToolbar) {
+          <div class="stage-gallery__toolbar" data-testid="gallery-toolbar">
+            <div class="stage-gallery__filters">
+              <label class="stage-gallery__size-label">
+                <span>Tiles per page</span>
+                <select
+                  class="stage-gallery__size-select"
+                  data-testid="gallery-page-size"
+                  [ngModel]="GalleryPageSize"
+                  (ngModelChange)="OnGalleryPageSizeSelected($event)"
+                >
+                  @for (size of GalleryPageSizeOptions; track size) {
+                    <option [ngValue]="size">{{ size }} tiles</option>
+                  }
+                </select>
+              </label>
+
+              <button
+                type="button"
+                mjButton
+                [Variant]="HideSelfView ? 'primary' : 'outline'"
+                Size="sm"
+                data-testid="filter-hide-self"
+                [attr.aria-pressed]="HideSelfView"
+                (click)="OnToggleHideSelfView()"
+              >
+                <i class="fa-solid fa-user-slash" aria-hidden="true"></i>
+                <span>{{ HideSelfView ? 'Show self-view' : 'Hide self-view' }}</span>
+              </button>
+
+              <button
+                type="button"
+                mjButton
+                [Variant]="HideNonVideo ? 'primary' : 'outline'"
+                Size="sm"
+                data-testid="filter-hide-non-video"
+                [attr.aria-pressed]="HideNonVideo"
+                (click)="OnToggleHideNonVideo()"
+              >
+                <i class="fa-solid fa-video-slash" aria-hidden="true"></i>
+                <span>{{ HideNonVideo ? 'Show audio-only' : 'Hide non-video' }}</span>
+              </button>
+            </div>
+
+            <div class="stage-gallery__meta">
+              @if (GalleryResult.SpotlightKey) {
+                <span class="stage-gallery__spotlight-chip" data-testid="host-spotlight-badge">
+                  <i class="fa-solid fa-star" aria-hidden="true"></i>
+                  <span>Spotlight: {{ GalleryResult.SpotlightKey }}</span>
+                  @if (IsHost && HostSpotlightIdentity) {
+                    <button
+                      type="button"
+                      mjButton
+                      Variant="flat"
+                      Size="sm"
+                      data-testid="clear-host-spotlight"
+                      (click)="OnRequestHostSpotlight(null)"
+                    >
+                      Clear
+                    </button>
+                  }
+                </span>
+              }
+
+              <div class="stage-gallery__pager" data-testid="gallery-pagination">
+                <button
+                  type="button"
+                  mjButton
+                  Variant="outline"
+                  Size="sm"
+                  data-testid="gallery-prev"
+                  [disabled]="!GalleryResult.HasPrev"
+                  (click)="OnGalleryPrevPage()"
+                >
+                  <i class="fa-solid fa-chevron-left" aria-hidden="true"></i>
+                  <span>Prev</span>
+                </button>
+                <span class="stage-gallery__page-label" data-testid="gallery-page-indicator">
+                  Page {{ GalleryResult.PageIndex + 1 }} / {{ GalleryResult.TotalPages }}
+                </span>
+                <button
+                  type="button"
+                  mjButton
+                  Variant="outline"
+                  Size="sm"
+                  data-testid="gallery-next"
+                  [disabled]="!GalleryResult.HasNext"
+                  (click)="OnGalleryNextPage()"
+                >
+                  <span>Next</span>
+                  <i class="fa-solid fa-chevron-right" aria-hidden="true"></i>
+                </button>
+              </div>
+            </div>
+          </div>
+        }
+
+        <div
+          class="stage-gallery__grid"
+          [attr.data-page-size]="GalleryResult.PageSize"
+          [attr.data-count]="GalleryResult.PageSurfaces.length"
+        >
+          @for (surface of GalleryResult.PageSurfaces; track surface.Key) {
+            <div
+              class="stage-gallery__tile"
+              [class.stage-gallery__tile--spotlight]="IsSpotlightSurface(surface)"
+              [attr.data-surface]="surface.Key"
+              [attr.data-spotlight]="IsSpotlightSurface(surface)"
+            >
+              @if (IsHost) {
+                <button
+                  type="button"
+                  mjButton
+                  Variant="outline"
+                  Size="sm"
+                  class="stage-gallery__spotlight-btn"
+                  [attr.data-testid]="'spotlight-btn-' + surface.Key"
+                  [title]="IsSpotlightSurface(surface) ? 'Remove Host Spotlight' : 'Spotlight for everyone'"
+                  (click)="OnRequestHostSpotlight(IsSpotlightSurface(surface) ? null : (surface.Participant?.Identity ?? surface.Key))"
+                >
+                  <i class="fa-solid fa-star" aria-hidden="true"></i>
+                </button>
+              }
+              @if (SurfaceTemplate) {
+                <ng-container
+                  [ngTemplateOutlet]="SurfaceTemplate.Template"
+                  [ngTemplateOutletContext]="{ $implicit: surface.Key, Visible: true, Placement: surface.Placement }"
+                ></ng-container>
+              }
+            </div>
+          }
+        </div>
+      </div>
+    } @else {
     <span class="stage-pip-hint" [id]="PipHintId">Drag to move. Arrow keys move it; Shift and the arrow keys resize it.</span>
     @for (surface of Surfaces; track surface.Key) {
       <div
@@ -188,6 +341,7 @@ let nextStageId = 0;
           <div class="stage-pip-resize" aria-hidden="true" (pointerdown)="StartPipGesture(surface, 'resize', $event)"></div>
         }
       </div>
+    }
     }
   `,
   styleUrls: ['./media-stage.component.css'],
@@ -295,6 +449,122 @@ export class MediaStageComponent implements AfterViewInit, OnDestroy {
 
   /** The user moved or resized a picture-in-picture box: the host saves it. */
   @Output() public PipRectChange = new EventEmitter<MediaStagePipRectChange>();
+
+  // ── Paginated Gallery & Host Spotlight inputs/outputs ───────────────────────────
+  /** Enables paginated gallery grid mode with active-speaker page-1 bubbling, view filters, and Host Spotlight. */
+  @Input() public GalleryMode = false;
+  /** Number of tiles rendered per gallery page (`9`, `16`, or `25`). */
+  @Input() public GalleryPageSize: MediaStageGalleryPageSize = DEFAULT_MEDIA_STAGE_GALLERY_PAGE_SIZE;
+  /** Zero-based current gallery page index. */
+  @Input() public GalleryPageIndex = 0;
+  /** Active speaker identities, most recent first (drives page-1 bubbling in gallery mode). */
+  @Input() public ActiveSpeakerIdentities: readonly string[] = [];
+  /** Epoch-ms timestamps of last speech per identity for speaker recency sorting. */
+  @Input() public LastSpokeAtByIdentity: ReadonlyMap<string, number> = new Map();
+  /** Participant identity pinned by the host via `mj.roomState` (takes precedence over local pin). */
+  @Input() public HostSpotlightIdentity: string | null = null;
+  /** Participant identity pinned locally by the viewer. */
+  @Input() public LocalPinnedIdentity: string | null = null;
+  /** True when the current user acts as host and may set/clear Host Spotlight. */
+  @Input() public IsHost = false;
+  /** Hides the local user's self-view tile in gallery mode. */
+  @Input() public HideSelfView = false;
+  /** Hides participants without active video in gallery mode. */
+  @Input() public HideNonVideo = false;
+  /** Shows the gallery pagination/filter toolbar in {@link GalleryMode}. */
+  @Input() public ShowGalleryToolbar = true;
+
+  /** Emitted when the user picks a gallery page size (`9 | 16 | 25`). */
+  @Output() public GalleryPageSizeChange = new EventEmitter<MediaStageGalleryPageSize>();
+  /** Emitted when the user navigates between gallery pages (`Prev`/`Next`). */
+  @Output() public GalleryPageIndexChange = new EventEmitter<number>();
+  /** Emitted when the user toggles Hide Self-View. */
+  @Output() public HideSelfViewChange = new EventEmitter<boolean>();
+  /** Emitted when the user toggles Hide Non-Video. */
+  @Output() public HideNonVideoChange = new EventEmitter<boolean>();
+  /** Emitted when the host pins or clears Host Spotlight (host syncs via `mj.roomState`). */
+  @Output() public HostSpotlightRequested = new EventEmitter<string | null>();
+
+  /** Available gallery page sizes (`9`, `16`, `25`). */
+  public readonly GalleryPageSizeOptions = MEDIA_STAGE_GALLERY_PAGE_SIZES;
+
+  /** Resolved gallery sort & pagination result for the current inputs. */
+  public get GalleryResult(): MediaStageGallerySortResult {
+    return SortAndPaginateMediaStageSurfaces({
+      Surfaces: this.Surfaces,
+      ActiveSpeakerIdentities: this.ActiveSpeakerIdentities,
+      LastSpokeAtByIdentity: this.LastSpokeAtByIdentity,
+      HostSpotlightIdentity: this.HostSpotlightIdentity,
+      LocalPinnedIdentity: this.LocalPinnedIdentity,
+      HideSelfView: this.HideSelfView,
+      HideNonVideo: this.HideNonVideo,
+      PageSize: this.GalleryPageSize,
+      PageIndex: this.GalleryPageIndex,
+    });
+  }
+
+  /** True when `surface` holds the resolved Host Spotlight or local pin. */
+  public IsSpotlightSurface(surface: MediaStageSurface): boolean {
+    const spotlight = this.GalleryResult.SpotlightKey;
+    if (!spotlight) {
+      return false;
+    }
+    return (surface.Participant?.Identity ?? surface.Key) === spotlight;
+  }
+
+  /** Updates gallery page size (`9 | 16 | 25`) and resets to page 1 (`0`). */
+  public OnGalleryPageSizeSelected(size: MediaStageGalleryPageSize): void {
+    this.GalleryPageSize = size;
+    this.GalleryPageIndex = 0;
+    this.GalleryPageSizeChange.emit(size);
+    this.GalleryPageIndexChange.emit(0);
+    this.cdr.markForCheck();
+  }
+
+  /** Navigates to the previous gallery page when available. */
+  public OnGalleryPrevPage(): void {
+    const res = this.GalleryResult;
+    if (!res.HasPrev) {
+      return;
+    }
+    this.GalleryPageIndex = res.PageIndex - 1;
+    this.GalleryPageIndexChange.emit(this.GalleryPageIndex);
+    this.cdr.markForCheck();
+  }
+
+  /** Navigates to the next gallery page when available. */
+  public OnGalleryNextPage(): void {
+    const res = this.GalleryResult;
+    if (!res.HasNext) {
+      return;
+    }
+    this.GalleryPageIndex = res.PageIndex + 1;
+    this.GalleryPageIndexChange.emit(this.GalleryPageIndex);
+    this.cdr.markForCheck();
+  }
+
+  /** Toggles Hide Self-View filter and resets to page 1 (`0`). */
+  public OnToggleHideSelfView(): void {
+    this.HideSelfView = !this.HideSelfView;
+    this.GalleryPageIndex = 0;
+    this.HideSelfViewChange.emit(this.HideSelfView);
+    this.GalleryPageIndexChange.emit(0);
+    this.cdr.markForCheck();
+  }
+
+  /** Toggles Hide Non-Video filter and resets to page 1 (`0`). */
+  public OnToggleHideNonVideo(): void {
+    this.HideNonVideo = !this.HideNonVideo;
+    this.GalleryPageIndex = 0;
+    this.HideNonVideoChange.emit(this.HideNonVideo);
+    this.GalleryPageIndexChange.emit(0);
+    this.cdr.markForCheck();
+  }
+
+  /** Requests setting or clearing Host Spotlight (`null` clears). */
+  public OnRequestHostSpotlight(identity: string | null): void {
+    this.HostSpotlightRequested.emit(identity);
+  }
 
   /** The host's template for a surface's content. */
   @ContentChild(MediaStageSurfaceDirective) public SurfaceTemplate?: MediaStageSurfaceDirective;

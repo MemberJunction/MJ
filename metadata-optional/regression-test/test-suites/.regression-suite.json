@@ -2551,6 +2551,17 @@
         "primaryKey": {
           "ID": "1BF0B8F2-A381-4B2C-AE31-D3ED44BE37AD"
         }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T172 - MJ Meet Green Room, Paginated Gallery, Host Spotlight, and Floating PiP",
+          "Sequence": 172,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "5C6BF3D2-764E-4146-BF67-1856A54A8ED5"
+        }
       }
     ]
   },

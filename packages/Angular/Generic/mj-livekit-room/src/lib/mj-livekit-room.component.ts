@@ -10,8 +10,11 @@ import { MJAlertComponent } from '@memberjunction/ng-ui-components';
 import { UserInfoEngine } from '@memberjunction/core-entities';
 import { MediaLayoutPrefs, type MediaPipRect, type MediaPlacementMove } from '@memberjunction/ai-realtime-client/media';
 import {
+  DEFAULT_GALLERY_PAGE_SIZE,
   LiveKitPreviewRoomController,
+  type GalleryPageSize,
   type ILiveKitRoomController,
+  type LiveKitBackgroundEffect,
   type LiveKitDataMessage,
   type LiveKitDisconnectedEvent,
   type LiveKitParticipantJoinedEvent,
@@ -131,7 +134,14 @@ export interface AgentInRoom {
         [AutoConnect]="true"
         [StartWithMicrophone]="StartWithMicrophone"
         [StartWithCamera]="StartWithCamera"
+        [PreferredMicrophoneDeviceId]="PreferredMicrophoneDeviceId"
+        [PreferredCameraDeviceId]="PreferredCameraDeviceId"
+        [PreferredSpeakerDeviceId]="PreferredSpeakerDeviceId"
+        [InitialBackgroundEffect]="InitialBackgroundEffect"
         [Layout]="Layout"
+        [EnableGalleryToolbar]="EnableGalleryToolbar"
+        [GalleryPageSize]="GalleryPageSize"
+        [IsHost]="IsHost"
         [Title]="Title"
         [ShowHeader]="ShowHeader"
         [ShowControlBar]="ShowControlBar"
@@ -838,6 +848,20 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
   @Input() public StartWithMicrophone = true;
   /** @see LiveKitRoomComponent.StartWithCamera */
   @Input() public StartWithCamera = false;
+  /** @see LiveKitRoomComponent.PreferredMicrophoneDeviceId */
+  @Input() public PreferredMicrophoneDeviceId: string | null = null;
+  /** @see LiveKitRoomComponent.PreferredCameraDeviceId */
+  @Input() public PreferredCameraDeviceId: string | null = null;
+  /** @see LiveKitRoomComponent.PreferredSpeakerDeviceId */
+  @Input() public PreferredSpeakerDeviceId: string | null = null;
+  /** @see LiveKitRoomComponent.InitialBackgroundEffect */
+  @Input() public InitialBackgroundEffect: LiveKitBackgroundEffect | null = null;
+  /** @see LiveKitRoomComponent.EnableGalleryToolbar */
+  @Input() public EnableGalleryToolbar = true;
+  /** @see LiveKitRoomComponent.GalleryPageSize */
+  @Input() public GalleryPageSize: GalleryPageSize = DEFAULT_GALLERY_PAGE_SIZE;
+  /** @see LiveKitRoomComponent.IsHost */
+  @Input() public IsHost = false;
   /** @see LiveKitRoomComponent.AgentAvatarUrl */
   @Input() public AgentAvatarUrl: string | null = null;
   /** @see LiveKitRoomComponent.EnablePinning */
@@ -888,6 +912,8 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
   @Output() public InvitePeopleRequested = new EventEmitter<string>();
   /** Emitted when the room connects. */
   @Output() public Connected = new EventEmitter<LiveKitRoomState>();
+
+  @Output() public StateChanged = new EventEmitter<LiveKitRoomState>();
   /** Emitted when the room disconnects. */
   @Output() public Disconnected = new EventEmitter<LiveKitDisconnectedEvent>();
   /** Emitted when a participant joins. */
@@ -1110,6 +1136,7 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
   /** The room's state changed: a notice shows for each agent whose bot newly says the meeting can't show its avatar. */
   public OnRoomStateChanged(state: LiveKitRoomState): void {
     this.avatarNotices.Update(state);
+    this.StateChanged.emit(state);
   }
 
   /** The room disconnected: its notices go, and joining again shows each agent's once more. */
@@ -1595,6 +1622,26 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
     } catch {
       // best-effort — no recording panel
     }
+  }
+
+  /** Latest room state snapshot from the underlying `<mj-livekit-room>` instance. */
+  public get CurrentState(): LiveKitRoomState | null {
+    return this.roomComponent?.State ?? null;
+  }
+
+  /** Toggles the local microphone on the active room controller (for external overlays/PiP). */
+  public ToggleMicrophone(): void {
+    this.roomComponent?.OnToggleMicrophone();
+  }
+
+  /** Toggles the local camera on the active room controller (for external overlays/PiP). */
+  public ToggleCamera(): void {
+    this.roomComponent?.OnToggleCamera();
+  }
+
+  /** Disconnects from the active LiveKit room cleanly (for external overlays/PiP). */
+  public async LeaveRoom(): Promise<void> {
+    await this.roomComponent?.Leave();
   }
 
   /** Records a failure and emits an error event. */

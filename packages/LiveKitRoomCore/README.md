@@ -125,6 +125,11 @@ rebuilds the state on every attribute change, so a change mid-meeting shows at o
 - **Local WebAudio RMS Muted-Speech Alert**: `MutedSpeechDetector` monitors local microphone RMS energy while muted and emits `mutedSpeechDetected` (updating `State.MutedSpeechDetected`) so UI layers can prompt `"You appear to be speaking — press Space to unmute"`.
 - **WebRTC Diagnostics**: `controller.GetConnectionStats()` samples `RTCPeerConnection` and track stats reports to compute RTT (`ms`), packet loss `%`, jitter (`ms`), inbound/outbound/total bitrate (`kbps`), negotiated audio/video codecs, and ICE `Direct` vs. `Relay` transport status.
 
+## Paginated Gallery & Host Spotlight (`mj.roomState`)
+
+- **Tile Sorting & Pagination (`SortAndPaginateGalleryTiles`)**: Pure tile pipeline supporting configurable page sizes (`GALLERY_PAGE_SIZES`: `9`, `16`, `25`), active-speaker & recent-speaker Page-1 bubbling, `HideSelfView` / `HideNonVideo` filters, and spotlight precedence (`HostSpotlightIdentity` overrides `LocalPinnedIdentity`).
+- **Host Spotlight Sync (`LIVEKIT_ROOM_STATE_TOPIC = 'mj.roomState'`)**: `controller.SetHostSpotlight(identity)` publishes structured `mj.roomState` payloads via `SendData` and syncs inbound updates across connected participants. `LiveKitRoomConnectOptions.SpeakerDeviceId` also applies saved audio-output device routing on connect.
+
 ## The cancelable event architecture
 
 `controller.Events` is a typed `LiveKitRoomEventBus`. **Before-events** run synchronously and may be

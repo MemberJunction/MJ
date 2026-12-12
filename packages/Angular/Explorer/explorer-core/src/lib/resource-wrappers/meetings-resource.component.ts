@@ -2,16 +2,21 @@ import { ChangeDetectorRef, Component, OnInit, inject } from '@angular/core';
 import { BaseResourceComponent } from '@memberjunction/ng-shared';
 import { ResourceData } from '@memberjunction/core-entities';
 import { LogError } from '@memberjunction/core';
-import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { MJGlobal, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import {
   GraphQLDataProvider,
   GraphQLMeetingClient,
   type MeetingInfo,
 } from '@memberjunction/graphql-dataprovider';
-import type { MJLiveKitRoomComponent } from '@memberjunction/ng-mj-livekit-room';
+import type { MeetActiveSessionService } from '@memberjunction/ng-base-application';
+import type { MJLiveKitRoomComponent, MJMeetingLobbyJoinEvent, MJMeetingLobbyJoinPrefs } from '@memberjunction/ng-mj-livekit-room';
 
 /** An error the meeting room reports (its `ErrorOccurred` output). `emit`'s parameter is optional, so drop `undefined`. */
 type LiveRoomError = NonNullable<Parameters<MJLiveKitRoomComponent['ErrorOccurred']['emit']>[0]>;
+/** Room state payload emitted by `MJLiveKitRoomComponent.Connected` / `StateChanged`. */
+type LiveRoomStateSnapshot = NonNullable<MJLiveKitRoomComponent['CurrentState']>;
+/** Background effect payload forwarded from `MJMeetingLobbyJoinPrefs`. */
+type LiveRoomBackgroundEffect = MJMeetingLobbyJoinPrefs['backgroundEffect'];
 
 /**
  * Meetings Resource — multi-party scheduled and ad-hoc meeting hub in Explorer (the Meet app's "Meetings").
@@ -37,17 +42,27 @@ type LiveRoomError = NonNullable<Parameters<MJLiveKitRoomComponent['ErrorOccurre
       @case ('live') {
         <div class="mj-mtg-live-container">
           <mj-livekit-agent-room
+            #liveMeetingRoom
             class="mj-mtg-room"
             Mode="join"
             [RoomName]="LiveRoomName"
             [Provider]="ProviderToUse"
             [StartWithMicrophone]="StartWithMic"
             [StartWithCamera]="StartWithCam"
+            [PreferredMicrophoneDeviceId]="PreferredMicId"
+            [PreferredCameraDeviceId]="PreferredCamId"
+            [PreferredSpeakerDeviceId]="PreferredSpeakerId"
+            [InitialBackgroundEffect]="InitialBackgroundEffect"
+            [EnableNoiseFilter]="StartWithNoiseFilter"
+            [EnableGalleryToolbar]="true"
+            [IsHost]="IsHostOrCoHost"
             [ShowAgentState]="true"
             [EnableLayoutSwitcher]="true"
             [EnableLeaveControl]="true"
             [EnableEndForAll]="IsHostOrCoHost"
             [MeetingID]="IsHostOrCoHost ? ActiveMeeting?.ID ?? null : null"
+            (Connected)="OnLiveRoomStateSync($event, liveMeetingRoom)"
+            (StateChanged)="OnLiveRoomStateSync($event, liveMeetingRoom)"
             (ErrorOccurred)="OnLiveRoomError($event)"
             (Disconnected)="OnLiveRoomLeft()"
           ></mj-livekit-agent-room>
@@ -65,7 +80,7 @@ type LiveRoomError = NonNullable<Parameters<MJLiveKitRoomComponent['ErrorOccurre
             <mj-meeting-lobby
               [Meeting]="ActiveMeeting"
               [Provider]="ProviderToUse"
-              (JoinConfirmed)="OnJoinConfirmed($event)"
+              (JoinPrefsConfirmed)="OnJoinConfirmed($event)"
               (Cancelled)="OnLobbyCancelled()"
             ></mj-meeting-lobby>
           </div>
@@ -141,12 +156,18 @@ type LiveRoomError = NonNullable<Parameters<MJLiveKitRoomComponent['ErrorOccurre
 })
 export class MeetingsResource extends BaseResourceComponent implements OnInit {
   private readonly cdr = inject(ChangeDetectorRef);
+  private activeSessionId: string | null = null;
   public Phase: 'list' | 'schedule' | 'lobby' | 'live' = 'list';
   public ActiveMeeting: MeetingInfo | null = null;
   public EditingMeeting: MeetingInfo | null = null;
   public LiveRoomName: string = '';
   public StartWithMic: boolean = true;
   public StartWithCam: boolean = false;
+  public PreferredMicId: string | null = null;
+  public PreferredCamId: string | null = null;
+  public PreferredSpeakerId: string | null = null;
+  public InitialBackgroundEffect: LiveRoomBackgroundEffect | null = null;
+  public StartWithNoiseFilter: boolean = true;
   /** Why the last attempt to start the meeting on join failed, shown in the lobby. */
   public StartError: string | null = null;
   /** Why the last "End meeting for everyone" failed, shown on the list the user returns to. */
@@ -310,7 +331,7 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
     this.publishAgentContext();
   }
 
-  public async OnJoinConfirmed(prefs: { startWithAudio: boolean; startWithVideo: boolean }): Promise<void> {
+  public async OnJoinConfirmed(prefs: MJMeetingLobbyJoinEvent & Partial<MJMeetingLobbyJoinPrefs>): Promise<void> {
     if (this.Starting) {
       return;
     }
@@ -321,6 +342,11 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
       }
       this.StartWithMic = prefs.startWithAudio;
       this.StartWithCam = prefs.startWithVideo;
+      this.PreferredMicId = prefs.microphoneDeviceId ?? null;
+      this.PreferredCamId = prefs.cameraDeviceId ?? null;
+      this.PreferredSpeakerId = prefs.speakerDeviceId ?? null;
+      this.InitialBackgroundEffect = prefs.backgroundEffect ?? null;
+      this.StartWithNoiseFilter = prefs.noiseFilterEnabled ?? true;
       this.LiveRoomName = this.ActiveMeeting?.RoomName || '';
       this.Phase = 'live';
     } finally {
@@ -373,12 +399,76 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
     }
   }
 
+  /** Syncs the active call snapshot into `MeetActiveSessionService` so Explorer Floating PiP follows the call. */
+  public OnLiveRoomStateSync(state: LiveRoomStateSnapshot, roomComp: MJLiveKitRoomComponent): void {
+    if (state.Status !== 'connected') {
+      return;
+    }
+    const meetSession = this.resolveMeetSession();
+    const sessionId = this.ActiveMeeting?.ID ?? (state.RoomName || this.LiveRoomName || 'meet-live');
+    const activeSpeakerId = state.ActiveSpeakerIdentities?.[0] ?? null;
+    const all = state.Local ? [state.Local, ...state.Remote] : [...state.Remote];
+    const speaker = activeSpeakerId ? all.find((p) => p.Identity === activeSpeakerId) : null;
+
+    if (this.activeSessionId !== sessionId) {
+      this.activeSessionId = sessionId;
+      meetSession?.StartSession(
+        {
+          SessionId: sessionId,
+          RoomName: state.RoomName || this.LiveRoomName,
+          MeetingId: this.ActiveMeeting?.ID ?? null,
+          Title: this.ActiveMeeting?.Title || state.RoomName || 'Meeting',
+          SourceDriverClass: 'MeetingsResource',
+          MicrophoneEnabled: state.LocalMedia.MicrophoneEnabled,
+          CameraEnabled: state.LocalMedia.CameraEnabled,
+          ScreenShareEnabled: state.LocalMedia.ScreenShareEnabled,
+          ActiveSpeakerName: speaker?.DisplayName ?? null,
+          ParticipantCount: all.length,
+          PreviewVideoStream: null,
+        },
+        {
+          ToggleMicrophone: () => roomComp.ToggleMicrophone(),
+          ToggleCamera: () => roomComp.ToggleCamera(),
+          LeaveCall: () => roomComp.LeaveRoom(),
+        }
+      );
+      return;
+    }
+
+    meetSession?.UpdateSession({
+      MicrophoneEnabled: state.LocalMedia.MicrophoneEnabled,
+      CameraEnabled: state.LocalMedia.CameraEnabled,
+      ScreenShareEnabled: state.LocalMedia.ScreenShareEnabled,
+      ActiveSpeakerName: speaker?.DisplayName ?? null,
+      ParticipantCount: all.length,
+    });
+  }
+
   public OnLiveRoomLeft(): void {
+    if (this.activeSessionId) {
+      this.resolveMeetSession()?.ClearSession(this.activeSessionId);
+      this.activeSessionId = null;
+    }
     this.LiveRoomName = '';
     this.ActiveMeeting = null;
     this.Phase = 'list';
     this.UpdateQueryParams?.({ meetingId: null, phase: null });
     this.publishAgentContext();
+  }
+
+  override ngOnDestroy(): void {
+    if (this.activeSessionId) {
+      this.resolveMeetSession()?.ClearSession(this.activeSessionId);
+      this.activeSessionId = null;
+    }
+    super.ngOnDestroy();
+  }
+
+  private resolveMeetSession(): MeetActiveSessionService | null {
+    const candidate = MJGlobal.Instance.GetGlobalObjectStore()?.['___SINGLETON__MeetActiveSessionService'];
+    return candidate && typeof (candidate as MeetActiveSessionService).StartSession === 'function'
+      ? (candidate as MeetActiveSessionService)
+      : null;
   }
 
   async GetResourceDisplayName(_data: ResourceData): Promise<string> {

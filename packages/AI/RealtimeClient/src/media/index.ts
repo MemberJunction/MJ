@@ -16,6 +16,7 @@
 export * from './attachVideoSource';
 export * from './frameCapture';
 export * from './frameSampler';
+export * from './greenRoomMedia';
 export * from './localMediaController';
 export * from './mediaStage';
 export * from './mediaLayout';

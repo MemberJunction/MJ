@@ -149,6 +149,7 @@ export {
 
 export {
   LIVEKIT_CANONICAL_TOPICS,
+  LIVEKIT_ROOM_STATE_TOPIC,
   LIVEKIT_LEGACY_TOPICS,
   LIVEKIT_LEGACY_TOPIC_TO_CANONICAL,
   LIVEKIT_TOPIC_COMPAT_ALIASES,
@@ -160,6 +161,7 @@ export {
   IsChatTopic,
   IsWhiteboardTopic,
   IsHandRaisedTopic,
+  IsRoomStateTopic,
   IsAgentStateTopic,
   IsValidAgentState,
   ReadAgentStateAttribute,
@@ -169,3 +171,19 @@ export {
   type LiveKitCanonicalAttribute,
   type LiveKitAgentState,
 } from './topic-registry';
+
+export {
+  GALLERY_PAGE_SIZES,
+  DEFAULT_GALLERY_PAGE_SIZE,
+  SortAndPaginateGalleryTiles,
+  type GalleryPageSize,
+  type GallerySortableParticipant,
+  type GallerySortInput,
+  type GallerySortResult,
+} from './gallery-tile-sorter';
+
+export {
+  SerializeRoomStateMessage,
+  ParseRoomStateMessage,
+  type LiveKitRoomStateMessage,
+} from './room-state-sync';

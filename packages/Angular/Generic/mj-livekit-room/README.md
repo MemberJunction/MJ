@@ -52,14 +52,24 @@ RealtimeBridgeResolver (MJServer) ──► @memberjunction/livekit-room-server
 `Mode` (`agent` / `join` / `preview`), `AgentID`, `AgentName`, `RoomName`, `DisplayName`, `TurnMode`, `AutoStart`,
 `AvatarNoticeLabels`, plus pass-through gates: `Layout`, `Title`, `ShowHeader`, `ShowControlBar`, `ShowChat`,
 `ShowParticipantsPanel`, `EnablePinning`, `EnableLayoutSwitcher`, `EnableNoiseFilter` (default `true`),
-`EnableBackgroundEffects` (default `true`), `ShowDiagnostics` (default `true`), `EnableShortcuts` (default `true`),
+`EnableBackgroundEffects` (default `true`), `EnableGalleryToolbar` (default `true`), `GalleryPageSize` (`9 | 16 | 25`),
+`IsHost`, `PreferredMicrophoneDeviceId`, `PreferredCameraDeviceId`, `PreferredSpeakerDeviceId`, `InitialBackgroundEffect`,
+`ShowDiagnostics` (default `true`), `EnableShortcuts` (default `true`),
 `ShowE2EEBanner` (default `true`), `ShowAgentState`, `ShowPreJoin`, `EnableRecording`, `StartWithMicrophone`,
 `StartWithCamera`, `AgentAvatarUrl`, `E2EEPassphrase`, `E2EEWorker`, and the device-control gates.
 
 ## Outputs
 
-`SessionStarted`, `Connected`, `Disconnected`, `ParticipantJoined`, `ParticipantLeft`, `DataReceived`,
+`SessionStarted`, `Connected`, `StateChanged`, `Disconnected`, `ParticipantJoined`, `ParticipantLeft`, `DataReceived`,
 `ErrorOccurred`.
+
+## Pre-Join Green Room (`<mj-meeting-lobby>`)
+
+`MJMeetingLobbyComponent` embeds a live `<mj-camera-check>` hardware preview backed by `MediaPreview`, browser speaker
+output selection with WebAudio verification tone playback (`TestSpeakerTone` via `setSinkId`), background effects
+(`Off`, `Blur`, `Virtual BG` presets), noise filter toggles, iOS audio unlock prompts, and Screen Wake Lock cleanup.
+All Green Room defaults are loaded and saved per user via `UserInfoEngine.Instance` (`mj.meet.greenRoom.defaults.v1`)
+with zero browser `localStorage` or `sessionStorage` usage.
 
 ## Saved layout
 
