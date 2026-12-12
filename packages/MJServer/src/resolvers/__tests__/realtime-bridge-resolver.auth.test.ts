@@ -260,6 +260,12 @@ describe('RealtimeBridgeResolver cross-instance StopLiveKitAgentRoomSession auth
 
     const registryRow = await LiveKitRoomRegistryService.Instance.GetRoomRecord('private-meet-99');
     expect(registryRow?.SessionBridgeCount).toBe(1);
+
+    // Repeated cross-instance stop on an already-Disconnected bridge must not double-decrement SessionBridgeCount
+    const repeatedStop = await resolver.StopLiveKitAgentRoomSession('bridge-inst-a', ctx);
+    expect(repeatedStop).toBe(true);
+    const registryAfterRepeat = await LiveKitRoomRegistryService.Instance.GetRoomRecord('private-meet-99');
+    expect(registryAfterRepeat?.SessionBridgeCount).toBe(1);
   });
 
   it('falls back to LiveKitRoomRegistry TurnStateJSON on Instance B when local GetRoomTurnState is null', async () => {

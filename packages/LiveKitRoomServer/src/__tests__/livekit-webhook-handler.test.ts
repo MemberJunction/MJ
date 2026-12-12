@@ -1,7 +1,25 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { EgressStatus, ParticipantInfo } from 'livekit-server-sdk';
 import {
+  ProviderBase,
+  type DatasetResultType,
+  type DatasetStatusResultType,
+  type EntityRecordNameResult,
+  type ILocalStorageProvider,
+  type IMetadataProvider,
+  type PotentialDuplicateResponse,
+  type ProviderType,
+  type RecordDependency,
+  type RecordMergeResult,
+  type RunQueryResult,
+  type RunViewResult,
+  type ScoredCandidate,
+  type TransactionGroupBase,
+  type UserInfo,
+} from '@memberjunction/core';
+import {
   BuildCompactTurnSnapshot,
+  DatabaseLiveKitRoomRegistryStore,
   HandleLiveKitWebhookHttp,
   HTTP_STATUS_BAD_REQUEST,
   HTTP_STATUS_OK,
@@ -14,6 +32,9 @@ import {
   LiveKitWebhookDispatcher,
   LiveKitWebhookParser,
   SerializeCompactTurnSnapshot,
+  type LiveKitSqlCapableProvider,
+  type LiveKitSqlParam,
+  type LiveKitSqlRow,
   type LiveKitWebhookHttpResponse,
   type LiveKitWebhookResponsePayload,
   type ParticipantUpdateClientLike,
@@ -286,5 +307,74 @@ describe('LiveKit webhook handler & mj.turn snapshot push', () => {
     expect(updateParticipant).toHaveBeenCalledTimes(2);
     const persistedTurn = await LiveKitRoomRegistryService.Instance.GetTurnState<{ FloorHolderAgentSessionId: string }>('turn-room-1');
     expect(persistedTurn?.FloorHolderAgentSessionId).toBe('AS-1');
+  });
+
+  it('retries TryMarkEgressProcessed CAS when a concurrent writer updates a different egress ID', async () => {
+    let roomStateJson: string | null = null;
+    let simulatedRaceDone = false;
+    const storeDb = new DatabaseLiveKitRoomRegistryStore();
+
+    class MockPgSqlProvider extends ProviderBase implements LiveKitSqlCapableProvider {
+      public override get PlatformKey(): 'postgresql' { return 'postgresql'; }
+      public get ProviderType(): ProviderType { return 'Database'; }
+      public get DatabaseConnection(): null { return null; }
+      public get InstanceConnectionString(): string { return ''; }
+      public get LocalStorageProvider(): ILocalStorageProvider { throw new Error('not used'); }
+      protected get AllowRefresh(): boolean { return false; }
+      protected get Metadata(): IMetadataProvider { return this; }
+      protected async InternalGetEntityRecordName(): Promise<string> { return ''; }
+      protected async InternalGetEntityRecordNames(): Promise<EntityRecordNameResult[]> { return []; }
+      public async GetRecordFavoriteStatus(): Promise<boolean> { return false; }
+      public async SetRecordFavoriteStatus(): Promise<void> { return; }
+      protected async InternalRunView<T>(): Promise<RunViewResult<T>> { return { Success: true, Results: [], UserView: null, RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '' }; }
+      protected async InternalRunViews<T>(): Promise<RunViewResult<T>[]> { return []; }
+      protected async InternalRunQuery(): Promise<RunQueryResult> { return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '' }; }
+      protected async InternalRunQueries(): Promise<RunQueryResult[]> { return []; }
+      protected async searchEntitiesSemanticPass(): Promise<ScoredCandidate[]> { return []; }
+      protected async InternalExecuteQueryFromSpec(): Promise<RunQueryResult> { return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '' }; }
+      protected async GetCurrentUser(): Promise<UserInfo> { throw new Error('not used'); }
+      public async GetRecordDependencies(): Promise<RecordDependency[]> { return []; }
+      public async GetRecordDuplicates(): Promise<PotentialDuplicateResponse> { return { Status: 'Success', PotentialDuplicateResult: [] }; }
+      public async MergeRecords(): Promise<RecordMergeResult> { return { Success: true, OverallStatus: 'Success', RecordStatus: [] }; }
+      public async GetDatasetByName(): Promise<DatasetResultType> { throw new Error('not used'); }
+      public async GetDatasetStatusByName(): Promise<DatasetStatusResultType> { throw new Error('not used'); }
+      public async CreateTransactionGroup(): Promise<TransactionGroupBase> { throw new Error('not used'); }
+
+      public async ExecuteSQL<T = LiveKitSqlRow>(query: string, params: LiveKitSqlParam[] = []): Promise<T[]> {
+        if (query.startsWith('SELECT')) {
+          return (roomStateJson === null
+            ? []
+            : [{ ID: 'row-1', RoomName: String(params[0]), SessionBridgeCount: 0, RoomStateJSON: roomStateJson, UpdatedAt: new Date() }]) as T[];
+        }
+        if (query.startsWith('INSERT INTO')) {
+          if (!simulatedRaceDone) {
+            simulatedRaceDone = true;
+            // Concurrent writer inserts a DIFFERENT egress ID first, triggering 23505 unique conflict
+            roomStateJson = JSON.stringify({ ProcessedEgressIDs: ['EG_OTHER'] });
+            throw new Error('duplicate key value violates unique constraint (23505)');
+          }
+          roomStateJson = String(params[1]);
+          return [{ ID: 'row-1' }] as T[];
+        }
+        if (query.startsWith('UPDATE')) {
+          const nextJson = String(params[1]);
+          const prevJson = params[2] as string | null;
+          if (roomStateJson === prevJson) {
+            roomStateJson = nextJson;
+            return [{ ID: 'row-1' }] as T[];
+          }
+          return [];
+        }
+        return [];
+      }
+    }
+
+    const mockSqlProvider = new MockPgSqlProvider();
+    const firstClaim = await storeDb.TryMarkEgressProcessed('race-room', 'EG_TARGET', undefined, mockSqlProvider);
+    expect(firstClaim).toBe(true);
+    expect(JSON.parse(roomStateJson ?? '{}')).toEqual({ ProcessedEgressIDs: ['EG_OTHER', 'EG_TARGET'] });
+
+    const duplicateClaim = await storeDb.TryMarkEgressProcessed('race-room', 'EG_TARGET', undefined, mockSqlProvider);
+    expect(duplicateClaim).toBe(false);
   });
 });

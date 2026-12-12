@@ -39,6 +39,9 @@ const MAX_TRACKED_EGRESS_IDS = 50;
 /** Maximum SQL Server retries when two instances race on the initial INSERT into LiveKitRoomRegistry. */
 const MAX_SQLSERVER_CAS_RETRIES = 2;
 
+/** Maximum CAS retries when concurrent room state updates race on different egress IDs in TryMarkEgressProcessed. */
+const MAX_EGRESS_CAS_RETRIES = 3;
+
 /** Core SQL schema fallback if the active provider does not declare ConfigData.MJCoreSchemaName. */
 const DEFAULT_CORE_SCHEMA = '__mj';
 
@@ -296,10 +299,6 @@ function appendEgressID(ids: string[] | undefined, egressID: string): string[] {
     return existing.slice(existing.length - MAX_TRACKED_EGRESS_IDS);
   }
   return existing;
-}
-
-function escapeSqlLiteral(value: string): string {
-  return value.replace(/'/g, "''");
 }
 
 function isUniqueConstraintErrorMessage(message: string): boolean {
@@ -758,91 +757,94 @@ export class DatabaseLiveKitRoomRegistryStore implements ILiveKitRoomRegistrySto
     if (!sqlProvider?.ExecuteSQL) {
       return this.offlineFallback.TryMarkEgressProcessed(roomName, egressID);
     }
-    const existing = await this.GetByRoomName(roomName, contextUser, provider);
-    const state = parseRoomState(existing?.RoomStateJSON ?? null);
-    if (state.ProcessedEgressIDs?.includes(egressID)) {
-      return false;
-    }
-    const nextState: LiveKitRoomStatePayload = {
-      ...state,
-      ProcessedEgressIDs: appendEgressID(state.ProcessedEgressIDs, egressID),
-    };
-    const nextJson = JSON.stringify(nextState);
 
     const schema = resolveSqlProviderSchema(sqlProvider);
-    const expectedPrevJson = existing?.RoomStateJSON ?? null;
+    for (let attempt = 0; attempt <= MAX_EGRESS_CAS_RETRIES; attempt++) {
+      const existing = await this.GetByRoomName(roomName, contextUser, provider);
+      const state = parseRoomState(existing?.RoomStateJSON ?? null);
+      if (state.ProcessedEgressIDs?.includes(egressID)) {
+        return false;
+      }
 
-    if (isPostgreSQL(sqlProvider)) {
+      const nextState: LiveKitRoomStatePayload = {
+        ...state,
+        ProcessedEgressIDs: appendEgressID(state.ProcessedEgressIDs, egressID),
+      };
+      const nextJson = JSON.stringify(nextState);
+      const expectedPrevJson = existing?.RoomStateJSON ?? null;
+
+      if (isPostgreSQL(sqlProvider)) {
+        if (!existing) {
+          try {
+            await sqlProvider.ExecuteSQL<RawRegistryRow>(
+              `INSERT INTO ${schema}."LiveKitRoomRegistry" ("RoomName", "SessionBridgeCount", "RoomStateJSON", "UpdatedAt")
+               VALUES ($1, 0, $2, NOW())`,
+              [roomName, nextJson],
+              { description: 'LiveKitRoomRegistry.TryMarkEgressProcessed(pg-insert)', ignoreLogging: true, isMutation: true },
+              contextUser,
+            );
+            return true;
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            if (isUniqueConstraintErrorMessage(msg)) {
+              continue;
+            }
+            throw err;
+          }
+        }
+        const rows = await sqlProvider.ExecuteSQL<RawRegistryRow>(
+          `UPDATE ${schema}."LiveKitRoomRegistry"
+           SET "RoomStateJSON" = $2, "UpdatedAt" = NOW()
+           WHERE "RoomName" = $1 AND "RoomStateJSON" IS NOT DISTINCT FROM $3
+           RETURNING "ID"`,
+          [roomName, nextJson, expectedPrevJson],
+          { description: 'LiveKitRoomRegistry.TryMarkEgressProcessed(pg-cas)', ignoreLogging: true, isMutation: true },
+          contextUser,
+        );
+        if (Array.isArray(rows) && rows.length > 0) {
+          return true;
+        }
+        continue;
+      }
+
       if (!existing) {
         try {
           await sqlProvider.ExecuteSQL<RawRegistryRow>(
-            `INSERT INTO ${schema}."LiveKitRoomRegistry" ("RoomName", "SessionBridgeCount", "RoomStateJSON", "UpdatedAt")
-             VALUES ($1, 0, $2, NOW())`,
+            `INSERT INTO [${schema}].[LiveKitRoomRegistry] ([RoomName], [SessionBridgeCount], [RoomStateJSON], [UpdatedAt])
+             VALUES (?, 0, ?, GETUTCDATE())`,
             [roomName, nextJson],
-            { description: 'LiveKitRoomRegistry.TryMarkEgressProcessed(pg-insert)', ignoreLogging: true, isMutation: true },
+            { description: 'LiveKitRoomRegistry.TryMarkEgressProcessed(mssql-insert)', ignoreLogging: true, isMutation: true },
             contextUser,
           );
           return true;
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           if (isUniqueConstraintErrorMessage(msg)) {
-            return false;
+            continue;
           }
           throw err;
         }
       }
+
+      const wherePrev = expectedPrevJson === null ? '[RoomStateJSON] IS NULL' : '[RoomStateJSON] = ?';
+      const params = expectedPrevJson === null ? [nextJson, roomName] : [nextJson, roomName, expectedPrevJson];
       const rows = await sqlProvider.ExecuteSQL<RawRegistryRow>(
-        `UPDATE ${schema}."LiveKitRoomRegistry"
-         SET "RoomStateJSON" = $2, "UpdatedAt" = NOW()
-         WHERE "RoomName" = $1 AND "RoomStateJSON" IS NOT DISTINCT FROM $3
-         RETURNING "ID"`,
-        [roomName, nextJson, expectedPrevJson],
-        { description: 'LiveKitRoomRegistry.TryMarkEgressProcessed(pg-cas)', ignoreLogging: true, isMutation: true },
+        `DECLARE @Out TABLE ([ID] UNIQUEIDENTIFIER);
+         UPDATE [${schema}].[LiveKitRoomRegistry]
+         SET [RoomStateJSON] = ?, [UpdatedAt] = GETUTCDATE()
+         OUTPUT INSERTED.[ID] INTO @Out
+         WHERE [RoomName] = ? AND ${wherePrev};
+         SELECT [ID] FROM @Out;`,
+        params,
+        { description: 'LiveKitRoomRegistry.TryMarkEgressProcessed(mssql-cas)', ignoreLogging: true, isMutation: true },
         contextUser,
       );
       if (Array.isArray(rows) && rows.length > 0) {
         return true;
       }
-      const refreshed = await this.GetByRoomName(roomName, contextUser, provider);
-      if (parseRoomState(refreshed?.RoomStateJSON ?? null).ProcessedEgressIDs?.includes(egressID)) {
-        return false;
-      }
-      return false;
     }
 
-    if (!existing) {
-      try {
-        await sqlProvider.ExecuteSQL<RawRegistryRow>(
-          `INSERT INTO [${schema}].[LiveKitRoomRegistry] ([RoomName], [SessionBridgeCount], [RoomStateJSON], [UpdatedAt])
-           VALUES (?, 0, ?, GETUTCDATE())`,
-          [roomName, nextJson],
-          { description: 'LiveKitRoomRegistry.TryMarkEgressProcessed(mssql-insert)', ignoreLogging: true, isMutation: true },
-          contextUser,
-        );
-        return true;
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        if (isUniqueConstraintErrorMessage(msg)) {
-          return false;
-        }
-        throw err;
-      }
-    }
-
-    const wherePrev = expectedPrevJson === null ? '[RoomStateJSON] IS NULL' : '[RoomStateJSON] = ?';
-    const params = expectedPrevJson === null ? [nextJson, roomName] : [nextJson, roomName, expectedPrevJson];
-    const rows = await sqlProvider.ExecuteSQL<RawRegistryRow>(
-      `DECLARE @Out TABLE ([ID] UNIQUEIDENTIFIER);
-       UPDATE [${schema}].[LiveKitRoomRegistry]
-       SET [RoomStateJSON] = ?, [UpdatedAt] = GETUTCDATE()
-       OUTPUT INSERTED.[ID] INTO @Out
-       WHERE [RoomName] = ? AND ${wherePrev};
-       SELECT [ID] FROM @Out;`,
-      params,
-      { description: 'LiveKitRoomRegistry.TryMarkEgressProcessed(mssql-cas)', ignoreLogging: true, isMutation: true },
-      contextUser,
-    );
-    return Array.isArray(rows) && rows.length > 0;
+    return false;
   }
 
   public async RecordEgressOutcome(
@@ -964,69 +966,6 @@ export class DatabaseLiveKitRoomRegistryStore implements ILiveKitRoomRegistrySto
       }
       throw err;
     }
-  }
-
-  private async tryAcquireViaMetadataFallback(
-    roomName: string,
-    holderID: string,
-    leaseTtlMs: number,
-    ownerUserID: string | null,
-    contextUser?: UserInfo,
-    provider?: IMetadataProvider,
-  ): Promise<SipClaimAttemptResult> {
-    const targetProvider = provider ?? Metadata.Provider;
-    const now = Date.now();
-    if (!targetProvider || typeof targetProvider.GetEntityObject !== 'function') {
-      const expiresAt = new Date(now + Math.max(1, Math.trunc(leaseTtlMs)));
-      return { Acquired: true, HolderID: holderID, ExpiresAt: expiresAt, Record: null };
-    }
-    const existing = await this.GetByRoomName(roomName, contextUser, provider);
-    if (
-      existing &&
-      existing.SipClaimedBy &&
-      existing.SipClaimedBy !== holderID &&
-      existing.SipClaimExpiresAt &&
-      existing.SipClaimExpiresAt.getTime() > now
-    ) {
-      return {
-        Acquired: false,
-        HolderID: existing.SipClaimedBy,
-        ExpiresAt: existing.SipClaimExpiresAt,
-        Record: existing,
-      };
-    }
-
-    const entity = await targetProvider.GetEntityObject<MJLiveKitRoomRegistryEntity>(LIVEKIT_ROOM_REGISTRY_ENTITY_NAME, contextUser);
-    if (existing) {
-      await entity.Load(existing.ID);
-    } else {
-      entity.RoomName = roomName;
-      entity.SessionBridgeCount = 0;
-    }
-    if (!entity.OwnerUserID && ownerUserID) {
-      entity.OwnerUserID = ownerUserID;
-    }
-    const expiresAt = new Date(now + leaseTtlMs);
-    entity.SipClaimedBy = holderID;
-    entity.SipClaimExpiresAt = expiresAt;
-    entity.UpdatedAt = new Date(now);
-    const saved = await entity.Save();
-    if (!saved) {
-      LogError(`[LiveKitRoomRegistry] Fallback Save failed for room ${roomName}: ${entity.LatestResult?.CompleteMessage ?? 'unknown'}`);
-      return {
-        Acquired: false,
-        HolderID: existing?.SipClaimedBy ?? null,
-        ExpiresAt: existing?.SipClaimExpiresAt ?? null,
-        Record: existing,
-      };
-    }
-    const record = entityToRecord(entity);
-    return {
-      Acquired: true,
-      HolderID: holderID,
-      ExpiresAt: expiresAt,
-      Record: record,
-    };
   }
 }
 

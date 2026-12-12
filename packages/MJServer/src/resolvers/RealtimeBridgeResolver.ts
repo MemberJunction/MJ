@@ -525,6 +525,7 @@ export class RealtimeBridgeResolver extends ResolverBase {
         }
       }
 
+      const wasActive = bridgeRow.Status !== 'Disconnected';
       bridgeRow.Status = 'Disconnected';
       bridgeRow.CloseReason = 'Explicit';
       bridgeRow.DisconnectedAt = new Date();
@@ -534,17 +535,19 @@ export class RealtimeBridgeResolver extends ResolverBase {
         return false;
       }
 
-      try {
-        await LiveKitRoomRegistryService.Instance.AdjustSessionBridgeCount(
-          roomName,
-          bridgeRow.HostInstanceID ?? 'cross-instance',
-          -1,
-          null,
-          user,
-          provider,
-        );
-      } catch (registryErr) {
-        LogError(`StopLiveKitAgentRoomSession: failed to decrement registry bridge count for room ${roomName}: ${registryErr instanceof Error ? registryErr.message : String(registryErr)}`);
+      if (wasActive) {
+        try {
+          await LiveKitRoomRegistryService.Instance.AdjustSessionBridgeCount(
+            roomName,
+            bridgeRow.HostInstanceID ?? 'cross-instance',
+            -1,
+            null,
+            user,
+            provider,
+          );
+        } catch (registryErr) {
+          LogError(`StopLiveKitAgentRoomSession: failed to decrement registry bridge count for room ${roomName}: ${registryErr instanceof Error ? registryErr.message : String(registryErr)}`);
+        }
       }
       return true;
     } catch (error) {
