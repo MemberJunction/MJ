@@ -349,6 +349,7 @@ import { MJListDetailFormComponent } from "./Entities/MJListDetail/mjlistdetail.
 import { MJListFormComponent } from "./Entities/MJList/mjlist.form.component";
 import { MJListInvitationFormComponent } from "./Entities/MJListInvitation/mjlistinvitation.form.component";
 import { MJListShareFormComponent } from "./Entities/MJListShare/mjlistshare.form.component";
+import { MJLiveKitRoomRegistryFormComponent } from "./Entities/MJLiveKitRoomRegistry/mjlivekitroomregistry.form.component";
 import { MJMCPServerConnectionFormComponent } from "./Entities/MJMCPServerConnection/mjmcpserverconnection.form.component";
 import { MJMCPServerConnectionPermissionFormComponent } from "./Entities/MJMCPServerConnectionPermission/mjmcpserverconnectionpermission.form.component";
 import { MJMCPServerConnectionToolFormComponent } from "./Entities/MJMCPServerConnectionTool/mjmcpserverconnectiontool.form.component";
@@ -856,6 +857,7 @@ declarations: [
     MJCommunicationSenderPermissionFormComponent,
     MJConversationDetailFormComponent,
     MJEntityActionParamFormComponent,
+    MJLiveKitRoomRegistryFormComponent,
     MJMagicLinkInviteRoleFormComponent,
     MJProcessRunFormComponent,
     MJTestRunFeedbackFormComponent,

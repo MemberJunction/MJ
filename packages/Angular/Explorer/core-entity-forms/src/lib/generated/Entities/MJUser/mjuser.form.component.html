@@ -4345,6 +4345,31 @@
         }
     </mj-collapsible-panel>
 
+    <!-- Live Kit Room Registries Section -->
+    <mj-collapsible-panel
+        SectionKey="mJLiveKitRoomRegistries"
+        SectionName="Live Kit Room Registries"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJLiveKitRoomRegistries')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Live Kit Room Registries','OwnerUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Live Kit Room Registries','OwnerUserID')"
+                [AllowLoad]="IsSectionExpanded('mJLiveKitRoomRegistries')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJLiveKitRoomRegistries', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
     <mj-form-panel-slot Entity="{{record.EntityInfo.Name}}" Slot="after-related" [Record]="record" [FormComponent]="this" [FormContext]="formContext"></mj-form-panel-slot>
 </mj-record-form-container>
         

@@ -227,7 +227,7 @@ import {
     SQLServerVectorDatabase,
 } from '@memberjunction/ai-vectors-sqlserver';
 
-// @memberjunction/core-entities (611 classes)
+// @memberjunction/core-entities (612 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -617,6 +617,7 @@ import {
     MJListEntityExtended,
     MJListInvitationEntity,
     MJListShareEntity,
+    MJLiveKitRoomRegistryEntity,
     MJMCPServerConnectionEntity,
     MJMCPServerConnectionPermissionEntity,
     MJMCPServerConnectionToolEntity,
@@ -2346,6 +2347,7 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJListEntityExtended,
     MJListInvitationEntity,
     MJListShareEntity,
+    MJLiveKitRoomRegistryEntity,
     MJMCPServerConnectionEntity,
     MJMCPServerConnectionPermissionEntity,
     MJMCPServerConnectionToolEntity,
@@ -2489,11 +2491,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJTagSynonymEntity,
     MJTaggedItemEntity,
     MJTaskDependencyEntity,
-    MJTaskEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJTaskEntity,
     MJTaskTypeEntity,
     MJTemplateCategoryEntity,
     MJTemplateContentEntity,
@@ -2693,11 +2695,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     HootSuiteGetSocialProfilesAction,
     HootSuiteSearchPostsAction,
     HootSuiteUpdateScheduledPostAction,
-    InstagramCreatePostAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    InstagramCreatePostAction,
     InstagramCreateStoryAction,
     InstagramGetAccountInsightsAction,
     InstagramGetBusinessPostsAction,
@@ -2897,11 +2899,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     TextToolLibrary,
     WhileStepHandler,
     WhiteboardChannelServer,
-    WhiteboardToolLibrary,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    WhiteboardToolLibrary,
     AntigravityCliAdapter,
     AntigravityCloudAdapter,
     ClaudeCodeCliAdapter,
@@ -3101,11 +3103,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJUserRoleEntityServer,
     MJUserRoutineEntityServer,
     MJUserRoutineRecipientEntityServer,
-    MJUserViewEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    MJUserViewEntityServer,
     MJUserWorkSurfacePreferenceEntityServer,
     MJVectorIndexEntityServer,
     MJWorkActivityEntityServer,
@@ -3305,11 +3307,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     RunCanonHarnessRefinerAction,
     RunCanonScorecardAction,
     RunCanonWorkflowHealthAction,
-    RunClusterAnalysisAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    RunClusterAnalysisAction,
     RunDecisionAction,
     RunRecordProcessAction,
     RunStoredQueryAction,
@@ -3442,7 +3444,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1514;
+export const CLASS_REGISTRATIONS_COUNT = 1515;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

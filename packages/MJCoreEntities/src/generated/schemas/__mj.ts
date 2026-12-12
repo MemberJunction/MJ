@@ -33864,6 +33864,81 @@ export const MJListSchema = z.object({
 export type MJListEntityType = z.infer<typeof MJListSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Live Kit Room Registries
+ */
+export const MJLiveKitRoomRegistrySchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    RoomName: z.string().describe(`
+        * * Field Name: RoomName
+        * * Display Name: Room Name
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Unique normalized LiveKit room name (or well-known extension lease key) coordinated across MJAPI instances.`),
+    HostInstanceID: z.string().nullable().describe(`
+        * * Field Name: HostInstanceID
+        * * Display Name: Host Instance ID
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Identifier of the MJAPI host instance (hostname:port:pid:bootId) currently hosting or last updating this room.`),
+    OwnerUserID: z.string().nullable().describe(`
+        * * Field Name: OwnerUserID
+        * * Display Name: Owner User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: Optional MJ: Users ID of the user who created or owns the LiveKit room.`),
+    SessionBridgeCount: z.number().describe(`
+        * * Field Name: SessionBridgeCount
+        * * Display Name: Session Bridge Count
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Current count of active AI agent session bridges joined to this LiveKit room.`),
+    SipClaimedBy: z.string().nullable().describe(`
+        * * Field Name: SipClaimedBy
+        * * Display Name: Sip Claimed By
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Host instance ID currently holding the optimistic CAS SIP claim or extension watcher lease for this room.`),
+    SipClaimExpiresAt: z.date().nullable().describe(`
+        * * Field Name: SipClaimExpiresAt
+        * * Display Name: Sip Claim Expires At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when the current SIP room claim or extension lease expires and becomes eligible for CAS takeover.`),
+    TurnStateJSON: z.string().nullable().describe(`
+        * * Field Name: TurnStateJSON
+        * * Display Name: Turn State JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON-serialized compact turn-taking snapshot (mj.turn) for cross-instance observability and fallback queries.`),
+    RoomStateJSON: z.string().nullable().describe(`
+        * * Field Name: RoomStateJSON
+        * * Display Name: Room State JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON-serialized room coordination state including processed egress recording outcomes and active bridge metadata.`),
+    UpdatedAt: z.date().describe(`
+        * * Field Name: UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()
+        * * Description: UTC timestamp of the most recent registry lease or state update.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    OwnerUser: z.string().nullable().describe(`
+        * * Field Name: OwnerUser
+        * * Display Name: Owner User
+        * * SQL Data Type: nvarchar(100)`),
+});
+
+export type MJLiveKitRoomRegistryEntityType = z.infer<typeof MJLiveKitRoomRegistrySchema>;
+
+/**
  * zod schema definition for the entity MJ: MCP Server Connection Permissions
  */
 export const MJMCPServerConnectionPermissionSchema = z.object({

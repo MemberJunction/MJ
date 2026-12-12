@@ -337,6 +337,7 @@ import type {
   MJListInvitationEntityType,
   MJListShareEntityType,
   MJListEntityType,
+  MJLiveKitRoomRegistryEntityType,
   MJMCPServerConnectionPermissionEntityType,
   MJMCPServerConnectionToolEntityType,
   MJMCPServerConnectionEntityType,
@@ -97957,6 +97958,200 @@ export class MJListEntity extends BaseEntity<MJListEntityType> {
     */
     get RefreshRoutine(): string | null {
         return this.Get('RefreshRoutine');
+    }
+}
+
+
+/**
+ * MJ: Live Kit Room Registries - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: LiveKitRoomRegistry
+ * * Base View: vwLiveKitRoomRegistries
+ * * @description Cross-instance coordination registry for LiveKit rooms, tracking host instance ownership, active session bridge counts, optimistic CAS SIP room claim leases, compact turn-state snapshots, and room/egress processing state.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Live Kit Room Registries')
+export class MJLiveKitRoomRegistryEntity extends BaseEntity<MJLiveKitRoomRegistryEntityType> {
+    /**
+    * Loads the MJ: Live Kit Room Registries record from the database
+    * @param ID: string - primary key value to load the MJ: Live Kit Room Registries record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJLiveKitRoomRegistryEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: RoomName
+    * * Display Name: Room Name
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Unique normalized LiveKit room name (or well-known extension lease key) coordinated across MJAPI instances.
+    */
+    get RoomName(): string {
+        return this.Get('RoomName');
+    }
+    set RoomName(value: string) {
+        this.Set('RoomName', value);
+    }
+
+    /**
+    * * Field Name: HostInstanceID
+    * * Display Name: Host Instance ID
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Identifier of the MJAPI host instance (hostname:port:pid:bootId) currently hosting or last updating this room.
+    */
+    get HostInstanceID(): string | null {
+        return this.Get('HostInstanceID');
+    }
+    set HostInstanceID(value: string | null) {
+        this.Set('HostInstanceID', value);
+    }
+
+    /**
+    * * Field Name: OwnerUserID
+    * * Display Name: Owner User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    * * Description: Optional MJ: Users ID of the user who created or owns the LiveKit room.
+    */
+    get OwnerUserID(): string | null {
+        return this.Get('OwnerUserID');
+    }
+    set OwnerUserID(value: string | null) {
+        this.Set('OwnerUserID', value);
+    }
+
+    /**
+    * * Field Name: SessionBridgeCount
+    * * Display Name: Session Bridge Count
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Current count of active AI agent session bridges joined to this LiveKit room.
+    */
+    get SessionBridgeCount(): number {
+        return this.Get('SessionBridgeCount');
+    }
+    set SessionBridgeCount(value: number) {
+        this.Set('SessionBridgeCount', value);
+    }
+
+    /**
+    * * Field Name: SipClaimedBy
+    * * Display Name: Sip Claimed By
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Host instance ID currently holding the optimistic CAS SIP claim or extension watcher lease for this room.
+    */
+    get SipClaimedBy(): string | null {
+        return this.Get('SipClaimedBy');
+    }
+    set SipClaimedBy(value: string | null) {
+        this.Set('SipClaimedBy', value);
+    }
+
+    /**
+    * * Field Name: SipClaimExpiresAt
+    * * Display Name: Sip Claim Expires At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp when the current SIP room claim or extension lease expires and becomes eligible for CAS takeover.
+    */
+    get SipClaimExpiresAt(): Date | null {
+        return this.Get('SipClaimExpiresAt');
+    }
+    set SipClaimExpiresAt(value: Date | null) {
+        this.Set('SipClaimExpiresAt', value);
+    }
+
+    /**
+    * * Field Name: TurnStateJSON
+    * * Display Name: Turn State JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: JSON-serialized compact turn-taking snapshot (mj.turn) for cross-instance observability and fallback queries.
+    */
+    get TurnStateJSON(): string | null {
+        return this.Get('TurnStateJSON');
+    }
+    set TurnStateJSON(value: string | null) {
+        this.Set('TurnStateJSON', value);
+    }
+
+    /**
+    * * Field Name: RoomStateJSON
+    * * Display Name: Room State JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: JSON-serialized room coordination state including processed egress recording outcomes and active bridge metadata.
+    */
+    get RoomStateJSON(): string | null {
+        return this.Get('RoomStateJSON');
+    }
+    set RoomStateJSON(value: string | null) {
+        this.Set('RoomStateJSON', value);
+    }
+
+    /**
+    * * Field Name: UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    * * Description: UTC timestamp of the most recent registry lease or state update.
+    */
+    get UpdatedAt(): Date {
+        return this.Get('UpdatedAt');
+    }
+    set UpdatedAt(value: Date) {
+        this.Set('UpdatedAt', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: OwnerUser
+    * * Display Name: Owner User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get OwnerUser(): string | null {
+        return this.Get('OwnerUser');
     }
 }
 
