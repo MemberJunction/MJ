@@ -38,6 +38,7 @@
           [FavoriteEntityIds]="FavoriteEntityIdSet"
           [SharedViewsCount]="SavedViewCounts.Shared"
           [RailMode]="RailMode"
+          [ActiveOverviewScope]="IsAtHomeLevel ? HomeViewsScope : null"
           (entitySelected)="OnEntitySelected($event)"
           (toggleCollapse)="ToggleNavigationPanel()"
           (sectionToggled)="StateService.toggleSection($event)"
@@ -241,7 +242,8 @@
                           Elevation="sm"
                           [BadgeText]="SavedViewCounts.Mine + ' mine'"
                           BadgeTone="neutral"
-                          BadgeVariant="subtle" />
+                          BadgeVariant="subtle"
+                          (click)="OpenViewsLibrary('all')" />
                         <mj-stat-tile
                           Label="Shared Views"
                           [Value]="SavedViewCounts.Shared"
@@ -252,7 +254,8 @@
                           Elevation="sm"
                           [BadgeText]="SavedViewCounts.Favorites + ' pinned'"
                           BadgeTone="neutral"
-                          BadgeVariant="subtle" />
+                          BadgeVariant="subtle"
+                          (click)="OpenViewsLibrary('shared')" />
                         <mj-stat-tile
                           Label="Favorites & Recents"
                           [Value]="FavoriteEntities.length + RecentRecords.length"
@@ -269,7 +272,7 @@
 
                     <!-- Jump Back In — Saved Views (or First-Time Onboarding) -->
                     @if (AccessibleSavedViews.length > 0) {
-                      <section class="studio-section" data-testid="studio-saved-views-section">
+                      <section #savedViewsSection class="studio-section" data-testid="studio-saved-views-section">
                         <div class="studio-section-head">
                           <h3 class="studio-section-title">
                             <i class="fa-solid fa-table-columns" aria-hidden="true"></i>

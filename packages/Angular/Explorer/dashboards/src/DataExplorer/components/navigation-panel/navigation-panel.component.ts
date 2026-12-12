@@ -247,6 +247,12 @@ export class NavigationPanelComponent extends BaseAngularComponent implements On
   /** Enables Command Studio workspace shortcuts (Overview, Favorites, Shared Views) and mode switcher. */
   @Input() ShowWorkspaceNav = false;
 
+  /**
+   * Active Command Studio Overview saved-views scope when at the home level (`'all' | 'mine' | 'shared' | 'favorites'`),
+   * or `null` when inspecting an entity. Controls which left-rail workspace shortcut is highlighted.
+   */
+  @Input() ActiveOverviewScope: SavedViewScope | null = null;
+
   /** Pinned saved views displayed in the left rail for one-click resume. */
   @Input() PinnedViews: SavedViewCardModel[] = [];
 

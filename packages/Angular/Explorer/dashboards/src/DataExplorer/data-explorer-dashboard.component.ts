@@ -132,6 +132,7 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
 
   /** Reference to the filter input for keyboard shortcuts */
   @ViewChild('filterInput') FilterInputRef: ElementRef<HTMLInputElement> | undefined;
+  @ViewChild('savedViewsSection') SavedViewsSectionRef: ElementRef<HTMLElement> | undefined;
 
   /** Reference to the view workspace (owns view CRUD + the inner data renderer) */
   @ViewChild(ViewWorkspaceComponent) ViewWorkspaceRef: ViewWorkspaceComponent | undefined;
@@ -1918,6 +1919,8 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
 
   /** Returns to Command Studio Overview Home from the left rail or breadcrumbs. */
   public OnOverviewSelected(): void {
+    this.HomeViewsScope = 'all';
+    this.HomeViewsExpanded = false;
     this.goToEntityBrowser();
   }
 
@@ -2007,14 +2010,59 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
     this.cdr.detectChanges();
   }
 
-  /** Navigates to the Data Explorer `Views` tab (optionally pre-scoped to `all` | `mine` | `shared` | `favorites`). */
+  /**
+   * Opens the Saved Views library scoped to `all` | `mine` | `shared` | `favorites`.
+   * If the host application defines a dedicated `Views` nav tab, navigates there; otherwise
+   * returns to the Command Studio Overview in-place, activates the requested scope filter,
+   * expands all matching views, and scrolls the Saved Views section into view.
+   */
   public async OpenViewsLibrary(scope?: SavedViewScope): Promise<void> {
     const app = this.findDataExplorerApp();
-    if (!app) {
+    if (app && (await this.appHasViewsNavItem(app))) {
+      const queryParams = scope && scope !== 'all' ? { scope } : undefined;
+      await this.navigationService.SwitchToApp(app.ID, 'Views', queryParams);
       return;
     }
-    const queryParams = scope && scope !== 'all' ? { scope } : undefined;
-    await this.navigationService.SwitchToApp(app.ID, 'Views', queryParams);
+
+    const targetScope: SavedViewScope = scope ?? 'all';
+    if (!this.IsAtHomeLevel) {
+      this.goToEntityBrowser();
+    }
+    this.HomeViewsScope = targetScope;
+    this.HomeViewsSearchText = '';
+    this.HomeViewsExpanded = true;
+    this.cdr.detectChanges();
+
+    const scrollToSavedViews = (): void => {
+      if (this.isDestroyed) {
+        return;
+      }
+      const section = this.SavedViewsSectionRef?.nativeElement;
+      if (section && typeof section.scrollIntoView === 'function') {
+        section.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(scrollToSavedViews);
+    } else {
+      scrollToSavedViews();
+    }
+  }
+
+  private async appHasViewsNavItem(app: { GetNavItems?: () => Promise<Array<{ Label?: string; Route?: string }>> | Array<{ Label?: string; Route?: string }> }): Promise<boolean> {
+    if (typeof app.GetNavItems !== 'function') {
+      return false;
+    }
+    try {
+      const items = await app.GetNavItems();
+      return Array.isArray(items) && items.some((item) => {
+        const label = item?.Label?.trim().toLowerCase();
+        const route = item?.Route?.trim().toLowerCase();
+        return label === 'views' || route === 'views';
+      });
+    } catch {
+      return false;
+    }
   }
 
   /** Navigates to the Data Explorer `Queries` tab. */

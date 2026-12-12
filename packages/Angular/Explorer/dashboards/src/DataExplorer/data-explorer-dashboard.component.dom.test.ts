@@ -50,7 +50,27 @@ import type { ExplorerRailMode, SavedViewCardModel, SavedViewScope } from './vie
  */
 
 /** Inert <mj-explorer-navigation-panel>: the persistent Command Studio left rail. */
-@Component({ standalone: true, selector: 'mj-explorer-navigation-panel', template: '' })
+@Component({
+  standalone: true,
+  selector: 'mj-explorer-navigation-panel',
+  template: `
+    <button
+      type="button"
+      data-testid="rail-overview-btn"
+      [class.active]="!selectedEntityName && (!ActiveOverviewScope || ActiveOverviewScope === 'all' || ActiveOverviewScope === 'mine')"
+      (click)="OverviewSelected.emit()">Overview</button>
+    <button
+      type="button"
+      data-testid="rail-favorites-views-btn"
+      [class.active]="!selectedEntityName && ActiveOverviewScope === 'favorites'"
+      (click)="ViewsLibraryRequested.emit('favorites')">Pinned Views</button>
+    <button
+      type="button"
+      data-testid="rail-shared-views-btn"
+      [class.active]="!selectedEntityName && ActiveOverviewScope === 'shared'"
+      (click)="ViewsLibraryRequested.emit('shared')">Shared with Me</button>
+  `,
+})
 class NavigationPanelStub {
   @Input() ShowWorkspaceNav = false;
   @Input() entities: EntityInfo[] = [];
@@ -70,6 +90,7 @@ class NavigationPanelStub {
   @Input() FavoriteEntityIds: UUIDSet | null = null;
   @Input() SharedViewsCount = 0;
   @Input() RailMode: ExplorerRailMode = 'apps';
+  @Input() ActiveOverviewScope: SavedViewScope | null = null;
   @Output() entitySelected = new EventEmitter<EntityInfo>();
   @Output() toggleCollapse = new EventEmitter<void>();
   @Output() sectionToggled = new EventEmitter<'favorites' | 'recent' | 'entities' | 'views'>();
@@ -1025,5 +1046,89 @@ describe('DataExplorerDashboardComponent (DOM)', () => {
     fixture.detectChanges();
     expect(QueryAll(fixture, '[data-testid="studio-view-card"]').length).toBe(1);
     expect(Text(fixture, '.svc-title')).toBe('Revenue Mix');
+  });
+
+  it('activates in-place Overview scoping, expands views, and highlights active rail shortcut when clicking Pinned Views or Shared with Me', async () => {
+    const mineView = {
+      ID: '33333333-3333-4333-8333-333333333331',
+      EntityID: ACCOUNTS.ID,
+      UserID: 'test-user-id',
+      Name: 'My Personal Accounts',
+      IsShared: false,
+      IsDefault: false,
+      SmartFilterEnabled: false,
+      UserCanView: true,
+      UserCanEdit: true,
+      UserCanDelete: true,
+      __mj_UpdatedAt: new Date('2026-12-10T10:00:00Z'),
+    } as unknown as MJUserViewEntityExtended;
+    const sharedViews = Array.from({ length: 10 }, (_, idx) => ({
+      ID: `44444444-4444-4444-8444-4444444444${String(idx).padStart(2, '0')}`,
+      EntityID: ACCOUNTS.ID,
+      UserID: 'other-user-id',
+      Name: `Team Shared View ${idx + 1}`,
+      IsShared: true,
+      IsDefault: false,
+      SmartFilterEnabled: false,
+      UserCanView: true,
+      UserCanEdit: false,
+      UserCanDelete: false,
+      __mj_UpdatedAt: new Date(`2026-12-${String(10 - Math.min(idx, 9)).padStart(2, '0')}T10:00:00Z`),
+    })) as unknown as MJUserViewEntityExtended[];
+
+    const { fixture } = await renderExplorer({
+      entities: [ACCOUNTS],
+      savedViews: [mineView, ...sharedViews],
+    });
+
+    // Pin 1 view so Pinned Views scope has a concrete card
+    const mineCard = fixture.componentInstance.AccessibleSavedViews.find((v) => v.ID === mineView.ID)!;
+    await fixture.componentInstance.OnToggleSavedViewPin(mineCard, new MouseEvent('click'));
+    fixture.detectChanges();
+
+    // Seed a stale search query to ensure rail shortcut clears it
+    fixture.componentInstance.OnHomeViewsSearchChanged('nonexistent');
+    fixture.detectChanges();
+
+    // 1. Click "Shared with Me" from Overview -> switches scope to 'shared', expands all 10 shared views, highlights rail item
+    (Query(fixture, '[data-testid="rail-shared-views-btn"]') as HTMLElement).click();
+    await settle();
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance.IsAtHomeLevel).toBe(true);
+    expect(fixture.componentInstance.HomeViewsScope).toBe('shared');
+    expect(fixture.componentInstance.HomeViewsExpanded).toBe(true);
+    expect(fixture.componentInstance.HomeViewsSearchText).toBe('');
+    expect(QueryAll(fixture, '[data-testid="studio-view-card"]').length).toBe(10);
+    expect(Query(fixture, '[data-testid="rail-shared-views-btn"]')?.classList.contains('active')).toBe(true);
+    expect(Query(fixture, '[data-testid="rail-overview-btn"]')?.classList.contains('active')).toBe(false);
+
+    // 2. Navigate into an entity workspace, then click "Pinned Views" -> returns to Overview, filters to 'favorites', highlights rail item
+    fixture.componentInstance.OnEntitySelected(ACCOUNTS);
+    await settle();
+    fixture.detectChanges();
+    expect(fixture.componentInstance.IsAtHomeLevel).toBe(false);
+
+    (Query(fixture, '[data-testid="rail-favorites-views-btn"]') as HTMLElement).click();
+    await settle();
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance.IsAtHomeLevel).toBe(true);
+    expect(fixture.componentInstance.HomeViewsScope).toBe('favorites');
+    expect(fixture.componentInstance.HomeViewsExpanded).toBe(true);
+    expect(QueryAll(fixture, '[data-testid="studio-view-card"]').length).toBe(1);
+    expect(Text(fixture, '[data-testid="studio-view-card"]')).toContain('My Personal Accounts');
+    expect(Query(fixture, '[data-testid="rail-favorites-views-btn"]')?.classList.contains('active')).toBe(true);
+    expect(Query(fixture, '[data-testid="rail-shared-views-btn"]')?.classList.contains('active')).toBe(false);
+
+    // 3. Click "Overview" -> resets scope to 'all' and highlights Overview
+    (Query(fixture, '[data-testid="rail-overview-btn"]') as HTMLElement).click();
+    await settle();
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance.HomeViewsScope).toBe('all');
+    expect(fixture.componentInstance.HomeViewsExpanded).toBe(false);
+    expect(Query(fixture, '[data-testid="rail-overview-btn"]')?.classList.contains('active')).toBe(true);
+    expect(Query(fixture, '[data-testid="rail-favorites-views-btn"]')?.classList.contains('active')).toBe(false);
   });
 });
