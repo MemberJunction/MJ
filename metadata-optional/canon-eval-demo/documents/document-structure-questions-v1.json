@@ -1,0 +1,115 @@
+{
+  "SchemaVersion": "cwrs-document-structure-questions/v1",
+  "Document": "org-handbook-cwrs-volunteer-facility.pdf-spec.json",
+  "Purpose": "Document retrieval questions over the CWRS Volunteer and Facility Handbook. Each names the section (as its heading path) and the pages that hold the answer, and a phrase the answer text contains. The document-structure integration bundle (IT237) checks every expected section and page against what the pipeline actually extracted, then runs RunDocumentRetrievalBenchmark to compare passage search, outline navigation, and outline navigation from headings alone. Several answers sit under headings that share no words with the question (DS-08 asks about fuel under 'Power Outage Procedure', DS-12 about who answers questions under 'Welcome'), so headings alone miss them while previews, summaries and search find them.",
+  "Questions": [
+    {
+      "ID": "DS-01",
+      "Question": "How many hours of orientation must a new volunteer complete before handling an animal?",
+      "ExpectedSectionPath": "Volunteer Onboarding > Orientation Schedule",
+      "ExpectedPages": [
+        2
+      ],
+      "AnswerContains": "6 hours of orientation"
+    },
+    {
+      "ID": "DS-02",
+      "Question": "How long is a volunteer background check valid?",
+      "ExpectedSectionPath": "Volunteer Onboarding > Background Checks",
+      "ExpectedPages": [
+        3
+      ],
+      "AnswerContains": "valid for 24 months"
+    },
+    {
+      "ID": "DS-03",
+      "Question": "Which form does a 16 year old volunteer need signed by a guardian?",
+      "ExpectedSectionPath": "Volunteer Onboarding > Background Checks",
+      "ExpectedPages": [
+        3
+      ],
+      "AnswerContains": "form CWRS-V7"
+    },
+    {
+      "ID": "DS-04",
+      "Question": "What gloves or gauntlets are required when handling a raptor?",
+      "ExpectedSectionPath": "Animal Handling > Personal Protective Equipment",
+      "ExpectedPages": [
+        4
+      ],
+      "AnswerContains": "Kevlar gauntlets"
+    },
+    {
+      "ID": "DS-05",
+      "Question": "How quickly must a bite be reported to the shift lead?",
+      "ExpectedSectionPath": "Animal Handling > Bite and Scratch Reporting",
+      "ExpectedPages": [
+        5
+      ],
+      "AnswerContains": "within 1 hour"
+    },
+    {
+      "ID": "DS-06",
+      "Question": "What dilution of disinfectant do the footbaths outside the quarantine ward use?",
+      "ExpectedSectionPath": "Facility Operations > Quarantine Ward Access",
+      "ExpectedPages": [
+        6
+      ],
+      "AnswerContains": "1 to 32 dilution"
+    },
+    {
+      "ID": "DS-07",
+      "Question": "What salinity range is the otter pool kept at?",
+      "ExpectedSectionPath": "Facility Operations > Pool Water Quality",
+      "ExpectedPages": [
+        7
+      ],
+      "AnswerContains": "between 30 and 34 parts per thousand"
+    },
+    {
+      "ID": "DS-08",
+      "Question": "How many hours can the backup generator run on its fuel?",
+      "ExpectedSectionPath": "Facility Operations > Power Outage Procedure",
+      "ExpectedPages": [
+        8
+      ],
+      "AnswerContains": "36 hours of fuel"
+    },
+    {
+      "ID": "DS-09",
+      "Question": "Within how many hours of arrival must an animal be entered in the intake registry?",
+      "ExpectedSectionPath": "Records and Data > Intake Registry Entries",
+      "ExpectedPages": [
+        9
+      ],
+      "AnswerContains": "within 2 hours of arrival"
+    },
+    {
+      "ID": "DS-10",
+      "Question": "How long are shift handoff logs kept?",
+      "ExpectedSectionPath": "Records and Data > Shift Handoff Logs",
+      "ExpectedPages": [
+        10
+      ],
+      "AnswerContains": "kept for 7 years"
+    },
+    {
+      "ID": "DS-11",
+      "Question": "What number do I call for an animal emergency after hours?",
+      "ExpectedSectionPath": "Emergency Contacts",
+      "ExpectedPages": [
+        11
+      ],
+      "AnswerContains": "360-555-0147"
+    },
+    {
+      "ID": "DS-12",
+      "Question": "Who answers questions about this handbook?",
+      "ExpectedSectionPath": "Welcome",
+      "ExpectedPages": [
+        1
+      ],
+      "AnswerContains": "Priya Natarajan"
+    }
+  ]
+}

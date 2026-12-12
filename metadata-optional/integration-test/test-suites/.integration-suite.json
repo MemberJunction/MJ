@@ -3088,6 +3088,17 @@
           "primaryKey": {
             "ID": "9EEB89B9-60A5-44CE-9CED-BE4011AE7A0A"
           }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT237 - Document Structure: Pages, Outlines and Sections",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "95496299-0DE9-42AF-9E04-9E8774D38000"
+          }
         }
       ]
     },

@@ -131,9 +131,9 @@ describe('Wave 0.2 Canon Metadata Contracts', () => {
         const entityPerms = readJson<EntityPermissionSeed[]>('metadata/entity-permissions/.canon-graph-permissions.json');
         const syncConfig = readJson<{ directoryOrder: string[] }>('metadata/.mj-sync.json');
 
-        it('seeds deterministic grants for all 3 shipped graphs (UI=Read, Developer=Use, Integration=Use) per A27', () => {
-            expect(graphPerms).toHaveLength(9);
-            const expectedGraphs = ['MJ Canon', 'Library Knowledge', 'MJ Schema'] as const;
+        it('seeds deterministic grants for all 4 shipped graphs (UI=Read, Developer=Use, Integration=Use) per A27', () => {
+            const expectedGraphs = ['MJ Canon', 'Library Knowledge', 'MJ Schema', 'Document Structure'] as const;
+            expect(graphPerms).toHaveLength(expectedGraphs.length * 3);
             const expectedByRole = [
                 { role: 'UI', level: 'Read' },
                 { role: 'Developer', level: 'Use' },

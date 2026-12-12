@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT237 - Document Structure: Pages, Outlines and Sections",
+    "Description": "Runs the CWRS Volunteer and Facility Handbook (an 11-page PDF with a bookmark outline) through the real content pipeline and checks that an agent can navigate it: pages and headings survive Extract and Segment, Get Document Outline numbers and nests the sections, Read Document Section reads by section, page range and in parts, the Document Structure graph walks item to sections to subsections and drops deleted chunks, the shipped Section Summary process writes each summary once, and every CWRS document-structure question's expected section and pages match what was extracted. Ends by running the document retrieval benchmark over the real chunks.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "16 chunks with the right page, title and parent; a 16-section outline with nested page ranges; section, page-range and continued reads; 16 derived Contains edges (one into each chunk) that drop a deleted chunk; 15 section summaries written once; all 12 world-model questions match; search and the full outline find every answer, headings alone do not."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "document-structure"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "96DE35C1-4E32-4CBD-901D-EFDE0622DE2F"
+  }
+}

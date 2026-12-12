@@ -48,4 +48,5 @@ export * from './GraphEvidenceRetractor.js';
 export * from './ArtifactGraphIndexer.js';
 export * from './evaluation/gold-set/index.js';
 export * from './evaluation/answer-eval/index.js';
+export * from './evaluation/document-retrieval/index.js';
 

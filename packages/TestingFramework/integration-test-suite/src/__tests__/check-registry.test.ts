@@ -175,6 +175,7 @@ import { RLSPerformanceChecks } from '../checks/rls-performance.checks';
 import { RLSSecurityPenTestChecks } from '../checks/rls-security-pentest.checks';
 import { RLSTransactionPerfGuardChecks } from '../checks/rls-transaction-perf-guards.checks';
 import { MessagingAdaptersChecks } from '../checks/messaging-adapters.checks';
+import { DocumentStructureChecks } from '../checks/document-structure.checks';
 
 const makeCheck = (id: string): NamedCheck => ({ Id: id, Name: id, Fn: async () => { /* pass */ } });
 
@@ -415,6 +416,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['canon-wave8-importers-triggers-skip', CanonWave8ImportersTriggersSkipChecks, 3], // W8_1-W8_3 Wave 8 Slices 8.1-8.4: SKOS, Portable Bundles, Ossie 0.1.1, Metric Triggers, Skip Bridge (IT228)
         ['rls-transaction-perf-guards', RLSTransactionPerfGuardChecks, 6], // TPG1-TPG6 Live dual-DB RLS transaction-speed, I/O, plan-cache reuse & cold-compile regression guards (IT233)
         ['messaging-adapters', MessagingAdaptersChecks, 6], // MA1-MA6 UserCache singleton integrity, fail-closed sender resolution, IsDirectlyDiscoverable, AllowedAgentIDs, and live RBAC on @mention & thread affinity (IT236)
+        ['document-structure', DocumentStructureChecks, 6], // DS1-DS6 PDF pages and bookmarks through Extract/Segment, Get Document Outline, Read Document Section, the Document Structure graph, Section Summary, CWRS world questions and the retrieval benchmark (IT237)
     ];
 
     for (const [prefix, checks, expectedCount] of bundles) {
@@ -516,7 +518,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'canon-wave1-push': 4,
         'canon-wave1-lookups': 3,
         'canon-wave1-memory': 3,
-        'canon-wave1b-extraction': 23,
+        'canon-wave1b-extraction': 24,
         'canon-wave1b-extraction-live': 3,
         'canon-wave1b-extraction-replay': 6,
         'canon-wave1b-multimodal': 5,
@@ -602,6 +604,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'materialized-entity-read': 2,
         'materialized-read': 3,
         'messaging-adapters': 6,
+        'document-structure': 6,
         'metadata-consistency': 8,
         'metadata-payload-client': 3,
         'metadata-sync': 9,
@@ -833,7 +836,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(348);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(349);
     });
 });
 
@@ -986,6 +989,12 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'docs-semantic-graph.DSG6',
         'docs-slides-sheets-library.DSL3',
         'docs-slides-sheets-library.DSL8',
+        'document-structure.DS1',
+        'document-structure.DS2',
+        'document-structure.DS3',
+        'document-structure.DS4',
+        'document-structure.DS5',
+        'document-structure.DS6',
         'encrypted-read-client.ER1',
         'encrypted-read-client.ER2',
         'encrypted-read-client.ER3',

@@ -1,0 +1,486 @@
+/**
+ * document-structure.checks.ts — the 'document-structure' bundle (DS1–DS6): a long PDF goes through
+ * the real content pipeline and comes out as a document an agent can navigate — pages, headings, an
+ * outline, readable sections, a structure graph, section summaries — against real rows.
+ *
+ * TRANSPORT: **SERVER** — the pipeline, the actions and the graph engine run in-process against
+ * `ctx.Provider`, as the calling user.
+ *
+ * TIER: deterministic + **RequiresMutation** (the checks write a source, an item and its chunks;
+ * Teardown removes them).
+ *
+ * THE DOCUMENT is the CWRS world's Volunteer and Facility Handbook
+ * (`metadata-optional/canon-eval-demo/documents/org-handbook-cwrs-volunteer-facility.pdf-spec.json`):
+ * 11 pages, a two-level bookmark outline, one section whose heading is not printed on its page, and a
+ * cover page before the first heading. It is built with the same deterministic PDF writer the
+ * committed PDF was made with, and served by an in-memory source driver.
+ *
+ * WHAT STANDS IN: the SOURCE (an in-memory Discover driver, so the walk needs no network) and the
+ * section-summary MODEL CALL (`ManagedPromptSectionSummarizer.Summarize`, stubbed so the tier needs no
+ * API key). Everything else is the shipped code: the extractor, the segmenter, the stages and their
+ * record process filter, the committer, both actions through `ActionEngineServer`, the graph engine
+ * and the Document Structure graph's foreign-key providers.
+ *
+ * WHAT IS PINNED: DS1 the PDF's pages and bookmarks survive extraction and segmentation (16 chunks,
+ * the right page, title and parent on each); DS2 Get Document Outline numbers the sections, nests them
+ * and widens a parent's pages over its subsections; DS3 Read Document Section reads by section, by page
+ * range, and in parts with ContinueAfterChunkID; DS4 the Document Structure graph walks item →
+ * sections → subsections (one Contains edge into each of the 16 chunks) and drops a deleted chunk; DS5 the shipped Section Summary process selects
+ * the source's titled chunks, writes each summary once, and the outline shows it; DS6 every world-model
+ * question's expected section and pages match what was extracted, and the retrieval benchmark runs over
+ * the real chunks.
+ */
+import { BaseEntity, CompositeKey, RunView } from '@memberjunction/core';
+import { FilterByUUIDs, RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { Assert, AssertEqual, IntegrationCheckContext, IntegrationCheckRegistry, NamedCheck, SkipCheck } from '@memberjunction/testing-integration';
+import { ActionEngineServer } from '@memberjunction/actions';
+import { RunActionParams, type ActionResult } from '@memberjunction/actions-base';
+import { AIEngine } from '@memberjunction/aiengine';
+import { AIEngineBase } from '@memberjunction/ai-engine-base';
+import {
+    ConfidenceScale,
+    type DiscoverRequest,
+    type DiscoverWalkEnd,
+    type DiscoveredItem,
+    type LocatorFetchRequest,
+    type LocatorFetchResponse,
+    type OutlineChunkRow,
+} from '@memberjunction/content-pipeline-base';
+import { AutotagBase } from '@memberjunction/content-autotagging';
+import {
+    BuildDocumentRetrievalCorpus,
+    FormatDocumentRetrievalReport,
+    LoadContentPipelineExtractors,
+    LoadContentPipelineStages,
+    ManagedPromptSectionSummarizer,
+    OutlineRetriever,
+    PassageSearchRetriever,
+    PipelineProcessor,
+    RunDocumentRetrievalBenchmark,
+    type RetrievalCorpusChunk,
+    type SectionSummaryRequest,
+    type SectionSummaryResult,
+} from '@memberjunction/content-pipeline';
+import { LoadDocumentOutlineActions, type OutlineSectionOutput } from '@memberjunction/core-actions';
+import { GraphEngine, KnowledgeHubMetadataEngine } from '@memberjunction/core-entities';
+import type {
+    MJContentFileTypeEntity,
+    MJContentItemChunkEntity,
+    MJContentItemEntity,
+    MJContentSourceEntity,
+    MJContentSourceTypeEntity,
+    MJContentTypeEntity,
+    MJRecordProcessEntity,
+} from '@memberjunction/core-entities';
+import { BuildCwrsHandbookPdf, LoadCwrsHandbookSpec, LoadDocumentStructureQuestions } from './document-structure-world';
+
+const BUNDLE = 'document-structure';
+const MARKER = '(mj-integration-test — safe to delete)';
+const DRIVER_KEY = 'IT-DocumentStructureSource';
+const HANDBOOK_URL = 'it-docstruct://cwrs/org-handbook-cwrs-volunteer-facility.pdf';
+const STRUCTURE_GRAPH = 'Document Structure';
+const SECTION_SUMMARY_PROCESS = 'Content Pipeline — Section Summary';
+
+/** The handbook bytes the source serves; set in Setup. */
+let HandbookBytes: Uint8Array = new Uint8Array();
+
+/** A one-document source: the walk lists the handbook, the fetch returns its bytes. */
+@RegisterClass(AutotagBase, DRIVER_KEY)
+export class DocumentStructureSourceDriver extends AutotagBase {
+    public async *Discover(request: DiscoverRequest): AsyncGenerator<DiscoveredItem, DiscoverWalkEnd | void, undefined> {
+        const confidence = request.Confidence ?? ConfidenceScale;
+        yield {
+            URL: HANDBOOK_URL,
+            Fields: [{ Field: 'Title', Value: 'CWRS Volunteer and Facility Handbook', Confidence: confidence.DiscoveredTitle }],
+        };
+    }
+    public async Fetch(request: LocatorFetchRequest): Promise<LocatorFetchResponse> {
+        if (request.URL !== HANDBOOK_URL) {
+            throw new Error(`'${request.URL}' not found`);
+        }
+        return { Content: HandbookBytes, ResolvedURL: request.URL };
+    }
+}
+
+/** Bundle state. */
+interface BundleState {
+    Skip: boolean;
+    SkipReason: string;
+    ModelID: string;
+    Prefix: string;
+    SourceID: string;
+    ItemID: string;
+    Created: { entity: string; id: string }[];
+    OriginalSummarize?: typeof ManagedPromptSectionSummarizer.prototype.Summarize;
+    SummaryRequests: SectionSummaryRequest[];
+}
+let S: BundleState;
+
+function guardSkip(): void {
+    if (S?.Skip) {
+        SkipCheck(S.SkipReason);
+    }
+}
+
+/** Run `stages` over `recordIDs` as a shipped Record Process would, failing on any Failed record. */
+async function run(ctx: IntegrationCheckContext, stages: string[], recordIDs: string[], options: Record<string, unknown> = {}): Promise<void> {
+    const processor = new PipelineProcessor({ Stages: stages, IsTest: false, Configuration: options });
+    const context = { Provider: ctx.Provider, ContextUser: ctx.User };
+    for (const id of recordIDs) {
+        const result = await processor.ProcessRecord({ RecordID: id } as never, context);
+        Assert(result.Status !== 'Failed', `${stages.join('>')} failed for ${id}: ${result.ErrorMessage}`);
+    }
+}
+
+async function rows<T>(ctx: IntegrationCheckContext, entity: string, filter: string, orderBy?: string): Promise<T[]> {
+    const result = await RunView.FromMetadataProvider(ctx.Provider).RunView<T>(
+        { EntityName: entity, ExtraFilter: filter, OrderBy: orderBy, ResultType: 'entity_object', BypassCache: true },
+        ctx.User,
+    );
+    Assert(result.Success, `RunView ${entity}: ${result.ErrorMessage}`);
+    return result.Results;
+}
+
+const liveChunks = (ctx: IntegrationCheckContext) =>
+    rows<MJContentItemChunkEntity>(ctx, 'MJ: Content Item Chunks', `ContentItemID='${S.ItemID}' AND DeleteStatus IS NULL`, 'Sequence');
+
+async function create<T extends BaseEntity>(ctx: IntegrationCheckContext, entityName: string, init: (e: T) => void): Promise<T> {
+    const e = await ctx.Provider.GetEntityObject<T>(entityName, ctx.User);
+    e.NewRecord();
+    init(e);
+    Assert(await e.Save(), `${entityName} save: ${e.LatestResult?.CompleteMessage}`);
+    S.Created.push({ entity: entityName, id: (e as unknown as { ID: string }).ID });
+    return e;
+}
+
+/** Source type → file type → content type → source (with section summaries on). */
+async function buildFixture(ctx: IntegrationCheckContext): Promise<void> {
+    const sourceType = await create<MJContentSourceTypeEntity>(ctx, 'MJ: Content Source Types', (e) => {
+        e.Name = `${S.Prefix}-st ${MARKER}`;
+        e.DriverClass = DRIVER_KEY;
+    });
+    const fileType = await create<MJContentFileTypeEntity>(ctx, 'MJ: Content File Types', (e) => {
+        e.Name = `${S.Prefix}-ft ${MARKER}`;
+    });
+    const contentType = await create<MJContentTypeEntity>(ctx, 'MJ: Content Types', (e) => {
+        e.Name = `${S.Prefix}-ct ${MARKER}`;
+        e.AIModelID = S.ModelID;
+        e.MinTags = 1;
+        e.MaxTags = 5;
+    });
+    const source = await create<MJContentSourceEntity>(ctx, 'MJ: Content Sources', (e) => {
+        e.Name = `${S.Prefix}-src ${MARKER}`;
+        e.ContentTypeID = contentType.ID;
+        e.ContentSourceTypeID = sourceType.ID;
+        e.ContentFileTypeID = fileType.ID;
+        e.URL = 'it-docstruct://cwrs';
+        e.ForceDiscovery = true;
+        e.Configuration = JSON.stringify({ SectionSummaries: { Enabled: true } });
+    });
+    S.SourceID = source.ID;
+    await KnowledgeHubMetadataEngine.Instance.Config(true, ctx.User, ctx.Provider);
+    await AIEngineBase.Instance.Config(true, ctx.User, ctx.Provider);
+}
+
+/** Run a registered, Active action as the caller, with no execution log. */
+async function runAction(ctx: IntegrationCheckContext, name: string, params: Record<string, unknown>): Promise<{ Result: ActionResult; Output: (name: string) => unknown }> {
+    await ActionEngineServer.Instance.Config(false, ctx.User);
+    const action = ActionEngineServer.Instance.Actions.find((a) => a.Name === name && a.Status === 'Active');
+    Assert(action != null, `the "${name}" action must be seeded and Active (push metadata/actions)`);
+    const p = new RunActionParams();
+    p.Action = action!;
+    p.ContextUser = ctx.User;
+    p.Params = Object.entries(params).map(([Name, Value]) => ({ Name, Value, Type: 'Input' as const }));
+    p.Filters = [];
+    p.SkipActionLog = true;
+    const result = await ActionEngineServer.Instance.RunAction(p);
+    const output = (n: string) => result.Params?.find((x) => x.Name === n && (x.Type === 'Output' || x.Type === 'Both'))?.Value;
+    return { Result: result, Output: output };
+}
+
+/** The outline as the action returns it. */
+async function outline(ctx: IntegrationCheckContext): Promise<OutlineSectionOutput[]> {
+    const { Result, Output } = await runAction(ctx, 'Get Document Outline', { ContentItemID: S.ItemID });
+    AssertEqual(Result.Success, true, `Get Document Outline: ${Result.Message}`);
+    return Output('Outline') as OutlineSectionOutput[];
+}
+
+function sectionTitled(sections: readonly OutlineSectionOutput[], title: string): OutlineSectionOutput {
+    const found = sections.find((s) => s.Title === title);
+    Assert(found != null, `the outline has a '${title}' section`);
+    return found!;
+}
+
+/** Stub the section-summary model call: a deterministic summary naming the section. */
+function installSummaryStub(): void {
+    S.OriginalSummarize = ManagedPromptSectionSummarizer.prototype.Summarize;
+    ManagedPromptSectionSummarizer.prototype.Summarize = async (request: SectionSummaryRequest): Promise<SectionSummaryResult> => {
+        S.SummaryRequests.push(request);
+        return { Summary: `Summary of ${request.HeadingPath} (pages ${request.PageRange ?? 'unknown'}).`, PromptRunID: null };
+    };
+}
+
+/** The chunks as a retrieval corpus. */
+function toCorpusChunks(chunks: readonly MJContentItemChunkEntity[]): RetrievalCorpusChunk[] {
+    return chunks.map(
+        (c): RetrievalCorpusChunk & OutlineChunkRow => ({
+            ID: c.ID,
+            Sequence: c.Sequence,
+            SegmentTitle: c.SegmentTitle,
+            ParentChunkID: c.ParentChunkID,
+            PageNumber: c.PageNumber,
+            Description: c.Description,
+            Text: c.Text ?? '',
+        }),
+    );
+}
+
+const EXPECTED_TITLES = [
+    null,
+    'Welcome',
+    'Volunteer Onboarding',
+    'Orientation Schedule',
+    'Background Checks',
+    'Animal Handling',
+    'Personal Protective Equipment',
+    'Bite and Scratch Reporting',
+    'Facility Operations',
+    'Quarantine Ward Access',
+    'Pool Water Quality',
+    'Power Outage Procedure',
+    'Records and Data',
+    'Intake Registry Entries',
+    'Shift Handoff Logs',
+    'Emergency Contacts',
+];
+const EXPECTED_PAGES = [1, 1, 2, 2, 3, 4, 4, 5, 6, 6, 7, 8, 9, 9, 10, 11];
+
+export const DocumentStructureChecks: NamedCheck[] = [
+    {
+        Id: `${BUNDLE}.DS1`,
+        Name: 'DS1: a PDF keeps its pages and bookmarks through Extract and Segment — each chunk records its section, page and parent',
+        RequiresMutation: true,
+        Fn: async (ctx): Promise<void> => {
+            guardSkip();
+            await buildFixture(ctx);
+            await run(ctx, ['Discover'], [S.SourceID]);
+            const items = await rows<MJContentItemEntity>(ctx, 'MJ: Content Items', `ContentSourceID='${S.SourceID}'`);
+            AssertEqual(items.length, 1, 'the walk found the handbook');
+            S.ItemID = items[0].ID;
+            await run(ctx, ['Extract'], [S.ItemID]);
+            await run(ctx, ['Segment'], [S.ItemID]);
+
+            const item = (await rows<MJContentItemEntity>(ctx, 'MJ: Content Items', `ID='${S.ItemID}'`))[0];
+            const text = item.Text ?? '';
+            AssertEqual(text.split('\f').length, 11, 'one form feed between each of the 11 pages');
+            Assert(text.includes('# Welcome') && text.includes('## Orientation Schedule'), 'trusted bookmarks become Markdown headings');
+            Assert(text.includes('# Emergency Contacts'), "a bookmark whose heading is not printed on its page is inserted");
+
+            const chunks = await liveChunks(ctx);
+            AssertEqual(JSON.stringify(chunks.map((c) => c.SegmentTitle)), JSON.stringify(EXPECTED_TITLES), 'one chunk per section, in reading order');
+            AssertEqual(JSON.stringify(chunks.map((c) => c.PageNumber)), JSON.stringify(EXPECTED_PAGES), 'each chunk records its page');
+            const byTitle = (t: string) => chunks.find((c) => c.SegmentTitle === t)!;
+            Assert(UUIDsEqual(byTitle('Orientation Schedule').ParentChunkID ?? '', byTitle('Volunteer Onboarding').ID), 'a subsection points at its section');
+            AssertEqual(byTitle('Animal Handling').ParentChunkID, null, 'a top-level section has no parent');
+            console.log(`      → DS1: ${chunks.length} chunks over 11 pages, 15 headed sections, parents set`);
+        },
+    },
+    {
+        Id: `${BUNDLE}.DS2`,
+        Name: "DS2: Get Document Outline numbers and nests the sections, and a section's pages cover its subsections",
+        RequiresMutation: true,
+        Fn: async (ctx): Promise<void> => {
+            guardSkip();
+            const { Result, Output } = await runAction(ctx, 'Get Document Outline', { ContentItemID: S.ItemID });
+            AssertEqual(Result.ResultCode, 'SUCCESS', `Get Document Outline: ${Result.Message}`);
+            AssertEqual(Output('SectionCount'), 16, 'sixteen sections, counting the cover text before the first heading');
+            AssertEqual(Output('PageCount'), 11, 'eleven pages');
+            AssertEqual(Output('HasHeadings'), true, 'the document has headings');
+            const sections = Output('Outline') as OutlineSectionOutput[];
+            const onboarding = sectionTitled(sections, 'Volunteer Onboarding');
+            const checks = sectionTitled(sections, 'Background Checks');
+            AssertEqual(checks.HeadingPath, 'Volunteer Onboarding > Background Checks', 'full heading path');
+            AssertEqual(checks.ParentNumber, onboarding.Number, 'a subsection names its section by number');
+            AssertEqual(`${onboarding.StartPage}-${onboarding.EndPage}`, '2-3', "a section's pages cover its subsections");
+            Assert((Result.Message ?? '').includes(`  ${checks.Number}. Background Checks (p. 3)`), 'the message is the outline as indented text');
+
+            const missing = await runAction(ctx, 'Get Document Outline', { ContentItemID: '00000000-0000-0000-0000-000000000000' });
+            AssertEqual(missing.Result.ResultCode, 'ITEM_NOT_FOUND', 'an item that does not exist reads as not found');
+            console.log(`      → DS2: ${sections.length} sections, Volunteer Onboarding spans pages 2-3`);
+        },
+    },
+    {
+        Id: `${BUNDLE}.DS3`,
+        Name: 'DS3: Read Document Section reads by section, by page range, and in parts with ContinueAfterChunkID',
+        RequiresMutation: true,
+        Fn: async (ctx): Promise<void> => {
+            guardSkip();
+            const sections = await outline(ctx);
+            const checks = sectionTitled(sections, 'Background Checks');
+            const bySection = await runAction(ctx, 'Read Document Section', { ContentItemID: S.ItemID, Section: String(checks.Number) });
+            AssertEqual(bySection.Result.ResultCode, 'SUCCESS', `by section: ${bySection.Result.Message}`);
+            Assert(String(bySection.Output('Text')).includes('valid for 24 months'), 'the section text holds its content');
+            AssertEqual(bySection.Output('FirstPage'), 3, 'and its page');
+
+            const byPages = await runAction(ctx, 'Read Document Section', { ContentItemID: S.ItemID, StartPage: 7, EndPage: 8 });
+            const pageTitles = (byPages.Output('Chunks') as Array<{ Title: string | null }>).map((c) => c.Title);
+            AssertEqual(JSON.stringify(pageTitles), JSON.stringify(['Pool Water Quality', 'Power Outage Procedure']), 'a page range reads those pages');
+
+            const parts: string[] = [];
+            let after: unknown = undefined;
+            for (let i = 0; i < 20; i++) {
+                const part = await runAction(ctx, 'Read Document Section', { ContentItemID: S.ItemID, StartPage: 1, EndPage: 11, MaxCharacters: 400, ...(after ? { ContinueAfterChunkID: after } : {}) });
+                if (part.Result.ResultCode === 'NO_TEXT') {
+                    break;
+                }
+                parts.push(...(part.Output('Chunks') as Array<{ ChunkID: string }>).map((c) => c.ChunkID));
+                after = part.Output('ContinueAfterChunkID');
+                if (!part.Output('Truncated')) {
+                    break;
+                }
+            }
+            AssertEqual(parts.length, 16, 'reading in parts returns every chunk exactly once');
+            AssertEqual(new Set(parts.map((p) => p.toLowerCase())).size, 16, 'with no chunk repeated');
+
+            const unknown = await runAction(ctx, 'Read Document Section', { ContentItemID: S.ItemID, Section: '99' });
+            AssertEqual(unknown.Result.ResultCode, 'SECTION_NOT_FOUND', 'an unknown section is reported');
+            const malformed = await runAction(ctx, 'Read Document Section', { ContentItemID: "x' OR 1=1 --", Section: '1' });
+            AssertEqual(malformed.Result.ResultCode, 'INVALID_PARAMETER', 'a malformed ID is refused before any read');
+            console.log(`      → DS3: section, page range and ${parts.length}-chunk continued read all correct`);
+        },
+    },
+    {
+        Id: `${BUNDLE}.DS4`,
+        Name: 'DS4: the Document Structure graph walks item → sections → subsections as Contains edges and drops a deleted chunk',
+        RequiresMutation: true,
+        Fn: async (ctx): Promise<void> => {
+            guardSkip();
+            await GraphEngine.Instance.Config(false, ctx.User, ctx.Provider);
+            const seed = { EntityName: 'MJ: Content Items', RecordID: S.ItemID };
+            const walk = () => GraphEngine.Instance.Subgraph(STRUCTURE_GRAPH, [seed], { Depth: 2, Direction: 'Out', EdgeTypes: ['Contains'], MaxNodes: 100 }, ctx.User, ctx.Provider);
+            const before = await walk();
+            Assert(!before.Message, `the graph is readable: ${before.Message}`);
+            AssertEqual(before.Edges.length, 16, 'one edge into every chunk: seven top-level sections under the item, nine subsections under their sections');
+            Assert(before.Edges.every((e) => e.TypeName === 'Contains' && e.Origin === 'Derived'), 'every edge is a derived Contains edge');
+            const fromItem = before.Edges.filter((e) => UUIDsEqual(e.Source.RecordID, S.ItemID));
+            AssertEqual(fromItem.length, 7, 'the item contains its seven top-level sections');
+
+            const chunks = await liveChunks(ctx);
+            const pool = chunks.find((c) => c.SegmentTitle === 'Pool Water Quality')!;
+            pool.DeleteStatus = 'Pending';
+            Assert(await pool.Save(), `mark deleted: ${pool.LatestResult?.CompleteMessage}`);
+            try {
+                const after = await walk();
+                AssertEqual(after.Edges.length, 15, 'a chunk marked for deletion drops out of the graph');
+                Assert(!after.Edges.some((e) => UUIDsEqual(e.Target.RecordID, pool.ID)), 'no edge points at it');
+                Assert(!(await outline(ctx)).some((s) => s.Title === 'Pool Water Quality'), 'and out of the outline');
+            } finally {
+                pool.DeleteStatus = null;
+                Assert(await pool.Save(), `restore: ${pool.LatestResult?.CompleteMessage}`);
+            }
+            console.log(`      → DS4: ${before.Edges.length} Contains edges; a deleted chunk leaves the graph and the outline`);
+        },
+    },
+    {
+        Id: `${BUNDLE}.DS5`,
+        Name: "DS5: the shipped Section Summary process selects the source's titled chunks, writes each summary once, and the outline shows it",
+        RequiresMutation: true,
+        Fn: async (ctx): Promise<void> => {
+            guardSkip();
+            const process = (await rows<MJRecordProcessEntity>(ctx, 'MJ: Record Processes', `Name='${SECTION_SUMMARY_PROCESS}'`))[0];
+            Assert(process != null && process.Status === 'Active', `the '${SECTION_SUMMARY_PROCESS}' record process is seeded and Active`);
+            const selected = () => rows<MJContentItemChunkEntity>(ctx, 'MJ: Content Item Chunks', `(${process.ScopeFilter}) AND ContentItemID='${S.ItemID}'`, 'Sequence');
+            const before = await selected();
+            AssertEqual(before.length, 15, "the process's own filter selects the item's 15 titled chunks (not the cover text)");
+
+            const options = { MinSectionCharacters: 0 };
+            await run(ctx, ['SectionSummary'], before.map((c) => c.ID), options);
+            AssertEqual(S.SummaryRequests.length, 15, 'one model call per section');
+            const checksRequest = S.SummaryRequests.find((r) => r.HeadingPath === 'Volunteer Onboarding > Background Checks');
+            Assert(checksRequest != null && checksRequest.PageRange === '3', 'the model is told the full heading path and pages');
+            Assert(checksRequest!.SectionText.includes('valid for 24 months'), "and given the section's own text");
+
+            AssertEqual((await selected()).length, 0, 'summarized chunks leave the selection');
+            await run(ctx, ['SectionSummary'], before.map((c) => c.ID), options);
+            AssertEqual(S.SummaryRequests.length, 15, 'a second run calls the model for nothing');
+
+            const sections = await outline(ctx);
+            AssertEqual(sectionTitled(sections, 'Background Checks').Summary, 'Summary of Volunteer Onboarding > Background Checks (pages 3).', 'the outline shows the summary');
+            console.log('      → DS5: 15 sections summarized once each; the outline carries the summaries');
+        },
+    },
+    {
+        Id: `${BUNDLE}.DS6`,
+        Name: "DS6: every world-model question's section and pages match what was extracted, and the retrieval benchmark runs over the real chunks",
+        RequiresMutation: true,
+        Fn: async (ctx): Promise<void> => {
+            guardSkip();
+            const set = LoadDocumentStructureQuestions();
+            const corpus = BuildDocumentRetrievalCorpus('CWRS Volunteer and Facility Handbook', toCorpusChunks(await liveChunks(ctx)));
+            for (const q of set.Questions) {
+                const section = corpus.Outline.Sections.find((s) => s.HeadingPath === q.ExpectedSectionPath);
+                Assert(section != null, `${q.ID}: the handbook has a section '${q.ExpectedSectionPath}'`);
+                const text = FilterByUUIDs(corpus.Chunks, section!.ChunkIDs).map((c) => c.Text).join(' ');
+                Assert(text.includes(q.AnswerContains), `${q.ID}: '${q.ExpectedSectionPath}' holds '${q.AnswerContains}'`);
+                Assert(q.ExpectedPages.every((p) => p >= (section!.StartPage ?? 0) && p <= (section!.EndPage ?? 0)), `${q.ID}: pages ${q.ExpectedPages} fall in the section`);
+            }
+            const report = await RunDocumentRetrievalBenchmark({
+                Questions: set.Questions,
+                Corpus: corpus,
+                Retrievers: [new PassageSearchRetriever(), new OutlineRetriever(), new OutlineRetriever({ UseSummaries: false, UsePreviews: false })],
+                K: 3,
+            });
+            console.log(FormatDocumentRetrievalReport(report).split('\n').map((l) => `      ${l}`).join('\n'));
+            const byName = new Map(report.Results.map((r) => [r.Summary.Retriever, r.Summary]));
+            AssertEqual(byName.get('Search')?.AnswerFoundAtK, 1, 'search finds every answer within three passages');
+            AssertEqual(byName.get('Outline')?.SectionHitAtK, 1, 'the outline, with summaries and previews, finds every section within three');
+            Assert((byName.get('Outline (headings only)')?.SectionHitAtK ?? 1) < 1, 'headings alone miss an answer only the section text names');
+            console.log(`      → DS6: ${set.Questions.length} questions match the extracted document; benchmark recorded above`);
+        },
+    },
+];
+
+for (const check of DocumentStructureChecks) {
+    IntegrationCheckRegistry.Instance.Register(check);
+}
+
+IntegrationCheckRegistry.Instance.RegisterLifecycle(BUNDLE, {
+    Setup: async (ctx: IntegrationCheckContext): Promise<void> => {
+        S = { Skip: false, SkipReason: '', ModelID: '', Prefix: `mj-ds-${Date.now()}`, SourceID: '', ItemID: '', Created: [], SummaryRequests: [] };
+        LoadContentPipelineStages();
+        LoadContentPipelineExtractors();
+        LoadDocumentOutlineActions();
+        HandbookBytes = BuildCwrsHandbookPdf(LoadCwrsHandbookSpec());
+        await AIEngine.Instance.Config(false, ctx.User, ctx.Provider);
+        const model = AIEngine.Instance.VectorIndexes[0]?.EmbeddingModelID ?? AIEngine.Instance.Models[0]?.ID;
+        if (!model) {
+            S.Skip = true;
+            S.SkipReason = 'no AI model to give the test content type';
+            return;
+        }
+        S.ModelID = model;
+        installSummaryStub();
+    },
+    Teardown: async (ctx: IntegrationCheckContext): Promise<void> => {
+        if (!S) return;
+        if (S.OriginalSummarize) {
+            ManagedPromptSectionSummarizer.prototype.Summarize = S.OriginalSummarize;
+        }
+        if (S.SourceID) {
+            const items = await rows<MJContentItemEntity>(ctx, 'MJ: Content Items', `ContentSourceID='${S.SourceID}'`).catch(() => []);
+            for (const item of items) {
+                // Subsections before their sections: ParentChunkID is a foreign key to the same table.
+                for (const chunk of await rows<MJContentItemChunkEntity>(ctx, 'MJ: Content Item Chunks', `ContentItemID='${item.ID}'`, 'Sequence DESC').catch(() => [])) {
+                    await chunk.Delete().catch(() => undefined);
+                }
+                await item.Delete().catch(() => undefined);
+            }
+        }
+        for (const rec of [...S.Created].reverse()) {
+            const e = await ctx.Provider.GetEntityObject<BaseEntity>(rec.entity, ctx.User).catch(() => undefined);
+            if (e && (await e.InnerLoad(CompositeKey.FromID(rec.id)).catch(() => false))) {
+                await e.Delete().catch(() => undefined);
+            }
+        }
+    },
+});

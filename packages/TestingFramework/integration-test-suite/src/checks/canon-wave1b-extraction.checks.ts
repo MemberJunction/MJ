@@ -49,10 +49,14 @@ import {
     GraphStageExecutionSummary,
     LEGACY_DETERMINISTIC_CONCEPT_SYNTHESIZER,
     MANAGED_PROMPT_CONCEPT_SYNTHESIZER,
+    EXTRACTION_CONTENT_ITEM_ALIAS,
+    EXTRACTION_SECTION_ALIAS,
     SEGMENT_STAGE,
     TAG_STAGE,
+    UNGROUNDED_EVIDENCE_CONFIDENCE_CEILING,
     ValidateModelExtractionOutput,
 } from '@memberjunction/content-pipeline';
+import type { ExtractionEvidence } from '@memberjunction/content-pipeline-base';
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import { Assert, AssertEqual, IntegrationCheckRegistry } from '@memberjunction/testing-integration';
 import type { IntegrationCheckContext, NamedCheck } from '@memberjunction/testing-integration';
@@ -523,6 +527,106 @@ export const CanonWave1bExtractionChecks: NamedCheck[] = [
                 );
                 AssertEqual(concepts.TotalRowCount, 0, 'Unconfigured GraphStage must persist zero concepts');
                 AssertEqual(edges.TotalRowCount, 0, 'Unconfigured GraphStage must persist zero edges');
+            } catch (err) {
+                failed = true;
+                throw err;
+            } finally {
+                await RunCleanups(cleanups, failed);
+            }
+        },
+    },
+    // W1B_24: Evidence quotes are aligned to the chunk text and stored on the SourcedFrom edge, on a real DB
+    {
+        Id: `${BUNDLE}.W1B_24`,
+        Name: "W1B_24: a model's evidence quote is located in the chunk text and stored on the SourcedFrom edge with offsets; a fabricated quote is stored as NotFound with its confidence capped",
+        Fn: async (ctx: IntegrationCheckContext) => {
+            const cleanups: CleanupFn[] = [];
+            let failed = false;
+            try {
+                const suffix = randomUUID().slice(0, 8);
+                const chunkText =
+                    'Net Dollar Retention measures recurring revenue kept from existing customers over twelve months. ' +
+                    'Invoices raised for expansion count toward it; refunds reduce it.';
+                const fixture = await CreateDbFixture(ctx, cleanups, { suffix, chunkTexts: [chunkText] });
+                const grounded = `Expansion Invoices ${suffix}`;
+                const fabricated = `Quarterly Arrears Billing ${suffix}`;
+
+                // Stands in for the model only: its raw payload goes through the same validator call as
+                // ManagedPromptConceptSynthesizer makes, so alignment and confidence capping are the shipped code.
+                const extractor: IGraphModelExtractor = {
+                    CanResolveModel: async () => ({ Resolved: true }),
+                    ExtractSection: async (req: ExtractSectionConceptsRequest): Promise<ExtractSectionConceptsResult> => {
+                        const raw = {
+                            concepts: [
+                                { name: grounded, conceptType: 'Term', description: 'Invoices for upsell revenue.', evidenceQuote: 'Invoices raised for expansion count toward it' },
+                                { name: fabricated, conceptType: 'Term', description: 'Billing in arrears.', evidenceQuote: 'Expansion invoices are billed quarterly in arrears', confidence: 0.95 },
+                            ],
+                            edges: [],
+                        };
+                        const validated = ValidateModelExtractionOutput(raw, {
+                            GraphID: req.GraphID,
+                            ContentItemID: req.Section.ContentItemID,
+                            ContentSourceID: req.Section.ContentSourceID,
+                            SectionID: req.Section.SectionID,
+                            SectionAlias: EXTRACTION_SECTION_ALIAS,
+                            ContentItemAlias: EXTRACTION_CONTENT_ITEM_ALIAS,
+                            HeadingPath: req.Section.Hints.HeadingPath,
+                            AuthorityTier: req.Section.Hints.AuthorityTier ?? req.OverlayConfig.AuthorityTier,
+                            AuthorityTierID: req.OverlayConfig.AuthorityTierID,
+                            DocumentTags: req.Section.Hints.Tags,
+                            ExistingConcepts: req.ExistingConcepts,
+                            ConceptTypes: req.ConceptTypes,
+                            GroundingTargets: req.GroundingTargets,
+                            EdgeTypeRules: req.EdgeTypeRules,
+                            SectionText: req.Section.Text,
+                            SectionTextIsChunkText: true,
+                        });
+                        return { Concepts: validated.Concepts, Edges: validated.Edges, ModelResolved: true, CostUSD: 0 };
+                    },
+                };
+
+                const outcome = await (BasePipelineStage.Resolve(GRAPH_STAGE) as GraphStage).Run(
+                    BuildWorkingRecord(fixture, []),
+                    BuildLiveStageContext(ctx, { Enabled: true, GraphID: fixture.Graph.ID }, { ModelExtractor: extractor }),
+                );
+                AssertEqual(outcome.Status, 'Complete', `GraphStage outcome: ${outcome.Message ?? ''}`);
+
+                const rv = RunView.FromMetadataProvider(ctx.Provider);
+                const [conceptRes, edgeRes] = await rv.RunViews<MJGraphConceptEntity | MJGraphEdgeEntity>(
+                    [
+                        { EntityName: 'MJ: Graph Concepts', ExtraFilter: `GraphID = '${EscapeSQLString(fixture.Graph.ID)}'`, ResultType: 'simple' },
+                        { EntityName: 'MJ: Graph Edges', ExtraFilter: `GraphID = '${EscapeSQLString(fixture.Graph.ID)}' AND EdgeType = 'SourcedFrom'`, ResultType: 'simple' },
+                    ],
+                    ctx.User,
+                );
+                Assert(conceptRes.Success && edgeRes.Success, `reads failed: ${conceptRes.ErrorMessage} ${edgeRes.ErrorMessage}`);
+                const concepts = conceptRes.Results as MJGraphConceptEntity[];
+                const edges = edgeRes.Results as MJGraphEdgeEntity[];
+                const evidenceOf = (name: string): { Edge: MJGraphEdgeEntity; Evidence: ExtractionEvidence } => {
+                    const concept = concepts.find((c) => c.Name === name);
+                    Assert(concept != null, `concept '${name}' persisted`);
+                    const edge = edges.find((e) => UUIDsEqual(e.SourceRecordID, concept!.ID));
+                    Assert(edge != null, `'${name}' has a SourcedFrom edge`);
+                    const attributes = JSON.parse(edge!.Attributes ?? '{}') as { Evidence?: ExtractionEvidence };
+                    Assert(attributes.Evidence != null, `'${name}' SourcedFrom edge stores {"Evidence": ...} in Attributes`);
+                    return { Edge: edge!, Evidence: attributes.Evidence! };
+                };
+
+                const ok = evidenceOf(grounded);
+                AssertEqual(ok.Evidence.Status, 'Exact', 'a verbatim quote is located exactly');
+                AssertEqual(
+                    chunkText.slice(ok.Evidence.StartOffset ?? -1, ok.Evidence.EndOffset ?? -1),
+                    ok.Evidence.SourceText,
+                    "the stored offsets slice the chunk's own text back to the stored passage",
+                );
+                const bad = evidenceOf(fabricated);
+                AssertEqual(bad.Evidence.Status, 'NotFound', 'a fabricated quote is stored as NotFound, not dropped');
+                AssertEqual(bad.Evidence.SourceText, null, 'with no source passage');
+                Assert(
+                    (bad.Edge.Confidence ?? 1) <= UNGROUNDED_EVIDENCE_CONFIDENCE_CEILING,
+                    `the ungrounded concept's provenance confidence is capped at ${UNGROUNDED_EVIDENCE_CONFIDENCE_CEILING}, got ${bad.Edge.Confidence}`,
+                );
+                Assert((ok.Edge.Confidence ?? 0) > UNGROUNDED_EVIDENCE_CONFIDENCE_CEILING, 'the grounded one is not');
             } catch (err) {
                 failed = true;
                 throw err;
