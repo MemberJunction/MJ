@@ -336,6 +336,8 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
       // entity/policy render & selection state so stale labels or drill-downs cannot
       // linger or be persisted during the 50ms recluster debounce.
       this.runToken++;
+      this.isLoading = false;
+      this.errorMessage = null;
       this.SelectedCluster = null;
       this.SelectedClusterMembers = [];
       this.Clusters = [];

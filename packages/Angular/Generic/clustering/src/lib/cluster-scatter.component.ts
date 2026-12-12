@@ -425,6 +425,9 @@ export class ClusterScatterComponent implements AfterViewInit, OnDestroy, OnChan
 
     /** Commit the edited label. */
     public CommitLabelEdit(cluster: ClusterInfo): void {
+        if (this.EditingClusterId !== cluster.Id) {
+            return;
+        }
         const oldLabel = cluster.Label;
         const newLabel = this.EditingLabelDraft.trim();
         if (newLabel.length > 0 && newLabel !== oldLabel) {
@@ -434,12 +437,14 @@ export class ClusterScatterComponent implements AfterViewInit, OnDestroy, OnChan
             this.LabelEdited.emit({ ClusterId: cluster.Id, OldLabel: oldLabel, NewLabel: newLabel });
         }
         this.EditingClusterId = null;
+        this.EditingLabelDraft = '';
         this.cdr.detectChanges();
     }
 
     /** Cancel editing. */
     public CancelLabelEdit(): void {
         this.EditingClusterId = null;
+        this.EditingLabelDraft = '';
         this.cdr.detectChanges();
     }
 
@@ -575,6 +580,19 @@ export class ClusterScatterComponent implements AfterViewInit, OnDestroy, OnChan
     }
 
     ngOnChanges(changes: SimpleChanges): void {
+        if (changes['Points'] && this.Points.length === 0) {
+            this.SelectedPoint = null;
+            this.HoveredPoint = null;
+        }
+        if (
+            changes['Clusters'] &&
+            (this.Clusters.length === 0 ||
+                (this.EditingClusterId !== null && !this.Clusters.some((c) => c.Id === this.EditingClusterId)))
+        ) {
+            this.EditingClusterId = null;
+            this.EditingLabelDraft = '';
+        }
+
         this.computeCentroids();
 
         // Emit AfterClusteringComplete when new data arrives

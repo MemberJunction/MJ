@@ -989,5 +989,89 @@ describe('ClusterViewRendererComponent (DOM)', () => {
       });
       expect(setSettingSpy).not.toHaveBeenCalled();
     });
+
+    it('tears down child SelectedPoint and EditingLabelDraft when entity is replaced while isLoading is true', async () => {
+      const entityV1 = makeClusterEntity();
+      Object.defineProperty(entityV1, 'FieldLevelSecurityApplies', { get: () => true, configurable: true });
+      entityV1.GetDeniedReadFields = () => new Set<string>();
+
+      const entityV2Stricter = makeClusterEntity();
+      Object.defineProperty(entityV2Stricter, 'FieldLevelSecurityApplies', { get: () => true, configurable: true });
+      entityV2Stricter.GetDeniedReadFields = () => new Set<string>(['description']);
+
+      const { gqlProvider, setSettingSpy } = stubPipeline({
+        runAIPromptResult: [
+          { clusterId: 0, label: 'Privileged Secret Cluster A' },
+          { clusterId: 1, label: 'Privileged Secret Cluster B' },
+        ],
+      });
+
+      let clusterCall = 0;
+      let resolveSecondCluster!: (res: ClusterVisualizationResult) => void;
+      vi.spyOn(ClusteringService.prototype, 'RunClustering').mockImplementation(() => {
+        clusterCall++;
+        if (clusterCall === 2) {
+          return new Promise<ClusterVisualizationResult>((resolve) => {
+            resolveSecondCluster = resolve;
+          });
+        }
+        return Promise.resolve(buildSampleClusteringResult());
+      });
+
+      const fixture = renderComponentFixture(ClusterViewRendererComponent, {
+        imports: [ClusteringModule],
+        setup: (c) => {
+          c.Provider = gqlProvider;
+          c.entity = entityV1;
+          c.config = { algorithm: 'kmeans', k: 2, nameClusters: true };
+        },
+      });
+
+      await flushClustering();
+      fixture.detectChanges();
+
+      // Select a data point in the child scatter so .detail-name renders, and start an inline legend edit
+      const dot = query(fixture, '.data-point') as SVGCircleElement | null;
+      expect(dot).not.toBeNull();
+      dot!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      fixture.detectChanges();
+      expect(query(fixture, '.detail-name')).not.toBeNull();
+
+      const editBtn = query(fixture, '.legend-edit-btn') as HTMLButtonElement | null;
+      expect(editBtn).not.toBeNull();
+      editBtn!.click();
+      fixture.detectChanges();
+      const draftInput = query(fixture, '.legend-label-input') as HTMLInputElement | null;
+      expect(draftInput).not.toBeNull();
+
+      // Trigger a pending recluster (e.g. k change) so isLoading === true while child still mounted
+      fixture.componentInstance.config = { algorithm: 'kmeans', k: 3, nameClusters: true };
+      await flushClustering();
+      expect(resolveSecondCluster).toBeDefined();
+      expect(fixture.componentInstance.isLoading).toBe(true);
+
+      setSettingSpy.mockClear();
+
+      // Replace entity while isLoading === true
+      fixture.componentInstance.entity = entityV2Stricter;
+      fixture.detectChanges();
+
+      // Child scatter MUST be torn down immediately so .detail-name and .legend-label-input are gone!
+      expect(fixture.componentInstance.isLoading).toBe(false);
+      expect(query(fixture, '.detail-name')).toBeNull();
+      expect(query(fixture, '.legend-label-input')).toBeNull();
+
+      // Flush recluster for entityV2Stricter (with nameClusters disabled so only a leaked blur edit could call SetSettingDebounced)
+      fixture.componentInstance.config = { algorithm: 'kmeans', k: 2, nameClusters: false };
+      resolveSecondCluster(buildSampleClusteringResult());
+      await flushClustering();
+      fixture.detectChanges();
+
+      // Neither .detail-name nor stale .legend-label-input may linger, and blurring any input cannot persist prior draft
+      expect(query(fixture, '.detail-name')).toBeNull();
+      const postInput = query(fixture, '.legend-label-input') as HTMLInputElement | null;
+      expect(postInput).toBeNull();
+      expect(setSettingSpy).not.toHaveBeenCalled();
+    });
   });
 });
