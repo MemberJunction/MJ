@@ -1127,5 +1127,62 @@ describe('GridViewRendererComponent merge wiring', () => {
       expect(runViewSpy).not.toHaveBeenCalled();
       expect(fkPicker.ErrorMessage).toContain('No read access');
     });
+
+    it('P1 #2 (FLS): excludes create-denied and read-denied fields from QuickAddFields, default hydration, draft updates, and SubmitQuickAddRow', async () => {
+      const committeeTypeEntity = makeCommitteeTypeEntity(true);
+      const committeeEntity = makeCommitteeEntity(true);
+      committeeEntity.GetDeniedCreateFields = () => new Set(['seatlimit']);
+      committeeEntity.GetDeniedReadFields = () => new Set(['category']);
+
+      let submittedPayload: Record<string, unknown> | null = null;
+      const getEntitySpy = vi.fn().mockResolvedValue({
+        SetMany: (payload: Record<string, unknown>) => {
+          submittedPayload = { ...payload };
+        },
+        Save: vi.fn().mockResolvedValue(true),
+        LatestResult: null,
+      });
+      const fakeProvider = provider({
+        Entities: [committeeEntity, committeeTypeEntity],
+        EntityByName: (name: string) =>
+          [committeeEntity, committeeTypeEntity].find((e) => e.Name === name) ?? null,
+        GetEntityObject: getEntitySpy,
+      });
+
+      const f = render(committeeEntity, fakeProvider);
+      f.componentRef.setInput('config', { enableQuickAddRow: true });
+      f.detectChanges();
+
+      // Denied create ('SeatLimit') and denied read ('Category') MUST be excluded from QuickAddFields and DOM
+      const quickAddFieldNames = f.componentInstance.QuickAddFields.map((fld) => fld.Name);
+      expect(quickAddFieldNames).not.toContain('SeatLimit');
+      expect(quickAddFieldNames).not.toContain('Category');
+      expect(query(f, '[data-field="SeatLimit"]')).toBeNull();
+      expect(query(f, '[data-field="Category"]')).toBeNull();
+
+      // Defaults for denied fields MUST NOT be hydrated into QuickAddDraft
+      expect(f.componentInstance.QuickAddDraft['SeatLimit']).toBeUndefined();
+      expect(f.componentInstance.QuickAddDraft['Category']).toBeUndefined();
+      expect(f.componentInstance.QuickAddDraft['Status']).toBe('Active');
+
+      // Direct UpdateQuickAddField attempts for denied fields are ignored
+      f.componentInstance.UpdateQuickAddField('SeatLimit', 99);
+      f.componentInstance.UpdateQuickAddField('Category', 'Injected');
+      expect(f.componentInstance.QuickAddDraft['SeatLimit']).toBeUndefined();
+      expect(f.componentInstance.QuickAddDraft['Category']).toBeUndefined();
+
+      // SubmitQuickAddRow succeeds and NEVER includes denied fields in payload
+      f.componentInstance.UpdateQuickAddField('Name', 'FLS Safe Committee');
+      f.componentInstance.UpdateQuickAddField('TypeID', 'TYPE-UUID-1');
+      f.componentInstance.UpdateQuickAddField('FormedDate', new Date(2026, 6, 1));
+      const ok = await f.componentInstance.SubmitQuickAddRow();
+
+      expect(ok).toBe(true);
+      expect(submittedPayload).not.toBeNull();
+      expect('SeatLimit' in submittedPayload!).toBe(false);
+      expect('Category' in submittedPayload!).toBe(false);
+      expect(submittedPayload!['Name']).toBe('FLS Safe Committee');
+      expect(submittedPayload!['TypeID']).toBe('TYPE-UUID-1');
+    });
   });
 });

@@ -467,5 +467,169 @@ describe('ClusterViewRendererComponent (DOM)', () => {
 
       expect(runAIPromptSpy).toHaveBeenCalledTimes(2);
     });
+
+    it('P1 #1 (FLS fail-closed): ignores shared ActiveConfig.cachedLabels, scrubs denied fields from LLM prompt, skips shared configChanged emit, and keys Tier-2 cache by user + FLS policy hash', async () => {
+      const entity = makeClusterEntity();
+      Object.defineProperty(entity, 'FieldLevelSecurityApplies', { get: () => true, configurable: true });
+      entity.GetDeniedReadFields = () => new Set(['description']);
+
+      const pointsWithSecret: ClusterPoint[] = SAMPLE_POINTS.map((p, i) => ({
+        ...p,
+        Metadata: {
+          ...p.Metadata,
+          Description: `SECRET_SALARY_${900000 + i}`,
+        },
+      }));
+      const { gqlProvider, runAIPromptSpy, setSettingSpy } = stubPipeline();
+      vi.spyOn(ClusteringService.prototype, 'RunClustering').mockResolvedValue({
+        Points: pointsWithSecret,
+        Clusters: [
+          { Id: 0, Label: 'Cluster 1', Color: '#5b8def', MemberCount: 3 },
+          { Id: 1, Label: 'Cluster 2', Color: '#34d399', MemberCount: 3 },
+        ],
+        Metrics: { SilhouetteScore: 0.72, ClusterCount: 2, ComputationTimeMs: 10, RecordCount: 6, OutlierCount: 0 },
+        Config: { ...DefaultClusterConfig(), EntityName: 'Accounts', EntityDocumentID: SAMPLE_DOC_ID, K: 2 },
+      });
+
+      const fingerprint = ComputeClusterMembershipFingerprint('kmeans', 2, SAMPLE_DOC_ID, pointsWithSecret);
+      const privilegedSharedCache: ClusterLabelCache = {
+        fingerprint,
+        updatedAt: '2026-12-12T20:00:00.000Z',
+        labels: [
+          { clusterId: 0, label: 'Executive Compensation Secrets', isUserEdited: false },
+          { clusterId: 1, label: 'Confidential Severance Bands', isUserEdited: false },
+        ],
+      };
+
+      const fixture = renderComponentFixture(ClusterViewRendererComponent, {
+        imports: [ClusteringModule],
+        setup: (c) => {
+          c.Provider = gqlProvider;
+          c.entity = entity;
+          c.config = { algorithm: 'kmeans', k: 2, nameClusters: true, cachedLabels: privilegedSharedCache };
+        },
+      });
+      const emittedConfigs = capture<Record<string, unknown>>(fixture.componentInstance.configChanged);
+
+      await flushClustering();
+      fixture.detectChanges();
+
+      // Shared cachedLabels MUST be ignored on FLS entities; LLM runs on scrubbed metadata instead
+      expect(runAIPromptSpy).toHaveBeenCalledTimes(1);
+      const promptPayload = JSON.stringify(runAIPromptSpy.mock.calls[0][0]);
+      expect(promptPayload).not.toContain('SECRET_SALARY_');
+      expect(promptPayload).not.toContain('Description:');
+
+      // Restricted shared labels never rendered; safe viewer labels rendered instead
+      const badgeTexts = queryAll(fixture, '[data-testid="cluster-semantic-badge"] text').map((el) => el.textContent?.trim());
+      expect(badgeTexts.some((t) => t?.includes('Executive Compensation Secrets'))).toBe(false);
+      expect(badgeTexts.some((t) => t?.includes('Sales and Financial Performance'))).toBe(true);
+
+      // Resulting labels MUST NOT be emitted back into shared UserView configChanged
+      expect(emittedConfigs).toHaveLength(0);
+
+      // Tier-2 UserInfoEngine cache key MUST be scoped to user ID + FLS policy hash
+      expect(setSettingSpy).toHaveBeenCalledTimes(1);
+      const savedKey = setSettingSpy.mock.calls[0][0];
+      expect(savedKey).toContain('u-1');
+      expect(savedKey).toContain(fingerprint);
+    });
+
+    it('P1 #3a: destroying component mid-LLM-request cancels stale persist (0 configChanged emits and 0 UserInfoEngine writes)', async () => {
+      let resolvePrompt!: (value: { success: boolean; parsedResult: Array<{ clusterId: number; label: string }> }) => void;
+      const { gqlProvider, setSettingSpy } = stubPipeline();
+      vi.spyOn(GraphQLAIClient.prototype, 'RunAIPrompt').mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            resolvePrompt = resolve;
+          }) as unknown as ReturnType<GraphQLAIClient['RunAIPrompt']>
+      );
+
+      const fixture = renderComponentFixture(ClusterViewRendererComponent, {
+        imports: [ClusteringModule],
+        setup: (c) => {
+          c.Provider = gqlProvider;
+          c.entity = makeClusterEntity();
+          c.config = { algorithm: 'kmeans', k: 2, nameClusters: true };
+        },
+      });
+      const emittedConfigs = capture<Record<string, unknown>>(fixture.componentInstance.configChanged);
+
+      // Let clustering finish and start the in-flight RunAIPrompt call
+      await flushClustering();
+      expect(resolvePrompt).toBeDefined();
+
+      // Destroy component while RunAIPrompt is still pending
+      fixture.destroy();
+
+      // Now resolve the stale AI prompt response
+      resolvePrompt({
+        success: true,
+        parsedResult: [
+          { clusterId: 0, label: 'Stale Destroyed Label A' },
+          { clusterId: 1, label: 'Stale Destroyed Label B' },
+        ],
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(emittedConfigs).toHaveLength(0);
+      expect(setSettingSpy).not.toHaveBeenCalled();
+    });
+
+    it('P1 #3b: inline manual edit made while LLM naming is in flight is preserved when the AI response resolves', async () => {
+      let resolvePrompt!: (value: { success: boolean; parsedResult: Array<{ clusterId: number; label: string }> }) => void;
+      const { gqlProvider } = stubPipeline();
+      vi.spyOn(GraphQLAIClient.prototype, 'RunAIPrompt').mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            resolvePrompt = resolve;
+          }) as unknown as ReturnType<GraphQLAIClient['RunAIPrompt']>
+      );
+
+      const fixture = renderComponentFixture(ClusterViewRendererComponent, {
+        imports: [ClusteringModule],
+        setup: (c) => {
+          c.Provider = gqlProvider;
+          c.entity = makeClusterEntity();
+          c.config = { algorithm: 'kmeans', k: 2, nameClusters: true };
+        },
+      });
+
+      await flushClustering();
+      expect(resolvePrompt).toBeDefined();
+
+      // User manually renames Cluster 0 while LLM prompt is still in flight
+      fixture.componentInstance.OnLabelEdited({
+        ClusterId: 0,
+        OldLabel: 'Cluster 1',
+        NewLabel: 'My Hand-Curated Cluster',
+      });
+      fixture.detectChanges();
+
+      // Now resolve the in-flight LLM response with a competing label for Cluster 0 and a fresh label for Cluster 1
+      resolvePrompt({
+        success: true,
+        parsedResult: [
+          { clusterId: 0, label: 'AI Overwrite Attempt' },
+          { clusterId: 1, label: 'AI Generated Cluster Two' },
+        ],
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      fixture.detectChanges();
+
+      const c0 = fixture.componentInstance.Clusters.find((c) => c.Id === 0);
+      const c1 = fixture.componentInstance.Clusters.find((c) => c.Id === 1);
+      expect(c0?.Label).toBe('My Hand-Curated Cluster');
+      expect(c1?.Label).toBe('AI Generated Cluster Two');
+      expect(
+        fixture.componentInstance.ActiveConfig.cachedLabels?.labels.find((l) => l.clusterId === 0)
+      ).toEqual({
+        clusterId: 0,
+        label: 'My Hand-Curated Cluster',
+        isUserEdited: true,
+      });
+    });
   });
 });

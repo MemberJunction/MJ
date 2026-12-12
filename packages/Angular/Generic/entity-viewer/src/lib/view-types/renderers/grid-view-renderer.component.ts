@@ -1477,8 +1477,30 @@ export class GridViewRendererComponent extends BaseAngularComponent implements I
   /** Upper bound on Quick-Add inline fields so the top bar stays scannable on wide entities. */
   private static readonly QUICK_ADD_MAX_FIELDS = 8; // Visual density: keeps inline Quick-Add strip compact at top of grid
 
+  /** Normalized lowercase union of create-denied and read-denied fields for Quick-Add FLS enforcement. */
+  private getQuickAddDeniedFieldSet(): ReadonlySet<string> {
+    const entity = this.entity;
+    const user = this.ProviderToUse?.CurrentUser;
+    const denied = new Set<string>();
+    if (!entity || !user) {
+      return denied;
+    }
+    if (typeof entity.GetDeniedCreateFields === 'function') {
+      for (const fieldName of entity.GetDeniedCreateFields(user)) {
+        denied.add(fieldName.trim().toLowerCase());
+      }
+    }
+    if (typeof entity.GetDeniedReadFields === 'function') {
+      for (const fieldName of entity.GetDeniedReadFields(user)) {
+        denied.add(fieldName.trim().toLowerCase());
+      }
+    }
+    return denied;
+  }
+
   public get QuickAddFields(): EntityFieldInfo[] {
     if (!this.entity) return [];
+    const deniedFields = this.getQuickAddDeniedFieldSet();
     const writable = this.entity.Fields
       .filter(
         (f) =>
@@ -1486,7 +1508,8 @@ export class GridViewRendererComponent extends BaseAngularComponent implements I
           !f.ReadOnly &&
           !f.AutoIncrement &&
           f.AllowUpdateAPI !== false &&
-          !f.Name.toLowerCase().startsWith('__mj_')
+          !f.Name.toLowerCase().startsWith('__mj_') &&
+          !deniedFields.has(f.Name.trim().toLowerCase())
       )
       .sort((a, b) => (a.Sequence ?? Number.MAX_SAFE_INTEGER) - (b.Sequence ?? Number.MAX_SAFE_INTEGER));
 
@@ -1602,8 +1625,12 @@ export class GridViewRendererComponent extends BaseAngularComponent implements I
   }
 
   private hydrateQuickAddDefaults(): void {
+    const deniedFields = this.getQuickAddDeniedFieldSet();
     const nextDraft: Record<string, unknown> = {};
     for (const field of this.QuickAddFields) {
+      if (deniedFields.has(field.Name.trim().toLowerCase())) {
+        continue;
+      }
       const parsedDefault = this.parseQuickAddDefaultValue(field);
       if (parsedDefault !== undefined) {
         nextDraft[field.Name] = parsedDefault;
@@ -1844,6 +1871,9 @@ export class GridViewRendererComponent extends BaseAngularComponent implements I
   }
 
   public UpdateQuickAddField(fieldName: string, value: unknown): void {
+    if (this.getQuickAddDeniedFieldSet().has(fieldName.trim().toLowerCase())) {
+      return;
+    }
     this.QuickAddDraft = { ...this.QuickAddDraft, [fieldName]: value };
     if (this.QuickAddError) {
       this.QuickAddError = null;
@@ -1854,8 +1884,12 @@ export class GridViewRendererComponent extends BaseAngularComponent implements I
   public async SubmitQuickAddRow(): Promise<boolean> {
     if (!this.entity || !this.CanQuickAddRecord || this.IsSavingQuickAdd) return false;
 
+    const deniedFields = this.getQuickAddDeniedFieldSet();
     const payload: Record<string, unknown> = {};
     for (const field of this.QuickAddFields) {
+      if (deniedFields.has(field.Name.trim().toLowerCase())) {
+        continue;
+      }
       const raw = this.QuickAddDraft[field.Name];
       const coerced = this.coerceQuickAddValue(field, raw);
       if (coerced !== undefined) {
