@@ -745,5 +745,107 @@ describe('ClusterViewRendererComponent (DOM)', () => {
       expect(emittedConfigs[0]['cachedLabels']).toBeUndefined();
       expect('cachedLabels' in emittedConfigs[0]).toBe(false);
     });
+
+    it('never leaks pre-revocation point.Label fallback when all metadata fields are denied, and aborts when same-ID entity instance is replaced mid-RunAIPrompt', async () => {
+      const entityV1 = makeClusterEntity();
+      Object.defineProperty(entityV1, 'FieldLevelSecurityApplies', { get: () => true, configurable: true });
+      let deniedV1 = new Set<string>(['name']);
+      entityV1.GetDeniedReadFields = () => new Set(deniedV1);
+
+      // Simulate point whose pre-revocation Label was derived from Description before Description was revoked
+      const pointsWithDescLabel: ClusterPoint[] = SAMPLE_POINTS.map((p, i) => ({
+        ...p,
+        Label: `PRE_REVOCATION_DESC_SECRET_${i}`,
+        Metadata: {
+          Description: `PRE_REVOCATION_DESC_SECRET_${i}`,
+          RecordID: `R${i}`,
+        },
+      }));
+      const { gqlProvider, setSettingSpy } = stubPipeline();
+      vi.spyOn(ClusteringService.prototype, 'RunClustering').mockResolvedValue({
+        Points: pointsWithDescLabel,
+        Clusters: [
+          { Id: 0, Label: 'Cluster 1', Color: '#5b8def', MemberCount: 3 },
+          { Id: 1, Label: 'Cluster 2', Color: '#34d399', MemberCount: 3 },
+        ],
+        Metrics: { SilhouetteScore: 0.72, ClusterCount: 2, ComputationTimeMs: 10, RecordCount: 6, OutlierCount: 0 },
+        Config: { ...DefaultClusterConfig(), EntityName: 'Accounts', EntityDocumentID: SAMPLE_DOC_ID, K: 2 },
+      });
+
+      let resolveEnsureLoaded!: () => void;
+      vi.spyOn(AIEngineBase.Instance, 'EnsureLoaded').mockImplementation(
+        () => new Promise<void>((resolve) => { resolveEnsureLoaded = resolve; })
+      );
+
+      let resolvePrompt!: (value: { success: boolean; parsedResult: Array<{ clusterId: number; label: string }> }) => void;
+      const runAIPromptSpy = vi.spyOn(GraphQLAIClient.prototype, 'RunAIPrompt').mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            resolvePrompt = resolve;
+          }) as unknown as ReturnType<GraphQLAIClient['RunAIPrompt']>
+      );
+
+      const fixture = renderComponentFixture(ClusterViewRendererComponent, {
+        imports: [ClusteringModule],
+        setup: (c) => {
+          c.Provider = gqlProvider;
+          c.entity = entityV1;
+          c.config = { algorithm: 'kmeans', k: 2, nameClusters: true };
+        },
+      });
+
+      await flushClustering();
+      // Revoke Description during EnsureLoaded -> all metadata fields are now denied!
+      deniedV1 = new Set(['name', 'description']);
+      resolveEnsureLoaded();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(runAIPromptSpy).toHaveBeenCalledTimes(1);
+      const sentPayload = JSON.stringify(runAIPromptSpy.mock.calls[0][0]);
+      // Must fall back to Record <VectorKey>, NEVER leaking point.Label!
+      expect(sentPayload).not.toContain('PRE_REVOCATION_DESC_SECRET_');
+      expect(sentPayload).toContain('Record vec-1');
+
+      // Replace `entity` with a NEW EntityInfo instance sharing the EXACT SAME ID (e.g. refreshed stricter FLS metadata)
+      const entityV2SameId = makeClusterEntity();
+      Object.defineProperty(entityV2SameId, 'FieldLevelSecurityApplies', { get: () => true, configurable: true });
+      entityV2SameId.GetDeniedReadFields = () => new Set(['name', 'description', 'title']);
+      fixture.componentInstance.entity = entityV2SameId;
+
+      resolvePrompt({
+        success: true,
+        parsedResult: [
+          { clusterId: 0, label: 'Stale EntityV1 Label' },
+          { clusterId: 1, label: 'Stale EntityV1 Label 2' },
+        ],
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      fixture.detectChanges();
+
+      // Replaced same-ID entity instance MUST abort response application and cache write!
+      expect(fixture.componentInstance.Clusters.map((c) => c.Label)).toEqual(['Cluster 1', 'Cluster 2']);
+      expect(setSettingSpy).not.toHaveBeenCalled();
+
+      // Atomic persist check: calling persistCachedLabels with a stale dispatchSecurity refuses to write under a newer policy hash
+      const rendererInternals = fixture.componentInstance as unknown as {
+        persistCachedLabels: (
+          e: EntityInfo,
+          cache: ClusterLabelCache,
+          expectedSecurity?: { flsApplies: boolean; userId: string | null; flsPolicyHash: string }
+        ) => void;
+      };
+      rendererInternals.persistCachedLabels(
+        entityV2SameId,
+        {
+          fingerprint: 'v1:kmeans:2:1234567890abcdef',
+          updatedAt: '2026-12-12T22:00:00.000Z',
+          labels: [{ clusterId: 0, label: 'Must Not Persist Under New Policy' }],
+        },
+        { flsApplies: true, userId: 'u-1', flsPolicyHash: '0000000000000000' }
+      );
+      expect(setSettingSpy).not.toHaveBeenCalled();
+    });
   });
 });
