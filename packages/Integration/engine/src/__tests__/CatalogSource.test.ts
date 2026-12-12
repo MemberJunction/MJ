@@ -6,15 +6,26 @@ import { BuildCatalogWriter, ResolveCatalogSource } from '../CatalogSource.js';
 
 const ENV = 'MJ_INTEGRATION_CATALOG_SOURCE';
 
-function connection(configuration: string | null, id = 'ci-1'): MJCompanyIntegrationEntity {
-    return { ID: id, IntegrationID: 'int-1', Name: 'Test', Configuration: configuration } as unknown as MJCompanyIntegrationEntity;
+function connection(
+    configuration: string | null,
+    id = 'ci-1',
+    instanceCode: string | null = null,
+    storageMode: 'Shared' | 'Per Instance' = 'Shared',
+): MJCompanyIntegrationEntity {
+    return { ID: id, IntegrationID: 'int-1', Name: 'Test', Configuration: configuration, InstanceCode: instanceCode, StorageMode: storageMode } as unknown as MJCompanyIntegrationEntity;
 }
 
 afterEach(() => { delete process.env[ENV]; });
 
-test('the default is Shared, so the tables can exist long before anything reads them', () => {
+test('the default is Shared (even with InstanceCode in Shared mode), and PerConnection in Per Instance mode', () => {
     assert.equal(ResolveCatalogSource(connection(null)), 'Shared');
     assert.equal(ResolveCatalogSource(connection('{}')), 'Shared');
+    assert.equal(ResolveCatalogSource(connection(null, 'ci-2', 'default', 'Shared')), 'Shared');
+    assert.equal(ResolveCatalogSource(connection(null, 'ci-2', 'bluecypress', 'Shared')), 'Shared');
+    assert.equal(ResolveCatalogSource(connection(null, 'ci-3', 'bluecypress', 'Per Instance')), 'PerConnection');
+    assert.equal(ResolveCatalogSource(connection('{}', 'ci-3', 'bluecypress', 'Per Instance')), 'PerConnection');
+    // Explicit configuration still wins over the StorageMode default
+    assert.equal(ResolveCatalogSource(connection('{"catalogSource":"shared"}', 'ci-3', 'bluecypress', 'Per Instance')), 'Shared');
 });
 
 test('a connection opts in through its own Configuration', () => {

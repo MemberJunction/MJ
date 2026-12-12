@@ -101,6 +101,9 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
 
   // Step 2
   ConnectionName = '';
+  ConnectionInstanceCode = '';
+  ConnectionStorageMode: 'Shared' | 'Per Instance' = 'Shared';
+  private instanceCodeManuallyEdited = false;
   SelectedCompanyID: string | null = null;
   ConnectionDescription = '';
   Companies: CompanyRow[] = [];
@@ -128,6 +131,9 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
   EditEntity: MJCompanyIntegrationEntity | null = null;
   EditName = '';
   EditDescription = '';
+  EditInstanceCode = '';
+  EditStorageMode: 'Shared' | 'Per Instance' = 'Shared';
+  EditOriginalInstanceCode: string | null = null;
   EditCredentialID: string | null = null;
   EditCredential: MJCredentialEntity | null = null;
   EditCredentials: MJCredentialEntity[] = [];
@@ -586,6 +592,9 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
     this.EditingSummary = summary;
     this.EditName = summary.Integration.Name;
     this.EditDescription = '';
+    this.EditInstanceCode = summary.Integration.InstanceCode ?? '';
+    this.EditStorageMode = (summary.Integration.StorageMode === 'Per Instance' ? 'Per Instance' : 'Shared');
+    this.EditOriginalInstanceCode = summary.Integration.InstanceCode ?? null;
     this.EditIsActive = summary.Integration.IsActive === true;
     this.EditCredentialID = null;
     this.EditCredential = null;
@@ -601,6 +610,9 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
       await ci.Load(summary.Integration.ID);
       this.EditEntity = ci;
       this.EditName = ci.Name;
+      this.EditInstanceCode = ci.InstanceCode ?? '';
+      this.EditStorageMode = ci.StorageMode === 'Per Instance' ? 'Per Instance' : 'Shared';
+      this.EditOriginalInstanceCode = ci.InstanceCode ?? null;
       this.EditIsActive = ci.IsActive === true;
       if (ci.CredentialID) {
         this.EditCredentialID = ci.CredentialID;
@@ -634,6 +646,11 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
     try {
       this.EditEntity.Name = this.EditName;
       this.EditEntity.IsActive = this.EditIsActive;
+      if (!this.IsEditMultiInstanceLocked) {
+        const trimmedCode = this.EditInstanceCode.trim();
+        this.EditEntity.InstanceCode = trimmedCode.length > 0 ? trimmedCode : null;
+        this.EditEntity.StorageMode = this.EditStorageMode;
+      }
       if (this.EditCredentialID) {
         this.EditEntity.CredentialID = this.EditCredentialID;
       }
@@ -1306,9 +1323,79 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
 
   get IsNextDisabled(): boolean {
     if (this.WizardStep === 1) return !this.SelectedIntegration;
-    if (this.WizardStep === 2) return !this.ConnectionName.trim() || !this.SelectedCompanyID;
+    if (this.WizardStep === 2) {
+      if (!this.ConnectionName.trim() || !this.SelectedCompanyID) return true;
+      const code = this.ConnectionInstanceCode.trim();
+      if (this.ConnectionStorageMode === 'Per Instance' && !code) return true;
+      if (code && !this.IsInstanceCodeValid(code)) return true;
+      return false;
+    }
     if (this.WizardStep === 3) return !this.TestResult?.Success;
     return false;
+  }
+
+  /** True when InstanceCode and StorageMode are locked because tables/maps already exist for a set InstanceCode. */
+  get IsEditMultiInstanceLocked(): boolean {
+    const id = this.EditingSummary?.Integration?.ID;
+    const mapCount = id ? (this.EntityMapCounts.get(id) ?? 0) : 0;
+    const hadCode = (this.EditOriginalInstanceCode ?? '').trim().length > 0;
+    return hadCode && mapCount > 0;
+  }
+
+  /** True when Save Changes in the edit panel should be disabled due to validation errors. */
+  get IsEditSaveDisabled(): boolean {
+    if (this.IsEditSaving || !this.EditName.trim()) return true;
+    if (!this.IsEditMultiInstanceLocked) {
+      const code = this.EditInstanceCode.trim();
+      if (this.EditStorageMode === 'Per Instance' && !code) return true;
+      if (code && !this.IsInstanceCodeValid(code)) return true;
+    }
+    return false;
+  }
+
+  /** Validates that an instance code is a lowercase SQL-safe slug up to 32 characters. */
+  IsInstanceCodeValid(code: string): boolean {
+    return /^[a-z0-9][a-z0-9_]{0,31}$/.test(code);
+  }
+
+  /** Auto-derives a SQL-safe slug from ConnectionName until the user manually edits InstanceCode. */
+  OnConnectionNameChange(name: string): void {
+    this.ConnectionName = name;
+    if (!this.instanceCodeManuallyEdited) {
+      this.ConnectionInstanceCode = this.deriveSlug(name);
+    }
+  }
+
+  /** Marks InstanceCode as manually edited so subsequent name edits do not overwrite it. */
+  OnInstanceCodeChange(code: string): void {
+    this.ConnectionInstanceCode = code;
+    this.instanceCodeManuallyEdited = true;
+  }
+
+  /** Returns the target database schema name for the selected integration, instance code, and storage mode. */
+  GetDerivedSchemaPreview(
+    integrationName: string,
+    instanceCode: string,
+    storageMode: 'Shared' | 'Per Instance'
+  ): string {
+    const base = (integrationName || 'integration').toLowerCase().replace(/[^a-z0-9_]/g, '_');
+    const slug = (instanceCode || '').trim().toLowerCase();
+    if (storageMode === 'Per Instance' && slug) {
+      return `${base}_${slug}`;
+    }
+    return base;
+  }
+
+  private deriveSlug(raw: string): string {
+    const normalized = (raw || '').toLowerCase().replace(/[^a-z0-9]+/g, '_');
+    let start = 0;
+    let end = normalized.length;
+    while (start < end && normalized.charCodeAt(start) === 95) start++;
+    while (end > start && normalized.charCodeAt(end - 1) === 95) end--;
+    let sliced = normalized.slice(start, end).slice(0, 32);
+    let sliceEnd = sliced.length;
+    while (sliceEnd > 0 && sliced.charCodeAt(sliceEnd - 1) === 95) sliceEnd--;
+    return sliced.slice(0, sliceEnd);
   }
 
   get NextButtonLabel(): string {
@@ -1331,6 +1418,9 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
   SelectIntegration(def: MJIntegrationEntity): void {
     this.SelectedIntegration = def;
     this.ConnectionName = def.Name;
+    this.instanceCodeManuallyEdited = false;
+    this.ConnectionInstanceCode = this.deriveSlug(def.Name);
+    this.ConnectionStorageMode = 'Shared';
   }
 
   IsSelectedIntegration(def: MJIntegrationEntity): boolean {
@@ -1797,6 +1887,9 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
     }
 
     ci.Name = this.ConnectionName || this.SelectedIntegration.Name;
+    const trimmedCode = this.ConnectionInstanceCode.trim();
+    ci.InstanceCode = trimmedCode.length > 0 ? trimmedCode : null;
+    ci.StorageMode = this.ConnectionStorageMode;
     ci.CredentialID = this.SelectedCredential?.ID ?? null;
 
     const saved = await ci.Save();
@@ -1870,6 +1963,9 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
     this.SearchQuery = '';
     this.SelectedIntegration = null;
     this.ConnectionName = '';
+    this.ConnectionInstanceCode = '';
+    this.ConnectionStorageMode = 'Shared';
+    this.instanceCodeManuallyEdited = false;
     this.SelectedCompanyID = null;
     this.ConnectionDescription = '';
     this.SelectedCredentialID = null;

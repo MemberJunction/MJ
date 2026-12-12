@@ -62,6 +62,7 @@ import type { IntegrationRunSnapshot, IntegrationRunKind } from "@memberjunction
 import { ResolverBase } from "../generic/ResolverBase.js";
 import { IntegrationCustomColumnPromoter } from "../integration/CustomColumnPromoter.js";
 import { CatalogIdentityKey, ClearRekeyedObjectData, ComputeCascadeRemovalSet, ComputeRemovedDependencyWarnings, DecideFieldMapReconcile, DecideRekeyed, DisableUnselectedEntityMaps, IdentityKeyFields, ReenableFieldMapsForEntityMap, ResetPullWatermarks, SetEntityMapEnabled } from "../integration/EntityMapLifecycle.js";
+import { ApplyMultiInstancePrimaryKeys, BuildSchemaInfoPrefixForConnection, CheckLegacySharedTableOverwriteConflict, DeriveConnectionSchemaName, IsTypeFamilyConflict } from "../integration/MultiInstanceResolverHelpers.js";
 import { CollectInactiveRowWarnings } from "../integration/InactiveRowWarnings.js";
 import { DecidePauseWrite, DecideSchedulesToPause, DecideSchedulesToResume, DescribeCancelOutcome, DescribeCancelScope, DescribePauseOutcome, ReadPausedSchedules, WritePausedSchedules } from "../integration/ConnectionPause.js";
 import type { CancelScope, ScheduleJobState } from "../integration/ConnectionPause.js";
@@ -670,6 +671,8 @@ class CreateConnectionInput {
     @Field() @NoLog CredentialValues: string;
     @Field({ nullable: true }) ExternalSystemID?: string;
     @Field({ nullable: true }) Configuration?: string;
+    @Field({ nullable: true, description: "Optional SQL-safe instance slug (e.g., sidecar, bluecypress) identifying this connection instance." }) InstanceCode?: string;
+    @Field({ nullable: true, description: "Storage layout mode: 'Shared' (default) or 'Per Instance'." }) StorageMode?: string;
 }
 
 @ObjectType()
@@ -1186,6 +1189,8 @@ class ConnectionSummaryOutput {
     @Field() IsActive: boolean;
     @Field() ScheduleEnabled: boolean;
     @Field({ nullable: true }) CronExpression?: string;
+    @Field({ nullable: true }) InstanceCode?: string;
+    @Field({ nullable: true }) StorageMode?: string;
     @Field() CreatedAt: string;
 }
 
@@ -3226,7 +3231,7 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
                 Fields: [
                     'ID', 'Integration', 'IntegrationID', 'CompanyID', 'Company',
                     'IsActive', 'ScheduleEnabled', 'CronExpression',
-                    'ExternalSystemID', '__mj_CreatedAt'
+                    'ExternalSystemID', 'InstanceCode', 'StorageMode', '__mj_CreatedAt'
                 ]
             }, user);
 
@@ -3246,6 +3251,8 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
                     IsActive: ci.IsActive,
                     ScheduleEnabled: ci.ScheduleEnabled ?? false,
                     CronExpression: ci.CronExpression ?? undefined,
+                    InstanceCode: ci.InstanceCode ?? undefined,
+                    StorageMode: ci.StorageMode ?? 'Shared',
                     CreatedAt: ci.__mj_CreatedAt?.toISOString() ?? '',
                 }))
             };
@@ -3301,6 +3308,8 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
             ci.Name = input.CredentialName; // Name is required on CompanyIntegration
             if (input.ExternalSystemID) ci.ExternalSystemID = input.ExternalSystemID;
             if (input.Configuration) ci.Configuration = input.Configuration;
+            if (input.InstanceCode !== undefined) ci.InstanceCode = input.InstanceCode;
+            if (input.StorageMode !== undefined) ci.StorageMode = input.StorageMode as 'Shared' | 'Per Instance';
 
             // Whether the refresh runs detached (this resolver owns it and returns a tailable RunID)
             // or inline below. No save-side refresh exists to coordinate with any more — #3738 removed
@@ -3397,6 +3406,8 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
         @Arg("credentialValues", { nullable: true }) credentialValues: string,
         @Arg("configuration", { nullable: true }) configuration: string,
         @Arg("externalSystemID", { nullable: true }) externalSystemID: string,
+        @Arg("instanceCode", { nullable: true }) instanceCode: string | undefined,
+        @Arg("storageMode", { nullable: true }) storageMode: string | undefined,
         @Arg("testConnection", () => Boolean, { defaultValue: false }) testConnection: boolean,
         @Arg("runSchemaRefresh", () => Boolean, { defaultValue: true, description: "When true (default) and TestConnection succeeds, automatically runs IntegrationConnectorCreationPipeline. Same intermittent server-side step as the create flow." }) runSchemaRefresh: boolean,
         @Arg("universalPKConvention", { nullable: true, description: "Optional vendor-wide PK hint (e.g. 'id' for HubSpot)" }) universalPKConvention: string | undefined,
@@ -3431,8 +3442,10 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
             let dirty = false;
             if (configuration !== undefined && configuration !== null) { ci.Configuration = configuration; dirty = true; }
             if (externalSystemID !== undefined && externalSystemID !== null) { ci.ExternalSystemID = externalSystemID; dirty = true; }
+            if (instanceCode !== undefined) { ci.InstanceCode = instanceCode; dirty = true; }
+            if (storageMode !== undefined && storageMode !== null) { ci.StorageMode = storageMode as 'Shared' | 'Per Instance'; dirty = true; }
 
-            if (dirty && !await ci.Save()) return { Success: false, Message: 'Failed to save CompanyIntegration' };
+            if (dirty && !await ci.Save()) return { Success: false, Message: ci.LatestResult?.CompleteMessage || ci.LatestResult?.Message || 'Failed to save CompanyIntegration' };
 
             // Optionally test the connection; revert on failure
             if (testConnection) {
@@ -4204,7 +4217,7 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
 
             // Step 1: Resolve connector and derive schema name
             const { connector, companyIntegration } = await this.resolveConnector(input.CompanyIntegrationID, user, provider);
-            const schemaName = this.deriveSchemaName(companyIntegration.Integration);
+            const schemaName = this.deriveSchemaName(companyIntegration);
 
             // Step 1b: Ensure IntegrationEngine cache holds the CURRENT IO/IOF rows, because the
             // reconstruction below is entirely made of them.
@@ -4491,9 +4504,76 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
         });
     }
 
-    /** Derives a SQL-safe schema name from the integration name (e.g., "HubSpot" → "hubspot"). */
-    private deriveSchemaName(integrationName: string): string {
-        return (integrationName || 'integration').toLowerCase().replace(/[^a-z0-9_]/g, '_');
+    /** Derives a SQL-safe schema name for a connection based on its integration name, InstanceCode, and StorageMode. */
+    private deriveSchemaName(
+        integrationOrConnection: string | Pick<MJCompanyIntegrationEntity, 'Integration' | 'InstanceCode' | 'StorageMode'>
+    ): string {
+        if (typeof integrationOrConnection === 'string') {
+            return DeriveConnectionSchemaName(integrationOrConnection);
+        }
+        return DeriveConnectionSchemaName(
+            integrationOrConnection.Integration,
+            integrationOrConnection.InstanceCode,
+            integrationOrConnection.StorageMode
+        );
+    }
+
+    /** Builds a lowercase `schema|table` lookup of existing MJ entities. */
+    private buildExistingEntitiesByKey(provider: IMetadataProvider): Map<string, EntityInfo> {
+        return new Map(
+            provider.Entities.map(e => [`${e.SchemaName.toLowerCase()}|${e.BaseTable.toLowerCase()}`, e] as const)
+        );
+    }
+
+    /**
+     * Checks whether any other active CompanyIntegration already maps an existing legacy single-PK
+     * entity that this Shared-mode connection is about to target. Throws on conflict.
+     */
+    private async assertNoLegacySharedTableConflict(
+        companyIntegration: MJCompanyIntegrationEntity,
+        targetConfigs: TargetTableConfig[],
+        existingByKey: ReadonlyMap<string, EntityInfo>,
+        user: UserInfo
+    ): Promise<void> {
+        if ((companyIntegration.StorageMode ?? 'Shared').trim() !== 'Shared') return;
+
+        const candidateEntityIDs: string[] = [];
+        for (const cfg of targetConfigs) {
+            const entity = existingByKey.get(`${cfg.SchemaName.toLowerCase()}|${cfg.TableName.toLowerCase()}`);
+            if (!entity) continue;
+            const hasInstancePK = entity.PrimaryKeys.some(
+                pk => pk.Name.toLowerCase() === '__mj_integration_instancecode'
+            );
+            if (!hasInstancePK) {
+                candidateEntityIDs.push(entity.ID);
+            }
+        }
+        if (candidateEntityIDs.length === 0) return;
+
+        const idList = Array.from(new Set(candidateEntityIDs)).map(id => `'${sqlUuid(id, 'entityID')}'`).join(',');
+        const rv = new RunView();
+        const otherMaps = await rv.RunView<{ EntityID: string }>({
+            EntityName: 'MJ: Company Integration Entity Maps',
+            ExtraFilter: `CompanyIntegrationID <> '${sqlUuid(companyIntegration.ID, 'companyIntegrationID')}' AND EntityID IN (${idList}) AND Status='Active' AND SyncEnabled=1`,
+            Fields: ['EntityID'],
+            ResultType: 'simple',
+            BypassCache: true,
+        }, user);
+        const otherActiveEntityIDs = new Set<string>(
+            (otherMaps.Success ? otherMaps.Results : []).map(r => String(r.EntityID).toLowerCase())
+        );
+        const derivedSchemaName = this.deriveSchemaName(companyIntegration);
+        const conflictMsg = CheckLegacySharedTableOverwriteConflict(
+            companyIntegration.ID,
+            companyIntegration.StorageMode,
+            targetConfigs,
+            existingByKey,
+            otherActiveEntityIDs,
+            derivedSchemaName
+        );
+        if (conflictMsg) {
+            throw new Error(conflictMsg);
+        }
     }
 
     /** Builds SchemaPreviewObjectInput[] from source object name strings, using auto-derived schema/table names. */
@@ -4634,7 +4714,7 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
 
         // Discover fields from the source and create 1:1 field maps
         const fieldMapCount = await this.createFieldMapsForEntityMap(
-            em.ID, obj.SourceObjectName, connector, companyIntegration, user, md
+            em.ID, obj.SourceObjectName, connector, companyIntegration, user, md, entityInfo
         );
 
         return {
@@ -4652,13 +4732,20 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
         connector: BaseIntegrationConnector,
         companyIntegration: MJCompanyIntegrationEntity,
         user: UserInfo,
-        md: IMetadataProvider
+        md: IMetadataProvider,
+        targetEntityInfo?: EntityInfo
     ): Promise<number> {
         let fieldCount = 0;
         try {
             const discoverFields = connector.DiscoverFields.bind(connector) as
                 (ci: unknown, obj: string, u: unknown) => Promise<ExternalFieldSchema[]>;
             const fields = await discoverFields(companyIntegration, sourceObjectName, user);
+
+            const physicalColByName = new Map(
+                (targetEntityInfo?.Fields ?? [])
+                    .filter(f => !f.IsVirtual)
+                    .map(f => [f.Name.toLowerCase(), f] as const)
+            );
 
             // Idempotency (mirrors the entity-map reuse above): don't re-create field maps that
             // already exist for this entity map, or re-applies multiply them in lockstep.
@@ -4678,11 +4765,29 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
                     fieldCount++; // already present — count it so the reported total stays stable
                     continue;
                 }
+                const destName = field.Name.replace(/[^A-Za-z0-9_]/g, '_');
+                const existingCol = physicalColByName.get(destName.toLowerCase());
+                if (physicalColByName.size > 0 && !existingCol) {
+                    LogStatus(
+                        `[IntegrationApplyAll] Skipping field map '${field.Name}' (${field.DataType}) on ${sourceObjectName}: ` +
+                        `destination column '${destName}' was omitted from the physical table (e.g. row-size cap); ` +
+                        `values will route to __mj_integration_CustomOverflow.`
+                    );
+                    continue;
+                }
+                if (existingCol && IsTypeFamilyConflict(field.DataType, existingCol.SQLFullType || existingCol.Type)) {
+                    LogStatus(
+                        `[IntegrationApplyAll] Skipping field map '${field.Name}' (${field.DataType}) on ${sourceObjectName}: ` +
+                        `type family conflicts with existing column '${existingCol.Name}' (${existingCol.SQLFullType || existingCol.Type}); ` +
+                        `values will route to __mj_integration_CustomOverflow.`
+                    );
+                    continue;
+                }
                 const fm = await md.GetEntityObject<MJCompanyIntegrationFieldMapEntity>('MJ: Company Integration Field Maps', user);
                 fm.NewRecord();
                 fm.EntityMapID = entityMapID;
                 fm.SourceFieldName = field.Name;
-                fm.DestinationFieldName = field.Name.replace(/[^A-Za-z0-9_]/g, '_');
+                fm.DestinationFieldName = destName;
                 fm.IsKeyField = field.IsPrimaryKey ?? false; // key on the record's PRIMARY key (identity), consistent with processRSUPendingWork + U1 (PK ≠ unique)
                 fm.IsRequired = field.IsRequired;
                 fm.Direction = 'SourceToDest';
@@ -4905,8 +5010,23 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
         const limitWarnings = await this.enforceSchemaLimits(objects, filteredSchema, companyIntegration, user, provider);
 
         const drops = NewTargetConfigDrops();
-        const targetConfigs = this.buildTargetConfigs(objects, filteredSchema, platform, connector, drops);
+        const existingByKey = this.buildExistingEntitiesByKey(provider);
+        let targetConfigs = this.buildTargetConfigs(objects, filteredSchema, platform, connector, drops);
         AssertTargetConfigs(objects, targetConfigs, companyIntegration.Integration, drops);
+        await this.assertNoLegacySharedTableConflict(companyIntegration, targetConfigs, existingByKey, user);
+        targetConfigs = ApplyMultiInstancePrimaryKeys(
+            targetConfigs,
+            companyIntegration.StorageMode,
+            existingByKey,
+            companyIntegration.InstanceCode
+        );
+        const derivedSchemaName = this.deriveSchemaName(companyIntegration);
+        const schemaInfoPrefixes = BuildSchemaInfoPrefixForConnection(
+            companyIntegration.Integration,
+            companyIntegration.InstanceCode,
+            companyIntegration.StorageMode,
+            derivedSchemaName
+        );
 
         const input: SchemaBuilderInput = {
             SourceSchema: filteredSchema,
@@ -4918,7 +5038,8 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
             MigrationsDir: process.env.RSU_MIGRATIONS_PATH ?? 'migrations/rsu',
             MetadataDir: process.env.RSU_METADATA_DIR ?? 'metadata',
             ExistingTables: this.buildExistingTables(targetConfigs, provider),
-            EntitySettingsForTargets: {}
+            EntitySettingsForTargets: {},
+            SchemaInfoPrefixes: schemaInfoPrefixes,
         };
 
         const builder = new SchemaBuilder();
@@ -6492,7 +6613,7 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
                 // One catalog scope per connection — the innermost wins, so each build resolves its own.
                 input.Connectors.map((connInput) => WithCatalogScope(connInput.CompanyIntegrationID, async () => {
                     const { connector, companyIntegration } = await this.resolveConnector(connInput.CompanyIntegrationID, user, provider);
-                    const schemaName = this.deriveSchemaName(companyIntegration.Integration);
+                    const schemaName = this.deriveSchemaName(companyIntegration);
                     console.log(
                         `[IntegrationApplyAllBatch] connector=${companyIntegration.Integration} ` +
                         `received ${connInput.SourceObjects.length} selections: ` +
@@ -7229,13 +7350,21 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
                 Message: 'Schema evolution not started: a sync or another maintenance operation is currently running for this connection. Retry after it completes.',
             };
         }
+        let lockedSchemaName: string | null = null;
         try {
             const user = this.getAuthenticatedUser(ctx);
             const validatedPlatform = this.validatePlatform(platform);
             const provider = GetReadWriteProvider(ctx.providers, { allowFallbackToReadOnly: true });
             const md = provider as unknown as IMetadataProvider;
             const { connector, companyIntegration } = await this.resolveConnector(companyIntegrationID, user, md);
-            const schemaName = this.deriveSchemaName(companyIntegration.Integration);
+            const schemaName = this.deriveSchemaName(companyIntegration);
+            if (!IntegrationEngine.AcquireSchemaMaintenanceLock(schemaName, `schema evolution (${companyIntegrationID})`)) {
+                return {
+                    Success: false, HasChanges: false,
+                    Message: `Schema evolution not started: another maintenance operation is currently running on schema '${schemaName}'. Retry after it completes.`,
+                };
+            }
+            lockedSchemaName = schemaName;
             const rv = new RunView();
 
             // ── Phase 1 — FULL RE-RESOLUTION (: "the exact same algorithm as before") ──
@@ -7373,13 +7502,27 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
 
             // Build target configs and SchemaBuilder input with ExistingTables
             const drops = NewTargetConfigDrops();
-            const targetConfigs = this.buildTargetConfigs(objects, filteredSchema, validatedPlatform, connector, drops);
+            const existingByKey = this.buildExistingEntitiesByKey(md);
+            let targetConfigs = this.buildTargetConfigs(objects, filteredSchema, validatedPlatform, connector, drops);
             // By here Phase 1 has persisted the re-resolved catalog and Phase 3 has disabled the removed
             // objects' maps, so "Nothing was applied" would be untrue. Failing is still right: Phase 6
             // would otherwise reconcile field maps against an empty resolution.
             AssertTargetConfigs(objects, targetConfigs, companyIntegration.Integration, drops,
                 `The refreshed catalog had already been saved and the removed objects' entity maps disabled; ` +
                 `no table was built and no migration ran.`);
+            await this.assertNoLegacySharedTableConflict(companyIntegration, targetConfigs, existingByKey, user);
+            targetConfigs = ApplyMultiInstancePrimaryKeys(
+                targetConfigs,
+                companyIntegration.StorageMode,
+                existingByKey,
+                companyIntegration.InstanceCode
+            );
+            const schemaInfoPrefixes = BuildSchemaInfoPrefixForConnection(
+                companyIntegration.Integration,
+                companyIntegration.InstanceCode,
+                companyIntegration.StorageMode,
+                schemaName
+            );
 
             const schemaInput: SchemaBuilderInput = {
                 SourceSchema: filteredSchema,
@@ -7391,7 +7534,8 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
                 MigrationsDir: process.env.RSU_MIGRATIONS_PATH ?? 'migrations/rsu',
                 MetadataDir: process.env.RSU_METADATA_DIR ?? 'metadata',
                 ExistingTables: existingTables,
-                EntitySettingsForTargets: {}
+                EntitySettingsForTargets: {},
+                SchemaInfoPrefixes: schemaInfoPrefixes,
             };
 
             // ── Phase 5 — build schema (SchemaBuilder CREATEs new tables, ALTERs changed ones) ──
@@ -7528,7 +7672,7 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
                 }
             }
             const rekeyedObjects = await ClearRekeyedObjectData(
-                rekeyTargets, companyIntegrationID, user, provider
+                rekeyTargets, companyIntegrationID, user, provider, undefined, companyIntegration.InstanceCode
             );
 
             // ── Phase 7 — U10: reset the Pull watermark of every CHANGED object so the next sync
@@ -7738,6 +7882,9 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
             LogError(`IntegrationSchemaEvolution error: ${e}`);
             return { Success: false, Message: this.formatError(e), HasChanges: false };
         } finally {
+            if (lockedSchemaName) {
+                IntegrationEngine.ReleaseSchemaMaintenanceLock(lockedSchemaName);
+            }
             IntegrationEngine.ReleaseMaintenanceLock(companyIntegrationID);
         }
         });
@@ -7809,14 +7956,39 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
             else LogError(`[IntegrationSchemaEvolution] Failed to re-enable field map '${name}' on ${em.ExternalObjectName}: ${existing.LatestResult?.CompleteMessage ?? 'unknown error'}`);
         }
 
+        const targetEntity = em.EntityID ? md.EntityByID(em.EntityID) : undefined;
+        const physicalColByName = new Map(
+            (targetEntity?.Fields ?? [])
+                .filter(f => !f.IsVirtual)
+                .map(f => [f.Name.toLowerCase(), f] as const)
+        );
+
         for (const toCreate of plan.Create) {
             const field = fieldByLower.get(toCreate.SourceFieldName.toLowerCase());
             if (!field) continue;
+            const destName = field.Name.replace(/[^A-Za-z0-9_]/g, '_');
+            const existingCol = physicalColByName.get(destName.toLowerCase());
+            if (physicalColByName.size > 0 && !existingCol) {
+                LogStatus(
+                    `[IntegrationSchemaEvolution] Skipping field map '${field.Name}' (${field.Type}) on ${em.ExternalObjectName}: ` +
+                    `destination column '${destName}' was omitted from the physical table (e.g. row-size cap); ` +
+                    `values will route to __mj_integration_CustomOverflow.`
+                );
+                continue;
+            }
+            if (existingCol && IsTypeFamilyConflict(field.Type, existingCol.SQLFullType || existingCol.Type)) {
+                LogStatus(
+                    `[IntegrationSchemaEvolution] Skipping field map '${field.Name}' (${field.Type}) on ${em.ExternalObjectName}: ` +
+                    `type family conflicts with existing column '${existingCol.Name}' (${existingCol.SQLFullType || existingCol.Type}); ` +
+                    `values will route to __mj_integration_CustomOverflow.`
+                );
+                continue;
+            }
             const fm = await md.GetEntityObject<MJCompanyIntegrationFieldMapEntity>('MJ: Company Integration Field Maps', user);
             fm.NewRecord();
             fm.EntityMapID = em.ID;
             fm.SourceFieldName = field.Name;
-            fm.DestinationFieldName = field.Name.replace(/[^A-Za-z0-9_]/g, '_');
+            fm.DestinationFieldName = destName;
             fm.IsKeyField = field.IsPrimaryKey ?? false; // key on the PRIMARY key (identity), consistent with the initial-apply path + U1 (PK ≠ unique)
             fm.IsRequired = field.IsRequired === true;
             fm.Direction = 'SourceToDest';

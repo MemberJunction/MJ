@@ -209,6 +209,11 @@ export interface SchemaBuilderInput {
     ExistingTables: ExistingTableInfo[];
     /** EntitySettings for any __mj target entities (keyed by entity name). */
     EntitySettingsForTargets: Record<string, Array<{ Name: string; Value: string }>>;
+    /**
+     * Optional map of schemaName → EntityNamePrefix to register idempotently in `__mj.SchemaInfo`
+     * right after `CREATE SCHEMA` (used for PerInstance schemas so entity names stay distinct across instances).
+     */
+    SchemaInfoPrefixes?: Record<string, string>;
 }
 
 /** Complete output of the SchemaBuilder orchestrator. */

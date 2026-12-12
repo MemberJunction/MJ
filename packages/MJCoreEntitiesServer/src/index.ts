@@ -52,6 +52,7 @@ export * from './custom/MJRecordProcessEntityServer.server';
 export * from './custom/MJScheduledJobEntityServer.server';
 export * from './custom/RecordProcessOnChangeReconciler';
 export * from './custom/MJCompanyIntegrationEntityServer.server';
+export * from './custom/CompanyIntegrationMultiInstance';
 export * from './custom/MJAIAgentEntityServer.server';
 export * from './custom/MJAIAgentTypeEntityServer.server';
 export * from './custom/MJAIAgentCategoryEntityServer.server';
