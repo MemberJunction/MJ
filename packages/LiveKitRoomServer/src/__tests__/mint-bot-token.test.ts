@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { ParticipantInfo, Room, TrackInfo, TrackSource, TrackType } from 'livekit-server-sdk';
 import type { IRealtimeSession } from '@memberjunction/ai';
 import { AIBridgeEngine, type BridgeOps } from '@memberjunction/ai-bridge-server';
 import { LiveKitAgentRoomCoordinator } from '../livekit-agent-room-coordinator';
@@ -44,9 +45,9 @@ describe('LiveKit server protocol & D7/E2EE/Mute security (F3, F4, F5 repro-firs
       StartBridgeSession: vi.fn(),
       EndBridgeSession: vi.fn(async () => undefined),
     };
-    const updateParticipant: ParticipantUpdateClientLike['updateParticipant'] = vi.fn(async () => ({}) as never);
+    const updateParticipant: ParticipantUpdateClientLike['updateParticipant'] = vi.fn(async () => new ParticipantInfo({ identity: 'agent-1' }));
     const listRooms: NonNullable<ParticipantUpdateClientLike['listRooms']> = vi.fn(async () => [
-      { name: 'e2ee-secret-room', metadata: JSON.stringify({ e2eeEnabled: true }) } as never,
+      new Room({ name: 'e2ee-secret-room', metadata: JSON.stringify({ e2eeEnabled: true }) }),
     ]);
     const fakeParticipantSvc = new LiveKitParticipantService(CONFIG, { updateParticipant, listRooms });
 
@@ -87,17 +88,17 @@ describe('LiveKit server protocol & D7/E2EE/Mute security (F3, F4, F5 repro-firs
   });
 
   it('mutes a participant audio track server-side via RoomServiceClient.mutePublishedTrack (F5)', async () => {
-    const mutePublishedTrack = vi.fn(async () => ({ sid: 'TR_MIC_1', muted: true }) as never);
-    const getParticipant = vi.fn(async () => ({
+    const mutePublishedTrack = vi.fn(async () => new TrackInfo({ sid: 'TR_MIC_1', muted: true }));
+    const getParticipant = vi.fn(async () => new ParticipantInfo({
       identity: 'user-alice',
       tracks: [
-        { sid: 'TR_CAM_1', type: 1 /* VIDEO */, source: 1 /* CAMERA */ },
-        { sid: 'TR_MIC_1', type: 0 /* AUDIO */, source: 2 /* MICROPHONE */ },
+        new TrackInfo({ sid: 'TR_CAM_1', type: TrackType.VIDEO, source: TrackSource.CAMERA }),
+        new TrackInfo({ sid: 'TR_MIC_1', type: TrackType.AUDIO, source: TrackSource.MICROPHONE }),
       ],
-    }) as never);
+    }));
 
     const svc = new LiveKitParticipantService(CONFIG, {
-      updateParticipant: vi.fn(async () => ({}) as never),
+      updateParticipant: vi.fn(async () => new ParticipantInfo({ identity: 'user-alice' })),
       mutePublishedTrack,
       getParticipant,
     });
