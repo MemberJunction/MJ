@@ -824,8 +824,8 @@ describe('ClusterViewRendererComponent (DOM)', () => {
       await Promise.resolve();
       fixture.detectChanges();
 
-      // Replaced same-ID entity instance MUST abort response application and cache write!
-      expect(fixture.componentInstance.Clusters.map((c) => c.Label)).toEqual(['Cluster 1', 'Cluster 2']);
+      // Replaced same-ID entity instance synchronously cleared prior clusters and MUST abort stale response application and cache write!
+      expect(fixture.componentInstance.Clusters).toEqual([]);
       expect(setSettingSpy).not.toHaveBeenCalled();
 
       // Atomic persist check: calling persistCachedLabels with a stale dispatchSecurity refuses to write under a newer policy hash
@@ -928,6 +928,66 @@ describe('ClusterViewRendererComponent (DOM)', () => {
         'Safe Restricted Cluster B',
       ]);
       expect(runAIPromptSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('synchronously clears SelectedCluster/Clusters and blocks inline-edit persistence during the 50ms debounce on same-ID EntityInfo replacement', async () => {
+      const entityV1 = makeClusterEntity();
+      Object.defineProperty(entityV1, 'FieldLevelSecurityApplies', { get: () => true, configurable: true });
+      entityV1.GetDeniedReadFields = () => new Set<string>();
+
+      const entityV2Stricter = makeClusterEntity();
+      Object.defineProperty(entityV2Stricter, 'FieldLevelSecurityApplies', { get: () => true, configurable: true });
+      entityV2Stricter.GetDeniedReadFields = () => new Set<string>(['description']);
+
+      const { gqlProvider, setSettingSpy } = stubPipeline({
+        runAIPromptResult: [
+          { clusterId: 0, label: 'Privileged Secret Cluster A' },
+          { clusterId: 1, label: 'Privileged Secret Cluster B' },
+        ],
+      });
+
+      const fixture = renderComponentFixture(ClusterViewRendererComponent, {
+        imports: [ClusteringModule],
+        setup: (c) => {
+          c.Provider = gqlProvider;
+          c.entity = entityV1;
+          c.config = { algorithm: 'kmeans', k: 2, nameClusters: true };
+        },
+      });
+
+      await flushClustering();
+      fixture.detectChanges();
+
+      // Open drill-down for Cluster 0 while V1 (privileged) is active
+      fixture.componentInstance.OnClusterSelected({
+        ClusterId: 0,
+        Label: 'Privileged Secret Cluster A',
+        Color: '#5c6bc0',
+        MemberCount: 3,
+      });
+      fixture.detectChanges();
+      expect(fixture.componentInstance.SelectedCluster?.Label).toBe('Privileged Secret Cluster A');
+
+      setSettingSpy.mockClear();
+
+      // Replace entity with same-ID stricter EntityInfo — do NOT advance timers yet (still inside 50ms debounce!)
+      fixture.componentInstance.entity = entityV2Stricter;
+      fixture.detectChanges();
+
+      // 1. SelectedCluster & rendered state MUST be cleared synchronously (no stale drill-down!)
+      expect(fixture.componentInstance.SelectedCluster).toBeNull();
+      expect(fixture.componentInstance.SelectedClusterMembers).toEqual([]);
+      expect(fixture.componentInstance.Clusters).toEqual([]);
+      expect(fixture.componentInstance.Points).toEqual([]);
+      expect(query(fixture, '[data-testid="cluster-drilldown-panel"]')).toBeNull();
+
+      // 2. An inline edit attempted during the 50ms debounce MUST NOT persist prior-policy labels under the new stricter policy!
+      fixture.componentInstance.OnLabelEdited({
+        ClusterId: 0,
+        OldLabel: 'Privileged Secret Cluster A',
+        NewLabel: 'Attempted Leak Edit',
+      });
+      expect(setSettingSpy).not.toHaveBeenCalled();
     });
   });
 });

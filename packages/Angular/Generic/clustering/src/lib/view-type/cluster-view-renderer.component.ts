@@ -332,9 +332,20 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
       }
     }
     if (refChanged) {
-      // Invalidate any in-flight clustering/naming run whenever the EntityInfo instance changes
-      // (including same-ID metadata refreshes carrying stricter FLS rules).
+      // Invalidate any in-flight clustering/naming run and synchronously clear prior
+      // entity/policy render & selection state so stale labels or drill-downs cannot
+      // linger or be persisted during the 50ms recluster debounce.
       this.runToken++;
+      this.SelectedCluster = null;
+      this.SelectedClusterMembers = [];
+      this.Clusters = [];
+      this.Points = [];
+      this.lastFingerprint = null;
+      this.lastClusterResult = null;
+      this.lastEntityDocumentId = '';
+      this.IsNamingClusters = false;
+      this.userEditedLabelsByClusterId.clear();
+      this.cdr.markForCheck();
       if (idChanged || value !== null) {
         this.scheduleRecluster();
       }
@@ -789,21 +800,13 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
    */
   public OnLabelEdited(event: { ClusterId: number; OldLabel: string; NewLabel: string }): void {
     const trimmed = event.NewLabel.trim();
-    if (!trimmed || this.isDestroyed) {
+    if (!trimmed || this.isDestroyed || !this.lastFingerprint || this.Clusters.length === 0) {
       return;
     }
     this.userEditedLabelsByClusterId.set(event.ClusterId, trimmed);
     this.applyLabelsToClusters([{ ClusterId: event.ClusterId, Label: trimmed, IsUserEdited: true }]);
     if (this._entity) {
-      const fingerprint =
-        this.lastFingerprint ??
-        ComputeClusterMembershipFingerprint(
-          this.ActiveConfig.algorithm,
-          this.ActiveConfig.k,
-          this.lastEntityDocumentId,
-          this.Points
-        );
-      this.lastFingerprint = fingerprint;
+      const fingerprint = this.lastFingerprint;
       const priorUserEdited = new Set<number>(
         (this.ActiveConfig.cachedLabels?.labels ?? [])
           .filter((l) => l.isUserEdited)
