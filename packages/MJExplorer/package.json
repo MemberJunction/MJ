@@ -111,7 +111,7 @@
     "katex": "^0.16.28",
     "leaflet": "^1.9.4",
     "lib0": "^0.2.99",
-    "livekit-client": "^2.7.4",
+    "livekit-client": "^2.19.2",
     "lodash": "^4.17.23",
     "mammoth": "^1.8.0",
     "marked": "^17.0.1",

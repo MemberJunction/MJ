@@ -9126,7 +9126,7 @@ importers:
         specifier: 6.3.0-edge.4
         version: link:../whiteboard
       livekit-client:
-        specifier: ^2.7.4
+        specifier: ^2.19.2
         version: 2.19.2(@types/dom-mediacapture-record@1.0.22)
       rxjs:
         specifier: ^7.8.2
@@ -9279,7 +9279,7 @@ importers:
         specifier: 6.3.0-edge.4
         version: link:../ui-components
       livekit-client:
-        specifier: ^2.7.4
+        specifier: ^2.19.2
         version: 2.19.2(@types/dom-mediacapture-record@1.0.22)
       rxjs:
         specifier: ^7.8.2
@@ -13111,7 +13111,7 @@ importers:
         specifier: 6.3.0-edge.4
         version: link:../MJGlobal
       livekit-client:
-        specifier: ^2.7.4
+        specifier: ^2.19.2
         version: 2.19.2(@types/dom-mediacapture-record@1.0.22)
       rxjs:
         specifier: ^7.8.2
@@ -13163,7 +13163,7 @@ importers:
         specifier: 6.3.0-edge.4
         version: link:../MJStorage
       livekit-server-sdk:
-        specifier: ^2.9.7
+        specifier: ^2.15.4
         version: 2.15.4
       mpg123-decoder:
         specifier: ^1.0.3
@@ -14009,7 +14009,7 @@ importers:
         specifier: ^0.2.99
         version: 0.2.119
       livekit-client:
-        specifier: ^2.7.4
+        specifier: ^2.19.2
         version: 2.19.2(@types/dom-mediacapture-record@1.0.22)
       lodash:
         specifier: ^4.17.23
