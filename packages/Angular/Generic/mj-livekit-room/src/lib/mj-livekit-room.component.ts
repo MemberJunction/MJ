@@ -146,6 +146,9 @@ export interface AgentInRoom {
         [EnableLayoutSwitcher]="EnableLayoutSwitcher"
         [EnableNoiseFilter]="EnableNoiseFilter"
         [EnableBackgroundEffects]="EnableBackgroundEffects"
+        [ShowE2EEBanner]="ShowE2EEBanner"
+        [ShowDiagnostics]="ShowDiagnostics"
+        [EnableShortcuts]="EnableShortcuts"
         [ShowAgentState]="ShowAgentState"
         [ShowWhiteboard]="ShowWhiteboard"
         [ShowPreJoin]="ShowPreJoin"
@@ -842,9 +845,15 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
   /** @see LiveKitRoomComponent.EnableLayoutSwitcher */
   @Input() public EnableLayoutSwitcher = true;
   /** @see LiveKitRoomComponent.EnableNoiseFilter */
-  @Input() public EnableNoiseFilter = false;
+  @Input() public EnableNoiseFilter = true;
   /** @see LiveKitRoomComponent.EnableBackgroundEffects */
-  @Input() public EnableBackgroundEffects = false;
+  @Input() public EnableBackgroundEffects = true;
+  /** @see LiveKitRoomComponent.ShowE2EEBanner */
+  @Input() public ShowE2EEBanner = true;
+  /** @see LiveKitRoomComponent.ShowDiagnostics */
+  @Input() public ShowDiagnostics = true;
+  /** @see LiveKitRoomComponent.EnableShortcuts */
+  @Input() public EnableShortcuts = true;
   /** @see LiveKitRoomComponent.ShowAgentState */
   @Input() public ShowAgentState = false;
   /** @see LiveKitRoomComponent.ShowWhiteboard */

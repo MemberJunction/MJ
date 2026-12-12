@@ -5,6 +5,7 @@ import {
   Component,
   ElementRef,
   EventEmitter,
+  HostListener,
   Input,
   NgZone,
   OnChanges,
@@ -21,6 +22,7 @@ import {
   IsChatTopic,
   IsWhiteboardTopic,
   LiveKitRoomController,
+  MUTED_SPEECH_ALERT_MESSAGE,
   type ILiveKitRoomController,
   type LiveKitActiveSpeakersEvent,
   type LiveKitBeforeConnectEvent,
@@ -28,7 +30,9 @@ import {
   type LiveKitBeforeDisconnectEvent,
   type LiveKitBeforeMediaToggleEvent,
   type LiveKitBeforeSendDataEvent,
+  type LiveKitConnectionStats,
   type LiveKitDataMessage,
+  type LiveKitDeviceHotSwapEvent,
   type LiveKitDisconnectedEvent,
   type LiveKitE2EEOptions,
   type LiveKitLocalMediaState,
@@ -95,12 +99,16 @@ import { LiveKitParticipantAudioComponent } from './components/livekit-participa
 import type { LiveKitPreJoinChoices } from './components/livekit-prejoin.component';
 import type { LiveKitAgentVisualState } from './components/livekit-agent-state.component';
 import { LiveKitWhiteboardSurfaceComponent } from './components/livekit-whiteboard-surface.component';
+import { LiveKitDiagnosticsDrawerComponent } from './diagnostics/livekit-diagnostics-drawer.component';
+import { LiveKitShortcutsOverlayComponent } from './shortcuts/livekit-shortcuts-overlay.component';
+import { ResolveMeetingShortcut } from './shortcuts/meeting-shortcuts';
 import { MJButtonDirective, MJEmptyStateComponent } from '@memberjunction/ng-ui-components';
 import { LiveKitRoomTileDirective, type LiveKitTilePlace } from './livekit-room-tile.directive';
 import { DeriveAgentState, IsAgentVisualState, SelectAllParticipants } from './livekit-room-logic';
 import {
   LIVEKIT_CHAT_TOPIC,
   LIVEKIT_AGENT_STATE_TOPIC,
+  LIVEKIT_HAND_RAISED_TOPIC,
   LIVEKIT_WHITEBOARD_TOPIC,
   type LiveKitChatMessage,
   type LiveKitDeviceLists,
@@ -177,6 +185,8 @@ export interface LiveKitLayoutOption {
     LiveKitParticipantsPanelComponent,
     CameraCheckComponent,
     LiveKitWhiteboardSurfaceComponent,
+    LiveKitDiagnosticsDrawerComponent,
+    LiveKitShortcutsOverlayComponent,
     MJEmptyStateComponent,
   ],
   templateUrl: './livekit-room.component.html',
@@ -283,10 +293,16 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
   @Input() public ShowParticipantsPanel = true;
   /** Allow pinning a participant to the spotlight (hover pin button on tiles). */
   @Input() public EnablePinning = true;
-  /** Expose the Krisp noise-filter toggle in the settings menu (LiveKit Cloud). */
-  @Input() public EnableNoiseFilter = false;
-  /** Expose the background-blur toggle in the settings menu. */
-  @Input() public EnableBackgroundEffects = false;
+  /** Expose the noise-filter toggle in the settings menu (auto-selects Krisp on Cloud or RNNoise on self-hosted). */
+  @Input() public EnableNoiseFilter = true;
+  /** Expose the background-blur / virtual-background toggle in the settings menu. */
+  @Input() public EnableBackgroundEffects = true;
+  /** Render the E2EE disclosure warning banner in end-to-end encrypted rooms. */
+  @Input() public ShowE2EEBanner = true;
+  /** Show the collapsible WebRTC connection diagnostics drawer while connected. */
+  @Input() public ShowDiagnostics = true;
+  /** Enable focus-guarded meeting keyboard shortcuts (`M`, `V`, hold-`Space` PTT, `H`, `S`, `C`, `?`). */
+  @Input() public EnableShortcuts = true;
   /** Show the agent-state visualizer (listening/thinking/speaking) for the agent participant. */
   @Input() public ShowAgentState = false;
   /** Enable the collaborative whiteboard surface (data-channel-synced; agent co-authoring supported). */
@@ -381,6 +397,10 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
    * layout (`false`), for the host to save and give back through {@link SelfViewHidden}.
    */
   @Output() public SelfViewHiddenChange = new EventEmitter<boolean>();
+  /** Fired when a Bluetooth/USB audio or video device hot-swaps and recovery completes. */
+  @Output() public DeviceHotSwap = new EventEmitter<LiveKitDeviceHotSwapEvent>();
+  /** Fired when the user toggles hand-raise via the `H` keyboard shortcut or room controls. */
+  @Output() public HandRaiseToggled = new EventEmitter<boolean>();
 
   /**
    * Where the user moved participants' tiles, as {@link TileMovesChange} gave them to the host: oldest first, one per
@@ -451,6 +471,27 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
   public SelectedSpeakerId: string | null = null;
   /** The last room error message, surfaced in the overlay. */
   public LastErrorMessage: string | null = null;
+  /** Latest sampled WebRTC connection statistics for the diagnostics drawer. */
+  public ConnectionStats: LiveKitConnectionStats | null = null;
+  /** Whether the diagnostics drawer panel is currently expanded. */
+  public DiagnosticsOpen = false;
+  /** User-facing toast message surfaced after a BT/USB device hot-swap recovery. */
+  public HotSwapToast: string | null = null;
+  /** Whether the user dismissed the E2EE disclosure warning banner for this session. */
+  public E2EEBannerDismissed = false;
+  /** Whether the keyboard shortcuts overlay (`?`) is open. */
+  public ShortcutHelpOpen = false;
+  /** Whether the local participant's hand is raised via shortcut toggle. */
+  public LocalHandRaised = false;
+  /** True while hold-`Space` push-to-talk is actively unmuting the microphone. */
+  public PushToTalkActive = false;
+  /** Canonical muted-speech alert text shown when RMS energy is detected while muted. */
+  public readonly MutedSpeechAlertMessage = MUTED_SPEECH_ALERT_MESSAGE;
+
+  private hotSwapToastTimer: ReturnType<typeof setTimeout> | null = null;
+  private diagnosticsPollTimer: ReturnType<typeof setInterval> | null = null;
+  private static readonly DIAGNOSTICS_POLL_INTERVAL_MS = 2000; // Refresh WebRTC stats every 2s while diagnostics drawer is open
+  private static readonly HOTSWAP_TOAST_DURATION_MS = 6000; // Auto-dismiss BT/USB device hot-swap notice after 6s
   /**
    * The participant the user put in the spotlight (the pin), or `null`: their tile was moved to the stage
    * ({@link MoveTile}), pinning is on, and they are in the room. Setting it moves that participant's tile there; `null`
@@ -511,6 +552,11 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
 
   public ngOnDestroy(): void {
     this.closeLobby();
+    this.stopDiagnosticsPolling();
+    if (this.hotSwapToastTimer) {
+      clearTimeout(this.hotSwapToastTimer);
+      this.hotSwapToastTimer = null;
+    }
     this.unsubscribers.forEach((u) => u());
     this.unsubscribers = [];
     if (this.agentStateTimer) {
@@ -536,6 +582,7 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
       EnableCamera: choices?.CameraEnabled ?? this.StartWithCamera,
       MicrophoneDeviceId: choices?.MicrophoneDeviceId,
       CameraDeviceId: choices?.CameraDeviceId,
+      NoiseFilterEnabled: this.EnableNoiseFilter,
       E2EE: this.buildE2EEOptions(),
       RoomOptions: this.RoomOptions,
     });
@@ -934,6 +981,156 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
     this.WhiteboardActive = !this.WhiteboardActive;
   }
 
+  /** Toggles the local participant's raised hand (`H` shortcut) and publishes `mj.handRaised` when connected. */
+  public OnToggleHandRaise(): void {
+    this.LocalHandRaised = !this.LocalHandRaised;
+    this.HandRaiseToggled.emit(this.LocalHandRaised);
+    const local = this.State.Local;
+    if (local) {
+      const payload = JSON.stringify({
+        participantId: local.Identity,
+        displayName: local.DisplayName,
+        raised: this.LocalHandRaised,
+      });
+      void this.controller.SendData(payload, LIVEKIT_HAND_RAISED_TOPIC);
+    }
+  }
+
+  /** Opens or collapses the WebRTC diagnostics drawer and starts/stops live stats polling. */
+  public OnDiagnosticsExpandedChange(expanded: boolean): void {
+    this.DiagnosticsOpen = expanded;
+    if (expanded) {
+      void this.RefreshConnectionStats();
+      this.startDiagnosticsPolling();
+    } else {
+      this.stopDiagnosticsPolling();
+    }
+  }
+
+  /** Samples WebRTC connection stats from the controller immediately. */
+  public async RefreshConnectionStats(): Promise<void> {
+    const stats = await this.controller.GetConnectionStats();
+    this.runInZone(() => {
+      this.ConnectionStats = stats;
+    });
+  }
+
+  /** Dismisses the BT/USB hot-swap recovery toast notification. */
+  public OnDismissHotSwapToast(): void {
+    this.HotSwapToast = null;
+    if (this.hotSwapToastTimer) {
+      clearTimeout(this.hotSwapToastTimer);
+      this.hotSwapToastTimer = null;
+    }
+  }
+
+  /** Dismisses the local muted-speech RMS alert banner. */
+  public OnDismissMutedSpeechAlert(): void {
+    this.controller.DismissMutedSpeechAlert?.();
+  }
+
+  /** Toggles the keyboard shortcuts overlay (`?`). */
+  public OnToggleShortcutsHelp(): void {
+    this.ShortcutHelpOpen = !this.ShortcutHelpOpen;
+  }
+
+  /** Handles focus-guarded meeting keyboard shortcuts (`M`, `V`, hold-`Space` PTT, `H`, `S`, `C`, `?`). */
+  @HostListener('window:keydown', ['$event'])
+  public OnWindowKeyDown(event: KeyboardEvent): void {
+    if (!this.EnableShortcuts) {
+      return;
+    }
+    if (event.key === 'Escape' && this.ShortcutHelpOpen) {
+      this.ShortcutHelpOpen = false;
+      this.cdr.markForCheck();
+      return;
+    }
+    const action = ResolveMeetingShortcut(event);
+    if (!action) {
+      return;
+    }
+    if (action === 'push-to-talk') {
+      this.handlePushToTalkKeyDown(event);
+      return;
+    }
+    event.preventDefault();
+    this.executeShortcutAction(action);
+  }
+
+  /** Releases hold-`Space` push-to-talk when `Space` is released. */
+  @HostListener('window:keyup', ['$event'])
+  public OnWindowKeyUp(event: KeyboardEvent): void {
+    if (this.PushToTalkActive && (event.code === 'Space' || event.key === ' ')) {
+      this.releasePushToTalk();
+    }
+  }
+
+  /** Releases hold-`Space` push-to-talk if the window loses focus so the microphone does not stay open. */
+  @HostListener('window:blur')
+  public OnWindowBlur(): void {
+    if (this.PushToTalkActive) {
+      this.releasePushToTalk();
+    }
+  }
+
+  private executeShortcutAction(action: 'toggle-mic' | 'toggle-camera' | 'toggle-hand' | 'toggle-screen-share' | 'toggle-chat' | 'toggle-help'): void {
+    switch (action) {
+      case 'toggle-mic':
+        this.OnToggleMicrophone();
+        break;
+      case 'toggle-camera':
+        this.OnToggleCamera();
+        break;
+      case 'toggle-hand':
+        this.OnToggleHandRaise();
+        break;
+      case 'toggle-screen-share':
+        this.OnToggleScreenShare();
+        break;
+      case 'toggle-chat':
+        if (this.ShowChat) {
+          this.OnToggleChat();
+        }
+        break;
+      case 'toggle-help':
+        this.OnToggleShortcutsHelp();
+        break;
+    }
+    this.cdr.markForCheck();
+  }
+
+  private handlePushToTalkKeyDown(event: KeyboardEvent): void {
+    if (event.repeat || !this.IsConnected || this.State.LocalMedia.MicrophoneEnabled) {
+      return;
+    }
+    event.preventDefault();
+    this.PushToTalkActive = true;
+    void this.controller.SetMicrophoneEnabled(true);
+    this.cdr.markForCheck();
+  }
+
+  private releasePushToTalk(): void {
+    this.PushToTalkActive = false;
+    void this.controller.SetMicrophoneEnabled(false);
+    this.cdr.markForCheck();
+  }
+
+  private startDiagnosticsPolling(): void {
+    this.stopDiagnosticsPolling();
+    this.diagnosticsPollTimer = setInterval(() => {
+      if (this.DiagnosticsOpen && this.IsConnected) {
+        void this.RefreshConnectionStats();
+      }
+    }, LiveKitRoomComponent.DIAGNOSTICS_POLL_INTERVAL_MS);
+  }
+
+  private stopDiagnosticsPolling(): void {
+    if (this.diagnosticsPollTimer) {
+      clearInterval(this.diagnosticsPollTimer);
+      this.diagnosticsPollTimer = null;
+    }
+  }
+
   /** @deprecated Use {@link OnToggleWhiteboard}. */
   public onToggleWhiteboard(): void {
     return this.OnToggleWhiteboard();
@@ -1183,6 +1380,7 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
     this.unsubscribers.push(e.On('activeSpeakersChanged', (evt) => this.runInZone(() => this.ActiveSpeakersChanged.emit(evt))));
     this.unsubscribers.push(e.On('localMediaChanged', (m) => this.runInZone(() => this.LocalMediaChanged.emit(m))));
     this.unsubscribers.push(e.On('dataReceived', (msg) => this.handleData(msg)));
+    this.unsubscribers.push(e.On('deviceHotSwap', (evt) => this.handleDeviceHotSwap(evt)));
     this.unsubscribers.push(e.On('error', (err) => this.handleError(err)));
     this.wireSharePanels();
   }
@@ -1213,8 +1411,32 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
       if (this.State.LocalMedia.ScreenShareEnabled && !state.LocalMedia.ScreenShareEnabled) {
         this.sharedPanelKey = null;
       }
+      if (state.Status !== 'connected') {
+        this.stopDiagnosticsPolling();
+        if (this.PushToTalkActive) {
+          this.PushToTalkActive = false;
+        }
+      }
       this.State = state;
       this.StateChanged.emit(state);
+    });
+  }
+
+  private handleDeviceHotSwap(evt: LiveKitDeviceHotSwapEvent): void {
+    this.runInZone(() => {
+      this.HotSwapToast = evt.Message;
+      this.DeviceHotSwap.emit(evt);
+      if (this.hotSwapToastTimer) {
+        clearTimeout(this.hotSwapToastTimer);
+      }
+      this.hotSwapToastTimer = setTimeout(() => {
+        this.runInZone(() => {
+          this.HotSwapToast = null;
+        });
+      }, LiveKitRoomComponent.HOTSWAP_TOAST_DURATION_MS);
+      if (this.DeviceMenuOpen) {
+        void this.loadDevices();
+      }
     });
   }
 

@@ -39,6 +39,66 @@ export type LiveKitTrackKind = 'audio' | 'video' | 'screen' | 'screen-audio' | '
 /** A camera background effect (requires `@livekit/track-processors`). */
 export type LiveKitBackgroundEffect = { Kind: 'none' } | { Kind: 'blur'; Radius?: number } | { Kind: 'image'; ImageUrl: string };
 
+/**
+ * Active microphone noise cancellation backend:
+ * - `krisp`: LiveKit Cloud licensed Krisp WASM processor (`@livekit/krisp-noise-filter`).
+ * - `rnnoise-worklet`: Open-source WASM RNNoise AudioWorklet processor + WebRTC `noiseSuppression: true` fallback for self-hosted LiveKit.
+ * - `webrtc-native`: Browser native WebRTC `noiseSuppression: true` fallback when AudioWorklet is unavailable.
+ * - `none`: Noise filter processor disabled.
+ */
+export type LiveKitNoiseFilterBackend = 'krisp' | 'rnnoise-worklet' | 'webrtc-native' | 'none';
+
+/** ICE transport path mode reported by WebRTC connection statistics. */
+export type LiveKitIceTransportMode = 'direct' | 'relay' | 'unknown';
+
+/** Snapshot of real-time WebRTC connection diagnostics for the room. */
+export interface LiveKitConnectionStats {
+  /** Epoch-ms timestamp when stats were sampled. */
+  CapturedAt: number;
+  /** Round-trip time in milliseconds, or `null` when unavailable. */
+  RttMs: number | null;
+  /** Packet loss percentage (`0`..`100`). */
+  PacketLossPercent: number;
+  /** Jitter in milliseconds, or `null` when unavailable. */
+  JitterMs: number | null;
+  /** Aggregate inbound media bitrate in kbps. */
+  InboundBitrateKbps: number;
+  /** Aggregate outbound media bitrate in kbps. */
+  OutboundBitrateKbps: number;
+  /** Combined inbound + outbound media bitrate in kbps. */
+  TotalBitrateKbps: number;
+  /** Active audio codec short name (e.g. `'opus'`), or `null` when unknown. */
+  AudioCodec: string | null;
+  /** Active video codec short name (e.g. `'vp8'`, `'vp9'`, `'h264'`), or `null` when unknown. */
+  VideoCodec: string | null;
+  /** Human-readable codec summary (e.g. `'opus / vp8'`). */
+  CodecSummary: string;
+  /** Whether media traverses a direct peer/host/srflx path or a TURN relay. */
+  TransportMode: LiveKitIceTransportMode;
+  /** Selected ICE local candidate type (`'host'`, `'srflx'`, `'prflx'`, `'relay'`), when available. */
+  LocalCandidateType?: string;
+  /** Selected ICE remote candidate type (`'host'`, `'srflx'`, `'prflx'`, `'relay'`), when available. */
+  RemoteCandidateType?: string;
+  /** LiveKit participant connection quality bucket for the local participant. */
+  ConnectionQuality: LiveKitParticipantView['ConnectionQuality'];
+}
+
+/** Hot-swap device recovery event emitted when Bluetooth or USB audio/video devices disconnect or reconnect. */
+export interface LiveKitDeviceHotSwapEvent {
+  /** Media device kind affected by the change. */
+  Kind: 'audioinput' | 'videoinput' | 'audiooutput';
+  /** Recovery action taken (`'switched-fallback'`, `'reconnected'`, or `'missing'`). */
+  Action: 'reconnected' | 'switched-fallback' | 'missing';
+  /** Previously active device ID prior to hot-swap, if any. */
+  PreviousDeviceId?: string | null;
+  /** Currently active device ID after recovery, if any. */
+  ActiveDeviceId?: string | null;
+  /** Human-readable label of the recovered or missing device. */
+  DeviceLabel?: string;
+  /** User-facing status description suitable for a toast notification. */
+  Message: string;
+}
+
 /** End-to-end-encryption options. The host supplies the worker (bundler-specific) + a shared passphrase. */
 export interface LiveKitE2EEOptions {
   /** The shared passphrase all participants derive the room key from. */
@@ -202,8 +262,10 @@ export interface LiveKitRoomConnectOptions {
   EnableCamera?: boolean;
   /** The display name to publish as the local participant's `name`. */
   DisplayName?: string;
-  /** Start with the Krisp noise filter enabled (LiveKit Cloud; requires `@livekit/krisp-noise-filter`). */
+  /** Start with the noise filter enabled (auto-selects Krisp on Cloud or OSS RNNoise AudioWorklet on self-hosted). */
   NoiseFilterEnabled?: boolean;
+  /** Override automatic Krisp license detection (auto-detected from `livekit.cloud` / `livekit.run` URLs when omitted). */
+  HasKrispLicense?: boolean;
   /** Start with a camera background effect (requires `@livekit/track-processors`). */
   BackgroundEffect?: LiveKitBackgroundEffect;
   /** Enable end-to-end encryption for this connection. */
@@ -235,8 +297,12 @@ export interface LiveKitRoomState {
   LocalMedia: LiveKitLocalMediaState;
   /** Whether browser autoplay policy is blocking remote audio (the UI should prompt to enable sound). */
   AudioPlaybackBlocked: boolean;
-  /** Whether the Krisp noise filter is currently applied to the local microphone. */
+  /** Whether the noise filter is currently applied to the local microphone. */
   NoiseFilterEnabled: boolean;
+  /** Which noise-filter backend is active (`'krisp'`, `'rnnoise-worklet'`, `'webrtc-native'`, or `'none'`). */
+  NoiseFilterBackend?: LiveKitNoiseFilterBackend;
+  /** True when the local WebAudio RMS detector observed speech while the microphone is muted. */
+  MutedSpeechDetected?: boolean;
   /** The active camera background effect. */
   BackgroundEffect: LiveKitBackgroundEffect;
   /** Whether end-to-end encryption is enabled for this connection. */

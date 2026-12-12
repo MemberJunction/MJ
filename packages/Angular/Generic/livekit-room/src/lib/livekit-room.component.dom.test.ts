@@ -172,6 +172,20 @@ describe('LiveKitRoomComponent (DOM, fake controller)', () => {
         Topics: {},
         RpcMethods: {},
       })),
+      GetConnectionStats: vi.fn(async () => ({
+        CapturedAt: 0,
+        RttMs: 18,
+        PacketLossPercent: 0,
+        JitterMs: 2.1,
+        InboundBitrateKbps: 420,
+        OutboundBitrateKbps: 180,
+        TotalBitrateKbps: 600,
+        AudioCodec: 'opus',
+        VideoCodec: 'vp8',
+        CodecSummary: 'opus / vp8',
+        TransportMode: 'direct' as const,
+        ConnectionQuality: 'good' as const,
+      })),
       ListDevices: vi.fn(() => Promise.resolve([])),
       GetActiveDeviceId: vi.fn(() => null),
     };
@@ -1444,6 +1458,86 @@ describe('LiveKitRoomComponent (DOM, fake controller)', () => {
       expect(tileOf(f, 'Grace')?.querySelector('.tile__chip')?.textContent?.trim()).toBe('Agent can see');
       expect(tileOf(f, 'Ada')?.querySelector('.tile__chip')?.textContent?.trim()).toBe('Agent can see');
       expect(query(f, 'button[title="Stop letting the agent, and any agent that joins later, see your camera and screen"]')).not.toBeNull();
+    });
+  });
+
+  describe('adaptive defaults, livekit-effects, e2ee disclosure, devicechange hot-swap, muted-speech RMS, and diagnostics-drawer', () => {
+    it('defaults EnableNoiseFilter and EnableBackgroundEffects to true', () => {
+      const fc = room([]);
+      const f = render(fc.controller);
+      expect(f.componentInstance.EnableNoiseFilter).toBe(true);
+      expect(f.componentInstance.EnableBackgroundEffects).toBe(true);
+    });
+
+    it('renders the E2EE (e2ee) disclosure warning banner in E2EE rooms and allows dismissing it', () => {
+      const fc = room([], { E2EEEnabled: true });
+      const f = render(fc.controller);
+
+      const banner = query(f, '[data-testid="e2ee-disclosure-banner"]');
+      expect(banner).not.toBeNull();
+      expect(banner?.textContent).toContain('End-to-end encryption active');
+      expect(banner?.textContent).toContain('disabled');
+
+      (query(f, '[data-testid="e2ee-disclosure-banner"] button[aria-label="Dismiss encryption notice"]') as HTMLButtonElement).click();
+      f.detectChanges();
+      expect(query(f, '[data-testid="e2ee-disclosure-banner"]')).toBeNull();
+    });
+
+    it('shows a hot-swap recovery toast when deviceHotSwap fires on devicechange and emits DeviceHotSwap', () => {
+      const fc = room([]);
+      const f = render(fc.controller);
+      const hotSwaps: Array<{ Message: string }> = [];
+      f.componentInstance.DeviceHotSwap.subscribe((e) => hotSwaps.push(e));
+
+      fc.controller.Events.Emit('deviceHotSwap', {
+        Kind: 'audioinput',
+        Action: 'switched-fallback',
+        PreviousDeviceId: 'bt-headset',
+        ActiveDeviceId: 'builtin-mic',
+        DeviceLabel: 'MacBook Pro Microphone',
+        Message: 'Bluetooth Headset disconnected — switched to MacBook Pro Microphone.',
+      });
+      f.detectChanges();
+
+      const toast = query(f, '[data-testid="device-hotswap-toast"]');
+      expect(toast).not.toBeNull();
+      expect(toast?.textContent).toContain('Bluetooth Headset disconnected');
+      expect(hotSwaps).toHaveLength(1);
+
+      (query(f, '[data-testid="device-hotswap-toast"] button[aria-label="Dismiss device notice"]') as HTMLButtonElement).click();
+      f.detectChanges();
+      expect(query(f, '[data-testid="device-hotswap-toast"]')).toBeNull();
+    });
+
+    it('renders the muted-speech alert when RMS speech is detected while muted and unmutes on click', () => {
+      const fc = room([], {
+        LocalMedia: { MicrophoneEnabled: false, CameraEnabled: false, ScreenShareEnabled: false },
+        MutedSpeechDetected: true,
+      });
+      const f = render(fc.controller);
+
+      const alert = query(f, '[data-testid="muted-speech-alert"]');
+      expect(alert).not.toBeNull();
+      expect(alert?.textContent).toContain('You appear to be speaking — press Space to unmute');
+
+      (query(f, '[data-testid="muted-speech-unmute"]') as HTMLButtonElement).click();
+      expect(fc.toggleMicrophone).toHaveBeenCalledOnce();
+    });
+
+    it('samples GetConnectionStats() when expanding <mj-livekit-diagnostics-drawer> inside the room', async () => {
+      const fc = room([], { NoiseFilterBackend: 'rnnoise-worklet', E2EEEnabled: false });
+      const f = render(fc.controller);
+
+      const toggle = query(f, 'mj-livekit-diagnostics-drawer [data-testid="diagnostics-toggle"]') as HTMLButtonElement;
+      expect(toggle).not.toBeNull();
+      toggle.click();
+      await settle(f);
+
+      expect(fc.controller.GetConnectionStats).toHaveBeenCalled();
+      expect(query(f, '[data-testid="diagnostics-drawer-body"]')).not.toBeNull();
+      expect(query(f, '[data-testid="diagnostics-rtt"]')?.textContent?.trim()).toBe('18 ms');
+      expect(query(f, '[data-testid="diagnostics-transport-mode"]')?.textContent?.trim()).toBe('Direct');
+      expect(query(f, '[data-testid="diagnostics-noise-filter"]')?.textContent?.trim()).toBe('RNNoise (OSS)');
     });
   });
 });

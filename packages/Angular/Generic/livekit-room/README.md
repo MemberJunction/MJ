@@ -47,12 +47,12 @@ co-agent panel — without forking the component. Public members are PascalCase 
 | Layout | `Layout` (`grid` / `spotlight` / `split` / `audio-only`), `EnableLayoutSwitcher`, `EnablePinning`, `TileMoves`, `PipRects` |
 | Chrome | `ShowHeader`, `Title`, `ShowParticipantCount`, `ShowSelfView`, `SelfViewHidden`, `ShowConnectionOverlay` |
 | Tiles | `ShowAudioMeters`, `ShowActiveSpeakerHighlight`, `ShowConnectionQuality`, `ShowNameBadges`, `AgentAvatarUrl` |
-| Controls | `ShowControlBar`, `EnableMicrophoneControl`, `EnableCameraControl`, `EnableScreenShareControl`, `EnableDeviceSettings`, `EnableLeaveControl`, `ShowRecordingControl` |
-| Panels | `ShowChat`, `ShowParticipantsPanel`, `ChatOpenByDefault` |
+| Controls | `ShowControlBar`, `EnableMicrophoneControl`, `EnableCameraControl`, `EnableScreenShareControl`, `EnableDeviceSettings`, `EnableLeaveControl`, `ShowRecordingControl`, `EnableShortcuts` |
+| Panels | `ShowChat`, `ShowParticipantsPanel`, `ChatOpenByDefault`, `ShowDiagnostics` |
 | PreJoin | `ShowPreJoin` |
 | Agent | `ShowAgentState` |
 | Whiteboard | `ShowWhiteboard` — collaborative board (reuses `@memberjunction/ng-whiteboard`), synced over the data channel; agents co-author via the same topic |
-| Cloud / security | `EnableNoiseFilter`, `EnableBackgroundEffects`, `E2EEPassphrase` + `E2EEWorker` |
+| Cloud / security | `EnableNoiseFilter` (default `true`), `EnableBackgroundEffects` (default `true`), `ShowE2EEBanner` (default `true`), `E2EEPassphrase` + `E2EEWorker` |
 
 ## Deep, cancelable event model
 
@@ -71,7 +71,7 @@ Cancelable: `BeforeConnect`, `BeforeDisconnect`, `BeforeMediaToggle`, `BeforeSen
 Notifications: `Connected`, `Disconnected`, `Reconnecting`, `Reconnected`, `ParticipantJoined`,
 `ParticipantLeft`, `ActiveSpeakersChanged`, `DataReceived`, `LocalMediaChanged`, `StateChanged`,
 `ChatMessage`, `ToggleRecording`, `LayoutChange`, `ErrorOccurred`, `TileMovesChange`, `PipRectsChange`,
-`SelfViewHiddenChange`.
+`SelfViewHiddenChange`, `DeviceHotSwap`, `HandRaiseToggled`.
 
 ## Layouts
 
@@ -128,12 +128,21 @@ When the bot says the avatar can't be shown, the room shows nothing itself. The 
 (`StateChanged`) carries `AvatarAudioOnly`, and [`@memberjunction/ng-mj-livekit-room`](../mj-livekit-room) shows a
 notice from it.
 
+## Diagnostics, Resilience & Keyboard Shortcuts
+
+- **Collapsible WebRTC Diagnostics Drawer (`<mj-livekit-diagnostics-drawer>`)**: Pure L1 component displaying live RTT, packet loss %, jitter, inbound/outbound bitrates, codecs, ICE `Direct` vs. `Relay` transport status, active noise-filter backend (`Krisp (Cloud)`, `RNNoise (OSS)`, `WebRTC Native`), and E2EE status using semantic `--mj-*` design tokens.
+- **E2EE Disclosure Warning Banner**: Automatically renders in end-to-end encrypted rooms (`State.E2EEEnabled`) to inform participants that server-side recording, transcription, and AI agent participation are disabled.
+- **BT/USB Hot-Swap Toast & Muted-Speech Alert**: Displays non-blocking user notifications when audio/video devices disconnect or reconnect (`DeviceHotSwap`), and surfaces `"You appear to be speaking — press Space to unmute"` when local WebAudio RMS energy is detected while muted.
+- **Focus-Guarded Keyboard Shortcuts (`<mj-livekit-shortcuts-overlay>`)**: Supports `M` (mute/unmute), `V` (camera), hold `Space` (push-to-talk), `H` (raise/lower hand), `S` (screen share), `C` (chat), and `?` (shortcuts help overlay). Shortcuts automatically pause whenever focus is inside `<input>`, `<textarea>`, `<select>`, or `contenteditable` elements.
+
 ## Components and constants exported
 
 `LiveKitRoomComponent`, `LiveKitParticipantTileComponent`, `LiveKitControlBarComponent`,
 `LiveKitChatPanelComponent`, `LiveKitDeviceMenuComponent`, `LiveKitParticipantsPanelComponent`,
 `LiveKitConnectionOverlayComponent`, `LiveKitAudioMeterComponent`, `LiveKitPreJoinComponent`,
-`LiveKitAgentStateComponent`, `LiveKitWhiteboardSurfaceComponent`, and canonical topic constants
+`LiveKitAgentStateComponent`, `LiveKitWhiteboardSurfaceComponent`, `LiveKitDiagnosticsDrawerComponent`,
+`LiveKitShortcutsOverlayComponent`, `IsEditableFocusTarget`, `ResolveMeetingShortcut`,
+`MEETING_SHORTCUT_DEFINITIONS`, and canonical topic constants
 `LIVEKIT_CHAT_TOPIC` (`mj.chat`), `LIVEKIT_WHITEBOARD_TOPIC` (`mj.whiteboard`),
 `LIVEKIT_HAND_RAISED_TOPIC` (`mj.handRaised`), and `LIVEKIT_AGENT_STATE_TOPIC` (`lk.agent.state`)
 (with read compatibility for legacy `lk-*` topic names via `@memberjunction/livekit-room-core`).

@@ -92,7 +92,7 @@ export class LiveKitScreenShare {
    * starting, it does nothing. Call it from the user's click: the picker needs one, and it is reached with no wait.
    */
   public async Start(
-    participant: LocalParticipant,
+    participant: Pick<LocalParticipant, 'publishTrack' | 'unpublishTrack'>,
     request?: DisplayCaptureSurface | DisplayCaptureOptions
   ): Promise<ScreenShareStartOutcome> {
     if (this.share || this.starting) {
@@ -112,7 +112,7 @@ export class LiveKitScreenShare {
   }
 
   /** Stops the share: unpublished and the capture released; a start under way is cancelled. Safe when not sharing. */
-  public async Stop(participant: LocalParticipant | null): Promise<void> {
+  public async Stop(participant: Pick<LocalParticipant, 'publishTrack' | 'unpublishTrack'> | null): Promise<void> {
     this.generation++;
     const share = this.share;
     this.share = null;
@@ -132,7 +132,11 @@ export class LiveKitScreenShare {
    * open releases it unpublished; one that came while it was publishing, or a share the browser ended meanwhile (LiveKit
    * saw no end of a track that had already ended), withdraws it.
    */
-  private async publish(participant: LocalParticipant, capture: DisplayCapture, generation: number): Promise<ScreenShareStartOutcome> {
+  private async publish(
+    participant: Pick<LocalParticipant, 'publishTrack' | 'unpublishTrack'>,
+    capture: DisplayCapture,
+    generation: number
+  ): Promise<ScreenShareStartOutcome> {
     if (generation !== this.generation) {
       capture.Stop();
       return { Status: 'none' };

@@ -13,6 +13,8 @@ export {
   DefaultRoomFactory, defaultRoomFactory,
   DefaultRoleResolver, defaultRoleResolver,
   type ILiveKitRoomSdk,
+  type ILiveKitLocalParticipant,
+  type ILiveKitLocalTrackPublication,
   type LiveKitRoomFactory,
   type LiveKitRoleResolver,
   type LiveKitRoomControllerOptions,
@@ -45,7 +47,45 @@ export {
   type LiveKitPreviewPerson,
   type LiveKitPreviewRoomOptions,
 } from './livekit-preview-room-controller';
-export { ApplyNoiseFilter, applyNoiseFilter, ApplyBackgroundEffect, applyBackgroundEffect } from './livekit-effects';
+export {
+  ApplyNoiseFilter,
+  applyNoiseFilter,
+  ApplyNoiseFilterWithFallback,
+  ApplyBackgroundEffect,
+  applyBackgroundEffect,
+  CreateRnnoiseAudioWorkletProcessor,
+  DetectKrispLicenseAvailable,
+  IsLiveKitCloudServerUrl,
+  RnnoiseAudioWorkletProcessor,
+  RNNOISE_WORKLET_PROCESSOR_NAME,
+  type LiveKitNoiseFilterApplyOptions,
+  type LiveKitNoiseFilterResult,
+} from './livekit-effects';
+
+export {
+  CreateEmptyConnectionStats,
+  ParseRtcStatsReports,
+  type LiveKitStatsSampleCursor,
+  type RtcStatsEntryLike,
+  type RtcStatsReportLike,
+} from './connection-stats';
+
+export {
+  LiveKitDeviceHotSwapMonitor,
+  type LiveKitDeviceHotSwapMonitorOptions,
+  type MediaDevicesHotSwapSource,
+} from './device-hotswap';
+
+export {
+  MutedSpeechDetector,
+  ComputeRmsLevel,
+  DEFAULT_MUTED_SPEECH_RMS_THRESHOLD,
+  DEFAULT_MUTED_SPEECH_HOLD_FRAMES,
+  DEFAULT_MUTED_SPEECH_COOLDOWN_MS,
+  DEFAULT_MUTED_SPEECH_POLL_MS,
+  MUTED_SPEECH_ALERT_MESSAGE,
+  type MutedSpeechDetectorOptions,
+} from './muted-speech-detector';
 
 export {
   LiveKitRoomEventBus,
@@ -83,6 +123,10 @@ export type {
   LiveKitRoomState,
   LiveKitTrackSourceMapper,
   LiveKitBackgroundEffect,
+  LiveKitNoiseFilterBackend,
+  LiveKitIceTransportMode,
+  LiveKitConnectionStats,
+  LiveKitDeviceHotSwapEvent,
   LiveKitE2EEOptions,
   LiveKitRpcInvocation,
   LiveKitRpcHandler,

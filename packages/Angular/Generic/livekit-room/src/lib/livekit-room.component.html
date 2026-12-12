@@ -32,6 +32,28 @@
           }
         </span>
         <span class="lk-room__header-right">
+          @if (ShowDiagnostics && IsConnected) {
+            <mj-livekit-diagnostics-drawer
+              [Stats]="ConnectionStats"
+              [Expanded]="DiagnosticsOpen"
+              [NoiseFilterBackend]="State.NoiseFilterBackend ?? 'none'"
+              [E2EEEnabled]="State.E2EEEnabled"
+              (ExpandedChange)="OnDiagnosticsExpandedChange($event)"
+              (RefreshRequested)="RefreshConnectionStats()"
+            ></mj-livekit-diagnostics-drawer>
+          }
+          @if (EnableShortcuts) {
+            <button
+              type="button"
+              class="lk-room__help-btn"
+              data-testid="shortcuts-help-btn"
+              aria-label="Keyboard shortcuts"
+              title="Keyboard shortcuts (?)"
+              (click)="OnToggleShortcutsHelp()"
+            >
+              <i class="fa-solid fa-keyboard" aria-hidden="true"></i>
+            </button>
+          }
           @if (ShowAgentState && AgentParticipant) {
             <mj-agent-state [State]="AgentState" [AgentName]="AgentParticipant.DisplayName"></mj-agent-state>
           }
@@ -40,6 +62,68 @@
           }
         </span>
       </header>
+    }
+
+    @if (State.E2EEEnabled && ShowE2EEBanner && !E2EEBannerDismissed) {
+      <div class="lk-room__e2ee-banner" role="status" data-testid="e2ee-disclosure-banner">
+        <span class="lk-room__e2ee-banner-text">
+          <i class="fa-solid fa-shield-halved" aria-hidden="true"></i>
+          End-to-end encryption active — server-side recording, transcription, and AI agent participation are disabled in this room.
+        </span>
+        <button
+          type="button"
+          class="lk-room__banner-close"
+          aria-label="Dismiss encryption notice"
+          title="Dismiss"
+          (click)="E2EEBannerDismissed = true"
+        >
+          <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+        </button>
+      </div>
+    }
+
+    @if (HotSwapToast) {
+      <div class="lk-room__hotswap-toast" role="status" data-testid="device-hotswap-toast">
+        <span><i class="fa-solid fa-headset" aria-hidden="true"></i> {{ HotSwapToast }}</span>
+        <button
+          type="button"
+          class="lk-room__banner-close"
+          aria-label="Dismiss device notice"
+          title="Dismiss"
+          (click)="OnDismissHotSwapToast()"
+        >
+          <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+        </button>
+      </div>
+    }
+
+    @if (State.MutedSpeechDetected && !State.LocalMedia.MicrophoneEnabled) {
+      <div class="lk-room__muted-speech" role="alert" data-testid="muted-speech-alert">
+        <span class="lk-room__muted-speech-text">
+          <i class="fa-solid fa-microphone-slash" aria-hidden="true"></i>
+          {{ MutedSpeechAlertMessage }}
+        </span>
+        <div class="lk-room__muted-speech-actions">
+          <button type="button" mjButton Variant="primary" Size="sm" data-testid="muted-speech-unmute" (click)="OnToggleMicrophone()">
+            Unmute
+          </button>
+          <button
+            type="button"
+            class="lk-room__banner-close"
+            aria-label="Dismiss muted speech alert"
+            title="Dismiss"
+            (click)="OnDismissMutedSpeechAlert()"
+          >
+            <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+          </button>
+        </div>
+      </div>
+    }
+
+    @if (PushToTalkActive) {
+      <div class="lk-room__ptt-badge" role="status" data-testid="ptt-active-badge">
+        <i class="fa-solid fa-microphone" aria-hidden="true"></i> Push-to-talk active
+      </div>
     }
 
     @if (State.AudioPlaybackBlocked) {
@@ -250,6 +334,8 @@
         }
       </footer>
     }
+
+    <mj-livekit-shortcuts-overlay [Open]="ShortcutHelpOpen" (Close)="ShortcutHelpOpen = false"></mj-livekit-shortcuts-overlay>
   </div>
 }
 

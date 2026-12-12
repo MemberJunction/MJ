@@ -51,8 +51,9 @@ RealtimeBridgeResolver (MJServer) ──► @memberjunction/livekit-room-server
 
 `Mode` (`agent` / `join` / `preview`), `AgentID`, `AgentName`, `RoomName`, `DisplayName`, `TurnMode`, `AutoStart`,
 `AvatarNoticeLabels`, plus pass-through gates: `Layout`, `Title`, `ShowHeader`, `ShowControlBar`, `ShowChat`,
-`ShowParticipantsPanel`, `EnablePinning`, `EnableLayoutSwitcher`, `EnableNoiseFilter`,
-`EnableBackgroundEffects`, `ShowAgentState`, `ShowPreJoin`, `EnableRecording`, `StartWithMicrophone`,
+`ShowParticipantsPanel`, `EnablePinning`, `EnableLayoutSwitcher`, `EnableNoiseFilter` (default `true`),
+`EnableBackgroundEffects` (default `true`), `ShowDiagnostics` (default `true`), `EnableShortcuts` (default `true`),
+`ShowE2EEBanner` (default `true`), `ShowAgentState`, `ShowPreJoin`, `EnableRecording`, `StartWithMicrophone`,
 `StartWithCamera`, `AgentAvatarUrl`, `E2EEPassphrase`, `E2EEWorker`, and the device-control gates.
 
 ## Outputs

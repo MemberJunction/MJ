@@ -179,6 +179,20 @@ function fakeController(over: Partial<LiveKitRoomState> = {}): ILiveKitRoomContr
       Topics: {},
       RpcMethods: {},
     })),
+    GetConnectionStats: vi.fn(async () => ({
+      CapturedAt: 0,
+      RttMs: null,
+      PacketLossPercent: 0,
+      JitterMs: null,
+      InboundBitrateKbps: 0,
+      OutboundBitrateKbps: 0,
+      TotalBitrateKbps: 0,
+      AudioCodec: null,
+      VideoCodec: null,
+      CodecSummary: '—',
+      TransportMode: 'unknown' as const,
+      ConnectionQuality: 'unknown' as const,
+    })),
     ListDevices: vi.fn(() => Promise.resolve([])),
     GetActiveDeviceId: vi.fn(() => null),
   };
@@ -1288,6 +1302,48 @@ describe("MJLiveKitRoomComponent: what went wrong with the user's devices (DOM)"
         { Kind: 'device', Device: { Media: 'microphone' } },
         { Kind: 'device', Device: { Media: 'microphone', Change: 'on' } },
       ]);
+    });
+  });
+
+  describe('MJLiveKitRoomComponent: default-on effects, E2EE banner, diagnostics, and keyboard-shortcuts / focus-guard / push-to-talk forwarding', () => {
+    it('defaults EnableNoiseFilter, EnableBackgroundEffects, ShowDiagnostics, EnableShortcuts, and ShowE2EEBanner to true', () => {
+      const f = renderComponentFixture(MJLiveKitRoomComponent, {
+        providers: [{ provide: LIVEKIT_ROOM_CONTROLLER_FACTORY, useValue: () => fakeController() }],
+        inputs: { AutoStart: false },
+      });
+      expect(f.componentInstance.EnableNoiseFilter).toBe(true);
+      expect(f.componentInstance.EnableBackgroundEffects).toBe(true);
+      expect(f.componentInstance.ShowDiagnostics).toBe(true);
+      expect(f.componentInstance.EnableShortcuts).toBe(true);
+      expect(f.componentInstance.ShowE2EEBanner).toBe(true);
+    });
+
+    it('forwards focus-guarded keyboard-shortcuts (M) to the underlying room when connected', async () => {
+      const ctrl = fakeController({ Status: 'connected', RoomName: 'mj-room' });
+      const f = renderComponentFixture(MJLiveKitRoomComponent, {
+        providers: [{ provide: LIVEKIT_ROOM_CONTROLLER_FACTORY, useValue: () => ctrl }],
+        inputs: { AutoStart: false, Mode: 'join', ShowPreJoin: false },
+      });
+      f.componentInstance.ServerUrl = 'wss://example.test';
+      f.componentInstance.Token = 'token';
+      f.componentRef.injector.get(ChangeDetectorRef).markForCheck();
+      f.detectChanges();
+      await settle(f);
+      expect(f.componentInstance.EnableShortcuts).toBe(true);
+
+      const input = document.createElement('input');
+      document.body.appendChild(input);
+      try {
+        input.focus();
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'm', bubbles: true }));
+        expect(ctrl.ToggleMicrophone).not.toHaveBeenCalled();
+
+        input.blur();
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'm', bubbles: true }));
+        expect(ctrl.ToggleMicrophone).toHaveBeenCalledTimes(1);
+      } finally {
+        input.remove();
+      }
     });
   });
 });

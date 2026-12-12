@@ -2540,6 +2540,17 @@
         "primaryKey": {
           "ID": "6B32E318-3C53-4DE3-9AE3-7746C6E09062"
         }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T171 - MJ Meet Diagnostics Drawer, E2EE Banner, and Keyboard Shortcuts",
+          "Sequence": 171,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "1BF0B8F2-A381-4B2C-AE31-D3ED44BE37AD"
+        }
       }
     ]
   },

@@ -66,8 +66,11 @@ await room.SendData('hello', 'mj.chat');
 | Telemetry | `GetTelemetrySnapshot()`, `LiveKitRoomTelemetryTracker` (per-topic & per-RPC counters) |
 | Canonical topics & attributes | `LIVEKIT_CANONICAL_TOPICS` (`mj.chat`, `mj.whiteboard`, `mj.handRaised`, `lk.agent.state`), `NormalizeLiveKitTopic`, `ReadAgentStateAttribute` |
 | Audio autoplay unblock | `StartAudio()` + `State.AudioPlaybackBlocked` |
-| Krisp noise filter (Cloud) | `SetNoiseFilterEnabled(bool)` |
+| Krisp / RNNoise noise filter | `SetNoiseFilterEnabled(bool)` / `ApplyNoiseFilterWithFallback` |
 | Background blur / virtual bg | `SetBackgroundEffect({ Kind: 'blur' \| 'image' \| 'none' })` |
+| Device hot-swap recovery | `LiveKitDeviceHotSwapMonitor` (`navigator.mediaDevices` `devicechange`) |
+| Muted-speech detection | `MutedSpeechDetector`, `EvaluateMutedSpeechRms(rms)`, `MUTED_SPEECH_ALERT_MESSAGE` |
+| WebRTC connection diagnostics | `GetConnectionStats()` (`LiveKitConnectionStats`), `ParseRtcStatsReports` |
 | End-to-end encryption | `Connect(..., { E2EE: { Passphrase, Worker } })` |
 | PreJoin preview (room-free) | `LiveKitMediaPreview`, `LiveKitPreviewRoomController` |
 | Audio visualizer math | `LiveKitAudioMeter` |
@@ -110,6 +113,18 @@ The bot also sets the `mj.agentAvatar` attribute. When it reads `audio-only:<rea
 from `@memberjunction/ai`. `AvatarAudioOnly.Reason` is set when the reason is one this version knows. The controller
 rebuilds the state on every attribute change, so a change mid-meeting shows at once.
 
+## Adaptive Media Defaults & Noise Cancellation
+
+`DEFAULT_SPEECH_ROOM_OPTIONS` enables `adaptiveStream: true`, `dynacast: true`, 720p30 video capture defaults (`VideoPresets.h720.resolution`), dual-layer simulcast (`VideoPresets.h180` + `VideoPresets.h360`), 1080p screen-share encoding (`VideoPresets.h1080.encoding`), `backupCodec: true`, natural audio interruptions (`dtx: false`), RED packet-loss resilience, and `stopMicTrackOnMute: false` (preserving Bluetooth profiles and local muted-speech monitoring).
+
+`ApplyNoiseFilterWithFallback` (used by `SetNoiseFilterEnabled`) automatically detects whether `@livekit/krisp-noise-filter` is licensed for the room's signaling URL (`*.livekit.cloud` / `*.livekit.run`, or an explicit `HasKrispLicense` override). On self-hosted LiveKit servers or when Krisp is unavailable, it falls back seamlessly to an open-source `RnnoiseAudioWorkletProcessor` paired with WebRTC `noiseSuppression: true` (and degrades to browser-native WebRTC `noiseSuppression` when `AudioWorklet` is unavailable).
+
+## Hot-Swap Recovery, Muted-Speech Detection & Diagnostics
+
+- **BT/USB Hot-Swap Recovery**: `LiveKitDeviceHotSwapMonitor` listens for `devicechange` events, switches to a healthy fallback device when an active microphone, camera, or speaker disconnects, restores the preferred device on reconnect, and emits `deviceHotSwap` events.
+- **Local WebAudio RMS Muted-Speech Alert**: `MutedSpeechDetector` monitors local microphone RMS energy while muted and emits `mutedSpeechDetected` (updating `State.MutedSpeechDetected`) so UI layers can prompt `"You appear to be speaking — press Space to unmute"`.
+- **WebRTC Diagnostics**: `controller.GetConnectionStats()` samples `RTCPeerConnection` and track stats reports to compute RTT (`ms`), packet loss `%`, jitter (`ms`), inbound/outbound/total bitrate (`kbps`), negotiated audio/video codecs, and ICE `Direct` vs. `Relay` transport status.
+
 ## The cancelable event architecture
 
 `controller.Events` is a typed `LiveKitRoomEventBus`. **Before-events** run synchronously and may be
@@ -117,8 +132,9 @@ vetoed (`event.Cancel = true`) or mutated; **notification events** report what h
 
 - Cancelable: `beforeConnect`, `beforeDisconnect`, `beforeMediaToggle`, `beforeSendData`, `beforeSendText`, `beforeSendFile`, `beforePerformRpc`, `beforeDeviceSwitch`
 - Notifications: `connected`, `disconnected`, `reconnecting`, `reconnected`, `participantJoined`,
-  `participantLeft`, `activeSpeakersChanged`, `dataReceived`, `localMediaChanged`, `stateChanged`,
-  `audioPlaybackChanged`, `noiseFilterChanged`, `backgroundEffectChanged`, `error`
+  `participantLeft`, `activeSpeakersChanged`, `dataReceived`, `textStreamReceived`, `byteStreamReceived`,
+  `localMediaChanged`, `stateChanged`, `audioPlaybackChanged`, `noiseFilterChanged`,
+  `backgroundEffectChanged`, `deviceHotSwap`, `mutedSpeechDetected`, `error`
 
 ## Testability
 
@@ -128,7 +144,7 @@ Inject a fake `Room`, custom `ILiveKitRoomSdk`, or `FakeLiveKitRoomSdk` via the 
 const controller = new LiveKitRoomController({ RoomFactory: () => new FakeLiveKitRoomSdk() });
 ```
 
-See `src/__tests__/` for the in-memory fake used by the package's own 22-test suite.
+See `src/__tests__/` for the in-memory fake used by the package's unit test suite.
 
 ## License
 

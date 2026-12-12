@@ -25,6 +25,7 @@ import {
   Room,
   RoomEvent,
   Track,
+  VideoPresets,
   type ByteStreamHandler,
   type LocalAudioTrack,
   type LocalParticipant,
@@ -34,6 +35,7 @@ import {
   type RoomOptions,
   type RpcInvocationData,
   type TextStreamHandler,
+  type TrackPublication,
 } from 'livekit-client';
 import { BehaviorSubject, Observable, Subject } from 'rxjs';
 import { AllowsAgentVision, IsAgentWatching } from '@memberjunction/ai';
@@ -45,20 +47,25 @@ import {
   type DisplayCaptureSurface,
 } from '@memberjunction/ai-realtime-client/media';
 import { ReadAvatarAudioOnly } from './agent-avatar';
+import { CreateEmptyConnectionStats, ParseRtcStatsReports, type LiveKitStatsSampleCursor, type RtcStatsReportLike } from './connection-stats';
+import { LiveKitDeviceHotSwapMonitor, type MediaDevicesHotSwapSource } from './device-hotswap';
 import { LiveKitRoomEventBus } from './events';
-import { ApplyBackgroundEffect, ApplyNoiseFilter } from './livekit-effects';
+import { ApplyBackgroundEffect, ApplyNoiseFilterWithFallback, type LiveKitNoiseFilterApplyOptions } from './livekit-effects';
 import { LiveKitScreenShare } from './livekit-screen-share';
 import { ToMediaDeviceKind } from './media-adapters';
+import { MutedSpeechDetector } from './muted-speech-detector';
 import { LiveKitRoomTelemetryTracker, type LiveKitRoomTelemetrySnapshot } from './room-telemetry';
 import { LIVEKIT_CANONICAL_TOPICS, LIVEKIT_LEGACY_TOPICS } from './topic-registry';
 import {
   LiveKitBackgroundEffect,
   LiveKitByteStreamEvent,
+  LiveKitConnectionStats,
   LiveKitConnectionStatus,
   LiveKitDevice,
   LiveKitDisconnectReason,
   LiveKitErrorDevice,
   LiveKitLocalMediaState,
+  LiveKitNoiseFilterBackend,
   LiveKitParticipantRole,
   LiveKitParticipantView,
   LiveKitPerformRpcOptions,
@@ -73,6 +80,23 @@ import {
   LiveKitTextStreamHandle,
 } from './types';
 
+/** Structural local track publication surface read by {@link LiveKitRoomController}. */
+export type ILiveKitLocalTrackPublication = TrackPublication;
+
+/** Structural local participant surface on {@link ILiveKitRoomSdk}. */
+export interface ILiveKitLocalParticipant extends Participant {
+  publishData: LocalParticipant['publishData'];
+  sendText: LocalParticipant['sendText'];
+  streamText: LocalParticipant['streamText'];
+  sendFile: LocalParticipant['sendFile'];
+  performRpc: LocalParticipant['performRpc'];
+  setName: LocalParticipant['setName'];
+  setMicrophoneEnabled: LocalParticipant['setMicrophoneEnabled'];
+  setCameraEnabled: LocalParticipant['setCameraEnabled'];
+  publishTrack: LocalParticipant['publishTrack'];
+  unpublishTrack: LocalParticipant['unpublishTrack'];
+}
+
 /**
  * Structural SDK seam for `livekit-client` `Room` used by {@link LiveKitRoomController}.
  * Real `Room` instances satisfy this interface directly; tests may supply {@link FakeLiveKitRoomSdk}.
@@ -83,7 +107,6 @@ export interface ILiveKitRoomSdk
     | 'name'
     | 'state'
     | 'canPlaybackAudio'
-    | 'localParticipant'
     | 'remoteParticipants'
     | 'connect'
     | 'disconnect'
@@ -98,6 +121,13 @@ export interface ILiveKitRoomSdk
     | 'registerRpcMethod'
     | 'unregisterRpcMethod'
   > {
+  readonly localParticipant: ILiveKitLocalParticipant;
+  readonly engine?: {
+    pcManager?: {
+      publisher?: { getStats?: () => Promise<RtcStatsReportLike> };
+      subscriber?: { getStats?: () => Promise<RtcStatsReportLike> };
+    };
+  };
   on<E extends keyof RoomEventCallbacks>(event: E, listener: RoomEventCallbacks[E]): ILiveKitRoomSdk;
 }
 
@@ -152,6 +182,10 @@ export interface LiveKitRoomControllerOptions {
    * preview room; a test passes its own.
    */
   RequestScreenShare?: (options: DisplayCaptureOptions) => Promise<DisplayCaptureResult>;
+  /** Override `navigator.mediaDevices` for hot-swap device monitoring (useful in tests). */
+  MediaDevices?: MediaDevicesHotSwapSource | null;
+  /** Override the OSS RNNoise AudioWorklet factory used during noise-filter fallback (useful in tests). */
+  RnnoiseWorkletFactory?: LiveKitNoiseFilterApplyOptions['RnnoiseWorkletFactory'];
 }
 
 /**
@@ -219,6 +253,10 @@ export interface ILiveKitRoomController {
   PerformRpc(options: LiveKitPerformRpcOptions): Promise<string>;
   /** Returns a point-in-time snapshot of per-topic and per-RPC protocol counters. */
   GetTelemetrySnapshot(): LiveKitRoomTelemetrySnapshot;
+  /** Samples real-time WebRTC connection stats (RTT, packet loss, jitter, bitrate, codecs, Direct vs Relay). */
+  GetConnectionStats(): Promise<LiveKitConnectionStats>;
+  /** Dismisses any active local muted-speech alert if supported by the controller. */
+  DismissMutedSpeechAlert?(): void;
   /** Resumes audio playback after a browser autoplay block (call from a user gesture). */
   StartAudio(): Promise<void>;
   /** Turns the noise filter on or off; resolves `false` when it cannot be applied. */
@@ -234,14 +272,27 @@ export interface ILiveKitRoomController {
 }
 
 /**
- * Speech-tuned room options for LiveKit connections in MJ Meet and agent interactions.
- * Prioritizes low latency, natural interruptions, packet loss resilience (RED), and voice quality.
+ * Adaptive, speech-tuned room options for LiveKit connections in MJ Meet and agent interactions.
+ * Enables adaptive stream + dynacast bandwidth optimization, 720p30 capture defaults, dual-layer
+ * simulcast (`h180` + `h360`), 1080p screen-share encoding, backup codecs, natural audio
+ * interruptions (`dtx: false`), RED packet-loss resilience, and persistent mic capture while muted
+ * (`stopMicTrackOnMute: false`) for Bluetooth profile stability and muted-speech detection.
  */
 export const DEFAULT_SPEECH_ROOM_OPTIONS: RoomOptions = {
+  adaptiveStream: true,
+  dynacast: true,
+  videoCaptureDefaults: {
+    resolution: VideoPresets.h720.resolution,
+  },
   publishDefaults: {
     dtx: false,
     red: true,
     audioPreset: AudioPresets.speech,
+    simulcast: true,
+    videoSimulcastLayers: [VideoPresets.h180, VideoPresets.h360],
+    screenShareEncoding: VideoPresets.h1080.encoding,
+    backupCodec: true,
+    stopMicTrackOnMute: false,
   },
   audioCaptureDefaults: {
     voiceIsolation: false,
@@ -260,9 +311,18 @@ export class LiveKitRoomController implements ILiveKitRoomController {
   private readonly roomFactory: LiveKitRoomFactory;
   private readonly roleResolver: LiveKitRoleResolver;
   private noiseFilterEnabled = false;
+  private noiseFilterBackend: LiveKitNoiseFilterBackend = 'none';
+  private mutedSpeechDetected = false;
   private backgroundEffect: LiveKitBackgroundEffect = { Kind: 'none' };
   private e2eeEnabled = false;
   private e2eeKeyProvider: ExternalE2EEKeyProvider | null = null;
+  private connectedServerUrl: string | undefined;
+  private hasKrispLicenseOverride: boolean | undefined;
+  private readonly rnnoiseWorkletFactory?: LiveKitNoiseFilterApplyOptions['RnnoiseWorkletFactory'];
+  private readonly mediaDevicesOverride?: MediaDevicesHotSwapSource | null;
+  private hotSwapMonitor: LiveKitDeviceHotSwapMonitor | null = null;
+  private readonly mutedSpeechDetector: MutedSpeechDetector;
+  private lastStatsCursor: LiveKitStatsSampleCursor | undefined;
   /** The local screen share, through `/media` display capture. */
   private readonly screenShare: LiveKitScreenShare;
 
@@ -311,7 +371,16 @@ export class LiveKitRoomController implements ILiveKitRoomController {
     this.roomFactory = options.RoomFactory ?? DefaultRoomFactory;
     this.roleResolver = options.RoleResolver ?? DefaultRoleResolver;
     this.Events = options.EventBus ?? new LiveKitRoomEventBus();
+    this.rnnoiseWorkletFactory = options.RnnoiseWorkletFactory;
+    this.mediaDevicesOverride = options.MediaDevices;
     this.screenShare = new LiveKitScreenShare(options.RequestScreenShare ?? RequestDisplayCapture, () => this.onScreenShareEnded());
+    this.mutedSpeechDetector = new MutedSpeechDetector({
+      OnMutedSpeechChange: (speaking, rms) => {
+        this.mutedSpeechDetected = speaking;
+        this.patchState({ MutedSpeechDetected: speaking });
+        this.Events.Emit('mutedSpeechDetected', { Speaking: speaking, Rms: rms });
+      },
+    });
     this.stateSubject = new BehaviorSubject<LiveKitRoomState>(this.initialState());
   }
 
@@ -340,6 +409,38 @@ export class LiveKitRoomController implements ILiveKitRoomController {
   /** Returns a cloned snapshot of accumulated per-topic data/stream/error and RPC counters. */
   public GetTelemetrySnapshot(): LiveKitRoomTelemetrySnapshot {
     return this.Telemetry.GetSnapshot();
+  }
+
+  /**
+   * Samples live WebRTC peer-connection and track statistics to compute RTT, packet loss %,
+   * jitter, inbound/outbound bitrates, negotiated codecs, and Direct vs. Relay ICE transport mode.
+   */
+  public async GetConnectionStats(): Promise<LiveKitConnectionStats> {
+    if (!this.room) {
+      return CreateEmptyConnectionStats('unknown');
+    }
+    const reports = await collectRoomRtcStatsReports(this.room);
+    const localQuality = this.stateSubject.value.Local?.ConnectionQuality ?? 'unknown';
+    const parsed = ParseRtcStatsReports(reports, this.lastStatsCursor, localQuality);
+    this.lastStatsCursor = parsed.Cursor;
+    return parsed.Stats;
+  }
+
+  /** Evaluates a local microphone RMS energy reading (`0..1`) for muted-speech alerting. */
+  public EvaluateMutedSpeechRms(rms: number): boolean {
+    return this.mutedSpeechDetector.EvaluateRms(rms);
+  }
+
+  /** Clears the active muted-speech alert banner if currently displayed. */
+  public DismissMutedSpeechAlert(): void {
+    this.mutedSpeechDetector.ResetAlert();
+  }
+
+  /** Triggers an immediate device hot-swap check against available media devices. */
+  public async HandleDeviceChange(): Promise<void> {
+    if (this.hotSwapMonitor) {
+      await this.hotSwapMonitor.HandleDeviceChange();
+    }
   }
 
   /** The current connection status (synchronous convenience). */
@@ -372,6 +473,9 @@ export class LiveKitRoomController implements ILiveKitRoomController {
     }
     const room = this.roomFactory(this.buildRoomOptions(before.Options));
     this.room = room;
+    this.connectedServerUrl = before.ServerUrl;
+    this.hasKrispLicenseOverride = before.Options.HasKrispLicense;
+    this.lastStatsCursor = undefined;
     this.e2eeEnabled = before.Options.E2EE != null;
     this.wireRoomEvents(room);
     this.patchState({ Status: 'connecting', DisconnectReason: undefined, E2EEEnabled: this.e2eeEnabled });
@@ -392,6 +496,8 @@ export class LiveKitRoomController implements ILiveKitRoomController {
       return; // left while the devices were starting
     }
     await this.applyInitialEffects(before.Options);
+    await this.startDeviceHotSwapMonitor();
+    this.syncMutedSpeechMonitor();
     this.rebuildState();
     this.Telemetry.RecordConnected();
     this.Events.Emit('connected', { State: this.stateSubject.value });
@@ -413,6 +519,9 @@ export class LiveKitRoomController implements ILiveKitRoomController {
     }
     const room = this.room;
     this.room = null;
+    this.stopDeviceHotSwapMonitor();
+    this.mutedSpeechDetector.Dispose();
+    this.lastStatsCursor = undefined;
     this.resetEffectState();
     // Leaving drops every publication; the share's capture is ours to release (and a picker still open, to cancel).
     await this.screenShare.Stop(null);
@@ -430,8 +539,12 @@ export class LiveKitRoomController implements ILiveKitRoomController {
   /** Resets the cloud-effect / E2EE tracking fields to defaults (on disconnect). */
   private resetEffectState(): void {
     this.noiseFilterEnabled = false;
+    this.noiseFilterBackend = 'none';
+    this.mutedSpeechDetected = false;
     this.backgroundEffect = { Kind: 'none' };
     this.e2eeEnabled = false;
+    this.connectedServerUrl = undefined;
+    this.hasKrispLicenseOverride = undefined;
   }
 
   /** Disposes the controller, tears down the connection, and clears all subscribers. */
@@ -761,23 +874,33 @@ export class LiveKitRoomController implements ILiveKitRoomController {
   }
 
   /**
-   * Enables/disables the Krisp noise filter on the local microphone (LiveKit Cloud).
+   * Enables/disables microphone noise cancellation with automatic Krisp-to-OSS RNNoise AudioWorklet
+   * + WebRTC `noiseSuppression: true` fallback on self-hosted LiveKit deployments.
    *
    * @param enabled Whether the filter should be on.
-   * @returns `true` if applied; `false` if unsupported or the SDK is unavailable.
+   * @returns `true` if applied; `false` if no local microphone track exists or application failed.
    */
   public async SetNoiseFilterEnabled(enabled: boolean): Promise<boolean> {
     const track = this.getLocalAudioTrack();
     if (!track) {
       return false;
     }
-    const ok = await ApplyNoiseFilter(track, enabled);
-    if (ok) {
+    const result = await ApplyNoiseFilterWithFallback(track, enabled, {
+      ServerUrl: this.connectedServerUrl,
+      HasKrispLicense: this.hasKrispLicenseOverride,
+      RnnoiseWorkletFactory: this.rnnoiseWorkletFactory,
+    });
+    if (result.Applied) {
       this.noiseFilterEnabled = enabled;
-      this.patchState({ NoiseFilterEnabled: enabled });
-      this.Events.Emit('noiseFilterChanged', { Enabled: enabled });
+      this.noiseFilterBackend = result.Backend;
+      this.patchState({ NoiseFilterEnabled: enabled, NoiseFilterBackend: result.Backend });
+      this.Events.Emit('noiseFilterChanged', {
+        Enabled: enabled,
+        Backend: result.Backend,
+        FallbackReason: result.FallbackReason,
+      });
     }
-    return ok;
+    return result.Applied;
   }
 
   /**
@@ -827,7 +950,7 @@ export class LiveKitRoomController implements ILiveKitRoomController {
    * @returns The active `deviceId`, or `null` if unavailable.
    */
   public GetActiveDeviceId(kind: LiveKitDevice['Kind']): string | null {
-    if (!this.room) {
+    if (!this.room || typeof this.room.getActiveDevice !== 'function') {
       return null;
     }
     return this.room.getActiveDevice(kind) ?? null;
@@ -1092,6 +1215,10 @@ export class LiveKitRoomController implements ILiveKitRoomController {
   private handleDisconnected(reason: DisconnectReason | undefined): void {
     this.Telemetry.RecordDisconnected();
     this.room = null;
+    this.stopDeviceHotSwapMonitor();
+    this.mutedSpeechDetector.Dispose();
+    this.lastStatsCursor = undefined;
+    this.resetEffectState();
     const mapped = this.mapDisconnectReason(reason);
     this.patchState({
       ...this.initialState(),
@@ -1111,6 +1238,7 @@ export class LiveKitRoomController implements ILiveKitRoomController {
     }
     const local = room.localParticipant ? this.buildView(room.localParticipant) : undefined;
     const remote = Array.from(room.remoteParticipants.values()).map((p) => this.buildView(p));
+    this.syncMutedSpeechMonitor();
     this.patchState({
       Status: this.mapConnectionStatus(room.state),
       RoomName: room.name,
@@ -1119,6 +1247,8 @@ export class LiveKitRoomController implements ILiveKitRoomController {
       LocalMedia: this.readLocalMedia(room),
       AudioPlaybackBlocked: !room.canPlaybackAudio,
       NoiseFilterEnabled: this.noiseFilterEnabled,
+      NoiseFilterBackend: this.noiseFilterBackend,
+      MutedSpeechDetected: this.mutedSpeechDetected,
       BackgroundEffect: this.backgroundEffect,
       E2EEEnabled: this.e2eeEnabled,
       AgentWatching: agentWatchesIn(room),
@@ -1244,7 +1374,7 @@ export class LiveKitRoomController implements ILiveKitRoomController {
 
   /** Starts sharing through `/media` display capture, or stops. A share the browser refuses throws, with its reason. */
   private async setScreenShare(
-    lp: LocalParticipant,
+    lp: ILiveKitLocalParticipant,
     enabled: boolean,
     request?: DisplayCaptureSurface | DisplayCaptureOptions,
   ): Promise<void> {
@@ -1311,6 +1441,10 @@ export class LiveKitRoomController implements ILiveKitRoomController {
     const merged: RoomOptions = {
       ...DEFAULT_SPEECH_ROOM_OPTIONS,
       ...options.RoomOptions,
+      videoCaptureDefaults: {
+        ...(typeof DEFAULT_SPEECH_ROOM_OPTIONS.videoCaptureDefaults === 'object' ? DEFAULT_SPEECH_ROOM_OPTIONS.videoCaptureDefaults : {}),
+        ...(typeof options.RoomOptions?.videoCaptureDefaults === 'object' ? options.RoomOptions?.videoCaptureDefaults : {}),
+      },
       publishDefaults: {
         ...DEFAULT_SPEECH_ROOM_OPTIONS.publishDefaults,
         ...options.RoomOptions?.publishDefaults,
@@ -1422,10 +1556,49 @@ export class LiveKitRoomController implements ILiveKitRoomController {
       LocalMedia: { MicrophoneEnabled: false, CameraEnabled: false, ScreenShareEnabled: false },
       AudioPlaybackBlocked: false,
       NoiseFilterEnabled: false,
+      NoiseFilterBackend: 'none',
+      MutedSpeechDetected: false,
       BackgroundEffect: { Kind: 'none' },
       E2EEEnabled: false,
       AgentWatching: false,
     };
+  }
+
+  private async startDeviceHotSwapMonitor(): Promise<void> {
+    this.stopDeviceHotSwapMonitor();
+    this.hotSwapMonitor = new LiveKitDeviceHotSwapMonitor({
+      MediaDevices: this.mediaDevicesOverride,
+      GetActiveDeviceId: (kind) => this.GetActiveDeviceId(kind),
+      ListDevices: (kind) => this.ListDevices(kind),
+      SwitchDevice: (kind, deviceId) => this.SwitchDevice(kind, deviceId),
+      OnHotSwap: (event) => {
+        this.Events.Emit('deviceHotSwap', event);
+      },
+      OnError: (message, cause) => {
+        this.emitError('device', message, cause);
+      },
+    });
+    await this.hotSwapMonitor.Start();
+  }
+
+  private stopDeviceHotSwapMonitor(): void {
+    this.hotSwapMonitor?.Dispose();
+    this.hotSwapMonitor = null;
+  }
+
+  private syncMutedSpeechMonitor(): void {
+    const lp = this.room?.localParticipant;
+    if (!lp) {
+      this.mutedSpeechDetector.SetMuted(false);
+      this.mutedSpeechDetector.Detach();
+      return;
+    }
+    const micEnabled = lp.isMicrophoneEnabled;
+    this.mutedSpeechDetector.SetMuted(!micEnabled);
+    const localAudio = this.getLocalAudioTrack();
+    if (localAudio?.mediaStreamTrack) {
+      this.mutedSpeechDetector.AttachTrack(localAudio.mediaStreamTrack);
+    }
   }
 }
 
@@ -1509,6 +1682,71 @@ function toErrorObject(err: Error | RpcErrorShape | string | number | boolean | 
     return err as RpcErrorShape;
   }
   return String(err);
+}
+
+interface StatsCapableTrack {
+  getRTCStatsReport?: () => Promise<RtcStatsReportLike | undefined>;
+}
+
+async function collectRoomRtcStatsReports(room: ILiveKitRoomSdk): Promise<RtcStatsReportLike[]> {
+  const reports: RtcStatsReportLike[] = [];
+  const pubStatsFn = room.engine?.pcManager?.publisher?.getStats;
+  const subStatsFn = room.engine?.pcManager?.subscriber?.getStats;
+
+  if (typeof pubStatsFn === 'function') {
+    try {
+      const report = await pubStatsFn.call(room.engine?.pcManager?.publisher);
+      if (report) {
+        reports.push(report);
+      }
+    } catch {
+      // Ignore transient stats read failures during ICE transitions.
+    }
+  }
+  if (typeof subStatsFn === 'function') {
+    try {
+      const report = await subStatsFn.call(room.engine?.pcManager?.subscriber);
+      if (report) {
+        reports.push(report);
+      }
+    } catch {
+      // Ignore transient stats read failures during ICE transitions.
+    }
+  }
+
+  if (reports.length > 0) {
+    return reports;
+  }
+
+  // Fallback to per-track getRTCStatsReport() when pcManager stats are unavailable (e.g. test fakes).
+  const tracks: StatsCapableTrack[] = [];
+  const localPubs = room.localParticipant?.getTrackPublications?.() ?? [];
+  for (const pub of localPubs) {
+    if (pub.track) {
+      tracks.push(pub.track as StatsCapableTrack);
+    }
+  }
+  for (const remote of room.remoteParticipants.values()) {
+    const remotePubs = remote.getTrackPublications?.() ?? [];
+    for (const pub of remotePubs) {
+      if (pub.track) {
+        tracks.push(pub.track as StatsCapableTrack);
+      }
+    }
+  }
+  for (const track of tracks) {
+    if (typeof track.getRTCStatsReport === 'function') {
+      try {
+        const report = await track.getRTCStatsReport();
+        if (report) {
+          reports.push(report);
+        }
+      } catch {
+        // Ignore individual track stats errors.
+      }
+    }
+  }
+  return reports;
 }
 
 function isRpcTimeoutError(err: Error | RpcErrorShape | string | null | undefined): boolean {

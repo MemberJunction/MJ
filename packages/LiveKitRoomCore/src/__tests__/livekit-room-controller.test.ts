@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi, type Mock } from 'vitest';
-import { ConnectionQuality, ConnectionState, DisconnectReason, RoomEvent, Track, type Room, type RoomOptions, type TrackPublishOptions } from 'livekit-client';
+import { ConnectionQuality, ConnectionState, DisconnectReason, RoomEvent, Track, VideoPresets, type Room, type RoomOptions, type TrackPublishOptions } from 'livekit-client';
 import type { CapturedDisplaySurface, DisplayCapture, DisplayCaptureOptions, DisplayCaptureResult } from '@memberjunction/ai-realtime-client/media';
 import type { LiveKitEventHandler } from '../events';
 import { DEFAULT_SPEECH_ROOM_OPTIONS, LiveKitRoomController } from '../livekit-room-controller';
@@ -273,10 +273,43 @@ describe('LiveKitRoomController', () => {
       expect(connected).toHaveBeenCalledOnce();
     });
 
-    it('applies DEFAULT_SPEECH_ROOM_OPTIONS by default', async () => {
+    it('applies DEFAULT_SPEECH_ROOM_OPTIONS adaptive simulcast defaults', async () => {
+      expect(DEFAULT_SPEECH_ROOM_OPTIONS).toMatchObject({
+        adaptiveStream: true,
+        dynacast: true,
+        videoCaptureDefaults: {
+          resolution: VideoPresets.h720.resolution,
+        },
+        publishDefaults: {
+          dtx: false,
+          red: true,
+          simulcast: true,
+          videoSimulcastLayers: [VideoPresets.h180, VideoPresets.h360],
+          screenShareEncoding: VideoPresets.h1080.encoding,
+          backupCodec: true,
+          stopMicTrackOnMute: false,
+        },
+        audioCaptureDefaults: {
+          voiceIsolation: false,
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+
       await controller.Connect('wss://x', 'token');
       expect(capturedRoomOptions).toMatchObject({
-        publishDefaults: { dtx: false, red: true },
+        adaptiveStream: true,
+        dynacast: true,
+        videoCaptureDefaults: { resolution: VideoPresets.h720.resolution },
+        publishDefaults: {
+          dtx: false,
+          red: true,
+          simulcast: true,
+          screenShareEncoding: VideoPresets.h1080.encoding,
+          backupCodec: true,
+          stopMicTrackOnMute: false,
+        },
         audioCaptureDefaults: { voiceIsolation: false, echoCancellation: true },
       });
     });

@@ -43,6 +43,7 @@ import { LiveKitRoomTelemetryTracker, type LiveKitRoomTelemetrySnapshot } from '
 import type {
   LiveKitBackgroundEffect,
   LiveKitByteStreamEvent,
+  LiveKitConnectionStats,
   LiveKitConnectionStatus,
   LiveKitDevice,
   LiveKitErrorDevice,
@@ -60,6 +61,7 @@ import type {
   LiveKitTextStreamEvent,
   LiveKitTextStreamHandle,
 } from './types';
+import { CreateEmptyConnectionStats } from './connection-stats';
 
 /** A simulated person in a preview room. */
 export interface LiveKitPreviewPerson {
@@ -178,6 +180,30 @@ export class LiveKitPreviewRoomController implements ILiveKitRoomController {
   /** Returns the preview room's protocol telemetry snapshot. */
   public GetTelemetrySnapshot(): LiveKitRoomTelemetrySnapshot {
     return this.telemetry.GetSnapshot();
+  }
+
+  /** Returns simulated local preview diagnostics (`TransportMode: 'direct'`). */
+  public async GetConnectionStats(): Promise<LiveKitConnectionStats> {
+    if (!this.session) {
+      return CreateEmptyConnectionStats('unknown');
+    }
+    const cameraLive = this.session.Media.State.Camera.Status === 'on';
+    return {
+      CapturedAt: Date.now(),
+      RttMs: 12,
+      PacketLossPercent: 0,
+      JitterMs: 1.5,
+      InboundBitrateKbps: 0,
+      OutboundBitrateKbps: cameraLive ? 1200 : 32,
+      TotalBitrateKbps: cameraLive ? 1200 : 32,
+      AudioCodec: 'opus',
+      VideoCodec: cameraLive ? 'vp8' : null,
+      CodecSummary: cameraLive ? 'opus / vp8' : 'opus',
+      TransportMode: 'direct',
+      LocalCandidateType: 'host',
+      RemoteCandidateType: 'host',
+      ConnectionQuality: 'excellent',
+    };
   }
 
   /** The current room-state snapshot. */

@@ -20,8 +20,10 @@ import type {
   LiveKitByteStreamEvent,
   LiveKitDataMessage,
   LiveKitDevice,
+  LiveKitDeviceHotSwapEvent,
   LiveKitDisconnectReason,
   LiveKitLocalMediaState,
+  LiveKitNoiseFilterBackend,
   LiveKitParticipantView,
   LiveKitRoomConnectOptions,
   LiveKitRoomError,
@@ -168,10 +170,14 @@ export interface LiveKitRoomEventMap {
   error: LiveKitRoomError;
   /** Browser autoplay policy changed whether remote audio can play (prompt the user to enable sound). */
   audioPlaybackChanged: { CanPlayback: boolean };
-  /** The Krisp noise filter was toggled on the local microphone. */
-  noiseFilterChanged: { Enabled: boolean };
+  /** The noise filter was toggled on the local microphone (includes active backend). */
+  noiseFilterChanged: { Enabled: boolean; Backend?: LiveKitNoiseFilterBackend; FallbackReason?: string };
   /** The camera background effect changed. */
   backgroundEffectChanged: { Effect: LiveKitBackgroundEffect };
+  /** A Bluetooth or USB media device disconnected or reconnected and recovery ran. */
+  deviceHotSwap: LiveKitDeviceHotSwapEvent;
+  /** Local WebAudio RMS activity changed while the microphone is muted. */
+  mutedSpeechDetected: { Speaking: boolean; Rms: number };
 }
 
 /** A handler for a given event type. */
