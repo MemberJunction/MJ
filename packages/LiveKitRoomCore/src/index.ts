@@ -12,11 +12,19 @@ export {
   DEFAULT_SPEECH_ROOM_OPTIONS,
   DefaultRoomFactory, defaultRoomFactory,
   DefaultRoleResolver, defaultRoleResolver,
+  type ILiveKitRoomSdk,
   type LiveKitRoomFactory,
   type LiveKitRoleResolver,
   type LiveKitRoomControllerOptions,
   type ILiveKitRoomController,
 } from './livekit-room-controller';
+
+export {
+  FakeLiveKitRoomSdk,
+  type FakeSentTextCall,
+  type FakeSentFileCall,
+  type FakePublishedDataCall,
+} from './fake-livekit-room-sdk';
 
 export {
   LiveKitAudioMeter,

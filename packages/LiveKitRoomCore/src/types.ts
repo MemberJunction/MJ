@@ -140,7 +140,7 @@ export interface LiveKitRoomError {
   /** A human-readable message. */
   Message: string;
   /** The original error, when available. */
-  Cause?: unknown;
+  Cause?: Error | string | object;
   /**
    * For a `device` error about one device: which, and what the user asked of it. Absent on other errors, and on a
    * device error about no one device (listing the devices).

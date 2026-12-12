@@ -125,7 +125,7 @@ vetoed (`event.Cancel = true`) or mutated; **notification events** report what h
 Inject a fake `Room` or `FakeLiveKitRoomSdk` via the factory seam — no WebRTC needed:
 
 ```typescript
-const controller = new LiveKitRoomController({ RoomFactory: () => fakeRoom as unknown as Room });
+const controller = new LiveKitRoomController({ RoomFactory: () => new FakeLiveKitRoomSdk() });
 ```
 
 See `src/__tests__/` for the in-memory fake used by the package's own 22-test suite.

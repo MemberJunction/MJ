@@ -1,146 +1,26 @@
-import { EventEmitter } from 'node:events';
 import { BehaviorSubject } from 'rxjs';
-import { describe, expect, it, vi } from 'vitest';
-import type { Room } from 'livekit-client';
+import { describe, expect, it } from 'vitest';
 import type { ILocalMediaController, LocalMediaState } from '@memberjunction/ai-realtime-client/media';
-import { LiveKitRoomController } from '../livekit-room-controller';
+import { FakeLiveKitRoomSdk } from '../fake-livekit-room-sdk';
+import { LiveKitRoomController, type ILiveKitRoomSdk } from '../livekit-room-controller';
 import { LiveKitPreviewRoomController } from '../livekit-preview-room-controller';
 import type { LiveKitByteStreamEvent, LiveKitTextStreamEvent } from '../types';
 
-interface RecordedTextStreamInfo {
-  id: string;
-  topic?: string;
-  size?: number;
-  attributes?: Record<string, string>;
-}
-
-interface FakeRpcInvocation {
-  requestId: string;
-  callerIdentity: string;
-  payload: string;
-  responseTimeout: number;
-}
-
-class FakeV2Room extends EventEmitter {
-  public name = 'rpc-stream-room';
-  public state = 'connected';
-  public canPlaybackAudio = true;
-  public readonly textHandlers = new Map<string, (reader: { info: RecordedTextStreamInfo; readAll(): Promise<string> }, p: { identity: string }) => Promise<void> | void>();
-  public readonly byteHandlers = new Map<string, (reader: { info: RecordedTextStreamInfo & { name?: string; mimeType?: string }; readAll(): Promise<Uint8Array[]> }, p: { identity: string }) => Promise<void> | void>();
-  public readonly rpcHandlers = new Map<string, (data: FakeRpcInvocation) => Promise<string>>();
-
-  public readonly sentTextCalls: Array<{ text: string; options?: Record<string, unknown> }> = [];
-  public readonly sentFileCalls: Array<{ file: unknown; options?: Record<string, unknown> }> = [];
-  public readonly streamWrites: string[] = [];
-  public streamClosed = false;
-  public performRpcImpl: (params: { destinationIdentity: string; method: string; payload: string; responseTimeout?: number }) => Promise<string> = async (
-    params,
-  ) => `ack:${params.method}:${params.payload}`;
-
-  public localParticipant = {
-    identity: 'user-local',
-    name: 'Local User',
-    metadata: '{}',
-    attributes: {},
-    isSpeaking: false,
-    connectionQuality: 'excellent',
-    audioTrackPublications: new Map(),
-    videoTrackPublications: new Map(),
-    getTrackPublication: () => undefined,
-    setMicrophoneEnabled: vi.fn(async () => undefined),
-    setCameraEnabled: vi.fn(async () => undefined),
-    setName: vi.fn(async () => undefined),
-    publishData: vi.fn(async () => undefined),
-    sendText: vi.fn(async (text: string, options?: Record<string, unknown>) => {
-      this.sentTextCalls.push({ text, options });
-      return { id: 'txt-1', topic: String(options?.topic ?? ''), size: text.length };
-    }),
-    streamText: vi.fn(async (options?: Record<string, unknown>) => ({
-      info: { id: String(options?.streamId ?? 'stream-1'), topic: String(options?.topic ?? 'mj.chat') },
-      write: async (chunk: string) => {
-        this.streamWrites.push(chunk);
-      },
-      close: async () => {
-        this.streamClosed = true;
-      },
-    })),
-    sendFile: vi.fn(async (file: unknown, options?: Record<string, unknown>) => {
-      this.sentFileCalls.push({ file, options });
-      return { id: 'file-1' };
-    }),
-    performRpc: vi.fn(async (params: { destinationIdentity: string; method: string; payload: string; responseTimeout?: number }) =>
-      this.performRpcImpl(params),
-    ),
-  };
-
-  public remoteParticipants = new Map<
-    string,
-    {
-      identity: string;
-      name?: string;
-      metadata?: string;
-      attributes?: Record<string, string>;
-      isSpeaking?: boolean;
-      connectionQuality?: string;
-      audioTrackPublications: Map<string, unknown>;
-      videoTrackPublications: Map<string, unknown>;
-      getTrackPublication: () => undefined;
-    }
-  >();
-
-  public async connect(): Promise<void> {
-    this.remoteParticipants.set('bot-1', {
-      identity: 'bot-1',
-      name: 'Agent Sage',
-      metadata: JSON.stringify({ mjRole: 'agent' }),
-      attributes: { 'lk.agent.state': 'listening' },
-      isSpeaking: false,
-      connectionQuality: 'excellent',
-      audioTrackPublications: new Map(),
-      videoTrackPublications: new Map(),
-      getTrackPublication: () => undefined,
-    });
-  }
-
-  public async disconnect(): Promise<void> {
-    return;
-  }
-
-  public registerTextStreamHandler(
-    topic: string,
-    cb: (reader: { info: RecordedTextStreamInfo; readAll(): Promise<string> }, p: { identity: string }) => Promise<void> | void,
-  ): void {
-    this.textHandlers.set(topic, cb);
-  }
-
-  public unregisterTextStreamHandler(topic: string): void {
-    this.textHandlers.delete(topic);
-  }
-
-  public registerByteStreamHandler(
-    topic: string,
-    cb: (reader: { info: RecordedTextStreamInfo & { name?: string; mimeType?: string }; readAll(): Promise<Uint8Array[]> }, p: { identity: string }) => Promise<void> | void,
-  ): void {
-    this.byteHandlers.set(topic, cb);
-  }
-
-  public unregisterByteStreamHandler(topic: string): void {
-    this.byteHandlers.delete(topic);
-  }
-
-  public registerRpcMethod(method: string, handler: (data: FakeRpcInvocation) => Promise<string>): void {
-    this.rpcHandlers.set(method, handler);
-  }
-
-  public unregisterRpcMethod(method: string): void {
-    this.rpcHandlers.delete(method);
-  }
+function makeConnectedFakeRoom(): FakeLiveKitRoomSdk {
+  const fakeRoom = new FakeLiveKitRoomSdk('rpc-stream-room', 'user-local', 'Local User');
+  fakeRoom.AddRemoteParticipant('bot-1', {
+    name: 'Agent Sage',
+    metadata: JSON.stringify({ mjRole: 'agent' }),
+    attributes: { 'lk.agent.state': 'listening' },
+  });
+  return fakeRoom;
 }
 
 describe('LiveKitRoomController RPC, TextStreams$, ByteStreams$, Before* hooks & telemetry', () => {
-  it('supports SendText, StreamText, SendFile with cancelable beforeSendText / beforeSendFile hooks', async () => {
-    const fakeRoom = new FakeV2Room();
-    const controller = new LiveKitRoomController({ RoomFactory: () => fakeRoom as unknown as Room });
+  it('supports SendText, StreamText, SendFile with cancelable beforeSendText / beforeSendFile hooks via ILiveKitRoomSdk and FakeLiveKitRoomSdk', async () => {
+    const fakeRoom = makeConnectedFakeRoom();
+    const roomSdk: ILiveKitRoomSdk = fakeRoom;
+    const controller = new LiveKitRoomController({ RoomFactory: () => roomSdk });
     await controller.Connect('wss://lk.example.com', 'tok');
 
     // Mutation + send on beforeSendText
@@ -149,8 +29,8 @@ describe('LiveKitRoomController RPC, TextStreams$, ByteStreams$, Before* hooks &
       ev.Topic = ev.Topic ?? 'mj.chat';
     });
     expect(await controller.SendText('hello world', { Topic: 'mj.chat', DestinationIdentities: ['bot-1'] })).toBe(true);
-    expect(fakeRoom.sentTextCalls).toHaveLength(1);
-    expect(fakeRoom.sentTextCalls[0].text).toBe('hello world!');
+    expect(fakeRoom.SentTextCalls).toHaveLength(1);
+    expect(fakeRoom.SentTextCalls[0].Text).toBe('hello world!');
     unsubTransform();
 
     // Cancelation on beforeSendText prevents both SendText and StreamText
@@ -167,19 +47,19 @@ describe('LiveKitRoomController RPC, TextStreams$, ByteStreams$, Before* hooks &
     await writer!.Write('part 1 ');
     await writer!.Write('part 2');
     await writer!.Close();
-    expect(fakeRoom.streamWrites).toEqual(['part 1 ', 'part 2']);
-    expect(fakeRoom.streamClosed).toBe(true);
+    expect(fakeRoom.StreamWrites).toEqual(['part 1 ', 'part 2']);
+    expect(fakeRoom.StreamClosed).toBe(true);
 
     // SendFile + cancelable beforeSendFile
     const bytes = new Uint8Array([1, 2, 3, 4]);
     expect(await controller.SendFile(bytes, { Topic: 'mj.whiteboard', FileName: 'board.png', MimeType: 'image/png' })).toBe(true);
-    expect(fakeRoom.sentFileCalls).toHaveLength(1);
+    expect(fakeRoom.SentFileCalls).toHaveLength(1);
 
     controller.Events.On('beforeSendFile', (ev) => {
       ev.Cancel = true;
     });
     expect(await controller.SendFile(bytes, { Topic: 'mj.whiteboard', FileName: 'blocked.png' })).toBe(false);
-    expect(fakeRoom.sentFileCalls).toHaveLength(1);
+    expect(fakeRoom.SentFileCalls).toHaveLength(1);
 
     const snapshot = controller.GetTelemetrySnapshot();
     expect(snapshot.ConnectedCount).toBe(1);
@@ -189,8 +69,8 @@ describe('LiveKitRoomController RPC, TextStreams$, ByteStreams$, Before* hooks &
   });
 
   it('delivers inbound TextStreams$ and ByteStreams$ for canonical and custom topics and records telemetry', async () => {
-    const fakeRoom = new FakeV2Room();
-    const controller = new LiveKitRoomController({ RoomFactory: () => fakeRoom as unknown as Room });
+    const fakeRoom = makeConnectedFakeRoom();
+    const controller = new LiveKitRoomController({ RoomFactory: () => fakeRoom });
 
     const receivedTexts: LiveKitTextStreamEvent[] = [];
     const receivedBytes: LiveKitByteStreamEvent[] = [];
@@ -201,23 +81,30 @@ describe('LiveKitRoomController RPC, TextStreams$, ByteStreams$, Before* hooks &
     controller.RegisterTextStreamTopic('mj.custom');
     controller.RegisterByteStreamTopic('mj.files');
 
-    const textCb = fakeRoom.textHandlers.get('mj.custom');
+    const textCb = fakeRoom.TextHandlers.get('mj.custom');
     expect(textCb).toBeDefined();
     await textCb!(
       {
-        info: { id: 'ts-9', topic: 'mj.custom', attributes: { lang: 'en' } },
+        info: { id: 'ts-9', mimeType: 'text/plain', timestamp: Date.now(), topic: 'mj.custom', size: 14, attributes: { lang: 'en' } },
         readAll: async () => 'streamed reply',
-      },
+      } as Parameters<NonNullable<typeof textCb>>[0],
       { identity: 'bot-1' },
     );
 
-    const byteCb = fakeRoom.byteHandlers.get('mj.files');
+    const byteCb = fakeRoom.ByteHandlers.get('mj.files');
     expect(byteCb).toBeDefined();
     await byteCb!(
       {
-        info: { id: 'bs-7', topic: 'mj.files', name: 'notes.bin', mimeType: 'application/octet-stream' },
+        info: {
+          id: 'bs-7',
+          mimeType: 'application/octet-stream',
+          timestamp: Date.now(),
+          topic: 'mj.files',
+          name: 'notes.bin',
+          size: 3,
+        },
         readAll: async () => [new Uint8Array([10, 20]), new Uint8Array([30])],
-      },
+      } as Parameters<NonNullable<typeof byteCb>>[0],
       { identity: 'bot-1' },
     );
 
@@ -236,13 +123,13 @@ describe('LiveKitRoomController RPC, TextStreams$, ByteStreams$, Before* hooks &
   });
 
   it('supports RegisterRpcMethod, UnregisterRpcMethod, PerformRpc, beforePerformRpc cancelation, and timeout telemetry', async () => {
-    const fakeRoom = new FakeV2Room();
-    const controller = new LiveKitRoomController({ RoomFactory: () => fakeRoom as unknown as Room });
+    const fakeRoom = makeConnectedFakeRoom();
+    const controller = new LiveKitRoomController({ RoomFactory: () => fakeRoom });
 
     const unregister = controller.RegisterRpcMethod('client.ping', async (inv) => `pong:${inv.CallerIdentity}:${inv.Payload}`);
     await controller.Connect('wss://lk.example.com', 'tok');
 
-    const handler = fakeRoom.rpcHandlers.get('client.ping');
+    const handler = fakeRoom.RpcHandlers.get('client.ping');
     expect(handler).toBeDefined();
     const incomingResult = await handler!({
       requestId: 'req-1',
@@ -261,7 +148,7 @@ describe('LiveKitRoomController RPC, TextStreams$, ByteStreams$, Before* hooks &
     expect(rpcReply).toBe('ack:agent.tool:{"x":1}');
 
     // Simulate timeout error telemetry classification
-    fakeRoom.performRpcImpl = async () => {
+    fakeRoom.PerformRpcImpl = async () => {
       const timeoutErr = Object.assign(new Error('Response timeout'), { code: 1502 });
       throw timeoutErr;
     };
@@ -278,7 +165,7 @@ describe('LiveKitRoomController RPC, TextStreams$, ByteStreams$, Before* hooks &
     ).rejects.toThrow(/canceled/i);
 
     unregister();
-    expect(fakeRoom.rpcHandlers.has('client.ping')).toBe(false);
+    expect(fakeRoom.RpcHandlers.has('client.ping')).toBe(false);
 
     const snapshot = controller.GetTelemetrySnapshot();
     expect(snapshot.RpcMethods['client.ping'].SuccessCount).toBe(1);
@@ -300,10 +187,9 @@ describe('LiveKitRoomController RPC, TextStreams$, ByteStreams$, Before* hooks &
       State$: mediaSubject.asObservable(),
       GetStream: () => null,
       RefreshDevices: async () => [],
-      EnsureActive: async () => ({ Ok: true }),
-      Start: async () => ({ Ok: true }),
-      Stop: async () => undefined,
-      SetDevice: async () => ({ Ok: true }),
+      Start: async () => ({ Status: 'denied', Message: 'unused' }),
+      SwitchDevice: async () => ({ Status: 'denied', Message: 'unused' }),
+      Stop: () => undefined,
       Dispose: () => undefined,
     };
     const preview = new LiveKitPreviewRoomController({

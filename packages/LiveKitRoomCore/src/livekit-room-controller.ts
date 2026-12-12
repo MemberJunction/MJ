@@ -17,6 +17,7 @@ import {
   AudioPresets,
   ConnectionQuality,
   ConnectionState,
+  DataPacket_Kind,
   DisconnectReason,
   ExternalE2EEKeyProvider,
   Participant,
@@ -29,6 +30,7 @@ import {
   type LocalParticipant,
   type LocalTrackPublication,
   type LocalVideoTrack,
+  type RoomEventCallbacks,
   type RoomOptions,
   type RpcInvocationData,
   type TextStreamHandler,
@@ -72,11 +74,38 @@ import {
 } from './types';
 
 /**
- * Factory seam that constructs the livekit-client `Room`. Production uses the default
- * ({@link defaultRoomFactory}); tests inject a fake that structurally satisfies the subset of `Room` the
- * controller uses, cast via `as unknown as Room`.
+ * Structural SDK seam for `livekit-client` `Room` used by {@link LiveKitRoomController}.
+ * Real `Room` instances satisfy this interface directly; tests may supply {@link FakeLiveKitRoomSdk}.
  */
-export type LiveKitRoomFactory = (options?: RoomOptions) => Room;
+export interface ILiveKitRoomSdk
+  extends Pick<
+    Room,
+    | 'name'
+    | 'state'
+    | 'canPlaybackAudio'
+    | 'localParticipant'
+    | 'remoteParticipants'
+    | 'connect'
+    | 'disconnect'
+    | 'startAudio'
+    | 'getActiveDevice'
+    | 'switchActiveDevice'
+    | 'setE2EEEnabled'
+    | 'registerTextStreamHandler'
+    | 'unregisterTextStreamHandler'
+    | 'registerByteStreamHandler'
+    | 'unregisterByteStreamHandler'
+    | 'registerRpcMethod'
+    | 'unregisterRpcMethod'
+  > {
+  on<E extends keyof RoomEventCallbacks>(event: E, listener: RoomEventCallbacks[E]): ILiveKitRoomSdk;
+}
+
+/**
+ * Factory seam that constructs an {@link ILiveKitRoomSdk} (typically a `livekit-client` `Room`).
+ * Production uses {@link DefaultRoomFactory}; tests inject {@link FakeLiveKitRoomSdk}.
+ */
+export type LiveKitRoomFactory = (options?: RoomOptions) => ILiveKitRoomSdk;
 
 /** The default factory — constructs a real livekit-client `Room`. */
 export const DefaultRoomFactory: LiveKitRoomFactory = (options) => new Room(options);
@@ -227,7 +256,7 @@ export const DEFAULT_SPEECH_ROOM_OPTIONS: RoomOptions = {
  * switching, and a normalized observable state snapshot. One controller == one room connection.
  */
 export class LiveKitRoomController implements ILiveKitRoomController {
-  private room: Room | null = null;
+  private room: ILiveKitRoomSdk | null = null;
   private readonly roomFactory: LiveKitRoomFactory;
   private readonly roleResolver: LiveKitRoleResolver;
   private noiseFilterEnabled = false;
@@ -354,7 +383,7 @@ export class LiveKitRoomController implements ILiveKitRoomController {
         await room.localParticipant.setName(before.Options.DisplayName);
       }
     } catch (err) {
-      this.emitError('connect', 'Failed to connect to the room.', err);
+      this.emitError('connect', 'Failed to connect to the room.', toErrorCause(err));
       this.patchState({ Status: 'error' });
       throw err;
     }
@@ -391,7 +420,7 @@ export class LiveKitRoomController implements ILiveKitRoomController {
       try {
         await room.disconnect();
       } catch (err) {
-        this.emitError('disconnect', 'Error while disconnecting.', err);
+        this.emitError('disconnect', 'Error while disconnecting.', toErrorCause(err));
       }
     }
     this.patchState({ ...this.initialState(), Status: 'disconnected' });
@@ -502,7 +531,7 @@ export class LiveKitRoomController implements ILiveKitRoomController {
       return true;
     } catch (err) {
       this.Telemetry.RecordSendError(before.Topic);
-      this.emitError('data', 'Failed to send data message.', err);
+      this.emitError('data', 'Failed to send data message.', toErrorCause(err));
       return false;
     }
   }
@@ -535,7 +564,7 @@ export class LiveKitRoomController implements ILiveKitRoomController {
       return true;
     } catch (err) {
       this.Telemetry.RecordSendError(before.Topic);
-      this.emitError('data', 'Failed to send text stream.', err);
+      this.emitError('data', 'Failed to send text stream.', toErrorCause(err));
       return false;
     }
   }
@@ -582,7 +611,7 @@ export class LiveKitRoomController implements ILiveKitRoomController {
       };
     } catch (err) {
       this.Telemetry.RecordSendError(before.Topic);
-      this.emitError('data', 'Failed to open text stream.', err);
+      this.emitError('data', 'Failed to open text stream.', toErrorCause(err));
       return null;
     }
   }
@@ -621,7 +650,7 @@ export class LiveKitRoomController implements ILiveKitRoomController {
       return true;
     } catch (err) {
       this.Telemetry.RecordSendError(before.Topic);
-      this.emitError('data', 'Failed to send file.', err);
+      this.emitError('data', 'Failed to send file.', toErrorCause(err));
       return false;
     }
   }
@@ -683,7 +712,7 @@ export class LiveKitRoomController implements ILiveKitRoomController {
       this.Telemetry.RecordRpcCall(before.Method, 'success', Date.now() - startedAt);
       return response;
     } catch (err) {
-      const outcome = isRpcTimeoutError(err) ? 'timeout' : 'error';
+      const outcome = isRpcTimeoutError(toErrorObject(err)) ? 'timeout' : 'error';
       this.Telemetry.RecordRpcCall(before.Method, outcome, Date.now() - startedAt);
       throw err;
     }
@@ -727,7 +756,7 @@ export class LiveKitRoomController implements ILiveKitRoomController {
       await this.room.startAudio();
       this.patchState({ AudioPlaybackBlocked: !this.room.canPlaybackAudio });
     } catch (err) {
-      this.emitError('device', 'Failed to start audio playback.', err, { Media: 'speaker', Change: 'on' });
+      this.emitError('device', 'Failed to start audio playback.', toErrorCause(err), { Media: 'speaker', Change: 'on' });
     }
   }
 
@@ -784,7 +813,7 @@ export class LiveKitRoomController implements ILiveKitRoomController {
       const devices = await Room.getLocalDevices(kind);
       return devices.map((d) => ({ DeviceId: d.deviceId, Label: d.label, Kind: kind }));
     } catch (err) {
-      this.emitError('device', `Failed to enumerate ${kind} devices.`, err);
+      this.emitError('device', `Failed to enumerate ${kind} devices.`, toErrorCause(err));
       return [];
     }
   }
@@ -822,14 +851,14 @@ export class LiveKitRoomController implements ILiveKitRoomController {
       await this.room.switchActiveDevice(kind, before.DeviceId);
     } catch (err) {
       const device: LiveKitErrorDevice = { Media: ToMediaDeviceKind(kind), Change: 'switch' };
-      this.emitError('device', `Failed to switch ${kind} device.`, err, device);
+      this.emitError('device', `Failed to switch ${kind} device.`, toErrorCause(err), device);
     }
   }
 
   // ── internals: event wiring ───────────────────────────────────────────────────────
 
   /** Wires the room's event stream to state rebuilds + transient streams. */
-  private wireRoomEvents(room: Room): void {
+  private wireRoomEvents(room: ILiveKitRoomSdk): void {
     const rebuild = (): void => this.rebuildState();
     room
       .on(RoomEvent.Connected, rebuild)
@@ -855,7 +884,7 @@ export class LiveKitRoomController implements ILiveKitRoomController {
         this.rebuildState();
         this.Events.Emit('reconnected', { State: this.stateSubject.value });
       })
-      .on(RoomEvent.DataReceived, (payload: Uint8Array, participant?: RemoteParticipant, _kind?: unknown, topic?: string) =>
+      .on(RoomEvent.DataReceived, (payload: Uint8Array, participant?: RemoteParticipant, _kind?: DataPacket_Kind, topic?: string) =>
         this.handleData(payload, participant, topic),
       )
       .on(RoomEvent.Disconnected, (reason?: DisconnectReason) => this.handleDisconnected(reason))
@@ -875,7 +904,7 @@ export class LiveKitRoomController implements ILiveKitRoomController {
     }
   }
 
-  private bindTextStreamTopic(room: Room, topic: string): void {
+  private bindTextStreamTopic(room: ILiveKitRoomSdk, topic: string): void {
     if (typeof room.registerTextStreamHandler !== 'function') {
       return;
     }
@@ -906,13 +935,13 @@ export class LiveKitRoomController implements ILiveKitRoomController {
         this.Events.Emit('textStreamReceived', event);
       } catch (err) {
         this.Telemetry.RecordSendError(topic);
-        this.emitError('data', `Failed to read incoming text stream on "${topic}".`, err);
+        this.emitError('data', `Failed to read incoming text stream on "${topic}".`, toErrorCause(err));
       }
     };
     room.registerTextStreamHandler(topic, callback);
   }
 
-  private bindByteStreamTopic(room: Room, topic: string): void {
+  private bindByteStreamTopic(room: ILiveKitRoomSdk, topic: string): void {
     if (typeof room.registerByteStreamHandler !== 'function') {
       return;
     }
@@ -945,13 +974,13 @@ export class LiveKitRoomController implements ILiveKitRoomController {
         this.Events.Emit('byteStreamReceived', event);
       } catch (err) {
         this.Telemetry.RecordSendError(topic);
-        this.emitError('data', `Failed to read incoming byte stream on "${topic}".`, err);
+        this.emitError('data', `Failed to read incoming byte stream on "${topic}".`, toErrorCause(err));
       }
     };
     room.registerByteStreamHandler(topic, callback);
   }
 
-  private bindRpcMethod(room: Room, method: string, handler: LiveKitRpcHandler): void {
+  private bindRpcMethod(room: ILiveKitRoomSdk, method: string, handler: LiveKitRpcHandler): void {
     if (typeof room.registerRpcMethod !== 'function') {
       return;
     }
@@ -975,13 +1004,13 @@ export class LiveKitRoomController implements ILiveKitRoomController {
         this.Telemetry.RecordRpcCall(method, 'success', Date.now() - startedAt);
         return result;
       } catch (err) {
-        this.Telemetry.RecordRpcCall(method, isRpcTimeoutError(err) ? 'timeout' : 'error', Date.now() - startedAt);
+        this.Telemetry.RecordRpcCall(method, isRpcTimeoutError(toErrorObject(err)) ? 'timeout' : 'error', Date.now() - startedAt);
         throw err;
       }
     });
   }
 
-  private resolveDisplayName(room: Room, identity: string | undefined): string | undefined {
+  private resolveDisplayName(room: ILiveKitRoomSdk, identity: string | undefined): string | undefined {
     if (!identity) {
       return undefined;
     }
@@ -1164,7 +1193,7 @@ export class LiveKitRoomController implements ILiveKitRoomController {
    * Reads the local-media toggle state from the room's local participant, with what is shared while sharing: the kind
    * of surface, and a shared panel's name while the published screen track is that panel's.
    */
-  private readLocalMedia(room: Room): LiveKitLocalMediaState {
+  private readLocalMedia(room: ILiveKitRoomSdk): LiveKitLocalMediaState {
     const lp = room.localParticipant;
     const screen = lp?.getTrackPublication(Track.Source.ScreenShare)?.track?.mediaStreamTrack;
     const capture = this.screenShare.Capture;
@@ -1209,7 +1238,7 @@ export class LiveKitRoomController implements ILiveKitRoomController {
       this.Events.Emit('localMediaChanged', this.stateSubject.value.LocalMedia);
     } catch (err) {
       const device: LiveKitErrorDevice = { Media: kind, Change: enabled ? 'on' : 'off' };
-      this.emitError('device', `Failed to ${enabled ? 'enable' : 'disable'} ${kind}.`, err, device);
+      this.emitError('device', `Failed to ${enabled ? 'enable' : 'disable'} ${kind}.`, toErrorCause(err), device);
     }
   }
 
@@ -1243,7 +1272,7 @@ export class LiveKitRoomController implements ILiveKitRoomController {
    * device is turned on by itself: one that fails is left off and reported, and the other still starts. The camera is
    * not started once the user has left.
    */
-  private async applyInitialMedia(room: Room, options: LiveKitRoomConnectOptions): Promise<void> {
+  private async applyInitialMedia(room: ILiveKitRoomSdk, options: LiveKitRoomConnectOptions): Promise<void> {
     const lp = room.localParticipant;
     if (options.EnableMicrophone ?? true) {
       const device = options.MicrophoneDeviceId ? { deviceId: options.MicrophoneDeviceId } : undefined;
@@ -1263,7 +1292,7 @@ export class LiveKitRoomController implements ILiveKitRoomController {
     try {
       await start();
     } catch (err) {
-      this.emitError('device', `Failed to enable ${kind}.`, err, { Media: kind, Change: 'on' });
+      this.emitError('device', `Failed to enable ${kind}.`, toErrorCause(err), { Media: kind, Change: 'on' });
     }
   }
 
@@ -1303,7 +1332,7 @@ export class LiveKitRoomController implements ILiveKitRoomController {
   }
 
   /** Sets the E2EE key from the passphrase and enables encryption (no-op when not requested). */
-  private async enableE2EEIfRequested(room: Room, options: LiveKitRoomConnectOptions): Promise<void> {
+  private async enableE2EEIfRequested(room: ILiveKitRoomSdk, options: LiveKitRoomConnectOptions): Promise<void> {
     if (!options.E2EE || !this.e2eeKeyProvider) {
       return;
     }
@@ -1374,7 +1403,7 @@ export class LiveKitRoomController implements ILiveKitRoomController {
   }
 
   /** Emits a normalized error via the `error` event; a device error about one device names it (`Device`). */
-  private emitError(kind: LiveKitRoomError['Kind'], message: string, cause?: unknown, device?: LiveKitErrorDevice): void {
+  private emitError(kind: LiveKitRoomError['Kind'], message: string, cause?: Error | string | object, device?: LiveKitErrorDevice): void {
     this.Events.Emit('error', { Kind: kind, Message: message, Cause: cause, ...(device ? { Device: device } : {}) });
   }
 
@@ -1410,7 +1439,7 @@ export class LiveKitRoomController implements ILiveKitRoomController {
 type LiveKitRoomResetState = { [K in Exclude<keyof LiveKitRoomState, 'DisconnectReason'>]: LiveKitRoomState[K] };
 
 /** Whether an agent in the room watches the cameras and screens people let it see (its bot's attributes say so). */
-function agentWatchesIn(room: Room): boolean {
+function agentWatchesIn(room: ILiveKitRoomSdk): boolean {
   return Array.from(room.remoteParticipants.values()).some((p) => IsAgentWatching(p.attributes));
 }
 
@@ -1460,11 +1489,33 @@ function concatUint8Arrays(chunks: readonly Uint8Array[]): Uint8Array {
   return merged;
 }
 
-function isRpcTimeoutError(err: unknown): boolean {
+interface RpcErrorShape {
+  code?: string | number;
+  message?: string;
+}
+
+function toErrorCause(err: Error | string | object | number | boolean | null | undefined | {}): Error | string | object {
+  if (err instanceof Error || typeof err === 'object') {
+    return err ?? 'Unknown error';
+  }
+  return String(err);
+}
+
+function toErrorObject(err: Error | RpcErrorShape | string | number | boolean | null | undefined | {}): Error | RpcErrorShape | string | null | undefined {
+  if (err instanceof Error || typeof err === 'string' || err == null) {
+    return err;
+  }
+  if (typeof err === 'object') {
+    return err as RpcErrorShape;
+  }
+  return String(err);
+}
+
+function isRpcTimeoutError(err: Error | RpcErrorShape | string | null | undefined): boolean {
   if (!err || typeof err !== 'object') {
     return false;
   }
-  const record = err as { code?: unknown; message?: unknown };
+  const record = err as RpcErrorShape;
   if (record.code === 1502 || record.code === 'RESPONSE_TIMEOUT') {
     return true;
   }
