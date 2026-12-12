@@ -59,6 +59,50 @@ export interface BridgeTranscriptLineInput {
     SpeakerParticipantID?: string;
     /** The final transcript text. */
     Text: string;
+    /** When true, updates the previous persisted detail row for this conversation & role in-place. */
+    ReplacesPrevious?: boolean;
+    /** When true, represents internal model thoughts — MUST NEVER be persisted to conversation history. */
+    IsThought?: boolean;
+    /** Conversation turn kind (`'normal'` or hidden `'narration'` progress updates). */
+    Kind?: 'normal' | 'narration';
+    /** Epoch-ms start timestamp of the utterance. */
+    UtteranceStartMs?: number;
+    /** Epoch-ms end timestamp of the utterance. */
+    UtteranceEndMs?: number;
+}
+
+/** Parsed participant identity classification extracted from LiveKit participant identities. */
+export interface ParsedParticipantIdentity {
+    /** Participant category inferred from MJ canonical LiveKit prefixes (`user-`, `agent-`). */
+    Kind: 'user' | 'agent' | 'unknown';
+    /** MemberJunction `UserID` extracted from `user-<userID>`. */
+    UserID?: string;
+    /** Agent session ID extracted from `agent-<agentSessionID>`. */
+    AgentSessionID?: string;
+}
+
+/**
+ * Parses a LiveKit participant identity string (`user-<UserID>` or `agent-<AgentSessionID>`) into a
+ * structured identity descriptor so transcripts can stamp `UserID` on `MJ: Conversation Details`.
+ */
+export function ParseParticipantIdentity(identity: string | undefined): ParsedParticipantIdentity {
+    if (!identity) {
+        return { Kind: 'unknown' };
+    }
+    const trimmed = identity.trim();
+    if (!trimmed) {
+        return { Kind: 'unknown' };
+    }
+    const lower = trimmed.toLowerCase();
+    if (lower.startsWith('user-')) {
+        const userId = trimmed.slice('user-'.length).trim();
+        return userId.length > 0 ? { Kind: 'user', UserID: userId } : { Kind: 'unknown' };
+    }
+    if (lower.startsWith('agent-')) {
+        const agentSessionId = trimmed.slice('agent-'.length).trim();
+        return agentSessionId.length > 0 ? { Kind: 'agent', AgentSessionID: agentSessionId } : { Kind: 'unknown' };
+    }
+    return { Kind: 'unknown' };
 }
 
 /** The sink signature (matches the engine's `BridgeTranscriptSink`). */
@@ -96,10 +140,15 @@ export function CreateBridgeRoomTranscriptSink(options: BridgeRoomTranscriptSink
     const ensureInFlight = new Map<string, Promise<string | null>>();
     /** ConversationID → serial write chain (preserves detail ordering, error-isolated). Bounded for the same reason as {@link roomToConversation}. */
     const writeChains = new MJLruCache<string, Promise<void>>({ maxSize: 10_000, ttlMs: 24 * 60 * 60 * 1000 });
+    /** `${conversationID}::${role}` → last persisted detail ID so `ReplacesPrevious` updates the same row in-place. */
+    const lastDetailByTurn = new MJLruCache<string, string>({ maxSize: 10_000, ttlMs: 24 * 60 * 60 * 1000 });
 
     return async (line, contextUser, provider) => {
         if (!contextUser || !provider) {
             return; // a server-side write needs a user + provider; nothing to do without them
+        }
+        if (line.IsThought === true) {
+            return; // Never persist internal chain-of-thought transcripts
         }
         // Resolve the owning application by name once (e.g. 'Meet' → its id) so its surface can list the rooms.
         if (!applicationResolved) {
@@ -111,7 +160,7 @@ export function CreateBridgeRoomTranscriptSink(options: BridgeRoomTranscriptSink
             return;
         }
         const prior = writeChains.Get(conversationID) ?? Promise.resolve();
-        const next = prior.then(() => writeTranscriptDetail(conversationID, line, contextUser, provider));
+        const next = prior.then(() => writeTranscriptDetail(conversationID, line, contextUser, provider, lastDetailByTurn));
         writeChains.Set(conversationID, next.then(() => undefined, () => undefined));
         await next;
     };
@@ -223,22 +272,55 @@ async function resolveConversationTypeIDForSink(
     return BUILT_IN_CONVERSATION_TYPE_IDS.MEETING_ROOM;
 }
 
-/** Writes one `MJ: Conversation Details` row for a transcript line (Role mapped; agent speech attributed). */
+/** Writes or replaces one `MJ: Conversation Details` row for a transcript line (Role mapped; agent speech + user ID attributed). */
 async function writeTranscriptDetail(
     conversationID: string,
     line: BridgeTranscriptLineInput,
     contextUser: UserInfo,
     provider: IMetadataProvider,
+    lastDetailByTurn: MJLruCache<string, string>,
 ): Promise<void> {
-    const detail = await provider.GetEntityObject<MJConversationDetailEntityExtended>(CONVERSATION_DETAIL_ENTITY, contextUser);
-    detail.NewRecord();
+    const role: 'AI' | 'User' = line.IsAgentSpeech ? 'AI' : 'User';
+    const turnKey = `${conversationID}::${role}`;
+    let detail: MJConversationDetailEntityExtended | null = null;
+    let isUpdatingExisting = false;
+
+    if (line.ReplacesPrevious === true) {
+        const previousDetailId = lastDetailByTurn.Get(turnKey);
+        if (previousDetailId) {
+            const candidate = await provider.GetEntityObject<MJConversationDetailEntityExtended>(CONVERSATION_DETAIL_ENTITY, contextUser);
+            if (typeof candidate.Load === 'function' && (await candidate.Load(previousDetailId))) {
+                detail = candidate;
+                isUpdatingExisting = true;
+            }
+        }
+    }
+
+    if (!detail) {
+        detail = await provider.GetEntityObject<MJConversationDetailEntityExtended>(CONVERSATION_DETAIL_ENTITY, contextUser);
+        detail.NewRecord();
+        detail.ConversationID = conversationID;
+        detail.Role = role;
+    }
+
     detail.MarkServerAuthoredReply(); // the agent's lines are the server's to write
-    detail.ConversationID = conversationID;
-    // The scribe's own speech is the agent ('AI'); everything it heard (humans + other agents) is 'User'.
-    detail.Role = line.IsAgentSpeech ? 'AI' : 'User';
     detail.Message = line.Text;
+    detail.HiddenToUser = line.Kind === 'narration';
+
+    if (!isUpdatingExisting && line.UtteranceStartMs !== undefined) {
+        detail.UtteranceStartMs = line.UtteranceStartMs;
+    }
+    if (line.UtteranceEndMs !== undefined) {
+        detail.UtteranceEndMs = line.UtteranceEndMs;
+    }
     if (line.SpeakerParticipantID) {
         detail.ExternalID = line.SpeakerParticipantID;
+        if (!line.IsAgentSpeech) {
+            const parsed = ParseParticipantIdentity(line.SpeakerParticipantID);
+            if (parsed.Kind === 'user' && parsed.UserID) {
+                detail.UserID = parsed.UserID;
+            }
+        }
     }
     if (line.IsAgentSpeech) {
         detail.AgentSessionID = line.AgentSessionID;
@@ -248,6 +330,10 @@ async function writeTranscriptDetail(
     }
     if (!(await detail.Save())) {
         LogError(`CreateBridgeRoomTranscriptSink: failed to write transcript detail: ${detail.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+        return;
+    }
+    if (detail.ID) {
+        lastDetailByTurn.Set(turnKey, detail.ID);
     }
 }
 

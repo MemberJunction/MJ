@@ -383,4 +383,50 @@ describe('AIBridgeEngine — PostToChat (mj.chat) & agent state transitions (F2,
 
         await engine().StopBridgeSession(active.SessionBridgeID, 'Explicit');
     });
+
+    it('propagates ReplacesPrevious, Kind narration, utterance timestamps, and skips IsThought lines to TranscriptSink (F11-F14)', async () => {
+        const session = new MockRealtimeSession();
+        const emittedLines: Array<{
+            Text: string;
+            ReplacesPrevious?: boolean;
+            IsThought?: boolean;
+            Kind?: string;
+            UtteranceStartMs?: number;
+            UtteranceEndMs?: number;
+        }> = [];
+        const active = await engine().StartBridgeSession(
+            baseParams(session, {
+                Provider: makeProviderEntity('LoopbackBridge'),
+                TranscriptSink: (line) => {
+                    emittedLines.push(line);
+                },
+            }),
+        );
+
+        // Thought transcripts must NEVER reach the transcript sink
+        session.EmitTranscript({ Role: 'assistant', Text: 'internal thought', IsFinal: true, IsThought: true });
+        expect(emittedLines).toHaveLength(0);
+
+        // Partial delta followed by final utterance captures UtteranceStartMs <= UtteranceEndMs
+        session.EmitTranscript({ Role: 'assistant', Text: 'Working on it', IsFinal: false, Kind: 'narration' });
+        await new Promise((r) => setTimeout(r, 15));
+        session.EmitTranscript({
+            Role: 'assistant',
+            Text: 'Working on it now.',
+            IsFinal: true,
+            ReplacesPrevious: true,
+            Kind: 'narration',
+        });
+
+        await new Promise((r) => setTimeout(r, 15));
+        expect(emittedLines).toHaveLength(1);
+        expect(emittedLines[0].Text).toBe('Working on it now.');
+        expect(emittedLines[0].ReplacesPrevious).toBe(true);
+        expect(emittedLines[0].Kind).toBe('narration');
+        expect(typeof emittedLines[0].UtteranceStartMs).toBe('number');
+        expect(typeof emittedLines[0].UtteranceEndMs).toBe('number');
+        expect(emittedLines[0].UtteranceEndMs!).toBeGreaterThanOrEqual(emittedLines[0].UtteranceStartMs!);
+
+        await engine().StopBridgeSession(active.SessionBridgeID, 'Explicit');
+    });
 });

@@ -181,6 +181,16 @@ export interface BridgeTranscriptLine {
     SpeakerParticipantID?: string;
     /** The final transcript text for the turn. */
     Text: string;
+    /** When true, this final line refines/replaces the previous persisted row for this speaker role. */
+    ReplacesPrevious?: boolean;
+    /** When true, this represents model-authored internal thought and MUST NOT be persisted. */
+    IsThought?: boolean;
+    /** `'normal'` conversation speech or `'narration'` progress updates. */
+    Kind?: 'normal' | 'narration';
+    /** Epoch-ms start timestamp of the utterance. */
+    UtteranceStartMs?: number;
+    /** Epoch-ms end timestamp of the utterance. */
+    UtteranceEndMs?: number;
 }
 
 /**
@@ -1934,19 +1944,30 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
             }
             active.LastActivityMs = Date.now(); // any transcript = the session is alive (drives the idle sweep)
             if (!t.IsFinal) {
+                if (active.PendingUtteranceStartMs === undefined) {
+                    active.PendingUtteranceStartMs = Date.now();
+                }
                 return; // partials fire per-word — act only on a completed turn (and don't flood the log)
+            }
+            const utteranceEndMs = Date.now();
+            const utteranceStartMs = active.PendingUtteranceStartMs ?? utteranceEndMs;
+            active.PendingUtteranceStartMs = undefined;
+            if (t.IsThought === true) {
+                return; // F12: internal model thoughts are never persisted or broadcast into room conversation
             }
             LogStatusEx({ message: `[AIBridgeEngine][diag] transcript(final): role=${t.Role} text="${(t.Text ?? '').slice(0, 80)}" (bridge ${active.SessionBridgeID})`, verboseOnly: true });
             if (t.Role === 'user') {
                 active.LastUserSpeechEndMs = performance.now();
             }
-            if (t.Role === 'user' || t.Role === 'assistant') {
+            if ((t.Role === 'user' || t.Role === 'assistant') && t.Kind !== 'narration') {
                 AppendTranscriptTurn(active.TranscriptTail, { Role: t.Role, Text: t.Text ?? '' });
             }
             // Persist the transcript: this session's own sink, or the unified room transcript (scribe only).
-            this.emitTranscriptLine(active, t);
-            // Record into the room's diarized lookback so the moderator (and observability) see the full thread.
-            this.recordRoomTurn(active, t);
+            this.emitTranscriptLine(active, t, utteranceStartMs, utteranceEndMs);
+            if (t.Kind !== 'narration') {
+                // Record into the room's diarized lookback so the moderator (and observability) see the full thread.
+                this.recordRoomTurn(active, t);
+            }
 
             if (t.Role === 'assistant') {
                 // Full-duplex gate: settle the turn first so a short acknowledgement is reclassified as a backchannel.
@@ -2801,7 +2822,15 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
      * @param active The scribe session.
      * @param t The final transcript line.
      */
-    private emitTranscriptLine(active: ActiveBridgeSession, t: RealtimeTranscript): void {
+    private emitTranscriptLine(
+        active: ActiveBridgeSession,
+        t: RealtimeTranscript,
+        utteranceStartMs: number,
+        utteranceEndMs: number,
+    ): void {
+        if (t.IsThought === true) {
+            return;
+        }
         const sink = active.TranscriptSink ?? (active.IsTranscriptScribe ? this.transcriptSink : undefined);
         if (!sink || !active.RoomKey) {
             return;
@@ -2823,6 +2852,11 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
                     // "a user". Falls back to undefined when the provider doesn't diarize.
                     SpeakerParticipantID: isAgentSpeech ? active.BotParticipantID : active.LastInboundSpeaker,
                     Text: text,
+                    ReplacesPrevious: t.ReplacesPrevious,
+                    IsThought: t.IsThought,
+                    Kind: t.Kind,
+                    UtteranceStartMs: utteranceStartMs,
+                    UtteranceEndMs: utteranceEndMs,
                 },
                 active.ContextUser,
                 active.MetadataProvider,
