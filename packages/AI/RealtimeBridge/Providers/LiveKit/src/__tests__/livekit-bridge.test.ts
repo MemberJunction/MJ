@@ -511,12 +511,13 @@ describe('LiveKitBridge — Meeting Controls event source', () => {
         expect(speaking).toEqual(['p-alice']);
     });
 
-    it('actuates mute through the SDK data-channel admin path', async () => {
+    it('actuates mute via sdk.muteParticipant without emitting a no-op __mj_mute data message (F5)', async () => {
         const bridge = makeBridge(sdk);
         await bridge.Connect(ctx());
         const source = bridge.GetMeetingControlsEventSource()!;
         await source.MuteParticipant('p-alice');
-        expect(sdk.DataMessages.some((m) => m.includes('p-alice'))).toBe(true);
+        expect(sdk.DataMessages.some((m) => m.includes('__mj_mute'))).toBe(false);
+        expect(sdk.MutedParticipants).toContain('p-alice');
     });
 
     it('contributes NO Meeting Controls source when diarization is off', async () => {
@@ -686,5 +687,47 @@ describe('LiveKitBridge — the agent\'s avatar', () => {
         for (const type of [undefined, '', 'image/jpeg', 'video/mp4v', 'video/webm', 'audio/mp4']) {
             expect(IsAvatarMediaFrame({ Track: 'video-out', MimeType: type })).toBe(false);
         }
+    });
+});
+
+describe('LiveKitBridge — canonical chat, lk.agent.state (D7), and mj.handRaised routing (F2, F3, F6 repro-first)', () => {
+    it('routes inbound mj.handRaised data messages to meetingControls.IngestHandRaise', async () => {
+        const bridge = makeBridge(sdk);
+        await bridge.Connect(ctx());
+        const source = bridge.GetMeetingControlsEventSource()!;
+        const events: Array<{ id: string; raised: boolean }> = [];
+        source.OnHandRaiseChange((id, raised) => events.push({ id, raised }));
+
+        sdk.DriveDataMessage({
+            Text: JSON.stringify({ participantId: 'p-alice', raised: true }),
+            Topic: 'mj.handRaised',
+            SenderIdentity: 'p-alice',
+        });
+        sdk.DriveDataMessage({
+            Text: JSON.stringify({ raised: false }),
+            Topic: 'mj.handRaised',
+            SenderIdentity: 'p-bob',
+        });
+
+        expect(events).toEqual([
+            { id: 'p-alice', raised: true },
+            { id: 'p-bob', raised: false },
+        ]);
+    });
+
+    it('publishes chat messages on canonical mj.chat and transitions lk.agent.state through initializing/listening/thinking/speaking', async () => {
+        const bridge = makeBridge(sdk);
+        await bridge.Connect(ctx());
+
+        expect(sdk.AttributeUpdates).toContainEqual({ 'lk.agent.state': 'initializing' });
+        expect(sdk.AttributeUpdates).toContainEqual({ 'lk.agent.state': 'listening' });
+
+        await bridge.SetAgentState('thinking');
+        await bridge.SetAgentState('speaking');
+        expect(sdk.AttributeUpdates).toContainEqual({ 'lk.agent.state': 'thinking' });
+        expect(sdk.AttributeUpdates).toContainEqual({ 'lk.agent.state': 'speaking' });
+
+        expect(await bridge.SendChatMessage('Hello room!')).toBe(true);
+        expect(sdk.PublishedDataPackets).toContainEqual({ Text: 'Hello room!', Topic: 'mj.chat' });
     });
 });

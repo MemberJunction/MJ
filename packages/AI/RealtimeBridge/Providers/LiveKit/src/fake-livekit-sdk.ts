@@ -28,6 +28,7 @@ export class FakeLiveKitRoomSdk implements ILiveKitRoomSdk {
     public readonly PublishedAvatar: LiveKitAvatarMediaChunk[] = [];
     public readonly DataMessages: string[] = [];
     public readonly PublishedDataPackets: Array<{ Text: string; Topic?: string }> = [];
+    public readonly MutedParticipants: string[] = [];
     public readonly SentTexts: Array<{ Text: string; Topic?: string; Attributes?: Record<string, string> }> = [];
     public readonly AttributeUpdates: Array<Record<string, string>> = [];
     public readonly CurrentAttributes: Record<string, string> = {};
@@ -128,6 +129,10 @@ export class FakeLiveKitRoomSdk implements ILiveKitRoomSdk {
     public async sendDataMessage(text: string, topic?: string): Promise<void> {
         this.DataMessages.push(text);
         this.PublishedDataPackets.push({ Text: text, Topic: topic });
+    }
+
+    public async muteParticipant(participantId: string): Promise<void> {
+        this.MutedParticipants.push(participantId);
     }
 
     public async sendText(text: string, topic?: string, attributes?: Record<string, string>): Promise<void> {

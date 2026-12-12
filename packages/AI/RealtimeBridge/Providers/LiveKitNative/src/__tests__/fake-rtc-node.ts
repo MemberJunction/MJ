@@ -39,6 +39,7 @@ export const ROOM_EVENT = {
     ParticipantDisconnected: 'participantDisconnected',
     ParticipantAttributesChanged: 'participantAttributesChanged',
     ActiveSpeakersChanged: 'activeSpeakersChanged',
+    DataReceived: 'dataReceived',
     Disconnected: 'disconnected',
 };
 export const TRACK_KIND = { KIND_AUDIO: 1, KIND_VIDEO: 2 };

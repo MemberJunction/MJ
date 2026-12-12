@@ -99,6 +99,8 @@ export interface RealtimeSessionStartContext {
   RealtimeVoice?: string;
   /** The room being joined. */
   RoomName: string;
+  /** Explicitly marks the target LiveKit room as using E2EE; server refuses agent joins in E2EE rooms. */
+  E2EEEnabled?: boolean;
   /** The user the session runs as. */
   ContextUser?: UserInfo;
   /** The metadata provider for the session. */
@@ -239,6 +241,8 @@ export interface StartAgentRoomSessionParams {
    * mode (gated meeting) always uses `'Regex'`.
    */
   TurnAddressing?: TurnAddressingMode;
+  /** Explicitly marks the target LiveKit room as using E2EE; server refuses agent joins in E2EE rooms. */
+  E2EEEnabled?: boolean;
   /** The user the session runs as. */
   ContextUser?: UserInfo;
   /** The metadata provider for the session. */
@@ -429,9 +433,13 @@ export class LiveKitAgentRoomCoordinator extends BaseSingleton<LiveKitAgentRoomC
     const botName = params.AgentName ?? 'Agent';
     // `agent-<agent session id>`: the identity the bridge, the engine and other agents' bots read as an agent's.
     const botIdentity = AgentParticipantIdentity(params.AgentSessionID);
-    // Fail before opening a model session when LiveKit isn't configured. The bot's token itself is minted once the
-    // session is open, because whether the bot watches depends on the session (see agentWatches).
+    // Fail before opening a model session when LiveKit isn't configured or when the room uses E2EE.
     this.tokenService.AssertConfigured();
+    if (params.E2EEEnabled === true || (await this.isRoomE2EE(params.RoomName))) {
+      throw new Error(
+        `Refusing to join agent '${botName}' into E2EE room '${params.RoomName}': server/worker has no E2EE key material.`,
+      );
+    }
 
     // Multi-agent MEETING detection: if the room already holds an agent, THIS agent joins as a meeting
     // participant — auto-response OFF, speaks only when addressed by name. When a room becomes multi-agent
@@ -603,6 +611,8 @@ export class LiveKitAgentRoomCoordinator extends BaseSingleton<LiveKitAgentRoomC
           NativeModuleSpecifier: this.resolveNativeModuleSpecifier(),
           // The bot reads the cameras and screens of people who allow it, only when this agent watches.
           AgentVision: watches,
+          // Server-backed room-admin audio mute via RoomServiceClient.mutePublishedTrack.
+          MuteParticipant: (participantId: string) => this.muteRoomParticipant(params.RoomName, participantId),
         },
         ContextUser: params.ContextUser,
         MetadataProvider: params.MetadataProvider,
@@ -711,6 +721,25 @@ export class LiveKitAgentRoomCoordinator extends BaseSingleton<LiveKitAgentRoomC
     const result = await this.participantService.SetAgentAvatarAudioOnly(roomName, botIdentity, reason);
     if (!result.Success) {
       LogError(`[LiveKitAgentRoomCoordinator] could not mark ${botName} audio-only in room ${roomName}: ${result.ErrorMessage ?? 'unknown error'}`);
+    }
+  }
+
+  /** Checks whether the LiveKit room advertises E2EE metadata so agents do not join encrypted rooms. */
+  private async isRoomE2EE(roomName: string): Promise<boolean> {
+    if (!this.participantService) {
+      return false;
+    }
+    return this.participantService.IsRoomE2EE(roomName);
+  }
+
+  /** Mutes a participant's published audio track server-side via `RoomServiceClient.mutePublishedTrack`. */
+  private async muteRoomParticipant(roomName: string, identity: string): Promise<void> {
+    this.participantService ??= new LiveKitParticipantService();
+    const result = await this.participantService.MuteParticipantAudio(roomName, identity, true);
+    if (!result.Success) {
+      throw new Error(
+        `LiveKitAgentRoomCoordinator: could not mute participant "${identity}" in room "${roomName}": ${result.ErrorMessage ?? 'unknown error'}`,
+      );
     }
   }
 

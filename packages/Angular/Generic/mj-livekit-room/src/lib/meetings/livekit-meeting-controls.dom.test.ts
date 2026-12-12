@@ -1,0 +1,167 @@
+import { BehaviorSubject, EMPTY } from 'rxjs';
+import { describe, expect, it, vi } from 'vitest';
+import type { Participant } from 'livekit-client';
+import { renderComponentFixture } from '@memberjunction/ng-test-utils';
+import {
+  LIVEKIT_CANONICAL_TOPICS,
+  LiveKitRoomEventBus,
+  type ILiveKitRoomController,
+  type LiveKitParticipantView,
+  type LiveKitRoomState,
+} from '@memberjunction/livekit-room-core';
+import { LiveKitMeetingControlsComponent } from './livekit-meeting-controls';
+
+function makeParticipant(identity: string, hasAudio = true): LiveKitParticipantView {
+  return {
+    Identity: identity,
+    DisplayName: identity,
+    IsLocal: identity === 'local-user',
+    Role: 'participant',
+    IsSpeaking: false,
+    AudioLevel: 0,
+    HasAudio: hasAudio,
+    HasVideo: false,
+    IsScreenSharing: false,
+    ConnectionQuality: 'good',
+    Raw: {} as Participant,
+  };
+}
+
+function makeFakeController(remote: LiveKitParticipantView[] = [makeParticipant('alice', true)]): {
+  controller: ILiveKitRoomController;
+  events: LiveKitRoomEventBus;
+  sendData: ReturnType<typeof vi.fn>;
+} {
+  const events = new LiveKitRoomEventBus();
+  const stateSubject = new BehaviorSubject<LiveKitRoomState>({
+    Status: 'connected',
+    RoomName: 'team-standup',
+    Local: makeParticipant('local-user', true),
+    Remote: remote,
+    ActiveSpeakerIdentities: [],
+    LocalMedia: { MicrophoneEnabled: true, CameraEnabled: false, ScreenShareEnabled: false },
+    AudioPlaybackBlocked: false,
+    NoiseFilterEnabled: false,
+    BackgroundEffect: { Kind: 'none' },
+    E2EEEnabled: false,
+  });
+  const sendData = vi.fn(async () => true);
+
+  const controller: ILiveKitRoomController = {
+    Events: events,
+    State$: stateSubject.asObservable(),
+    TextStreams$: EMPTY,
+    ByteStreams$: EMPTY,
+    get State() {
+      return stateSubject.value;
+    },
+    get Status() {
+      return stateSubject.value.Status;
+    },
+    Connect: vi.fn(async () => undefined),
+    Disconnect: vi.fn(async () => true),
+    Dispose: vi.fn(),
+    SetMicrophoneEnabled: vi.fn(async () => undefined),
+    SetCameraEnabled: vi.fn(async () => undefined),
+    SetScreenShareEnabled: vi.fn(async () => undefined),
+    ToggleMicrophone: vi.fn(async () => true),
+    ToggleCamera: vi.fn(async () => true),
+    ToggleScreenShare: vi.fn(async () => true),
+    ChangeScreenShare: vi.fn(async () => undefined),
+    SendData: sendData,
+    SendText: vi.fn(async () => true),
+    StreamText: vi.fn(async () => null),
+    SendFile: vi.fn(async () => true),
+    RegisterRpcMethod: vi.fn(() => () => undefined),
+    UnregisterRpcMethod: vi.fn(),
+    PerformRpc: vi.fn(async () => ''),
+    GetTelemetrySnapshot: vi.fn(() => ({
+      CapturedAt: 0,
+      ConnectedCount: 0,
+      DisconnectedCount: 0,
+      ReconnectCount: 0,
+      Topics: {},
+      RpcMethods: {},
+    })),
+    StartAudio: vi.fn(async () => undefined),
+    SetNoiseFilterEnabled: vi.fn(async () => false),
+    SetBackgroundEffect: vi.fn(async () => false),
+    ListDevices: vi.fn(async () => []),
+    GetActiveDeviceId: vi.fn(() => null),
+    SwitchDevice: vi.fn(async () => undefined),
+  };
+
+  return { controller, events, sendData };
+}
+
+describe('LiveKitMeetingControlsComponent (DOM)', () => {
+  it('publishes canonical mj.handRaised packet when toggling raise hand and updates raised state from inbound packets', async () => {
+    const { controller, events, sendData } = makeFakeController();
+    const f = renderComponentFixture(LiveKitMeetingControlsComponent, {
+      inputs: { Controller: controller, IsHost: true },
+    });
+
+    const toggleBtn = f.nativeElement.querySelector('[data-testid="toggle-hand-raise"]') as HTMLButtonElement;
+    expect(toggleBtn.textContent).toContain('Raise hand');
+    toggleBtn.click();
+    await f.whenStable();
+    f.detectChanges();
+
+    expect(sendData).toHaveBeenCalledTimes(1);
+    const [payload, topic] = sendData.mock.calls[0];
+    expect(topic).toBe(LIVEKIT_CANONICAL_TOPICS.HandRaised);
+    expect(topic).toBe('mj.handRaised');
+    expect(JSON.parse(payload as string)).toEqual({
+      participantId: 'local-user',
+      displayName: 'local-user',
+      raised: true,
+    });
+    expect(toggleBtn.textContent).toContain('Lower hand');
+
+    // Inbound remote hand-raise renders badge on Alice
+    events.Emit('dataReceived', {
+      Text: JSON.stringify({ participantId: 'alice', raised: true }),
+      Bytes: new Uint8Array(),
+      Topic: 'mj.handRaised',
+      FromIdentity: 'alice',
+      ReceivedAt: Date.now(),
+    });
+    f.detectChanges();
+
+    const aliceRow = f.nativeElement.querySelector('[data-participant="alice"]') as HTMLElement;
+    expect(aliceRow.querySelector('.mj-lk-controls__hand-badge')?.textContent).toContain('Raised');
+  });
+
+  it('actuates host mute via server MuteParticipantHandler and never sends __mj_mute data messages', async () => {
+    const { controller, sendData } = makeFakeController();
+    const muteHandler = vi.fn(async () => undefined);
+    const f = renderComponentFixture(LiveKitMeetingControlsComponent, {
+      inputs: {
+        Controller: controller,
+        IsHost: true,
+        MuteParticipantHandler: muteHandler,
+      },
+    });
+
+    const muteBtn = f.nativeElement.querySelector('[data-testid="mute-participant-alice"]') as HTMLButtonElement;
+    expect(muteBtn).not.toBeNull();
+    muteBtn.click();
+    await f.whenStable();
+    f.detectChanges();
+
+    expect(muteHandler).toHaveBeenCalledExactlyOnceWith('alice');
+    expect(sendData).not.toHaveBeenCalled();
+
+    // Missing server mute handler surfaces an explicit error instead of falling back to __mj_mute
+    const noHandlerFixture = renderComponentFixture(LiveKitMeetingControlsComponent, {
+      inputs: { Controller: controller, IsHost: true },
+    });
+    const muteBtnNoHandler = noHandlerFixture.nativeElement.querySelector('[data-testid="mute-participant-alice"]') as HTMLButtonElement;
+    muteBtnNoHandler.click();
+    await noHandlerFixture.whenStable();
+    noHandlerFixture.detectChanges();
+
+    expect(noHandlerFixture.nativeElement.querySelector('[data-testid="controls-error"]')?.textContent).toContain('Server mute handler');
+    expect(sendData).not.toHaveBeenCalled();
+  });
+});

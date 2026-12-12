@@ -9,13 +9,14 @@
  * @module @memberjunction/livekit-room-server
  */
 
-import { RoomServiceClient, TwirpError } from 'livekit-server-sdk';
+import { RoomServiceClient, TrackSource, TrackType, TwirpError } from 'livekit-server-sdk';
 import { AgentAvatarAudioOnlyAttributes, AgentVisionAttributes, type RealtimeAvatarUnavailableReason } from '@memberjunction/ai';
 import { LiveKitTokenService, type LiveKitServerConfig } from './livekit-token-service';
 import { WsToHttpUrl } from './livekit-egress-service';
 
 /** The subset of {@link RoomServiceClient} the service drives — an injectable seam for unit testing. */
-export type ParticipantUpdateClientLike = Pick<RoomServiceClient, 'updateParticipant'>;
+export type ParticipantUpdateClientLike = Pick<RoomServiceClient, 'updateParticipant'> &
+  Partial<Pick<RoomServiceClient, 'mutePublishedTrack' | 'getParticipant' | 'listRooms'>>;
 
 /** The outcome of changing a participant. */
 export interface ParticipantUpdateResult {
@@ -69,6 +70,72 @@ export class LiveKitParticipantService {
    */
   public async SetAgentAvatarAudioOnly(roomName: string, botIdentity: string, reason: RealtimeAvatarUnavailableReason): Promise<ParticipantUpdateResult> {
     return this.updateAttributes(roomName, botIdentity, AgentAvatarAudioOnlyAttributes(reason));
+  }
+
+  /**
+   * Mutes or unmutes a participant's published track server-side via LiveKit's `RoomServiceClient.mutePublishedTrack`.
+   * Resolves the participant's microphone/audio track SID automatically when `trackSid` is not supplied.
+   */
+  public async MuteParticipantAudio(
+    roomName: string,
+    identity: string,
+    muted = true,
+    trackSid?: string,
+  ): Promise<ParticipantUpdateResult> {
+    if (!this.configured) {
+      return { Success: false, ErrorMessage: 'LiveKit is not configured on this server.' };
+    }
+    if (!this.client.mutePublishedTrack) {
+      return { Success: false, ErrorMessage: 'RoomServiceClient.mutePublishedTrack is unavailable.' };
+    }
+    try {
+      let resolvedTrackSid = trackSid;
+      if (!resolvedTrackSid) {
+        if (!this.client.getParticipant) {
+          return { Success: false, ErrorMessage: 'RoomServiceClient.getParticipant is required to resolve audio track SID.' };
+        }
+        const participant = await this.client.getParticipant(roomName, identity);
+        const audioTrack = participant.tracks?.find(
+          (t) => t.source === TrackSource.MICROPHONE || t.type === TrackType.AUDIO,
+        );
+        if (!audioTrack?.sid) {
+          return { Success: false, ErrorMessage: `Participant ${identity} has no published audio track in room ${roomName}.` };
+        }
+        resolvedTrackSid = audioTrack.sid;
+      }
+      await this.client.mutePublishedTrack(roomName, identity, resolvedTrackSid, muted);
+      return { Success: true };
+    } catch (error) {
+      if (isNotFound(error)) {
+        return { Success: false, NotInRoom: true, ErrorMessage: `${identity} is not in room ${roomName}.` };
+      }
+      return { Success: false, ErrorMessage: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  /**
+   * Checks room metadata via `RoomServiceClient.listRooms` to detect whether end-to-end encryption (E2EE)
+   * is active on the room. Returns `false` when unconfigured or when room metadata carries no E2EE flag.
+   */
+  public async IsRoomE2EE(roomName: string): Promise<boolean> {
+    if (!this.configured || !this.client.listRooms) {
+      return false;
+    }
+    try {
+      const rooms = await this.client.listRooms([roomName]);
+      const room = rooms.find((r) => r.name === roomName) ?? rooms[0];
+      const raw = room?.metadata;
+      if (!raw) {
+        return false;
+      }
+      const parsed = JSON.parse(raw) as { e2eeEnabled?: unknown; e2ee?: unknown; encryption?: unknown };
+      if (parsed.e2eeEnabled === true || parsed.e2ee === true) {
+        return true;
+      }
+      return typeof parsed.encryption === 'string' && parsed.encryption.trim().length > 0 && parsed.encryption.trim().toLowerCase() !== 'none';
+    } catch {
+      return false;
+    }
   }
 
   /** Sets (or, with `''`, removes) a participant's attributes; reports LiveKit's refusal instead of throwing. */

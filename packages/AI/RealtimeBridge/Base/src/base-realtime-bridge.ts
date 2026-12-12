@@ -330,6 +330,22 @@ export abstract class BaseRealtimeBridge {
         return null;
     }
 
+    /**
+     * Publishes a chat message into the connected bridge room when supported by the driver.
+     * Returns `true` when sent, or `false` by default for non-chat transports.
+     */
+    public async SendChatMessage(_text: string): Promise<boolean> {
+        return false;
+    }
+
+    /**
+     * Advertises the agent participant's conversational state (`idle`, `initializing`, `listening`,
+     * `thinking`, `speaking`) onto the transport when supported. Default no-op.
+     */
+    public async SetAgentState(_state: 'idle' | 'initializing' | 'listening' | 'thinking' | 'speaking'): Promise<void> {
+        // Default: transport does not carry participant state attributes.
+    }
+
     // ──────────────────────────────────────────────────────────────────────────────
     // Protected helpers for driver authors.
     // ──────────────────────────────────────────────────────────────────────────────

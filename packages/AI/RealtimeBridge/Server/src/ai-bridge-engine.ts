@@ -655,6 +655,12 @@ export interface ActiveBridgeSession {
      */
     IsTranscriptScribe: boolean;
 
+    /** Most recent advertised agent state (`initializing` | `listening` | `thinking` | `speaking` | `idle`). */
+    CurrentAgentState?: 'idle' | 'initializing' | 'listening' | 'thinking' | 'speaking';
+
+    /** Epoch timestamp captured on the first partial transcript fragment of an active utterance. */
+    PendingUtteranceStartMs?: number;
+
     /**
      * Whether this session currently holds the room's speaking floor (multi-agent floor control). Set when
      * the engine claims the floor before triggering speech in meeting mode, cleared when the agent's own
@@ -1443,6 +1449,7 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
                 return;
             }
             const track: BridgeMediaTrackKind = 'audio-out';
+            this.transitionAgentState(active, 'speaking');
             Bridge.SendMedia(track, this.arrayBufferToFrame(chunk, track));
         });
 
@@ -1526,6 +1533,7 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
                 this.releaseRoomFloor(active);
             }
         }
+        this.transitionAgentState(active, 'listening');
         this.notifyBargeIn(active);
     }
 
@@ -1949,6 +1957,7 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
                 if (active.HoldsFloor) {
                     this.releaseRoomFloor(active);
                 }
+                this.transitionAgentState(active, 'listening');
                 this.onAgentTurnCompleted(active, t.Text ?? '');
                 return;
             }
@@ -2034,9 +2043,12 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
     /** Evaluates ONE agent's addressed-matcher against a user utterance and acts on the decision (fallback path). */
     private evaluateUserTurnForAgent(active: ActiveBridgeSession, text: string): void {
         const segment: TurnTranscriptSegment = { Text: text, IsAgent: false, EndMs: Date.now() };
-        const decision = active.TurnPolicy.EvaluateTurn({ Segment: segment });
+        const decision = active.TurnPolicy.EvaluateTurn({
+            Segment: segment,
+            ChatAvailable: this.isChatAvailable(active),
+        });
         LogStatusEx({ message: `[AIBridgeEngine][diag] turn decision=${decision.Action} for user turn "${(text ?? '').slice(0, 60)}" (bridge ${active.SessionBridgeID})`, verboseOnly: true });
-        this.applyTurnDecision(active, decision.Action);
+        this.applyTurnDecision(active, decision.Action, text, decision.Reason);
     }
 
     /** All active bridged sessions sharing a room (by external room key), case-insensitive. */
@@ -2288,9 +2300,15 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
      * @param active The live bridged session.
      * @param action The decided action (`Speak` / `PostToChat` / `Silent`).
      */
-    private applyTurnDecision(active: ActiveBridgeSession, action: 'Speak' | 'PostToChat' | 'Silent'): void {
+    private applyTurnDecision(
+        active: ActiveBridgeSession,
+        action: 'Speak' | 'PostToChat' | 'Silent',
+        triggerText?: string,
+        reason?: string,
+    ): void {
         switch (action) {
             case 'Speak':
+                this.transitionAgentState(active, 'thinking');
                 if (active.DisableAutoResponse) {
                     this.triggerMeetingSpeak(active);
                 } else {
@@ -2300,15 +2318,41 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
                     // Rely on auto-response.
                 }
                 break;
-            case 'PostToChat':
-                // Bridge chat is a Phase 2 channel surface; the hook is here so the wiring is complete.
-                // A chat-capable driver/channel will consume this once the server-side channel plane lands.
-                LogStatus(`[AIBridgeEngine] Turn decision PostToChat for bridge ${active.SessionBridgeID} (chat hook).`);
+            case 'PostToChat': {
+                const chatText = buildPostToChatMessage(triggerText, reason);
+                if (chatText.length > 0) {
+                    void active.Bridge.SendChatMessage(chatText).catch((err) => {
+                        LogError(
+                            `[AIBridgeEngine] PostToChat SendChatMessage failed for bridge ${active.SessionBridgeID}: ${err instanceof Error ? err.message : String(err)}`,
+                        );
+                    });
+                }
+                LogStatus(`[AIBridgeEngine] Turn decision PostToChat published for bridge ${active.SessionBridgeID}.`);
                 break;
+            }
             case 'Silent':
             default:
                 break;
         }
+    }
+
+    private isChatAvailable(active: ActiveBridgeSession): boolean {
+        return active.Bridge.SendChatMessage !== BaseRealtimeBridge.prototype.SendChatMessage;
+    }
+
+    private transitionAgentState(
+        active: ActiveBridgeSession,
+        next: 'idle' | 'initializing' | 'listening' | 'thinking' | 'speaking',
+    ): void {
+        if (active.CurrentAgentState === next) {
+            return;
+        }
+        active.CurrentAgentState = next;
+        void active.Bridge.SetAgentState(next).catch((err) => {
+            LogError(
+                `[AIBridgeEngine] SetAgentState('${next}') failed for bridge ${active.SessionBridgeID}: ${err instanceof Error ? err.message : String(err)}`,
+            );
+        });
     }
 
     // ──────────────────────────────────────────────────────────────────────────────
@@ -3408,4 +3452,13 @@ function frameVideoFacts(frame: RealtimeVideoFrame, streamInit: Fmp4Init | null 
     const video = streamInit?.Tracks.find((track) => track.Handler === 'vide');
     const streamSize = video?.Width && video.Height ? { Width: video.Width, Height: video.Height } : {};
     return { ...streamSize, KeyFrame: frame.KeyFrame };
+}
+
+function buildPostToChatMessage(triggerText?: string, reason?: string): string {
+    const cleanedReason = reason?.trim() ?? '';
+    const cleanedTrigger = triggerText?.trim() ?? '';
+    if (cleanedReason.length > 0 && cleanedTrigger.length > 0) {
+        return `${cleanedReason} ("${cleanedTrigger.slice(0, 120)}")`;
+    }
+    return cleanedReason || cleanedTrigger;
 }

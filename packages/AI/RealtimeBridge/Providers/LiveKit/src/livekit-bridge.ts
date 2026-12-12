@@ -50,11 +50,18 @@ import {
     LiveKitAudioFrame,
     LiveKitAvatarStatus,
     LiveKitConnectArgs,
+    LiveKitSdkDataMessage,
     LiveKitVideoFrame,
     LiveKitVideoSourceEnd,
     LiveKitVideoSourceKind,
 } from './livekit-sdk';
 import { LiveKitMeetingControlsEventSource } from './livekit-meeting-controls';
+import {
+    IsHandRaisedTopic,
+    LIVEKIT_CANONICAL_ATTRIBUTES,
+    LIVEKIT_CANONICAL_TOPICS,
+    type LiveKitAgentState,
+} from './topic-registry';
 
 /**
  * The `DriverClass` key {@link LiveKitBridge} registers under. A `MJ: AI Bridge Providers` row with
@@ -228,12 +235,15 @@ export class LiveKitBridge extends BaseRealtimeBridge {
         // The driver owns the single SDK subscription set and fans out to BOTH its own roster handler
         // and the Meeting Controls source (the SDK seam is latest-handler-wins, so there is one owner).
         this.wireRoster(this.sdk);
+        this.wireDataChannel(this.sdk);
 
         const result = await this.sdk.connect(this.buildConnectArgs(ctx));
         this.botIdentity = result.BotIdentity;
+        await this.SetAgentState('initializing');
 
         // Seed the initial roster now that the bot has joined.
         await this.refreshRoster(this.sdk);
+        await this.SetAgentState('listening');
 
         return { BotParticipantId: result.BotIdentity, ExternalConnectionId: result.RoomName };
     }
@@ -409,14 +419,35 @@ export class LiveKitBridge extends BaseRealtimeBridge {
      *
      * @param text The data/chat message to send.
      */
-    public async SendDataMessage(text: string): Promise<void> {
+    public async SendDataMessage(text: string, topic: string = LIVEKIT_CANONICAL_TOPICS.Chat): Promise<void> {
         if (!this.sdk) {
             return;
         }
         try {
-            await this.sdk.sendDataMessage(text);
+            await this.sdk.sendDataMessage(text, topic);
         } catch (err) {
             LogError(`[LiveKitBridge] sendDataMessage failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+    }
+
+    /** Publishes a chat turn message onto the canonical `mj.chat` LiveKit data channel. */
+    public override async SendChatMessage(text: string): Promise<boolean> {
+        if (!this.sdk) {
+            return false;
+        }
+        await this.SendDataMessage(text, LIVEKIT_CANONICAL_TOPICS.Chat);
+        return true;
+    }
+
+    /** Updates the bot participant's `lk.agent.state` attribute (`initializing` / `listening` / `thinking` / `speaking` / `idle`). */
+    public override async SetAgentState(state: LiveKitAgentState): Promise<void> {
+        if (!this.sdk?.setAttributes) {
+            return;
+        }
+        try {
+            await this.sdk.setAttributes({ [LIVEKIT_CANONICAL_ATTRIBUTES.AgentState]: state });
+        } catch (err) {
+            LogError(`[LiveKitBridge] setAttributes failed: ${err instanceof Error ? err.message : String(err)}`);
         }
     }
 
@@ -524,6 +555,20 @@ export class LiveKitBridge extends BaseRealtimeBridge {
         this.meetingControls?.IngestRoster([]);
     }
 
+    /** Routes inbound data-channel topics (`mj.handRaised`) to the bridge's meeting-controls surface. */
+    private wireDataChannel(sdk: ILiveKitRoomSdk): void {
+        sdk.onDataReceived?.((msg: LiveKitSdkDataMessage) => {
+            if (!IsHandRaisedTopic(msg.Topic)) {
+                return;
+            }
+            const parsed = parseHandRaisePayload(msg.Text, msg.SenderIdentity);
+            if (!parsed) {
+                return;
+            }
+            this.meetingControls?.IngestHandRaise(parsed.ParticipantId, parsed.Raised);
+        });
+    }
+
     /** Builds the SDK connect args from the bridge context (Address is the room URL; token from config). */
     private buildConnectArgs(ctx: RealtimeBridgeContext): LiveKitConnectArgs {
         const config = ctx.Configuration ?? {};
@@ -569,4 +614,35 @@ export class LiveKitBridge extends BaseRealtimeBridge {
  */
 export function LoadLiveKitBridge(): void {
     // Intentionally empty — referencing the module is what prevents tree-shaking.
+}
+
+function parseHandRaisePayload(
+    rawText: string,
+    senderIdentity?: string,
+): { ParticipantId: string; Raised: boolean } | null {
+    const trimmed = rawText.trim();
+    if (!trimmed) {
+        return senderIdentity ? { ParticipantId: senderIdentity, Raised: true } : null;
+    }
+    try {
+        const parsed = JSON.parse(trimmed) as {
+            participantId?: unknown;
+            ParticipantId?: unknown;
+            identity?: unknown;
+            raised?: unknown;
+            Raised?: unknown;
+        };
+        const idRaw = parsed.participantId ?? parsed.ParticipantId ?? parsed.identity ?? senderIdentity;
+        if (typeof idRaw !== 'string' || idRaw.trim().length === 0) {
+            return null;
+        }
+        const raisedRaw = parsed.raised ?? parsed.Raised;
+        const raised = typeof raisedRaw === 'boolean' ? raisedRaw : true;
+        return { ParticipantId: idRaw.trim(), Raised: raised };
+    } catch {
+        if (!senderIdentity) {
+            return null;
+        }
+        return { ParticipantId: senderIdentity, Raised: trimmed.toLowerCase() !== 'false' };
+    }
 }

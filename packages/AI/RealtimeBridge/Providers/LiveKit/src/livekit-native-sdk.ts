@@ -390,6 +390,8 @@ export interface LiveKitNativeSdkConfig {
     VideoSpeakerOnsetMs?: number;
     /** Override of how long (ms) a camera stays in view, from its first frame, before another camera may replace it. */
     VideoSpeakerHoldMs?: number;
+    /** Optional server-backed mute actuator (`RoomServiceClient.mutePublishedTrack`) supplied by `LiveKitRoomServer`. */
+    MuteParticipant?: (participantId: string) => Promise<void>;
 }
 
 /**
@@ -839,6 +841,16 @@ export class LiveKitNativeMeetingSdk implements ILiveKitRoomSdk {
         await this.client?.setAttributes?.(attributes);
     }
 
+    /** Actuates server-backed audio mute through the configured server handler (`RoomServiceClient.mutePublishedTrack`). */
+    public async muteParticipant(participantId: string): Promise<void> {
+        if (!this.config.MuteParticipant) {
+            throw new Error(
+                `LiveKitNativeMeetingSdk.muteParticipant(${participantId}): no server MuteParticipant handler is configured.`,
+            );
+        }
+        await this.config.MuteParticipant(participantId);
+    }
+
     /** Subscribes inbound data-channel packets from the room. */
     public onDataReceived(cb: (message: LiveKitSdkDataMessage) => void): void {
         this.dataReceivedHandler = cb;
@@ -974,6 +986,7 @@ export function ReadNativeConfig(config?: Record<string, unknown>): LiveKitNativ
         VideoJpegQuality: readNumber(cfg.VideoJpegQuality),
         VideoSpeakerOnsetMs: readNumber(cfg.VideoSpeakerOnsetMs),
         VideoSpeakerHoldMs: readNumber(cfg.VideoSpeakerHoldMs),
+        MuteParticipant: readMuteParticipant(cfg.MuteParticipant),
     };
 }
 
@@ -995,4 +1008,8 @@ function readNumber(value: unknown): number | undefined {
 /** Reads a boolean from a free-form config value, or `undefined` (only real booleans count, never `'true'`). */
 function readBoolean(value: unknown): boolean | undefined {
     return typeof value === 'boolean' ? value : undefined;
+}
+
+function readMuteParticipant(value: unknown): ((participantId: string) => Promise<void>) | undefined {
+    return typeof value === 'function' ? (value as (participantId: string) => Promise<void>) : undefined;
 }

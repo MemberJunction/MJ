@@ -314,7 +314,8 @@ describe('the meeting avatar, end to end through the engine, the bridge and the 
             expect(requests).toHaveLength(1);
             expect(requests[0].Reason).toContain('decoder-failed');
             expect(hostTold).toEqual(['decoder-failed']);
-            expect(room.Attributes).toEqual([]); // the bot's token cannot set its own attributes
+            // The bot only sets its own `lk.agent.state` lifecycle attributes (D7); the host sets `mj.agentAvatar` on LiveKit.
+            expect(room.Attributes.some((attrs) => 'mj.agentAvatar' in attrs)).toBe(false);
             expect(room.Publishes.filter((p) => p.Video)).toEqual([]);
             expect(session.Closed).toBe(true);
         }, 20_000);

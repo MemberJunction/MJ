@@ -53,10 +53,22 @@ class LoopbackMeetingControlsBridge extends LoopbackBridge {
 /** A mock IRealtimeSession that captures perception notes fed via SendContextNote. */
 class MockRealtimeSession implements IRealtimeSession {
     public readonly ContextNotes: string[] = [];
+    private outputHandler?: (chunk: ArrayBuffer) => void;
+    private transcriptHandler?: (t: RealtimeTranscript) => void;
     public SendInput(): void {}
     public async RegisterTools(): Promise<void> {}
-    public OnOutput(): void {}
-    public OnTranscript(_h: (t: RealtimeTranscript) => void): void {}
+    public OnOutput(h: (chunk: ArrayBuffer) => void): void {
+        this.outputHandler = h;
+    }
+    public OnTranscript(h: (t: RealtimeTranscript) => void): void {
+        this.transcriptHandler = h;
+    }
+    public EmitTranscript(t: RealtimeTranscript): void {
+        this.transcriptHandler?.(t);
+    }
+    public EmitOutput(chunk: ArrayBuffer): void {
+        this.outputHandler?.(chunk);
+    }
     public OnToolCall(): void {}
     public async SendToolResult(): Promise<void> {}
     public OnInterruption(): void {}
@@ -319,6 +331,56 @@ describe('AIBridgeEngine — channel-plane wiring (Part A)', () => {
         // Session still connected; tools empty because wiring failed, but no throw propagated.
         expect((active.Bridge as LoopbackBridge).IsConnected).toBe(true);
         expect(active.ServerChannelTools).toEqual([]);
+        await engine().StopBridgeSession(active.SessionBridgeID, 'Explicit');
+    });
+});
+
+describe('AIBridgeEngine — PostToChat (mj.chat) & agent state transitions (F2, F3 repro-first)', () => {
+    it('routes PostToChat turn decisions to Bridge.SendChatMessage with ChatAvailable enabled and transitions agent state', async () => {
+        const session = new MockRealtimeSession();
+        const chatMessages: string[] = [];
+        const agentStates: string[] = [];
+        const bridge = new LoopbackBridge();
+        bridge.SendChatMessage = vi.fn(async (text: string) => {
+            chatMessages.push(text);
+            return true;
+        });
+        bridge.SetAgentState = vi.fn(async (state: string) => {
+            agentStates.push(state);
+        });
+
+        const scorer = { Score: vi.fn(() => 0.72) };
+        const matcher = { IsAddressed: vi.fn((seg: { Text: string }) => seg.Text.includes('Loopback')) };
+        const active = await engine().StartBridgeSession(
+            baseParams(session, {
+                Provider: makeProviderEntity('LoopbackBridge'),
+                TurnScorer: scorer,
+                TurnTuning: { ScoreThreshold: 0.6 },
+                TurnMatcher: matcher,
+                TurnMode: 'Hybrid',
+            }),
+        );
+        // Replace active bridge methods with our spy-backed methods directly on active.Bridge
+        active.Bridge.SendChatMessage = bridge.SendChatMessage;
+        active.Bridge.SetAgentState = bridge.SetAgentState;
+
+        // Drive a non-addressed user transcript whose scorer picks PostToChat
+        session.EmitTranscript({
+            Role: 'user',
+            Text: 'We should schedule the Q3 review next Tuesday.',
+            IsFinal: true,
+        });
+
+        // Simulate model audio output -> speaking -> assistant final -> listening
+        session.EmitTranscript({ Role: 'user', Text: 'Hey Loopback, summarize that.', IsFinal: true });
+        session.EmitOutput(new ArrayBuffer(16));
+        session.EmitTranscript({ Role: 'assistant', Text: 'Sure, Q3 review is set for Tuesday.', IsFinal: true });
+
+        await new Promise((r) => setTimeout(r, 15));
+        expect(chatMessages.length).toBeGreaterThan(0);
+        expect(agentStates).toContain('speaking');
+        expect(agentStates).toContain('listening');
+
         await engine().StopBridgeSession(active.SessionBridgeID, 'Explicit');
     });
 });

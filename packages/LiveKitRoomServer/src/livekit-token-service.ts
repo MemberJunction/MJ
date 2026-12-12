@@ -52,6 +52,12 @@ export interface MintTokenParams {
   Attributes?: Record<string, string>;
 }
 
+/** Options for minting an agent bot LiveKit token via {@link LiveKitTokenService.MintBotToken}. */
+export interface MintBotTokenOptions {
+  /** Refuses bot token minting when the target room uses client-side end-to-end encryption (E2EE). */
+  E2EEEnabled?: boolean;
+}
+
 /** A minted token plus the connection coordinates a client needs to join. */
 export interface MintedToken {
   /** The LiveKit server URL to connect to. */
@@ -134,20 +140,34 @@ export class LiveKitTokenService {
 
   /**
    * Mints a token for the AGENT bot (publish + subscribe + data, `agent` role metadata so the UI badges
-   * it correctly). Like every MJ token it cannot change its own name, metadata or attributes: when the bot's avatar is
-   * taken down, the server sets `mj.agentAvatar` for it. The bridge passes this in its session
-   * `Configuration.AccessToken`.
+   * it correctly). Selectively grants `canUpdateOwnMetadata: true` (D7) so the bot can publish its
+   * own `lk.agent.state` attribute while human and guest tokens remain locked down. Refuses E2EE rooms
+   * because the server/worker has no E2EE key material.
    *
    * @param roomName The room to join.
    * @param identity The bot identity.
    * @param displayName The bot display name.
    * @param attributes Participant attributes the bot carries from the moment it joins (e.g. `mj.agentWatches`).
+   * @param options Optional security guardrails such as E2EE refusal.
    */
-  public MintBotToken(roomName: string, identity: string, displayName?: string, attributes?: Record<string, string>): Promise<MintedToken> {
+  public MintBotToken(
+    roomName: string,
+    identity: string,
+    displayName?: string,
+    attributes?: Record<string, string>,
+    options?: MintBotTokenOptions,
+  ): Promise<MintedToken> {
+    if (options?.E2EEEnabled === true) {
+      return Promise.reject(
+        new Error(
+          `Refusing bot token for E2EE room "${roomName}": AI agent bots cannot join end-to-end encrypted rooms without key escrow.`,
+        ),
+      );
+    }
     return this.MintToken({ RoomName: roomName, Identity: identity, DisplayName: displayName, Role: 'agent', Attributes: attributes });
   }
 
-  /** Builds the LiveKit video grant from the params (defaults: publish + subscribe + data all on; never own metadata). */
+  /** Builds the LiveKit video grant from the params (selectively allows own metadata/attributes only for `'agent'` role). */
   private buildGrant(params: MintTokenParams): VideoGrant {
     return {
       roomJoin: true,
@@ -155,6 +175,7 @@ export class LiveKitTokenService {
       canPublish: params.CanPublish ?? true,
       canSubscribe: params.CanSubscribe ?? true,
       canPublishData: params.CanPublishData ?? true,
+      ...(params.Role === 'agent' ? { canUpdateOwnMetadata: true } : {}),
     };
   }
 

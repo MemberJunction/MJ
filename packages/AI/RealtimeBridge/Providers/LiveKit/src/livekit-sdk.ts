@@ -361,6 +361,14 @@ export interface ILiveKitRoomSdk {
     performRpc?(destinationIdentity: string, method: string, payload: string, responseTimeoutMs?: number): Promise<string>;  // case-violation-ok-legacy-back-compat: a new member of this lower-case seam; the seam's other members are lower-case, and an interface has no runtime carrier for a stub
 
     /**
+     * Actuates a server-backed audio mute for a participant (via `RoomServiceClient.mutePublishedTrack`).
+     * Optional for minimal test fakes.
+     *
+     * @param participantId Identity of the participant whose published audio track should be muted.
+     */
+    muteParticipant?(participantId: string): Promise<void>;  // case-violation-ok-legacy-back-compat: a new member of this lower-case seam; the seam's other members are lower-case, and an interface has no runtime carrier for a stub
+
+    /**
      * Registers a callback fired when the room disconnects the bot (SFU closed / bot removed). "Latest
      * handler wins."
      *
