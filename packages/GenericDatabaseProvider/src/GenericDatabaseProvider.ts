@@ -1584,6 +1584,20 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     }
 
     /**
+     * Schemas whose policy catalog the startup check must be able to read. With stamping on, those
+     * hosting entities RLS is expected to enforce. With stamping off, startup must confirm that no
+     * MJ policy remains anywhere, and a leftover policy can sit in any entity schema (for example
+     * one created by an earlier `entityOverrides` entry), so the schema of every entity stored in
+     * this database is inspected. Virtual and external-data-source entities have no table here.
+     */
+    private rlsCatalogTargetSchemas(expectedEnforcedEntities: readonly EntityInfo[], entities: readonly EntityInfo[]): string[] {
+        const source = this.EnableRLSSessionStamping
+            ? expectedEnforcedEntities
+            : entities.filter((e) => !e.VirtualEntity && !e.ExternalDataSourceID);
+        return [...new Set(source.map((e) => e.SchemaName?.trim()).filter((s): s is string => Boolean(s)))];
+    }
+
+    /**
      * Verifies live database RLS enforcement state against this server's configured `rlsEnforcement`
      * settings at startup (W1, W2, W5):
      * 1. Compares configured `mode` / `entityOverrides` against live DB policies (`sp_rls_*` / `pol_rls_*`):
@@ -1669,13 +1683,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             });
         }
 
-        const targetSchemas = [
-            ...new Set(
-                expectedEnforcedEntities
-                    .map((e) => e.SchemaName?.trim())
-                    .filter((s): s is string => Boolean(s))
-            ),
-        ];
+        const targetSchemas = this.rlsCatalogTargetSchemas(expectedEnforcedEntities, entities);
 
         let policyHashes = new Map<string, string | null>();
         let viewHashes = new Map<string, string | null>();
