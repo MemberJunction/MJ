@@ -1403,6 +1403,8 @@ const configInfoSchema = z.object({
      * When omitted, defaults to `true` whenever RLS enforcement is active (`mode !== 'off'` or
      * any `entityOverrides` entry is `'on'`) and `false` when enforcement is completely off.
      * Set explicitly to `false` to downgrade startup failures to warnings/healthcheck status.
+     * One exception to the `false` default: when enforcement is off and the login cannot read the
+     * policy catalog, MJAPI still refuses to start unless this is set to `false` explicitly.
      */
     strictStartupCheck: z.boolean().optional(),
   }).default({
