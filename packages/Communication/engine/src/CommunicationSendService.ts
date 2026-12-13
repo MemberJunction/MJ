@@ -1650,29 +1650,15 @@ export class CommunicationSendService {
           }
           const providerKit = providerLoad.kitsById.get(brandKitId.toLowerCase());
           if (providerKit) {
-            const currentVer = readReadableScalarField(
-              brandKitsEntity,
-              providerKit,
-              'CurrentPublishedVersionID',
-              contextUser,
-              () => providerKit.CurrentPublishedVersionID,
-            );
-            return `${brandKitId.toLowerCase()}:${currentVer?.toLowerCase() ?? 'live'}`;
+            return getBrandKitVersionCacheTag(brandKitId, brandKitsEntity, providerKit, contextUser);
           }
           if (providerLoad.failed || brandKitsRlsApplies || !singletonKitsById) {
             return `${brandKitId.toLowerCase()}:unavailable`;
           }
           const singletonKit = singletonKitsById.Get(brandKitId);
-          const singletonCurrentVer = singletonKit
-            ? readReadableScalarField(
-                brandKitsEntity,
-                singletonKit,
-                'CurrentPublishedVersionID',
-                contextUser,
-                () => singletonKit.CurrentPublishedVersionID,
-              )
-            : null;
-          return `${brandKitId.toLowerCase()}:${singletonCurrentVer?.toLowerCase() ?? 'live'}`;
+          return singletonKit
+            ? getBrandKitVersionCacheTag(brandKitId, brandKitsEntity, singletonKit, contextUser)
+            : `${brandKitId.toLowerCase()}:live`;
         })
         .join('|');
     } else if (hasLinkedBrandKit) {
@@ -1864,6 +1850,19 @@ export class CommunicationSendService {
     const versionsEntity = hasEntityLookup ? provider.EntityByName('MJ: Brand Kit Versions') : undefined;
     const assetsEntity = hasEntityLookup ? provider.EntityByName('MJ: Brand Kit Assets') : undefined;
 
+    const canReadPublishedVersionPtr = isEntityFieldReadable(
+      brandKitsEntity,
+      kit,
+      'CurrentPublishedVersionID',
+      contextUser,
+    );
+    if (!canReadPublishedVersionPtr) {
+      return {
+        Projected: null,
+        Cacheable: Boolean(brandKitsEntity?.FieldLevelSecurityApplies),
+      };
+    }
+
     const kitId = readReadableScalarField(brandKitsEntity, kit, 'ID', contextUser, () => kit.ID) ?? '';
     const kitName = readReadableScalarField(brandKitsEntity, kit, 'Name', contextUser, () => kit.Name);
     const kitBrandId = readReadableScalarField(brandKitsEntity, kit, 'BrandID', contextUser, () => kit.BrandID) ?? null;
@@ -1886,9 +1885,7 @@ export class CommunicationSendService {
     if (isEntityFieldReadable(brandKitsEntity, kit, 'BrandID', contextUser)) {
       rawKitCols['BrandID'] = kitBrandId;
     }
-    if (isEntityFieldReadable(brandKitsEntity, kit, 'CurrentPublishedVersionID', contextUser)) {
-      rawKitCols['CurrentPublishedVersionID'] = kitCurrentPublishedVersionId;
-    }
+    rawKitCols['CurrentPublishedVersionID'] = kitCurrentPublishedVersionId;
     const styleCol = readReadableRawOrObjectColumn(brandKitsEntity, kit, 'Style', contextUser, () => kit.Style, () => kit.StyleObject);
     if (styleCol.readable) rawKitCols['Style'] = styleCol.value;
     const voiceCol = readReadableRawOrObjectColumn(brandKitsEntity, kit, 'Voice', contextUser, () => kit.Voice, () => kit.VoiceObject);
@@ -1901,6 +1898,12 @@ export class CommunicationSendService {
     if (neverInventCol.readable) rawKitCols['NeverInvent'] = neverInventCol.value;
 
     const projectedKit = projectEntityShape(provider, brandKitsEntity, rawKitCols, contextUser);
+    if (!('CurrentPublishedVersionID' in projectedKit)) {
+      return {
+        Projected: null,
+        Cacheable: Boolean(brandKitsEntity?.FieldLevelSecurityApplies),
+      };
+    }
     const rv = RunView.FromMetadataProvider(provider);
 
     let brandId: string | null = 'BrandID' in projectedKit ? ((projectedKit['BrandID'] as string | null) ?? null) : null;
@@ -4036,6 +4039,26 @@ function readReadableRawOrObjectColumn(
   };
 }
 
+function getBrandKitVersionCacheTag(
+  brandKitId: string,
+  brandKitsEntity: EntityInfo | undefined,
+  kit: MJBrandKitEntity,
+  contextUser: UserInfo,
+): string {
+  if (!isEntityFieldReadable(brandKitsEntity, kit, 'CurrentPublishedVersionID', contextUser)) {
+    return `${brandKitId.toLowerCase()}:ptr-denied`;
+  }
+  const currentVer = readReadableScalarField(
+    brandKitsEntity,
+    kit,
+    'CurrentPublishedVersionID',
+    contextUser,
+    () => kit.CurrentPublishedVersionID,
+  );
+  const trimmed = typeof currentVer === 'string' ? currentVer.trim() : '';
+  return `${brandKitId.toLowerCase()}:${trimmed.length > 0 ? trimmed.toLowerCase() : 'live'}`;
+}
+
 function buildSingleEntityFieldSecurityTag(
   provider: IMetadataProvider | undefined,
   entityName: string,
@@ -4311,6 +4334,12 @@ function projectResolvedBrandKitForUser(
     },
     contextUser,
   );
+  if (
+    !('CurrentPublishedVersionID' in allowedKitCols) ||
+    !isEntityFieldReadable(brandKitsEntity, resolved.BrandKit, 'CurrentPublishedVersionID', contextUser)
+  ) {
+    return null;
+  }
 
   const rawKitHeader: Record<string, unknown> = {};
   if (isEntityFieldReadable(brandKitsEntity, resolved.BrandKit, 'ID', contextUser)) {
