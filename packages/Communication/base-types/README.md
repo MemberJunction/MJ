@@ -288,7 +288,8 @@ the data flow, entities and worked examples for every extension point, is in the
 | Delivery and engagement events | `NormalizedActivityEvent` |
 | Sending-domain authentication | `DomainDNSRecord`, `CreateDomainAuthParams`, `CreateDomainAuthResult`, `VerifyDomainAuthParams`, `VerifyDomainAuthResult`, `DeleteDomainAuthParams` |
 | Templated sends | `RenderAndSendParams`, `ITemplatedCommunicationService` |
-| Value lists derived from the generated entities | `MessageClass`, `NormalizedActivityEventType`, `SuppressionReason`, `SuppressionSource`, `ConsentSource`, `PreferenceState`, `OptInMethod`, `EnforcementMode`, `SendingDomainStatus`, `EndpointStatus` |
+| Value lists derived from the generated entities | `MessageClass`, `NormalizedActivityEventType`, `SuppressionReason`, `SuppressionSource`, `ConsentSource`, `PreferenceState`, `OptInMethod`, `EnforcementMode`, `SendingDomainStatus`, `EndpointStatus`, `EndpointKind`, `AgentProtocol` |
+| External consent bridge abstractions | `BaseCommunicationConsentBridge`, `ConsentBridgeEvaluationContext`, `ExternalConsentEvaluationResult`, `ConsentChangedNotification`, `BridgeConsentDecision` |
 
 The value-list types are indexed-access types over the generated entity classes
 (`MJCommunicationSuppressionEntity['Reason']`), so they follow the database CHECK constraints. Derive from them;
@@ -296,14 +297,17 @@ do not copy the unions.
 
 ### Driver base classes
 
-Each is registered with `@RegisterClass(<base>, '<DriverClass>')` and named in a metadata row.
+Each is registered with `@RegisterClass(<base>, '<DriverClass>')` and named in a metadata row (or discovered dynamically by key for consent bridges).
 
-| Base class | Named in | Implement |
-|------------|----------|-----------|
+| Base class | Named in / Discovery | Implement |
+|------------|----------------------|-----------|
 | `BaseComplianceRule<TMerged>` | `MJ: Communication Compliance Rule Types`.`DriverClass` | `MergeStrictest(parameterSets)`, `Evaluate(merged, ctx)` |
 | `BaseCommunicationPrincipal` | `MJ: Communication Principals`.`DriverClass` | `ResolveEndpoints`, `ResolveJurisdiction`, `ResolveAttributes`; optional `PreProcess`, `PostProcess`, `OnActivity` |
 | `BaseCommunicationSender` | `MJ: Communication Sender Types`.`DriverClass` | Optional `ResolveTemplateContext` |
 | `BaseCommunicationSuppressionPolicy` | `MJ: Communication Suppression Policies`.`DriverClass` | `Evaluate(events, parameters, contextUser)` |
+| `BaseCommunicationConsentBridge` | `ClassFactory.GetAllRegistrations(BaseCommunicationConsentBridge)` | `BridgeKey`, `AppliesToEntity`, `EvaluateExternalConsent`, `OnConsentChanged` |
+
+`MessageRecipient.CorrelationData` and `Message.CorrelationData` also allow attaching per-recipient correlation metadata that persists onto `MJ: Communication Logs.CorrelationData`.
 
 A minimal rule driver:
 

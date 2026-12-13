@@ -204,9 +204,13 @@ deployment requirements and the extension points; this section is the package's 
 
 | Export | Purpose |
 |--------|---------|
-| `CommunicationEngine.Send()`, `EvaluateEligibility()`, `ResolveEndpoints()` | The compliance-pipeline entry points (table above) |
+| `CommunicationEngine.Send()`, `EvaluateEligibility()`, `ResolveEndpoints()` | The compliance-pipeline entry points |
+| `CommunicationEngine.SendToAudience()` / `SendToAudience()` | Resolves an `AudienceSource` with optional `ExcludeSources` holdout exclusion, `PerRecipientCorrelation` injection, and `PreviewOnly` dry-run estimation |
+| `CommunicationEngine.InitiateDoubleOptIn()`, `RecordPublicConsent()`, `BulkImportConsent()` | Double opt-in token issuance, public consent recording, and chronological historical consent import |
+| `CommunicationEngine.SyncExternalConsent()`, `DiscoverConsentBridges()` | Bidirectional `BaseCommunicationConsentBridge` synchronization with `OriginBridgeKey` loop prevention and recency enforcement |
+| `SuppressionListService.SyncList()` | Non-destructive delta synchronization from `MJ: Lists` into owned `MJ: Communication Suppressions` rows (`CommunicationSuppressionListID`) |
 | `CommunicationSendService`, `CommunicationDispatchConfig` | The pipeline behind those methods and its settings. Use it through the engine. |
-| `ComplianceGate`, `ComplianceGateEvalOptions` | The gate. Synchronous, no I/O; usable directly in tests and simulators. |
+| `ComplianceGate`, `ComplianceGateEvalOptions` | The gate (synchronous `Evaluate` and async `EvaluateWithBridges`); enforces owner principal inheritance for `EndpointKind = 'Agent'` |
 | `JurisdictionResolver`, `ComplianceMetadataSource` | Jurisdiction expansion and regime/rule selection over the cached metadata |
 | `ConsentModelRuleDriver`, `RequireDoubleOptInRuleDriver`, `ConsentEvidenceRuleDriver`, `ConsentExpiryRuleDriver`, `UnsubscribeMechanismRuleDriver`, `UnsubscribeHonorWindowRuleDriver`, `SenderIdentificationRuleDriver`, `QuietHoursRuleDriver`, `TrackingConsentRuleDriver` | The nine built-in rule drivers |
 | `ReadParamValue`, `ReadBooleanParam`, `ReadNumberParam`, `ReadStringParam` | Helpers for reading rule parameters in camelCase or PascalCase |
@@ -291,7 +295,11 @@ to `At Most Once`). If resolving it fails, `At Most Once` is used. The claim SQL
 not `QueuedCount`. Its log is `Complete` with `IsDryRun` set.
 
 **Deferred sends.** A deferred or scheduled recipient's rendered message is stored in the log's
-`DeferredPayload` and cleared once the message is dispatched. `CorrelationData` holds only the caller's data.
+`DeferredPayload` and cleared once the message is dispatched. `ProcessDueScheduledLogs` uses bound portable UTC timestamp parameters across both SQL Server and PostgreSQL. `CorrelationData` merges `SendingEnvelope.CorrelationData`, per-recipient `CorrelationData`, and `RequestMutation({ CorrelationData })` onto `CommunicationLog.CorrelationData`.
+
+**Agent endpoints.** When a target `MJ: Communication Endpoints` row has `EndpointKind = 'Agent'` and sets `OwnerPrincipalEntityID` / `OwnerPrincipalRecordID`, suppressions and preference opt-outs on the owning principal cascade onto the agent endpoint, and outbound dispatch attaches dual-format headers (`X-MJ-Endpoint-Kind`, `X-MJ-Agent-Protocol`, `X-MJ-Agent-Card-URL`), structured JSON-LD payload metadata, and `ContextData.StructuredPayload`.
+
+**Consent management, suppression lists & consent bridges.** `InitiateDoubleOptIn()` creates a `Pending` Double Opt-In token + audit entry; `RecordPublicConsent()` and `BulkImportConsent()` enforce ascending timestamp ordering and recency; `SuppressionListService.SyncList()` syncs `MJ: Lists` segments strictly against rows owned by `CommunicationSuppressionListID` without altering manual `Admin Block`, `User Unsubscribe`, or `Hard Bounce` suppressions; and `SyncExternalConsent()` / `ComplianceGate` discover registered `BaseCommunicationConsentBridge` drivers via `ClassFactory` with `OriginBridgeKey` loop prevention.
 
 **Preferences across senders.** A principal's choice for a preference is read for the sender, its ancestors
 and sender-less rows. An opt-out at any of those levels blocks the send; otherwise the nearest row wins.

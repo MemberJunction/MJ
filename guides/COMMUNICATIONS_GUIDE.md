@@ -1004,33 +1004,12 @@ identifies the message: `CommunicationLogID` if the provider echoes your metadat
 Set `ProviderEventID` so retried webhooks are not applied twice, and `CommunicationProviderID` to your
 `MJ: Communication Providers` row.
 
-The ingest route is the part that is not yet generic. `POST /comms/webhooks/sendgrid` and the `comms.activity`
-handler are written for SendGrid, and `CommsActivityWorkPayload.Source` is a closed list. A new provider
-therefore brings its own route and handler:
-
-1. Mount a route with `ApiRoute()` (in MJServer, or in a [server extension](SERVER_EXTENSIONS_GUIDE.md)) that
-   reads the raw body, verifies the signature, and publishes the raw body to a work-queue topic of your own.
-   Verify at the edge and answer `2xx` only after the publish succeeds, so the provider retries on failure.
-2. Register a `BaseWorkHandler` for that topic that parses the body with your provider and calls the worker:
-
-```typescript
-// BaseWorkHandler: @memberjunction/work-queue-engine; Outcome, WorkJson, WorkMessage, WorkOutcome: @memberjunction/work-queue-core
-@RegisterClass(BaseWorkHandler, 'comms.activity.acme')
-export class AcmeActivityHandler extends BaseWorkHandler<AcmeWebhookPayload & WorkJson> {
-    public async Handle(message: WorkMessage<AcmeWebhookPayload & WorkJson>): Promise<WorkOutcome> {
-        await CommunicationEngine.Instance.Config(false, this.ContextUser);
-        const provider = CommunicationEngine.Instance.GetProvider('Acme Mail');
-        const parsed = await provider.ParseNotification({ RawBody: message.Payload.RawBody, Headers: message.Payload.Headers, QueryParams: {} });
-        if (!parsed.Success) return Outcome.DeadLetter(parsed.ErrorMessage ?? 'Unparseable webhook');
-        const events = (parsed.Notifications ?? []).flatMap((n) => n.ActivityEvents ?? []);
-        const result = await new CommsActivityWorker().ProcessActivityBatch(events, this.ContextUser);
-        return result.ErrorCount > 0 ? Outcome.Retry(`${result.ErrorCount} event(s) failed`) : Outcome.Complete();
-    }
-}
-```
-
-Read the [Work Queue Consumer Guide](WORK_QUEUE_CONSUMER_GUIDE.md) first: the payload cap, idempotency and retry
-rules there apply. `ProcessActivityBatch` is idempotent for events with a `ProviderEventID`.
+`CreateCommsWebhookRouter` in `@memberjunction/server` handles `POST /comms/webhooks/:provider` (and
+`POST /comms/webhooks/:provider/:credentialId`) mounted under `ApiRoute('/comms')`, routing `sendgrid` through
+SendGrid ECDSA signature verification and dynamically dispatching any other registered `BaseCommunicationProvider`
+slug through its `ParseNotification` implementation into `comms.activity`. Custom webhook handlers can also be
+registered cleanly via `CreateCommsWebhookRouter({ ResolveProviderHandler })` or a host server extension mounted
+with `ApiRoute()`.
 
 ### 13.6 Reacting to activity
 
@@ -1045,6 +1024,20 @@ There is no general event bus for communication activity. The two hooks are the 
 Both run inside the `comms.activity` worker, after the batch's own effects are saved, and neither can fail the
 batch.
 
+### 13.7 External consent bridges (`BaseCommunicationConsentBridge`)
+
+Applications with domain-specific consent stores can integrate bidirectionally by subclassing
+`BaseCommunicationConsentBridge` from `@memberjunction/communication-types` and registering with
+`@RegisterClass(BaseCommunicationConsentBridge, '<BridgeKey>')`:
+
+- `BridgeKey` — Unique identifier propagated on `OriginBridgeKey` to skip echoing changes back to the bridge
+  that originated them.
+- `AppliesToEntity(entityID, entityName?)` — Limits evaluation and sync notifications to relevant principal entities.
+- `EvaluateExternalConsent(context)` — Consulted during `EvaluateEligibility`, `Send`, and
+  `ComplianceGate.EvaluateWithBridges` using timestamp recency comparison against local MJ consent.
+- `OnConsentChanged(notification)` — Receives consent updates originated inside MJ or by peer bridges whose
+  `BridgeKey !== notification.OriginBridgeKey`.
+
 ---
 
 ## 14. Known limitations
@@ -1054,20 +1047,14 @@ Check these against the code before relying on the opposite; they describe the i
 - **Open and click hits can be lost.** They wait up to a second in memory before they are published (section
   8), so a process crash loses that second, and a batch the queue refuses is dropped. The buffer's settings are
   options of `CreateCommsWebhookHandler`, not `mj.config.cjs` keys.
-- **One provider for delivery events.** The public webhook route and the `comms.activity` handler support
-  SendGrid only (13.5). Open, click and unsubscribe events from MJ's own routes are attributed to the provider
-  that sent the message, taken from its log.
 - **Long links are not click-tracked.** The target travels inside the tracked link, so a link whose tracked
   form would exceed 2,000 characters (`MAX_TRACKED_LINK_LENGTH`) is left as written. It works for the recipient;
   its clicks are not recorded. A clicked URL reported by a provider is stored shortened to 2,000 characters.
 - **Mixed-entity sends.** Jurisdiction and attributes are resolved with the principal driver of the first
   recipient's entity. Send one entity per call when entities use different drivers.
-- **Per-recipient `CorrelationData`** on `RecipientSendTarget` is not stored; only `Envelope.CorrelationData`
-  reaches the log. After a deferred send, only its string values remain.
 - **`MessagePayload.PreviewText`** is carried through hooks but not passed to the provider.
 - **Async results.** An async `Send()` returns counts only, and an async templated send reports
   `DeferredCount: 0`; the logs hold the outcome.
-- **`RequestMutation({ CorrelationData })`** in a principal hook is accepted and ignored.
 - **`Shadow` mode leaves no record.** The would-be block reason is on the gate's result only; `Send()`,
   `EvaluateEligibility()` and the log's `ComplianceDecision` do not carry it.
 - **`ParameterSchema`** on a rule type is not enforced when the gate reads a rule's `Parameters`.
@@ -1077,8 +1064,6 @@ Check these against the code before relying on the opposite; they describe the i
 - **Quiet-hours time zones by jurisdiction** come from a built-in table of common jurisdictions. Others fall
   back to the sender's time zone or UTC unless the principal supplies one.
 - **`UnsubscribeHonorWindow`** is informational. Unsubscribes take effect when their event is processed.
-- **Double opt-in** has a confirm route but no issuing API (section 8).
-- **The scheduled sweep** filters on `GETUTCDATE()`, which is SQL Server syntax.
 - **Record keys.** The default principal driver loads records by a single string primary key.
 
 ---
