@@ -1,0 +1,23 @@
+{
+  "entity": "MJ: User Connected Account Types",
+  "filePattern": "**/.*.json",
+  "defaults": {},
+  "pull": {
+    "createNewFileIfNotFound": true,
+    "newFileName": ".user-connected-account-types.json",
+    "appendRecordsToExistingFile": true,
+    "updateExistingRecords": true,
+    "preserveFields": [],
+    "excludeFields": [],
+    "mergeStrategy": "merge",
+    "backupBeforeUpdate": false,
+    "filter": "",
+    "externalizeFields": [],
+    "lookupFields": {
+      "OrgAppCredentialID": {
+        "entity": "MJ: Credentials",
+        "field": "Name"
+      }
+    }
+  }
+}

@@ -267,4 +267,76 @@ describe('BuildDashboardLayoutPreview', () => {
       expect(preview).toEqual({ Kind: 'row', Weight: 1, Children: [{ Kind: 'panel', Weight: 1, Title: 'Top', Icon: 'fa-solid fa-table' }] });
     });
   });
+
+  describe('card-grid layouts', () => {
+    it('builds proportional miniature rows and columns respecting colSpan, rowSpan, and startNewRow', () => {
+      const cardGridJson = JSON.stringify({
+        layout: null,
+        layoutMode: 'card-grid',
+        cardGrid: {
+          columns: 12,
+          globalLayout: {
+            placements: [
+              { placementId: 'p1', title: 'Alpha', icon: 'fa-solid fa-star', colSpan: 4, rowSpan: 1, order: 1, widgetRef: { componentName: 'Alpha' } },
+              { placementId: 'p2', title: 'Beta', icon: 'fa-solid fa-bolt', colSpan: 8, rowSpan: 1, order: 2, widgetRef: { componentName: 'Beta' } },
+              { placementId: 'p3', title: 'Tall Card', colSpan: 6, rowSpan: 2, order: 3, startNewRow: true, widgetRef: { compiledWidgetClassName: 'TallWidget' } },
+            ],
+          },
+        },
+      });
+      const preview = BuildDashboardLayoutPreview(cardGridJson);
+      expect(preview).toEqual({
+        Kind: 'column',
+        Weight: 1,
+        Children: [
+          {
+            Kind: 'row',
+            Weight: 1 / 3,
+            Children: [
+              { Kind: 'panel', Weight: 4 / 12, Title: 'Alpha', Icon: 'fa-solid fa-star' },
+              { Kind: 'panel', Weight: 8 / 12, Title: 'Beta', Icon: 'fa-solid fa-bolt' },
+            ],
+          },
+          {
+            Kind: 'panel',
+            Weight: 2 / 3,
+            Title: 'Tall Card',
+            Icon: null,
+          },
+        ],
+      });
+    });
+
+    it('falls back to baseLayout or roleLayouts placements and returns null when empty', () => {
+      const roleOnly = JSON.stringify({
+        layout: null,
+        layoutMode: 'card-grid',
+        cardGrid: {
+          columns: 12,
+          roleLayouts: [
+            {
+              roleId: 'role-1',
+              priority: 10,
+              placements: [
+                { placementId: 'r1', colSpan: 12, rowSpan: 1, order: 1, widgetRef: { componentName: 'RoleKPI' } },
+              ],
+            },
+          ],
+        },
+      });
+      expect(BuildDashboardLayoutPreview(roleOnly)).toEqual({
+        Kind: 'panel',
+        Weight: 1,
+        Title: 'RoleKPI',
+        Icon: null,
+      });
+
+      const empty = JSON.stringify({
+        layout: null,
+        layoutMode: 'card-grid',
+        cardGrid: { columns: 12, globalLayout: { placements: [] } },
+      });
+      expect(BuildDashboardLayoutPreview(empty)).toBeNull();
+    });
+  });
 });

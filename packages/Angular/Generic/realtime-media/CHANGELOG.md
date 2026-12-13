@@ -1,5 +1,46 @@
 # @memberjunction/ng-realtime-media
 
+## 6.3.0-edge.4
+
+### Patch Changes
+
+- Updated dependencies [23f0b1d]
+- Updated dependencies [0a2afc0]
+- Updated dependencies [480934f]
+- Updated dependencies [d0fb2e8]
+- Updated dependencies [6c35549]
+- Updated dependencies [a6ae336]
+- Updated dependencies [8c7acb8]
+- Updated dependencies [590017c]
+- Updated dependencies [9745fa2]
+  - @memberjunction/ai@6.3.0-edge.4
+  - @memberjunction/ng-ui-components@6.3.0-edge.4
+  - @memberjunction/ai-realtime-client@6.3.0-edge.4
+
+## 6.3.0-edge.3
+
+### Patch Changes
+
+- Updated dependencies [00cb061]
+- Updated dependencies [746f69d]
+- Updated dependencies [1be3deb]
+  - @memberjunction/ai@6.3.0-edge.3
+  - @memberjunction/ai-realtime-client@6.3.0-edge.3
+  - @memberjunction/ng-ui-components@6.3.0-edge.3
+
+## 6.3.0-edge.2
+
+### Patch Changes
+
+- df69cd5: Improve mobile audio UX for realtime voice sessions: remove the 420px horizontal overflow floor on narrow viewports, scale the hero orb and banner for phone screens, clamp the microphone device menu inside the viewport, prevent iOS Safari focus zoom on picker/composer inputs, hide dead side-panel controls below 860px, and omit desktop-only side-panel channels (such as Whiteboard) on mobile with clear desktop-only context messaging so the co-agent explains why instead of reporting a permissions error.
+- Updated dependencies [3c70bf7]
+- Updated dependencies [60b406c]
+- Updated dependencies [6e740d7]
+- Updated dependencies [66258b1]
+  - @memberjunction/ai@6.3.0-edge.2
+  - @memberjunction/ai-realtime-client@6.3.0-edge.2
+  - @memberjunction/ng-ui-components@6.3.0-edge.2
+
 ## 6.3.0-edge.1
 
 ### Patch Changes

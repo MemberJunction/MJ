@@ -14,7 +14,13 @@ import { configInfo, DbPlatform, MjCoreSchema, ResolveEntityImportPackage, type 
 import { SQLLogging } from './sql_logging';
 import { CodeGenConnection, ResolveCodeGenDatabaseProvider } from '../Database/codeGenDatabaseProvider';
 import { CodeGenReporter } from './codegen-reporter';
-import { NormalizeGeneratedValidatorText, RewriteUUIDComparisons, UUIDS_EQUAL_FUNCTION_NAME } from './validator-text';
+import {
+  NormalizeGeneratedValidatorText,
+  RewriteBinaryLengthAccess,
+  RewriteUUIDComparisons,
+  TRY_BASE64_TO_BYTES_FUNCTION_NAME,
+  UUIDS_EQUAL_FUNCTION_NAME,
+} from './validator-text';
 import { v4 as uuidv4 } from 'uuid';
 import { WriteFileIfChanged } from './file-write';
 import { EmitStats } from './emit-stats';
@@ -357,11 +363,12 @@ export class EntitySubClassGeneratorBase {
     const peerImportStatements = EntitySubClassGeneratorBase.FormatPeerImportStatements(peerImports).join('');
     const subclassImports = `${baseClassImports}${peerImportStatements}`;
     const usesUUIDsEqual = EntitySubClassGeneratorBase.CallsUUIDsEqual(sContent);
+    const usesTryBase64ToBytes = EntitySubClassGeneratorBase.CallsTryBase64ToBytes(sContent);
 
     if (splitSchemaFileName) {
       // Split-schema emit puts Zod schemas and `*EntityType` aliases in `../schemas/<schema>.js`
       // so entity subclass files don't pull `zod` into downstream module graphs unnecessarily.
-      const header = this.GenerateEntitySubClassFileHeader(includeLoadModule, usesUUIDsEqual, false).trimEnd();
+      const header = this.GenerateEntitySubClassFileHeader(includeLoadModule, usesUUIDsEqual, false, usesTryBase64ToBytes).trimEnd();
       const entityTypeNames = entitiesWithPK.map((e) => `${e.ClassName}EntityType`);
       const typeImport =
         entityTypeNames.length > 0
@@ -372,7 +379,7 @@ export class EntitySubClassGeneratorBase {
     }
 
     const zodContent: string = entities.map((entity: EntityInfo) => this.GenerateSchemaAndType(entity)).join('');
-    return `${this.GenerateEntitySubClassFileHeader(includeLoadModule, usesUUIDsEqual)} \n ${subclassImports}${zodContent} \n ${sContent}`;
+    return `${this.GenerateEntitySubClassFileHeader(includeLoadModule, usesUUIDsEqual, true, usesTryBase64ToBytes)} \n ${subclassImports}${zodContent} \n ${sContent}`;
   }
 
   /** @deprecated Use {@link AssembleEntitySubclassFile}. */
@@ -410,11 +417,13 @@ export class EntitySubClassGeneratorBase {
    * @param includeLoadModule - Emit the `loadModule` no-op export.
    * @param usesUUIDsEqual - Import `UUIDsEqual` as well; set when a generated validator in the file calls it.
    * @param includeZodImport - Import `z` from `zod` (omitted when schemas are emitted to a separate file).
+   * @param usesTryBase64ToBytes - Import `TryBase64ToBytes` as well; set when a generated validator decodes binary field length.
    */
   public GenerateEntitySubClassFileHeader(
     includeLoadModule: boolean = true,
     usesUUIDsEqual: boolean = false,
     includeZodImport: boolean = true,
+    usesTryBase64ToBytes: boolean = false,
   ): string {
     const loadModule = includeLoadModule
       ? `
@@ -425,8 +434,11 @@ export const loadModule = () => {
       : '';
     const zodImport = includeZodImport ? '\nimport { z } from "zod";' : '';
     const trailing = includeZodImport ? `\n${loadModule}\n    ` : loadModule ? `\n${loadModule}` : '';
+    const globalImports = ['RegisterClass'];
+    if (usesUUIDsEqual) globalImports.push(UUIDS_EQUAL_FUNCTION_NAME);
+    if (usesTryBase64ToBytes) globalImports.push(TRY_BASE64_TO_BYTES_FUNCTION_NAME);
     return `import { BaseEntity, EntitySaveOptions, EntityDeleteOptions, CompositeKey, ValidationResult, ValidationErrorInfo, ValidationErrorType, Metadata, ProviderType, DatabaseProviderBase, RunView } from "@memberjunction/core";
-import { RegisterClass${usesUUIDsEqual ? `, ${UUIDS_EQUAL_FUNCTION_NAME}` : ''} } from "@memberjunction/global";${zodImport}${trailing}`;
+import { ${globalImports.join(', ')} } from "@memberjunction/global";${zodImport}${trailing}`;
   }
 
   /** @deprecated Use {@link GenerateEntitySubClassFileHeader}. */
@@ -434,8 +446,9 @@ import { RegisterClass${usesUUIDsEqual ? `, ${UUIDS_EQUAL_FUNCTION_NAME}` : ''} 
     includeLoadModule: boolean = true,
     usesUUIDsEqual: boolean = false,
     includeZodImport: boolean = true,
+    usesTryBase64ToBytes: boolean = false,
   ): string {
-    return this.GenerateEntitySubClassFileHeader(includeLoadModule, usesUUIDsEqual, includeZodImport);
+    return this.GenerateEntitySubClassFileHeader(includeLoadModule, usesUUIDsEqual, includeZodImport, usesTryBase64ToBytes);
   }
 
   /**
@@ -786,7 +799,15 @@ export class ${sClassName} extends ${sBaseClass}<${sClassName}Type> {${relatedRe
 ${fields}
 }
 `;
-      if (includeFileHeader) sRet = this.GenerateEntitySubClassFileHeader(true, EntitySubClassGeneratorBase.CallsUUIDsEqual(sRet)) + sRet;
+      if (includeFileHeader) {
+        sRet =
+          this.GenerateEntitySubClassFileHeader(
+            true,
+            EntitySubClassGeneratorBase.CallsUUIDsEqual(sRet),
+            true,
+            EntitySubClassGeneratorBase.CallsTryBase64ToBytes(sRet),
+          ) + sRet;
+      }
 
       return sRet;
   }
@@ -1108,6 +1129,11 @@ ${fields}
   /** Whether generated class source calls `UUIDsEqual`, so the file header must import it. */
   protected static CallsUUIDsEqual(source: string): boolean {
     return source.includes(`${UUIDS_EQUAL_FUNCTION_NAME}(`);
+  }
+
+  /** Whether generated class source calls `TryBase64ToBytes`, so the file header must import it. */
+  protected static CallsTryBase64ToBytes(source: string): boolean {
+    return source.includes(`${TRY_BASE64_TO_BYTES_FUNCTION_NAME}(`);
   }
 
   /** Quotes a value-list value for the TS union / `z.literal`, escaping it when the field's values are strings. */
@@ -1483,7 +1509,13 @@ ${fields}
         const dialect = pool.Dialect;
         const qi = (n: string) => dialect.QuoteIdentifier(n);
         const lit = (v: string) => dialect.QuoteStringLiteral(v);
-        const utcNow = dialect.CurrentTimestampUTC();
+        const provider = ResolveCodeGenDatabaseProvider(DbPlatform());
+        // GeneratedCode.GeneratedAt is TIMESTAMPTZ on PG: use SpecialDateTimestampUTC (`NOW()`) when the
+        // resolved provider matches the pool dialect, falling back safely for partial test mocks.
+        const utcNow =
+          provider.PlatformKey === dialect.PlatformKey && provider.SpecialDateTimestampUTC
+            ? provider.SpecialDateTimestampUTC
+            : (dialect.PlatformKey === 'postgresql' ? 'NOW()' : dialect.CurrentTimestampUTC());
         const generatedCodeTbl = dialect.QuoteSchema(MjCoreSchema(), 'GeneratedCode');
         const generatedCodeCatsView = dialect.QuoteSchema(MjCoreSchema(), 'vwGeneratedCodeCategories');
         const validatorCodeCategoryID = `(SELECT ${qi('ID')} FROM ${generatedCodeCatsView} WHERE ${qi('Name')}=${lit('CodeGen: Validators')})`;
@@ -1493,7 +1525,6 @@ ${fields}
         if (justGenerated.length > 0) {
           CodeGenReporter.Instance.counter('ai.validatorCalls', justGenerated.length);
         }
-        const provider = ResolveCodeGenDatabaseProvider(DbPlatform());
         for (const v of justGenerated) {
           // only update the DB for the fields that were actually generated/regenerated, otherwise not needed
           const f = entity.Fields.find((f) => f.Name.trim().toLowerCase() === v.fieldName?.trim().toLowerCase());
@@ -1654,12 +1685,18 @@ VALUES (${lit(newGeneratedCodeId)}, ${validatorCodeCategoryID}, ${lit(v.aiModelI
       return null;
     }
     else {
-      // Property names of the UUID fields, so validator comparisons between them use UUIDsEqual (#3984).
+      // Property names of UUID and binary fields, so generated validators use UUIDsEqual (#3984)
+      // and decoded base64 byte length via TryBase64ToBytes for varbinary/bytea columns.
       const uuidFieldNames = new Set((entity.Fields ?? []).filter((ef) => ef.IsUniqueIdentifier).map((ef) => SafeCodeName(ef)));
+      const binaryFieldNames = new Set((entity.Fields ?? []).filter((ef) => ef.IsBinaryFieldType).map((ef) => SafeCodeName(ef)));
       const validationFunctions = validators.map((f) => {
         // output the function text and the function description in a JSDoc block
 
-        const cleansedText = RewriteUUIDComparisons(NormalizeGeneratedValidatorText(f.functionText, `${f.functionName} on entity '${entity.Name}'`), uuidFieldNames);
+        const normalizedText = NormalizeGeneratedValidatorText(f.functionText, `${f.functionName} on entity '${entity.Name}'`);
+        const cleansedText = RewriteBinaryLengthAccess(
+          RewriteUUIDComparisons(normalizedText, uuidFieldNames),
+          binaryFieldNames,
+        );
         // next up, format the function text to have proper indentation with 4 spaces preceding the start of each line
         const formattedText = cleansedText.split('\n').map((l) => `    ${l}`).join('\n');
 

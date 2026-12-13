@@ -8,18 +8,19 @@
  * control flow) and drives real `TaskGraphService` + `TaskGraphDispatcher` + `ActionEngineServer`
  * against the live SQL Server database:
  *
- *   AEP1  Native tool-calling JSON bridge for `Pipeline` with sanitized tool names
+ *   AEP1  Unified native `run_pipeline` tool with sanitized tool names
  *         (`calculate_expression` → `'Calculate Expression'`), structured JSON Message coercion,
- *         and `{{$}}` stage chaining; persists a single `Tool` (`Pipeline: 4 step(s)`) run step.
- *   AEP2  In-turn `ForEach` with multi-step `steps[]` (`steps.<id>.*` output wiring, per-step
- *         `condition`, per-step `outputMapping` `[]` append, and sanitized tool names) under native
- *         tool calling; persists one `ForEach` step plus child `Actions` steps linked via `TargetLogID`.
- *   AEP3  In-turn `While` with multi-step `steps[]` mutating loop payload across iterations under
- *         native tool calling; persists one `While` step plus child `Actions` steps.
+ *         and `{{$}}` stage chaining; persists a single `Tool` (`Pipeline: 4 step(s)`) run step
+ *         and delivers the pipeline result natively via `tool_result`.
+ *   AEP2  In-turn `ForEach` (`run_foreach`) with multi-step `steps[]` (`steps.<id>.*` output wiring,
+ *         per-step `condition`, per-step `outputMapping` `[]` append, and sanitized tool names) under
+ *         native tool calling; persists one `ForEach` step plus child `Actions` steps linked via `TargetLogID`.
+ *   AEP3  In-turn `While` (`run_while`) with multi-step `steps[]` mutating loop payload across iterations
+ *         under native tool calling; persists one `While` step plus child `Actions` steps.
  *   AEP4  Durable `TaskGraphService.Submit` + `TaskGraphDispatcher` running multi-step `ForEach`
  *         (`steps[]`) and multi-step `While` (`steps[]`) against real `ActionEngineServer.Instance`
  *         and SQL Server; asserts `ActionID` FK, `OutputPayload`, and `Configuration.runtime.iterations`.
- *   AEP5  Agent emitting `nextStep.type = 'Tasks'` under native tool calling: parks `MJAIAgentRunEntity`
+ *   AEP5  Native tool-calling agent calling `submit_task_graph`: parks `MJAIAgentRunEntity`
  *         in `Status = 'Paused'` with a `StepType = 'TaskGraph'` run step, then `TaskGraphDispatcher`
  *         executes the multi-step `ForEach` + XOR `exclusiveGroup` conditional `Action` fork and settles
  *         the submitting agent run to `Status = 'Completed'`.
@@ -70,6 +71,7 @@ import { Assert, AssertEqual, IntegrationCheckRegistry, settle } from '@memberju
 import type { IntegrationCheckContext, NamedCheck } from '@memberjunction/testing-integration';
 import { AGENT_LIVE_SETTLE_MS, DeleteById } from './agent-live-shared';
 import {
+    AdjacencyViolations,
     CreateLoopAgent,
     CreateModel,
     CreateModelVendor,
@@ -79,11 +81,11 @@ import {
     NewFixture,
     RemoveStaleFixtures,
     ResetScript,
+    ResultBlocksOf,
     SCRIPTED_DRIVER,
     ScriptState,
     TeardownFixture,
     TextOf,
-    TextTurn,
     ToolCallTurn,
     type NativeLoopFixture,
     type RecordedRequest,
@@ -169,7 +171,7 @@ function providerFactory(ctx: IntegrationCheckContext): ProviderFactory {
         CreateProvider: async (): Promise<IMetadataProvider> => {
             const config = new SQLServerProviderConfigData(pool, ctx.Schema ?? '__mj', 0, undefined, undefined, false);
             const provider = new SQLServerDataProvider();
-            await provider.Config(config);
+            await provider.Config(config, ctx.Provider);
             return provider;
         },
     };
@@ -429,26 +431,22 @@ async function runScripted(
 export const AgentExecutionPrimitivesChecks: NamedCheck[] = [
     {
         Id: 'agent-execution-primitives.AEP1',
-        Name: 'AEP1: native tool-calling model emits a JSON envelope Pipeline using sanitized tool names; intermediate JSON stays server-side and final output returns cleanly',
+        Name: 'AEP1: native tool-calling model calls run_pipeline using sanitized tool names; intermediate JSON stays server-side and native tool_result returns cleanly',
         Fn: async (ctx) => {
             const o = await runScripted(ctx, PRIMITIVES_AGENT, 'Compute (6 * 7) * 2 via a server-side Pipeline.', [
-                TextTurn(
-                    JSON.stringify({
-                        taskComplete: false,
-                        message: 'Running server-side pipeline.',
-                        nextStep: {
-                            type: 'Pipeline',
-                            pipeline: {
-                                steps: [
-                                    { tool: 'calculate_expression', with: { Expression: '6 * 7' } },
-                                    { select: 'details.result' },
-                                    { tool: 'Calculate Expression', with: { Expression: '{{$}} * 2' } },
-                                    { select: 'details.result' },
-                                ],
-                            },
+                ToolCallTurn([
+                    {
+                        name: 'run_pipeline',
+                        args: {
+                            steps: [
+                                { tool: 'calculate_expression', with: { Expression: '6 * 7' } },
+                                { select: 'details.result' },
+                                { tool: 'Calculate Expression', with: { Expression: '{{$}} * 2' } },
+                                { select: 'details.result' },
+                            ],
                         },
-                    }),
-                ),
+                    },
+                ]),
                 ToolCallTurn([
                     {
                         name: 'complete_task',
@@ -463,15 +461,36 @@ export const AgentExecutionPrimitivesChecks: NamedCheck[] = [
             AssertEqual(o.Status, 'Completed', `AEP1: run status (error: ${o.ErrorMessage ?? 'none'})`);
             AssertEqual(o.Payload.pipelineResult, 84, 'AEP1: final payload carries 84');
 
-            // Verify the system prompt taught the single-channel JSON bridge under native tool calling
-            const sysPrompt = TextOf(o.Requests[0]?.Messages.find((m) => m.role === ChatMessageRole.system));
+            // Verify unified native-tool prompt and declared Loop primitive tools on implicit mode
+            const firstReq = o.Requests[0];
             Assert(
-                sysPrompt.includes('emit **no native tool call** on that turn') && sysPrompt.includes('Pipeline'),
-                'AEP1: implicit native system prompt teaches the single-channel JSON envelope bridge',
+                firstReq?.Tools.includes('run_pipeline') &&
+                    firstReq.Tools.includes('scratchpad_write') &&
+                    firstReq.Tools.includes('complete_task'),
+                `AEP1: unified native control declares run_pipeline, scratchpad_write, and complete_task (got [${firstReq?.Tools.join(', ')}])`,
             );
-            // Verify turn 2 received the server-side pipeline result 84
-            const turn2Messages = (o.Requests[1]?.Messages ?? []).map(TextOf).join('\n');
-            Assert(turn2Messages.includes('Pipeline result') && turn2Messages.includes('84'), 'AEP1: turn 2 saw Pipeline result 84');
+            const sysPrompt = TextOf(firstReq?.Messages.find((m) => m.role === ChatMessageRole.system));
+            Assert(
+                sysPrompt.includes('# How You Act') &&
+                    sysPrompt.includes('run_pipeline') &&
+                    !sysPrompt.includes('LoopAgentResponse'),
+                'AEP1: implicit native system prompt teaches unified native tools without LoopAgentResponse envelope',
+            );
+
+            // Verify turn 2 received the server-side pipeline result 84 via a valid native tool_result
+            const turn2 = o.Requests[1];
+            Assert(!!turn2, 'AEP1: turn 2 request recorded');
+            AssertEqual(AdjacencyViolations(turn2!.Messages).length, 0, 'AEP1: valid native tool_result adjacency after run_pipeline');
+            const pipeAnswers = turn2!.Messages.filter((m) => m.role === ChatMessageRole.tool)
+                .flatMap(ResultBlocksOf)
+                .filter((b) => b.toolName === 'run_pipeline');
+            Assert(
+                pipeAnswers.length === 1 &&
+                    pipeAnswers[0].isError === false &&
+                    (pipeAnswers[0].content ?? '').includes('Pipeline result') &&
+                    (pipeAnswers[0].content ?? '').includes('84'),
+                `AEP1: run_pipeline answered natively with Pipeline result 84, got ${JSON.stringify(pipeAnswers)}`,
+            );
 
             const steps = await loadDetailedSteps(ctx, o.RunID);
             const pipeStep = steps.find((s) => s.StepType === 'Tool' && s.StepName === 'Pipeline: 4 step(s)');
@@ -480,47 +499,44 @@ export const AgentExecutionPrimitivesChecks: NamedCheck[] = [
     },
     {
         Id: 'agent-execution-primitives.AEP2',
-        Name: 'AEP2: in-turn ForEach with multi-step steps[], steps.<id>.* chaining, per-step condition, outputMapping append, and sanitized tool names under native tool calling',
+        Name: 'AEP2: native run_foreach with multi-step steps[], steps.<id>.* chaining, per-step condition, outputMapping append, and sanitized tool names',
         Fn: async (ctx) => {
             const o = await runScripted(
                 ctx,
                 PRIMITIVES_AGENT,
                 'Double each number and add 10 for items >= 5.',
                 [
-                    TextTurn(
-                        JSON.stringify({
-                            taskComplete: false,
-                            message: 'Executing multi-step ForEach over nums.',
-                            nextStep: {
-                                type: 'ForEach',
-                                forEach: {
-                                    collectionPath: 'nums',
-                                    itemVariable: 'n',
-                                    executionMode: 'sequential',
-                                    steps: [
-                                        {
-                                            id: 'double',
-                                            name: 'calculate_expression',
-                                            params: { Expression: '{{n}} * 2' },
-                                        },
-                                        {
-                                            id: 'plusTen',
-                                            name: 'Calculate Expression',
-                                            condition: 'n >= 5',
-                                            params: { Expression: '{{steps.double.details.result}} + 10' },
-                                            outputMapping: '{"details.result": "bigComputed[]"}',
-                                        },
-                                    ],
-                                },
+                    ToolCallTurn([
+                        {
+                            name: 'run_foreach',
+                            args: {
+                                collectionPath: 'nums',
+                                itemVariable: 'n',
+                                executionMode: 'sequential',
+                                steps: [
+                                    {
+                                        id: 'double',
+                                        name: 'calculate_expression',
+                                        params: { Expression: '{{n}} * 2' },
+                                    },
+                                    {
+                                        id: 'plusTen',
+                                        name: 'Calculate Expression',
+                                        condition: 'n >= 5',
+                                        params: { Expression: '{{steps.double.details.result}} + 10' },
+                                        outputMapping: '{"details.result": "bigComputed[]"}',
+                                    },
+                                ],
                             },
-                        }),
-                    ),
+                        },
+                    ]),
                     ToolCallTurn([{ name: 'complete_task', args: { message: 'Batch complete.' } }]),
                 ],
                 { nums: [2, 5, 8], bigComputed: [] },
             );
 
             AssertEqual(o.Status, 'Completed', `AEP2: run status (error: ${o.ErrorMessage ?? 'none'})`);
+            AssertEqual(AdjacencyViolations(o.Requests[1]?.Messages ?? []).length, 0, 'AEP2: valid tool_result adjacency after run_foreach');
             AssertEqual(
                 JSON.stringify(o.Payload.bigComputed),
                 JSON.stringify([20, 26]),
@@ -540,47 +556,44 @@ export const AgentExecutionPrimitivesChecks: NamedCheck[] = [
     },
     {
         Id: 'agent-execution-primitives.AEP3',
-        Name: 'AEP3: in-turn While with multi-step steps[] updates loop payload across iterations under native tool calling',
+        Name: 'AEP3: native run_while with multi-step steps[] updates loop payload across iterations under native tool calling',
         Fn: async (ctx) => {
             const o = await runScripted(
                 ctx,
                 PRIMITIVES_AGENT,
                 'Advance counter until 3 while recording counter * 10.',
                 [
-                    TextTurn(
-                        JSON.stringify({
-                            taskComplete: false,
-                            message: 'Executing multi-step While loop.',
-                            nextStep: {
-                                type: 'While',
-                                while: {
-                                    condition: 'payload.counter < 3',
-                                    itemVariable: 'attempt',
-                                    maxIterations: 5,
-                                    steps: [
-                                        {
-                                            id: 'scale',
-                                            name: 'calculate_expression',
-                                            params: { Expression: '{{payload.counter}} * 10' },
-                                            outputMapping: '{"details.result": "history[]"}',
-                                        },
-                                        {
-                                            id: 'inc',
-                                            name: 'Calculate Expression',
-                                            params: { Expression: '{{payload.counter}} + 1' },
-                                            outputMapping: '{"details.result": "counter"}',
-                                        },
-                                    ],
-                                },
+                    ToolCallTurn([
+                        {
+                            name: 'run_while',
+                            args: {
+                                condition: 'payload.counter < 3',
+                                itemVariable: 'attempt',
+                                maxIterations: 5,
+                                steps: [
+                                    {
+                                        id: 'scale',
+                                        name: 'calculate_expression',
+                                        params: { Expression: '{{payload.counter}} * 10' },
+                                        outputMapping: '{"details.result": "history[]"}',
+                                    },
+                                    {
+                                        id: 'inc',
+                                        name: 'Calculate Expression',
+                                        params: { Expression: '{{payload.counter}} + 1' },
+                                        outputMapping: '{"details.result": "counter"}',
+                                    },
+                                ],
                             },
-                        }),
-                    ),
+                        },
+                    ]),
                     ToolCallTurn([{ name: 'complete_task', args: { message: 'While loop complete.' } }]),
                 ],
                 { counter: 1, history: [] },
             );
 
             AssertEqual(o.Status, 'Completed', `AEP3: run status (error: ${o.ErrorMessage ?? 'none'})`);
+            AssertEqual(AdjacencyViolations(o.Requests[1]?.Messages ?? []).length, 0, 'AEP3: valid tool_result adjacency after run_while');
             AssertEqual(o.Payload.counter, 3, 'AEP3: counter advanced from 1 to 3');
             AssertEqual(JSON.stringify(o.Payload.history), JSON.stringify([10, 20]), 'AEP3: history recorded [10, 20]');
 
@@ -698,7 +711,7 @@ export const AgentExecutionPrimitivesChecks: NamedCheck[] = [
     },
     {
         Id: 'agent-execution-primitives.AEP5',
-        Name: 'AEP5: native tool-calling agent emits nextStep.type = Tasks -> parks run in Paused -> TaskGraphDispatcher runs multi-step ForEach + XOR exclusiveGroup Action fork and settles run to Completed',
+        Name: 'AEP5: native tool-calling agent invokes submit_task_graph -> parks run in Paused -> TaskGraphDispatcher runs multi-step ForEach + XOR exclusiveGroup Action fork and settles run to Completed',
         Fn: async (ctx) => {
             await EnsureTaskTypeAndEnvironment(ctx, fx().CreatedTaskTypeIDs);
 
@@ -770,16 +783,12 @@ export const AgentExecutionPrimitivesChecks: NamedCheck[] = [
             const agent = AIEngine.Instance.Agents.find((a) => a.Name === WORKFLOW_AGENT);
             Assert(!!agent, `Fixture agent '${WORKFLOW_AGENT}' is loaded in AIEngine`);
             ResetScript([
-                TextTurn(
-                    JSON.stringify({
-                        taskComplete: false,
-                        message: 'Launching durable workflow.',
-                        nextStep: {
-                            type: 'Tasks',
-                            tasks: graphSpec,
-                        },
-                    }),
-                ),
+                ToolCallTurn([
+                    {
+                        name: 'submit_task_graph',
+                        args: graphSpec as unknown as Record<string, unknown>,
+                    },
+                ]),
             ]);
 
             const result = await new AgentRunner().RunAgent({

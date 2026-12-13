@@ -1,0 +1,28 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT238 - Lists and User Views Full Stack (GraphQL)",
+    "Description": "Client-first GraphQL full-stack integration suite for MemberJunction Lists and User Views (LVG1-LVG6). LVG1 exercises multi-entity MJ: User Views CRUD (MJ: AI Models, MJ: AI Agents, MJ: Users), additive ExtraFilter ANDing via RunView(ViewID), and UserViewEngine cache coherence. LVG2 verifies MJ: List Categories and multi-entity MJ: Lists CRUD over GraphQL. LVG3 tests arbitrary row management on MJ: List Details (single BaseEntity save, duplicate-add guard, bulk AddRecordsToList idempotency, SetRecordStatus, RemoveRecordsFromList). LVG4 exercises GraphQLListsClient.ComposeLists and ApplyListDelta for Union, Intersection (with server drop-guard refusal + confirmed apply), and Difference. LVG5 materializes a view-backed Sync list (MaterializeFromView), verifies SOURCE_CHANGED gating when the saved view filter changes, and proves ApproveSource Sync reconciliation. LVG6 verifies cross-user sharing and RLS isolation over GraphQL with a secondary UI-role API key (User Views RLS visibility, GraphQLListsClient Share/ListsSharedWithMe/GetSharesForList/Unshare, and MJListEntityServer owner-delete enforcement). Fully self-cleaning.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "All 6 full-stack GraphQL Lists and User Views checks (LVG1-LVG6) pass cleanly with zero leftover test data."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "client",
+      "checks": [
+        {
+          "type": "lists-and-views-graphql"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "726C99A7-489F-4CAE-857D-3847E1B9FA64"
+  },
+  "sync": {
+    "lastModified": "2026-12-11T13:07:30.320Z",
+    "checksum": "e08c731d4672ef32de7c4244418d7166e6035a65768ea33018540011cff2a562"
+  }
+}

@@ -1,5 +1,444 @@
 # Change Log - @memberjunction/cli
 
+## 6.3.0-edge.4
+
+### Minor Changes
+
+- 8a333a1: Bind fast classification models (`Gemini 4 Hydrogen`) onto `Graph Concept Resolution`, add configurable bounded concurrency (`GraphMaxSectionConcurrency` bounded by `MAX_GRAPH_SECTION_CONCURRENCY`, **breaking change for invalid callers**: non-integer, non-finite, or out-of-range values outside `1..16` now throw an explicit error rather than silently falling back to `1`; `RunRealPipelineExtraction` with direct-handoff semaphore `CreateAsyncSemaphore`, `RunCanonContradictionSweep`, `MatchSectionConcepts`, and the CWRS live contradiction driver via `canon.contradictionSweep.concurrency`, `canon.graph.conceptMatchConcurrency`, and `canon.graph.docConcurrency`), enforce in-flight spend reservations across `CanonContradictionSweep`, `CanonConceptMatcher`, and `GraphStageSectionExecutor` via `ConcurrentSpendBudget` with `CostCapOvershootUSD` and `DiscardedInFlightModelCallCount` reporting, defer pre-skip accounting to ordered commits, add cross-process `UQ_GraphConcept_GraphID_Name` unique-violation recovery with D68 readability/rejection checks in `GraphStageConceptWriter`, eliminate `IT223.W5CL1` invalid `'concepts-only'` grounding fallback in favor of explicit Slice 4.4/5.6 `'none'`, reuse `STRONG_GOLD_SET_LIVE` extractions in `DRAFT_REPORTING_LIVE` and `JUDGE_LIVE`, add `canon.eval.draftTargetConceptRecall` (`0.40`) / `canon.eval.draftTargetEdgeRecall` (`0.28`) settings and `IT202` tier recall-floor enforcement plus explicit `Tier` and `[W5CL1]` tier/config summary reporting, give `IT202` and `IT223` `MaxExecutionTimeMS: 600000` with `DRAFT` defaults under the 7 Dec ruling (retaining `STRONG` opt-in), add `--exclude-test` to `mj test suite` and run `IT202`/`IT223` concurrently with explicit console summary logging and fail-on-skip checks in `.github/workflows/integration.yml`, serialize per-graph in-process commits in `GraphStageSectionPersister`, extract JSON objects cleanly past thinking preambles in `ParseModelJSONObject`, and harden `cleanupSlice44LiveArtifacts` FK teardown.
+- 569a39a: Deliver Phase 1b database-level Row-Level Security enforcement across the 14 sensitive conversation, comment, field-suggestion, agent-channel, and AI-run entities on both SQL Server and PostgreSQL:
+  - **Reconciliation-driven policy lifecycle & rollout defaults (W1):** Migration `V202612031300` ships only the `mj_rls_bypass` role, `mj_rls_trigger_exec` (SQL Server), `System` role + `System` user assignment, sequence trigger RLS updates, and composite predicate indexes; policies are reconciled by `mj rls reconcile` / `mj codegen` according to `rlsEnforcement.mode`. Existing upgrades default to `mode: 'off'` (opt-in by setting `rlsEnforcement: { mode: 'sensitive' }` in `mj.config.cjs` and running `mj rls reconcile`), while fresh installs scaffolded by `MJInstaller` configure `mode: 'sensitive'`. `mj codegen` refuses to drop live policies as a side effect when `mode: 'off'` (only explicit `mj rls reconcile --mode off` removes protection), and `mj rls reconcile --mode <sensitive|all>` refuses to diverge from `mj.config.cjs`.
+  - **Login & runtime health verification (W2, W5):** Consolidated live catalog & login-exemption introspection into one canonical provider method per dialect (`SQLServerDataProvider` / `PostgreSQLDataProvider`), called by `mj migrate`, `mj codegen`, `mj sync push`, `mj rls reconcile` (including first-enable refusal before creating any policies with a non-exempt login), and MJAPI startup. `strictStartupCheck` defaults to `true` whenever `rlsEnforcement.mode !== 'off'` (opt-out via `strictStartupCheck: false`), empty-table probes report `'inconclusive'` instead of `'passed'`, and runtime saves/deletes to `MJ: Entity Permissions` or `MJ: Row Level Security Filters` on enforced entities log drift warnings and surface on `/healthcheck`.
+  - **Formatted, commented generated RLS SQL & rule-hash idempotency:** Generated `fn_rls_*`, `pol_rls_*`, and view-wrapper SQL uses multi-line indentation with sanitized inline `/* Role: ... | Filter: ... */` comments and deterministic SHA-256 rule hashes (`-- @mj-rls-rule-hash:` / `COMMENT ON POLICY`) so repeated CodeGen runs skip unchanged entities.
+  - **Dedicated Support & Compliance session keys (W3):** Added `UserInfo.SupportAccessScope` and stamped UUID session keys `mj.support_scope_user_id` (`{{SupportScopeUserID}}`) and `mj.support_scope_conversation_id` (`{{SupportScopeConversationID}}`), replacing `MagicLinkScope` / `APIKeyActingContext` reuse so ordinary magic links or API keys cannot satisfy Support & Compliance filters.
+  - **Behavioral change — unresolved `{{Acting*}}` tokens fail closed (W8):** Row-level security filters referencing unresolved `{{ActingOrganizationID}}`, `{{ActingPersonID}}`, `{{ActingScopeID}}`, or `{{ActingCompanyIDs}}` tokens now evaluate fail-closed to `(1=0)` rather than substituting empty strings (alongside empty-identity `{{ScopeResourceID}}` / `{{UserEmail}}` returning SQL `NULL` for native RLS parity).
+  - **Single-source conversation filter generator & parity verification (W6, W7):** Consolidated all 8 conversation-readable/writable/support filter variants into `metadata/row-level-security-filters/generate-sensitive-rls-filters.mjs` with UUID-typed `ResourcePermission` share joins, documented anchored-thread DB-superset / server-exact semantics, and expanded dual-DB integration parity tests (`IT218`).
+  - **Conversation read query-plan trade-off:** When database enforcement is verified (healthy startup health report, non-exempt login, passed unstamped probe, no missing/drifted/needs-reconciliation entities, exact conversation hook predicate, and only built-in conversation role filters active on the caller), the app-layer role filter is not applied to conversation reads (API-key row filters, custom role filters, unverified/degraded/drifted states, and all non-conversation hooks always keep the app-layer role filter).
+
+- aec9c43: Implement Slice 2 of the Cross-Entity Record Access & Hierarchy RLS Framework: Core projection triggers (`AccessControlRule`, `ResourcePermission`, `ResourceType` cascade, `ArtifactPermission`, `CollectionPermission`, `Collection.OwnerID`) and deadlock-free Kahn closure triggers (`Employee.SupervisorID`, `Collection.ParentID`) with initial backfill across SQL Server and PostgreSQL; add `RecordAccessEngine` (`SyncRecordGrants`, `CheckGrants`, `ReconcileAll`, `--commit-model`), startup drift probe (`ProbeRecordAccessGrantDriftAtStartup`) surfaced on `/healthcheck`, `mj rls reconcile --check-grants / --rebuild-grants / --commit-model`, `AccessControlRuleProvider` `Everyone` vs `Public` identity alignment, and hierarchy closure metadata configuration for `MJ: Collections.ParentID` and `MJ: Employees.SupervisorID`.
+- 9d8af7d: Implement Slice 3 declarative record access compilers, validation, and template verification:
+  - Add fail-closed `recordAccessPolicyValidation` + `MJEntityAccessPolicyEntityServer` validation (`ConditionRulesJSON` scalar AST, `VisibilityTierMapJSON` 0..3 validation, `MaintainClosure` hierarchy metadata validation) and register in `ServerBootstrap` / `ServerBootstrapLite` manifests.
+  - Implement dual-dialect `MaintainClosure` (`ClosureInheritanceColumn` and structured subtree-cutting `ClosureInheritanceCondition`) and consolidated Tier-1 `EntityAccessPolicy` (`Owner`, `Company`, `Organization`, `TeamJoin`) trigger compilation, hash-based warm-twice drift checking, and `HasContainmentClosure` syncing in `@memberjunction/codegen-lib` (`ReconcileDeclarativeRecordAccess` wired into `ReconcileRLSEnforcement`).
+  - Add canonical `GeneratePolymorphicAttachmentFilter` / `CompileRecordGrantAccessPredicate` compilers and `--check-rls-templates` verification flag to `mj rls reconcile` with query-time `Containment` and cross-entity `ParentInherit` predicates classified `Native / Native` on SQL Server and PostgreSQL.
+- 0cea10e: Implement Slice 4 core polymorphic RLS cutover and RecordAccessGrant projection across SQL Server and PostgreSQL:
+  - Add computed UUID columns (`LinkedRecordUUID`, `DelegateRecordUUID`, `RecordUUID`), denormalized `CollectionArtifact.ArtifactID`, unified `RecordAccessGrant` backfill, and polymorphic anchor `RecordGrant` cutover across Conversations, Comments, Field Suggestions, Agent Channels, Transcripts, Notetaker Sessions, Artifacts, Collections, Files, and Projects.
+  - Extend `GeneratePolymorphicAttachmentFilter` and `CompileRecordGrantAccessPredicate` with nested attachment branches, multi-hop owner chains, catalog read checks, required readable target gates, LegacyRowFilter target inlining, `mj rls reconcile --verify-anchor-cutover`, and compile-barrier `fn_mj_rls_user_effective_principals` MSTVF app-layer parameter rewriting in `SQLServerDataProvider`.
+  - Add SQL Server and PostgreSQL server-hook/engine cutover, anonymous-user fail-closed guards across SQL and app layers, parameterized key/RLS binding in `GenericDatabaseProvider`, and updated dual-DB RLS integration coverage.
+- f58e880: Enable native database Row-Level Security by default (`rlsEnforcement.mode = 'sensitive'`) and expand Phase 1 sensitive entity coverage from 27 to 57 core entities across SQL Server and PostgreSQL:
+  - Refactor `UserInfoEngine` (`MJ: User Notifications`, `MJ: User Notification Preferences`, `MJ: User Settings`) and `UserRoutineEngine` (`MJ: User Routines`, `MJ: User Routine Runs`, `MJ: User Routine Recipients`) off shared process-global server caches into per-user server queries while preserving client-side reactive caching and public APIs; update `NotificationEngine` cross-user delivery and `DefaultAgentResolver` server lookups.
+  - Expand `SENSITIVE_RLS_ENTITY_NAMES` to 57 entities with `AllowCaching = false`, dual-DB `Native` RLS filters, role permissions, database role grant alignment (`REVOKE`/`GRANT` across SQL Server and PostgreSQL), composite `IDX_RLS_*` indexes, and 17 new immutable ownership triggers (`trg*_ImmutableOwnership`).
+  - Flip the global `rlsEnforcement.mode` default from `'off'` to `'sensitive'` across `CodeGenLib`, `MJServer`, `GenericDatabaseProvider`, `PostgreSQLDataProvider`, and `MJCLI` (retaining `mode: 'off'` as an explicit opt-out), align PostgreSQL MJServer startup ordering with SQL Server, and exit non-zero in `MJAPI` on fatal startup errors.
+  - Optimize SQL Server RLS catalog introspection (eliminating startup timeouts at 57+ policies) and fix TVF integrity digest prefix collisions (`LIKE 'fn_rls_<table>_%'` wildcard overlap); close the PostgreSQL CodeGen pool cleanly in `mj rls reconcile`.
+  - Update shipped catalog queries (`RubricDriftPeriodMeans` and `Predictive Studio: Lock Agent Session`) to query `vwAIAgentRuns` instead of the RLS-protected `AIAgentRun` base table, update `DiscoverRlsFixture` to prefer cache-eligible entities, and refresh `SQLParser` shipped query goldens.
+  - Ship dual-DB migration `V202612071610__v6.3.x__Default_Sensitive_RLS_Policies` (SQL Server + PostgreSQL) and update CI/Docker/workbench workflows to run MJAPI under a non-exempt service login (`mj_api_svc`) and CodeGen/migrations under an exempt bypass login (`mj_rls_codegen`).
+
+### Patch Changes
+
+- b2939c5: Harden Computer Use & DOM Replay for fast, reliable local execution and integration-world-model UI regression suites:
+  - **Configurable MJAPI healthcheck (`@memberjunction/computer-use-engine`)**: Added `ResolveMjapiHealthcheckUrl` resolving `Configuration.healthcheckUrl` → `MJAPI_HEALTHCHECK_URL` → `MJAPI_URL` → `GRAPHQL_URL` → `apiUrl` variable → `MJ_TEST_VAR_apiUrl` → `http://localhost:${GRAPHQL_PORT || PORT || 4000}/healthcheck` outside Docker (and `http://mjapi:...` inside Docker), eliminating spurious `fetch failed` warnings during local runs.
+  - **Auto-register `ComputerUseTestDriver` & expose `--var` in CLI (`@memberjunction/testing-cli`, `@memberjunction/cli`, `@memberjunction/testing-engine`)**: Statically imported `LoadMJComputerUse` in `@memberjunction/testing-cli` so `mj test run` / `mj test suite` / `mj test scripts` register `ComputerUseTestDriver` without requiring `NODE_OPTIONS` shims; exposed repeatable `--var name=value` flags on `mj test run` and `mj test suite`; preserved ad-hoc CLI/suite/test variables in `VariableResolver` when a test type declares no `VariablesSchema`.
+  - **Local credential fallbacks & `baseUrl` parameterization (`@memberjunction/computer-use-engine`, `@memberjunction/computer-use`)**: Added local auth env fallbacks (`HEADLESS_AUTH0_TEST_UID`/`PWD`, then `TEST_UID`/`PWD`) beneath `MJ_TEST_VAR_auth*`, added `ApplyBaseUrlOverride` / `ApplyBaseUrlOverrideToTrace` to rewrite hardcoded `http://localhost:4200` origins in `startUrl`, `finalUrlPattern`, `url-match` oracles, domain allowlists, and loaded replay scripts when `--var baseUrl=...` or `MJ_TEST_VAR_baseUrl` is supplied, and substituted `%var%` tokens inside replay URL preconditions, postconditions, and goal postconditions.
+  - **Accurate `totalCost` propagation (`@memberjunction/computer-use`, `@memberjunction/computer-use-engine`)**: Added `TotalCost` on `ComputerUseResult`, flushed pending `AIPromptRun` saves in `MJComputerUseEngine.Run()` / `Replay()` to aggregate actual controller, judge, and heal prompt costs, summed costs across replay→LLM fallback, and propagated `totalCost` onto `DriverExecutionResult` so `mj test run --format json` and `TestRun.CostUSD` report real spend instead of `0`.
+  - **DOM element grounding & recording reliability (`@memberjunction/computer-use`, `@memberjunction/ng-dashboards`)**: Added missing WAI-ARIA interactive roles (`treeitem`, `menuitemcheckbox`, `menuitemradio`, `searchbox`, `spinbutton`, `slider`) to `INTERACTIVITYPROBE`, added live DOM element-at-point capture (`ExtractElementAtPoint` / `ELEMENTATPOINTPROBE`) and point-in-box fallback (`ResolveElementAtPoint` / `ResolveElementForClick`) before rejecting coordinate clicks as unrecordable, and added semantic `role="button"`, `tabindex="0"`, keyboard handlers, and `data-testid` attributes to Data Explorer navigation panel items.
+  - **Local shared session seeding (`@memberjunction/computer-use`, `@memberjunction/computer-use-engine`)**: Added `HeadlessBrowserEngine.SaveWorkerStorageStateToFile` and `Configuration.authStateFile` / `--var authStateFile=...` / `MJ_TEST_AUTH_STATE_FILE` auto-persistence after first login, plus documentation for local execution and the Integration-World-Model UI Regression pattern.
+
+- 8d386c0: Add incremental schema-evolution analysis (`db-auto-doc analyze --incremental <state.json>`, `mj dbdoc analyze --incremental <state.json>`, and `DBAutoDocAPI.AnalyzeIncremental`) to update existing DBAutoDoc runs when database schemas change without re-running unaffected tables.
+  - **Catalog-aware Schema Diff & Merge (`SchemaDiffer`, `IncrementalStateMerger`)**: Diffs freshly introspected schemas and indexes against a baseline `state.json` while distinguishing catalog constraints from AI-discovered soft keys, pruning stale PK/FK/query/cache artifacts, and delta-sampling only new, modified, or newly populated columns.
+  - **Bidirectional Incremental Relationship Discovery (`DiscoveryEngine.DiscoverIncremental`, `FKDetector`)**: Decomposes candidate discovery into surviving `(S_old x T_old)` relationships, `(S_delta x T)` for new/modified/orphaned source columns, and `(S_old x T_delta)` so unchanged tables automatically discover incoming FKs to newly added or newly keyed tables; deduplicates multi-pattern target matches in `FKDetector` and seeds `ColumnStatsCache` from schema statistics.
+  - **Affected-Subgraph Descriptions, Backpropagation & Scoped Pruning (`IncrementalAnalysisTracker`, `AnalysisEngine`)**: Runs the existing topological level pass only over added, modified, and relationship-affected tables, propagating material parent description changes downward along `dependents` and child insights upward via `BackpropagationEngine`, while scoping two-pass PK/FK pruning to tables with changed candidates.
+  - **Incremental Organic Keys (`OrganicKeyCache`, `SemanticPhase`)**: Persists SHA-256 fingerprinted per-table normalizations and embeddings in `OrganicKeyDetectionPhase.CachedNormalizations` so unchanged tables reuse normalizations and vectors with zero LLM/embedding calls while clustering globally across unchanged and modified columns.
+
+- 8755efd: Add `MetadataOverrideApplierService`, topological layered conflict engine (`EvaluateMetadataOverrideState`), pinned cross-process advisory locking (`sp_getapplock` / `pg_advisory_lock`), `BasePostMigrationTask` / `RunPostMigrationTasks` extension point, OpenApp install/upgrade/remove override reconciliation and cleanup, `MJServer` pre-listen startup guarantee and Admin "Apply Now" GraphQL mutation, and CLI Redis peer entity invalidation fan-out (Slice 4).
+- 9240cb4: Add a cross-repo Performance Benchmarking Engine to the MemberJunction Testing Framework: automatic machine capability fingerprinting (`CaptureMachineProfile`, `ComputeMachineProfileKey`) with same-run CPU and optional DB `SELECT 1` calibration, multi-profile `baselines.json` and append-only `history.jsonl` storage (`PerfBaselineStore`) with cross-machine isolation and Layer 1 structural + Layer 2 calibrated latency gating, native `MJ: Test Runs` `ResultDetails` / `RunContextDetails` persistence, and the `mj test benchmark` CLI command.
+- Updated dependencies [7df23fc]
+- Updated dependencies [5ef6e11]
+- Updated dependencies [7bbef32]
+- Updated dependencies [5a7e203]
+- Updated dependencies [b1d94ee]
+- Updated dependencies [2206a9d]
+- Updated dependencies [e0a9b18]
+- Updated dependencies [89d161b]
+- Updated dependencies [63a0a01]
+- Updated dependencies [44c3aa4]
+- Updated dependencies [2ae81c7]
+- Updated dependencies [d9e5bb0]
+- Updated dependencies [432accc]
+- Updated dependencies [029bb81]
+- Updated dependencies [ef43d91]
+- Updated dependencies [8600c9c]
+- Updated dependencies [24fdcd5]
+- Updated dependencies [1b0908b]
+- Updated dependencies [0d74614]
+- Updated dependencies [27ecc39]
+- Updated dependencies [e75d0be]
+- Updated dependencies [825c48c]
+- Updated dependencies [1ea9250]
+- Updated dependencies [b2939c5]
+- Updated dependencies [9ccfb50]
+- Updated dependencies [f7bacaf]
+- Updated dependencies [9c7c6f9]
+- Updated dependencies [8d49a6c]
+- Updated dependencies [8953400]
+- Updated dependencies [879b310]
+- Updated dependencies [b09a7c5]
+- Updated dependencies [05b3c73]
+- Updated dependencies [f262f8e]
+- Updated dependencies [23f0b1d]
+- Updated dependencies [dbba158]
+- Updated dependencies [8092e61]
+- Updated dependencies [67d5c39]
+- Updated dependencies [6e30e7a]
+- Updated dependencies [7322840]
+- Updated dependencies [0a2afc0]
+- Updated dependencies [2226ab6]
+- Updated dependencies [eb9ec88]
+- Updated dependencies [c326eee]
+- Updated dependencies [8d386c0]
+- Updated dependencies [f1087c9]
+- Updated dependencies [c42ab64]
+- Updated dependencies [1cab9bb]
+- Updated dependencies [145b3d3]
+- Updated dependencies [5dbb9bf]
+- Updated dependencies [e384333]
+- Updated dependencies [b122654]
+- Updated dependencies [628b0c5]
+- Updated dependencies [d764d60]
+- Updated dependencies [5553c61]
+- Updated dependencies [b2e0916]
+- Updated dependencies [87241a9]
+- Updated dependencies [b770f6c]
+- Updated dependencies [7394157]
+- Updated dependencies [8a333a1]
+- Updated dependencies [6f3880c]
+- Updated dependencies [01848f5]
+- Updated dependencies [e82070d]
+- Updated dependencies [3d6d905]
+- Updated dependencies [41f9a49]
+- Updated dependencies [1aa7a89]
+- Updated dependencies [31b3b9c]
+- Updated dependencies [2e2c80e]
+- Updated dependencies [14efaa9]
+- Updated dependencies [a6ae336]
+- Updated dependencies [8c7acb8]
+- Updated dependencies [de0e568]
+- Updated dependencies [f0e2e42]
+- Updated dependencies [312ea76]
+- Updated dependencies [1b9337e]
+- Updated dependencies [f208eb1]
+- Updated dependencies [a02f882]
+- Updated dependencies [311bca9]
+- Updated dependencies [8e8b713]
+- Updated dependencies [8b89d4c]
+- Updated dependencies [590017c]
+- Updated dependencies [35a7a9b]
+- Updated dependencies [395ee43]
+- Updated dependencies [cb62cb6]
+- Updated dependencies [68b4778]
+- Updated dependencies [840d915]
+- Updated dependencies [d8eb1cf]
+- Updated dependencies [f0cea80]
+- Updated dependencies [8755efd]
+- Updated dependencies [909c833]
+- Updated dependencies [b063e05]
+- Updated dependencies [10e23d3]
+- Updated dependencies [e7dcc1d]
+- Updated dependencies [611f4a4]
+- Updated dependencies [8d1a878]
+- Updated dependencies [9745fa2]
+- Updated dependencies [8713092]
+- Updated dependencies [272c84c]
+- Updated dependencies [07f49b8]
+- Updated dependencies [29f39b5]
+- Updated dependencies [acd8cdf]
+- Updated dependencies [e531f28]
+- Updated dependencies [a99692b]
+- Updated dependencies [569a39a]
+- Updated dependencies [eed908a]
+- Updated dependencies [4ba07bc]
+- Updated dependencies [7f8082b]
+- Updated dependencies [286b142]
+- Updated dependencies [35eb436]
+- Updated dependencies [aec9c43]
+- Updated dependencies [9d8af7d]
+- Updated dependencies [0cea10e]
+- Updated dependencies [7bb3e24]
+- Updated dependencies [d2c20d6]
+- Updated dependencies [33cdef4]
+- Updated dependencies [f58e880]
+- Updated dependencies [87c7784]
+- Updated dependencies [7ae044e]
+- Updated dependencies [b9cb4a1]
+- Updated dependencies [54f98c8]
+- Updated dependencies [b3f7d63]
+- Updated dependencies [f4d0a03]
+- Updated dependencies [5119df4]
+- Updated dependencies [8902dfc]
+- Updated dependencies [9635f4d]
+- Updated dependencies [3ffb4e4]
+- Updated dependencies [9a42cb2]
+- Updated dependencies [9240cb4]
+- Updated dependencies [7b46cd2]
+- Updated dependencies [93c92f6]
+- Updated dependencies [4abeff5]
+  - @memberjunction/core@6.3.0-edge.4
+  - @memberjunction/core-entities-server@6.3.0-edge.4
+  - @memberjunction/aiengine@6.3.0-edge.4
+  - @memberjunction/sql-converter@6.3.0-edge.4
+  - @memberjunction/core-entities@6.3.0-edge.4
+  - @memberjunction/codegen-lib@6.3.0-edge.4
+  - @memberjunction/postgresql-dataprovider@6.3.0-edge.4
+  - @memberjunction/generic-database-provider@6.3.0-edge.4
+  - @memberjunction/server-bootstrap-lite@6.3.0-edge.4
+  - @memberjunction/sqlserver-dataprovider@6.3.0-edge.4
+  - @memberjunction/testing-cli@6.3.0-edge.4
+  - @memberjunction/sqlglot-ts@6.3.0-edge.4
+  - @memberjunction/db-auto-doc@6.3.0-edge.4
+  - @memberjunction/redis-provider@6.3.0-edge.4
+  - @memberjunction/open-app-engine@6.3.0-edge.4
+  - @memberjunction/metadata-sync@6.3.0-edge.4
+  - @memberjunction/installer@6.3.0-edge.4
+  - @memberjunction/ai-cli@6.3.0-edge.4
+  - @memberjunction/ai-agent-harness@6.3.0-edge.4
+  - @memberjunction/query-gen@6.3.0-edge.4
+  - @memberjunction/record-cloning@6.3.0-edge.4
+  - @memberjunction/work-queue-engine@6.3.0-edge.4
+  - @memberjunction/cli-core@6.3.0-edge.4
+  - @memberjunction/config@6.3.0-edge.4
+  - @memberjunction/diagnostics@6.3.0-edge.4
+  - @memberjunction/dynamic-packages@6.3.0-edge.4
+  - @memberjunction/global@6.3.0-edge.4
+  - @memberjunction/standards@6.3.0-edge.4
+  - @memberjunction/work-queue-core@6.3.0-edge.4
+
+## 6.3.0-edge.3
+
+### Minor Changes
+
+- 112d207: Add `--ref <branch|tag|sha>`, `--dep-ref <ref>`, and `--local-workspace` support to `mj app install` and `@memberjunction/open-app-engine`, enabling installation of Open Apps and transitive dependencies directly from unpublished git branches (such as `next`) and joined pnpm dev workspaces using `workspace:*` without failing npm registry preflight on locally present workspace packages.
+
+### Patch Changes
+
+- f5026aa: Synchronize `CLAUDE.md`, `AGENTS.md`, and `migrations/CLAUDE.md` to enforce Decision D26: every pull request that adds a migration ships its paired PostgreSQL migration (`migrations-pg/vN/*.pg.sql`), produced and proven via the `pg-migrate-v2` skill.
+- 4a27c7b: Harden Citizen Agent Builder runtime, OpenApp installation against edge/prerelease builds, and AI CLI audit and execution tooling:
+  - **OpenApp Engine & Installer**: Evaluate prerelease MJ versions (such as `6.3.0-edge.3`) cleanly against `mjVersionRange` and dependency ranges; resolve the newest MJ-compatible published tag instead of defaulting remote installs to git `HEAD` (while supporting explicit `--version HEAD`); configure `shamefully-hoist=true` in standalone pnpm workspaces so MJExplorer Vite resolves transitive OpenApp imports; and probe active API/Explorer HTTP endpoints during `mj doctor` instead of emitting false port-conflict warnings.
+  - **Citizen Builder Workspace & `mj agent init`**: Target distributed MJ releases without running full `mj codegen`; add anti-restart-loop failure hold with root-cause preservation to prevent exhausting GitHub anonymous API rate limits; auto-provision a read-only SQL login (`DB_READ_ONLY_USERNAME`/`DB_READ_ONLY_PASSWORD`) for Explorer Chat ad-hoc queries; supervise MJAPI and MJExplorer under `pm2-runtime` with Docker `/healthcheck` and `Cache-Control: no-cache` headers; bind-mount `CAPABILITIES.md` and emit schema/view/field metadata in `generate-capabilities.sh`; include root and child `.mj-sync.json` files in promotion packaging docs; and guard Docker auto-start and system memory checks in `mj agent init`.
+  - **AI CLI, Personas, MetadataSync & Templates**: Flush piped stdout and close the MJ provider cleanly before CLI exit to prevent large JSON output truncation; suppress progress output on stdout in `--format json` mode; include full cost rollups, token counts, actions, step statuses, and `PromptRun` traces in `mj ai audit` and `ExecutionLogger`; prevent unassigned text agents from inheriting voice-only model fallback personas (`Shimmer`); treat warnings-only `mj sync push` validation as non-failing in the progress spinner; and downgrade non-fatal template parameter warnings from `LogError` to `LogStatus`.
+
+- 0cf8d7f: `mj app install` and `mj app upgrade` accept `--dependencies-from-head <app>` (repeatable, or `all`), for developers whose apps follow their default branches: the dependencies of those installed apps are read from the default branches of their repositories. Without the flag, an installed app is held to the dependencies of its installed version, as before (#6877).
+- 65f93cd: PostgreSQL token logins (`PG_AUTH_MODE`) now get a fresh token for every connection a migration run opens. `mj migrate` and Open App installs and upgrades hand the password source to Skyway 0.9's `PasswordProvider` instead of fetching one token up front, so a run that outlasts a token no longer fails when Skyway opens a later connection. Skyway is raised to `^0.9.0`.
+- Updated dependencies [574531f]
+- Updated dependencies [4a57159]
+- Updated dependencies [a7b17a7]
+- Updated dependencies [00cb061]
+- Updated dependencies [746f69d]
+- Updated dependencies [8cf37fa]
+- Updated dependencies [1be3deb]
+- Updated dependencies [f1c190c]
+- Updated dependencies [bed80a1]
+- Updated dependencies [e7a45da]
+- Updated dependencies [0dafd1c]
+- Updated dependencies [3a1d657]
+- Updated dependencies [7a2f253]
+- Updated dependencies [66c73a9]
+- Updated dependencies [3d45d8d]
+- Updated dependencies [c1bcf3e]
+- Updated dependencies [27fb947]
+- Updated dependencies [082de8a]
+- Updated dependencies [c0a0ef2]
+- Updated dependencies [ee1eeae]
+- Updated dependencies [313d7a2]
+- Updated dependencies [8b16556]
+- Updated dependencies [4a27c7b]
+- Updated dependencies [112d207]
+- Updated dependencies [0c36252]
+- Updated dependencies [290aa17]
+- Updated dependencies [a944b44]
+- Updated dependencies [bd20bab]
+- Updated dependencies [77de7d0]
+- Updated dependencies [be86b49]
+- Updated dependencies [f386d68]
+- Updated dependencies [0cf8d7f]
+- Updated dependencies [3b0e9da]
+- Updated dependencies [65f93cd]
+- Updated dependencies [b628e28]
+- Updated dependencies [44fb6a6]
+- Updated dependencies [71817de]
+- Updated dependencies [497b754]
+- Updated dependencies [619fbbd]
+- Updated dependencies [20ae080]
+- Updated dependencies [09041a8]
+  - @memberjunction/core-entities@6.3.0-edge.3
+  - @memberjunction/aiengine@6.3.0-edge.3
+  - @memberjunction/core-entities-server@6.3.0-edge.3
+  - @memberjunction/server-bootstrap-lite@6.3.0-edge.3
+  - @memberjunction/ai-agent-harness@6.3.0-edge.3
+  - @memberjunction/core@6.3.0-edge.3
+  - @memberjunction/global@6.3.0-edge.3
+  - @memberjunction/sql-converter@6.3.0-edge.3
+  - @memberjunction/standards@6.3.0-edge.3
+  - @memberjunction/codegen-lib@6.3.0-edge.3
+  - @memberjunction/generic-database-provider@6.3.0-edge.3
+  - @memberjunction/postgresql-dataprovider@6.3.0-edge.3
+  - @memberjunction/db-auto-doc@6.3.0-edge.3
+  - @memberjunction/open-app-engine@6.3.0-edge.3
+  - @memberjunction/installer@6.3.0-edge.3
+  - @memberjunction/ai-cli@6.3.0-edge.3
+  - @memberjunction/metadata-sync@6.3.0-edge.3
+  - @memberjunction/query-gen@6.3.0-edge.3
+  - @memberjunction/record-cloning@6.3.0-edge.3
+  - @memberjunction/sqlserver-dataprovider@6.3.0-edge.3
+  - @memberjunction/testing-cli@6.3.0-edge.3
+  - @memberjunction/work-queue-engine@6.3.0-edge.3
+  - @memberjunction/redis-provider@6.3.0-edge.3
+  - @memberjunction/cli-core@6.3.0-edge.3
+  - @memberjunction/diagnostics@6.3.0-edge.3
+  - @memberjunction/config@6.3.0-edge.3
+  - @memberjunction/dynamic-packages@6.3.0-edge.3
+  - @memberjunction/sqlglot-ts@6.3.0-edge.3
+  - @memberjunction/work-queue-core@6.3.0-edge.3
+
+## 6.3.0-edge.2
+
+### Patch Changes
+
+- 374e799: Add `mj test regression new`, which scaffolds a regression test file and its suite member.
+- 0507590: Add Azure Service Bus WorkQueue transport (`@memberjunction/work-queue-azure`), `@memberjunction/work-queue-engine/azure` driver factory and SQL filter manifest enricher, `ServiceBusMessagePump`, `@memberjunction/work-queue-azure/functions` Azure Functions serverless adapter, full Azure samples suite, and opt-in live-cloud integration tests.
+- 8626f1c: Add Google Cloud Pub/Sub WorkQueue transport (`@memberjunction/work-queue-gcp`), `@memberjunction/work-queue-engine/gcp` driver factory and Pub/Sub filter manifest enricher, `PubSubMessagePump`, `@memberjunction/work-queue-gcp/cloudrun` Cloud Run HTTP Push adapter, full GCP samples suite, and opt-in live-cloud integration tests.
+- 87f0917: PostgreSQL on managed hosts: one TLS setting for every client, token logins, and one API pool instead of two.
+  - **TLS.** MJAPI's pools, the PostgreSQL provider, CodeGen, `mj migrate` (and its connection check), MetadataSync and the pgvector provider all take TLS from one resolver, `BuildPgSslConfig`. It reads `PG_SSL_MODE` (`disable` | `require` | `verify-ca` | `verify-full`), `PG_SSL_CA_FILE` and `PG_SSL_SERVERNAME`; MJAPI also reads `databaseSettings.postgres.ssl` in `mj.config.cjs`. **Behavior change:** with no setting, a host on this machine or a bare service name (`localhost`, `postgres`, `db`) uses plain TCP and any other host uses `verify-full`. Before, MJAPI's own pools never used TLS and CodeGen never did; a remote server without TLS now needs `PG_SSL_MODE=disable`. `PG_VECTOR_SSL=true` now verifies the server certificate (it used to skip the check); `PG_SSL_MODE=require` restores the old behavior.
+  - **Token logins.** `PG_AUTH_MODE` (or `databaseSettings.postgres.authMode`) selects a `BasePgCredentialProvider` registered under that key, which supplies a token for each new connection. Two ship with the provider: `azure-entra` (Microsoft Entra ID via `DefaultAzureCredential`, for Azure Database for PostgreSQL and Azure HorizonDB) and `aws-rds-iam` (RDS/Aurora IAM tokens). Their SDKs, `@azure/identity` and `@aws-sdk/rds-signer`, are optional peer dependencies loaded only in that mode. Token modes require a verified TLS connection. `PGConnectionConfig.PasswordSource` carries the callback.
+  - **Connections.** MJAPI and MetadataSync configure the PostgreSQL provider on the pool they already opened (`ConfigWithSharedPool`) instead of letting it open a second one, which removes up to `connectionPool.max` connections per MJAPI. At startup MJAPI warns when its pools could open more than 80% of the server's usable `max_connections`; `connectionPool.expectedInstances` multiplies the estimate for a fleet.
+  - **Read replicas.** `PG_READ_REPLICA_HOST` / `PG_READ_REPLICA_PORT` (or `databaseSettings.postgres.readReplica`) points the ad-hoc read-only pool (caller-supplied SQL, reports, agents) at a replica; `PG_READ_REPLICA_POOLS=all-read-only` moves the application read-only pool too. Both keep the read-only login. Unset, nothing changes.
+  - `mj migrate`'s connection check explains a PostgreSQL certificate it cannot verify (point `PG_SSL_CA_FILE` at the CA) and a server that only accepts TLS.
+  - **User search** on PostgreSQL matches case-insensitively (`ILIKE`), as SQL Server does under its default collation. Before, searching "acme" did not find "Acme Corp" on PostgreSQL.
+
+- 0ad5413: Complete `@memberjunction/cli` documentation across all 32 command domains (129 commands) with an automated Vitest CLI docs coverage guard, restore full domain discovery in `mj usage` / `mj <domain> usage`, add tier-2 `usage` commands for all remaining domains, and add memoized per-vendor CLI binary executability probing (`<binary> --version` -> `Binary Missing`) to `HarnessAccountPoolService` and `mj harness account list`.
+- 5e78d71: Open Apps can declare `publicPages` in `mj-app.json`: pages the host serves before sign-in, at `/p/<slug>`. A page answers the addresses under its slug only with `"subPaths": true`. An entry with `"role": "error"` and a `scope` is an error page for a folder under `/p/` (empty scope: all of `/p/`). The manifest rejects reserved slugs such as `login`, `auth` and `admin`. `mj app install` and `mj app upgrade` write the entries to a top-level `publicPages` array in `mj.config.cjs` and fail when another installed app owns a slug; `mj app remove`, `enable` and `disable` remove or toggle them. `mj codegen manifest --open-app-client-bootstrap` now also writes the host's page list, `public-pages.generated.ts`, beside the class manifest, and warns when the host's `main.ts` does not call `StartExplorer()`. The new `mj explorer postbuild --dir <build folder>` is the host's `postbuild` script: it runs the service worker cache check and writes `public-pages/<slug>.html` for each page, with its title, link preview tags, a robots tag and a Content Security Policy that allows only the site's own scripts, and without the map library tags. It also writes `public-pages/_fallback.html`, with the same policy and a `noindex` robots tag, for the `/p/` addresses that have no page file. When the build folder has a `staticwebapp.config.json` (Azure Static Web Apps), it also adds a rewrite for each page and for the fallback file.
+- 488d789: PostgreSQL converter fixes. Legacy path: one boolean-column registry per run (latest baseline plus each converted file), so a view over a table an earlier migration created compares with `TRUE` (#5016); `HASHBYTES` and `CONVERT(VARCHAR, <binary>, 1|2)` become sha256/sha512/md5 and hex text (#6538); unique indexes and constraints get `NULLS NOT DISTINCT` (#5194). Split path: `DATEDIFF(day)` as date subtraction, mixed-case user functions keep their name, a self-aliased `UPDATE … FROM … LEFT JOIN` becomes a ctid self-join, the same HASHBYTES / unique-index fixes, `DROP COLUMN` drops dependent views first, and MJ's catalog views use their hand-written PG text (#6348, #6538, #3345). Bake: the working DB's boolean columns are re-read after each migration; `mj migrate rebake --file … [--capture-only]` keeps a baked file's hand region and replaces only its CodeGen section, a full `rebake` is a dry run without `--write`, and a capture failure after the apply names the resume command. `convert` skips migrations older than the oldest baseline.
+- d74bfbb: PostgreSQL fixes found by running the deterministic integration tier against PostgreSQL.
+  - **A commit that PostgreSQL rolled back no longer reports success.** Once a statement fails inside a PostgreSQL transaction, `COMMIT` does not error: the server rolls the transaction back and answers `ROLLBACK`. The PostgreSQL provider now checks that reply and throws `DoomedTransactionError`, so the caller learns its writes did not persist.
+  - **An aborted PostgreSQL transaction is recognized as doomed.** SQLSTATE `25P02` (`in_failed_sql_transaction`) now marks the ambient transaction doomed, as `25P01` and the SQL Server codes already did, so nested units and saves inside it refuse instead of failing with a raw driver error.
+  - **Saving a record whose nullable boolean is NULL no longer reports a false concurrency conflict.** The conflict check read the caller's `null` old value as `false` but compared it with the stored `NULL` as is, so on PostgreSQL (which stores NULL where SQL Server's column default stores 0) every edit of such a field was rejected as "Concurrent modification conflict". The stored side now gets the same rule.
+  - **`mj app install` and Open App migrations follow the PostgreSQL TLS and login settings.** The migration run and the metadata refresh after it now use the same `PG_SSL_*` and `PG_AUTH_MODE` resolution as `mj migrate`, through a new `SSL` option on the engine's database config. Before, both connected without TLS and failed against a server that requires it.
+  - Integration checks that assumed SQL Server: `ISNULL` in a filter, `[RecordChange]` bracket quoting, a constraint lookup that compared PostgreSQL's mixed-case names in lowercase, and the list-from-query fixture's bracket-quoted SQL, which the provider now quotes.
+
+- e750895: `mj migrate` on PostgreSQL now checks the database before it applies the first migration, and `mj doctor --db` runs the same checks on their own. The checks cover the server version (14 or later), the `cdp_*` group roles, the extensions the pending migrations create (including the `azure.extensions` allowlist on Azure), whether the migrate login has `CREATE` on the database and owns the target schema, TLS, and `max_connections`. When a check fails, the command exits non-zero with the SQL an administrator must run. That SQL comes from the installer's `BuildPostgresSetupSteps`, which `@memberjunction/installer` now exports with `POSTGRES_MJ_GROUP_ROLES`, `POSTGRES_MJ_EXTENSIONS`, `QuotePgIdentifier`, `QuotePgLiteral` and `PgSetupStep`. Before this, an unprovisioned database failed partway through the baseline. Pass `--skip-preflight` to skip the checks.
+- 8a73d1b: PostgreSQL converter: an Open App's `[${mjSchema}].sp…` core calls in an mj-sync log now convert on the legacy path, keeping `${mjSchema}` for the installer to substitute; and on the split / bake path an mj-sync log is converted inline (one `DO` block per save) instead of becoming a "re-seeded by `mj sync push`" marker, so a migrate-only install gets its seed rows (#5543). A save that does not convert is a reported gap.
+- 62245bf: `mj test suite --test <name>` and `mj test regression up --test <name>` run only the named tests of a suite (repeat the flag for more than one). `mj test scripts` takes `--format` (console, markdown or json) and `--output`, so its drift report can go into a PR body, and it now exits when it is done instead of staying open.
+- d498eb9: Security hardening across MCP Server, MJServer resolvers/dev-auth, eSignature webhooks, CoreActions, API keys, and Docker configurations.
+  - MCP Server: auth mode `none` is refused when `NODE_ENV=production` and binds strictly to `127.0.0.1` otherwise; session IDs are logged as truncated prefixes; API keys in URL query parameters log a warning and are ignored; API-key scope lookup escapes `apiKeyId` and passes `systemUser` as `contextUser`; OAuth `user_not_found` / `user_inactive` resolutions return a generic 403 `Access denied` without echoing the probed email.
+  - MJServer: `CheckEntityPermissionsSystemUser` is gated with `@RequireSystemUser()`; `UserFavoriteResolver` verifies that the requested `UserID` matches the caller (system user excepted); `SqlLoggingConfigResolver` rejects `fileName`s containing path separators or `..` and validates containment with `path.relative`; `localDevAuth` trusts Docker bridge source IPs only when `MJ_DEV_AUTH_ALLOW_DOCKER_BRIDGE=true` is explicitly set (never inferred from `/.dockerenv`).
+  - eSignature: webhooks where `VerifyWebhookSignature === 'NotConfigured'` are refused by default unless `MJ_ESIGNATURE_ALLOW_UNVERIFIED_WEBHOOKS=true` is explicitly enabled.
+  - CoreActions & APIKeys: `URLLinkValidatorAction.checkSSL` routes through `SafeFetch` for SSRF protection on redirects; `APIKeyEngine` escapes `apiKey.UserID` in its `RunView` filter.
+  - Angular AI Test Harness: `RenderMarkdown` restricts anchor emission to `http:`, `https:`, and `mailto:` URLs with `rel="noopener noreferrer"` before `bypassSecurityTrustHtml`.
+  - Docker: MJAPI image no longer bakes `root:Docker!` into image layers (set at container startup only when `WEBSITE_INSTANCE_ID` starts Azure App Service `sshd`); regression compose binds test SQL Server port `11433` to `127.0.0.1`.
+
+- 736858d: `mj migrate convert --split` / `--bake-codegen`: Open App CodeGen metadata written against `${mjSchema}` (EntityField / Entity / ApplicationEntity UPDATEs, EntitySetting and GeneratedCode INSERTs) is recovered from the CodeGen block; a `vw…` view in a feature migration with no CodeGen banner and no CodeGen routines is treated as hand-written and transpiled; metadata DML dropped in statement mode outside an mj-sync log is a named `METADATA-DML-DROPPED` gap; CodeGen's core refresh calls (`spUpdateExistingEntitiesFromSchema` and siblings) convert to PostgreSQL calls, with `@IncludedSchemaNames` turned into an apply-time excluded list and `@EntityIDs` passed to the two that take it; each `sp_refreshview` is a named, non-blocking warning on both paths; and the bake runs the PostgreSQL field sync between apply and capture, baking `DefaultValue` changes into the file (#5550, #5551, #5919, #5649, #5650).
+- 9f70e4f: PostgreSQL conversion: `DROP INDEX name ON table` (bare or behind an `IF EXISTS (… sys.indexes …)` guard) becomes `DROP INDEX IF EXISTS schema."name"` on both converter paths (#5955); `WITH c AS (…) DELETE FROM c` over one table becomes a `ctid` delete on that table, and any other CTE-targeted delete is a counted gap (#3166). `mj migrate convert` renumbers EntityField Sequence collisions only in the files the run wrote, never in committed `.pg.sql` files (#3166).
+- 9920c0b: Work queue hosts mint a provider per delivery and release it when the handler settles (`IndependentProviderSource`, `WorkQueueProviderSource.ReleaseProvider`); a release failure is logged and never discards the handler's outcome. A long-running `mj queue work` sweeps every 60 s and re-plans every 30 s by default (`--sweeper-interval-ms`, `--reconcile-interval-ms`); `--once` keeps both off. New `mj queue sweep [--json]` runs one sweeper pass for a cron and exits 1 when the pass or any step fails. `MJServerWorkQueueProviderSource` releases the instances it mints.
+- Updated dependencies [e6572e6]
+- Updated dependencies [4d51997]
+- Updated dependencies [c6b3913]
+- Updated dependencies [f41ea95]
+- Updated dependencies [0360f3f]
+- Updated dependencies [3c70bf7]
+- Updated dependencies [2f41586]
+- Updated dependencies [03e803d]
+- Updated dependencies [30460b0]
+- Updated dependencies [4fe5106]
+- Updated dependencies [765e17f]
+- Updated dependencies [cd98580]
+- Updated dependencies [916fe91]
+- Updated dependencies [e6b15b9]
+- Updated dependencies [9b51f61]
+- Updated dependencies [0d127f7]
+- Updated dependencies [d7a630c]
+- Updated dependencies [d7a630c]
+- Updated dependencies [3c2a521]
+- Updated dependencies [dfc0449]
+- Updated dependencies [2122c07]
+- Updated dependencies [0711e70]
+- Updated dependencies [90174df]
+- Updated dependencies [0507590]
+- Updated dependencies [8626f1c]
+- Updated dependencies [29f6a8b]
+- Updated dependencies [c799eea]
+- Updated dependencies [a1ed57b]
+- Updated dependencies [4feb8ad]
+- Updated dependencies [d7a630c]
+- Updated dependencies [31f66b3]
+- Updated dependencies [175fed8]
+- Updated dependencies [59afb5f]
+- Updated dependencies [1d4a3f0]
+- Updated dependencies [9499d4b]
+- Updated dependencies [87f0917]
+- Updated dependencies [d635ec5]
+- Updated dependencies [5f514f2]
+- Updated dependencies [0ad5413]
+- Updated dependencies [3d5adab]
+- Updated dependencies [3bb566f]
+- Updated dependencies [5e78d71]
+- Updated dependencies [fdf5184]
+- Updated dependencies [488d789]
+- Updated dependencies [d74bfbb]
+- Updated dependencies [e750895]
+- Updated dependencies [8a73d1b]
+- Updated dependencies [3651ef2]
+- Updated dependencies [9471265]
+- Updated dependencies [d529e66]
+- Updated dependencies [6757289]
+- Updated dependencies [62245bf]
+- Updated dependencies [942e220]
+- Updated dependencies [62f6560]
+- Updated dependencies [346795c]
+- Updated dependencies [6d26f4f]
+- Updated dependencies [a5dbc84]
+- Updated dependencies [c63e493]
+- Updated dependencies [447f7fa]
+- Updated dependencies [6946765]
+- Updated dependencies [96bf010]
+- Updated dependencies [736858d]
+- Updated dependencies [b150b0e]
+- Updated dependencies [9f70e4f]
+- Updated dependencies [7f49eac]
+- Updated dependencies [a2ab9a1]
+- Updated dependencies [066bf01]
+- Updated dependencies [3b613c8]
+- Updated dependencies [b7ee801]
+- Updated dependencies [193d979]
+- Updated dependencies [49a5866]
+- Updated dependencies [6cd3f38]
+- Updated dependencies [be7f58e]
+- Updated dependencies [9920c0b]
+  - @memberjunction/ai-agent-harness@6.3.0-edge.2
+  - @memberjunction/aiengine@6.3.0-edge.2
+  - @memberjunction/core-entities@6.3.0-edge.2
+  - @memberjunction/core-entities-server@6.3.0-edge.2
+  - @memberjunction/server-bootstrap-lite@6.3.0-edge.2
+  - @memberjunction/core@6.3.0-edge.2
+  - @memberjunction/codegen-lib@6.3.0-edge.2
+  - @memberjunction/standards@6.3.0-edge.2
+  - @memberjunction/db-auto-doc@6.3.0-edge.2
+  - @memberjunction/work-queue-engine@6.3.0-edge.2
+  - @memberjunction/generic-database-provider@6.3.0-edge.2
+  - @memberjunction/sqlserver-dataprovider@6.3.0-edge.2
+  - @memberjunction/postgresql-dataprovider@6.3.0-edge.2
+  - @memberjunction/metadata-sync@6.3.0-edge.2
+  - @memberjunction/global@6.3.0-edge.2
+  - @memberjunction/open-app-engine@6.3.0-edge.2
+  - @memberjunction/sql-converter@6.3.0-edge.2
+  - @memberjunction/sqlglot-ts@6.3.0-edge.2
+  - @memberjunction/installer@6.3.0-edge.2
+  - @memberjunction/testing-cli@6.3.0-edge.2
+  - @memberjunction/ai-cli@6.3.0-edge.2
+  - @memberjunction/query-gen@6.3.0-edge.2
+  - @memberjunction/record-cloning@6.3.0-edge.2
+  - @memberjunction/redis-provider@6.3.0-edge.2
+  - @memberjunction/cli-core@6.3.0-edge.2
+  - @memberjunction/diagnostics@6.3.0-edge.2
+  - @memberjunction/config@6.3.0-edge.2
+  - @memberjunction/dynamic-packages@6.3.0-edge.2
+  - @memberjunction/work-queue-core@6.3.0-edge.2
+
 ## 6.3.0-edge.1
 
 ### Minor Changes

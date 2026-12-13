@@ -5,7 +5,7 @@
  */
 
 import { execFile } from 'node:child_process';
-import type { RenderLoudnessTarget } from '@memberjunction/video-studio-core';
+import { DbToLinear, type RenderLoudnessTarget } from '@memberjunction/video-studio-core';
 import {
     ParseAstatsOverall,
     ParseEbur128Summary,
@@ -19,6 +19,14 @@ import { MIX_SAMPLE_RATE } from './synth.js';
 
 /** Largest decoded PCM payload accepted from one ffmpeg call (2 GiB). */
 const MAX_PCM_BYTES = 2 * 1024 * 1024 * 1024 - 1;
+/** Minimum linear limit accepted by ffmpeg's `alimiter` filter (`0.0625` ≈ -24.08 dBFS). */
+const ALIMITER_MIN_LIMIT_LINEAR = 0.0625;
+/** Maximum linear limit accepted by ffmpeg's `alimiter` filter (`1.0` = 0 dBFS). */
+const ALIMITER_MAX_LIMIT_LINEAR = 1;
+/** Fast lookahead attack (ms) so transient SFX spikes are caught cleanly by `alimiter`. */
+const ALIMITER_ATTACK_MS = 5;
+/** Smooth release (ms) so `alimiter` restores level cleanly after short SFX transients. */
+const ALIMITER_RELEASE_MS = 60;
 
 /** Output of one ffmpeg invocation. */
 export interface FfmpegRunResult {
@@ -139,6 +147,43 @@ export async function MeasureLoudnorm(
         signal,
     );
     return ParseLoudnormJson(Stderr);
+}
+
+/**
+ * Applies linear pre-gain followed by lookahead peak limiting (`alimiter`) into a float32 WAV so
+ * sparse-transient mixes with wide LRA/crest fit within the two-pass `loudnorm` headroom envelope.
+ */
+export async function ApplyPeakLimitingGain(
+    ffmpeg: FfmpegRunner,
+    inputPath: string,
+    outputPath: string,
+    gainDb: number,
+    limitDb: number,
+    signal?: AbortSignal,
+): Promise<void> {
+    const limitLinear = Math.min(
+        ALIMITER_MAX_LIMIT_LINEAR,
+        Math.max(ALIMITER_MIN_LIMIT_LINEAR, DbToLinear(limitDb)),
+    );
+    await ffmpeg(
+        [
+            '-y',
+            '-v',
+            'error',
+            '-i',
+            inputPath,
+            '-map',
+            '0:a:0',
+            '-af',
+            `volume=${gainDb.toFixed(2)}dB,alimiter=limit=${limitLinear.toFixed(4)}:attack=${ALIMITER_ATTACK_MS}:release=${ALIMITER_RELEASE_MS}:level=false`,
+            '-ar',
+            String(MIX_SAMPLE_RATE),
+            '-acodec',
+            'pcm_f32le',
+            outputPath,
+        ],
+        signal,
+    );
 }
 
 /** Parameters for {@link MuxFinalAudio}. */

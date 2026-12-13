@@ -4,7 +4,11 @@ Two `BaseAgent`-framework capabilities that ship together (they share one migrat
 
 **Audience**: developers building/configuring agents, authoring skills, or wiring skills/plan-mode into a chat surface.
 
-Both are **agent-framework** features, not chat-widget features. They work for any agent invocation — the conversations UI, headless/scheduled runs, the API — because the logic lives in `BaseAgent` / `AIEngineBase`, and the chat surface is just one caller.
+Both are **agent-framework** features, not chat-widget features. They work for any agent invocation — the conversations UI, headless/scheduled runs, the API — because the logic lives in `BaseAgent` (`BaseAgentSkillsHelper` / `BaseAgentStepExecutionHelper` / `AgentStepTypeRegistry`) and `AIEngineBase`, and the chat surface is just one caller.
+
+**Canonical Guides:** [Agent Administrator Guide](AGENT_ADMINISTRATOR_GUIDE.md) · [Agent Builder & Extension Guide](AGENT_BUILDER_EXTENSION_GUIDE.md) · [Agent End-User Guide](AGENT_END_USER_GUIDE.md) · [BaseAgent Rebase Map](BASE_AGENT_REBASE_MAP.md).
+
+> **v6.x `IAgentConfiguration` Note:** `AIAgent.SkillActivationMode`, `AIAgent.SupportsPlanMode`, and `AIAgent.RequirePlanMode` now live canonically in `AIAgent.Configuration` (`skills.activationMode`, `execution.supportsPlanMode`, `execution.requirePlanMode`) with 3-table cascade support (`AIAgentType` → `AIAgentCategory` → `AIAgent`) and automatic bidirectional sync to the deprecated legacy columns throughout `v6.x` (removal slated for `v7.0`). See [Agent Administrator Guide §2–3](AGENT_ADMINISTRATOR_GUIDE.md#2-three-table-iagentconfiguration-cascade).
 
 ---
 
@@ -107,6 +111,7 @@ validateSkillNextStep  ── fuzzy-matches names vs GetSkillsForAgent; unknown/
         ▼
 executeSkillStep  ── for each newly-activated skill:
         ├─ recordSkillActivationStep()   → AIAgentRunStep (StepType='Skill')
+        ├─ resolveSkillInstructions()    → stored text, or rendered once if it's a template (§1.3b)
         ├─ buildSkillActivationMessage() → appends Instructions to conversationMessages
         └─ enableSkillCapabilities()     → pushes 'specific'-scoped add ActionChange/SubAgentChange
                                           (Actions: the skill's ExposeToModel rows only — GetSkillExposedActionIDs)
@@ -115,15 +120,15 @@ executeSkillStep  ── for each newly-activated skill:
 executePromptStep  ── loop continues; next turn's gatherPromptTemplateData picks up the widened tool surface
 ```
 
-Key implementation notes (all in [`base-agent.ts`](../packages/AI/Agents/src/base-agent.ts)):
+Key implementation notes (in [`helpers/skills/AgentSkillsHelper.ts`](../packages/AI/Agents/src/helpers/skills/AgentSkillsHelper.ts) and [`helpers/steps/BuiltInAgentStepHandlers.ts`](../packages/AI/Agents/src/helpers/steps/BuiltInAgentStepHandlers.ts), wired through `BaseAgent` and `AgentStepTypeRegistry`):
 
-- **`'Skill'` is a non-terminal step.** Like `'ClientTools'`, it is deliberately **not** part of the generated `AIAgentRun.FinalStep` union (that column is DB-CHECK-constrained to terminal outcomes). `BaseAgentNextStep.step` is typed off `FinalStep`, so the switch sites use an explicit `'Skill' as typeof …step` cast. It **is** in the `AIAgentRunStep.StepType` CHECK — that column records what executed, a different concern from a run's final outcome.
+- **`'Skill'` is a first-class registered step type (`SkillStepHandler`).** Like `'ClientTools'`, `'Skill'` is non-terminal (distinct from `AIAgentRun.FinalStep`) and is registered in `MJ: AI Agent Step Types` (`AgentStepTypeRegistry`) with `AllowedInUnapprovedPlanMode: true` and `CountsAgainstTreeBudget: true` — eliminating earlier `switch` type-assertion casts. It **is** in the `AIAgentRunStep.StepType` CHECK — that column records what executed, a different concern from a run's final outcome.
 - **`ExposeToModel` decides whether a bundled action joins the run at all** (v6.1.x, #4226). `enableSkillCapabilities` pushes `GetSkillExposedActionIDs(skill.ID)` — the rows with the flag set (default) — onto `params.actionChanges`. The run's effective action set is one list that is both the prompt's tool surface and the execution allow-list, so a row with the flag **off** is not described to the model *and* cannot be executed by the agent through any path (`Actions` step, a `PreProcessActionStep`, a loop's action lookup all resolve against that set and reject it). That is deliberate: hiding it from the prompt alone would still let the model call it by name the moment a skill's Instructions mention it. The row keeps the action associated with the skill for SKILL.md export and tooling; application code — a menu button in the skill's reply — invokes it directly through the Actions API, whose authorization is its own (bundling grants nothing there). Because the agent never runs such an action, skill attribution on the Actions step does not apply to it.
 - **Tool-surface widening uses `scope: 'specific'` targeting the activating agent's own ID** (`agentIds: [agent.ID]`), pushed onto `params.actionChanges` / `params.subAgentChanges`. This applies to the activating agent **at any depth** (a sub-agent that activates a skill still gets its tools — a `'root'` scope would only apply at depth 0) and never cascades to that agent's own sub-agents (via `filterActionChangesForSubAgent`). Because `params` is the same object for the whole run, every later turn's `gatherPromptTemplateData()` re-applies it automatically.
 - **Idempotent re-activation.** `_activatedSkillIDs` tracks what's already active; re-requesting an active skill is a harmless no-op (no duplicate instructions, no duplicate change entries).
 - **`_effectiveSubAgents`** mirrors `_effectiveActions` so a runtime-added sub-agent (from a skill) validates correctly in `validateSubAgentNextStep`. (This closed a pre-existing gap in the `subAgentChanges` mechanism that affected any consumer, not just Skills.)
 
-`executeSkillStep` is decomposed into `resolveSkillActivations` / `buildSkillActivationMessage` / `enableSkillCapabilities` / `recordSkillActivationStep`, all `protected` — override any one for fine-grained control (custom instruction formatting, a licensing check on activation, cascading grants via `'all-subagents'`, etc.) without re-implementing the step.
+`executeSkillStep` is decomposed into `resolveSkillActivations` / `resolveSkillInstructions` / `buildSkillActivationMessage` / `enableSkillCapabilities` / `recordSkillActivationStep`, all `protected` — override any one for fine-grained control (custom instruction formatting, a licensing check on activation, cascading grants via `'all-subagents'`, etc.) without re-implementing the step.
 
 ### 1.3a Observability — `AIAgentRunStep.Skills` (v5.45)
 
@@ -156,6 +161,44 @@ Population rules (all in `createStepEntity` + the activation paths):
 The runtime type twin is `AgentSkillInvocation` in `@memberjunction/ai-core-plus`; the CodeGen JSON-type interface lives at `metadata/entities/JSONType-interfaces/AgentSkillInvocation.ts` — keep them in sync.
 
 **UX**: the agent-run form renders this end to end — `Skill`/`Plan` step nodes get dedicated icons, any step with `Skills` shows per-skill chips (auto-activations get a warning accent — the agent expanded its own surface), and the step drill-in panel gains a **Skills tab** showing each invocation's activation type, provenance-of-authority grid, and reason.
+
+### 1.3b Templated instructions — `{# mj:template #}`
+
+A skill's `Instructions` can be a Nunjucks template that renders with the run's data when the skill activates — conditionals, loops over data, values from the payload — the same things an agent prompt can do. It is **opt-in**: start the instructions with the marker
+
+```
+{# mj:template #}
+```
+
+The marker is a Nunjucks comment, so it renders to nothing. Without it the text is used exactly as stored, which is why a skill that mentions `{{ }}` literally (the `{{query:"Category/Name"}}` composition syntax in *Data Analysis & Queries*) is never parsed. In code: `SKILL_INSTRUCTIONS_TEMPLATE_MARKER` / `IsTemplatedSkillInstructions()` from `@memberjunction/ai-agents`.
+
+**Data available to the template** (`buildSkillTemplateData`, protected — override to add values):
+
+| Variable | Value |
+|---|---|
+| system placeholders that need only the acting user | `_CURRENT_DATE`, `_CURRENT_TIME` and the other clock values, `_ENVIRONMENT`, `_USER_NAME`, `_USER_EMAIL`, `_USER_ID`. Placeholders that need a prompt or a prompt run (`_OUTPUT_EXAMPLE`, `_MODEL_ID`, …) are not available. Lowest priority: a `params.data` key of the same name wins, as in agent prompts |
+| every key of `params.data` | the caller's run data, as agent prompts get it |
+| `_CURRENT_PAYLOAD` | the payload at activation time |
+| `agentName`, `agentDescription` | the activating agent |
+
+```
+{# mj:template #}
+## Component design rules
+Brand color: {{ brandColor }}
+{% if _CURRENT_PAYLOAD.phase == "design" %}You are in the design phase: ...{% endif %}
+{% for e in entityCatalog %}- {{ e.Name }}: {{ e.Description }}
+{% endfor %}
+```
+
+Behavior to know:
+
+- **Rendered once, at activation.** The result is appended to the conversation once, like any activation message, and is not re-rendered on later turns, so the prompt cache is unaffected. A Conversation-scoped skill (§1.6c) is re-rendered when it re-activates at the start of each run.
+- **A template error never fails the run.** The stored text is used instead. The template engine logs the render error, and a `warning` naming the skill is logged as well (category `AgentSkills`).
+- **Values are HTML-escaped**, as in agent prompts (`&` → `&amp;`). Use `| safe` for a value that must stay as written.
+- **Composition:** `{% template "Template Name" %}` embeds a stored MJ template. `{% include %}` does not resolve stored templates. `{% AIPrompt %}` works, but it makes an LLM call during activation. The call runs as the user whose run activates the skill and uses the server's API key for the model. It is not an AI Prompt Run: it is not recorded on the agent run and does not count against the run's budget.
+- **Payload timing:** a skill pre-activated from `requestedSkillIDs` or the conversation (§1.6a, §1.6c) sees the run's starting payload; a skill the model activates sees the payload from that decision.
+- **Inspection:** `Get Skill Details` returns the template source unrendered, with `InstructionsAreTemplate: true`, since the action has no run data to render it with.
+- **SKILL.md:** the marker is ordinary body text, so it survives export and import (§1.7).
 
 ### 1.4 Realtime and proxy agents
 
@@ -258,7 +301,8 @@ subAgents:
   - Report Formatter Agent
 ---
 
-Instructions body — plain markdown, appended to an accepting agent's system
+Instructions body — plain markdown (or a template, when it starts with
+{# mj:template #} — see §1.3b), appended to an accepting agent's system
 prompt when the skill is activated.
 ```
 
@@ -300,7 +344,7 @@ Loop agents configure prompt catalog caps in `LoopAgentPromptParams` (`AgentType
 - **`maxSkillsInPrompt`** (default `25` when `decisionsEnabled: true` or when explicitly set): Maximum number of skills rendered in the `## Available Skills` prompt catalog per turn.
 - **`maxSkillDecisionCandidates`** (default `60`): Maximum candidate skills passed to the fast decision model (`selectRelevantCatalogItems`) before LLM narrowing.
 
-When an agent's available skills exceed `maxSkillsInPrompt`, [`BaseAgent.narrowCatalogsIfConfigured`](../packages/AI/Agents/src/base-agent.ts) runs a **two-stage narrowing pipeline** implemented in [`catalog-narrowing.ts`](../packages/AI/Agents/src/catalog-narrowing.ts):
+When an agent's available skills exceed `maxSkillsInPrompt`, [`AgentPromptCatalogAndNarrowingHelper.EnsureCatalogNarrowing`](../packages/AI/Agents/src/helpers/prompt/AgentPromptCatalogAndNarrowingHelper.ts) (exposed via `BaseAgentPromptHelper`) runs a **two-stage narrowing pipeline** implemented in [`catalog-narrowing.ts`](../packages/AI/Agents/src/catalog-narrowing.ts):
 
 ```
 Stage 1: PreFilterSkillCandidatesForDecision (in-memory, 0ms)

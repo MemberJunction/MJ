@@ -1,0 +1,17 @@
+[
+  {
+    "fields": {
+      "Name": "Graph Contradiction Sweep",
+      "Description": "Logged on every Canon contradiction sweep run (Wave 5 Slice 5.6 / D37 / D63 / Finding 603). EntityID/RecordID reference the swept MJ: Graphs row; Details JSON carries SettingsUsed, ApprovedConceptCount, CandidatePairsConsidered, CandidatePairsJudged, HitsDroppedBySimilarityFloor, SkippedExistingPairs, SkippedRejectedUnchangedPairs, SkippedNonOverlappingEffectiveDatePairs, ContradictionsFound, MalformedReplyCount, MalformedPairs, TotalCostUSD, StopReason, StoppedByCostCap, StoppedByUnknownCost, and DurationMs.",
+      "ParentID": null,
+      "AuthorizationID": null
+    },
+    "primaryKey": {
+      "ID": "C471C5A0-95CE-462F-B020-88FDB8F618FE"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:03:25.050Z",
+      "checksum": "2caad2be9bfdc52d4f5cdaf5640fb9ad95f1721232467722b04ffab5719df9ef"
+    }
+  }
+]

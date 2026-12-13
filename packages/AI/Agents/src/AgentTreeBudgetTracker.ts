@@ -11,8 +11,10 @@
 
 import type { MJAIPromptRunEntity } from '@memberjunction/core-entities';
 import type { MJLimitsBudgetsConfig } from '@memberjunction/core';
+import { UUIDSet } from '@memberjunction/global';
 import {
     CreateWorkflowBudget,
+    DoesAgentAllowWidenFromBase,
     EvaluateWorkflowBudgetCaps,
     RecordWorkflowBudgetUsage,
     SynchronizeWorkflowBudget,
@@ -20,6 +22,7 @@ import {
     type AgentTreeBudget,
     type BudgetPausedInterval,
     type ExecuteAgentParams,
+    type MJAIAgentEntityExtended,
     type MJAIAgentRunEntityExtended,
     type WorkflowBudgetAttributionContext,
     type WorkflowBudgetBreachDiagnostic,
@@ -90,6 +93,8 @@ export interface AgentGuardrailEvaluationInput {
     ValidationRetryCount: number;
     MaxValidationRetries: number;
     EffectiveBudgets?: MJLimitsBudgetsConfig | null;
+    /** Optional ancestor-clamped `MaxIterationsPerRun` (minimum finite positive value across the `BaseAgentID` chain). */
+    EffectiveMaxIterationsPerRun?: number | null;
     PausedIntervals?: readonly BudgetPausedInterval[];
     NowMs?: number;
     /**
@@ -122,18 +127,26 @@ export interface WorkflowBudgetCheckOutcomeSummary {
  */
 export class AgentTreeBudgetTracker {
     /**
-     * Calculates cumulative token and cost statistics from an agent run's steps.
+     * Calculates cumulative token and cost statistics from an agent run's steps plus any
+     * non-Sub-Agent `ParentRunID` child runs recorded in memory on the tree persistence coordinator
+     * (for example, child agents launched by Actions with `parentRun`).
      *
      * Sums `Prompt`, `Compaction`, and `Decision` steps from their attached `PromptRun`
-     * rollup columns and `Sub-Agent` steps from their `SubAgentRun` totals.
+     * rollup columns, `Sub-Agent` steps from their `SubAgentRun` totals, and any additional
+     * `extraChildRuns` whose `ChildRunID` is not already represented by a `Sub-Agent` step.
      */
-    public CalculateRunTokenStats(run: MJAIAgentRunEntityExtended | null | undefined): AgentRunTokenStats {
+    public CalculateRunTokenStats(
+        run: MJAIAgentRunEntityExtended | null | undefined,
+        extraChildRuns?: ReadonlyArray<{ ChildRunID: string; Stats: AgentRunTokenStats }>,
+    ): AgentRunTokenStats {
         let totalTokens = 0;
         let promptTokens = 0;
         let completionTokens = 0;
         let cacheReadTokens = 0;
         let cacheWriteTokens = 0;
         let totalCost = 0;
+
+        const countedSubAgentRunIds = extraChildRuns?.length ? new UUIDSet() : null;
 
         if (run?.Steps) {
             for (const step of run.Steps) {
@@ -158,7 +171,27 @@ export class AgentTreeBudgetTracker {
                     cacheReadTokens += step.SubAgentRun.TotalCacheReadTokensUsed || 0;
                     cacheWriteTokens += step.SubAgentRun.TotalCacheWriteTokensUsed || 0;
                     totalCost += step.SubAgentRun.TotalCost || 0;
+                    if (countedSubAgentRunIds) {
+                        if (step.TargetLogID) countedSubAgentRunIds.Add(step.TargetLogID);
+                        if (step.SubAgentRun.ID) countedSubAgentRunIds.Add(step.SubAgentRun.ID);
+                    }
+                } else if (step.StepType === 'Sub-Agent' && countedSubAgentRunIds && step.TargetLogID) {
+                    countedSubAgentRunIds.Add(step.TargetLogID);
                 }
+            }
+        }
+
+        if (extraChildRuns && extraChildRuns.length > 0) {
+            for (const child of extraChildRuns) {
+                if (countedSubAgentRunIds?.Has(child.ChildRunID)) {
+                    continue;
+                }
+                totalTokens += child.Stats.TotalTokens || 0;
+                promptTokens += child.Stats.PromptTokens || 0;
+                completionTokens += child.Stats.CompletionTokens || 0;
+                cacheReadTokens += child.Stats.CacheReadTokens || 0;
+                cacheWriteTokens += child.Stats.CacheWriteTokens || 0;
+                totalCost += child.Stats.TotalCost || 0;
             }
         }
 
@@ -354,6 +387,7 @@ export class AgentTreeBudgetTracker {
             nowMs,
             input.EffectiveBudgets ?? null,
             input.PausedIntervals,
+            input.EffectiveMaxIterationsPerRun ?? null,
         );
         const budget = input.EnsureTreeBudgetFn
             ? input.EnsureTreeBudgetFn(params)
@@ -536,6 +570,56 @@ export class AgentTreeBudgetTracker {
         return 0;
     }
 
+    /**
+     * Walks the `BaseAgentID` ancestor chain root -> leaf via `lookupAgent` and returns the
+     * effective finite positive `MaxIterationsPerRun` ceiling across the chain (clamping via
+     * `Math.min` at every derived hop unless `Configuration.allowWidenFromBase === true`, which
+     * rebases the ceiling when a finite positive limit is set on that node).
+     */
+    public static ResolveEffectiveMaxIterationsPerRun(
+        agent: MJAIAgentEntityExtended | null | undefined,
+        lookupAgent?: (id: string) => MJAIAgentEntityExtended | undefined
+    ): number | null {
+        if (!agent) {
+            return null;
+        }
+        const finitePos = (val: number | null | undefined): number | null =>
+            typeof val === 'number' && Number.isFinite(val) && val > 0 ? val : null;
+
+        if (!lookupAgent || !agent.BaseAgentID) {
+            return finitePos(agent.MaxIterationsPerRun);
+        }
+
+        const chainLeafToRoot: MJAIAgentEntityExtended[] = [agent];
+        const seen = new Set<string>([agent.ID?.toLowerCase() ?? '']);
+        let curId: string | null | undefined = agent.BaseAgentID;
+        while (curId) {
+            const key = curId.toLowerCase();
+            if (seen.has(key)) break;
+            seen.add(key);
+            const anc = lookupAgent(curId);
+            if (!anc) break;
+            chainLeafToRoot.push(anc);
+            curId = anc.BaseAgentID;
+        }
+
+        const chainRootToLeaf = chainLeafToRoot.reverse();
+        let best: number | null = finitePos(chainRootToLeaf[0].MaxIterationsPerRun);
+        for (let i = 1; i < chainRootToLeaf.length; i++) {
+            const node = chainRootToLeaf[i];
+            const candidate = finitePos(node.MaxIterationsPerRun);
+            if (candidate === null) {
+                continue;
+            }
+            if (DoesAgentAllowWidenFromBase(node.Configuration)) {
+                best = candidate;
+            } else {
+                best = best === null ? candidate : Math.min(best, candidate);
+            }
+        }
+        return best;
+    }
+
     private evaluatePerRunLimits(
         params: ExecuteAgentParams,
         agentRun: MJAIAgentRunEntityExtended,
@@ -545,6 +629,7 @@ export class AgentTreeBudgetTracker {
         nowMs: number,
         effectiveBudgets: MJLimitsBudgetsConfig | null = null,
         pausedIntervals?: readonly BudgetPausedInterval[],
+        effectiveMaxIterationsOverride: number | null = null,
     ): AgentGuardrailCheckResult {
         const agent = params.agent;
 
@@ -584,17 +669,25 @@ export class AgentTreeBudgetTracker {
             };
         }
 
+        const leafMaxIter =
+            typeof agent.MaxIterationsPerRun === 'number' && Number.isFinite(agent.MaxIterationsPerRun)
+                ? agent.MaxIterationsPerRun
+                : null;
+        const effectiveMaxIterations =
+            leafMaxIter !== null && effectiveMaxIterationsOverride !== null
+                ? Math.min(leafMaxIter, effectiveMaxIterationsOverride)
+                : (effectiveMaxIterationsOverride ?? leafMaxIter);
         if (
-            agent.MaxIterationsPerRun != null &&
+            effectiveMaxIterations != null &&
             agentRun.TotalPromptIterations != null &&
-            agentRun.TotalPromptIterations >= agent.MaxIterationsPerRun
+            agentRun.TotalPromptIterations >= effectiveMaxIterations
         ) {
             return {
                 Exceeded: true,
                 Type: 'iterations',
-                Limit: agent.MaxIterationsPerRun,
+                Limit: effectiveMaxIterations,
                 Current: agentRun.TotalPromptIterations,
-                Reason: `Maximum iteration limit of ${agent.MaxIterationsPerRun} exceeded. Current iterations: ${agentRun.TotalPromptIterations}`,
+                Reason: `Maximum iteration limit of ${effectiveMaxIterations} exceeded. Current iterations: ${agentRun.TotalPromptIterations}`,
             };
         }
 

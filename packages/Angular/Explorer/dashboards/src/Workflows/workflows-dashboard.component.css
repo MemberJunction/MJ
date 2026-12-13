@@ -126,7 +126,7 @@
   padding: 1px 7px;
   border-radius: var(--mj-radius-pill);
   background: var(--mj-status-warning);
-  color: var(--mj-text-inverse);
+  color: var(--mj-status-on-warning);
   font-size: 11px;
   font-weight: var(--mj-font-bold);
 }

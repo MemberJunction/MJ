@@ -6,11 +6,11 @@
  * version changes; and the regression Nakagawa-master asked for — approve D1, edit to D2 (stale),
  * restore D1 exactly (current again).
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const { contract } = vi.hoisted(() => ({ contract: { version: 1 } }));
 vi.mock('@memberjunction/core', async (importOriginal) => {
-    const actual = await importOriginal<Record<string, unknown>>();
+    const actual = await importOriginal<typeof import('@memberjunction/core')>();
     return {
         ...actual,
         get CONTEXT_TOKEN_CONTRACT_VERSION(): number { return contract.version; },
@@ -27,7 +27,36 @@ import {
     GetDashboardApprovalStateAsync,
     GetQueryApprovalStateAsync,
     GetUserViewApprovalStateAsync,
+    MarkFingerprintRecordedAfterApproval,
+    RECORDING_WAIT_MS,
+    APPROVE_QUERIES_AUTHORIZATION,
+    UserCanApproveQueries,
 } from '../custom/approvals';
+import { BaseCanonFingerprintRecorder, CanonFingerprintRecording, type CanonFingerprintRecordRequest } from '../graph/canon-members/CanonFingerprintRecording';
+import {
+    AuthorizationInfo,
+    AuthorizationRoleInfo,
+    CODE_FALLBACK_LIMITS,
+    LimitsConfigResolver,
+    Metadata,
+    ProviderBase,
+    UserInfo,
+    type DatasetResultType,
+    type DatasetStatusResultType,
+    type EntityRecordNameResult,
+    type ILocalStorageProvider,
+    type IMetadataProvider,
+    type PotentialDuplicateResponse,
+    type ProviderType,
+    type RecordDependency,
+    type RecordMergeResult,
+    type RunQueryResult,
+    type RunViewParams,
+    type RunViewResult,
+    type ScoredCandidate,
+    type TransactionGroupBase,
+} from '@memberjunction/core';
+import { MJGlobal } from '@memberjunction/global';
 import type { QueryDefinitionRows } from '../custom/approvals';
 
 const PG = '4C4B5D2E-0000-4000-8000-000000000001';
@@ -162,5 +191,310 @@ describe('user views, dashboards and components', () => {
         const a = await ComputeComponentFingerprintAsync({ Specification: 'x', Version: 'y' });
         const b = await ComputeDashboardFingerprintAsync({ Type: 'Config', UIConfigDetails: 'x', Code: null, DriverClass: null });
         expect(a).not.toBe(b);
+    });
+});
+
+/**
+ * Who may approve a query (#6746): any user with Create on MJ: Queries saves a draft; approving
+ * needs the `Queries: Approve` authorization. It must fail closed, so a deployment that has not
+ * synced the authorization yet lets nobody but an Owner approve.
+ */
+describe('UserCanApproveQueries', () => {
+    const GRANT_ID = 'auth-approve-queries';
+    const PARENT_ID = 'auth-query-admin';
+    const DEVELOPER = 'role-developer';
+    const UI_ROLE = 'role-ui';
+    const ADMIN = 'role-query-admin';
+
+    beforeEach(() => {
+        vi.restoreAllMocks();
+        vi.spyOn(Metadata, 'Provider', 'get').mockReturnValue({
+            AuthorizationRoles: [
+                new AuthorizationRoleInfo({ ID: 'ar-1', AuthorizationID: GRANT_ID, RoleID: DEVELOPER, Type: 'Allow' }),
+                new AuthorizationRoleInfo({ ID: 'ar-2', AuthorizationID: PARENT_ID, RoleID: ADMIN, Type: 'Allow' }),
+            ],
+        } as never);
+    });
+
+    const grant = new AuthorizationInfo({ ID: GRANT_ID, Name: APPROVE_QUERIES_AUTHORIZATION, ParentID: null, IsActive: true });
+
+    function user(roleIDs: string[], type = 'User'): UserInfo {
+        return new UserInfo(null, { ID: 'u-1', Type: type, UserRoles: roleIDs.map((RoleID) => ({ UserID: 'u-1', RoleID })) });
+    }
+
+    it('lets a user whose role holds the authorization approve', () => {
+        expect(UserCanApproveQueries(user([DEVELOPER]), { Authorizations: [grant] })).toBe(true);
+    });
+
+    it('refuses a user whose roles do not hold it', () => {
+        expect(UserCanApproveQueries(user([UI_ROLE]), { Authorizations: [grant] })).toBe(false);
+    });
+
+    it('lets a holder of an ancestor authorization approve', () => {
+        const parent = new AuthorizationInfo({ ID: PARENT_ID, Name: 'Query Administration', ParentID: null, IsActive: true });
+        const child = new AuthorizationInfo({ ID: GRANT_ID, Name: APPROVE_QUERIES_AUTHORIZATION, ParentID: PARENT_ID, IsActive: true });
+        expect(UserCanApproveQueries(user([ADMIN]), { Authorizations: [parent, child] })).toBe(true);
+    });
+
+    it('lets an Owner approve, who must never be locked out', () => {
+        expect(UserCanApproveQueries(user([UI_ROLE], 'Owner'), { Authorizations: [grant] })).toBe(true);
+    });
+
+    it('fails closed when the authorization has not been synced, or there is no user or provider', () => {
+        expect(UserCanApproveQueries(user([DEVELOPER]), { Authorizations: [] })).toBe(false);
+        expect(UserCanApproveQueries(null, { Authorizations: [grant] })).toBe(false);
+        expect(UserCanApproveQueries(user([DEVELOPER]), null)).toBe(false);
+    });
+
+    it('finds the authorization whatever its casing', () => {
+        const lower = new AuthorizationInfo({ ID: GRANT_ID, Name: 'queries: approve', ParentID: null, IsActive: true });
+        expect(UserCanApproveQueries(user([DEVELOPER]), { Authorizations: [lower] })).toBe(true);
+    });
+});
+
+function unsupportedApprovalProviderMethod(): Error {
+    return new Error('MockApprovalProvider: unexpected method invocation');
+}
+
+class MockApprovalProvider extends ProviderBase {
+    private readonly runViewHandler: <T>(params: RunViewParams, contextUser?: UserInfo) => Promise<RunViewResult<T>>;
+
+    constructor(runViewHandler: <T>(params: RunViewParams, contextUser?: UserInfo) => Promise<RunViewResult<T>>) {
+        super();
+        this.runViewHandler = runViewHandler;
+    }
+
+    public override get ProviderType(): ProviderType { return 'Database'; }
+    public override get DatabaseConnection(): null { return null; }
+    public override get InstanceConnectionString(): string { return 'mock-approval-provider'; }
+    public override get LocalStorageProvider(): ILocalStorageProvider { throw unsupportedApprovalProviderMethod(); }
+    protected override get AllowRefresh(): boolean { return false; }
+    protected override get Metadata(): IMetadataProvider { return this; }
+    public override async RunView<T>(params: RunViewParams, contextUser?: UserInfo): Promise<RunViewResult<T>> {
+        return this.runViewHandler<T>(params, contextUser);
+    }
+    protected override InternalGetEntityRecordName(): Promise<string> { throw unsupportedApprovalProviderMethod(); }
+    protected override InternalGetEntityRecordNames(): Promise<EntityRecordNameResult[]> { throw unsupportedApprovalProviderMethod(); }
+    public override GetRecordFavoriteStatus(): Promise<boolean> { throw unsupportedApprovalProviderMethod(); }
+    public override SetRecordFavoriteStatus(): Promise<void> { throw unsupportedApprovalProviderMethod(); }
+    protected override InternalRunView<T>(): Promise<RunViewResult<T>> { throw unsupportedApprovalProviderMethod(); }
+    protected override InternalRunViews<T>(): Promise<RunViewResult<T>[]> { throw unsupportedApprovalProviderMethod(); }
+    protected override InternalRunQuery(): Promise<RunQueryResult> { throw unsupportedApprovalProviderMethod(); }
+    protected override InternalRunQueries(): Promise<RunQueryResult[]> { throw unsupportedApprovalProviderMethod(); }
+    protected override searchEntitiesSemanticPass(): Promise<ScoredCandidate[]> { throw unsupportedApprovalProviderMethod(); }
+    protected override InternalExecuteQueryFromSpec(): Promise<RunQueryResult> { throw unsupportedApprovalProviderMethod(); }
+    protected override GetCurrentUser(): Promise<UserInfo> { throw unsupportedApprovalProviderMethod(); }
+    public override GetRecordDependencies(): Promise<RecordDependency[]> { throw unsupportedApprovalProviderMethod(); }
+    public override GetRecordDuplicates(): Promise<PotentialDuplicateResponse> { throw unsupportedApprovalProviderMethod(); }
+    public override MergeRecords(): Promise<RecordMergeResult> { throw unsupportedApprovalProviderMethod(); }
+    public override GetDatasetByName(): Promise<DatasetResultType> { throw unsupportedApprovalProviderMethod(); }
+    public override GetDatasetStatusByName(): Promise<DatasetStatusResultType> { throw unsupportedApprovalProviderMethod(); }
+    public override CreateTransactionGroup(): Promise<TransactionGroupBase> { throw unsupportedApprovalProviderMethod(); }
+}
+
+describe('GetQueryApprovalStateAsync with RecordMissingFingerprint (Finding 63)', () => {
+    beforeEach(() => {
+        CanonFingerprintRecording.Instance.Reset();
+    });
+
+    it('records missing fingerprint via server recorder, awaits it, reloads stored approval, and evaluates Current or Stale', async () => {
+        const storedFingerprint = await ComputeQueryFingerprintAsync(D1, ROWS);
+        let dbFingerprint: string | null = null;
+        let recorderFinished = false;
+
+        class TestRecorder extends BaseCanonFingerprintRecorder {
+            public override async RecordMissingFingerprint(_request: CanonFingerprintRecordRequest): Promise<boolean> {
+                await new Promise((resolve) => setTimeout(resolve, 10));
+                dbFingerprint = MarkFingerprintRecordedAfterApproval(storedFingerprint);
+                recorderFinished = true;
+                return true;
+            }
+        }
+        MJGlobal.Instance.ClassFactory.Register(BaseCanonFingerprintRecorder, TestRecorder);
+
+        const mockProvider = new MockApprovalProvider(async <T>() => ({
+            Success: true,
+            Results: [{ Status: 'Approved', ApprovedFingerprint: dbFingerprint }] as T[],
+            UserView: null,
+            RowCount: 1,
+            TotalRowCount: 1,
+            ExecutionTime: 0,
+            ErrorMessage: '',
+        }));
+
+        const unedited = await GetQueryApprovalStateAsync(
+            { ...D1, Status: 'Approved', ApprovedFingerprint: null },
+            ROWS,
+            { Provider: mockProvider, RecordMissingFingerprint: true },
+        );
+        expect(recorderFinished).toBe(true);
+        expect(unedited).toBe('Current');
+
+        const edited = await GetQueryApprovalStateAsync(
+            { ...D1, SQL: `${D1.SQL} AND 1=1`, Status: 'Approved', ApprovedFingerprint: null },
+            ROWS,
+            { Provider: mockProvider, RecordMissingFingerprint: true },
+        );
+        expect(edited).toBe('Stale');
+    });
+
+    it('fails closed when no recorder writes a fingerprint (Stale), and refuses with its own reason when the reload fails', async () => {
+        const spy = vi.spyOn(CanonFingerprintRecording.Instance, 'RecordMissingFingerprintAsync').mockResolvedValue(false);
+        try {
+            const failProvider = new MockApprovalProvider(async <T>() => ({
+                Success: false,
+                Results: [] as T[],
+                UserView: null,
+                RowCount: 0,
+                TotalRowCount: 0,
+                ExecutionTime: 0,
+                ErrorMessage: 'db down',
+            }));
+            // Finding 70 (non-blocking): a failed re-read is not "the definition changed" — it refuses
+            // with a reason that says the approval could not be verified.
+            await expect(
+                GetQueryApprovalStateAsync(
+                    { ...D1, Status: 'Approved', ApprovedFingerprint: null },
+                    ROWS,
+                    { Provider: failProvider, RecordMissingFingerprint: true },
+                ),
+            ).rejects.toThrow(/cannot be verified: its stored approval could not be re-read after recording its fingerprint \(db down\)/);
+
+            const narrowedProvider = new MockApprovalProvider(async <T>() => ({
+                Success: true,
+                Results: [{ Status: 'Approved' }] as T[],
+                UserView: null,
+                RowCount: 1,
+                TotalRowCount: 1,
+                ExecutionTime: 0,
+                ErrorMessage: '',
+            }));
+            await expect(
+                GetQueryApprovalStateAsync(
+                    { ...D1, Status: 'Approved', ApprovedFingerprint: null },
+                    ROWS,
+                    { Provider: narrowedProvider, RecordMissingFingerprint: true },
+                ),
+            ).rejects.toThrow(/the approval columns were not returned/);
+
+            const nullProvider = new MockApprovalProvider(async <T>() => ({
+                Success: true,
+                Results: [{ Status: 'Approved', ApprovedFingerprint: null }] as T[],
+                UserView: null,
+                RowCount: 1,
+                TotalRowCount: 1,
+                ExecutionTime: 0,
+                ErrorMessage: '',
+            }));
+            expect(
+                await GetQueryApprovalStateAsync(
+                    { ...D1, Status: 'Approved', ApprovedFingerprint: null },
+                    ROWS,
+                    { Provider: nullProvider, RecordMissingFingerprint: true },
+                ),
+            ).toBe('Stale');
+        } finally {
+            spy.mockRestore();
+        }
+    });
+});
+
+describe('GetQueryApprovalStateAsync: bounded wait for the recording (Finding 77)', () => {
+    const rowWithoutFingerprint = () => new MockApprovalProvider(async <T>() => ({
+        Success: true,
+        Results: [{ Status: 'Approved', ApprovedFingerprint: null }] as T[],
+        UserView: null,
+        RowCount: 1,
+        TotalRowCount: 1,
+        ExecutionTime: 0,
+        ErrorMessage: '',
+    }));
+
+    it('does not wait on a recording that never finishes (a lock the caller holds): it refuses with its own reason', async () => {
+        const spy = vi.spyOn(CanonFingerprintRecording.Instance, 'RecordMissingFingerprintAsync').mockReturnValue(new Promise<boolean>(() => undefined));
+        try {
+            const started = Date.now();
+            await expect(
+                GetQueryApprovalStateAsync(
+                    { ...D1, Status: 'Approved', ApprovedFingerprint: null },
+                    ROWS,
+                    { Provider: rowWithoutFingerprint(), RecordMissingFingerprint: true, RecordingWaitMs: 20 },
+                ),
+            ).rejects.toThrow(/cannot be verified: recording its missing fingerprint did not finish within 20 ms/);
+            expect(Date.now() - started).toBeLessThan(2000);
+        } finally {
+            spy.mockRestore();
+        }
+    });
+
+    it('decides from the row as the caller sees it when that row has a fingerprint by then', async () => {
+        const spy = vi.spyOn(CanonFingerprintRecording.Instance, 'RecordMissingFingerprintAsync').mockReturnValue(new Promise<boolean>(() => undefined));
+        try {
+            const fp = await ComputeQueryFingerprintAsync(D1, ROWS);
+            const seenByCaller = new MockApprovalProvider(async <T>() => ({
+                Success: true,
+                Results: [{ Status: 'Approved', ApprovedFingerprint: fp }] as T[],
+                UserView: null,
+                RowCount: 1,
+                TotalRowCount: 1,
+                ExecutionTime: 0,
+                ErrorMessage: '',
+            }));
+            expect(
+                await GetQueryApprovalStateAsync(
+                    { ...D1, Status: 'Approved', ApprovedFingerprint: null },
+                    ROWS,
+                    { Provider: seenByCaller, RecordMissingFingerprint: true, RecordingWaitMs: 20 },
+                ),
+            ).toBe('Current');
+        } finally {
+            spy.mockRestore();
+        }
+    });
+
+    it('defaults to RECORDING_WAIT_MS', () => {
+        expect(RECORDING_WAIT_MS).toBe(5000);
+        expect(CODE_FALLBACK_LIMITS.Tuning.QueryApprovalRecordingWaitMs).toBe(RECORDING_WAIT_MS);
+        expect(LimitsConfigResolver.Resolve({ MjConfig: null }).Limits.Tuning.QueryApprovalRecordingWaitMs).toBe(RECORDING_WAIT_MS);
+    });
+
+    describe('the wait comes from LimitsConfigResolver when the caller names none (Finding 79)', () => {
+        afterEach(() => {
+            LimitsConfigResolver.Instance.ClearMjConfigLimits();
+        });
+
+        it('uses limits.Tuning.QueryApprovalRecordingWaitMs registered from mj.config.cjs', async () => {
+            LimitsConfigResolver.Instance.RegisterMjConfigLimits({ Tuning: { QueryApprovalRecordingWaitMs: 25 } });
+            const spy = vi.spyOn(CanonFingerprintRecording.Instance, 'RecordMissingFingerprintAsync').mockReturnValue(new Promise<boolean>(() => undefined));
+            try {
+                const started = Date.now();
+                await expect(
+                    GetQueryApprovalStateAsync(
+                        { ...D1, Status: 'Approved', ApprovedFingerprint: null },
+                        ROWS,
+                        { Provider: rowWithoutFingerprint(), RecordMissingFingerprint: true },
+                    ),
+                ).rejects.toThrow(/did not finish within 25 ms/);
+                expect(Date.now() - started).toBeLessThan(2000);
+            } finally {
+                spy.mockRestore();
+            }
+        });
+
+        it('lets an explicit RecordingWaitMs win over the configured limit', async () => {
+            LimitsConfigResolver.Instance.RegisterMjConfigLimits({ Tuning: { QueryApprovalRecordingWaitMs: 60_000 } });
+            const spy = vi.spyOn(CanonFingerprintRecording.Instance, 'RecordMissingFingerprintAsync').mockReturnValue(new Promise<boolean>(() => undefined));
+            try {
+                await expect(
+                    GetQueryApprovalStateAsync(
+                        { ...D1, Status: 'Approved', ApprovedFingerprint: null },
+                        ROWS,
+                        { Provider: rowWithoutFingerprint(), RecordMissingFingerprint: true, RecordingWaitMs: 15 },
+                    ),
+                ).rejects.toThrow(/did not finish within 15 ms/);
+            } finally {
+                spy.mockRestore();
+            }
+        });
     });
 });

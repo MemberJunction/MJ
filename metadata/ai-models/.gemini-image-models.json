@@ -86,5 +86,94 @@
       "lastModified": "2026-10-13T18:59:59.274Z",
       "checksum": "2bd9581017fb8d424f714b3df478a07f8bb0e02b4b7bd98d372b6e530cc44e1f"
     }
+  },
+  {
+    "fields": {
+      "Name": "Nano Banana 3",
+      "Description": "Google's flagship Gemini image generation and editing model (gemini-nano-banana-3), succeeding Nano Banana 2.1. Generates and edits images at 1K, 2K, 4K and 8K. Pricing on the Gemini API is token-based: $1.50 per million input tokens (text, image or video), $7.50 per million text and thinking output tokens, and $30 per million image output tokens, priced per image at $0.0336 (1K), $0.0504 (2K), $0.113 (4K) and $0.34 (8K); batch 50% off; paid tier only.",
+      "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=Image Generator",
+      "PriorVersionID": "@lookup:MJ: AI Models.Name=Nano Banana 2.1",
+      "PowerRank": 22,
+      "IsActive": true,
+      "SpeedRank": 8,
+      "CostRank": 4,
+      "InheritTypeModalities": true
+    },
+    "relatedEntities": {
+      "MJ: AI Model Vendors": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 0,
+            "Status": "Active",
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": false,
+            "SupportsStreaming": false,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Model Developer"
+          },
+          "primaryKey": {
+            "ID": "916E737C-92C8-47CB-8655-7110A3EA78BC"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:31.518Z",
+            "checksum": "b2dda844c0d01e8186a3004dd69dc1851a98b32983b9b9122f3790118a339ab6"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 1,
+            "Status": "Active",
+            "DriverClass": "GeminiImageGenerator",
+            "APIName": "gemini-nano-banana-3",
+            "MaxInputTokens": 12000,
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": false,
+            "SupportsStreaming": false,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "9E09D846-3F1E-4D61-879E-D73808423D07"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:31.541Z",
+            "checksum": "65c96658388df3ffb140b570d10e4507e0ec9ab9b7449642d02a3a125f22bd8f"
+          }
+        }
+      ],
+      "MJ: AI Model Costs": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "StartedAt": "2026-12-08T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Image Generation",
+            "InputPricePerUnit": 0,
+            "OutputPricePerUnit": 0.0336,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per Image",
+            "ProcessingType": "Realtime",
+            "Comments": "gemini-nano-banana-3 on the Gemini API (paid tier only), as published 2026-12-08: 1K $0.0336, 2K $0.0504, 4K $0.113, 8K $0.34; token rates $1.50/1M input, $7.50/1M text/thinking, $30/1M image output; batch 50% off; paid tier only. This row records the 1K rate. Source: https://ai.google.dev/gemini-api/docs/pricing"
+          },
+          "primaryKey": {
+            "ID": "9A6F6596-9ACA-48DF-A596-3FD1906067DF"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:31.553Z",
+            "checksum": "fbc77fb9f11e4aee469abedbee8b3deb4d3142525d202c6a299907e415e1da6f"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "E20D2BE2-2BB9-430C-B523-C21564DC37C1"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:03:31.503Z",
+      "checksum": "50949d241113eb380d414750aa799227675e436719bc279fa7cea4c893a4e445"
+    }
   }
 ]

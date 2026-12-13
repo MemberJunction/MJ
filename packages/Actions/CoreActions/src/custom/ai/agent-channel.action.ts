@@ -1,7 +1,7 @@
 import { ActionParam, ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { BaseAction } from '@memberjunction/actions';
 import { EscapeSQLString, RegisterClass, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
-import { IMetadataProvider, LogError, Metadata, type MJLimitsOverride, RunView, UserInfo } from '@memberjunction/core';
+import { BaseEntity, IMetadataProvider, LogError, Metadata, type MJLimitsOverride, RunView, UserInfo } from '@memberjunction/core';
 import {
     BUILT_IN_CONVERSATION_TYPE_IDS,
     CONVERSATION_TYPE_CODES,
@@ -22,9 +22,23 @@ import {
 import { AIEngine } from '@memberjunction/aiengine';
 import { AgentWakeTriggerService } from '@memberjunction/ai-agents';
 import { UserCache } from '@memberjunction/generic-database-provider';
+import { ResolveUserInfoForTemplateRouting } from './chief-of-staff-approval-helper';
 
 const DEFAULT_AGENT_NAME = 'Chief of Staff';
 const MY_AGENTS_APPLICATION_ID = 'C05A8E01-4C11-4E8A-9B01-1A2B3C4D5E70';
+
+/**
+ * A new entity object, or an error that names the entity. `GetEntityObject` logs and returns null
+ * when the entity cannot be created (for example, a database whose migration for it has not run),
+ * and dereferencing that null hides the cause behind "Cannot read properties of null".
+ */
+async function newEntityObject<T extends BaseEntity>(md: IMetadataProvider, entityName: string, user: UserInfo): Promise<T> {
+    const entity = await md.GetEntityObject<T>(entityName, user);
+    if (!entity) {
+        throw new Error(`Entity ${entityName} not found in metadata or could not be created`);
+    }
+    return entity;
+}
 
 function resolveMyAgentsApplicationId(md: IMetadataProvider): string | null {
     const apps = (md as { Applications?: ReadonlyArray<{ ID: string; Name?: string }> }).Applications;
@@ -429,7 +443,7 @@ export class OpenAgentChannelAction extends BaseAction {
                 BUILT_IN_CONVERSATION_TYPE_IDS.AGENT_CHANNEL;
 
             const myAgentsAppId = resolveMyAgentsApplicationId(md);
-            const channel = await md.GetEntityObject<MJAgentChannelEntity>('MJ: Agent Channels', systemUser);
+            const channel = await newEntityObject<MJAgentChannelEntity>(md, 'MJ: Agent Channels', systemUser);
             channel.NewRecord();
             channel.Name = topic.slice(0, 255);
             channel.UserID = contextUser.ID;
@@ -459,41 +473,54 @@ export class OpenAgentChannelAction extends BaseAction {
             }
 
             // Create participant records (initiator + all peers).
-            // Preserve explicit derived instances (e.g., Cato); only redirect root templates (e.g., Chief of Staff) to the peer's primary instance.
-            const resolvePeerAgentId = (baseTarget: MJAIAgentEntityExtended, userId: string): string => {
-                if (baseTarget.BaseAgentID) {
+            // Preserve explicit personal derived instances (e.g., Cato); redirect root agents and
+            // instantiable templates (L1 or L2) to the peer's primary instance or nearest L2 fallback.
+            const resolvePeerAgentId = async (baseTarget: MJAIAgentEntityExtended, peerUserId: string): Promise<string> => {
+                const isConcretePersonalLeaf =
+                    Boolean(baseTarget.BaseAgentID) && (baseTarget.InstantiationMode ?? 'None') === 'None';
+                if (isConcretePersonalLeaf) {
                     return baseTarget.ID;
                 }
                 if (typeof AIEngine.Instance.ResolvePrimaryUserAgentInstance === 'function') {
-                    const resolved = AIEngine.Instance.ResolvePrimaryUserAgentInstance(baseTarget.ID, userId);
+                    const resolved = AIEngine.Instance.ResolvePrimaryUserAgentInstance(baseTarget.ID, peerUserId);
                     if (resolved) {
                         return resolved.ID;
                     }
                 }
+                if (typeof AIEngine.Instance.ResolveNearestTemplateFallback === 'function') {
+                    const peerUserInfo = await ResolveUserInfoForTemplateRouting(peerUserId, contextUser, md, systemUser);
+                    const nearestTemplate = peerUserInfo
+                        ? AIEngine.Instance.ResolveNearestTemplateFallback(baseTarget.ID, peerUserInfo)
+                        : undefined;
+                    if (nearestTemplate) {
+                        return nearestTemplate.ID;
+                    }
+                }
                 return baseTarget.ID;
             };
-            const participantSpecs: Array<{ userId: string; agentId: string; role: MJAgentChannelParticipantEntity['Role'] }> = [
-                { userId: contextUser.ID, agentId: senderAgent.ID, role: 'Initiator' },
-                ...(activeTargets.length > 0
-                    ? activeTargets.map((u) => ({
-                          userId: u.ID,
-                          agentId: resolvePeerAgentId(targetAgent, u.ID),
-                          role: 'Participant' as const,
-                      }))
+            const peerParticipants: Array<{ userId: string; agentId: string; role: MJAgentChannelParticipantEntity['Role'] }> =
+                activeTargets.length > 0
+                    ? await Promise.all(
+                          activeTargets.map(async (u) => ({
+                              userId: u.ID,
+                              agentId: await resolvePeerAgentId(targetAgent, u.ID),
+                              role: 'Participant' as const,
+                          }))
+                      )
                     : [
                           {
                               userId: contextUser.ID,
                               agentId: targetAgent.ID,
                               role: 'Participant' as const,
                           },
-                      ]),
+                      ];
+            const participantSpecs: Array<{ userId: string; agentId: string; role: MJAgentChannelParticipantEntity['Role'] }> = [
+                { userId: contextUser.ID, agentId: senderAgent.ID, role: 'Initiator' },
+                ...peerParticipants,
             ];
 
             for (const spec of participantSpecs) {
-                const participant = await md.GetEntityObject<MJAgentChannelParticipantEntity>(
-                    'MJ: Agent Channel Participants',
-                    systemUser
-                );
+                const participant = await newEntityObject<MJAgentChannelParticipantEntity>(md, 'MJ: Agent Channel Participants', systemUser);
                 participant.NewRecord();
                 participant.AgentChannelID = channel.ID;
                 participant.UserID = spec.userId;
@@ -515,7 +542,7 @@ export class OpenAgentChannelAction extends BaseAction {
 
             // Post opening message as contextUser (channel initiator/participant); mark server-authored when an agent posts.
             const callingAgentId = extractContextAgentId(params.Context);
-            const detail = await md.GetEntityObject<MJConversationDetailEntity>('MJ: Conversation Details', contextUser);
+            const detail = await newEntityObject<MJConversationDetailEntity>(md, 'MJ: Conversation Details', contextUser);
             detail.NewRecord();
             detail.ConversationID = channel.ID;
             detail.UserID = contextUser.ID;
@@ -619,7 +646,7 @@ export class ReplyInAgentChannelAction extends BaseAction {
 
             const md: IMetadataProvider = params.Provider ?? Metadata.Provider;
             const systemUser = UserCache.Instance.GetSystemUser() ?? contextUser;
-            const channel = await md.GetEntityObject<MJAgentChannelEntity>('MJ: Agent Channels', systemUser);
+            const channel = await newEntityObject<MJAgentChannelEntity>(md, 'MJ: Agent Channels', systemUser);
             const loaded = await channel.Load(channelId);
             if (!loaded) {
                 return {
@@ -671,7 +698,7 @@ export class ReplyInAgentChannelAction extends BaseAction {
                 };
             }
 
-            const detail = await md.GetEntityObject<MJConversationDetailEntity>('MJ: Conversation Details', contextUser);
+            const detail = await newEntityObject<MJConversationDetailEntity>(md, 'MJ: Conversation Details', contextUser);
             detail.NewRecord();
             detail.ConversationID = channel.ID;
             detail.UserID = contextUser.ID;
@@ -881,7 +908,7 @@ export class GetAgentChannelAction extends BaseAction {
                 };
             }
 
-            const channel = await md.GetEntityObject<MJAgentChannelEntity>('MJ: Agent Channels', systemUser);
+            const channel = await newEntityObject<MJAgentChannelEntity>(md, 'MJ: Agent Channels', systemUser);
             const loaded = await channel.Load(channelId);
             if (!loaded) {
                 return {

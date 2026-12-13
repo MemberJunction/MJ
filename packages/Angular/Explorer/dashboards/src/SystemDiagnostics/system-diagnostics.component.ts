@@ -226,14 +226,14 @@ export interface SystemDiagnosticsUserPreferences {
           <div class="content-area">
               <!-- Engine Registry Section -->
               @if (activeSection === 'engines') {
-                <div class="section-panel">
+                <mj-surface class="section-panel" Level="base" Padding="md" Radius="surface">
                   <div class="panel-header">
                     <h3>
                       <i class="fa-solid fa-cogs"></i>
                       Registered Engines
                     </h3>
                     <div class="panel-actions">
-                      <button class="action-btn" (click)="refreshAllEngines()" [disabled]="isRefreshingEngines">
+                      <button type="button" mjButton variant="outline" size="sm" class="action-btn" (click)="refreshAllEngines()" [disabled]="isRefreshingEngines">
                         <i class="fa-solid fa-sync" [class.spinning]="isRefreshingEngines"></i>
                         Refresh All Engines
                       </button>
@@ -248,30 +248,35 @@ export interface SystemDiagnosticsUserPreferences {
                     } @else {
                       <div class="engine-grid">
                         @for (engine of engines; track engine.className) {
-                          <div class="engine-card" [class.loaded]="engine.isLoaded">
+                          <mj-card class="engine-card" Level="elevated" Elevation="sm" Padding="md" Gap="sm" [class.loaded]="engine.isLoaded">
                             <div class="engine-header">
                               <div class="engine-name" [title]="engine.className">{{ engine.className }}</div>
-                              <div class="engine-status" [class.status-loaded]="engine.isLoaded" [class.status-pending]="!engine.isLoaded">
+                              <mj-badge
+                                class="engine-status"
+                                [class.status-loaded]="engine.isLoaded"
+                                [class.status-pending]="!engine.isLoaded"
+                                [Tone]="engine.isLoaded ? 'success' : 'warning'"
+                                Variant="subtle"
+                                Size="xs"
+                                Pill
+                                Dot>
                                 {{ engine.isLoaded ? 'Loaded' : 'Not Loaded' }}
-                              </div>
+                              </mj-badge>
                             </div>
                             <div class="engine-stats">
-                              <div class="stat-item">
-                                <i class="fa-solid fa-microchip"></i>
-                                <span class="stat-label">Memory:</span>
-                                <span class="stat-value">{{ engine.memoryDisplay }}</span>
-                              </div>
-                              <div class="stat-item">
-                                <i class="fa-solid fa-layer-group"></i>
-                                <span class="stat-label">Items:</span>
-                                <span class="stat-value">{{ engine.itemCount.toLocaleString() }}</span>
-                              </div>
+                              <mj-row class="stat-item" Density="xs">
+                                <span mjRowLeading><i class="fa-solid fa-microchip"></i></span>
+                                <span mjRowContent><span class="stat-label">Memory:</span> <span class="stat-value">{{ engine.memoryDisplay }}</span></span>
+                              </mj-row>
+                              <mj-row class="stat-item" Density="xs">
+                                <span mjRowLeading><i class="fa-solid fa-layer-group"></i></span>
+                                <span mjRowContent><span class="stat-label">Items:</span> <span class="stat-value">{{ engine.itemCount.toLocaleString() }}</span></span>
+                              </mj-row>
                               @if (engine.lastLoadedAt) {
-                                <div class="stat-item">
-                                  <i class="fa-solid fa-clock"></i>
-                                  <span class="stat-label">Loaded:</span>
-                                  <span class="stat-value">{{ formatTime(engine.lastLoadedAt) }}</span>
-                                </div>
+                                <mj-row class="stat-item" Density="xs">
+                                  <span mjRowLeading><i class="fa-solid fa-clock"></i></span>
+                                  <span mjRowContent><span class="stat-label">Loaded:</span> <span class="stat-value">{{ formatTime(engine.lastLoadedAt) }}</span></span>
+                                </mj-row>
                               }
                             </div>
                             <div class="engine-actions">
@@ -282,12 +287,12 @@ export interface SystemDiagnosticsUserPreferences {
                                 <i class="fa-solid fa-arrow-right"></i>
                               </button>
                             </div>
-                          </div>
+                          </mj-card>
                         }
                       </div>
                     }
                   </div>
-                </div>
+                </mj-surface>
               }
         
               <!-- Redundant Loading Section -->
@@ -528,22 +533,10 @@ export interface SystemDiagnosticsUserPreferences {
                     @if (perfTab === 'overview') {
                       <!-- Summary Stats -->
                       <div class="telemetry-summary">
-                        <div class="summary-card">
-                          <div class="summary-value">{{ telemetrySummary?.totalEvents || 0 }}</div>
-                          <div class="summary-label">Total Events</div>
-                        </div>
-                        <div class="summary-card">
-                          <div class="summary-value">{{ telemetrySummary?.totalPatterns || 0 }}</div>
-                          <div class="summary-label">Unique Patterns</div>
-                        </div>
-                        <div class="summary-card">
-                          <div class="summary-value">{{ telemetrySummary?.totalInsights || 0 }}</div>
-                          <div class="summary-label">Insights</div>
-                        </div>
-                        <div class="summary-card">
-                          <div class="summary-value">{{ telemetrySummary?.activeEvents || 0 }}</div>
-                          <div class="summary-label">Active</div>
-                        </div>
+                        <mj-stat-tile class="summary-card" Label="Total Events" [Value]="telemetrySummary?.totalEvents || 0" IconName="activity" IconTone="info" Size="sm" Level="elevated" Elevation="sm" />
+                        <mj-stat-tile class="summary-card" Label="Unique Patterns" [Value]="telemetrySummary?.totalPatterns || 0" IconName="chart-line" IconTone="info" Size="sm" Level="elevated" Elevation="sm" />
+                        <mj-stat-tile class="summary-card" Label="Insights" [Value]="telemetrySummary?.totalInsights || 0" IconName="info" IconTone="warning" Size="sm" Level="elevated" Elevation="sm" />
+                        <mj-stat-tile class="summary-card" Label="Active" [Value]="telemetrySummary?.activeEvents || 0" IconName="check" IconTone="success" Size="sm" Level="elevated" Elevation="sm" />
                       </div>
         
                       <!-- Category Breakdown -->
@@ -936,28 +929,15 @@ export interface SystemDiagnosticsUserPreferences {
                       </mj-alert>
                     } @else {
                       <!-- Cache Summary Stats -->
-                      <div class="cache-summary">
-                        <div class="summary-card">
-                          <div class="summary-value">{{ cacheStats?.totalEntries || 0 }}</div>
-                          <div class="summary-label">Total Entries</div>
-                        </div>
-                        <div class="summary-card">
-                          <div class="summary-value">{{ formatBytes(cacheStats?.totalSizeBytes || 0) }}</div>
-                          <div class="summary-label">Total Size</div>
-                        </div>
-                        <div class="summary-card">
-                          <div class="summary-value">{{ cacheStats?.hits || 0 }}</div>
-                          <div class="summary-label">Cache Hits</div>
-                        </div>
-                        <div class="summary-card">
-                          <div class="summary-value">{{ cacheStats?.misses || 0 }}</div>
-                          <div class="summary-label">Cache Misses</div>
-                        </div>
-                        <div class="summary-card">
-                          <div class="summary-value">{{ cacheHitRate | number:'1.1-1' }}%</div>
-                          <div class="summary-label">Hit Rate</div>
-                        </div>
-                      </div>
+                      <mj-surface class="cache-summary" Level="base" Padding="sm" Radius="surface">
+                        <mj-stat-tile class="summary-card" Label="Total Entries" [Value]="cacheStats?.totalEntries || 0" IconName="activity" IconTone="info" Size="sm" Level="elevated" Elevation="sm" />
+                        <mj-stat-tile class="summary-card" Label="Total Size" [Value]="formatBytes(cacheStats?.totalSizeBytes || 0)" IconName="info" IconTone="neutral" Size="sm" Level="elevated" Elevation="sm" />
+                        <mj-stat-tile class="summary-card" Label="Cache Hits" [Value]="cacheStats?.hits || 0" IconName="check" IconTone="success" Size="sm" Level="elevated" Elevation="sm" />
+                        <mj-stat-tile class="summary-card" Label="Cache Misses" [Value]="cacheStats?.misses || 0" IconName="alert-triangle" IconTone="warning" Size="sm" Level="elevated" Elevation="sm" />
+                        <mj-card class="summary-card" Level="elevated" Elevation="sm" Padding="md" Gap="xs">
+                          <mj-metric Label="Hit Rate" [Value]="(cacheHitRate | number:'1.1-1') + '%'" Size="sm" Density="sm" Tone="success" />
+                        </mj-card>
+                      </mj-surface>
         
                       <!-- Cache Type Breakdown -->
                       <div class="cache-type-breakdown">
@@ -1060,7 +1040,7 @@ export interface SystemDiagnosticsUserPreferences {
               <i class="fa-solid fa-clock"></i>
               Last updated: {{ lastUpdated | date:'medium' }}
             </span>
-            <button class="export-btn" (click)="exportTelemetryData()" [disabled]="!telemetryEnabled || telemetryEvents.length === 0">
+            <button type="button" mjButton variant="outline" size="sm" class="export-btn" (click)="exportTelemetryData()" [disabled]="!telemetryEnabled || telemetryEvents.length === 0">
               <i class="fa-solid fa-download"></i>
               Export JSON
             </button>
@@ -1078,7 +1058,7 @@ export interface SystemDiagnosticsUserPreferences {
                 </span>
                 <h3>Event Details</h3>
               </div>
-              <button class="close-btn" (click)="closeEventDetailPanel()">
+              <button type="button" mjButton variant="icon" size="sm" class="close-btn" (click)="closeEventDetailPanel()" title="Close" aria-label="Close">
                 <i class="fa-solid fa-times"></i>
               </button>
             </div>
@@ -1166,12 +1146,12 @@ export interface SystemDiagnosticsUserPreferences {
         
               <!-- Actions -->
               <div class="detail-actions">
-                <button class="action-button" (click)="copyEventToClipboard(eventDetailPanel.event)">
+                <button type="button" mjButton variant="outline" size="sm" class="action-button" (click)="copyEventToClipboard(eventDetailPanel.event)">
                   <i class="fa-solid fa-copy"></i>
                   Copy JSON
                 </button>
                 @if (eventDetailPanel.event.entityName) {
-                  <button class="action-button" (click)="filterByEntity(eventDetailPanel.event.entityName)">
+                  <button type="button" mjButton variant="outline" size="sm" class="action-button" (click)="filterByEntity(eventDetailPanel.event.entityName)">
                     <i class="fa-solid fa-filter"></i>
                     Filter by Entity
                   </button>
@@ -1191,10 +1171,10 @@ export interface SystemDiagnosticsUserPreferences {
                 <h3>{{ engineDetailPanel.engine.className }}</h3>
               </div>
               <div class="panel-header-actions">
-                <button class="icon-btn" (click)="refreshEngineInDetailPanel()" [disabled]="engineDetailPanel.isRefreshing" title="Refresh engine">
+                <button type="button" mjButton variant="icon" size="sm" class="icon-btn" (click)="refreshEngineInDetailPanel()" [disabled]="engineDetailPanel.isRefreshing" title="Refresh engine">
                   <i class="fa-solid fa-sync" [class.spinning]="engineDetailPanel.isRefreshing"></i>
                 </button>
-                <button class="close-btn" (click)="closeEngineDetailPanel()">
+                <button type="button" mjButton variant="icon" size="sm" class="close-btn" (click)="closeEngineDetailPanel()" title="Close" aria-label="Close">
                   <i class="fa-solid fa-times"></i>
                 </button>
               </div>

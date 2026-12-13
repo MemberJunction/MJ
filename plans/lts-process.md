@@ -1,6 +1,7 @@
 # MemberJunction LTS Release Process
 
-> **Status: CANON** — v1.3.9, adopted 2026-08-03 (PR #3241 merged with exec acceptance: "until we determine at some point what would improve it, yes, I'm 100% on board" — Amith). Owner: Craig Adam (certification owner).
+> **Status: CANON** — v1.4.0, adopted 2026-08-03 (PR #3241 merged with exec acceptance: "until we determine at some point what would improve it, yes, I'm 100% on board" — Amith). Owner: Craig Adam (certification owner).
+> v1.4.0 relaxes the §9.4 due date for security and data-loss fixes from 2 business days to 1 week. With three supported lines, each port needs its own branch, review, CI and a ~350-package publish; 2 business days could not be met reliably (December 2026).
 > v1.3.9 corrects when a line patch takes its labels (§6, §9.4, §10 scenario 3). The text said gates 1–3 pass first, but `publish.yml` moves `lts-x.y`, and `latest` for the newest certified line, when it publishes; 6.1.7 (2026-11-10) did exactly that. The mini-cert runs on the published build.
 > v1.3.8 adds §9.4, when a line patch ships. §5.3 says what may go on a line, but nothing said when to release it, so fixes could wait on a line indefinitely: by 2026-11-09 `lts/6.1` was 39 commits past 6.1.6 (released 2026-10-16), including a fix a production deployment was working around by hand.
 > v1.3.7 adds §5.3, the backport eligibility bar. v1.3.6 established that backporting is opt-in and defaults to no (§10 edge case 9), but never said what clears the bar, so the phrase "fixes that *should* have been labeled" carried the whole decision undefined and every case relitigated from first principles (#3425's cache freeze being the first). §5.3 names what qualifies, what queues, and why the line is not simply "the last release with every bug fixed." It also puts the `backport-declined` decision on the record, which was named in v1.3 but never created as a label.
@@ -307,7 +308,7 @@ The argument for monthly: more practice cycles to harden the gates fast. If chos
 
 | Waiting on the line | Due within |
 |---|---|
-| A security fix (§5.3 item 1) or a data-loss fix (§5.3 item 2) | 2 business days of the fix landing on `next` |
+| A security fix (§5.3 item 1) or a data-loss fix (§5.3 item 2) | 1 week of the fix landing on `next` |
 | A fix a named production deployment is waiting on, working around it by hand meanwhile (§5.3 item 3) | 1 week |
 | Anything else that cleared §5.3 | the monthly sweep, in the first week of the month; skipped when nothing is waiting |
 | Backstop | no qualifying fix waits unreleased more than 2 weeks |

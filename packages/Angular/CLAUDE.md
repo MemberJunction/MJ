@@ -68,7 +68,7 @@ Don't assume children will fall back to the global — they might, but you'd be 
 
 ### Migration Status
 
-There is a known multi-provider migration in flight — many existing Angular components in `packages/Angular/**` still call `new Metadata()` / `new RunView()` blindly and inherit the global provider. These are documented in [/plans/multi-provider-threading.md](../../plans/multi-provider-threading.md) and will be migrated together as part of phase 6 of that effort.
+There is a known multi-provider migration in flight — many existing Angular components in `packages/Angular/**` still call `new Metadata()` / `new RunView()` blindly and inherit the global provider. These are documented in [/plans/complete/multi-provider-threading.md](../../plans/complete/multi-provider-threading.md) and will be migrated together as part of phase 6 of that effort.
 
 **For new components and any component you touch:** apply the pattern above. Don't add to the migration debt.
 
@@ -601,7 +601,7 @@ Write a standalone Angular component that extends `BaseFormPanel`, decorate it w
 
 To **replace** a related-entity grid (or supply one when another OpenApp's relationship was not baked into this form), add `relatedEntity` and optional `relatedJoinField` to the metadata bag. To **replace a field panel** (or drop a hero that is not a collapsible panel), set `slot: 'before-fields'` and `replacesSectionKey: 'details'` (the CodeGen `SectionKey`). The composer hides the baked panel and mounts yours. Highest ClassFactory `Priority` wins when two apps claim the same `contributionKey`.
 
-A contribution does not have to be compiled: a `MJ: Entity Form Contributions` row pointing at a `componentRole: 'form-panel'` Component mounts in the same slots, carries the same registration bag, and competes on the same `contributionKey` — with a compiled registration winning a tie. You do not need to do anything to support this; the collector merges both sources before the composer runs. See [PANELS.md](Generic/base-forms/PANELS.md), [Forms Architecture §7c](../../guides/FORMS_ARCHITECTURE_GUIDE.md#7c-form-contributions--add-replace-or-fill-in-no-regen), and [`/plans/form-contributions.md`](../../plans/form-contributions.md).
+A contribution does not have to be compiled: a `MJ: Entity Form Contributions` row pointing at a `componentRole: 'form-panel'` Component mounts in the same slots, carries the same registration bag, and competes on the same `contributionKey` — with a compiled registration winning a tie. You do not need to do anything to support this; the collector merges both sources before the composer runs. See [PANELS.md](Generic/base-forms/PANELS.md), [Forms Architecture §7c](../../guides/FORMS_ARCHITECTURE_GUIDE.md#7c-form-contributions--add-replace-or-fill-in-no-regen), and [`/plans/complete/form-contributions.md`](../../plans/complete/form-contributions.md).
 
 Related grids on a parent form follow the chrome stack in [Forms Architecture §7d](../../guides/FORMS_ARCHITECTURE_GUIDE.md#7d-form-chrome--accordion-left-nav-and-more): L1 `EntityRelationship.Configuration.UI.inclusion` (`Primary` / `More` / `None`; omit = Auto), L2 ranker on Auto leftovers (`RelatedRolePolicy`, default `'smart'`), L3 `MJ: Form Chrome Rules` (admin, not app-synced; optional `Title` survives OpenApp upgrades), L4 user rail order. `None` is not a More item and never reaches the ranker. `BaseFormPolicy.DecorateChrome` is cosmetics only.
 
@@ -940,6 +940,11 @@ Pay attention to GraphQL scalar types — match the schema exactly to avoid type
 - Group related components in dedicated directories
 - Export shared components (like dialogs) for reuse
 - Maintain clear separation between container and presentational components
+
+## Component & Engine Cache Lifecycle (No Arbitrary Count Caps)
+
+- **Post-`await` teardown guards**: Whenever an `async` lifecycle hook or loader (`ngOnInit`, `loadData`, polling refresh) awaits an async call before starting a `setInterval`/`setTimeout`, attaching manual subscriptions, or instantiating workers/plugins/blob URLs, check `isDestroyed` (or pipe through `takeUntil(this.destroy$)`, which on `BaseResourceComponent` emits immediately even for post-destroy subscribers) right after the `await` so tabs closed mid-load never leak background work.
+- **Session-scoped caches, never arbitrary `MAX_CACHED_*` caps**: Browser engines (`BaseEngine` subclasses) are scoped to the signed-in user session, kept coherent via `BaseEntity` events, and cleared on sign-out/environment switch (`ClearCache()`). Never add arbitrary `MAX_CACHED_* = 50` eviction caps to shared engines to work around server-side callers, and document any genuine UX numeric constant (debounce ms, preview length) with an inline rationale comment (`StaticNumericLiteralCompliance.test.ts`).
 
 ## Design tokens
 

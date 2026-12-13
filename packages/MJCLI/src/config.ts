@@ -1,11 +1,12 @@
 import { cosmiconfigSync } from 'cosmiconfig';
-import type { SkywayConfig, DatabaseProvider, DatabaseDialect } from '@memberjunction/skyway-core';
+import type { SkywayConfig, DatabaseProvider, DatabaseDialect, ProviderTransaction } from '@memberjunction/skyway-core';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { simpleGit, SimpleGit } from 'simple-git';
 import { z } from 'zod';
 import { mergeConfigs, parseBooleanEnv } from '@memberjunction/config';
 import { resolveDbPlatformFromEnv } from '@memberjunction/generic-database-provider';
+import { BuildPgPasswordSource, BuildPgSslConfig, ResolvePgAuthMode, type PgSslConfig } from '@memberjunction/postgresql-dataprovider';
 import { DEFAULT_MIGRATION_REQUEST_TIMEOUT_MS } from './lib/migration-timeout';
 
 export type MJConfig = z.infer<typeof mjConfigSchema>;
@@ -379,6 +380,7 @@ export const GetSkywayConfig = async (
 
   const dialect: DatabaseDialect = mjConfig.dbPlatform === 'postgresql' ? 'postgresql' : 'sqlserver';
 
+  const pgSecurity = dialect === 'postgresql' ? await ResolvePostgresMigrationSecurity(mjConfig) : undefined;
   const dbConfig = {
     Dialect: dialect,
     Server: mjConfig.dbHost,
@@ -386,10 +388,14 @@ export const GetSkywayConfig = async (
     Database: mjConfig.dbDatabase,
     User: mjConfig.codeGenLogin,
     Password: mjConfig.codeGenPassword,
+    // A token login: Skyway asks the source for each new connection, so a long run never presents
+    // a token that expired after the first connection opened.
+    ...(pgSecurity?.PasswordSource ? { PasswordProvider: pgSecurity.PasswordSource } : {}),
     Options: {
       Encrypt: mjConfig.dbEncrypt,
       TrustServerCertificate: mjConfig.dbTrustServerCertificate,
       RequestTimeout: mjConfig.dbRequestTimeout ?? DEFAULT_MIGRATION_REQUEST_TIMEOUT_MS,
+      ...(pgSecurity?.SSL ? { SSL: pgSecurity.SSL } : {}),
     },
   };
 
@@ -418,6 +424,57 @@ export const GetSkywayConfig = async (
 export const getSkywayConfig = GetSkywayConfig;
 
 /**
+ * Wraps a PostgreSQL Skyway `DatabaseProvider` so pg_dump baseline headers
+ * (notably `SET row_security = off;` in `B202607091514__v5.46.x__Baseline.pg.sql`)
+ * cannot leak session state across migrations on Skyway's single-connection `pg.Pool`.
+ *
+ * Without resetting `row_security`, later migrations that access `FORCE ROW LEVEL SECURITY`
+ * tables (such as `V202612100305` touching `NotetakerTemplate`) fail under unprivileged
+ * non-`BYPASSRLS` managed-host logins with PostgreSQL 42501 (`query would be affected by
+ * row-level security policy`).
+ */
+export function WrapPostgresProviderForSessionReset(provider: DatabaseProvider): DatabaseProvider {
+  const wrapTransaction = (txn: ProviderTransaction): ProviderTransaction =>
+    new Proxy(txn, {
+      get(target, prop) {
+        if (prop === 'Execute') {
+          return async (sql: string): Promise<void> => {
+            await target.Execute(sql);
+            // Reset session-scoped GUC after each migration batch completes so per-run mode cannot
+            // inherit `row_security = off` from an earlier baseline batch in the same transaction.
+            await target.Execute('RESET row_security');
+          };
+        }
+        const value = Reflect.get(target, prop, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+
+  return new Proxy(provider, {
+    get(target, prop) {
+      if (prop === 'BeginTransaction') {
+        return async (): Promise<ProviderTransaction> => {
+          const txn = await target.BeginTransaction();
+          try {
+            await txn.Execute('RESET row_security');
+          } catch (err) {
+            try {
+              await txn.Rollback();
+            } catch {
+              // Preserve the original failure when best-effort rollback fails.
+            }
+            throw err;
+          }
+          return wrapTransaction(txn);
+        };
+      }
+      const value = Reflect.get(target, prop, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+}
+
+/**
  * Creates the appropriate Skyway database provider based on the dialect.
  *
  * Requires @memberjunction/skyway-sqlserver or @memberjunction/skyway-postgres
@@ -428,7 +485,7 @@ async function createSkywayProvider(dialect: DatabaseDialect, dbConfig: SkywayCo
   if (dialect === 'postgresql') {
     try {
       const { PostgresProvider } = await import('@memberjunction/skyway-postgres');
-      return new PostgresProvider(dbConfig);
+      return WrapPostgresProviderForSessionReset(new PostgresProvider(dbConfig));
     } catch {
       throw new Error(
         'PostgreSQL provider not found. Install @memberjunction/skyway-postgres to use mj migrate with PostgreSQL.'
@@ -444,4 +501,32 @@ async function createSkywayProvider(dialect: DatabaseDialect, dbConfig: SkywayCo
       );
     }
   }
+}
+
+/** The result of {@link ResolvePostgresMigrationSecurity}. */
+export interface PostgresMigrationSecurity {
+  SSL?: Record<string, unknown>;
+  PasswordSource?: () => Promise<string>;
+}
+
+/**
+ * TLS and password for a PostgreSQL migration run, from the shared `PG_SSL_*` and `PG_AUTH_MODE`
+ * settings every MJ PostgreSQL client follows.
+ *
+ * For a token login, `PasswordSource` gives a token each time it is called. Pass it to every client
+ * (Skyway as `PasswordProvider`, node-postgres as `password`), so each connection asks for its own.
+ */
+export async function ResolvePostgresMigrationSecurity(mjConfig: MJConfig): Promise<PostgresMigrationSecurity> {
+  const ssl: PgSslConfig = BuildPgSslConfig(mjConfig.dbHost);
+  // BuildPgPasswordSource refuses a token login whose TLS does not verify the server.
+  const source = BuildPgPasswordSource(ResolvePgAuthMode(), {
+    Host: mjConfig.dbHost,
+    Port: mjConfig.dbPort ?? 5432,
+    User: mjConfig.codeGenLogin ?? '',
+    Database: mjConfig.dbDatabase,
+  }, ssl);
+  // Skyway types its SSL option as a plain record and treats `true` as "TLS, unverified", so pass
+  // the object as a record and leave the option out for plain TCP.
+  const sslRecord: Record<string, unknown> | undefined = typeof ssl === 'object' && ssl !== null ? Object.fromEntries(Object.entries(ssl)) : undefined;
+  return source ? { SSL: sslRecord, PasswordSource: source } : { SSL: sslRecord };
 }

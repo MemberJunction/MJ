@@ -95,10 +95,11 @@ describe('chat area — host rules reach every composer', () => {
 
     it("every composer's '@' list is scoped, and the pin picker is narrowed", () => {
         // The new-conversation composer, the empty state, the conversation's composer,
-        // the side-question panel, and the pin picker.
-        expect(indexesOfCount(chatArea, '[AllowedAgentIDs]="AllowedAgentIDs"')).toBe(5);
+        // and the side-question panel.
+        expect(indexesOfCount(chatArea, '[AllowedAgentIDs]="AllowedAgentIDs"')).toBe(4);
         expect(indexesOfCount(chatArea, '[MentionPeople]="MentionPeople"')).toBe(4);
-        expect(messageInput).toContain('[AllowedAgentIDs]="AllowedAgentIDs"');
+        // Inside message-input: both <mj-ai-composer> and the composer-docked <mj-conversation-agent-picker>.
+        expect(indexesOfCount(messageInput, '[AllowedAgentIDs]="AllowedAgentIDs"')).toBe(2);
         expect(messageInput).toContain('[MentionPeople]="MentionPeople"');
     });
 

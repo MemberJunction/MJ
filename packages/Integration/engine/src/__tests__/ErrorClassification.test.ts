@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { ClassifyError, IsRetryableError } from '../types.js';
+import { ClassifyError, IsRetryableError, RecordWriteError } from '../types.js';
 import type { SyncErrorCode } from '../types.js';
 
 describe('IsRetryableError', () => {
@@ -339,5 +339,28 @@ describe('ClassifyError', () => {
             const classified = ClassifyError(new Error('Foreign key constraint violated'));
             expect(IsRetryableError(classified.Code)).toBe(false);
         });
+    });
+});
+
+describe('ClassifyError on a record write the database refused', () => {
+    // The provider's caller-facing sentences for key violations carry none of the driver's wording.
+    const duplicateSentence = 'Failed to create Contacts record: A Contact with this Email already exists.';
+    const referencedSentence = "Failed to update Accounts record 7: This Account can't be changed because other records still reference it.";
+
+    it('classifies a unique violation as DUPLICATE_KEY from the typed violation', () => {
+        const error = new RecordWriteError(duplicateSentence, { Kind: 'unique', EntityName: 'Contacts', FieldNames: ['Email'], RelatedEntityName: null });
+        expect(ClassifyError(error)).toEqual({ Code: 'DUPLICATE_KEY', Severity: 'Warning' });
+    });
+
+    it('classifies a foreign-key violation (either direction) as FK_CONSTRAINT_VIOLATION', () => {
+        for (const kind of ['referenced', 'missing-reference'] as const) {
+            const error = new RecordWriteError(referencedSentence, { Kind: kind, EntityName: 'Accounts', FieldNames: [], RelatedEntityName: null });
+            expect(ClassifyError(error)).toEqual({ Code: 'FK_CONSTRAINT_VIOLATION', Severity: 'Critical' });
+        }
+    });
+
+    it('falls back to the message when the write broke no key constraint', () => {
+        expect(ClassifyError(new RecordWriteError('Failed to create Contacts record: Connection timeout', null)).Code).toBe('NETWORK_TIMEOUT');
+        expect(ClassifyError(new Error(duplicateSentence)).Code).not.toBe('DUPLICATE_KEY');
     });
 });

@@ -37,6 +37,26 @@ describe('CreateIndexRule', () => {
       expect(result).toContain('"ColA"');
       expect(result).toContain('"ColB"');
     });
+
+    // Regression: V202611110216 — an unbracketed column carrying a sort direction was left unquoted
+    // (`StartedAt DESC`), PG folded it to `startedat`, and the CREATE INDEX failed at apply time.
+    it('quotes an unbracketed column that carries a sort direction and preserves INCLUDE', () => {
+      const sql = 'CREATE NONCLUSTERED INDEX IX_Run_CI_StartedAt\n    ON __mj.CompanyIntegrationRun (CompanyIntegrationID, StartedAt DESC)\n    INCLUDE (EndedAt)';
+      const result = convert(sql);
+      expect(result).toContain('("CompanyIntegrationID", "StartedAt" DESC)');
+      expect(result).toContain('INCLUDE ("EndedAt")');
+      expect(result).not.toMatch(/[(,]\s*StartedAt\b/);
+    });
+
+    it('quotes columns with ASC and NULLS FIRST/LAST modifiers', () => {
+      const result = convert('CREATE INDEX IX_T ON __mj.T (ColA ASC, ColB DESC NULLS LAST, ColC NULLS FIRST)');
+      expect(result).toContain('("ColA" ASC, "ColB" DESC NULLS LAST, "ColC" NULLS FIRST)');
+    });
+
+    it('leaves already-quoted and lowercase columns alone', () => {
+      const result = convert('CREATE INDEX IX_T ON __mj.T ("ColA" DESC, lower_col)');
+      expect(result).toContain('("ColA" DESC, lower_col)');
+    });
   });
 
   describe('UNIQUE index', () => {
@@ -99,13 +119,11 @@ describe('CreateIndexRule', () => {
     });
   });
 
-  describe('INCLUDE column removal', () => {
-    it('should remove INCLUDE (columns) clause', () => {
-      const sql = 'CREATE INDEX [IX_Foo_Col] ON [__mj].[Foo] ([Col]) INCLUDE ([IncludedCol1], [IncludedCol2])';
+  describe('INCLUDE column preservation', () => {
+    it('should preserve and quote INCLUDE (columns) clause', () => {
+      const sql = 'CREATE INDEX [IX_Foo_Col] ON [__mj].[Foo] ([Col]) INCLUDE ([IncludedCol1], IncludedCol2)';
       const result = convert(sql);
-      expect(result).not.toContain('INCLUDE');
-      expect(result).not.toContain('IncludedCol1');
-      expect(result).not.toContain('IncludedCol2');
+      expect(result).toContain('INCLUDE ("IncludedCol1", "IncludedCol2")');
     });
   });
 
@@ -157,7 +175,7 @@ WITH (PAD_INDEX = OFF, STATISTICS_NORECOMPUTE = OFF, SORT_IN_TEMPDB = OFF)
 ON [PRIMARY]`;
       const result = convert(sql);
       expect(result).not.toMatch(/\bNONCLUSTERED\b/i);
-      expect(result).not.toContain('INCLUDE');
+      expect(result).toContain('INCLUDE ("ColC", "ColD")');
       expect(result).not.toContain('PAD_INDEX');
       expect(result).not.toContain('PRIMARY');
       expect(result).toContain('"IX_Complex"');

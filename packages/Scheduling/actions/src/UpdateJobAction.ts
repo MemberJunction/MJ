@@ -1,5 +1,5 @@
 import { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
-import { RegisterClass } from '@memberjunction/global';
+import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { BaseAction } from '@memberjunction/actions';
 import { BaseJobAction } from './BaseJobAction';
 
@@ -28,9 +28,10 @@ export class UpdateScheduledJobAction extends BaseJobAction {
      * @param params - The action parameters containing:
      *   - JobID (required): ID of the job to update
      *   - Name (optional): New job name
+     *   - JobTypeID / JobType / JobTypeName (optional): New job type UUID or name
      *   - CronExpression (optional): New cron expression
      *   - IsActive (optional): New active flag
-     *   - Status (optional): New status (Active, Disabled)
+     *   - Status (optional): New status (Active, Disabled, Expired, Paused, Pending)
      *   - IntervalMinutes (optional): New interval in minutes
      *   - IntervalDays (optional): New interval in days
      *   - Description (optional): New description
@@ -53,7 +54,7 @@ export class UpdateScheduledJobAction extends BaseJobAction {
             }
 
             // Load the existing job
-            const loadResult = await this.loadJob(jobId, params.ContextUser);
+            const loadResult = await this.loadJob(jobId, params.ContextUser, params.Provider);
             if (loadResult.error) {
                 return loadResult.error;
             }
@@ -68,6 +69,19 @@ export class UpdateScheduledJobAction extends BaseJobAction {
             if (name && name !== job.Name) {
                 job.Name = name;
                 updatedFields.push('Name');
+            }
+
+            // Update JobTypeID if provided (supports UUID or job type name / driver class)
+            const jobTypeInput = this.getJobTypeInput(params);
+            if (jobTypeInput) {
+                const resolvedJobType = await this.resolveJobTypeId(jobTypeInput, params.ContextUser, params.Provider);
+                if (resolvedJobType.error) {
+                    return resolvedJobType.error;
+                }
+                if (!UUIDsEqual(resolvedJobType.jobTypeId!, job.JobTypeID)) {
+                    job.JobTypeID = resolvedJobType.jobTypeId!;
+                    updatedFields.push('JobTypeID');
+                }
             }
 
             // Update CronExpression if provided
@@ -90,15 +104,14 @@ export class UpdateScheduledJobAction extends BaseJobAction {
             const status = this.getParamValue(params, 'Status');
             if (status && status !== job.Status) {
                 // Validate status
-                const validStatuses = ['Active', 'Disabled', 'Expired', 'Paused', 'Pending'];
-                if (!validStatuses.includes(status)) {
+                if (!this.isValidStatus(status)) {
                     return {
                         Success: false,
                         ResultCode: 'VALIDATION_ERROR',
-                        Message: `Invalid status: ${status}. Valid values are: ${validStatuses.join(', ')}`
+                        Message: `Invalid status: ${status}. Valid values are: ${this.validStatusList}`
                     };
                 }
-                job.Status = status as 'Active' | 'Disabled' | 'Expired' | 'Paused' | 'Pending';
+                job.Status = status;
                 updatedFields.push('Status');
             }
 

@@ -132,10 +132,10 @@ Each `MJ: Comment Types` row can name a server/shared behavior driver (`DriverCl
 
 1. **Anchor & Entity Opt-In Validation (`Validate` & `MJFieldSuggestionEntityServer`)**:
    - Verifies `AnchorType === 'Field'` (matching `CommentType.AllowedAnchorTypes = ['Field']`), a valid `AnchorKey` naming an existing `EntityField` on the linked entity, and that the linked entity allows `'FIELD_SUGGESTION'` in `EntityInfo.AllowedCommentTypeCodes`.
-2. **Accept (`ConversationEngine.AcceptFieldSuggestion` -> `FieldSuggestionCommentDriver.OnAccept`)**:
-   - Loads the linked target record as `acceptingUser`, verifies `entityInfo.AllowUpdateAPI`, entity `CanUpdate` permission, and FLS `IsFieldUpdatableByUser(field, acceptingUser)`.
+2. **Accept & Undo (`ConversationEngine.AcceptFieldSuggestion` -> `FieldSuggestionCommentDriver.OnAccept` / `OnUndo`)**:
+   - Permitted for **any human user with `Update` permission on the target record and target field** (subject to `entityInfo.AllowUpdateAPI`, entity `CanUpdate` permission, target-record RLS, and FLS `IsFieldUpdatableByUser(field, user)` — not restricted exclusively to the record owner). Executing agents are refused from directly accepting suggestions (`Accepted` requires explicit human action; autonomous writes must satisfy auto-apply policy as `Auto Applied`).
    - Coerces `SuggestedValue` to the field's MJ scalar/boolean/numeric/date type and saves the target record normally as `acceptingUser` — so **`MJ: Record Changes` auditing, server-side entity hooks, and FLS apply identically to a manual user edit**.
-   - Marks the suggestion `Outcome = 'Accepted'`, `IsResolved = true`, `ResolvedByUserID = acceptingUser.ID`, `ResolvedAt = new Date()`.
+   - Marks the suggestion `Outcome = 'Accepted'`, snapshots `PreviousValue`, and stamps `AppliedAt`, `AppliedByUserID`, `IsResolved = true`, `ResolvedByUserID`, `ResolvedAt`. `OnUndo` restores `PreviousValue` transactionally under the same `Update` permission gate when the target field still matches the applied value (checked via read-then-save inside `BeginEntityTransaction()` under default `READ COMMITTED` isolation without a row lock or conditional `WHERE` predicate).
 3. **Reject (`ConversationEngine.RejectFieldSuggestion` -> `FieldSuggestionCommentDriver.OnReject`)**:
    - Requires the exact same entity and field update permissions on the target field as `Accept`.
    - Marks the suggestion `Outcome = 'Rejected'`, `IsResolved = true`, `ResolvedByUserID = rejectingUser.ID`, `ResolvedAt = new Date()` without modifying the target record.

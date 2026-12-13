@@ -1,0 +1,40 @@
+/*
+ * mj-html-editor-link-editor — the inline popover under the toolbar. ViewEncapsulation.None,
+ * so these rules are global once the component loads; the class prefix keeps them scoped.
+ */
+
+
+.mj-he-link-editor {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--mj-space-2);
+    padding: var(--mj-space-2) var(--mj-space-3);
+    background: var(--mj-bg-surface-elevated);
+    border-bottom: 1px solid var(--mj-border-default);
+    box-shadow: var(--mj-shadow-sm);
+}
+
+.mj-he-link-editor-label {
+    font-size: var(--mj-text-sm);
+    color: var(--mj-text-secondary);
+}
+
+/* Extends `.mj-input` with flex sizing inside the inline popover. */
+.mj-he-link-editor-input {
+    flex: 1 1 12rem;
+    min-width: 0;
+}
+
+.mj-he-link-editor-actions {
+    display: flex;
+    gap: var(--mj-space-1);
+}
+
+.mj-he-link-editor-error {
+    flex: 1 0 100%;
+    margin: 0;
+    font-size: var(--mj-text-xs);
+    color: var(--mj-status-error);
+}
+

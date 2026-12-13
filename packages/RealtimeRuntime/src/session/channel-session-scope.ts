@@ -20,7 +20,12 @@
  * @module @memberjunction/realtime-runtime
  */
 
-import type { JSONObject, RealtimeToolDefinition } from '@memberjunction/ai';
+import type {
+    JSONObject,
+    RealtimeListenOnlyOptions,
+    RealtimeOutputMode,
+    RealtimeToolDefinition,
+} from '@memberjunction/ai';
 import {
     NormalizeChannelKey,
     ResolveRealtimeChannelScope,
@@ -30,9 +35,12 @@ import {
     type RealtimeChannelDisplayPolicy,
     type RealtimeChannelRegistryState,
     type RealtimeChannelScopeResult,
+    type RealtimeHostChannelNarrowing,
+    type RealtimeHostNarrowing,
     type ResolvedRealtimeChannel,
 } from '@memberjunction/ai-core-plus';
 import type { BaseRealtimeChannelClient } from '../channels/base-realtime-channel-client';
+import type { INotetakerAudioTap } from './notetaker-audio-tap';
 
 /**
  * A channel the HOST brings to a session — the way a page or app adds a channel that has no
@@ -65,6 +73,22 @@ export interface RealtimeHostChannelDeclaration {
 export interface RealtimeSessionStartOptions {
     /** Channels the host brings to this session (see {@link RealtimeHostChannelDeclaration}). */
     HostChannels?: RealtimeHostChannelDeclaration[];
+    /**
+     * Optional host predicate that filters prepared channel plugins before candidate reporting and mint.
+     * Evaluated **once at session start** (tool declarations and server policy are fixed at mint, so later
+     * viewport or host changes do not retroactively add or remove channels in a live session).
+     * Returning `false` leaves the channel out of `channelCandidatesJson` and `NativeTools` so neither
+     * the voice model nor the server mounts a surface the current view cannot display (e.g. side-panel
+     * tabs on mobile phones or narrow windows).
+     */
+    ChannelFilter?: (plugin: BaseRealtimeChannelClient) => boolean;
+    /**
+     * Optional explanation surfaced to the agent (in the `[channels]` catalog note, `GetSurfaceSnapshot`,
+     * and `ContextTool` errors) for active registry/host channels omitted by {@link ChannelFilter} before
+     * agent/app policy scoping, so the agent explains why a surface cannot be shown in the current view
+     * instead of claiming a permissions error.
+     */
+    ChannelFilterReason?: string;
     /** The fork (`MJ: Conversation Branches.ID`) the session starts on; omitted or null is Main. */
     ConversationBranchID?: string | null;
     /**
@@ -80,6 +104,26 @@ export interface RealtimeSessionStartOptions {
      * runtime never arms it. A host that learns the deadline later, or needs other options, uses `SetSessionDeadline`.
      */
     SessionDeadline?: Date | null;
+    /**
+     * Authoritative host-surface narrowing constraints (`Channels`, `OutputMode`, `ToolPolicy`),
+     * forwarded to the server at mint and enforced monotonically on both server and client.
+     */
+    HostNarrowing?: RealtimeHostNarrowing;
+    /**
+     * Desired output modality (`'audio-and-text'` or `'listen-only'`). When `'listen-only'`, the
+     * runtime requests text/tool-only silent operation and skips all audio playback sinks.
+     */
+    OutputMode?: RealtimeOutputMode;
+    /**
+     * Turn-cadence configuration used when the session runs in `'listen-only'` mode.
+     */
+    ListenOnly?: RealtimeListenOnlyOptions;
+    /**
+     * Optional external audio tap (e.g. a meeting notetaker supplying mixed mic + loopback audio
+     * and speaker-activity telemetry). When provided, the runtime skips `openMicrophone()` and
+     * streams audio + speaker-turn context notes from the tap instead.
+     */
+    ExternalAudioTap?: INotetakerAudioTap;
 }
 
 /** A resolved-but-not-yet-initialized channel plugin, with what the scope decision needs to know about it. */
@@ -150,8 +194,12 @@ export function BuildChannelCandidate(prepared: PreparedChannel, descriptor: Rea
  */
 export function ResolveLocalChannelScope(
     candidates: ReadonlyArray<RealtimeChannelCandidate & { Registry: RealtimeChannelRegistryState }>,
+    hostNarrowing?: RealtimeHostChannelNarrowing | null,
 ): RealtimeChannelScopeResult {
-    return ResolveRealtimeChannelScope({ Candidates: candidates.map((c) => ({ ...c })) });
+    return ResolveRealtimeChannelScope({
+        Candidates: candidates.map((c) => ({ ...c })),
+        HostNarrowing: hostNarrowing ?? null,
+    });
 }
 
 /** The tools of each candidate, keyed by channel key — the input `SelectNativeChannelTools` wants. */

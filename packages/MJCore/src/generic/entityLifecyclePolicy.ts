@@ -116,6 +116,10 @@ export interface ServerOperationScopeFrame {
     readonly allowedEntities?: ReadonlyArray<string>;
     /** Optional acting User ID bound to this scope frame. When set, must match the entity's acting user. */
     readonly userId?: string;
+    /** Optional server-generated nonce/token tying multi-step writes inside one operation frame (e.g. Finding 418). */
+    readonly operationToken?: string;
+    /** Optional record ID narrowing authority to a single target row (e.g. proposal settlement, Findings 415 & 421). */
+    readonly targetRecordId?: string;
 }
 
 export interface IServerOperationScopeTracker {
@@ -295,14 +299,14 @@ export class ServerOperationScopeManager extends BaseSingleton<ServerOperationSc
         return this._tracker.RunInScope({ operationKey: SERVER_WORK_OPERATION_KEY, source: 'ServerEngine', allowedEntities: [] }, fn);
     }
 
-    public IsOperationActive(
+    public GetActiveOperationFrame(
         allowedOperations?: ReadonlyArray<string>,
         entityName?: string,
         actingUser?: UserInfo,
-    ): boolean {
+    ): ServerOperationScopeFrame | undefined {
         const frames = this.GetEffectiveAuthorityFrames();
         if (frames.length === 0) {
-            return false;
+            return undefined;
         }
         const normalizedEntity = entityName?.trim().toLowerCase();
         const normalizedAllowedOps =
@@ -331,9 +335,17 @@ export class ServerOperationScopeManager extends BaseSingleton<ServerOperationSc
                     continue;
                 }
             }
-            return true;
+            return frame;
         }
-        return false;
+        return undefined;
+    }
+
+    public IsOperationActive(
+        allowedOperations?: ReadonlyArray<string>,
+        entityName?: string,
+        actingUser?: UserInfo,
+    ): boolean {
+        return this.GetActiveOperationFrame(allowedOperations, entityName, actingUser) !== undefined;
     }
 }
 
@@ -833,7 +845,7 @@ export class EntityLifecyclePolicyEngine extends BaseSingleton<EntityLifecyclePo
             return false;
         }
         const info = field.EntityFieldInfo;
-        if (info.IsVirtual || info.IsPrimaryKey || info.IsSpecialDateField) {
+        if (info.IsVirtual || info.IsPrimaryKey || info.IsSpecialDateField || info.IsSpecialUserAuditField) {
             return false;
         }
         return !this.valuesEqual(field.OldValue, field.Value);

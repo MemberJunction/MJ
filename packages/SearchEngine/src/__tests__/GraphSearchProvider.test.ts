@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import type { EntityInfo, IMetadataProvider, RunViewParams, RunViewResult, UserInfo } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
 import {
@@ -162,6 +162,34 @@ describe('GraphSearchProvider', () => {
         const fused = new SearchFusion().Fuse([{ Source: 'fulltext', Results: lexical }, { Source: 'SemanticGraph', Results: graph }], 10);
         expect(fused[0].RecordID).toBe('view-001');
     });
+
+    it('Slice 4.1 (U4 / D8): declares ConsumesLaneKinds=["Graph"], returns [] when Graphs=[], and honors Priority + MaxResults over legacy ScopeConfig.graphNames', async () => {
+        const { Service, Calls } = fixedService(expansion, seeds);
+        const provider = new GraphSearchProvider(Service);
+        expect(provider.ConsumesLaneKinds).toEqual(['Graph']);
+
+        // 1. Empty `Graphs: []` returns [] immediately even if ScopeConfig.graphNames is populated
+        const emptyRes = await provider.Search('Open AR', 10, undefined, caller, {
+            Graphs: [],
+            ScopeConfig: { graphNames: ['MJ Canon'] },
+        });
+        expect(emptyRes).toEqual([]);
+        expect(Calls).toHaveLength(0);
+
+        // 2. Governed `Graphs` rows win over ScopeConfig.graphNames, ordered by Priority ascending, and respect MaxResults
+        const governedRes = await provider.Search('Open AR', 10, undefined, caller, {
+            Graphs: [
+                { GraphID: 'g-2', GraphName: 'Secondary Graph', Priority: 200, MaxResults: 1 },
+                { GraphID: 'g-1', GraphName: 'Primary Graph', Priority: 10, MaxResults: 1 },
+            ],
+            ScopeConfig: { graphNames: ['Legacy Ignored'] },
+        });
+        expect(Calls).toHaveLength(1);
+        // Finding 405: governed rows pass GraphIDs (ordered by Priority), never cached names
+        expect(Calls[0].GraphNames).toEqual(['g-1', 'g-2']);
+        // Sum of per-graph MaxResults is 2 (1 + 1), capping the 3 surviving nodes to 2
+        expect(governedRes).toHaveLength(2);
+    });
 });
 
 /**
@@ -255,5 +283,128 @@ describe('GraphSearchProvider over CanonGraphEngine', () => {
         hidden[reader.ID] = ['mid'];
         const withReader = await lane.Search('Open AR', 10, undefined, caller, { ScopeConfig: { minWeight: 0 }, AudienceReaders: [reader] });
         expect(withReader.map((r) => r.RecordID)).toEqual([conceptId]);
+    });
+});
+
+describe('Slice 4.1 Review 1 hardenings (Findings 403, 405, 406, 407, 409)', () => {
+    it('Finding 405: passes GraphID (not cached GraphName) to ResolveSeeds and Expand so renames never lose or cross-bind a graph', async () => {
+        const receivedSeedGraphRefs: Array<readonly string[] | undefined> = [];
+        const receivedExpandGraphRefs: Array<readonly string[] | undefined> = [];
+        const service: IGraphExpansionService = {
+            ResolveSeeds: async (_q, refs) => {
+                receivedSeedGraphRefs.push(refs);
+                return [{ EntityName: 'MJ: Graph Concepts', RecordID: 'c-1', Title: 'ARR', GraphID: '11111111-1111-4111-8111-1111111111aa', GraphName: 'Renamed Graph' }];
+            },
+            Expand: async (params) => {
+                receivedExpandGraphRefs.push(params.GraphNames);
+                return {
+                    Nodes: [
+                        {
+                            NodeID: 'c|c-1',
+                            EntityName: 'MJ: Graph Concepts',
+                            RecordID: 'c-1',
+                            Title: 'ARR',
+                            GraphID: '11111111-1111-4111-8111-1111111111aa',
+                            GraphName: 'Renamed Graph',
+                            SeedScore: 1,
+                            SeedRank: 1,
+                            PathEdges: [],
+                        },
+                    ],
+                    Edges: [],
+                };
+            },
+        };
+        const lane = new GraphSearchProvider(service);
+        const renameCaller = makeUser('u-rename');
+        const results = await lane.Search('ARR', 10, undefined, renameCaller, {
+            Graphs: [
+                {
+                    GraphID: '11111111-1111-4111-8111-1111111111aa',
+                    GraphName: 'Stale Old Graph Name',
+                    Priority: 10,
+                },
+            ],
+        });
+        expect(results).toHaveLength(1);
+        expect(receivedSeedGraphRefs[0]).toEqual(['11111111-1111-4111-8111-1111111111aa']);
+        expect(receivedExpandGraphRefs[0]).toEqual(['11111111-1111-4111-8111-1111111111aa']);
+    });
+
+    it('Finding 407: enforces MaxResults per graph independently and records a cap notice when hits are removed', async () => {
+        const G_A = '11111111-1111-4111-8111-1111111111a1';
+        const G_B = '11111111-1111-4111-8111-1111111111b2';
+        const service: IGraphExpansionService = {
+            ResolveSeeds: async () => [{ EntityName: 'MJ: Graph Concepts', RecordID: 'a1', Title: 'Seed', GraphID: G_A, GraphName: 'Alpha' }],
+            Expand: async () => ({
+                Nodes: [
+                    { NodeID: 'n-a1', EntityName: 'MJ: Graph Concepts', RecordID: 'a1', Title: 'A1', GraphID: G_A, GraphName: 'Alpha', SeedScore: 1.0, SeedRank: 1, PathEdges: [] },
+                    { NodeID: 'n-a2', EntityName: 'MJ: Graph Concepts', RecordID: 'a2', Title: 'A2', GraphID: G_A, GraphName: 'Alpha', SeedScore: 0.9, SeedRank: 1, PathEdges: [] },
+                    { NodeID: 'n-a3', EntityName: 'MJ: Graph Concepts', RecordID: 'a3', Title: 'A3', GraphID: G_A, GraphName: 'Alpha', SeedScore: 0.8, SeedRank: 1, PathEdges: [] },
+                    { NodeID: 'n-b1', EntityName: 'MJ: Graph Concepts', RecordID: 'b1', Title: 'B1', GraphID: G_B, GraphName: 'Beta', SeedScore: 0.7, SeedRank: 1, PathEdges: [] },
+                    { NodeID: 'n-b2', EntityName: 'MJ: Graph Concepts', RecordID: 'b2', Title: 'B2', GraphID: G_B, GraphName: 'Beta', SeedScore: 0.6, SeedRank: 1, PathEdges: [] },
+                ],
+                Edges: [],
+            }),
+        };
+        const lane = new GraphSearchProvider(service);
+        const capCaller = makeUser('u-cap');
+        const notices: string[] = [];
+        const results = await lane.Search('Seed', 10, undefined, capCaller, {
+            Graphs: [
+                { GraphID: G_A, GraphName: 'Alpha', Priority: 10, MaxResults: 1 },
+                { GraphID: G_B, GraphName: 'Beta', Priority: 20 },
+            ],
+            Notices: notices,
+        });
+        expect(results.map((r) => r.RecordID)).toEqual(['a1', 'b1', 'b2']);
+        expect(notices).toHaveLength(1);
+        expect(notices[0]).toContain('Alpha');
+        expect(notices[0]).toContain('MaxResults=1');
+        expect(notices[0]).toContain('2 additional hits omitted');
+    });
+
+    it('Finding 434: cap notice uses live renamed graph name from GraphEngine.Instance instead of stale constraint.GraphName', async () => {
+        const G_RENAMED = '11111111-1111-4111-8111-1111111111c3';
+        const getGraphSpy = vi.spyOn(GraphEngine.Instance, 'GetGraph').mockImplementation((idOrName: string) =>
+            UUIDsEqual(idOrName, G_RENAMED)
+                ? ({ ID: G_RENAMED, Name: 'Live Renamed Graph', Status: 'Active' } as unknown as ReturnType<typeof GraphEngine.Instance.GetGraph>)
+                : undefined,
+        );
+        try {
+            const renameCaller = makeUser('u-live-name');
+            const service: IGraphExpansionService = {
+                ResolveSeeds: async () => [{ EntityName: 'MJ: Graph Concepts', RecordID: 'r1', Title: 'Seed', GraphID: G_RENAMED, GraphName: 'Live Renamed Graph' }],
+                Expand: async () => ({
+                    Nodes: [
+                        { NodeID: 'n-r1', EntityName: 'MJ: Graph Concepts', RecordID: 'r1', Title: 'R1', GraphID: G_RENAMED, GraphName: 'Live Renamed Graph', SeedScore: 1.0, SeedRank: 1, PathEdges: [] },
+                        { NodeID: 'n-r2', EntityName: 'MJ: Graph Concepts', RecordID: 'r2', Title: 'R2', GraphID: G_RENAMED, GraphName: 'Live Renamed Graph', SeedScore: 0.9, SeedRank: 1, PathEdges: [] },
+                    ],
+                    Edges: [],
+                }),
+            };
+            const lane = new GraphSearchProvider(service);
+            const notices: string[] = [];
+            const results = await lane.Search('Seed', 10, undefined, renameCaller, {
+                Graphs: [{ GraphID: G_RENAMED, GraphName: 'Stale Cached Row Name', Priority: 10, MaxResults: 1 }],
+                Notices: notices,
+            });
+            expect(results).toHaveLength(1);
+            expect(notices).toHaveLength(1);
+            expect(notices[0]).toContain('Live Renamed Graph');
+            expect(notices[0]).not.toContain('Stale Cached Row Name');
+        } finally {
+            getGraphSpy.mockRestore();
+        }
+    });
+
+    it('Finding 432: ScopeConfig.hasGovernedGraphRows=true blocks legacy ScopeConfig.graphNames fallback in GraphSearchProvider', async () => {
+        const { Service, Calls } = fixedService(expansion, seeds);
+        const provider = new GraphSearchProvider(Service);
+        const res = await provider.Search('Open AR', 10, undefined, caller, {
+            ScopeConfig: { hasGovernedGraphRows: true, graphNames: ['MJ Canon'] },
+        });
+        expect(res).toEqual([]);
+        expect(Calls).toHaveLength(0);
     });
 });

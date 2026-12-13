@@ -2,12 +2,13 @@ import { describe, it, expect } from 'vitest';
 import { Component, Input } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule, ReactiveFormsModule } from '@angular/forms';
+import { MJButtonDirective } from '@memberjunction/ng-ui-components';
 import { renderComponentFixture, query, queryAll, text, capture } from '@memberjunction/ng-test-utils';
 import { PermissionDialogComponent, PermissionDialogData } from './permission-dialog.component';
 import type { MJEntityEntity, MJRoleEntity, MJEntityPermissionEntity } from '@memberjunction/core-entities';
 
 /**
- * DOM coverage for <mj-permission-dialog> — a standalone:false, ViewEncapsulation.None, default-CD
+ * DOM coverage for <mj-permission-dialog> — a standalone:false, default-CD
  * dialog (`extends BaseAngularComponent`). Renders only when `[visible]` is true. On becoming visible
  * it runs `loadPermissionData()` (SYNCHRONOUS — no provider call; it just correlates
  * `data.existingPermissions` against `data.roles` into `rolePermissions`, and computes `availableRoles`
@@ -55,7 +56,7 @@ const DATA: PermissionDialogData = {
 
 const render = (data: PermissionDialogData = DATA, visible = true) =>
   renderComponentFixture(PermissionDialogComponent, {
-    imports: [CommonModule, FormsModule, ReactiveFormsModule, StubAlert],
+    imports: [CommonModule, FormsModule, ReactiveFormsModule, MJButtonDirective, StubAlert],
     declarations: [PermissionDialogComponent],
     inputs: { data, visible },
     autoDetect: true,
@@ -104,5 +105,12 @@ describe('PermissionDialogComponent (DOM)', () => {
     const results = capture(fixture.componentInstance.result);
     cancelBtn(fixture).click();
     expect(results).toEqual([{ action: 'cancel' }]);
+  });
+
+  it('scopes dialog styles with emulated encapsulation', () => {
+    const fixture = render();
+    const dialogTitle = query(fixture, '.section-title') as HTMLElement;
+    const hasNgContentAttr = dialogTitle.getAttributeNames().some(a => a.startsWith('_ngcontent-'));
+    expect(hasNgContentAttr).toBe(true);
   });
 });

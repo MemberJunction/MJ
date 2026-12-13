@@ -2,13 +2,21 @@ import { MakeDiagnostic } from '../common/analysis.js';
 import type { Analysis, Diagnostic, Span } from '../common/analysis.js';
 import { MJQueryDiagnosticCodes } from '../common/diagnosticCodes.js';
 import type { TemplateSqlContext } from '../lexer/sqlTokenTypes.js';
-import type { FilterExpression, TemplateLiteralValue } from './expressionTypes.js';
+import type { FilterExpression, TemplateExpression, TemplateLiteralValue } from './expressionTypes.js';
 import { DEFAULT_FILTER_NAME, FindSqlFilter, MJ_QUERY_CONTEXT_TOKENS } from './queryLanguage.js';
 import type { TemplateParameterType } from './queryLanguage.js';
 import { AllNodes } from './templateNodes.js';
-import type { TemplateNode } from './templateNodes.js';
+import type { CompositionArgument, TemplateNode } from './templateNodes.js';
 import { WalkTemplate } from './templateWalker.js';
 import type { ValueUseRole, ValueVisit } from './templateWalker.js';
+
+/** A composed query's parameter that an outer parameter is passed straight to, as in `Child(Arg=Name)`. */
+export interface CompositionForward {
+    /** The composed query's category path and name, as the composition writes it. */
+    readonly QueryPath: string;
+    /** The composed query's parameter, as the argument names it. */
+    readonly ParameterName: string;
+}
 
 /** One use of a parameter. */
 export interface ParameterUse {
@@ -29,8 +37,17 @@ export interface ParameterUse {
     readonly InsideConditional: boolean;
     /** Whether the use is `<name>.length`, which reads the length of the value. */
     readonly ReadsLength: boolean;
-    /** Whether a `default(…)` filter supplies a value when the parameter has none. */
+    /**
+     * Whether a `default(…)` filter supplies a value when the parameter has none: in a `{{ }}`
+     * hole, or wrapping the parameter as a whole composition argument (`Child(Arg=Name | default(…))`).
+     */
     readonly HasDefault: boolean;
+    /**
+     * For a composition argument that is the parameter itself (`Child(Arg=Name)`), the composed
+     * parameter it is passed to; otherwise `null`. Such an argument passes nothing when the
+     * parameter has no value, so the composed query decides whether a value is needed.
+     */
+    readonly ForwardedTo: CompositionForward | null;
     readonly SqlContext: TemplateSqlContext;
 }
 
@@ -46,11 +63,20 @@ export interface TemplateParameter {
      */
     readonly InferredType: TemplateParameterType;
     /**
-     * Whether the template needs a value: true when at least one use sits outside every
-     * `{% if %}` block and every inline if, and has no `default(…)`. A parameter used only inside
-     * conditional blocks, only in conditions, or only inside inline ifs, is optional.
+     * Whether the template itself needs a value: true when at least one use sits outside every
+     * `{% if %}` block and every inline if, has no `default(…)`, and is not passed straight to a
+     * composed query. A parameter used only inside conditional blocks, only in conditions, or only
+     * inside inline ifs, is optional. A parameter that is otherwise only passed straight to composed
+     * queries is required exactly when one of {@link ForwardedTo} is, which only a reader of those
+     * queries can tell; the template alone reports it as optional.
      */
     readonly IsRequired: boolean;
+    /**
+     * The composed parameters this one is passed straight to (`Child(Arg=Name)`) outside every
+     * conditional and without a default, in order of use. The parameter is also required when
+     * any of them is.
+     */
+    readonly ForwardedTo: readonly CompositionForward[];
     /** The literal its first `default(…)` filter gives, or `null`. */
     readonly DefaultValue: TemplateLiteralValue;
     readonly Uses: readonly ParameterUse[];
@@ -131,16 +157,22 @@ export class ParameterAnalyzer {
 
     private addParameterUse(name: string, visit: ValueVisit): void {
         this.addUse(this.uses, name, visit);
-        const defaultFilter = visit.Filters.find(f => f.Name === DEFAULT_FILTER_NAME);
+        const argument = compositionArgumentOf(visit);
+        const defaultFilter = visit.Filters.find(f => f.Name === DEFAULT_FILTER_NAME) ?? (argument ? defaultFilterOver(argument.Expression, visit) : null);
         if (defaultFilter && !this.defaults.has(name)) this.defaults.set(name, literalArgument(defaultFilter));
     }
 
     private addUse(target: Map<string, ParameterUse[]>, key: string, visit: ValueVisit): void {
         const filters = visit.Filters.map(f => f.Name);
+        const argument = compositionArgumentOf(visit);
         const use: ParameterUse = {
             Role: visit.Role, Span: visit.Reference.Span, TagSpan: visit.Owner.Span, Filters: filters,
             InsideConditional: visit.Scope.Conditional, ReadsLength: visit.ReadsLength,
-            HasDefault: filters.includes(DEFAULT_FILTER_NAME), SqlContext: visit.SqlContext,
+            HasDefault: filters.includes(DEFAULT_FILTER_NAME) || (argument !== null && defaultFilterOver(argument.Expression, visit) !== null),
+            ForwardedTo: argument !== null && argument.Expression === visit.Reference && visit.Owner.Kind === 'Composition'
+                ? { QueryPath: visit.Owner.FullPath, ParameterName: argument.Name }
+                : null,
+            SqlContext: visit.SqlContext,
         };
         const list = target.get(key);
         if (list) list.push(use);
@@ -152,10 +184,40 @@ export class ParameterAnalyzer {
         for (const use of uses) for (const f of use.Filters) if (!filters.includes(f)) filters.push(f);
         return {
             Name: name, Filters: filters, InferredType: inferType(name, uses, diagnostics),
-            IsRequired: uses.some(u => !u.InsideConditional && !u.HasDefault),
+            IsRequired: uses.some(u => isUnconditional(u) && u.ForwardedTo === null),
+            ForwardedTo: uses.filter(isUnconditional).map(u => u.ForwardedTo).filter((f): f is CompositionForward => f !== null),
             DefaultValue: this.defaults.get(name) ?? null, Uses: uses,
         };
     }
+}
+
+/** Whether a use needs a value whenever the template runs: outside every conditional, with no default. */
+function isUnconditional(use: ParameterUse): boolean {
+    return !use.InsideConditional && !use.HasDefault;
+}
+
+/** The composition argument a `CompositionArgument` read sits in; `null` for any other read. */
+function compositionArgumentOf(visit: ValueVisit): CompositionArgument | null {
+    if (visit.Role !== 'CompositionArgument' || visit.Owner.Kind !== 'Composition') return null;
+    return visit.Owner.Arguments.find(a => containsExpression(a.Expression, visit.Reference)) ?? null;
+}
+
+function containsExpression(expression: TemplateExpression, wanted: TemplateExpression): boolean {
+    return expression.Span.Start <= wanted.Span.Start && wanted.Span.End <= expression.Span.End;
+}
+
+/**
+ * The `default(…)` filter of a composition argument written as `Name | … | default(…) | …`, where
+ * the read is the `Name` the filter chain starts from; `null` otherwise.
+ */
+function defaultFilterOver(expression: TemplateExpression, visit: ValueVisit): FilterExpression | null {
+    let found: FilterExpression | null = null;
+    let current = expression;
+    while (current.Kind === 'Filter') {
+        if (current.Name === DEFAULT_FILTER_NAME) found = current;
+        current = current.Input;
+    }
+    return current === visit.Reference ? found : null;
 }
 
 /** Types that have no length: `<name>.length` of such a value is always `undefined`. */

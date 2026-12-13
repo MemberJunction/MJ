@@ -19,10 +19,10 @@
  * ## Required configuration
  *
  * The egress sink and the MJStorage account must point at the **same** bucket/container so MJ can read the
- * file LiveKit wrote. Configure the **provider** whose accounts target that sink via either:
+ * file LiveKit wrote. `StartMeetingRoomRecording` (`meetingRecordingStorage.ts`) guarantees that by building the
+ * sink from the same account this module reads: the first account of the provider named by
  *
  *   - env: `MJ_MEETING_RECORDING_STORAGE_PROVIDER=<MJ: File Storage Providers ID>`
- *   - config (`mj.config.cjs`): `meetingRecordingStorageProviderID: '<provider id>'`
  *
  * When unset, registration returns a clear, non-throwing failure explaining the config is required (the
  * recording still stopped; it just isn't registered as a `MJ: Files` row).
@@ -33,7 +33,6 @@
  * the Files row at the sink, set a DIFFERENT provider via:
  *
  *   - env: `MJ_MEETING_RECORDING_CANONICAL_STORAGE_PROVIDER=<provider id>`
- *   - config: `meetingRecordingCanonicalStorageProviderID: '<provider id>'`
  *
  * When set and different from the sink provider, the bytes are read from the sink and uploaded into the
  * canonical provider, and the Files row points there. OFF by default.
@@ -127,14 +126,14 @@ export async function RegisterMeetingRecordingFile(
         Success: false,
         ErrorMessage:
           'No meeting-recording storage provider is configured. Set MJ_MEETING_RECORDING_STORAGE_PROVIDER ' +
-          '(or meetingRecordingStorageProviderID in mj.config.cjs) to the MJ: File Storage Providers id ' +
+          'to the MJ: File Storage Providers id ' +
           'whose accounts target the same sink LiveKit egress writes to.',
       };
     }
 
     await FileStorageEngine.Instance.Config(false, contextUser, provider);
 
-    const sinkAccountID = resolveStorageAccountForProvider(sinkProviderID);
+    const sinkAccountID = ResolveStorageAccountForProvider(sinkProviderID);
     if (!sinkAccountID) {
       return {
         Success: false,
@@ -379,7 +378,7 @@ export async function CopyEgressOutputToCanonical(
   contextUser: UserInfo,
 ): Promise<CanonicalCopyResult> {
   const engine = FileStorageEngine.Instance;
-  const canonicalAccountID = resolveStorageAccountForProvider(canonicalProviderID);
+  const canonicalAccountID = ResolveStorageAccountForProvider(canonicalProviderID);
   if (!canonicalAccountID) {
     return {
       Success: false,
@@ -464,9 +463,10 @@ async function stampConversationRecording(
 /**
  * Resolves an MJStorage account linked to a provider id (the first one). `IsActive` lives on the
  * *provider*, not the account, so provider-level inactivity is handled upstream by the engine's driver
- * cache; here we just pick the provider's account.
+ * cache; here we just pick the provider's account. Meeting recordings are written to (`StartMeetingRoomRecording`) and
+ * registered from this same account. {@link FileStorageEngine} must already be configured.
  */
-function resolveStorageAccountForProvider(providerID: string): string | null {
+export function ResolveStorageAccountForProvider(providerID: string): string | null {
   const accounts = FileStorageEngine.Instance.GetAccountsByProviderID(providerID);
   return accounts.length > 0 ? accounts[0].ID : null;
 }

@@ -134,7 +134,7 @@ export type ChartDataStatus =
     | { Kind: 'empty' }
     | { Kind: 'invalid'; Code: ChartDataIssueCode; Detail: string };
 
-export interface LegendItem { Label: string; Color: string; Key: string; }
+export interface LegendItem { Label: string; Color: string; Key: string; Muted?: boolean; LineStyle?: boolean; }
 export interface LegendFit { Visible: LegendItem[]; HiddenCount: number; Rows: number; }
 
 export interface ChartTableRow { Header: string; Cells: string[]; Key: string; }

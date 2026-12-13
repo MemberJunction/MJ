@@ -1,0 +1,75 @@
+<div class="shw-widget">
+  <mj-surface class="shw-kpi-strip" Level="base" Padding="sm" Radius="surface" aria-label="Scheduling health metrics">
+    <div class="shw-kpi-grid">
+      <mj-stat-tile
+        class="shw-kpi-tile"
+        Label="Health Score"
+        [Value]="HealthScore"
+        [IconName]="HealthTone === 'success' ? 'check' : 'alert-triangle'"
+        [IconTone]="HealthTone"
+        [Tone]="HealthTone"
+        Size="sm"
+        Level="elevated"
+        Elevation="sm"
+        [BadgeText]="FailureCount > 0 ? FailureCount + ' failures' : 'Healthy'"
+        [BadgeTone]="FailureCount > 0 ? 'error' : 'success'"
+        BadgeVariant="subtle" />
+      <mj-stat-tile
+        class="shw-kpi-tile"
+        Label="Active Jobs"
+        [Value]="ActiveJobCount"
+        IconName="activity"
+        IconTone="info"
+        Size="sm"
+        Level="elevated"
+        Elevation="sm"
+        [BadgeText]="LockedJobCount > 0 ? LockedJobCount + ' locked' : 'Unlocked'"
+        [BadgeTone]="LockedJobCount > 0 ? 'warning' : 'neutral'"
+        BadgeVariant="outline" />
+    </div>
+  </mj-surface>
+
+  @if (ErrorMessage) {
+    <mj-card class="shw-empty" Level="sunken" Padding="sm" Gap="none" Tone="error">
+      <mj-row Density="sm">
+        <span mjRowLeading aria-hidden="true">
+          <mj-icon Name="alert-triangle" Size="sm" Tone="error" [Decorative]="true" />
+        </span>
+        <span mjRowContent>{{ ErrorMessage }}</span>
+      </mj-row>
+    </mj-card>
+  } @else if (RecentRuns.length > 0) {
+    <mj-card class="shw-list" Level="base" Padding="xs" Gap="xs">
+      @for (run of RecentRuns; track run.ID) {
+        <mj-row
+          class="shw-row"
+          Density="sm"
+          [Interactive]="true"
+          (AfterSelect)="OnOpenRun(run)">
+          <span mjRowLeading aria-hidden="true">
+            <mj-icon
+              [Name]="run.Tone === 'success' ? 'check' : run.Tone === 'error' ? 'alert-triangle' : 'info'"
+              Size="sm"
+              [Tone]="run.Tone"
+              [Decorative]="true" />
+          </span>
+          <span mjRowContent class="shw-row-body">
+            <span class="shw-row-title">{{ run.JobName }}</span>
+          </span>
+          <span mjRowTrailing class="shw-row-trailing">
+            <mj-badge [Tone]="run.Tone" Variant="subtle" Size="xs" Pill>{{ run.Status }}</mj-badge>
+          </span>
+        </mj-row>
+      }
+    </mj-card>
+  } @else {
+    <mj-card class="shw-empty" Level="sunken" Padding="md" Gap="none">
+      <mj-row Density="sm">
+        <span mjRowLeading aria-hidden="true">
+          <mj-icon Name="info" Size="sm" Tone="neutral" [Decorative]="true" />
+        </span>
+        <span mjRowContent>No recent scheduled job runs.</span>
+      </mj-row>
+    </mj-card>
+  }
+</div>

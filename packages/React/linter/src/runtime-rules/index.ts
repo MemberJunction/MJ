@@ -21,6 +21,7 @@ import './no-import-statements';
 import './no-react-destructuring';
 import './no-require-statements';
 import './no-return-component';
+import './no-unsafe-eval-or-dom';
 import './no-use-reducer';
 import './no-unwrap-utility-libs';
 import './no-window-access';

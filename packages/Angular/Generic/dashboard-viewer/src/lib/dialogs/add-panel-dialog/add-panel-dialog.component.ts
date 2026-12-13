@@ -7,6 +7,7 @@ import {
     ViewChild,
     ViewContainerRef,
     ComponentRef,
+    Type,
     AfterViewInit,
     OnDestroy
 } from '@angular/core';
@@ -382,13 +383,15 @@ export class AddPanelDialogComponent implements AfterViewInit, OnDestroy {
         this.cdr.detectChanges();
 
         try {
-            // Use ClassFactory to create the config panel instance
-            const panelInstance = await MJGlobal.Instance.ClassFactory.CreateInstanceAsync<BaseConfigPanel>(
+            // Resolve the registered config panel class via ClassFactory WITHOUT instantiating
+            // outside Angular's DI context (panels using inject() would throw NG0203).
+            const registration = await MJGlobal.Instance.ClassFactory.GetRegistrationAsync(
                 BaseConfigPanel,
                 this.SelectedPartType.ConfigDialogClass
             );
 
-            if (!panelInstance) {
+            const componentClass = registration?.SubClass as Type<BaseConfigPanel> | undefined;
+            if (!componentClass) {
                 this.loadError = `Could not create config panel: ${this.SelectedPartType.ConfigDialogClass}`;
                 this.IsLoadingPanel = false;
                 this.CanAddPart = true; // Allow adding with default config
@@ -396,12 +399,9 @@ export class AddPanelDialogComponent implements AfterViewInit, OnDestroy {
                 return;
             }
 
-            // Get the component class from the instance
-            const componentClass = (panelInstance as object).constructor as typeof BaseConfigPanel;
-
-            // Clear the container and create the component
+            // Clear the container and create the component inside Angular's injection context
             this.ConfigPanelContainer.clear();
-            this.configPanelRef = this.ConfigPanelContainer.createComponent(componentClass as never);
+            this.configPanelRef = this.ConfigPanelContainer.createComponent<BaseConfigPanel>(componentClass);
 
             // Set inputs on the component
             const panel = this.configPanelRef.instance;

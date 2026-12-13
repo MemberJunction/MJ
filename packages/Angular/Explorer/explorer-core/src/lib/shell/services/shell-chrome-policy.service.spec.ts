@@ -293,6 +293,7 @@ describe('ShellChromePolicyService', () => {
             showGlobalSearch: false,
             showFloatingChat: false,
             showAppSwitcher: false,
+            showNavBarApps: false,
             showNotifications: true,
             showAdminMenuItems: false,
             isRestrictedParticipant: true,
@@ -462,6 +463,55 @@ describe('ShellChromePolicyService', () => {
         service.ngOnDestroy();
     });
 
+    it('treats the header app buttons separately from the switcher in role rules and user preferences', () => {
+        const service = new ShellChromePolicyService();
+        const standardUser = makeUser([{ RoleID: 'BBBB2222-2222-2222-2222-222222222222', Role: 'UI' }]);
+        const restrictedUser = makeUser([{ RoleID: 'DDDD4444-4444-4444-4444-444444444444', Role: 'External Participant' }]);
+        const loaded = {
+            loaded: true,
+            loadedForUserId: '11111111-1111-1111-1111-111111111111',
+            activeApps: [makeFakeUserApp('APP-1')],
+        };
+
+        // A preference that hides only the switcher keeps the header app buttons...
+        const switcherOff = createMockUserInfoEngine({
+            ...loaded,
+            settings: { [SHELL_CHROME_USER_PREFS_SETTING_KEY]: JSON.stringify({ showAppSwitcher: false }) },
+        });
+        const prefVis = service.EvaluateVisibility({ user: standardUser, userInfoEngine: switcherOff.engine });
+        expect(prefVis.showAppSwitcher).toBe(false);
+        expect(prefVis.showNavBarApps).toBe(true);
+
+        // ...and one that hides only the buttons keeps the switcher.
+        const buttonsOff = createMockUserInfoEngine({
+            ...loaded,
+            settings: { [SHELL_CHROME_USER_PREFS_SETTING_KEY]: JSON.stringify({ showNavBarApps: false }) },
+        });
+        const buttonsVis = service.EvaluateVisibility({ user: standardUser, userInfoEngine: buttonsOff.engine });
+        expect(buttonsVis.showAppSwitcher).toBe(true);
+        expect(buttonsVis.showNavBarApps).toBe(false);
+
+        // A role rule that hides the switcher for a non-restricted role keeps the buttons too.
+        const plain = createMockUserInfoEngine(loaded);
+        const ruleVis = service.EvaluateVisibility({
+            user: standardUser,
+            userInfoEngine: plain.engine,
+            configOverride: {
+                roleRules: [{ roleName: 'UI', isRestrictedParticipant: false, visibility: { showAppSwitcher: false } }],
+            },
+        });
+        expect(ruleVis.isRestrictedParticipant).toBe(false);
+        expect(ruleVis.showAppSwitcher).toBe(false);
+        expect(ruleVis.showNavBarApps).toBe(true);
+
+        // Restricted participants get neither by default.
+        const restrictedVis = service.EvaluateVisibility({ user: restrictedUser, userInfoEngine: plain.engine });
+        expect(restrictedVis.showAppSwitcher).toBe(false);
+        expect(restrictedVis.showNavBarApps).toBe(false);
+
+        service.ngOnDestroy();
+    });
+
     it('narrows ShellChromeFlags monotonically via ApplyShellChromeVisibilityToFlags and compares snapshots accurately', () => {
         const baseline: ShellChromeFlags = {
             searchBar: true,
@@ -469,6 +519,7 @@ describe('ShellChromePolicyService', () => {
             notifications: true,
             appSwitcher: true,
             appSwitcherStyle: 'auto',
+            navBarApps: true,
             appNav: true,
             chatOverlay: true,
             recordOpenStyle: 'records',
@@ -481,6 +532,7 @@ describe('ShellChromePolicyService', () => {
             notifications: false,
             appSwitcher: false,
             appSwitcherStyle: 'auto',
+            navBarApps: false,
             appNav: true,
             chatOverlay: false,
             recordOpenStyle: 'records',

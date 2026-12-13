@@ -1,0 +1,105 @@
+{
+  "TestId": "44A16E03-946B-4A10-820E-EDB5603E0C91",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "d3b6f3e0",
+  "RecordedAt": "2026-12-05T14:57:41.401Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword",
+    "baseUrl",
+    "apiUrl",
+    "authStateFile"
+  ],
+  "Steps": [
+    {
+      "Instruction": "We are on the MJ: Entities grid. Let's click the first entity row (Index 28) to open its preview.",
+      "UrlBefore": "%baseUrl%/app/data-explorer/Data?entity=MJ: Entities",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "row",
+          "Name": "MJ: Explorer Navigation Items\nTable to store navigation items for MemberJunction Explorer\nExplorerNavigationItem\nvwExplo",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[4]/mj-view-workspace[1]/div[1]/div[2]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/mj-entity-data-grid[1]/div[1]/div[2]/ag-grid-angular[1]/div[3]/div[1]/div[2]/div[3]/div[1]/div[2]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 50,
+            "YMin": 406,
+            "XMax": 2550,
+            "YMax": 446
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "%baseUrl%/app/data-explorer/Data?entity=MJ: Entities"
+      }
+    },
+    {
+      "Instruction": "The preview panel for MJ: Explorer Navigation Items is open. I will click 'Open Full Record' (Index 70) to open the full Entity form.",
+      "UrlBefore": "%baseUrl%/app/data-explorer/Data?entity=MJ: Entities",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Open Full Record",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[3]/mj-entity-record-detail-panel[1]/div[1]/div[3]/button[1]",
+          "BoundingBox": {
+            "XMin": 901,
+            "YMin": 664,
+            "XMax": 1260,
+            "YMax": 704
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "%baseUrl%/app/data-explorer/Data?entity=MJ: Entities"
+      },
+      "Postcondition": {
+        "UrlPattern": "%baseUrl%/app/data-explorer/record/MJ:%20Entities/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "We are on the full Entity form for MJ: Explorer Navigation Items. I will click the 'Fields' tab/section (Index 19) on the left to view the related Entity Fields.",
+      "UrlBefore": "%baseUrl%/app/data-explorer/record/MJ:%20Entities/ID%7C{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Fields",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/mj-entity-form[1]/div[1]/div[1]/nav[1]/button[2]",
+          "BoundingBox": {
+            "XMin": 8,
+            "YMin": 340,
+            "XMax": 55,
+            "YMax": 394
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "%baseUrl%/app/data-explorer/record/MJ:%20Entities/ID%7C{uuid}"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "%baseUrl%/app/data-explorer/record/MJ:%20Entities/ID%7C{uuid}",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

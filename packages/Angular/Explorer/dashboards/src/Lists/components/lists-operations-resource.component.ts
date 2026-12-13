@@ -1,17 +1,18 @@
-import { Component, ViewEncapsulation, ChangeDetectorRef, OnDestroy } from '@angular/core';
+import { ChangeDetectionStrategy, Component, Input, ViewEncapsulation, ChangeDetectorRef, OnDestroy } from '@angular/core';
 import { RegisterClass , UUIDsEqual } from '@memberjunction/global';
 import { BaseResourceComponent, SharedService } from '@memberjunction/ng-shared';
-import { ResourceData, MJListEntity, MJListDetailEntity, MJUserSettingEntity, MJUserViewEntity, UserInfoEngine } from '@memberjunction/core-entities';
-import { Metadata, RunView, EntityInfo, CompositeKey } from '@memberjunction/core';
+import { ResourceData, MJListEntity, MJUserSettingEntity, MJUserViewEntity, UserInfoEngine } from '@memberjunction/core-entities';
+import { Metadata, RunView, EntityInfo, CompositeKey, IMetadataProvider } from '@memberjunction/core';
 import { Subject } from 'rxjs';
 import { ListSetOperationsService, SetOperand, VennData, VennIntersection, SetOperation, SetOperationResult, OperandCacheKey } from '../services/list-set-operations.service';
 import { VennRegionClickEvent } from './venn-diagram/venn-diagram.component';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { ExportService } from '@memberjunction/ng-export-service';
 import { GraphQLDataProvider, GraphQLListsClient } from '@memberjunction/graphql-dataprovider';
-import type { ListDelta, ListSource } from '@memberjunction/lists-base';
+import type { ApplyResult, ListDelta, ListSource } from '@memberjunction/lists-base';
 import { ValidateEnumParam, ValidateStringParam } from '../../shared/agent-tool-validation';
 import { BuildRecordIdFilter } from '../../shared/record-id-filter';
+import { CreateListsClient, IsPartialListResult, ListResultFailedCount, PluralizeRecords } from '../../shared/lists-client';
 import { ResolveVennRegion } from './lists-operations-region-resolver';
 import { BuildListOperationsAgentContext, ResolveNamedRecord, BuildNotFoundError } from '../lists-agent-context';
 interface ListSelection {
@@ -55,30 +56,49 @@ interface EntityOption {
 @Component({
   standalone: false,
   selector: 'mj-lists-operations-resource',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <div class="operations-container">
-      <!-- Header -->
-      <div class="operations-header">
-        <div class="header-top">
-          <div class="header-title">
-            <i class="fa-solid fa-diagram-project"></i>
-            <h2>List Operations</h2>
-          </div>
-          @if (totalOperandCount > 0 || selectedEntityId) {
-            <button
-              class="clear-all-btn"
-              (click)="clearAllSelections()"
-              title="Clear all selections">
-              <i class="fa-solid fa-xmark"></i>
-              Clear
-            </button>
+    @if (EmbeddedInHub) {
+      <div class="operations-embedded" data-testid="lists-operations-embedded">
+        <mj-page-header-interior
+          Title="Set Operations"
+          Subtitle="Visualize overlaps and perform Union, Intersection, and Difference across lists and views">
+          @if (TotalOperandCount > 0 || SelectedEntityId) {
+            <div actions>
+              <button mjButton type="button" variant="outline" size="sm" (click)="ClearAllSelections()" title="Clear all selections">
+                <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                <span>Clear</span>
+              </button>
+            </div>
           }
-        </div>
-        <div class="header-subtitle">
-          Visualize overlaps and perform set operations on your lists
+        </mj-page-header-interior>
+        <div class="operations-embedded__body">
+          <ng-container *ngTemplateOutlet="operationsBody"></ng-container>
         </div>
       </div>
-    
+    } @else {
+      <mj-page-layout>
+        <mj-page-header
+          Title="Set Operations"
+          Icon="fa-solid fa-diagram-project"
+          Subtitle="Visualize overlaps and perform Union, Intersection, and Difference across lists and views">
+          @if (TotalOperandCount > 0 || SelectedEntityId) {
+            <div actions>
+              <button mjButton type="button" variant="outline" size="sm" (click)="ClearAllSelections()" title="Clear all selections">
+                <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                <span>Clear</span>
+              </button>
+            </div>
+          }
+        </mj-page-header>
+        <mj-page-body [Padding]="false">
+          <ng-container *ngTemplateOutlet="operationsBody"></ng-container>
+        </mj-page-body>
+      </mj-page-layout>
+    }
+
+    <ng-template #operationsBody>
+    <div class="operations-container">
       <!-- Main Content -->
       <div class="operations-content">
         <!-- Left Panel: List Selection -->
@@ -96,17 +116,16 @@ interface EntityOption {
           <div class="entity-filter-section">
             <label class="filter-label">Filter by Entity</label>
             <div class="entity-selector">
-              <select
-                [(ngModel)]="selectedEntityId"
-                (ngModelChange)="onEntityFilterChange()"
-                class="entity-select">
-                <option value="">All Entities</option>
-                @for (entity of entityOptions; track entity.id) {
-                  <option [value]="entity.id">
-                    {{entity.name}} ({{entity.listCount}})
-                  </option>
-                }
-              </select>
+              <mj-dropdown
+                AriaLabel="Filter operands by entity"
+                [Data]="EntityDropdownOptions"
+                TextField="Label"
+                ValueField="Value"
+                [ValuePrimitive]="true"
+                [Filterable]="true"
+                [ngModel]="SelectedEntityId"
+                (ValueChange)="OnEntityDropdownChange($event)">
+              </mj-dropdown>
             </div>
           </div>
     
@@ -230,16 +249,16 @@ interface EntityOption {
             <div class="quick-operations">
               <h4>Quick Operations</h4>
               <div class="operation-buttons">
-                <button class="op-btn" (click)="performOperation('union')" [disabled]="isCalculating">
-                  <i class="fa-solid fa-layer-group"></i>
+                <button mjButton type="button" variant="outline" size="sm" (click)="PerformOperation('union')" [disabled]="IsCalculating">
+                  <i class="fa-solid fa-layer-group" aria-hidden="true"></i>
                   <span>Union All</span>
                 </button>
-                <button class="op-btn" (click)="performOperation('intersection')" [disabled]="isCalculating">
-                  <i class="fa-solid fa-circle-notch"></i>
+                <button mjButton type="button" variant="outline" size="sm" (click)="PerformOperation('intersection')" [disabled]="IsCalculating">
+                  <i class="fa-solid fa-circle-notch" aria-hidden="true"></i>
                   <span>Intersection</span>
                 </button>
-                <button class="op-btn" (click)="performOperation('symmetric_difference')" [disabled]="isCalculating">
-                  <i class="fa-solid fa-arrows-split-up-and-left"></i>
+                <button mjButton type="button" variant="outline" size="sm" (click)="PerformOperation('symmetric_difference')" [disabled]="IsCalculating">
+                  <i class="fa-solid fa-arrows-split-up-and-left" aria-hidden="true"></i>
                   <span>Unique Each</span>
                 </button>
               </div>
@@ -474,17 +493,17 @@ interface EntityOption {
             </div>
 
             <div class="compose-footer">
-              <button class="op-btn" (click)="previewCompose()" [disabled]="isCalculating || isComposing">
-                <i class="fa-solid fa-eye"></i>
-                <span>Preview Result</span>
-              </button>
-              <button class="op-btn op-btn--primary" (click)="composeAndSave()" [disabled]="!canCompose || isCalculating || isComposing">
-                @if (isComposing) {
-                  <i class="fa-solid fa-spinner fa-spin"></i>
+              <button mjButton type="button" variant="primary" size="sm" (click)="ComposeAndSave()" [disabled]="!CanCompose || IsCalculating || IsComposing">
+                @if (IsComposing) {
+                  <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
                 } @else {
-                  <i class="fa-solid fa-bolt"></i>
+                  <i class="fa-solid fa-bolt" aria-hidden="true"></i>
                 }
-                <span>{{ isComposing ? 'Composing…' : 'Compute & Save' }}</span>
+                <span>{{ IsComposing ? 'Composing…' : 'Compute & Save' }}</span>
+              </button>
+              <button mjButton type="button" variant="outline" size="sm" (click)="PreviewCompose()" [disabled]="IsCalculating || IsComposing">
+                <i class="fa-solid fa-eye" aria-hidden="true"></i>
+                <span>Preview Result</span>
               </button>
               <div class="compose-footer__spacer"></div>
               @if (lastOperationResult) {
@@ -613,13 +632,13 @@ interface EntityOption {
             </div>
           </div>
           <div class="modal-footer">
-            <button class="btn-primary" (click)="confirmCreateList()" [disabled]="!newListName || isSaving">
-              @if (isSaving) {
-                <i class="fa-solid fa-spinner fa-spin"></i>
+            <button mjButton type="button" variant="primary" size="sm" (click)="ConfirmCreateList()" [disabled]="!NewListName || IsSaving">
+              @if (IsSaving) {
+                <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
               }
-              {{isSaving ? 'Creating...' : 'Create List'}}
+              {{IsSaving ? 'Creating...' : 'Create List'}}
             </button>
-            <button class="btn-secondary" (click)="cancelCreateDialog()">Cancel</button>
+            <button mjButton type="button" variant="outline" size="sm" (click)="CancelCreateDialog()">Cancel</button>
           </div>
         </div>
       }
@@ -679,30 +698,49 @@ interface EntityOption {
             </div>
           </div>
           <div class="modal-footer">
-            <button class="btn-primary" (click)="confirmAddToList()" [disabled]="!selectedTargetListId || isSaving">
-              @if (isSaving) {
-                <i class="fa-solid fa-spinner fa-spin"></i>
+            <button mjButton type="button" variant="primary" size="sm" (click)="ConfirmAddToList()" [disabled]="!SelectedTargetListId || IsSaving">
+              @if (IsSaving) {
+                <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
               }
-              {{isSaving ? 'Adding...' : 'Add to List'}}
+              {{IsSaving ? 'Adding...' : 'Add to List'}}
             </button>
-            <button class="btn-secondary" (click)="cancelAddToListDialog()">Cancel</button>
+            <button mjButton type="button" variant="outline" size="sm" (click)="CancelAddToListDialog()">Cancel</button>
           </div>
         </div>
       }
     </div>
+    </ng-template>
     `,
   styles: [`
     :host {
-      display: block;
+      display: flex;
+      flex-direction: column;
       width: 100%;
       height: 100%;
+      min-height: 0;
+    }
+
+    .operations-embedded {
+      display: flex;
+      flex-direction: column;
+      flex: 1;
+      height: 100%;
+      min-height: 0;
+      overflow: hidden;
+      background: var(--mj-bg-page);
+    }
+
+    .operations-embedded__body {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
     }
 
     .operations-container {
       display: flex;
       flex-direction: column;
-      height: 100%;
-      background: var(--mj-bg-surface);
+      min-height: 100%;
+      background: var(--mj-bg-page);
     }
 
     .operations-header {
@@ -778,7 +816,8 @@ interface EntityOption {
     .selection-panel,
     .results-panel {
       background: var(--mj-bg-surface-card);
-      border-radius: 8px;
+      border: 1px solid var(--mj-border-default);
+      border-radius: 10px;
       box-shadow: var(--mj-shadow-sm);
       display: flex;
       flex-direction: column;
@@ -787,7 +826,8 @@ interface EntityOption {
 
     .venn-panel {
       background: var(--mj-bg-surface-card);
-      border-radius: 8px;
+      border: 1px solid var(--mj-border-default);
+      border-radius: 10px;
       box-shadow: var(--mj-shadow-sm);
       position: relative;
       min-height: 400px;
@@ -1816,6 +1856,22 @@ interface EntityOption {
 export class ListsOperationsResource extends BaseResourceComponent implements OnDestroy {
   protected override destroy$ = new Subject<void>();
 
+  /** Optional non-default metadata provider forwarded from a parent hub. */
+  @Input() override Provider: IMetadataProvider | null = null;
+
+  /** ResourceData forwarded from ListsHubResource so tab/app context stays intact. */
+  @Input() set HubData(value: ResourceData | null) {
+    if (value) {
+      this.Data = value;
+    }
+  }
+
+  /** When true, renders interior chrome and lets ListsHubResource own tab lifecycle, URL params, and agent context. */
+  @Input() EmbeddedInHub = false;
+
+  /** Searchable entity options formatted for `<mj-dropdown>`. */
+  public EntityDropdownOptions: Array<{ Label: string; Value: string }> = [{ Label: 'All Entities', Value: '' }];
+
   MaxLists = 4;
 
   /** @deprecated Use {@link MaxLists}. */
@@ -2292,9 +2348,31 @@ export class ListsOperationsResource extends BaseResourceComponent implements On
     this.setOperationsService.Provider = this.ProviderToUse;
     await this.LoadAvailableLists();
     await this.loadSavedState();
-    this.registerAgentTools();
+    if (!this.EmbeddedInHub) {
+      this.applyQueryParams(this.GetQueryParams());
+      this.registerAgentTools();
+      this.publishAgentContext();
+      this.NotifyLoadComplete();
+    }
+    this.cdr.markForCheck();
+  }
+
+  protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+    if (this.EmbeddedInHub) return;
+    this.applyQueryParams(params);
+    this.FilterAvailableLists();
+    this.FilterAvailableViews();
     this.publishAgentContext();
-    this.NotifyLoadComplete();
+    this.cdr.markForCheck();
+  }
+
+  private applyQueryParams(params: Record<string, string>): void {
+    if (typeof params['entity'] === 'string') {
+      this.SelectedEntityId = params['entity'];
+    }
+    if (typeof params['q'] === 'string') {
+      this.ListSearchTerm = params['q'];
+    }
   }
 
   // ================================================================
@@ -2321,6 +2399,7 @@ export class ListsOperationsResource extends BaseResourceComponent implements On
    * change so the agent always knows what is on the canvas.
    */
   private publishAgentContext(): void {
+    if (this.EmbeddedInHub) return;
     this.navigationService.SetAgentContext(this, BuildListOperationsAgentContext({
       // Deep context: the operands on the canvas (name / kind / entity), the
       // entity-filter options, the available Venn regions, and a preview of the
@@ -2589,6 +2668,21 @@ export class ListsOperationsResource extends BaseResourceComponent implements On
         listCount: data.count
       }))
       .sort((a, b) => a.name.localeCompare(b.name));
+
+    this.EntityDropdownOptions = [
+      { Label: 'All Entities', Value: '' },
+      ...this.EntityOptions.map(e => ({
+        Label: `${e.name} (${e.listCount})`,
+        Value: e.id,
+      })),
+    ];
+    this.cdr.markForCheck();
+  }
+
+  /** Handles `<mj-dropdown>` entity filter selection. */
+  public OnEntityDropdownChange(value: unknown): void {
+    this.SelectedEntityId = typeof value === 'string' ? value : '';
+    this.OnEntityFilterChange();
   }
 
   /**
@@ -2609,8 +2703,12 @@ export class ListsOperationsResource extends BaseResourceComponent implements On
     }
     this.FilterAvailableLists();
     this.FilterAvailableViews();
+    if (!this.EmbeddedInHub) {
+      this.UpdateQueryParams({ entity: this.SelectedEntityId || null });
+    }
     this.saveState();
     this.publishAgentContext();
+    this.cdr.markForCheck();
   }
 
   /** @deprecated Use {@link OnEntityFilterChange}. */
@@ -3353,58 +3451,25 @@ export class ListsOperationsResource extends BaseResourceComponent implements On
 
   async ConfirmCreateList() {
     if (!this.NewListName || this.RecordsToAdd.length === 0) return;
-
-    // Get entity ID from selected lists
     if (this.SelectedLists.length === 0) return;
-    const entityId = this.SelectedLists[0].list.EntityID;
+    const listName = this.NewListName;
 
     this.IsSaving = true;
     this.cdr.detectChanges();
 
     try {
-      const md = this.ProviderToUse;
-      const tg = await md.CreateTransactionGroup();
-
-      // Queue the list plus all of its initial detail records in a single transaction.
-      // NewRecord() assigns a client-side UUID so the details can reference list.ID
-      // before the list actually persists.
-      const list = await md.GetEntityObject<MJListEntity>('MJ: Lists', md.CurrentUser);
-      list.NewRecord();
-      list.Name = this.NewListName;
-      list.Description = this.NewListDescription || null;
-      list.EntityID = entityId;
-      list.UserID = md.CurrentUser!.ID;
-      list.TransactionGroup = tg;
-      await list.Save();
-
-      for (const recordId of this.RecordsToAdd) {
-        const detail = await md.GetEntityObject<MJListDetailEntity>('MJ: List Details', md.CurrentUser);
-        detail.NewRecord();
-        detail.ListID = list.ID;
-        detail.RecordID = recordId;
-        detail.Sequence = 0;
-        detail.TransactionGroup = tg;
-        await detail.Save();
-      }
-
-      if (!await tg.Submit()) {
-        this.notificationService.CreateSimpleNotification(
-          'Failed to create list — all changes have been rolled back',
-          'error',
-          4000
-        );
+      const result = await CreateListsClient(this.ProviderToUse).CreateListFromRecords({
+        EntityName: this.SelectedLists[0].entityName,
+        RecordIds: this.RecordsToAdd,
+        ListName: listName,
+        Description: this.NewListDescription || undefined,
+      });
+      if (!result.CreatedListId) {
+        this.notificationService.CreateSimpleNotification(`Failed to create list: ${result.Message}`, 'error', 5000);
         return;
       }
-
-      this.notificationService.CreateSimpleNotification(
-        `Created "${this.NewListName}" with ${this.RecordsToAdd.length} items`,
-        'success',
-        3000
-      );
-
+      this.notifyMembersWritten(result, `Created "${listName}" with ${PluralizeRecords(result.Counts?.Added ?? 0, 'item')}`);
       this.CancelCreateDialog();
-
-      // Refresh available lists
       await this.LoadAvailableLists();
     } catch (error) {
       console.error('Error creating list:', error);
@@ -3412,6 +3477,20 @@ export class ListsOperationsResource extends BaseResourceComponent implements On
     } finally {
       this.IsSaving = false;
       this.cdr.detectChanges();
+    }
+  }
+
+  /**
+   * Shows the outcome of a member write that ran: `summary` on success, `summary` plus the failed
+   * count on a partial success, and the server message on any other failure.
+   */
+  private notifyMembersWritten(result: ApplyResult, summary: string): void {
+    if (result.Success) {
+      this.notificationService.CreateSimpleNotification(summary, 'success', 3000);
+    } else if (IsPartialListResult(result)) {
+      this.notificationService.CreateSimpleNotification(`${summary}; ${ListResultFailedCount(result)} failed`, 'warning', 5000);
+    } else {
+      this.notificationService.CreateSimpleNotification(`Failed to add records: ${result.Message}`, 'error', 5000);
     }
   }
 
@@ -3521,41 +3600,16 @@ export class ListsOperationsResource extends BaseResourceComponent implements On
    * Confirm adding records to selected list
    */
   async ConfirmAddToList(): Promise<void> {
-    if (!this.SelectedTargetListId || this.RecordsToAdd.length === 0) return;
+    const targetListId = this.SelectedTargetListId;
+    if (!targetListId || this.RecordsToAdd.length === 0) return;
 
     this.IsSaving = true;
     this.cdr.detectChanges();
 
     try {
-      const md = this.ProviderToUse;
-      const tg = await md.CreateTransactionGroup();
-
-      for (const recordId of this.RecordsToAdd) {
-        const detail = await md.GetEntityObject<MJListDetailEntity>('MJ: List Details', md.CurrentUser);
-        detail.ListID = this.SelectedTargetListId;
-        detail.RecordID = recordId;
-        detail.Sequence = 0;
-        detail.TransactionGroup = tg;
-        await detail.Save();
-      }
-
-      const success = await tg.Submit();
-
-      if (success) {
-        const targetList = this.AvailableLists.find(l => UUIDsEqual(l.ID, this.SelectedTargetListId));
-        this.notificationService.CreateSimpleNotification(
-          `Added ${this.RecordsToAdd.length} records to "${targetList?.Name || 'list'}"`,
-          'success',
-          3000
-        );
-      } else {
-        this.notificationService.CreateSimpleNotification(
-          'Failed to add some records',
-          'warning',
-          4000
-        );
-      }
-
+      const result = await CreateListsClient(this.ProviderToUse).AddRecordsToList(targetListId, this.RecordsToAdd);
+      const targetList = this.AvailableLists.find(l => UUIDsEqual(l.ID, targetListId));
+      this.notifyMembersWritten(result, `Added ${PluralizeRecords(result.Counts?.Added ?? 0)} to "${targetList?.Name || 'list'}"`);
       this.CancelAddToListDialog();
     } catch (error) {
       console.error('Error adding to list:', error);

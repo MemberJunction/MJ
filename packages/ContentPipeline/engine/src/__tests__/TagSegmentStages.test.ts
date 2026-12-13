@@ -540,4 +540,61 @@ describe('SegmentStage', () => {
             segmentSpy.mockRestore();
         }
     });
+
+    it('emits 1 MediaPassthrough chunk for textless image, audio, and video items with FileID or in-memory media', async () => {
+        for (const modality of ['image', 'audio', 'video'] as const) {
+            const record = item(null);
+            record.Propose('Modality', modality, 6, 'Extract');
+            record.Propose('Title', `Sample ${modality} diagram`, 6, 'Extract');
+            record.SetExtension('Pipeline', 'fileID', `FILE-${modality.toUpperCase()}`);
+
+            const outcome = await new SegmentStage().Run(record, contextWith());
+            expect(outcome.Status).toBe('Complete');
+            expect(record.GetExtension<string>('Segment', 'segmenterKey')).toBe('MediaPassthrough');
+            expect(record.GetExtension<number>('Segment', 'segmentCount')).toBe(1);
+            expect(record.Children).toHaveLength(1);
+
+            const chunk = record.Children[0];
+            expect(chunk.Entity).toBe('Content Item Chunk');
+            expect(chunk.Get('Modality')).toBe(modality);
+            expect(chunk.Get('Text')).toBe('');
+            expect(chunk.GetExtension<Record<string, unknown>>('Pipeline', 'columns')).toEqual({
+                Sequence: 0,
+                SegmenterKey: 'MediaPassthrough',
+                SegmentTitle: `Sample ${modality} diagram`,
+                EmbeddingStatus: 'Pending',
+            });
+            expect(chunk.GetExtension<string>('Pipeline', 'embeddingStatus')).toBe('Pending');
+        }
+
+        // In-memory mediaBlocks without FileID also trigger MediaPassthrough
+        const inMemImage = item('');
+        inMemImage.Propose('Modality', 'image', 6, 'Extract');
+        inMemImage.Propose('Title', 'In-Memory Architecture Diagram', 6, 'Extract');
+        inMemImage.SetExtension('Pipeline', 'mediaBlocks', [
+            {
+                Type: 'image_url',
+                MimeType: 'image/png',
+                Content: 'data:image/png;base64,AAAA',
+                ContentSHA256: 'a'.repeat(64),
+            },
+        ]);
+        const inMemOutcome = await new SegmentStage().Run(inMemImage, contextWith());
+        expect(inMemOutcome.Status).toBe('Complete');
+        expect(inMemImage.Children).toHaveLength(1);
+        expect(inMemImage.Children[0].GetExtension<string>('Pipeline', 'segmenterKey')).toBe('MediaPassthrough');
+    });
+
+    it('still skips textless text items (even with FileID) and textless media items with no FileID or media blocks', async () => {
+        const textlessText = item('');
+        textlessText.Propose('Modality', 'text', 6, 'Extract');
+        textlessText.SetExtension('Pipeline', 'fileID', 'FILE-TEXT-EMPTY');
+        expect((await new SegmentStage().Run(textlessText, contextWith())).Status).toBe('Skipped');
+        expect(textlessText.Children).toHaveLength(0);
+
+        const emptyImage = item(null);
+        emptyImage.Propose('Modality', 'image', 6, 'Extract');
+        expect((await new SegmentStage().Run(emptyImage, contextWith())).Status).toBe('Skipped');
+        expect(emptyImage.Children).toHaveLength(0);
+    });
 });

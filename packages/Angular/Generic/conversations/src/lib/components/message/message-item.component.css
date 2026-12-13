@@ -137,14 +137,14 @@
 
 :host ::ng-deep .mention-badge.entity {
   background: var(--mj-status-success);
-  color: var(--mj-text-inverse);
+  color: var(--mj-status-on-success);
   border: 2px solid color-mix(in srgb, var(--mj-status-success) 40%, transparent);
   box-shadow: var(--mj-shadow-md);
 }
 
 :host ::ng-deep .mention-badge.query {
   background: var(--mj-status-warning);
-  color: var(--mj-text-inverse);
+  color: var(--mj-status-on-warning);
   border: 2px solid color-mix(in srgb, var(--mj-status-warning) 40%, transparent);
   box-shadow: var(--mj-shadow-md);
 }
@@ -165,12 +165,33 @@
   justify-content: center;
 }
 
+:host ::ng-deep .mention-badge.record.citation-chip {
+  padding: 2px 9px;
+  font-size: 12.5px;
+  gap: 5px;
+  background: var(--mj-citation-chip-bg, var(--mj-brand-primary));
+  color: var(--mj-citation-chip-color, var(--mj-text-inverse));
+  border-color: color-mix(in srgb, var(--mj-citation-chip-bg, var(--mj-brand-primary)) 40%, transparent);
+}
+
+:host ::ng-deep .mention-badge.record.citation-chip .citation-index {
+  font-size: 10.5px;
+  font-weight: 700;
+  opacity: 0.9;
+  letter-spacing: 0.01em;
+}
+
+:host ::ng-deep .mention-badge.record:focus-visible {
+  outline: none;
+  box-shadow: var(--mj-focus-ring);
+}
+
 /* Skills: standard green fallback (AISkill.Color overrides via inline style) + sharp-cornered
    rectangle — the shape differentiates skills from the rounded agent/user/entity pills.
    Keep color + shape in sync with the composer chip (mention-editor's createMentionChip). */
 :host ::ng-deep .mention-badge.skill {
   background: var(--mj-status-success);
-  color: var(--mj-text-inverse);
+  color: var(--mj-status-on-success);
   border: 2px solid color-mix(in srgb, var(--mj-text-inverse) 35%, transparent);
   border-radius: 4px;
   box-shadow: var(--mj-shadow-md);
@@ -1703,7 +1724,7 @@
   gap: 6px;
   padding: 4px 12px;
   background: var(--mj-status-success);
-  color: var(--mj-text-inverse);
+  color: var(--mj-status-on-success);
   border: 2px solid color-mix(in srgb, var(--mj-status-success) 40%, transparent);
   border-radius: 16px;
   font-size: 13px;
@@ -1740,7 +1761,7 @@
   gap: 8px;
   padding: 8px 12px;
   background: var(--mj-status-success);
-  color: var(--mj-text-inverse);
+  color: var(--mj-status-on-success);
   font-weight: 600;
   font-size: 13px;
   border-radius: 12px 12px 0 0;
@@ -1802,6 +1823,25 @@
 :host ::ng-deep .form-response-pill.single-field:hover {
   transform: translateY(-1px);
   box-shadow: var(--mj-shadow-lg);
+}
+
+:host ::ng-deep .form-response-pill.single-field.approval-pill--rejected {
+  background: var(--mj-status-error);
+  border-color: color-mix(in srgb, var(--mj-status-error) 40%, transparent);
+}
+
+:host ::ng-deep .form-response-pill.multi-field.approval-pill--rejected .pill-header {
+  background: var(--mj-status-error);
+  border-color: color-mix(in srgb, var(--mj-status-error) 40%, transparent);
+}
+
+:host ::ng-deep .form-response-pill.multi-field.approval-pill--rejected .pill-fields {
+  background: color-mix(in srgb, var(--mj-status-error) 8%, transparent);
+  border-color: color-mix(in srgb, var(--mj-status-error) 40%, transparent);
+}
+
+:host ::ng-deep .form-response-pill.multi-field.approval-pill--rejected .field-question {
+  color: var(--mj-status-error-text);
 }
 
 :host ::ng-deep .form-response-pill.multi-field:hover {
@@ -2741,5 +2781,35 @@
   outline-offset: 2px;
   border-radius: 12px;
   transition: outline-color 0.3s ease;
+}
+
+.message-source-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--mj-brand-primary);
+  background: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface));
+  border: 1px solid color-mix(in srgb, var(--mj-brand-primary) 24%, var(--mj-border-default));
+  max-width: 280px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.message-source-badge i {
+  font-size: 10px;
+  flex-shrink: 0;
+}
+
+.message-source-badge-detail {
+  font-weight: 500;
+  color: var(--mj-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 

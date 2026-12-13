@@ -331,9 +331,10 @@ export abstract class BaseModelRunner {
   private readonly _pendingFailoverFields = new WeakMap<MJAIPromptRunEntityExtended, (run: MJAIPromptRunEntityExtended) => void>();
 
   /**
-   * Tracks `MJAIPromptRunEntityExtended` instances created on this runner by normalized UUID so a child
-   * prompt run (`params.parentPromptRunId`) whose parent's INSERT is still in flight can chain its INSERT
-   * via `_promptRunQueue.InsertAfter(childRun, parentRun)` and never violate `FK_AIPromptRun_ParentID`.
+   * Tracks `MJAIPromptRunEntityExtended` instances created on this runner by normalized UUID while
+   * their initial INSERT is in flight so a child prompt run (`params.parentPromptRunId`) can chain
+   * its INSERT via `_promptRunQueue.InsertAfter(childRun, parentRun)` (`FK_AIPromptRun_ParentID`).
+   * Each entry removes itself deterministically as soon as `_promptRunQueue.Settled(promptRun)` resolves.
    */
   private readonly _trackedPromptRunsById = new Map<string, MJAIPromptRunEntityExtended>();
 
@@ -914,11 +915,11 @@ export abstract class BaseModelRunner {
       // Include models matching any config in the chain, plus null-config (universal fallback)
       return allPromptModels.filter(
         pm => (pm.ConfigurationID && chainIds.has(NormalizeUUID(pm.ConfigurationID))) ||
-              pm.ConfigurationID === null
+              !pm.ConfigurationID
       );
     } else {
       // No config specified - only include null-config models
-      return allPromptModels.filter(pm => pm.ConfigurationID === null);
+      return allPromptModels.filter(pm => !pm.ConfigurationID);
     }
   }
 
@@ -936,14 +937,14 @@ export abstract class BaseModelRunner {
       return promptModels.sort((a, b) => (b.Priority || 0) - (a.Priority || 0));
     }
 
-    // Get the configuration inheritance chain and create position map
+    // Get the configuration inheritance chain and create case-insensitive UUID position map
     const chain = AIEngine.Instance.GetConfigurationChain(configurationId);
-    const chainOrder = new Map(chain.map((c, index) => [c.ID, index]));
+    const chainOrder = new Map(chain.map((c, index) => [NormalizeUUID(c.ID), index]));
 
     return promptModels.sort((a, b) => {
       // Primary: Chain position (lower index = higher priority, null config = last)
-      const aChainPos = a.ConfigurationID ? (chainOrder.get(a.ConfigurationID) ?? 999) : 1000;
-      const bChainPos = b.ConfigurationID ? (chainOrder.get(b.ConfigurationID) ?? 999) : 1000;
+      const aChainPos = a.ConfigurationID ? (chainOrder.get(NormalizeUUID(a.ConfigurationID)) ?? 999) : 1000;
+      const bChainPos = b.ConfigurationID ? (chainOrder.get(NormalizeUUID(b.ConfigurationID)) ?? 999) : 1000;
 
       if (aChainPos !== bChainPos) {
         return aChainPos - bChainPos; // Lower chain position first (child before parent)
@@ -1510,6 +1511,11 @@ export abstract class BaseModelRunner {
     await this.FlushPendingSaves();
   }
 
+  /** Number of prompt runs currently held for parent/child INSERT chaining. Exposed for diagnostics and tests. */
+  public get TrackedPromptRunCount(): number {
+    return this._trackedPromptRunsById.size;
+  }
+
   /**
    * Creates the `MJ: AI Prompt Runs` record for one model call, fills the fields every runner shares,
    * lets the subclass add its own request fields, then queues the INSERT (fire-and-forget).
@@ -1641,8 +1647,9 @@ export abstract class BaseModelRunner {
 
       applyRequestFields?.(promptRun);
 
-      if (promptRun.ID) {
-        this._trackedPromptRunsById.set(NormalizeUUID(promptRun.ID), promptRun);
+      const trackedKey = promptRun.ID ? NormalizeUUID(promptRun.ID) : null;
+      if (trackedKey) {
+        this._trackedPromptRunsById.set(trackedKey, promptRun);
       }
 
       // Persist the initial 'Running' record fire-and-forget. The ID was already assigned by
@@ -1659,6 +1666,16 @@ export abstract class BaseModelRunner {
         this._promptRunQueue.InsertAfter(promptRun, parentRun);
       } else {
         this._promptRunQueue.Insert(promptRun);
+      }
+      if (trackedKey) {
+        // Deterministically remove the run from the parent-chaining map as soon as its INSERT settles
+        // (succeeded or failed), so long-lived runners never accumulate entries and concurrent in-flight
+        // parent runs are never evicted under an arbitrary count cap.
+        void this._promptRunQueue.Settled(promptRun).finally(() => {
+          if (this._trackedPromptRunsById.get(trackedKey) === promptRun) {
+            this._trackedPromptRunsById.delete(trackedKey);
+          }
+        });
       }
 
       // Invoke callback if provided. The ID is available without awaiting the save (client-generated
@@ -1718,13 +1735,27 @@ export abstract class BaseModelRunner {
     this.recordFailoverFields(promptRun, run => this.applyFailoverAttempts(run, failoverAttempts));
   }
 
+  /**
+   * Hook overridden by subclasses (e.g., {@link AIPromptRunner}) when a prompt run's log fields
+   * must be redacted for D41 blind calibration samples (Finding 876).
+   */
+  protected isPromptRunRedacted(_promptRun: MJAIPromptRunEntityExtended): boolean {
+    return false;
+  }
+
+  /** Replacement marker written to redacted run-log error fields when {@link isPromptRunRedacted} is true. */
+  protected get redactedRunLogMarker(): string {
+    return '[redacted: blind calibration sample]';
+  }
+
   /** Writes the failover attempts onto a prompt run: their count, errors and durations. */
   private applyFailoverAttempts(promptRun: MJAIPromptRunEntityExtended, failoverAttempts: FailoverAttempt[]): void {
+    const redacted = this.isPromptRunRedacted(promptRun);
     promptRun.FailoverAttempts = failoverAttempts.length;
     promptRun.FailoverErrors = JSON.stringify(failoverAttempts.map(a => ({
       model: a.modelId,
       vendor: a.vendorId,
-      error: a.error.message,
+      error: redacted ? this.redactedRunLogMarker : a.error.message,
       errorType: a.errorType
     })));
     promptRun.FailoverDurations = JSON.stringify(failoverAttempts.map(a => a.duration));
@@ -2753,14 +2784,32 @@ export abstract class BaseModelRunner {
       }
     }
 
-    // Queue the force-persisted UPDATE chained after the initial INSERT. If the INSERT was still in
-    // flight when FinalizeRunRecord ran, its finalizeSave reload will revert in-memory fields back to
-    // the inserted 'Running' snapshot; re-applying `pendingFailover` and `finalizedEntries` inside this
-    // post-INSERT task restores every finalized field right before the UPDATE save executes.
+    // Queue the force-persisted UPDATE chained after the initial INSERT. When `FinalizeRunRecord`
+    // mutates fields while the initial INSERT is still in flight, three outcomes can occur on settlement:
+    //  1. Server `datestamps_only` (`__mj_preMerged`) snapshot reload or `full` reload reverts
+    //     post-snapshot mutations back to the 'Running' row, which re-assignment below re-dirties.
+    //  2. Window (a): finalize lands BEFORE `GenerateSaveSQL` reads the fields (e.g. while an async
+    //     global `PreSave` hook awaits in `BaseEntity.Save`). The INSERT persists `CompletedAt` and
+    //     tokens so `Dirty === false` after settlement, even though `MJAIPromptRunEntityServer.ShouldCalculateCost()`
+    //     already returned `false` on INSERT entry when `CompletedAt` was still null.
+    //  3. Window (b): finalize lands between `GenerateSaveSQL`'s field read and `capturePreSaveValues()`,
+    //     or hits the fallback branch of `BaseEntity.finalizeSave` without `__mj_preMerged`, marking
+    //     unwritten fields clean (`OldValue = Value`).
+    // Re-applying `pendingFailover` and `finalizedEntries`, and calling the internal undo helper
+    // `EntityField.RestoreOldValue(beforeVal)` (otherwise used by transaction rollback; safe here
+    // because `TrackRecordChanges` is off on `MJ: AI Prompt Runs`) when a changed field is no longer
+    // dirty guarantees the queued UPDATE sees `CompletedAt` dirty and runs cost calculation.
     this._promptRunQueue.Update(promptRun, () => {
       try {
         pendingFailover?.(promptRun);
         for (const [key, value] of finalizedEntries) {
+          if (beforeValues.has(key)) {
+            const field = promptRun.GetFieldByName(key);
+            const beforeVal = beforeValues.get(key);
+            if (field && !field.Dirty && !Object.is(value, beforeVal)) {
+              field.RestoreOldValue(beforeVal);
+            }
+          }
           runRecord[key] = value;
         }
         if (promptRun.RunType !== 'ParallelParent' && promptRun.Cost != null) {

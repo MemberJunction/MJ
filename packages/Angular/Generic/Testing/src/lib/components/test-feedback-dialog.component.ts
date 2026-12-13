@@ -360,19 +360,19 @@ export interface TestFeedbackDialogResult {
     .rating-button.selected.low {
       border-color: var(--mj-status-error);
       background: var(--mj-status-error);
-      color: var(--mj-text-inverse);
+      color: var(--mj-status-on-error);
     }
 
     .rating-button.selected.mid {
       border-color: var(--mj-status-warning);
       background: var(--mj-status-warning);
-      color: var(--mj-text-inverse);
+      color: var(--mj-status-on-warning);
     }
 
     .rating-button.selected.high {
       border-color: var(--mj-status-success);
       background: var(--mj-status-success);
-      color: var(--mj-text-inverse);
+      color: var(--mj-status-on-success);
     }
 
     .rating-labels {

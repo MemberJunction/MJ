@@ -10,6 +10,7 @@
 import { createHash } from 'node:crypto';
 import { CompositeKey, EntityInfo, IMetadataProvider, LogError, Metadata, RunView, UserInfo } from '@memberjunction/core';
 import {
+    IsGraphBuildingEnabled,
     KnowledgeHubMetadataEngine,
     MJContentItemChunkEntity,
     MJContentItemEntity,
@@ -17,9 +18,9 @@ import {
     MJEntityDocumentEntity,
     MJEntityRecordDocumentEntity,
 } from '@memberjunction/core-entities';
-import { ConfidenceScale, FieldConfidenceMap, ResolveGraphOverlayConfig } from '@memberjunction/content-pipeline-base';
+import { ConfidenceScale, FieldConfidenceMap } from '@memberjunction/content-pipeline-base';
 import { ContentVectorInfrastructure } from '@memberjunction/content-autotagging';
-import { SafeJSONParse, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { RecordProcessExecutor } from '@memberjunction/record-set-processor';
 import { ContentPipelineDeleteMarker } from './ContentPipelineDeleteMarker.js';
 import { ContentSourceConfigurationResolver } from './ContentSourceConfigurationResolver.js';
@@ -921,11 +922,7 @@ export class ContentUploadIngestor {
             provider,
         );
 
-        const parsedConfig = source.Configuration
-            ? (SafeJSONParse<Record<string, unknown>>(source.Configuration) ?? undefined)
-            : undefined;
-        const overlayConfig = ResolveGraphOverlayConfig(source.GraphID ?? null, parsedConfig);
-        if (overlayConfig.EnableGraphOverlay && overlayConfig.GraphID) {
+        if (IsGraphBuildingEnabled(source.Configuration)) {
             await this.executeProcessStage(
                 CONTENT_PIPELINE_GRAPH_PROCESS_ID,
                 'Graph',

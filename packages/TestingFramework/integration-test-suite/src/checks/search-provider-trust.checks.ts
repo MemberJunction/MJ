@@ -19,9 +19,11 @@
  * subclass exposes it (the keyhole pattern of search-origin-gate). No network and no model: SPT1 hands the
  * engine hits built exactly as `AzureAISearchProvider` builds them instead of calling the provider.
  *
- * FIXTURES: none created. SPT1 borrows one existing `MJ: AI Agents` row (read-only); SPT2 borrows the seeded
- * scope (read-only) and skips only its contrast legs, loudly, when that scope is absent. SPT2's searches write
- * `MJ: Search Execution Logs` rows; every query starts with QUERY_PREFIX and Teardown sweeps them.
+ * FIXTURES: none created. SPT1 borrows one existing `MJ: Applications` row (read-only — an entity with no
+ * registered `BaseVisibilityRule`, testing provider trust rather than visibility rules, since `MJ: AI Agents`
+ * is always verified by `AIAgentVisibilityRule` per Finding 390); SPT2 borrows the seeded scope (read-only)
+ * and skips only its contrast legs, loudly, when that scope is absent. SPT2's searches write `MJ: Search Execution Logs`
+ * rows; every query starts with QUERY_PREFIX and Teardown sweeps them.
  */
 import { EntityPermissionType, RunView, UserInfo } from '@memberjunction/core';
 import type { IMetadataProvider } from '@memberjunction/core';
@@ -35,9 +37,9 @@ import type { IntegrationCheckContext, NamedCheck } from '@memberjunction/testin
 
 /** Every search this bundle runs starts with this, so Teardown can sweep exactly its audit rows. */
 const QUERY_PREFIX = 'mj-integration-test search-provider-trust';
-const AGENTS = 'MJ: AI Agents';
-/** A syntactically valid agent id that is never minted: an index document that is not an agent. */
-const NEVER_MINTED_AGENT_ID = '00000000-0000-4000-8000-00000000a122';
+const BORROWED_ENTITY = 'MJ: Applications';
+/** A syntactically valid record id that is never minted: an index document that is not a real row. */
+const NEVER_MINTED_RECORD_ID = '00000000-0000-4000-8000-00000000a122';
 /** A syntactically valid scope id that is never minted. */
 const NEVER_MINTED_SCOPE_ID = '00000000-0000-4000-8000-00000000a123';
 /** The seeded keyword-only scope (metadata-optional/integration-test/ai-search/.it-search-scope.json). */
@@ -103,31 +105,31 @@ function externalIndexHit(index: string, documentID: string, providerID: string,
     };
 }
 
-/** One existing agent id the run user can read, or a reason to skip. */
-async function borrowReadableAgentID(ctx: IntegrationCheckContext): Promise<string | { Skip: string }> {
-    const entity = ctx.Provider.EntityByName(AGENTS);
+/** One existing row id the run user can read, or a reason to skip. */
+async function borrowReadableRecordID(ctx: IntegrationCheckContext): Promise<string | { Skip: string }> {
+    const entity = ctx.Provider.EntityByName(BORROWED_ENTITY);
     if (!entity?.GetUserPermisions(ctx.User)?.CanRead) {
-        return { Skip: `the run user cannot read '${AGENTS}', so there is no readable row to label a hit with` };
+        return { Skip: `the run user cannot read '${BORROWED_ENTITY}', so there is no readable row to label a hit with` };
     }
     const rows = await new RunView().RunView<{ ID: string }>(
-        { EntityName: AGENTS, Fields: ['ID'], OrderBy: 'ID', MaxRows: 1, ResultType: 'simple' }, ctx.User);
-    Assert(rows.Success, `agent lookup failed: ${rows.ErrorMessage ?? 'unknown error'}`);
-    return rows.Results[0]?.ID ?? { Skip: `no '${AGENTS}' row is readable by the run user` };
+        { EntityName: BORROWED_ENTITY, Fields: ['ID'], OrderBy: 'ID', MaxRows: 1, ResultType: 'simple' }, ctx.User);
+    Assert(rows.Success, `${BORROWED_ENTITY} lookup failed: ${rows.ErrorMessage ?? 'unknown error'}`);
+    return rows.Results[0]?.ID ?? { Skip: `no '${BORROWED_ENTITY}' row is readable by the run user` };
 }
 
-/** Whether a row filter applies to the run user on `MJ: AI Agents` (then every hit is verified, trusted lane or not). */
-function agentsRowFilterApplies(ctx: IntegrationCheckContext): boolean {
-    const entity = ctx.Provider.EntityByName(AGENTS);
+/** Whether a row filter applies to the run user on `BORROWED_ENTITY` (then every hit is verified, trusted lane or not). */
+function borrowedEntityRowFilterApplies(ctx: IntegrationCheckContext): boolean {
+    const entity = ctx.Provider.EntityByName(BORROWED_ENTITY);
     return !!entity?.GetEffectiveRowFilterWhereClause(ctx.User, EntityPermissionType.Read, '');
 }
 
 /** SPT1's anti-vacuity control: the never-minted id, stamped by the full-text provider, is not verified. */
 async function assertTrustedLaneSkipsVerification(ctx: IntegrationCheckContext, probe: ProviderTrustProbe): Promise<void> {
-    if (agentsRowFilterApplies(ctx)) {
-        console.log('      → control not run: a row filter applies to the run user on MJ: AI Agents, so every lane is verified');
+    if (borrowedEntityRowFilterApplies(ctx)) {
+        console.log(`      → control not run: a row filter applies to the run user on ${BORROWED_ENTITY}, so every lane is verified`);
         return;
     }
-    const sameHitFromFullText = externalIndexHit(AGENTS, NEVER_MINTED_AGENT_ID, FULLTEXT_PROVIDER_ID, 'fulltext');
+    const sameHitFromFullText = externalIndexHit(BORROWED_ENTITY, NEVER_MINTED_RECORD_ID, FULLTEXT_PROVIDER_ID, 'fulltext');
     const kept = await probe.FilterByPermissions([sameHitFromFullText], ctx.User);
     AssertEqual(kept.length, 1, 'control: the same hit stamped by the full-text provider (which reads through RunView) skips verification '
         + '— so the drop above is the provider identity, not the label or the id');
@@ -208,24 +210,24 @@ async function sweepAuditRows(ctx: IntegrationCheckContext): Promise<void> {
 export const SearchProviderTrustChecks: NamedCheck[] = [
     {
         Id: 'search-provider-trust.SPT1',
-        Name: "SPT1: an Azure AI Search hit labelled 'fulltext' on MJ: AI Agents is verified — only the id that is a real agent survives",
+        Name: "SPT1: an Azure AI Search hit labelled 'fulltext' on MJ: Applications is verified — only the id that is a real row survives",
         Fn: async (ctx): Promise<void> => {
-            const agentID = await borrowReadableAgentID(ctx);
-            if (typeof agentID !== 'string') {
-                SkipCheck(agentID.Skip);
+            const recordID = await borrowReadableRecordID(ctx);
+            if (typeof recordID !== 'string') {
+                SkipCheck(recordID.Skip);
             }
             const probe = ProviderTrustProbe.For(ctx.Provider);
             const azure = new AzureAISearchProvider();
             AssertEqual(azure.SourceType, 'fulltext', "precondition: AzureAISearchProvider labels its hits 'fulltext'");
             const hits = [
-                externalIndexHit(AGENTS, agentID, AZURE_PROVIDER_ID, azure.SourceType),
-                externalIndexHit(AGENTS, NEVER_MINTED_AGENT_ID, AZURE_PROVIDER_ID, azure.SourceType),
+                externalIndexHit(BORROWED_ENTITY, recordID, AZURE_PROVIDER_ID, azure.SourceType),
+                externalIndexHit(BORROWED_ENTITY, NEVER_MINTED_RECORD_ID, AZURE_PROVIDER_ID, azure.SourceType),
             ];
             const kept = await probe.FilterByPermissions(hits, ctx.User);
-            AssertEqual(kept.map(r => r.RecordID).join(','), agentID,
-                'only the hit whose document id is a real agent survives; the never-minted id is dropped (SECURITY)');
+            AssertEqual(kept.map(r => r.RecordID).join(','), recordID,
+                'only the hit whose document id is a real row survives; the never-minted id is dropped (SECURITY)');
             await assertTrustedLaneSkipsVerification(ctx, probe);
-            console.log('      → the external-index hit was verified against MJ: AI Agents as the run user; the forged id was dropped');
+            console.log(`      → the external-index hit was verified against ${BORROWED_ENTITY} as the run user; the forged id was dropped`);
         }
     },
     {

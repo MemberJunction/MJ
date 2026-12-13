@@ -1,0 +1,161 @@
+:host {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+}
+
+.query-sql-viewer {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  background: var(--mj-bg-surface);
+}
+
+.query-sql-editor-pane {
+  flex: 1 1 auto;
+  min-height: 120px;
+  overflow: hidden;
+}
+
+.query-sql-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  font-size: 12px;
+  color: var(--mj-status-warning-text);
+  background: var(--mj-status-warning-bg);
+  border-top: 1px solid var(--mj-border-default);
+}
+
+.query-sql-notice span {
+  flex: 1 1 auto;
+}
+
+.query-sql-inspector {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 46%;
+  min-height: 180px;
+  max-height: 58%;
+  border-top: 2px solid var(--mj-brand-primary);
+  background: var(--mj-bg-surface-card);
+}
+
+.query-sql-inspector-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--mj-bg-surface-sunken);
+  border-bottom: 1px solid var(--mj-border-default);
+  flex-shrink: 0;
+}
+
+.query-sql-breadcrumbs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.query-sql-inspector-icon {
+  color: var(--mj-brand-primary);
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.query-sql-crumb-sep {
+  font-size: 10px;
+  color: var(--mj-text-muted);
+  flex-shrink: 0;
+}
+
+.query-sql-crumb {
+  border: none;
+  background: transparent;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--mj-text-secondary);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.query-sql-crumb:hover {
+  background: var(--mj-bg-surface-hover);
+  color: var(--mj-text-primary);
+}
+
+.query-sql-crumb.active {
+  color: var(--mj-text-primary);
+  font-weight: 600;
+}
+
+.query-sql-inspector-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.query-sql-open-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border: 1px solid var(--mj-border-default);
+  border-radius: 5px;
+  background: var(--mj-bg-surface);
+  color: var(--mj-brand-primary);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.query-sql-open-btn:hover {
+  background: var(--mj-bg-surface-hover);
+  border-color: var(--mj-brand-primary);
+}
+
+.query-sql-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--mj-text-muted);
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.query-sql-icon-btn:hover {
+  background: var(--mj-bg-surface-hover);
+  color: var(--mj-text-primary);
+}
+
+.query-sql-inspector-desc {
+  padding: 6px 12px;
+  font-size: 12px;
+  color: var(--mj-text-secondary);
+  border-bottom: 1px solid var(--mj-border-subtle);
+  background: var(--mj-bg-surface);
+  flex-shrink: 0;
+}
+
+.query-sql-inspector-code {
+  flex: 1 1 auto;
+  min-height: 100px;
+  overflow: hidden;
+}

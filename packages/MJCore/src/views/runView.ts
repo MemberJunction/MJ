@@ -1,4 +1,4 @@
-import { MJGlobal, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IsValidUUID, MJGlobal, UUIDsEqual } from '@memberjunction/global';
 import { IMetadataProvider, IRunViewProvider, RunViewResult } from '../generic/interfaces';
 import { UserInfo } from '../generic/securityInfo';
 import { BaseEntity } from '../generic/baseEntity';
@@ -876,13 +876,19 @@ export class RunViewParams {
         // Compare Aggregates array
         if (!RunViewParams.aggregatesEqual(a.Aggregates, b.Aggregates)) return false;
 
+        // Compare server-attached security predicates (Finding 427)
+        if (!RunViewParams.arraysEqual(
+            GetServerSecurityPredicates(a),
+            GetServerSecurityPredicates(b),
+        )) return false;
+
         return true;
     }
 
     /**
      * Helper method to compare two string arrays for equality
      */
-    private static arraysEqual(a: string[] | undefined, b: string[] | undefined): boolean {
+    private static arraysEqual(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
         if (a === b) return true; // Same reference or both undefined
         if (!a || !b) return false; // One is undefined, the other isn't
         if (a.length !== b.length) return false;
@@ -1073,10 +1079,13 @@ export class RunView  {
             //      cause. It now throws a descriptive error at the point of knowledge. (This is
             //      not a semantic change: the undefined already produced a throw downstream —
             //      just an unreadable one.)
+            if (params.ViewID && !IsValidUUID(params.ViewID)) {
+                throw new Error('RunView: ViewID must be a UUID');
+            }
             const rv = RunView.FromMetadataProvider(p);
             const result = await rv.RunView({
                 EntityName: "MJ: User Views",
-                ExtraFilter: params.ViewID ? `ID = '${params.ViewID}'` : `Name = '${params.ViewName}'`,
+                ExtraFilter: params.ViewID ? `ID = '${params.ViewID}'` : `Name = '${EscapeSQLString(params.ViewName)}'`,
                 ResultType: 'entity_object'
             }, contextUser);
             if (result && result.Success && result.Results.length > 0) {
@@ -1092,4 +1101,154 @@ export class RunView  {
         else
             return null;
     }
+}
+
+const SERVER_SECURITY_PREDICATES_SYMBOL: symbol = Symbol.for('__MJ_RUNVIEW_SERVER_SECURITY_PREDICATES__');
+const SERVER_SECURITY_PREDICATE_ENTRIES_SYMBOL: symbol = Symbol.for('__MJ_RUNVIEW_SERVER_SECURITY_PREDICATE_ENTRIES__');
+
+/**
+ * Optional metadata attached alongside a server-authored SQL security predicate via
+ * {@link AttachServerSecurityPredicate}.
+ */
+export interface ServerSecurityPredicateOptions {
+    /**
+     * When `true`, declares that this server-authored predicate semantically subsumes the
+     * standard built-in role-level `ReadRLSFilter`(s) listed in {@link SubsumedRoleFilterIDs}.
+     * `GenericDatabaseProvider` ONLY skips the redundant app-layer role-RLS clause when this
+     * flag is set, positive startup/runtime DB RLS health proof holds for the entity, and every
+     * active role filter for the caller is covered by {@link SubsumedRoleFilterIDs}.
+     * Plain `AttachServerSecurityPredicate` calls leave this `false` and never skip the role filter.
+     */
+    readonly SubsumesRoleFilter?: boolean;
+    /**
+     * Allow-list of `MJ: Row Level Security Filters.ID` UUIDs subsumed by this predicate.
+     * Required whenever {@link SubsumesRoleFilter} is `true`: if a caller holds any custom role
+     * whose `ReadRLSFilterID` is not in this list, the app-layer role filter is always kept.
+     */
+    readonly SubsumedRoleFilterIDs?: readonly string[];
+}
+
+/** Structured entry stored for each predicate attached via {@link AttachServerSecurityPredicate}. */
+export interface ServerSecurityPredicateEntry {
+    readonly SQL: string;
+    readonly SubsumesRoleFilter: boolean;
+    readonly SubsumedRoleFilterIDs?: readonly string[];
+}
+
+type RunViewParamsWithServerPredicates = RunViewParams &
+    Record<symbol, readonly string[] | readonly ServerSecurityPredicateEntry[] | undefined>;
+
+/**
+ * Attaches a server-authored SQL security predicate to a shallow copy of `params` using an own
+ * enumerable Symbol property (Finding 427).
+ *
+ * Trust boundary & security invariants:
+ * - **Trusted server code only**: ONLY server-side `PreRunView` security hooks may call this
+ *   helper. `Symbol.for(...)` is unforgeable across the wire (JSON / GraphQL / REST transports
+ *   cannot construct or transmit Symbol-keyed properties), NOT against untrusted code running
+ *   inside the same Node.js process.
+ * - **Preserved across `{ ...params }` copies**: own enumerable Symbols survive object spread in
+ *   downstream `PreRunView` hooks while remaining invisible to `Object.keys` and `JSON.stringify`.
+ * - **Separates trusted hook SQL from untrusted caller SQL**: `GenericDatabaseProvider` keeps
+ *   `ValidateUserProvidedSQLClause` and field-security screening strictly enforced on caller-supplied
+ *   `params.ExtraFilter`, and ANDs these server predicates alongside Row-Level Security.
+ */
+export function AttachServerSecurityPredicate(
+    params: RunViewParams,
+    sqlPredicate: string,
+    options?: ServerSecurityPredicateOptions
+): RunViewParams {
+    const trimmed = sqlPredicate.trim();
+    if (!trimmed) {
+        return params;
+    }
+    const existing = GetServerSecurityPredicates(params);
+    const existingEntries = GetServerSecurityPredicateEntries(params);
+    const entry: ServerSecurityPredicateEntry = {
+        SQL: trimmed,
+        SubsumesRoleFilter: Boolean(options?.SubsumesRoleFilter),
+        ...(options?.SubsumedRoleFilterIDs && options.SubsumedRoleFilterIDs.length > 0
+            ? { SubsumedRoleFilterIDs: [...options.SubsumedRoleFilterIDs] }
+            : {}),
+    };
+    const next: RunViewParamsWithServerPredicates = { ...params };
+    next[SERVER_SECURITY_PREDICATES_SYMBOL] = [...existing, trimmed];
+    next[SERVER_SECURITY_PREDICATE_ENTRIES_SYMBOL] = [...existingEntries, entry];
+    return next;
+}
+
+/**
+ * Reads any server-authored SQL security predicates attached via {@link AttachServerSecurityPredicate}.
+ */
+export function GetServerSecurityPredicates(params: RunViewParams | null | undefined): readonly string[] {
+    if (!params || typeof params !== 'object') {
+        return [];
+    }
+    const list = (params as RunViewParamsWithServerPredicates)[SERVER_SECURITY_PREDICATES_SYMBOL];
+    return Array.isArray(list) ? (list as readonly string[]) : [];
+}
+
+/**
+ * Reads structured predicate entries (including opt-in role-filter subsumption metadata)
+ * attached via {@link AttachServerSecurityPredicate}.
+ */
+export function GetServerSecurityPredicateEntries(
+    params: RunViewParams | null | undefined
+): readonly ServerSecurityPredicateEntry[] {
+    if (!params || typeof params !== 'object') {
+        return [];
+    }
+    const entries = (params as RunViewParamsWithServerPredicates)[SERVER_SECURITY_PREDICATE_ENTRIES_SYMBOL];
+    if (Array.isArray(entries)) {
+        return entries as readonly ServerSecurityPredicateEntry[];
+    }
+    const raw = GetServerSecurityPredicates(params);
+    return raw.map((SQL) => ({ SQL, SubsumesRoleFilter: false }));
+}
+
+/**
+ * Narrow, single-statement DB RLS session scope (`mj.support_scope_user_id` /
+ * `mj.support_scope_conversation_id`) attached strictly by trusted server `PreRunView` security
+ * hooks for explicitly audited `Support & Compliance` reads (W3), completely separate from
+ * `MagicLinkScope` and `APIKeyActingContext`.
+ */
+export interface ServerSecuritySessionScope {
+    readonly SupportScopeUserID?: string;
+    readonly SupportScopeConversationID?: string;
+}
+
+const SERVER_SECURITY_SESSION_SCOPE_SYMBOL: symbol = Symbol.for('__MJ_RUNVIEW_SERVER_SECURITY_SESSION_SCOPE__');
+type RunViewParamsWithSessionScope = RunViewParams & Record<symbol, ServerSecuritySessionScope | undefined>;
+
+/**
+ * Attaches a single-statement RLS session scope to a shallow copy of `params` via an own enumerable
+ * Symbol property (unforgeable across JSON/GraphQL/REST transports).
+ */
+export function AttachServerSecuritySessionScope(
+    params: RunViewParams,
+    scope: ServerSecuritySessionScope
+): RunViewParams {
+    const supportScopeUserId = scope.SupportScopeUserID?.trim() || undefined;
+    const supportScopeConversationId = scope.SupportScopeConversationID?.trim() || undefined;
+    if (!supportScopeUserId && !supportScopeConversationId) {
+        return params;
+    }
+    const next: RunViewParamsWithSessionScope = { ...params };
+    next[SERVER_SECURITY_SESSION_SCOPE_SYMBOL] = {
+        ...(supportScopeUserId ? { SupportScopeUserID: supportScopeUserId } : {}),
+        ...(supportScopeConversationId ? { SupportScopeConversationID: supportScopeConversationId } : {}),
+    };
+    return next;
+}
+
+/**
+ * Reads any single-statement RLS session scope attached via {@link AttachServerSecuritySessionScope}.
+ */
+export function GetServerSecuritySessionScope(
+    params: RunViewParams | null | undefined
+): ServerSecuritySessionScope | undefined {
+    if (!params || typeof params !== 'object') {
+        return undefined;
+    }
+    return (params as RunViewParamsWithSessionScope)[SERVER_SECURITY_SESSION_SCOPE_SYMBOL];
 }

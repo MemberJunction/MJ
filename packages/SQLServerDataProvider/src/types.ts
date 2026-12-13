@@ -7,7 +7,8 @@
  * @module @memberjunction/sqlserver-dataprovider/types
  */
 
-import { ProviderConfigDataBase, UserInfo, DiagnosticContext } from '@memberjunction/core';
+import { ProviderConfigDataBase, UserInfo, DiagnosticContext, RLSSessionStamp, type RLSEnforcementRolloutConfig } from '@memberjunction/core';
+import type { SameBatchRLSStampResult } from '@memberjunction/generic-database-provider';
 import sql from 'mssql';
 
 /**
@@ -20,6 +21,8 @@ export interface ExecuteSQLOptions {
   ignoreLogging?: boolean;
   /** Whether this is a data mutation operation (INSERT/UPDATE/DELETE) */
   isMutation?: boolean;
+  /** Optional explicit per-statement user-audit stamping override (see core ExecuteSQLOptions). */
+  stampUserAudit?: boolean;
   /** Simple SQL fallback for loggers with logRecordChangeMetadata=false (only for Save/Delete operations) */
   simpleSQLFallback?: string;
   /**
@@ -67,6 +70,17 @@ export interface SQLExecutionContext {
   ) => Promise<void>;
   /** Function to clear transaction reference on EREQINPROG */
   clearTransaction?: () => void;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  /** When true, stamps `mj.*` SESSION_CONTEXT keys in the same batch before executing SQL. */
+  EnableRLSSessionStamping?: boolean;
+  /** Resolves the normalized RLS session stamp for the current SQL execution. */
+  ResolveRLSSessionStamp?: (contextUser?: UserInfo | null, callerLabel?: string) => RLSSessionStamp;
+  /** Generic same-batch RLS stamping template bound from `GenericDatabaseProvider`. */
+  PrepareSameBatchRLSStamp?: (
+    sql: string,
+    contextUser: UserInfo | null | undefined,
+    options?: object & { description?: string; isMutation?: boolean; stampUserAudit?: boolean },
+    inTransaction?: boolean
+  ) => SameBatchRLSStampResult;
 }
 
 /**
@@ -79,6 +93,8 @@ export interface InternalSQLOptions {
   ignoreLogging?: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
   /** Whether this is a data mutation operation */
   isMutation?: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  /** Optional explicit per-statement user-audit stamping override (mirrors ExecuteSQLOptions). */
+  stampUserAudit?: boolean;  // case-violation-ok-legacy-back-compat: matches the lower-case members of this options shape and of ExecuteSQLOptions, which it mirrors
   /** Simple SQL fallback for loggers */
   simpleSQLFallback?: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
   /** The statement with its parameter values written in; logged and shown in errors instead of the query */
@@ -108,6 +124,12 @@ export class SQLServerProviderConfigData extends ProviderConfigDataBase<SQLServe
   get CheckRefreshIntervalSeconds(): number {
     return this.Data.CheckRefreshIntervalSeconds;
   }
+
+  /**
+   * Optional database-level RLS rollout configuration applied immediately after provider metadata
+   * loads and BEFORE `StartupManager.Startup` runs (matching the PostgreSQL startup order).
+   */
+  public RLSEnforcementRolloutConfig?: RLSEnforcementRolloutConfig;
 
   constructor(
     connectionPool: sql.ConnectionPool,

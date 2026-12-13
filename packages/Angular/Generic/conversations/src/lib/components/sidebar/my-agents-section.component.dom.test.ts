@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { Component, EventEmitter, Input, Output } from '@angular/core';
 import { CommonModule } from '@angular/common';
-import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { EntityInfo, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import type { MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
 import { renderComponentFixture } from '@memberjunction/ng-test-utils';
 
@@ -43,6 +43,16 @@ const mockEngine = {
       cur = parent;
     }
     return cur;
+  }),
+  GetAgentInheritanceChain: vi.fn((id: string) => {
+    const chain: StubAgent[] = [];
+    let cur = mockAiEngineState.byId.get(id.toLowerCase());
+    while (cur) {
+      chain.unshift(cur);
+      if (!cur.BaseAgentID) break;
+      cur = mockAiEngineState.byId.get(cur.BaseAgentID.toLowerCase());
+    }
+    return chain;
   }),
   ResolveAgentPersona: vi.fn(() => null),
 };
@@ -213,5 +223,158 @@ describe('MyAgentsSectionComponent (DOM)', () => {
     newChatBtn!.click();
     expect(startedNew.map((a) => a.Name)).toEqual(['Cato']);
     expect(started.map((a) => a.Name)).toEqual(['Pepper']);
+  });
+
+  it('E5: hides "Set up My Chief of Staff" and create CTA for external Space Participant users lacking CanCreate on MJ: AI Agents', async () => {
+    const cosTemplate: StubAgent = {
+      ID: COS_ID,
+      Name: 'Chief of Staff',
+      Description: 'Executive partner',
+      BaseAgentID: null,
+      OwnerUserID: null,
+      InstantiationMode: 'Required',
+      IsPrimaryInstance: false,
+      IconClass: 'fa-solid fa-user-tie',
+      LogoURL: null,
+      Status: 'Active',
+    };
+    mockAiEngineState.instantiable = [cosTemplate];
+    mockAiEngineState.byId.set(COS_ID.toLowerCase(), cosTemplate);
+
+    const externalParticipant = {
+      ID: '33333333-0000-4000-8000-000000000001',
+      Name: 'External Space Participant',
+      UserRoles: [{ Role: 'Space Participant', RoleID: 'role-space-participant' }],
+    } as Partial<UserInfo> as UserInfo;
+
+    const noCreatePerms: Partial<ReturnType<EntityInfo['GetUserPermisions']>> = {
+      CanRead: true,
+      CanCreate: false,
+      CanUpdate: false,
+      CanDelete: false,
+    };
+    const agentEntityStub = Object.create(EntityInfo.prototype) as EntityInfo;
+    agentEntityStub.GetUserPermisions = () =>
+      noCreatePerms as ReturnType<EntityInfo['GetUserPermisions']>;
+
+    const restrictedProvider = {
+      CurrentUser: externalParticipant,
+      EntityByName: (name: string): EntityInfo | undefined =>
+        name === 'MJ: AI Agents' ? agentEntityStub : undefined,
+    } as Partial<IMetadataProvider> as IMetadataProvider;
+
+    const fixture = renderComponentFixture(MyAgentsSectionComponent, {
+      imports: [CommonModule],
+      declarations: [MyAgentsSectionComponent, StubAgentInstanceEditorModalComponent],
+      inputs: { CurrentUser: externalParticipant, Provider: restrictedProvider, ShowMyAgents: true },
+    });
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance.HasInstantiableTemplates).toBe(false);
+    expect(fixture.componentInstance.UnonboardedRequiredTemplates).toHaveLength(0);
+    expect(fixture.componentInstance.IsVisible).toBe(false);
+    const text = fixture.nativeElement.textContent as string;
+    expect(text).not.toContain('Set up My Chief of Staff');
+  });
+
+  it('Scenario 6a: offers L2 Required org template (not superseded L1) before onboarding', async () => {
+    const L2_ORG_COS_ID = '11111111-0000-4000-8000-000000000022';
+    const l1Cos: StubAgent = {
+      ID: COS_ID,
+      Name: 'Chief of Staff',
+      Description: 'Core root',
+      BaseAgentID: null,
+      OwnerUserID: null,
+      InstantiationMode: 'Required',
+      IsPrimaryInstance: false,
+      IconClass: 'fa-solid fa-user-tie',
+      LogoURL: null,
+      Status: 'Active',
+    };
+    const l2OrgCos: StubAgent = {
+      ID: L2_ORG_COS_ID,
+      Name: 'Acme Chief of Staff',
+      Description: 'Org template',
+      BaseAgentID: COS_ID,
+      OwnerUserID: '99999999-0000-4000-8000-000000000001',
+      InstantiationMode: 'Required',
+      IsPrimaryInstance: false,
+      IconClass: 'fa-solid fa-building',
+      LogoURL: null,
+      Status: 'Active',
+    };
+    mockAiEngineState.byId.set(COS_ID.toLowerCase(), l1Cos);
+    mockAiEngineState.byId.set(L2_ORG_COS_ID.toLowerCase(), l2OrgCos);
+    mockAiEngineState.instantiable = [l1Cos, l2OrgCos];
+    mockAiEngineState.derived = [];
+
+    const fixture = renderComponentFixture(MyAgentsSectionComponent, {
+      imports: [CommonModule],
+      declarations: [MyAgentsSectionComponent, StubAgentInstanceEditorModalComponent],
+      inputs: { CurrentUser: alice, ShowMyAgents: true },
+    });
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(fixture.componentInstance.UnonboardedRequiredTemplates.map((t) => t.ID)).toEqual([
+      L2_ORG_COS_ID,
+    ]);
+    expect(fixture.nativeElement.textContent).toContain('Set up My Acme Chief of Staff');
+  });
+
+  it('Scenario 6b: suppresses BOTH L1 and L2 Required templates once Alice creates L3 under L2', async () => {
+    const L2_ORG_COS_ID = '11111111-0000-4000-8000-000000000022';
+    const L3_ALICE_ID = '11111111-0000-4000-8000-000000000033';
+    const l1Cos: StubAgent = {
+      ID: COS_ID,
+      Name: 'Chief of Staff',
+      Description: 'Core root',
+      BaseAgentID: null,
+      OwnerUserID: null,
+      InstantiationMode: 'Required',
+      IsPrimaryInstance: false,
+      IconClass: 'fa-solid fa-user-tie',
+      LogoURL: null,
+      Status: 'Active',
+    };
+    const l2OrgCos: StubAgent = {
+      ID: L2_ORG_COS_ID,
+      Name: 'Acme Chief of Staff',
+      Description: 'Org template',
+      BaseAgentID: COS_ID,
+      OwnerUserID: '99999999-0000-4000-8000-000000000001',
+      InstantiationMode: 'Required',
+      IsPrimaryInstance: false,
+      IconClass: 'fa-solid fa-building',
+      LogoURL: null,
+      Status: 'Active',
+    };
+    const l3Alice: StubAgent = {
+      ID: L3_ALICE_ID,
+      Name: 'Pepper',
+      Description: 'Alice personal CoS',
+      BaseAgentID: L2_ORG_COS_ID,
+      OwnerUserID: ALICE_ID,
+      InstantiationMode: 'None',
+      IsPrimaryInstance: true,
+      IconClass: 'fa-solid fa-pepper-hot',
+      LogoURL: null,
+      Status: 'Active',
+    };
+    mockAiEngineState.byId.set(COS_ID.toLowerCase(), l1Cos);
+    mockAiEngineState.byId.set(L2_ORG_COS_ID.toLowerCase(), l2OrgCos);
+    mockAiEngineState.byId.set(L3_ALICE_ID.toLowerCase(), l3Alice);
+    mockAiEngineState.instantiable = [l1Cos, l2OrgCos];
+    mockAiEngineState.derived = [l3Alice];
+
+    const fixture = renderComponentFixture(MyAgentsSectionComponent, {
+      imports: [CommonModule],
+      declarations: [MyAgentsSectionComponent, StubAgentInstanceEditorModalComponent],
+      inputs: { CurrentUser: alice, ShowMyAgents: true },
+    });
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(fixture.componentInstance.MyAgents.map((item) => item.Agent.ID)).toEqual([L3_ALICE_ID]);
+    expect(fixture.componentInstance.UnonboardedRequiredTemplates).toEqual([]);
   });
 });

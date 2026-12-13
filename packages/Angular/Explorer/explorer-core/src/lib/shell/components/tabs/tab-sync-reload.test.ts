@@ -139,6 +139,10 @@ function createHarness(initial: TestTab, live: LiveData): Harness {
   // Object.create skips field initializers, so the collections a constructed component owns are set here.
   internals['componentRefs'] = new Map();
   internals['tabsCurrentlyLoading'] = new Set<string>();
+  internals['queuedTabLoads'] = new Map<string, unknown>();
+  internals['tabLoadGenerations'] = new Map<string, number>();
+  internals['mountedTabContent'] = new Map<string, unknown>();
+  internals['isDestroyed'] = false;
   internals['layoutInitialized'] = true;
   internals['layoutManager'] = {
     IsInitialized: true,
@@ -214,6 +218,14 @@ describe('TabContainerComponent.IsSameRecordId', () => {
     expect(TabContainerComponent.IsSameRecordId('ID|dash-1', 'dash-1')).toBe(true);
     expect(TabContainerComponent.IsSameRecordId('dash-1', 'ID|dash-1')).toBe(true);
     expect(TabContainerComponent.IsSameRecordId(' ID|dash-1 ', 'dash-1')).toBe(true);
+  });
+
+  it('treats UUIDs differing only in case as the same record', () => {
+    const lower = 'a1b2c3d4-e5f6-4789-abcd-0123456789ab';
+    const upper = lower.toUpperCase();
+    expect(TabContainerComponent.IsSameRecordId(`ID|${upper}`, lower)).toBe(true);
+    expect(TabContainerComponent.IsSameRecordId(`ID|${upper}`, `ID|${lower}`)).toBe(true);
+    expect(TabContainerComponent.IsSameRecordId(lower, upper)).toBe(true);
   });
 
   it('keeps different records different', () => {

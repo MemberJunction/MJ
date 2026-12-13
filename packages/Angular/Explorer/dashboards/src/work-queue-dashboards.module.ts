@@ -15,6 +15,17 @@ import {
     MJStatBadgeComponent,
     MJTabNavComponent,
 } from '@memberjunction/ng-ui-components';
+import {
+    MJBadgeComponent,
+    MJCardComponent,
+    MJIconComponent,
+    MJRowComponent,
+    MJRowContentDirective,
+    MJRowLeadingDirective,
+    MJRowTrailingDirective,
+    MJStatTileComponent,
+    MJSurfaceComponent,
+} from '@memberjunction/ui-primitives-core/angular';
 import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
 import { WorkQueueDashboardComponent } from './WorkQueue/work-queue-dashboard.component';
 import { WorkQueueOverviewComponent } from './WorkQueue/components/work-queue-overview.component';
@@ -52,6 +63,15 @@ import { WorkQueueOperatorService } from './WorkQueue/services/work-queue-operat
         MJRefreshButtonComponent,
         MJStatBadgeComponent,
         MJTabNavComponent,
+        MJSurfaceComponent,
+        MJCardComponent,
+        MJStatTileComponent,
+        MJBadgeComponent,
+        MJRowComponent,
+        MJRowLeadingDirective,
+        MJRowContentDirective,
+        MJRowTrailingDirective,
+        MJIconComponent,
         SharedGenericModule,
     ],
     providers: [WorkQueueOperatorService],

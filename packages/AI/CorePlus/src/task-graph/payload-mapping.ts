@@ -32,6 +32,8 @@ export type PayloadMapping = Record<string, string>;
 export type PayloadMappingContext = {
     /** The workflow payload — what `payload.x` resolves against. */
     payload?: unknown;
+    /** Scratchpad structured working data — what `scratchpad.x` resolves against. */
+    scratchpad?: Record<string, unknown>;
     /** Template data — what `data.x` resolves against. */
     data?: unknown;
     /** Runtime context (API keys, environment settings) — what `context.x` resolves against. */
@@ -156,6 +158,130 @@ export function ResolveMappedInput(value: unknown, ctx: PayloadMappingContext): 
 const FORBIDDEN_PATH_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
 
 /**
+ * Returns true when `path` explicitly targets the scratchpad working data namespace
+ * (`scratchpad` or `scratchpad.<subpath>`, case-insensitive).
+ */
+export function IsScratchpadTargetPath(path: string): boolean {
+    const lower = path.trim().toLowerCase();
+    return lower === 'scratchpad' || lower.startsWith('scratchpad.');
+}
+
+/**
+ * Strips the leading `scratchpad.` prefix (and forgiving `scratchpad.data.` alias unless
+ * `dataObject` actually defines an own `'data'` key) and returns the normalized inner path.
+ * Returns `''` when referring to the scratchpad data root object itself.
+ */
+export function NormalizeScratchpadDataPath(
+    rawPath: string,
+    dataObject?: Record<string, unknown>,
+): string {
+    const trimmed = rawPath.trim();
+    const lower = trimmed.toLowerCase();
+    let rest: string;
+    if (lower === 'scratchpad') {
+        return '';
+    }
+    if (lower.startsWith('scratchpad.')) {
+        rest = trimmed.slice('scratchpad.'.length);
+    } else {
+        rest = trimmed;
+    }
+    const restLower = rest.toLowerCase();
+    const hasOwnDataKey = dataObject ? Object.prototype.hasOwnProperty.call(dataObject, 'data') : false;
+    if (!hasOwnDataKey) {
+        if (restLower === 'data') {
+            return '';
+        }
+        if (restLower.startsWith('data.')) {
+            return rest.slice('data.'.length);
+        }
+    }
+    return rest;
+}
+
+/**
+ * Reads a path (such as `scratchpad.channels`, `scratchpad.data.channels`, or `channels`)
+ * out of a scratchpad structured data record, guarding against prototype traversal.
+ */
+export function ResolveScratchpadPathValue(
+    scratchpadData: Record<string, unknown> | undefined,
+    rawPath: string,
+    getPathFn?: (obj: unknown, path: string) => unknown,
+): unknown {
+    if (!scratchpadData) return undefined;
+    const normalized = NormalizeScratchpadDataPath(rawPath, scratchpadData);
+    if (hasForbiddenPathSegment(normalized)) return undefined;
+    if (!normalized) return scratchpadData;
+    const direct = getLoopPathValue(scratchpadData, normalized);
+    if (direct !== undefined || !getPathFn) {
+        return direct;
+    }
+    return getPathFn(scratchpadData, normalized);
+}
+
+/** One output mapping entry targeting scratchpad structured data. */
+export interface ScratchpadOutputMappingEntry {
+    OutputParam: string;
+    TargetPath: string;
+    IsAppend: boolean;
+}
+
+/** Splits an `outputMapping` JSON object into payload targets and `scratchpad.*` targets. */
+export function SplitLoopOutputMappingByTarget(mappingJSON: string): {
+    PayloadMappingJSON: string | null;
+    ScratchpadEntries: ScratchpadOutputMappingEntry[];
+    Errors: string[];
+} {
+    if (!mappingJSON?.trim()) {
+        return { PayloadMappingJSON: null, ScratchpadEntries: [], Errors: [] };
+    }
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(mappingJSON);
+    } catch (e) {
+        return { PayloadMappingJSON: null, ScratchpadEntries: [], Errors: [`Output mapping is not valid JSON: ${errorText(e)}`] };
+    }
+    if (!isRecord(parsed) || Array.isArray(parsed)) {
+        return { PayloadMappingJSON: null, ScratchpadEntries: [], Errors: ['Output mapping must be a JSON object.'] };
+    }
+
+    const payloadEntries: Record<string, string> = {};
+    const scratchpadEntries: ScratchpadOutputMappingEntry[] = [];
+    const errors: string[] = [];
+    for (const [outputParam, rawTarget] of Object.entries(parsed)) {
+        if (typeof rawTarget !== 'string') continue;
+        const trimmedTarget = rawTarget.trim();
+        if (IsScratchpadTargetPath(trimmedTarget)) {
+            const isAppend = trimmedTarget.endsWith('[]');
+            const cleanTarget = isAppend ? trimmedTarget.slice(0, -2).trim() : trimmedTarget;
+            const innerPath = NormalizeScratchpadDataPath(cleanTarget);
+            const innerSegments = innerPath.split('.');
+            if (!innerPath || innerSegments.some((seg) => !seg || seg === '[]' || isForbiddenSegment(seg))) {
+                errors.push(
+                    !innerPath || innerSegments.some((seg) => !seg || seg === '[]')
+                        ? `Invalid empty scratchpad target path '${rawTarget}' in output mapping.`
+                        : `Forbidden target path '${rawTarget}' in output mapping.`,
+                );
+                continue;
+            }
+            scratchpadEntries.push({
+                OutputParam: outputParam,
+                TargetPath: cleanTarget,
+                IsAppend: isAppend,
+            });
+        } else {
+            payloadEntries[outputParam] = rawTarget;
+        }
+    }
+
+    return {
+        PayloadMappingJSON: Object.keys(payloadEntries).length > 0 ? JSON.stringify(payloadEntries) : null,
+        ScratchpadEntries: scratchpadEntries,
+        Errors: errors,
+    };
+}
+
+/**
  * Parses an array-indexed path segment (`items[0]`) without regex backtracking.
  */
 function parseArrayAccessSegment(part: string): { arrayName: string; index: number } | null {
@@ -241,6 +367,9 @@ function resolveLoopExpression(
 
     if (lower === 'payload') return ctx.payload;
     if (lower.startsWith('payload.')) return getLoopPathValue(ctx.payload, trimmed.substring(trimmed.indexOf('.') + 1));
+    if (IsScratchpadTargetPath(trimmed) && ctx.scratchpad !== undefined) {
+        return ResolveScratchpadPathValue(ctx.scratchpad, trimmed);
+    }
     if (lower === 'data' && ctx.data !== undefined) return ctx.data;
     if (lower.startsWith('data.') && ctx.data !== undefined) {
         return getLoopPathValue(ctx.data, trimmed.substring(trimmed.indexOf('.') + 1));
@@ -366,6 +495,9 @@ function resolveLoopBodyValue(
 
         if (lower.startsWith('payload.')) {
             return getLoopPathValue(ctx.payload, trimmed.substring(trimmed.indexOf('.') + 1));
+        }
+        if (IsScratchpadTargetPath(trimmed) && ctx.scratchpad !== undefined) {
+            return ResolveScratchpadPathValue(ctx.scratchpad, trimmed);
         }
         if (lower.startsWith('data.') && ctx.data !== undefined) {
             return getLoopPathValue(ctx.data, trimmed.substring(trimmed.indexOf('.') + 1));

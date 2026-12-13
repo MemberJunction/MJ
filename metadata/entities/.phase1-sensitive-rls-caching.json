@@ -1,0 +1,164 @@
+[
+  {
+    "fields": {
+      "Name": "MJ: AI Agent Requests",
+      "AllowCaching": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: AI Agent Requests"
+    }
+  },
+  {
+    "fields": {
+      "Name": "MJ: AI Agent Session Bridge Participants",
+      "AllowCaching": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: AI Agent Session Bridge Participants"
+    }
+  },
+  {
+    "fields": {
+      "Name": "MJ: AI Agent Session Channels",
+      "AllowCaching": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: AI Agent Session Channels"
+    }
+  },
+  {
+    "fields": {
+      "Name": "MJ: AI Agent Suggestions",
+      "AllowCaching": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: AI Agent Suggestions"
+    }
+  },
+  {
+    "fields": {
+      "Name": "MJ: AI Agent User Policies",
+      "AllowCaching": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: AI Agent User Policies"
+    }
+  },
+  {
+    "fields": {
+      "Name": "MJ: AI Agent User Policy Communication Channels",
+      "AllowCaching": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: AI Agent User Policy Communication Channels"
+    }
+  },
+  {
+    "fields": {
+      "Name": "MJ: API Keys",
+      "AllowCaching": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: API Keys"
+    }
+  },
+  {
+    "fields": {
+      "Name": "MJ: Communication Subscriptions",
+      "AllowCaching": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Communication Subscriptions"
+    }
+  },
+  {
+    "fields": {
+      "Name": "MJ: Identity Claims",
+      "AllowCaching": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Identity Claims"
+    }
+  },
+  {
+    "fields": {
+      "Name": "MJ: Magic Link Invites",
+      "AllowCaching": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Magic Link Invites"
+    }
+  },
+  {
+    "fields": {
+      "Name": "MJ: O Auth Authorization States",
+      "AllowCaching": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: O Auth Authorization States"
+    }
+  },
+  {
+    "fields": {
+      "Name": "MJ: Projects",
+      "AllowCaching": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Projects"
+    }
+  },
+  {
+    "fields": {
+      "Name": "MJ: Search Execution Logs",
+      "AllowCaching": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Search Execution Logs"
+    }
+  },
+  {
+    "fields": {
+      "Name": "MJ: User Notification Preferences",
+      "AllowCaching": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: User Notification Preferences"
+    }
+  },
+  {
+    "fields": {
+      "Name": "MJ: User Notifications",
+      "AllowCaching": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: User Notifications"
+    }
+  },
+  {
+    "fields": {
+      "Name": "MJ: User Routine Recipients",
+      "AllowCaching": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: User Routine Recipients"
+    }
+  },
+  {
+    "fields": {
+      "Name": "MJ: User Routine Runs",
+      "AllowCaching": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: User Routine Runs"
+    }
+  },
+  {
+    "fields": {
+      "Name": "MJ: User Settings",
+      "AllowCaching": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: User Settings"
+    }
+  }
+]

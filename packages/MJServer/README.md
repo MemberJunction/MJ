@@ -121,6 +121,12 @@ MJServer uses a layered configuration system with the following priority (highes
 | `MJ_AGENT_RUN_WATCHDOG_SWEEP_INTERVAL_MS` | How often the agent-run watchdog sweeps for orphaned runs, once this process has run an agent (ms); `0` = startup sweep only | `300000` |
 | `MJ_DEFAULT_LOCAL_EMBEDDING_MODEL` | `MJ: AI Models` name every process embeds locally with — see [Changing the local embedding model](#changing-the-local-embedding-model) | highest-PowerRank active local model |
 | `MJ_LOG_GRAPHQL_VARIABLES` | Enable redacted verbose echo of GraphQL variables to stdout — see [Debugging GraphQL requests](#debugging-graphql-requests) | `false` |
+| `MJ_COMMS_HMAC_SECRET` | Secret that signs and verifies Communications click-tracking links and open pixels. Long random value, identical on every instance. Unset: links are not rewritten, `/comms/click` rejects every request, and open pixels are unsigned — see [Communications](#communications) | (optional) |
+| `COMMUNICATION_VENDOR_WEBHOOK_KEY__SENDGRID` | SendGrid Event Webhook public verification key for `POST /comms/webhooks/sendgrid`. Unset: that route answers `401` | (optional) |
+| `MJ_COMMS_PREFERENCE_ELEMENT_SRC` | URL of the `<mj-comms-preference-center>` element bundle used by `GET /comms/preferences/:token` | bundle from `@memberjunction/ng-communications`, else the built-in page |
+| `MJ_ENABLE_USER_IMPERSONATION` | Infrastructure opt-in for Generic User Impersonation (`'true'` enables; `'false'` emergency kill switch overrides `mj.config.cjs`) — see [User Impersonation](#user-impersonation) | `false` |
+| `MJ_USER_IMPERSONATION_ALLOW_WRITES` | Opt-in allowing triple-gated `ActAs` write mode when `MJ_ENABLE_USER_IMPERSONATION=true` and caller holds direct `User Impersonation: Act As (Allow Writes)` | `false` |
+| `MJ_USER_IMPERSONATION_MAX_TTL_MINUTES` | Upper TTL bound (minutes, clamped to `5..60`) for temporary impersonation API keys | `60` |
 
 ### Configuration File (`mj.config.cjs`)
 
@@ -547,6 +553,61 @@ Providers are registered via `@RegisterClass(BaseAuthProvider, 'type-key')` and 
 
 Configure providers in `mj.config.cjs` under `authProviders` or via environment variables (see Configuration section).
 
+#### Verified email addresses
+
+The server finds the MJ user by the email address in the token. Email-verification claims are normalized consistently across MJServer (global and per-provider rules) and the MCP server using both OIDC `email_verified` and Microsoft Entra ID `xms_edov`:
+
+- `true`, `1`, `"true"`, or `"1"` (trimmed, case-insensitive) means **verified** (`true`).
+- `false`, `0`, `"false"`, `"0"`, any other non-empty text, non-`1` numbers, or non-primitive values mean **unverified** (`false`).
+- Missing, `null`, or blank string means **omitted** (`undefined`).
+- If **either** `email_verified` or `xms_edov` normalizes to `false`, the token is **always refused** in every mode (even when global and per-provider `requireVerifiedEmail` are both off). This check runs before user lookup and before automatic user creation.
+
+Strict verification can be enabled in two ways, which combine cleanly:
+
+1. **Global policy (`userHandling.requireVerifiedEmail: true` or `userHandling.inviteOnly: true`)**: applies to all external providers. Tokens must assert a verified claim (`email_verified` or `xms_edov` normalizing to `true`), except MJ-issued magic-link tokens (`mj_magic_link: true`) and providers explicitly listed in `userHandling.verifiedEmailOptionalProviders` when both claims are omitted.
+2. **Per-provider policy (`authProviders[].requireVerifiedEmail: true`, default `false`)**: applies to a specific provider entry (and to MCP bearer and OAuth proxy validation for that provider). When enabled:
+   - The token must carry a verified claim (`email_verified` or `xms_edov` normalizing to `true`), or be an MJ magic-link token when claims are omitted. `userHandling.verifiedEmailOptionalProviders` does **not** bypass a provider's explicit `requireVerifiedEmail: true`.
+   - Only the token's `email` claim is used to find the user. Fallback claims such as `preferred_username`, `cognito:username`, `unique_name`, or `upn` are not used.
+
+```javascript
+authProviders: [
+  {
+    name: 'auth0',
+    type: 'auth0',
+    issuer: 'https://tenant.auth0.com/',
+    audience: 'your-client-id',
+    jwksUri: 'https://tenant.auth0.com/.well-known/jwks.json',
+    clientId: 'your-client-id',
+    domain: 'tenant.auth0.com',
+    requireVerifiedEmail: true,
+  },
+]
+```
+
+Turn per-provider `requireVerifiedEmail` on for providers that let people sign up with an unverified address (for example Auth0 database connections, Okta self-service registration, Cognito), or enable global `userHandling.requireVerifiedEmail` / `userHandling.inviteOnly` to require verification across all providers.
+
+When both global and per-provider `requireVerifiedEmail` are off, a token that omits both `email_verified` and `xms_edov` is accepted.
+
+**Where to set per-provider `requireVerifiedEmail`.** In `mj.config.cjs` the value must be a boolean; any other value stops the server at startup. In `AdditionalConfiguration`, `true` turns the strict rule on; any other value except `false` (for example the text `"true"`) also turns it on and logs an error. A missing value leaves it off.
+
+- **`mj.config.cjs`:** add `requireVerifiedEmail: true` to the provider entry, as in the example above.
+- **Environment variables only:** providers that are configured only through environment variables (for example `AUTH0_DOMAIN`, `AUTH0_CLIENT_ID`) cannot turn the per-provider option on. To turn it on, declare the provider in the `authProviders` array of `mj.config.cjs`, add a row to the `MJ: Authentication Providers` table, or enable global `userHandling.requireVerifiedEmail: true`. An `authProviders` array in the config file replaces the providers from environment variables.
+- **`MJ: Authentication Providers` table:** put `{"requireVerifiedEmail": true}` in `AdditionalConfiguration`. A row with the same `Name` as a provider from the config file replaces that provider, so the option then follows the row, not the config file.
+
+**Which claim gives the address.** The values below come from each provider class's `extractUserInfo`.
+
+| Provider `type` | Address used by the default rule | Per-provider strict rule (`requireVerifiedEmail: true`) |
+|---|---|---|
+| `auth0` | `email`; when it is missing, `preferred_username` | Only `email`, with `email_verified` (or `xms_edov`) true |
+| `okta` | `email`; when it is missing, `preferred_username` | Only `email`, with `email_verified` (or `xms_edov`) true |
+| `cognito` | `email`; when it is missing, `cognito:username` | Only `email`, with `email_verified` (boolean or `"true"`) true |
+| `msal` (Microsoft Entra ID) | `email`; when it is missing, `preferred_username` | Only `email`, with `xms_edov` (or `email_verified`) true. Configure Entra ID to emit the `xms_edov` optional claim before turning this on; tenants that omit both claims should leave per-provider `requireVerifiedEmail` off (and add `'azure'` to `userHandling.verifiedEmailOptionalProviders` if global verification is enabled). |
+| `google` | `email` | Only `email`, with `email_verified` true |
+| `workos` | `email` (from the WorkOS JWT Template); when it is missing, `preferred_username` | Only `email`, with `email_verified` true |
+| `magic-link`, `local` | `email` (the server makes these tokens itself) | Magic-link tokens (`mj_magic_link: true`) are accepted when verification claims are omitted |
+
+In all modes, a token whose `email_verified` or `xms_edov` claim normalizes to `false` is refused. The MCP server (`@memberjunction/ai-mcp-server`) applies the same claim normalizer and per-provider rules to bearer tokens and to the upstream token of its OAuth proxy. In the proxy, the default rule also accepts `unique_name` and `upn` after `preferred_username`.
+
 #### Invite-Only External Authentication (`userHandling.inviteOnly`)
 
 By default, MJServer enables `autoCreateNewUsers: true` and assigns `'UI'` via `newUserRoles` so newly authenticated users can access MJExplorer immediately. For closed / invite-only external deployments, set `userHandling.inviteOnly: true` in `mj.config.cjs`:
@@ -554,7 +615,7 @@ By default, MJServer enables `autoCreateNewUsers: true` and assigns `'UI'` via `
 ```javascript
 userHandling: {
   inviteOnly: true,
-  // Optional: allow enterprise Entra ID / MSAL tenants whose tokens omit OIDC `email_verified`
+  // Optional: allow enterprise Entra ID / MSAL tenants whose tokens omit both `email_verified` and `xms_edov`
   // verifiedEmailOptionalProviders: ['azure'],
 }
 ```
@@ -562,10 +623,10 @@ userHandling: {
 When `userHandling.inviteOnly` is `true`, MJServer enforces three fail-closed invariants regardless of inherited `DEFAULT_SERVER_CONFIG` defaults:
 
 1. **Uninvited sign-ins are refused**: `autoCreateNewUsers` is forced to `false`. External IdP users who do not already have an active, pre-provisioned `MJ: Users` record are rejected with a 401 `InviteOnlyAuthenticationError`.
-2. **Unverified email claims are refused**: `requireVerifiedEmail` is forced to `true`. External JWTs must carry `email_verified: true` (or `xms_edov: true` when `email_verified` is omitted). Tokens with `email_verified: false`, `xms_edov: false`, or a missing verification claim are refused fail-closed. For enterprise IdPs (such as Microsoft Entra ID tenants) whose tokens omit `email_verified`, list the provider name (`'azure'`) or issuer URL in `verifiedEmailOptionalProviders` — even then, an explicit `email_verified: false` claim is always refused.
+2. **Unverified email claims are refused**: global `userHandling.requireVerifiedEmail` is forced to `true`. External JWTs must carry `email_verified` or `xms_edov` normalizing to `true`. Tokens whose `email_verified` or `xms_edov` claim normalizes to `false` (including `0`, `"0"`, or invalid non-boolean text), or that omit both claims, are refused fail-closed. For enterprise IdPs (such as Microsoft Entra ID tenants) whose tokens omit both claims, list the provider name (`'azure'`) or issuer URL in `verifiedEmailOptionalProviders` — even then, any `email_verified` or `xms_edov` claim normalizing to `false` is always refused, and a per-provider `requireVerifiedEmail: true` setting still requires a verified `email` claim.
 3. **No auto-granted UI roles**: `newUserRoles` is forced empty so `'UI'` or any default UI role is never auto-granted to newly authenticated external users; an invited user receives only the roles explicitly assigned on their pre-provisioned `MJ: Users` record.
 
-Non-invite-only deployments (`inviteOnly: false`, the default) retain existing behavior unchanged. Standalone `requireVerifiedEmail: true` can also be enabled independently of `inviteOnly`.
+Non-invite-only deployments (`inviteOnly: false`, the default) retain existing behavior unchanged. Standalone `userHandling.requireVerifiedEmail: true` can also be enabled independently of `inviteOnly`, and combines with per-provider `requireVerifiedEmail: true` as described in [Verified email addresses](#verified-email-addresses).
 
 ### API Key Authentication
 
@@ -581,6 +642,30 @@ The server supports two types of API key authentication:
 - Single shared key set via `MJ_API_KEY` environment variable
 - Authenticates as the system user with elevated privileges
 - Used for server-to-server communication
+
+### User Impersonation
+
+`UserImpersonationResolver` (`src/resolvers/UserImpersonationResolver.ts`) and `src/auth/impersonationGuard.ts` provide a built-in, 6-layer fail-closed control plane that lets explicitly authorized operators temporarily inspect the application as an eligible end user (**server-enforced Read-Only `ViewAs` by default**) without signing out of their IdP session.
+
+| GraphQL Operation | Kind | Purpose |
+|---|---|---|
+| `MJCanImpersonateUsers` | Query | Returns `{ CanImpersonate, CanImpersonateWithWrites, AuthorizationName, WriteAuthorizationName, DefaultTTLMinutes, MaxTTLMinutes, ResultCode, Message }` |
+| `MJListImpersonatableUsers(input)` | Query | Lists eligible active non-privileged users (live DB `BypassCache: true`, failing closed on role/authorization query errors) excluding `System`, `Owner`, `protectedTargetRoles`, peer impersonators, and self |
+| `MJStartUserImpersonation(input)` | Mutation | Requires an active `MJAPI` application row, revokes prior actor keys (plus a post-mint cross-replica sibling sweep), mints a narrow-scoped key (`MJ-Impersonation:v1:<RO\|RW>:<actorUUID>:<targetUUID>`, default `15` min TTL, clamped to `5..60` min, bound to `MJAPI`, `Priority=1000` `IsDeny` rules, **never `full_access`**), persists mandatory fail-closed audit log (`AUDIT_LOG_FAILED` rolls back and deletes the key), and returns `{ RawApiKey, APIKeyID, ExpiresAt, Mode, ReadOnly, TargetUser }` |
+| `MJEndUserImpersonation(input)` | Mutation | Verifies a resolver-minted `User Impersonation Started` audit record, closes active impersonation WebSocket connections (`4403`), deletes `MJ: API Key Scopes` & `MJ: API Key Applications`, revokes via `APIKeyEngine.RevokeAPIKey()` (retaining the revoked `MJ: API Keys` row for forensic linkage), and logs `User Impersonation Ended` (remains operational even when `MJ_ENABLE_USER_IMPERSONATION=false` for incident response) |
+
+**Security invariants (fail-closed):**
+
+- **Dual-key kill switch (off by default everywhere)**: Requires **BOTH** `MJ_ENABLE_USER_IMPERSONATION=true` (`userImpersonation.enabled: true`, default `false`) **AND** an explicit `Allow` grant on **`User Impersonation`** (`0` roles granted by default).
+- **Server-enforced Read-Only (`ViewAs`) by default + synchronous CRUD-only `ActAs`**: Apollo `CreateImpersonationApolloPlugin` (`didResolveOperation`), WebSocket `ValidateImpersonationWebSocketSubscribe` (`onSubscribe`, failing closed if the AST cannot be resolved) plus `RunGraphQLOperationWithImpersonationSession` wrapping WebSocket `execute` and `subscribe`, default-deny `CreateImpersonationHttpGuardMiddleware` (allowing only exact `GRAPHQL_ROOT_PATH` and `/api/v1/*` — permitting only `GET`/`HEAD`/`OPTIONS` and `POST /api/v1/views/*` in `ViewAs` while refusing `POST /api/v1/queries/run`, server extensions, `/realtime/*`, `/oauth/*`, `/magic-link/*`, and `/widget/*`), `@RefuseImpersonationSessions()` resolver guards, and request-scoped `AsyncLocalStorage` + `PreSave`/`PreDelete`/`PreRunView` DataHooks enforce read-only in `ViewAs` and refuse side-effecting `@Query` resolvers, actions, AI agents/prompts, remote operations, templates, work-queue enqueueing, and durable background job writes even in `ActAs`.
+- **Anti-escalation & live target ceiling**: Hard-blocks `System`, `Owner`, inactive accounts, self, `Administrator`/`Agent Administrator`/`Developer`/`Integration` (always unioned with any custom `protectedTargetRoles` so config can only tighten, never weaken), and peer `User Impersonation` holders — checked live against the DB (`BypassCache: true`) at mint time and re-verified on every request in `context.ts` (single-lookup key validation, fail-closed on lookup failure).
+- **Reserved key-label & field protection**: `MJ-Impersonation:` key labels can only be minted inside `UserImpersonationResolver`; `APIKeyResolver.CreateAPIKey` and `ImpersonationPreSaveHook` reject creating, renaming/stripping `Label`, modifying `ExpiresAt` or `UserID`, or reactivating/changing `Status` to anything other than `'Revoked'` on `MJ-Impersonation:` keys outside the server mint path (while preserving `LastUsedAt` updates and keeping standard `RevokeAPIKey` / `Status = 'Revoked'` incident-response revocation working for any authorized caller).
+- **Sensitive-entity & private conversation isolation**: Blocks reading and writing API keys/scopes/applications, credentials, company integrations, MCP servers, encryption keys, OAuth caches/clients/tokens, audit logs, record changes, communication logs/preferences, users (except own `CurrentUser` bootstrap), roles, authorizations, ACL/RLS/entity/query/resource permissions, public/guest links, magic links, list invitations, and any entity with un-decryptable encrypted or secret-named fields across scopes, DataHooks, `ResolverBase`, SQL subqueries, `AdhocQueryResolver`, `QueryResolver` (failing closed on unknown or oversized queries and transitively inspecting composed query dependencies via a linear-time scanner), `DatasetResolver`, `SearchEntitiesResolver`, and `EntityRecordNameResolver`.
+- **Mandatory fail-closed audit trail & actor attribution**: Captures `actorUserId`, `targetUserId`, `apiKeyId`, `mode`, `readOnly`, `ttlMinutes`, `expiresAt`, `ipAddress`, and `userAgent` (never `RawApiKey`), rate-limits and truncates `Denied` audit entries, preserves revoked key rows for forensic FK joins, and attributes `ActAs` writes in both `MJ: Record Changes` (`ChangesDescription`) and `MJ: Audit Logs` (`Details.impersonation`).
+- **Multi-replica / per-process limits**: The per-actor mint serialization lock (`actorMintLocks`), the `Denied` audit sliding-window rate limiter, and the active WebSocket close registry (`CloseImpersonationWebSockets`) are **per-process** in-memory structures. Multi-replica deployments rely on the post-mint database sibling sweep (revoking keys concurrently minted on peer replicas), live/cached DB revocation checks on incoming HTTP requests and WebSocket `onSubscribe`, and the short TTL ceiling (`5..60` min).
+- **API Key Header Redaction Warning**: User API keys (including impersonation keys) are accepted on **both** `X-API-Key` and `x-mj-user-api-key` HTTP headers (and `connectionParams` for `graphql-ws`). Operators configuring reverse proxies, WAFs, APM agents, or HTTP log scrubbers **must redact both `x-api-key` and `x-mj-user-api-key`** (as well as `x-mj-api-key` and `authorization`).
+
+See the full end-to-end guide in [guides/USER_IMPERSONATION_GUIDE.md](../../guides/USER_IMPERSONATION_GUIDE.md).
 
 ### Scope-Based Authorization
 
@@ -647,17 +732,18 @@ The server includes resolvers for the following domains:
 
 | Resolver | Operations |
 |----------|------------|
-| `EntityResolver` | CRUD operations for all entities |
-| `RunViewResolver` | RunView by ID, name, or dynamic entity. All four input types (`RunViewByIDInput`, `RunViewByNameInput`, `RunDynamicViewInput`, `RunViewGenericInput`) expose an optional `AfterKey: CompositeKeyInputType` for keyset (seek) pagination — see [KEYSET_PAGINATION_GUIDE.md](../../guides/KEYSET_PAGINATION_GUIDE.md). |
+| `EntityResolver` | Generic single-record lookup (`GetEntityRecord(EntityName, PrimaryKey)`) and schema-filtered entity metadata (`EntitiesBySchemas`). Per-entity mutations (`Create*` / `Update*` / `Delete*`) remain on generated resolvers; legacy per-entity read queries (`All<E>s`, `Find<E>ByID`, `Run<E>View*`) are no longer emitted — use `RunView*` / `RunViews` / `GetEntityRecord`. |
+| `RunViewResolver` | RunView by ID, name, or dynamic entity (`RunViewByID`, `RunViewByName`, `RunDynamicView`, `RunViews`, `RunViewsWithCacheCheck`). Supports opt-in compact columnar wire encoding (`WireFormat: "columnar"` → `Columns`, `PrimaryKeyColumnIndices`, `RowsJSON`) alongside legacy `Results` (`Data: JSONstring`), plus optional `AfterKey: CompositeKeyInputType` for keyset pagination — see [KEYSET_PAGINATION_GUIDE.md](../../guides/KEYSET_PAGINATION_GUIDE.md). |
 | `RunAIPromptResolver` | Execute AI prompts, simple prompts, text embeddings |
 | `RunAIAgentResolver` | Execute AI agents with session and streaming support |
 | `ActionResolver` | Execute MJ Actions |
 | `QueryResolver` | Execute and create saved queries |
 | `AdhocQueryResolver` | Execute ad-hoc SQL queries (SELECT/WITH only, read-only connection) |
 | `ReportResolver` | Run and manage reports |
-| `DatasetResolver` | Dataset operations |
+| `DatasetResolver` | Dataset operations (`GetDatasetByName`, `GetDatasetItemsByCode` for warm-stale item delta sync, `GetDatasetStatusByName`, `GetMultipleDatasetStatusByName`) |
 | `UserViewResolver` | User view management |
 | `UserResolver` | User profile operations |
+| `UserImpersonationResolver` | Authorization-gated temporary user impersonation (`MJCanImpersonateUsers`, `MJListImpersonatableUsers`, `MJStartUserImpersonation`, `MJEndUserImpersonation`) — see [User Impersonation](#user-impersonation) and [USER_IMPERSONATION_GUIDE.md](../../guides/USER_IMPERSONATION_GUIDE.md) |
 | `UserFavoriteResolver` | Favorite record management |
 | `MergeRecordsResolver` | `MergeRecords` mutation (requires `AllowRecordMerge` on the entity; API keys need the `entity:merge` scope), plus `GetEntityDependencies` / `GetRecordDependencies` queries. See the [Duplicate Management Guide](../../guides/DUPLICATE_MANAGEMENT_GUIDE.md). |
 | `SyncDataResolver` / `SyncRolesUsersResolver` | Data synchronization |
@@ -690,6 +776,16 @@ mutation {
 # Both operations execute within the same provider's transaction scope.
 # Success: both committed together. Error: both rolled back.
 ```
+
+### Performance, Compression, Server-Timing & Telemetry Broadcast Exclusions
+
+- **Negotiated Brotli (`br`) + gzip + HTTP `ETag` / `304`**: `CreateCompressionAndEtagMiddleware()` serves Brotli (quality 4, with gzip-6 fallback) for JSON/text responses ≥ 1 KB, caches pre-compressed `Buffer`s in a 32 MB bounded LRU keyed by content hash, emits weak `ETag` headers with `If-None-Match` → `304 Not Modified` short-circuiting on 200 JSON responses, and passes SSE (`text/event-stream`) and binary streams through untouched.
+- **`Server-Timing` Response Header**: Every HTTP request runs inside `RunWithServerTiming` (`AsyncLocalStorage`), exposing `Server-Timing` (`auth`, `rls`, `sql`, `serialize`, `total`) via CORS `exposedHeaders` and providing strictly user-keyed per-request memoization for `ArtifactPermissionEngine`.
+- **Root-Only Directive Wrapping**: `ApplyBuiltInDirectivesTransformer` scopes default authentication checks to `MapperKind.ROOT_FIELD` and only wraps non-root `@ObjectType()` fields explicitly annotated with `@RequireSystemUser`, avoiding thousands of per-column resolver closures.
+- **Default Telemetry `broadcast.excludedEntities` & Downstream Extensibility**:
+  - `cacheSettings.broadcast.excludedEntities` defaults to `DEFAULT_BROADCAST_EXCLUDED_ENTITIES` (`MJ: Audit Logs`, `MJ: Record Changes`, `MJ: Error Logs`, `MJ: User Record Logs`, `MJ: AI Agent Run Steps`, `MJ: AI Prompt Runs`, `MJ: Work Queue Messages`, `MJ: Work Queue Deliveries`) to prevent high-churn telemetry writes from flooding Redis Pub/Sub or evicting the browser catch-up ring buffer.
+  - Hosts can extend the defaults in `mj.config.cjs` without copy-pasting them by setting `cacheSettings.broadcast.additionalExcludedEntities: ['Custom: High Churn Log']` (unioned with `excludedEntities`).
+  - Downstream Open App server packages can register their own telemetry entities programmatically at startup via `RegisterBroadcastExcludedEntities(['MyApp: Sync Events'])` exported from `@memberjunction/server`.
 
 ### WebSocket Subscriptions
 
@@ -748,6 +844,139 @@ Key endpoints:
 | `/api/v1/views/batch` | POST | Batch view execution |
 | `/api/v1/metadata/entities` | GET | List entity metadata |
 | `/api/v1/users/current` | GET | Get current user |
+
+## Communications
+
+MJServer hosts the server side of [Communications](../../guides/COMMUNICATIONS_GUIDE.md): the public
+routes recipients and providers call, the work-queue handlers that send and that process delivery events, the
+startup wiring that connects the Communication engine to the work queue, and the admin operations.
+
+### Public `/comms` routes
+
+`MountPublicCoreRoutes()` (`src/coreRoutes.ts`) mounts the router from `CreateCommsWebhookHandler()` at
+`ApiRoute('/comms')`, ahead of the authentication middleware, so the routes sit under `MJAPI_BASE_PATH` like
+every other core route. `/comms` is a reserved root for server extensions. No route requires a signed-in user;
+each verifies its own capability.
+
+| Route | Capability | Behavior |
+|-------|------------|----------|
+| `POST /comms/webhooks/sendgrid[/:credentialId]` | SendGrid ECDSA signature over the raw body, 10-minute replay window | Publishes the batch to `comms.activity`; `202`, or `401` / `400` / `503` |
+| `GET /comms/open/:token.gif?sig=` | HMAC-SHA256 of `token:open` under `MJ_COMMS_HMAC_SECRET`; without a valid `sig`, the tracking token of an existing log | Records `Opened` through the in-memory buffer; always returns a 1x1 GIF |
+| `GET /comms/click/:token?u=&sig=` | HMAC-SHA256 of `token:u` under `MJ_COMMS_HMAC_SECRET` | Records `Clicked` through the in-memory buffer; `302` to `u`, or `400` when the signature fails |
+| `POST /comms/unsubscribe[/:token]` | Unsubscribe token of an existing log | RFC 8058 one-click target; publishes `Unsubscribed` |
+| `GET /comms/unsubscribe[/:token]` | Unsubscribe token | `302` to the sender's `PreferenceCenterURL`, else to `/comms/preferences/:token` |
+| `GET /comms/preferences/:token` | Unsubscribe token | Preference center page; JSON when `Accept: application/json` |
+| `POST /comms/preferences/:token` | Unsubscribe token | Saves `{ Preferences: [{ PreferenceID, State }] }` or `{ UnsubscribeAll: true }` |
+| `GET` / `POST /comms/confirm/:token` | Confirmation token of a principal preference | `GET` renders a confirm button; `POST` confirms the double opt-in |
+| `GET /comms/preferences-element.js` | none | The preference center element bundle, or `404` |
+
+Tokens are UUID v4 values stored on `MJ: Communication Logs`. An unsubscribe request whose token matches no log
+is rejected before anything is queued. That check runs even when a host supplies its own `PublishActivity`; only
+`VerifyToken` replaces it.
+
+Open and click hits are different: they are accepted on their signature alone, with no database read, held in
+an in-memory buffer (`CommsTrackingEventBuffer`) and published to `comms.activity` in batches, one second later
+or when 500 are waiting. The `comms.activity` worker drops a hit whose token matches no log. A hit still in the
+buffer when the process dies is lost, and a batch the queue refuses is dropped; a graceful shutdown publishes
+what is held. An open pixel with no valid `sig` (mail sent before pixels were signed, or with no secret configured) is
+still checked against the logs first. `CreateCommsWebhookHandler` takes `TrackingBuffer` (`FlushIntervalMs`,
+`MaxBatchSize`, `MaxBufferedEvents`) to tune the buffer, or `TrackingEventBuffer` to supply one.
+
+HTML pages are served with a per-response CSP nonce,
+`frame-ancestors 'none'` and `Referrer-Policy: no-referrer`, and every `/comms` response except the element
+bundle carries `Cache-Control: no-store`, error responses included.
+
+The webhook route checks the signature and timestamp headers and the replay window before it reads any key, so
+an unsigned or stale request never decrypts a credential or writes a credential-access audit row. A credential's
+verification key is then cached in memory for five minutes, shared with the `comms.activity` worker; after
+rotating a key, call `ClearSendGridWebhookKeyCache()` (or wait five minutes).
+
+Preference-center saves are atomic: the Unsubscribe All suppression, every topic choice and every consent-audit
+row commit in one transaction, or none do. A confirmation link works once and for seven days after the pending
+opt-in was recorded (`CONFIRMATION_TOKEN_TTL_MS`); an expired link answers `410` and changes nothing.
+
+> **`GET /comms/unsubscribe/:token` hands the token to an outside host.** When the message's sender has a
+> `PreferenceCenterURL`, the route redirects there with `?token=<UnsubscribeToken>` appended. That token is a
+> standing capability: whoever holds it can read and change that recipient's preferences through
+> `/comms/preferences/:token` for as long as the log exists. Set `PreferenceCenterURL` only to a host you
+> trust with that, over HTTPS, and make sure it does not log or forward query strings.
+
+The links placed in outgoing messages are built from `ApiRoute('/comms', { absolute: true })`, so
+`MJAPI_PUBLIC_URL` must be the address recipients can reach. See
+[`packages/MJAPI/CLAUDE.md`](../MJAPI/CLAUDE.md) for how the public URL and base path are set.
+
+A host that builds its own Express app can mount the router itself:
+
+```typescript
+import { ApiRoute, CreateCommsWebhookHandler } from '@memberjunction/server';
+
+app.use(ApiRoute('/comms'), CreateCommsWebhookHandler({
+    HmacSecret: () => process.env.MJ_COMMS_HMAC_SECRET,
+    PreferenceElementSrc: 'https://cdn.example.org/mj/preferences-element.js',
+}));
+```
+
+`CommsWebhookHandlerOptions` also lets a host replace how the webhook key is resolved, how activity is
+published, how tokens are verified and how preference data is loaded and saved; each has TSDoc.
+
+### Work-queue handlers
+
+`src/services/CommsWorkQueueHandlers.ts` registers three `BaseWorkHandler`s. Their topics and subscriptions
+are seeded from `metadata/work-queue-topics` and `metadata/work-queue-subscriptions`.
+
+| Handler key / topic | Class | Work |
+|---------------------|-------|------|
+| `comms.dispatch` | `CommsDispatchWorkHandler` | One chunk of a large `CommunicationEngine.Send()` |
+| `comms.render` | `CommsRenderWorkHandler` | One batch of a templated send (`TemplatedCommunicationService.HandleRenderBatch()`) |
+| `comms.activity` | `CommsActivityWorkHandler` | A provider webhook batch, or one open, click or unsubscribe; applied with `CommsActivityWorker.ProcessActivityBatch()` |
+
+A handler returns `Retry` when the send cannot start or any activity event fails, and `DeadLetter` for a
+payload missing its required fields. The seeded subscriptions allow 5 attempts with a 120-second lease.
+Activity processing is safe to retry for events that carry a provider event ID.
+
+Webhook batches larger than about 180 KB are split at ingress into several `comms.activity` items; the signature
+is verified on the whole body before splitting. Smaller batches are queued as received and their signature is
+verified again by the worker.
+
+At startup, on every instance, `ConfigureCommsWorkQueue()` points the Communication engine at the public
+`/comms` URL, hands it `MJ_COMMS_HMAC_SECRET`, gives it and `TemplatedCommunicationService` a publisher onto
+`WorkQueueEngine` when `workQueue.enabled` is true, and starts the scheduled sweep that sends deferred and
+scheduled messages. The handlers themselves run only where the work-queue host runs: instances whose server
+role is `all` or `worker` (see `MJ_SERVER_ROLE`).
+
+### Admin operations
+
+Six [Remote Operations](../../guides/REMOTE_OPERATIONS_GUIDE.md) in `src/operations/CommsAdminOperations.ts`
+back the Communications admin dashboard:
+
+| Operation key | Input | Output |
+|---------------|-------|--------|
+| `Communications.SimulateComplianceGate` | `CommsSimulateComplianceGateInput` | `CommsSimulateComplianceGateOutput` (`ResultJSON` is the full gate result) |
+| `Communications.CreateSendingDomain` | `CommsSendingDomainInput` | `CommsSendingDomainAuthOutput` (`DNSRecordsJSON`) |
+| `Communications.VerifySendingDomain` | `CommsSendingDomainInput` | `CommsSendingDomainAuthOutput` |
+| `Communications.DeleteSendingDomain` | `CommsSendingDomainInput` | `CommsAdminMutationOutput` |
+| `Communications.RevokeSuppression` | `CommsRevokeSuppressionInput` | `CommsAdminMutationOutput` (`WarningMessage` when the provider-side suppression could not be cleared) |
+| `Communications.BlockEndpoint` | `CommsBlockEndpointInput` | `CommsBlockEndpointOutput` |
+
+Every operation requires the caller to be an Owner or to hold the `Communications: Admin` authorization
+(seeded, granted to the `Developer` role). Anyone else receives `FORBIDDEN`.
+
+### Configuration
+
+| Setting | Default | Purpose |
+|---------|---------|---------|
+| `MJ_COMMS_HMAC_SECRET` (env) | none | Signs click-tracking links and open pixels, and verifies `/comms/click` and `/comms/open`. A secret: generate with `openssl rand -hex 32`, set the same value on every instance, never commit it. Unset, click tracking is off and open pixels are unsigned. Rotating it breaks the click links in mail already sent and stops opens of that mail being recorded. |
+| `COMMUNICATION_VENDOR_WEBHOOK_KEY__SENDGRID` (env) | none | Public key that verifies SendGrid Event Webhook posts to `/comms/webhooks/sendgrid`. Unset, the route answers `401`. With `/comms/webhooks/sendgrid/:credentialId` the key comes from that `MJ: Credentials` row's `webhookVerificationKey` value instead. |
+| `MJ_COMMS_PREFERENCE_ELEMENT_SRC` (env) | none | URL of the preference center element bundle. Unset, MJServer serves the bundle from the installed `@memberjunction/ng-communications` at `/comms/preferences-element.js`, or the built-in page when the bundle is not built. |
+| `MJAPI_PUBLIC_URL`, `MJAPI_BASE_PATH` (env) | host and port | Base of every link in an outgoing message. |
+| `workQueue.enabled` (`mj.config.cjs`) | `true` | Enables the queue publisher and the handlers. When `false`, sends run inline regardless of size. |
+| `rateLimiting.routes.commsWebhooks` | `{ enabled: true, windowMs: 60000, maxRequests: 1200 }` | Per-IP limit on `POST /comms/webhooks/*` |
+| `rateLimiting.routes.commsTracking` | `{ enabled: true, windowMs: 60000, maxRequests: 1200 }` | Per-IP limit on `/comms/open/*` and `/comms/click/*` |
+| `rateLimiting.routes.commsUnsubscribe` | `{ enabled: true, windowMs: 60000, maxRequests: 300 }` | Per-IP limit on `/comms/unsubscribe*`, `/comms/preferences/*`, `/comms/confirm/*` |
+| `rateLimiting.routes.comms` | none | Fallback for the three groups above, field by field: a field a group sets wins, then a field set here, then the group's default |
+
+The per-route limiters apply even when the global `rateLimiting.enabled` switch is off. A request over the
+limit receives `429`.
 
 ## SQL Logging
 
@@ -969,6 +1198,7 @@ Each decision runs as the requesting user, through the `Default Decision` prompt
 |--------|-------------|
 | `serve(resolverPaths, app?, options?)` | Main server initialization function |
 | `createApp()` | Creates a new Express application instance |
+| `CreateCommsWebhookHandler(options?)` | Express router for the public Communications `/comms` routes — see [Communications](#communications) |
 
 #### Types
 
@@ -1345,6 +1575,25 @@ query {
 | `filter` | `String` | -- | Reserved for future metadata filter extensions |
 
 The resolver resolves the vector index for the entity document using a fallback chain: explicit `VectorIndexID` on the document, then matching by `VectorDatabaseID` + `EmbeddingModelID`.
+
+## Smart Filter Preview (`SmartFilterPreviewResolver`)
+
+`SmartFilterPreviewResolver` (exported alongside `SmartFilterPreviewResult` and `SMART_FILTER_PREVIEW_MAX_PROMPT_LENGTH` from `@memberjunction/server`) exposes the `PreviewSmartFilter` GraphQL query for generating ephemeral, field-level-security-safe SQL `WHERE` clause previews from natural language without persisting or mutating an `MJ: User Views` record:
+
+```graphql
+query PreviewSmartFilterQuery($entityName: String!, $prompt: String!, $alternateBaseView: String) {
+  PreviewSmartFilter(entityName: $entityName, prompt: $prompt, alternateBaseView: $alternateBaseView) {
+    Success
+    WhereClause
+    UserExplanation
+    ErrorMessage
+  }
+}
+```
+
+- **Authorization & Configuration Gates**: Marked with `@RefuseScopeLimitedPrincipals()`, requires an authenticated caller, enforces `configInfo.viewingSystem.enableSmartFilters === true`, validates `prompt` length against `SMART_FILTER_PREVIEW_MAX_PROMPT_LENGTH` (4,096 characters), verifies `view:run` (target entity) and `prompt:execute` API key scopes, checks `CanRead` permission on the target entity, and validates any `alternateBaseView` is registered and `IsUsable`.
+- **FLS-Filtered Prompt Assembly**: Instantiates an unsaved `MJ: User Views` entity with `ContextCurrentUser` set so `MJUserViewEntityServer` omits FLS-denied fields and unreadable related/FK/`MJ: Lists` metadata from the LLM prompt.
+- **Fail-Closed SQL Screening**: Rejects any generated `WhereClause` that fails `assertClientClauseUsesEntityBaseViews` (`LeaveUnparseableToProvider: false`), `ScanSQLForScreening` lexical checks (comments, unclassifiable tokens, DML/DDL keywords, semicolons, `xp_`), or `FieldSecuritySQLGate.FindViolation` AST field-level security screening.
 
 ## Contributing
 

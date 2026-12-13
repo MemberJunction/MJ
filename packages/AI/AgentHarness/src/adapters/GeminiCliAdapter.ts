@@ -1,5 +1,5 @@
 import { RegisterClass } from '@memberjunction/global';
-import { BaseCliHarnessAdapter, HarnessCliRawEvent } from './BaseCliHarnessAdapter.js';
+import { BaseCliHarnessAdapter, ExceedsInlinePromptArgLimit, HarnessCliRawEvent } from './BaseCliHarnessAdapter.js';
 import { BaseHarnessAdapter } from './BaseHarnessAdapter.js';
 import { HarnessCapabilities, HarnessTurnEvent } from '../types.js';
 
@@ -50,8 +50,16 @@ export class GeminiCliAdapter extends BaseCliHarnessAdapter {
         if (this.config?.Model) {
             args.push('--model', this.config.Model);
         }
-        args.push('--prompt', input);
+        // Gemini CLI reads piped stdin in non-interactive mode, so large prompts go there instead of
+        // `--prompt` and can never overflow argv (`spawn E2BIG`).
+        if (!ExceedsInlinePromptArgLimit(input)) {
+            args.push('--prompt', input);
+        }
         return args;
+    }
+
+    protected override BuildTurnStdin(input: string, _isFirstTurn: boolean): string | null {
+        return ExceedsInlinePromptArgLimit(input) ? input : null;
     }
 
     protected MapEvent(raw: HarnessCliRawEvent): HarnessTurnEvent | null {

@@ -10,6 +10,8 @@
  * @module @memberjunction/ai-agents
  */
 
+import type { ActiveRunTaint } from '../ArtifactToolManager';
+
 /** A JSON value — the medium that flows between pipeline stages. */
 export type PipeValue = null | boolean | number | string | PipeValue[] | { [key: string]: PipeValue };
 
@@ -71,6 +73,12 @@ export interface GraphExpandPipelineStage {
     readonly edgeTypeFilter?: readonly string[]; // case-violation-ok-legacy-back-compat: matches PR #6180 WS-4.2 pipeline stage contract
     /** Target payload key or context variable where the formatted subgraph is written */
     readonly outputKey: string; // case-violation-ok-legacy-back-compat: matches PR #6180 WS-4.2 pipeline stage contract
+    /**
+     * Optional per-stage opt-out (`false`) disabling `CanonContextResolver` for this `graphExpand`
+     * stage (Wave 4, Slice 4.3 / Findings 485 & 504). May only turn the resolver OFF; `true` or
+     * `undefined` defers to the single host setting `canon.contextResolver.enabled` (default `false`).
+     */
+    readonly useCanonContextResolver?: boolean; // case-violation-ok-legacy-back-compat: matches PR #6180 WS-4.2 pipeline stage contract
 }
 
 /**
@@ -111,4 +119,6 @@ export interface PipelineExecutionResult {
     contextBytesSaved: number;
     /** Self-correction hint when the pipeline succeeded but a stage zeroed out a non-empty array. */
     diagnostic?: string;
+    /** Highest-severity external-data taint observed across invoked capability stages during this pipeline run. */
+    Taint?: ActiveRunTaint;
 }

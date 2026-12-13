@@ -444,6 +444,9 @@ function main(argv = process.argv.slice(2)) {
 
 export {
     DENY,
+    DENY as SERVER_ONLY_PACKAGES,
+    TIER_1,
+    TIER_2,
     GUARDED,
     GUARDED_MANIFESTS,
     SPLIT_GUARD_DIRS,

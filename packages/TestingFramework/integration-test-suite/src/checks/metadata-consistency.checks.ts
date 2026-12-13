@@ -340,9 +340,18 @@ function foreignKeyIndexName(entity: EntityInfo, field: EntityFieldInfo): string
     return name.length > 128 ? name.substring(0, 128) : name;
 }
 
-/** Physical non-PK FK columns on an entity — CodeGen indexes exactly these (`RelatedEntity` non-empty, `!IsPrimaryKey`, `!IsVirtual`). */
+/**
+ * Physical non-PK FK columns that CodeGen auto-indexes (`RelatedEntity` non-empty,
+ * `!IsPrimaryKey`, `!IsVirtual`, and `!IsSpecialUserAuditField`). Mirrors
+ * `CodeGenDatabaseProvider.isIndexableForeignKey` — user-audit FKs
+ * (`__mj_CreatedByUserID` / `__mj_UpdatedByUserID`) are intentionally excluded from
+ * automatic FK index generation so audited tables do not pay extra index-write overhead
+ * on every UPDATE unless an operator explicitly creates an index.
+ */
 function indexableForeignKeys(entity: EntityInfo): EntityFieldInfo[] {
-    return entity.Fields.filter(f => !!f.RelatedEntity && f.RelatedEntity.length > 0 && !f.IsPrimaryKey && !f.IsVirtual);
+    return entity.Fields.filter(
+        f => !!f.RelatedEntity && f.RelatedEntity.length > 0 && !f.IsPrimaryKey && !f.IsVirtual && !f.IsSpecialUserAuditField
+    );
 }
 
 // ── MC5 helpers ─────────────────────────────────────────────────────────────────────────────

@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+    IsSpaRootEntryRedirect,
     NormalizeTraceUrl,
     TraceUrlMatches,
     UUID_TOKEN,
@@ -390,6 +391,25 @@ describe('decideReplayTier', () => {
             healRate: DEFAULT_HEAL_RATE_DEMOTE_THRESHOLD - 0.01,
         });
         expect(d.tier).toBe('replay');
+    });
+});
+
+describe('IsSpaRootEntryRedirect', () => {
+    it('accepts same-origin SPA root redirects such as / -> /app/home/Home', () => {
+        expect(IsSpaRootEntryRedirect('http://localhost:4201/', 'http://localhost:4201/app/home/Home')).toBe(true);
+        expect(IsSpaRootEntryRedirect('http://localhost:4201', 'http://localhost:4201/app/home/Home?entity=MJ:%20AI%20Prompts')).toBe(true);
+        expect(IsSpaRootEntryRedirect('http://localhost:4201/', 'http://localhost:4201/')).toBe(true);
+    });
+
+    it('rejects auth/login/error detours, cross-origin URLs, and non-root recorded patterns', () => {
+        expect(IsSpaRootEntryRedirect('http://localhost:4201/', 'http://localhost:4201/login')).toBe(false);
+        expect(IsSpaRootEntryRedirect('http://localhost:4201/', 'http://localhost:4201/u/login?state=abc')).toBe(false);
+        expect(IsSpaRootEntryRedirect('http://localhost:4201/', 'http://localhost:4201/login-error')).toBe(false);
+        expect(IsSpaRootEntryRedirect('http://localhost:4201/', 'http://localhost:4201/callback')).toBe(false);
+        expect(IsSpaRootEntryRedirect('http://localhost:4201/', 'http://localhost:4201/error')).toBe(false);
+        expect(IsSpaRootEntryRedirect('http://localhost:4201/', 'http://localhost:4202/app/home/Home')).toBe(false);
+        expect(IsSpaRootEntryRedirect('http://localhost:4201/app/data', 'http://localhost:4201/app/home/Home')).toBe(false);
+        expect(IsSpaRootEntryRedirect('/app/home', 'http://localhost:4201/app/home/Home')).toBe(false);
     });
 });
 

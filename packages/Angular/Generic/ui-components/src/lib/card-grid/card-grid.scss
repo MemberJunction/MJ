@@ -29,8 +29,9 @@ mj-card-grid {
     }
 }
 
-// Host element for mj-card
-mj-card {
+// Host element for legacy expandable mj-card (from ui-components, which always renders > .mj-card).
+// Scoped with :has(> .mj-card) so @memberjunction/ng-ui-primitives <mj-card> primitives are never affected.
+mj-card:has(> .mj-card) {
     display: flex;
     flex-direction: column;
     height: 100%;
@@ -39,7 +40,7 @@ mj-card {
     box-sizing: border-box;
 }
 
-.mj-card {
+mj-card > .mj-card {
     display: flex;
     flex-direction: column;
     flex: 1 1 100%;
@@ -71,7 +72,9 @@ mj-card {
     &.mj-card--hidden {
         display: none !important;
     }
+}
 
+.mj-card {
     &__header {
         display: flex;
         flex-direction: row;

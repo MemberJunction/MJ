@@ -5,6 +5,7 @@ import { resolveOrPrompt, WithNonInteractiveHandling } from '../../lib/interacti
 import ora from 'ora-classic';
 import chalk from 'chalk';
 import { BuildOrchestratorContext } from '../../utils/open-app-context.js';
+import { ClearSharedCacheAfterWrite } from '../../lib/shared-cache.js';
 
 /**
  * CLI command: `mj app remove <name>`.
@@ -84,6 +85,13 @@ An app installed from a folder in this repository is removed with the migrations
 
       if (result.Success) {
         spinner.succeed(chalk.green(`Removed ${result.AppName}`));
+        const cacheReport = result.MutatedEntityNames && result.MutatedEntityNames.length > 0
+          ? await ClearSharedCacheAfterWrite('mj app remove', undefined, result.MutatedEntityNames)
+          : await ClearSharedCacheAfterWrite('mj app remove');
+        if (cacheReport) {
+          if (cacheReport.Ok) this.log(cacheReport.Message);
+          else this.warn(cacheReport.Message);
+        }
         if (result.Summary) {
           this.log(`\n${result.Summary}`);
         }

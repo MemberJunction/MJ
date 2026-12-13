@@ -6,9 +6,11 @@ import { AgGridModule } from 'ag-grid-angular';
 
 // Import MJ modules
 import { CodeEditorModule } from '@memberjunction/ng-code-editor';
+import { ComposerModule } from '@memberjunction/ng-composer';
 import { MJReactModule } from '@memberjunction/ng-react';
 import { MJNotificationsModule } from '@memberjunction/ng-notifications';
 import { QueryViewerModule } from '@memberjunction/ng-query-viewer';
+import { EntityViewerModule } from '@memberjunction/ng-entity-viewer';
 import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
 import { NgTreesModule } from '@memberjunction/ng-trees';
 // BaseFormsModule supplies `<mj-interactive-form>` for the form-aware
@@ -63,8 +65,13 @@ import { IArtifactViewerPluginPreviewStatics } from './interfaces/artifact-viewe
 
 // Import artifact type plugin viewer component
 import { ArtifactTypePluginViewerComponent } from './components/artifact-type-plugin-viewer.component';
+import { ArtifactEmbedFrameComponent } from './components/artifact-embed-frame/artifact-embed-frame.component';
+import { UniversalEmbedPickerComponent } from './components/universal-embed-picker/universal-embed-picker.component';
 import { ArtifactVersionHistoryComponent } from './components/artifact-version-history.component';
 import { ArtifactViewerPanelComponent } from './components/artifact-viewer-panel.component';
+import { MJArtifactSlideoverComponent } from './components/mj-artifact-slideover/mj-artifact-slideover.component';
+import { MJRecordDocsListComponent } from './components/mj-record-docs-list/mj-record-docs-list.component';
+import { MJEmbeddedDocPanelComponent } from './components/mj-embedded-doc-panel/mj-embedded-doc-panel.component';
 import { ArtifactRelatedPanelComponent } from './components/artifact-related-panel.component';
 import { ArtifactMessageCardComponent } from './components/artifact-message-card.component';
 import { ArtifactAgentPresenceBarComponent } from './components/presence/artifact-agent-presence-bar.component';
@@ -92,9 +99,14 @@ import { QueryVersionDiffComponent } from './components/version-diff/query-versi
   declarations: [
     // Artifact type plugin viewer (loads appropriate plugin based on DriverClass)
     ArtifactTypePluginViewerComponent,
+    ArtifactEmbedFrameComponent,
+    UniversalEmbedPickerComponent,
 
     // Artifact viewer UI components
     ArtifactViewerPanelComponent,
+    MJArtifactSlideoverComponent,
+    MJRecordDocsListComponent,
+    MJEmbeddedDocPanelComponent,
     ArtifactVersionHistoryComponent,
     ArtifactMessageCardComponent,
     MjContextMenuComponent,
@@ -141,9 +153,11 @@ import { QueryVersionDiffComponent } from './components/version-diff/query-versi
     FormsModule,
     MarkdownModule,
     CodeEditorModule,
+    ComposerModule,
     MJReactModule,
     MJNotificationsModule,
     QueryViewerModule,
+    EntityViewerModule,
     SharedGenericModule,
     NgTreesModule,
     BaseFormsModule,
@@ -176,9 +190,14 @@ import { QueryVersionDiffComponent } from './components/version-diff/query-versi
     ArtifactRelatedPanelComponent,
     // Export artifact type plugin viewer
     ArtifactTypePluginViewerComponent,
+    ArtifactEmbedFrameComponent,
+    UniversalEmbedPickerComponent,
 
     // Export artifact viewer UI components
     ArtifactViewerPanelComponent,
+    MJArtifactSlideoverComponent,
+    MJRecordDocsListComponent,
+    MJEmbeddedDocPanelComponent,
     ArtifactVersionHistoryComponent,
     ArtifactMessageCardComponent,
     MjContextMenuComponent,

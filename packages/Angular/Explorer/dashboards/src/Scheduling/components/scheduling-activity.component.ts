@@ -3,7 +3,7 @@ import { Subscription, BehaviorSubject, Subject, combineLatest } from 'rxjs';
 import { debounceTime, distinctUntilChanged, takeUntil } from 'rxjs/operators';
 import { CompositeKey } from '@memberjunction/core';
 import { UserInfoEngine } from '@memberjunction/core-entities';
-import { SharedService } from '@memberjunction/ng-shared';
+import { SharedService, UserSettingObject } from '@memberjunction/ng-shared';
 import { FilterFieldConfig } from '@memberjunction/ng-ui-components';
 import {
   SchedulingInstrumentationService,
@@ -34,7 +34,7 @@ export class SchedulingActivityComponent implements OnInit, OnDestroy {
   }
   /** When true, the inner toolbar is hidden — the parent shell is rendering it in `<mj-page-header>` instead. */
   @Input() HideToolbar = false;
-  @Output() StateChange = new EventEmitter<Record<string, unknown>>();
+  @Output() StateChange = new EventEmitter<UserSettingObject>();
 
   /**
    * @deprecated Use {@link StateChange}.

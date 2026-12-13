@@ -6,6 +6,7 @@ import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { RunView } from '@memberjunction/core';
 import { GraphQLLiveKitClient, GraphQLDataProvider, RealtimeModelVoices, RealtimeVoiceOption } from '@memberjunction/graphql-dataprovider';
 import { UserHoldsAuthorization, REALTIME_ADVANCED_SESSION_CONTROLS } from '@memberjunction/ng-conversations';
+import { ConversationsRuntime } from '@memberjunction/conversations-runtime';
 import {
   ParseTurnAddressing,
   ParseTurnMode,
@@ -1060,9 +1061,33 @@ export class LiveKitRoomResource extends BaseResourceComponent implements OnInit
    * case — it bootstraps at startup) so the first render is settled (avoids NG0100 from an async branch
    * flip under the app's frequent change-detection); a cold engine takes the async path and flushes.
    */
+  protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+    const invitedRoom = params['room']?.trim();
+    if (invitedRoom) {
+      this.RoomMode = 'join';
+      this.JoinRoomName = invitedRoom;
+      this.Phase = 'live';
+      this.cdr.markForCheck();
+      return;
+    }
+    const phase = params['phase'];
+    if (phase === 'picking') {
+      this.StartNewRoom();
+    } else if (phase === 'existing') {
+      this.OpenExisting();
+    } else if (phase === 'history') {
+      this.OpenHistory();
+    } else if (phase === 'landing' || 'phase' in params) {
+      this.BackToLanding();
+    }
+    this.publishAgentContext();
+    this.cdr.markForCheck();
+  }
+
   private resolve(): void {
     // Invite link (?room=…): join that existing room directly — no agent resolution / picker needed.
-    const invitedRoom = this.GetQueryParams()?.['room']?.trim();
+    const qp = this.GetQueryParams();
+    const invitedRoom = qp?.['room']?.trim();
     if (invitedRoom) {
       this.RoomMode = 'join';
       this.JoinRoomName = invitedRoom;
@@ -1121,12 +1146,43 @@ export class LiveKitRoomResource extends BaseResourceComponent implements OnInit
       return;
     }
 
-    // Default the picker to the general assistant "Sage" when present, else the first candidate.
-    this.SelectedTargetId =
-      this.Agents.find((a) => a.Name.trim().toLowerCase() === 'sage')?.ID ?? this.Agents[0]?.ID ?? null;
-    // Land on the Meet home (start new / join existing / history) rather than jumping straight into the picker.
-    this.Phase = 'landing';
+    // Default the picker to the first candidate synchronously (no NG0100), then refine
+    // asynchronously to the user's resolved default agent from DefaultAgentResolver.
+    const initialFallbackId = this.Agents[0]?.ID ?? null;
+    this.SelectedTargetId = initialFallbackId;
+    void this.applyUserDefaultTarget(initialFallbackId);
+    // Land on the Meet home (start new / join existing / history) unless ?phase= picks a subview.
+    const initialPhase = this.GetQueryParams()?.['phase'];
+    if (initialPhase === 'picking') {
+      this.Phase = 'picking';
+    } else if (initialPhase === 'existing') {
+      this.OpenExisting();
+    } else if (initialPhase === 'history') {
+      this.OpenHistory();
+    } else {
+      this.Phase = 'landing';
+    }
     this.NotifyLoadComplete();
+  }
+
+  private async applyUserDefaultTarget(initialFallbackId: string | null): Promise<void> {
+    try {
+      const resolvedDefault = await ConversationsRuntime.Instance.DefaultAgent.Resolve({
+        contextUser: this.ProviderToUse.CurrentUser ?? undefined,
+        provider: this.ProviderToUse,
+      });
+      if (!resolvedDefault) {
+        return;
+      }
+      const match = this.Agents.find((a) => UUIDsEqual(a.ID, resolvedDefault.ID));
+      // Only update if the user hasn't already picked another agent or joined a room
+      if (match && this.Phase !== 'live' && this.SelectedTargetId === initialFallbackId) {
+        this.SelectedTargetId = match.ID;
+        this.cdr.markForCheck();
+      }
+    } catch {
+      // Keep the first-candidate fallback when no default agent is configured
+    }
   }
 
   // ── Meet landing navigation ─────────────────────────────────────────────────────────
@@ -1140,6 +1196,7 @@ export class LiveKitRoomResource extends BaseResourceComponent implements OnInit
     this.RoomMode = 'agent';
     this.JoinRoomName = null;
     this.Phase = 'landing';
+    this.UpdateQueryParams({ phase: null, room: null });
     this.cdr.detectChanges();
   }
 
@@ -1161,6 +1218,7 @@ export class LiveKitRoomResource extends BaseResourceComponent implements OnInit
   /** Go to the "start a new room" picker. */
   public StartNewRoom(): void {
     this.Phase = 'picking';
+    this.UpdateQueryParams({ phase: 'picking', room: null });
   }
 
   /** @deprecated Use {@link StartNewRoom}. */
@@ -1171,6 +1229,7 @@ export class LiveKitRoomResource extends BaseResourceComponent implements OnInit
   /** Open the "join existing room" view and load the active rooms. */
   public OpenExisting(): void {
     this.Phase = 'existing';
+    this.UpdateQueryParams({ phase: 'existing', room: null });
     void this.loadActiveRooms();
   }
 
@@ -1183,6 +1242,7 @@ export class LiveKitRoomResource extends BaseResourceComponent implements OnInit
   public OpenHistory(): void {
     this.Phase = 'history';
     this.OpenHistoryRoom = null;
+    this.UpdateQueryParams({ phase: 'history', room: null });
     void this.loadHistory();
   }
 
@@ -1194,6 +1254,7 @@ export class LiveKitRoomResource extends BaseResourceComponent implements OnInit
   /** Back to the Meet home. */
   public BackToLanding(): void {
     this.Phase = 'landing';
+    this.UpdateQueryParams({ phase: null, room: null });
   }
 
   /** @deprecated Use {@link BackToLanding}. */
@@ -1210,6 +1271,7 @@ export class LiveKitRoomResource extends BaseResourceComponent implements OnInit
     this.RoomMode = 'join';
     this.JoinRoomName = name;
     this.Phase = 'live';
+    this.UpdateQueryParams({ room: name, phase: null });
   }
 
   /** @deprecated Use {@link JoinExistingRoom}. */
@@ -1506,9 +1568,56 @@ export class LiveKitRoomResource extends BaseResourceComponent implements OnInit
   }
 
   ngAfterViewInit(): void {
+    this.registerAgentClientTools();
+    this.publishAgentContext();
     // Clear the shell loading screen even if resolution is slow — the picker/room/message shows its own
     // state, so the loader must not hang on direct URL navigation.
     this.NotifyLoadComplete();
+  }
+
+  private publishAgentContext(): void {
+    if (!this.navigationService?.SetAgentContext) {
+      return;
+    }
+    this.navigationService.SetAgentContext(this, {
+      ApplicationName: 'Meet',
+      Surface: 'Live Room',
+      Phase: this.Phase,
+      RoomMode: this.RoomMode,
+      JoinRoomName: this.JoinRoomName || null,
+      TargetAgentID: this.TargetAgentId,
+      TargetAgentName: this.TargetAgentName,
+      TurnMode: this.SelectedTurnMode,
+    });
+  }
+
+  private registerAgentClientTools(): void {
+    if (!this.navigationService?.SetAgentClientTools) {
+      return;
+    }
+    this.navigationService.SetAgentClientTools(this, [
+      {
+        Name: 'open_live_room_phase',
+        Description: 'Switch Live Room view phase (landing, picking, existing, history).',
+        ParameterSchema: {
+          type: 'object',
+          properties: {
+            phase: { type: 'string', enum: ['landing', 'picking', 'existing', 'history'] },
+          },
+          required: ['phase'],
+        },
+        Handler: async (args) => {
+          const next = String(args['phase'] ?? '');
+          if (next === 'picking') this.StartNewRoom();
+          else if (next === 'existing') this.OpenExisting();
+          else if (next === 'history') this.OpenHistory();
+          else this.BackToLanding();
+          this.publishAgentContext();
+          this.cdr.markForCheck();
+          return { Success: true, Data: { Phase: this.Phase } };
+        },
+      },
+    ]);
   }
 
   override ngOnDestroy(): void {

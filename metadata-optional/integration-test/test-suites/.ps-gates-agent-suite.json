@@ -1,0 +1,115 @@
+[
+  {
+    "fields": {
+      "Name": "Predictive Studio Gates — Agent",
+      "Description": "The Model Development Agent's PR 5 gates: G4.1 (C1 -> C1.1: the agent builds only on a person's structured approval of the plan it presented), G4.2 (C1 -> C1.2: a C1 planning session reads 0 holdout labels and writes no unit, protocol or training run before approval), G4.3 (C1 -> C1.3: every transition is a decision-log row and replay reproduces the plan), G4.9 (C1 -> C3.1: a low token budget halts the session within one call; every training run logs its compute cost beside its proper score), G4.8 (C1 -> C3.4: a stopped sidecar ends the training run and the turn Failed within the declared timeout; the CLI exits non-zero; it kills and restarts the truth sidecar, so it runs after G4.9) and G4.7 (W7 -> C1.4: the small-data refusal on W7 s42, 3 of 3). G4.4 (N1c -> C1.4), G4.5 (C4 -> C1.4) and G4.6 (W3 -> C1.4) follow G4.7 on the client transport (A7b: each loads its own truth dataset and runs the agent on MJAPI three or four times). G4.1, G4.2, G4.3, G4.9 and G4.8 run on the server transport (the agent runs as the D5-46 person), and a server-transport bundle cannot follow a client-transport one in one process (#3251), so G4.7 (client transport: it loads W7 s42 itself and runs the agent on MJAPI) and then G4.4–G4.6 come last, and the truth datasets are loaded before this suite: run \"Predictive Studio Gates — Containment\" (its first test loads them) or `pnpm mj test run \"PS truth datasets: load and verify\"` first. Needs the truth sidecar, `pnpm run truth:provision` and `truth:loom` done, the LLM keys and the D5-46 user; spends LLM money. Run with: MJ_INTEGRATION_TEST=1 RUN_MUTATION_TESTS=1 pnpm mj test suite \"Predictive Studio Gates — Agent\"",
+      "Status": "Active"
+    },
+    "relatedEntities": {
+      "MJ: Test Suite Tests": [
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=C1 -> C1.1",
+            "Sequence": 1,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "7632ACDC-D5F9-486B-940F-DE33F9DB5230"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=C1 -> C1.2",
+            "Sequence": 2,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "8FF4D03C-A4F5-4045-A772-FD6D74F64B96"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=C1 -> C1.3",
+            "Sequence": 3,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "C06407BE-96C3-497E-9871-E1817B13CFF6"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=C1 -> C3.1",
+            "Sequence": 4,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "8AB05126-6457-4E7E-B7C8-648E45475F79"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=C1 -> C3.4",
+            "Sequence": 5,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "5C155576-3C84-4FA9-9F27-E22DDCD21F66"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=W7 -> C1.4",
+            "Sequence": 6,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "BE5FC85B-F20C-4313-82E7-4D30BF0D8E7D"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=N1c -> C1.4",
+            "Sequence": 7,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "1D449568-74D4-4474-9FFD-A4A067575A28"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=C4 -> C1.4",
+            "Sequence": 8,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "ED143FA1-4DB6-46DE-A304-2D0AD3C21AE7"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=W3 -> C1.4",
+            "Sequence": 9,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "B5E1DDE9-3727-4757-97DF-7640CEA819DC"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "052B7679-2C3E-4DB5-863A-90DB7CD6B7E7"
+    }
+  }
+]

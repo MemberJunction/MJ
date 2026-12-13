@@ -18,28 +18,6 @@ function describeDiscoveredFK(fk: FKCandidate): string {
 }
 
 /**
- * Find the verification stamp for a column that was stamped `isForeignKey` by a
- * discovery stage, so the introspected-FK branch can report provenance for keys that
- * did not actually come from a database constraint.
- *
- * Returns undefined for a genuinely introspected FK — a real constraint needs no probe,
- * and claiming a verification nobody performed would be the same defect in reverse.
- */
-function findVerificationForColumn(
-  schemaName: string,
-  tableName: string,
-  columnName: string,
-  discoveredFKs: FKCandidate[]
-): KeyVerificationStamp | undefined {
-  const match = discoveredFKs.find(fk =>
-    fk.schemaName === schemaName &&
-    fk.sourceTable === tableName &&
-    fk.sourceColumn === columnName
-  );
-  return match?.verification;
-}
-
-/**
  * Generates additionalSchemaInfo.json compatible with MemberJunction CodeGen.
  *
  * CodeGen uses this file to set IsSoftPrimaryKey / IsSoftForeignKey flags on
@@ -61,8 +39,32 @@ function findVerificationForColumn(
 import { IsUniquelyIndexed } from '../utils/index-hints.js';
 import { DatabaseDocumentation, SchemaDefinition, TableDefinition, ColumnDefinition } from '../types/state.js';
 import { PKCandidate, FKCandidate, KeyVerificationStamp } from '../types/discovery.js';
+import { PickBestPKCandidate } from '../discovery/ApplyPrimaryKeys.js';
 import { DetectedOrganicKeysOutput, OrganicKeyConfig } from '../discovery/OrganicKeyTranslator.js';
 import { EnumCandidateGate } from '../discovery/EnumCandidateGate.js';
+import { GetIndexAdvisorData } from '../plugins/index-advisor/IndexAdvisorPlugin.js';
+import { IndexMigrationGenerator } from '../plugins/index-advisor/IndexMigrationGenerator.js';
+import type { IndexProposal } from '../plugins/index-advisor/IndexAdvisorTypes.js';
+import type { AutoDocExporterOptions } from '../plugins/types.js';
+
+/** Database platform a proposed index name is built for. */
+type IndexNameProvider = AutoDocExporterOptions['Provider'];
+
+/** Per-table proposed index entry emitted into `additionalSchemaInfo.json` for CodeGen. */
+export interface ProposedIndexEntry {
+  Name: string;
+  Columns: string[];
+  IncludeColumns?: string[];
+  IsUnique?: boolean;
+  Reason?: string;
+}
+
+/** Post-#6636 column shape carrying `primaryKeySource` without coupling this wave to `types/state.ts`. */
+type ColumnWithOptionalPKSource = ColumnDefinition & { primaryKeySource?: string };
+
+function isDiscoveryPKColumn(col: ColumnDefinition): boolean {
+  return (col as ColumnWithOptionalPKSource).primaryKeySource === 'discovery';
+}
 
 export interface AdditionalSchemaInfoOptions {
   /** Only include AI-discovered keys, not keys already present in the database schema */
@@ -83,6 +85,22 @@ export interface AdditionalSchemaInfoOptions {
    * writes EntityOrganicKey / EntityOrganicKeyRelatedEntity metadata.
    */
   OrganicKeys?: DetectedOrganicKeysOutput;
+  /**
+   * Index Advisor proposals to emit into each table's `ProposedIndexes[]`.
+   * Defaults to `GetIndexAdvisorData(state)?.Proposed` when omitted.
+   */
+  ProposedIndexes?: IndexProposal[];
+  /**
+   * Platform the proposed index names are built for, so each name matches the index the Index
+   * Advisor migration creates (PostgreSQL names carry a hash suffix). Defaults to the platform the
+   * state file was analyzed on, then `sqlserver`.
+   */
+  Provider?: IndexNameProvider;
+  /**
+   * Fold value-list spellings that differ only by letter case or surrounding whitespace.
+   * Defaults to true when the state contains an active (non-skipped) data quality phase.
+   */
+  FoldSpellingVariants?: boolean;
 }
 
 interface SoftPKEntry {
@@ -126,6 +144,8 @@ interface TableSchemaInfo {
   Fields?: FieldValueListEntry[];
   /** Organic-key configurations consumed by CodeGen's processOrganicKeyConfig */
   OrganicKeys?: OrganicKeyConfig[];
+  /** Proposed indexes from Index Advisor consumed by CodeGen's atomic entity index sync */
+  ProposedIndexes?: ProposedIndexEntry[];
 }
 
 interface SchemaNameInfo {
@@ -142,7 +162,10 @@ interface AdditionalSchemaInfoOutput {
 }
 
 export class AdditionalSchemaInfoGenerator {
-  private readonly enumCandidateGate = new EnumCandidateGate();
+  private readonly plainEnumGate = new EnumCandidateGate({ FoldSpellingVariants: false });
+  private readonly foldingEnumGate = new EnumCandidateGate({ FoldSpellingVariants: true });
+  private activeEnumGate: EnumCandidateGate = this.plainEnumGate;
+  private indexNameProvider: IndexNameProvider = 'sqlserver';
 
   /**
    * Generate additionalSchemaInfo JSON from analysis state.
@@ -162,6 +185,11 @@ export class AdditionalSchemaInfoGenerator {
     state: DatabaseDocumentation,
     options: AdditionalSchemaInfoOptions = {}
   ): string {
+    const foldVariants =
+      options.FoldSpellingVariants ??
+      (state.phases?.dataQuality !== undefined && state.phases.dataQuality.Status !== 'skipped');
+    this.activeEnumGate = foldVariants ? this.foldingEnumGate : this.plainEnumGate;
+    this.indexNameProvider = this.resolveIndexNameProvider(state, options.Provider);
     const result: AdditionalSchemaInfoOutput = {
       Schemas: this.generateSchemaNameInfo(state),
     };
@@ -197,19 +225,32 @@ export class AdditionalSchemaInfoGenerator {
           if (orgKeys.length > 0) {
             tableInfo.OrganicKeys = orgKeys;
           }
+          const proposedIdx = this.getProposedIndexesForTable(
+            options.ProposedIndexes ?? GetIndexAdvisorData(state)?.Proposed,
+            schema.name,
+            table.name
+          );
+          if (proposedIdx.length > 0) {
+            tableInfo.ProposedIndexes = proposedIdx;
+          }
           tables.push(tableInfo);
         }
       }
 
-      // A table may have organic keys even if buildTableInfo returned null (no
-      // soft PK/FK and no value lists). Emit a minimal entry so they aren't lost.
-      if (options.OrganicKeys) {
+      // A table may have organic keys or proposed indexes even if buildTableInfo returned null
+      // (no soft PK/FK and no value lists). Emit a minimal entry so they aren't lost.
+      const allProposals = options.ProposedIndexes ?? GetIndexAdvisorData(state)?.Proposed;
+      if (options.OrganicKeys || (allProposals && allProposals.length > 0)) {
         const emittedTables = new Set(tables.map((t) => t.TableName));
         for (const table of schema.tables) {
           if (emittedTables.has(table.name)) continue;
           const orgKeys = this.getOrganicKeysForTable(options.OrganicKeys, schema.name, table.name);
-          if (orgKeys.length > 0) {
-            tables.push({ TableName: table.name, OrganicKeys: orgKeys });
+          const proposedIdx = this.getProposedIndexesForTable(allProposals, schema.name, table.name);
+          if (orgKeys.length > 0 || proposedIdx.length > 0) {
+            const entry: TableSchemaInfo = { TableName: table.name };
+            if (orgKeys.length > 0) entry.OrganicKeys = orgKeys;
+            if (proposedIdx.length > 0) entry.ProposedIndexes = proposedIdx;
+            tables.push(entry);
           }
         }
       }
@@ -244,6 +285,46 @@ export class AdditionalSchemaInfoGenerator {
     if (!tablesForSchema) return [];
     const entry = tablesForSchema.find((t) => t.TableName === tableName);
     return entry?.OrganicKeys ?? [];
+  }
+
+  /** The platform proposed index names are built for: the explicit option, else the analyzed platform, else SQL Server. */
+  private resolveIndexNameProvider(state: DatabaseDocumentation, explicit: IndexNameProvider | undefined): IndexNameProvider {
+    if (explicit) return explicit;
+    const analyzed = state.database?.provider;
+    return analyzed === 'postgresql' || analyzed === 'mysql' || analyzed === 'sqlserver' ? analyzed : 'sqlserver';
+  }
+
+  /**
+   * Collects Index Advisor proposals for a specific schema.table as `ProposedIndexEntry[]`
+   * for `additionalSchemaInfo.json`.
+   */
+  private getProposedIndexesForTable(
+    proposals: readonly IndexProposal[] | undefined,
+    schemaName: string,
+    tableName: string,
+  ): ProposedIndexEntry[] {
+    if (!proposals || proposals.length === 0) return [];
+    const normSchema = schemaName.trim().toLowerCase();
+    const normTable = tableName.trim().toLowerCase();
+    const matched = proposals.filter(
+      (p) =>
+        p.SchemaName.trim().toLowerCase() === normSchema &&
+        p.TableName.trim().toLowerCase() === normTable &&
+        p.Columns.length > 0
+    );
+    return matched.map((p) => {
+      const entry: ProposedIndexEntry = {
+        Name: IndexMigrationGenerator.IndexName(p, this.indexNameProvider),
+        Columns: [...p.Columns],
+      };
+      if (p.IncludeColumns && p.IncludeColumns.length > 0) {
+        entry.IncludeColumns = [...p.IncludeColumns];
+      }
+      if (p.Reason) {
+        entry.Reason = p.Reason;
+      }
+      return entry;
+    });
   }
 
   /**
@@ -332,15 +413,21 @@ export class AdditionalSchemaInfoGenerator {
     const pks: SoftPKEntry[] = [];
     const fks: SoftFKEntry[] = [];
 
+    const allTablePKCandidates = (state.phases.keyDetection?.discovered?.primaryKeys ?? []).filter(
+      pk => this.sameSchemaAndTable(pk.schemaName, pk.tableName, schema.name, table.name)
+    );
+    const allDiscoveredFKs = state.phases.keyDetection?.discovered?.foreignKeys ?? [];
+    const declaredPKColumns = this.resolveDeclaredPKColumns(table, allTablePKCandidates);
+
     // Source 1: Hard keys from introspection (skip if discoveredOnly)
     if (!discoveredOnly) {
-      this.collectIntrospectedPKs(table, pks);
-      this.collectIntrospectedFKs(schema, table, fks, discoveredFKs);
+      this.collectIntrospectedPKs(table, declaredPKColumns, pks);
+      this.collectIntrospectedFKs(schema, table, fks, allDiscoveredFKs);
     }
 
-    // Source 2: AI-discovered keys
-    this.collectDiscoveredPKs(schema.name, table.name, discoveredPKs, pks);
-    this.collectDiscoveredFKs(schema.name, table.name, discoveredFKs, fks);
+    // Source 2: AI-discovered keys (never emit a discovered PK onto a table with a declared catalog PK)
+    this.collectDiscoveredPKs(schema.name, table, discoveredPKs, declaredPKColumns.length > 0, pks);
+    this.collectDiscoveredFKs(schema.name, table, discoveredFKs, fks);
 
     // A composite FK's column pairs whose target is not unique on its own are dropped whichever
     // source proposed them: introspection, a discovery pass, or the LLM confirming the constraint.
@@ -398,7 +485,7 @@ export class AdditionalSchemaInfoGenerator {
 
       const values = col.userApproved
         ? verdict.values
-        : this.enumCandidateGate.FilterVerdictValues(col, table.rowCount, verdict.values);
+        : this.activeEnumGate.FilterVerdictValues(col, table.rowCount, verdict.values);
       if (!values) continue;
 
       // Sort values alphabetically — matches CHECK-constraint pass behavior
@@ -417,70 +504,190 @@ export class AdditionalSchemaInfoGenerator {
   }
 
   /**
-   * Collect primary key columns from introspected table definition.
+   * Resolve the table's declared (catalog) primary key columns, ordered by authority:
+   * 1. Introspected catalog PK index (`table.indexes` with `IsPrimaryKey: true`) — immune to
+   *    candidate name collisions (even when discovery proposed and rejected a catalog PK column).
+   * 2. Post-#6636 `primaryKeySource: 'discovery'` markers — when present on any column of the
+   *    table, unmarked `isPrimaryKey` columns are unambiguously catalog-declared.
+   * 3. Pre-#6636 fallback — `isPrimaryKey` columns not named by any discovery candidate.
    */
-  private collectIntrospectedPKs(table: TableDefinition, pks: SoftPKEntry[]): void {
-    const existingFields = new Set(pks.map(p => p.FieldName));
-
-    for (const col of table.columns) {
-      if (col.isPrimaryKey && !existingFields.has(col.name)) {
-        pks.push({
-          FieldName: col.name,
-          Description: col.description || `Primary key column for ${table.name}`
-        });
+  private resolveDeclaredPKColumns(
+    table: TableDefinition,
+    allTablePKCandidates: PKCandidate[]
+  ): ColumnDefinition[] {
+    const catalogPKIndex = table.indexes?.find(idx => idx.IsPrimaryKey && idx.Columns.length > 0);
+    if (catalogPKIndex) {
+      const fromIndex = this.matchColumnsByName(table.columns, catalogPKIndex.Columns);
+      if (fromIndex.length > 0) {
+        return fromIndex;
       }
+    }
+
+    if (table.columns.some(isDiscoveryPKColumn)) {
+      return table.columns.filter(col => col.isPrimaryKey && !isDiscoveryPKColumn(col));
+    }
+
+    const namedByAnyCandidate = new Set(
+      allTablePKCandidates.flatMap(pk => pk.columnNames.map(c => c.toLowerCase()))
+    );
+    return table.columns.filter(
+      col => col.isPrimaryKey && !namedByAnyCandidate.has(col.name.toLowerCase())
+    );
+  }
+
+  private matchColumnsByName(columns: ColumnDefinition[], names: string[]): ColumnDefinition[] {
+    const byLower = new Map(columns.map(col => [col.name.toLowerCase(), col]));
+    const matched: ColumnDefinition[] = [];
+    const seen = new Set<string>();
+    for (const name of names) {
+      const lower = name.toLowerCase();
+      if (seen.has(lower)) continue;
+      const col = byLower.get(lower);
+      if (col) {
+        seen.add(lower);
+        matched.push(col);
+      }
+    }
+    return matched;
+  }
+
+  /**
+   * Append resolved declared (catalog) primary key columns into `pks`.
+   */
+  private collectIntrospectedPKs(
+    table: TableDefinition,
+    declaredPKColumns: ColumnDefinition[],
+    pks: SoftPKEntry[]
+  ): void {
+    const existingFields = new Set(pks.map(p => p.FieldName.toLowerCase()));
+
+    for (const col of declaredPKColumns) {
+      const lower = col.name.toLowerCase();
+      if (existingFields.has(lower)) {
+        continue;
+      }
+      existingFields.add(lower);
+      pks.push({
+        FieldName: col.name,
+        Description: col.description || `Primary key column for ${table.name}`
+      });
     }
   }
 
   /**
-   * Collect foreign key columns from introspected table definition.
+   * Collect declared (catalog) foreign keys from column references and `dependsOn`.
+   * Discovery-authored edges (present in `allRawFKCandidates` without a catalog `constraintName`)
+   * are deferred to {@link collectDiscoveredFKs} so status, confidence, confirmation, description
+   * provenance, and verification stamps are applied uniformly in one place.
    */
   private collectIntrospectedFKs(
     schema: SchemaDefinition,
     table: TableDefinition,
     fks: SoftFKEntry[],
-    discoveredFKs: FKCandidate[] = []
+    allRawFKCandidates: FKCandidate[] = []
   ): void {
-    const existingKeys = new Set(fks.map(f => `${f.FieldName}->${f.RelatedTable}.${f.RelatedField}`));
+    const existingKeys = new Set(fks.map(f => this.formatSoftFKDedupKey(f, schema.name)));
+    const discoveryEdges = this.buildDiscoveryFKEdgeKeys(schema.name, table.name, allRawFKCandidates);
+    const catalogConstraintEdges = this.buildCatalogConstraintEdgeKeys(schema.name, table);
 
-    // From column-level foreignKeyReferences
+    this.collectColumnIntrospectedFKs(schema.name, table, discoveryEdges, catalogConstraintEdges, existingKeys, fks);
+    this.collectDependsOnIntrospectedFKs(schema.name, table, discoveryEdges, existingKeys, fks);
+  }
+
+  private collectColumnIntrospectedFKs(
+    schemaName: string,
+    table: TableDefinition,
+    discoveryEdges: Set<string>,
+    catalogConstraintEdges: Set<string>,
+    existingKeys: Set<string>,
+    fks: SoftFKEntry[]
+  ): void {
     for (const col of table.columns) {
-      if (col.isForeignKey && col.foreignKeyReferences) {
-        const ref = col.foreignKeyReferences;
-        const key = `${col.name}->${ref.table}.${ref.referencedColumn}`;
-        if (!existingKeys.has(key)) {
-          existingKeys.add(key);
-          // NOTE: this branch has no confidence, status or containment gate — whatever
-          // set `col.isForeignKey` gets emitted. The LLM-proposed FK path stamps exactly
-          // these two fields on the column, so before the probe gate existed an
-          // unverified key reached the output here even when the `discovered.foreignKeys`
-          // filter would have rejected it. The provenance below is what makes that
-          // visible rather than indistinguishable from a real introspected constraint.
-          fks.push({
-            FieldName: col.name,
-            SchemaName: ref.schema || schema.name,
-            RelatedTable: ref.table,
-            RelatedField: ref.referencedColumn,
-            Description: col.description,
-            Verification: findVerificationForColumn(schema.name, table.name, col.name, discoveredFKs)
-          });
-        }
+      if (!col.isForeignKey || !col.foreignKeyReferences) continue;
+      const ref = col.foreignKeyReferences;
+      const targetSchema = ref.schema || schemaName;
+      const edge = this.formatFKEdgeKey(schemaName, table.name, col.name, targetSchema, ref.table, ref.referencedColumn);
+      if (discoveryEdges.has(edge) && !catalogConstraintEdges.has(edge)) {
+        continue;
+      }
+      const entry: SoftFKEntry = {
+        FieldName: col.name,
+        SchemaName: targetSchema,
+        RelatedTable: ref.table,
+        RelatedField: ref.referencedColumn,
+        Description: col.description
+      };
+      const dedupKey = this.formatSoftFKDedupKey(entry, schemaName);
+      if (!existingKeys.has(dedupKey)) {
+        existingKeys.add(dedupKey);
+        fks.push(entry);
       }
     }
+  }
 
-    // From table-level dependsOn relationships
+  private collectDependsOnIntrospectedFKs(
+    schemaName: string,
+    table: TableDefinition,
+    discoveryEdges: Set<string>,
+    existingKeys: Set<string>,
+    fks: SoftFKEntry[]
+  ): void {
     for (const dep of table.dependsOn) {
-      const key = `${dep.column}->${dep.table}.${dep.referencedColumn}`;
-      if (!existingKeys.has(key)) {
-        existingKeys.add(key);
-        fks.push({
-          FieldName: dep.column,
-          SchemaName: dep.schema || schema.name,
-          RelatedTable: dep.table,
-          RelatedField: dep.referencedColumn
-        });
+      const targetSchema = dep.schema || schemaName;
+      const edge = this.formatFKEdgeKey(schemaName, table.name, dep.column, targetSchema, dep.table, dep.referencedColumn);
+      if (!dep.constraintName && discoveryEdges.has(edge)) {
+        continue;
+      }
+      const entry: SoftFKEntry = {
+        FieldName: dep.column,
+        SchemaName: targetSchema,
+        RelatedTable: dep.table,
+        RelatedField: dep.referencedColumn
+      };
+      const dedupKey = this.formatSoftFKDedupKey(entry, schemaName);
+      if (!existingKeys.has(dedupKey)) {
+        existingKeys.add(dedupKey);
+        fks.push(entry);
       }
     }
+  }
+
+  private buildDiscoveryFKEdgeKeys(schemaName: string, tableName: string, candidates: FKCandidate[]): Set<string> {
+    return new Set(
+      candidates
+        .filter(fk => this.sameSchemaAndTable(fk.schemaName, fk.sourceTable, schemaName, tableName))
+        .map(fk => this.formatFKEdgeKey(fk.schemaName, fk.sourceTable, fk.sourceColumn, fk.targetSchema || schemaName, fk.targetTable, fk.targetColumn))
+    );
+  }
+
+  private sameSchemaAndTable(schemaA: string, tableA: string, schemaB: string, tableB: string): boolean {
+    return schemaA.toLowerCase() === schemaB.toLowerCase() && tableA.toLowerCase() === tableB.toLowerCase();
+  }
+
+  private buildCatalogConstraintEdgeKeys(schemaName: string, table: TableDefinition): Set<string> {
+    return new Set(
+      table.dependsOn
+        .filter(dep => Boolean(dep.constraintName))
+        .map(dep => this.formatFKEdgeKey(schemaName, table.name, dep.column, dep.schema || schemaName, dep.table, dep.referencedColumn))
+    );
+  }
+
+  private formatFKEdgeKey(
+    srcSchema: string,
+    srcTable: string,
+    srcCol: string,
+    tgtSchema: string,
+    tgtTable: string,
+    tgtCol: string
+  ): string {
+    return `${srcSchema}.${srcTable}.${srcCol}->${tgtSchema}.${tgtTable}.${tgtCol}`.toLowerCase();
+  }
+
+  private formatSoftFKDedupKey(
+    entry: Pick<SoftFKEntry, 'FieldName' | 'SchemaName' | 'RelatedTable' | 'RelatedField'>,
+    defaultSchema: string
+  ): string {
+    return `${entry.FieldName}->${entry.SchemaName || defaultSchema}.${entry.RelatedTable}.${entry.RelatedField}`.toLowerCase();
   }
 
   /**
@@ -496,15 +703,21 @@ export class AdditionalSchemaInfoGenerator {
     for (const pairs of this.compositeConstraints(table).values()) {
       const crossProduct = this.isCrossProduct(pairs);
       for (const dep of pairs) {
-        if (crossProduct || !this.isUniqueOnItsOwn(state, dep.schema || schema.name, dep.table, dep.referencedColumn)) {
-          drop.add(`${dep.column}->${dep.table}.${dep.referencedColumn}`);
+        const targetSchema = dep.schema || schema.name;
+        if (crossProduct || !this.isUniqueOnItsOwn(state, targetSchema, dep.table, dep.referencedColumn)) {
+          drop.add(this.formatSoftFKDedupKey({
+            FieldName: dep.column,
+            SchemaName: targetSchema,
+            RelatedTable: dep.table,
+            RelatedField: dep.referencedColumn,
+          }, schema.name));
         }
       }
     }
     if (drop.size === 0) {
       return;
     }
-    const kept = fks.filter(f => !drop.has(`${f.FieldName}->${f.RelatedTable}.${f.RelatedField}`));
+    const kept = fks.filter(f => !drop.has(this.formatSoftFKDedupKey(f, schema.name)));
     fks.splice(0, fks.length, ...kept);
   }
 
@@ -535,7 +748,9 @@ export class AdditionalSchemaInfoGenerator {
    * the analysed state cannot be checked, so it counts as not unique.
    */
   private isUniqueOnItsOwn(state: DatabaseDocumentation, schemaName: string, tableName: string, columnName: string): boolean {
-    const target = state.schemas.find(s => s.name === schemaName)?.tables.find(t => t.name === tableName);
+    const target = state.schemas
+      .find(s => s.name.toLowerCase() === schemaName.toLowerCase())
+      ?.tables.find(t => t.name.toLowerCase() === tableName.toLowerCase());
     if (!target) {
       return false;
     }
@@ -548,61 +763,99 @@ export class AdditionalSchemaInfoGenerator {
 
   /**
    * Collect discovered PKs from the key detection phase.
+   * Emits at most ONE winning candidate per table (via {@link PickBestPKCandidate}) and never
+   * unions a discovered PK onto a table that has a declared catalog PK (including under `DiscoveredOnly`).
    */
   private collectDiscoveredPKs(
     schemaName: string,
-    tableName: string,
+    table: TableDefinition,
     discoveredPKs: PKCandidate[],
+    hasDeclaredPK: boolean,
     pks: SoftPKEntry[]
   ): void {
-    const existingFields = new Set(pks.map(p => p.FieldName));
+    if (hasDeclaredPK || pks.length > 0) {
+      return;
+    }
 
     const matching = discoveredPKs.filter(
-      pk => pk.schemaName === schemaName && pk.tableName === tableName
+      pk => this.sameSchemaAndTable(pk.schemaName, pk.tableName, schemaName, table.name)
     );
+    const winner = PickBestPKCandidate(matching);
+    if (!winner) {
+      return;
+    }
 
-    for (const pk of matching) {
-      for (const colName of pk.columnNames) {
-        if (!existingFields.has(colName)) {
-          existingFields.add(colName);
-          pks.push({
-            FieldName: colName,
-            Description: `AI-discovered primary key (confidence: ${pk.confidence}%)`
-          });
-        }
-      }
+    const seenFields = new Set<string>();
+    for (const colName of winner.columnNames) {
+      const lower = colName.toLowerCase();
+      if (seenFields.has(lower)) continue;
+      seenFields.add(lower);
+      const col = table.columns.find(c => c.name.toLowerCase() === lower);
+      pks.push({
+        FieldName: colName,
+        Description: col?.description || `AI-discovered primary key (confidence: ${winner.confidence}%)`
+      });
     }
   }
 
   /**
    * Collect discovered FKs from the key detection phase.
+   * When multiple candidates target the same edge, prefers confirmed then highest-confidence.
    */
   private collectDiscoveredFKs(
     schemaName: string,
-    tableName: string,
+    table: TableDefinition,
     discoveredFKs: FKCandidate[],
     fks: SoftFKEntry[]
   ): void {
-    const existingKeys = new Set(fks.map(f => `${f.FieldName}->${f.RelatedTable}.${f.RelatedField}`));
+    const existingKeys = new Set(fks.map(f => this.formatSoftFKDedupKey(f, schemaName)));
 
     const matching = discoveredFKs.filter(
-      fk => fk.schemaName === schemaName && fk.sourceTable === tableName
+      fk => this.sameSchemaAndTable(fk.schemaName, fk.sourceTable, schemaName, table.name)
     );
 
+    for (const { DedupKey, Candidate: fk } of this.selectBestDiscoveredFKs(schemaName, matching)) {
+      if (existingKeys.has(DedupKey)) {
+        continue;
+      }
+      existingKeys.add(DedupKey);
+      const col = table.columns.find(c => c.name.toLowerCase() === fk.sourceColumn.toLowerCase());
+      const provenance = describeDiscoveredFK(fk);
+      fks.push({
+        FieldName: fk.sourceColumn,
+        SchemaName: fk.targetSchema || schemaName,
+        RelatedTable: fk.targetTable,
+        RelatedField: fk.targetColumn,
+        Description: col?.description ? `${col.description} (${provenance})` : provenance,
+        Verification: fk.verification
+      });
+    }
+  }
+
+  private selectBestDiscoveredFKs(
+    schemaName: string,
+    matching: FKCandidate[]
+  ): Array<{ DedupKey: string; Candidate: FKCandidate }> {
+    const bestByKey = new Map<string, FKCandidate>();
     for (const fk of matching) {
-      const key = `${fk.sourceColumn}->${fk.targetTable}.${fk.targetColumn}`;
-      if (!existingKeys.has(key)) {
-        existingKeys.add(key);
-        fks.push({
-          FieldName: fk.sourceColumn,
-          SchemaName: fk.targetSchema || schemaName,
-          RelatedTable: fk.targetTable,
-          RelatedField: fk.targetColumn,
-          Description: describeDiscoveredFK(fk),
-          Verification: fk.verification
-        });
+      const dedupKey = this.formatSoftFKDedupKey({
+        FieldName: fk.sourceColumn,
+        SchemaName: fk.targetSchema || schemaName,
+        RelatedTable: fk.targetTable,
+        RelatedField: fk.targetColumn,
+      }, schemaName);
+      const existing = bestByKey.get(dedupKey);
+      if (!existing || this.fkCandidateRanksHigher(fk, existing)) {
+        bestByKey.set(dedupKey, fk);
       }
     }
+    return [...bestByKey.entries()].map(([DedupKey, Candidate]) => ({ DedupKey, Candidate }));
+  }
+
+  private fkCandidateRanksHigher(candidate: FKCandidate, current: FKCandidate): boolean {
+    const cConfirmed = candidate.status === 'confirmed' ? 1 : 0;
+    const curConfirmed = current.status === 'confirmed' ? 1 : 0;
+    return cConfirmed > curConfirmed || (cConfirmed === curConfirmed && candidate.confidence > current.confidence);
   }
 
   /**

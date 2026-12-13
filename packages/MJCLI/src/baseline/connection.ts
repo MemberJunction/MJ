@@ -7,6 +7,7 @@
  * two scratch DBs on the same server with one config.
  */
 
+import { BuildPgPasswordSource, BuildPgSslConfig, ResolvePgAuthMode } from '@memberjunction/postgresql-dataprovider';
 import type { Dialect } from './types';
 
 export interface DbConnectionOverrides {
@@ -17,6 +18,7 @@ export interface DbConnectionOverrides {
   password?: string;  // case-violation-ok-legacy-back-compat: optional, and the old name is also read off a value the checker cannot type; renaming it stays assignable and silently yields undefined
   encrypt?: boolean;  // case-violation-ok-legacy-back-compat: optional, and the old name is also read off a value the checker cannot type; renaming it stays assignable and silently yields undefined
   trustServerCertificate?: boolean;  // case-violation-ok-legacy-back-compat: optional, and the old name is also read off a value the checker cannot type; renaming it stays assignable and silently yields undefined
+  instanceName?: string;  // case-violation-ok-legacy-back-compat: optional SQL Server named instance matching mssql/MetadataSync config
 }
 
 export interface DbConnectionParams {
@@ -28,6 +30,7 @@ export interface DbConnectionParams {
   Database: string;
   encrypt?: boolean;  // case-violation-ok-legacy-back-compat: optional, and the old name is also read off a value the checker cannot type; renaming it stays assignable and silently yields undefined
   trustServerCertificate?: boolean;  // case-violation-ok-legacy-back-compat: optional, and the old name is also read off a value the checker cannot type; renaming it stays assignable and silently yields undefined
+  instanceName?: string;  // case-violation-ok-legacy-back-compat: optional SQL Server named instance matching mssql/MetadataSync config
 }
 
 export interface QueryRunner {
@@ -66,6 +69,7 @@ async function openMssql(params: DbConnectionParams): Promise<QueryRunner> {
     options: {
       encrypt: params.encrypt ?? false,
       trustServerCertificate: params.trustServerCertificate ?? true,
+      ...(params.instanceName ? { instanceName: params.instanceName } : {}),
       enableArithAbort: true,
     },
     requestTimeout: 600000,
@@ -103,12 +107,22 @@ async function openMssql(params: DbConnectionParams): Promise<QueryRunner> {
 async function openPostgres(params: DbConnectionParams): Promise<QueryRunner> {
   const pg = await import('pg');
   const Client = pg.Client ?? (pg as unknown as { default: { Client: typeof pg.Client } }).default.Client;
+  // The shared PG_SSL_* / PG_AUTH_MODE rules every MJ PostgreSQL client follows. A token login is
+  // refused unless `ssl` verifies the server.
+  const ssl = BuildPgSslConfig(params.Host);
+  const passwordSource = BuildPgPasswordSource(ResolvePgAuthMode(), {
+    Host: params.Host,
+    Port: params.port ?? 5432,
+    User: params.User,
+    Database: params.Database,
+  }, ssl);
   const client = new Client({
     host: params.Host,
     port: params.port ?? 5432,
     user: params.User,
-    password: params.Password,
+    password: passwordSource ?? params.Password,
     database: params.Database,
+    ssl,
   });
   await client.connect();
 

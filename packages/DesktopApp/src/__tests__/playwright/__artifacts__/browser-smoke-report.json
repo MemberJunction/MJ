@@ -1,0 +1,21 @@
+{
+  "tool": "@playwright/test (Chromium headless)",
+  "route": "packages/DesktopApp/src/renderer/desktop-preview.html",
+  "customElementsVerified": true,
+  "pageErrors": 0,
+  "consoleErrors": 0,
+  "failedResponses": 0,
+  "titlebarCheck": {
+    "titlebarDrag": "drag",
+    "pillNoDrag": "no-drag",
+    "bgCanvas": "oklch(0.968 0.007 247)",
+    "brokenImages": 0,
+    "pillText": "Update ready · Restart"
+  },
+  "screenshots": [
+    "packages/DesktopApp/src/__tests__/playwright/__artifacts__/desktop-preview-light.png",
+    "packages/DesktopApp/src/__tests__/playwright/__artifacts__/desktop-preview-dark.png",
+    "packages/DesktopApp/src/__tests__/playwright/__artifacts__/desktop-preview-dashboards-update.png",
+    "packages/DesktopApp/src/__tests__/playwright/__artifacts__/desktop-preview-explorer-record.png"
+  ]
+}

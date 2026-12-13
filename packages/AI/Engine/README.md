@@ -205,6 +205,12 @@ const agent = AIEngine.Instance.GetAgentByName('Sales Assistant');
 const similar = await AIEngine.Instance.FindSimilarAgents(userQuery, 5, contextUser);
 ```
 
+## Memory Note Scope Isolation
+
+Both `composeNoteFilters` (vector search) and `fallbackGetNotesFromCache` enforce fail-closed dimension matching across `agentId`, `userId`, and `companyId`:
+- Whenever a caller omits `agentId`, `userId`, or `companyId`, only notes whose corresponding metadata dimension is unset (`null`) remain visible—omitted caller dimensions never act as cross-tenant wildcards.
+- When `agentId` is supplied, notes belong either directly to that agent or to an ancestor agent as organization-shared (`userId == null`) notes.
+
 ## Dependencies
 
 - `@memberjunction/ai-engine-base` -- Base metadata cache (AIEngineBase)

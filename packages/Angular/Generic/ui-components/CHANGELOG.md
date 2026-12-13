@@ -1,5 +1,30 @@
 # @memberjunction/ng-ui-components
 
+## 6.3.0-edge.4
+
+### Patch Changes
+
+- 480934f: Add an optional `AriaDescribedBy` input to `MJDialogComponent` so `alertdialog` and confirmation modals can bind their summary text to `aria-describedby`, and migrate Action Pin Config, Action Pin Runner, and Dashboard Layer Bar Reset Confirm in `@memberjunction/ng-dashboards` from hand-rolled overlays onto `<mj-dialog>` with `<mj-dialog-actions>` and `mjButton`. All three modals now move focus in on open, trap Tab inside, close once on Escape, restore focus to their trigger on close, align footer buttons on default size with secondary Cancel, and keep Home's Add Pin drawer under `--mj-z-dialog`.
+- d0fb2e8: Filled `mjButton` labels, and solid status badges and chips, now pass WCAG AA (4.5:1) in both themes at rest, hover and press (MJ#3372). New tokens `--mj-status-on-success`, `--mj-status-on-error` and `--mj-status-on-info` are near-black in both themes, like the existing `--mj-status-on-warning`. They replace `--mj-text-inverse` and literal `white` labels on solid `--mj-status-*` fills; together with brand fills that had a literal white label, 140 rules now use their fill's own on-color. `--mj-brand-on-primary` is now near-black in dark mode, because the dark primary fill gets lighter on hover and press. New `--mj-status-{success,warning,error}-hover` fills make status buttons lighter on hover; 29 hover and press rules that darkened a fill under its label now use the paired hover fill. The stock press no longer composites through `opacity: .9`. ThemeEngine's contrast report checks every button label at 4.5:1 instead of 3:1. A new `check:on-color-pairing` gate rejects a label that is not paired with its solid status or brand fill, in CSS, SCSS, TS styles and `.html` inline styles, including `-hover` fills, gradients and `var()` fallbacks, and a hover that darkens a brand or status fill with `color-mix(..., black)`. Skill chips with a custom color (composer and saved messages) now pick a white or near-black label from the fill's luminance through the new ThemeEngine helper `ReadableLabelOnFill` and `ResolveSkillChipColors` in `ng-composer`. The `MJDialogService` danger button has a hover fill. `BuildContrastReport` skips the new pairs when a partial token map does not carry them, instead of throwing.
+- 6c35549: Fix the Entity Admin ERD full-height layout regression inside Admin → Data & Schema by propagating flex-column height sizing through `.admin-content-surface`, `EntityAdminDashboardComponent`, `ERDCompositeComponent`, and `MJEntityERDComponent`, and add opt-in desktop drag-to-resize and collapse/expand support to `MJLeftNavComponent` and `BaseAdminContainerComponent` persisted per user via `UserInfoEngine`.
+
+## 6.3.0-edge.3
+
+## 6.3.0-edge.2
+
+### Patch Changes
+
+- 6e740d7: Expose Tier 3 `--mj-button-*` CSS custom properties across `mjButton` (`button.scss`), fix focus-ring and reduced-motion defects, and add `[FullWidth]` and `[Disabled]` inputs on `MJButtonDirective`:
+  - Every visual value in `button.scss` now reads `var(--mj-button-<...>, <stock default>)` across base, `sm`, `lg`, disabled, motion, `selected` (including `-selected-hover`), and all eight variants (`primary`, `secondary`, `outline`, `flat`, `danger`, `success`, `warning`, `icon`), unset on `:root` per `plans/ui-foundation/NAMING.md` so container-scoped overrides resolve on the button element.
+  - Wrap `:not(...)` exclusions on the base hover/active lift rules in `:where()`, lowering specificity from `(0,7,0)` to `(0,2,0)` so `:focus-visible` retains its focus ring when a focused button is hovered and downstream `.mj-btn:hover` rules no longer lose to a 7-class selector, while keeping variant hover/active rules at `(0,3,0)` via `:not(:disabled, [disabled], [aria-disabled="true"])` so existing emulated component overrides keep their hover state.
+  - Gate spatial `transform` lift/press behind `@media (prefers-reduced-motion: no-preference)` and add a `forced-colors: active` outline fallback on `:focus-visible`.
+  - Add `[FullWidth]` (`.mj-btn--full`) and `[Disabled]` (`booleanAttribute` inputs; sets `aria-disabled="true"`, `tabindex="-1"`, and pointer/keyboard suppression on `a[mjButton]`, forwarding cleanly on `<button>` without clobbering existing lowercase `[disabled]` bindings).
+  - Resolve button height into private `--_mj-button-height` (clamped with `max(44px, ...)` on `@media (pointer: coarse)` so compact desktop tokens never break the 44px touch target floor) so `Shape="circle"` stays square across sizes and pointer modes, and point `.mj-btn-group` outer corners at `--mj-button-radius`.
+
+- 66258b1: Implement UI Phase 0 Workstream 4 contract fixes: retoken the default MJ font family to Montserrat with a `--mj-font-family-display` seed/token (and Theme Studio heading-font control + seamless normalization for saved themes), bundle Font Awesome Free 6.7.2 from npm in `explorer-app`, remove hardcoded `Ubuntu`/`Inter` font stacks from Angular component stylesheets, and strip hardcoded hex fallbacks and the duplicated TS stylesheet from `card-grid`.
+
+  Note for standalone hosts (outside `explorer-app`) that render `<mj-card-grid>`: add `@import '@memberjunction/ng-ui-components/dist/lib/card-grid/card-grid';` to your global stylesheet alongside the other `@memberjunction/ng-ui-components` global styles.
+
 ## 6.3.0-edge.1
 
 ## 6.3.0-edge.0

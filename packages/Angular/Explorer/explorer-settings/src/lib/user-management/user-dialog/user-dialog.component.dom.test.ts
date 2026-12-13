@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { Component, Input } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule, ReactiveFormsModule } from '@angular/forms';
+import { MJButtonDirective } from '@memberjunction/ng-ui-components';
 import { renderComponentFixture, query, queryAll, text, capture } from '@memberjunction/ng-test-utils';
 import { UserDialogComponent, UserDialogData } from './user-dialog.component';
 import type { MJRoleEntity, MJUserEntity } from '@memberjunction/core-entities';
@@ -35,7 +36,7 @@ const CREATE: UserDialogData = { mode: 'create', availableRoles: ROLES };
 
 const render = (data: UserDialogData = CREATE, visible = true) =>
   renderComponentFixture(UserDialogComponent, {
-    imports: [CommonModule, FormsModule, ReactiveFormsModule, StubAlert],
+    imports: [CommonModule, FormsModule, ReactiveFormsModule, MJButtonDirective, StubAlert],
     declarations: [UserDialogComponent],
     inputs: { data, visible },
   });
@@ -89,6 +90,13 @@ describe('UserDialogComponent (DOM)', () => {
     cancelBtn(fixture).click();
     expect(results).toEqual([{ action: 'cancel' }]);
   });
+
+  it('scopes dialog styles with emulated encapsulation so .section-title does not leak globally', () => {
+    const fixture = render(CREATE);
+    const dialogTitle = query(fixture, '.section-title') as HTMLElement;
+    const hasNgContentAttr = dialogTitle.getAttributeNames().some(a => a.startsWith('_ngcontent-'));
+    expect(hasNgContentAttr).toBe(true);
+  });
 });
 
 /**
@@ -120,7 +128,7 @@ describe('UserDialogComponent (DOM) — edit mode shows existing roles', () => {
   it('checks the user\'s current roles as soon as they load, without a click', async () => {
     const { provider, release } = deferredProvider();
     const fixture = renderComponentFixture(UserDialogComponent, {
-      imports: [CommonModule, FormsModule, ReactiveFormsModule, StubAlert],
+      imports: [CommonModule, FormsModule, ReactiveFormsModule, MJButtonDirective, StubAlert],
       declarations: [UserDialogComponent],
       inputs: { Provider: provider, data: { mode: 'edit', user: user('u1'), availableRoles: ROLES }, visible: true },
     });
@@ -138,7 +146,7 @@ describe('UserDialogComponent (DOM) — edit mode shows existing roles', () => {
   it('ignores a role load that finishes after the dialog moved to another user', async () => {
     const { provider, release } = deferredProvider();
     const fixture = renderComponentFixture(UserDialogComponent, {
-      imports: [CommonModule, FormsModule, ReactiveFormsModule, StubAlert],
+      imports: [CommonModule, FormsModule, ReactiveFormsModule, MJButtonDirective, StubAlert],
       declarations: [UserDialogComponent],
       inputs: { Provider: provider, data: { mode: 'edit', user: user('u1'), availableRoles: ROLES }, visible: true },
     });

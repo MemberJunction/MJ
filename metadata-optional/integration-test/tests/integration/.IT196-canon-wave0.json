@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT196 - Canon Wave 0 Schema, Metadata, Governance, Memory, Eval, and Gap Alerts",
+    "Description": "Real-database deterministic checks for Canon Factory Run Wave 0 (CW1-CW8). CW1 verifies all 7 new Canon tables (including D41 GraphDecisionClass), off-by-default StaleMemberPolicy/PublishNonHumanApprovals, D43 Source Retraction proposer value, exclusive-arc CHECKs on proposal sources and context items, nullable LearningCycleID, Approved Canon trust tier, D33 distinct reviewer model CHECK, and uniqueness constraints. CW2 verifies MJ: Graphs UI ReadRLSFilterID ships NULL, a UI-only user reads MJ Canon and Library Knowledge via plain RunView, AuthoritativeFor edge type and endpoints are seeded, D41 autonomy class keys are absent while the 7 capability switches ship false, and live GraphPermissionProvider user-direct None deny precedence. CW3 verifies contributor refusal vs steward edit on Approved concepts, D42 approval stamps set/cleared/refused on concepts and edges, and GraphEvidenceRetractor removing single-source Approved/Provisional concepts in Knowledge while keeping Approved Canon concepts (D43). CW4 verifies MJActionEntityServer self-approval refusal (even after another user's trivial Description edit) and approval reset on limits.networkAccess toggle. CW5 runs the real Segment -> Tag -> Graph pipeline over REAL_DOCS_GOLD_CORPUS and asserts exact baseline equality plus one-to-one anti-cheat bounds. CW6 verifies live-DB memory note isolation across companies/users with omitted dimensions, AIEngine._agentNotes preload/lifecycle, expired Pending note archival, BaseFindActionsAction approved-only lookup, and sandbox SSRF fetch guard. CW7 runs live Get Graph Context verifying NO_MATCH/AMBIGUOUS_CONCEPT/SUCCESS/ACCESS_DENIED and asserting non-empty candidates with RecordID,Score-only keys. CW8 verifies Canon guide accuracy and seeded metadata. Self-cleaning throwaway fixtures.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "All 8 Canon Wave 0 checks (CW1-CW8) pass against SQL Server and PostgreSQL with zero leaked fixture rows."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "canon-wave0"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "C0A10700-F012-4A9E-B196-CA404A0E0196"
+  }
+}

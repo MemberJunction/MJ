@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import type { EntityInfo, UserInfo } from '@memberjunction/core';
+import { NamedQueryParameter, TypedQueryParameter } from '@memberjunction/generic-database-provider';
 import { SQLServerDataProvider } from '../SQLServerDataProvider';
 
 /**
@@ -13,6 +14,9 @@ import { SQLServerDataProvider } from '../SQLServerDataProvider';
 /** Structural view of the provider surface these tests drive. */
 interface ProviderTestSurface {
   BuildChildDiscoveryBatchSQL(childEntities: EntityInfo[], recordPKValues: string[]): string;
+  BuildChildDiscoveryParameterizedSQL(childEntities: EntityInfo[], recordPKValue: string): { sql: string; parameters?: unknown[] };
+  FindISAChildEntity(entityInfo: EntityInfo, recordPKValue: string, contextUser?: UserInfo): Promise<{ ChildEntityName: string } | null>;
+  FindISAChildEntities(entityInfo: EntityInfo, recordPKValue: string, contextUser?: UserInfo): Promise<{ ChildEntityName: string }[]>;
   FindISAChildEntitiesBatch(entityInfo: EntityInfo, recordPKValues: string[], contextUser?: UserInfo): Promise<Map<string, string[]>>;
   ExecuteSQL(query: string, parameters?: unknown, options?: unknown, contextUser?: UserInfo): Promise<unknown>;
 }
@@ -165,5 +169,45 @@ describe('DatabaseProviderBase.FindISAChildEntitiesBatch (via SQLServerDataProvi
     expect((await provider.FindISAChildEntitiesBatch(parent([]), ['a'])).size).toBe(0);
     expect((await provider.FindISAChildEntitiesBatch(parent([child('Meetings', 'vwMeetings', 'ID')]), [])).size).toBe(0);
     expect(executeSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe('SQLServerDataProvider single-record BuildChildDiscoveryParameterizedSQL', () => {
+  it('binds one shared TypedQueryParameter across UNION ALL child branches when PK metadata includes Type', async () => {
+    const { provider, executeSpy } = makeProvider();
+    const uuid = '11111111-2222-4333-8444-555555555555';
+    const makeTypedChild = (name: string, baseView: string) => ({
+      Name: name,
+      SchemaName: '__mj',
+      BaseView: baseView,
+      PrimaryKeys: [{ Name: 'ID', Type: 'uniqueidentifier', Length: 16, MaxLength: 16, Precision: 0, Scale: 0, NeedsQuotes: true }],
+      FirstPrimaryKey: { Name: 'ID', Type: 'uniqueidentifier', Length: 16, MaxLength: 16, Precision: 0, Scale: 0, NeedsQuotes: true },
+    }) as unknown as EntityInfo;
+
+    executeSpy.mockResolvedValueOnce([{ EntityName: 'Meetings' }]);
+    const found = await provider.FindISAChildEntity(
+      parent([makeTypedChild('Meetings', 'vwMeetings'), makeTypedChild('Publications', 'vwPublications')]),
+      uuid
+    );
+
+    expect(found).toEqual({ ChildEntityName: 'Meetings' });
+    expect(executeSpy).toHaveBeenCalledTimes(1);
+    const [sql, params] = executeSpy.mock.calls[0] as [string, unknown[]];
+    expect(sql).toBe(
+      "SELECT 'Meetings' AS EntityName FROM [__mj].[vwMeetings] WHERE [ID] = @mj_p0 UNION ALL SELECT 'Publications' AS EntityName FROM [__mj].[vwPublications] WHERE [ID] = @mj_p0"
+    );
+    expect(params).toHaveLength(1);
+    expect(params[0]).toBeInstanceOf(TypedQueryParameter);
+    expect((params[0] as TypedQueryParameter).SQLType).toBe('UNIQUEIDENTIFIER');
+    expect((params[0] as TypedQueryParameter).Value).toBe(uuid);
+  });
+
+  it('falls back to NamedQueryParameter when PK Type is absent in minimal metadata', () => {
+    const { provider } = makeProvider();
+    const built = provider.BuildChildDiscoveryParameterizedSQL([child('Meetings', 'vwMeetings', 'ID')], 'abc');
+    expect(built.sql).toBe("SELECT 'Meetings' AS EntityName FROM [__mj].[vwMeetings] WHERE [ID] = @p0");
+    expect(built.parameters).toHaveLength(1);
+    expect(built.parameters![0]).toBeInstanceOf(NamedQueryParameter);
+    expect((built.parameters![0] as NamedQueryParameter).Value).toBe('abc');
   });
 });

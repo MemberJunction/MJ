@@ -1,4 +1,4 @@
-import { Arg, Ctx, Field, ObjectType, Query, Resolver } from 'type-graphql';
+import { Arg, AuthorizationError, Ctx, Field, ObjectType, Query, Resolver } from 'type-graphql';
 import { LogError } from '@memberjunction/core';
 import { AppContext } from '../types.js';
 import { ResolverBase } from '../generic/ResolverBase.js';
@@ -35,8 +35,15 @@ export class EntityPermissionResolver extends ResolverBase {
         @Arg('UserEmail', () => String) userEmail: string,
         @Ctx() context: AppContext
     ): Promise<CheckEntityPermissionsResult> {
+        // Authorize BEFORE the try/catch so AuthorizationError propagates unwrapped to GraphQL
+        // (matching TransactionGroupResolver): allow either the system user (x-mj-api-key) or a
+        // non-impersonation scoped API key (mj_sk_*) carrying the `view:run` scope (such as Skip
+        // Brain's auto-provisioned callback key). Regular OAuth/JWT users, impersonation keys, and
+        // unauthenticated callers are strictly rejected so arbitrary users cannot enumerate entity
+        // permissions for another email address.
+        await this.assertAuthorizedCaller(context);
+
         try {
-            await this.CheckAPIKeyScopeAuthorization('view:run', '*', context.userPayload);
             const user = UserCache.Instance.Users.find(
                 u => u.Email.toLowerCase().trim() === userEmail.toLowerCase().trim()
             );
@@ -68,5 +75,26 @@ export class EntityPermissionResolver extends ResolverBase {
                 ErrorMessage: `EntityPermissionResolver::CheckEntityPermissionsSystemUser --- ${err instanceof Error ? err.message : String(err)}`
             };
         }
+    }
+
+    /**
+     * Enforces that the caller is either the system user (`isSystemUser === true`) or a
+     * non-impersonation scoped API key (`mj_sk_*`) authorized for the `view:run` scope on `*`.
+     * Throws `AuthorizationError` for unauthenticated callers, OAuth/JWT users, impersonation
+     * sessions, and API keys lacking the required scope.
+     */
+    private async assertAuthorizedCaller(context: AppContext | undefined): Promise<void> {
+        const userPayload = context?.userPayload;
+        if (!userPayload) {
+            throw new AuthorizationError('Operation not permitted for this user');
+        }
+        if (userPayload.isSystemUser) {
+            return;
+        }
+        if (userPayload.apiKeyHash && !userPayload.impersonationSession) {
+            await this.CheckAPIKeyScopeAuthorization('view:run', '*', userPayload);
+            return;
+        }
+        throw new AuthorizationError('Operation not permitted for this user');
     }
 }

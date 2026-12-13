@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT219 - RLS Performance Regression Gate",
+    "Description": "Permanent frozen live dual-database (SQL Server & PostgreSQL) RLS performance regression gate locking in deterministic I/O & query-plan bounds plus CI-safe latency ceilings for openConversation, insertDetail (trigger + block predicate), listOwnFirstPage, cross-user negative scan, and insertPromptRun under live database RLS.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "All 4 RP1-RP4 deterministic I/O, query-plan, and latency checks pass on both SQL Server and PostgreSQL with zero leftover test data or logins."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "rls-performance"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "D7B4E891-5F2C-4E19-A380-9C6E2B4F7D11"
+  }
+}

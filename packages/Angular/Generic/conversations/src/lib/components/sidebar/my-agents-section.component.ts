@@ -202,30 +202,74 @@ export class MyAgentsSectionComponent
 
     const engine = this.aiEngine;
     const derived = engine.GetUserDerivedAgents(user);
-    const instantiable = engine.GetInstantiableAgents(user);
+    const canCreateInstances = this.canUserCreateAgentInstances(user);
+    const instantiable = canCreateInstances ? engine.GetInstantiableAgents(user) : [];
     this.HasInstantiableTemplates = instantiable.length > 0;
 
-    // Count siblings per root so the primary star shows cleanly when user has 2+ instances of a root
+    // Count siblings per root and track EVERY ancestor template ID covered by an active personal
+    // derived instance (e.g. L3 covers both its L2 org template and L1 core root).
     const countByRoot = new Map<string, number>();
-    const rootsWithInstance = new Set<string>();
-    for (const agent of derived) {
+    const coveredTemplateIds = new Set<string>();
+    const getChainFor = (agent: MJAIAgentEntityExtended): MJAIAgentEntityExtended[] => {
+      if (typeof engine.GetAgentInheritanceChain === 'function') {
+        const chain = engine.GetAgentInheritanceChain(agent.ID);
+        if (chain.length > 0) {
+          return chain;
+        }
+      }
+      const fallbackChain: MJAIAgentEntityExtended[] = [agent];
+      if (agent.BaseAgentID) {
+        const direct = engine.GetAgentByID(agent.BaseAgentID);
+        if (direct) {
+          fallbackChain.unshift(direct);
+        }
+      }
       const root = engine.GetRootAgent(agent.ID);
+      if (root && !fallbackChain.some((n) => UUIDsEqual(n.ID, root.ID))) {
+        fallbackChain.unshift(root);
+      }
+      return fallbackChain;
+    };
+
+    for (const agent of derived) {
+      const chain = getChainFor(agent);
+      const root = chain[0] ?? engine.GetRootAgent(agent.ID);
       if (root) {
         const key = root.ID.toLowerCase();
         countByRoot.set(key, (countByRoot.get(key) ?? 0) + 1);
-        rootsWithInstance.add(key);
+      }
+      for (const ancestor of chain) {
+        if (!UUIDsEqual(ancestor.ID, agent.ID)) {
+          coveredTemplateIds.add(ancestor.ID.toLowerCase());
+        }
+      }
+    }
+
+    // Track templates superseded by a more specific instantiable descendant template (e.g. L2 supersedes L1)
+    const supersededTemplateIds = new Set<string>();
+    for (const tpl of instantiable) {
+      if (!tpl.BaseAgentID) {
+        continue;
+      }
+      const chain = getChainFor(tpl);
+      for (const ancestor of chain) {
+        if (!UUIDsEqual(ancestor.ID, tpl.ID)) {
+          supersededTemplateIds.add(ancestor.ID.toLowerCase());
+        }
       }
     }
 
     // Sort order:
-    //   0) Primary instance of a Required-template root (e.g., primary Chief of Staff like Pepper)
-    //   1) Secondary sibling instances sharing a Required-template root (e.g., Cato)
+    //   0) Primary instance of a Required-template lineage (e.g., primary Chief of Staff like Pepper)
+    //   1) Secondary sibling instances sharing a Required-template lineage (e.g., Cato)
     //   2) Other derived instances (primary first, then alphabetical — e.g., FDA Clinical Scout)
     const sortRank = (agent: MJAIAgentEntityExtended): number => {
-      const root = engine.GetRootAgent(agent.ID);
-      const isRequiredRoot = root?.InstantiationMode === 'Required';
-      if (isRequiredRoot && agent.IsPrimaryInstance) return 0;
-      if (isRequiredRoot) return 1;
+      const chain = getChainFor(agent);
+      const hasRequiredAncestor = chain.some(
+        (n) => !UUIDsEqual(n.ID, agent.ID) && n.InstantiationMode === 'Required'
+      );
+      if (hasRequiredAncestor && agent.IsPrimaryInstance) return 0;
+      if (hasRequiredAncestor) return 1;
       if (agent.IsPrimaryInstance) return 2;
       return 3;
     };
@@ -255,12 +299,34 @@ export class MyAgentsSectionComponent
       };
     });
 
-    this.UnonboardedRequiredTemplates = instantiable.filter(
-      (tpl) =>
-        tpl.InstantiationMode === 'Required' && !rootsWithInstance.has(tpl.ID.toLowerCase())
-    );
+    this.UnonboardedRequiredTemplates = instantiable.filter((tpl) => {
+      const key = tpl.ID.toLowerCase();
+      return (
+        tpl.InstantiationMode === 'Required' &&
+        !coveredTemplateIds.has(key) &&
+        !supersededTemplateIds.has(key)
+      );
+    });
 
     this.cdr.markForCheck();
+  }
+
+  /**
+   * Returns false when `MJ: AI Agents` entity metadata is loaded and `user` does not hold
+   * `CanCreate` permission (for example external `Space Participant` users without `UI`
+   * agent-instance creation rights), hiding `"Set up My Chief of Staff"` and create CTAs.
+   */
+  private canUserCreateAgentInstances(user: UserInfo): boolean {
+    const provider = this.ProviderToUse;
+    if (!provider || typeof provider.EntityByName !== 'function') {
+      return true;
+    }
+    const agentEntity = provider.EntityByName('MJ: AI Agents');
+    if (!agentEntity || typeof agentEntity.GetUserPermisions !== 'function') {
+      return true;
+    }
+    const perms = agentEntity.GetUserPermisions(user);
+    return perms?.CanCreate === true;
   }
 
   private normalizeIcon(icon: string): string {

@@ -1,5 +1,5 @@
 import { v4 as uuidv4 } from 'uuid';
-import { InMemoryLocalStorageProvider, type ILocalStorageProvider } from '@memberjunction/core';
+import type { ILocalStorageProvider } from '@memberjunction/core';
 import { ExcludeByUUIDs, UUIDsEqual, UUIDSet } from '@memberjunction/global';
 import { createClient } from 'graphql-ws';
 import type { CacheInvalidationEventData } from './ClientTabInvalidationMultiplexer';
@@ -8,8 +8,8 @@ import {
     WS_KEEPALIVE_MS,
     WS_PONG_TIMEOUT_MS,
     type SocketConnectionState,
-} from './graphQLDataProvider';
-import { BrowserIndexedDBStorageProvider } from './storage-providers';
+} from './wsConstants';
+import { BrowserIndexedDBStorageProvider, BrowserStorageProviderBase } from './storage-providers';
 import {
     AttachTabPortMessageListener,
     CloneKernelValue,
@@ -1706,7 +1706,11 @@ export class SharedTabKernelHost {
             }
         }
 
-        const allowWrite = entry ? entry.AllowL1Write && !this.hasEntityMutatedSince(scope, entry) : msg.AllowL1Write;
+        // The completing tab can withhold a result from L1 (a failed view) even when the slot
+        // was acquired as cacheable; it is still delivered to the waiters below.
+        const allowWrite = entry
+            ? entry.AllowL1Write && msg.AllowL1Write && !this.hasEntityMutatedSince(scope, entry)
+            : msg.AllowL1Write;
         if (msg.Success && allowWrite) {
             const entitySet = entry
                 ? entry.EntityNames
@@ -1759,7 +1763,7 @@ export class SharedTabKernelHost {
             this._sharedBrowserStorage =
                 typeof indexedDB !== 'undefined'
                     ? new BrowserIndexedDBStorageProvider()
-                    : new InMemoryLocalStorageProvider();
+                    : new BrowserStorageProviderBase();
         }
         return this._sharedBrowserStorage;
     }

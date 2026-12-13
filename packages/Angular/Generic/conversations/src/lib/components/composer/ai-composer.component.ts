@@ -72,6 +72,7 @@ import { SkillCommandProvider } from '../../composer-plugins/skill-command.provi
       (BeforeSkillsOpened)="beforeSkillsOpened.emit($event)"
       (AfterSkillsOpened)="afterSkillsOpened.emit()">
       <ng-content select="[composerFooter]" composerFooter></ng-content>
+      <ng-content select="[mjComposerLeft]" ngProjectAs="[mjComposerLeft]"></ng-content>
     </mj-message-input-box>
   `
 })

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { transform } from '@babel/standalone';
-import { HERMES_COMPILER_CONFIG } from '../interactive/hermes-babel';
+import * as Babel from '@babel/standalone';
+import { ComponentCompiler, DEFAULT_PRESETS, TSX_BABEL_PRESET } from '@memberjunction/react-runtime';
+import { HERMES_COMPILER_CONFIG, CreateHermesCompilerConfig } from '../interactive/hermes-babel';
 
 /**
  * @fileoverview The Babel settings that let a component's `async/await` run under Hermes.
@@ -75,5 +77,98 @@ describe('HERMES_COMPILER_CONFIG', () => {
     it('does not include transform-regenerator', () => {
         // Guards the finding above: adding it back silently breaks real components.
         expect(HERMES_COMPILER_CONFIG.babel.plugins).not.toContain('transform-regenerator');
+    });
+
+    it('keeps base presets identical to DEFAULT_PRESETS for JSX and resolves TSX presets only when requested', () => {
+        expect(HERMES_COMPILER_CONFIG.babel.presets).toEqual(DEFAULT_PRESETS);
+        expect(HERMES_COMPILER_CONFIG.babel.presets).not.toContainEqual(TSX_BABEL_PRESET);
+
+        const jsxMerged = CreateHermesCompilerConfig(['react', 'custom-preset']);
+        expect(jsxMerged.babel.presets).toEqual(['react', 'custom-preset']);
+        expect(jsxMerged.babel.plugins).toContain('transform-async-to-generator');
+
+        const tsxMerged = CreateHermesCompilerConfig(['react', 'custom-preset'], 'tsx');
+        expect(tsxMerged.babel.presets).toEqual(['react', 'custom-preset', TSX_BABEL_PRESET]);
+        expect(tsxMerged.babel.plugins).toContain('transform-async-to-generator');
+    });
+
+    it('strips TypeScript syntax and transpiles async/await in TSX specs when resolved for tsx', () => {
+        const tsxConfig = CreateHermesCompilerConfig(DEFAULT_PRESETS, 'tsx');
+        const out = transform(
+            `
+            interface AccountRow {
+                ID: string;
+                Name: string;
+            }
+            function AccountList({ utilities }: { utilities: { rv: { RunView: (p: { EntityName: string }) => Promise<{ Results: AccountRow[] }> } } }) {
+                async function load(): Promise<AccountRow[]> {
+                    const res = await utilities.rv.RunView({ EntityName: 'Accounts' });
+                    return res.Results;
+                }
+                return <div>{load.name}</div>;
+            }
+            `,
+            {
+                presets: tsxConfig.babel.presets,
+                plugins: tsxConfig.babel.plugins,
+                filename: 'AccountList.tsx',
+            },
+        ).code as string;
+
+        expect(out).not.toContain('interface AccountRow');
+        expect(out).not.toMatch(/\basync\b/);
+        expect(out).not.toMatch(/\bawait\b/);
+        expect(out).toContain('createElement');
+    });
+
+    it('resolves JSX vs TSX presets per-call through ComponentCompiler with HERMES_COMPILER_CONFIG', async () => {
+        const compiler = new ComponentCompiler({
+            ...HERMES_COMPILER_CONFIG,
+            cache: false,
+            sourceMaps: false,
+        });
+        compiler.SetBabelInstance(Babel);
+
+        // Legacy JSX components must NOT run through the TypeScript preset (reject TS-only syntax when jsx/omitted)
+        const jsxRejectTs = await compiler.Compile({
+            componentName: 'HermesJsxLegacy',
+            componentCode: `
+                interface LegacyOnlyProps { title: string; }
+                function HermesJsxLegacy({ title }: LegacyOnlyProps) {
+                    return <span>{title}</span>;
+                }
+            `,
+            allLibraries: [],
+        });
+        expect(jsxRejectTs.success).toBe(false);
+
+        const jsxRes = await compiler.Compile({
+            componentName: 'HermesJsxCard',
+            codeLanguage: 'jsx',
+            componentCode: `
+                function HermesJsxCard({ title }) {
+                    const load = async () => await Promise.resolve(title);
+                    return <span>{typeof load}</span>;
+                }
+            `,
+            allLibraries: [],
+        });
+        expect(jsxRes.success).toBe(true);
+
+        const tsxRes = await compiler.Compile({
+            componentName: 'HermesTsxCard',
+            codeLanguage: 'tsx',
+            componentCode: `
+                interface CardProps { title: string; }
+                function HermesTsxCard({ title }: CardProps) {
+                    const load = async (): Promise<string> => await Promise.resolve(title);
+                    return <span>{typeof load}</span>;
+                }
+            `,
+            allLibraries: [],
+        });
+
+        expect(tsxRes.success).toBe(true);
+        expect(tsxRes.component).toBeDefined();
     });
 });

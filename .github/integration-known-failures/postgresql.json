@@ -1,0 +1,5 @@
+{
+    "$comment": "Known failures of the deterministic integration tier on PostgreSQL, each with its root cause. integration.yml (integration-postgres) runs this ratchet on every PR the SQL Server lane runs on, and on the release. It fails on a failure NOT listed here and on a KnownFailures entry that passes, so remove an entry in the pull request that fixes it. Flaky entries depend on runner speed and never fail the job either way; keep that list short and give each a cause. Both lists are now empty (0 known failures).",
+    "KnownFailures": {},
+    "Flaky": {}
+}

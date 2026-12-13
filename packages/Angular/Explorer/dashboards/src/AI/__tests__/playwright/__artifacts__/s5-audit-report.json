@@ -1,0 +1,36 @@
+{
+  "schemaVersion": "sf-browser-smoke/v1",
+  "pillar": "browserSmoke",
+  "passed": true,
+  "exitCode": 0,
+  "pageErrors": [],
+  "consoleErrors": [],
+  "httpErrors": [],
+  "diagnostics": {
+    "surfaceCount": 8,
+    "cardCount": 23,
+    "statTileCount": 8,
+    "metricCount": 10,
+    "badgeCount": 47,
+    "rowCount": 12,
+    "aiWidgetRuns": 3,
+    "healthWidgetSignals": 3,
+    "aiOverviewTiles": 4,
+    "observatoryProbeCards": 4
+  },
+  "screenshots": [
+    {
+      "theme": "light",
+      "path": "packages/Angular/Explorer/dashboards/src/AI/__tests__/playwright/__artifacts__/s5-ai-admin-primitives-light.png",
+      "bytes": 649028,
+      "sha256": "ac4cadba4ef394e3c58b461ac1ef2f1c54a238f16b8d8bbe06e6ad45c8cd7985"
+    },
+    {
+      "theme": "dark",
+      "path": "packages/Angular/Explorer/dashboards/src/AI/__tests__/playwright/__artifacts__/s5-ai-admin-primitives-dark.png",
+      "bytes": 657024,
+      "sha256": "2e0e4ddaca47a1263809173016746481b433971e621d4ceff26066bd8805b619"
+    }
+  ],
+  "durationMs": 7110
+}

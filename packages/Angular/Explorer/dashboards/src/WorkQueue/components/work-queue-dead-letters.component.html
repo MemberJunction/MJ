@@ -52,7 +52,7 @@
             <td class="wq-check"><input type="checkbox" [checked]="Selected.has(item.DeliveryID)" (click)="ToggleSelected(item.DeliveryID, $event)" /></td>
             <td>
               <span class="wq-reason">{{ item.Reason }}</span>
-              @if (item.BlocksKey) { <span class="wq-chip wq-chip-warning">blocks key</span> }
+              @if (item.BlocksKey) { <mj-badge class="wq-chip wq-chip-warning" Tone="warning" Variant="subtle" Size="xs" Pill>blocks key</mj-badge> }
             </td>
             <td><code class="wq-id">{{ item.Message.MessageID }}</code></td>
             <td>{{ item.PartitionKey ?? '—' }}</td>

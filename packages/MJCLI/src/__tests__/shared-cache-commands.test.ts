@@ -71,7 +71,7 @@ describe('shared cache clear in CLI commands', () => {
     const out = await run(SyncPush);
     expect(clearAfterWrite).toHaveBeenCalledWith('mj sync push', undefined);
     expect(out.data?.sharedCacheClear).toEqual({ ok: true, categories: OK_REPORT.Categories });
-    expect(state.logged).toEqual([['cleared 3', 'info']]);
+    expect(state.logged.filter(([, level]) => level === 'info')).toEqual([['cleared 3', 'info']]);
   });
 
   it('sync push clears after a successful push that wrote rows', async () => {
@@ -136,7 +136,7 @@ describe('shared cache clear in CLI commands', () => {
     });
     await expect(run(SyncPush)).rejects.toThrow('Name cannot be null');
     expect(clearAfterWrite).toHaveBeenCalledWith('mj sync push (failed)', undefined);
-    expect(state.logged).toEqual([['cleared 3', 'info']]);
+    expect(state.logged.filter(([, level]) => level === 'info')).toEqual([['cleared 3', 'info']]);
   });
 
   it('sync push does NOT clear after a throw the push rolled back cleanly', async () => {

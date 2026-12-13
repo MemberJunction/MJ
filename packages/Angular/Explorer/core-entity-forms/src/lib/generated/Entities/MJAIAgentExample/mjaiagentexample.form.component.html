@@ -14,7 +14,7 @@
     <mj-collapsible-panel
         SectionKey="ownershipScope"
         SectionName="Ownership & Scope"
-        Icon="fa fa-users"
+        Icon="fa-solid fa-users"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -76,7 +76,7 @@
     <mj-collapsible-panel
         SectionKey="exampleDetails"
         SectionName="Example Details"
-        Icon="fa fa-file-alt"
+        Icon="fa-solid fa-file-alt"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -142,7 +142,7 @@
     <mj-collapsible-panel
         SectionKey="sourceProvenance"
         SectionName="Source Provenance"
-        Icon="fa fa-link"
+        Icon="fa-solid fa-link"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -179,7 +179,7 @@
     <mj-collapsible-panel
         SectionKey="semanticIndexing"
         SectionName="Semantic Indexing"
-        Icon="fa fa-search"
+        Icon="fa-solid fa-search"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -206,7 +206,7 @@
     <mj-collapsible-panel
         SectionKey="usageLifecycle"
         SectionName="Usage & Lifecycle"
-        Icon="fa fa-history"
+        Icon="fa-solid fa-history"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -240,7 +240,7 @@
     <mj-collapsible-panel
         SectionKey="systemMetadata"
         SectionName="System Metadata"
-        Icon="fa fa-cog"
+        Icon="fa-solid fa-gear"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -263,6 +263,35 @@
     </mj-collapsible-panel>
 
     <mj-form-panel-slot Entity="{{record.EntityInfo.Name}}" Slot="after-fields" [Record]="record" [FormComponent]="this" [FormContext]="formContext"></mj-form-panel-slot>
+
+    <!-- ========================================
+         RELATED ENTITY PANELS
+         ======================================== -->
+
+    <!-- AI Agent Context Items Section -->
+    <mj-collapsible-panel
+        SectionKey="mJAIAgentContextItems"
+        SectionName="AI Agent Context Items"
+        Icon="fa-solid fa-network-wired"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJAIAgentContextItems')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: AI Agent Context Items','AgentExampleID')"
+                [NewRecordValues]="NewRecordValues('MJ: AI Agent Context Items','AgentExampleID')"
+                [AllowLoad]="IsSectionExpanded('mJAIAgentContextItems')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJAIAgentContextItems', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
 
     <mj-form-panel-slot Entity="{{record.EntityInfo.Name}}" Slot="after-related" [Record]="record" [FormComponent]="this" [FormContext]="formContext"></mj-form-panel-slot>
 </mj-record-form-container>

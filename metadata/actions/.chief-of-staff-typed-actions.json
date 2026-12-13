@@ -2,6 +2,9 @@
   {
     "fields": {
       "Name": "Get My Agent Context",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Returns the calling user's identity, active MJ: AI Agent User Policies posture, granted AI skills, and active routine summary without requiring raw SQL.",
       "DriverClass": "Get My Agent Context",
       "Type": "Custom",
@@ -72,8 +75,8 @@
       "ID": "9D97A833-CBB7-4BDC-B201-600391704C28"
     },
     "sync": {
-      "lastModified": "2026-11-20T22:01:26.350Z",
-      "checksum": "dcf865cf7b7045b905ffa8d3b103be64f81cfe0d471bca687830923947afada0"
+      "lastModified": "2026-12-10T03:03:43.511Z",
+      "checksum": "a25a2e46465179fba872a47fb899f0221727e86a1cc61473aec8c6a89c3e573a"
     }
   },
   {
@@ -231,6 +234,9 @@
   {
     "fields": {
       "Name": "List My Agent Routines",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Lists the calling user's MJ: User Routines for the agent, with schedule mode, cron expression, timezone, next run time, and workstream key.",
       "DriverClass": "List My Agent Routines",
       "Type": "Custom",
@@ -321,13 +327,16 @@
       "ID": "24F2239E-8D94-4C89-B7AA-92D7BA111B5B"
     },
     "sync": {
-      "lastModified": "2026-11-20T22:01:26.390Z",
-      "checksum": "8346fcc8ad5536228f1f3bc5ee0dbd5129ad9e030223232fe2b631ceba3ad9d3"
+      "lastModified": "2026-12-10T03:03:43.533Z",
+      "checksum": "01d036a1c377f739b0cd453a30088cb929acb4475d78fd4d1a92ecb343c6abd2"
     }
   },
   {
     "fields": {
       "Name": "Get Routine Run Results",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves recent execution history (MJ: User Routine Runs) for the calling user's routines, filtered optionally by RoutineID or WorkstreamKey.",
       "DriverClass": "Get Routine Run Results",
       "Type": "Custom",
@@ -417,13 +426,16 @@
       "ID": "3A820AB2-E9F6-4FF5-A715-E00E0E7F30BD"
     },
     "sync": {
-      "lastModified": "2026-11-20T22:01:26.414Z",
-      "checksum": "a7e02dcc1f218af5b0593f71b13dacb45a010abc9b2534998fef823cf4de6e8c"
+      "lastModified": "2026-12-10T03:03:43.549Z",
+      "checksum": "d27384b198b937a5b5eaa6db158b7006a556ac67e3f5bd9895e4ccb2de032f4c"
     }
   },
   {
     "fields": {
       "Name": "List My Pending Approvals",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Lists pending (or filtered-status) MJ: AI Agent Requests addressed to the calling user.",
       "DriverClass": "List My Pending Approvals",
       "Type": "Custom",
@@ -496,8 +508,8 @@
       "ID": "075869EF-F7E8-4565-A081-20998B52AF8A"
     },
     "sync": {
-      "lastModified": "2026-11-20T22:01:26.434Z",
-      "checksum": "2ee0f3f1fd39d24bcf76781ff62a4a829dad9c593fd47dc82e2667b8c49f3dcf"
+      "lastModified": "2026-12-10T03:03:43.566Z",
+      "checksum": "f523938b2e7c3a5407e986d0dcd10243e854c787acf553b654d7d9a0ff2b3471"
     }
   },
   {
@@ -580,6 +592,9 @@
   {
     "fields": {
       "Name": "Find Colleague",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Searches active internal MJ Users by name or email and reports whether each colleague accepts inter-agent coordination.",
       "DriverClass": "Find Colleague",
       "Type": "Custom",
@@ -670,13 +685,16 @@
       "ID": "1822CD2B-9B8A-4CF6-B1BF-ED041320E2CD"
     },
     "sync": {
-      "lastModified": "2026-11-20T22:01:26.474Z",
-      "checksum": "874ab6e0902f9dcc47aa30dbd88a8a1de1bf488f80bd62ea6fb5afa8b2838a7a"
+      "lastModified": "2026-12-10T03:03:43.590Z",
+      "checksum": "adc7349345e331081285bca0b07068238bd8787e920ff38aa1114c5d9da088ec"
     }
   },
   {
     "fields": {
       "Name": "List Available Rhythms",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Lists offered MJ: AI Agent Rhythm Templates contributed by core or installed skills for this agent, annotated with whether the user already enabled or declined each rhythm.",
       "DriverClass": "List Available Rhythms",
       "Type": "Custom",
@@ -768,8 +786,8 @@
       "ID": "532FE730-4595-474D-B1AF-BB9A3407C401"
     },
     "sync": {
-      "lastModified": "2026-11-20T22:01:26.497Z",
-      "checksum": "e4c048f85a198c105f864e18fc057757403ab566a0813bacd1f2fb8e8569c08e"
+      "lastModified": "2026-12-10T03:03:43.605Z",
+      "checksum": "9f27610577a1fdabe2a10213fa9970c2e1d0f0486ee5c75f3a9256f7948bee4c"
     }
   },
   {
@@ -870,6 +888,10 @@
           },
           "primaryKey": {
             "ID": "9705E1CA-E205-4F62-BCE7-472589609FD5"
+          },
+          "sync": {
+            "lastModified": "2026-11-24T20:26:55.992Z",
+            "checksum": "d21622adfc4107e36c2bfb10e5e5ef2616b57164b85b153c804fb47a1f0f8a31"
           }
         },
         {
@@ -884,6 +906,10 @@
           },
           "primaryKey": {
             "ID": "2BB1CF15-D8BF-4F26-8B44-C88B0AB78DC2"
+          },
+          "sync": {
+            "lastModified": "2026-11-24T20:26:56.013Z",
+            "checksum": "6e079a76805ee2223e5c2d466986fbe65bf5b2d3c7396009277e587bd22d0a9c"
           }
         },
         {
@@ -1144,6 +1170,10 @@
           },
           "primaryKey": {
             "ID": "FF476CBB-12D0-4AC6-A9D2-7E445B20F5B7"
+          },
+          "sync": {
+            "lastModified": "2026-11-24T20:26:56.273Z",
+            "checksum": "9f250312b586e6990070da8e28874c7612988fb036f143ca1c5ac0511c32c765"
           }
         },
         {
@@ -1158,6 +1188,10 @@
           },
           "primaryKey": {
             "ID": "77C0D048-EEEA-45F1-813A-BFAA584A169D"
+          },
+          "sync": {
+            "lastModified": "2026-11-24T20:26:56.296Z",
+            "checksum": "9b03bfdaac87a1c723c104dcc3afcd77d22077eff0ffeaf085484dd61a9abe43"
           }
         },
         {
@@ -1172,6 +1206,10 @@
           },
           "primaryKey": {
             "ID": "3459FCDC-047A-48A4-860E-90FA255A1F7F"
+          },
+          "sync": {
+            "lastModified": "2026-11-24T20:26:56.320Z",
+            "checksum": "174078e5cc64f159af0dc4a87f3d627d262387e0dd95396b226d38324477710f"
           }
         },
         {
@@ -1222,6 +1260,10 @@
           },
           "primaryKey": {
             "ID": "0E84B3AD-AA68-45B0-A8C1-14607C76EAF7"
+          },
+          "sync": {
+            "lastModified": "2026-11-24T20:26:56.389Z",
+            "checksum": "84b87adc260c62b02bad2e16c4134f412c9cea9eca19dd7b52f60ee18b49a010"
           }
         },
         {
@@ -1246,6 +1288,10 @@
     },
     "primaryKey": {
       "ID": "B0DE6FAA-9E27-40CD-A720-98E9F4024F3B"
+    },
+    "sync": {
+      "lastModified": "2026-11-24T20:26:55.082Z",
+      "checksum": "6416a8bc132ce3a5b7a9b119dc819fc274b04d52af0e22d52680085b121c371f"
     }
   },
   {
@@ -1347,6 +1393,9 @@
   {
     "fields": {
       "Name": "Get Agent Channel",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Reads an Agent Channel's details, participants, guard counters, and message transcript, or lists the caller's Agent Channels when ChannelID is omitted.",
       "DriverClass": "Get Agent Channel",
       "Type": "Custom",
@@ -1437,8 +1486,8 @@
       "ID": "9F829D3A-70E2-4FDC-9D85-06A19F83AE66"
     },
     "sync": {
-      "lastModified": "2026-11-20T22:01:26.601Z",
-      "checksum": "eb3a3bbad9c9b7f07a6cd3565ecf39554071c7518154df3b5c353699517585b7"
+      "lastModified": "2026-12-10T03:03:43.642Z",
+      "checksum": "a09ddc5845739f7700f5f43c3526deb30ea13f9e0ded5d20adb9b6ed63dce2d1"
     }
   }
 ]

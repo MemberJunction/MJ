@@ -277,6 +277,33 @@ describe('InsertMention (programmatic resolved chip)', () => {
         expect(editor.textContent).toContain('Sage');
     });
 
+    // PR #7259 review: a skill's own Color replaces the success fill, so its label must follow that
+    // fill (white on #24292F, near-black on #65A30D), not the token label of the default fill.
+    function skillChipStyle(color?: string): string {
+        const fixture = mount();
+        fixture.detectChanges();
+        const skill: MentionSuggestion = { type: 'skill', id: 'sk-1', name: 'GitHub', displayName: 'GitHub', color };
+        fixture.componentInstance.InsertMention(skill, false);
+        fixture.detectChanges();
+        const chip = fixture.componentInstance.editorRef.nativeElement.querySelector('.mention-chip') as HTMLElement;
+        return (chip.getAttribute('style') ?? '').replace(/\s+/g, ' ');
+    }
+
+    // jsdom serializes hex colors as rgb(). One mount per test: TestBed is configured once per test.
+    it('labels a dark skill color (#24292F) white', () => {
+        expect(skillChipStyle('#24292F')).toMatch(/(?:^|[ ;])color: rgb\(255, 255, 255\);/);
+    });
+
+    it('labels a light skill color (#65A30D) near-black', () => {
+        expect(skillChipStyle('#65A30D')).toMatch(/(?:^|[ ;])color: rgb\(15, 23, 42\);/);
+    });
+
+    it('labels the default skill fill with its paired on-color, never white', () => {
+        const style = skillChipStyle(undefined);
+        expect(style).toContain('background: var(--mj-status-success);');
+        expect(style).toMatch(/(?:^|[ ;])color: var\(--mj-status-on-success\);/);
+    });
+
     it('places the caret AFTER the trailing space (typing lands past the pill)', () => {
         const fixture = mount();
         fixture.detectChanges();

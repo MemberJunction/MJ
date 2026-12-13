@@ -2,6 +2,15 @@ import { useEffect, useState } from 'react';
 import { ActivityIndicator, StyleSheet, View } from 'react-native';
 import { Metadata } from '@memberjunction/core';
 import type { ComponentSpec } from '@memberjunction/react-runtime';
+import type {
+    ComponentStyles,
+    JsonObject,
+    WidgetInvokeActionRequest,
+    WidgetInvokeActionResult,
+    WidgetOpenRecordRequest,
+    WidgetSizeClass,
+    WidgetSurface,
+} from '@memberjunction/interactive-component-types';
 import { Colors, Spacing } from '@/theme/tokens';
 import { AssessSpec, type RenderMode } from './mobile-safety';
 import { DesktopFallback, InteractiveComponentRenderer } from './InteractiveComponentRenderer';
@@ -11,59 +20,54 @@ import { ResolveHierarchy } from './hierarchy-resolver';
 import { DomComponentHost } from './dom-host/DomComponentHost';
 import { DeclaredGlobals, LoadDomHostLibraries } from './dom-host/library-definitions';
 import type { DomHostLibrary } from './dom-host/bridge-protocol';
+import type { MobileWidgetHostProps } from './widget-host-bridge';
 
 /**
- * @fileoverview Chooses which of the two renderers a component goes to.
- *
- * ## Two renderers, one contract
- *
- * Most components run natively: compiled by the shared react-runtime, drawn with React Native
- * primitives. They are faster, they scroll with the rest of the app, and they inherit its
- * typography — so that is the default wherever it works.
- *
- * Components that declare a library which genuinely needs a browser — Chart.js and ApexCharts draw
- * into a canvas, AG Grid and antd mount DOM nodes — run in {@link DomComponentHost}, a real
- * document with the real libraries. The alternative was reimplementing each library's configuration
- * surface against `react-native-svg`, which means being subtly wrong forever against a moving
- * target.
- *
- * Which renderer is used is not a difference in what a component *gets*. Both receive the same
- * `utilities`, `styles`, `savedUserSettings` and callbacks, resolved by the same code below; the
- * DOM host proxies its data calls back across the bridge rather than holding a provider itself.
+ * @fileoverview Chooses which of the two renderers a component goes to (native RN or DOM WebView)
+ * while forwarding unified `WidgetHostProps` (`sizeClass`, `placementId`, `surfaceKind`, `settings`,
+ * `onRecordOpenRequested`, `onActionRequested`).
  */
+
+/** Props accepted by {@link ComponentRenderer}. */
+export type ComponentRendererProps = {
+    spec: ComponentSpec;  // case-violation-ok-legacy-back-compat: React component prop contract
+    WidgetHost?: MobileWidgetHostProps;
+    sizeClass?: WidgetSizeClass;  // case-violation-ok-legacy-back-compat: AC-MOB-2 WidgetHostProps prop contract
+    placementId?: string;  // case-violation-ok-legacy-back-compat: AC-MOB-2 WidgetHostProps prop contract
+    surfaceKind?: WidgetSurface;  // case-violation-ok-legacy-back-compat: AC-MOB-2 WidgetHostProps prop contract
+    settings?: Readonly<JsonObject>;  // case-violation-ok-legacy-back-compat: AC-MOB-2 WidgetHostProps prop contract
+    onRecordOpenRequested?: (request: WidgetOpenRecordRequest) => void | Promise<void>;  // case-violation-ok-legacy-back-compat: AC-MOB-2 WidgetHostProps prop contract
+    onActionRequested?: (  // case-violation-ok-legacy-back-compat: AC-MOB-2 WidgetHostProps prop contract
+        request: WidgetInvokeActionRequest,
+    ) => Promise<WidgetInvokeActionResult> | WidgetInvokeActionResult;
+    componentProps?: JsonObject;  // case-violation-ok-legacy-back-compat: React component prop contract
+};
 
 /** The resolved hierarchy and everything derived from it, settled before either renderer runs. */
 type Prepared = {
-    /** The spec with every registry child's code inlined. */
     Spec: ComponentSpec;
-    /** Which renderer the RESOLVED tree needs. */
     Mode: RenderMode;
-    /** Why nothing can render it, when that is the answer. */
     Reason?: string;
-    Styles: unknown;
-    SavedUserSettings: Record<string, unknown>;
-    /** CDN definitions, populated only for the DOM host. */
+    Styles: ComponentStyles;
+    SavedUserSettings: JsonObject;
     Libraries: DomHostLibrary[];
 };
 
 /**
- * Renders an interactive component through whichever renderer suits it.
- *
- * ## Why the hierarchy is resolved before the renderer is chosen
- *
- * A spec's own `libraries` list says nothing about what its children need, and children are
- * routinely named rather than inlined. A dashboard whose parent uses only lodash, with a
- * registry-backed child that draws a Chart.js canvas, looks native-renderable right up until the
- * child fails — and the component that most needs the DOM host is exactly the one whose canvas
- * library is buried a level down.
- *
- * So resolution comes first, and the routing decision is made against the *resolved* tree. The
- * native renderer gets the inlined spec too: it costs nothing (its own walk then finds nothing left
- * to fetch) and means both paths reason about the same thing.
- *
- * @param props.spec The parsed component spec.
+ * Renders an interactive component or widget through whichever renderer suits it
+ * (native RN MJ UI Primitives or P7 local React 19 DOM WebView).
  */
-export function ComponentRenderer({ spec }: { spec: ComponentSpec }): React.ReactElement {
+export function ComponentRenderer({
+    spec,
+    WidgetHost,
+    sizeClass,
+    placementId,
+    surfaceKind,
+    settings,
+    onRecordOpenRequested,
+    onActionRequested,
+    componentProps,
+}: ComponentRendererProps): React.ReactElement {
     const [prepared, setPrepared] = useState<Prepared | null>(null);
 
     useEffect(() => {
@@ -73,10 +77,8 @@ export function ComponentRenderer({ spec }: { spec: ComponentSpec }): React.Reac
             const hierarchy = await ResolveHierarchy(spec, user);
             const resolved = hierarchy.Spec ?? spec;
 
-            // Assessed against the resolved tree, so a child's canvas library is visible.
             const assessment = AssessSpec(resolved);
-
-            const savedUserSettings = await LoadUserSettings(spec, user);
+            const savedUserSettings = (await LoadUserSettings(spec, user)) as JsonObject;
             const libraries =
                 assessment.Mode === 'dom'
                     ? await LoadDomHostLibraries(DeclaredGlobals(resolved, hierarchy.Libraries), user)
@@ -109,19 +111,36 @@ export function ComponentRenderer({ spec }: { spec: ComponentSpec }): React.Reac
         return <DesktopFallback reason={prepared.Reason} />;
     }
     if (prepared.Mode === 'native') {
-        return <InteractiveComponentRenderer spec={prepared.Spec} />;
+        return (
+            <InteractiveComponentRenderer
+                spec={prepared.Spec}
+                widgetHost={WidgetHost}
+                sizeClass={sizeClass}
+                placementId={placementId}
+                surfaceKind={surfaceKind}
+                settings={settings}
+                onRecordOpenRequested={onRecordOpenRequested}
+                onActionRequested={onActionRequested}
+                componentProps={componentProps}
+            />
+        );
     }
 
     return (
         <DomComponentHost
-            // The resolved tree, not the original: the page runs with no provider, so a child it
-            // still had to fetch would throw inside the WebView.
             Spec={prepared.Spec}
             Libraries={prepared.Libraries}
             Styles={prepared.Styles}
             SavedUserSettings={prepared.SavedUserSettings}
             OnSaveUserSettings={BuildSaveUserSettings(spec, Metadata.Provider?.CurrentUser, prepared.SavedUserSettings)}
             OnNotify={(message, style) => console.log(`[component:${style}] ${message}`)}
+            WidgetHost={WidgetHost}
+            sizeClass={sizeClass}
+            placementId={placementId}
+            surfaceKind={surfaceKind}
+            settings={settings}
+            onRecordOpenRequested={onRecordOpenRequested}
+            onActionRequested={onActionRequested}
         />
     );
 }

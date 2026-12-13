@@ -286,3 +286,126 @@ describe('BuildStylesFromTheme — token reader', () => {
     expect(BuildStylesFromTheme().colors.primary).toBe(SetupStyles().colors.primary);
   });
 });
+
+describe('BuildStylesFromTheme — non-colour and container surface contrast tokens', () => {
+  it('bridges font family, type scale, font weights, and line heights from --mj-* tokens', () => {
+    const tokens: Record<string, string> = {
+      '--mj-font-family': '"Space Grotesk", sans-serif',
+      '--mj-text-xs': '11px',
+      '--mj-text-sm': '13px',
+      '--mj-text-base': '15px',
+      '--mj-text-lg': '18px',
+      '--mj-text-xl': '22px',
+      '--mj-text-2xl': '28px',
+      '--mj-text-3xl': '36px',
+      '--mj-font-normal': '400',
+      '--mj-font-medium': '500',
+      '--mj-font-semibold': '600',
+      '--mj-font-bold': '700',
+      '--mj-leading-tight': '1.2',
+      '--mj-leading-normal': '1.5',
+      '--mj-leading-relaxed': '1.8',
+    };
+
+    const styles = BuildStylesFromTheme((t) => tokens[t]);
+
+    expect(styles.typography.fontFamily).toBe('"Space Grotesk", sans-serif');
+    expect(styles.typography.fontSize).toEqual({
+      xs: '11px',
+      sm: '13px',
+      md: '15px',
+      lg: '18px',
+      xl: '22px',
+      xxl: '28px',
+      xxxl: '36px',
+    });
+    expect(styles.typography.fontWeight?.semibold).toBe('600');
+    expect(styles.typography.lineHeight?.relaxed).toBe('1.8');
+  });
+
+  it('bridges border radii, shadows, and spacing tokens while keeping absent slots on defaults', () => {
+    const defaults = SetupStyles();
+    const tokens: Record<string, string> = {
+      '--mj-radius-sm': '4px',
+      '--mj-radius-md': '10px',
+      '--mj-radius-lg': '16px',
+      '--mj-shadow-sm': '0 1px 3px rgba(0, 0, 0, 0.12)',
+      '--mj-shadow-md': '0 6px 14px rgba(0, 0, 0, 0.18)',
+      '--mj-space-1': '4px',
+      '--mj-space-2': '10px',
+      '--mj-space-4': '18px',
+      '--mj-space-6': '26px',
+    };
+
+    const styles = BuildStylesFromTheme((t) => tokens[t]);
+
+    expect(styles.borders.radius).toEqual({
+      ...(defaults.borders.radius as Record<string, string>),
+      sm: '4px',
+      md: '10px',
+      lg: '16px',
+    });
+    expect(styles.shadows?.sm).toBe('0 1px 3px rgba(0, 0, 0, 0.12)');
+    expect(styles.shadows?.md).toBe('0 6px 14px rgba(0, 0, 0, 0.18)');
+    expect(styles.shadows?.lg).toBe(defaults.shadows?.lg);
+    expect(styles.spacing.sm).toBe('10px');
+    expect(styles.spacing.md).toBe('18px');
+    expect(styles.spacing.xl).toBe(defaults.spacing.xl);
+  });
+
+  it('bridges container surface contrast tokens for DataGrid and SimpleChart', () => {
+    const tokens: Record<string, string> = {
+      '--mj-bg-surface-elevated': '#1e293b',
+      '--mj-bg-surface-card': '#253347',
+      '--mj-bg-surface-sunken': '#020617',
+      '--mj-border-strong': '#475569',
+      '--mj-surface-elevated-bg': '#334155',
+      '--mj-surface-elevated-border': '#475569',
+      '--mj-surface-elevated-text-secondary': '#e2e8f0',
+      '--mj-surface-elevated-text-muted': '#cbd5e1',
+      '--mj-surface-sunken-bg': '#020617',
+      '--mj-surface-sunken-text-secondary': '#cbd5e1',
+      '--mj-surface-sunken-text-muted': '#94a3b8',
+    };
+
+    const styles = BuildStylesFromTheme((t) => tokens[t]);
+
+    expect(styles.colors.surfaceElevated).toBe('#1e293b');
+    expect(styles.colors.surfaceCard).toBe('#253347');
+    expect(styles.colors.surfaceSunken).toBe('#020617');
+    expect(styles.colors.borderStrong).toBe('#475569');
+    expect(styles.colors.surfaceElevatedBg).toBe('#334155');
+    expect(styles.colors.surfaceElevatedTextSecondary).toBe('#e2e8f0');
+    expect(styles.colors.surfaceElevatedTextMuted).toBe('#cbd5e1');
+    expect(styles.colors.surfaceSunkenTextSecondary).toBe('#cbd5e1');
+  });
+
+  it('applies container-scoped .mj-surface-elevated contrast overrides when reading from a container Element', () => {
+    const tokens: Record<string, string> = {
+      '--mj-bg-surface': '#1e293b',
+      '--mj-text-secondary': '#cbd5e1',
+      '--mj-text-muted': '#94a3b8',
+      '--mj-surface-elevated-bg': '#334155',
+      '--mj-surface-elevated-border': '#475569',
+      '--mj-surface-elevated-text-secondary': '#e2e8f0',
+      '--mj-surface-elevated-text-muted': '#cbd5e1',
+      '--mj-surface-elevated-text-link': '#80c3e1',
+    };
+    (globalThis as Record<string, unknown>).getComputedStyle = () => ({
+      getPropertyValue: (token: string) => tokens[token] ?? '',
+    });
+    const fakeContainerElement = {
+      classList: {
+        contains: (cls: string) => cls === 'mj-surface-elevated',
+      },
+    };
+
+    const styles = BuildStylesFromTheme(fakeContainerElement);
+
+    expect(styles.colors.surface).toBe('#334155');
+    expect(styles.colors.border).toBe('#475569');
+    expect(styles.colors.textSecondary).toBe('#e2e8f0');
+    expect(styles.colors.textTertiary).toBe('#cbd5e1');
+    expect(styles.colors.link).toBe('#80c3e1');
+  });
+});

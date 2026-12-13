@@ -8,12 +8,13 @@
  *   <mj-explorer-app></mj-explorer-app>
  */
 
-import { Component, OnInit, OnDestroy, Inject, Input, Optional, ViewEncapsulation, ChangeDetectorRef, ViewContainerRef, ComponentRef, Type, EnvironmentInjector, ContentChildren, QueryList, TemplateRef, viewChild } from '@angular/core';
+import { Component, OnInit, OnDestroy, Inject, Input, Optional, ViewEncapsulation, ChangeDetectorRef, ViewContainerRef, ComponentRef, Type, EnvironmentInjector, ContentChildren, QueryList, TemplateRef, viewChild, inject } from '@angular/core';
 import { DOCUMENT } from '@angular/common';
 import { Router, NavigationEnd } from '@angular/router';
 import { Subject } from 'rxjs';
 import { filter, take, takeUntil } from 'rxjs/operators';
 import { CompositeKey, EntityInfo, LogError, Metadata, ResolveMJAPIURL, SetProductionStatus, type PublicAuthProviderInfo } from '@memberjunction/core';
+import { UUIDsEqual } from '@memberjunction/global';
 import {
   MJAuthBase,
   StandardUserInfo,
@@ -27,8 +28,8 @@ import { LoginDesignTokens, LoginThemeTokens, type LoginBlock, type LoginDesign,
 import { WorkspaceInitializerService } from '@memberjunction/ng-workspace-initializer';
 import { MJEnvironmentConfig, MJ_ENVIRONMENT } from '@memberjunction/ng-bootstrap/types';
 import { ValidateExplorerEnvironment } from './environment-validation';
-import { SystemValidationService, ServerConnectivityService, ServerConnectivityBannerComponent, ShellComponent } from '@memberjunction/ng-explorer-core';
-import { NavigationService, AgentContextUpdate, RecordSourceContext, ThemeService } from '@memberjunction/ng-shared';
+import { SystemValidationService, ServerConnectivityService, ServerConnectivityBannerComponent, ShellComponent, HandlePushNotificationToastClick } from '@memberjunction/ng-explorer-core';
+import { NavigationService, SharedService, AgentContextUpdate, RecordSourceContext, ThemeService } from '@memberjunction/ng-shared';
 import { AgentClientService } from '@memberjunction/ng-agent-client';
 import { ClientToolResultEvent } from '@memberjunction/ai-agent-client';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
@@ -400,6 +401,7 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
   }
 
   private destroy$ = new Subject<void>();
+  private readonly sharedService = inject(SharedService, { optional: true });
 
   constructor(
     private router: Router,
@@ -559,11 +561,50 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
 
         // Suppress toast for agent completions when the user is actively viewing the conversation
         this.notifications.ShouldSuppressToast = (statusObj: Record<string, unknown>) => {
-          const convoId = statusObj['conversationId'] as string;
+          const resourceConfig = typeof statusObj['resourceConfiguration'] === 'object'
+            && statusObj['resourceConfiguration'] !== null
+            && !Array.isArray(statusObj['resourceConfiguration'])
+            ? (statusObj['resourceConfiguration'] as Record<string, unknown>)
+            : null;
+          const convoId = (typeof statusObj['conversationId'] === 'string' && statusObj['conversationId'].trim())
+            || (typeof resourceConfig?.['conversationId'] === 'string' && resourceConfig['conversationId'].trim())
+            || '';
           if (!convoId) return false;
-          const isViewingConvo = this.bridge.ActiveConversationID$.value === convoId
-            && (this.bridge.OverlayActive$.value || this.IsChatRoute);
+          const isViewingConvo = UUIDsEqual(this.bridge.ActiveConversationID$.value, convoId)
+            && (this.bridge.OverlayActive$.value || this.bridge.WorkspaceActive$.value || this.IsChatRoute);
           return isViewingConvo;
+        };
+
+        // Navigate directly to the notification's target when the user clicks a live push toast
+        this.notifications.OnPushNotificationClick = (statusObj: Record<string, unknown>) => {
+          if (!this.sharedService) {
+            return;
+          }
+          const resourceConfig = typeof statusObj['resourceConfiguration'] === 'object'
+            && statusObj['resourceConfiguration'] !== null
+            && !Array.isArray(statusObj['resourceConfiguration'])
+            ? (statusObj['resourceConfiguration'] as Record<string, unknown>)
+            : null;
+          const convoId = (typeof statusObj['conversationId'] === 'string' && statusObj['conversationId'].trim())
+            || (typeof resourceConfig?.['conversationId'] === 'string' && resourceConfig['conversationId'].trim())
+            || '';
+          const messageId = (typeof statusObj['messageId'] === 'string' && statusObj['messageId'].trim())
+            || (typeof resourceConfig?.['messageId'] === 'string' && resourceConfig['messageId'].trim())
+            || '';
+
+          void HandlePushNotificationToastClick(statusObj, {
+            SharedService: this.sharedService,
+            NavigationService: this.navigationService,
+            AppManager: this.appManager,
+            Provider: this.ProviderToUse,
+          }).then((handled) => {
+            if (convoId && (handled || this.bridge.WorkspaceActive$.value || this.bridge.OverlayActive$.value)) {
+              this.bridge.NavigateToConversation({
+                ConversationID: convoId,
+                ...(messageId ? { MessageID: messageId } : {}),
+              });
+            }
+          });
         };
 
         // Start server connectivity monitoring

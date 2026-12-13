@@ -1,11 +1,25 @@
 import { EntityInfo, IsVerboseLoggingEnabled, LogError, LogStatus, ProjectEntityValueRowsForUser, UserInfo } from "@memberjunction/core";
 import { ToEpochMs, UUIDsEqual, UUIDSet } from "@memberjunction/global";
 import { MJAIAgentNoteEntity, MJAIAgentExampleEntity, MJAIAgentNoteTypeEntity, IsInjectableNoteStatus } from "@memberjunction/core-entities";
-import { AIEngine, NoteEmbeddingMetadata, ExampleEmbeddingMetadata, ExampleMatchResult } from "@memberjunction/aiengine";
+import { AIEngine, NoteEmbeddingMetadata, NoteMatchResult, ExampleEmbeddingMetadata, ExampleMatchResult } from "@memberjunction/aiengine";
 import { SecondaryScopeConfig, SecondaryDimension, SecondaryScopeValue } from "@memberjunction/ai-core-plus";
 import type { MJAIAgentRunStepEntityExtended } from "@memberjunction/ai-core-plus";
 import { RerankerConfiguration, RerankerService } from "@memberjunction/ai-reranker";
 import type { RerankObservabilityOptions } from "@memberjunction/ai-reranker";
+import {
+    AppendFiveTierMemoryPolicy,
+    AppendNoteInjectionLines,
+    DedupeAndCapCanonLane,
+    IsAlwaysOnAgentConstraint,
+    IsCanonicalApprovedNote,
+    IsInjectableCandidateNote,
+    MIN_CANON_SIMILARITY,
+    MIN_DYNAMIC_SIMILARITY,
+    PrepareDynamicLaneMatches,
+    ResolveCanonBudget,
+    SortTier5EstablishedNotes,
+    type NoteInjectionView,
+} from "./memory-note-sources";
 
 /**
  * Options for observability integration when retrieving notes or examples: the rerank step's run,
@@ -69,6 +83,17 @@ export interface GetNotesParams {
      * "shared only" on the semantic path (`AIEngine`'s base filter skips the user check when it is undefined).
      */
     SharedOnly?: boolean;
+    /**
+     * Maximum number of top-K slots reserved in Lane 1 (Canon Lane) for authoritative canonical notes
+     * (adapter-approved via `IsCanonicalApprovedNote`), bounded by `maxNotes`. Defaults to `2`. Set to `0` to disable Canon Lane
+     * reservation.
+     */
+    maxCanonNotes?: number;
+    /**
+     * The current conversation, when known. A recent `Provisional` note recorded from this conversation
+     * (or created for `userId`) receives the Dynamic Lane's in-conversation boost (Finding 61).
+     */
+    conversationId?: string;
 }
 
 /**
@@ -109,8 +134,7 @@ export interface GetExamplesParams {
 }
 
 /** The note fields the injected prompt text is built from; a field the reader may not read is absent. */
-type NoteView = Partial<Pick<MJAIAgentNoteEntity,
-    'Status' | 'Type' | 'Note' | '__mj_CreatedAt' | 'AgentID' | 'UserID' | 'CompanyID' | 'PrimaryScopeRecordID' | 'SecondaryScopes'>>;
+type NoteView = NoteInjectionView;
 
 /** The example fields the injected prompt text is built from; a field the reader may not read is absent. */
 type ExampleView = Partial<Pick<MJAIAgentExampleEntity, 'ExampleInput' | 'ExampleOutput' | 'SuccessScore'>>;
@@ -166,12 +190,16 @@ export class AgentContextInjector {
      * - If false: Propagates reranking errors to caller
      */
     private async getNotesViaSemanticSearch(params: GetNotesParams): Promise<MJAIAgentNoteEntity[]> {
+        if (params.maxNotes <= 0) {
+            return [];
+        }
         const config = params.rerankerConfig;
 
-        // Calculate candidates to fetch (more if reranking enabled)
+        // Calculate candidates to fetch (more if reranking enabled, and deep enough to absorb Lane 1 Canon picks)
+        const canonBudget = ResolveCanonBudget(params.maxNotes, params.maxCanonNotes);
         const fetchCount = config?.enabled
             ? params.maxNotes * config.retrievalMultiplier
-            : params.maxNotes;
+            : params.maxNotes + canonBudget;
 
         // Build scope pre-filter so FindNearest only returns scope-valid (and, under SharedOnly, shared) candidates
         const scopePreFilter = this.buildScopePreFilter<NoteEmbeddingMetadata>(params, m => m.noteEntity);
@@ -186,7 +214,7 @@ export class AgentContextInjector {
             params.userId,
             params.companyId,
             fetchCount,
-            0.5,
+            MIN_DYNAMIC_SIMILARITY,
             scopePreFilter
         );
 
@@ -194,20 +222,97 @@ export class AgentContextInjector {
             LogStatus(`AgentContextInjector: FindSimilarAgentNotes returned ${matches.length} matches: ${matches.map(m => m.note.SecondaryScopes || 'GLOBAL').join(', ')}`);
         }
 
-        // If no reranker config, disabled, or 0-1 matches (nothing to reorder), return vector results directly
-        if (!config?.enabled || matches.length <= 1) {
-            return matches.slice(0, params.maxNotes).map(m => m.note);
+        // Lane 1 (Canon Lane): reserve up to maxCanonNotes for canonical notes + always-on agent Constraints
+        const canonSelected = await this.selectCanonLaneSemantic(params, matches, scopePreFilter);
+        const remainingSlots = params.maxNotes - canonSelected.length;
+        if (remainingSlots <= 0) {
+            return canonSelected.slice(0, params.maxNotes);
         }
 
-        // Stage 2: Rerank candidates with fallback handling
+        // Lane 2 (Dynamic Lane): exclude Lane 1 picks, enforce injectable status, rank by authority-boosted score
+        const dynamicMatches = PrepareDynamicLaneMatches(matches, canonSelected, { UserID: params.userId, ConversationID: params.conversationId });
+        if (!config?.enabled || dynamicMatches.length <= 1) {
+            return [...canonSelected, ...dynamicMatches.slice(0, remainingSlots).map(m => m.note)];
+        }
+
+        return this.rerankDynamicNotes(canonSelected, dynamicMatches, remainingSlots, params, config);
+    }
+
+    /**
+     * Selects Lane 1 (Canon Lane) notes for the semantic path:
+     * 1. Always-on in-scope adapter-approved canonical `Constraint` notes scoped to `params.agentId`.
+     * 2. In-scope adapter-approved canonical notes clearing `MIN_CANON_SIMILARITY` (0.45), queried with a
+     *    Canon-only filter when cached canonical notes exist so higher-similarity non-canonical preferences
+     *    cannot push them out of `topK`.
+     */
+    private async selectCanonLaneSemantic(
+        params: GetNotesParams,
+        mainMatches: NoteMatchResult[],
+        scopePreFilter: ((metadata: NoteEmbeddingMetadata) => boolean) | undefined
+    ): Promise<MJAIAgentNoteEntity[]> {
+        const canonBudget = ResolveCanonBudget(params.maxNotes, params.maxCanonNotes);
+        if (canonBudget <= 0) {
+            return [];
+        }
+
+        const cachedInScopeCanon = Array.isArray(AIEngine.Instance.AgentNotes)
+            ? this.filterNotesByScoping(AIEngine.Instance.AgentNotes, params).filter(n => IsCanonicalApprovedNote(n))
+            : [];
+
+        const alwaysOnCandidates: MJAIAgentNoteEntity[] = cachedInScopeCanon.filter(n =>
+            IsAlwaysOnAgentConstraint(n, params.agentId)
+        );
+        const simCandidates: NoteMatchResult[] = [];
+
+        if (cachedInScopeCanon.length > 0) {
+            const canonPreFilter = (metadata: NoteEmbeddingMetadata): boolean =>
+                metadata.noteEntity != null &&
+                IsCanonicalApprovedNote(metadata.noteEntity) &&
+                (!scopePreFilter || scopePreFilter(metadata));
+            const canonVectorMatches = await AIEngine.Instance.FindSimilarAgentNotes(
+                params.currentInput!,
+                params.agentId,
+                params.userId,
+                params.companyId,
+                canonBudget,
+                MIN_CANON_SIMILARITY,
+                canonPreFilter
+            );
+            for (const m of canonVectorMatches) {
+                if (IsCanonicalApprovedNote(m.note) && m.similarity >= MIN_CANON_SIMILARITY && IsInjectableCandidateNote(m.note)) {
+                    simCandidates.push(m);
+                }
+            }
+        }
+
+        for (const m of mainMatches) {
+            if (!IsCanonicalApprovedNote(m.note) || !IsInjectableCandidateNote(m.note)) continue;
+            if (IsAlwaysOnAgentConstraint(m.note, params.agentId)) {
+                alwaysOnCandidates.push(m.note);
+            } else if (m.similarity >= MIN_CANON_SIMILARITY) {
+                simCandidates.push(m);
+            }
+        }
+
+        return DedupeAndCapCanonLane(alwaysOnCandidates, simCandidates, canonBudget);
+    }
+
+    /** Stage 2 rerank for remaining Dynamic Lane slots after Lane 1 Canon selection. */
+    private async rerankDynamicNotes(
+        canonSelected: MJAIAgentNoteEntity[],
+        dynamicMatches: NoteMatchResult[],
+        remainingSlots: number,
+        params: GetNotesParams,
+        config: RerankerConfiguration
+    ): Promise<MJAIAgentNoteEntity[]> {
         if (IsVerboseLoggingEnabled()) {
-            LogStatus(`AgentContextInjector: Reranking ${matches.length} candidates to top ${params.maxNotes}`);
+            LogStatus(`AgentContextInjector: Reranking ${dynamicMatches.length} dynamic candidates to top ${remainingSlots}`);
         }
         const rerankerService = RerankerService.Instance;
 
         try {
             const rerankResult = await rerankerService.rerankNotes(
-                matches,
+                dynamicMatches,
                 params.currentInput!,
                 config,
                 params.contextUser,
@@ -216,29 +321,22 @@ export class AgentContextInjector {
 
             if (rerankResult.notes.length === 0) {
                 this.logEmptyRerank('note', config);
-                return matches.slice(0, params.maxNotes).map(m => m.note);
+                return [...canonSelected, ...dynamicMatches.slice(0, remainingSlots).map(m => m.note)];
             }
 
-            // Return top N reranked notes
-            const result = rerankResult.notes.slice(0, params.maxNotes).map(m => m.note);
+            const result = [...canonSelected, ...rerankResult.notes.slice(0, remainingSlots).map(m => m.note)];
             if (IsVerboseLoggingEnabled()) {
                 LogStatus(`AgentContextInjector: Returning ${result.length} notes after reranking`);
             }
             return result;
-
         } catch (error) {
-            // Fallback decision is made HERE in the agent class, not in the service
             const message = error instanceof Error ? error.message : String(error);
-
             if (config.fallbackOnError) {
-                // Graceful fallback to vector search results (already scope-filtered)
                 if (IsVerboseLoggingEnabled()) {
                     LogStatus(`AgentContextInjector: Reranking failed (${message}), falling back to vector search results`);
                 }
-                return matches.slice(0, params.maxNotes).map(m => m.note);
+                return [...canonSelected, ...dynamicMatches.slice(0, remainingSlots).map(m => m.note)];
             }
-
-            // No fallback - propagate the error
             LogError(`AgentContextInjector: Reranking failed and fallbackOnError is false: ${message}`);
             throw error;
         }
@@ -387,12 +485,39 @@ export class AgentContextInjector {
         // and filter in-memory — mirrors queryExamplesWithScoping. The context injector runs on EVERY agent
         // invocation, so a per-call RunView here is a redundant DB round-trip for an entity an engine already
         // holds (flagged by the redundancy telemetry).
-        const filtered = this.filterNotesByScoping(AIEngine.Instance.AgentNotes, params);
+        if (params.maxNotes <= 0) {
+            return [];
+        }
+        const filtered = this.filterNotesByScoping(AIEngine.Instance.AgentNotes ?? [], params);
         if (filtered.length === 0) {
             return [];
         }
-        const sorted = this.sortNotes(filtered, params.strategy, AIEngine.Instance.AgentNoteTypes);
-        return sorted.slice(0, params.maxNotes);
+
+        const noteTypes = AIEngine.Instance.AgentNoteTypes ?? [];
+        const canonBudget = ResolveCanonBudget(params.maxNotes, params.maxCanonNotes);
+        const canonSelected = canonBudget > 0
+            ? this.sortCanonNotesForScoping(filtered.filter(n => IsCanonicalApprovedNote(n)), params.strategy, noteTypes).slice(0, canonBudget)
+            : [];
+
+        const remainingSlots = params.maxNotes - canonSelected.length;
+        if (remainingSlots <= 0) {
+            return canonSelected.slice(0, params.maxNotes);
+        }
+
+        const canonIds = new UUIDSet(canonSelected.map(n => n.ID).filter(Boolean));
+        const dynamicPool = filtered.filter(n => !(n.ID && canonIds.Has(n.ID)));
+        const dynamicSelected = this.sortNotes(dynamicPool, params.strategy, noteTypes).slice(0, remainingSlots);
+        return [...canonSelected, ...dynamicSelected];
+    }
+
+    /** Orders Lane 1 canonical notes on the cache path: always-on Constraints first, then Constraint-type, then strategy order. */
+    private sortCanonNotesForScoping(
+        canonNotes: MJAIAgentNoteEntity[],
+        strategy: 'Relevant' | 'Recent' | 'All',
+        noteTypes: MJAIAgentNoteTypeEntity[]
+    ): MJAIAgentNoteEntity[] {
+        const strategySorted = this.sortNotes(canonNotes, strategy, noteTypes);
+        return strategySorted.sort((a, b) => (b.Type === 'Constraint' ? 1 : 0) - (a.Type === 'Constraint' ? 1 : 0));
     }
 
     /**
@@ -757,33 +882,36 @@ export class AgentContextInjector {
 
         const lines: string[] = [];
 
-        // Add memory policy preamble for LLM understanding of scope precedence
         if (includeMemoryPolicy) {
-            lines.push('<memory_policy>');
-            lines.push('Precedence (highest to lowest):');
-            lines.push('1) The current user message overrides all stored memory');
-            lines.push('2) Provisional notes (marked "(provisional)") are the newest signal — when a');
-            lines.push('   provisional note and an established note conflict on the same topic, follow');
-            lines.push('   the provisional one (recency wins)');
-            lines.push('3) User-specific notes override company-level');
-            lines.push('4) Company notes override global defaults');
-            lines.push('5) Within the same scope and status, prefer the most recent by recorded date (shown on each note)');
-            lines.push('');
-            lines.push('Conflict resolution:');
-            lines.push('- Same level and neither provisional: prefer the more specific scope, then the more recent');
-            lines.push('- Ask clarifying question only if conflict materially affects response');
-            lines.push('</memory_policy>');
-            lines.push('');
+            AppendFiveTierMemoryPolicy(lines);
         }
 
-        const provisional = views.filter(n => n.Status === 'Provisional');
-        const established = views.filter(n => n.Status !== 'Provisional');
+        const canonicalConstraints = views.filter(n => IsCanonicalApprovedNote(n) && n.Type === 'Constraint');
+        const canonicalBehavioural = views.filter(n => IsCanonicalApprovedNote(n) && n.Type !== 'Constraint');
+        const provisional = views.filter(n => !IsCanonicalApprovedNote(n) && n.Status === 'Provisional');
+        const established = SortTier5EstablishedNotes(views.filter(n => !IsCanonicalApprovedNote(n) && n.Status !== 'Provisional'));
+
+        if (canonicalConstraints.length > 0) {
+            lines.push(`🔒 CANONICAL CONSTRAINTS (${canonicalConstraints.length} — non-negotiable)`);
+            lines.push('');
+            for (const note of canonicalConstraints) {
+                AppendNoteInjectionLines(lines, note, false, true);
+            }
+        }
+
+        if (canonicalBehavioural.length > 0) {
+            lines.push(`📘 CANONICAL BEHAVIOURAL RULES (${canonicalBehavioural.length} — approved behaviour)`);
+            lines.push('');
+            for (const note of canonicalBehavioural) {
+                AppendNoteInjectionLines(lines, note, false, true);
+            }
+        }
 
         if (provisional.length > 0) {
             lines.push(`📝 RECENT NOTES (${provisional.length} provisional — newest signal)`);
             lines.push('');
             for (const note of provisional) {
-                this.appendNoteLines(lines, note, true);
+                AppendNoteInjectionLines(lines, note, true, false);
             }
         }
 
@@ -791,7 +919,7 @@ export class AgentContextInjector {
             lines.push(`📝 AGENT NOTES (${established.length})`);
             lines.push('');
             for (const note of established) {
-                this.appendNoteLines(lines, note, false);
+                AppendNoteInjectionLines(lines, note, false, false);
             }
         }
 
@@ -804,6 +932,7 @@ export class AgentContextInjector {
         const views: NoteView[] = notes.map(n => ({
             Status: n.Status, Type: n.Type, Note: n.Note, __mj_CreatedAt: n.__mj_CreatedAt, AgentID: n.AgentID,
             UserID: n.UserID, CompanyID: n.CompanyID, PrimaryScopeRecordID: n.PrimaryScopeRecordID, SecondaryScopes: n.SecondaryScopes,
+            IsCanonical: n.IsCanonical, CanonApprovedByUserID: n.CanonApprovedByUserID, CanonApprovedAt: n.CanonApprovedAt, AuthorType: n.AuthorType,
         }));
         return this.projectForReader(notes[0]?.EntityInfo, views, contextUser);
     }
@@ -823,55 +952,6 @@ export class AgentContextInjector {
         }
         // The notes and examples are the AI engine's cached rows, so its provider resolves their metadata.
         return ProjectEntityValueRowsForUser(AIEngine.Instance.Provider, entityInfo, rows, contextUser) ?? rows;
-    }
-
-    /** Render one note (and its scope line) into the injection output. */
-    private appendNoteLines(lines: string[], note: NoteView, provisional: boolean): void {
-        const date = this.formatNoteDate(note);
-        lines.push(`[${note.Type}${date ? `, ${date}` : ''}]${provisional ? ' (provisional)' : ''} ${note.Note}`);
-
-        const scope = this.determineNoteScope(note);
-        const secondaryScope = this.determineSecondaryScope(note);
-
-        if (secondaryScope) {
-            lines.push(`  Scope: ${secondaryScope}`);
-        } else if (scope) {
-            lines.push(`  Scope: ${scope}`);
-        }
-
-        lines.push('');
-    }
-
-    /**
-     * Compact recorded date for a note line ('YYYY-MM-DD', '' when missing) so
-     * the memory policy's "prefer the most recent" tiebreaker is actually
-     * resolvable by the model — contradictory notes can coexist between the
-     * hardening pass and the (less frequent) contradiction-resolution phase.
-     * Absolute dates (not "2 days ago") keep the rendered message byte-stable
-     * between note-set changes; the prompt's Current Date/Time block gives the
-     * model what it needs for recency arithmetic. Kept private to this single
-     * consumer — promote to @memberjunction/global if a second consumer appears.
-     */
-    private formatNoteDate(note: NoteView): string {
-        return note.__mj_CreatedAt ? new Date(note.__mj_CreatedAt).toISOString().slice(0, 10) : '';
-    }
-
-    /**
-     * Determine multi-tenant secondary scope description for a note
-     */
-    private determineSecondaryScope(note: NoteView): string | null {
-        // Check for secondary scoping (takes precedence over MJ scoping)
-        if (!note.PrimaryScopeRecordID) {
-            return null; // No secondary scope, fall back to MJ scope
-        }
-
-        const hasSecondary = note.SecondaryScopes && note.SecondaryScopes !== '{}';
-
-        if (hasSecondary) {
-            return 'User-specific (most specific)';
-        }
-
-        return 'Company-level';
     }
 
     /**
@@ -906,33 +986,5 @@ export class AgentContextInjector {
 
         lines.push('---');
         return lines.join('\n');
-    }
-
-    /**
-     * Determine human-readable scope description for a note
-     */
-    private determineNoteScope(note: NoteView): string {
-        if (note.AgentID && note.UserID && note.CompanyID) {
-            return 'Agent + User + Company specific';
-        }
-        if (note.AgentID && note.UserID) {
-            return 'Agent + User specific';
-        }
-        if (note.AgentID && note.CompanyID) {
-            return 'Agent + Company specific';
-        }
-        if (note.UserID && note.CompanyID) {
-            return 'User + Company specific';
-        }
-        if (note.AgentID) {
-            return 'Agent-specific';
-        }
-        if (note.UserID) {
-            return 'User-specific';
-        }
-        if (note.CompanyID) {
-            return 'Company-wide';
-        }
-        return 'Global';
     }
 }

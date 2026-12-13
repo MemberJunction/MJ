@@ -1,0 +1,25 @@
+{
+  "entity": "MJ: Graph Permissions",
+  "filePattern": "**/.*.json",
+  "defaults": {},
+  "pull": {
+    "createNewFileIfNotFound": true,
+    "newFileName": ".graph-permissions.json",
+    "appendRecordsToExistingFile": true,
+    "updateExistingRecords": true,
+    "preserveFields": [],
+    "excludeFields": [],
+    "mergeStrategy": "merge",
+    "backupBeforeUpdate": true,
+    "backupDirectory": ".backups",
+    "filter": "GraphID IN (SELECT ID FROM __mj.Graph WHERE Name = 'MJ Canon')",
+    "externalizeFields": [],
+    "ignoreNullFields": true,
+    "ignoreVirtualFields": true,
+    "lookupFields": {
+      "GraphID": { "entity": "MJ: Graphs", "field": "Name" },
+      "RoleID": { "entity": "MJ: Roles", "field": "Name" }
+    },
+    "relatedEntities": {}
+  }
+}

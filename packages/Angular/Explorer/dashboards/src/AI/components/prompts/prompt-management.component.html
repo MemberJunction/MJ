@@ -69,7 +69,7 @@
               @if (viewMode === 'grid') {
                 <div class="prompts-grid">
                   @for (prompt of filteredPrompts; track prompt.ID) {
-                    <div class="prompt-card" [class.expanded]="expandedPromptId === prompt.ID">
+                    <mj-card class="prompt-card" Level="elevated" Elevation="sm" Padding="none" Gap="none" [class.expanded]="expandedPromptId === prompt.ID">
                       <!-- Card Header -->
                       <div class="card-header" (click)="togglePromptExpansion(prompt.ID)">
                         <div class="prompt-info">
@@ -84,10 +84,17 @@
                                 {{ prompt.CategoryName }}
                               </span>
                               @if (prompt.Status) {
-                                <span class="meta-item" [class]="'status-' + prompt.Status.toLowerCase()">
-                                  <i class="fa-solid fa-circle" style="font-size: 8px;"></i>
+                                <mj-badge
+                                  class="meta-item"
+                                  [class.status-active]="prompt.Status === 'Active'"
+                                  [class.status-inactive]="prompt.Status !== 'Active'"
+                                  [Tone]="prompt.Status === 'Active' ? 'success' : 'neutral'"
+                                  Variant="subtle"
+                                  Size="xs"
+                                  Pill
+                                  Dot>
                                   {{ prompt.Status }}
-                                </span>
+                                </mj-badge>
                               }
                             </div>
                           </div>
@@ -117,9 +124,9 @@
                                 <span class="stat-label">Template</span>
                                 <span class="stat-value">
                                   @if (prompt.MJTemplateEntity) {
-                                    <i class="fa-solid fa-check" style="color: #28a745;"></i> Yes
+                                    <mj-badge Tone="success" Variant="subtle" Size="xs" Pill>Yes</mj-badge>
                                   } @else {
-                                    <i class="fa-solid fa-times" style="color: #dc3545;"></i> No
+                                    <mj-badge Tone="neutral" Variant="subtle" Size="xs" Pill>No</mj-badge>
                                   }
                                 </span>
                               </div>
@@ -152,7 +159,7 @@
                           </button>
                         }
                       </div>
-                    </div>
+                    </mj-card>
                   }
                 </div>
               }
@@ -224,7 +231,7 @@
                           </td>
                           <td>
                             @if (prompt.MJTemplateEntity) {
-                              <i class="fa-solid fa-check-circle" style="color: #28a745;"></i>
+                              <i class="fa-solid fa-check-circle" style="color: var(--mj-status-success);"></i>
                             } @else {
                               <i class="fa-solid fa-times-circle" style="color: var(--mj-text-muted);"></i>
                             }

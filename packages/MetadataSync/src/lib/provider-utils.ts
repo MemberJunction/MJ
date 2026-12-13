@@ -73,8 +73,31 @@ export async function initializeProvider(config: MJConfig): Promise<DatabaseProv
   return InitializeProvider(config);
 }
 
-async function initializeSqlServerProvider(config: MJConfig): Promise<DatabaseProviderBase> {
-  const poolConfig: sql.config = {
+/**
+ * Returns true when a database hostname targets Azure SQL (`database.windows.net` or a subdomain),
+ * rejecting untrusted substring matches like `evil.database.windows.net.attacker.com`.
+ */
+export function IsAzureSqlHostName(host: string | undefined): boolean {
+  if (!host) {
+    return false;
+  }
+  const trimmed = host.trim().toLowerCase().replace(/^\[/, '');
+  const withoutPort = trimmed.replace(/\]?(?::\d+)?$/, '').replace(/\.$/, '');
+  return withoutPort === 'database.windows.net' || withoutPort.endsWith('.database.windows.net');
+}
+
+/**
+ * Builds the `mssql.config` connection configuration used by MetadataSync (`InitializeProvider`).
+ * Shared with preflight security guards so TLS (`encrypt`, `trustServerCertificate`) and
+ * named-instance (`instanceName`) defaults match MetadataSync identically.
+ */
+export function BuildMetadataSyncSqlServerPoolConfig(
+  config: Pick<
+    MJConfig,
+    'dbHost' | 'dbPort' | 'dbDatabase' | 'dbUsername' | 'dbPassword' | 'dbRequestTimeout' | 'dbEncrypt' | 'dbTrustServerCertificate' | 'dbInstanceName'
+  >
+): sql.config {
+  return {
     server: config.dbHost,
     port: config.dbPort ? Number(config.dbPort) : 1433,
     database: config.dbDatabase,
@@ -85,13 +108,19 @@ async function initializeSqlServerProvider(config: MJConfig): Promise<DatabasePr
     // `mj app remove` dropping a large schema.
     ...(config.dbRequestTimeout ? { requestTimeout: Number(config.dbRequestTimeout) } : {}),
     options: {
-      encrypt: config.dbEncrypt === 'Y' || config.dbEncrypt === 'true' ||
-               config.dbHost?.includes('.database.windows.net'),
-      trustServerCertificate: config.dbTrustServerCertificate === 'Y',
+      encrypt:
+        config.dbEncrypt === 'Y' ||
+        config.dbEncrypt === 'true' ||
+        IsAzureSqlHostName(config.dbHost),
+      trustServerCertificate: config.dbTrustServerCertificate === 'Y' || config.dbTrustServerCertificate === 'true',
       instanceName: config.dbInstanceName,
-      enableArithAbort: true
-    }
+      enableArithAbort: true,
+    },
   };
+}
+
+async function initializeSqlServerProvider(config: MJConfig): Promise<DatabaseProviderBase> {
+  const poolConfig = BuildMetadataSyncSqlServerPoolConfig(config);
 
   const pool = new sql.ConnectionPool(poolConfig);
   await pool.connect();
@@ -113,16 +142,26 @@ async function initializeSqlServerProvider(config: MJConfig): Promise<DatabasePr
 async function initializePostgresProvider(config: MJConfig): Promise<DatabaseProviderBase> {
   // Dynamic imports so SQL-Server-only environments never resolve pg/PG provider
   const pg = (await import('pg')).default;
-  const { PostgreSQLDataProvider, PostgreSQLProviderConfigData, MJPostgresTypes } =
+  const { PostgreSQLDataProvider, PostgreSQLProviderConfigData, MJPostgresTypes, BuildPgSslConfig, BuildPgPasswordSource, ResolvePgAuthMode } =
     await import('@memberjunction/postgresql-dataprovider');
 
   const coreSchema = config.mjCoreSchema || '__mj';
+  const port = config.dbPort ? Number(config.dbPort) : 5432;
+  // The shared PG_SSL_* / PG_AUTH_MODE rules every MJ PostgreSQL client follows.
+  const ssl = BuildPgSslConfig(config.dbHost);
+  const passwordSource = BuildPgPasswordSource(ResolvePgAuthMode(), {
+    Host: config.dbHost,
+    Port: port,
+    User: config.dbUsername,
+    Database: config.dbDatabase,
+  }, ssl);
   const pgPool = new pg.Pool({
     host: config.dbHost,
-    port: config.dbPort ? Number(config.dbPort) : 5432,
+    port,
     user: config.dbUsername,
-    password: config.dbPassword,
+    password: passwordSource ?? config.dbPassword,
     database: config.dbDatabase,
+    ssl,
     max: 10,
     min: 1,
     // NUMERIC/BIGINT → JS numbers, same parsers the provider's own pool uses
@@ -144,20 +183,21 @@ async function initializePostgresProvider(config: MJConfig): Promise<DatabasePro
       Database: config.dbDatabase,
       User: config.dbUsername,
       Password: config.dbPassword,
+      ...(passwordSource ? { PasswordSource: passwordSource } : {}),
+      SSL: ssl,
       MaxConnections: 10,
       MinConnections: 1,
-      // The provider's OWN pool (PGConnectionManager creates a separate pg.Pool from this config) is
-      // what `provider.ExecuteSQL` — including the schema DROP on `mj app remove` — runs on. Carry the
-      // configured per-request timeout as a libpq `statement_timeout` startup option so it reaches THAT
-      // pool, not just the local connectivity-check pool above. (Otherwise the "PG parity" is inert.)
-      ...(config.dbRequestTimeout ? { Options: `-c statement_timeout=${Number(config.dbRequestTimeout)}` } : {}),
     },
     coreSchema,
     1, // must be > 0 to trigger initial metadata load (AllowRefresh gate in PostgreSQLDataProvider)
   );
 
+  // The provider runs on the pool above (which already carries the statement timeout), rather than
+  // opening a second pool of its own.
   const provider = new PostgreSQLDataProvider();
-  await provider.Config(pgConfigData);
+  if (!(await provider.ConfigWithSharedPool(pgConfigData, pgPool))) {
+    throw new Error('PostgreSQL provider configuration failed; see the error logged above.');
+  }
   SetProvider(provider);
   globalProvider = provider;
 

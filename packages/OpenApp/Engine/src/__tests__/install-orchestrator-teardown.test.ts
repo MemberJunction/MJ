@@ -170,7 +170,12 @@ describe('RemoveApp — migrations-model teardown (HandleTeardown)', () => {
         );
         // ${mjSchema} resolved to the core schema default (__mj) and executed via the provider.
         expect(executeSQL).toHaveBeenCalledTimes(1);
-        expect(executeSQL).toHaveBeenCalledWith("DELETE FROM [__mj].[Integration] WHERE ID = 'int-1';");
+        expect(executeSQL).toHaveBeenCalledWith(
+            "DELETE FROM [__mj].[Integration] WHERE ID = 'int-1';",
+            undefined,
+            expect.objectContaining({ isMutation: true }),
+            expect.anything(),
+        );
     });
 
     it('reads the -pg teardown dir on PostgreSQL', async () => {

@@ -164,9 +164,9 @@ describe('AgentContextInjector — SharedOnly (a run with an audience)', () => {
     });
 
     describe('regression: an undefined userId is not "shared only"', () => {
-        it("the real AIEngine base filter lets every user's note through when userId is undefined (the trap)", () => {
+        it("composeNoteFilters restricts to null-userId notes when userId is undefined while composeExampleFilters still lets every user's example through", () => {
             const filter = h.composeNotes!(AGENT_ID, undefined, undefined, undefined);
-            expect(h.notes.filter(n => filter(noteMetadata(n))).map(n => n.ID).sort()).toEqual(['mine', 'shared', 'theirs']);
+            expect(h.notes.filter(n => filter(noteMetadata(n))).map(n => n.ID).sort()).toEqual(['shared']);
             const exampleFilter = h.composeExamples!(AGENT_ID, undefined, undefined, undefined);
             expect(h.examples.filter(e => exampleFilter(exampleMetadata(e))).map(e => e.ID).sort()).toEqual(['mine', 'shared', 'theirs']);
         });

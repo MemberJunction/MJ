@@ -1,5 +1,5 @@
 import { MJGlobal, RegisterClass, UUIDsEqual } from "@memberjunction/global";
-import { Metadata, BaseEntity, BaseInfo, EntityInfo, EntityFieldInfo, RunView, UserInfo, EntitySaveOptions, LogError, EntityFieldTSType, EntityPermissionType, BaseEntityResult, IMetadataProvider, ParseFilterField, ExtractAlternateBaseViewFromDisplayState, ValidationResult, ValidationErrorInfo, ValidationErrorType, ValidateUserViewProperties, CompositeFilterSQLCompiler, type CompositeFilterDescriptor, type FilterDescriptor } from "@memberjunction/core";
+import { Metadata, BaseEntity, BaseInfo, EntityInfo, EntityFieldInfo, RunView, UserInfo, EntitySaveOptions, LogError, EntityFieldTSType, EntityPermissionType, BaseEntityResult, IMetadataProvider, ParseFilterField, ExtractAlternateBaseViewFromDisplayState, ValidationResult, ValidationErrorInfo, ValidationErrorType, ValidateUserViewProperties, CompositeFilterSQLCompiler, RequiresRuntimeFilterCompilation, type CompositeFilterDescriptor, type FilterDescriptor, type FilterNode as CoreFilterNode } from "@memberjunction/core";
 import {
     MJUserViewEntity,
     MJUserViewEntity_IColumnFormat as ColumnFormat,
@@ -20,6 +20,13 @@ import {
 } from "../generated/entity_subclasses";
 import { ResourcePermissionEngine } from "./ResourcePermissions/ResourcePermissionEngine";
 
+
+/**
+ * Fail-closed placeholder stored in `MJ: User Views.WhereClause` for views whose `FilterState`
+ * requires runtime parameterized compilation (`RequiresRuntimeFilterCompilation`). Ensures any
+ * legacy caller reading `WhereClause` directly matches zero rows instead of all rows.
+ */
+export const RUNTIME_COMPILED_VIEW_WHERE_CLAUSE = '1 = 0';
 
 @RegisterClass(BaseEntity, 'MJ: User Views')
 export class MJUserViewEntityExtended extends MJUserViewEntity  {
@@ -461,6 +468,31 @@ export class MJUserViewEntityExtended extends MJUserViewEntity  {
         }
     }
 
+    /**
+     * True when saving this view (without `CustomWhereClause`) will invoke `UpdateWhereClause()`,
+     * regenerating `WhereClause` or `SmartFilterWhereClause` from `FilterState`, a changed
+     * `AlternateBaseView`, or a pending Smart Filter.
+     */
+    public WillRegenerateWhereClauseOnSave(ignoreDirtyState?: boolean): boolean {
+        if (this.CustomWhereClause && (this.CustomWhereClause === true || this.CustomWhereClause === 1)) {
+            return false;
+        }
+        const filterStateField = this.Fields.find(c => c.Name.toLowerCase() == 'filterstate');
+        const smartFilterEnabledField = this.Fields.find(c => c.Name.toLowerCase() == 'smartfilterenabled');
+        const smartFilterPromptField = this.Fields.find(c => c.Name.toLowerCase() == 'smartfilterprompt');
+        const smartFilterWhereClauseField = this.Fields.find(c => c.Name.toLowerCase() == 'smartfilterwhereclause');
+        return (
+            !this.IsSaved ||
+            Boolean(ignoreDirtyState) ||
+            this.smartFilterPending ||
+            (Boolean(this.SmartFilterEnabled) && this.alternateBaseViewDirty) ||
+            filterStateField?.Dirty === true ||
+            smartFilterEnabledField?.Dirty === true ||
+            smartFilterPromptField?.Dirty === true ||
+            smartFilterWhereClauseField?.Dirty === true
+        );
+    }
+
     override async Save(options?: EntitySaveOptions): Promise<boolean> {
         if (this.UserCanEdit) {
             // we want to preprocess the Save() call because we need to regenerate the WhereClause in some situations.
@@ -468,16 +500,7 @@ export class MJUserViewEntityExtended extends MJUserViewEntity  {
             // and the first value written to a fresh field also seeds its OldValue, so on a new record the ID is
             // populated AND SmartFilterEnabled / SmartFilterPrompt do not read as Dirty (FilterState does — NewRecord()
             // seeds it, so the caller's write is a second write). Checking the ID skipped the Smart Filter pass on create.
-            const filterStateField = this.Fields.find(c => c.Name.toLowerCase() == 'filterstate');
-            const smartFilterEnabledField = this.Fields.find(c => c.Name.toLowerCase() == 'smartfilterenabled');
-            const smartFilterPromptField = this.Fields.find(c => c.Name.toLowerCase() == 'smartfilterprompt');
-            if (!this.IsSaved ||
-                options?.IgnoreDirtyState || 
-                this.smartFilterPending ||
-                (Boolean(this.SmartFilterEnabled) && this.alternateBaseViewDirty) ||
-                filterStateField?.Dirty ||
-                smartFilterEnabledField?.Dirty ||
-                smartFilterPromptField?.Dirty) {
+            if (this.WillRegenerateWhereClauseOnSave(options?.IgnoreDirtyState)) {
                 // either we're ignoring dirty state or the filter state is dirty, so we need to update the where clause
                 await this.UpdateWhereClause(options?.IgnoreDirtyState);
             }
@@ -598,15 +621,25 @@ export class MJUserViewEntityExtended extends MJUserViewEntity  {
                 // lowest level sub-class supports SmartFilter WHere Clause generation, which is determined by the class
                 // implementation by overriding the SmartFilterImplemented property and returning true
 
-                // So, if we're here we handle the Smart Filter                
+                // So, if we're here we handle the Smart Filter
                 // we have a smart filter prompt (e.g. a prompt for the AI to create the where clause)
                 // if the SmartFilterPrompt has changed, then we need to update the SmartFilterWhereClause using AI
-                // otherwise, we don't need to do anything other than just use the SmartFilterWhereClause as it is.
-                // A new record (IsSaved === false — see the note in Save() on why the ID can't be used for this) or a
-                // record whose SmartFilterWhereClause is missing or blank (see smartFilterWhereClauseBlank) also needs the AI pass.
+                // UNLESS the caller already supplied a freshly previewed non-blank SmartFilterWhereClause
+                // (e.g. from the Just Ask PreviewSmartFilter endpoint, which will still be screened fail-closed
+                // by MJUserViewEntityServer.Validate()).
+                const smartFilterEnabledDirty = this.Fields.find(c => c.Name.toLowerCase() == 'smartfilterenabled')?.Dirty === true;
                 const smartFilterPromptDirty = this.Fields.find(c => c.Name.toLowerCase() == 'smartfilterprompt')?.Dirty === true;
-                if (!this.IsSaved || ignoreDirtyState || smartFilterPromptDirty || this.alternateBaseViewDirty || this.smartFilterWhereClauseBlank) {
-                    // the prompt has changed (or is newly populated, either way it is dirty) so use the AI to figure this out
+                const smartFilterWhereClauseDirty = this.Fields.find(c => c.Name.toLowerCase() == 'smartfilterwhereclause')?.Dirty === true;
+                const hasVerifiedPrecomputedSmartWhere =
+                    !ignoreDirtyState &&
+                    !this.smartFilterWhereClauseBlank &&
+                    (smartFilterWhereClauseDirty || !this.IsSaved) &&
+                    this.CanTrustPrecomputedSmartFilterWhereClause();
+                const needsRegeneration =
+                    !hasVerifiedPrecomputedSmartWhere &&
+                    (!this.IsSaved || ignoreDirtyState || smartFilterPromptDirty || smartFilterEnabledDirty || smartFilterWhereClauseDirty || this.alternateBaseViewDirty || this.smartFilterWhereClauseBlank);
+                if (needsRegeneration) {
+                    // the prompt has changed (or caller-supplied SmartFilterWhereClause is not server-verified), so use AI to generate it
                     const result = await this.GenerateSmartFilterWhereClause(this.SmartFilterPrompt, this.ViewEntityInfo);
                     this.SmartFilterWhereClause = result.whereClause;
                     this.SmartFilterExplanation = result.userExplanation;
@@ -621,7 +654,10 @@ export class MJUserViewEntityExtended extends MJUserViewEntity  {
             }
         }
         else {
-            if (this.IsSaved && (!this.SmartFilterPrompt || this.SmartFilterPrompt.trim().length === 0)) {
+            // Always clear SmartFilterWhereClause / SmartFilterExplanation whenever SmartFilterEnabled is off
+            // (regardless of IsSaved or SmartFilterPrompt) so a two-step create-disabled-then-enable update
+            // can never smuggle an unscreened caller-supplied SmartFilterWhereClause into WhereClause.
+            if (!this.SmartFilterEnabled || (this.IsSaved && (!this.SmartFilterPrompt || this.SmartFilterPrompt.trim().length === 0))) {
                 this.SmartFilterWhereClause = '';
                 this.SmartFilterExplanation = '';
             }
@@ -651,6 +687,16 @@ export class MJUserViewEntityExtended extends MJUserViewEntity  {
      */
     protected get SmartFilterImplemented(): boolean {
         return false; // stub function returns false. Sub-Class will do this.
+    }
+
+    /**
+     * Security hook for server subclasses: returns `true` ONLY when a caller-supplied
+     * `SmartFilterWhereClause` has been verified as freshly generated and screened by the server
+     * (e.g., `PreviewSmartFilter`). Defaults to `false` (fail-closed) so arbitrary client SQL is
+     * never trusted and is instead regenerated server-side.
+     */
+    protected CanTrustPrecomputedSmartFilterWhereClause(): boolean {
+        return false;
     }
 
     /**
@@ -756,10 +802,12 @@ export class MJUserViewEntityExtended extends MJUserViewEntity  {
     ): string {
         if (!FilterState) return '';
         const parsed = (typeof FilterState === 'string' ? JSON.parse(FilterState) : FilterState) as
-            | CompositeFilterDescriptor
-            | FilterDescriptor
+            | CoreFilterNode
             | null;
         if (!parsed) return '';
+        if (RequiresRuntimeFilterCompilation(parsed)) {
+            return RUNTIME_COMPILED_VIEW_WHERE_CLAUSE;
+        }
         return CompositeFilterSQLCompiler.CompileLiteral(parsed, entityInfo, {
             allowSourcePrefix: true,
             coerceNullBooleanToFalse: true,

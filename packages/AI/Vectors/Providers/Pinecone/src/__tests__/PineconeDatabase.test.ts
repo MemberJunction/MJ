@@ -320,6 +320,34 @@ describe('PineconeDatabase', () => {
       mockIndexInstance.fetch.mockResolvedValueOnce({ records: {} });
       const result = await db.GetRecords({ id: 'idx', data: ['r1'] } as never);
       expect(result.success).toBe(true);
+      expect(mockIndexInstance.fetch).toHaveBeenCalledWith(['r1']);
+    });
+
+    it('should route fetch through providerConfig.namespace when specified', async () => {
+      const mockNsFetch = vi.fn().mockResolvedValueOnce({ records: { r1: { id: 'r1', values: [0.1, 0.2] } } });
+      mockIndexInstance.namespace.mockReturnValueOnce({ fetch: mockNsFetch });
+      const result = await db.GetRecords({
+        id: 'idx',
+        data: ['r1'],
+        providerConfig: { namespace: 'canon-ns' },
+      });
+      expect(result.success).toBe(true);
+      expect(mockIndexInstance.namespace).toHaveBeenCalledWith('canon-ns');
+      expect(mockNsFetch).toHaveBeenCalledWith(['r1']);
+      expect(mockIndexInstance.fetch).not.toHaveBeenCalled();
+    });
+
+    it('should extract ids array when params.data is an object with ids and honor providerConfig.namespace', async () => {
+      const mockNsFetch = vi.fn().mockResolvedValueOnce({ records: { r1: { id: 'r1', values: [0.5] } } });
+      mockIndexInstance.namespace.mockReturnValueOnce({ fetch: mockNsFetch });
+      const result = await db.GetRecords({
+        id: 'idx',
+        data: { indexName: 'idx', ids: ['r1', 'r2'] },
+        providerConfig: { namespace: 'tenant-1' },
+      });
+      expect(result.success).toBe(true);
+      expect(mockIndexInstance.namespace).toHaveBeenCalledWith('tenant-1');
+      expect(mockNsFetch).toHaveBeenCalledWith(['r1', 'r2']);
     });
 
     // Regression: a thrown fetch error must surface as a FAILURE, not a success with null data.

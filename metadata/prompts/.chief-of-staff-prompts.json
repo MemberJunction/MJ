@@ -15,7 +15,12 @@
       "RetryStrategy": "Fixed",
       "PromptRole": "System",
       "PromptPosition": "First",
-      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System"
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System",
+      "PromptConfiguration": {
+        "LLM": {
+          "UseNativeToolCalling": true
+        }
+      }
     },
     "relatedEntities": {
       "MJ: AI Prompt Models": [
@@ -29,6 +34,10 @@
           },
           "primaryKey": {
             "ID": "3F9A8B71-14E2-4D9A-821C-5E4B9D12A701"
+          },
+          "sync": {
+            "lastModified": "2026-11-24T20:27:11.625Z",
+            "checksum": "040721887676535c736e244fa1c2f79e32e24998f332384896e40b8037d680d4"
           }
         },
         {
@@ -41,6 +50,10 @@
           },
           "primaryKey": {
             "ID": "3F9A8B71-14E2-4D9A-821C-5E4B9D12A702"
+          },
+          "sync": {
+            "lastModified": "2026-11-24T20:27:11.633Z",
+            "checksum": "957a5f1211ea01f8c600a4774e274a548e7172b9de7e1f13b2d5ce0d4d3120ea"
           }
         },
         {
@@ -173,6 +186,10 @@
     },
     "primaryKey": {
       "ID": "E8A29C71-4A12-4F5B-9283-C9E82D7F4A11"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:04:17.868Z",
+      "checksum": "4688e47013e1e4d9f5f79a50b5c4dc85feb52aacc0db3c7944500551fc23b75a"
     }
   }
 ]

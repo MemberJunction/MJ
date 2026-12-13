@@ -15,7 +15,7 @@
  *
  * @module @memberjunction/ai-agents
  */
-import { IMetadataProvider, LogError, LogStatus, RunView, UserInfo } from '@memberjunction/core';
+import { IMetadataProvider, LogError, LogStatus, RunView, ServerOperationScopeManager, UserInfo } from '@memberjunction/core';
 import { MJAIAgentRequestEntity, MJAIAgentRunEntity } from '@memberjunction/core-entities';
 import {
     AgentResponseForm,
@@ -26,7 +26,15 @@ import {
 } from '@memberjunction/ai-core-plus';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { EscapeSQLString, IsValidUUID } from '@memberjunction/global';
+import { MarkAgentRequestAnsweredByProvider } from './canon/CanonGovernanceRequestHelpers';
 import { MJAIAgentRequestEntityServer } from './MJAIAgentRequestEntityServer';
+
+/**
+ * Server-only operation key authorizing clearing `HumanTaskProvider` back to `null` when raising
+ * a request through the configured human-task provider fails and the request falls back to the
+ * built-in inbox (Finding 515).
+ */
+export const AGENT_REQUEST_HUMAN_TASK_CLEAR_OPERATION = 'Canon.AgentRequest.ClearHumanTaskProvider';
 
 /** An answer a person can give an agent request. */
 export type AgentRequestAnswerStatus = Extract<MJAIAgentRequestEntity['Status'], 'Approved' | 'Rejected' | 'Responded'>;
@@ -104,9 +112,21 @@ export async function RaiseAgentRequestThroughProvider(raise: AgentRequestRaise)
         return result;
     }
     LogError(`Agent request ${request.ID} stays in the built-in inbox only: human-task provider "${raise.ProviderKey}" did not raise it (${result.Message})`);
-    request.HumanTaskProvider = null;
-    request.HumanTaskExternalReference = null;
-    await saveProviderFields(request, 'clear the provider from');
+    const clearScopeUserId = request.ContextCurrentUser?.ID ?? raise.ContextUser?.ID;
+    await ServerOperationScopeManager.Instance.RunWithAuthority(
+        {
+            operationKey: AGENT_REQUEST_HUMAN_TASK_CLEAR_OPERATION,
+            source: 'ServerEngine',
+            allowedEntities: ['MJ: AI Agent Requests'],
+            userId: clearScopeUserId,
+            targetRecordId: request.ID,
+        },
+        async () => {
+            request.HumanTaskProvider = null;
+            request.HumanTaskExternalReference = null;
+            await saveProviderFields(request, 'clear the provider from');
+        },
+    );
     return result;
 }
 
@@ -236,7 +256,7 @@ async function saveAnswer(id: string, answer: AgentRequestProviderAnswer, owner:
     request.RespondedAt = new Date();
     request.ResponseSource = 'API';
     if (request instanceof MJAIAgentRequestEntityServer) {
-        request.MarkAnsweredByProvider(answer.ProviderKey, knownUserID(answer.RespondingUserID));
+        MarkAgentRequestAnsweredByProvider(request, answer.ProviderKey, knownUserID(answer.RespondingUserID));
     }
     if (!(await request.Save())) {
         return refuse('save-failed', `Agent request ${id} could not be answered: ${request.LatestResult?.CompleteMessage ?? 'unknown error'}`);

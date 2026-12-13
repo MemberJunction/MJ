@@ -1,4 +1,4 @@
-import { Component, OnInit, OnDestroy, AfterViewInit, ChangeDetectorRef, ViewContainerRef, ViewChild, ElementRef, HostListener, inject } from '@angular/core';
+import { Component, OnInit, OnDestroy, AfterViewInit, ChangeDetectorRef, ViewContainerRef, ViewChild, ElementRef, HostListener, Type, inject, isDevMode } from '@angular/core';
 import { AngularAdapterService } from '@memberjunction/ng-react';
 import { ActivatedRoute, Router, NavigationEnd, NavigationError, NavigationCancel } from '@angular/router';
 import { Subscription, combineLatest, Subject } from 'rxjs';
@@ -12,12 +12,15 @@ import {
   WorkspaceConfiguration,
   WorkspaceTab,
   AppAccessResult,
-  NavItem
+  NavItem,
+  NOTETAKER_APPLICATION_ID
 } from '@memberjunction/ng-base-application';
 import { Metadata, EntityInfo, LogStatus, LogError, StartupManager, CompositeKey, EncodeNewRecordValuesForURL, IsNewEntityRecordUrlId, NEW_ENTITY_RECORD_URL_ID, NEW_RECORD_VALUES_QUERY_PARAM, RecordUrlMatchesTab, ResourceUrlsEquivalent } from '@memberjunction/core';
 import { MJEventType, MJGlobal, uuidv4 , UUIDsEqual } from '@memberjunction/global';
-import { EventCodes, NavigationService, SharedService, SYSTEM_APP_ID, TitleService, DeveloperModeService, ThemeService, HomeAppPinService, ActivityService, ActivityItem, SetRecordOpenStyle, RecordOpenStyle, IsRecordsRegionTab, IsRecordsTabConfiguration, NormalizeRecordIdForMatch, FormatEntityRecordDisplayTitle, ResolveRecordTabDisplayTitle, FORM_MODE_QUERY_PARAM, ReadStandardFormQuery, FindMovedNavItem, FindMovedNavItemApp, ResolveMovedNavItem } from '@memberjunction/ng-shared';
+import { EventCodes, NavigationService, SharedService, SYSTEM_APP_ID, TitleService, DeveloperModeService, ThemeService, HomeAppPinService, ActivityService, ActivityItem, SetRecordOpenStyle, RecordOpenStyle, IsRecordsRegionTab, IsRecordsTabConfiguration, NormalizeRecordIdForMatch, FormatEntityRecordDisplayTitle, ResolveRecordTabDisplayTitle, FORM_MODE_QUERY_PARAM, ReadStandardFormQuery, FindMovedNavItem, FindMovedNavItemApp, ResolveMovedNavItem, ResolveRetiredApplication } from '@memberjunction/ng-shared';
 import { StartupValidationService } from '../services/startup-validation.service';
+import { LazyModuleRegistry } from '../services/lazy-module-registry';
+import { CONVERSATIONS_LAZY_CHUNK_ID } from '../resource-wrappers/conversations-lazy-config';
 import { LogoGradient } from '@memberjunction/ng-shared-generic';
 import { NavItemClickEvent } from './components/header/app-nav.component';
 import { MJAuthBase } from '@memberjunction/ng-auth-services';
@@ -32,6 +35,7 @@ import { LoadingTheme, LoadingAnimationType, AnimationStep, getActiveTheme } fro
 import { AppAccessDialogComponent, AppAccessDialogConfig, AppAccessDialogResult } from './components/dialogs/app-access-dialog.component';
 import { TabContainerComponent } from './components/tabs/tab-container.component';
 import { BaseUserMenu, UserMenuElement, UserMenuItem, UserMenuContext, isUserMenuDivider, ApplicationInfoRef } from '../user-menu';
+import { MJUserImpersonationService } from '../user-impersonation';
 import { MJUserEntity, InstanceConfigEngine, InteractiveFormsEngine, UserInfoEngine } from '@memberjunction/core-entities';
 import { CommandPaletteService } from '../command-palette/command-palette.service';
 import { FileOpenService } from '@memberjunction/ng-file-storage';
@@ -51,6 +55,10 @@ import {
 import { SetReadinessBeacon } from './readiness-beacon';
 import { FindDashboardTabForUrl, OpenDashboardForUrl, ParseAppDashboardUrl } from './dashboard-tab-for-url';
 import { ApplyDeepLinkToRestoredWorkspace } from './deep-link-workspace';
+import { AppShellContext, BaseAppShellRegion } from './app-shell-region';
+import { ResolveAppShellLayout } from './app-shell-layout-resolver';
+import { AppShellNavState } from './app-shell-nav-state';
+import { FindRegionLandmarkProblems, IsFocusInSwappableChrome } from './app-shell-region-a11y';
 /**
  * Main shell component for the new Explorer UX.
  *
@@ -74,6 +82,37 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   private initialNavigationComplete = false; // Track if initial navigation has completed
 
   ActiveApp: BaseApplication | null = null;
+
+  /** True when the user is currently viewing the Notetaker Studio workspace tab (not a record tab or another app). */
+  public get IsViewingNotetakerStudioTab(): boolean {
+    if (this.IsViewingSystemTab) {
+      return false;
+    }
+    const config = this.workspaceManager?.GetConfiguration?.();
+    if (config?.activeTabId && Array.isArray(config.tabs)) {
+      const activeTab = config.tabs.find((t) => t.id === config.activeTabId);
+      if (activeTab) {
+        return UUIDsEqual(activeTab.applicationId, NOTETAKER_APPLICATION_ID) && !IsRecordsRegionTab(activeTab.configuration);
+      }
+    }
+    return Boolean(this.ActiveApp && UUIDsEqual(this.ActiveApp.ID, NOTETAKER_APPLICATION_ID));
+  }
+
+  /** Jumps directly back to the active Notetaker Studio tab (or switches to the Notetaker app) in 1 click. */
+  public async OnJumpToNotetakerRecording(): Promise<void> {
+    const config = this.workspaceManager?.GetConfiguration?.();
+    const existingNotetakerTab = config?.tabs?.find(
+      (t) => UUIDsEqual(t.applicationId, NOTETAKER_APPLICATION_ID) && !IsRecordsRegionTab(t.configuration),
+    );
+    if (existingNotetakerTab) {
+      if (!this.ActiveApp || !UUIDsEqual(this.ActiveApp.ID, NOTETAKER_APPLICATION_ID)) {
+        await this.appManager.SetActiveApp(NOTETAKER_APPLICATION_ID);
+      }
+      this.workspaceManager.SetActiveTab(existingNotetakerTab.id);
+      return;
+    }
+    await this.OnAppSwitch(NOTETAKER_APPLICATION_ID);
+  }
 
   /** @deprecated Use {@link ActiveApp}. */
   get activeApp(): BaseApplication | null {
@@ -132,6 +171,23 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     this.TabBarVisible = value;
   } // Controlled by workspace manager
 
+  /** The active application's top region, or null for the stock header. See BaseApplication.GetShellLayout. */
+  public TopRegionType: Type<BaseAppShellRegion> | null = null;
+  /** The active application's bottom region, or null for none. */
+  public BottomRegionType: Type<BaseAppShellRegion> | null = null;
+  /** True while the active application's shell layout hides the workspace tab strip. */
+  public TabStripHidden = false;
+
+  /** Discards a layout that resolved after a newer application switch started. */
+  private shellLayoutGeneration = 0;
+  /** Set by OnAppSwitch when the user triggered an app switch from header/switcher chrome. */
+  private pendingChromeFocusMove = false;
+  /** Application the currently mounted shell regions were resolved for (keeps context aligned during async switches). */
+  private regionApp: BaseApplication | null = null;
+  private regionNavState: AppShellNavState | null = null;
+  private regionContext: AppShellContext | null = null;
+  private regionInputs: Record<string, unknown> | null = null;
+
   /**
    * True when the deployment uses the records-as-tabs record-open style
    * (`Shell.RecordOpen.Style` != 'classic'): records open as native Golden
@@ -172,6 +228,9 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   set unreadNotificationCount(value) {
     this.UnreadNotificationCount = value;
   } // Notification badge count
+
+  /** True while the header Notifications dropdown popover is open. */
+  NotificationsPopoverOpen = false;
 
   // Global Activity indicator (P3)
   ActivityItems: ActivityItem[] = [];
@@ -458,6 +517,8 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
           // 'launcher' | 'compact' | 'auto' — invalid/absent values fall back
           // to 'auto' (compact under a handful of apps, launcher otherwise)
           appSwitcherStyle: rawStyle === 'launcher' || rawStyle === 'compact' ? rawStyle : 'auto',
+          // No Instance Config key: each application opts in with its TopNavLocation.
+          navBarApps: true,
           appNav: engine.GetBoolean('Shell.AppNav.Enabled', true),
           // The same key explorer-app read directly before the overlay went through the policy;
           // explorer-app now reads the resolved bit from ChromeFlags.
@@ -600,6 +661,13 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   /** Instance Config presentation style for the app switcher (launcher/compact/auto). */
   get AppSwitcherStyle(): AppSwitcherStyle {
       return this.chromeFlags.appSwitcherStyle;
+  }
+  /**
+   * Gate for the header app buttons (apps placed by `TopNavLocation`). Independent of
+   * {@link ShowAppSwitcher}: a host policy may hide the switcher and keep these.
+   */
+  get ShowNavBarApps(): boolean {
+      return this.chromeFlags.navBarApps;
   }
   /** Instance Config gate for the app navigation strip (desktop and the mobile drawer). */
   get ShowAppNav(): boolean {
@@ -838,6 +906,9 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   private reactAdapter = inject(AngularAdapterService);
   private diagnosticsService = inject(MJDiagnosticsService, { optional: true });
   private readonly shellChromePolicyService = inject(ShellChromePolicyService, { optional: true });
+  private readonly impersonationService = inject(MJUserImpersonationService, { optional: true });
+  private readonly sharedService = inject(SharedService, { optional: true });
+  private readonly lazyModuleRegistry = inject(LazyModuleRegistry, { optional: true });
   public DiagnosticDialogOpen = false;
 
   constructor(
@@ -997,6 +1068,11 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     // metadata form contributions off. Applied here, before workspace initialization opens a form.
     InteractiveFormsEngine.ApplyInstanceConfiguration(InstanceConfigEngine.Instance);
 
+    // Re-apply org-level application visibility (e.g. Notetaker.Enabled) once InstanceConfigEngine has loaded.
+    if (typeof this.appManager?.ApplyInstanceConfiguration === 'function') {
+      this.appManager.ApplyInstanceConfiguration();
+    }
+
     // Resolve the record-open style EAGERLY, before workspace initialization.
     // The first workspace configuration emission fires synchronously inside
     // Initialize() below, and everything that partitions tabs between the
@@ -1032,6 +1108,14 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       user.ID,
       startupIsDeepLink ? { PrepareConfiguration: config => this.applyStartupDeepLink(config, startupUrl) } : undefined
     );
+
+    // Warm lazy Conversations and Core Entity Forms chunks during browser idle right after
+    // first paint / workspace hydration so Chat and Record Forms open instantaneously without
+    // blocking initial AppModule parse and bootstrap.
+    this.lazyModuleRegistry?.ScheduleIdlePrefetch([
+      CONVERSATIONS_LAZY_CHUNK_ID,
+      '@memberjunction/ng-core-entity-forms',
+    ]);
 
     // A saved tab of a nav item that moved to another app becomes a tab of that app's nav item: once now, before the
     // shell syncs the URL or the active app from the saved tabs, and again each time the user's app list changes.
@@ -1083,9 +1167,13 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     // Subscribe to active app changes
     this.subscriptions.push(
       this.appManager.ActiveApp.subscribe(async app => {
+        // Capture focus before recomputeNavBarApps()/detectChanges() can remove a focused
+        // header button (e.g. a nav-bar app icon with HideNavBarIconWhenActive) or region button.
+        const focusInChrome = typeof document !== 'undefined' && IsFocusInSwappableChrome(document.activeElement);
         this.ActiveApp = app;
         this.recomputeNavBarApps();
         this.cdr.detectChanges();
+        void this.applyShellLayout(app, focusInChrome);
 
         // Create default tab when app is activated ONLY if:
         // 1. App has no tabs yet
@@ -1883,6 +1971,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       if (appNavItemMatch) {
         const appPath = decodeURIComponent(appNavItemMatch[1]);
         const navItemName = decodeURIComponent(appNavItemMatch[2]);
+        const apps = this.appManager.GetAllApps();
         const app = this.appManager.GetAppByPath(appPath) || this.appManager.GetAppByName(appPath);
 
         if (app) {
@@ -1891,9 +1980,10 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
           let navItem = navItems.find(
             item => item.Label?.trim().toLowerCase() === navItemName.trim().toLowerCase()
           );
+          let extraParams: Record<string, string> | undefined;
 
           if (!navItem) {
-            const resolvedMove = await ResolveMovedNavItem(app.Name, navItemName, this.appManager.GetAllApps());
+            const resolvedMove = await ResolveMovedNavItem(app.Name, navItemName, apps);
             if (resolvedMove) {
               const movedNavItems = await resolvedMove.App.GetNavItems();
               const movedCandidate = movedNavItems.find(
@@ -1902,6 +1992,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
               if (movedCandidate) {
                 targetApp = resolvedMove.App;
                 navItem = movedCandidate;
+                extraParams = resolvedMove.Move.ToQueryParams;
               }
             }
           }
@@ -1909,7 +2000,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
           if (navItem) {
             await this.appManager.SetActiveApp(targetApp.ID);
             // Parse query params to pass as configuration
-            const qpObj = this.urlSearchParamsToRecord(queryParams);
+            const qpObj = { ...(extraParams ?? {}), ...this.urlSearchParamsToRecord(queryParams) };
             this.navigationService.OpenNavItem(
               targetApp.ID,
               navItem,
@@ -1919,7 +2010,42 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
             return true;
           } else {
             await this.appManager.SetActiveApp(app.ID);
-            console.warn('handleMissingTabForUrl: nav item not found:', navItemName, 'in app:', appPath);
+            console.warn('handleMissingTabForUrl: nav item not found or restricted:', navItemName, 'in app:', appPath);
+            // Fall back to the app's default permitted nav item so deep-linking to a
+            // role-restricted or removed nav item redirects cleanly instead of leaving a blank workspace.
+            const fallbackNavItem = navItems.find(item => (item as { isDefault?: boolean }).isDefault) || navItems[0];
+            if (fallbackNavItem) {
+              this.navigationService.OpenNavItem(
+                app.ID,
+                fallbackNavItem,
+                app.GetColor()
+              );
+              return true;
+            }
+          }
+        } else {
+          const resolvedMove =
+            (await ResolveMovedNavItem(appPath, navItemName, apps)) ??
+            ResolveRetiredApplication(appPath, apps);
+          if (resolvedMove) {
+            const movedNavItems = await resolvedMove.App.GetNavItems();
+            const movedCandidate = movedNavItems.find(
+              item => item.Label?.trim().toLowerCase() === resolvedMove.Move.ToNavItem.trim().toLowerCase()
+            );
+            if (movedCandidate) {
+              await this.appManager.SetActiveApp(resolvedMove.App.ID);
+              const qpObj = {
+                ...(resolvedMove.Move.ToQueryParams ?? {}),
+                ...this.urlSearchParamsToRecord(queryParams),
+              };
+              this.navigationService.OpenNavItem(
+                resolvedMove.App.ID,
+                movedCandidate,
+                resolvedMove.App.GetColor(),
+                Object.keys(qpObj).length > 0 ? { queryParams: qpObj } : undefined
+              );
+              return true;
+            }
           }
         }
         return false;
@@ -1929,6 +2055,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       const appOnlyMatch = urlPath.match(/^\/app\/([^\/]+)$/);
       if (appOnlyMatch) {
         const appPath = decodeURIComponent(appOnlyMatch[1]);
+        const apps = this.appManager.GetAllApps();
         const app = this.appManager.GetAppByPath(appPath) || this.appManager.GetAppByName(appPath);
 
         if (app) {
@@ -1959,6 +2086,28 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
                 app.ID,
                 defaultNavItem,
                 app.GetColor(),
+                Object.keys(qpObj).length > 0 ? { queryParams: qpObj } : undefined
+              );
+              return true;
+            }
+          }
+        } else {
+          const resolved = ResolveRetiredApplication(appPath, apps);
+          if (resolved) {
+            const movedNavItems = await resolved.App.GetNavItems();
+            const movedCandidate = movedNavItems.find(
+              item => item.Label?.trim().toLowerCase() === resolved.Move.ToNavItem.trim().toLowerCase()
+            );
+            if (movedCandidate) {
+              await this.appManager.SetActiveApp(resolved.App.ID);
+              const qpObj = {
+                ...(resolved.Move.ToQueryParams ?? {}),
+                ...this.urlSearchParamsToRecord(queryParams),
+              };
+              this.navigationService.OpenNavItem(
+                resolved.App.ID,
+                movedCandidate,
+                resolved.App.GetColor(),
                 Object.keys(qpObj).length > 0 ? { queryParams: qpObj } : undefined
               );
               return true;
@@ -2110,12 +2259,23 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
 
         if (!tabAppName || !tabNavItemName) return false;
 
-        // Match by app path/name and nav item name (case-insensitive), including moved nav items
+        // Match by app path/name and nav item name (case-insensitive), including moved & retired-app nav items
+        const apps = this.appManager.GetAllApps();
         const app = this.appManager.GetAppByPath(appPath) || this.appManager.GetAppByName(appPath);
-        if (!app) return false;
+        if (!app) {
+          const movedRetired = FindMovedNavItem(appPath, navItemName);
+          const movedRetiredApp = movedRetired?.FromApplicationRetired
+            ? FindMovedNavItemApp(movedRetired, apps)
+            : undefined;
+          if (!movedRetired || !movedRetiredApp) return false;
+          const matchesTargetApp =
+            tabAppName.toLowerCase() === movedRetiredApp.Name.toLowerCase() ||
+            UUIDsEqual(tab.applicationId, movedRetiredApp.ID);
+          return matchesTargetApp && tabNavItemName.toLowerCase() === movedRetired.ToNavItem.toLowerCase();
+        }
 
         const moved = FindMovedNavItem(app.Name, navItemName);
-        const movedApp = moved ? FindMovedNavItemApp(moved, this.appManager.GetAllApps()) : undefined;
+        const movedApp = moved ? FindMovedNavItemApp(moved, apps) : undefined;
 
         const appMatches =
           tabAppName.toLowerCase() === app.Name.toLowerCase() ||
@@ -2975,14 +3135,146 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
 
     // Clean up user menu
     this.userMenu?.Destroy();
+    this.shellLayoutGeneration++;
+    this.regionApp = null;
+    this.regionNavState?.Stop();
+    this.TabStripHidden = false;
     this.destroy$.next();
     this.destroy$.complete();
+  }
+
+  /**
+   * Inputs for the mounted regions. Memoized: the same object comes back until a value in the
+   * context changes, so NgComponentOutlet only pushes a new Shell input when there is one.
+   */
+  public get RegionInputs(): Record<string, unknown> | undefined {
+    const app = this.regionApp;
+    if (!app || (!this.TopRegionType && !this.BottomRegionType)) {
+      return undefined;
+    }
+    const next = this.buildRegionContext(app);
+    if (!this.regionContext || !this.regionInputs || !regionContextsEqual(this.regionContext, next) || this.regionInputs['Provider'] !== this.Provider) {
+      this.regionContext = next;
+      this.regionInputs = { Shell: next, Provider: this.Provider };
+    }
+    return this.regionInputs;
+  }
+
+  /**
+   * Applies the active application's shell layout: which regions are mounted and whether the
+   * workspace tab strip shows. Stock for an application that returns null, and for no
+   * application at all (the zero-grant view).
+   */
+  private async applyShellLayout(app: BaseApplication | null, focusWasInChrome = false): Promise<void> {
+    const hadPendingFocus = this.pendingChromeFocusMove;
+    this.pendingChromeFocusMove = false;
+    const generation = ++this.shellLayoutGeneration;
+    const resolved = await ResolveAppShellLayout(app);
+    if (generation !== this.shellLayoutGeneration) {
+      return; // a newer application switch owns the chrome now
+    }
+    const chromeChanges = resolved.TopRegionType !== this.TopRegionType || resolved.BottomRegionType !== this.BottomRegionType;
+    const tabStripChanges = resolved.TabStripHidden !== this.TabStripHidden;
+    const hasRegion = !!(resolved.TopRegionType || resolved.BottomRegionType);
+    const activeElement = typeof document !== 'undefined' ? document.activeElement : null;
+    const moveFocus = chromeChanges && (focusWasInChrome || hadPendingFocus || IsFocusInSwappableChrome(activeElement));
+
+    if (resolved.TopRegionType && !this.TopRegionType) {
+      this.closeStockHeaderSurfaces();
+    }
+    this.TopRegionType = resolved.TopRegionType;
+    this.BottomRegionType = resolved.BottomRegionType;
+    this.TabStripHidden = resolved.TabStripHidden;
+    this.regionApp = hasRegion ? app : null;
+    this.resetRegionNavState(hasRegion ? app : null);
+    if (!chromeChanges && !tabStripChanges && !hasRegion) {
+      return; // stock to stock: nothing to repaint
+    }
+    this.cdr.detectChanges();
+    this.finishChromeSwap(moveFocus);
+  }
+
+  /** The stock header is leaving the page: close what only it can close. */
+  private closeStockHeaderSurfaces(): void {
+    this.MobileNavOpen = false;
+    this.UserMenuVisible = false;
+    this.NotificationsPopoverOpen = false;
+    this.ActivityOpen = false;
+    this.IsSearchOpen = false;
+  }
+
+  private resetRegionNavState(app: BaseApplication | null): void {
+    this.regionNavState?.Stop();
+    this.regionNavState = null;
+    this.regionContext = null;
+    this.regionInputs = null;
+    if (!app) {
+      return;
+    }
+    const shared = this.sharedService ?? SharedService.Instance ?? null;
+    this.regionNavState = new AppShellNavState(app, this.workspaceManager, shared, () => this.cdr.detectChanges());
+    this.regionNavState.Start();
+  }
+
+  /** After a chrome swap: never lose focus, and in dev mode check the regions' landmarks. */
+  private finishChromeSwap(moveFocus: boolean): void {
+    if (typeof document === 'undefined') {
+      return;
+    }
+    if (moveFocus) {
+      document.getElementById('mj-main-content')?.focus();
+    }
+    if (!isDevMode()) {
+      return;
+    }
+    const problems = FindRegionLandmarkProblems(
+      document.querySelector('.shell-region-top'),
+      document.querySelector('.shell-region-bottom')
+    );
+    for (const problem of problems) {
+      LogError(`Application "${this.regionApp?.Name ?? this.ActiveApp?.Name ?? ''}" shell layout: ${problem}`);
+    }
+  }
+
+  private buildRegionContext(app: BaseApplication): AppShellContext {
+    const flags = this.ChromeFlags;
+    const canShowAppSwitcher = !this.AppSwitchingLocked && flags.appSwitcher;
+    const canShowNavBarApps = !this.AppSwitchingLocked && flags.navBarApps;
+    const canSwitchApps = canShowAppSwitcher || canShowNavBarApps;
+    return {
+      ActiveApp: app,
+      NavItems: this.regionNavState?.NavItems ?? EMPTY_NAV_ITEMS,
+      ActiveNavItem: this.regionNavState?.ActiveNavItem ?? null,
+      UserName: this.userName,
+      UserEmail: this.UserEmail,
+      UserImageURL: this.UserImageURL,
+      ChromeFlags: flags,
+      CanShowAppSwitcher: canShowAppSwitcher,
+      CanShowNavBarApps: canShowNavBarApps,
+      UnreadNotificationCount: this.UnreadNotificationCount,
+      NavigateToNavItem: (item, forceNewTab = false) => this.OnNavItemClick({ item, shiftKey: forceNewTab }),
+      SwitchToApp: appId => (canSwitchApps ? this.OnAppSwitch(appId) : Promise.resolve()),
+      OpenSearch: () => this.OnHeaderSearchClick(),
+      OpenNotifications: () => { if (flags.notifications) { this.showNotifications(); } },
+      GetUserMenuElements: () => this.GetVisibleUserMenuElements(),
+      InvokeUserMenuItem: itemId => this.OnUserMenuItemClick(itemId),
+      SignOut: () => this.OnLogout(),
+    };
   }
 
   /**
    * Handle app switch from app switcher
    */
   async OnAppSwitch(appId: string): Promise<void> {
+    // Remember if focus came from chrome (or just dropped to body when AppSwitcher closed
+    // its launcher modal before emitting AppSelected) so a chrome swap moves focus to main.
+    if (!this.Loading && typeof document !== 'undefined') {
+      const active = document.activeElement;
+      if (active === document.body || IsFocusInSwappableChrome(active)) {
+        this.pendingChromeFocusMove = true;
+      }
+    }
+
     // Clear the system tab flag since we're switching to a real app
     this.IsViewingSystemTab = false;
 
@@ -3058,6 +3350,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       }
     } finally {
       // Clear loading indicator
+      this.pendingChromeFocusMove = false;
       this.LoadingAppId = null;
       this.cdr.detectChanges();
     }
@@ -3283,6 +3576,8 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     this.UserMenuVisible = !this.UserMenuVisible;
 
     if (this.UserMenuVisible) {
+      this.NotificationsPopoverOpen = false;
+      this.ActivityOpen = false;
       // Close menu when clicking outside. CAPTURE phase so clicks whose
       // bubbling something stopped (e.g. the origin crumb's GL-focus
       // stoppers) still dismiss the menu.
@@ -3340,7 +3635,9 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       availableThemes: this.themeService.AvailableThemes,
       appliedTheme: this.themeService.AppliedTheme,
       feedbackEnabled,
-      showAdminMenuItems: this.ShowAdminMenuItems
+      showAdminMenuItems: this.ShowAdminMenuItems,
+      canImpersonate: this.impersonationService?.CanImpersonate ?? false,
+      isImpersonating: this.impersonationService?.IsImpersonating ?? false
     };
 
     // Initialize menu
@@ -3377,6 +3674,23 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       this.refreshMenuElements();
       this.cdr.detectChanges();
     });
+
+    // Subscribe to user impersonation capability & active session changes
+    if (this.impersonationService) {
+      this.impersonationService.State$.pipe(
+        takeUntil(this.destroy$)
+      ).subscribe((state) => {
+        if (this.userMenu) {
+          this.userMenu.UpdateContext({
+            canImpersonate: state.canImpersonate,
+            isImpersonating: state.activeTarget !== null
+          });
+        }
+        this.refreshMenuElements();
+        this.cdr.detectChanges();
+      });
+      void this.impersonationService.CheckCanImpersonate();
+    }
   }
 
   /**
@@ -3478,6 +3792,18 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
         avatarUrl: this.UserImageURL || null,
         avatarIconClass: this.UserIconClass || null
       });
+      return;
+    }
+
+    if (result.message === 'view-as-user') {
+      this.UserMenuVisible = false;
+      this.impersonationService?.OpenDialog();
+      return;
+    }
+
+    if (result.message === 'exit-impersonation') {
+      this.UserMenuVisible = false;
+      await this.impersonationService?.ExitImpersonation();
       return;
     }
 
@@ -3993,6 +4319,12 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
    */
   @HostListener('document:keydown', ['$event'])
   OnGlobalKeydown(event: KeyboardEvent): void {
+      if (event.key === 'Escape' && this.NotificationsPopoverOpen) {
+          this.NotificationsPopoverOpen = false;
+          this.cdr.detectChanges();
+          return;
+      }
+
       const isMac = navigator.platform.toUpperCase().indexOf('MAC') >= 0;
       const isCtrlOrCmd = isMac ? event.metaKey : event.ctrlKey;
       if (!isCtrlOrCmd) {
@@ -4135,12 +4467,47 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   ToggleActivity(event: MouseEvent): void {
     event.stopPropagation();
     this.ActivityOpen = !this.ActivityOpen;
+    if (this.ActivityOpen) {
+      this.NotificationsPopoverOpen = false;
+      this.UserMenuVisible = false;
+    }
     this.cdr.detectChanges();
   }
 
   /** @deprecated Use {@link ToggleActivity}. */
   toggleActivity(event: MouseEvent): void {
     return this.ToggleActivity(event);
+  }
+
+  /** Toggle the anchored header Notifications popover. */
+  ToggleNotificationsPopover(event: Event): void {
+    event.stopPropagation();
+    this.NotificationsPopoverOpen = !this.NotificationsPopoverOpen;
+    if (this.NotificationsPopoverOpen) {
+      this.ActivityOpen = false;
+      this.UserMenuVisible = false;
+    }
+    this.cdr.detectChanges();
+  }
+
+  /** Close the anchored header Notifications popover. */
+  CloseNotificationsPopover(): void {
+    if (this.NotificationsPopoverOpen) {
+      this.NotificationsPopoverOpen = false;
+      this.cdr.detectChanges();
+    }
+  }
+
+  /** Open the full Notifications tab from the popover footer. */
+  OnNotificationPopoverViewAll(): void {
+    this.CloseNotificationsPopover();
+    this.showNotifications();
+  }
+
+  /** Open the Profile/Preferences dialog from the popover gear shortcut. */
+  OnNotificationPopoverPreferences(): void {
+    this.CloseNotificationsPopover();
+    this.OnPaletteSettingsRequested();
   }
 
   /** Clear finished activities from the tracker. */
@@ -4153,11 +4520,19 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     return this.ClearFinishedActivity();
   }
 
-  /** Close the Activity drawer when clicking anywhere outside it. */
+  /** Close header drawers/popovers when clicking anywhere outside them. */
   @HostListener('document:click')
   onDocumentClickCloseActivity(): void {
+    let changed = false;
     if (this.ActivityOpen) {
       this.ActivityOpen = false;
+      changed = true;
+    }
+    if (this.NotificationsPopoverOpen) {
+      this.NotificationsPopoverOpen = false;
+      changed = true;
+    }
+    if (changed) {
       this.cdr.detectChanges();
     }
   }
@@ -4658,4 +5033,39 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     this.Loading = false;
     this.cdr.detectChanges();
   }
+}
+
+/** Shared empty array so RegionInputs memoization stays stable when regionNavState is null. */
+const EMPTY_NAV_ITEMS: NavItem[] = [];
+
+/** Value equality for the data half of two contexts. Commands are closures and are ignored. */
+function regionContextsEqual(a: AppShellContext, b: AppShellContext): boolean {
+  return a.ActiveApp === b.ActiveApp
+    && a.NavItems === b.NavItems
+    && a.ActiveNavItem === b.ActiveNavItem
+    && a.UserName === b.UserName
+    && a.UserEmail === b.UserEmail
+    && a.UserImageURL === b.UserImageURL
+    && a.CanShowAppSwitcher === b.CanShowAppSwitcher
+    && a.CanShowNavBarApps === b.CanShowNavBarApps
+    && a.UnreadNotificationCount === b.UnreadNotificationCount
+    && chromeFlagsEqual(a.ChromeFlags, b.ChromeFlags);
+}
+
+/** Value equality for ShellChromeFlags (pre-load reads return fresh objects). */
+function chromeFlagsEqual(a: Readonly<ShellChromeFlags>, b: Readonly<ShellChromeFlags>): boolean {
+  if (a === b) {
+    return true;
+  }
+  const keysA = Object.keys(a) as Array<keyof ShellChromeFlags>;
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) {
+    return false;
+  }
+  for (const key of keysA) {
+    if (!Object.prototype.hasOwnProperty.call(b, key) || a[key] !== b[key]) {
+      return false;
+    }
+  }
+  return true;
 }

@@ -16,7 +16,7 @@
  */
 
 import { describe, it, expect, beforeEach } from 'vitest';
-import { ScratchpadManager } from '../ScratchpadManager';
+import { DeriveFallbackTaskTitle, ScratchpadManager } from '../ScratchpadManager';
 import { AgentTask, AgentScratchpad } from '@memberjunction/ai-core-plus';
 
 describe('ScratchpadManager', () => {
@@ -141,6 +141,71 @@ describe('ScratchpadManager', () => {
             manager.UpsertTasks([task]);
             task.title = 'Mutated after insert';
             expect(manager.GetTasks()[0].title).toBe('Original');
+        });
+
+        it('should preserve existing title on status-only upsert when title is omitted', () => {
+            manager.UpsertTasks([{ id: 't1', title: 'Inspect inbox', status: 'in_progress', notes: 'Started' }]);
+            manager.UpsertTasks([{ id: 't1', status: 'completed', notes: 'Checked 12 messages' }]);
+
+            const tasks = manager.GetTasks();
+            expect(tasks).toHaveLength(1);
+            expect(tasks[0]).toEqual({
+                id: 't1',
+                title: 'Inspect inbox',
+                status: 'completed',
+                notes: 'Checked 12 messages',
+            });
+        });
+
+        it('should preserve existing title and notes when only status is updated', () => {
+            manager.UpsertTasks([{ id: 't1', title: 'Inspect inbox', status: 'in_progress', notes: 'Keep note' }]);
+            manager.UpsertTasks([{ id: 't1', status: 'blocked' }]);
+
+            expect(manager.GetTasks()[0]).toEqual({
+                id: 't1',
+                title: 'Inspect inbox',
+                status: 'blocked',
+                notes: 'Keep note',
+            });
+        });
+
+        it('should derive a concise fallback title from notes for a brand-new task omitting title', () => {
+            const longNote = 'First line explains the task in significant detail beyond the eighty-character cap for readability\nSecond line details';
+            manager.UpsertTasks([{ id: 't1', status: 'in_progress', notes: longNote }]);
+
+            const tasks = manager.GetTasks();
+            expect(tasks).toHaveLength(1);
+            expect(tasks[0].title.length).toBeLessThanOrEqual(80);
+            expect(tasks[0].title.endsWith('…')).toBe(true);
+            expect(tasks[0].title).not.toContain('\n');
+            expect(tasks[0].notes).toBe(longNote);
+            expect(DeriveFallbackTaskTitle('   \n  Short summary  \nMore')).toBe('Short summary');
+            expect(DeriveFallbackTaskTitle('   ')).toBe('');
+        });
+
+        it('should handle envelope-mode ApplyScratchpadChanges status-only updates without overwriting title with undefined', () => {
+            manager.ApplyScratchpadChanges({
+                taskList: {
+                    upsert: [{ id: 't1', title: 'Compile quarterly report', status: 'in_progress' }],
+                },
+            });
+
+            // Simulate LLM JSON envelope omitting title on status transition
+            const statusOnlyEnvelope = {
+                taskList: {
+                    upsert: [{ id: 't1', status: 'completed', notes: 'Report compiled' }],
+                },
+            } as unknown as AgentScratchpad;
+            manager.ApplyScratchpadChanges(statusOnlyEnvelope);
+
+            expect(manager.GetTasks()).toEqual([
+                {
+                    id: 't1',
+                    title: 'Compile quarterly report',
+                    status: 'completed',
+                    notes: 'Report compiled',
+                },
+            ]);
         });
     });
 
@@ -621,6 +686,81 @@ describe('ScratchpadManager', () => {
             expect(finalTasks).toHaveLength(3);
             expect(finalTasks.every(t => t.status === 'completed')).toBe(true);
             expect(manager.GetNotes()).toContain('Report generation complete');
+        });
+    });
+
+    // ─── Structured Working Data ────────────────────────────────────
+
+    describe('Structured Working Data (data)', () => {
+        it('supports SetDataEntries, ReplaceData, RemoveDataKeys, defensive cloning, and prototype guards', () => {
+            expect(manager.HasContent()).toBe(false);
+            expect(manager.ToJSON().data).toBeUndefined();
+            expect(manager.ToPromptString()).not.toContain('### Working Data');
+
+            const channels = [{ id: 'dm-1' }, { id: 'dm-2' }];
+            manager.SetDataEntries({ channels, count: 2 });
+            channels.push({ id: 'mutated-externally' });
+
+            expect(manager.HasContent()).toBe(true);
+            expect(manager.GetData()).toEqual({ channels: [{ id: 'dm-1' }, { id: 'dm-2' }], count: 2 });
+            expect(manager.GetDataValue('scratchpad.channels[1].id')).toBe('dm-2');
+            expect(manager.GetDataValue('scratchpad.data.count')).toBe(2);
+
+            const readCopy = manager.GetData();
+            (readCopy['channels'] as unknown[]).push({ id: 'mutated-on-read' });
+            expect(manager.GetDataValue('channels')).toEqual([{ id: 'dm-1' }, { id: 'dm-2' }]);
+
+            // Prototype-pollution keys ignored cleanly
+            const polluted: Record<string, unknown> = Object.create(null);
+            polluted['__proto__'] = { bad: true };
+            polluted['constructor'] = 'bad';
+            polluted['safe'] = 'ok';
+            manager.SetDataEntries(polluted);
+            expect(manager.GetDataValue('safe')).toBe('ok');
+            expect(({} as Record<string, unknown>)['bad']).toBeUndefined();
+
+            // Replace -> Set -> Remove precedence in ApplyScratchpadChanges
+            manager.ApplyScratchpadChanges({
+                data: {
+                    replace: { stale: 1, keep: 'yes' },
+                    set: { channels: ['c1'], dropMe: true },
+                    remove: ['dropMe', 'stale'],
+                },
+            });
+            expect(manager.GetData()).toEqual({ keep: 'yes', channels: ['c1'] });
+            expect(manager.ToJSON().data).toEqual({ keep: 'yes', channels: ['c1'] });
+
+            manager.Reset();
+            expect(manager.HasContent()).toBe(false);
+            expect(manager.GetData()).toEqual({});
+        });
+
+        it('supports SetDataValueAtPath, AppendDataValueAtPath, and ApplyOutputMappingEntries without polluting objects', () => {
+            manager.ApplyOutputMappingEntries(
+                { ChannelId: 'ch-10', Meta: { owner: 'Ada' } },
+                [
+                    { OutputParam: 'ChannelId', TargetPath: 'scratchpad.collected[]', IsAppend: true },
+                    { OutputParam: 'Meta.owner', TargetPath: 'scratchpad.nested.lead', IsAppend: false },
+                ],
+            );
+            manager.AppendDataValueAtPath('scratchpad.collected[]', 'ch-11');
+            expect(manager.GetData()).toEqual({
+                collected: ['ch-10', 'ch-11'],
+                nested: { lead: 'Ada' },
+            });
+
+            manager.SetDataValueAtPath('scalarKey', 42);
+            expect(() => manager.AppendDataValueAtPath('scalarKey', 99)).toThrow(/not a list/);
+        });
+
+        it('renders compact truncated Working Data preview in ToPromptString while preserving full in-memory values', () => {
+            const largeArray = Array.from({ length: 120 }, (_, i) => ({ id: `channel-${i}`, title: `Direct Message ${i}` }));
+            manager.SetDataEntries({ channels: largeArray });
+
+            const promptText = manager.ToPromptString();
+            expect(promptText).toContain('### Working Data');
+            expect(promptText).toContain('truncated for prompt; full value in `scratchpad.channels`');
+            expect((manager.GetDataValue('channels') as unknown[])).toHaveLength(120);
         });
     });
 });

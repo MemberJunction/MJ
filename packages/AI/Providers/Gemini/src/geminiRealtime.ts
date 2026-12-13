@@ -66,7 +66,10 @@ import {
     type RealtimeVideoFrame,
     type RealtimeTurnCoverage,
     RealtimeDriverFactsOf,
+    IsRealtimeOutputMode,
     type RealtimeDriverFacts,
+    type RealtimeListenOnlyOptions,
+    type RealtimeOutputMode,
 } from '@memberjunction/ai';
 import {
     ResolveGeminiLiveProfile,
@@ -118,6 +121,14 @@ const GEMINI_SHARED_KEYS_APPLIED_AFTER_MERGE: ReadonlyMap<string, GeminiSharedKe
 
 /** Meeting-mode watchdog: how long to wait for a turn after `activityEnd` before clearing a latched `responseActive` (shorter than the bridge's floor safety timer). */
 const GEMINI_MEETING_RESPONSE_WATCHDOG_MS = 5000;
+
+/**
+ * How long a server-bridged session holds a turn that ended in `turnComplete` + `interactionStatus: IN_PROGRESS` for
+ * the true `IDLE` before it ends the turn anyway, re-armed by each `serverContent` or tool-call frame while it waits.
+ * The same 15 s as the browser client's `ASSISTANT_SAFETY_BACKSTOP_MS`, so both paths give up on a missing IDLE at
+ * one point.
+ */
+export const GEMINI_INTERACTION_IDLE_BACKSTOP_MS = 15000;
 
 /** The most input audio held while a session moves to a new connection: 2 s of 16-bit mono PCM at the 16 kHz input rate. */
 const MAX_HELD_INPUT_AUDIO_BYTES = 16000 * 2 * 2;
@@ -249,6 +260,7 @@ export class GeminiRealtime extends BaseRealtimeModel {
     public static override readonly DriverFacts: Readonly<RealtimeDriverFacts> = {
         ProviderMaxSessionSeconds: 1800,
         SupportedTurnSettings: { Eagerness: 'approximate', SilenceDurationMs: 'exact', Threshold: 'approximate', Coverage: 'exact' },
+        SupportsTrueTextOnlyOutput: false,
     };
 
     /** Gemini Live caps each WebSocket connection at ~10 minutes (600 s). */
@@ -326,12 +338,14 @@ export class GeminiRealtime extends BaseRealtimeModel {
      * provider's frames and the MemberJunction realtime contract.
      */
     public async StartSession(params: RealtimeSessionParams): Promise<IRealtimeSession> {
-        const profile = ResolveGeminiLiveProfile(params.Model, this.Endpoint);
+        const config = this.BuildConnectConfig(this.withoutAvatarOnServer(params));
+        // Resolved from the built config: on a model with deep-thinking facts, the thinking level it sends decides tool
+        // legality and the idle signal.
+        const profile = ResolveGeminiLiveProfile(params.Model, this.Endpoint, GeminiRealtime.ThinkingLevelOf(config));
         const session = new GeminiRealtimeSession(profile, RealtimeDriverFactsOf(this), this);
         session.SetConnectTimeTools(params.Tools ?? []);
         session.SetZeroDataRetention(params.ZeroDataRetention === true);
         session.ApplySessionTimingConfig(AsConfigRecord(params.Config));
-        const config = this.BuildConnectConfig(this.withoutAvatarOnServer(params));
         session.SetContextWindowCompressionEnabled(GeminiRealtime.hasContextWindowCompression(config));
         session.SetAvatar(this.serverAvatarStatus(params, config), profile.AvatarOutputEncoding);
         // Meeting mode (auto activity detection disabled) → the session must drive turns manually.
@@ -453,6 +467,8 @@ export class GeminiRealtime extends BaseRealtimeModel {
             throw new Error('Gemini auth-token mint returned no token name');
         }
         const avatarStatus = this.AvatarStatusFor(params, config);
+        const effectiveOutputMode = GeminiRealtime.resolveEffectiveOutputMode(params);
+        const effectiveListenOnly = GeminiRealtime.resolveEffectiveListenOnly(params);
         return {
             Provider: 'gemini',
             Model: params.Model,
@@ -468,6 +484,8 @@ export class GeminiRealtime extends BaseRealtimeModel {
             ConnectionMaxSeconds: resolvedTiming.ConnectionMaxSeconds,
             ReconnectBufferSeconds: resolvedTiming.ReconnectBufferSeconds,
             TrustNativeResumption: resolvedTiming.TrustNativeResumption,
+            ...(effectiveOutputMode ? { OutputMode: effectiveOutputMode } : {}),
+            ...(effectiveListenOnly ? { ListenOnly: effectiveListenOnly } : {}),
         };
     }
 
@@ -482,7 +500,8 @@ export class GeminiRealtime extends BaseRealtimeModel {
      *   go through MJAPI's relay, which writes the setup, passes a smaller one.
      */
     protected SessionPactFor(model: string, config: LiveConnectConfig, browserConfig: LiveConnectConfig = config): JSONObject {
-        const profile = ResolveGeminiLiveProfile(model, this.Endpoint);
+        // The idle signal and tool facts follow the thinking level the session sends (deep thinking on gemini-4-live).
+        const profile = ResolveGeminiLiveProfile(model, this.Endpoint, GeminiRealtime.ThinkingLevelOf(config));
         return JSON.parse(
             JSON.stringify({
                 model,
@@ -851,6 +870,8 @@ export class GeminiRealtime extends BaseRealtimeModel {
             const rawBagCompression = cfg.contextWindowCompression;
             const disableAutoResponse = cfg.disableAutoResponse === true;
             delete cfg.disableAutoResponse;
+            delete cfg.outputMode;
+            delete cfg.listenOnly;
             delete cfg.tooling;
             delete cfg.toolBehavior;
             delete cfg.functionCallingBehavior;
@@ -927,7 +948,77 @@ export class GeminiRealtime extends BaseRealtimeModel {
         this.applyModelLegality(config, params);
         GeminiRealtime.applyZeroDataRetention(config, params);
         this.applyAvatarOutput(config, params);
+        this.applyListenOnlyMode(config, params);
         return config;
+    }
+
+    /** Resolves effective output modality from `params.OutputMode` and `params.Config.outputMode` (monotonic). */
+    private static resolveEffectiveOutputMode(params: RealtimeSessionParams): RealtimeOutputMode | undefined {
+        const bag = AsConfigRecord(params.Config);
+        const bagMode = IsRealtimeOutputMode(bag?.['outputMode']) ? bag['outputMode'] : undefined;
+        if (params.OutputMode === 'listen-only' || bagMode === 'listen-only') {
+            return 'listen-only';
+        }
+        return params.OutputMode ?? bagMode;
+    }
+
+    /** Resolves listen-only turn cadence options from `params.ListenOnly` or `params.Config.listenOnly`. */
+    private static resolveEffectiveListenOnly(params: RealtimeSessionParams): RealtimeListenOnlyOptions | undefined {
+        if (params.ListenOnly) {
+            return params.ListenOnly;
+        }
+        const bag = AsConfigRecord(params.Config);
+        const raw = GeminiRealtime.readObject(bag?.['listenOnly']);
+        return raw ? (raw as RealtimeListenOnlyOptions) : undefined;
+    }
+
+    /**
+     * Applies `'listen-only'` modality legality on top of the built `LiveConnectConfig`:
+     * - Sets `responseModalities: [Modality.TEXT]` ONLY when the resolved model profile declares
+     *   `SupportsTextOnlyResponseModality === true`.
+     * - On native-audio models (`SupportsTextOnlyResponseModality === false`), keeps `[Modality.AUDIO]`
+     *   with `outputAudioTranscription` so Google never closes the WebSocket with error `1007`, while
+     *   `ClientConfig.OutputMode = 'listen-only'` silences playback locally.
+     * - Disables automatic activity detection unless `ListenOnly.TurnCadence === 'vad-silent'`.
+     */
+    private applyListenOnlyMode(config: LiveConnectConfig, params: RealtimeSessionParams): void {
+        const profile = ResolveGeminiLiveProfile(params.Model, this.Endpoint);
+        const outputMode = GeminiRealtime.resolveEffectiveOutputMode(params);
+
+        // Guard against raw config-bag `[Modality.TEXT]` on native-audio profiles (prevents WS 1007).
+        if (!profile.SupportsTextOnlyResponseModality && Array.isArray(config.responseModalities)) {
+            const hasTextOnly =
+                config.responseModalities.length === 1 &&
+                String(config.responseModalities[0]).toUpperCase() === String(Modality.TEXT).toUpperCase();
+            if (hasTextOnly) {
+                config.responseModalities = [Modality.AUDIO];
+                config.outputAudioTranscription = config.outputAudioTranscription ?? {};
+            }
+        }
+
+        if (outputMode !== 'listen-only') {
+            return;
+        }
+
+        // Listen-only never renders an avatar video track.
+        GeminiRealtime.removeVideoOutput(config, params.Model);
+
+        if (profile.SupportsTextOnlyResponseModality) {
+            config.responseModalities = [Modality.TEXT];
+            delete config.speechConfig;
+            delete config.outputAudioTranscription;
+        } else {
+            config.responseModalities = [Modality.AUDIO];
+            config.outputAudioTranscription = config.outputAudioTranscription ?? {};
+        }
+
+        const listenOnly = GeminiRealtime.resolveEffectiveListenOnly(params);
+        if (listenOnly?.TurnCadence !== 'vad-silent') {
+            config.realtimeInputConfig = {
+                ...(config.realtimeInputConfig ?? {}),
+                automaticActivityDetection: { disabled: true },
+            };
+        }
     }
 
     /**
@@ -1122,11 +1213,19 @@ export class GeminiRealtime extends BaseRealtimeModel {
             );
         }
 
-        // C2 — proactive audio is permanently ON; `proactiveAudio: false` is an error, not a default.
-        if (profile.ProactiveAudioAlwaysOn && config.proactivity?.proactiveAudio === false) {
-            delete config.proactivity;
+        // C2 — `proactiveAudio: false` is never sent. Where proactive audio is opt-in (the 3.1 preview) false is already
+        // the default, and where it is permanently on (3.8 and later) Google closes the setup with 1007, so it changes
+        // nothing on any model and a model this table does not know is safe too.
+        if (config.proactivity?.proactiveAudio === false) {
+            const rest = { ...config.proactivity };
+            delete rest.proactiveAudio;
+            if (Object.keys(rest).length > 0) {
+                config.proactivity = rest;
+            } else {
+                delete config.proactivity;
+            }
             console.warn(
-                `[GeminiRealtime] Dropped \`proactivity.proactiveAudio: false\` for ${params.Model}: proactive audio is permanently enabled on this model and disabling it returns an error.`
+                `[GeminiRealtime] Dropped \`proactivity.proactiveAudio: false\` for ${params.Model}: proactive audio is off by default where it is optional, and disabling it returns an error where it is always on.`
             );
         }
 
@@ -1153,14 +1252,15 @@ export class GeminiRealtime extends BaseRealtimeModel {
         GeminiRealtime.applyTurnCoverage(config, coverageSetting, profile, params.Model);
         GeminiRealtime.applyActivityDetection(config, turnSettings, params.Model);
 
-        // C5 / C5a / C5b — state behavior on every declaration, whatever its origin.
-        // Drops the !SupportsBlockingExecution gate so 3.8-live bag tools are stated too.
+        // C5 / C5a / C5b — state behavior on every declaration, whatever its origin, at the thinking level the
+        // session sends: gemini-4-live refuses BLOCKING above minimal thinking (1007) and accepts it at minimal.
+        const toolProfile = ResolveGeminiLiveProfile(params.Model, this.Endpoint, GeminiRealtime.ThinkingLevelOf(config));
         if (config.tools) {
             for (const toolGroup of config.tools) {
                 if ('functionDeclarations' in toolGroup && toolGroup.functionDeclarations) {
                     for (const fn of toolGroup.functionDeclarations) {
                         const rawBehavior = fn.behavior ? String(fn.behavior).trim().toUpperCase() : undefined;
-                        if (!profile.Tooling.SupportsBlockingExecution) {
+                        if (!toolProfile.Tooling.SupportsBlockingExecution) {
                             if (rawBehavior === Behavior.BLOCKING || rawBehavior === 'BLOCKING') {
                                 console.warn(
                                     `[GeminiRealtime] Forcing \`behavior: NON_BLOCKING\` for tool "${fn.name}" on ${params.Model}: ` +
@@ -1276,6 +1376,25 @@ export class GeminiRealtime extends BaseRealtimeModel {
         return trimmed.length > 0 ? trimmed : undefined;
     }
 
+    /**
+     * The thinking level a connect config sends, in MJ's lowercase form, or `undefined` when it sends none (Google's
+     * default, minimal). A wire value MJ has no name for reads as none.
+     */
+    public static ThinkingLevelOf(config: LiveConnectConfig): GeminiThinkingLevel | undefined {
+        switch (config.thinkingConfig?.thinkingLevel) {
+            case ThinkingLevel.MINIMAL:
+                return 'minimal';
+            case ThinkingLevel.LOW:
+                return 'low';
+            case ThinkingLevel.MEDIUM:
+                return 'medium';
+            case ThinkingLevel.HIGH:
+                return 'high';
+            default:
+                return undefined;
+        }
+    }
+
     /** Maps MJ's lowercase thinking level onto the SDK's uppercase {@link ThinkingLevel} enum. */
     public static MapThinkingLevel(level: GeminiThinkingLevel): ThinkingLevel {
         switch (level) {
@@ -1297,16 +1416,22 @@ export class GeminiRealtime extends BaseRealtimeModel {
      * (the SDK's JSON-schema slot) rather than the OpenAPI-style `parameters` slot.
      *
      * In Gemini Live, function calling defaults to asynchronous execution (`Behavior.NON_BLOCKING`).
-     * On models that forbid synchronous blocking execution (e.g. `gemini-3.8-live-extended-thinking`),
-     * `Behavior.BLOCKING` is refused locally and forced to `Behavior.NON_BLOCKING` with a warning,
-     * preventing a hard error from the Live API server.
+     * On models that forbid synchronous blocking execution (e.g. `gemini-3.8-live-extended-thinking`, or
+     * `gemini-4-live` above minimal thinking), `Behavior.BLOCKING` is refused locally and forced to
+     * `Behavior.NON_BLOCKING` with a warning, preventing a hard error from the Live API server. Pass the
+     * thinking level the session sends: on a model with deep-thinking facts it decides the rule.
+     *
+     * Inside {@link BuildConnectConfig} this is not the final word: the thinking level is settled only at the end of
+     * the build, so `applyModelLegality` states every declaration's behavior again at that level. That second pass is
+     * the authority; this one serves callers that map tools on their own.
      */
     public static MapToolsToFunctionDeclarations(
         tools: RealtimeToolDefinition[],
         model?: string,
-        requestedBehavior?: Behavior | string
+        requestedBehavior?: Behavior | string,
+        thinkingLevel?: GeminiThinkingLevel
     ): FunctionDeclaration[] {
-        const profile = ResolveGeminiLiveProfile(model);
+        const profile = ResolveGeminiLiveProfile(model, 'developer', thinkingLevel);
         const normalized = typeof requestedBehavior === 'string' ? requestedBehavior.trim().toUpperCase() : requestedBehavior;
         let behavior: Behavior;
 
@@ -1359,7 +1484,7 @@ export class GeminiRealtime extends BaseRealtimeModel {
         if (!supportsScheduling) {
             console.warn(
                 `[GeminiRealtime] Dropping scheduling hint "${schedStr}" for tool "${toolName}": ` +
-                `function scheduling is only supported on gemini-3.8-live.`
+                `function response scheduling is not supported by this session's model at its thinking level.`
             );
             return undefined;
         }
@@ -1522,6 +1647,13 @@ class GeminiRealtimeSession extends BaseRealtimeSession {
     /** Meeting-mode watchdog: clears a latched {@link responseActive} if an `activityEnd` elicits no turn. */
     private meetingResponseWatchdog?: ReturnType<typeof setTimeout>;
 
+    /**
+     * Set while a turn that ended in `turnComplete` waits for `interactionStatus: IDLE` (a profile whose idle signal is
+     * `interactionStatus`): Google is still working, so the turn stays open and sends stay queued. Cleared at the turn
+     * boundary, and by {@link GEMINI_INTERACTION_IDLE_BACKSTOP_MS} when IDLE never comes.
+     */
+    private interactionIdleBackstop?: ReturnType<typeof setTimeout>;
+
     /** Opens this session's Live connections; set by the driver before {@link Open}. */
     private connector: GeminiSessionConnector | null = null;
 
@@ -1661,6 +1793,8 @@ class GeminiRealtimeSession extends BaseRealtimeSession {
             SupportedOutboundTracks: outbound,
             ProvidesThoughtSummaries: this.profile.SupportsThoughtSummaries,
             SupportsAsynchronousReasoning: !this.profile.Tooling.SupportsBlockingExecution,
+            SupportsTextOnlyOutput: this.profile.SupportsTextOnlyResponseModality,
+            SupportsSilentAudioMode: true,
             UsageBases: this.profile.SupportsInboundVideo ? ['tokens', 'seconds', 'frames'] : ['tokens', 'seconds'],
         };
     }
@@ -2257,6 +2391,7 @@ class GeminiRealtimeSession extends BaseRealtimeSession {
             clearTimeout(this.meetingResponseWatchdog);
             this.meetingResponseWatchdog = undefined;
         }
+        this.clearInteractionIdleBackstop();
         if (this.pendingThoughtText.trim().length > 0) {
             const text = this.pendingThoughtText;
             this.pendingThoughtText = '';
@@ -2360,6 +2495,7 @@ class GeminiRealtimeSession extends BaseRealtimeSession {
     /** @inheritdoc */
     public async Close(): Promise<void> {
         this.DisposeReconnectTimers();
+        this.clearInteractionIdleBackstop();
         this.currentConnection = 0;
         // A closed session's sends fail as before (no live connection), rather than wait for a move.
         this.moving = false;
@@ -2392,6 +2528,9 @@ class GeminiRealtimeSession extends BaseRealtimeSession {
             this.handleServerContent(message.serverContent);
         }
         if (message.toolCall) {
+            if (this.interactionIdleBackstop) {
+                this.armInteractionIdleBackstop(); // a held turn's tool call: the model is still working
+            }
             this.handleToolCall(message.toolCall.functionCalls);
         }
         if (message.usageMetadata) {
@@ -2436,12 +2575,59 @@ class GeminiRealtimeSession extends BaseRealtimeSession {
         if (content.outputTranscription) {
             this.emitTranscript('assistant', content.outputTranscription.text, content.outputTranscription.finished, 'normal');
         }
+        const interactionStatus = GeminiRealtimeSession.interactionStatusOf(content);
         if (content.turnComplete) {
             this.avatarOutput?.TurnComplete();
-            // Before the drain: a queued send that starts a new turn opens it again, and a queued note opens a client turn.
-            this.endTurnUnlessToolCallPending();
-            this.openClientTurn = false; // the model's turn took in any note that left the client turn open
-            this.completeTurn();
+        }
+        if (this.profile.IdleSignal === 'interactionStatus') {
+            // turnComplete is not idle here: above minimal thinking it comes with IN_PROGRESS while Google still works,
+            // and a send now would interrupt it. The turn ends at IDLE, with or without its own turnComplete.
+            if (interactionStatus === 'IDLE' && (content.turnComplete || this.interactionIdleBackstop)) {
+                this.endModelTurn();
+            } else if (content.turnComplete || this.interactionIdleBackstop) {
+                this.armInteractionIdleBackstop();
+            }
+        } else if (content.turnComplete) {
+            this.endModelTurn();
+        }
+    }
+
+    /** The model's turn is over: ends it and releases the queued sends. */
+    private endModelTurn(): void {
+        // Before the drain: a queued send that starts a new turn opens it again, and a queued note opens a client turn.
+        this.endTurnUnlessToolCallPending();
+        this.openClientTurn = false; // the model's turn took in any note that left the client turn open
+        this.completeTurn();
+    }
+
+    /** (Re)starts the wait for IDLE on a held turn; when it runs out the turn ends as if IDLE had come. */
+    private armInteractionIdleBackstop(): void {
+        if (this.interactionIdleBackstop) {
+            clearTimeout(this.interactionIdleBackstop);
+        }
+        this.interactionIdleBackstop = setTimeout(() => {
+            this.interactionIdleBackstop = undefined;
+            console.warn(
+                `[GeminiRealtime] No interactionStatus IDLE ${GEMINI_INTERACTION_IDLE_BACKSTOP_MS} ms after the turn's last frame; ending the turn so queued sends are not held forever.`
+            );
+            this.endModelTurn();
+        }, GEMINI_INTERACTION_IDLE_BACKSTOP_MS);
+    }
+
+    /**
+     * The frame's `interactionStatus`, which the SDK's `LiveServerContent` type does not declare: the Developer API
+     * sends it in `serverContent` (camelCase, observed 2026-12-02), and the SDK copies the raw frame through.
+     */
+    private static interactionStatusOf(content: LiveServerContent): 'IN_PROGRESS' | 'IDLE' | undefined {
+        const raw: unknown = Reflect.get(content, 'interactionStatus') ?? Reflect.get(content, 'interaction_status');
+        const status = typeof raw === 'string' ? raw.trim().toUpperCase() : undefined;
+        return status === 'IN_PROGRESS' || status === 'IDLE' ? status : undefined;
+    }
+
+    private clearInteractionIdleBackstop(): void {
+        if (this.interactionIdleBackstop) {
+            clearTimeout(this.interactionIdleBackstop);
+            this.interactionIdleBackstop = undefined;
         }
     }
 

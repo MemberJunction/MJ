@@ -51,9 +51,9 @@ describe('PredictiveStudioStorage', () => {
     await expect(storage('Missing Bucket').ConfiguredDriver()).rejects.toThrow(/"Missing Bucket".*PS_STORAGE_PROVIDER/);
   });
 
-  it('refuses an unconfigured provider', async () => {
+  it('refuses an unconfigured Local File System provider naming both STORAGE_LOCAL_ROOT and PS_STORAGE_PROVIDER', async () => {
     local.Configured = false;
-    await expect(storage().ConfiguredDriver()).rejects.toThrow(/"Local File System" is not configured on this server.*PS_STORAGE_PROVIDER/);
+    await expect(storage().ConfiguredDriver()).rejects.toThrow(/"Local File System" is not configured on this server.*STORAGE_LOCAL_ROOT.*PS_STORAGE_PROVIDER/);
   });
 
   it('resolves each read provider once', async () => {

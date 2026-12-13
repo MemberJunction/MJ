@@ -1,12 +1,23 @@
 import { BaseEntity, DatabaseProviderBase, EntityInfo, EntitySaveOptions, IEntityDataProvider, LogError, Metadata, RunView, IMetadataProvider } from "@memberjunction/core";
-import { MJActionLibraryEntity, MJActionParamEntity, MJActionResultCodeEntity } from "@memberjunction/core-entities";
-import { MJEventType, MJGlobal, RegisterClass, UUIDsEqual } from "@memberjunction/global";
+import { IsGeneratedOrRuntimeAction, MJActionEntity, MJActionLibraryEntity, MJActionParamEntity, MJActionResultCodeEntity } from "@memberjunction/core-entities";
+import { EscapeSQLString, MJEventType, MJGlobal, RegisterClass, UUIDsEqual } from "@memberjunction/global";
 import { AIEngine } from "@memberjunction/aiengine";
 
 import { AIPromptRunner } from "@memberjunction/ai-prompts";
 import { AIPromptParams } from '@memberjunction/ai-core-plus';
 import { DocumentationEngine, MJLibraryEntityExtended, MJLibraryItemEntityExtended } from "@memberjunction/doc-utils";
 import { ActionEngineBase, MJActionEntityExtended, ActionLibrary, GeneratedCode } from "@memberjunction/actions-base";
+
+type ActionCodeApprovalStatus = MJActionEntity['CodeApprovalStatus'];
+
+interface StoredActionCodeApproval {
+    Type?: MJActionEntity['Type'] | null;
+    Code?: string | null;
+    RuntimeActionConfiguration?: string | null;
+    CodeApprovalStatus: ActionCodeApprovalStatus | null;
+    CodeApprovedByUserID: string | null;
+    CodeApprovedAt: Date | string | null;
+}
 
 /**
  * Extended GeneratedCode interface to include parameters and result codes
@@ -65,12 +76,12 @@ export class MJActionEntityServer extends MJActionEntityExtended {
         try {
             let newCodeGenerated: boolean = false;
             let codeLibraries: ActionLibrary[] = [];
-            let generatedParameters: Array<any> = [];
-            let generatedResultCodes: Array<any> = [];
+            let generatedParameters: NonNullable<MJGeneratedCodeExtended['Parameters']> = [];
+            let generatedResultCodes: NonNullable<MJGeneratedCodeExtended['ResultCodes']> = [];
             
             if ( this.Type === 'Generated' && // only generate when the type is Generated
                  !this.CodeLocked && // only generate when the code is not locked
-                 (this.GetFieldByName('UserPrompt').Dirty || (!this.IsSaved && !this.Code) || this.ForceCodeGeneration)  // only generate when the UserPrompt field is dirty or this is a new record without code or we are being asked to FORCE code generation
+                 (this.GetFieldByName('UserPrompt')?.Dirty || (!this.IsSaved && !this.Code) || this.ForceCodeGeneration)  // only generate when the UserPrompt field is dirty or this is a new record without code or we are being asked to FORCE code generation
                ) {
                 // UserPrompt field is dirty, or this is a new record, either way, this is the condition where we want to generate the Code.
                 const result = await this.GenerateCode();
@@ -92,6 +103,7 @@ export class MJActionEntityServer extends MJActionEntityExtended {
             }
 
             this.ForceCodeGeneration = false; // make sure to reset this flag every time we save, it should never live past one run of the Save method
+            await this.applyCodeApprovalRules(newCodeGenerated);
             const wasNewRecord = !this.IsSaved;
             
             if (await super.Save(options)) {
@@ -126,6 +138,251 @@ export class MJActionEntityServer extends MJActionEntityExtended {
             await provider.RollbackTransaction();
             throw e;
         }
+    }
+
+    /**
+     * Enforces server-side code approval stamping and invalidation for both `'Generated'` and
+     * `'Runtime'` actions:
+     * 1. Brand-new code-bearing actions (`!this.IsSaved`), freshly generated code, or any edit to
+     *    `Code`, `UserPrompt`, `Type`, or `RuntimeActionConfiguration` forces
+     *    `CodeApprovalStatus = 'Pending'` and clears `CodeApprovedByUserID` / `CodeApprovedAt`,
+     *    taking precedence even if the caller also set `CodeApprovalStatus = 'Approved'` in the
+     *    same Save().
+     * 2. A transition to `CodeApprovalStatus = 'Approved'` on an existing saved action without a
+     *    code/prompt/config edit refuses self-approval by the user who last modified the action's
+     *    code/configuration, and stamps `CodeApprovedByUserID = ContextCurrentUser.ID` and
+     *    `CodeApprovedAt = new Date()` server-side (ignoring any client-supplied stamp values and
+     *    requiring an authenticated `ContextCurrentUser`).
+     * 3. Non-approval saves never trust client-supplied `CodeApprovedByUserID` or `CodeApprovedAt`.
+     */
+    protected async applyCodeApprovalRules(newCodeGenerated: boolean): Promise<void> {
+        const codeField = this.GetFieldByName('Code');
+        const userPromptField = this.GetFieldByName('UserPrompt');
+        const typeField = this.GetFieldByName('Type');
+        const runtimeConfigField = this.GetFieldByName('RuntimeActionConfiguration');
+        const statusField = this.GetFieldByName('CodeApprovalStatus');
+        const stored = this.IsSaved ? await this.readStoredCodeApproval() : null;
+
+        // Decision D53 / Finding 51: decide code-bearing from BOTH stored and new values using
+        // IsGeneratedOrRuntimeAction (Type, Code, RuntimeActionConfiguration) so flipping Type
+        // from Generated/Runtime to Custom (with or without editing Code) or saving Code on a
+        // Custom action can never bypass code-approval invalidation, self-approval, or stamping.
+        const newIsCodeBearing = IsGeneratedOrRuntimeAction({
+            Type: this.Type,
+            Code: this.Code,
+            RuntimeActionConfiguration: this.RuntimeActionConfiguration,
+        });
+        const oldType = stored?.Type ?? (typeField && 'OldValue' in typeField ? (typeField.OldValue as MJActionEntity['Type'] | null | undefined) : null);
+        const oldCode = stored?.Code ?? (codeField && 'OldValue' in codeField ? (codeField.OldValue as string | null | undefined) : null);
+        const oldRuntimeConfig =
+            stored?.RuntimeActionConfiguration ??
+            (runtimeConfigField && 'OldValue' in runtimeConfigField ? (runtimeConfigField.OldValue as string | null | undefined) : null);
+        const storedIsCodeBearing =
+            this.IsSaved &&
+            IsGeneratedOrRuntimeAction({
+                Type: oldType,
+                Code: oldCode,
+                RuntimeActionConfiguration: oldRuntimeConfig,
+            });
+        if (!newIsCodeBearing && !storedIsCodeBearing) {
+            this.CodeApprovedByUserID = null;
+            this.CodeApprovedAt = null;
+            return;
+        }
+
+        // Newly created code-bearing actions (even with CodeLocked=true or pre-populated Code),
+        // actions transitioning Type, or edits to Code, UserPrompt, or RuntimeActionConfiguration
+        // (e.g. toggling limits.networkAccess or permission scopes) must enter as 'Pending' rather
+        // than being approved (or retaining approval) in the same Save().
+        const codeOrConfigEdited =
+            newCodeGenerated ||
+            !this.IsSaved ||
+            Boolean(
+                codeField?.Dirty ||
+                userPromptField?.Dirty ||
+                typeField?.Dirty ||
+                runtimeConfigField?.Dirty
+            );
+
+        if (codeOrConfigEdited) {
+            this.CodeApprovalStatus = 'Pending';
+            this.CodeApprovedByUserID = null;
+            this.CodeApprovedAt = null;
+            return;
+        }
+
+        const storedStatus =
+            stored?.CodeApprovalStatus ??
+            (statusField && 'OldValue' in statusField ? (statusField.OldValue as ActionCodeApprovalStatus | null | undefined) : null) ??
+            null;
+
+        if (this.CodeApprovalStatus === 'Approved' && storedStatus !== 'Approved') {
+            if (!this.ContextCurrentUser?.ID) {
+                throw new Error('Approving action code requires a ContextCurrentUser to record CodeApprovedByUserID.');
+            }
+            const lastCodeAuthorId = await this.readLastCodeAuthorUserId();
+            if (UUIDsEqual(lastCodeAuthorId, this.ContextCurrentUser.ID)) {
+                throw new Error(
+                    'Self-approval is not permitted: the user who last modified this action\'s code or configuration cannot approve it.'
+                );
+            }
+            this.CodeApprovedByUserID = this.ContextCurrentUser.ID;
+            this.CodeApprovedAt = new Date();
+            return;
+        }
+
+        if (this.CodeApprovalStatus !== 'Approved') {
+            this.CodeApprovedByUserID = null;
+            this.CodeApprovedAt = null;
+            return;
+        }
+
+        this.CodeApprovedByUserID = stored?.CodeApprovedByUserID ?? null;
+        this.CodeApprovedAt = stored?.CodeApprovedAt ? new Date(stored.CodeApprovedAt) : null;
+    }
+
+    /** Page size for newest-first `MJ: Record Changes` scans during self-approval verification (balances round-trips vs payload size). */
+    private static readonly AUTHORSHIP_HISTORY_PAGE_SIZE = 50;
+    /** Maximum pages scanned (500 newest rows) before failing closed so unbounded metadata churn cannot stall saves. */
+    private static readonly MAX_AUTHORSHIP_HISTORY_PAGES = 10;
+
+    /**
+     * Reads the UserID of the most recent `MJ: Record Changes` entry that created this action or
+     * modified any executable/security-relevant field (`Code`, `UserPrompt`, `Type`,
+     * `RuntimeActionConfiguration`) so the author cannot self-approve in a second save, and
+     * trivial metadata edits (e.g., `Description`) by a second user cannot clear or crowd out the check.
+     *
+     * Paginates newest-first up to `MAX_AUTHORSHIP_HISTORY_PAGES * AUTHORSHIP_HISTORY_PAGE_SIZE`
+     * (500 rows) and fails closed: throws on query failure, empty history (e.g., change tracking off),
+     * missing/null `UserID`, or when the bounded window ends without locating a code-bearing change (#33).
+     *
+     * Note: offset paging (`StartRow`) over `ChangedAt DESC` can shift by a row if a concurrent edit
+     * lands mid-scan; in the worst case a missed code-bearing row exhausts the window and fails closed
+     * (refusing approval), so concurrent edits can never weaken self-approval enforcement.
+     */
+    private async readLastCodeAuthorUserId(): Promise<string> {
+        if (!this.ID) {
+            throw new Error('Cannot verify code authorship history for an unsaved action without an ID; refusing approval.');
+        }
+        const safeRawId = EscapeSQLString(this.ID);
+        const concatId =
+            this.PrimaryKey && typeof this.PrimaryKey.ToConcatenatedString === 'function'
+                ? this.PrimaryKey.ToConcatenatedString()
+                : `ID|${this.ID}`;
+        const safeConcatId = EscapeSQLString(concatId);
+        // MJ: Record Changes stores RecordID in CompositeKey concatenated form ('ID|<guid>'),
+        // while some legacy rows and unit-test mocks use the bare GUID. Match both.
+        const recordFilter =
+            safeConcatId === safeRawId
+                ? `RecordID='${safeRawId}'`
+                : `RecordID IN ('${safeConcatId}','${safeRawId}')`;
+        const entityFilter = this.EntityInfo?.ID
+            ? `EntityID='${EscapeSQLString(this.EntityInfo.ID)}' AND ${recordFilter}`
+            : recordFilter;
+
+        const pageSize = MJActionEntityServer.AUTHORSHIP_HISTORY_PAGE_SIZE;
+        const maxPages = MJActionEntityServer.MAX_AUTHORSHIP_HISTORY_PAGES;
+        const codeRelevantFields = new Set(['code', 'userprompt', 'type', 'runtimeactionconfiguration']);
+        let totalInspected = 0;
+
+        for (let page = 0; page < maxPages; page++) {
+            const result = await this.RunViewProviderToUse.RunView<{
+                UserID: string | null;
+                Type?: string | null;
+                ChangesJSON?: string | null;
+            }>(
+                {
+                    EntityName: 'MJ: Record Changes',
+                    ExtraFilter: entityFilter,
+                    OrderBy: 'ChangedAt DESC',
+                    StartRow: page * pageSize,
+                    MaxRows: pageSize,
+                    SkipTotalRowCount: true,
+                    Fields: ['UserID', 'Type', 'ChangesJSON'],
+                    ResultType: 'simple',
+                    BypassCache: true
+                },
+                this.ContextCurrentUser
+            );
+            if (!result.Success) {
+                throw new Error(
+                    `Cannot verify code authorship history for action ${this.ID} (MJ: Record Changes query failed: ${result.ErrorMessage ?? 'Unknown error'}); refusing approval.`
+                );
+            }
+            const rows = result.Results ?? [];
+            if (rows.length === 0) {
+                if (page === 0) {
+                    throw new Error(
+                        `Cannot verify code authorship history for action ${this.ID} (no MJ: Record Changes rows found — change tracking may be disabled); refusing approval.`
+                    );
+                }
+                break;
+            }
+            totalInspected += rows.length;
+
+            for (const row of rows) {
+                let isCodeRelevant = false;
+                if (row.Type === 'Create' || !row.ChangesJSON) {
+                    // Create row or Update row lacking structured diff details: treat as code-bearing.
+                    isCodeRelevant = true;
+                } else {
+                    try {
+                        const parsed = JSON.parse(row.ChangesJSON) as Record<string, unknown> | null;
+                        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                            isCodeRelevant = true;
+                        } else {
+                            isCodeRelevant = Object.keys(parsed).some((key) =>
+                                codeRelevantFields.has(key.trim().toLowerCase())
+                            );
+                        }
+                    } catch {
+                        // Fail closed on unparseable ChangesJSON.
+                        isCodeRelevant = true;
+                    }
+                }
+
+                if (isCodeRelevant) {
+                    const authorId = typeof row.UserID === 'string' ? row.UserID.trim() : '';
+                    if (!authorId) {
+                        throw new Error(
+                            `Cannot verify code authorship history for action ${this.ID} (code-bearing Record Change has no UserID); refusing approval.`
+                        );
+                    }
+                    return authorId;
+                }
+            }
+
+            if (rows.length < pageSize) {
+                break;
+            }
+        }
+
+        throw new Error(
+            `Cannot verify code authorship history for action ${this.ID} (no code-bearing change found across ${totalInspected} MJ: Record Changes row(s), max window ${maxPages * pageSize}); refusing approval.`
+        );
+    }
+
+    /** Reads the authoritative pre-save approval columns directly from the provider, bypassing cache. */
+    private async readStoredCodeApproval(): Promise<StoredActionCodeApproval | null> {
+        const whereClause = this.PrimaryKey ? this.PrimaryKey.ToWhereClause() : `ID='${this.ID}'`;
+        const entityName = this.EntityInfo?.Name || 'MJ: Actions';
+        const result = await this.RunViewProviderToUse.RunView<StoredActionCodeApproval>(
+            {
+                EntityName: entityName,
+                ExtraFilter: whereClause,
+                Fields: ['Type', 'Code', 'RuntimeActionConfiguration', 'CodeApprovalStatus', 'CodeApprovedByUserID', 'CodeApprovedAt'],
+                ResultType: 'simple',
+                BypassCache: true
+            },
+            this.ContextCurrentUser
+        );
+        if (!result.Success) {
+            throw new Error(`Failed to verify stored code approval state for action ${this.ID}: ${result.ErrorMessage ?? 'Unknown error'}`);
+        }
+        if (result.Results && result.Results.length > 0) {
+            return result.Results[0];
+        }
+        return null;
     }
 
     protected async manageLibraries(codeLibraries: ActionLibrary[], wasNewRecord: boolean): Promise<void> {

@@ -1,5 +1,5 @@
 import { Component, Input, Output, EventEmitter, OnChanges, SimpleChanges, ChangeDetectorRef, OnDestroy, ViewEncapsulation } from '@angular/core';
-import { EntityInfo } from '@memberjunction/core';
+import { EntityInfo, RunView } from '@memberjunction/core';
 import { MJUserViewEntityExtended, UserViewEngine, ViewInfo } from '@memberjunction/core-entities';
 import { Subject } from 'rxjs';
 import { takeUntil } from 'rxjs/operators';
@@ -16,7 +16,16 @@ export interface ViewListItem {
   isShared: boolean;
   isDefault: boolean;
   userCanEdit: boolean;
+  categoryId: string | null;
+  categoryName: string | null;
   entity: MJUserViewEntityExtended;
+}
+
+/** Category group wrapper for organizing saved views in the selector dropdown. */
+export interface ViewCategoryGroup {
+  categoryId: string | null;
+  categoryName: string;
+  views: ViewListItem[];
 }
 
 /**
@@ -61,6 +70,13 @@ export class ViewSelectorComponent extends BaseAngularComponent implements OnCha
    * Currently selected view ID (null = default view)
    */
   @Input() SelectedViewID: string | null = null;
+
+  /**
+   * Optional pre-resolved view entity matching {@link SelectedViewID}. When supplied by the host
+   * (e.g. `ViewWorkspaceComponent`), the selector immediately renders the view's name on frame 1
+   * without flashing `(Default)` while categories/view lists finish loading.
+   */
+  @Input() SelectedViewEntity: MJUserViewEntityExtended | null = null;
 
   /**
    * Currently active Alternate Base View name when on the default view (null = standard BaseView)
@@ -140,6 +156,7 @@ export class ViewSelectorComponent extends BaseAngularComponent implements OnCha
   public IsDropdownOpen: boolean = false;
   public MyViews: ViewListItem[] = [];
   public SharedViews: ViewListItem[] = [];
+  public CategoryMap = new Map<string, string>();
   public SelectedView: MJUserViewEntityExtended | null = null;
   public SearchText: string = '';
 
@@ -161,8 +178,8 @@ export class ViewSelectorComponent extends BaseAngularComponent implements OnCha
       }
     }
 
-    if (changes['SelectedViewID'] && this.SelectedViewID) {
-      // If we have a selected view ID and it's in our lists, update selectedView
+    if (changes['SelectedViewID'] || changes['SelectedViewEntity']) {
+      // Update selectedView (including clearing back to Default when SelectedViewID becomes null)
       this.updateSelectedViewFromId();
     }
   }
@@ -193,7 +210,10 @@ export class ViewSelectorComponent extends BaseAngularComponent implements OnCha
     try {
       // Load once; subsequent calls are cheap no-ops. We never force a refresh here — the
       // reactive subscription below keeps the lists fresh once data has changed.
-      await UserViewEngine.Instance.Config(false);
+      await Promise.all([
+        UserViewEngine.Instance.Config(false),
+        this.loadCategories()
+      ]);
     } catch (error) {
       console.error('Failed to load views:', error);
     } finally {
@@ -260,6 +280,8 @@ export class ViewSelectorComponent extends BaseAngularComponent implements OnCha
    * Map a view entity to a list item
    */
   private mapViewToListItem(view: MJUserViewEntityExtended, isOwned: boolean): ViewListItem {
+    const categoryId = view.CategoryID || null;
+    const categoryName = categoryId ? (this.CategoryMap.get(categoryId.toLowerCase()) ?? null) : null;
     return {
       id: view.ID,
       name: view.Name,
@@ -267,8 +289,38 @@ export class ViewSelectorComponent extends BaseAngularComponent implements OnCha
       isShared: view.IsShared,
       isDefault: view.IsDefault,
       userCanEdit: view.UserCanEdit,
+      categoryId,
+      categoryName,
       entity: view
     };
+  }
+
+  private async loadCategories(): Promise<void> {
+    if (!this.Entity) {
+      return;
+    }
+    try {
+      const rv = RunView.FromMetadataProvider(this.metadata);
+      const userId = this.metadata.CurrentUser?.ID;
+      const filters = [`(EntityID IS NULL OR EntityID = '${this.Entity.ID}')`];
+      if (userId) {
+        filters.push(`(UserID IS NULL OR UserID = '${userId}')`);
+      }
+      const res = await rv.RunView<{ ID: string; Name: string }>({
+        EntityName: 'MJ: User View Categories',
+        ExtraFilter: filters.join(' AND '),
+        OrderBy: 'Name ASC',
+        ResultType: 'simple'
+      });
+      if (res.Success) {
+        this.CategoryMap.clear();
+        for (const cat of res.Results) {
+          this.CategoryMap.set(cat.ID.toLowerCase(), cat.Name);
+        }
+      }
+    } catch {
+      // Category lookup is optional; views still display uncategorized
+    }
   }
 
   /**
@@ -277,24 +329,36 @@ export class ViewSelectorComponent extends BaseAngularComponent implements OnCha
   private updateSelectedViewFromId(): void {
     if (!this.SelectedViewID) {
       this.SelectedView = null;
+      this.cdr.markForCheck();
       return;
     }
 
-    // Search in both lists
-    const myView = this.MyViews.find(v => v.id === this.SelectedViewID);
+    // Search in both lists using case-insensitive UUID comparison
+    const myView = this.MyViews.find(v => UUIDsEqual(v.id, this.SelectedViewID));
     if (myView) {
       this.SelectedView = myView.entity;
+      this.cdr.markForCheck();
       return;
     }
 
-    const sharedView = this.SharedViews.find(v => v.id === this.SelectedViewID);
+    const sharedView = this.SharedViews.find(v => UUIDsEqual(v.id, this.SelectedViewID));
     if (sharedView) {
       this.SelectedView = sharedView.entity;
+      this.cdr.markForCheck();
+      return;
+    }
+
+    // Use the host-supplied view entity immediately if it matches SelectedViewID so the toolbar
+    // never flashes "(Default)" while LoadViews / loadCategories finishes.
+    if (this.SelectedViewEntity && UUIDsEqual(this.SelectedViewEntity.ID, this.SelectedViewID)) {
+      this.SelectedView = this.SelectedViewEntity;
+      this.cdr.markForCheck();
       return;
     }
 
     // View not in lists yet - it might need to be loaded
     this.SelectedView = null;
+    this.cdr.markForCheck();
   }
 
   /**
@@ -303,6 +367,9 @@ export class ViewSelectorComponent extends BaseAngularComponent implements OnCha
   get DisplayName(): string {
     if (this.SelectedView) {
       return this.SelectedView.Name;
+    }
+    if (this.SelectedViewID && this.SelectedViewEntity && UUIDsEqual(this.SelectedViewEntity.ID, this.SelectedViewID)) {
+      return this.SelectedViewEntity.Name;
     }
     if (this.SelectedAlternateBaseView && this.Entity) {
       const abv = this.Entity.GetAlternateBaseView(this.SelectedAlternateBaseView);
@@ -490,6 +557,40 @@ export class ViewSelectorComponent extends BaseAngularComponent implements OnCha
       v.name.toLowerCase().includes(term) ||
       (v.entity.Description || '').toLowerCase().includes(term)
     );
+  }
+
+  /** My views organized into named User View Category groups when categories are present. */
+  get GroupedMyViews(): ViewCategoryGroup[] {
+    return this.groupByCategory(this.FilteredMyViews);
+  }
+
+  /** Shared views organized into named User View Category groups when categories are present. */
+  get GroupedSharedViews(): ViewCategoryGroup[] {
+    return this.groupByCategory(this.FilteredSharedViews);
+  }
+
+  /** True when at least one visible view carries a resolved category label. */
+  get HasCategorizedViews(): boolean {
+    return [...this.MyViews, ...this.SharedViews].some(v => v.categoryId !== null);
+  }
+
+  private groupByCategory(items: ViewListItem[]): ViewCategoryGroup[] {
+    const groups = new Map<string, ViewCategoryGroup>();
+    for (const item of items) {
+      const key = item.categoryId?.toLowerCase() ?? '__uncategorized__';
+      const label = item.categoryName ?? 'General';
+      let bucket = groups.get(key);
+      if (!bucket) {
+        bucket = { categoryId: item.categoryId, categoryName: label, views: [] };
+        groups.set(key, bucket);
+      }
+      bucket.views.push(item);
+    }
+    return Array.from(groups.values()).sort((a, b) => {
+      if (a.categoryId === null && b.categoryId !== null) return 1;
+      if (a.categoryId !== null && b.categoryId === null) return -1;
+      return a.categoryName.localeCompare(b.categoryName);
+    });
   }
 
   /**

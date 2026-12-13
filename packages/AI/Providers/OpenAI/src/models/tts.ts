@@ -1,5 +1,5 @@
 import { RegisterClass } from "@memberjunction/global";
-import { AIErrorInfo, AudioSplitter, BaseAudioGenerator, BaseSpeechToText, BaseTextToSpeech, BuildCancellationErrorInfo, IsRequestAborted, TextToSpeechParams, SpeechResult, SpeechToTextParams, TranscriptionPiece, VoiceInfo, AudioModel, ModelUsage, PronounciationDictionary, ErrorAnalyzer } from "@memberjunction/ai";
+import { AIErrorInfo, AudioSplitter, BaseAudioGenerator, BaseSpeechToText, BaseTextToSpeech, BuildCancellationErrorInfo, IsRequestAborted, TextToSpeechParams, SpeechResult, SpeechToTextParams, SpeechTranscriptSegment, SpeechTranscriptWord, TranscriptionPiece, VoiceInfo, AudioModel, ModelUsage, PronounciationDictionary, ErrorAnalyzer } from "@memberjunction/ai";
 import { OpenAI, toFile } from "openai";
 
 /**
@@ -31,6 +31,65 @@ const DEFAULT_TRANSCRIPTION_MODEL = "whisper-1";
  */
 function supportsVerboseJson(model: string): boolean {
     return model.toLowerCase().startsWith("whisper");
+}
+
+function supportsDiarizedJson(model: string): boolean {
+    return model.toLowerCase().includes("diarize");
+}
+
+interface RawOpenAIWord {
+    word?: string;
+    start?: number;
+    end?: number;
+}
+
+interface RawOpenAISegment {
+    start?: number;
+    end?: number;
+    text?: string;
+    speaker?: string;
+    words?: RawOpenAIWord[];
+}
+
+interface RawOpenAITranscriptionResponse {
+    text?: string;
+    duration?: number;
+    segments?: RawOpenAISegment[];
+}
+
+function parseOpenAISegments(rawSegments: RawOpenAISegment[] | undefined): SpeechTranscriptSegment[] | undefined {
+    if (!Array.isArray(rawSegments) || rawSegments.length === 0) {
+        return undefined;
+    }
+    const parsed: SpeechTranscriptSegment[] = [];
+    for (const seg of rawSegments) {
+        const text = typeof seg.text === "string" ? seg.text.trim() : "";
+        if (!text) continue;
+        const startMs = typeof seg.start === "number" && Number.isFinite(seg.start) ? Math.max(0, Math.round(seg.start * 1000)) : 0;
+        const rawEndMs = typeof seg.end === "number" && Number.isFinite(seg.end) ? Math.round(seg.end * 1000) : startMs;
+        const endMs = Math.max(startMs, rawEndMs);
+        const speakerKey = typeof seg.speaker === "string" && seg.speaker.trim().length > 0 ? seg.speaker.trim() : undefined;
+        let words: SpeechTranscriptWord[] | undefined;
+        if (Array.isArray(seg.words) && seg.words.length > 0) {
+            words = seg.words
+                .filter((w) => typeof w.word === "string" && w.word.trim().length > 0)
+                .map((w) => {
+                    const ws = typeof w.start === "number" && Number.isFinite(w.start) ? Math.max(0, Math.round(w.start * 1000)) : startMs;
+                    const we = typeof w.end === "number" && Number.isFinite(w.end) ? Math.max(ws, Math.round(w.end * 1000)) : ws;
+                    return { Word: w.word!.trim(), StartMs: ws, EndMs: we };
+                });
+        }
+        parsed.push({
+            StartMs: startMs,
+            EndMs: endMs,
+            SpeakerKey: speakerKey,
+            SpeakerLabel: speakerKey,
+            Text: text,
+            Words: words,
+            IsFinal: true,
+        });
+    }
+    return parsed.length > 0 ? parsed : undefined;
 }
 
 /**
@@ -134,6 +193,14 @@ export class OpenAIAudioGenerator extends BaseAudioGenerator {
 
             result.success = true;
             result.content = transcription.text;
+            if (transcription.segments && transcription.segments.length > 0) {
+                result.Segments = transcription.segments;
+                result.DiarizationMethod = transcription.segments.some((s) => Boolean(s.SpeakerKey))
+                    ? "CloudDiarization"
+                    : "None";
+            } else {
+                result.DiarizationMethod = "None";
+            }
             if (transcription.durationSeconds != null) {
                 // OpenAI bills whisper-1 per minute of audio, so duration is the billable
                 // quantity — without it a transcription run prices as free.
@@ -165,28 +232,40 @@ export class OpenAIAudioGenerator extends BaseAudioGenerator {
     }
 
     private async transcribeOne(audio: Buffer, model: string, params: SpeechToTextParams, signal: AbortSignal | undefined): Promise<TranscriptionPiece> {
-        // `verbose_json` rather than `json` purely for the `duration` field — the quantity OpenAI
-        // bills by. The transcript text is identical between the two formats. Models that reject
-        // verbose_json fall back to `json` and simply report no duration.
-        const response = await this._openAI.audio.transcriptions.create({
+        // Use `diarized_json` when diarization is requested on a diarization-capable model (e.g.
+        // `gpt-4o-transcribe-diarize`), `verbose_json` on Whisper models for duration + timestamps,
+        // and `json` on other GPT-4o transcription models.
+        const isDiarized = Boolean(params.Diarize && supportsDiarizedJson(model));
+        const responseFormat = isDiarized
+            ? ('diarized_json' as 'verbose_json')
+            : supportsVerboseJson(model)
+              ? 'verbose_json'
+              : 'json';
+        // OpenAI `gpt-4o-transcribe-diarize` requires `chunking_strategy: 'auto'` for >30s audio and rejects `prompt`.
+        const reqBody = {
             file: await toFile(audio, params.fileName || 'audio.mp3'),
             model,
-            response_format: supportsVerboseJson(model) ? 'verbose_json' : 'json',
+            response_format: responseFormat,
             language: params.language,
-            prompt: params.prompt,
-            temperature: params.temperature
-        }, { signal });
+            temperature: params.temperature,
+            ...(isDiarized ? { chunking_strategy: 'auto' } : { prompt: params.prompt }),
+        };
+        const response = (await this._openAI.audio.transcriptions.create(
+            reqBody as Parameters<typeof this._openAI.audio.transcriptions.create>[0],
+            { signal }
+        )) as RawOpenAITranscriptionResponse;
 
         // `> 0`, not `>= 0`: a zero duration is not a billable quantity. Accepting it produces
         // `ForMedia('Seconds', 0)`, which the pricing layer then refuses as "a measure with no
         // quantity" and logs as an error — the right outcome reached by a route that reports
         // genuinely silent audio as a fault. Leaving usage undefined says the same thing quietly.
-        const reported = (response as { duration?: number }).duration;
+        const reported = response.duration;
         const duration = typeof reported === 'number' && isFinite(reported) && reported > 0
             ? reported
             : undefined;
+        const segments = parseOpenAISegments(response.segments);
 
-        return { text: response.text ?? '', durationSeconds: duration };
+        return { text: response.text ?? '', durationSeconds: duration, segments };
     }
 
     public async GetVoices(): Promise<VoiceInfo[]> {

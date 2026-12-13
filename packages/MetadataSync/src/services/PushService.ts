@@ -2,8 +2,9 @@ import fs from 'fs-extra';
 import path from 'path';
 import fastGlob from 'fast-glob';
 import chalk from 'chalk';
-import { BaseEntity, Metadata, UserInfo, EntitySaveOptions, IsVerboseLoggingEnabled, DatabaseProviderBase, IEntityDataProvider, IMetadataProvider, RelatedRecordLoadMode, RelatedRecordRemovalMode } from '@memberjunction/core';
+import { BaseEntity, type BaseEntityResult, Metadata, UserInfo, EntitySaveOptions, IsVerboseLoggingEnabled, DatabaseProviderBase, IEntityDataProvider, IMetadataProvider, RelatedRecordLoadMode, RelatedRecordRemovalMode } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
+import { RunAsMetadataPush } from '@memberjunction/core-entities-server';
 import { IsStringSQLType } from '@memberjunction/sql-dialect';
 import { SyncEngine, RecordData, DeferrableLookupError, SyncResolutionCollector, BatchContext } from '../lib/sync-engine';
 import { SyncMetadataEngine } from '../lib/sync-metadata-engine';
@@ -265,6 +266,26 @@ function committedStatusOf(result: ProcessRecordResult): CommittedWrite['status'
     return 'created';
   }
   return undefined;
+}
+
+const REFERENCED_RECORD_TIP = 'This record is referenced by other records and cannot be deleted. Consider deleting dependent records first.';
+
+/**
+ * A troubleshooting tip for a save or delete the database refused on a unique-key or foreign-key
+ * constraint, read from the result's typed violation (the message itself is a sentence for people,
+ * not the driver's text); null for any other failure.
+ */
+function constraintViolationTip(result: BaseEntityResult | null | undefined): string | null {
+  switch (result?.ConstraintViolation?.Kind) {
+    case 'unique':
+      return 'Duplicate key violation. A record with these values already exists.';
+    case 'missing-reference':
+      return 'Foreign key constraint violation. Check that referenced records exist.';
+    case 'referenced':
+      return REFERENCED_RECORD_TIP;
+    default:
+      return null;
+  }
 }
 
 export class PushService {
@@ -2008,7 +2029,9 @@ export class PushService {
       const saveOptions = new EntitySaveOptions();
       if (alwaysPush) saveOptions.IgnoreDirtyState = true;
       if (entityConfig?.push?.skipGeoCoding) saveOptions.SkipGeoCoding = true;
-      saveResult = await entity.Save(saveOptions);
+      // A metadata push writes seeded content under D55, not an edit: each save runs inside the explicit
+      // server operation the approval code checks, so the pre-edit fingerprint recording is skipped for it.
+      saveResult = await RunAsMetadataPush(() => entity.Save(saveOptions));
     } catch (saveError: any) {
       // Helper to log to both console and callbacks
       const logError = (msg: string) => {
@@ -2133,6 +2156,10 @@ export class PushService {
       }
       if (errorMessage.includes('transaction')) {
         callbacks?.onError?.(`   ⚠️  Transaction error detected. The database transaction may be corrupted.`);
+      }
+      const constraintTip = constraintViolationTip(entity.LatestResult);
+      if (constraintTip) {
+        callbacks?.onError?.(`   ⚠️  ${constraintTip}`);
       }
       
       // Structured, single-shot error for machine-readable consumers.
@@ -2486,7 +2513,8 @@ export class PushService {
 
     // Delete the record
     try {
-      const deleteResult = await existingEntity.Delete();
+      // A pushed delete is seeded content too (D55): inside the metadata-push operation.
+      const deleteResult = await RunAsMetadataPush(() => existingEntity.Delete());
       
       if (!deleteResult) {
         // A row already gone (removed by an earlier delete's cascade) is the intended end state
@@ -2548,10 +2576,14 @@ export class PushService {
       console.error(`   Primary Key: {${primaryKeyDisplay.join(', ')}}`);
       console.error(`   Error: ${errorTextMask.MaskText(String(deleteError.message || deleteError))}`);
       
-      // Check for specific error patterns
-      if (deleteError.message?.includes('FOREIGN KEY constraint')) {
-        console.error(`   Tip: This record is referenced by other records and cannot be deleted.`);
-        console.error(`   Consider deleting dependent records first.`);
+      // Check for specific error patterns. A delete that returned false reports a blocking
+      // reference through LatestResult's typed violation (its message is a sentence for people);
+      // an error thrown out of Delete() keeps the driver's own wording.
+      const deleteConstraintTip = constraintViolationTip(existingEntity.LatestResult);
+      if (deleteConstraintTip) {
+        console.error(`   Tip: ${deleteConstraintTip}`);
+      } else if (deleteError.message?.includes('FOREIGN KEY constraint')) {
+        console.error(`   Tip: ${REFERENCED_RECORD_TIP}`);
       } else if (deleteError.message?.includes('permission')) {
         console.error(`   Tip: You may not have permission to delete this record.`);
       }

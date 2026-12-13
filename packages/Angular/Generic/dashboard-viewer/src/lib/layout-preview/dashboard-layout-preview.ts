@@ -50,28 +50,154 @@ interface PanelBudget {
 }
 
 /**
- * Builds the layout preview of a saved dashboard configuration (`{ layout, settings }`, where
- * `layout` is Golden Layout's saved layout). A stack shows as one panel: its active item, or its
- * first. Each node's weight is its share of its parent, from the saved `size` and `sizeUnit`.
- * Draws at most 24 panels and 8 levels of nesting; the rest is left out.
+ * Builds the layout preview of a saved dashboard configuration:
+ * - Golden Layout (`{ layout, settings }`): walks `layout.root` (up to 24 panels / 8 levels).
+ * - Card Grid (`{ layoutMode: 'card-grid', cardGrid }`): packs placements into proportional rows
+ *   respecting `columns`, `colSpan`, `rowSpan`, and `startNewRow`.
  * @returns The tree, or null when there is nothing to draw: no, empty or invalid JSON, the legacy
- * tile format, a null layout, or a layout with no panels.
+ * tile format, a null layout, or a layout/cardGrid with no panels/placements.
  */
 export function BuildDashboardLayoutPreview(uiConfigDetails: string | null | undefined): DashboardLayoutPreviewNode | null {
-    const root = savedLayoutRoot(uiConfigDetails);
+    if (!uiConfigDetails?.trim()) return null;
+    const config = parseJson(uiConfigDetails);
+    if (!isJsonObject(config)) return null;
+
+    if (config['layoutMode'] === 'card-grid' && isJsonObject(config['cardGrid'])) {
+        return buildCardGridLayoutPreview(config['cardGrid']);
+    }
+
+    const layout = config['layout'];
+    const root = isJsonObject(layout) && isJsonObject(layout['root']) ? layout['root'] : null;
     const node = root ? toPreviewNode(root, 0, { left: MAX_PREVIEW_PANELS }) : null;
     return node ? { ...node, Weight: 1 } : null;
 }
 
-/** The root item of the saved layout, or null when the configuration has none. */
-function savedLayoutRoot(uiConfigDetails: string | null | undefined): JsonObject | null {
-    if (!uiConfigDetails?.trim()) return null;
-    const config = parseJson(uiConfigDetails);
-    if (!isJsonObject(config)) return null;
-    const layout = config['layout'];
-    if (!isJsonObject(layout)) return null;
-    const root = layout['root'];
-    return isJsonObject(root) ? root : null;
+interface CardGridPreviewEntry {
+    colSpan: number;
+    rowSpan: number;
+    order: number;
+    index: number;
+    startNewRow: boolean;
+    title: string;
+    icon: string | null;
+}
+
+/** Builds a miniature row/column preview tree from a Card Grid layout configuration. */
+function buildCardGridLayoutPreview(cardGrid: JsonObject): DashboardLayoutPreviewNode | null {
+    const rawPlacements = extractCardGridPreviewPlacements(cardGrid);
+    if (rawPlacements.length === 0) return null;
+
+    const rawCols = cardGrid['columns'];
+    const columns = typeof rawCols === 'number' && Number.isInteger(rawCols) && rawCols >= 1 ? rawCols : 12;
+
+    const entries: CardGridPreviewEntry[] = [];
+    for (let i = 0; i < rawPlacements.length; i++) {
+        const p = rawPlacements[i];
+        const rawColSpan = p['colSpan'];
+        const colSpan = typeof rawColSpan === 'number' && Number.isFinite(rawColSpan)
+            ? Math.min(Math.max(1, Math.floor(rawColSpan)), columns)
+            : Math.min(4, columns);
+        const rawRowSpan = p['rowSpan'];
+        const rowSpan = typeof rawRowSpan === 'number' && Number.isFinite(rawRowSpan)
+            ? Math.max(1, Math.floor(rawRowSpan))
+            : 1;
+        const rawOrder = p['order'];
+        const order = typeof rawOrder === 'number' && Number.isFinite(rawOrder) ? rawOrder : i + 1;
+        const widgetRef = isJsonObject(p['widgetRef']) ? p['widgetRef'] : null;
+        const title = nonEmptyText(p['title'])
+            ?? nonEmptyText(widgetRef?.['componentName'])
+            ?? nonEmptyText(widgetRef?.['compiledWidgetClassName'])
+            ?? nonEmptyText(p['placementId'])
+            ?? '';
+        entries.push({
+            colSpan,
+            rowSpan,
+            order,
+            index: i,
+            startNewRow: p['startNewRow'] === true,
+            title,
+            icon: nonEmptyText(p['icon']),
+        });
+    }
+
+    entries.sort((a, b) => a.order - b.order || a.index - b.index);
+    const bounded = entries.slice(0, MAX_PREVIEW_PANELS);
+
+    const rows: CardGridPreviewEntry[][] = [];
+    let currentRow: CardGridPreviewEntry[] = [];
+    let currentCols = 0;
+
+    for (const entry of bounded) {
+        if (currentRow.length > 0 && (entry.startNewRow || currentCols + entry.colSpan > columns)) {
+            rows.push(currentRow);
+            currentRow = [];
+            currentCols = 0;
+        }
+        currentRow.push(entry);
+        currentCols += entry.colSpan;
+    }
+    if (currentRow.length > 0) {
+        rows.push(currentRow);
+    }
+
+    const rowWeights = rows.map(row => Math.max(1, ...row.map(r => r.rowSpan)));
+    const totalRowWeight = sum(rowWeights);
+
+    const rowNodes: DashboardLayoutPreviewNode[] = rows.map((row, rowIdx) => {
+        const weight = rowWeights[rowIdx] / totalRowWeight;
+        if (row.length === 1) {
+            const only = row[0];
+            return {
+                Kind: 'panel',
+                Weight: weight,
+                Title: only.title,
+                Icon: only.icon,
+            };
+        }
+        const rowColTotal = sum(row.map(r => r.colSpan));
+        return {
+            Kind: 'row',
+            Weight: weight,
+            Children: row.map(item => ({
+                Kind: 'panel',
+                Weight: item.colSpan / rowColTotal,
+                Title: item.title,
+                Icon: item.icon,
+            })),
+        };
+    });
+
+    if (rowNodes.length === 1) {
+        return { ...rowNodes[0], Weight: 1 };
+    }
+    return {
+        Kind: 'column',
+        Weight: 1,
+        Children: rowNodes,
+    };
+}
+
+function extractCardGridPreviewPlacements(cardGrid: JsonObject): JsonObject[] {
+    const candidates: Array<JsonValue | undefined> = [
+        isJsonObject(cardGrid['globalLayout']) ? cardGrid['globalLayout']['placements'] : undefined,
+        isJsonObject(cardGrid['baseLayout']) ? cardGrid['baseLayout']['placements'] : undefined,
+        cardGrid['placements'],
+    ];
+    for (const candidate of candidates) {
+        if (Array.isArray(candidate)) {
+            const objects = candidate.filter(isJsonObject);
+            if (objects.length > 0) return objects;
+        }
+    }
+    const roleLayouts = cardGrid['roleLayouts'];
+    if (Array.isArray(roleLayouts)) {
+        for (const rl of roleLayouts) {
+            if (!isJsonObject(rl) || !Array.isArray(rl['placements'])) continue;
+            const objects = rl['placements'].filter(isJsonObject);
+            if (objects.length > 0) return objects;
+        }
+    }
+    return [];
 }
 
 function parseJson(text: string): JsonValue | undefined {
