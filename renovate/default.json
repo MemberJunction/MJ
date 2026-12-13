@@ -17,7 +17,7 @@
   "postUpdateOptions": ["pnpmDedupe"],
   "osvVulnerabilityAlerts": true,
   "vulnerabilityAlerts": {
-    "description": "Security fixes skip the weekly schedule and the release-age wait, open at once, and raise the declared floor so a consumer cannot keep resolving the vulnerable version. Tier 1: a person approves.",
+    "description": "Security fixes skip the weekly schedule and the release-age wait, open at once, and raise the declared floor so a consumer cannot keep resolving the vulnerable version. pnpm applies its own release-age wait, so toolSettings.pnpmMinimumReleaseAgeExcludeSecurityUpdates (below) makes the security PR add the fixed version to minimumReleaseAgeExclude in pnpm-workspace.yaml. Tier 1: a person approves.",
     "enabled": true,
     "labels": ["dependencies", "security", "deps:tier-1"],
     "schedule": ["at any time"],
@@ -25,14 +25,17 @@
     "rangeStrategy": "bump",
     "automerge": false
   },
+  "toolSettings": {
+    "pnpmMinimumReleaseAgeExcludeSecurityUpdates": true
+  },
   "lockFileMaintenance": {
-    "description": "Tier 0. A weekly refresh of every resolution inside the ranges the repository already declares. Nothing a consumer installs changes. Merges itself when every check, including the Dependency PR gate, is green.",
+    "description": "Tier 1. A weekly refresh of every resolution inside the ranges the repository already declares. Nothing a consumer installs changes. A person approves it: the refresh has no package name or dependency type, so the Tier 1 and security-sensitive rules below cannot match it, and it moves those packages too.",
     "enabled": true,
     "schedule": ["before 6am on monday"],
-    "automerge": true,
-    "labels": ["dependencies", "deps:tier-0"],
+    "automerge": false,
+    "labels": ["dependencies", "deps:tier-1"],
     "prBodyNotes": [
-      "**Tier 0: lockfile refresh.** Renovate merges this once every check is green. The Dependency PR gate holds it for a person when a governed package moved or a new package name appeared."
+      "**Tier 1: lockfile refresh.** A person approves this. It can move security-sensitive packages inside their declared ranges, so read the Dependency PR gate summary first. The gate also flags a governed package that moved or a new package name."
     ]
   },
   "packageRules": [

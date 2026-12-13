@@ -50,7 +50,7 @@ onlyBuiltDependencies:
 # newest matching version is younger than the window, pnpm takes the newest one old enough, with
 # no warning; when no version in range is old enough it stops with
 # ERR_PNPM_NO_MATURE_MATCHING_VERSION. For a same-day security fix, add that one package name to
-# minimumReleaseAgeExclude in the same PR. Renovate waits the same three days before proposing an update
+# minimumReleaseAgeExclude in the same PR (Renovate's security PRs add their own fixed version). Renovate waits the same three days before proposing an update
 # (renovate/default.json), and the Dependency PR gate fails a lockfile change in any repository
 # that does not set this. Our own scopes are exempt: they are published by our own pipelines
 # and consumed the same day. Policy: guides/DEPENDENCY_SECURITY_GUIDE.md.

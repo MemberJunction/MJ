@@ -58,13 +58,18 @@ nothing a customer runs.
 
 | Tier | What | Who decides |
 |---|---|---|
-| **0** | Lockfile refreshes inside declared ranges, dev-dependency minor and patch updates, GitHub Actions digests and minor versions | Merges itself once every check is green, including the Dependency PR gate |
-| **1** | Runtime-dependency minor and patch updates (one grouped PR a week), container base images, every security fix | One click, after reading the gate summary |
+| **0** | Dev-dependency minor and patch updates, GitHub Actions digests and minor versions | Merges itself once every check is green, including the Dependency PR gate |
+| **1** | Runtime-dependency minor and patch updates (one grouped PR a week), the weekly lockfile refresh, container base images, every security fix | One click, after reading the gate summary |
 | **2** | Major versions; identity, crypto, SQL drivers, the sandbox, the HTTP and GraphQL servers; Node, TypeScript, the package manager | A real review. Majors never open a PR until someone ticks them on the Dependency Dashboard |
 | Governed | `@memberjunction/*`, `@mj-biz-apps/*`, `@bluecypress/*`, `@askskip/*`, Angular, `rxjs`, `zone.js` | Renovate never touches them. They move through each repository's pinning model: bump-pins, the mj-upgrade skill, the Angular platform pin. The weekly report still lists their advisories, marked *governed*. |
 
 Renovate also never edits peer ranges (they are compatibility claims) or `overrides` /
 `resolutions` (they record decisions such as the single-copy rule).
+
+The weekly lockfile refresh is Tier 1, not Tier 0. A refresh has no package name or dependency
+type, so the Tier 1 and security-sensitive rules cannot match it, and one refresh can move
+`express`, `pg`, `mssql` and the other security-sensitive packages inside their declared ranges.
+A person approves it after reading the gate summary.
 
 ### What makes Tier 0 safe to merge without a person
 
@@ -118,7 +123,7 @@ An advisory that cannot be fixed yet, or whose vulnerable code is not reachable,
 | Monday before 06:00 Central | Renovate opens the week's grouped PRs. Tier 0 merges itself through the day as checks pass. | Renovate |
 | Monday 05:17 Central | The report updates the **Dependency security report** issue in each repository. | Workflow |
 | Monday | Work the report issue top down; approve the Tier 1 PRs; triage the Dependency Dashboard. Budget 30 to 60 minutes. | The person on **dependency duty**, rotating weekly |
-| Within 72 hours | A critical advisory in code that ships and can be reached. Renovate opens security fixes immediately, without the wait. | The person on duty |
+| Within 72 hours | A critical advisory in code that ships and can be reached. Renovate opens security fixes immediately, without the wait. The PR also adds the fixed version to `minimumReleaseAgeExclude` in `pnpm-workspace.yaml`, so pnpm's own wait does not block the lockfile update. Remove that entry once the version is three days old. | The person on duty |
 | Monthly | Tick the non-security majors worth taking on the Dependency Dashboard, so the next MJ major is not a cliff. | The person on duty |
 
 On a Tier 1 PR:
@@ -237,7 +242,7 @@ Suggested order, from where code runs in production to where it does not:
 | Symptom | Cause |
 |---|---|
 | The report step exits 2 and the issue is not updated | The audit did not run: a registry outage, a missing lockfile, or a zero-dependency scan. By design, a scan that inspected nothing never reports clean. |
-| `ERR_PNPM_NO_MATURE_MATCHING_VERSION` on `pnpm add` or `pnpm update` | Nothing in range is three days old yet. For a same-day security fix, add that one package to `minimumReleaseAgeExclude` in the same PR. |
+| `ERR_PNPM_NO_MATURE_MATCHING_VERSION` on `pnpm add` or `pnpm update` | Nothing in range is three days old yet. For a same-day security fix, add that one package to `minimumReleaseAgeExclude` in the same PR. Renovate's security PRs do this for the package they update (`toolSettings.pnpmMinimumReleaseAgeExcludeSecurityUpdates`), but not for new versions the fix pulls in underneath it; add those by hand if the PR shows a lockfile error. |
 | `pnpm add` installed an older version than the newest | The newest is younger than three days, and pnpm took the newest one old enough, with no warning. |
 | A Renovate PR is green but has not merged | It is Tier 1 or 2; or a ruleset requires a review; or Renovate has not run since the checks finished. |
 | A Dependency Dashboard checkbox was ticked but no PR opened yet | Renovate runs on a 4-hour schedule; wait for the next run or trigger `Renovate` manually via `workflow_dispatch`. |

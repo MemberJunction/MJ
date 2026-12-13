@@ -1,7 +1,7 @@
 # .github/workflows/dependency-pr-gate.yml
 #
 # The check that decides whether a Renovate pull request may merge itself. Renovate is set to
-# merge Tier 0 PRs (lockfile refreshes, dev dependencies, Actions digests) only when EVERY check
+# merge Tier 0 PRs (dev dependencies, Actions digests) only when EVERY check
 # on the branch is green (`platformAutomerge: false` in renovate/default.json), so this check
 # failing is what hands a PR to a person. It fails when the PR's lockfile change:
 #
