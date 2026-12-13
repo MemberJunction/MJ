@@ -1,0 +1,631 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>Data-oriented design, and a last-minute &quot;if&quot; - help - The Rust Programming Language Forum</title>
+    <meta name="description" content="I&#39;ve watched some material on DOD, and read a book on it, and see they recommend not using ifs in the ends of loops, especially those called a lot. I haven&#39;t seen a hard proof, but this should avoid branch misprediction …">
+    <meta name="generator" content="Discourse 2026.12.0-latest - https://github.com/discourse/discourse version e3da5c4b98ab341b40d6a0affed0e99c63e6deb5">
+<link rel="icon" type="image/vnd.microsoft.icon" href="https://us1.discourse-cdn.com/flex019/uploads/rust_lang/optimized/2X/e/e011218794dba02ebb2b368fd9b831f5585caffe_2_32x32.ico">
+<link rel="apple-touch-icon" type="image/png" href="https://us1.discourse-cdn.com/flex019/uploads/rust_lang/optimized/2X/8/83e41956eccfd67ad6ff76f15a2c22e58db31d4f_2_180x180.svg">
+<meta name="theme-color" media="all" content="#fff">
+
+<meta name="color-scheme" content="light">
+
+<meta name="viewport" content="width=device-width, initial-scale=1.0, minimum-scale=1.0, viewport-fit=cover">
+<link rel="canonical" href="https://users.rust-lang.org/t/data-oriented-design-and-a-last-minute-if/144392" />
+
+<meta name="discourse-track-view-session-id" content="4PwvVpe0hPtgPSFUZkh9U5QhhFFcUIir">
+  <link rel="search" type="application/opensearchdescription+xml" href="https://users.rust-lang.org/opensearch.xml" title="The Rust Programming Language Forum Search">
+
+    
+    <link href="https://sea1.discourse-cdn.com/flex019/stylesheets/color_definitions_light-default_-1_1_8b1eba3d9f62751670c97ddc50658937ad3cb5c5.css?__ws=users.rust-lang.org" media="all" rel="stylesheet" class="light-scheme"/>
+
+<link href="https://sea1.discourse-cdn.com/flex019/stylesheets/common_66a4999354b3a77c7ae700fda45b5fe05621e754.css?__ws=users.rust-lang.org" media="all" rel="stylesheet" data-target="common"  />
+
+
+
+  <link href="https://sea1.discourse-cdn.com/flex019/stylesheets/automation_66a4999354b3a77c7ae700fda45b5fe05621e754.css?__ws=users.rust-lang.org" media="all" rel="stylesheet" data-target="automation"  />
+  <link href="https://sea1.discourse-cdn.com/flex019/stylesheets/boards_66a4999354b3a77c7ae700fda45b5fe05621e754.css?__ws=users.rust-lang.org" media="all" rel="stylesheet" data-target="boards"  />
+  <link href="https://sea1.discourse-cdn.com/flex019/stylesheets/checklist_66a4999354b3a77c7ae700fda45b5fe05621e754.css?__ws=users.rust-lang.org" media="all" rel="stylesheet" data-target="checklist"  />
+  <link href="https://sea1.discourse-cdn.com/flex019/stylesheets/discourse-ai_66a4999354b3a77c7ae700fda45b5fe05621e754.css?__ws=users.rust-lang.org" media="all" rel="stylesheet" data-target="discourse-ai"  />
+  <link href="https://sea1.discourse-cdn.com/flex019/stylesheets/discourse-assign_66a4999354b3a77c7ae700fda45b5fe05621e754.css?__ws=users.rust-lang.org" media="all" rel="stylesheet" data-target="discourse-assign"  />
+  <link href="https://sea1.discourse-cdn.com/flex019/stylesheets/discourse-cakeday_66a4999354b3a77c7ae700fda45b5fe05621e754.css?__ws=users.rust-lang.org" media="all" rel="stylesheet" data-target="discourse-cakeday"  />
+  <link href="https://sea1.discourse-cdn.com/flex019/stylesheets/discourse-data-explorer_66a4999354b3a77c7ae700fda45b5fe05621e754.css?__ws=users.rust-lang.org" media="all" rel="stylesheet" data-target="discourse-data-explorer"  />
+  <link href="https://sea1.discourse-cdn.com/flex019/stylesheets/discourse-details_66a4999354b3a77c7ae700fda45b5fe05621e754.css?__ws=users.rust-lang.org" media="all" rel="stylesheet" data-target="discourse-details"  />
+  <link href="https://sea1.discourse-cdn.com/flex019/stylesheets/discourse-events_66a4999354b3a77c7ae700fda45b5fe05621e754.css?__ws=users.rust-lang.org" media="all" rel="stylesheet" data-target="discourse-events"  />
+  <link href="https://sea1.discourse-cdn.com/flex019/stylesheets/discourse-github_66a4999354b3a77c7ae700fda45b5fe05621e754.css?__ws=users.rust-lang.org" media="all" rel="stylesheet" data-target="discourse-github"  />
+  <link href="https://sea1.discourse-cdn.com/flex019/stylesheets/discourse-lazy-videos_66a4999354b3a77c7ae700fda45b5fe05621e754.css?__ws=users.rust-lang.org" media="all" rel="stylesheet" data-target="discourse-lazy-videos"  />
+  <link href="https://sea1.discourse-cdn.com/flex019/stylesheets/discourse-local-dates_66a4999354b3a77c7ae700fda45b5fe05621e754.css?__ws=users.rust-lang.org" media="all" rel="stylesheet" data-target="discourse-local-dates"  />
+  <link href="https://sea1.discourse-cdn.com/flex019/stylesheets/discourse-narrative-bot_66a4999354b3a77c7ae700fda45b5fe05621e754.css?__ws=users.rust-lang.org" media="all" rel="stylesheet" data-target="discourse-narrative-bot"  />
+  <link href="https://sea1.discourse-cdn.com/flex019/stylesheets/discourse-policy_66a4999354b3a77c7ae700fda45b5fe05621e754.css?__ws=users.rust-lang.org" media="all" rel="stylesheet" data-target="discourse-policy"  />
+  <link href="https://sea1.discourse-cdn.com/flex019/stylesheets/discourse-presence_66a4999354b3a77c7ae700fda45b5fe05621e754.css?__ws=users.rust-lang.org" media="all" rel="stylesheet" data-target="discourse-presence"  />
+  <link href="https://sea1.discourse-cdn.com/flex019/stylesheets/discourse-solved_66a4999354b3a77c7ae700fda45b5fe05621e754.css?__ws=users.rust-lang.org" media="all" rel="stylesheet" data-target="discourse-solved"  />
+  <link href="https://sea1.discourse-cdn.com/flex019/stylesheets/discourse-templates_66a4999354b3a77c7ae700fda45b5fe05621e754.css?__ws=users.rust-lang.org" media="all" rel="stylesheet" data-target="discourse-templates"  />
+  <link href="https://sea1.discourse-cdn.com/flex019/stylesheets/discourse-topic-voting_66a4999354b3a77c7ae700fda45b5fe05621e754.css?__ws=users.rust-lang.org" media="all" rel="stylesheet" data-target="discourse-topic-voting"  />
+  <link href="https://sea1.discourse-cdn.com/flex019/stylesheets/discourse-user-notes_66a4999354b3a77c7ae700fda45b5fe05621e754.css?__ws=users.rust-lang.org" media="all" rel="stylesheet" data-target="discourse-user-notes"  />
+  <link href="https://sea1.discourse-cdn.com/flex019/stylesheets/discourse-workflows_66a4999354b3a77c7ae700fda45b5fe05621e754.css?__ws=users.rust-lang.org" media="all" rel="stylesheet" data-target="discourse-workflows"  />
+  <link href="https://sea1.discourse-cdn.com/flex019/stylesheets/footnote_66a4999354b3a77c7ae700fda45b5fe05621e754.css?__ws=users.rust-lang.org" media="all" rel="stylesheet" data-target="footnote"  />
+  <link href="https://sea1.discourse-cdn.com/flex019/stylesheets/hosted-site_66a4999354b3a77c7ae700fda45b5fe05621e754.css?__ws=users.rust-lang.org" media="all" rel="stylesheet" data-target="hosted-site"  />
+  <link href="https://sea1.discourse-cdn.com/flex019/stylesheets/poll_66a4999354b3a77c7ae700fda45b5fe05621e754.css?__ws=users.rust-lang.org" media="all" rel="stylesheet" data-target="poll"  />
+  <link href="https://sea1.discourse-cdn.com/flex019/stylesheets/spoiler-alert_66a4999354b3a77c7ae700fda45b5fe05621e754.css?__ws=users.rust-lang.org" media="all" rel="stylesheet" data-target="spoiler-alert"  />
+  <link href="https://sea1.discourse-cdn.com/flex019/stylesheets/discourse-ai_mobile_66a4999354b3a77c7ae700fda45b5fe05621e754.css?__ws=users.rust-lang.org" media="(width < 40rem)" rel="stylesheet" data-target="discourse-ai_mobile"  />
+  <link href="https://sea1.discourse-cdn.com/flex019/stylesheets/discourse-assign_mobile_66a4999354b3a77c7ae700fda45b5fe05621e754.css?__ws=users.rust-lang.org" media="(width < 40rem)" rel="stylesheet" data-target="discourse-assign_mobile"  />
+  <link href="https://sea1.discourse-cdn.com/flex019/stylesheets/discourse-events_mobile_66a4999354b3a77c7ae700fda45b5fe05621e754.css?__ws=users.rust-lang.org" media="(width < 40rem)" rel="stylesheet" data-target="discourse-events_mobile"  />
+  <link href="https://sea1.discourse-cdn.com/flex019/stylesheets/discourse-ai_desktop_66a4999354b3a77c7ae700fda45b5fe05621e754.css?__ws=users.rust-lang.org" media="(width >= 40rem)" rel="stylesheet" data-target="discourse-ai_desktop"  />
+  <link href="https://sea1.discourse-cdn.com/flex019/stylesheets/discourse-events_desktop_66a4999354b3a77c7ae700fda45b5fe05621e754.css?__ws=users.rust-lang.org" media="(width >= 40rem)" rel="stylesheet" data-target="discourse-events_desktop"  />
+  <link href="https://sea1.discourse-cdn.com/flex019/stylesheets/poll_desktop_66a4999354b3a77c7ae700fda45b5fe05621e754.css?__ws=users.rust-lang.org" media="(width >= 40rem)" rel="stylesheet" data-target="poll_desktop"  />
+
+  <link href="https://sea1.discourse-cdn.com/flex019/stylesheets/common_theme_53_bc4fcc0127b22b7e90c9542d3692a7b42a03a950.css?__ws=users.rust-lang.org" media="all" rel="stylesheet" data-target="common_theme" data-theme-id="53" data-theme-name="mobile composer preview"/>
+<link href="https://sea1.discourse-cdn.com/flex019/stylesheets/common_theme_51_4bfd670f43478fde29ea1f843242bff8e9cb3e49.css?__ws=users.rust-lang.org" media="all" rel="stylesheet" data-target="common_theme" data-theme-id="51" data-theme-name="social share"/>
+<link href="https://sea1.discourse-cdn.com/flex019/stylesheets/common_theme_46_ca04afefa31f85c35ceff2db3e3f0f7a4f7eff83.css?__ws=users.rust-lang.org" media="all" rel="stylesheet" data-target="common_theme" data-theme-id="46" data-theme-name="hide (empty) ai settings tab"/>
+<link href="https://sea1.discourse-cdn.com/flex019/stylesheets/common_theme_37_be1c7dda8e222f32e5572e271e40d672eca3aaed.css?__ws=users.rust-lang.org" media="all" rel="stylesheet" data-target="common_theme" data-theme-id="37" data-theme-name="limit footnote height"/>
+<link href="https://sea1.discourse-cdn.com/flex019/stylesheets/common_theme_52_42e9e735aebf0c321376829602548c8ffa2aace2.css?__ws=users.rust-lang.org" media="all" rel="stylesheet" data-target="common_theme" data-theme-id="52" data-theme-name="social share max-width adjust and reorder"/>
+<link href="https://sea1.discourse-cdn.com/flex019/stylesheets/common_theme_1_9acb4b469fc4f9bb75cfe50d8c3bb71feb345e98.css?__ws=users.rust-lang.org" media="all" rel="stylesheet" data-target="common_theme" data-theme-id="1" data-theme-name="default"/>
+  
+  
+
+
+
+
+    
+    
+        <link rel="alternate nofollow" type="application/rss+xml" title="RSS feed of &#39;Data-oriented design, and a last-minute &quot;if&quot;&#39;" href="https://users.rust-lang.org/t/data-oriented-design-and-a-last-minute-if/144392.rss" />
+    <meta property="og:site_name" content="The Rust Programming Language Forum" />
+<meta property="og:type" content="website" />
+<meta name="twitter:card" content="summary" />
+<meta property="og:image" content="https://us1.discourse-cdn.com/flex019/uploads/rust_lang/original/2X/8/83e41956eccfd67ad6ff76f15a2c22e58db31d4f.svg" />
+<meta property="og:url" content="https://users.rust-lang.org/t/data-oriented-design-and-a-last-minute-if/144392" />
+<meta name="twitter:url" content="https://users.rust-lang.org/t/data-oriented-design-and-a-last-minute-if/144392" />
+<meta property="og:title" content="Data-oriented design, and a last-minute &quot;if&quot;" />
+<meta name="twitter:title" content="Data-oriented design, and a last-minute &quot;if&quot;" />
+<meta property="og:description" content="I&#39;ve watched some material on DOD, and read a book on it, and see they recommend not using ifs in the ends of loops, especially those called a lot. I haven&#39;t seen a hard proof, but this should avoid branch misprediction in the CPU, and minimize jumps in assembly code.  Here&#39;s my example, in which I can&#39;t see how to get rid of the &#39;if&#39;.   fn main() {          let new_vals: Vec&lt;u8&gt; = vec![1, 2, 3, 4, 5];     let mut vals: Vec&lt;u8&gt; = vec![u8::MAX; 5];     let mut improved_val: u8 = u8::MAX;     for ..." />
+<meta name="twitter:description" content="I&#39;ve watched some material on DOD, and read a book on it, and see they recommend not using ifs in the ends of loops, especially those called a lot. I haven&#39;t seen a hard proof, but this should avoid branch misprediction in the CPU, and minimize jumps in assembly code.  Here&#39;s my example, in which I can&#39;t see how to get rid of the &#39;if&#39;.   fn main() {          let new_vals: Vec&lt;u8&gt; = vec![1, 2, 3, 4, 5];     let mut vals: Vec&lt;u8&gt; = vec![u8::MAX; 5];     let mut improved_val: u8 = u8::MAX;     for ..." />
+<meta property="og:article:section" content="help" />
+<meta property="og:article:section:color" content="F7941D" />
+<meta name="twitter:label1" value="Reading time" />
+<meta name="twitter:data1" value="2 mins 🕑" />
+<meta name="twitter:label2" value="Likes" />
+<meta name="twitter:data2" value="2 ❤" />
+<meta property="article:published_time" content="2026-12-13T13:11:35+00:00" />
+<meta property="og:ignore_canonical" content="true" />
+
+
+    <link rel="alternate" type="text/markdown" href="https://users.rust-lang.org/t/data-oriented-design-and-a-last-minute-if/144392.md">
+    
+<script type="application/ld+json">{"@context":"http://schema.org","@type":"QAPage","name":"Data-oriented design, and a last-minute \"if\"","datePublished":"2026-12-13T13:11:35.226Z","mainEntity":{"@type":"Question","answerCount":7,"author":{"@type":"Person","name":"culebron","url":"https://users.rust-lang.org/u/culebron"},"dateModified":"2026-12-13T13:12:22.450Z","datePublished":"2026-12-13T13:11:35.226Z","name":"Data-oriented design, and a last-minute \"if\"","text":"I've watched some material on DOD, and read a book on it, and see they recommend not using ifs in the ends of loops, especially those called a lot. I haven't seen a hard proof, but this should avoid branch misprediction in the CPU, and minimize jumps in assembly code.\n\nHere's my example, in which I can't see how to get rid of the 'if'.\n\nfn main() {\n\nlet new_vals: Vec\u003cu8\u003e = vec![1, 2, 3, 4, 5];\n\nlet mut vals: Vec\u003cu8\u003e = vec![u8::MAX; 5];\n\nlet mut improved_val: u8 = u8::MAX;\n\nfor i in 0..5 {\n\nlet new = new_vals[i];\n\nif new \u003c vals[i] {\n\nimproved_val = new.min(improved_val);\n\n}\n\n}\n\nprintln!(\"{improved_val}\");\n\n}\n\nRust Explorer\n\nTrying this code in GodBolt, I don't see much difference: if I comment-out the if but keep the = new.min(...), there's just one jump less.\n\nSo, is this really adding cost, and worth optimizing, and if so, how?","upvoteCount":0,"suggestedAnswer":[{"@type":"Answer","author":{"@type":"Person","name":"jonh","url":"https://users.rust-lang.org/u/jonh"},"dateModified":"2026-12-13T15:14:23.217Z","datePublished":"2026-12-13T14:38:21.242Z","text":"Your missing the first rule of optimisation;\n\nThis still jumps\n\nlet improved_val = new_vals\n\n.iter()\n\n.copied()\n\n.zip(vals)\n\n.filter(|(new, val)| new \u003c val)\n\n.fold(u8::MAX, |imp, (new, _)| new.min(imp));\n\n[image] culebron:\n\nif I comment-out the if\n\nYou have code that does something different. (Which is always an option, if your not a code monkey.)","upvoteCount":0,"url":"https://users.rust-lang.org/t/data-oriented-design-and-a-last-minute-if/144392/2"},{"@type":"Answer","author":{"@type":"Person","name":"mroth","url":"https://users.rust-lang.org/u/mroth"},"dateModified":"2026-12-13T14:41:42.902Z","datePublished":"2026-12-13T14:41:42.879Z","text":"for i in 0..5 {\n\nlet new = new_vals[i];\n\nlet old = vals[i];\n\nlet mask = 0u8.wrapping_sub((new \u003c old) as u8);\n\nlet candidate = new | !mask;\n\nlet m2 = 0u8.wrapping_sub((candidate \u003c improved_val) as u8);\n\nimproved_val ^= (improved_val ^ candidate) \u0026 m2;\n\n}","upvoteCount":1,"url":"https://users.rust-lang.org/t/data-oriented-design-and-a-last-minute-if/144392/3"},{"@type":"Answer","author":{"@type":"Person","name":"Jookia","url":"https://users.rust-lang.org/u/Jookia"},"dateModified":"2026-12-13T14:42:17.818Z","datePublished":"2026-12-13T14:42:17.789Z","text":"I would recommend enabling optimisations and using a function that doesn't know about the inputs like this: Compiler Explorer That way you can get a clearer idea of what the function does.\n\nYour algorithm cannot be effectively parallelised to SIMD because of the if statement. Does this matter? It depends on what your performance goals are.","upvoteCount":1,"url":"https://users.rust-lang.org/t/data-oriented-design-and-a-last-minute-if/144392/4"},{"@type":"Answer","author":{"@type":"Person","name":"jonh","url":"https://users.rust-lang.org/u/jonh"},"dateModified":"2026-12-13T15:16:58.361Z","datePublished":"2026-12-13T15:11:31.495Z","text":"@mroth code might be slower. (Also not too easy. note I prefer if over filter-fold for same reason.) It has shifted ifs into the transistors but made it more sequential. Prediction adds some parallelism. Add to @jookia although not SIMD, with big enough data, the fold can be swapped to a parallel reduce.","upvoteCount":0,"url":"https://users.rust-lang.org/t/data-oriented-design-and-a-last-minute-if/144392/5"},{"@type":"Answer","author":{"@type":"Person","name":"culebron","url":"https://users.rust-lang.org/u/culebron"},"dateModified":"2026-12-13T15:28:58.871Z","datePublished":"2026-12-13T15:28:58.845Z","text":"[image] jonh:\n\nYou have code that does something different. (Which is always an option, if your not a code monkey.)\n\nI know that it does something different, the point was to check what work was the \"if\" creating, and it doesn't seem much.","upvoteCount":0,"url":"https://users.rust-lang.org/t/data-oriented-design-and-a-last-minute-if/144392/6"},{"@type":"Answer","author":{"@type":"Person","name":"culebron","url":"https://users.rust-lang.org/u/culebron"},"dateModified":"2026-12-13T15:29:37.023Z","datePublished":"2026-12-13T15:29:37.001Z","text":"Good point, thanks! Actually, this way my experiment fails miserably: with the 'if' block, the code is ~34 lines, without it it becomes ~95 lines.","upvoteCount":0,"url":"https://users.rust-lang.org/t/data-oriented-design-and-a-last-minute-if/144392/7"},{"@type":"Answer","author":{"@type":"Person","name":"SkiFire13","url":"https://users.rust-lang.org/u/SkiFire13"},"dateModified":"2026-12-13T16:55:11.994Z","datePublished":"2026-12-13T16:55:11.966Z","text":"[image] Jookia:\n\nYour algorithm cannot be effectively parallelised to SIMD because of the if statement.\n\nThis is false, you can definitely apply comparisons like the one in OP's code using SIMD. The way you do this is by computing the result of both the true and false branches, then performing a conditional selection between them. This is of course slower than if the if was not there, but depending on the algorithm it can still give you most of SIMD speed improvements.","upvoteCount":0,"url":"https://users.rust-lang.org/t/data-oriented-design-and-a-last-minute-if/144392/8"}]}}</script>
+  </head>
+  <body class="crawler ">
+    
+    <header>
+  <a href="/">The Rust Programming Language Forum</a>
+</header>
+
+    <div id="main-outlet" class="wrap" role="main">
+        <div id="topic-title">
+    <h1>
+      <a href="/t/data-oriented-design-and-a-last-minute-if/144392">Data-oriented design, and a last-minute &quot;if&quot;</a>
+    </h1>
+
+      <div class="topic-category" itemscope itemtype="http://schema.org/BreadcrumbList">
+          <span itemprop="itemListElement" itemscope itemtype="http://schema.org/ListItem">
+            <a href="/c/help/5" class="badge-wrapper bullet" itemprop="item">
+              <span class='badge-category-bg' style='background-color: #F7941D'></span>
+              <span class='badge-category clear-badge'>
+                <span class='category-name' itemprop='name'>help</span>
+              </span>
+            </a>
+            <meta itemprop="position" content="1" />
+          </span>
+        <span itemprop="itemListElement" itemscope itemtype="http://schema.org/ListItem">
+          <meta itemprop="name" content="Data-oriented design, and a last-minute &quot;if&quot;" />
+          <link itemprop="item" href="https://users.rust-lang.org/t/data-oriented-design-and-a-last-minute-if/144392" />
+          <meta itemprop="position" content="2" />
+        </span>
+      </div>
+
+  </div>
+
+  
+
+    <div itemscope="itemscope" itemtype="https://schema.org/QAPage">
+      <meta itemprop='name' content='Data-oriented design, and a last-minute &quot;if&quot;'>
+      <link itemprop='url' href='https://users.rust-lang.org/t/data-oriented-design-and-a-last-minute-if/144392'>
+      <meta itemprop='datePublished' content='2026-12-13T13:11:35Z'>
+      <meta itemprop='keywords' content=''>
+
+      
+
+        <div itemprop="mainEntity" itemscope="itemscope" itemtype="https://schema.org/Question">
+          <meta itemprop='answerCount' content='7'><meta itemprop='datePublished' content='2026-12-13T13:11:35Z'><meta itemprop='name' content='Data-oriented design, and a last-minute &quot;if&quot;'><meta itemprop='upvoteCount' content='0'>
+
+
+          <div id='post_1' data-qa-question="true" class='topic-body crawler-post'>
+            <div class='crawler-post-meta'>
+              <span class="creator" itemprop="author" itemscope="itemscope" itemtype="http://schema.org/Person">
+                <a rel='nofollow' href='https://users.rust-lang.org/u/culebron'><span itemprop="name">culebron</span></a>
+                  <meta itemprop='url' content='https://users.rust-lang.org/u/culebron'>
+                
+              </span>
+
+
+
+              <span class="crawler-post-infos">
+                  <time  datetime='2026-12-13T13:11:35Z' class='post-time'>
+                    December 13, 2026,  1:11pm
+                  </time>
+                  <meta itemprop='dateModified' content='2026-12-13T13:12:22Z'>
+              <span itemprop="position">1</span>
+              </span>
+            </div>
+            <div class='post' itemprop="text">
+              <p>I've watched some material on DOD, and read a book on it, and see they recommend not using ifs in the ends of loops, especially those called a lot. I haven't seen a hard proof, but this should avoid branch misprediction in the CPU, and minimize jumps in assembly code.</p>
+<p>Here's my example, in which I can't see how to get rid of the 'if'.</p>
+<pre data-code-wrap="rust"><code class="lang-rust">
+fn main() {
+    
+    let new_vals: Vec&lt;u8&gt; = vec![1, 2, 3, 4, 5];
+    let mut vals: Vec&lt;u8&gt; = vec![u8::MAX; 5];
+    let mut improved_val: u8 = u8::MAX;
+    for i in 0..5 {
+        let new = new_vals[i];
+        
+        if new &lt; vals[i] {
+            improved_val = new.min(improved_val);
+        }
+    }
+    println!("{improved_val}");
+    
+}
+</code></pre>
+<p><a href="https://www.rustexplorer.com/b#CmZuIG1haW4oKSB7CiAgICAKICAgIGxldCBuZXdfdmFsczogVmVjPHU4PiA9IHZlYyFbMSwgMiwgMywgNCwgNV07CiAgICBsZXQgbXV0IHZhbHM6IFZlYzx1OD4gPSB2ZWMhW3U4OjpNQVg7IDVdOwogICAgbGV0IG11dCBpbXByb3ZlZF92YWw6IHU4ID0gdTg6Ok1BWDsKICAgIGZvciBpIGluIDAuLjUgewogICAgICAgIGxldCBuZXcgPSBuZXdfdmFsc1tpXTsKICAgICAgICAKICAgICAgICBpZiBuZXcgPCB2YWxzW2ldIHsKICAgICAgICAgICAgaW1wcm92ZWRfdmFsID0gbmV3Lm1pbihpbXByb3ZlZF92YWwpOwogICAgICAgIH0KICAgIH0KICAgIHByaW50bG4hKCJ7aW1wcm92ZWRfdmFsfSIpOwogICAgCn0=" rel="noopener nofollow ugc">Rust Explorer</a></p>
+<p>Trying <a href="https://godbolt.org/#g:!((g:!((g:!((h:codeEditor,i:(filename:'1',fontScale:14,fontUsePx:'0',j:1,lang:rust,selection:(endColumn:9,endLineNumber:9,positionColumn:9,positionLineNumber:9,selectionStartColumn:9,selectionStartLineNumber:9,startColumn:9,startLineNumber:9),source:'%23%5Bunsafe(no_mangle)%5D%0Afn+main()+%7B%0A++++%0A++++let+new_vals:+Vec%3Cu8%3E+%3D+vec!!%5B1,+2,+3,+4,+5%5D%3B%0A++++let+mut+vals:+Vec%3Cu8%3E+%3D+vec!!%5Bu8::MAX%3B+5%5D%3B%0A++++let+mut+improved_val:+u8+%3D+u8::MAX%3B%0A++++for+i+in+0..5+%7B%0A++++++++let+new+%3D+new_vals%5Bi%5D%3B%0A++++++++if+new+%3C+vals%5Bi%5D+%7B%0A++++++++++++improved_val+%3D+new.min(improved_val)%3B%0A++++++++%7D%0A++++++++vals%5Bi%5D+%3D+new.min(vals%5Bi%5D)%3B%0A++++%7D%0A++++println!!(%22%7Bimproved_val%7D%22)%3B%0A++++%0A%7D'),l:'5',n:'0',o:'Rust+source+%231',t:'0')),k:50,l:'4',n:'0',o:'',s:0,t:'0'),(g:!((h:compiler,i:(compiler:r1990,filters:(b:'0',binary:'1',binaryObject:'1',commentOnly:'0',debugCalls:'1',demangle:'0',directives:'0',execute:'1',intel:'0',libraryCode:'0',trim:'1',verboseDemangling:'0'),flagsViewOpen:'1',fontScale:14,fontUsePx:'0',j:1,lang:rust,libs:!(),options:'',overrides:!((name:edition,value:'2024')),selection:(endColumn:1,endLineNumber:1,positionColumn:1,positionLineNumber:1,selectionStartColumn:1,selectionStartLineNumber:1,startColumn:1,startLineNumber:1),source:1),l:'5',n:'0',o:'+rustc+1.99.0+(Editor+%231)',t:'0')),k:50,l:'4',n:'0',o:'',s:0,t:'0')),l:'2',n:'0',o:'',t:'0')),version:4" rel="noopener nofollow ugc">this code in GodBolt</a>, I don't see much difference: if I <a href="https://godbolt.org/#g:!((g:!((g:!((h:codeEditor,i:(filename:'1',fontScale:14,fontUsePx:'0',j:1,lang:rust,selection:(endColumn:11,endLineNumber:11,positionColumn:11,positionLineNumber:11,selectionStartColumn:11,selectionStartLineNumber:11,startColumn:11,startLineNumber:11),source:'%23%5Bunsafe(no_mangle)%5D%0Afn+main()+%7B%0A++++%0A++++let+new_vals:+Vec%3Cu8%3E+%3D+vec!!%5B1,+2,+3,+4,+5%5D%3B%0A++++let+mut+vals:+Vec%3Cu8%3E+%3D+vec!!%5Bu8::MAX%3B+5%5D%3B%0A++++let+mut+improved_val:+u8+%3D+u8::MAX%3B%0A++++for+i+in+0..5+%7B%0A++++++++let+new+%3D+new_vals%5Bi%5D%3B%0A++++++++//if+new+%3C+vals%5Bi%5D+%7B%0A++++++++++++improved_val+%3D+new.min(improved_val)%3B%0A++++++++//%7D%0A++++++++vals%5Bi%5D+%3D+new.min(vals%5Bi%5D)%3B%0A++++%7D%0A++++println!!(%22%7Bimproved_val%7D%22)%3B%0A++++%0A%7D'),l:'5',n:'0',o:'Rust+source+%231',t:'0')),k:50,l:'4',n:'0',o:'',s:0,t:'0'),(g:!((h:compiler,i:(compiler:r1990,filters:(b:'0',binary:'1',binaryObject:'1',commentOnly:'0',debugCalls:'1',demangle:'0',directives:'0',execute:'1',intel:'0',libraryCode:'0',trim:'1',verboseDemangling:'0'),flagsViewOpen:'1',fontScale:14,fontUsePx:'0',j:1,lang:rust,libs:!(),options:'',overrides:!((name:edition,value:'2024')),selection:(endColumn:1,endLineNumber:1,positionColumn:1,positionLineNumber:1,selectionStartColumn:1,selectionStartLineNumber:1,startColumn:1,startLineNumber:1),source:1),l:'5',n:'0',o:'+rustc+1.99.0+(Editor+%231)',t:'0')),k:50,l:'4',n:'0',o:'',s:0,t:'0')),l:'2',n:'0',o:'',t:'0')),version:4" rel="noopener nofollow ugc">comment-out the <code>if</code></a> but keep the <code>= new.min(...)</code>, there's just one jump less.</p>
+<p>So, is this really adding cost, and worth optimizing, and if so, how?</p>
+            </div>
+
+
+
+            
+
+
+          </div>
+          <div id='post_2' itemprop="suggestedAnswer" itemscope="itemscope" itemtype="https://schema.org/Answer" class='topic-body crawler-post'>
+            <div class='crawler-post-meta'>
+              <span class="creator" itemprop="author" itemscope="itemscope" itemtype="http://schema.org/Person">
+                <a rel='nofollow' href='https://users.rust-lang.org/u/jonh'><span itemprop="name">jonh</span></a>
+                  <meta itemprop='url' content='https://users.rust-lang.org/u/jonh'>
+                
+              </span>
+
+
+
+              <span class="crawler-post-infos">
+                  <time itemprop="datePublished" datetime='2026-12-13T14:38:21Z' class='post-time'>
+                    December 13, 2026,  2:38pm
+                  </time>
+                  <meta itemprop='dateModified' content='2026-12-13T15:14:23Z'>
+              <span itemprop="position">2</span>
+              </span>
+            </div>
+            <div class='post' itemprop="text">
+              <p>Your missing the first rule of optimisation; <span class="spoiler">Don't</span></p>
+<p>This still jumps</p>
+<pre data-code-wrap="rust"><code class="lang-rust">    let improved_val = new_vals
+        .iter()
+        .copied()
+        .zip(vals)
+        .filter(|(new, val)| new &lt; val)
+        .fold(u8::MAX, |imp, (new, _)| new.min(imp));
+</code></pre>
+<aside class="quote no-group" data-username="culebron" data-post="1" data-topic="144392">
+<div class="title">
+<div class="quote-controls"></div>
+<img alt="" width="24" height="24" src="https://sea1.discourse-cdn.com/flex019/user_avatar/users.rust-lang.org/culebron/48/23502_2.png" class="avatar"> culebron:</div>
+<blockquote>
+<p>if I <a href="https://godbolt.org/#g:!((g:!((g:!((h:codeEditor,i:(filename:'1',fontScale:14,fontUsePx:'0',j:1,lang:rust,selection:(endColumn:11,endLineNumber:11,positionColumn:11,positionLineNumber:11,selectionStartColumn:11,selectionStartLineNumber:11,startColumn:11,startLineNumber:11),source:'%23%5Bunsafe(no_mangle)%5D%0Afn+main()+%7B%0A++++%0A++++let+new_vals:+Vec%3Cu8%3E+%3D+vec!!%5B1,+2,+3,+4,+5%5D%3B%0A++++let+mut+vals:+Vec%3Cu8%3E+%3D+vec!!%5Bu8::MAX%3B+5%5D%3B%0A++++let+mut+improved_val:+u8+%3D+u8::MAX%3B%0A++++for+i+in+0..5+%7B%0A++++++++let+new+%3D+new_vals%5Bi%5D%3B%0A++++++++//if+new+%3C+vals%5Bi%5D+%7B%0A++++++++++++improved_val+%3D+new.min(improved_val)%3B%0A++++++++//%7D%0A++++++++vals%5Bi%5D+%3D+new.min(vals%5Bi%5D)%3B%0A++++%7D%0A++++println!!(%22%7Bimproved_val%7D%22)%3B%0A++++%0A%7D'),l:'5',n:'0',o:'Rust+source+%231',t:'0')),k:50,l:'4',n:'0',o:'',s:0,t:'0'),(g:!((h:compiler,i:(compiler:r1990,filters:(b:'0',binary:'1',binaryObject:'1',commentOnly:'0',debugCalls:'1',demangle:'0',directives:'0',execute:'1',intel:'0',libraryCode:'0',trim:'1',verboseDemangling:'0'),flagsViewOpen:'1',fontScale:14,fontUsePx:'0',j:1,lang:rust,libs:!(),options:'',overrides:!((name:edition,value:'2024')),selection:(endColumn:1,endLineNumber:1,positionColumn:1,positionLineNumber:1,selectionStartColumn:1,selectionStartLineNumber:1,startColumn:1,startLineNumber:1),source:1),l:'5',n:'0',o:'+rustc+1.99.0+(Editor+%231)',t:'0')),k:50,l:'4',n:'0',o:'',s:0,t:'0')),l:'2',n:'0',o:'',t:'0')),version:4" rel="noopener nofollow ugc">comment-out the <code>if</code></a></p>
+</blockquote>
+</aside>
+<p>You have code that does something different. (Which is always an option, if your not a code monkey.)</p>
+            </div>
+
+
+
+            
+
+<meta itemprop='upvoteCount' content='0'><meta itemprop='url' content='https://users.rust-lang.org/t/data-oriented-design-and-a-last-minute-if/144392/2'>
+          </div>
+          <div id='post_3' itemprop="suggestedAnswer" itemscope="itemscope" itemtype="https://schema.org/Answer" class='topic-body crawler-post'>
+            <div class='crawler-post-meta'>
+              <span class="creator" itemprop="author" itemscope="itemscope" itemtype="http://schema.org/Person">
+                <a rel='nofollow' href='https://users.rust-lang.org/u/mroth'><span itemprop="name">mroth</span></a>
+                  <meta itemprop='url' content='https://users.rust-lang.org/u/mroth'>
+                
+              </span>
+
+
+
+              <span class="crawler-post-infos">
+                  <time itemprop="datePublished" datetime='2026-12-13T14:41:42Z' class='post-time'>
+                    December 13, 2026,  2:41pm
+                  </time>
+                  <meta itemprop='dateModified' content='2026-12-13T14:41:42Z'>
+              <span itemprop="position">3</span>
+              </span>
+            </div>
+            <div class='post' itemprop="text">
+              <pre data-code-wrap="rust"><code class="lang-rust">    for i in 0..5 {
+        let new = new_vals[i];
+        let old = vals[i];
+
+        let mask = 0u8.wrapping_sub((new &lt; old) as u8);
+        let candidate = new | !mask;
+
+        let m2 = 0u8.wrapping_sub((candidate &lt; improved_val) as u8);
+        improved_val ^= (improved_val ^ candidate) &amp; m2;
+    }
+</code></pre>
+            </div>
+
+
+
+            
+
+<meta itemprop='upvoteCount' content='1'><meta itemprop='url' content='https://users.rust-lang.org/t/data-oriented-design-and-a-last-minute-if/144392/3'>
+          </div>
+          <div id='post_4' itemprop="suggestedAnswer" itemscope="itemscope" itemtype="https://schema.org/Answer" class='topic-body crawler-post'>
+            <div class='crawler-post-meta'>
+              <span class="creator" itemprop="author" itemscope="itemscope" itemtype="http://schema.org/Person">
+                <a rel='nofollow' href='https://users.rust-lang.org/u/Jookia'><span itemprop="name">Jookia</span></a>
+                  <meta itemprop='url' content='https://users.rust-lang.org/u/Jookia'>
+                
+              </span>
+
+
+
+              <span class="crawler-post-infos">
+                  <time itemprop="datePublished" datetime='2026-12-13T14:42:17Z' class='post-time'>
+                    December 13, 2026,  2:42pm
+                  </time>
+                  <meta itemprop='dateModified' content='2026-12-13T14:42:17Z'>
+              <span itemprop="position">4</span>
+              </span>
+            </div>
+            <div class='post' itemprop="text">
+              <p>I would recommend enabling optimisations and using a function that doesn't know about the inputs like this: <a href="https://godbolt.org/z/oxod3Maxb" class="inline-onebox">Compiler Explorer</a> That way you can get a clearer idea of what the function does.</p>
+<p>Your algorithm cannot be effectively parallelised to SIMD because of the if statement. Does this matter? It depends on what your performance goals are.</p>
+            </div>
+
+
+
+            
+
+<meta itemprop='upvoteCount' content='1'><meta itemprop='url' content='https://users.rust-lang.org/t/data-oriented-design-and-a-last-minute-if/144392/4'>
+          </div>
+          <div id='post_5' itemprop="suggestedAnswer" itemscope="itemscope" itemtype="https://schema.org/Answer" class='topic-body crawler-post'>
+            <div class='crawler-post-meta'>
+              <span class="creator" itemprop="author" itemscope="itemscope" itemtype="http://schema.org/Person">
+                <a rel='nofollow' href='https://users.rust-lang.org/u/jonh'><span itemprop="name">jonh</span></a>
+                  <meta itemprop='url' content='https://users.rust-lang.org/u/jonh'>
+                
+              </span>
+
+
+
+              <span class="crawler-post-infos">
+                  <time itemprop="datePublished" datetime='2026-12-13T15:11:31Z' class='post-time'>
+                    December 13, 2026,  3:11pm
+                  </time>
+                  <meta itemprop='dateModified' content='2026-12-13T15:16:58Z'>
+              <span itemprop="position">5</span>
+              </span>
+            </div>
+            <div class='post' itemprop="text">
+              <p><a class="mention" href="/u/mroth">@mroth</a> code might be slower. (Also not too easy. note I prefer if over filter-fold for same reason.) It has shifted ifs into the transistors but made it more sequential. Prediction adds some parallelism. Add to <a class="mention" href="/u/jookia">@jookia</a> although not SIMD, with big enough data, the <code>fold</code> can be swapped to a parallel <a href="https://docs.rs/rayon/latest/rayon/iter/trait.ParallelIterator.html#method.reduce" rel="noopener nofollow ugc">reduce</a>.</p>
+            </div>
+
+
+
+            
+
+<meta itemprop='upvoteCount' content='0'><meta itemprop='url' content='https://users.rust-lang.org/t/data-oriented-design-and-a-last-minute-if/144392/5'>
+          </div>
+          <div id='post_6' itemprop="suggestedAnswer" itemscope="itemscope" itemtype="https://schema.org/Answer" class='topic-body crawler-post'>
+            <div class='crawler-post-meta'>
+              <span class="creator" itemprop="author" itemscope="itemscope" itemtype="http://schema.org/Person">
+                <a rel='nofollow' href='https://users.rust-lang.org/u/culebron'><span itemprop="name">culebron</span></a>
+                  <meta itemprop='url' content='https://users.rust-lang.org/u/culebron'>
+                
+              </span>
+
+
+
+              <span class="crawler-post-infos">
+                  <time itemprop="datePublished" datetime='2026-12-13T15:28:58Z' class='post-time'>
+                    December 13, 2026,  3:28pm
+                  </time>
+                  <meta itemprop='dateModified' content='2026-12-13T15:28:58Z'>
+              <span itemprop="position">6</span>
+              </span>
+            </div>
+            <div class='post' itemprop="text">
+              <aside class="quote no-group" data-username="jonh" data-post="2" data-topic="144392">
+<div class="title">
+<div class="quote-controls"></div>
+<img alt="" width="24" height="24" src="https://avatars.discourse-cdn.com/v4/letter/j/dec6dc/48.png" class="avatar"> jonh:</div>
+<blockquote>
+<p>You have code that does something different. (Which is always an option, if your not a code monkey.)</p>
+</blockquote>
+</aside>
+<p>I know that it does something different, the point was to check what work was the "if" creating, and it doesn't seem much.</p>
+            </div>
+
+
+
+            
+
+<meta itemprop='upvoteCount' content='0'><meta itemprop='url' content='https://users.rust-lang.org/t/data-oriented-design-and-a-last-minute-if/144392/6'>
+          </div>
+          <div id='post_7' itemprop="suggestedAnswer" itemscope="itemscope" itemtype="https://schema.org/Answer" class='topic-body crawler-post'>
+            <div class='crawler-post-meta'>
+              <span class="creator" itemprop="author" itemscope="itemscope" itemtype="http://schema.org/Person">
+                <a rel='nofollow' href='https://users.rust-lang.org/u/culebron'><span itemprop="name">culebron</span></a>
+                  <meta itemprop='url' content='https://users.rust-lang.org/u/culebron'>
+                
+              </span>
+
+
+
+              <span class="crawler-post-infos">
+                  <time itemprop="datePublished" datetime='2026-12-13T15:29:37Z' class='post-time'>
+                    December 13, 2026,  3:29pm
+                  </time>
+                  <meta itemprop='dateModified' content='2026-12-13T15:29:37Z'>
+              <span itemprop="position">7</span>
+              </span>
+            </div>
+            <div class='post' itemprop="text">
+              <p>Good point, thanks! Actually, this way my experiment fails miserably: with the 'if' block, the code is ~34 lines, without it it becomes ~95 lines.</p>
+            </div>
+
+
+
+            
+
+<meta itemprop='upvoteCount' content='0'><meta itemprop='url' content='https://users.rust-lang.org/t/data-oriented-design-and-a-last-minute-if/144392/7'>
+          </div>
+          <div id='post_8' itemprop="suggestedAnswer" itemscope="itemscope" itemtype="https://schema.org/Answer" class='topic-body crawler-post'>
+            <div class='crawler-post-meta'>
+              <span class="creator" itemprop="author" itemscope="itemscope" itemtype="http://schema.org/Person">
+                <a rel='nofollow' href='https://users.rust-lang.org/u/SkiFire13'><span itemprop="name">SkiFire13</span></a>
+                  <meta itemprop='url' content='https://users.rust-lang.org/u/SkiFire13'>
+                
+              </span>
+
+
+
+              <span class="crawler-post-infos">
+                  <time itemprop="datePublished" datetime='2026-12-13T16:55:11Z' class='post-time'>
+                    December 13, 2026,  4:55pm
+                  </time>
+                  <meta itemprop='dateModified' content='2026-12-13T16:55:11Z'>
+              <span itemprop="position">8</span>
+              </span>
+            </div>
+            <div class='post' itemprop="text">
+              <aside class="quote no-group" data-username="Jookia" data-post="4" data-topic="144392">
+<div class="title">
+<div class="quote-controls"></div>
+<img alt="" width="24" height="24" src="https://avatars.discourse-cdn.com/v4/letter/j/5daacb/48.png" class="avatar"> Jookia:</div>
+<blockquote>
+<p>Your algorithm cannot be effectively parallelised to SIMD because of the if statement.</p>
+</blockquote>
+</aside>
+<p>This is false, you can definitely apply comparisons like the one in OP's code using SIMD. The way you do this is by computing the result of both the true and false branches, then performing a conditional selection between them. This is of course slower than if the <code>if</code> was not there, but depending on the algorithm it can still give you most of SIMD speed improvements.</p>
+            </div>
+
+
+
+            
+
+<meta itemprop='upvoteCount' content='0'><meta itemprop='url' content='https://users.rust-lang.org/t/data-oriented-design-and-a-last-minute-if/144392/8'>
+          </div>
+
+        </div>
+    </div>
+
+
+    <div id="related-topics" class="more-topics__list " role="complementary" aria-labelledby="related-topics-title">
+  <h3 id="related-topics-title" class="more-topics__list-title">
+    Related topics
+  </h3>
+  <div class="topic-list-container" itemscope itemtype='http://schema.org/ItemList'>
+    <meta itemprop='itemListOrder' content='http://schema.org/ItemListOrderDescending'>
+    <table class='topic-list'>
+      <thead>
+        <tr>
+          <th>Topic</th>
+          <th></th>
+          <th class="replies">Replies</th>
+          <th class="views">Views</th>
+          <th>Activity</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="topic-list-item" id="topic-list-item-113361">
+            <td class="main-link" itemprop='itemListElement' itemscope itemtype='http://schema.org/ListItem'>
+              <meta itemprop='position' content='1'>
+              <span class="link-top-line">
+                <a itemprop='url' href='https://users.rust-lang.org/t/performance-degradation-when-changing-while-loop-to-if-statement/113361' class='title raw-link raw-topic-link'>Performance degradation when changing while loop to if statement</a>
+              </span>
+              <div class="link-bottom-line">
+                  <a href='/c/help/5' class='badge-wrapper bullet'>
+                    <span class='badge-category-bg' style='background-color: #F7941D'></span>
+                    <span class='badge-category clear-badge'>
+                      <span class='category-name'>help</span>
+                    </span>
+                  </a>
+                  <div class="discourse-tags">
+                  </div>
+              </div>
+            </td>
+            <td class="replies">
+              <span class='posts' title='posts'>8</span>
+            </td>
+            <td class="views">
+              <span class='views' title='views'>577</span>
+            </td>
+            <td>
+              June 24, 2024
+            </td>
+          </tr>
+          <tr class="topic-list-item" id="topic-list-item-73564">
+            <td class="main-link" itemprop='itemListElement' itemscope itemtype='http://schema.org/ListItem'>
+              <meta itemprop='position' content='2'>
+              <span class="link-top-line">
+                <a itemprop='url' href='https://users.rust-lang.org/t/matching-vs-if-else/73564' class='title raw-link raw-topic-link'>Matching vs. If Else</a>
+              </span>
+              <div class="link-bottom-line">
+                  <a href='/c/help/5' class='badge-wrapper bullet'>
+                    <span class='badge-category-bg' style='background-color: #F7941D'></span>
+                    <span class='badge-category clear-badge'>
+                      <span class='category-name'>help</span>
+                    </span>
+                  </a>
+                  <div class="discourse-tags">
+                  </div>
+              </div>
+            </td>
+            <td class="replies">
+              <span class='posts' title='posts'>23</span>
+            </td>
+            <td class="views">
+              <span class='views' title='views'>7344</span>
+            </td>
+            <td>
+              March 31, 2022
+            </td>
+          </tr>
+          <tr class="topic-list-item" id="topic-list-item-85749">
+            <td class="main-link" itemprop='itemListElement' itemscope itemtype='http://schema.org/ListItem'>
+              <meta itemprop='position' content='3'>
+              <span class="link-top-line">
+                <a itemprop='url' href='https://users.rust-lang.org/t/setting-a-bit-without-branching/85749' class='title raw-link raw-topic-link'>Setting a bit without branching</a>
+              </span>
+              <div class="link-bottom-line">
+                  <a href='/c/uncategorized/1' class='badge-wrapper bullet'>
+                    <span class='badge-category-bg' style='background-color: #7a654f'></span>
+                    <span class='badge-category clear-badge'>
+                      <span class='category-name'>uncategorized</span>
+                    </span>
+                  </a>
+                  <div class="discourse-tags">
+                  </div>
+              </div>
+            </td>
+            <td class="replies">
+              <span class='posts' title='posts'>12</span>
+            </td>
+            <td class="views">
+              <span class='views' title='views'>1698</span>
+            </td>
+            <td>
+              December 13, 2022
+            </td>
+          </tr>
+          <tr class="topic-list-item" id="topic-list-item-89117">
+            <td class="main-link" itemprop='itemListElement' itemscope itemtype='http://schema.org/ListItem'>
+              <meta itemprop='position' content='4'>
+              <span class="link-top-line">
+                <a itemprop='url' href='https://users.rust-lang.org/t/pushing-down-array-allocation-down-into-branches-makes-code-significantly-slower/89117' class='title raw-link raw-topic-link'>Pushing down array allocation down into branches makes code significantly slower</a>
+              </span>
+              <div class="link-bottom-line">
+                  <a href='/c/help/5' class='badge-wrapper bullet'>
+                    <span class='badge-category-bg' style='background-color: #F7941D'></span>
+                    <span class='badge-category clear-badge'>
+                      <span class='category-name'>help</span>
+                    </span>
+                  </a>
+                  <div class="discourse-tags">
+                  </div>
+              </div>
+            </td>
+            <td class="replies">
+              <span class='posts' title='posts'>2</span>
+            </td>
+            <td class="views">
+              <span class='views' title='views'>436</span>
+            </td>
+            <td>
+              February 11, 2023
+            </td>
+          </tr>
+          <tr class="topic-list-item" id="topic-list-item-16436">
+            <td class="main-link" itemprop='itemListElement' itemscope itemtype='http://schema.org/ListItem'>
+              <meta itemprop='position' content='5'>
+              <span class="link-top-line">
+                <a itemprop='url' href='https://users.rust-lang.org/t/has-rust-compiler-made-any-optimization-for-conditional-operations/16436' class='title raw-link raw-topic-link'>Has Rust compiler made any optimization for conditional operations?</a>
+              </span>
+              <div class="link-bottom-line">
+                  <a href='/c/help/5' class='badge-wrapper bullet'>
+                    <span class='badge-category-bg' style='background-color: #F7941D'></span>
+                    <span class='badge-category clear-badge'>
+                      <span class='category-name'>help</span>
+                    </span>
+                  </a>
+                  <div class="discourse-tags">
+                  </div>
+              </div>
+            </td>
+            <td class="replies">
+              <span class='posts' title='posts'>4</span>
+            </td>
+            <td class="views">
+              <span class='views' title='views'>1145</span>
+            </td>
+            <td>
+              March 26, 2018
+            </td>
+          </tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+
+
+
+
+    </div>
+    <footer class="container wrap">
+  <nav class='crawler-nav'>
+    <ul>
+      <li itemscope itemtype='http://schema.org/SiteNavigationElement'>
+        <span itemprop='name'>
+          <a href='/' itemprop="url">Home </a>
+        </span>
+      </li>
+      <li itemscope itemtype='http://schema.org/SiteNavigationElement'>
+        <span itemprop='name'>
+          <a href='/categories' itemprop="url">Categories </a>
+        </span>
+      </li>
+      
+      <li itemscope itemtype='http://schema.org/SiteNavigationElement'>
+        <span itemprop='name'>
+          <a href='/guidelines' itemprop="url">Guidelines </a>
+        </span>
+      </li>
+        <li itemscope itemtype='http://schema.org/SiteNavigationElement'>
+          <span itemprop='name'>
+            <a href='/tos' itemprop="url">Terms of Service </a>
+          </span>
+        </li>
+    </ul>
+  </nav>
+  <p class='powered-by-link'>Powered by <a href="https://www.discourse.org">Discourse</a>, best viewed with JavaScript enabled</p>
+</footer>
+
+    
+    
+  </body>
+  
+</html>

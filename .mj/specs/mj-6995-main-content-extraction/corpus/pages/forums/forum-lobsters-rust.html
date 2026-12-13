@@ -1,0 +1,723 @@
+<!doctype html>
+<html lang="en" >
+<head>
+  <meta http-equiv="content-type" content="text/html; charset=utf-8">
+  <link rel="icon" sizes="144x144" type="image/png" href="/touch-icon-144.png">
+  <link rel="apple-touch-icon" sizes="57x57" href="/touch-icon.png">
+  <link rel="apple-touch-icon" sizes="114x114" href="/touch-icon.png">
+  <link rel="apple-touch-icon" sizes="72x72" href="/touch-icon-144.png">
+  <link rel="apple-touch-icon" sizes="144x144" href="/touch-icon-144.png">
+  <link rel="manifest" href="/manifest.json">
+  <link rel="search" type="application/opensearchdescription+xml" href="/opensearch.xml" title="Lobsters">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="always">
+  <meta name="theme-color" content="#AC130D">
+  <meta name="story-flags" content="{&quot;O&quot;:&quot;Off-topic&quot;,&quot;A&quot;:&quot;Already Posted&quot;,&quot;B&quot;:&quot;Broken Link&quot;,&quot;S&quot;:&quot;Spam&quot;,&quot;&quot;:&quot;Cancel&quot;}">
+  <meta name="comment-flags" content="{&quot;O&quot;:&quot;Off-topic&quot;,&quot;M&quot;:&quot;Me-too&quot;,&quot;T&quot;:&quot;Troll&quot;,&quot;U&quot;:&quot;Unkind&quot;,&quot;S&quot;:&quot;Spam&quot;,&quot;&quot;:&quot;Cancel&quot;}">
+
+    <meta property="og:type" content="article">
+    <meta property="og:site_name" content="Lobsters">
+    <meta property="og:title" content="And now we are Rust">
+    <meta property="og:description" content="8 comments">
+    <meta property="og:image" content="https://lobste.rs/story_image/fo3c2p.png">
+    <meta property="article:author" content="https://lobste.rs/~diktomat">
+  <link rel="shortcut icon" href="/favicon.ico">
+    <link href="https://lobste.rs/s/fo3c2p/now_we_are_rust" rev="canonical" rel="self alternate shorter shorturl shortlink">
+  <title>And now we are Rust | Lobsters</title>
+
+    <link rel="stylesheet" href="/application.css">
+    <link rel="stylesheet" href="/system-system.css">
+    <script src="/application.js" type="module"></script>
+
+  <meta name="csrf-param" content="authenticity_token">
+<meta name="csrf-token" content="LDcQ6wtRVcpPpQz63bC33-c3qbdv-QTit6avCOL5ru3hMnv0Aegj63-amNNct5wKNAmTSu58Jh7HUfW8D5Dz_g">
+  <meta name="robots" content="noai, noimageai">
+    <script type="speculationrules" nonce="A1VHWhvqPJHHWyrtP0YfRg==">
+      {
+        "prefetch": [
+          {
+            "where": {
+              "href_matches": "/*"
+            },
+            "eagerness": "moderate"
+          }
+        ]
+      }
+    </script>
+</head>
+<body data-username=''>
+  <header id="header">
+    <div id="header-top">
+      <h1 id="logo" class="">
+        <svg aria-hidden="true"><rect width="100%" height="100%" fill="#ac130d"/></svg>
+        <a href="/" title="Lobsters (Current traffic: 0%)">
+          <b class="sr-only" aria-hidden="true">Lobsters</b>
+        </a>
+      </h1>
+
+      <nav aria-label="Menu">
+        <ul>
+          <li><a href="/active">Active</a></li>
+          <li><a href="/recent">Recent</a></li>
+          <li><a href="/comments">Comments</a></li>
+
+
+          <li><a href="/search">Search</a></li>
+
+
+            <li class="push-right"><a href="/login">Login</a></li>
+        </ul>
+      </nav>
+    </div>
+
+
+  </header>
+
+  <main id="inside">
+
+
+    
+<ol class="stories">
+  
+
+
+<li id="story_fo3c2p" data-shortid="fo3c2p" class="story">
+<div class="story_liner h-entry">
+  <div class="voters">
+    <a class="upvoter" href="/login">35</a>
+  </div>
+
+    <div class="details" id="header_story_01m9q8rnngepv8hkbhrde07s9m">
+      <h2 class="link h-cite u-repost-of">
+        <a href="https://www.patreon.com/bcachefs/posts/and-now-we-are-178028089" rel="ugc noreferrer" class="u-url">And now we are Rust</a>
+      </h2>
+
+
+      
+<ul class="tags" aria-label="Tags">
+    <li><a aria-label="Tag release" class="tag tag_release" title="Software releases and announcements" href="/t/release">release</a></li>
+    <li><a aria-label="Tag rust" class="tag tag_rust" title="Rust programming" href="/t/rust">rust</a></li>
+</ul>
+
+
+        <a class="domain" href="/domains/patreon.com">patreon.com</a>
+
+      <div class="byline">
+        <span>via</span>
+        <a tabindex="-1" aria-hidden="true" href="/~diktomat"><img srcset="/avatars/diktomat-16.png 1x, /avatars/diktomat-32.png 2x" class="avatar" alt="" loading="lazy" decoding="async" src="/avatars/diktomat-16.png" width="16" height="16"></a>
+        <a class="u-author h-card" href="/~diktomat">diktomat</a> 
+
+          <time title="2026-12-13 02:37:00" datetime="2026-12-13 02:37:00" data-at-unix="1797151020">2026-12-13 02:37:00</time>
+
+
+
+
+
+            <span aria-hidden="true"> | </span>
+            
+<details class="caches" name="caches">
+  <summary>caches</summary>
+  <ul>
+    <li><a href="https://web.archive.org/web/3/https%3A%2F%2Fwww.patreon.com%2Fbcachefs%2Fposts%2Fand-now-we-are-178028089">Archive.org</a></li>
+    <li><a href="https://ghostarchive.org/search?term=https%3A%2F%2Fwww.patreon.com%2Fbcachefs%2Fposts%2Fand-now-we-are-178028089">Ghostarchive</a></li>
+  </ul>
+</details>
+
+
+
+
+          <span class="comments_label">
+            <span aria-hidden="true"> | </span>
+              <a href="#comments-fo3c2p">8 comments</a>
+          </span>
+
+            <span> <span aria-hidden="true"> | </span>+38, 3 spam </span>
+      </div>
+    </div>
+
+
+</div>
+</li>
+
+</ol>
+
+<div class="story_content">
+
+
+
+</div>
+
+
+
+    <ol class="comments comments1">
+        <li class="comments_subtree">
+<div class="comment_form_container" data-shortid="">
+<form action="/comments" accept-charset="UTF-8" method="post"><input type="hidden" name="authenticity_token" value="zjCch97Jk7ZLRp1beCrI2ovItGiF8jjpkaC3m4zdd1Xp2rwg7tjbhDf0kZKw9fG-Lf9VCsXOBRAWVO9Ft9hs8g" autocomplete="off">
+
+  <input autocomplete="off" value="fo3c2p" type="hidden" name="story_id" id="story_id" />
+  <input autocomplete="off" value="post" type="hidden" name="_method" id="_method" />
+
+
+
+
+  <div class="full-width">
+    <textarea rows="5" disabled="disabled" placeholder="You must be logged in to leave a comment." required="required" name="comment" id="comment">
+</textarea>
+
+    <div class="controls">
+      <div class="buttons">
+        <input type="submit" name="commit" value="Post" class="comment-post" disabled="disabled" data-disable-with="Post">
+        &nbsp;
+        <button name="button" type="button" class="comment-preview" disabled="disabled">Preview</button>
+      </div>
+
+
+    </div>
+  </div>
+
+  <p></p>
+</form>
+<div class="preview">
+</div>
+
+</div>
+</li>
+
+      <li class="comments_subtree" id="comments-fo3c2p">
+
+        <ol class="comments" id="story_comments">
+  
+
+<li class="comments_subtree">
+    <input
+    id="comment_folder_ajhj24"
+    class="comment_folder_button" type="checkbox"
+
+  >
+
+<div id="c_ajhj24"
+  data-shortid="ajhj24"
+  class="comment
+    
+    
+    
+    
+  ">
+
+  <div class="voters">
+      <label for="comment_folder_ajhj24" class="comment_folder"></label>
+        <a class="upvoter" title="22" href="/login">22</a>
+  </div>
+
+  <div class="details">
+    <div class="byline">
+      <span class="">
+        <a tabindex="-1" aria-hidden="true" href="/~LucidLynx"><img srcset="/avatars/LucidLynx-16.png 1x, /avatars/LucidLynx-32.png 2x" class="avatar" alt="" loading="lazy" decoding="async" src="/avatars/LucidLynx-16.png" width="16" height="16"></a>
+        <a href="/~LucidLynx">LucidLynx</a>
+        
+
+
+            <a href="/c/ajhj24"><time title="2026-12-13 03:26:57" datetime="2026-12-13 03:26:57" data-at-unix="1797154017">2026-12-13 03:26:57</time></a>
+          
+      </span>
+
+
+
+          <span class="flagger flagger_stub"></span>
+
+
+
+        <span class="reason">
+        </span>
+    </div>
+    <div role="heading" aria-level="3" class="comment_text">
+        <p>Oh dear.</p>
+<blockquote>
+<p>Portability in C is a nightmare; with no namespacing whatsoever you end up with a giant mess of header files.</p>
+</blockquote>
+<p>I think the main issue is the fact that developers don’t know how to write C  anymore, and architecture their programs.</p>
+<p>Also, simply saying “my software is solid because it uses rust”, while importing of ton of unsafe libraries, is very sad.
+You don’t need to check only “unsafe” for keeping your rust binary safe. You can’t imagine the number of “panic!” or unhandled behaviors in Rust programs considered themselves as “safe”.</p>
+
+    </div>
+  </div>
+</div>
+
+
+  <ol class="comments">
+
+
+
+<li class="comments_subtree">
+    <input
+    id="comment_folder_6jrqpr"
+    class="comment_folder_button" type="checkbox"
+
+  >
+
+<div id="c_6jrqpr"
+  data-shortid="6jrqpr"
+  class="comment
+    
+    
+    
+    
+  ">
+
+  <div class="voters">
+      <label for="comment_folder_6jrqpr" class="comment_folder"></label>
+        <a class="upvoter" title="45" href="/login">45</a>
+  </div>
+
+  <div class="details">
+    <div class="byline">
+      <span class="">
+        <a tabindex="-1" aria-hidden="true" href="/~ssokolow"><img srcset="/avatars/ssokolow-16.png 1x, /avatars/ssokolow-32.png 2x" class="avatar" alt="" loading="lazy" decoding="async" src="/avatars/ssokolow-16.png" width="16" height="16"></a>
+        <a href="/~ssokolow">ssokolow</a>
+        
+
+
+            <a href="/c/6jrqpr"><time title="2026-12-13 04:17:00" datetime="2026-12-13 04:17:00" data-at-unix="1797157020">2026-12-13 04:17:00</time></a>
+          
+      </span>
+
+
+
+          <span class="flagger flagger_stub"></span>
+
+
+
+        <span class="reason">
+        </span>
+    </div>
+    <div role="heading" aria-level="3" class="comment_text">
+        <p>I think you're misrepresenting the post.</p>
+<blockquote>
+<p>I think the main issue is the fact that developers don’t know how to write C anymore, and architecture their programs.</p>
+</blockquote>
+<p>Or it's just that C's design in this respect was <em>never</em> a good idea, but it was necessary for the memory limitations of a PDP-11. Just because you <em>can</em> manually bake namespacing prefixes into your symbols doesn't mean it's pleasant to repeat yourself that much.</p>
+<p>See also this bit:</p>
+<blockquote>
+<p>And internally, thanks to generics, a lot of code is being collapsed and shared between the in-kernel filesystem layer and the FUSE layer.</p>
+</blockquote>
+<p>(In other words, that part isn't talking about Rust specifically, but about language features that are just notably absent in C, while being present in C++, Rust, etc.)</p>
+<hr>
+<blockquote>
+<p>Also, simply saying “my software is solid because it uses rust”, while importing of ton of unsafe libraries, is very sad. You don’t need to check only “unsafe” for keeping your rust binary safe. You can’t imagine the number of “panic!” or unhandled behaviors in Rust programs considered themselves as “safe”.</p>
+</blockquote>
+<p>Note this:</p>
+<blockquote>
+<p>Naturally, for a 150kloc (counting just the core) project that was just converted from C, we are not 100% safe Rust yet - that will take a bit. But we're pretty far along: the unsafe count when I first started looking in core fs code was over 2k, and now we're at 430, grepping - and that will continue to steadily drop.</p>
+</blockquote>
+<p>...and this:</p>
+<blockquote>
+<p>Right now formal verification in Rust is still early, and exploring different approaches; I've been prototyping and digging into the various projects to see how they'd work.</p>
+</blockquote>
+<p>Also, the post mentions, multiple times, how excited he is about now being able to encode more invariants in the type system. For example:</p>
+<blockquote>
+<p>people gravitate the most towards Rust's borrow checker, but less talked about is how logic bugs can disappear, become unrepresentable, when you have a proper type system.</p>
+</blockquote>
+<p>That doesn't sound like someone eagerly going wild with whatever <code>.unwrap()</code> and <code>unsafe</code> and the like are required to "just make it compile".</p>
+<p>See also this (emphasis mine):</p>
+<blockquote>
+<p>Over the coming weeks/months I'll be splitting out a bunch of crates into separate repositories, some of which the kernel community might want to take. One library I thought came out quite nicely was sum_refinements: given a sum type with variants that implement various traits, it gives you types that represent "all the variants that implement trait X". <strong>Bcachefs was open coding this all over the place in C</strong>, and being able to write a library that does this generically for any sum type gives me warm fuzzies.</p>
+</blockquote>
+
+    </div>
+  </div>
+</div>
+
+
+  <ol class="comments">
+
+  </ol>
+</li>
+
+
+<li class="comments_subtree">
+    <input
+    id="comment_folder_msoufb"
+    class="comment_folder_button" type="checkbox"
+
+  >
+
+<div id="c_msoufb"
+  data-shortid="msoufb"
+  class="comment
+    
+    
+    
+    
+  ">
+
+  <div class="voters">
+      <label for="comment_folder_msoufb" class="comment_folder"></label>
+        <a class="upvoter" title="38" href="/login">38</a>
+  </div>
+
+  <div class="details">
+    <div class="byline">
+      <span class="">
+        <a tabindex="-1" aria-hidden="true" href="/~wink"><img srcset="/avatars/wink-16.png 1x, /avatars/wink-32.png 2x" class="avatar" alt="" loading="lazy" decoding="async" src="/avatars/wink-16.png" width="16" height="16"></a>
+        <a href="/~wink">wink</a>
+        
+
+
+            <a href="/c/msoufb"><time title="2026-12-13 03:31:31" datetime="2026-12-13 03:31:31" data-at-unix="1797154291">2026-12-13 03:31:31</time></a>
+          
+      </span>
+
+
+
+          <span class="flagger flagger_stub"></span>
+
+
+
+        <span class="reason">
+        </span>
+    </div>
+    <div role="heading" aria-level="3" class="comment_text">
+        <blockquote>
+<p>I think the main issue is the fact that developers don’t know how to write C <del>anymore</del></p>
+</blockquote>
+<p>There, I fixed it.</p>
+<p>I'm not saying all software in C is bad, but I vehemently disagree that it got worse. We have a lot of (older) software left that has always been in C, and has improved.</p>
+<p>I'm not a fan of starting new software in C or C++.</p>
+
+    </div>
+  </div>
+</div>
+
+
+  <ol class="comments">
+
+  </ol>
+</li>
+
+
+<li class="comments_subtree">
+    <input
+    id="comment_folder_d5n7ao"
+    class="comment_folder_button" type="checkbox"
+
+  >
+
+<div id="c_d5n7ao"
+  data-shortid="d5n7ao"
+  class="comment
+    
+    
+    
+    
+  ">
+
+  <div class="voters">
+      <label for="comment_folder_d5n7ao" class="comment_folder"></label>
+        <a class="upvoter" title="10" href="/login">10</a>
+  </div>
+
+  <div class="details">
+    <div class="byline">
+      <span class="">
+        <a tabindex="-1" aria-hidden="true" href="/~diktomat"><img srcset="/avatars/diktomat-16.png 1x, /avatars/diktomat-32.png 2x" class="avatar" alt="" loading="lazy" decoding="async" src="/avatars/diktomat-16.png" width="16" height="16"></a>
+        <a class="user_is_submitter" aria-label="diktomat - Submitter" href="/~diktomat">diktomat</a>
+        
+
+
+            <a href="/c/d5n7ao"><time title="2026-12-13 04:33:02" datetime="2026-12-13 04:33:02" data-at-unix="1797157982">2026-12-13 04:33:02</time></a>
+          
+      </span>
+
+
+
+          <span class="flagger flagger_stub"></span>
+
+
+
+        <span class="reason">
+        </span>
+    </div>
+    <div role="heading" aria-level="3" class="comment_text">
+        <blockquote>
+<p>You can’t imagine the number of “panic!” or unhandled behaviors in Rust programs considered themselves as “safe”.</p>
+</blockquote>
+<p>I mostly prefer a crash over a potential safety issue. Beyond that, what <a href="https://lobste.rs/~ssokolow" rel="ugc">~ssokolow</a> wrote.</p>
+
+    </div>
+  </div>
+</div>
+
+
+  <ol class="comments">
+
+  </ol>
+</li>
+
+
+<li class="comments_subtree">
+    <input
+    id="comment_folder_o399h6"
+    class="comment_folder_button" type="checkbox"
+
+  >
+
+<div id="c_o399h6"
+  data-shortid="o399h6"
+  class="comment
+    
+    
+    
+    
+  ">
+
+  <div class="voters">
+      <label for="comment_folder_o399h6" class="comment_folder"></label>
+        <a class="upvoter" title="10" href="/login">10</a>
+  </div>
+
+  <div class="details">
+    <div class="byline">
+      <span class="">
+        <a tabindex="-1" aria-hidden="true" href="/~algesten"><img srcset="/avatars/algesten-16.png 1x, /avatars/algesten-32.png 2x" class="avatar" alt="" loading="lazy" decoding="async" src="/avatars/algesten-16.png" width="16" height="16"></a>
+        <a href="/~algesten">algesten</a>
+        
+
+
+            <a href="/c/o399h6"><time title="2026-12-13 06:13:31" datetime="2026-12-13 06:13:31" data-at-unix="1797164011">2026-12-13 06:13:31</time></a>
+          
+      </span>
+
+
+
+          <span class="flagger flagger_stub"></span>
+
+
+
+        <span class="reason">
+        </span>
+    </div>
+    <div role="heading" aria-level="3" class="comment_text">
+        <p>You're (deliberately?) conflating the Rust definition of <code>unsafe</code>, i.e. no undefined behavior, no out-of-bounds reads/writes, no use-after-free, no data races, with correctness/bug-free, i.e. handled errors, no logic bugs, no unexpected termination.</p>
+<p>A <code>panic!</code> isn't a violation of Rust's definition safety. It's in fact typically how memory safety is enforced.</p>
+
+    </div>
+  </div>
+</div>
+
+
+  <ol class="comments">
+
+  </ol>
+</li>
+
+
+<li class="comments_subtree">
+    <input
+    id="comment_folder_oyfryw"
+    class="comment_folder_button" type="checkbox"
+
+  >
+
+<div id="c_oyfryw"
+  data-shortid="oyfryw"
+  class="comment
+    
+    
+    
+    
+  ">
+
+  <div class="voters">
+      <label for="comment_folder_oyfryw" class="comment_folder"></label>
+        <a class="upvoter" title="~" href="/login">~</a>
+  </div>
+
+  <div class="details">
+    <div class="byline">
+      <span class="">
+        <a tabindex="-1" aria-hidden="true" href="/~viraptor"><img srcset="/avatars/viraptor-16.png 1x, /avatars/viraptor-32.png 2x" class="avatar" alt="" loading="lazy" decoding="async" src="/avatars/viraptor-16.png" width="16" height="16"></a>
+        <a href="/~viraptor">viraptor</a>
+        
+
+
+            <a href="/c/oyfryw"><time title="2026-12-13 05:05:55" datetime="2026-12-13 05:05:55" data-at-unix="1797159955">2026-12-13 05:05:55</time></a>
+          
+      </span>
+
+
+
+          <span class="flagger flagger_stub"></span>
+
+
+
+        <span class="reason">
+        </span>
+    </div>
+    <div role="heading" aria-level="3" class="comment_text">
+        <p>That's super vague, implies it's related to bcachefs, but not really spelling it out. Apart from other comment's detailed breakdown... What are you trying to say? Are you pointing out issues you see in bcachefs? Complaining about an average Rust app? Are there any specific headers in that project you wanna point out as badly structured with easy improvements?</p>
+
+    </div>
+  </div>
+</div>
+
+
+  <ol class="comments">
+
+  </ol>
+</li>
+
+
+<li class="comments_subtree">
+    <input
+    id="comment_folder_polguu"
+    class="comment_folder_button" type="checkbox"
+
+  >
+
+<div id="c_polguu"
+  data-shortid="polguu"
+  class="comment
+    
+    
+    
+    
+  ">
+
+  <div class="voters">
+      <label for="comment_folder_polguu" class="comment_folder"></label>
+        <a class="upvoter" title="~" href="/login">~</a>
+  </div>
+
+  <div class="details">
+    <div class="byline">
+      <span class="">
+        <a tabindex="-1" aria-hidden="true" href="/~yorickpeterse"><img srcset="/avatars/yorickpeterse-16.png 1x, /avatars/yorickpeterse-32.png 2x" class="avatar" alt="" loading="lazy" decoding="async" src="/avatars/yorickpeterse-16.png" width="16" height="16"></a>
+        <a href="/~yorickpeterse">yorickpeterse</a>
+        
+
+
+            <a href="/c/polguu"><time title="2026-12-13 07:28:56" datetime="2026-12-13 07:28:56" data-at-unix="1797168536">2026-12-13 07:28:56</time></a>
+          
+      </span>
+
+
+
+          <span class="flagger flagger_stub"></span>
+
+
+
+        <span class="reason">
+        </span>
+    </div>
+    <div role="heading" aria-level="3" class="comment_text">
+        <blockquote>
+<p>You can’t imagine the number of “panic!” or unhandled behaviors in Rust programs considered themselves as “safe”.</p>
+</blockquote>
+<p>At least panics are safe in the sense that they don't trigger any undefined behiavor. You may not <em>like</em> the behavior that they <em>do</em> trigger (= an exit with a stack trace), but it <em>is</em> safe in the memory safety terms.</p>
+
+    </div>
+  </div>
+</div>
+
+
+  <ol class="comments">
+
+  </ol>
+</li>
+
+
+<li class="comments_subtree">
+    <input
+    id="comment_folder_scjf80"
+    class="comment_folder_button" type="checkbox"
+
+  >
+
+<div id="c_scjf80"
+  data-shortid="scjf80"
+  class="comment
+    
+    
+    
+    
+  ">
+
+  <div class="voters">
+      <label for="comment_folder_scjf80" class="comment_folder"></label>
+        <a class="upvoter" title="~" href="/login">~</a>
+  </div>
+
+  <div class="details">
+    <div class="byline">
+      <span class="">
+        <a tabindex="-1" aria-hidden="true" href="/~pyj"><img srcset="/avatars/pyj-16.png 1x, /avatars/pyj-32.png 2x" class="avatar" alt="" loading="lazy" decoding="async" src="/avatars/pyj-16.png" width="16" height="16"></a>
+        <a href="/~pyj">pyj</a>
+        
+
+
+            edited
+            <a href="/c/scjf80"><time title="2026-12-13 08:12:34" datetime="2026-12-13 08:12:34" data-at-unix="1797171154">2026-12-13 08:12:34</time></a>
+          
+      </span>
+
+
+
+          <span class="flagger flagger_stub"></span>
+
+
+
+        <span class="reason">
+        </span>
+    </div>
+    <div role="heading" aria-level="3" class="comment_text">
+        <blockquote>
+<p>developers don’t know how to write C anymore</p>
+</blockquote>
+<p>Most don't. C is "simple" but the conflation is that means "straightforward" or "easy," when it's neither of those.</p>
+<blockquote>
+<p>number of “panic!” or unhandled behaviors</p>
+</blockquote>
+<p>The "expressions are statements" mentality of C/C++ causes a lot of issues when people return errors and don't check them, and I've seen enough missed error checks to believe it's not rare. <code>[[nodiscard]]</code> on functions and types helps with this a bit. AI code review can help identify a lot of these potential issues.</p>
+<blockquote>
+<p>importing of ton of unsafe libraries</p>
+</blockquote>
+<p>It's not the unsafe that gets me, it's the "I'm going to pull in 200 unvetted libraries in a language I can't read, and carry on" mentality that I see. AI can help here too though.</p>
+<p>My biggest fear is that we're replacing memory safety issues with supply chain attacks. This is especially bad when there's no or few human reviewers, and they are less familiar with their own code.</p>
+
+    </div>
+  </div>
+</div>
+
+
+  <ol class="comments">
+
+  </ol>
+</li>
+  </ol>
+</li>
+
+</ol>
+
+      </li>
+
+    </ol>
+    <br>
+
+
+  </main>
+
+  <footer>
+    <span id="office-hours-live">
+    </span>
+
+    <nav>
+      <a href="/about">About</a>
+      <a href="/tags">Tags</a>
+      <a href="/filters">Filter</a>
+      <a href="/moderations">Moderation Log</a>
+    </nav>
+  </footer>
+
+  <span id="iab-pcm-sdk"></span><span id="iab-autofill-sdk"></span>
+</body>
+</html>

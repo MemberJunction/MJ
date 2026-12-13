@@ -1,0 +1,18 @@
+{
+  "name": "mj-6995-main-content-extraction-harness",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Isolated benchmark and evaluation harness for comparing selector-free main-content extractors against MemberJunction baselines and trafilatura reference.",
+  "scripts": {
+    "test": "node --test extractors.test.mjs",
+    "bakeoff": "node run-bakeoff.mjs"
+  },
+  "dependencies": {
+    "@mozilla/readability": "^0.6.0",
+    "cheerio": "^1.2.0",
+    "defuddle": "^0.19.13",
+    "jsdom": "^26.1.0",
+    "linkedom": "^0.18.15"
+  }
+}

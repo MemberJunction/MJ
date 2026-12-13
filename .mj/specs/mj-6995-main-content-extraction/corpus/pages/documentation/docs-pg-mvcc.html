@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="en">
+ <head>
+  <title>PostgreSQL: Documentation: 19: 13.1. Introduction</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
+  <meta http-equiv="Content-Type" content="text/xhtml; charset=utf-8" />
+   
+  <meta name="theme-color" content="#336791"/>
+  <meta name="copyright" content="The PostgreSQL Global Development Group" />
+  <meta property="og:url" content="https://www.postgresql.org/docs/19/mvcc-intro.html" />
+  <meta property="og:type" content="article" />
+
+  <meta property="article:published_time" content="2026-11-19T14:06:20.852311" />
+  <meta property="og:image" content="https://www.postgresql.org/media/img/about/press/elephant.png" />
+  <meta property="og:title" content="13.1. Introduction" />
+  <meta property="og:description" content="13.1.&amp;nbsp;Introduction # PostgreSQL provides a rich set of tools for developers to manage concurrent access to data. Internally, data consistency …" />
+  <meta property="og:site_name" content="PostgreSQL Documentation" />
+  <link href="/media/css/fontawesome.css?5bdfcdac" rel="stylesheet">
+  <link rel="stylesheet" href="/media/css/bootstrap-4.4.1.min.css">
+  <link rel="shortcut icon" href="/favicon.ico" />
+  
+  <link rel="stylesheet" type="text/css" href="/dyncss/base.css?5bdfcdac">
+
+  <script src="/media/js/theme.js?5bdfcdac"></script>
+
+  
+
+
+  <link rel="canonical" href="https://www.postgresql.org/docs/current/mvcc-intro.html" />
+
+
+  </head>
+  <body>
+    <div class="container-fluid">
+      <div class="row justify-content-md-center">
+        <div class="col">
+          <!-- Header -->
+          <nav class="navbar navbar-expand-lg navbar-light bg-light">
+            <a class="navbar-brand p-0" href="/">
+              <img class="logo" src="/media/img/about/press/elephant.png" alt="PostgreSQL Elephant Logo">
+            </a>
+            <input type="checkbox" id="navbar-toggler" aria-controls="pgNavbar" aria-expanded="false" aria-label="Toggle navigation">
+            <label for="navbar-toggler" id="navbar-toggler-label" class="navbar-toggler" tabindex="0"><span class="navbar-toggler-icon"></span></label>
+            <div class="navbar-collapse" id="pgNavbar">
+              <ul class="navbar-nav mr-auto">
+                <li class="nav-item p-2"><a href="/" title="Home">Home</a></li>
+                <li class="nav-item p-2"><a href="/about/" title="About">About</a></li>
+                <li class="nav-item p-2"><a href="/download/" title="Download">Download</a></li>
+                <li class="nav-item p-2"><a href="/docs/" title="Documentation">Documentation</a></li>
+                <li class="nav-item p-2"><a href="/community/" title="Community">Community</a></li>
+                <li class="nav-item p-2"><a href="/developer/" title="Developers">Developers</a></li>
+                <li class="nav-item p-2"><a href="/support/" title="Support">Support</a></li>
+                <li class="nav-item p-2"><a href="/about/donate/" title="Donate">Donate</a></li>
+                <li class="nav-item p-2"><a href="/account/" title="Your account">Your account</a></li>
+              </ul>
+              <form role="search" method="get" action="/search/">
+                <div class="input-group">
+                  <input id="q" name="q" type="text" size="20" maxlength="255" accesskey="s"  class="form-control" placeholder="Search for...">
+                  <span class="input-group-btn">
+                    <button class="btn btn-default" type="submit"><i class="fas fa-search"></i></button>
+                  </span>
+                </div><!-- /input-group -->
+              </form>
+              <form id="form-theme" class="form-inline d-none">
+                <button id="btn-theme" class="btn btn-default ml-1" type="button"></button>
+              </form>
+            </div>
+          </nav>
+        </div>
+      </div>
+      <div class="row justify-content-center pg-shout-box">
+        <div class="col text-white text-center">November 19, 2026: <a href="/about/news/postgresql-19-released-3449/">PostgreSQL 19 Released!</a>
+
+</div>
+      </div>
+    </div>
+    
+    <div class="container-fluid margin">
+      <div class="row">
+        <div id="pgContentWrap" class="col-11">
+          <div class="row">
+            <div class="col-md-6 mb-2">
+              <div class="row">
+                <div class="col">
+                  <div>
+                    <a href="/docs/" title="Documentation">Documentation</a> &rarr; <a href="/docs/19/index.html">PostgreSQL 19</a>
+                  </div>
+                </div>
+              </div>
+              
+                <div class="row">
+                  <div class="col">
+                    Supported Versions:
+                      
+                        
+                        
+                          <a href="/docs/current/mvcc-intro.html" title="PostgreSQL 19 - 13.1. Introduction" class="docs-version-selected">Current</a>
+                          (<a href="/docs/19/mvcc-intro.html" title="PostgreSQL 19 - 13.1. Introduction" class="docs-version-selected">19</a>)
+                        
+                      
+                         / 
+                        
+                          <a href="/docs/18/mvcc-intro.html" title="PostgreSQL 18 - 13.1. Introduction" >18</a>
+                        
+                      
+                         / 
+                        
+                          <a href="/docs/17/mvcc-intro.html" title="PostgreSQL 17 - 13.1. Introduction" >17</a>
+                        
+                      
+                         / 
+                        
+                          <a href="/docs/16/mvcc-intro.html" title="PostgreSQL 16 - 13.1. Introduction" >16</a>
+                        
+                      
+                         / 
+                        
+                          <a href="/docs/15/mvcc-intro.html" title="PostgreSQL 15 - 13.1. Introduction" >15</a>
+                        
+                      
+                  </div>
+                </div>
+              
+              
+                <div class="row">
+                  <div class="col">
+                    Development Versions:
+                    
+                      
+                      <a href="/docs/devel/mvcc-intro.html" title="PostgreSQL devel - 13.1. Introduction"  rel="nofollow">devel</a>
+                    
+                  </div>
+                </div>
+              
+              
+                <div class="row">
+                  <div class="col-12">
+                    Unsupported versions:
+                    
+                      
+                      <a href="/docs/14/mvcc-intro.html" title="PostgreSQL 14 - 13.1. Introduction"  rel="nofollow">14</a>
+                    
+                       / 
+                      <a href="/docs/13/mvcc-intro.html" title="PostgreSQL 13 - 13.1. Introduction"  rel="nofollow">13</a>
+                    
+                       / 
+                      <a href="/docs/12/mvcc-intro.html" title="PostgreSQL 12 - 13.1. Introduction"  rel="nofollow">12</a>
+                    
+                       / 
+                      <a href="/docs/11/mvcc-intro.html" title="PostgreSQL 11 - 13.1. Introduction"  rel="nofollow">11</a>
+                    
+                       / 
+                      <a href="/docs/10/mvcc-intro.html" title="PostgreSQL 10 - 13.1. Introduction"  rel="nofollow">10</a>
+                    
+                       / 
+                      <a href="/docs/9.6/mvcc-intro.html" title="PostgreSQL 9.6 - 13.1. Introduction"  rel="nofollow">9.6</a>
+                    
+                       / 
+                      <a href="/docs/9.5/mvcc-intro.html" title="PostgreSQL 9.5 - 13.1. Introduction"  rel="nofollow">9.5</a>
+                    
+                       / 
+                      <a href="/docs/9.4/mvcc-intro.html" title="PostgreSQL 9.4 - 13.1. Introduction"  rel="nofollow">9.4</a>
+                    
+                       / 
+                      <a href="/docs/9.3/mvcc-intro.html" title="PostgreSQL 9.3 - 13.1. Introduction"  rel="nofollow">9.3</a>
+                    
+                       / 
+                      <a href="/docs/9.2/mvcc-intro.html" title="PostgreSQL 9.2 - 13.1. Introduction"  rel="nofollow">9.2</a>
+                    
+                       / 
+                      <a href="/docs/9.1/mvcc-intro.html" title="PostgreSQL 9.1 - 13.1. Introduction"  rel="nofollow">9.1</a>
+                    
+                       / 
+                      <a href="/docs/9.0/mvcc-intro.html" title="PostgreSQL 9.0 - 13.1. Introduction"  rel="nofollow">9.0</a>
+                    
+                       / 
+                      <a href="/docs/8.4/mvcc-intro.html" title="PostgreSQL 8.4 - 13.1. Introduction"  rel="nofollow">8.4</a>
+                    
+                       / 
+                      <a href="/docs/8.3/mvcc-intro.html" title="PostgreSQL 8.3 - 13.1. Introduction"  rel="nofollow">8.3</a>
+                    
+                       / 
+                      <a href="/docs/8.2/mvcc-intro.html" title="PostgreSQL 8.2 - 13.1. Introduction"  rel="nofollow">8.2</a>
+                    
+                  </div>
+                </div>
+              
+            </div>
+            <div class="col-md-6 col-lg-5 offset-lg-1">
+              <form id="docSearchForm" role="search" method="get" action="/search/">
+                <input type="hidden" name="u" value="/docs/19/" />
+                <div class="input-group">
+                  <input type="text" id="q" name="q" class="form-control" placeholder="Search the documentation for..."/>
+                  <span class="input-group-btn">
+                    <button class="btn btn-default" type="submit"><i class="fas fa-search"></i></button>
+                  </span>
+                </div><!-- /input-group -->
+              </form>
+            </div>
+          </div>
+
+          <div id="docContent">
+            <div class="navheader">
+  <table width="100%" summary="Navigation header">
+    <tr>
+      <th colspan="5" align="center">13.1.&nbsp;Introduction</th>
+    </tr>
+    <tr>
+      <td width="10%" align="left"><a accesskey="p" href="mvcc.html" title="Chapter&nbsp;13.&nbsp;Concurrency Control">Prev</a>&nbsp;</td>
+      <td width="10%" align="left"><a accesskey="u" href="mvcc.html" title="Chapter&nbsp;13.&nbsp;Concurrency Control">Up</a></td>
+      <th width="60%" align="center">Chapter&nbsp;13.&nbsp;Concurrency Control</th>
+      <td width="10%" align="right"><a accesskey="h" href="index.html" title="PostgreSQL 19.0 Documentation">Home</a></td>
+      <td width="10%" align="right">&nbsp;<a accesskey="n" href="transaction-iso.html" title="13.2.&nbsp;Transaction Isolation">Next</a></td>
+    </tr>
+  </table>
+  <hr />
+</div>
+<div class="sect1" id="MVCC-INTRO">
+  <div class="titlepage">
+    <div>
+      <div>
+        <h2 class="title" style="clear: both">13.1.&nbsp;Introduction <a href="#MVCC-INTRO" class="id_link">#</a></h2>
+      </div>
+    </div>
+  </div><a id="id-1.5.12.4.2" class="indexterm" name="id-1.5.12.4.2"></a><a id="id-1.5.12.4.3" class="indexterm" name="id-1.5.12.4.3"></a><a id="id-1.5.12.4.4" class="indexterm" name="id-1.5.12.4.4"></a><a id="id-1.5.12.4.5" class="indexterm" name="id-1.5.12.4.5"></a>
+  <p><span class="productname">PostgreSQL</span> provides a rich set of tools for developers to manage concurrent access to data. Internally, data consistency is maintained by using a multiversion model (Multiversion Concurrency Control, <acronym class="acronym">MVCC</acronym>). This means that each SQL statement sees a snapshot of data (a <em class="firstterm">database version</em>) as it was some time ago, regardless of the current state of the underlying data. This prevents statements from viewing inconsistent data produced by concurrent transactions performing updates on the same data rows, providing <em class="firstterm">transaction isolation</em> for each database session. <acronym class="acronym">MVCC</acronym>, by eschewing the locking methodologies of traditional database systems, minimizes lock contention in order to allow for reasonable performance in multiuser environments.</p>
+  <p>The main advantage of using the <acronym class="acronym">MVCC</acronym> model of concurrency control rather than locking is that in <acronym class="acronym">MVCC</acronym> locks acquired for querying (reading) data do not conflict with locks acquired for writing data, and so reading never blocks writing and writing never blocks reading. <span class="productname">PostgreSQL</span> maintains this guarantee even when providing the strictest level of transaction isolation through the use of an innovative <em class="firstterm">Serializable Snapshot Isolation</em> (<acronym class="acronym">SSI</acronym>) level.</p>
+  <p>Table- and row-level locking facilities are also available in <span class="productname">PostgreSQL</span> for applications which don't generally need full transaction isolation and prefer to explicitly manage particular points of conflict. However, proper use of <acronym class="acronym">MVCC</acronym> will generally provide better performance than locks. In addition, application-defined advisory locks provide a mechanism for acquiring locks that are not tied to a single transaction.</p>
+</div>
+<div class="navfooter">
+  <hr />
+  <table width="100%" summary="Navigation footer">
+    <tr>
+      <td width="40%" align="left"><a accesskey="p" href="mvcc.html" title="Chapter&nbsp;13.&nbsp;Concurrency Control">Prev</a>&nbsp;</td>
+      <td width="20%" align="center"><a accesskey="u" href="mvcc.html" title="Chapter&nbsp;13.&nbsp;Concurrency Control">Up</a></td>
+      <td width="40%" align="right">&nbsp;<a accesskey="n" href="transaction-iso.html" title="13.2.&nbsp;Transaction Isolation">Next</a></td>
+    </tr>
+    <tr>
+      <td width="40%" align="left" valign="top">Chapter&nbsp;13.&nbsp;Concurrency Control&nbsp;</td>
+      <td width="20%" align="center"><a accesskey="h" href="index.html" title="PostgreSQL 19.0 Documentation">Home</a></td>
+      <td width="40%" align="right" valign="top">&nbsp;13.2.&nbsp;Transaction Isolation</td>
+    </tr>
+  </table>
+</div>
+
+          </div>
+          
+            <div id="docComments">
+              <h2>Submit correction</h2>
+              <p>
+              If you see anything in the documentation that is not correct, does not match
+              your experience with the particular feature or requires further clarification,
+              please use
+              <a href="/account/comments/new/19/mvcc-intro.html/" rel="nofollow">this form</a>
+              to report a documentation issue.
+              </p>
+            </div>
+          
+        </div> <!-- pgContentWrap -->
+      </div>
+    </div>
+
+    <!-- Footer -->
+    <footer id="footer">
+      <!-- Copyright -->
+      <div class="container">
+        <a href="/about/policies/">Policies</a> |
+        <a href="/about/policies/coc/">Code of Conduct</a> |
+        <a href="/about/">About PostgreSQL</a> |
+        <a href="/about/contact/">Contact</a><br/>
+        <p>Copyright &copy; 1996-2026 The PostgreSQL Global Development Group</p>
+      </div>
+    </footer>
+    <script src="/media/js/main.js?5bdfcdac"></script>
+
+  </body>
+</html>

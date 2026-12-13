@@ -1,0 +1,2087 @@
+
+<!DOCTYPE html>
+
+
+
+
+
+
+
+<html data-bs-theme="auto" lang="en">
+    <head>
+        
+        <meta charset="utf-8">
+        <meta http-equiv="X-UA-Compatible" content="IE=edge">
+        <title>
+            
+                RFC 8259 - The JavaScript Object Notation (JSON) Data Interchange Format
+            
+        </title>
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <link href="https://static.ietf.org/fonts/inter/import.css" rel="stylesheet">
+        <link href="https://static.ietf.org/fonts/noto-sans-mono/import.css" rel="stylesheet">
+        
+            <link rel="stylesheet" href="https://static.ietf.org/dt/12.85.1/ietf/css/document_html_referenced.css">
+            
+            <script type="module" crossorigin="" src="https://static.ietf.org/dt/12.85.1/assets/embedded-7d6f2e23.js"></script>
+<link href="https://static.ietf.org/dt/12.85.1/assets/create-pinia-singleton-b0487d27.js" type="text/javascript" crossorigin="anonymous" rel="modulepreload" as="script" />
+<link href="https://static.ietf.org/dt/12.85.1/assets/Scrollbar-6176ce40.js" type="text/javascript" crossorigin="anonymous" rel="modulepreload" as="script" />
+            <script src="https://static.ietf.org/dt/12.85.1/ietf/js/document_html.js"></script>
+            <script src="https://static.ietf.org/dt/12.85.1/ietf/js/theme.js"></script>
+        
+        <link rel="alternate" type="application/atom+xml" title="Document changes" href="/feed/document-changes/rfc8259/">
+        <meta name="description"
+            
+                content="The JavaScript Object Notation (JSON) Data Interchange Format (RFC 8259, )"
+            >
+        
+
+<link rel="apple-touch-icon"
+      sizes="180x180"
+      href="https://static.ietf.org/dt/12.85.1/ietf/images/ietf-logo-nor-180.png">
+<link rel="icon"
+      sizes="32x32"
+      href="https://static.ietf.org/dt/12.85.1/ietf/images/ietf-logo-nor-32.png">
+<link rel="icon"
+      sizes="16x16"
+      href="https://static.ietf.org/dt/12.85.1/ietf/images/ietf-logo-nor-16.png">
+<link rel="manifest" href="/site.webmanifest">
+<link rel="mask-icon"
+      href="https://static.ietf.org/dt/12.85.1/ietf/images/ietf-logo-nor-mask.svg"
+      color="#ffffff">
+<meta name="msapplication-TileColor"
+      content="#ffffff">
+<meta name="theme-color"
+      content="#ffffff">
+        
+
+
+
+
+<meta property="og:title" content="RFC 8259: The JavaScript Object Notation (JSON) Data Interchange Format">
+<meta property="og:url" content="https://datatracker.ietf.org/doc/html/rfc8259">
+
+
+<link rel="canonical" href="https://www.rfc-editor.org/info/rfc8259/">
+
+<meta property="og:site_name" content="IETF Datatracker">
+<meta property="og:description" content="JavaScript Object Notation (JSON) is a lightweight, text-based, language-independent data interchange format. It was derived from the ECMAScript Programming Language Standard. JSON defines a small set of formatting rules for the portable representation of structured data. This document removes inconsistencies with other specifications of JSON, repairs specification errors, and offers experience-based interoperability guidance.">
+<meta property="og:type" content="article">
+
+<meta property="og:image" content="https://static.ietf.org/dt/12.85.1/ietf/images/ietf-logo-card.png">
+<meta property="og:image:alt" content="Logo of the IETF">
+<meta property="article:section" content="IETF - Internet Engineering Task Force">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+
+<meta property="article:author" content="Tim Bray">
+
+
+
+        
+        <style>
+            
+            .diff-form .select2-selection__rendered {
+                direction: rtl;
+                text-align: left;
+            }
+        </style>
+    </head>
+    <body>
+        
+        <noscript><iframe class="status" title="Site status" src="/status/latest"></iframe></noscript>
+<div class="vue-embed" data-component="Status"></div>
+        <div class="btn-toolbar sidebar-toolbar position-fixed top-0 end-0 m-2 m-lg-3 d-print-none">
+            <div class="dropdown">
+                <button class="btn btn-outline-secondary btn-sm me-1 dropdown-toggle d-flex align-items-center"
+                    id="bd-theme" type="button" aria-expanded="false" data-bs-toggle="dropdown"
+                    aria-label="Toggle theme">
+                        <i class="theme-icon-active bi bi-circle-half"></i>
+                </button>
+
+                <ul class="dropdown-menu" aria-labelledby="bd-theme">
+                    <li>
+                        <button type="button" class="dropdown-item d-flex align-items-center"
+                            data-bs-theme-value="light" aria-pressed="false">
+                            <i class="me-2 opacity-50 theme-icon bi bi-sun-fill"></i>
+                            Light<i class="bi bi-check2 ms-auto d-none"></i>
+                        </button>
+                    </li>
+                    <li>
+                        <button type="button" class="dropdown-item d-flex align-items-center"
+                            data-bs-theme-value="dark" aria-pressed="false">
+                            <i class="me-2 opacity-50 theme-icon bi bi-moon-stars-fill"></i>
+                            Dark<i class="bi bi-check2 ms-auto d-none"></i>
+                        </button>
+                    </li>
+                    <li>
+                        <button type="button" class="dropdown-item d-flex align-items-center active"
+                            data-bs-theme-value="auto" aria-pressed="true">
+                            <i class="me-2 opacity-50 theme-icon bi bi-circle-half"></i>
+                            Auto<i class="bi bi-check2 ms-auto d-none"></i>
+                        </button>
+                    </li>
+                </ul>
+            </div>
+            <button class="btn btn-outline-secondary btn-sm sidebar-toggle"
+                    type="button"
+                    data-bs-toggle="collapse"
+                    data-bs-target="#sidebar"
+                    aria-expanded="true"
+                    aria-controls="sidebar"
+                    aria-label="Toggle metadata sidebar"
+                    title="Toggle metadata sidebar">
+            <i class="bi bi-arrow-bar-left sidebar-shown"></i>
+            <i class="bi bi-arrow-bar-right sidebar-collapsed"></i>
+            </button>
+        </div>
+        <nav class="navbar bg-light-subtle px-1 fixed-top d-print-none d-md-none">
+            <a class="nav-link ps-1"
+               href="/doc/rfc8259/">
+                
+                    RFC 8259
+                
+                <br class="d-sm-none">
+
+                <span class="ms-sm-3 badge rounded-pill badge-std">
+                    
+                        Internet Standard
+                    
+                </span>
+            </a>
+            <button class="navbar-toggler p-1"
+                    type="button"
+                    data-bs-toggle="collapse"
+                    data-bs-target="#docinfo-collapse"
+                    aria-controls="docinfo-collapse"
+                    aria-expanded="false"
+                    aria-label="Show document information">
+                <span class="navbar-toggler-icon small"></span>
+            </button>
+            <div class="navbar-nav navbar-nav-scroll overscroll-none collapse pt-1" id="docinfo-collapse">
+                <div class="bg-light-subtle p-0">
+                    <table class="table table-sm table-borderless small">
+                        <tbody class="meta align-top">
+                            <tr>
+                                <th scope="row"></th>
+                                <th scope="row">Title</th>
+                                <td class="edit"></td>
+                                <td>The JavaScript Object Notation (JSON) Data Interchange Format</td>
+                            </tr>
+                        </tbody>
+                        
+
+
+
+
+
+
+
+<tbody class="meta align-top ">
+    <tr>
+        <th scope="row">Document</th>
+        <th scope="row">Document type</th>
+        <td class="edit"></td>
+        <td>
+            
+
+
+
+
+
+<span class="text-success">RFC
+    
+    - Internet Standard
+    
+</span>
+
+            
+                
+                    <br>December 2017
+                
+                <br>
+                
+                    <a class="btn btn-primary btn-sm my-1"
+                       href="https://www.rfc-editor.org/errata_search.php?rfc=8259" title="Click to view errata." rel="nofollow">
+                        View errata
+                    </a>
+                
+                
+                    <a class="btn btn-sm btn-warning"
+                       title="Click to report an error in the document."
+                       href="https://www.rfc-editor.org/errata.php#reportnew"
+                       target="_blank">
+                        Report errata
+                    </a>
+                
+                
+                
+                
+                <div>Obsoletes <a href="/doc/html/rfc7159" title="The JavaScript Object Notation (JSON) Data Interchange Format">RFC 7159</a></div>
+                
+                
+                
+                
+                    <div>
+                        Was
+                        <a href="/doc/draft-ietf-jsonbis-rfc7159bis/04/">draft-ietf-jsonbis-rfc7159bis</a>
+                        (<a href="/wg/jsonbis/about/">jsonbis WG</a>)
+                    </div>
+                
+            
+            
+            
+                
+
+
+
+
+    
+
+
+            
+        </td>
+    </tr>
+    
+        <tr>
+            <td></td>
+            <th scope="row">Select version</th>
+            <td class="edit"></td>
+            <td>
+                
+
+
+
+    <ul class="revision-list pagination pagination-sm text-center flex-wrap my-0">
+        
+            
+            
+                
+                    <li class="page-item">
+                        <a class="page-link"
+                        href="/doc/html/draft-ietf-jsonbis-rfc7159bis-00"
+                        rel="nofollow">
+                            00
+                        </a>
+                    </li>
+                
+                    <li class="page-item">
+                        <a class="page-link"
+                        href="/doc/html/draft-ietf-jsonbis-rfc7159bis-01"
+                        rel="nofollow">
+                            01
+                        </a>
+                    </li>
+                
+                    <li class="page-item">
+                        <a class="page-link"
+                        href="/doc/html/draft-ietf-jsonbis-rfc7159bis-02"
+                        rel="nofollow">
+                            02
+                        </a>
+                    </li>
+                
+                    <li class="page-item">
+                        <a class="page-link"
+                        href="/doc/html/draft-ietf-jsonbis-rfc7159bis-03"
+                        rel="nofollow">
+                            03
+                        </a>
+                    </li>
+                
+                    <li class="page-item">
+                        <a class="page-link"
+                        href="/doc/html/draft-ietf-jsonbis-rfc7159bis-04"
+                        rel="nofollow">
+                            04
+                        </a>
+                    </li>
+                
+            
+            
+            <li class="page-item rfc active">
+                <a class="page-link"
+                href="/doc/html/rfc8259">
+                    RFC 8259
+                </a>
+            </li>
+        
+    </ul>
+
+            </td>
+        </tr>
+        
+            <tr>
+                <td></td>
+                <th scope="row">Compare versions</th>
+                <td class="edit"></td>
+                <td>
+                    
+
+
+
+<form class="form-horizontal diff-form"
+      action="https://author-tools.ietf.org/iddiff"
+      method="get"
+      target="_blank">
+
+            <select class="form-select form-select-sm mb-1 select2-field"
+                    data-max-entries="1"
+                    data-width="resolve"
+                    data-allow-clear="false"
+                    data-minimum-input-length="0"
+                    aria-label="From revision"
+                    name="url1">
+                
+                    <option value="rfc8259">
+                        RFC 8259
+                        
+                    </option>
+                
+                    <option value="draft-ietf-jsonbis-rfc7159bis-04" selected>
+                        draft-ietf-jsonbis-rfc7159bis-04
+                        
+                    </option>
+                
+                    <option value="draft-ietf-jsonbis-rfc7159bis-03">
+                        draft-ietf-jsonbis-rfc7159bis-03
+                        
+                    </option>
+                
+                    <option value="draft-ietf-jsonbis-rfc7159bis-02">
+                        draft-ietf-jsonbis-rfc7159bis-02
+                        
+                    </option>
+                
+                    <option value="draft-ietf-jsonbis-rfc7159bis-01">
+                        draft-ietf-jsonbis-rfc7159bis-01
+                        
+                    </option>
+                
+                    <option value="draft-ietf-jsonbis-rfc7159bis-00">
+                        draft-ietf-jsonbis-rfc7159bis-00
+                        
+                    </option>
+                
+                
+            </select>
+
+            <select class="form-select form-select-sm mb-1 select2-field"
+                    data-max-entries="1"
+                    data-width="resolve"
+                    data-allow-clear="false"
+                    data-minimum-input-length="0"
+                    aria-label="To revision"
+                    name="url2">
+                
+                    <option value="rfc8259" selected>
+                        RFC 8259
+                        
+                    </option>
+                
+                    <option value="draft-ietf-jsonbis-rfc7159bis-04">
+                        draft-ietf-jsonbis-rfc7159bis-04
+                        
+                    </option>
+                
+                    <option value="draft-ietf-jsonbis-rfc7159bis-03">
+                        draft-ietf-jsonbis-rfc7159bis-03
+                        
+                    </option>
+                
+                    <option value="draft-ietf-jsonbis-rfc7159bis-02">
+                        draft-ietf-jsonbis-rfc7159bis-02
+                        
+                    </option>
+                
+                    <option value="draft-ietf-jsonbis-rfc7159bis-01">
+                        draft-ietf-jsonbis-rfc7159bis-01
+                        
+                    </option>
+                
+                    <option value="draft-ietf-jsonbis-rfc7159bis-00">
+                        draft-ietf-jsonbis-rfc7159bis-00
+                        
+                    </option>
+                
+                
+            </select>
+
+            <button type="submit"
+                    class="btn btn-primary btn-sm"
+                    value="--html"
+                    name="difftype">
+                Side-by-side
+            </button>
+            
+            <button type="submit"
+                    class="btn btn-primary btn-sm"
+                    value="--hwdiff"
+                    name="difftype">
+                Inline
+            </button>
+
+
+</form>
+
+                </td>
+            </tr>
+        
+    
+    <tr>
+        <td></td>
+        <th scope="row">Author</th>
+        <td class="edit">
+            
+        </td>
+        <td>
+            
+            
+                <span ><a 
+           title="Datatracker profile of Tim Bray"
+            href="/person/tbray@textuality.com" >T. Bray</a> <a 
+               href="mailto:tbray%40textuality.com"
+               aria-label="Compose email to tbray@textuality.com"
+               title="Compose email to tbray@textuality.com">
+                <i class="bi bi-envelope"></i></a></span>
+            
+            
+                <br>
+                <a class="btn btn-primary btn-sm mt-1" href="mailto:rfc8259@ietf.org?subject=rfc8259" title="Send email to the document authors">Email authors</a>
+            
+        </td>
+    </tr>
+    
+    
+    <tr>
+        <td></td>
+        <th scope="row">
+            RFC stream
+        </th>
+        <td class="edit">
+            
+        </td>
+        <td >
+            
+                
+                
+                    
+                        
+
+
+
+<img alt="IETF Logo"
+     class="d-lm-none w-25 mt-1"
+     
+     
+        
+             src="https://static.ietf.org/dt/12.85.1/ietf/images/ietf-logo-nor-white.svg"
+        
+     
+     >
+
+<img alt="IETF Logo"
+     class="d-dm-none w-25 mt-1"
+     
+     
+        
+             src="https://static.ietf.org/dt/12.85.1/ietf/images/ietf-logo-nor.svg"
+        
+     
+     >
+                    
+                
+                
+            
+        </td>
+    </tr>
+    
+    <tr>
+        <td></td>
+        <th scope="row">
+            Other formats
+        </th>
+        <td class="edit">
+        </td>
+        <td>
+            
+                
+    <div class="buttonlist">
+    
+        
+        <a class="btn btn-primary btn-sm"
+          
+          target="_blank"
+          href="https://www.rfc-editor.org/rfc/rfc8259.txt">
+            
+                <i class="bi bi-file-text"></i> txt
+            
+        </a>
+        
+    
+        
+        <a class="btn btn-primary btn-sm"
+          
+          target="_blank"
+          href="https://www.rfc-editor.org/rfc/rfc8259.html">
+            
+                <i class="bi bi-file-code"></i> html
+            
+        </a>
+        
+    
+        
+    
+        
+        <a class="btn btn-primary btn-sm"
+          
+          target="_blank"
+          href="https://www.rfc-editor.org/rfc/inline-errata/rfc8259.html">
+            
+                <i class="bi bi-file-diff"></i> w/errata
+            
+        </a>
+        
+    
+        
+        <a class="btn btn-primary btn-sm"
+          
+          target="_blank"
+          href="/doc/rfc8259/bibtex/">
+            
+                <i class="bi bi-file-ruled"></i> bibtex
+            
+        </a>
+        
+    
+</div>
+
+            
+        </td>
+    </tr>
+    
+    
+        
+            <tr>
+                <td>
+                </td>
+                <th scope="row">
+                    Additional resources
+                </th>
+                <td class="edit">
+                    
+                </td>
+                <td>
+                    
+                        
+                        
+                            
+                                <a href="https://mailarchive.ietf.org/arch/browse/json/?q=rfc8259 OR %22draft-ietf-jsonbis-rfc7159bis%22">
+                                    Mailing list discussion
+                                </a>
+                            
+                        
+                    
+                </td>
+            </tr>
+        
+    
+</tbody>
+                        <tr>
+                            <th scope="row"></th>
+                            <th scope="row"></th>
+                            <td class="edit"></td>
+                            <td>
+                                <a class="btn btn-sm btn-warning mb-3"
+                                target="_blank"
+                                href="https://github.com/ietf-tools/datatracker/issues/new/choose">
+                                    Report a bug
+                                    <i class="bi bi-bug"></i>
+                                </a>
+                            </td>
+                        </tr>
+                    </table>
+                </div>
+            </div>
+        </nav>
+        <div class="row g-0">
+            <div class="col-md-9 d-flex justify-content-center lh-sm"
+                 data-bs-spy="scroll"
+                 data-bs-target="#toc-nav"
+                 data-bs-smooth-scroll="true"
+                 tabindex="0"
+                 id="content">
+                
+                    <div class="rfcmarkup">
+                        <br class="noprint">
+                        <!-- [html-validate-disable-block attr-quotes, void-style, element-permitted-content, heading-level -- FIXME: rfcmarkup/rfc2html generates HTML with issues] -->
+                        <div class="rfcmarkup"><pre>Internet Engineering Task Force (IETF)                      T. Bray, Ed.
+Request for Comments: 8259                                    Textuality
+Obsoletes: <a href="/doc/html/rfc7159">7159</a>                                            December 2017
+Category: Standards Track
+ISSN: 2070-1721
+
+
+     <h1>The JavaScript Object Notation (JSON) Data Interchange Format</h1>
+
+Abstract
+
+   JavaScript Object Notation (JSON) is a lightweight, text-based,
+   language-independent data interchange format.  It was derived from
+   the ECMAScript Programming Language Standard.  JSON defines a small
+   set of formatting rules for the portable representation of structured
+   data.
+
+   This document removes inconsistencies with other specifications of
+   JSON, repairs specification errors, and offers experience-based
+   interoperability guidance.
+
+Status of This Memo
+
+   This is an Internet Standards Track document.
+
+   This document is a product of the Internet Engineering Task Force
+   (IETF).  It represents the consensus of the IETF community.  It has
+   received public review and has been approved for publication by the
+   Internet Engineering Steering Group (IESG).  Further information on
+   Internet Standards is available in <a href="/doc/html/rfc7841#section-2">Section&nbsp;2 of RFC 7841</a>.
+
+   Information about the current status of this document, any errata,
+   and how to provide feedback on it may be obtained at
+   <a href="https://www.rfc-editor.org/info/rfc8259">https://www.rfc-editor.org/info/rfc8259</a>.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<span class="grey">Bray                         Standards Track                    [Page 1]</span></pre>
+<pre class="newpage"><hr class="noprint" id="page-2"><span class="grey"><a href="/doc/html/rfc8259">RFC 8259</a>                          JSON                     December 2017</span>
+
+
+Copyright Notice
+
+   Copyright (c) 2017 IETF Trust and the persons identified as the
+   document authors.  All rights reserved.
+
+   This document is subject to <a href="/doc/html/bcp78">BCP 78</a> and the IETF Trust&#x27;s Legal
+   Provisions Relating to IETF Documents
+   (<a href="https://trustee.ietf.org/license-info">https://trustee.ietf.org/license-info</a>) in effect on the date of
+   publication of this document.  Please review these documents
+   carefully, as they describe your rights and restrictions with respect
+   to this document.  Code Components extracted from this document must
+   include Simplified BSD License text as described in Section 4.e of
+   the Trust Legal Provisions and are provided without warranty as
+   described in the Simplified BSD License.
+
+   This document may contain material from IETF Documents or IETF
+   Contributions published or made publicly available before November
+   10, 2008.  The person(s) controlling the copyright in some of this
+   material may not have granted the IETF Trust the right to allow
+   modifications of such material outside the IETF Standards Process.
+   Without obtaining an adequate license from the person(s) controlling
+   the copyright in such materials, this document may not be modified
+   outside the IETF Standards Process, and derivative works of it may
+   not be created outside the IETF Standards Process, except to format
+   it for publication as an RFC or to translate it into languages other
+   than English.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<span class="grey">Bray                         Standards Track                    [Page 2]</span></pre>
+<pre class="newpage"><hr class="noprint" id="page-3"><span class="grey"><a href="/doc/html/rfc8259">RFC 8259</a>                          JSON                     December 2017</span>
+
+
+Table of Contents
+
+   <a href="#section-1">1</a>.  Introduction  . . . . . . . . . . . . . . . . . . . . . . . .   <a href="#page-3">3</a>
+     <a href="#section-1.1">1.1</a>.  Conventions Used in This Document . . . . . . . . . . . .   <a href="#page-4">4</a>
+     <a href="#section-1.2">1.2</a>.  Specifications of JSON  . . . . . . . . . . . . . . . . .   <a href="#page-4">4</a>
+     <a href="#section-1.3">1.3</a>.  Introduction to This Revision . . . . . . . . . . . . . .   <a href="#page-5">5</a>
+   <a href="#section-2">2</a>.  JSON Grammar  . . . . . . . . . . . . . . . . . . . . . . . .   <a href="#page-5">5</a>
+   <a href="#section-3">3</a>.  Values  . . . . . . . . . . . . . . . . . . . . . . . . . . .   <a href="#page-6">6</a>
+   <a href="#section-4">4</a>.  Objects . . . . . . . . . . . . . . . . . . . . . . . . . . .   <a href="#page-6">6</a>
+   <a href="#section-5">5</a>.  Arrays  . . . . . . . . . . . . . . . . . . . . . . . . . . .   <a href="#page-7">7</a>
+   <a href="#section-6">6</a>.  Numbers . . . . . . . . . . . . . . . . . . . . . . . . . . .   <a href="#page-7">7</a>
+   <a href="#section-7">7</a>.  Strings . . . . . . . . . . . . . . . . . . . . . . . . . . .   <a href="#page-8">8</a>
+   <a href="#section-8">8</a>.  String and Character Issues . . . . . . . . . . . . . . . . .   <a href="#page-9">9</a>
+     <a href="#section-8.1">8.1</a>.  Character Encoding  . . . . . . . . . . . . . . . . . . .   <a href="#page-9">9</a>
+     <a href="#section-8.2">8.2</a>.  Unicode Characters  . . . . . . . . . . . . . . . . . . .  <a href="#page-10">10</a>
+     <a href="#section-8.3">8.3</a>.  String Comparison . . . . . . . . . . . . . . . . . . . .  <a href="#page-10">10</a>
+   <a href="#section-9">9</a>.  Parsers . . . . . . . . . . . . . . . . . . . . . . . . . . .  <a href="#page-10">10</a>
+   <a href="#section-10">10</a>. Generators  . . . . . . . . . . . . . . . . . . . . . . . . .  <a href="#page-10">10</a>
+   <a href="#section-11">11</a>. IANA Considerations . . . . . . . . . . . . . . . . . . . . .  <a href="#page-11">11</a>
+   <a href="#section-12">12</a>. Security Considerations . . . . . . . . . . . . . . . . . . .  <a href="#page-12">12</a>
+   <a href="#section-13">13</a>. Examples  . . . . . . . . . . . . . . . . . . . . . . . . . .  <a href="#page-12">12</a>
+   <a href="#section-14">14</a>. References  . . . . . . . . . . . . . . . . . . . . . . . . .  <a href="#page-14">14</a>
+     <a href="#section-14.1">14.1</a>.  Normative References . . . . . . . . . . . . . . . . . .  <a href="#page-14">14</a>
+     <a href="#section-14.2">14.2</a>.  Informative References . . . . . . . . . . . . . . . . .  <a href="#page-14">14</a>
+   <a href="#appendix-A">Appendix A</a>.  Changes from <a href="/doc/html/rfc7159">RFC 7159</a>  . . . . . . . . . . . . . . .  <a href="#page-16">16</a>
+   Contributors  . . . . . . . . . . . . . . . . . . . . . . . . . .  <a href="#page-16">16</a>
+   Author&#x27;s Address  . . . . . . . . . . . . . . . . . . . . . . . .  <a href="#page-16">16</a>
+
+<h2><a class="selflink" id="section-1" href="#section-1">1</a>.  Introduction</h2>
+
+   JavaScript Object Notation (JSON) is a text format for the
+   serialization of structured data.  It is derived from the object
+   literals of JavaScript, as defined in the ECMAScript Programming
+   Language Standard, Third Edition [<a href="#ref-ECMA-262" title="&quot;ECMAScript Language Specification&quot;">ECMA-262</a>].
+
+   JSON can represent four primitive types (strings, numbers, booleans,
+   and null) and two structured types (objects and arrays).
+
+   A string is a sequence of zero or more Unicode characters [<a href="#ref-UNICODE" title="&quot;The Unicode Standard&quot;">UNICODE</a>].
+   Note that this citation references the latest version of Unicode
+   rather than a specific release.  It is not expected that future
+   changes in the Unicode specification will impact the syntax of JSON.
+
+   An object is an unordered collection of zero or more name/value
+   pairs, where a name is a string and a value is a string, number,
+   boolean, null, object, or array.
+
+   An array is an ordered sequence of zero or more values.
+
+
+
+<span class="grey">Bray                         Standards Track                    [Page 3]</span></pre>
+<pre class="newpage"><hr class="noprint" id="page-4"><span class="grey"><a href="/doc/html/rfc8259">RFC 8259</a>                          JSON                     December 2017</span>
+
+
+   The terms &quot;object&quot; and &quot;array&quot; come from the conventions of
+   JavaScript.
+
+   JSON&#x27;s design goals were for it to be minimal, portable, textual, and
+   a subset of JavaScript.
+
+<h3><a class="selflink" id="section-1.1" href="#section-1.1">1.1</a>.  Conventions Used in This Document</h3>
+
+   The key words &quot;MUST&quot;, &quot;MUST NOT&quot;, &quot;REQUIRED&quot;, &quot;SHALL&quot;, &quot;SHALL NOT&quot;,
+   &quot;SHOULD&quot;, &quot;SHOULD NOT&quot;, &quot;RECOMMENDED&quot;, &quot;NOT RECOMMENDED&quot;, &quot;MAY&quot;, and
+   &quot;OPTIONAL&quot; in this document are to be interpreted as described in <a href="/doc/html/bcp14">BCP</a>
+   <a href="/doc/html/bcp14">14</a> [<a href="/doc/html/rfc2119" title="&quot;Key words for use in RFCs to Indicate Requirement Levels&quot;">RFC2119</a>] [<a href="/doc/html/rfc8174" title="&quot;Ambiguity of Uppercase vs Lowercase in RFC 2119 Key Words&quot;">RFC8174</a>] when, and only when, they appear in all
+   capitals, as shown here.
+
+   The grammatical rules in this document are to be interpreted as
+   described in [<a href="/doc/html/rfc5234" title="&quot;Augmented BNF for Syntax Specifications: ABNF&quot;">RFC5234</a>].
+
+<h3><a class="selflink" id="section-1.2" href="#section-1.2">1.2</a>.  Specifications of JSON</h3>
+
+   This document replaces [<a href="/doc/html/rfc7159" title="&quot;The JavaScript Object Notation (JSON) Data Interchange Format&quot;">RFC7159</a>].  [<a href="/doc/html/rfc7159" title="&quot;The JavaScript Object Notation (JSON) Data Interchange Format&quot;">RFC7159</a>] obsoleted [<a href="/doc/html/rfc4627" title="&quot;The application/json Media Type for JavaScript Object Notation (JSON)&quot;">RFC4627</a>],
+   which originally described JSON and registered the media type
+   &quot;application/json&quot;.
+
+   JSON is also described in [<a href="#ref-ECMA-404" title="&quot;The JSON Data Interchange Format&quot;">ECMA-404</a>].
+
+   The reference to ECMA-404 in the previous sentence is normative, not
+   with the usual meaning that implementors need to consult it in order
+   to understand this document, but to emphasize that there are no
+   inconsistencies in the definition of the term &quot;JSON text&quot; in any of
+   its specifications.  Note, however, that ECMA-404 allows several
+   practices that this specification recommends avoiding in the
+   interests of maximal interoperability.
+
+   The intent is that the grammar is the same between the two documents,
+   although different descriptions are used.  If there is a difference
+   found between them, ECMA and the IETF will work together to update
+   both documents.
+
+   If an error is found with either document, the other should be
+   examined to see if it has a similar error; if it does, it should be
+   fixed, if possible.
+
+   If either document is changed in the future, ECMA and the IETF will
+   work together to ensure that the two documents stay aligned through
+   the change.
+
+
+
+
+
+
+<span class="grey">Bray                         Standards Track                    [Page 4]</span></pre>
+<pre class="newpage"><hr class="noprint" id="page-5"><span class="grey"><a href="/doc/html/rfc8259">RFC 8259</a>                          JSON                     December 2017</span>
+
+
+<h3><a class="selflink" id="section-1.3" href="#section-1.3">1.3</a>.  Introduction to This Revision</h3>
+
+   In the years since the publication of <a href="/doc/html/rfc4627">RFC 4627</a>, JSON has found very
+   wide use.  This experience has revealed certain patterns that, while
+   allowed by its specifications, have caused interoperability problems.
+
+   Also, a small number of errata have been reported regarding <a href="/doc/html/rfc4627">RFC 4627</a>
+   (see RFC Errata IDs 607 [<a href="#ref-Err607" title="RFC 4627">Err607</a>] and 3607 [<a href="#ref-Err3607" title="RFC 4627">Err3607</a>]) and regarding
+   <a href="/doc/html/rfc7159">RFC 7159</a> (see RFC Errata IDs 3915 [<a href="#ref-Err3915" title="RFC 7159">Err3915</a>], 4264 [<a href="#ref-Err4264" title="RFC 7159">Err4264</a>], 4336
+   [<a href="#ref-Err4336" title="RFC 7159">Err4336</a>], and 4388 [<a href="#ref-Err4388" title="RFC 7159">Err4388</a>]).
+
+   This document&#x27;s goal is to apply the errata, remove inconsistencies
+   with other specifications of JSON, and highlight practices that can
+   lead to interoperability problems.
+
+<h2><a class="selflink" id="section-2" href="#section-2">2</a>.  JSON Grammar</h2>
+
+   A JSON text is a sequence of tokens.  The set of tokens includes six
+   structural characters, strings, numbers, and three literal names.
+
+   A JSON text is a serialized value.  Note that certain previous
+   specifications of JSON constrained a JSON text to be an object or an
+   array.  Implementations that generate only objects or arrays where a
+   JSON text is called for will be interoperable in the sense that all
+   implementations will accept these as conforming JSON texts.
+
+      JSON-text = ws value ws
+
+   These are the six structural characters:
+
+      begin-array     = ws %x5B ws  ; [ left square bracket
+
+      begin-object    = ws %x7B ws  ; { left curly bracket
+
+      end-array       = ws %x5D ws  ; ] right square bracket
+
+      end-object      = ws %x7D ws  ; } right curly bracket
+
+      name-separator  = ws %x3A ws  ; : colon
+
+      value-separator = ws %x2C ws  ; , comma
+
+
+
+
+
+
+
+
+
+
+<span class="grey">Bray                         Standards Track                    [Page 5]</span></pre>
+<pre class="newpage"><hr class="noprint" id="page-6"><span class="grey"><a href="/doc/html/rfc8259">RFC 8259</a>                          JSON                     December 2017</span>
+
+
+   Insignificant whitespace is allowed before or after any of the six
+   structural characters.
+
+      ws = *(
+              %x20 /              ; Space
+              %x09 /              ; Horizontal tab
+              %x0A /              ; Line feed or New line
+              %x0D )              ; Carriage return
+
+<h2><a class="selflink" id="section-3" href="#section-3">3</a>.  Values</h2>
+
+   A JSON value MUST be an object, array, number, or string, or one of
+   the following three literal names:
+
+      false
+      null
+      true
+
+   The literal names MUST be lowercase.  No other literal names are
+   allowed.
+
+      value = false / null / true / object / array / number / string
+
+      false = %x66.61.6c.73.65   ; false
+
+      null  = %x6e.75.6c.6c      ; null
+
+      true  = %x74.72.75.65      ; true
+
+<h2><a class="selflink" id="section-4" href="#section-4">4</a>.  Objects</h2>
+
+   An object structure is represented as a pair of curly brackets
+   surrounding zero or more name/value pairs (or members).  A name is a
+   string.  A single colon comes after each name, separating the name
+   from the value.  A single comma separates a value from a following
+   name.  The names within an object SHOULD be unique.
+
+      object = begin-object [ member *( value-separator member ) ]
+               end-object
+
+      member = string name-separator value
+
+   An object whose names are all unique is interoperable in the sense
+   that all software implementations receiving that object will agree on
+   the name-value mappings.  When the names within an object are not
+   unique, the behavior of software that receives such an object is
+   unpredictable.  Many implementations report the last name/value pair
+   only.  Other implementations report an error or fail to parse the
+
+
+
+<span class="grey">Bray                         Standards Track                    [Page 6]</span></pre>
+<pre class="newpage"><hr class="noprint" id="page-7"><span class="grey"><a href="/doc/html/rfc8259">RFC 8259</a>                          JSON                     December 2017</span>
+
+
+   object, and some implementations report all of the name/value pairs,
+   including duplicates.
+
+   JSON parsing libraries have been observed to differ as to whether or
+   not they make the ordering of object members visible to calling
+   software.  Implementations whose behavior does not depend on member
+   ordering will be interoperable in the sense that they will not be
+   affected by these differences.
+
+<h2><a class="selflink" id="section-5" href="#section-5">5</a>.  Arrays</h2>
+
+   An array structure is represented as square brackets surrounding zero
+   or more values (or elements).  Elements are separated by commas.
+
+   array = begin-array [ value *( value-separator value ) ] end-array
+
+   There is no requirement that the values in an array be of the same
+   type.
+
+<h2><a class="selflink" id="section-6" href="#section-6">6</a>.  Numbers</h2>
+
+   The representation of numbers is similar to that used in most
+   programming languages.  A number is represented in base 10 using
+   decimal digits.  It contains an integer component that may be
+   prefixed with an optional minus sign, which may be followed by a
+   fraction part and/or an exponent part.  Leading zeros are not
+   allowed.
+
+   A fraction part is a decimal point followed by one or more digits.
+
+   An exponent part begins with the letter E in uppercase or lowercase,
+   which may be followed by a plus or minus sign.  The E and optional
+   sign are followed by one or more digits.
+
+   Numeric values that cannot be represented in the grammar below (such
+   as Infinity and NaN) are not permitted.
+
+      number = [ minus ] int [ frac ] [ exp ]
+
+      decimal-point = %x2E       ; .
+
+      digit1-9 = %x31-39         ; 1-9
+
+      e = %x65 / %x45            ; e E
+
+      exp = e [ minus / plus ] 1*DIGIT
+
+      frac = decimal-point 1*DIGIT
+
+
+
+<span class="grey">Bray                         Standards Track                    [Page 7]</span></pre>
+<pre class="newpage"><hr class="noprint" id="page-8"><span class="grey"><a href="/doc/html/rfc8259">RFC 8259</a>                          JSON                     December 2017</span>
+
+
+      int = zero / ( digit1-9 *DIGIT )
+
+      minus = %x2D               ; -
+
+      plus = %x2B                ; +
+
+      zero = %x30                ; 0
+
+   This specification allows implementations to set limits on the range
+   and precision of numbers accepted.  Since software that implements
+   IEEE 754 binary64 (double precision) numbers [<a href="#ref-IEEE754" title="&quot;IEEE Standard for Floating-Point Arithmetic&quot;">IEEE754</a>] is generally
+   available and widely used, good interoperability can be achieved by
+   implementations that expect no more precision or range than these
+   provide, in the sense that implementations will approximate JSON
+   numbers within the expected precision.  A JSON number such as 1E400
+   or 3.141592653589793238462643383279 may indicate potential
+   interoperability problems, since it suggests that the software that
+   created it expects receiving software to have greater capabilities
+   for numeric magnitude and precision than is widely available.
+
+   Note that when such software is used, numbers that are integers and
+   are in the range [-(2**53)+1, (2**53)-1] are interoperable in the
+   sense that implementations will agree exactly on their numeric
+   values.
+
+<h2><a class="selflink" id="section-7" href="#section-7">7</a>.  Strings</h2>
+
+   The representation of strings is similar to conventions used in the C
+   family of programming languages.  A string begins and ends with
+   quotation marks.  All Unicode characters may be placed within the
+   quotation marks, except for the characters that MUST be escaped:
+   quotation mark, reverse solidus, and the control characters (U+0000
+   through U+001F).
+
+   Any character may be escaped.  If the character is in the Basic
+   Multilingual Plane (U+0000 through U+FFFF), then it may be
+   represented as a six-character sequence: a reverse solidus, followed
+   by the lowercase letter u, followed by four hexadecimal digits that
+   encode the character&#x27;s code point.  The hexadecimal letters A through
+   F can be uppercase or lowercase.  So, for example, a string
+   containing only a single reverse solidus character may be represented
+   as &quot;\u005C&quot;.
+
+   Alternatively, there are two-character sequence escape
+   representations of some popular characters.  So, for example, a
+   string containing only a single reverse solidus character may be
+   represented more compactly as &quot;\\&quot;.
+
+
+
+
+<span class="grey">Bray                         Standards Track                    [Page 8]</span></pre>
+<pre class="newpage"><hr class="noprint" id="page-9"><span class="grey"><a href="/doc/html/rfc8259">RFC 8259</a>                          JSON                     December 2017</span>
+
+
+   To escape an extended character that is not in the Basic Multilingual
+   Plane, the character is represented as a 12-character sequence,
+   encoding the UTF-16 surrogate pair.  So, for example, a string
+   containing only the G clef character (U+1D11E) may be represented as
+   &quot;\uD834\uDD1E&quot;.
+
+      string = quotation-mark *char quotation-mark
+
+      char = unescaped /
+          escape (
+              %x22 /          ; &quot;    quotation mark  U+0022
+              %x5C /          ; \    reverse solidus U+005C
+              %x2F /          ; /    solidus         U+002F
+              %x62 /          ; b    backspace       U+0008
+              %x66 /          ; f    form feed       U+000C
+              %x6E /          ; n    line feed       U+000A
+              %x72 /          ; r    carriage return U+000D
+              %x74 /          ; t    tab             U+0009
+              %x75 4HEXDIG )  ; uXXXX                U+XXXX
+
+      escape = %x5C              ; \
+
+      quotation-mark = %x22      ; &quot;
+
+      unescaped = %x20-21 / %x23-5B / %x5D-10FFFF
+
+<h2><a class="selflink" id="section-8" href="#section-8">8</a>.  String and Character Issues</h2>
+
+<h3><a class="selflink" id="section-8.1" href="#section-8.1">8.1</a>.  Character Encoding</h3>
+
+   JSON text exchanged between systems that are not part of a closed
+   ecosystem MUST be encoded using UTF-8 [<a href="/doc/html/rfc3629" title="&quot;UTF-8, a transformation format of ISO 10646&quot;">RFC3629</a>].
+
+   Previous specifications of JSON have not required the use of UTF-8
+   when transmitting JSON text.  However, the vast majority of JSON-
+   based software implementations have chosen to use the UTF-8 encoding,
+   to the extent that it is the only encoding that achieves
+   interoperability.
+
+   Implementations MUST NOT add a byte order mark (U+FEFF) to the
+   beginning of a networked-transmitted JSON text.  In the interests of
+   interoperability, implementations that parse JSON texts MAY ignore
+   the presence of a byte order mark rather than treating it as an
+   error.
+
+
+
+
+
+
+
+<span class="grey">Bray                         Standards Track                    [Page 9]</span></pre>
+<pre class="newpage"><hr class="noprint" id="page-10"><span class="grey"><a href="/doc/html/rfc8259">RFC 8259</a>                          JSON                     December 2017</span>
+
+
+<h3><a class="selflink" id="section-8.2" href="#section-8.2">8.2</a>.  Unicode Characters</h3>
+
+   When all the strings represented in a JSON text are composed entirely
+   of Unicode characters [<a href="#ref-UNICODE" title="&quot;The Unicode Standard&quot;">UNICODE</a>] (however escaped), then that JSON
+   text is interoperable in the sense that all software implementations
+   that parse it will agree on the contents of names and of string
+   values in objects and arrays.
+
+   However, the ABNF in this specification allows member names and
+   string values to contain bit sequences that cannot encode Unicode
+   characters; for example, &quot;\uDEAD&quot; (a single unpaired UTF-16
+   surrogate).  Instances of this have been observed, for example, when
+   a library truncates a UTF-16 string without checking whether the
+   truncation split a surrogate pair.  The behavior of software that
+   receives JSON texts containing such values is unpredictable; for
+   example, implementations might return different values for the length
+   of a string value or even suffer fatal runtime exceptions.
+
+<h3><a class="selflink" id="section-8.3" href="#section-8.3">8.3</a>.  String Comparison</h3>
+
+   Software implementations are typically required to test names of
+   object members for equality.  Implementations that transform the
+   textual representation into sequences of Unicode code units and then
+   perform the comparison numerically, code unit by code unit, are
+   interoperable in the sense that implementations will agree in all
+   cases on equality or inequality of two strings.  For example,
+   implementations that compare strings with escaped characters
+   unconverted may incorrectly find that &quot;a\\b&quot; and &quot;a\u005Cb&quot; are not
+   equal.
+
+<h2><a class="selflink" id="section-9" href="#section-9">9</a>.  Parsers</h2>
+
+   A JSON parser transforms a JSON text into another representation.  A
+   JSON parser MUST accept all texts that conform to the JSON grammar.
+   A JSON parser MAY accept non-JSON forms or extensions.
+
+   An implementation may set limits on the size of texts that it
+   accepts.  An implementation may set limits on the maximum depth of
+   nesting.  An implementation may set limits on the range and precision
+   of numbers.  An implementation may set limits on the length and
+   character contents of strings.
+
+<h2><a class="selflink" id="section-10" href="#section-10">10</a>.  Generators</h2>
+
+   A JSON generator produces JSON text.  The resulting text MUST
+   strictly conform to the JSON grammar.
+
+
+
+
+
+<span class="grey">Bray                         Standards Track                   [Page 10]</span></pre>
+<pre class="newpage"><hr class="noprint" id="page-11"><span class="grey"><a href="/doc/html/rfc8259">RFC 8259</a>                          JSON                     December 2017</span>
+
+
+<h2><a class="selflink" id="section-11" href="#section-11">11</a>.  IANA Considerations</h2>
+
+   The media type for JSON text is application/json.
+
+   Type name:  application
+
+   Subtype name:  json
+
+   Required parameters:  n/a
+
+   Optional parameters:  n/a
+
+   Encoding considerations:  binary
+
+   Security considerations:  See <a href="/doc/html/rfc8259#section-12">RFC 8259, Section&nbsp;12</a>
+
+   Interoperability considerations:  Described in <a href="/doc/html/rfc8259">RFC 8259</a>
+
+   Published specification:  <a href="/doc/html/rfc8259">RFC 8259</a>
+
+   Applications that use this media type:
+      JSON has been used to exchange data between applications written
+      in all of these programming languages: ActionScript, C, C#,
+      Clojure, ColdFusion, Common Lisp, E, Erlang, Go, Java, JavaScript,
+      Lua, Objective CAML, Perl, PHP, Python, Rebol, Ruby, Scala, and
+      Scheme.
+
+   Additional information:
+      Magic number(s): n/a
+      File extension(s): .json
+      Macintosh file type code(s): TEXT
+
+   Person &amp; email address to contact for further information:
+      IESG
+      &lt;iesg@ietf.org&gt;
+
+   Intended usage:  COMMON
+
+   Restrictions on usage:  none
+
+   Author:
+      Douglas Crockford
+      &lt;douglas@crockford.com&gt;
+
+   Change controller:
+      IESG
+      &lt;iesg@ietf.org&gt;
+
+
+
+
+<span class="grey">Bray                         Standards Track                   [Page 11]</span></pre>
+<pre class="newpage"><hr class="noprint" id="page-12"><span class="grey"><a href="/doc/html/rfc8259">RFC 8259</a>                          JSON                     December 2017</span>
+
+
+   Note:  No &quot;charset&quot; parameter is defined for this registration.
+      Adding one really has no effect on compliant recipients.
+
+<h2><a class="selflink" id="section-12" href="#section-12">12</a>.  Security Considerations</h2>
+
+   Generally, there are security issues with scripting languages.  JSON
+   is a subset of JavaScript but excludes assignment and invocation.
+
+   Since JSON&#x27;s syntax is borrowed from JavaScript, it is possible to
+   use that language&#x27;s &quot;eval()&quot; function to parse most JSON texts (but
+   not all; certain characters such as U+2028 LINE SEPARATOR and U+2029
+   PARAGRAPH SEPARATOR are legal in JSON but not JavaScript).  This
+   generally constitutes an unacceptable security risk, since the text
+   could contain executable code along with data declarations.  The same
+   consideration applies to the use of eval()-like functions in any
+   other programming language in which JSON texts conform to that
+   language&#x27;s syntax.
+
+<h2><a class="selflink" id="section-13" href="#section-13">13</a>.  Examples</h2>
+
+   This is a JSON object:
+
+      {
+        &quot;Image&quot;: {
+            &quot;Width&quot;:  800,
+            &quot;Height&quot;: 600,
+            &quot;Title&quot;:  &quot;View from 15th Floor&quot;,
+            &quot;Thumbnail&quot;: {
+                &quot;Url&quot;:    &quot;http://www.example.com/image/481989943&quot;,
+                &quot;Height&quot;: 125,
+                &quot;Width&quot;:  100
+            },
+            &quot;Animated&quot; : false,
+            &quot;IDs&quot;: [116, 943, 234, 38793]
+          }
+      }
+
+   Its Image member is an object whose Thumbnail member is an object and
+   whose IDs member is an array of numbers.
+
+
+
+
+
+
+
+
+
+
+
+
+<span class="grey">Bray                         Standards Track                   [Page 12]</span></pre>
+<pre class="newpage"><hr class="noprint" id="page-13"><span class="grey"><a href="/doc/html/rfc8259">RFC 8259</a>                          JSON                     December 2017</span>
+
+
+   This is a JSON array containing two objects:
+
+      [
+        {
+           &quot;precision&quot;: &quot;zip&quot;,
+           &quot;Latitude&quot;:  37.7668,
+           &quot;Longitude&quot;: -122.3959,
+           &quot;Address&quot;:   &quot;&quot;,
+           &quot;City&quot;:      &quot;SAN FRANCISCO&quot;,
+           &quot;State&quot;:     &quot;CA&quot;,
+           &quot;Zip&quot;:       &quot;94107&quot;,
+           &quot;Country&quot;:   &quot;US&quot;
+        },
+        {
+           &quot;precision&quot;: &quot;zip&quot;,
+           &quot;Latitude&quot;:  37.371991,
+           &quot;Longitude&quot;: -122.026020,
+           &quot;Address&quot;:   &quot;&quot;,
+           &quot;City&quot;:      &quot;SUNNYVALE&quot;,
+           &quot;State&quot;:     &quot;CA&quot;,
+           &quot;Zip&quot;:       &quot;94085&quot;,
+           &quot;Country&quot;:   &quot;US&quot;
+        }
+      ]
+
+   Here are three small JSON texts containing only values:
+
+   &quot;Hello world!&quot;
+
+   42
+
+   true
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<span class="grey">Bray                         Standards Track                   [Page 13]</span></pre>
+<pre class="newpage"><hr class="noprint" id="page-14"><span class="grey"><a href="/doc/html/rfc8259">RFC 8259</a>                          JSON                     December 2017</span>
+
+
+<h2><a class="selflink" id="section-14" href="#section-14">14</a>.  References</h2>
+
+<h3><a class="selflink" id="section-14.1" href="#section-14.1">14.1</a>.  Normative References</h3>
+
+   [<a id="ref-ECMA-404">ECMA-404</a>] Ecma International, &quot;The JSON Data Interchange Format&quot;,
+              Standard ECMA-404,
+              &lt;<a href="http://www.ecma-international.org/publications/standards/Ecma-404.htm">http://www.ecma-international.org/publications/</a>
+              <a href="http://www.ecma-international.org/publications/standards/Ecma-404.htm">standards/Ecma-404.htm</a>&gt;.
+
+   [<a id="ref-IEEE754">IEEE754</a>]  IEEE, &quot;IEEE Standard for Floating-Point Arithmetic&quot;,
+              IEEE 754.
+
+   [<a id="ref-RFC2119">RFC2119</a>]  Bradner, S., &quot;Key words for use in RFCs to Indicate
+              Requirement Levels&quot;, <a href="/doc/html/bcp14">BCP 14</a>, <a href="/doc/html/rfc2119">RFC 2119</a>,
+              DOI 10.17487/RFC2119, March 1997,
+              &lt;<a href="https://www.rfc-editor.org/info/rfc2119">https://www.rfc-editor.org/info/rfc2119</a>&gt;.
+
+   [<a id="ref-RFC3629">RFC3629</a>]  Yergeau, F., &quot;UTF-8, a transformation format of ISO
+              10646&quot;, STD 63, <a href="/doc/html/rfc3629">RFC 3629</a>, DOI 10.17487/RFC3629, November
+              2003, &lt;<a href="https://www.rfc-editor.org/info/rfc3629">https://www.rfc-editor.org/info/rfc3629</a>&gt;.
+
+   [<a id="ref-RFC5234">RFC5234</a>]  Crocker, D., Ed. and P. Overell, &quot;Augmented BNF for Syntax
+              Specifications: ABNF&quot;, STD 68, <a href="/doc/html/rfc5234">RFC 5234</a>,
+              DOI 10.17487/RFC5234, January 2008,
+              &lt;<a href="https://www.rfc-editor.org/info/rfc5234">https://www.rfc-editor.org/info/rfc5234</a>&gt;.
+
+   [<a id="ref-RFC8174">RFC8174</a>]  Leiba, B., &quot;Ambiguity of Uppercase vs Lowercase in <a href="/doc/html/rfc2119">RFC</a>
+              <a href="/doc/html/rfc2119">2119</a> Key Words&quot;, <a href="/doc/html/bcp14">BCP 14</a>, <a href="/doc/html/rfc8174">RFC 8174</a>, DOI 10.17487/RFC8174,
+              May 2017, &lt;<a href="https://www.rfc-editor.org/info/rfc8174">https://www.rfc-editor.org/info/rfc8174</a>&gt;.
+
+   [<a id="ref-UNICODE">UNICODE</a>]  The Unicode Consortium, &quot;The Unicode Standard&quot;,
+              &lt;<a href="http://www.unicode.org/versions/latest/">http://www.unicode.org/versions/latest/</a>&gt;.
+
+<h3><a class="selflink" id="section-14.2" href="#section-14.2">14.2</a>.  Informative References</h3>
+
+   [<a id="ref-ECMA-262">ECMA-262</a>] Ecma International, &quot;ECMAScript Language Specification&quot;,
+              Standard ECMA-262, Third Edition, December 1999,
+              &lt;<a href="http://www.ecma-international.org/publications/files/">http://www.ecma-international.org/publications/files/</a>
+              ECMA-ST-ARCH/
+              ECMA-262,%203rd%20edition,%20December%201999.pdf&gt;.
+
+   [<a id="ref-Err3607">Err3607</a>]  RFC Errata, Erratum ID 3607, <a href="/doc/html/rfc4627">RFC 4627</a>,
+              &lt;<a href="https://www.rfc-editor.org/errata/eid3607">https://www.rfc-editor.org/errata/eid3607</a>&gt;.
+
+   [<a id="ref-Err3915">Err3915</a>]  RFC Errata, Erratum ID 3915, <a href="/doc/html/rfc7159">RFC 7159</a>,
+              &lt;<a href="https://www.rfc-editor.org/errata/eid3915">https://www.rfc-editor.org/errata/eid3915</a>&gt;.
+
+
+
+
+
+<span class="grey">Bray                         Standards Track                   [Page 14]</span></pre>
+<pre class="newpage"><hr class="noprint" id="page-15"><span class="grey"><a href="/doc/html/rfc8259">RFC 8259</a>                          JSON                     December 2017</span>
+
+
+   [<a id="ref-Err4264">Err4264</a>]  RFC Errata, Erratum ID 4264, <a href="/doc/html/rfc7159">RFC 7159</a>,
+              &lt;<a href="https://www.rfc-editor.org/errata/eid4264">https://www.rfc-editor.org/errata/eid4264</a>&gt;.
+
+   [<a id="ref-Err4336">Err4336</a>]  RFC Errata, Erratum ID 4336, <a href="/doc/html/rfc7159">RFC 7159</a>,
+              &lt;<a href="https://www.rfc-editor.org/errata/eid4336">https://www.rfc-editor.org/errata/eid4336</a>&gt;.
+
+   [<a id="ref-Err4388">Err4388</a>]  RFC Errata, Erratum ID 4388, <a href="/doc/html/rfc7159">RFC 7159</a>,
+              &lt;<a href="https://www.rfc-editor.org/errata/eid4388">https://www.rfc-editor.org/errata/eid4388</a>&gt;.
+
+   [<a id="ref-Err607">Err607</a>]   RFC Errata, Erratum ID 607, <a href="/doc/html/rfc4627">RFC 4627</a>,
+              &lt;<a href="https://www.rfc-editor.org/errata/eid607">https://www.rfc-editor.org/errata/eid607</a>&gt;.
+
+   [<a id="ref-RFC4627">RFC4627</a>]  Crockford, D., &quot;The application/json Media Type for
+              JavaScript Object Notation (JSON)&quot;, <a href="/doc/html/rfc4627">RFC 4627</a>,
+              DOI 10.17487/RFC4627, July 2006,
+              &lt;<a href="https://www.rfc-editor.org/info/rfc4627">https://www.rfc-editor.org/info/rfc4627</a>&gt;.
+
+   [<a id="ref-RFC7159">RFC7159</a>]  Bray, T., Ed., &quot;The JavaScript Object Notation (JSON) Data
+              Interchange Format&quot;, <a href="/doc/html/rfc7159">RFC 7159</a>, DOI 10.17487/RFC7159, March
+              2014, &lt;<a href="https://www.rfc-editor.org/info/rfc7159">https://www.rfc-editor.org/info/rfc7159</a>&gt;.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<span class="grey">Bray                         Standards Track                   [Page 15]</span></pre>
+<pre class="newpage"><hr class="noprint" id="page-16"><span class="grey"><a href="/doc/html/rfc8259">RFC 8259</a>                          JSON                     December 2017</span>
+
+
+<h2><a class="selflink" id="appendix-A" href="#appendix-A">Appendix A</a>.  Changes from <a href="/doc/html/rfc7159">RFC 7159</a></h2>
+
+   This section lists changes between this document and the text in
+   <a href="/doc/html/rfc7159">RFC 7159</a>.
+
+   o  <a href="#section-1.2">Section 1.2</a> has been updated to reflect the removal of a JSON
+      specification from ECMA-262, to make ECMA-404 a normative
+      reference, and to explain the particular meaning of &quot;normative&quot;.
+
+   o  <a href="#section-1.3">Section 1.3</a> has been updated to reflect errata filed against
+      <a href="/doc/html/rfc7159">RFC 7159</a>, not <a href="/doc/html/rfc4627">RFC 4627</a>.
+
+   o  <a href="#section-8.1">Section 8.1</a> was changed to require the use of UTF-8 when
+      transmitted over a network.
+
+   o  <a href="#section-12">Section 12</a> has been updated to increase the precision of the
+      description of the security risk that follows from using the
+      ECMAScript &quot;eval()&quot; function.
+
+   o  <a href="#section-14.1">Section 14.1</a> has been updated to include ECMA-404 as a normative
+      reference.
+
+   o  <a href="#section-14.2">Section 14.2</a> has been updated to remove ECMA-404, update the
+      version of ECMA-262, and refresh the errata list.
+
+Contributors
+
+   <a href="/doc/html/rfc4627">RFC 4627</a> was written by Douglas Crockford.  This document was
+   constructed by making a relatively small number of changes to that
+   document; thus, the vast majority of the text here is his.
+
+Author&#x27;s Address
+
+   Tim Bray (editor)
+   Textuality
+
+   Email: tbray@textuality.com
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Bray                         Standards Track                   [Page 16]
+</pre></div>
+                    </div>
+                
+            </div>
+            <div class="d-print-none col-md-3 bg-light-subtle collapse show" id="sidebar">
+                <div class="position-fixed border-start sidebar overflow-scroll overscroll-none no-scrollbar">
+                    <div class="d-flex flex-column vh-100 pt-2 pt-lg-3 ps-3 pl-md-2 pl-lg-3">
+                        <div>
+                            <a class="btn btn-primary btn-sm" href="/doc/rfc8259/">Datatracker</a>
+                            <p class="fw-bold pt-2">
+                                
+                                    RFC 8259
+                                
+                                <br>
+                                
+
+
+
+
+
+<span class="text-success">RFC
+    
+    - Internet Standard
+    
+</span>
+
+                            </p>
+                        </div>
+                        
+                        <ul class="nav nav-tabs nav-fill small me-2" role="tablist">
+                            <li class="nav-item" role="presentation" title="Document information">
+                                <button class="nav-link px-2"
+                                        id="docinfo-tab"
+                                        data-bs-toggle="tab"
+                                        data-bs-target="#docinfo-tab-pane"
+                                        type="button"
+                                        role="tab"
+                                        aria-controls="docinfo-tab-pane"
+                                        aria-selected="true">
+                                    <i class="bi bi-info-circle"></i><span class="d-none d-md-block d-xl-inline ms-xl-1">Info</span>
+                                </button>
+                            </li>
+                            <li class="nav-item" role="presentation" title="Table of contents">
+                                <button class="nav-link px-2"
+                                        id="toc-tab"
+                                        data-bs-toggle="tab"
+                                        data-bs-target="#toc-tab-pane"
+                                        type="button"
+                                        role="tab"
+                                        aria-controls="toc-tab-pane"
+                                        aria-selected="false">
+                                    <i class="bi bi-list-ol"></i><span class="d-none d-md-block d-xl-inline ms-xl-1">Contents</span>
+                                </button>
+                            </li>
+                            <li class="nav-item" role="presentation" title="Preferences">
+                                <button class="nav-link px-2"
+                                        id="pref-tab"
+                                        data-bs-toggle="tab"
+                                        data-bs-target="#pref-tab-pane"
+                                        type="button"
+                                        role="tab"
+                                        aria-controls="pref-tab-pane"
+                                        aria-selected="false">
+                                    <i class="bi bi-gear"></i><span class="d-none d-md-block d-xl-inline ms-xl-1">Prefs</span>
+                                </button>
+                            </li>
+                        </ul>
+                        <div class="overflow-auto tab-content pt-2 me-2">
+                            <div class="tab-pane"
+                                 id="docinfo-tab-pane"
+                                 role="tabpanel"
+                                 aria-labelledby="docinfo-tab"
+                                 tabindex="0">
+                                <table class="table table-sm table-borderless">
+                                    
+
+
+
+
+
+
+
+<tbody class="meta align-top ">
+    <tr>
+        <th scope="row">Document</th>
+        <th scope="row">Document type</th>
+        <td class="edit"></td>
+        <td>
+            
+
+
+
+
+
+<span class="text-success">RFC
+    
+    - Internet Standard
+    
+</span>
+
+            
+                
+                    <br>December 2017
+                
+                <br>
+                
+                    <a class="btn btn-primary btn-sm my-1"
+                       href="https://www.rfc-editor.org/errata_search.php?rfc=8259" title="Click to view errata." rel="nofollow">
+                        View errata
+                    </a>
+                
+                
+                    <a class="btn btn-sm btn-warning"
+                       title="Click to report an error in the document."
+                       href="https://www.rfc-editor.org/errata.php#reportnew"
+                       target="_blank">
+                        Report errata
+                    </a>
+                
+                
+                
+                
+                <div>Obsoletes <a href="/doc/html/rfc7159" title="The JavaScript Object Notation (JSON) Data Interchange Format">RFC 7159</a></div>
+                
+                
+                
+                
+                    <div>
+                        Was
+                        <a href="/doc/draft-ietf-jsonbis-rfc7159bis/04/">draft-ietf-jsonbis-rfc7159bis</a>
+                        (<a href="/wg/jsonbis/about/">jsonbis WG</a>)
+                    </div>
+                
+            
+            
+            
+                
+
+
+
+
+    
+
+
+            
+        </td>
+    </tr>
+    
+        <tr>
+            <td></td>
+            <th scope="row">Select version</th>
+            <td class="edit"></td>
+            <td>
+                
+
+
+
+    <ul class="revision-list pagination pagination-sm text-center flex-wrap my-0">
+        
+            
+            
+                
+                    <li class="page-item">
+                        <a class="page-link"
+                        href="/doc/html/draft-ietf-jsonbis-rfc7159bis-00"
+                        rel="nofollow">
+                            00
+                        </a>
+                    </li>
+                
+                    <li class="page-item">
+                        <a class="page-link"
+                        href="/doc/html/draft-ietf-jsonbis-rfc7159bis-01"
+                        rel="nofollow">
+                            01
+                        </a>
+                    </li>
+                
+                    <li class="page-item">
+                        <a class="page-link"
+                        href="/doc/html/draft-ietf-jsonbis-rfc7159bis-02"
+                        rel="nofollow">
+                            02
+                        </a>
+                    </li>
+                
+                    <li class="page-item">
+                        <a class="page-link"
+                        href="/doc/html/draft-ietf-jsonbis-rfc7159bis-03"
+                        rel="nofollow">
+                            03
+                        </a>
+                    </li>
+                
+                    <li class="page-item">
+                        <a class="page-link"
+                        href="/doc/html/draft-ietf-jsonbis-rfc7159bis-04"
+                        rel="nofollow">
+                            04
+                        </a>
+                    </li>
+                
+            
+            
+            <li class="page-item rfc active">
+                <a class="page-link"
+                href="/doc/html/rfc8259">
+                    RFC 8259
+                </a>
+            </li>
+        
+    </ul>
+
+            </td>
+        </tr>
+        
+            <tr>
+                <td></td>
+                <th scope="row">Compare versions</th>
+                <td class="edit"></td>
+                <td>
+                    
+
+
+
+<form class="form-horizontal diff-form"
+      action="https://author-tools.ietf.org/iddiff"
+      method="get"
+      target="_blank">
+
+            <select class="form-select form-select-sm mb-1 select2-field"
+                    data-max-entries="1"
+                    data-width="resolve"
+                    data-allow-clear="false"
+                    data-minimum-input-length="0"
+                    aria-label="From revision"
+                    name="url1">
+                
+                    <option value="rfc8259">
+                        RFC 8259
+                        
+                    </option>
+                
+                    <option value="draft-ietf-jsonbis-rfc7159bis-04" selected>
+                        draft-ietf-jsonbis-rfc7159bis-04
+                        
+                    </option>
+                
+                    <option value="draft-ietf-jsonbis-rfc7159bis-03">
+                        draft-ietf-jsonbis-rfc7159bis-03
+                        
+                    </option>
+                
+                    <option value="draft-ietf-jsonbis-rfc7159bis-02">
+                        draft-ietf-jsonbis-rfc7159bis-02
+                        
+                    </option>
+                
+                    <option value="draft-ietf-jsonbis-rfc7159bis-01">
+                        draft-ietf-jsonbis-rfc7159bis-01
+                        
+                    </option>
+                
+                    <option value="draft-ietf-jsonbis-rfc7159bis-00">
+                        draft-ietf-jsonbis-rfc7159bis-00
+                        
+                    </option>
+                
+                
+            </select>
+
+            <select class="form-select form-select-sm mb-1 select2-field"
+                    data-max-entries="1"
+                    data-width="resolve"
+                    data-allow-clear="false"
+                    data-minimum-input-length="0"
+                    aria-label="To revision"
+                    name="url2">
+                
+                    <option value="rfc8259" selected>
+                        RFC 8259
+                        
+                    </option>
+                
+                    <option value="draft-ietf-jsonbis-rfc7159bis-04">
+                        draft-ietf-jsonbis-rfc7159bis-04
+                        
+                    </option>
+                
+                    <option value="draft-ietf-jsonbis-rfc7159bis-03">
+                        draft-ietf-jsonbis-rfc7159bis-03
+                        
+                    </option>
+                
+                    <option value="draft-ietf-jsonbis-rfc7159bis-02">
+                        draft-ietf-jsonbis-rfc7159bis-02
+                        
+                    </option>
+                
+                    <option value="draft-ietf-jsonbis-rfc7159bis-01">
+                        draft-ietf-jsonbis-rfc7159bis-01
+                        
+                    </option>
+                
+                    <option value="draft-ietf-jsonbis-rfc7159bis-00">
+                        draft-ietf-jsonbis-rfc7159bis-00
+                        
+                    </option>
+                
+                
+            </select>
+
+            <button type="submit"
+                    class="btn btn-primary btn-sm"
+                    value="--html"
+                    name="difftype">
+                Side-by-side
+            </button>
+            
+            <button type="submit"
+                    class="btn btn-primary btn-sm"
+                    value="--hwdiff"
+                    name="difftype">
+                Inline
+            </button>
+
+
+</form>
+
+                </td>
+            </tr>
+        
+    
+    <tr>
+        <td></td>
+        <th scope="row">Author</th>
+        <td class="edit">
+            
+        </td>
+        <td>
+            
+            
+                <span ><a 
+           title="Datatracker profile of Tim Bray"
+            href="/person/tbray@textuality.com" >T. Bray</a> <a 
+               href="mailto:tbray%40textuality.com"
+               aria-label="Compose email to tbray@textuality.com"
+               title="Compose email to tbray@textuality.com">
+                <i class="bi bi-envelope"></i></a></span>
+            
+            
+                <br>
+                <a class="btn btn-primary btn-sm mt-1" href="mailto:rfc8259@ietf.org?subject=rfc8259" title="Send email to the document authors">Email authors</a>
+            
+        </td>
+    </tr>
+    
+    
+    <tr>
+        <td></td>
+        <th scope="row">
+            RFC stream
+        </th>
+        <td class="edit">
+            
+        </td>
+        <td >
+            
+                
+                
+                    
+                        
+
+
+
+<img alt="IETF Logo"
+     class="d-lm-none w-25 mt-1"
+     
+     
+        
+             src="https://static.ietf.org/dt/12.85.1/ietf/images/ietf-logo-nor-white.svg"
+        
+     
+     >
+
+<img alt="IETF Logo"
+     class="d-dm-none w-25 mt-1"
+     
+     
+        
+             src="https://static.ietf.org/dt/12.85.1/ietf/images/ietf-logo-nor.svg"
+        
+     
+     >
+                    
+                
+                
+            
+        </td>
+    </tr>
+    
+    <tr>
+        <td></td>
+        <th scope="row">
+            Other formats
+        </th>
+        <td class="edit">
+        </td>
+        <td>
+            
+                
+    <div class="buttonlist">
+    
+        
+        <a class="btn btn-primary btn-sm"
+          
+          target="_blank"
+          href="https://www.rfc-editor.org/rfc/rfc8259.txt">
+            
+                <i class="bi bi-file-text"></i> txt
+            
+        </a>
+        
+    
+        
+        <a class="btn btn-primary btn-sm"
+          
+          target="_blank"
+          href="https://www.rfc-editor.org/rfc/rfc8259.html">
+            
+                <i class="bi bi-file-code"></i> html
+            
+        </a>
+        
+    
+        
+    
+        
+        <a class="btn btn-primary btn-sm"
+          
+          target="_blank"
+          href="https://www.rfc-editor.org/rfc/inline-errata/rfc8259.html">
+            
+                <i class="bi bi-file-diff"></i> w/errata
+            
+        </a>
+        
+    
+        
+        <a class="btn btn-primary btn-sm"
+          
+          target="_blank"
+          href="/doc/rfc8259/bibtex/">
+            
+                <i class="bi bi-file-ruled"></i> bibtex
+            
+        </a>
+        
+    
+</div>
+
+            
+        </td>
+    </tr>
+    
+    
+        
+            <tr>
+                <td>
+                </td>
+                <th scope="row">
+                    Additional resources
+                </th>
+                <td class="edit">
+                    
+                </td>
+                <td>
+                    
+                        
+                        
+                            
+                                <a href="https://mailarchive.ietf.org/arch/browse/json/?q=rfc8259 OR %22draft-ietf-jsonbis-rfc7159bis%22">
+                                    Mailing list discussion
+                                </a>
+                            
+                        
+                    
+                </td>
+            </tr>
+        
+    
+</tbody>
+                                </table>
+                                <a class="btn btn-sm btn-warning mb-3"
+                                target="_blank"
+                                href="https://github.com/ietf-tools/datatracker/issues/new/choose">
+                                    Report a datatracker bug
+                                    <i class="bi bi-bug"></i>
+                                </a>
+                            </div>
+                            <div class="tab-pane mb-5"
+                                 id="toc-tab-pane"
+                                 role="tabpanel"
+                                 aria-labelledby="toc-tab"
+                                 tabindex="0">
+                                <nav class="nav nav-pills flex-column small" id="toc-nav">
+                                </nav>
+                            </div>
+                            <div class="tab-pane mb-5 small"
+                                 id="pref-tab-pane"
+                                 role="tabpanel"
+                                 aria-labelledby="pref-tab"
+                                 tabindex="0">
+                                <label class="form-label fw-bold mb-2">Show sidebar by default</label>
+                                <div class="btn-group-vertical btn-group-sm d-flex" role="group">
+                                    <input type="radio" class="btn-check" name="sidebar" id="on-radio">
+                                    <label class="btn btn-outline-primary" for="on-radio">Yes</label>
+                                    <input type="radio" class="btn-check" name="sidebar" id="off-radio">
+                                    <label class="btn btn-outline-primary" for="off-radio">No</label>
+                                </div>
+                                <label class="form-label fw-bold mt-4 mb-2">Tab to show by default</label>
+                                <div class="btn-group-vertical btn-group-sm d-flex" role="group">
+                                    <input type="radio" class="btn-check" name="deftab" id="docinfo-radio">
+                                    <label class="btn btn-outline-primary" for="docinfo-radio">
+                                        <i class="bi bi-info-circle me-1"></i>Info
+                                    </label>
+                                    <input type="radio" class="btn-check" name="deftab" id="toc-radio">
+                                    <label class="btn btn-outline-primary" for="toc-radio">
+                                        <i class="bi bi-list-ol me-1"></i>Contents
+                                    </label>
+                                </div>
+                                <label class="form-label fw-bold mt-4 mb-2">HTMLization configuration</label>
+                                <div class="btn-group-vertical btn-group-sm d-flex" role="group">
+                                    <input type="radio" class="btn-check" name="htmlconf" id="txt-radio">
+                                    <label class="btn btn-outline-primary" for="txt-radio" title="This is the traditional HTMLization method.">
+                                        <i class="bi bi-badge-sd me-1"></i>HTMLize the plaintext
+                                    </label>
+                                    <input type="radio" class="btn-check" name="htmlconf" id="html-radio">
+                                    <label class="btn btn-outline-primary" for="html-radio" title="This is the modern HTMLization method.">
+                                        <i class="bi bi-badge-hd me-1"></i>Plaintextify the HTML
+                                    </label>
+                                </div>
+                                <label class="form-label fw-bold mt-4 mb-2" for="ptsize">Maximum font size</label>
+                                <input type="range" class="form-range" min="7" max="16" id="ptsize" oninput="ptdemo.value = ptsize.value">
+                                <label class="form-label fw-bold mt-4 mb-2">Page dependencies</label>
+                                <div class="btn-group-vertical btn-group-sm d-flex" role="group">
+                                    <input type="radio" class="btn-check" name="pagedeps" id="inline-radio">
+                                    <label class="btn btn-outline-primary" for="inline-radio" title="Generate larger, standalone web pages that do not require network access to render.">
+                                        <i class="bi bi-box me-1"></i>Inline
+                                    </label>
+                                    <input type="radio" class="btn-check" name="pagedeps" id="reference-radio">
+                                    <label class="btn btn-outline-primary" for="reference-radio" title="Generate regular web pages that require network access to render.">
+                                        <i class="bi bi-link-45deg me-1"></i>Reference
+                                    </label>
+                                </div>
+                                <label class="form-label fw-bold mt-4 mb-2">Citation links</label>
+                                <div class="btn-group-vertical btn-group-sm d-flex" role="group">
+                                    <input type="radio" class="btn-check" name="reflinks" id="refsection-radio">
+                                    <label class="btn btn-outline-primary" for="refsection-radio" title="Citation links go to the reference section.">
+                                        <i class="bi bi-arrow-clockwise"></i> Go to reference section
+                                    </label>
+                                    <input type="radio" class="btn-check" name="reflinks" id="citation-radio">
+                                    <label class="btn btn-outline-primary" for="citation-radio" title="Citation links go directly to the cited document.">
+                                        <i class="bi bi-link-45deg me-1"></i>Go to linked document
+                                    </label>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    
+<script>
+  var _paq = window._paq || [];
+  
+  _paq.push(['disableCookies']);
+  _paq.push(['trackPageView']);
+  _paq.push(['enableLinkTracking']);
+  (function() {
+    var u="//analytics.ietf.org/";
+    _paq.push(['setTrackerUrl', u+'matomo.php']);
+    _paq.push(['setSiteId', 7]);
+    var d=document, g=d.createElement('script'), s=d.getElementsByTagName('script')[0];
+    g.type='text/javascript'; g.async=true; g.defer=true; g.src=u+'matomo.js'; s.parentNode.insertBefore(g,s);
+  })();
+</script>
+<noscript><p><img src="//analytics.ietf.org/matomo.php?idsite=7" style="border:0;" alt="" /></p></noscript>
+
+    <script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a69688a6fe1dbfc0',t:'MTc5NzE4MTMxOA=='};var l=window.parent.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=a69688a6fe1dbfc0',a=document.createElement('script');a.src=o?new URL(u,o).href:u;document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script></body>
+</html>

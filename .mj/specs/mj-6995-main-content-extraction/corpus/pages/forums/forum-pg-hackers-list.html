@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="en">
+ <head>
+  <title>PostgreSQL: Re: Strange issue with NFS mounted PGDATA on ugreen NAS</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
+  <meta http-equiv="Content-Type" content="text/xhtml; charset=utf-8" />
+  <meta property="og:url" content="https://www.postgresql.org/message-id/13722.1735709976%40sss.pgh.pa.us" />
+  <meta property="og:type" content="article" />
+  <meta property="article:author" content="Tom Lane" />
+  <meta property="article:published_time" content="2025-01-01T05:39:36" />
+  <meta property="og:image" content="https://www.postgresql.org/media-archives/img/about/press/elephant.png" />
+  <meta property="og:title" content="Re: Strange issue with NFS mounted PGDATA on ugreen NAS" />
+  <meta property="og:description" content="Thomas Munro &lt;thomas.munro@gmail.com&gt; writes: &gt; NFS is at least supposed to tell the client that its cookie has been &gt; …" />
+  <meta property="og:site_name" content="PostgreSQL Mailing List Archives" />
+   
+  <meta name="theme-color" content="#336791"/>
+  <meta name="copyright" content="The PostgreSQL Global Development Group" />
+  <link href="/media-archives/css/fontawesome.css?3a12eda8" rel="stylesheet">
+  <link rel="stylesheet" href="/media-archives/css/bootstrap.min.css?3a12eda8">
+  <link rel="shortcut icon" href="/favicon.ico" />
+  
+  <link rel="stylesheet" type="text/css" href="/dyncss/base.css?3a12eda8">
+  
+  </head>
+  <body>
+    <div class="container-fluid">
+      <div class="row justify-content-md-center">
+        <div class="col">
+          <!-- Header -->
+          <nav class="navbar navbar-expand-lg navbar-light bg-light">
+            <a class="navbar-brand p-0" href="/">
+              <img class="logo" src="/media-archives/img/about/press/elephant.png" alt="PostgreSQL Elephant Logo">
+            </a>
+            <button class="navbar-toggler" type="button" data-toggle="collapse" data-target="#pgNavbar" aria-controls="pgNavbar" aria-expanded="false" aria-label="Toggle navigation">
+              <span class="navbar-toggler-icon"></span>
+            </button>
+            <div class="collapse navbar-collapse" id="pgNavbar">
+              <ul class="navbar-nav mr-auto">
+                <li class="nav-item p-2"><a href="/" title="Home">Home</a></li>
+                <li class="nav-item p-2"><a href="/about/" title="About">About</a></li>
+                <li class="nav-item p-2"><a href="/download/" title="Download">Download</a></li>
+                <li class="nav-item p-2"><a href="/docs/" title="Documentation">Documentation</a></li>
+                <li class="nav-item p-2"><a href="/community/" title="Community">Community</a></li>
+                <li class="nav-item p-2"><a href="/developer/" title="Developers">Developers</a></li>
+                <li class="nav-item p-2"><a href="/support/" title="Support">Support</a></li>
+                <li class="nav-item p-2"><a href="/about/donate/" title="Donate">Donate</a></li>
+                <li class="nav-item p-2"><a href="/account/" title="Your account">Your account</a></li>
+              </ul>
+             <form role="search" method="get" action="https://www.postgresql.org/search/">
+               <div class="input-group">
+                 <input id="q" name="q" type="text" size="20" maxlength="255" accesskey="s"  class="form-control" placeholder="Search for...">
+                 <span class="input-group-btn">
+                   <button class="btn btn-default" type="submit"><i class="fas fa-search"></i></button>
+                 </span>
+               </div><!-- /input-group -->
+             </form>
+            </div>
+          </nav>
+        </div>
+      </div>
+      
+    </div>
+    
+<div class="container-fluid margin archive">
+  <div class="row">
+    <div class="col-lg-2">
+      <div id="pgSideWrap">
+       <div id="pgSideNav">
+         <h2>Quick Links</h2>
+         <ul>
+            <li><a href="/community/">Community</a></li>
+            <li><a href="/community/contributors/">Contributors</a></li>
+            <li><a href="/list/">Mailing Lists</a></li>
+            <li><a href="/community/irc/">IRC</a></li>
+            
+            <li><a href="/community/user-groups/">Local User Groups</a></li>
+            <li><a href="/about/events/">Events</a></li>
+            <li class="last-child"><a href="/community/international/">International Sites</a></li>
+         </ul>
+       </div>
+      </div> <!-- pgSideWrap -->
+    </div>
+    <div class="col-lg-10">
+      <div id="pgContentWrap">
+        
+
+<h1 class="subject">Re: Strange issue with NFS mounted PGDATA on ugreen NAS</h1>
+
+
+
+<table class="table-sm table-responsive message-header" style="border-bottom: 0.05em solid #E7EAE8; margin-bottom: 1em;">
+ <tr>
+  <th scope="row" style="width: 10%">From:</th>
+  <td>Tom Lane &lt;tgl(at)sss(dot)pgh(dot)pa(dot)us&gt;</td>
+ </tr>
+ <tr>
+  <th scope="row">To:</th>
+  <td>Thomas Munro &lt;thomas(dot)munro(at)gmail(dot)com&gt;</td>
+ </tr>
+
+ <tr>
+  <th scope="row">Cc:</th>
+  <td>Kenneth Marshall &lt;ktm(at)rice(dot)edu&gt;, Larry Rosenman &lt;ler(at)lerctr(dot)org&gt;,
+        Pgsql hackers &lt;pgsql-hackers(at)lists(dot)postgresql(dot)org&gt;</td>
+ </tr>
+
+ <tr>
+  <th scope="row">Subject:</th>
+  <td>Re: Strange issue with NFS mounted PGDATA on ugreen NAS</td>
+ </tr>
+ <tr>
+  <th scope="row">Date:</th>
+  <td>2025-01-01 05:39:36</td>
+ </tr>
+ <tr>
+  <th scope="row">Message-ID:</th>
+  <td><a href="/message-id/13722.1735709976%40sss.pgh.pa.us">13722.1735709976@sss.pgh.pa.us</a></td>
+ </tr>
+ <tr>
+   <th class="align-middle" scope="row">Views:</th>
+   <td>
+     <a href="/message-id/flat/13722.1735709976%40sss.pgh.pa.us">Whole Thread</a> |
+     <a href="#" data-ref="/message-id/raw/13722.1735709976%40sss.pgh.pa.us" class="post-link">Raw Message</a> |
+     <a href="#" data-ref="/message-id/mbox/13722.1735709976%40sss.pgh.pa.us" class="post-link">Download mbox</a>
+ | <a href="#" data-ref="/message-id/resend/13722.1735709976%40sss.pgh.pa.us" class="post-link">Resend email</a>
+   </td>
+ </tr>
+ 
+   <tr>
+    <th class="align-middle" scope="row">Thread:</th>
+    <td>
+     <select id="thread_select" class="custom-select">
+  <option value="04f95c3c13d4a9db87b3ac082a9f4877%40lerctr.org">2024-12-31 18:22:14 from Larry Rosenman &lt;ler(at)lerctr(dot)org&gt;	&#x1f4ce;</option>
+  <option value="8697784680e2f394debe28e282f5e8d4%40lerctr.org">&nbsp;2024-12-31 20:46:56 from Larry Rosenman &lt;ler(at)lerctr(dot)org&gt;</option>
+  <option value="4150172.1735685069%40sss.pgh.pa.us">&nbsp;&nbsp;2024-12-31 22:44:29 from Tom Lane &lt;tgl(at)sss(dot)pgh(dot)pa(dot)us&gt;</option>
+  <option value="CA%2BhUKG%2BK%3DBbJOcBH6C15enbr2AZiAOLmrB0kwjD24j%3DYe08XjQ%40mail.gmail.com">&nbsp;&nbsp;&nbsp;2024-12-31 23:24:10 from Thomas Munro &lt;thomas(dot)munro(at)gmail(dot)com&gt;</option>
+  <option value="1516c5ba81e2aac6fdaf146726d2e83d%40lerctr.org">&nbsp;&nbsp;&nbsp;&nbsp;2024-12-31 23:26:28 from Larry Rosenman &lt;ler(at)lerctr(dot)org&gt;</option>
+  <option value="4157410.1735688276%40sss.pgh.pa.us">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;2024-12-31 23:37:56 from Tom Lane &lt;tgl(at)sss(dot)pgh(dot)pa(dot)us&gt;</option>
+  <option value="02a49e9f5d55be21efc7eca19e425c3c%40lerctr.org">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;2024-12-31 23:43:58 from Larry Rosenman &lt;ler(at)lerctr(dot)org&gt;</option>
+  <option value="4159981.1735689494%40sss.pgh.pa.us">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;2024-12-31 23:58:14 from Tom Lane &lt;tgl(at)sss(dot)pgh(dot)pa(dot)us&gt;</option>
+  <option value="CA%2BhUKGKo3Q%3Dgjqdvfxn2Pd0RNBd5Xd66hBjiv%3D5pWXfdWs%3DjAQ%40mail.gmail.com">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;2025-01-01 05:21:34 from Thomas Munro &lt;thomas(dot)munro(at)gmail(dot)com&gt;</option>
+  <option value="13722.1735709976%40sss.pgh.pa.us" selected="selected">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;2025-01-01 05:39:36 from Tom Lane &lt;tgl(at)sss(dot)pgh(dot)pa(dot)us&gt;</option>
+  <option value="CA%2BhUKGKU38SMdtwo3cUYs56SNwn-%2BJNwjYq-QF420g5n6o4wcA%40mail.gmail.com">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;2025-01-02 08:26:32 from Thomas Munro &lt;thomas(dot)munro(at)gmail(dot)com&gt;</option>
+  <option value="267244.1735832309%40sss.pgh.pa.us">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;2025-01-02 15:38:29 from Tom Lane &lt;tgl(at)sss(dot)pgh(dot)pa(dot)us&gt;</option>
+  <option value="298519.1735848840%40sss.pgh.pa.us">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;2025-01-02 20:14:00 from Tom Lane &lt;tgl(at)sss(dot)pgh(dot)pa(dot)us&gt;</option>
+  
+     </select>
+    </td>
+   </tr>
+  
+  
+    <tr>
+      <th scope="row">Lists:</th>
+      <td>
+        
+          <span class="listname"><a href="/list/pgsql-hackers/since/202501010000">pgsql-hackers</a></span>
+        
+      </td>
+    </tr>
+  
+</table>
+
+<div class="message-content"><p>Thomas Munro &lt;thomas(dot)munro(at)gmail(dot)com&gt; writes:<br>&gt; NFS is at least supposed to tell the client that its cookie has been<br>&gt; invalidated with a cookie-invalidation-cookie called cookieverf.  But<br>&gt; there isn&#x27;t any specified way to recover.  FreeBSD&#x27;s client looks like<br>&gt; it might try to, but I&#x27;m not sure if that Linux&#x27;s server even<br>&gt; implements it.</p>
+
+<p>ISTM we used to disclaim responsibility for data integrity if you<br>try to put PGDATA on NFS.  I looked at the current wording about<br>NFS in runtime.sgml and was frankly shocked at how optimistic it is.<br>Shouldn&#x27;t we be saying something closer to &quot;if it breaks you<br>get to keep both pieces&quot;?</p>
+
+<p>&gt; Anyway, I&#x27;ll write a patch to change rmtree() to buffer the names in<br>&gt; memory.  In theory there could be hundreds of gigabytes of pathnames,<br>&gt; so perhaps I should do it in batches; I&#x27;ll look into that.</p>
+
+<p>This feels a lot like putting lipstick on a pig.</p>
+
+<p>			regards, tom lane</p>
+
+<p></p></div>
+
+
+
+
+  <h3 class="messages" style="margin: 0.5em 0;">In response to</h3>
+  <ul class="message-responses">
+    <li><a href="/message-id/CA%2BhUKGKo3Q%3Dgjqdvfxn2Pd0RNBd5Xd66hBjiv%3D5pWXfdWs%3DjAQ%40mail.gmail.com">Re: Strange issue with NFS mounted PGDATA on ugreen NAS</a> at 2025-01-01 05:21:34 from Thomas Munro</li>
+  </ul>
+
+
+
+  <h3 class="messages" style="margin: 0.5em 0;">Responses</h3>
+  <ul>
+    
+      <li class="message-responses">
+        <a href="/message-id/CA%2BhUKGKU38SMdtwo3cUYs56SNwn-%2BJNwjYq-QF420g5n6o4wcA%40mail.gmail.com">Re: Strange issue with NFS mounted PGDATA on ugreen NAS</a> at 2025-01-02 08:26:32 from Thomas Munro
+      </li>
+    
+  </ul>
+
+
+
+  
+    <h3 class="messages" style="margin: 0.5em 0;">Browse pgsql-hackers by date</h3>
+    <table class="table table-sm table-responsive message-nav">
+      <thead>
+        <tr>
+          <th scope="col">&nbsp;</th>
+          <th scope="col">From</th>
+          <th scope="col">Date</th>
+          <th scope="col">Subject</th>
+        </tr>
+      </thead>
+      <tbody>
+        
+          <tr>
+            <th scope="row"><a href="/message-id/CANhcyEXVj7bbHJ_%3DXSiGfSDK9y%3DKmGD_77sCwvNszndNK5Zbug%40mail.gmail.com">Next Message</a></th>
+            <td>Shlok Kyal</td>
+            <td>2025-01-01 06:47:24</td>
+            <td><a href="/message-id/CANhcyEXVj7bbHJ_%3DXSiGfSDK9y%3DKmGD_77sCwvNszndNK5Zbug%40mail.gmail.com">Re: Logical replication timeout</a></td>
+          </tr>
+        
+        
+          <tr>
+            <th scope="row"><a href="/message-id/CAA4eK1KzNVpNfQM6ze9SmEX0ntwLPTmPej_HUNT-NVE%3DiVfmYw%40mail.gmail.com">Previous Message</a></th>
+            <td>Amit Kapila</td>
+            <td>2025-01-01 05:36:15</td>
+            <td><a href="/message-id/CAA4eK1KzNVpNfQM6ze9SmEX0ntwLPTmPej_HUNT-NVE%3DiVfmYw%40mail.gmail.com">Re: Conflict detection for update_deleted in logical replication</a></td>
+          </tr>
+        
+      </tbody>
+    </table>
+  
+
+
+
+
+<form id="mail_other_options_form" method="post" action="/"></form>
+
+      </div> <!-- pgContentWrap -->
+    </div>
+  </div>
+</div>
+
+    <!-- Footer -->
+    <footer id="footer">
+      <div class="container">
+        <div class="row">
+          <div class="col-md-12">
+            <ul>
+              <li><a href="https://twitter.com/postgresql"><img src="/media-archives/img/atpostgresql.png" alt="@postgresql"></a></li>
+              <li><a href="https://git.postgresql.org/gitweb/?p=postgresql.git"><img src="/media-archives/img/git.png" alt="Git"></a></li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <!-- Copyright -->
+      <div class="container">
+        <a href="/about/privacypolicy">Privacy Policy</a> |
+        <a href="/about/policies/coc/">Code of Conduct</a> |
+        <a href="/about/">About PostgreSQL</a> |
+        <a href="/about/contact/">Contact</a><br/>
+        <p>Copyright &copy; 1996-2026 The PostgreSQL Global Development Group</p>
+      </div>
+    </footer>
+    <script src="/media-archives/js/jquery-3.2.1.slim.min.js?3a12eda8"></script>
+    <script src="/media-archives/js/popper.min.js?3a12eda8"></script>
+    <script src="/media-archives/js/bootstrap.min.js?3a12eda8"></script>
+    <script src="/media-archives/js/main.js?3a12eda8"></script>
+  </body>
+</html>
