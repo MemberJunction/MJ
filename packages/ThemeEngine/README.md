@@ -59,15 +59,16 @@ from the resolved `BrandKit` or pinned `BrandKitVersion` when processed through
 `ThemeEngine`:
 
 ```ts
-import { LoadBrandKitThemeSync } from '@memberjunction/core-entities';
-import { ThemeEngine, deriveThemeCss } from '@memberjunction/theme-engine';
+import { BrandKitEngine, LoadBrandKitThemeSync } from '@memberjunction/core-entities';
+import { ThemeEngine } from '@memberjunction/theme-engine';
 
-// Register BrandKitEngine-backed resolution (automatically called by @memberjunction/core-entities)
+// Initialize BrandKitEngine cache and register BrandKit resolution
+await BrandKitEngine.Instance.Config(false, contextUser, provider);
 LoadBrandKitThemeSync();
 
 // Resolve a theme entity or plain spec; explicit Theme.Overrides take precedence
 const resolved = await ThemeEngine.ResolveThemeWithBrandKit(themeEntity);
-const css = deriveThemeCss(resolved.seeds, resolved.overrides);
+const css = resolved.overlayCss; // CSS `:root` rules combining BrandKit tokens and Theme overrides
 ```
 
 | API | Description |

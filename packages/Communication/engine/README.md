@@ -186,11 +186,11 @@ sequenceDiagram
 | `StartScheduledDeferralSweep(intervalMs?)` / `StopScheduledDeferralSweep()` | Periodically send due deferred and scheduled messages |
 | `ProcessDueScheduledLogs(contextUser?, batchSize?)` | Run one sweep pass |
 | `CheckComplianceGate(channelID, address, messageClass?, contextUser?)` / `CheckComplianceGateBatch(...)` | Endpoint-status and suppression check used by direct sends (`SendSingleMessage` / `SendMessages`) |
-| `ResolveSenderTemplateContext(senderID, contextUser?, driverOverrides?)` | Resolve a sender's effective template context merged across `ParentSenderID` ancestry and linked `BrandKitID` metadata |
+| `ResolveSenderTemplateContext(senderID?, contextUser?)` | Resolve a sender's effective template context merged across `ParentSenderID` ancestry and linked `BrandKitID` metadata |
 
 ### Sender BrandKit Template Context Inheritance
 
-When a `MJ: Communication Senders` record (or an ancestor along `ParentSenderID`) links a `BrandKitID`, `CommunicationEngine.ResolveSenderTemplateContext` (and direct sends/`CreateDraft` calls when `ContextData.SenderID` is provided) merges the active `BrandKit`'s `WebTokens`, `AssetSnapshot`, `EditorialVoice`, `Style`, `NeverInvent`, `LogoURL`, `PrimaryColor`, and `AccentColor` into template `ContextData`. Senders without a `BrandKitID` inherit their parent's resolved `BrandKit` context, while explicit sender `TemplateContext` fields and per-send driver overrides always take precedence over inherited values. Cached sender contexts automatically invalidate when `BrandKit.CurrentPublishedVersionID` advances.
+When a `MJ: Communication Senders` record (or an ancestor along `ParentSenderID`) links a `BrandKitID`, `CommunicationEngine.ResolveSenderTemplateContext(senderID?, contextUser?)` (and direct sends/`CreateDraft` calls when `ContextData.SenderID` is provided) merges the active `BrandKit`'s `WebTokens`, `AssetSnapshot`, `EditorialVoice`, `Style`, `NeverInvent`, `LogoURL`, `PrimaryColor`, and `AccentColor` into template `ContextData`. Senders without a `BrandKitID` inherit their parent's resolved `BrandKit` context, while explicit sender `TemplateContext` fields and `BaseCommunicationSender.ResolveTemplateContext` driver extensions layer on top of inherited values. Sender, ancestry, and merged template-context caches are isolated per provider and calling user (`UserScopedCacheKey`), enforce entity/row/field-level visibility before materialization, and refresh automatically when `BrandKit.CurrentPublishedVersionID` advances.
 
 ## Compliance Send Pipeline
 
