@@ -1,7 +1,8 @@
-import { EmitConsolidatedVisibilityAuditEvent, HasRegisteredVisibilityRule, IMetadataProvider, RunView, UserInfo, type VisibilityDecision } from '@memberjunction/core';
-import { BaseSingleton, EscapeSQLString, IndexByUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { EmitConsolidatedVisibilityAuditEvent, EntityInfo, HasRegisteredVisibilityRule, IMetadataProvider, RunView, RunViewParams, UserInfo, type VisibilityDecision } from '@memberjunction/core';
+import { BaseSingleton, EscapeSQLString, IndexByUUID, IsValidUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import type { MJGraphConceptEntity, MJGraphEntity } from '../generated/entity_subclasses';
 import type { MJGraphConceptEntityType } from '../generated/entities/__mj';
+import { BrandKitEngine } from './BrandKitEngine';
 import {
     FormatGraphNodeKey,
     IsGraphDataProvider,
@@ -55,6 +56,9 @@ import type {
 } from '../graph/GraphExpansion';
 
 const CONCEPT_ENTITY = 'MJ: Graph Concepts';
+const BRANDS_ENTITY = 'MJ: Brands';
+const GRAPHS_ENTITY = 'MJ: Graphs';
+const SCOPE_BATCH_CHUNK_SIZE = 200;
 const PRIMARY_CANON_GRAPH_NAME = 'MJ Canon';
 /** Concept matches used as seeds for one question. */
 const MAX_CONCEPT_SEEDS = 5;
@@ -294,6 +298,36 @@ export interface ExplainConceptOptions {
     Provider?: IMetadataProvider;
 }
 
+/** A polymorphic `(EntityName, RecordID)` target used by {@link CanonGraphEngine.GetGraphsForScope} and {@link CanonGraphEngine.GetGraphsForScopes}. */
+export interface GraphScopeRef {
+    EntityName: string;
+    RecordID: string;
+}
+
+/** Options controlling polymorphic scope graph lookups on {@link CanonGraphEngine}. */
+export interface GetGraphsForScopeOptions {
+    /** Optional caller user context for RLS and per-graph `Read` permission filtering. */
+    User?: UserInfo;
+    /** Optional audience readers whose `Read` permissions must also hold when `User` is supplied. */
+    AudienceReaders?: readonly UserInfo[];
+    /** Optional metadata/RunView provider override (defaults to `GraphEngine.Instance.ProviderToUse`). */
+    Provider?: IMetadataProvider;
+    /** When `true`, also returns organization-wide graphs (`ScopeEntityID IS NULL AND ScopeRecordID IS NULL`). Default `false`. */
+    IncludeOrgWide?: boolean;
+    /** When `true`, includes `Disabled` graphs alongside `Active` graphs. Default `false`. */
+    IncludeDisabled?: boolean;
+}
+
+/** Options for {@link CanonGraphEngine.GetGraphsForBrand}. */
+export interface GetGraphsForBrandOptions extends GetGraphsForScopeOptions {
+    /**
+     * When `true`, walks `Brand.ParentBrandID` ancestors cached in `BrandKitEngine.Instance.Brands`
+     * and resolves graphs scoped to the brand or any ancestor brand in a single batched lookup.
+     * Default `false`.
+     */
+    IncludeParentBrands?: boolean;
+}
+
 /** The concept columns a caller reads when a concept is explained. */
 type ConceptDetailRow = Pick<
     MJGraphConceptEntityType,
@@ -340,6 +374,209 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
     /** Make sure the lazily configured {@link GraphEngine} is loaded. */
     public async EnsureConfigured(user: UserInfo, provider?: IMetadataProvider): Promise<void> {
         await GraphEngine.Instance.Config(false, user, provider);
+    }
+
+    /**
+     * Returns `MJ: Graphs` scoped to the polymorphic target `(entityName, recordId)` via
+     * `Graph.ScopeEntityID` and `Graph.ScopeRecordID` using a batched `RunViews` lookup.
+     *
+     * When `User` is supplied in options (or as the third argument), enforces entity read
+     * access, row-level security, and per-graph `Read` permissions.
+     */
+    public async GetGraphsForScope(
+        entityName: string,
+        recordId: string,
+        userOrOptions?: UserInfo | GetGraphsForScopeOptions,
+        maybeOptions?: GetGraphsForScopeOptions,
+    ): Promise<MJGraphEntity[]> {
+        const options = parseScopeLookupOptions(userOrOptions, maybeOptions);
+        const trimmedEntity = entityName?.trim() ?? '';
+        const trimmedRecord = recordId?.trim() ?? '';
+        if (!trimmedEntity || !trimmedRecord) {
+            return options.IncludeOrgWide
+                ? this.GetGraphsForScopes([], options)
+                : [];
+        }
+        return this.GetGraphsForScopes([{ EntityName: trimmedEntity, RecordID: trimmedRecord }], options);
+    }
+
+    /**
+     * Batched polymorphic scope lookup: resolves `MJ: Graphs` matching any `(EntityName, RecordID)`
+     * pair in `scopes` (plus org-wide graphs when `IncludeOrgWide` is true) in a single `RunViews` batch.
+     */
+    public async GetGraphsForScopes(
+        scopes: readonly GraphScopeRef[],
+        userOrOptions?: UserInfo | GetGraphsForScopeOptions,
+        maybeOptions?: GetGraphsForScopeOptions,
+    ): Promise<MJGraphEntity[]> {
+        const options = parseScopeLookupOptions(userOrOptions, maybeOptions);
+        const provider = options.Provider ?? GraphEngine.Instance.ProviderToUse;
+        if (!IsGraphDataProvider(provider)) {
+            return [];
+        }
+
+        const graphsEntity = provider.EntityByName(GRAPHS_ENTITY);
+        if (options.User && graphsEntity && !CanPrincipalsReadEntity(graphsEntity, [options.User, ...(options.AudienceReaders ?? [])])) {
+            return [];
+        }
+
+        const recordIdsByEntityId = new Map<string, { EntityInfo: EntityInfo; RecordIds: string[] }>();
+        const seenScopeKeys = new Set<string>();
+
+        for (const scope of scopes) {
+            const name = scope.EntityName?.trim() ?? '';
+            const recId = scope.RecordID?.trim() ?? '';
+            if (!name || !recId) {
+                continue;
+            }
+            const entityInfo = provider.EntityByName(name);
+            if (!entityInfo) {
+                continue;
+            }
+            const scopeKey = `${entityInfo.ID.toLowerCase()}|${IsValidUUID(recId) ? recId.toLowerCase() : recId}`;
+            if (seenScopeKeys.has(scopeKey)) {
+                continue;
+            }
+            seenScopeKeys.add(scopeKey);
+            let bucket = recordIdsByEntityId.get(entityInfo.ID.toLowerCase());
+            if (!bucket) {
+                bucket = { EntityInfo: entityInfo, RecordIds: [] };
+                recordIdsByEntityId.set(entityInfo.ID.toLowerCase(), bucket);
+            }
+            bucket.RecordIds.push(recId);
+        }
+
+        if (recordIdsByEntityId.size === 0 && !options.IncludeOrgWide) {
+            return [];
+        }
+
+        const statusClause = options.IncludeDisabled ? '' : ` AND [Status] = 'Active'`;
+        const runViewBatch: RunViewParams[] = [];
+
+        for (const bucket of recordIdsByEntityId.values()) {
+            const expandedIds = expandScopeRecordIds(bucket.RecordIds);
+            for (let i = 0; i < expandedIds.length; i += SCOPE_BATCH_CHUNK_SIZE) {
+                const chunk = expandedIds.slice(i, i + SCOPE_BATCH_CHUNK_SIZE);
+                const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+                runViewBatch.push({
+                    EntityName: GRAPHS_ENTITY,
+                    ExtraFilter: `[ScopeEntityID] = '${EscapeSQLString(bucket.EntityInfo.ID)}' AND [ScopeRecordID] IN (${inList})${statusClause}`,
+                    ResultType: 'entity_object',
+                });
+            }
+        }
+
+        if (options.IncludeOrgWide) {
+            const orgFilter = `[ScopeEntityID] IS NULL AND [ScopeRecordID] IS NULL${statusClause}`;
+            runViewBatch.push({
+                EntityName: GRAPHS_ENTITY,
+                ExtraFilter: orgFilter,
+                ResultType: 'entity_object',
+            });
+        }
+
+        if (runViewBatch.length === 0) {
+            return [];
+        }
+
+        const results = await RunView.FromMetadataProvider(provider).RunViews<MJGraphEntity>(
+            runViewBatch,
+            options.User,
+        );
+
+        const candidatesById = new Map<string, MJGraphEntity>();
+        const seenIds = new UUIDSet();
+
+        for (const res of results) {
+            if (!res.Success || !res.Results) {
+                continue;
+            }
+            for (const graph of res.Results) {
+                if (!options.IncludeDisabled && graph.Status !== 'Active') {
+                    continue;
+                }
+                if (!matchesScopeTargets(graph, recordIdsByEntityId, options.IncludeOrgWide === true)) {
+                    continue;
+                }
+                if (!seenIds.Has(graph.ID)) {
+                    seenIds.Add(graph.ID);
+                    candidatesById.set(graph.ID.toLowerCase(), graph);
+                }
+            }
+        }
+
+        const matched = Array.from(candidatesById.values()).sort((a, b) => compareText(a.Name ?? '', b.Name ?? ''));
+        if (!options.User || matched.length === 0) {
+            return matched;
+        }
+        return this.filterReadableGraphsAllowingStatus(matched, options.User, options);
+    }
+
+    /**
+     * Convenience helper returning `MJ: Graphs` scoped to an `MJ: Brands` record (`brandId`).
+     * Delegates to {@link GetGraphsForScopes} (batched `RunViews` lookup). When `IncludeParentBrands`
+     * is enabled, also includes graphs scoped to `ParentBrandID` ancestors cached in `BrandKitEngine`.
+     */
+    public async GetGraphsForBrand(
+        brandId: string,
+        userOrOptions?: UserInfo | GetGraphsForBrandOptions,
+        maybeOptions?: GetGraphsForBrandOptions,
+    ): Promise<MJGraphEntity[]> {
+        const options = parseBrandScopeLookupOptions(userOrOptions, maybeOptions);
+        const trimmedBrandId = brandId?.trim() ?? '';
+        if (!trimmedBrandId) {
+            return options.IncludeOrgWide
+                ? this.GetGraphsForScopes([], options)
+                : [];
+        }
+
+        const scopes: GraphScopeRef[] = [{ EntityName: BRANDS_ENTITY, RecordID: trimmedBrandId }];
+        if (options.IncludeParentBrands) {
+            const visited = new UUIDSet([trimmedBrandId]);
+            let parentId = BrandKitEngine.Instance.GetBrand(trimmedBrandId)?.ParentBrandID ?? null;
+            while (parentId && !visited.Has(parentId)) {
+                visited.Add(parentId);
+                scopes.push({ EntityName: BRANDS_ENTITY, RecordID: parentId });
+                parentId = BrandKitEngine.Instance.GetBrand(parentId)?.ParentBrandID ?? null;
+            }
+        }
+
+        return this.GetGraphsForScopes(scopes, options);
+    }
+
+    private async filterReadableGraphsAllowingStatus(
+        graphs: readonly MJGraphEntity[],
+        user: UserInfo,
+        options: GetGraphsForScopeOptions,
+    ): Promise<MJGraphEntity[]> {
+        if (!options.IncludeDisabled) {
+            return this.filterReadableGraphs(graphs, user, {
+                AudienceReaders: options.AudienceReaders,
+                Provider: options.Provider,
+            });
+        }
+        const activeGraphs = graphs.filter((g) => g.Status === 'Active');
+        const disabledGraphs = graphs.filter((g) => g.Status !== 'Active');
+        const readableActive = await this.filterReadableGraphs(activeGraphs, user, {
+            AudienceReaders: options.AudienceReaders,
+            Provider: options.Provider,
+        });
+        const provider = options.Provider ?? GraphEngine.Instance.ProviderToUse;
+        const principals = [user, ...(options.AudienceReaders ?? [])];
+        const readableDisabled: MJGraphEntity[] = [];
+        for (const g of disabledGraphs) {
+            let allowed = true;
+            for (const p of principals) {
+                if (!(await GraphEngine.Instance.CheckGraphPermission(p, g.ID, 'Read', provider))) {
+                    allowed = false;
+                    break;
+                }
+            }
+            if (allowed) {
+                readableDisabled.push(g);
+            }
+        }
+        return [...readableActive, ...readableDisabled].sort((a, b) => compareText(a.Name ?? '', b.Name ?? ''));
     }
 
     /**
@@ -2124,6 +2361,83 @@ function parseSynonyms(raw: string | null | undefined): string[] {
         return raw.split(',').map((s) => s.trim()).filter(Boolean);
     }
     return [];
+}
+
+function isUserInfoCandidate(value: unknown): value is UserInfo {
+    return (
+        value != null &&
+        typeof value === 'object' &&
+        'ID' in value &&
+        typeof value.ID === 'string' &&
+        !('User' in value) &&
+        !('Provider' in value) &&
+        !('IncludeOrgWide' in value) &&
+        !('IncludeDisabled' in value) &&
+        !('AudienceReaders' in value) &&
+        !('IncludeParentBrands' in value)
+    );
+}
+
+function parseScopeLookupOptions(
+    userOrOptions: UserInfo | GetGraphsForScopeOptions | undefined,
+    maybeOptions: GetGraphsForScopeOptions | undefined,
+): GetGraphsForScopeOptions {
+    if (isUserInfoCandidate(userOrOptions)) {
+        return { ...(maybeOptions ?? {}), User: maybeOptions?.User ?? userOrOptions };
+    }
+    return userOrOptions ?? maybeOptions ?? {};
+}
+
+function parseBrandScopeLookupOptions(
+    userOrOptions: UserInfo | GetGraphsForBrandOptions | undefined,
+    maybeOptions: GetGraphsForBrandOptions | undefined,
+): GetGraphsForBrandOptions {
+    if (isUserInfoCandidate(userOrOptions)) {
+        return { ...(maybeOptions ?? {}), User: maybeOptions?.User ?? userOrOptions };
+    }
+    return userOrOptions ?? maybeOptions ?? {};
+}
+
+function expandScopeRecordIds(recordIds: readonly string[]): string[] {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    const add = (val: string): void => {
+        if (!seen.has(val)) {
+            seen.add(val);
+            out.push(val);
+        }
+    };
+    for (const id of recordIds) {
+        add(id);
+        if (IsValidUUID(id)) {
+            add(id.toLowerCase());
+            add(id.toUpperCase());
+        }
+    }
+    return out;
+}
+
+function matchesScopeTargets(
+    graph: MJGraphEntity,
+    recordIdsByEntityId: ReadonlyMap<string, { EntityInfo: EntityInfo; RecordIds: string[] }>,
+    includeOrgWide: boolean,
+): boolean {
+    if (graph.ScopeEntityID == null && graph.ScopeRecordID == null) {
+        return includeOrgWide;
+    }
+    if (!graph.ScopeEntityID || !graph.ScopeRecordID) {
+        return false;
+    }
+    const bucket = recordIdsByEntityId.get(graph.ScopeEntityID.toLowerCase());
+    if (!bucket) {
+        return false;
+    }
+    return bucket.RecordIds.some((targetId) => {
+        if (IsValidUUID(targetId) && IsValidUUID(graph.ScopeRecordID)) {
+            return UUIDsEqual(graph.ScopeRecordID, targetId);
+        }
+        return graph.ScopeRecordID?.trim() === targetId.trim();
+    });
 }
 
 function compareText(a: string, b: string): number {
