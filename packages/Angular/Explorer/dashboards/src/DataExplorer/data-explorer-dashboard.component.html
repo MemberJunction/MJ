@@ -18,7 +18,7 @@
       (ResizeEnd)="OnNavWidthSaved($event)"
       (CollapsedChange)="OnNavCollapsedChanged($event)">
       <!-- Persistent Command Studio Left Rail -->
-      <div paneFirst class="navigation-panel" [@slideInLeft]>
+      <div paneFirst class="navigation-panel" data-mj-tour-anchor="core.data-explorer.entities" [@slideInLeft]>
         <mj-explorer-navigation-panel
           [ShowWorkspaceNav]="true"
           [entities]="Entities"
@@ -104,7 +104,7 @@
 
             <div class="header-center">
               @if (SelectedEntity) {
-                <div class="smart-filter-container">
+                <div class="smart-filter-container" data-mj-tour-anchor="core.data-explorer.search">
                   <i class="fa-solid fa-search filter-icon" aria-hidden="true"></i>
                   <input
                     #filterInput
@@ -196,6 +196,7 @@
               <button
                 type="button"
                 class="header-action-btn"
+                data-mj-tour-anchor="core.data-explorer.quick-access"
                 [class.active]="State.quickAccessPanelOpen"
                 (click)="ToggleQuickAccessPanel()"
                 title="Recents & Favorites"
@@ -284,7 +285,7 @@
                             }
                           </h3>
                           <div class="studio-section-controls">
-                            <div class="studio-views-search">
+                            <div class="studio-views-search" data-mj-tour-anchor="core.data-explorer.search">
                               <i class="fa-solid fa-magnifying-glass studio-views-search-icon" aria-hidden="true"></i>
                               <input
                                 type="text"
