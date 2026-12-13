@@ -315,50 +315,46 @@ function isAsyncIterable<T>(value: unknown): value is AsyncIterable<T> {
     );
 }
 
+/**
+ * graphql-ws cancels the operation result itself, including while next() is
+ * pending. Expose return() on that same object and use the exact iterator
+ * that owns the PubSub listener. An async generator would queue cancellation
+ * behind a pending read and could wait forever on a quiet topic.
+ */
+function scopedSubscriptionIterator<T>(
+    iterable: AsyncIterable<T>,
+    runInScope: <R>(step: () => R) => R
+): AsyncIterableIterator<T> {
+    const inner = runInScope(() => iterable[Symbol.asyncIterator]());
+    const wrapped: AsyncIterableIterator<T> = {
+        [Symbol.asyncIterator]() {
+            return this;
+        },
+        next: (...args) => runInScope(() => inner.next(...args)),
+    };
+    if (inner.return) {
+        const finish = inner.return.bind(inner);
+        wrapped.return = (...args) => runInScope(() => finish(...args));
+    }
+    if (inner.throw) {
+        const fail = inner.throw.bind(inner);
+        wrapped.throw = (...args) => runInScope(() => fail(...args));
+    }
+    return wrapped;
+}
+
 function wrapAsyncIterableWithImpersonationSession<T>(
     iterable: AsyncIterable<T>,
     session: ImpersonationSessionInfo
-): AsyncIterable<T> {
-    return {
-        [Symbol.asyncIterator](): AsyncIterator<T> {
-            const inner = iterable[Symbol.asyncIterator]();
-            const wrapped: AsyncIterator<T> = {
-                next: (...args) => RunWithImpersonationSession(session, () => inner.next(...args)),
-            };
-            if (inner.return) {
-                const innerReturn = inner.return.bind(inner);
-                wrapped.return = (...args) => RunWithImpersonationSession(session, () => innerReturn(...args));
-            }
-            if (inner.throw) {
-                const innerThrow = inner.throw.bind(inner);
-                wrapped.throw = (...args) => RunWithImpersonationSession(session, () => innerThrow(...args));
-            }
-            return wrapped;
-        },
-    };
+): AsyncIterableIterator<T> {
+    return scopedSubscriptionIterator(iterable, step => RunWithImpersonationSession(session, step));
 }
 
 function wrapAsyncIterableWithUser<T>(
     iterable: AsyncIterable<T>,
     user: UserInfo | null
-): AsyncIterable<T> {
-    return {
-        [Symbol.asyncIterator](): AsyncIterator<T> {
-            const inner = iterable[Symbol.asyncIterator]();
-            const wrapped: AsyncIterator<T> = {
-                next: (...args) => RLSSessionContext.Instance.RunWithUser(user, () => inner.next(...args)),
-            };
-            if (inner.return) {
-                const innerReturn = inner.return.bind(inner);
-                wrapped.return = (...args) => RLSSessionContext.Instance.RunWithUser(user, () => innerReturn(...args));
-            }
-            if (inner.throw) {
-                const innerThrow = inner.throw.bind(inner);
-                wrapped.throw = (...args) => RLSSessionContext.Instance.RunWithUser(user, () => innerThrow(...args));
-            }
-            return wrapped;
-        },
-    };
+): AsyncIterableIterator<T> {
+    return scopedSubscriptionIterator(iterable, step => RLSSessionContext.Instance.RunWithUser(user, step));
 }
 
 /**
