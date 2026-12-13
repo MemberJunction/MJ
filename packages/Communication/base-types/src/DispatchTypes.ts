@@ -111,6 +111,16 @@ export type SendingDomainStatus = MJCommunicationSendingDomainEntity['Status'];
  * sends.
  */
 export type EndpointStatus = MJCommunicationEndpointEntity['Status'];
+/**
+ * Whether an endpoint reaches a `'Human'`, an AI `'Agent'`, a `'Shared'` inbox, or `'Unknown'`.
+ * Derived from `MJ: Communication Endpoints`.`EndpointKind`.
+ */
+export type EndpointKind = MJCommunicationEndpointEntity['EndpointKind'];
+/**
+ * Protocol spoken by an `'Agent'` endpoint (`'A2A'`, `'Email'`, `'MCP'`, `'Webhook'`, `'SMS'`,
+ * `'Other'`). Derived from `MJ: Communication Endpoints`.`AgentProtocol`.
+ */
+export type AgentProtocol = NonNullable<MJCommunicationEndpointEntity['AgentProtocol']>;
 
 // ---------------------------------------------------------------------------
 // Core Compliance-Gated Dispatch & Payload DTOs
@@ -667,6 +677,17 @@ export interface ComplianceEvalContext {
    * tests are deterministic.
    */
   Now: Date;
+  /**
+   * Owning principal reference when `Endpoint.EndpointKind === 'Agent'` and
+   * `OwnerPrincipalEntityID` / `OwnerPrincipalRecordID` are populated. Used to inherit owner
+   * opt-outs and suppressions onto agent endpoints.
+   */
+  OwnerPrincipal?: PrincipalRecordRef;
+  /**
+   * Owner principal's preference row for `Preference`, when `OwnerPrincipal` is present and has a
+   * preference setting for the envelope's topic.
+   */
+  OwnerPrincipalPreference?: MJCommunicationPrincipalPreferenceEntity;
 }
 
 /** What a rule driver returns from `Evaluate`. */

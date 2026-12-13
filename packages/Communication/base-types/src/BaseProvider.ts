@@ -41,6 +41,11 @@ export class MessageRecipient {
      * When using templates, this is the context data that is used to render the template for this recipient
      */
     public ContextData: any;
+    /**
+     * Optional per-recipient correlation metadata merged with `SendingEnvelope.CorrelationData`
+     * onto `CommunicationLog.CorrelationData`.
+     */
+    public CorrelationData?: Record<string, unknown>;
 }
 
 
@@ -173,6 +178,11 @@ export class Message {
      * `MJ_COMMS_COMPLIANCE_GATE=true`.
      */
     public CheckComplianceGate?: boolean;
+
+    /**
+     * Optional correlation metadata attached to this message and persisted on `CommunicationLog.CorrelationData`.
+     */
+    public CorrelationData?: Record<string, unknown>;
 
     constructor(copyFrom?: Message) {
         // copy all properties from the message to us, used for copying a message
