@@ -90,6 +90,14 @@ never changes a meeting's layout.
 Only a saved `true` hides the self-view; nothing saved, `false` or any other value shows it. Show and Reset layout save
 `false`. When saving fails, the change still holds for the session.
 
+## Persistent Chat, Captions & Whiteboard Artifacts
+
+When bound to a `[MeetingID]`, `MJLiveKitRoomComponent` coordinates MemberJunction persistence automatically:
+
+- **Archive Hydration & DM Isolation**: `HydrateChatArchive()` queries `MJ: Meeting Chat Messages` via `RunView` (`ResultType: 'simple'`), delegating sender/recipient DM isolation to database row-level security filters. Outbound public/DM messages, replies, file attachments, emoji reactions, and host `ChatPolicy` changes route through `GraphQLMeetingClient`.
+- **Live Captions & WebVTT Sidecars**: `OnCaptionsToggled()` invokes `StartMeetingCaptions` / `StopMeetingCaptions`, tracking linked `TranscriptID` (`MJ: Transcripts`) and `CaptionsFileID` (`MJ: Files` WebVTT sidecar) fields on the meeting.
+- **Whiteboard Artifacts**: `OnSaveWhiteboardArtifact()` saves whiteboard JSON snapshots as versioned `MJ: Artifacts` (`Whiteboard` type) and `MJ: Artifact Versions` (`ContentMode: 'Text'`) records.
+
 ## In Explorer
 
 `@memberjunction/ng-explorer-core` registers a `LiveKitRoomResource` (`DriverClass = 'LiveKitRoomResource'`)

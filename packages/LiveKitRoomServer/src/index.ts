@@ -123,6 +123,24 @@ export * from './room-handoff/room-handoff-engine';
 export * from './room-authorization';
 export * from './meeting-dial-in-service';
 
+export {
+  LiveKitCaptionsScribeService,
+  MJCaptionsScribePersistence,
+  DefaultCreateWebVTTFileRecord,
+  FormatWebVTT,
+  FormatWebVTTTimestamp,
+  LIVEKIT_TRANSCRIPTION_TOPIC,
+  type WebVTTCaptionSegment,
+  type PublishedCaptionEnvelope,
+  type CaptionsScribePublisher,
+  type CaptionsWebVTTSaver,
+  type ICaptionsScribePersistence,
+  type StartCaptionsScribeParams,
+  type ScribeAudioChunkInput,
+  type CaptionsScribeSessionState,
+  type StopCaptionsScribeResult,
+} from './livekit-captions-scribe';
+
 export { DEFAULT_LIVEKIT_NATIVE_MODULE, ResolveLiveKitNativeModuleSpecifier } from './livekit-native-module';
 
 // Room audio player (contact-center hold music + ducked announcements).

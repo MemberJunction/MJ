@@ -54,6 +54,12 @@ vi.mock('@memberjunction/livekit-room-server', () => ({
     StartRoomRecording = mocks.startRoomRecording;
     StopRecording = mocks.stopRecording;
   },
+  LiveKitCaptionsScribeService: class {
+    StartSession = vi.fn(async () => ({ TranscriptID: 'tr-1', CaptionsFileID: null }));
+    GetSessionState = vi.fn(() => undefined);
+    StopAndFinalize = vi.fn(async () => ({ TranscriptID: 'tr-1', CaptionsFileID: 'file-1', WebVTTContent: 'WEBVTT\n' }));
+  },
+  MJCaptionsScribePersistence: class {},
   LiveKitUserIdentity: (id: string) => `user_${id.toLowerCase()}`,
 }));
 
@@ -204,7 +210,12 @@ describe('MeetingResolver', () => {
       providers: [{ type: 'Read-Write', provider: mockProvider }],
     } as unknown as AppContext;
     mocks.assertConfigured.mockReset();
-    mocks.mintClientToken.mockClear();
+    mocks.mintClientToken.mockReset();
+    mocks.mintClientToken.mockImplementation(async (roomName: string, identity: string) => ({
+      Token: `token-for-${roomName}-${identity}`,
+      Identity: identity,
+      ServerUrl: 'wss://livekit.example.com',
+    }));
     mocks.startAgentRoomSession.mockClear();
     mocks.stopAllAgentsInRoom.mockClear();
     mocks.startRoomRecording.mockClear();

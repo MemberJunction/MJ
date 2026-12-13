@@ -36,6 +36,9 @@ export interface MeetingInfo {
   DialInPhoneNumber?: string;
   DialInCode?: string;
   RecordingPolicy: 'Off' | 'Allowed' | 'Automatic';
+  ChatPolicy: 'Everyone' | 'HostOnly' | 'Disabled';
+  TranscriptID?: string;
+  CaptionsFileID?: string;
   ConversationID?: string;
   Participants?: MeetingParticipantInfo[];
   CreatedAt: string;
@@ -65,6 +68,7 @@ export interface CreateMeetingInput {
   AllowPhoneDialIn?: boolean;
   DialInPhoneNumberID?: string;
   RecordingPolicy?: string;
+  ChatPolicy?: string;
   Participants?: MeetingParticipantInput[];
 }
 
@@ -77,7 +81,69 @@ export interface UpdateMeetingInput {
   AllowPhoneDialIn?: boolean;
   DialInPhoneNumberID?: string;
   RecordingPolicy?: string;
+  ChatPolicy?: string;
   Participants?: MeetingParticipantInput[];
+}
+
+export interface MeetingChatAttachmentInfo {
+  FileID: string;
+  FileName: string;
+  MimeType?: string;
+  SizeBytes?: number;
+}
+
+export interface MeetingChatMessageInfo {
+  ID: string;
+  MeetingID: string;
+  SenderUserID?: string;
+  SenderAgentID?: string;
+  SenderIdentity: string;
+  SenderDisplayName: string;
+  Scope: 'Everyone' | 'DM';
+  RecipientUserID?: string;
+  RecipientIdentity?: string;
+  ParentMessageID?: string;
+  Body: string;
+  AttachmentsJSON?: string;
+  ReactionsJSON?: string;
+  SentAt: string;
+  EditedAt?: string;
+  IsDeleted: boolean;
+}
+
+export interface SendMeetingChatMessageInput {
+  MeetingID: string;
+  Scope?: 'Everyone' | 'DM';
+  RecipientUserID?: string;
+  RecipientIdentity?: string;
+  ParentMessageID?: string;
+  Body: string;
+  SenderIdentity?: string;
+  Attachments?: MeetingChatAttachmentInfo[];
+}
+
+export interface SendMeetingChatMessageResult {
+  Success: boolean;
+  ErrorMessage?: string;
+  Message?: MeetingChatMessageInfo;
+}
+
+export interface ToggleMeetingChatReactionInput {
+  MessageID: string;
+  Emoji: string;
+}
+
+export interface UpdateMeetingChatPolicyInput {
+  MeetingID: string;
+  ChatPolicy: 'Everyone' | 'HostOnly' | 'Disabled';
+}
+
+export interface MeetingCaptionsResult {
+  Success: boolean;
+  ErrorMessage?: string;
+  TranscriptID?: string;
+  CaptionsFileID?: string;
+  WebVTTContent?: string;
 }
 
 export interface RSVPMeetingInput {
@@ -116,6 +182,9 @@ const MEETING_FIELDS = `
   DialInPhoneNumber
   DialInCode
   RecordingPolicy
+  ChatPolicy
+  TranscriptID
+  CaptionsFileID
   ConversationID
   CreatedAt
   UpdatedAt
@@ -135,6 +204,25 @@ const MEETING_FIELDS = `
     JoinedAt
     LeftAt
   }
+`;
+
+const MEETING_CHAT_MESSAGE_FIELDS = `
+  ID
+  MeetingID
+  SenderUserID
+  SenderAgentID
+  SenderIdentity
+  SenderDisplayName
+  Scope
+  RecipientUserID
+  RecipientIdentity
+  ParentMessageID
+  Body
+  AttachmentsJSON
+  ReactionsJSON
+  SentAt
+  EditedAt
+  IsDeleted
 `;
 
 /**
@@ -368,6 +456,133 @@ export class GraphQLMeetingClient {
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       LogError(`GraphQLMeetingClient.RSVPMeeting error: ${msg}`);
+      return { Success: false, ErrorMessage: msg };
+    }
+  }
+
+  public async MeetingChatMessages(meetingID: string): Promise<MeetingChatMessageInfo[]> {
+    try {
+      const query = gql`
+        query MeetingChatMessages($meetingID: String!) {
+          MeetingChatMessages(meetingID: $meetingID) {
+            ${MEETING_CHAT_MESSAGE_FIELDS}
+          }
+        }
+      `;
+      const result = await this._dataProvider.ExecuteGQL(query, { meetingID });
+      return (result?.MeetingChatMessages ?? []) as MeetingChatMessageInfo[];
+    } catch (error) {
+      LogError(`GraphQLMeetingClient.MeetingChatMessages error: ${error instanceof Error ? error.message : String(error)}`);
+      return [];
+    }
+  }
+
+  public async SendMeetingChatMessage(input: SendMeetingChatMessageInput): Promise<SendMeetingChatMessageResult> {
+    try {
+      const mutation = gql`
+        mutation SendMeetingChatMessage($input: SendMeetingChatMessageInput!) {
+          SendMeetingChatMessage(input: $input) {
+            Success
+            ErrorMessage
+            Message {
+              ${MEETING_CHAT_MESSAGE_FIELDS}
+            }
+          }
+        }
+      `;
+      const result = await this._dataProvider.ExecuteGQL(mutation, { input });
+      return (result?.SendMeetingChatMessage ?? { Success: false, ErrorMessage: 'No response' }) as SendMeetingChatMessageResult;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      LogError(`GraphQLMeetingClient.SendMeetingChatMessage error: ${msg}`);
+      return { Success: false, ErrorMessage: msg };
+    }
+  }
+
+  public async ToggleMeetingChatReaction(input: ToggleMeetingChatReactionInput): Promise<SendMeetingChatMessageResult> {
+    try {
+      const mutation = gql`
+        mutation ToggleMeetingChatReaction($input: ToggleMeetingChatReactionInput!) {
+          ToggleMeetingChatReaction(input: $input) {
+            Success
+            ErrorMessage
+            Message {
+              ${MEETING_CHAT_MESSAGE_FIELDS}
+            }
+          }
+        }
+      `;
+      const result = await this._dataProvider.ExecuteGQL(mutation, { input });
+      return (result?.ToggleMeetingChatReaction ?? { Success: false, ErrorMessage: 'No response' }) as SendMeetingChatMessageResult;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      LogError(`GraphQLMeetingClient.ToggleMeetingChatReaction error: ${msg}`);
+      return { Success: false, ErrorMessage: msg };
+    }
+  }
+
+  public async UpdateMeetingChatPolicy(input: UpdateMeetingChatPolicyInput): Promise<MeetingResult> {
+    try {
+      const mutation = gql`
+        mutation UpdateMeetingChatPolicy($input: UpdateMeetingChatPolicyInput!) {
+          UpdateMeetingChatPolicy(input: $input) {
+            Success
+            ErrorMessage
+            Meeting {
+              ${MEETING_FIELDS}
+            }
+          }
+        }
+      `;
+      const result = await this._dataProvider.ExecuteGQL(mutation, { input });
+      return (result?.UpdateMeetingChatPolicy ?? { Success: false, ErrorMessage: 'No response' }) as MeetingResult;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      LogError(`GraphQLMeetingClient.UpdateMeetingChatPolicy error: ${msg}`);
+      return { Success: false, ErrorMessage: msg };
+    }
+  }
+
+  public async StartMeetingCaptions(meetingID: string, languageCode?: string): Promise<MeetingCaptionsResult> {
+    try {
+      const mutation = gql`
+        mutation StartMeetingCaptions($meetingID: String!, $languageCode: String) {
+          StartMeetingCaptions(meetingID: $meetingID, languageCode: $languageCode) {
+            Success
+            ErrorMessage
+            TranscriptID
+            CaptionsFileID
+            WebVTTContent
+          }
+        }
+      `;
+      const result = await this._dataProvider.ExecuteGQL(mutation, { meetingID, languageCode });
+      return (result?.StartMeetingCaptions ?? { Success: false, ErrorMessage: 'No response' }) as MeetingCaptionsResult;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      LogError(`GraphQLMeetingClient.StartMeetingCaptions error: ${msg}`);
+      return { Success: false, ErrorMessage: msg };
+    }
+  }
+
+  public async StopMeetingCaptions(meetingID: string): Promise<MeetingCaptionsResult> {
+    try {
+      const mutation = gql`
+        mutation StopMeetingCaptions($meetingID: String!) {
+          StopMeetingCaptions(meetingID: $meetingID) {
+            Success
+            ErrorMessage
+            TranscriptID
+            CaptionsFileID
+            WebVTTContent
+          }
+        }
+      `;
+      const result = await this._dataProvider.ExecuteGQL(mutation, { meetingID });
+      return (result?.StopMeetingCaptions ?? { Success: false, ErrorMessage: 'No response' }) as MeetingCaptionsResult;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      LogError(`GraphQLMeetingClient.StopMeetingCaptions error: ${msg}`);
       return { Success: false, ErrorMessage: msg };
     }
   }

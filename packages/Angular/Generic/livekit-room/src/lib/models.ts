@@ -15,14 +15,78 @@ export const LIVEKIT_METER_SETTINGS: Readonly<MediaAudioMeterSettings> = Object.
   SilenceFloor: AUDIO_METER_SILENCE_FLOOR,
 });
 
-/** One chat message rendered in the chat panel (sourced from the LiveKit data channel). */
+/** File attachment metadata persisted in `MJ: Files` and rendered on chat messages. */
+export interface LiveKitChatAttachment {
+  /** Foreign key ID of the `MJ: Files` record in MJStorage. */
+  FileID: string;
+  /** Display filename shown on the attachment chip. */
+  FileName: string;
+  /** Optional MIME content type. */
+  MimeType?: string;
+  /** Optional file size in bytes. */
+  SizeBytes?: number;
+}
+
+/** Reaction entry toggled on a chat message. */
+export interface LiveKitChatReaction {
+  /** Emoji glyph. */
+  Emoji: string;
+  /** Authenticated user ID when known. */
+  UserID?: string;
+  /** Participant identity. */
+  Identity: string;
+  /** Participant display name. */
+  DisplayName: string;
+  /** ISO-8601 UTC timestamp. */
+  CreatedAt: string;
+}
+
+/** Payload emitted by the upgraded chat composer supporting public, DM, reply, attachment, and ephemeral vision drops. */
+export interface LiveKitChatComposeRequest {
+  /** Trimmed UTF-8 message body. */
+  Text: string;
+  /** Message visibility scope (`'Everyone'` or `'DM'`). */
+  Scope: 'Everyone' | 'DM';
+  /** Target recipient participant identity when `Scope === 'DM'`. */
+  RecipientIdentity?: string;
+  /** Target recipient display name when `Scope === 'DM'`. */
+  RecipientDisplayName?: string;
+  /** Optional persisted `MeetingChatMessage.ID` being replied to. */
+  ParentMessageID?: string;
+  /** Attached `MJ: Files` descriptors for persistent drops. */
+  Attachments?: LiveKitChatAttachment[];
+}
+
+/** Snapshot metadata emitted when clicking "Save to MJ Artifact" on the whiteboard surface. */
+export interface LiveKitWhiteboardArtifactSaveRequest {
+  /** User-visible whiteboard title. */
+  Title: string;
+  /** Serialized JSON snapshot of the whiteboard state. */
+  SnapshotJson: string;
+}
+
+/** One chat message rendered in the chat panel (sourced from archive hydration or LiveKit data/text streams). */
 export interface LiveKitChatMessage {
+  /** Optional persisted `MeetingChatMessage.ID`. */
+  ID?: string;
   /** The sender's display name. */
   Sender: string;
   /** The sender's participant identity, when known. */
   SenderIdentity?: string;
+  /** Message scope (`'Everyone'` by default, or `'DM'` for direct messages). */
+  Scope?: 'Everyone' | 'DM';
+  /** Recipient identity when `Scope === 'DM'`. */
+  RecipientIdentity?: string;
+  /** Recipient display name when `Scope === 'DM'`. */
+  RecipientDisplayName?: string;
+  /** Optional parent `MeetingChatMessage.ID` for threaded replies. */
+  ParentMessageID?: string;
   /** The message text. */
   Text: string;
+  /** Attached `MJ: Files` descriptors. */
+  Attachments?: LiveKitChatAttachment[];
+  /** Emoji reactions on this message. */
+  Reactions?: LiveKitChatReaction[];
   /** Epoch-ms timestamp. */
   Timestamp: number;
   /** Whether the local user sent this message. */

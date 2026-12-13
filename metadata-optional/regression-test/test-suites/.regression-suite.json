@@ -2573,6 +2573,17 @@
         "primaryKey": {
           "ID": "08D5A30D-A6F5-49C4-8C81-DB3DEAAB13B1"
         }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T174 - MJ Meet Chat, Raise Hand, Reactions, Live Captions and Whiteboard",
+          "Sequence": 174,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "8A4ECB12-7669-409D-B98B-A28F4F0D7E5D"
+        }
       }
     ]
   },

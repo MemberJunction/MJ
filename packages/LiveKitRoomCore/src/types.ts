@@ -14,6 +14,7 @@ import type { Participant, RoomOptions, Track } from 'livekit-client';
 import type { RealtimeAvatarUnavailableReason } from '@memberjunction/ai';
 import type { CapturedDisplaySurface, DisplayCaptureContentHint, MediaDeviceKind, MediaParticipant } from '@memberjunction/ai-realtime-client/media';
 import type { LiveKitSharePolicy } from './room-state-sync';
+import type { LiveKitRaisedHandEntry } from './raise-hand-queue';
 
 /**
  * The connection lifecycle of a LiveKit room as the core normalizes it. Maps the livekit-client
@@ -329,6 +330,8 @@ export interface LiveKitRoomState {
   AllowAnnotations?: boolean;
   /** Epoch-ms timestamps of recent speech activity per participant identity (drives gallery page-1 bubbling). */
   LastSpokeAtByIdentity?: Readonly<Record<string, number>>;
+  /** Chronological FIFO queue of participants with raised hands (`mj.handRaised`). */
+  RaisedHands?: LiveKitRaisedHandEntry[];
 }
 
 /** Maps a livekit-client `Track.Source` to a normalized {@link LiveKitTrackKind}. */

@@ -381,6 +381,7 @@ import { MJMagicLinkInviteRoleFormComponent } from "./Entities/MJMagicLinkInvite
 import { MJMagicLinkRedemptionFormComponent } from "./Entities/MJMagicLinkRedemption/mjmagiclinkredemption.form.component";
 import { MJMaterializedResultFormComponent } from "./Entities/MJMaterializedResult/mjmaterializedresult.form.component";
 import { MJMaterializedResultQueryFormComponent } from "./Entities/MJMaterializedResultQuery/mjmaterializedresultquery.form.component";
+import { MJMeetingChatMessageFormComponent } from "./Entities/MJMeetingChatMessage/mjmeetingchatmessage.form.component";
 import { MJMeetingFormComponent } from "./Entities/MJMeeting/mjmeeting.form.component";
 import { MJMeetingParticipantFormComponent } from "./Entities/MJMeetingParticipant/mjmeetingparticipant.form.component";
 import { MJMeetingProviderAccountFormComponent } from "./Entities/MJMeetingProviderAccount/mjmeetingprovideraccount.form.component";
@@ -859,6 +860,7 @@ declarations: [
     MJEntityActionParamFormComponent,
     MJLiveKitRoomRegistryFormComponent,
     MJMagicLinkInviteRoleFormComponent,
+    MJMeetingChatMessageFormComponent,
     MJProcessRunFormComponent,
     MJTestRunFeedbackFormComponent,
     MJUserViewCategoryFormComponent,

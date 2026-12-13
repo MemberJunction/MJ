@@ -145,7 +145,9 @@
             mjSharePanel="Whiteboard"
             mjSharePanelIcon="fa-solid fa-chalkboard"
             [AgentName]="AgentParticipant?.DisplayName || 'Agent'"
+            [SavingArtifact]="SavingWhiteboardArtifact"
             (BoardChanged)="onWhiteboardChanged($event)"
+            (SaveArtifact)="SaveWhiteboardArtifact.emit($event)"
           ></mj-livekit-whiteboard-surface>
         } @else {
           @if (Layout === "split") {
@@ -317,13 +319,48 @@
             (Retry)="Connect()"
           ></mj-connection-overlay>
         }
+
+        @if (FloatingReactions.length > 0) {
+          <div class="lk-room__reactions-overlay" aria-live="polite" aria-label="Live reactions" data-testid="floating-reactions">
+            @for (rx of FloatingReactions; track rx.EventId) {
+              <div class="lk-room__reaction-burst" role="status">
+                <span class="lk-room__reaction-emoji" aria-hidden="true">{{ rx.Emoji }}</span>
+                <span class="lk-room__reaction-sender">{{ rx.SenderDisplayName ?? rx.SenderIdentity }}</span>
+              </div>
+            }
+          </div>
+        }
+
+        @if (ShowCaptions && (CaptionsOpen || CaptionsEnabled)) {
+          <div class="lk-room__captions-dock">
+            <mj-livekit-captions-panel
+              [Captions]="CaptionSegments"
+              [Enabled]="CaptionsEnabled"
+              [TranscriptID]="TranscriptID"
+              [CaptionsFileID]="CaptionsFileID"
+              [IsFinalizing]="CaptionsFinalizing"
+              (ToggleCaptions)="OnToggleCaptions($event)"
+              (Close)="CaptionsOpen = false"
+            ></mj-livekit-captions-panel>
+          </div>
+        }
       </section>
 
       @if (SidePanel === "chat" && ShowChat) {
         <aside class="lk-room__panel">
           <mj-livekit-chat-panel
             [Messages]="ChatMessages"
-            (Send)="onSendChat($event)"
+            [Participants]="AllParticipants"
+            [ChatPolicy]="ChatPolicy"
+            [CanSendChat]="CanSendChat"
+            [EnableFileUploads]="EnableFileUploads"
+            [ShowVisionUpload]="ShowAgentVisionControl"
+            [PendingAttachments]="PendingChatAttachments"
+            (SendComposed)="OnSendComposedChat($event)"
+            (React)="OnChatReact($event)"
+            (FileSelected)="ChatFileSelected.emit($event)"
+            (VisionFileSelected)="OnUploadVisionAttachment($event)"
+            (DownloadAttachment)="ChatAttachmentDownload.emit($event)"
             (Retry)="OnRetryChat($event)"
             (Close)="onToggleChat()"
           ></mj-livekit-chat-panel>
@@ -331,7 +368,15 @@
       }
       @if (SidePanel === "participants" && ShowParticipantsPanel) {
         <aside class="lk-room__panel">
-          <mj-livekit-participants-panel [Participants]="AllParticipants" (Close)="onToggleParticipants()"></mj-livekit-participants-panel>
+          <mj-livekit-participants-panel
+            [Participants]="AllParticipants"
+            [RaisedHands]="RaisedHandsQueue"
+            [LocalIdentity]="State.Local?.Identity ?? null"
+            [IsHost]="IsHost"
+            (LowerHand)="OnLowerHand($event)"
+            (LowerAllHands)="OnLowerAllHands()"
+            (Close)="onToggleParticipants()"
+          ></mj-livekit-participants-panel>
         </aside>
       }
     </div>
@@ -357,6 +402,12 @@
           [EnableRecordingControl]="ShowRecordingControl"
           [IsRecording]="IsRecording"
           [EnableLayoutSwitcher]="EnableLayoutSwitcher"
+          [EnableHandRaiseControl]="ShowHandRaiseControl"
+          [HandRaised]="LocalHandRaised"
+          [RaisedHandCount]="RaisedHandsQueue.length"
+          [EnableReactionsControl]="ShowReactions"
+          [EnableCaptionsToggle]="ShowCaptions"
+          [CaptionsOpen]="CaptionsOpen"
           [EnableWhiteboard]="ShowWhiteboard"
           [WhiteboardActive]="WhiteboardActive"
           [ShowAgentVision]="ShowAgentVisionControl"
@@ -372,6 +423,9 @@
           (ToggleParticipants)="onToggleParticipants()"
           (ToggleLayoutMenu)="onToggleLayoutMenu()"
           (ToggleRecording)="onToggleRecording()"
+          (ToggleHandRaise)="OnToggleHandRaise()"
+          (SendReaction)="OnSendReaction($event)"
+          (ToggleCaptions)="CaptionsOpen = !CaptionsOpen"
           (ToggleWhiteboard)="onToggleWhiteboard()"
           (ToggleAgentVision)="AgentVisionChange.emit($event)"
           (Leave)="Leave()"

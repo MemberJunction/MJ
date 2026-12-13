@@ -25,6 +25,18 @@ export const LIVEKIT_ROOM_STATE_TOPIC = 'mj.roomState' as const;
 /** Canonical topic for live normalized 0..1 screen-share vector annotations (`mj.annotate`). */
 export const LIVEKIT_ANNOTATE_TOPIC = 'mj.annotate' as const;
 
+/** Canonical topic for transient emoji reaction bursts (`mj.reaction`). */
+export const LIVEKIT_REACTION_TOPIC = 'mj.reaction' as const;
+
+/** Canonical topic for late-joiner whiteboard sync requests (`mj.whiteboard.syncReq`). */
+export const LIVEKIT_WHITEBOARD_SYNC_REQ_TOPIC = 'mj.whiteboard.syncReq' as const;
+
+/** Canonical topic for ephemeral high-resolution AI vision attachment byte streams (`mj.vision.attachment`). */
+export const LIVEKIT_VISION_ATTACHMENT_TOPIC = 'mj.vision.attachment' as const;
+
+/** Canonical LiveKit topic for real-time speech-to-text caption streams (`lk.transcription`). */
+export const LIVEKIT_TRANSCRIPTION_TOPIC = 'lk.transcription' as const;
+
 /** Legacy hyphenated topics accepted on read for one release during migration. */
 export const LIVEKIT_LEGACY_TOPICS = {
   /** Legacy chat data-channel topic (superseded by `mj.chat`). */
@@ -150,6 +162,26 @@ export function IsRoomStateTopic(topic: string | undefined): boolean {
 /** Returns true for canonical `mj.annotate`. */
 export function IsAnnotateTopic(topic: string | undefined): boolean {
   return NormalizeLiveKitTopic(topic) === LIVEKIT_ANNOTATE_TOPIC;
+}
+
+/** Returns true for canonical `mj.reaction`. */
+export function IsReactionTopic(topic: string | undefined): boolean {
+  return NormalizeLiveKitTopic(topic) === LIVEKIT_REACTION_TOPIC;
+}
+
+/** Returns true for canonical `mj.whiteboard.syncReq`. */
+export function IsWhiteboardSyncReqTopic(topic: string | undefined): boolean {
+  return NormalizeLiveKitTopic(topic) === LIVEKIT_WHITEBOARD_SYNC_REQ_TOPIC;
+}
+
+/** Returns true for canonical `mj.vision.attachment`. */
+export function IsVisionAttachmentTopic(topic: string | undefined): boolean {
+  return NormalizeLiveKitTopic(topic) === LIVEKIT_VISION_ATTACHMENT_TOPIC;
+}
+
+/** Returns true for canonical `lk.transcription`. */
+export function IsTranscriptionTopic(topic: string | undefined): boolean {
+  return NormalizeLiveKitTopic(topic) === LIVEKIT_TRANSCRIPTION_TOPIC;
 }
 
 /** Returns true for either canonical `lk.agent.state` or legacy `lk-agent-state`. */

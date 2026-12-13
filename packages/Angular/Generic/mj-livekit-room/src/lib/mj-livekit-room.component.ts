@@ -1,9 +1,20 @@
 import { ChangeDetectionStrategy, ChangeDetectorRef, Component, DestroyRef, EventEmitter, Input, OnInit, Output, ViewChild, inject } from '@angular/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
-import { UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import { LogError, RunView } from '@memberjunction/core';
-import { GraphQLDataProvider, GraphQLLiveKitClient, GraphQLMeetingClient, LiveKitRoomTurnState, RealtimeModelVoices, RealtimeVoiceOption } from '@memberjunction/graphql-dataprovider';
-import { LIVEKIT_ROOM_CONTROLLER_FACTORY, LiveKitRoomComponent, LiveKitTurnStateComponent, SummarizeFloor, type LiveKitRoomLayout } from '@memberjunction/ng-livekit-room';
+import { GraphQLDataProvider, GraphQLFileStorageClient, GraphQLLiveKitClient, GraphQLMeetingClient, LiveKitRoomTurnState, RealtimeModelVoices, RealtimeVoiceOption } from '@memberjunction/graphql-dataprovider';
+import {
+  LIVEKIT_ROOM_CONTROLLER_FACTORY,
+  LiveKitRoomComponent,
+  LiveKitTurnStateComponent,
+  SummarizeFloor,
+  type LiveKitChatAttachment,
+  type LiveKitChatComposeRequest,
+  type LiveKitChatMessage,
+  type LiveKitChatReaction,
+  type LiveKitRoomLayout,
+  type LiveKitWhiteboardArtifactSaveRequest,
+} from '@memberjunction/ng-livekit-room';
 import {
   AgentVisionText,
   AvatarNoticeText,
@@ -19,7 +30,12 @@ import {
 } from '@memberjunction/ng-realtime-media';
 import { MJStorageMediaPlayerComponent } from '@memberjunction/ng-media-player';
 import { MJAlertComponent, MJButtonDirective } from '@memberjunction/ng-ui-components';
-import { UserInfoEngine } from '@memberjunction/core-entities';
+import {
+  MJArtifactEntity,
+  MJArtifactVersionEntity,
+  MJMeetingEntity,
+  UserInfoEngine,
+} from '@memberjunction/core-entities';
 import {
   MediaLayoutPrefs,
   type DisplayCaptureContentHint,
@@ -96,6 +112,23 @@ export type MJLiveKitConnectionMode = 'agent' | 'join' | 'preview';
  */
 const PREVIEW_SERVER_URL = 'preview://local';
 const PREVIEW_TOKEN = 'preview';
+const MJ_WHITEBOARD_ARTIFACT_TYPE_ID = 'D37C0785-C5FD-42B4-9442-D48B076E2BA4';
+const MJ_DEFAULT_ENVIRONMENT_ID = 'F51358F3-9447-4176-B313-BF8025FD8D09';
+
+interface MeetingChatArchiveRow {
+  ID: string;
+  SenderUserID: string | null;
+  SenderIdentity: string;
+  SenderDisplayName: string;
+  Scope: 'Everyone' | 'DM';
+  RecipientUserID: string | null;
+  RecipientIdentity: string | null;
+  ParentMessageID: string | null;
+  Body: string;
+  AttachmentsJSON: string | null;
+  ReactionsJSON: string | null;
+  SentAt: string | Date;
+}
 
 /** Emitted when an agent room session has been started server-side. */
 export interface MJLiveKitSessionStartedEvent {
@@ -212,10 +245,28 @@ export interface AgentInRoom {
         [TileMoves]="TileMoves"
         [PipRects]="PipRects"
         [SelfViewHidden]="SelfViewHidden"
+        [ShowCaptions]="ShowCaptions"
+        [ShowReactions]="ShowReactions"
+        [ShowHandRaiseControl]="ShowHandRaiseControl"
+        [EnableFileUploads]="EnableFileUploads"
+        [ChatPolicy]="ChatPolicy"
+        [CanSendChat]="CanSendChat"
+        [CaptionsEnabled]="CaptionsEnabled"
+        [CaptionsFinalizing]="CaptionsFinalizing"
+        [TranscriptID]="TranscriptID"
+        [CaptionsFileID]="CaptionsFileID"
+        [SavingWhiteboardArtifact]="SavingWhiteboardArtifact"
+        [PendingChatAttachments]="PendingChatAttachments"
         (TileMovesChange)="OnTileMovesChange($event)"
         (PipRectsChange)="OnPipRectsChange($event)"
         (SelfViewHiddenChange)="OnSelfViewHiddenChange($event)"
         (AgentVisionChange)="OnAgentVisionChange($event)"
+        (CaptionsToggled)="OnCaptionsToggled($event)"
+        (ChatComposed)="OnChatComposed($event)"
+        (ChatReact)="OnChatReact($event)"
+        (ChatFileSelected)="OnChatFileSelected($event)"
+        (ChatAttachmentDownload)="OnChatAttachmentDownload($event)"
+        (SaveWhiteboardArtifact)="OnSaveWhiteboardArtifact($event)"
         (Connected)="Connected.emit($event)"
         (Disconnected)="OnRoomDisconnected($event)"
         (StateChanged)="OnRoomStateChanged($event)"
@@ -1255,6 +1306,16 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
   @Input() public InitialSharePolicy: LiveKitSharePolicy = 'Everyone';
   /** Initial annotation lock permission before host broadcasts an update. */
   @Input() public InitialAllowAnnotations = true;
+  /** Enable live captions dock & server STT toggle. */
+  @Input() public ShowCaptions = true;
+  /** Enable floating emoji burst reactions tray. */
+  @Input() public ShowReactions = true;
+  /** Enable chronological FIFO Raise-Hand button. */
+  @Input() public ShowHandRaiseControl = true;
+  /** Enable `MJ: Files` attachments inside meeting chat. */
+  @Input() public EnableFileUploads = true;
+  /** Initial meeting chat permission policy (`Everyone` | `HostOnly` | `Disabled`). */
+  @Input() public InitialChatPolicy: MJMeetingEntity['ChatPolicy'] = 'Everyone';
 
   // ── Outputs ────────────────────────────────────────────────────────────────────
   /** Emitted once the agent room session is started (agent mode). */
@@ -1283,6 +1344,24 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
   @Output() public SharePolicyChanged = new EventEmitter<LiveKitSharePolicy>();
   /** Emitted when the room's `AllowAnnotations` lock updates. */
   @Output() public AllowAnnotationsChanged = new EventEmitter<boolean>();
+  /** Emitted when `Meeting.ChatPolicy` changes. */
+  @Output() public ChatPolicyChanged = new EventEmitter<MJMeetingEntity['ChatPolicy']>();
+  /** Emitted when captions start, update, or emit a WebVTT sidecar. */
+  @Output() public CaptionsStateChanged = new EventEmitter<{
+    Enabled: boolean;
+    TranscriptID: string | null;
+    CaptionsFileID: string | null;
+  }>();
+  /** Emitted after saving a whiteboard snapshot into `MJ: Artifacts` + `MJ: Artifact Versions`. */
+  @Output() public WhiteboardArtifactSaved = new EventEmitter<{
+    ArtifactID: string;
+    VersionID: string;
+    Name: string;
+  }>();
+  /** Emitted when a user picks a persistent `MJ: Files` attachment in meeting chat. */
+  @Output() public ChatFileSelected = new EventEmitter<File>();
+  /** Emitted when a user clicks an attached file chip in meeting chat. */
+  @Output() public ChatAttachmentDownload = new EventEmitter<LiveKitChatAttachment>();
 
   // ── View state ─────────────────────────────────────────────────────────────────
   /** Whether the binding is resolving the token/session. */
@@ -1349,6 +1428,20 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
 
   /** Current room screen-share permission policy (`Everyone` | `HostOnly`). */
   public SharePolicy: LiveKitSharePolicy = 'Everyone';
+  /** Current meeting-level chat policy (`Everyone` | `HostOnly` | `Disabled`). */
+  public ChatPolicy: MJMeetingEntity['ChatPolicy'] = 'Everyone';
+  /** Whether server-backed live captions are currently active. */
+  public CaptionsEnabled = false;
+  /** Whether WebVTT sidecar finalization is currently in progress. */
+  public CaptionsFinalizing = false;
+  /** Persisted `MJ: Transcripts.ID` linked to the meeting. */
+  public TranscriptID: string | null = null;
+  /** Persisted WebVTT `MJ: Files.ID` linked to the meeting. */
+  public CaptionsFileID: string | null = null;
+  /** True while saving a whiteboard snapshot to `MJ: Artifacts`. */
+  public SavingWhiteboardArtifact = false;
+  /** Staged `MJ: Files` attachment descriptors queued for next chat message. */
+  public PendingChatAttachments: LiveKitChatAttachment[] = [];
   /** Whether newly started local screen shares capture tab/system audio (`Track.Source.ScreenShareAudio`). */
   public IncludeScreenShareAudio = false;
   /** Encoder `contentHint` applied to newly started local screen shares (`'detail'` or `'motion'`). */
@@ -1377,6 +1470,17 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
   /** Effective host flag combining `[IsHost]` input and room role metadata. */
   public get EffectiveIsHost(): boolean {
     return this.IsHost || this.CurrentState?.Local?.Role === 'host';
+  }
+
+  /** True when the local caller is allowed to send chat under {@link ChatPolicy}. */
+  public get CanSendChat(): boolean {
+    if (this.ChatPolicy === 'Disabled') {
+      return false;
+    }
+    if (this.ChatPolicy === 'HostOnly') {
+      return this.EffectiveIsHost;
+    }
+    return true;
   }
 
   /** Local participant identity fallback for annotation authorship. */
@@ -1873,6 +1977,7 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
 
   public ngOnInit(): void {
     this.SharePolicy = this.InitialSharePolicy;
+    this.ChatPolicy = this.InitialChatPolicy;
     this.AnnotationState = { ...this.AnnotationState, AllowAnnotations: this.InitialAllowAnnotations };
     this.TileMoves = this.layoutPrefs.LoadMoves();
     this.PipRects = this.layoutPrefs.LoadPipRects();
@@ -1885,6 +1990,9 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
     // If this room already has a registered recording (e.g. joining/reviewing a past room), surface it.
     if (this.RoomName) {
       void this.loadExistingRecording(this.RoomName);
+    }
+    if (this.MeetingID) {
+      void this.HydrateChatArchive();
     }
   }
 
@@ -2336,6 +2444,365 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
     this.errorMessage = message;
     this.ErrorOccurred.emit({ Kind: 'connect', Message: message });
   }
+
+  /**
+   * Hydrates persisted public and DM-visible chat history for {@link MeetingID} using `RunView`
+   * `ResultType: 'simple'`, relying on DB Row-Level Security to hide private third-party DMs.
+   */
+  public async HydrateChatArchive(): Promise<void> {
+    if (!this.MeetingID || !this.ProviderToUse) {
+      return;
+    }
+    try {
+      const rv = RunView.FromMetadataProvider(this.ProviderToUse);
+      const escapedMeetingID = EscapeSQLString(this.MeetingID.trim());
+      const [meetingRes, chatRes] = await Promise.all([
+        rv.RunView<{ ChatPolicy: MJMeetingEntity['ChatPolicy']; TranscriptID: string | null; CaptionsFileID: string | null }>(
+          {
+            EntityName: 'MJ: Meetings',
+            ExtraFilter: `ID = '${escapedMeetingID}'`,
+            Fields: ['ChatPolicy', 'TranscriptID', 'CaptionsFileID'],
+            MaxRows: 1,
+            ResultType: 'simple',
+          },
+          this.ProviderToUse.CurrentUser,
+        ),
+        rv.RunView<MeetingChatArchiveRow>(
+          {
+            EntityName: 'MJ: Meeting Chat Messages',
+            ExtraFilter: `MeetingID = '${escapedMeetingID}' AND IsDeleted = 0`,
+            Fields: [
+              'ID',
+              'SenderUserID',
+              'SenderIdentity',
+              'SenderDisplayName',
+              'Scope',
+              'RecipientUserID',
+              'RecipientIdentity',
+              'ParentMessageID',
+              'Body',
+              'AttachmentsJSON',
+              'ReactionsJSON',
+              'SentAt',
+            ],
+            OrderBy: 'SentAt ASC, __mj_CreatedAt ASC',
+            ResultType: 'simple',
+          },
+          this.ProviderToUse.CurrentUser,
+        ),
+      ]);
+
+      if (meetingRes.Success && meetingRes.Results[0]) {
+        const mtg = meetingRes.Results[0];
+        this.ChatPolicy = mtg.ChatPolicy ?? 'Everyone';
+        this.TranscriptID = mtg.TranscriptID ?? null;
+        this.CaptionsFileID = mtg.CaptionsFileID ?? null;
+      }
+
+      if (chatRes.Success && chatRes.Results) {
+        const localUserID = this.ProviderToUse.CurrentUser?.ID;
+        const mapped: LiveKitChatMessage[] = chatRes.Results.map((row) => ({
+          ID: row.ID,
+          Sender: row.SenderDisplayName,
+          SenderIdentity: row.SenderIdentity,
+          Text: row.Body,
+          Timestamp: new Date(row.SentAt).getTime(),
+          IsLocal: Boolean(localUserID && row.SenderUserID && UUIDsEqual(row.SenderUserID, localUserID)),
+          Scope: row.Scope === 'DM' ? 'DM' : 'Everyone',
+          RecipientIdentity: row.RecipientIdentity ?? undefined,
+          ParentMessageID: row.ParentMessageID ?? undefined,
+          Attachments: parseArchiveJson<LiveKitChatAttachment[]>(row.AttachmentsJSON),
+          Reactions: parseArchiveJson<LiveKitChatReaction[]>(row.ReactionsJSON),
+        }));
+        this.roomComponent?.SetArchivedChatMessages(mapped);
+      }
+      this.cdr.markForCheck();
+    } catch (error) {
+      LogError(`[MJLiveKitRoom] HydrateChatArchive failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  /** Persists a newly composed chat message (Everyone/DM/reply/attachments) via GraphQL. */
+  public async OnChatComposed(req: LiveKitChatComposeRequest): Promise<void> {
+    if (!this.MeetingID) {
+      return;
+    }
+    const client = new GraphQLMeetingClient(this.graphQLProvider);
+    const derivedUserID = req.RecipientIdentity?.startsWith('user_') ? req.RecipientIdentity.slice(5) : undefined;
+    const res = await client.SendMeetingChatMessage({
+      MeetingID: this.MeetingID,
+      Scope: req.Scope,
+      RecipientUserID: req.Scope === 'DM' ? derivedUserID : undefined,
+      RecipientIdentity: req.Scope === 'DM' ? req.RecipientIdentity : undefined,
+      ParentMessageID: req.ParentMessageID,
+      Body: req.Text,
+      SenderIdentity: this.LocalParticipantIdentity,
+      Attachments: req.Attachments,
+    });
+    this.PendingChatAttachments = [];
+    if (!res.Success) {
+      this.DeviceNotice = res.ErrorMessage ?? 'Failed to send chat message.';
+    } else if (res.Message) {
+      this.roomComponent?.SetArchivedChatMessages([
+        {
+          ID: res.Message.ID,
+          Sender: res.Message.SenderDisplayName,
+          SenderIdentity: res.Message.SenderIdentity,
+          Text: res.Message.Body,
+          Timestamp: new Date(res.Message.SentAt).getTime(),
+          IsLocal: true,
+          Scope: res.Message.Scope,
+          RecipientIdentity: res.Message.RecipientIdentity,
+          ParentMessageID: res.Message.ParentMessageID,
+          Attachments: parseArchiveJson<LiveKitChatAttachment[]>(res.Message.AttachmentsJSON ?? null),
+          Reactions: parseArchiveJson<LiveKitChatReaction[]>(res.Message.ReactionsJSON ?? null),
+        },
+      ]);
+    }
+    this.cdr.markForCheck();
+  }
+
+  /** Uploads a selected chat attachment into `MJ: Files` via `GraphQLFileStorageClient` and stages it for the next message. */
+  public async OnChatFileSelected(file: File): Promise<LiveKitChatAttachment | null> {
+    this.ChatFileSelected.emit(file);
+    try {
+      const base64 = await readFileAsBase64(file);
+      const storage = new GraphQLFileStorageClient(this.graphQLProvider);
+      const res = await storage.UploadFile({
+        FileName: file.name,
+        Base64Data: base64,
+        MimeType: file.type || 'application/octet-stream',
+        Description: this.MeetingID ? `Meeting chat attachment (${this.MeetingID})` : 'Meeting chat attachment',
+        PathPrefix: this.MeetingID ? `meetings/${this.MeetingID}/chat` : 'meetings/chat',
+      });
+      if (!res.Success || !res.FileID) {
+        this.DeviceNotice = res.ErrorMessage ?? 'Failed to upload chat file.';
+        this.cdr.markForCheck();
+        return null;
+      }
+      const attachment: LiveKitChatAttachment = {
+        FileID: res.FileID,
+        FileName: file.name,
+        MimeType: file.type || undefined,
+        SizeBytes: file.size,
+      };
+      this.PendingChatAttachments = [...this.PendingChatAttachments, attachment];
+      this.cdr.markForCheck();
+      return attachment;
+    } catch (error) {
+      this.DeviceNotice = error instanceof Error ? error.message : String(error);
+      this.cdr.markForCheck();
+      return null;
+    }
+  }
+
+  /** Emits attachment download request and opens a pre-authenticated download URL when available. */
+  public async OnChatAttachmentDownload(attachment: LiveKitChatAttachment): Promise<void> {
+    this.ChatAttachmentDownload.emit(attachment);
+    if (!attachment.FileID || !this.ProviderToUse) {
+      return;
+    }
+    try {
+      const rv = RunView.FromMetadataProvider(this.ProviderToUse);
+      const escapedId = EscapeSQLString(attachment.FileID);
+      const fileRes = await rv.RunView<{ ProviderID: string; ProviderKey: string | null }>(
+        {
+          EntityName: 'MJ: Files',
+          ExtraFilter: `ID = '${escapedId}'`,
+          Fields: ['ProviderID', 'ProviderKey'],
+          MaxRows: 1,
+          ResultType: 'simple',
+        },
+        this.ProviderToUse.CurrentUser,
+      );
+      const row = fileRes.Success ? fileRes.Results[0] : undefined;
+      if (!row?.ProviderKey) {
+        return;
+      }
+      const acctRes = await rv.RunView<{ ID: string }>(
+        {
+          EntityName: 'MJ: File Storage Accounts',
+          ExtraFilter: `ProviderID = '${EscapeSQLString(row.ProviderID)}'`,
+          Fields: ['ID'],
+          MaxRows: 1,
+          ResultType: 'simple',
+        },
+        this.ProviderToUse.CurrentUser,
+      );
+      const accountId = acctRes.Success ? acctRes.Results[0]?.ID : undefined;
+      if (!accountId) {
+        return;
+      }
+      const storage = new GraphQLFileStorageClient(this.graphQLProvider);
+      const url = await storage.CreatePreAuthDownloadUrl(accountId, row.ProviderKey);
+      if (url && typeof window !== 'undefined') {
+        window.open(url, '_blank', 'noopener');
+      }
+    } catch {
+      // Host listener via ChatAttachmentDownload may also service downloads
+    }
+  }
+
+  /** Persists a message emoji reaction toggle via `ToggleMeetingChatReaction`. */
+  public async OnChatReact(evt: { Message: LiveKitChatMessage; Emoji: string }): Promise<void> {
+    if (!this.MeetingID || !evt.Message.ID) {
+      return;
+    }
+    const client = new GraphQLMeetingClient(this.graphQLProvider);
+    const res = await client.ToggleMeetingChatReaction({
+      MessageID: evt.Message.ID,
+      Emoji: evt.Emoji,
+    });
+    if (res.Success && res.Message && this.roomComponent) {
+      const updatedReactions = parseArchiveJson<LiveKitChatReaction[]>(res.Message.ReactionsJSON ?? null) ?? [];
+      this.roomComponent.ChatMessages = this.roomComponent.ChatMessages.map((m) =>
+        m.ID && UUIDsEqual(m.ID, evt.Message.ID) ? { ...m, Reactions: updatedReactions } : m,
+      );
+      this.cdr.markForCheck();
+    }
+  }
+
+  /** Host action updating `Meeting.ChatPolicy` (`Everyone` | `HostOnly` | `Disabled`). */
+  public async OnUpdateChatPolicy(policy: MJMeetingEntity['ChatPolicy']): Promise<void> {
+    if (!this.MeetingID || !this.EffectiveIsHost) {
+      return;
+    }
+    const client = new GraphQLMeetingClient(this.graphQLProvider);
+    const res = await client.UpdateMeetingChatPolicy({
+      MeetingID: this.MeetingID,
+      ChatPolicy: policy,
+    });
+    if (res.Success) {
+      this.ChatPolicy = res.Meeting?.ChatPolicy ?? policy;
+      this.ChatPolicyChanged.emit(this.ChatPolicy);
+      this.cdr.markForCheck();
+    }
+  }
+
+  /** Starts or stops server-side `BaseSpeechToText` captions (D6) and links WebVTT sidecar (D9). */
+  public async OnCaptionsToggled(enabled: boolean): Promise<void> {
+    this.CaptionsEnabled = enabled;
+    if (!this.MeetingID) {
+      this.cdr.markForCheck();
+      return;
+    }
+    const client = new GraphQLMeetingClient(this.graphQLProvider);
+    if (enabled) {
+      const res = await client.StartMeetingCaptions(this.MeetingID);
+      if (res.Success) {
+        this.TranscriptID = res.TranscriptID ?? null;
+        this.CaptionsFileID = res.CaptionsFileID ?? null;
+        this.CaptionsStateChanged.emit({
+          Enabled: true,
+          TranscriptID: this.TranscriptID,
+          CaptionsFileID: this.CaptionsFileID,
+        });
+      } else {
+        this.CaptionsEnabled = false;
+        this.DeviceNotice = res.ErrorMessage ?? 'Failed to start live captions.';
+      }
+      this.cdr.markForCheck();
+      return;
+    }
+
+    this.CaptionsFinalizing = true;
+    this.cdr.markForCheck();
+    try {
+      const res = await client.StopMeetingCaptions(this.MeetingID);
+      if (res.Success) {
+        this.TranscriptID = res.TranscriptID ?? this.TranscriptID;
+        this.CaptionsFileID = res.CaptionsFileID ?? this.CaptionsFileID;
+        this.CaptionsStateChanged.emit({
+          Enabled: false,
+          TranscriptID: this.TranscriptID,
+          CaptionsFileID: this.CaptionsFileID,
+        });
+      }
+    } finally {
+      this.CaptionsFinalizing = false;
+      this.cdr.markForCheck();
+    }
+  }
+
+  /** Saves the active whiteboard JSON snapshot as an `MJ: Artifacts` + `MJ: Artifact Versions` record. */
+  public async OnSaveWhiteboardArtifact(req: LiveKitWhiteboardArtifactSaveRequest): Promise<{ ArtifactID: string; VersionID: string } | null> {
+    if (this.SavingWhiteboardArtifact) {
+      return null;
+    }
+    const currentUser = this.ProviderToUse?.CurrentUser;
+    if (!currentUser) {
+      return null;
+    }
+    this.SavingWhiteboardArtifact = true;
+    this.cdr.markForCheck();
+    try {
+      const artifact = await this.ProviderToUse.GetEntityObject<MJArtifactEntity>('MJ: Artifacts', currentUser);
+      artifact.NewRecord();
+      artifact.Name = req.Title || this.Title || 'Meeting Whiteboard';
+      artifact.Description = this.ResolvedRoomName ? `Whiteboard snapshot from room ${this.ResolvedRoomName}` : 'Meeting whiteboard snapshot';
+      artifact.TypeID = MJ_WHITEBOARD_ARTIFACT_TYPE_ID;
+      artifact.UserID = currentUser.ID;
+      artifact.EnvironmentID = MJ_DEFAULT_ENVIRONMENT_ID;
+      if (!(await artifact.Save())) {
+        throw new Error('Unable to save Whiteboard MJ: Artifacts record.');
+      }
+
+      const version = await this.ProviderToUse.GetEntityObject<MJArtifactVersionEntity>('MJ: Artifact Versions', currentUser);
+      version.NewRecord();
+      version.ArtifactID = artifact.ID;
+      version.VersionNumber = 1;
+      version.ContentMode = 'Text';
+      version.Content = req.SnapshotJson;
+      version.Name = artifact.Name;
+      version.UserID = currentUser.ID;
+      if (!(await version.Save())) {
+        throw new Error('Unable to save Whiteboard MJ: Artifact Versions record.');
+      }
+
+      this.WhiteboardArtifactSaved.emit({
+        ArtifactID: artifact.ID,
+        VersionID: version.ID,
+        Name: artifact.Name,
+      });
+      return { ArtifactID: artifact.ID, VersionID: version.ID };
+    } catch (error) {
+      this.DeviceNotice = error instanceof Error ? error.message : String(error);
+      return null;
+    } finally {
+      this.SavingWhiteboardArtifact = false;
+      this.cdr.markForCheck();
+    }
+  }
+}
+
+function parseArchiveJson<T>(raw: string | null): T | undefined {
+  if (!raw) {
+    return undefined;
+  }
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return undefined;
+  }
+}
+
+async function readFileAsBase64(file: File): Promise<string> {
+  const buf =
+    typeof file.arrayBuffer === 'function'
+      ? await file.arrayBuffer()
+      : await new Promise<ArrayBuffer>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result as ArrayBuffer);
+          reader.onerror = () => reject(reader.error ?? new Error('Failed to read file'));
+          reader.readAsArrayBuffer(file);
+        });
+  const bytes = new Uint8Array(buf);
+  let binary = '';
+  const chunkSize = 8192;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
 }
 
 /**

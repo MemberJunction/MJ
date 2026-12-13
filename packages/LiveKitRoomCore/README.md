@@ -143,6 +143,16 @@ vetoed (`event.Cancel = true`) or mutated; **notification events** report what h
   `localMediaChanged`, `stateChanged`, `audioPlaybackChanged`, `noiseFilterChanged`,
   `backgroundEffectChanged`, `deviceHotSwap`, `mutedSpeechDetected`, `error`
 
+## Collaborative Streams: Raise-Hand Queue, Reactions, Live Captions & Whiteboard Sync
+
+`LiveKitRoomController` coordinates structured real-time collaboration channels over native LiveKit streams and attributes:
+
+- **Chronological FIFO Raise-Hand Queue (`mj.handRaised`)**: `RaiseHand()`, `LowerHand()`, and `LowerAllHands()` timestamp raised hands (`RaisedAt`), sort attendees strictly FIFO (`SortRaisedHandsFIFO`), and project the live ordered queue onto `State.RaisedHands`.
+- **Floating Emoji Reactions (`mj.reaction`)**: `SendReaction(emoji, targetMessageId?)` and `Reactions$` exchange lightweight, non-blocking reaction bursts alongside chat reactions.
+- **Live Captions (`lk.transcription`)**: `Captions$` subscribes to LiveKit transcription text streams and attributes (`lk.segment_id`, `lk.transcribed_track_id`, `lk.transcription_final`) via `ParseTranscriptionTextStream` and `UpsertCaptionSegment`.
+- **Chunk-Free Whiteboard & Late-Joiner Sync (`mj.whiteboard`, `mj.whiteboard.syncReq`, `lk-whiteboard` fallback)**: `SendWhiteboardSnapshot()` transfers complete whiteboard snapshots over LiveKit Text Streams without manual chunking, while `RequestWhiteboardSync()` requests current board state for late joiners.
+- **Ephemeral Vision Byte Streams (`mj.vision.attachment`)**: `SendVisionAttachment()` sends image/document byte streams directly to participating AI agents without persisting them as chat attachments.
+
 ## Testability
 
 Inject a fake `Room`, custom `ILiveKitRoomSdk`, or `FakeLiveKitRoomSdk` via the `RoomFactory` seam — no WebRTC needed:

@@ -95,6 +95,15 @@ export class MeetingType {
   @Field(() => String)
   RecordingPolicy: string;
 
+  @Field(() => String)
+  ChatPolicy: string;
+
+  @Field(() => String, { nullable: true })
+  TranscriptID?: string;
+
+  @Field(() => String, { nullable: true })
+  CaptionsFileID?: string;
+
   @Field(() => String, { nullable: true })
   ConversationID?: string;
 
@@ -194,6 +203,9 @@ export class CreateMeetingInput {
   @Field(() => String, { nullable: true })
   RecordingPolicy?: string;
 
+  @Field(() => String, { nullable: true })
+  ChatPolicy?: string;
+
   @Field(() => [MeetingParticipantInput], { nullable: true })
   Participants?: MeetingParticipantInput[];
 }
@@ -224,6 +236,9 @@ export class UpdateMeetingInput {
   @Field(() => String, { nullable: true })
   RecordingPolicy?: string;
 
+  @Field(() => String, { nullable: true })
+  ChatPolicy?: string;
+
   @Field(() => [MeetingParticipantInput], { nullable: true })
   Participants?: MeetingParticipantInput[];
 }
@@ -235,4 +250,160 @@ export class RSVPMeetingInput {
 
   @Field(() => String)
   InviteStatus: string;
+}
+
+@ObjectType()
+export class MeetingChatAttachmentType {
+  @Field(() => String)
+  FileID: string;
+
+  @Field(() => String)
+  FileName: string;
+
+  @Field(() => String, { nullable: true })
+  MimeType?: string;
+
+  @Field(() => Number, { nullable: true })
+  SizeBytes?: number;
+}
+
+@InputType()
+export class MeetingChatAttachmentInput {
+  @Field(() => String)
+  FileID: string;
+
+  @Field(() => String)
+  FileName: string;
+
+  @Field(() => String, { nullable: true })
+  MimeType?: string;
+
+  @Field(() => Number, { nullable: true })
+  SizeBytes?: number;
+}
+
+@ObjectType()
+export class MeetingChatMessageType {
+  @Field(() => String)
+  ID: string;
+
+  @Field(() => String)
+  MeetingID: string;
+
+  @Field(() => String, { nullable: true })
+  SenderUserID?: string;
+
+  @Field(() => String, { nullable: true })
+  SenderAgentID?: string;
+
+  @Field(() => String)
+  SenderIdentity: string;
+
+  @Field(() => String)
+  SenderDisplayName: string;
+
+  @Field(() => String)
+  Scope: string;
+
+  @Field(() => String, { nullable: true })
+  RecipientUserID?: string;
+
+  @Field(() => String, { nullable: true })
+  RecipientIdentity?: string;
+
+  @Field(() => String, { nullable: true })
+  ParentMessageID?: string;
+
+  @Field(() => String)
+  Body: string;
+
+  @Field(() => String, { nullable: true })
+  AttachmentsJSON?: string;
+
+  @Field(() => String, { nullable: true })
+  ReactionsJSON?: string;
+
+  @Field(() => Date)
+  SentAt: Date;
+
+  @Field(() => Date, { nullable: true })
+  EditedAt?: Date;
+
+  @Field(() => Boolean)
+  IsDeleted: boolean;
+}
+
+@ObjectType()
+export class SendMeetingChatMessageResult {
+  @Field(() => Boolean)
+  Success: boolean;
+
+  @Field(() => String, { nullable: true })
+  ErrorMessage?: string;
+
+  @Field(() => MeetingChatMessageType, { nullable: true })
+  Message?: MeetingChatMessageType;
+}
+
+@InputType()
+export class SendMeetingChatMessageInput {
+  @Field(() => String)
+  MeetingID: string;
+
+  @Field(() => String, { nullable: true })
+  Scope?: string;
+
+  @Field(() => String, { nullable: true })
+  RecipientUserID?: string;
+
+  @Field(() => String, { nullable: true })
+  RecipientIdentity?: string;
+
+  @Field(() => String, { nullable: true })
+  ParentMessageID?: string;
+
+  @Field(() => String)
+  Body: string;
+
+  @Field(() => String, { nullable: true })
+  SenderIdentity?: string;
+
+  @Field(() => [MeetingChatAttachmentInput], { nullable: true })
+  Attachments?: MeetingChatAttachmentInput[];
+}
+
+@InputType()
+export class ToggleMeetingChatReactionInput {
+  @Field(() => String)
+  MessageID: string;
+
+  @Field(() => String)
+  Emoji: string;
+}
+
+@InputType()
+export class UpdateMeetingChatPolicyInput {
+  @Field(() => String)
+  MeetingID: string;
+
+  @Field(() => String)
+  ChatPolicy: string;
+}
+
+@ObjectType()
+export class MeetingCaptionsResult {
+  @Field(() => Boolean)
+  Success: boolean;
+
+  @Field(() => String, { nullable: true })
+  ErrorMessage?: string;
+
+  @Field(() => String, { nullable: true })
+  TranscriptID?: string;
+
+  @Field(() => String, { nullable: true })
+  CaptionsFileID?: string;
+
+  @Field(() => String, { nullable: true })
+  WebVTTContent?: string;
 }

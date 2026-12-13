@@ -135,15 +135,16 @@ notice from it.
 - **BT/USB Hot-Swap Toast & Muted-Speech Alert**: Displays non-blocking user notifications when audio/video devices disconnect or reconnect (`DeviceHotSwap`), and surfaces `"You appear to be speaking — press Space to unmute"` when local WebAudio RMS energy is detected while muted.
 - **Paginated Gallery, View Filters & Host Spotlight**: When `Layout === 'grid'`, `<mj-livekit-room>` supports 9/16/25 gallery pagination (`GalleryPageSize`, `GalleryPageIndex`, `EnableGalleryToolbar`), active-speaker page-1 bubbling across multi-page rooms, `HideNonVideo` / `SelfViewHidden` filters, `PreferredSpeakerDeviceId` / `InitialBackgroundEffect` connect forwarding, and host spotlight pinning synced over `mj.roomState` (`IsHost`, `OnSetHostSpotlight`, `HostSpotlightChanged`).
 - **Focus-Guarded Keyboard Shortcuts (`<mj-livekit-shortcuts-overlay>`)**: Supports `M` (mute/unmute), `V` (camera), hold `Space` (push-to-talk), `H` (raise/lower hand), `S` (screen share), `C` (chat), and `?` (shortcuts help overlay). Shortcuts automatically pause whenever focus is inside `<input>`, `<textarea>`, `<select>`, or `contenteditable` elements.
+- **Persistent/DM/File Chat, FIFO Raise-Hand, Reactions, Live Captions & Whiteboard Save**: `<mj-livekit-chat-panel>` streams `mj.chat` (with `lk-chat` read compatibility), supports Everyone/DM scoping, threaded replies, `MJ: Files` attachment chips, message reactions, `ChatPolicy` enforcement (`Everyone | HostOnly | Disabled`), and ephemeral `mj.vision.attachment` byte streams. `<mj-livekit-participants-panel>` renders the chronological FIFO raise-hand queue with host `Lower` / `Lower All` controls, `<mj-livekit-captions-panel>` displays live `Captions$` segments and linked WebVTT/Transcript status, and `<mj-livekit-whiteboard-surface>` syncs chunk-free `mj.whiteboard` Text Streams (`mj.whiteboard.syncReq` on join) with a **Save to MJ Artifact** action.
 
 ## Components and constants exported
 
 `LiveKitRoomComponent`, `LiveKitParticipantTileComponent`, `LiveKitControlBarComponent`,
-`LiveKitChatPanelComponent`, `LiveKitDeviceMenuComponent`, `LiveKitParticipantsPanelComponent`,
-`LiveKitConnectionOverlayComponent`, `LiveKitAudioMeterComponent`, `LiveKitPreJoinComponent`,
-`LiveKitAgentStateComponent`, `LiveKitWhiteboardSurfaceComponent`, `LiveKitDiagnosticsDrawerComponent`,
-`LiveKitShortcutsOverlayComponent`, `IsEditableFocusTarget`, `ResolveMeetingShortcut`,
-`MEETING_SHORTCUT_DEFINITIONS`, and canonical topic constants
+`LiveKitChatPanelComponent`, `LiveKitCaptionsPanelComponent`, `LiveKitDeviceMenuComponent`,
+`LiveKitParticipantsPanelComponent`, `LiveKitConnectionOverlayComponent`, `LiveKitAudioMeterComponent`,
+`LiveKitPreJoinComponent`, `LiveKitAgentStateComponent`, `LiveKitWhiteboardSurfaceComponent`,
+`LiveKitDiagnosticsDrawerComponent`, `LiveKitShortcutsOverlayComponent`, `IsEditableFocusTarget`,
+`ResolveMeetingShortcut`, `MEETING_SHORTCUT_DEFINITIONS`, and canonical topic constants
 `LIVEKIT_CHAT_TOPIC` (`mj.chat`), `LIVEKIT_WHITEBOARD_TOPIC` (`mj.whiteboard`),
 `LIVEKIT_HAND_RAISED_TOPIC` (`mj.handRaised`), and `LIVEKIT_AGENT_STATE_TOPIC` (`lk.agent.state`)
 (with read compatibility for legacy `lk-*` topic names via `@memberjunction/livekit-room-core`).

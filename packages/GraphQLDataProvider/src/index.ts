@@ -195,6 +195,13 @@ export type {
   RSVPMeetingInput,
   MeetingResult,
   StartMeetingResult,
+  MeetingChatAttachmentInfo,
+  MeetingChatMessageInfo,
+  SendMeetingChatMessageInput,
+  SendMeetingChatMessageResult,
+  ToggleMeetingChatReactionInput,
+  UpdateMeetingChatPolicyInput,
+  MeetingCaptionsResult,
 } from './graphQLMeetingClient';
 
 export { ClientTabInvalidationMultiplexer } from './ClientTabInvalidationMultiplexer';

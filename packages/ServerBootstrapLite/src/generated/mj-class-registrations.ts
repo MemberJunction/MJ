@@ -227,7 +227,7 @@ import {
     SQLServerVectorDatabase,
 } from '@memberjunction/ai-vectors-sqlserver';
 
-// @memberjunction/core-entities (612 classes)
+// @memberjunction/core-entities (613 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -649,6 +649,7 @@ import {
     MJMagicLinkRedemptionEntity,
     MJMaterializedResultEntity,
     MJMaterializedResultQueryEntity,
+    MJMeetingChatMessageEntity,
     MJMeetingEntity,
     MJMeetingParticipantEntity,
     MJMeetingProviderAccountEntity,
@@ -2379,6 +2380,7 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJMagicLinkRedemptionEntity,
     MJMaterializedResultEntity,
     MJMaterializedResultQueryEntity,
+    MJMeetingChatMessageEntity,
     MJMeetingEntity,
     MJMeetingParticipantEntity,
     MJMeetingProviderAccountEntity,
@@ -2490,11 +2492,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJTagSuggestionEntity,
     MJTagSynonymEntity,
     MJTaggedItemEntity,
-    MJTaskDependencyEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJTaskDependencyEntity,
     MJTaskEntity,
     MJTaskTypeEntity,
     MJTemplateCategoryEntity,
@@ -2694,11 +2696,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     HootSuiteGetScheduledPostsAction,
     HootSuiteGetSocialProfilesAction,
     HootSuiteSearchPostsAction,
-    HootSuiteUpdateScheduledPostAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    HootSuiteUpdateScheduledPostAction,
     InstagramCreatePostAction,
     InstagramCreateStoryAction,
     InstagramGetAccountInsightsAction,
@@ -2898,11 +2900,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     TeamsChatSurface,
     TextToolLibrary,
     WhileStepHandler,
-    WhiteboardChannelServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    WhiteboardChannelServer,
     WhiteboardToolLibrary,
     AntigravityCliAdapter,
     AntigravityCloudAdapter,
@@ -3102,11 +3104,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJUserEntityServer,
     MJUserRoleEntityServer,
     MJUserRoutineEntityServer,
-    MJUserRoutineRecipientEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    MJUserRoutineRecipientEntityServer,
     MJUserViewEntityServer,
     MJUserWorkSurfacePreferenceEntityServer,
     MJVectorIndexEntityServer,
@@ -3306,11 +3308,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     RunCanonDreamingCycleAction,
     RunCanonHarnessRefinerAction,
     RunCanonScorecardAction,
-    RunCanonWorkflowHealthAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    RunCanonWorkflowHealthAction,
     RunClusterAnalysisAction,
     RunDecisionAction,
     RunRecordProcessAction,
@@ -3444,7 +3446,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1515;
+export const CLASS_REGISTRATIONS_COUNT = 1516;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

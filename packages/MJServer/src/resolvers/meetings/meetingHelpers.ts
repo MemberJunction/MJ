@@ -6,6 +6,7 @@ import {
 } from '@memberjunction/core';
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import type {
+  MJMeetingChatMessageEntity,
   MJMeetingEntity,
   MJMeetingParticipantEntity,
   MJPhoneNumberEntity,
@@ -14,7 +15,7 @@ import type {
 } from '@memberjunction/core-entities';
 import { MeetingDialInService } from '@memberjunction/livekit-room-server';
 import { NotificationEngine } from '@memberjunction/notifications';
-import { MeetingParticipantType, MeetingType } from './meetingTypes.js';
+import { MeetingChatMessageType, MeetingParticipantType, MeetingType } from './meetingTypes.js';
 
 export async function LoadMeetingEntity(
   id: string,
@@ -258,6 +259,22 @@ export function NormalizeRecordingPolicy(
   }
 }
 
+export function NormalizeChatPolicy(
+  policyInput?: string,
+): MJMeetingEntity['ChatPolicy'] {
+  switch (policyInput?.trim().toLowerCase()) {
+    case 'hostonly':
+    case 'host-only':
+    case 'host_only':
+      return 'HostOnly';
+    case 'disabled':
+      return 'Disabled';
+    case 'everyone':
+    default:
+      return 'Everyone';
+  }
+}
+
 export function MapMeetingToType(m: MJMeetingEntity, participants?: MeetingParticipantType[]): MeetingType {
   return {
     ID: m.ID,
@@ -276,10 +293,34 @@ export function MapMeetingToType(m: MJMeetingEntity, participants?: MeetingParti
     DialInPhoneNumber: m.DialInPhoneNumber ?? undefined,
     DialInCode: m.DialInCode ?? undefined,
     RecordingPolicy: m.RecordingPolicy,
+    ChatPolicy: m.ChatPolicy ?? 'Everyone',
+    TranscriptID: m.TranscriptID ?? undefined,
+    CaptionsFileID: m.CaptionsFileID ?? undefined,
     ConversationID: m.ConversationID ?? undefined,
     Participants: participants,
     CreatedAt: m.__mj_CreatedAt,
     UpdatedAt: m.__mj_UpdatedAt,
+  };
+}
+
+export function MapMeetingChatMessageToType(m: MJMeetingChatMessageEntity): MeetingChatMessageType {
+  return {
+    ID: m.ID,
+    MeetingID: m.MeetingID,
+    SenderUserID: m.SenderUserID ?? undefined,
+    SenderAgentID: m.SenderAgentID ?? undefined,
+    SenderIdentity: m.SenderIdentity,
+    SenderDisplayName: m.SenderDisplayName,
+    Scope: m.Scope,
+    RecipientUserID: m.RecipientUserID ?? undefined,
+    RecipientIdentity: m.RecipientIdentity ?? undefined,
+    ParentMessageID: m.ParentMessageID ?? undefined,
+    Body: m.Body,
+    AttachmentsJSON: m.AttachmentsJSON ?? undefined,
+    ReactionsJSON: m.ReactionsJSON ?? undefined,
+    SentAt: m.SentAt,
+    EditedAt: m.EditedAt ?? undefined,
+    IsDeleted: m.IsDeleted,
   };
 }
 

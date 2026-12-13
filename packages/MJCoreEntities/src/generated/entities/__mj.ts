@@ -369,6 +369,7 @@ import type {
   MJMagicLinkRedemptionEntityType,
   MJMaterializedResultQueryEntityType,
   MJMaterializedResultEntityType,
+  MJMeetingChatMessageEntityType,
   MJMeetingParticipantEntityType,
   MJMeetingProviderAccountEntityType,
   MJMeetingProviderEntityType,
@@ -107054,6 +107055,385 @@ export class MJMaterializedResultEntity extends BaseEntity<MJMaterializedResultE
 
 
 /**
+ * Attachment descriptor stored in `MeetingChatMessage.AttachmentsJSON`
+ * linking a persisted chat message to an `MJ: Files` row in MJStorage.
+ */
+export interface MJMeetingChatMessageEntity_IMeetingChatAttachment {
+    /** Foreign key ID of the `MJ: Files` record in MJStorage. */
+    FileID: string;
+
+    /** Original filename shown in the chat attachment chip. */
+    FileName: string;
+
+    /** MIME content type (e.g. `application/pdf`, `image/png`). */
+    MimeType?: string;
+
+    /** Optional file size in bytes for display. */
+    SizeBytes?: number;
+}
+
+/**
+ * Reaction entry stored in `MeetingChatMessage.ReactionsJSON` representing
+ * an emoji reaction toggled by a meeting participant.
+ */
+export interface MJMeetingChatMessageEntity_IMeetingChatReaction {
+    /** Emoji glyph (e.g. `👍`, `❤️`, `🎉`). */
+    Emoji: string;
+
+    /** Authenticated `MJ: Users` ID of the reacting participant, when available. */
+    UserID?: string;
+
+    /** LiveKit participant identity of the reacting participant. */
+    Identity: string;
+
+    /** Display name of the reacting participant. */
+    DisplayName: string;
+
+    /** ISO-8601 UTC timestamp when the reaction was added. */
+    CreatedAt: string;
+}
+
+/**
+ * MJ: Meeting Chat Messages - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: MeetingChatMessage
+ * * Base View: vwMeetingChatMessages
+ * * @description Persistent in-meeting chat messages for a Meeting, supporting public (Everyone) and private direct (DM) visibility, threaded replies, MJ: Files attachments, and emoji reactions.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Meeting Chat Messages')
+export class MJMeetingChatMessageEntity extends BaseEntity<MJMeetingChatMessageEntityType> {
+    /**
+    * Loads the MJ: Meeting Chat Messages record from the database
+    * @param ID: string - primary key value to load the MJ: Meeting Chat Messages record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJMeetingChatMessageEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: MeetingID
+    * * Display Name: Meeting ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Meetings (vwMeetings.ID)
+    * * Description: Parent MJ: Meetings record that this chat message belongs to.
+    */
+    get MeetingID(): string {
+        return this.Get('MeetingID');
+    }
+    set MeetingID(value: string) {
+        this.Set('MeetingID', value);
+    }
+
+    /**
+    * * Field Name: SenderUserID
+    * * Display Name: Sender User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    * * Description: MJ: Users ID of the authenticated sender when sent by a user (NULL for AI agents or external participants).
+    */
+    get SenderUserID(): string | null {
+        return this.Get('SenderUserID');
+    }
+    set SenderUserID(value: string | null) {
+        this.Set('SenderUserID', value);
+    }
+
+    /**
+    * * Field Name: SenderAgentID
+    * * Display Name: Sender Agent ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: AI Agents (vwAIAgents.ID)
+    * * Description: MJ: AI Agents ID when the message was sent by an AI agent participant.
+    */
+    get SenderAgentID(): string | null {
+        return this.Get('SenderAgentID');
+    }
+    set SenderAgentID(value: string | null) {
+        this.Set('SenderAgentID', value);
+    }
+
+    /**
+    * * Field Name: SenderIdentity
+    * * Display Name: Sender Identity
+    * * SQL Data Type: nvarchar(255)
+    * * Description: LiveKit participant identity of the message sender.
+    */
+    get SenderIdentity(): string {
+        return this.Get('SenderIdentity');
+    }
+    set SenderIdentity(value: string) {
+        this.Set('SenderIdentity', value);
+    }
+
+    /**
+    * * Field Name: SenderDisplayName
+    * * Display Name: Sender Display Name
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Display name of the sender at the time the message was sent.
+    */
+    get SenderDisplayName(): string {
+        return this.Get('SenderDisplayName');
+    }
+    set SenderDisplayName(value: string) {
+        this.Set('SenderDisplayName', value);
+    }
+
+    /**
+    * * Field Name: Scope
+    * * Display Name: Scope
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Everyone
+    * * Value List Type: List
+    * * Possible Values 
+    *   * DM
+    *   * Everyone
+    * * Description: Message visibility scope: Everyone (all meeting participants) or DM (restricted strictly to sender and recipient).
+    */
+    get Scope(): 'DM' | 'Everyone' {
+        return this.Get('Scope');
+    }
+    set Scope(value: 'DM' | 'Everyone') {
+        this.Set('Scope', value);
+    }
+
+    /**
+    * * Field Name: RecipientUserID
+    * * Display Name: Recipient User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    * * Description: MJ: Users ID of the private DM recipient when Scope is DM.
+    */
+    get RecipientUserID(): string | null {
+        return this.Get('RecipientUserID');
+    }
+    set RecipientUserID(value: string | null) {
+        this.Set('RecipientUserID', value);
+    }
+
+    /**
+    * * Field Name: RecipientIdentity
+    * * Display Name: Recipient Identity
+    * * SQL Data Type: nvarchar(255)
+    * * Description: LiveKit participant identity of the private DM recipient when Scope is DM.
+    */
+    get RecipientIdentity(): string | null {
+        return this.Get('RecipientIdentity');
+    }
+    set RecipientIdentity(value: string | null) {
+        this.Set('RecipientIdentity', value);
+    }
+
+    /**
+    * * Field Name: ParentMessageID
+    * * Display Name: Parent Message ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Meeting Chat Messages (vwMeetingChatMessages.ID)
+    * * Description: Optional parent MeetingChatMessage ID when this message is a threaded reply.
+    */
+    get ParentMessageID(): string | null {
+        return this.Get('ParentMessageID');
+    }
+    set ParentMessageID(value: string | null) {
+        this.Set('ParentMessageID', value);
+    }
+
+    /**
+    * * Field Name: Body
+    * * Display Name: Body
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: UTF-8 text body of the chat message.
+    */
+    get Body(): string {
+        return this.Get('Body');
+    }
+    set Body(value: string) {
+        this.Set('Body', value);
+    }
+
+    /**
+    * * Field Name: AttachmentsJSON
+    * * Display Name: Attachments JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * JSON Type: Array<MJMeetingChatMessageEntity_IMeetingChatAttachment>
+    * * Description: JSON array of attached MJ: Files descriptors conforming to IMeetingChatAttachment.
+    */
+    get AttachmentsJSON(): string | null {
+        return this.Get('AttachmentsJSON');
+    }
+    set AttachmentsJSON(value: string | null) {
+        this.Set('AttachmentsJSON', value);
+    }
+
+    /**
+    * Typed accessor for AttachmentsJSON — a live view of the parsed JSON as Array<MJMeetingChatMessageEntity_IMeetingChatAttachment>.
+    * Edits made through it, at any depth (`obj.a.b = 1`, `arr.push(x)`, `delete obj.k`), update the
+    * underlying AttachmentsJSON field, so it becomes dirty and Save() persists them. If the raw value changes by
+    * any other route (Load, Set, revert) the next read re-parses, and objects obtained earlier are
+    * detached: writing through one throws. To clone, structuredClone or postMessage the value use
+    * ToPlainJSON() from @memberjunction/core.
+    */
+    get AttachmentsJSONObject(): Array<MJMeetingChatMessageEntity_IMeetingChatAttachment> | null {
+        return this.GetJSONFieldObject<Array<MJMeetingChatMessageEntity_IMeetingChatAttachment>>('AttachmentsJSON');
+    }
+    set AttachmentsJSONObject(value: Array<MJMeetingChatMessageEntity_IMeetingChatAttachment> | null) {
+        this.SetJSONFieldObject<Array<MJMeetingChatMessageEntity_IMeetingChatAttachment>>('AttachmentsJSON', value);
+    }
+
+    /**
+    * * Field Name: ReactionsJSON
+    * * Display Name: Reactions JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * JSON Type: Array<MJMeetingChatMessageEntity_IMeetingChatReaction>
+    * * Description: JSON array of emoji reactions conforming to IMeetingChatReaction.
+    */
+    get ReactionsJSON(): string | null {
+        return this.Get('ReactionsJSON');
+    }
+    set ReactionsJSON(value: string | null) {
+        this.Set('ReactionsJSON', value);
+    }
+
+    /**
+    * Typed accessor for ReactionsJSON — a live view of the parsed JSON as Array<MJMeetingChatMessageEntity_IMeetingChatReaction>.
+    * Edits made through it, at any depth (`obj.a.b = 1`, `arr.push(x)`, `delete obj.k`), update the
+    * underlying ReactionsJSON field, so it becomes dirty and Save() persists them. If the raw value changes by
+    * any other route (Load, Set, revert) the next read re-parses, and objects obtained earlier are
+    * detached: writing through one throws. To clone, structuredClone or postMessage the value use
+    * ToPlainJSON() from @memberjunction/core.
+    */
+    get ReactionsJSONObject(): Array<MJMeetingChatMessageEntity_IMeetingChatReaction> | null {
+        return this.GetJSONFieldObject<Array<MJMeetingChatMessageEntity_IMeetingChatReaction>>('ReactionsJSON');
+    }
+    set ReactionsJSONObject(value: Array<MJMeetingChatMessageEntity_IMeetingChatReaction> | null) {
+        this.SetJSONFieldObject<Array<MJMeetingChatMessageEntity_IMeetingChatReaction>>('ReactionsJSON', value);
+    }
+
+    /**
+    * * Field Name: SentAt
+    * * Display Name: Sent At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    * * Description: UTC timestamp when the message was sent.
+    */
+    get SentAt(): Date {
+        return this.Get('SentAt');
+    }
+    set SentAt(value: Date) {
+        this.Set('SentAt', value);
+    }
+
+    /**
+    * * Field Name: EditedAt
+    * * Display Name: Edited At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp when the message body was last edited, or NULL if never edited.
+    */
+    get EditedAt(): Date | null {
+        return this.Get('EditedAt');
+    }
+    set EditedAt(value: Date | null) {
+        this.Set('EditedAt', value);
+    }
+
+    /**
+    * * Field Name: IsDeleted
+    * * Display Name: Is Deleted
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Soft-delete flag indicating the message was retracted by its sender or host.
+    */
+    get IsDeleted(): boolean {
+        return this.Get('IsDeleted');
+    }
+    set IsDeleted(value: boolean) {
+        this.Set('IsDeleted', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: Meeting
+    * * Display Name: Meeting
+    * * SQL Data Type: nvarchar(255)
+    */
+    get Meeting(): string | null {
+        return this.Get('Meeting');
+    }
+
+    /**
+    * * Field Name: SenderUser
+    * * Display Name: Sender User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get SenderUser(): string | null {
+        return this.Get('SenderUser');
+    }
+
+    /**
+    * * Field Name: SenderAgent
+    * * Display Name: Sender Agent
+    * * SQL Data Type: nvarchar(255)
+    */
+    get SenderAgent(): string | null {
+        return this.Get('SenderAgent');
+    }
+
+    /**
+    * * Field Name: RecipientUser
+    * * Display Name: Recipient User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get RecipientUser(): string | null {
+        return this.Get('RecipientUser');
+    }
+}
+
+
+/**
  * MJ: Meeting Participants - strongly typed entity sub-class
  * * Schema: __mj
  * * Base Table: MeetingParticipant
@@ -108212,6 +108592,53 @@ export class MJMeetingEntity extends BaseEntity<MJMeetingEntityType> {
     }
 
     /**
+    * * Field Name: ChatPolicy
+    * * Display Name: Chat Policy
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Everyone
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Disabled
+    *   * Everyone
+    *   * HostOnly
+    * * Description: In-meeting chat posting policy: Everyone (all participants can send), HostOnly (only host/co-hosts can send), or Disabled (chat read-only/disabled).
+    */
+    get ChatPolicy(): 'Disabled' | 'Everyone' | 'HostOnly' {
+        return this.Get('ChatPolicy');
+    }
+    set ChatPolicy(value: 'Disabled' | 'Everyone' | 'HostOnly') {
+        this.Set('ChatPolicy', value);
+    }
+
+    /**
+    * * Field Name: TranscriptID
+    * * Display Name: Transcript ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Transcripts (vwTranscripts.ID)
+    * * Description: Optional MJ: Transcripts row holding the normalized, speaker-attributed live captions transcript for this meeting.
+    */
+    get TranscriptID(): string | null {
+        return this.Get('TranscriptID');
+    }
+    set TranscriptID(value: string | null) {
+        this.Set('TranscriptID', value);
+    }
+
+    /**
+    * * Field Name: CaptionsFileID
+    * * Display Name: Captions File ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Files (vwFiles.ID)
+    * * Description: Optional MJ: Files row holding the WebVTT (.vtt) live captions sidecar file generated for this meeting.
+    */
+    get CaptionsFileID(): string | null {
+        return this.Get('CaptionsFileID');
+    }
+    set CaptionsFileID(value: string | null) {
+        this.Set('CaptionsFileID', value);
+    }
+
+    /**
     * * Field Name: HostUser
     * * Display Name: Host User
     * * SQL Data Type: nvarchar(100)
@@ -108236,6 +108663,24 @@ export class MJMeetingEntity extends BaseEntity<MJMeetingEntityType> {
     */
     get Conversation(): string | null {
         return this.Get('Conversation');
+    }
+
+    /**
+    * * Field Name: Transcript
+    * * Display Name: Transcript
+    * * SQL Data Type: nvarchar(255)
+    */
+    get Transcript(): string | null {
+        return this.Get('Transcript');
+    }
+
+    /**
+    * * Field Name: CaptionsFile
+    * * Display Name: Captions File
+    * * SQL Data Type: nvarchar(500)
+    */
+    get CaptionsFile(): string | null {
+        return this.Get('CaptionsFile');
     }
 }
 

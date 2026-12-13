@@ -873,6 +873,10 @@ When the client detects a sequence gap on the same server process (e.g., after a
 - MemberJunction GraphQL API endpoint
 - Valid JWT token or MJ API key for authentication
 
+## Meeting Collaboration Client (`GraphQLMeetingClient`)
+
+`GraphQLMeetingClient` exposes typed queries and mutations for meeting lifecycle, chat archives (`MeetingChatMessages`), persistent public/DM/reply/`MJ: Files` chat (`SendMeetingChatMessage`), message reactions (`ToggleMeetingChatReaction`), host `ChatPolicy` updates (`UpdateMeetingChatPolicy`), and server-driven captions + WebVTT sidecar finalization (`StartMeetingCaptions`, `StopMeetingCaptions`).
+
 ## License
 
 Business Source License 1.1 — see [LICENSE](../../LICENSE) for details.

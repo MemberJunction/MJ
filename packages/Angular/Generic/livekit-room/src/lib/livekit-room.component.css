@@ -196,10 +196,57 @@
 }
 .lk-room__stage {
   position: relative;
+  display: flex;
+  flex-direction: column;
   flex: 1;
   min-width: 0;
   padding: 14px;
   overflow: hidden;
+}
+.lk-room__reactions-overlay {
+  position: absolute;
+  left: 20px;
+  bottom: 20px;
+  display: flex;
+  flex-direction: column-reverse;
+  gap: 8px;
+  pointer-events: none;
+  z-index: 25;
+}
+.lk-room__reaction-burst {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: var(--mj-radius-full);
+  background: color-mix(in srgb, var(--mj-bg-surface-elevated, var(--mj-bg-surface)) 92%, transparent);
+  border: 1px solid var(--mj-border-default);
+  box-shadow: var(--mj-shadow-md);
+  color: var(--mj-text-primary);
+  animation: lk-reaction-rise 0.35s ease-out;
+}
+.lk-room__reaction-emoji {
+  font-size: 1.3rem;
+  line-height: 1;
+}
+.lk-room__reaction-sender {
+  font-size: var(--mj-text-xs);
+  font-weight: var(--mj-font-semibold);
+}
+@keyframes lk-reaction-rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+.lk-room__captions-dock {
+  margin-top: 10px;
+  flex-shrink: 0;
+  z-index: 20;
 }
 .lk-room__panel {
   width: 320px;

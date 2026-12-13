@@ -30,6 +30,9 @@ import type {
   LiveKitRoomState,
   LiveKitTextStreamEvent,
 } from './types';
+import type { LiveKitRaisedHandEntry } from './raise-hand-queue';
+import type { LiveKitReactionMessage } from './reaction-sync';
+import type { LiveKitCaptionSegment } from './captions';
 
 /** Base shape for every cancelable Before-event. Set {@link Cancel} to `true` to veto the action. */
 export interface LiveKitCancelableEvent {
@@ -178,6 +181,12 @@ export interface LiveKitRoomEventMap {
   deviceHotSwap: LiveKitDeviceHotSwapEvent;
   /** Local WebAudio RMS activity changed while the microphone is muted. */
   mutedSpeechDetected: { Speaking: boolean; Rms: number };
+  /** Chronological FIFO raise-hand queue updated (`mj.handRaised`). */
+  raisedHandsChanged: { RaisedHands: LiveKitRaisedHandEntry[] };
+  /** Transient emoji reaction burst received (`mj.reaction`). */
+  reactionReceived: LiveKitReactionMessage;
+  /** Live caption segment received (`lk.transcription`). */
+  captionReceived: LiveKitCaptionSegment;
 }
 
 /** A handler for a given event type. */

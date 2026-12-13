@@ -1601,6 +1601,10 @@ query PreviewSmartFilterQuery($entityName: String!, $prompt: String!, $alternate
 - **FLS-Filtered Prompt Assembly**: Instantiates an unsaved `MJ: User Views` entity with `ContextCurrentUser` set so `MJUserViewEntityServer` omits FLS-denied fields and unreadable related/FK/`MJ: Lists` metadata from the LLM prompt.
 - **Fail-Closed SQL Screening**: Rejects any generated `WhereClause` that fails `assertClientClauseUsesEntityBaseViews` (`LeaveUnparseableToProvider: false`), `ScanSQLForScreening` lexical checks (comments, unclassifiable tokens, DML/DDL keywords, semicolons, `xp_`), or `FieldSecuritySQLGate.FindViolation` AST field-level security screening.
 
+## Meeting Collaboration Resolver (`MeetingResolver`)
+
+`MeetingResolver` exposes typed GraphQL queries and mutations for meeting scheduling, lobby admissions, dial-in codes, `MeetingChatMessages` (backed by DB RLS DM isolation), `SendMeetingChatMessage`, `ToggleMeetingChatReaction`, `UpdateMeetingChatPolicy`, and server `BaseSpeechToText` live captions (`StartMeetingCaptions`, `StopMeetingCaptions`) with WebVTT sidecar persistence (`Meeting.TranscriptID`, `Meeting.CaptionsFileID`).
+
 ## Contributing
 
 See the [MemberJunction Contributing Guide](../../CONTRIBUTING.md) for development setup and guidelines.

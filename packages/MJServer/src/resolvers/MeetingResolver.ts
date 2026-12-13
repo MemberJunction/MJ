@@ -24,6 +24,12 @@ import {
   CreateMeetingInput,
   UpdateMeetingInput,
   RSVPMeetingInput,
+  MeetingChatMessageType,
+  SendMeetingChatMessageInput,
+  SendMeetingChatMessageResult,
+  ToggleMeetingChatReactionInput,
+  UpdateMeetingChatPolicyInput,
+  MeetingCaptionsResult,
 } from './meetings/meetingTypes.js';
 import {
   LoadMeetingEntity,
@@ -55,6 +61,14 @@ import {
   ExecuteRSVPMeeting,
   type MeetingHelpers,
 } from './meetings/meetingMutations.js';
+import {
+  ExecuteMeetingChatMessages,
+  ExecuteSendMeetingChatMessage,
+  ExecuteToggleMeetingChatReaction,
+  ExecuteUpdateMeetingChatPolicy,
+  ExecuteStartMeetingCaptions,
+  ExecuteStopMeetingCaptions,
+} from './meetings/meetingChatAndCaptions.js';
 import { RefuseScopeLimitedPrincipals } from '../auth/scopeLimitedAccess.js';
 
 // Re-export all meeting types and helpers for external consumers
@@ -158,6 +172,30 @@ export class MeetingResolver extends ResolverBase {
       return await ExecuteAvailableDialInPhoneNumbers(provider, user);
     } catch (error) {
       LogError(`[MeetingResolver] AvailableDialInPhoneNumbers failed: ${error instanceof Error ? error.message : String(error)}`);
+      return [];
+    }
+  }
+
+  /**
+   * Lists persisted chat messages for a meeting visible to the authenticated user (enforcing DM/participant RLS).
+   */
+  @Query(() => [MeetingChatMessageType])
+  async MeetingChatMessages(
+    @Arg('meetingID', () => String) meetingID: string,
+    @Ctx() context: AppContext = {} as AppContext,
+  ): Promise<MeetingChatMessageType[]> {
+    try {
+      const user = this.GetUserFromPayload(context.userPayload);
+      if (!user) {
+        throw new Error('User is not authenticated.');
+      }
+      const provider: IMetadataProvider | null = GetReadWriteProvider(context.providers);
+      if (!provider) {
+        throw new Error('Database provider is not available.');
+      }
+      return await ExecuteMeetingChatMessages(provider, user, meetingID);
+    } catch (error) {
+      LogError(`[MeetingResolver] MeetingChatMessages failed: ${error instanceof Error ? error.message : String(error)}`);
       return [];
     }
   }
@@ -313,6 +351,133 @@ export class MeetingResolver extends ResolverBase {
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       LogError(`[MeetingResolver] RSVPMeeting exception: ${msg}`);
+      return { Success: false, ErrorMessage: msg };
+    }
+  }
+
+  /**
+   * Sends and persists a meeting chat message (Everyone or strict DM) with optional MJ: Files attachments,
+   * enforcing Meeting.ChatPolicy and participant membership.
+   */
+  @Mutation(() => SendMeetingChatMessageResult)
+  async SendMeetingChatMessage(
+    @Arg('input', () => SendMeetingChatMessageInput) input: SendMeetingChatMessageInput,
+    @Ctx() context: AppContext = {} as AppContext,
+  ): Promise<SendMeetingChatMessageResult> {
+    try {
+      const user = this.GetUserFromPayload(context.userPayload);
+      if (!user) {
+        return { Success: false, ErrorMessage: 'User is not authenticated.' };
+      }
+      const provider: IMetadataProvider | null = GetReadWriteProvider(context.providers);
+      if (!provider) {
+        return { Success: false, ErrorMessage: 'Database provider is not available.' };
+      }
+      return await ExecuteSendMeetingChatMessage(provider, user, input);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      LogError(`[MeetingResolver] SendMeetingChatMessage exception: ${msg}`);
+      return { Success: false, ErrorMessage: msg };
+    }
+  }
+
+  /**
+   * Toggles the authenticated caller's emoji reaction on a visible meeting chat message.
+   */
+  @Mutation(() => SendMeetingChatMessageResult)
+  async ToggleMeetingChatReaction(
+    @Arg('input', () => ToggleMeetingChatReactionInput) input: ToggleMeetingChatReactionInput,
+    @Ctx() context: AppContext = {} as AppContext,
+  ): Promise<SendMeetingChatMessageResult> {
+    try {
+      const user = this.GetUserFromPayload(context.userPayload);
+      if (!user) {
+        return { Success: false, ErrorMessage: 'User is not authenticated.' };
+      }
+      const provider: IMetadataProvider | null = GetReadWriteProvider(context.providers);
+      if (!provider) {
+        return { Success: false, ErrorMessage: 'Database provider is not available.' };
+      }
+      return await ExecuteToggleMeetingChatReaction(provider, user, input);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      LogError(`[MeetingResolver] ToggleMeetingChatReaction exception: ${msg}`);
+      return { Success: false, ErrorMessage: msg };
+    }
+  }
+
+  /**
+   * Updates the meeting's in-call chat policy (Everyone | HostOnly | Disabled). Host or CoHost only.
+   */
+  @Mutation(() => MeetingResult)
+  async UpdateMeetingChatPolicy(
+    @Arg('input', () => UpdateMeetingChatPolicyInput) input: UpdateMeetingChatPolicyInput,
+    @Ctx() context: AppContext = {} as AppContext,
+  ): Promise<MeetingResult> {
+    try {
+      const user = this.GetUserFromPayload(context.userPayload);
+      if (!user) {
+        return { Success: false, ErrorMessage: 'User is not authenticated.' };
+      }
+      const provider: IMetadataProvider | null = GetReadWriteProvider(context.providers);
+      if (!provider) {
+        return { Success: false, ErrorMessage: 'Database provider is not available.' };
+      }
+      return await ExecuteUpdateMeetingChatPolicy(provider, user, input);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      LogError(`[MeetingResolver] UpdateMeetingChatPolicy exception: ${msg}`);
+      return { Success: false, ErrorMessage: msg };
+    }
+  }
+
+  /**
+   * Starts opt-in server-side BaseSpeechToText live captioning for a meeting and initializes Meeting.TranscriptID.
+   */
+  @Mutation(() => MeetingCaptionsResult)
+  async StartMeetingCaptions(
+    @Arg('meetingID', () => String) meetingID: string,
+    @Arg('languageCode', () => String, { nullable: true }) languageCode?: string,
+    @Ctx() context: AppContext = {} as AppContext,
+  ): Promise<MeetingCaptionsResult> {
+    try {
+      const user = this.GetUserFromPayload(context.userPayload);
+      if (!user) {
+        return { Success: false, ErrorMessage: 'User is not authenticated.' };
+      }
+      const provider: IMetadataProvider | null = GetReadWriteProvider(context.providers);
+      if (!provider) {
+        return { Success: false, ErrorMessage: 'Database provider is not available.' };
+      }
+      return await ExecuteStartMeetingCaptions(provider, user, meetingID, languageCode);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      LogError(`[MeetingResolver] StartMeetingCaptions exception: ${msg}`);
+      return { Success: false, ErrorMessage: msg };
+    }
+  }
+
+  /**
+   * Stops live captioning for a meeting, emits WebVTT sidecar into MJ: Files, and links Meeting.CaptionsFileID.
+   */
+  @Mutation(() => MeetingCaptionsResult)
+  async StopMeetingCaptions(
+    @Arg('meetingID', () => String) meetingID: string,
+    @Ctx() context: AppContext = {} as AppContext,
+  ): Promise<MeetingCaptionsResult> {
+    try {
+      const user = this.GetUserFromPayload(context.userPayload);
+      if (!user) {
+        return { Success: false, ErrorMessage: 'User is not authenticated.' };
+      }
+      const provider: IMetadataProvider | null = GetReadWriteProvider(context.providers);
+      if (!provider) {
+        return { Success: false, ErrorMessage: 'Database provider is not available.' };
+      }
+      return await ExecuteStopMeetingCaptions(provider, user, meetingID);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      LogError(`[MeetingResolver] StopMeetingCaptions exception: ${msg}`);
       return { Success: false, ErrorMessage: msg };
     }
   }

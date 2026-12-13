@@ -106,6 +106,28 @@ export {
   type LiveKitDisconnectedEvent,
 } from './events';
 
+export {
+  ApplyHandRaiseAction,
+  ParseHandRaiseMessage,
+  SerializeHandRaiseMessage,
+  SortRaisedHandsFIFO,
+  type LiveKitRaisedHandEntry,
+  type LiveKitHandRaiseMessage,
+} from './raise-hand-queue';
+
+export {
+  ParseReactionMessage,
+  SerializeReactionMessage,
+  PruneExpiredReactions,
+  type LiveKitReactionMessage,
+} from './reaction-sync';
+
+export {
+  ParseTranscriptionTextStream,
+  UpsertCaptionSegment,
+  type LiveKitCaptionSegment,
+} from './captions';
+
 export type {
   LiveKitConnectionStatus,
   LiveKitDisconnectReason,
@@ -151,6 +173,10 @@ export {
   LIVEKIT_CANONICAL_TOPICS,
   LIVEKIT_ROOM_STATE_TOPIC,
   LIVEKIT_ANNOTATE_TOPIC,
+  LIVEKIT_REACTION_TOPIC,
+  LIVEKIT_WHITEBOARD_SYNC_REQ_TOPIC,
+  LIVEKIT_VISION_ATTACHMENT_TOPIC,
+  LIVEKIT_TRANSCRIPTION_TOPIC,
   LIVEKIT_LEGACY_TOPICS,
   LIVEKIT_LEGACY_TOPIC_TO_CANONICAL,
   LIVEKIT_TOPIC_COMPAT_ALIASES,
@@ -164,6 +190,10 @@ export {
   IsHandRaisedTopic,
   IsRoomStateTopic,
   IsAnnotateTopic,
+  IsReactionTopic,
+  IsWhiteboardSyncReqTopic,
+  IsVisionAttachmentTopic,
+  IsTranscriptionTopic,
   IsAgentStateTopic,
   IsValidAgentState,
   ReadAgentStateAttribute,

@@ -253,6 +253,13 @@ asynchronous event dispatch pipeline mounted in `@memberjunction/server` via `Ap
 
 `LiveKitParticipantService.SetParticipantTurnSnapshot` and `LiveKitAgentRoomCoordinator.PublishRoomTurnSnapshot` push compact JSON snapshots onto the host bot's `mj.turn` (`LIVEKIT_TURN_ATTRIBUTE_KEY`) participant attribute via native LiveKit room attribute events, eliminating 1-second GraphQL polling (`GetLiveKitRoomTurnState`, now deprecated for in-room viewers). `LiveKitParticipantService.RemoveParticipant` provides server-authoritative bot eviction during cross-instance session stops.
 
+## Server Live Captions & WebVTT Sidecar (`LiveKitCaptionsScribeService`)
+
+`LiveKitCaptionsScribeService` provides an opt-in server-side transcription scribe built on `BaseSpeechToText` from `@memberjunction/ai`:
+
+- **Server-Driven STT & Broadcast**: `StartSession()`, `TranscribeAudioChunk()`, and `StopAndFinalize()` invoke server-configured `BaseSpeechToText` drivers and broadcast timed caption cues over LiveKit's `lk.transcription` topic (`LIVEKIT_TRANSCRIPTION_TOPIC`).
+- **Transcript Persistence & WebVTT Sidecar**: `MJCaptionsScribePersistence` and `DefaultCreateWebVTTFileRecord()` persist finalized caption runs and segments to `MJ: Transcripts`, `MJ: Transcription Runs`, and `MJ: Transcript Segments`, generate an RFC-compliant WebVTT cue sheet via `FormatWebVTT` / `FormatWebVTTTimestamp`, store the `.vtt` file in `MJ: Files`, and link `Meeting.TranscriptID` and `Meeting.CaptionsFileID`.
+
 ## License
 
 Business Source License 1.1 — see [LICENSE](../../LICENSE) for details.

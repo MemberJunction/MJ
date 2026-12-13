@@ -59,12 +59,27 @@ import { MutedSpeechDetector } from './muted-speech-detector';
 import { LiveKitRoomTelemetryTracker, type LiveKitRoomTelemetrySnapshot } from './room-telemetry';
 import { CanParticipantShareScreen, ParseRoomStateMessage, SerializeRoomStateMessage, type LiveKitSharePolicy } from './room-state-sync';
 import {
+  ApplyHandRaiseAction,
+  ParseHandRaiseMessage,
+  SerializeHandRaiseMessage,
+  type LiveKitRaisedHandEntry,
+} from './raise-hand-queue';
+import { ParseReactionMessage, SerializeReactionMessage, type LiveKitReactionMessage } from './reaction-sync';
+import { ParseTranscriptionTextStream, type LiveKitCaptionSegment } from './captions';
+import {
   IsAnnotateTopic,
+  IsHandRaisedTopic,
+  IsReactionTopic,
   IsRoomStateTopic,
+  IsTranscriptionTopic,
   LIVEKIT_ANNOTATE_TOPIC,
   LIVEKIT_CANONICAL_TOPICS,
   LIVEKIT_LEGACY_TOPICS,
+  LIVEKIT_REACTION_TOPIC,
   LIVEKIT_ROOM_STATE_TOPIC,
+  LIVEKIT_TRANSCRIPTION_TOPIC,
+  LIVEKIT_VISION_ATTACHMENT_TOPIC,
+  LIVEKIT_WHITEBOARD_SYNC_REQ_TOPIC,
 } from './topic-registry';
 import {
   LiveKitBackgroundEffect,
@@ -243,6 +258,10 @@ export interface ILiveKitRoomController {
   readonly TextStreams$: Observable<LiveKitTextStreamEvent>;
   /** Stream of inbound completed byte streams on registered topics. */
   readonly ByteStreams$: Observable<LiveKitByteStreamEvent>;
+  /** Stream of live speech-to-text caption segments received over `lk.transcription`. */
+  readonly Captions$?: Observable<LiveKitCaptionSegment>;
+  /** Stream of live floating emoji reactions received over `mj.reaction`. */
+  readonly Reactions$?: Observable<LiveKitReactionMessage>;
   /**
    * Sends a text message to the room on the data channel. Resolves `true` when the message went out, and `false` when it
    * did not: no room, a `beforeSendData` handler canceled it, or the send failed (also raised as an `error` of kind
@@ -287,6 +306,20 @@ export interface ILiveKitRoomController {
   SetAllowAnnotations?(allow: boolean): Promise<boolean>;
   /** Publishes a normalized `mj.annotate` stroke, laser pointer, undo, clear, or lock packet. */
   SendAnnotation?(message: LiveKitAnnotateMessage): Promise<boolean>;
+  /** Raises the local participant's hand with a chronological FIFO timestamp over `mj.handRaised`. */
+  RaiseHand?(): Promise<boolean>;
+  /** Lowers the local participant's hand or (host-only) lowers a specific participant's hand. */
+  LowerHand?(targetIdentity?: string): Promise<boolean>;
+  /** Host-only action clearing all raised hands in the chronological FIFO queue. */
+  LowerAllHands?(): Promise<boolean>;
+  /** Broadcasts an ephemeral emoji reaction burst over `mj.reaction`. */
+  SendReaction?(emoji: string, targetMessageId?: string): Promise<boolean>;
+  /** Publishes a chunk-free whiteboard snapshot over canonical `mj.whiteboard` Text Streams. */
+  SendWhiteboardSnapshot?(snapshotJson: string): Promise<boolean>;
+  /** Requests the latest whiteboard snapshot for late joiners over `mj.whiteboard.syncReq`. */
+  RequestWhiteboardSync?(): Promise<boolean>;
+  /** Uploads an ephemeral image/document binary over `mj.vision.attachment` byte streams. */
+  SendVisionAttachment?(file: File | Blob | Uint8Array, options?: LiveKitSendFileOptions): Promise<boolean>;
 }
 
 /**
@@ -339,6 +372,7 @@ export class LiveKitRoomController implements ILiveKitRoomController {
   private hostSpotlightIdentity: string | null = null;
   private sharePolicy: LiveKitSharePolicy = 'Everyone';
   private allowAnnotations = true;
+  private raisedHands: LiveKitRaisedHandEntry[] = [];
   private readonly lastSpokeAtByIdentity = new Map<string, number>();
   private readonly rnnoiseWorkletFactory?: LiveKitNoiseFilterApplyOptions['RnnoiseWorkletFactory'];
   private readonly mediaDevicesOverride?: MediaDevicesHotSwapSource | null;
@@ -351,6 +385,8 @@ export class LiveKitRoomController implements ILiveKitRoomController {
   private readonly stateSubject: BehaviorSubject<LiveKitRoomState>;
   private readonly textStreamsSubject = new Subject<LiveKitTextStreamEvent>();
   private readonly byteStreamsSubject = new Subject<LiveKitByteStreamEvent>();
+  private readonly captionsSubject = new Subject<LiveKitCaptionSegment>();
+  private readonly reactionsSubject = new Subject<LiveKitReactionMessage>();
   private readonly rpcHandlers = new Map<string, LiveKitRpcHandler>();
   private readonly registeredTextTopics = new Set<string>([
     LIVEKIT_CANONICAL_TOPICS.Chat,
@@ -358,11 +394,14 @@ export class LiveKitRoomController implements ILiveKitRoomController {
     LIVEKIT_CANONICAL_TOPICS.Whiteboard,
     LIVEKIT_LEGACY_TOPICS.Whiteboard,
     LIVEKIT_CANONICAL_TOPICS.HandRaised,
-    'lk.transcription',
+    LIVEKIT_REACTION_TOPIC,
+    LIVEKIT_WHITEBOARD_SYNC_REQ_TOPIC,
+    LIVEKIT_TRANSCRIPTION_TOPIC,
   ]);
   private readonly registeredByteTopics = new Set<string>([
     LIVEKIT_CANONICAL_TOPICS.Chat,
     LIVEKIT_CANONICAL_TOPICS.Whiteboard,
+    LIVEKIT_VISION_ATTACHMENT_TOPIC,
   ]);
   /** Per-topic and per-RPC protocol telemetry tracker for this room controller. */
   public readonly Telemetry = new LiveKitRoomTelemetryTracker();
@@ -426,6 +465,16 @@ export class LiveKitRoomController implements ILiveKitRoomController {
   /** Stream of inbound completed byte streams across registered topics. */
   public get ByteStreams$(): Observable<LiveKitByteStreamEvent> {
     return this.byteStreamsSubject.asObservable();
+  }
+
+  /** Stream of live speech-to-text caption segments emitted on `lk.transcription`. */
+  public get Captions$(): Observable<LiveKitCaptionSegment> {
+    return this.captionsSubject.asObservable();
+  }
+
+  /** Stream of floating emoji reaction bursts received on `mj.reaction`. */
+  public get Reactions$(): Observable<LiveKitReactionMessage> {
+    return this.reactionsSubject.asObservable();
   }
 
   /** Returns a cloned snapshot of accumulated per-topic data/stream/error and RPC counters. */
@@ -571,6 +620,7 @@ export class LiveKitRoomController implements ILiveKitRoomController {
     this.connectedServerUrl = undefined;
     this.hasKrispLicenseOverride = undefined;
     this.hostSpotlightIdentity = null;
+    this.raisedHands = [];
     this.lastSpokeAtByIdentity.clear();
   }
 
@@ -586,6 +636,8 @@ export class LiveKitRoomController implements ILiveKitRoomController {
     this.stateSubject.complete();
     this.textStreamsSubject.complete();
     this.byteStreamsSubject.complete();
+    this.captionsSubject.complete();
+    this.reactionsSubject.complete();
     this.Events.Clear();
   }
 
@@ -702,6 +754,113 @@ export class LiveKitRoomController implements ILiveKitRoomController {
       SenderIdentity: message.SenderIdentity ?? this.room.localParticipant?.identity,
     });
     return this.SendData(payload, LIVEKIT_ANNOTATE_TOPIC);
+  }
+
+  /** Raises the local participant's hand with an explicit FIFO timestamp on `mj.handRaised`. */
+  public async RaiseHand(): Promise<boolean> {
+    if (!this.room?.localParticipant) {
+      return false;
+    }
+    const localIdentity = this.room.localParticipant.identity;
+    const localName = this.room.localParticipant.name ?? localIdentity;
+    const now = Date.now();
+    const msg = SerializeHandRaiseMessage({
+      Action: 'raise',
+      TargetIdentity: localIdentity,
+      RaisedAt: now,
+      DisplayName: localName,
+    });
+    this.applyInboundHandRaise(msg, localIdentity, localName, false);
+    return this.SendData(msg, LIVEKIT_CANONICAL_TOPICS.HandRaised);
+  }
+
+  /** Lowers the local hand or, when called by a host, lowers `targetIdentity`. */
+  public async LowerHand(targetIdentity?: string): Promise<boolean> {
+    if (!this.room?.localParticipant) {
+      return false;
+    }
+    const localIdentity = this.room.localParticipant.identity;
+    const localName = this.room.localParticipant.name ?? localIdentity;
+    const localIsHost = this.roleResolver(this.room.localParticipant) === 'host';
+    const target = targetIdentity?.trim() || localIdentity;
+    if (target !== localIdentity && !localIsHost) {
+      return false;
+    }
+    const msg = SerializeHandRaiseMessage({
+      Action: 'lower',
+      TargetIdentity: target,
+    });
+    this.applyInboundHandRaise(msg, localIdentity, localName, localIsHost);
+    return this.SendData(msg, LIVEKIT_CANONICAL_TOPICS.HandRaised);
+  }
+
+  /** Host-only action clearing all raised hands in the FIFO queue. */
+  public async LowerAllHands(): Promise<boolean> {
+    if (!this.room?.localParticipant) {
+      return false;
+    }
+    const localIdentity = this.room.localParticipant.identity;
+    const localName = this.room.localParticipant.name ?? localIdentity;
+    if (this.roleResolver(this.room.localParticipant) !== 'host') {
+      return false;
+    }
+    const msg = SerializeHandRaiseMessage({ Action: 'lower-all' });
+    this.applyInboundHandRaise(msg, localIdentity, localName, true);
+    return this.SendData(msg, LIVEKIT_CANONICAL_TOPICS.HandRaised);
+  }
+
+  /** Broadcasts an emoji reaction burst on `mj.reaction` and surfaces it locally immediately. */
+  public async SendReaction(emoji: string, targetMessageId?: string): Promise<boolean> {
+    const trimmed = emoji.trim();
+    if (!this.room?.localParticipant || !trimmed) {
+      return false;
+    }
+    const localIdentity = this.room.localParticipant.identity;
+    const localName = this.room.localParticipant.name ?? localIdentity;
+    const now = Date.now();
+    const eventId = `${localIdentity}-${now}-${Math.random().toString(36).slice(2, 8)}`;
+    const reaction: LiveKitReactionMessage = {
+      Kind: 'mj.reaction',
+      Emoji: trimmed,
+      EventId: eventId,
+      SenderIdentity: localIdentity,
+      SenderDisplayName: localName,
+      ...(targetMessageId?.trim() ? { TargetMessageId: targetMessageId.trim() } : {}),
+      SentAt: now,
+    };
+    this.reactionsSubject.next(reaction);
+    this.Events.Emit('reactionReceived', reaction);
+    return this.SendData(SerializeReactionMessage(reaction), LIVEKIT_REACTION_TOPIC);
+  }
+
+  /** Publishes a full chunk-free whiteboard snapshot over canonical `mj.whiteboard` Text Streams. */
+  public async SendWhiteboardSnapshot(snapshotJson: string): Promise<boolean> {
+    return this.SendText(snapshotJson, {
+      Topic: LIVEKIT_CANONICAL_TOPICS.Whiteboard,
+    });
+  }
+
+  /** Requests the latest whiteboard snapshot over `mj.whiteboard.syncReq` for late joiners. */
+  public async RequestWhiteboardSync(): Promise<boolean> {
+    if (!this.room?.localParticipant) {
+      return false;
+    }
+    const payload = JSON.stringify({
+      Kind: LIVEKIT_WHITEBOARD_SYNC_REQ_TOPIC,
+      RequesterIdentity: this.room.localParticipant.identity,
+      RequestedAt: Date.now(),
+    });
+    return this.SendText(payload, {
+      Topic: LIVEKIT_WHITEBOARD_SYNC_REQ_TOPIC,
+    });
+  }
+
+  /** Sends an ephemeral image/document attachment over `mj.vision.attachment` byte streams. */
+  public async SendVisionAttachment(file: File | Blob | Uint8Array, options: LiveKitSendFileOptions = {}): Promise<boolean> {
+    return this.SendFile(file, {
+      ...options,
+      Topic: LIVEKIT_VISION_ATTACHMENT_TOPIC,
+    });
   }
 
   private async broadcastRoomState(): Promise<boolean> {
@@ -1155,6 +1314,7 @@ export class LiveKitRoomController implements ILiveKitRoomController {
         };
         this.textStreamsSubject.next(event);
         this.Events.Emit('textStreamReceived', event);
+        this.processCollaborationTextStream(event);
       } catch (err) {
         this.Telemetry.RecordSendError(topic);
         this.emitError('data', `Failed to read incoming text stream on "${topic}".`, toErrorCause(err));
@@ -1321,6 +1481,27 @@ export class LiveKitRoomController implements ILiveKitRoomController {
           this.patchState({ AllowAnnotations: parsed.AllowAnnotations });
         }
       }
+    } else if (IsHandRaisedTopic(topic) && participant) {
+      const senderIsHost = this.roleResolver(participant) === 'host';
+      this.applyInboundHandRaise(text, participant.identity, participant.name ?? participant.identity, senderIsHost);
+    } else if (IsReactionTopic(topic)) {
+      const parsed = ParseReactionMessage(text, participant?.identity, participant?.name ?? participant?.identity);
+      if (parsed) {
+        this.reactionsSubject.next(parsed);
+        this.Events.Emit('reactionReceived', parsed);
+      }
+    } else if (IsTranscriptionTopic(topic)) {
+      const caption = ParseTranscriptionTextStream({
+        Text: text,
+        FromIdentity: participant?.identity,
+        FromDisplayName: participant?.name ?? participant?.identity,
+        StreamId: '',
+        ReceivedAt: Date.now(),
+      });
+      if (caption) {
+        this.captionsSubject.next(caption);
+        this.Events.Emit('captionReceived', caption);
+      }
     }
     this.Events.Emit('dataReceived', {
       Text: text,
@@ -1377,7 +1558,48 @@ export class LiveKitRoomController implements ILiveKitRoomController {
       SharePolicy: this.sharePolicy,
       AllowAnnotations: this.allowAnnotations,
       LastSpokeAtByIdentity: Object.fromEntries(this.lastSpokeAtByIdentity),
+      RaisedHands: this.raisedHands,
     });
+  }
+
+  private applyInboundHandRaise(
+    rawText: string,
+    senderIdentity: string,
+    senderDisplayName: string | undefined,
+    allowHostModeration: boolean,
+  ): void {
+    const parsed = ParseHandRaiseMessage(rawText);
+    if (!parsed) {
+      return;
+    }
+    const next = ApplyHandRaiseAction(this.raisedHands, parsed, senderIdentity, senderDisplayName, allowHostModeration);
+    this.raisedHands = next;
+    this.patchState({ RaisedHands: next });
+    this.Events.Emit('raisedHandsChanged', { RaisedHands: next });
+  }
+
+  private processCollaborationTextStream(event: LiveKitTextStreamEvent): void {
+    if (IsTranscriptionTopic(event.Topic)) {
+      const caption = ParseTranscriptionTextStream(event);
+      if (caption) {
+        this.captionsSubject.next(caption);
+        this.Events.Emit('captionReceived', caption);
+      }
+      return;
+    }
+    if (IsHandRaisedTopic(event.Topic) && event.FromIdentity) {
+      const sender = this.room?.remoteParticipants?.get?.(event.FromIdentity);
+      const isHost = sender ? this.roleResolver(sender) === 'host' : false;
+      this.applyInboundHandRaise(event.Text, event.FromIdentity, event.FromDisplayName, isHost);
+      return;
+    }
+    if (IsReactionTopic(event.Topic)) {
+      const parsed = ParseReactionMessage(event.Text, event.FromIdentity, event.FromDisplayName);
+      if (parsed) {
+        this.reactionsSubject.next(parsed);
+        this.Events.Emit('reactionReceived', parsed);
+      }
+    }
   }
 
   /**
@@ -1728,6 +1950,7 @@ export class LiveKitRoomController implements ILiveKitRoomController {
       SharePolicy: 'Everyone',
       AllowAnnotations: true,
       LastSpokeAtByIdentity: undefined,
+      RaisedHands: [],
     };
   }
 

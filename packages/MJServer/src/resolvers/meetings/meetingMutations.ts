@@ -123,6 +123,7 @@ export async function ExecuteCreateMeeting(
     meeting.DialInPhoneNumberID = allowDialIn ? dialInPhoneNumberID! : null;
     meeting.DialInCode = allowDialIn ? dialInCode! : null;
     meeting.RecordingPolicy = h.NormalizeRecordingPolicy(input.RecordingPolicy);
+    meeting.ChatPolicy = h.NormalizeChatPolicy(input.ChatPolicy);
 
     if (!(await meeting.Save())) {
       const err = meeting.LatestResult?.CompleteMessage ?? 'Failed to save meeting.';
@@ -239,6 +240,10 @@ export async function ExecuteUpdateMeeting(
 
     if (input.RecordingPolicy !== undefined) {
       meeting.RecordingPolicy = h.NormalizeRecordingPolicy(input.RecordingPolicy);
+    }
+
+    if (input.ChatPolicy !== undefined) {
+      meeting.ChatPolicy = h.NormalizeChatPolicy(input.ChatPolicy);
     }
 
     if (input.AllowPhoneDialIn !== undefined) {

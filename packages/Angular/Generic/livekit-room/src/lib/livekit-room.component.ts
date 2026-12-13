@@ -22,10 +22,14 @@ import {
   GALLERY_PAGE_SIZES,
   IsAgentStateTopic,
   IsChatTopic,
+  IsReactionTopic,
+  IsWhiteboardSyncReqTopic,
   IsWhiteboardTopic,
   LiveKitRoomController,
   MUTED_SPEECH_ALERT_MESSAGE,
   SortAndPaginateGalleryTiles,
+  SortRaisedHandsFIFO,
+  UpsertCaptionSegment,
   type GalleryPageSize,
   type GallerySortResult,
   type ILiveKitRoomController,
@@ -36,6 +40,7 @@ import {
   type LiveKitBeforeDisconnectEvent,
   type LiveKitBeforeMediaToggleEvent,
   type LiveKitBeforeSendDataEvent,
+  type LiveKitCaptionSegment,
   type LiveKitConnectionStats,
   type LiveKitDataMessage,
   type LiveKitDeviceHotSwapEvent,
@@ -45,8 +50,11 @@ import {
   type LiveKitParticipantJoinedEvent,
   type LiveKitParticipantLeftEvent,
   type LiveKitParticipantView,
+  type LiveKitRaisedHandEntry,
+  type LiveKitReactionMessage,
   type LiveKitRoomError,
   type LiveKitRoomState,
+  type LiveKitTextStreamEvent,
   ToLiveKitDeviceKind,
   ToMediaDevice,
   ToMediaParticipant,
@@ -101,6 +109,7 @@ import {
 import type { RoomOptions } from 'livekit-client';
 import { LiveKitControlBarComponent } from './components/livekit-control-bar.component';
 import { LiveKitChatPanelComponent } from './components/livekit-chat-panel.component';
+import { LiveKitCaptionsPanelComponent } from './components/livekit-captions-panel.component';
 import { LiveKitParticipantsPanelComponent } from './components/livekit-participants-panel.component';
 import { LiveKitParticipantAudioComponent } from './components/livekit-participant-audio.component';
 import type { LiveKitPreJoinChoices } from './components/livekit-prejoin.component';
@@ -117,9 +126,12 @@ import {
   LIVEKIT_AGENT_STATE_TOPIC,
   LIVEKIT_HAND_RAISED_TOPIC,
   LIVEKIT_WHITEBOARD_TOPIC,
+  type LiveKitChatAttachment,
+  type LiveKitChatComposeRequest,
   type LiveKitChatMessage,
   type LiveKitDeviceLists,
   type LiveKitDeviceSelection,
+  type LiveKitWhiteboardArtifactSaveRequest,
   LIVEKIT_METER_SETTINGS,
 } from './models';
 
@@ -190,6 +202,7 @@ export interface LiveKitLayoutOption {
     LiveKitParticipantAudioComponent,
     LiveKitControlBarComponent,
     LiveKitChatPanelComponent,
+    LiveKitCaptionsPanelComponent,
     LiveKitParticipantsPanelComponent,
     CameraCheckComponent,
     LiveKitWhiteboardSurfaceComponent,
@@ -339,6 +352,30 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
   @Input() public HideNonVideo = false;
   /** True when the local user is host/co-host and may pin Host Spotlight via `mj.roomState`. */
   @Input() public IsHost = false;
+  /** Show the live captions dock and control-bar button. */
+  @Input() public ShowCaptions = true;
+  /** Show floating emoji reaction tray in the control bar. */
+  @Input() public ShowReactions = true;
+  /** Show the dedicated Raise Hand toggle button in the control bar. */
+  @Input() public ShowHandRaiseControl = true;
+  /** Enable file drop/picker uploads in the chat panel. */
+  @Input() public EnableFileUploads = false;
+  /** Meeting-level chat policy enforced in the chat composer. */
+  @Input() public ChatPolicy: 'Everyone' | 'HostOnly' | 'Disabled' = 'Everyone';
+  /** Whether the local participant is currently allowed to compose messages. */
+  @Input() public CanSendChat = true;
+  /** Whether server-backed live captions are currently active. */
+  @Input() public CaptionsEnabled = false;
+  /** Whether captions WebVTT finalization is currently in progress. */
+  @Input() public CaptionsFinalizing = false;
+  /** Persisted `MJ: Transcripts` ID linked to this meeting when available. */
+  @Input() public TranscriptID: string | null = null;
+  /** Persisted WebVTT `MJ: Files` ID linked to this meeting when available. */
+  @Input() public CaptionsFileID: string | null = null;
+  /** True while the host saves a whiteboard snapshot as an MJ Artifact. */
+  @Input() public SavingWhiteboardArtifact = false;
+  /** Staged `MJ: Files` attachments queued for the next outbound chat message. */
+  @Input() public PendingChatAttachments: LiveKitChatAttachment[] = [];
 
   // ── Behavior ──────────────────────────────────────────────────────────────────
   /** Open the chat panel by default on connect. */
@@ -435,6 +472,26 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
   @Output() public HideNonVideoChange = new EventEmitter<boolean>();
   /** Fired when Host Spotlight (`mj.roomState`) changes. */
   @Output() public HostSpotlightChange = new EventEmitter<string | null>();
+  /** Fired when the user toggles server-backed live captions on or off. */
+  @Output() public CaptionsToggled = new EventEmitter<boolean>();
+  /** Fired when a structured public/DM/reply/attachment chat message is composed. */
+  @Output() public ChatComposed = new EventEmitter<LiveKitChatComposeRequest>();
+  /** Fired when the user toggles an emoji reaction on a persisted chat message. */
+  @Output() public ChatReact = new EventEmitter<{ Message: LiveKitChatMessage; Emoji: string }>();
+  /** Fired when a user picks a file to upload into `MJ: Files` for persistent chat. */
+  @Output() public ChatFileSelected = new EventEmitter<File>();
+  /** Fired when a user requests opening/downloading a chat file attachment. */
+  @Output() public ChatAttachmentDownload = new EventEmitter<LiveKitChatAttachment>();
+  /** Fired when the user clicks Save to MJ Artifact on the whiteboard toolbar. */
+  @Output() public SaveWhiteboardArtifact = new EventEmitter<LiveKitWhiteboardArtifactSaveRequest>();
+  /** Fired when a host lowers a participant's raised hand from the queue. */
+  @Output() public HandLowered = new EventEmitter<string>();
+  /** Fired when a host clears the entire FIFO raise-hand queue. */
+  @Output() public AllHandsLowered = new EventEmitter<void>();
+  /** Fired when an ephemeral emoji burst reaction is sent. */
+  @Output() public ReactionSent = new EventEmitter<string>();
+  /** Fired when an ephemeral `mj.vision.attachment` byte stream upload is sent for the AI agent. */
+  @Output() public VisionAttachmentUploaded = new EventEmitter<File>();
 
   /** Available gallery page sizes (`9 | 16 | 25`). */
   public readonly GalleryPageSizeOptions = GALLERY_PAGE_SIZES;
@@ -483,6 +540,16 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
   public WhiteboardActive = false;
   /** A whiteboard snapshot received before the surface was rendered, applied once it mounts. */
   private pendingWhiteboardSnapshot: string | null = null;
+  /** Most recent local or remote whiteboard snapshot, used to answer `mj.whiteboard.syncReq`. */
+  private lastWhiteboardSnapshot: string | null = null;
+  /** Active floating reaction removal timers cleared when unsubscribing. */
+  private reactionTimers: Array<ReturnType<typeof setTimeout>> = [];
+  /** Live caption segments streamed from `LiveKitRoomController.Captions$`. */
+  public CaptionSegments: LiveKitCaptionSegment[] = [];
+  /** Ephemeral floating emoji reaction bursts shown on stage. */
+  public FloatingReactions: LiveKitReactionMessage[] = [];
+  /** Whether the live captions panel dock is visible. */
+  public CaptionsOpen = false;
   @ViewChild(LiveKitWhiteboardSurfaceComponent) private whiteboardSurface?: LiveKitWhiteboardSurfaceComponent;
   /** The split-view ratio (left/screen pane fraction, 0.2–0.8). */
   public SplitRatio = 0.62;
@@ -529,6 +596,7 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
   private diagnosticsPollTimer: ReturnType<typeof setInterval> | null = null;
   private static readonly DIAGNOSTICS_POLL_INTERVAL_MS = 2000; // Refresh WebRTC stats every 2s while diagnostics drawer is open
   private static readonly HOTSWAP_TOAST_DURATION_MS = 6000; // Auto-dismiss BT/USB device hot-swap notice after 6s
+  private static readonly REACTION_BURST_TTL_MS = 4500; // Floating reaction burst lifetime on stage (ms)
   /**
    * The participant the user put in the spotlight (the pin), or `null`: their tile was moved to the stage
    * ({@link MoveTile}), pinning is on, and they are in the room. Setting it moves that participant's tile there; `null`
@@ -1015,24 +1083,165 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
   public onToggleRecording(): void {
     return this.OnToggleRecording();
   }
-  /** Toggles the collaborative whiteboard surface. */
+  /** Toggles the collaborative whiteboard surface and requests late-joiner sync via `mj.whiteboard.syncReq`. */
   public OnToggleWhiteboard(): void {
     this.WhiteboardActive = !this.WhiteboardActive;
+    if (this.WhiteboardActive) {
+      void this.controller.RequestWhiteboardSync?.();
+    }
   }
 
-  /** Toggles the local participant's raised hand (`H` shortcut) and publishes `mj.handRaised` when connected. */
+  /** Toggles the local participant's raised hand (`H` shortcut or control bar) via chronological FIFO queue. */
   public OnToggleHandRaise(): void {
     this.LocalHandRaised = !this.LocalHandRaised;
     this.HandRaiseToggled.emit(this.LocalHandRaised);
+    if (this.LocalHandRaised && this.controller.RaiseHand) {
+      void this.controller.RaiseHand();
+      return;
+    }
+    if (!this.LocalHandRaised && this.controller.LowerHand) {
+      void this.controller.LowerHand(this.State.Local?.Identity);
+      return;
+    }
     const local = this.State.Local;
     if (local) {
       const payload = JSON.stringify({
         participantId: local.Identity,
         displayName: local.DisplayName,
         raised: this.LocalHandRaised,
+        raisedAt: Date.now(),
       });
       void this.controller.SendData(payload, LIVEKIT_HAND_RAISED_TOPIC);
     }
+  }
+
+  /** Chronological FIFO raised-hand entries for the Participants panel and control badge. */
+  public get RaisedHandsQueue(): LiveKitRaisedHandEntry[] {
+    return SortRaisedHandsFIFO(this.State.RaisedHands ?? []);
+  }
+
+  /** Host or participant lowers a single raised hand from the FIFO queue. */
+  public OnLowerHand(identity: string): void {
+    if (this.State.Local?.Identity === identity) {
+      this.LocalHandRaised = false;
+    }
+    void this.controller.LowerHand?.(identity);
+    this.HandLowered.emit(identity);
+  }
+
+  /** Host clears every entry in the FIFO raise-hand queue. */
+  public OnLowerAllHands(): void {
+    this.LocalHandRaised = false;
+    void this.controller.LowerAllHands?.();
+    this.AllHandsLowered.emit();
+  }
+
+  /** Broadcasts an ephemeral emoji burst over `mj.reaction` and renders it locally. */
+  public OnSendReaction(emoji: string): void {
+    void this.controller.SendReaction?.(emoji);
+    this.ReactionSent.emit(emoji);
+    const localIdentity = this.State.Local?.Identity ?? 'local';
+    this.pushFloatingReaction({
+      Kind: 'mj.reaction',
+      EventId: `${localIdentity}-${Date.now()}`,
+      Emoji: emoji,
+      SenderIdentity: localIdentity,
+      SenderDisplayName: this.DisplayName ?? this.State.Local?.DisplayName ?? localIdentity,
+      SentAt: Date.now(),
+    });
+  }
+
+  /** Requests starting or stopping server-backed live captions. */
+  public OnToggleCaptions(enabled: boolean): void {
+    this.CaptionsEnabled = enabled;
+    if (enabled) {
+      this.CaptionsOpen = true;
+    }
+    this.CaptionsToggled.emit(enabled);
+    this.cdr.markForCheck();
+  }
+
+  /** Hydrates or replaces chat history from persisted DB records. */
+  public SetArchivedChatMessages(messages: LiveKitChatMessage[]): void {
+    const byKey = new Map<string, LiveKitChatMessage>();
+    for (const msg of [...messages, ...this.ChatMessages]) {
+      const key = msg.ID ?? `${msg.SenderIdentity ?? msg.Sender}:${msg.Timestamp}:${msg.Text}`;
+      const prev = byKey.get(key);
+      byKey.set(key, prev ? { ...prev, ...msg } : msg);
+    }
+    this.ChatMessages = Array.from(byKey.values()).sort((a, b) => a.Timestamp - b.Timestamp);
+    this.cdr.markForCheck();
+  }
+
+  /** Sends a composed public/DM/reply/file chat message over `mj.chat` Text Streams (plus DB via `ChatComposed`). */
+  public OnSendComposedChat(req: LiveKitChatComposeRequest): void {
+    const trimmed = req.Text.trim();
+    const attachments = req.Attachments ?? [];
+    if (!trimmed && attachments.length === 0) {
+      return;
+    }
+    const id = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `msg-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const localIdentity = this.State.Local?.Identity;
+    const message: LiveKitChatMessage = {
+      ID: id,
+      Sender: this.DisplayName ?? this.State.Local?.DisplayName ?? 'You',
+      SenderIdentity: localIdentity,
+      Text: trimmed || `Shared ${attachments.length} file(s)`,
+      Timestamp: Date.now(),
+      IsLocal: true,
+      Scope: req.Scope,
+      RecipientIdentity: req.RecipientIdentity,
+      ParentMessageID: req.ParentMessageID,
+      Attachments: attachments,
+      Reactions: [],
+    };
+    this.ChatMessages = [...this.ChatMessages, message];
+    this.cdr.markForCheck();
+    this.ChatComposed.emit(req);
+
+    // Broadcast non-DM chat over chunk-free LiveKit Text Streams; target DM explicitly when recipient identity is set
+    const wirePayload = JSON.stringify({
+      Kind: 'mj.chat',
+      ID: id,
+      Scope: req.Scope,
+      RecipientIdentity: req.RecipientIdentity,
+      ParentMessageID: req.ParentMessageID,
+      Text: message.Text,
+      Attachments: attachments,
+    });
+    const destinationIdentities = req.Scope === 'DM' && req.RecipientIdentity ? [req.RecipientIdentity] : undefined;
+    const isSimplePublicText = (!req.Scope || req.Scope === 'Everyone') && !req.ParentMessageID && attachments.length === 0;
+    if (!isSimplePublicText && typeof this.controller.SendText === 'function') {
+      void this.controller
+        .SendText(wirePayload, {
+          Topic: LIVEKIT_CHAT_TOPIC,
+          DestinationIdentities: destinationIdentities,
+        })
+        .then((sent: boolean) => {
+          this.runInZone(() => {
+            if (sent) {
+              this.ChatMessage.emit(message);
+            } else if (req.Scope !== 'DM') {
+              this.markChatMessageNotSent(message);
+            }
+          });
+        });
+    } else if (req.Scope !== 'DM') {
+      void this.sendChatMessage(message);
+    }
+  }
+
+  /** Emits a message reaction toggle upward for persistent DB storage. */
+  public OnChatReact(evt: { Message: LiveKitChatMessage; Emoji: string }): void {
+    this.ChatReact.emit(evt);
+  }
+
+  /** Sends an ephemeral image/document byte stream over `mj.vision.attachment` to the room's AI agents. */
+  public OnUploadVisionAttachment(file: File): void {
+    this.VisionAttachmentUploaded.emit(file);
+    void this.controller.SendVisionAttachment?.(file, { FileName: file.name, MimeType: file.type });
   }
 
   /** Opens or collapses the WebRTC diagnostics drawer and starts/stops live stats polling. */
@@ -1174,9 +1383,14 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
   public onToggleWhiteboard(): void {
     return this.OnToggleWhiteboard();
   }
-  /** Broadcasts a local whiteboard snapshot to the room over the data channel. */
+  /** Broadcasts a full whiteboard snapshot without manual chunking over `mj.whiteboard` Text Streams. */
   public OnWhiteboardChanged(json: string): void {
-    void this.controller.SendData(json, LIVEKIT_WHITEBOARD_TOPIC);
+    this.lastWhiteboardSnapshot = json;
+    if (this.controller.SendWhiteboardSnapshot) {
+      void this.controller.SendWhiteboardSnapshot(json);
+    } else {
+      void this.controller.SendData(json, LIVEKIT_WHITEBOARD_TOPIC);
+    }
   }
 
   /** @deprecated Use {@link OnWhiteboardChanged}. */
@@ -1501,6 +1715,28 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
     this.unsubscribers.push(e.On('dataReceived', (msg) => this.handleData(msg)));
     this.unsubscribers.push(e.On('deviceHotSwap', (evt) => this.handleDeviceHotSwap(evt)));
     this.unsubscribers.push(e.On('error', (err) => this.handleError(err)));
+    if (this.controller.TextStreams$) {
+      const textSub = this.controller.TextStreams$.subscribe((ev) => this.handleInboundTextStream(ev));
+      this.unsubscribers.push(() => textSub.unsubscribe());
+    }
+    if (this.controller.Captions$) {
+      const capSub = this.controller.Captions$.subscribe((seg) => {
+        this.runInZone(() => {
+          this.CaptionSegments = UpsertCaptionSegment(this.CaptionSegments, seg);
+          if (this.ShowCaptions) {
+            this.CaptionsOpen = true;
+          }
+        });
+      });
+      this.unsubscribers.push(() => capSub.unsubscribe());
+    }
+    if (this.controller.Reactions$) {
+      const rxSub = this.controller.Reactions$.subscribe((rx) => {
+        this.runInZone(() => this.pushFloatingReaction(rx));
+      });
+      this.unsubscribers.push(() => rxSub.unsubscribe());
+    }
+    this.unsubscribers.push(() => this.clearReactionTimers());
     this.wireSharePanels();
   }
 
@@ -1568,19 +1804,106 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
         return;
       }
       if (IsWhiteboardTopic(msg.Topic)) {
+        this.lastWhiteboardSnapshot = msg.Text;
         this.applyWhiteboardSnapshot(msg.Text);
         return;
       }
       if (IsChatTopic(msg.Topic)) {
-        this.addChatMessage({
-          Sender: msg.FromDisplayName ?? msg.FromIdentity ?? 'Participant',
-          SenderIdentity: msg.FromIdentity,
-          Text: msg.Text,
-          Timestamp: msg.ReceivedAt,
-          IsLocal: false,
-        });
+        this.addChatMessage(this.parseInboundChatPayload(msg.Text, msg.FromDisplayName ?? msg.FromIdentity ?? 'Participant', msg.FromIdentity, msg.ReceivedAt));
       }
     });
+  }
+
+  private handleInboundTextStream(ev: LiveKitTextStreamEvent): void {
+    this.runInZone(() => {
+      if (IsWhiteboardSyncReqTopic(ev.Topic)) {
+        if (this.lastWhiteboardSnapshot && this.controller.SendWhiteboardSnapshot) {
+          void this.controller.SendWhiteboardSnapshot(this.lastWhiteboardSnapshot);
+        }
+        return;
+      }
+      if (IsWhiteboardTopic(ev.Topic)) {
+        this.lastWhiteboardSnapshot = ev.Text;
+        this.applyWhiteboardSnapshot(ev.Text);
+        return;
+      }
+      if (IsChatTopic(ev.Topic)) {
+        this.addChatMessage(this.parseInboundChatPayload(ev.Text, ev.FromIdentity || 'Participant', ev.FromIdentity, ev.ReceivedAt));
+        return;
+      }
+      if (IsReactionTopic(ev.Topic)) {
+        try {
+          const parsed = JSON.parse(ev.Text) as Partial<LiveKitReactionMessage>;
+          if (parsed && typeof parsed.Emoji === 'string') {
+            this.pushFloatingReaction({
+              Kind: 'mj.reaction',
+              EventId: parsed.EventId ?? `${ev.FromIdentity}-${ev.ReceivedAt}`,
+              Emoji: parsed.Emoji,
+              SenderIdentity: parsed.SenderIdentity ?? (ev.FromIdentity || 'remote'),
+              SenderDisplayName: parsed.SenderDisplayName ?? ev.FromIdentity,
+              SentAt: parsed.SentAt ?? ev.ReceivedAt,
+            });
+          }
+        } catch {
+          // Ignore malformed reaction stream payloads
+        }
+      }
+    });
+  }
+
+  private parseInboundChatPayload(rawText: string, sender: string, senderIdentity: string | undefined, timestamp: number): LiveKitChatMessage {
+    try {
+      const parsed = JSON.parse(rawText) as Partial<{
+        Kind: string;
+        ID: string;
+        Scope: 'Everyone' | 'DM';
+        RecipientIdentity: string;
+        ParentMessageID: string;
+        Text: string;
+        Attachments: LiveKitChatAttachment[];
+      }>;
+      if (parsed && parsed.Kind === 'mj.chat' && typeof parsed.Text === 'string') {
+        return {
+          ID: parsed.ID,
+          Sender: sender,
+          SenderIdentity: senderIdentity,
+          Text: parsed.Text,
+          Timestamp: timestamp,
+          IsLocal: false,
+          Scope: parsed.Scope ?? 'Everyone',
+          RecipientIdentity: parsed.RecipientIdentity,
+          ParentMessageID: parsed.ParentMessageID,
+          Attachments: Array.isArray(parsed.Attachments) ? parsed.Attachments : undefined,
+        };
+      }
+    } catch {
+      // Plain-text legacy lk-chat or simple mj.chat payload
+    }
+    return {
+      Sender: sender,
+      SenderIdentity: senderIdentity,
+      Text: rawText,
+      Timestamp: timestamp,
+      IsLocal: false,
+    };
+  }
+
+  private pushFloatingReaction(rx: LiveKitReactionMessage): void {
+    this.FloatingReactions = [...this.FloatingReactions.filter((item) => item.EventId !== rx.EventId), rx];
+    const timer = setTimeout(() => {
+      this.runInZone(() => {
+        this.FloatingReactions = this.FloatingReactions.filter((item) => item.EventId !== rx.EventId);
+      });
+    }, LiveKitRoomComponent.REACTION_BURST_TTL_MS);
+    this.reactionTimers.push(timer);
+    this.cdr.markForCheck();
+  }
+
+  private clearReactionTimers(): void {
+    for (const timer of this.reactionTimers) {
+      clearTimeout(timer);
+    }
+    this.reactionTimers = [];
   }
 
   /** Applies an inbound whiteboard snapshot — auto-opens the surface, applying once it has mounted. */
@@ -1655,8 +1978,16 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
     }
   }
 
-  /** Appends a received chat message, bumps the unread count when the panel is closed, and emits {@link ChatMessage}. */
+  /** Appends a received chat message (deduped by ID), bumps unread count when closed, and emits {@link ChatMessage}. */
   private addChatMessage(message: LiveKitChatMessage): void {
+    if (message.ID) {
+      const existingIds = new Set(
+        this.ChatMessages.map((m) => m.ID?.toLowerCase()).filter((id): id is string => Boolean(id)),
+      );
+      if (existingIds.has(message.ID.toLowerCase())) {
+        return;
+      }
+    }
     this.ChatMessages = [...this.ChatMessages, message];
     if (this.SidePanel !== 'chat') {
       this.UnreadChatCount++;

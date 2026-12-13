@@ -34,7 +34,8 @@ export class MJFileFormComponent extends BaseFormComponent {
             { sectionKey: 'mJMLTrainingSnapshotsMatrixFileID', sectionName: 'ML Training Snapshots (Matrix File)', isExpanded: false },
             { sectionKey: 'mJMLTrainingSnapshotsRowManifestFileID', sectionName: 'ML Training Snapshots (Row Manifest File)', isExpanded: false },
             { sectionKey: 'mJMLTrainingSnapshotsProvenanceFileID', sectionName: 'ML Training Snapshots (Provenance File)', isExpanded: false },
-            { sectionKey: 'mJNotetakerSessions', sectionName: 'Notetaker Sessions', isExpanded: false }
+            { sectionKey: 'mJNotetakerSessions', sectionName: 'Notetaker Sessions', isExpanded: false },
+            { sectionKey: 'mJMeetings', sectionName: 'Meetings', isExpanded: false }
         ]);
     }
 }

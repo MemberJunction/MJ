@@ -69,4 +69,55 @@ describe('GraphQLMeetingClient', () => {
     expect(result.Success).toBe(false);
     expect(result.ErrorMessage).toContain('Connection refused');
   });
+
+  it('supports MeetingChatMessages, SendMeetingChatMessage, ToggleMeetingChatReaction, UpdateMeetingChatPolicy, and Captions mutations', async () => {
+    const { provider, calls } = makeProvider({
+      MeetingChatMessages: [
+        {
+          ID: 'msg-1',
+          MeetingID: 'm1',
+          SenderIdentity: 'user-a',
+          SenderDisplayName: 'Alice',
+          Scope: 'DM',
+          RecipientIdentity: 'user-b',
+          Body: 'Secret hello',
+          SentAt: '2026-12-13T00:00:00Z',
+          IsDeleted: false,
+        },
+      ],
+    });
+    const client = new GraphQLMeetingClient(provider);
+    const msgs = await client.MeetingChatMessages('m1');
+    expect(msgs).toHaveLength(1);
+    expect(msgs[0].Scope).toBe('DM');
+    expect(calls[0].variables).toEqual({ meetingID: 'm1' });
+
+    const { provider: sendProv } = makeProvider({
+      SendMeetingChatMessage: {
+        Success: true,
+        Message: { ID: 'msg-2', MeetingID: 'm1', Scope: 'Everyone', Body: 'Hi all' },
+      },
+    });
+    const sendClient = new GraphQLMeetingClient(sendProv);
+    const sent = await sendClient.SendMeetingChatMessage({
+      MeetingID: 'm1',
+      Body: 'Hi all',
+      Attachments: [{ FileID: 'file-1', FileName: 'notes.pdf', MimeType: 'application/pdf' }],
+    });
+    expect(sent.Success).toBe(true);
+    expect(sent.Message?.ID).toBe('msg-2');
+
+    const { provider: capProv } = makeProvider({
+      StopMeetingCaptions: {
+        Success: true,
+        TranscriptID: 'tr-1',
+        CaptionsFileID: 'file-vtt-1',
+        WebVTTContent: 'WEBVTT\n',
+      },
+    });
+    const capClient = new GraphQLMeetingClient(capProv);
+    const cap = await capClient.StopMeetingCaptions('m1');
+    expect(cap.Success).toBe(true);
+    expect(cap.CaptionsFileID).toBe('file-vtt-1');
+  });
 });
