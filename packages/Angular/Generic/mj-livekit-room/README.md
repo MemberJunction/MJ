@@ -54,8 +54,8 @@ RealtimeBridgeResolver (MJServer) ──► @memberjunction/livekit-room-server
 `ShowParticipantsPanel`, `EnablePinning`, `EnableLayoutSwitcher`, `EnableNoiseFilter` (default `true`),
 `EnableBackgroundEffects` (default `true`), `EnableGalleryToolbar` (default `true`), `GalleryPageSize` (`9 | 16 | 25`),
 `IsHost`, `PreferredMicrophoneDeviceId`, `PreferredCameraDeviceId`, `PreferredSpeakerDeviceId`, `InitialBackgroundEffect`,
-`EnableScreenShareStage` (default `true`), `EnableAnnotations` (default `true`), `InitialSharePolicy` (`'Everyone' | 'HostOnly'`),
-`InitialAllowAnnotations` (default `true`),
+`EnableScreenShareStage` (default `true`), `EnableAnnotations` (default `true`), `InitialSharePolicy` (`'Everyone' | 'HostOnly' | 'Disabled'`),
+`ExplorerBaseUrl`, `ExternalInviteUrl`, `RecordingPolicy`, `InitialAllowAnnotations` (default `true`),
 `ShowDiagnostics` (default `true`), `EnableShortcuts` (default `true`),
 `ShowE2EEBanner` (default `true`), `ShowAgentState`, `ShowPreJoin`, `EnableRecording`, `StartWithMicrophone`,
 `StartWithCamera`, `AgentAvatarUrl`, `E2EEPassphrase`, `E2EEWorker`, and the device-control gates.

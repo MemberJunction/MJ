@@ -318,6 +318,7 @@ export interface UpdateMeetingInput {
   Participants?: MeetingParticipantInput[];
 }
 
+/** File attachment descriptor stored inside an `MJ: Meeting Chat Messages` record. */
 export interface MeetingChatAttachmentInfo {
   FileID: string;
   FileName: string;
@@ -325,6 +326,7 @@ export interface MeetingChatAttachmentInfo {
   SizeBytes?: number;
 }
 
+/** Persistent meeting chat message returned by `MeetingChatMessages` or `SendMeetingChatMessage`. */
 export interface MeetingChatMessageInfo {
   ID: string;
   MeetingID: string;
@@ -344,6 +346,7 @@ export interface MeetingChatMessageInfo {
   IsDeleted: boolean;
 }
 
+/** Input payload for persisting and broadcasting a public or direct meeting chat message. */
 export interface SendMeetingChatMessageInput {
   MeetingID: string;
   Scope?: 'Everyone' | 'DM';
@@ -355,22 +358,26 @@ export interface SendMeetingChatMessageInput {
   Attachments?: MeetingChatAttachmentInfo[];
 }
 
+/** Result returned by `SendMeetingChatMessage` containing the persisted chat message record. */
 export interface SendMeetingChatMessageResult {
   Success: boolean;
   ErrorMessage?: string;
   Message?: MeetingChatMessageInfo;
 }
 
+/** Input specifying a chat message ID and emoji reaction token to toggle for the current user. */
 export interface ToggleMeetingChatReactionInput {
   MessageID: string;
   Emoji: string;
 }
 
+/** Host moderation input updating a meeting's persistent `ChatPolicy` (`Everyone`, `HostOnly`, or `Disabled`). */
 export interface UpdateMeetingChatPolicyInput {
   MeetingID: string;
   ChatPolicy: 'Everyone' | 'HostOnly' | 'Disabled';
 }
 
+/** Result returned when starting or stopping live server captions, linking generated transcripts and WebVTT files. */
 export interface MeetingCaptionsResult {
   Success: boolean;
   ErrorMessage?: string;
