@@ -51,6 +51,9 @@ describe('PostgreSQLDataProvider superuser and table-owner elevated privilege de
         // Only tables row security protects count: owning an unrelated table cannot weaken a policy.
         expect(capturedSql[0]).toContain('c.relrowsecurity');
         expect(capturedSql[0]).toContain("p.polrelid = c.oid AND p.polname LIKE 'pol_rls_%'");
+        // MJ view-layer RLS wrappers count too: their owner can replace the view without the filter.
+        expect(capturedSql[0]).toContain("c.relkind = 'v'");
+        expect(capturedSql[0]).toContain("u.relname = c.relname || '_Unfiltered'");
 
         const superuserState = await PostgreSQLDataProvider.IntrospectLiveRLSEnforcementStateWithRunner(
             makeRunner({
