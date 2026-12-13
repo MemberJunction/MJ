@@ -321,10 +321,36 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
   private _entity: EntityInfo | null = null;
   @Input()
   set entity(value: EntityInfo | null) {
-    const changed = !UUIDsEqual(value?.ID, this._entity?.ID);
+    const idChanged = !UUIDsEqual(value?.ID, this._entity?.ID);
+    const refChanged = value !== this._entity;
     this._entity = value;
-    if (changed) {
-      this.scheduleRecluster();
+    if (this.entityHasFieldLevelSecurity(value)) {
+      this._config = this.stripCachedLabelsIfFls(this._config, value);
+      if (this.ActiveConfig.cachedLabels !== undefined) {
+        const { cachedLabels: _removed, ...rest } = this.ActiveConfig;
+        this.ActiveConfig = rest;
+      }
+    }
+    if (refChanged) {
+      // Invalidate any in-flight clustering/naming run and synchronously clear prior
+      // entity/policy render & selection state so stale labels or drill-downs cannot
+      // linger or be persisted during the 50ms recluster debounce.
+      this.runToken++;
+      this.isLoading = false;
+      this.errorMessage = null;
+      this.SelectedCluster = null;
+      this.SelectedClusterMembers = [];
+      this.Clusters = [];
+      this.Points = [];
+      this.lastFingerprint = null;
+      this.lastClusterResult = null;
+      this.lastEntityDocumentId = '';
+      this.IsNamingClusters = false;
+      this.userEditedLabelsByClusterId.clear();
+      this.cdr.markForCheck();
+      if (idChanged || value !== null) {
+        this.scheduleRecluster();
+      }
     }
   }
   get entity(): EntityInfo | null {
@@ -342,11 +368,12 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
   @Input()
   set config(value: Record<string, unknown>) {
     const prev = this.ActiveConfig;
-    const next = ToClusterViewConfig(value ?? {});
+    const sanitizedRaw = this.stripCachedLabelsIfFls(value ?? {}, this._entity);
+    const next = ToClusterViewConfig(sanitizedRaw);
     // Only re-cluster when clustering-affecting inputs actually changed. Updating cachedLabels,
     // overlay toggles, or colorBy must NOT trigger a re-cluster loop or recompute UMAP/K-Means.
     const clusteringChanged = this.hasClusteringInputsChanged(prev, next);
-    this._config = value ?? {};
+    this._config = sanitizedRaw;
     this.ActiveConfig = next;
     if (clusteringChanged) {
       this.scheduleRecluster();
@@ -543,11 +570,11 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
 
       const cfg = this.buildClusterConfig(entity, docID);
       const result = await this.clusteringService.RunClustering(vectors, cfg);
-      if (this.isStale(token)) {
+      if (this.isStale(token) || !this._entity || this._entity !== entity) {
         return;
       }
 
-      this.FieldPriority = this.computeFieldPriority(entity);
+      this.FieldPriority = this.computeFieldPriority(this._entity);
       const fingerprint = ComputeClusterMembershipFingerprint(
         this.ActiveConfig.algorithm,
         this.ActiveConfig.k,
@@ -560,7 +587,7 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
       this.userEditedLabelsByClusterId.clear();
 
       if (this.ActiveConfig.nameClusters) {
-        const cached = this.findCachedLabels(entity, fingerprint, result.Clusters);
+        const cached = this.findCachedLabels(this._entity, fingerprint, result.Clusters);
         if (cached) {
           const labeledClusters = this.buildLabeledClusters(result.Clusters, cached);
           this.applyResult(token, result.Points, labeledClusters);
@@ -572,7 +599,7 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
 
       // Fire LLM cluster naming in the background (non-blocking) when enabled and both caches missed.
       if (this.ActiveConfig.nameClusters) {
-        void this.fetchAndPersistClusterLabelsFromLLM(gqlProvider, token, entity, result, fingerprint);
+        void this.fetchAndPersistClusterLabelsFromLLM(gqlProvider, token, this._entity, result, fingerprint);
       }
     } catch (err) {
       this.applyError(token, err instanceof Error ? err.message : String(err));
@@ -775,21 +802,13 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
    */
   public OnLabelEdited(event: { ClusterId: number; OldLabel: string; NewLabel: string }): void {
     const trimmed = event.NewLabel.trim();
-    if (!trimmed || this.isDestroyed) {
+    if (!trimmed || this.isDestroyed || !this.lastFingerprint || this.Clusters.length === 0) {
       return;
     }
     this.userEditedLabelsByClusterId.set(event.ClusterId, trimmed);
     this.applyLabelsToClusters([{ ClusterId: event.ClusterId, Label: trimmed, IsUserEdited: true }]);
     if (this._entity) {
-      const fingerprint =
-        this.lastFingerprint ??
-        ComputeClusterMembershipFingerprint(
-          this.ActiveConfig.algorithm,
-          this.ActiveConfig.k,
-          this.lastEntityDocumentId,
-          this.Points
-        );
-      this.lastFingerprint = fingerprint;
+      const fingerprint = this.lastFingerprint;
       const priorUserEdited = new Set<number>(
         (this.ActiveConfig.cachedLabels?.labels ?? [])
           .filter((l) => l.isUserEdited)
@@ -947,14 +966,20 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
   }
 
   private buildUserLabelCacheKey(entity: EntityInfo, fingerprint: string): string | null {
+    return this.buildUserLabelCacheKeyFromSecurity(entity, fingerprint, this.captureFlsSecurityContext(entity));
+  }
+
+  private buildUserLabelCacheKeyFromSecurity(
+    entity: EntityInfo,
+    fingerprint: string,
+    security: { flsApplies: boolean; userId: string | null; flsPolicyHash: string }
+  ): string | null {
     const normalizedEntityId = entity.ID.trim().toLowerCase();
-    if (!this.entityHasFieldLevelSecurity(entity)) {
+    if (!security.flsApplies) {
       return `mj.cluster.labels.${normalizedEntityId}.${fingerprint}`;
     }
-    // Fail-closed for FLS entities: require an authenticated user ID and include the FLS policy hash
-    const userId = this.ProviderToUse?.CurrentUser?.ID;
-    const flsHash = this.computeFlsPolicyHash(this.getDeniedReadFieldSet(entity));
-    return UserScopedCacheKey(userId, 'mj.cluster.labels', normalizedEntityId, fingerprint, flsHash);
+    // Fail-closed for FLS entities: require an authenticated user ID and include the exact captured FLS policy hash
+    return UserScopedCacheKey(security.userId, 'mj.cluster.labels', normalizedEntityId, fingerprint, security.flsPolicyHash);
   }
 
   private readUserLabelCache(entity: EntityInfo, fingerprint: string): ClusterLabelCache | null {
@@ -974,9 +999,13 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
     }
   }
 
-  private writeUserLabelCache(entity: EntityInfo, cache: ClusterLabelCache): void {
+  private writeUserLabelCache(
+    entity: EntityInfo,
+    cache: ClusterLabelCache,
+    security: { flsApplies: boolean; userId: string | null; flsPolicyHash: string }
+  ): void {
     try {
-      const cacheKey = this.buildUserLabelCacheKey(entity, cache.fingerprint);
+      const cacheKey = this.buildUserLabelCacheKeyFromSecurity(entity, cache.fingerprint, security);
       if (!cacheKey) {
         return;
       }
@@ -986,13 +1015,22 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
     }
   }
 
-  private persistCachedLabels(entity: EntityInfo, cache: ClusterLabelCache): void {
-    if (this.isDestroyed) {
+  private persistCachedLabels(
+    entity: EntityInfo,
+    cache: ClusterLabelCache,
+    expectedSecurity?: { flsApplies: boolean; userId: string | null; flsPolicyHash: string }
+  ): void {
+    if (this.isDestroyed || !this._entity || this._entity !== entity) {
       return;
     }
-    this.writeUserLabelCache(entity, cache);
+    const currentSecurity = this.captureFlsSecurityContext(this._entity);
+    if (expectedSecurity && !this.isSameFlsSecurityContext(currentSecurity, expectedSecurity)) {
+      return;
+    }
+    const effectiveSecurity = expectedSecurity ?? currentSecurity;
+    this.writeUserLabelCache(entity, cache, effectiveSecurity);
     // Never write labels into shared UserView config on FLS-protected entities!
-    if (this.entityHasFieldLevelSecurity(entity)) {
+    if (effectiveSecurity.flsApplies) {
       return;
     }
     this.ActiveConfig = { ...this.ActiveConfig, cachedLabels: cache };
@@ -1015,13 +1053,20 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
     this.IsNamingClusters = true;
     this.cdr.detectChanges();
     try {
-      const clusterLabels = await this.requestClusterLabelsFromLLM(gqlProvider, token, entity, result);
-      if (this.isStale(token) || !clusterLabels || clusterLabels.length === 0) {
+      const response = await this.requestClusterLabelsFromLLM(gqlProvider, token, entity, result);
+      if (this.isStale(token) || !response || response.labels.length === 0) {
+        return;
+      }
+      if (!this._entity || this._entity !== entity) {
+        return;
+      }
+      const postApplySecurity = this.captureFlsSecurityContext(this._entity);
+      if (!this.isSameFlsSecurityContext(postApplySecurity, response.dispatchSecurity)) {
         return;
       }
       // Preserve any inline manual edits performed while the LLM call was in flight
       const mergedById = new Map<number, ClusterLabel>();
-      for (const label of clusterLabels) {
+      for (const label of response.labels) {
         mergedById.set(label.ClusterId, label);
       }
       for (const [editedId, editedText] of this.userEditedLabelsByClusterId.entries()) {
@@ -1043,7 +1088,7 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
           isUserEdited: l.IsUserEdited,
         })),
       };
-      this.persistCachedLabels(entity, cache);
+      this.persistCachedLabels(entity, cache, response.dispatchSecurity);
       this.cdr.detectChanges();
     } finally {
       if (!this.isStale(token)) {
@@ -1053,26 +1098,56 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
     }
   }
 
+  /** Strips `cachedLabels` from outgoing/incoming view config maps on FLS-protected entities. */
+  private stripCachedLabelsIfFls(
+    raw: Record<string, unknown>,
+    entity: EntityInfo | null = this._entity
+  ): Record<string, unknown> {
+    if (!this.entityHasFieldLevelSecurity(entity) || !('cachedLabels' in raw)) {
+      return raw;
+    }
+    const sanitized = { ...raw };
+    delete sanitized['cachedLabels'];
+    return sanitized;
+  }
+
+  /** Captures the active user + FLS policy context to detect mid-flight permission changes across awaits. */
+  private captureFlsSecurityContext(entity: EntityInfo): {
+    flsApplies: boolean;
+    userId: string | null;
+    flsPolicyHash: string;
+  } {
+    const flsApplies = this.entityHasFieldLevelSecurity(entity);
+    const rawId = this.ProviderToUse?.CurrentUser?.ID;
+    const userId = typeof rawId === 'string' && rawId.trim().length > 0 ? rawId.trim().toLowerCase() : null;
+    const flsPolicyHash = this.computeFlsPolicyHash(this.getDeniedReadFieldSet(entity));
+    return { flsApplies, userId, flsPolicyHash };
+  }
+
+  private isSameFlsSecurityContext(
+    a: { flsApplies: boolean; userId: string | null; flsPolicyHash: string },
+    b: { flsApplies: boolean; userId: string | null; flsPolicyHash: string }
+  ): boolean {
+    return a.flsApplies === b.flsApplies && a.userId === b.userId && a.flsPolicyHash === b.flsPolicyHash;
+  }
+
   /**
    * Sends FLS-scrubbed sample records per cluster to the "Cluster Naming" AI prompt and returns
-   * the parsed labels. Best-effort: failures are logged and return `null` so provisional
-   * "Cluster N" labels remain intact. Returns `null` if the run became stale or destroyed.
+   * the parsed labels along with the captured dispatch FLS security context. Revalidates FLS
+   * context against live `this._entity` after `EnsureLoaded()` and again after `RunAIPrompt()`
+   * so any entity replacement or permission revocation mid-flight aborts fail-closed.
    */
   private async requestClusterLabelsFromLLM(
     gqlProvider: GraphQLDataProvider,
     token: number,
     entity: EntityInfo,
     result: ClusterVisualizationResult
-  ): Promise<ClusterLabel[] | null> {
+  ): Promise<{ labels: ClusterLabel[]; dispatchSecurity: { flsApplies: boolean; userId: string | null; flsPolicyHash: string } } | null> {
     try {
-      const clusterData = this.buildClusterDataForPrompt(result, entity);
-      if (!clusterData) {
-        return null;
-      }
-
-      // AIEngineBase is deferred at startup; ensure it's loaded before reading .Prompts.
+      // AIEngineBase is deferred at startup; load BEFORE reading FLS-scrubbed prompt data so
+      // permissions revoked during EnsureLoaded() are reflected in the outbound prompt.
       await AIEngineBase.Instance.EnsureLoaded();
-      if (this.isStale(token)) {
+      if (this.isStale(token) || !this._entity || this._entity !== entity) {
         return null;
       }
       const promptEntity = AIEngineBase.Instance.Prompts.find((p) => p.Name === 'Cluster Naming');
@@ -1081,27 +1156,42 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
         return null;
       }
 
+      const clusterData = this.buildClusterDataForPrompt(result, this._entity);
+      if (!clusterData) {
+        return null;
+      }
+
+      // Capture security snapshot immediately before dispatching the LLM request
+      const dispatchSecurity = this.captureFlsSecurityContext(this._entity);
+
       const aiClient = new GraphQLAIClient(gqlProvider);
       const promptResult = await aiClient.RunAIPrompt({
         promptId: promptEntity.ID,
         data: { clusterData },
       });
 
-      if (this.isStale(token) || !promptResult.success || !promptResult.parsedResult) {
+      if (this.isStale(token) || !this._entity || this._entity !== entity || !promptResult.success || !promptResult.parsedResult) {
         return null;
       }
 
-      const labels = promptResult.parsedResult as Array<{ clusterId: number; label: string }>;
-      if (!Array.isArray(labels)) {
+      // Revalidate FLS context against live `this._entity` after RunAIPrompt resolves
+      const postSecurity = this.captureFlsSecurityContext(this._entity);
+      if (!this.isSameFlsSecurityContext(postSecurity, dispatchSecurity)) {
         return null;
       }
-      return labels
+
+      const rawLabels = promptResult.parsedResult as Array<{ clusterId: number; label: string }>;
+      if (!Array.isArray(rawLabels)) {
+        return null;
+      }
+      const labels = rawLabels
         .filter((l) => typeof l?.clusterId === 'number' && typeof l?.label === 'string' && l.label.trim().length > 0)
         .map((l) => ({
           ClusterId: l.clusterId,
           Label: l.label.trim(),
           IsUserEdited: false,
         }));
+      return { labels, dispatchSecurity };
     } catch (error) {
       console.warn('[ClusterViewRenderer] LLM cluster naming failed:', error);
       return null;
@@ -1115,11 +1205,11 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
     }
 
     const deniedFields = this.getDeniedReadFieldSet(entity);
+    const flsApplies = this.entityHasFieldLevelSecurity(entity);
     const allowedSampleFields = ['Name', 'Title', 'Description', 'Entity', 'Status', 'Type'].filter(
       (f) => !deniedFields.has(f.toLowerCase())
     );
-    const nameFieldDenied =
-      entity.NameField != null && deniedFields.has(entity.NameField.Name.trim().toLowerCase());
+    const suppressLabelFallback = flsApplies || deniedFields.size > 0;
 
     const lines: string[] = [];
     for (const cluster of result.Clusters) {
@@ -1136,7 +1226,7 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
           .filter((f) => meta[f])
           .map((f) => `${f}: ${meta[f]}`)
           .join(', ');
-        const safeFallback = nameFieldDenied ? `Record ${point.VectorKey}` : point.Label;
+        const safeFallback = suppressLabelFallback ? `Record ${point.VectorKey}` : point.Label;
         lines.push(`- ${fields || safeFallback}`);
       }
       lines.push('');
@@ -1209,8 +1299,9 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
 
   public ToggleOverlay(key: 'showConvexHulls' | 'showOutlierCallouts' | 'showSemanticLabels'): void {
     const nextValue = !this.ActiveConfig[key];
-    this.ActiveConfig = { ...this.ActiveConfig, [key]: nextValue };
-    this._config = { ...this._config, [key]: nextValue };
+    const nextRaw = this.stripCachedLabelsIfFls({ ...this._config, [key]: nextValue }, this._entity);
+    this._config = nextRaw;
+    this.ActiveConfig = ToClusterViewConfig(nextRaw);
     this.configChanged.emit(this._config);
     this.cdr.detectChanges();
   }
