@@ -1,4 +1,4 @@
--- @mj-pg-provenance: split-bake v1 source=V202612130500__v6.3.x__Meeting_ExternalAccess_WaitingRoom_Moderation_RLS.sql source-sha256=273c86d3e28738f87eca702e449550b6340c847901bf826a31ab07e15add7002 mode=needs-hand-rebaked
+-- @mj-pg-provenance: split-bake v1 source=V202612130500__v6.3.x__Meeting_ExternalAccess_WaitingRoom_Moderation_RLS.sql source-sha256=a66e1805459dd0eafebb7f7bc89d9b70475274241d132541bd1ccadf87e4c06f mode=needs-hand-rebaked
 -- ============================================================================
 -- MemberJunction PostgreSQL Migration — V202612130500__v6.3.x__Meeting_ExternalAccess_WaitingRoom_Moderation_RLS.sql
 -- Split-and-regenerate with INLINE NATIVE CodeGen baking: hand-written DDL transpiled
@@ -1564,147 +1564,201 @@ UPDATE __mj."EntityField"
    AND "Name" = 'LobbyMessagesJSON';
 
 INSERT INTO __mj."RowLevelSecurityFilter" (
-  "ID", "Name", "Description", "FilterText", "PlatformVariants", "__mj_CreatedAt", "__mj_UpdatedAt"
+  "ID", "Name", "Description", "FilterText", "PlatformVariants", "EnforcementAnalysis", "EnforcementLayer", "EnforcementAnalyzedAt", "__mj_CreatedAt", "__mj_UpdatedAt"
 ) VALUES (
   'FF5FD717-C80C-4359-AF39-C8F7DAE8115B',
   'UI: Meetings - Readable Rows',
   'Allows reading MJ: Meetings only when the caller is HostUserID or an unbanned MeetingParticipant.',
   '([HostUserID] = ''{{UserID}}'' OR [ID] IN (SELECT [mp].[MeetingID] FROM [__mj].[MeetingParticipant] [mp] WHERE [mp].[UserID] = ''{{UserID}}'' AND [mp].[BannedAt] IS NULL))',
   '{"FilterText":{"postgresql":"(\"HostUserID\" = ''{{UserID}}'' OR \"ID\" IN (SELECT mp.\"MeetingID\" FROM \"__mj\".\"MeetingParticipant\" mp WHERE mp.\"UserID\" = ''{{UserID}}'' AND mp.\"BannedAt\" IS NULL))"},"_meta":{"translatedBy":"manual","sourceDialect":"sqlserver","verified":true}}',
+  '{"ClassifierVersion":"1.1.0","AnalyzedAt":"2026-12-13T18:51:52.273Z","Platforms":{"sqlserver":{"Platform":"sqlserver","Layer":"Native","Reasons":[],"ReferencedObjects":[{"Schema":"__mj","Name":"MeetingParticipant","Kind":"Table","IsSelfReference":false}],"ReferencedColumns":[{"TableOrAlias":null,"Column":"HostUserID","TargetScope":"EntityBaseTable"},{"TableOrAlias":null,"Column":"ID","TargetScope":"EntityBaseTable"},{"TableOrAlias":"mp","Column":"MeetingID","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp","Column":"UserID","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp","Column":"BannedAt","TargetScope":"SubqueryObject"}],"Tokens":["UserID"],"BaseTableColumnsUsed":["HostUserID","ID"],"RequiredParentJoins":[],"RewritableViews":[],"RequiredIndexes":[{"SchemaName":"__mj","TableName":"Meeting","Columns":["HostUserID"],"Reason":"Filtered by RLS predicate on ''MJ: Meetings''"},{"SchemaName":"__mj","TableName":"MeetingParticipant","Columns":["MeetingID","UserID","BannedAt"],"Reason":"Subquery semi-join projected key in RLS predicate"}],"RequiresSelfReferenceHelper":false},"postgresql":{"Platform":"postgresql","Layer":"Native","Reasons":[],"ReferencedObjects":[{"Schema":"__mj","Name":"MeetingParticipant","Kind":"Table","IsSelfReference":false}],"ReferencedColumns":[{"TableOrAlias":null,"Column":"HostUserID","TargetScope":"EntityBaseTable"},{"TableOrAlias":null,"Column":"ID","TargetScope":"EntityBaseTable"},{"TableOrAlias":"mp","Column":"MeetingID","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp","Column":"UserID","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp","Column":"BannedAt","TargetScope":"SubqueryObject"}],"Tokens":["UserID"],"BaseTableColumnsUsed":["HostUserID","ID"],"RequiredParentJoins":[],"RewritableViews":[],"RequiredIndexes":[{"SchemaName":"__mj","TableName":"Meeting","Columns":["HostUserID"],"Reason":"Filtered by RLS predicate on ''MJ: Meetings''"},{"SchemaName":"__mj","TableName":"MeetingParticipant","Columns":["MeetingID","UserID","BannedAt"],"Reason":"Subquery semi-join projected key in RLS predicate"}],"RequiresSelfReferenceHelper":false}},"BoundEntities":["MJ: Meetings"]}',
+  'Native',
+  '2026-12-13T18:51:52.273Z'::timestamptz,
   NOW(),
   NOW()
 ) ON CONFLICT ("ID") DO UPDATE
   SET "Description" = EXCLUDED."Description",
       "FilterText" = EXCLUDED."FilterText",
       "PlatformVariants" = EXCLUDED."PlatformVariants",
+      "EnforcementAnalysis" = EXCLUDED."EnforcementAnalysis",
+      "EnforcementLayer" = EXCLUDED."EnforcementLayer",
+      "EnforcementAnalyzedAt" = EXCLUDED."EnforcementAnalyzedAt",
       "__mj_UpdatedAt" = NOW();
 
 INSERT INTO __mj."RowLevelSecurityFilter" (
-  "ID", "Name", "Description", "FilterText", "PlatformVariants", "__mj_CreatedAt", "__mj_UpdatedAt"
+  "ID", "Name", "Description", "FilterText", "PlatformVariants", "EnforcementAnalysis", "EnforcementLayer", "EnforcementAnalyzedAt", "__mj_CreatedAt", "__mj_UpdatedAt"
 ) VALUES (
   'DD8CFCE4-2D7F-483D-9E29-9908EBCF14E7',
   'UI: Meetings - Creatable Rows',
   'Allows creating MJ: Meetings rows only when HostUserID matches the caller.',
   '[HostUserID] = ''{{UserID}}''',
   '{"FilterText":{"postgresql":"\"HostUserID\" = ''{{UserID}}''"},"_meta":{"translatedBy":"manual","sourceDialect":"sqlserver","verified":true}}',
+  '{"ClassifierVersion":"1.1.0","AnalyzedAt":"2026-12-13T18:51:52.271Z","Platforms":{"sqlserver":{"Platform":"sqlserver","Layer":"Native","Reasons":[],"ReferencedObjects":[],"ReferencedColumns":[{"TableOrAlias":null,"Column":"HostUserID","TargetScope":"EntityBaseTable"}],"Tokens":["UserID"],"BaseTableColumnsUsed":["HostUserID"],"RequiredParentJoins":[],"RewritableViews":[],"RequiredIndexes":[{"SchemaName":"__mj","TableName":"Meeting","Columns":["HostUserID"],"Reason":"Filtered by RLS predicate on ''MJ: Meetings''"}],"RequiresSelfReferenceHelper":false},"postgresql":{"Platform":"postgresql","Layer":"Native","Reasons":[],"ReferencedObjects":[],"ReferencedColumns":[{"TableOrAlias":null,"Column":"HostUserID","TargetScope":"EntityBaseTable"}],"Tokens":["UserID"],"BaseTableColumnsUsed":["HostUserID"],"RequiredParentJoins":[],"RewritableViews":[],"RequiredIndexes":[{"SchemaName":"__mj","TableName":"Meeting","Columns":["HostUserID"],"Reason":"Filtered by RLS predicate on ''MJ: Meetings''"}],"RequiresSelfReferenceHelper":false}},"BoundEntities":["MJ: Meetings"]}',
+  'Native',
+  '2026-12-13T18:51:52.271Z'::timestamptz,
   NOW(),
   NOW()
 ) ON CONFLICT ("ID") DO UPDATE
   SET "Description" = EXCLUDED."Description",
       "FilterText" = EXCLUDED."FilterText",
       "PlatformVariants" = EXCLUDED."PlatformVariants",
+      "EnforcementAnalysis" = EXCLUDED."EnforcementAnalysis",
+      "EnforcementLayer" = EXCLUDED."EnforcementLayer",
+      "EnforcementAnalyzedAt" = EXCLUDED."EnforcementAnalyzedAt",
       "__mj_UpdatedAt" = NOW();
 
 INSERT INTO __mj."RowLevelSecurityFilter" (
-  "ID", "Name", "Description", "FilterText", "PlatformVariants", "__mj_CreatedAt", "__mj_UpdatedAt"
+  "ID", "Name", "Description", "FilterText", "PlatformVariants", "EnforcementAnalysis", "EnforcementLayer", "EnforcementAnalyzedAt", "__mj_CreatedAt", "__mj_UpdatedAt"
 ) VALUES (
   'D488FE0B-84DE-4B7E-A5EE-FB8778C195A0',
   'UI: Meetings - Updatable Rows',
   'Allows updating MJ: Meetings rows only when the caller is the meeting Host or an unbanned CoHost.',
   '([HostUserID] = ''{{UserID}}'' OR [ID] IN (SELECT [mp].[MeetingID] FROM [__mj].[MeetingParticipant] [mp] WHERE [mp].[UserID] = ''{{UserID}}'' AND [mp].[Role] IN (N''Host'', N''CoHost'') AND [mp].[BannedAt] IS NULL))',
   '{"FilterText":{"postgresql":"(\"HostUserID\" = ''{{UserID}}'' OR \"ID\" IN (SELECT mp.\"MeetingID\" FROM \"__mj\".\"MeetingParticipant\" mp WHERE mp.\"UserID\" = ''{{UserID}}'' AND mp.\"Role\" IN (''Host'', ''CoHost'') AND mp.\"BannedAt\" IS NULL))"},"_meta":{"translatedBy":"manual","sourceDialect":"sqlserver","verified":true}}',
+  '{"ClassifierVersion":"1.1.0","AnalyzedAt":"2026-12-13T18:51:52.274Z","Platforms":{"sqlserver":{"Platform":"sqlserver","Layer":"Native","Reasons":[],"ReferencedObjects":[{"Schema":"__mj","Name":"MeetingParticipant","Kind":"Table","IsSelfReference":false}],"ReferencedColumns":[{"TableOrAlias":null,"Column":"HostUserID","TargetScope":"EntityBaseTable"},{"TableOrAlias":null,"Column":"ID","TargetScope":"EntityBaseTable"},{"TableOrAlias":"mp","Column":"MeetingID","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp","Column":"UserID","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp","Column":"Role","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp","Column":"BannedAt","TargetScope":"SubqueryObject"}],"Tokens":["UserID"],"BaseTableColumnsUsed":["HostUserID","ID"],"RequiredParentJoins":[],"RewritableViews":[],"RequiredIndexes":[{"SchemaName":"__mj","TableName":"Meeting","Columns":["HostUserID"],"Reason":"Filtered by RLS predicate on ''MJ: Meetings''"},{"SchemaName":"__mj","TableName":"MeetingParticipant","Columns":["MeetingID","UserID","BannedAt","Role"],"Reason":"Subquery semi-join projected key in RLS predicate"}],"RequiresSelfReferenceHelper":false},"postgresql":{"Platform":"postgresql","Layer":"Native","Reasons":[],"ReferencedObjects":[{"Schema":"__mj","Name":"MeetingParticipant","Kind":"Table","IsSelfReference":false}],"ReferencedColumns":[{"TableOrAlias":null,"Column":"HostUserID","TargetScope":"EntityBaseTable"},{"TableOrAlias":null,"Column":"ID","TargetScope":"EntityBaseTable"},{"TableOrAlias":"mp","Column":"MeetingID","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp","Column":"UserID","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp","Column":"Role","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp","Column":"BannedAt","TargetScope":"SubqueryObject"}],"Tokens":["UserID"],"BaseTableColumnsUsed":["HostUserID","ID"],"RequiredParentJoins":[],"RewritableViews":[],"RequiredIndexes":[{"SchemaName":"__mj","TableName":"Meeting","Columns":["HostUserID"],"Reason":"Filtered by RLS predicate on ''MJ: Meetings''"},{"SchemaName":"__mj","TableName":"MeetingParticipant","Columns":["MeetingID","UserID","BannedAt","Role"],"Reason":"Subquery semi-join projected key in RLS predicate"}],"RequiresSelfReferenceHelper":false}},"BoundEntities":["MJ: Meetings"]}',
+  'Native',
+  '2026-12-13T18:51:52.274Z'::timestamptz,
   NOW(),
   NOW()
 ) ON CONFLICT ("ID") DO UPDATE
   SET "Description" = EXCLUDED."Description",
       "FilterText" = EXCLUDED."FilterText",
       "PlatformVariants" = EXCLUDED."PlatformVariants",
+      "EnforcementAnalysis" = EXCLUDED."EnforcementAnalysis",
+      "EnforcementLayer" = EXCLUDED."EnforcementLayer",
+      "EnforcementAnalyzedAt" = EXCLUDED."EnforcementAnalyzedAt",
       "__mj_UpdatedAt" = NOW();
 
 INSERT INTO __mj."RowLevelSecurityFilter" (
-  "ID", "Name", "Description", "FilterText", "PlatformVariants", "__mj_CreatedAt", "__mj_UpdatedAt"
+  "ID", "Name", "Description", "FilterText", "PlatformVariants", "EnforcementAnalysis", "EnforcementLayer", "EnforcementAnalyzedAt", "__mj_CreatedAt", "__mj_UpdatedAt"
 ) VALUES (
   '8807AA3E-8489-4795-8908-56C2AAF1B9AF',
   'UI: Meetings - Host Deletable Rows',
   'Allows deleting MJ: Meetings rows only for the meeting HostUserID.',
   '[HostUserID] = ''{{UserID}}''',
   '{"FilterText":{"postgresql":"\"HostUserID\" = ''{{UserID}}''"},"_meta":{"translatedBy":"manual","sourceDialect":"sqlserver","verified":true}}',
+  '{"ClassifierVersion":"1.1.0","AnalyzedAt":"2026-12-13T18:51:52.269Z","Platforms":{"sqlserver":{"Platform":"sqlserver","Layer":"Native","Reasons":[],"ReferencedObjects":[],"ReferencedColumns":[{"TableOrAlias":null,"Column":"HostUserID","TargetScope":"EntityBaseTable"}],"Tokens":["UserID"],"BaseTableColumnsUsed":["HostUserID"],"RequiredParentJoins":[],"RewritableViews":[],"RequiredIndexes":[{"SchemaName":"__mj","TableName":"Meeting","Columns":["HostUserID"],"Reason":"Filtered by RLS predicate on ''MJ: Meetings''"}],"RequiresSelfReferenceHelper":false},"postgresql":{"Platform":"postgresql","Layer":"Native","Reasons":[],"ReferencedObjects":[],"ReferencedColumns":[{"TableOrAlias":null,"Column":"HostUserID","TargetScope":"EntityBaseTable"}],"Tokens":["UserID"],"BaseTableColumnsUsed":["HostUserID"],"RequiredParentJoins":[],"RewritableViews":[],"RequiredIndexes":[{"SchemaName":"__mj","TableName":"Meeting","Columns":["HostUserID"],"Reason":"Filtered by RLS predicate on ''MJ: Meetings''"}],"RequiresSelfReferenceHelper":false}},"BoundEntities":["MJ: Meetings"]}',
+  'Native',
+  '2026-12-13T18:51:52.269Z'::timestamptz,
   NOW(),
   NOW()
 ) ON CONFLICT ("ID") DO UPDATE
   SET "Description" = EXCLUDED."Description",
       "FilterText" = EXCLUDED."FilterText",
       "PlatformVariants" = EXCLUDED."PlatformVariants",
+      "EnforcementAnalysis" = EXCLUDED."EnforcementAnalysis",
+      "EnforcementLayer" = EXCLUDED."EnforcementLayer",
+      "EnforcementAnalyzedAt" = EXCLUDED."EnforcementAnalyzedAt",
       "__mj_UpdatedAt" = NOW();
 
 INSERT INTO __mj."RowLevelSecurityFilter" (
-  "ID", "Name", "Description", "FilterText", "PlatformVariants", "__mj_CreatedAt", "__mj_UpdatedAt"
+  "ID", "Name", "Description", "FilterText", "PlatformVariants", "EnforcementAnalysis", "EnforcementLayer", "EnforcementAnalyzedAt", "__mj_CreatedAt", "__mj_UpdatedAt"
 ) VALUES (
   'C6B09C33-CB4E-41A7-AFFF-350319155847',
   'UI: Meeting Participants - Readable Rows',
-  'Allows reading MJ: Meeting Participants only when the caller is the parent Meeting host or an unbanned participant in that Meeting.',
-  '([MeetingID] IN (SELECT [m].[ID] FROM [__mj].[Meeting] [m] WHERE [m].[HostUserID] = ''{{UserID}}'') OR [MeetingID] IN (SELECT [mp].[MeetingID] FROM [__mj].[MeetingParticipant] [mp] WHERE [mp].[UserID] = ''{{UserID}}'' AND [mp].[BannedAt] IS NULL))',
-  '{"FilterText":{"postgresql":"(\"MeetingID\" IN (SELECT m.\"ID\" FROM \"__mj\".\"Meeting\" m WHERE m.\"HostUserID\" = ''{{UserID}}'') OR \"MeetingID\" IN (SELECT mp.\"MeetingID\" FROM \"__mj\".\"MeetingParticipant\" mp WHERE mp.\"UserID\" = ''{{UserID}}'' AND mp.\"BannedAt\" IS NULL))"},"_meta":{"translatedBy":"manual","sourceDialect":"sqlserver","verified":true}}',
+  'Allows reading MJ: Meeting Participants only for the caller''s own unbanned row or for the parent Meeting HostUserID.',
+  '(([UserID] = ''{{UserID}}'' AND [BannedAt] IS NULL) OR [MeetingID] IN (SELECT [m].[ID] FROM [__mj].[Meeting] [m] WHERE [m].[HostUserID] = ''{{UserID}}''))',
+  '{"FilterText":{"postgresql":"((\"UserID\" = ''{{UserID}}'' AND \"BannedAt\" IS NULL) OR \"MeetingID\" IN (SELECT m.\"ID\" FROM \"__mj\".\"Meeting\" m WHERE m.\"HostUserID\" = ''{{UserID}}''))"},"_meta":{"translatedBy":"manual","sourceDialect":"sqlserver","verified":true}}',
+  '{"ClassifierVersion":"1.1.0","AnalyzedAt":"2026-12-13T18:51:52.263Z","Platforms":{"sqlserver":{"Platform":"sqlserver","Layer":"Native","Reasons":[],"ReferencedObjects":[{"Schema":"__mj","Name":"Meeting","Kind":"Table","IsSelfReference":false}],"ReferencedColumns":[{"TableOrAlias":null,"Column":"UserID","TargetScope":"EntityBaseTable"},{"TableOrAlias":null,"Column":"BannedAt","TargetScope":"EntityBaseTable"},{"TableOrAlias":null,"Column":"MeetingID","TargetScope":"EntityBaseTable"},{"TableOrAlias":"m","Column":"ID","TargetScope":"SubqueryObject"},{"TableOrAlias":"m","Column":"HostUserID","TargetScope":"SubqueryObject"}],"Tokens":["UserID"],"BaseTableColumnsUsed":["BannedAt","MeetingID","UserID"],"RequiredParentJoins":[],"RewritableViews":[],"RequiredIndexes":[{"SchemaName":"__mj","TableName":"Meeting","Columns":["HostUserID"],"Reason":"Subquery semi-join projected key in RLS predicate"},{"SchemaName":"__mj","TableName":"MeetingParticipant","Columns":["UserID","MeetingID","BannedAt"],"Reason":"Filtered by RLS predicate on ''MJ: Meeting Participants''"}],"RequiresSelfReferenceHelper":false},"postgresql":{"Platform":"postgresql","Layer":"Native","Reasons":[],"ReferencedObjects":[{"Schema":"__mj","Name":"Meeting","Kind":"Table","IsSelfReference":false}],"ReferencedColumns":[{"TableOrAlias":null,"Column":"UserID","TargetScope":"EntityBaseTable"},{"TableOrAlias":null,"Column":"BannedAt","TargetScope":"EntityBaseTable"},{"TableOrAlias":null,"Column":"MeetingID","TargetScope":"EntityBaseTable"},{"TableOrAlias":"m","Column":"ID","TargetScope":"SubqueryObject"},{"TableOrAlias":"m","Column":"HostUserID","TargetScope":"SubqueryObject"}],"Tokens":["UserID"],"BaseTableColumnsUsed":["BannedAt","MeetingID","UserID"],"RequiredParentJoins":[],"RewritableViews":[],"RequiredIndexes":[{"SchemaName":"__mj","TableName":"Meeting","Columns":["HostUserID"],"Reason":"Subquery semi-join projected key in RLS predicate"},{"SchemaName":"__mj","TableName":"MeetingParticipant","Columns":["UserID","MeetingID","BannedAt"],"Reason":"Filtered by RLS predicate on ''MJ: Meeting Participants''"}],"RequiresSelfReferenceHelper":false}},"BoundEntities":["MJ: Meeting Participants"]}',
+  'Native',
+  '2026-12-13T18:51:52.263Z'::timestamptz,
   NOW(),
   NOW()
 ) ON CONFLICT ("ID") DO UPDATE
   SET "Description" = EXCLUDED."Description",
       "FilterText" = EXCLUDED."FilterText",
       "PlatformVariants" = EXCLUDED."PlatformVariants",
+      "EnforcementAnalysis" = EXCLUDED."EnforcementAnalysis",
+      "EnforcementLayer" = EXCLUDED."EnforcementLayer",
+      "EnforcementAnalyzedAt" = EXCLUDED."EnforcementAnalyzedAt",
       "__mj_UpdatedAt" = NOW();
 
 INSERT INTO __mj."RowLevelSecurityFilter" (
-  "ID", "Name", "Description", "FilterText", "PlatformVariants", "__mj_CreatedAt", "__mj_UpdatedAt"
+  "ID", "Name", "Description", "FilterText", "PlatformVariants", "EnforcementAnalysis", "EnforcementLayer", "EnforcementAnalyzedAt", "__mj_CreatedAt", "__mj_UpdatedAt"
 ) VALUES (
   '3771C549-19BE-4DEA-A5B0-FA29137EBEFA',
   'UI: Meeting Participants - Host Writable Rows',
-  'Restricts creating, updating, and deleting MJ: Meeting Participants to the parent Meeting Host or an unbanned CoHost.',
-  '([MeetingID] IN (SELECT [m].[ID] FROM [__mj].[Meeting] [m] WHERE [m].[HostUserID] = ''{{UserID}}'') OR [MeetingID] IN (SELECT [mp].[MeetingID] FROM [__mj].[MeetingParticipant] [mp] WHERE [mp].[UserID] = ''{{UserID}}'' AND [mp].[Role] IN (N''Host'', N''CoHost'') AND [mp].[BannedAt] IS NULL))',
-  '{"FilterText":{"postgresql":"(\"MeetingID\" IN (SELECT m.\"ID\" FROM \"__mj\".\"Meeting\" m WHERE m.\"HostUserID\" = ''{{UserID}}'') OR \"MeetingID\" IN (SELECT mp.\"MeetingID\" FROM \"__mj\".\"MeetingParticipant\" mp WHERE mp.\"UserID\" = ''{{UserID}}'' AND mp.\"Role\" IN (''Host'', ''CoHost'') AND mp.\"BannedAt\" IS NULL))"},"_meta":{"translatedBy":"manual","sourceDialect":"sqlserver","verified":true}}',
+  'Restricts creating, updating, and deleting MJ: Meeting Participants to the parent Meeting HostUserID (Co-Host moderation mutations enforce membership server-side).',
+  '[MeetingID] IN (SELECT [m].[ID] FROM [__mj].[Meeting] [m] WHERE [m].[HostUserID] = ''{{UserID}}'')',
+  '{"FilterText":{"postgresql":"\"MeetingID\" IN (SELECT m.\"ID\" FROM \"__mj\".\"Meeting\" m WHERE m.\"HostUserID\" = ''{{UserID}}'')"},"_meta":{"translatedBy":"manual","sourceDialect":"sqlserver","verified":true}}',
+  '{"ClassifierVersion":"1.1.0","AnalyzedAt":"2026-12-13T18:51:52.274Z","Platforms":{"sqlserver":{"Platform":"sqlserver","Layer":"Native","Reasons":[],"ReferencedObjects":[{"Schema":"__mj","Name":"Meeting","Kind":"Table","IsSelfReference":false}],"ReferencedColumns":[{"TableOrAlias":null,"Column":"MeetingID","TargetScope":"EntityBaseTable"},{"TableOrAlias":"m","Column":"ID","TargetScope":"SubqueryObject"},{"TableOrAlias":"m","Column":"HostUserID","TargetScope":"SubqueryObject"}],"Tokens":["UserID"],"BaseTableColumnsUsed":["MeetingID"],"RequiredParentJoins":[],"RewritableViews":[],"RequiredIndexes":[{"SchemaName":"__mj","TableName":"Meeting","Columns":["HostUserID"],"Reason":"Subquery semi-join projected key in RLS predicate"},{"SchemaName":"__mj","TableName":"MeetingParticipant","Columns":["MeetingID"],"Reason":"Filtered by RLS predicate on ''MJ: Meeting Participants''"}],"RequiresSelfReferenceHelper":false},"postgresql":{"Platform":"postgresql","Layer":"Native","Reasons":[],"ReferencedObjects":[{"Schema":"__mj","Name":"Meeting","Kind":"Table","IsSelfReference":false}],"ReferencedColumns":[{"TableOrAlias":null,"Column":"MeetingID","TargetScope":"EntityBaseTable"},{"TableOrAlias":"m","Column":"ID","TargetScope":"SubqueryObject"},{"TableOrAlias":"m","Column":"HostUserID","TargetScope":"SubqueryObject"}],"Tokens":["UserID"],"BaseTableColumnsUsed":["MeetingID"],"RequiredParentJoins":[],"RewritableViews":[],"RequiredIndexes":[{"SchemaName":"__mj","TableName":"Meeting","Columns":["HostUserID"],"Reason":"Subquery semi-join projected key in RLS predicate"},{"SchemaName":"__mj","TableName":"MeetingParticipant","Columns":["MeetingID"],"Reason":"Filtered by RLS predicate on ''MJ: Meeting Participants''"}],"RequiresSelfReferenceHelper":false}},"BoundEntities":["MJ: Meeting Participants"]}',
+  'Native',
+  '2026-12-13T18:51:52.274Z'::timestamptz,
   NOW(),
   NOW()
 ) ON CONFLICT ("ID") DO UPDATE
   SET "Description" = EXCLUDED."Description",
       "FilterText" = EXCLUDED."FilterText",
       "PlatformVariants" = EXCLUDED."PlatformVariants",
+      "EnforcementAnalysis" = EXCLUDED."EnforcementAnalysis",
+      "EnforcementLayer" = EXCLUDED."EnforcementLayer",
+      "EnforcementAnalyzedAt" = EXCLUDED."EnforcementAnalyzedAt",
       "__mj_UpdatedAt" = NOW();
 
 INSERT INTO __mj."RowLevelSecurityFilter" (
-  "ID", "Name", "Description", "FilterText", "PlatformVariants", "__mj_CreatedAt", "__mj_UpdatedAt"
+  "ID", "Name", "Description", "FilterText", "PlatformVariants", "EnforcementAnalysis", "EnforcementLayer", "EnforcementAnalyzedAt", "__mj_CreatedAt", "__mj_UpdatedAt"
 ) VALUES (
   '71E7A6B9-6E9E-4038-8DBA-C1978693AB8A',
   'UI: Meeting Waiting Room Entries - Readable Rows',
   'Allows reading MJ: Meeting Waiting Room Entries only for the parent Meeting Host/CoHost or the entry''s linked MeetingParticipant user.',
   '([MeetingID] IN (SELECT [m].[ID] FROM [__mj].[Meeting] [m] WHERE [m].[HostUserID] = ''{{UserID}}'') OR [MeetingID] IN (SELECT [mp].[MeetingID] FROM [__mj].[MeetingParticipant] [mp] WHERE [mp].[UserID] = ''{{UserID}}'' AND [mp].[Role] IN (N''Host'', N''CoHost'') AND [mp].[BannedAt] IS NULL) OR [MeetingParticipantID] IN (SELECT [mp2].[ID] FROM [__mj].[MeetingParticipant] [mp2] WHERE [mp2].[UserID] = ''{{UserID}}'' AND [mp2].[BannedAt] IS NULL))',
   '{"FilterText":{"postgresql":"(\"MeetingID\" IN (SELECT m.\"ID\" FROM \"__mj\".\"Meeting\" m WHERE m.\"HostUserID\" = ''{{UserID}}'') OR \"MeetingID\" IN (SELECT mp.\"MeetingID\" FROM \"__mj\".\"MeetingParticipant\" mp WHERE mp.\"UserID\" = ''{{UserID}}'' AND mp.\"Role\" IN (''Host'', ''CoHost'') AND mp.\"BannedAt\" IS NULL) OR \"MeetingParticipantID\" IN (SELECT mp2.\"ID\" FROM \"__mj\".\"MeetingParticipant\" mp2 WHERE mp2.\"UserID\" = ''{{UserID}}'' AND mp2.\"BannedAt\" IS NULL))"},"_meta":{"translatedBy":"manual","sourceDialect":"sqlserver","verified":true}}',
+  '{"ClassifierVersion":"1.1.0","AnalyzedAt":"2026-12-13T18:51:52.272Z","Platforms":{"sqlserver":{"Platform":"sqlserver","Layer":"Native","Reasons":[],"ReferencedObjects":[{"Schema":"__mj","Name":"Meeting","Kind":"Table","IsSelfReference":false},{"Schema":"__mj","Name":"MeetingParticipant","Kind":"Table","IsSelfReference":false}],"ReferencedColumns":[{"TableOrAlias":null,"Column":"MeetingID","TargetScope":"EntityBaseTable"},{"TableOrAlias":"m","Column":"ID","TargetScope":"SubqueryObject"},{"TableOrAlias":"m","Column":"HostUserID","TargetScope":"SubqueryObject"},{"TableOrAlias":null,"Column":"MeetingID","TargetScope":"EntityBaseTable"},{"TableOrAlias":"mp","Column":"MeetingID","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp","Column":"UserID","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp","Column":"Role","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp","Column":"BannedAt","TargetScope":"SubqueryObject"},{"TableOrAlias":null,"Column":"MeetingParticipantID","TargetScope":"EntityBaseTable"},{"TableOrAlias":"mp2","Column":"ID","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp2","Column":"UserID","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp2","Column":"BannedAt","TargetScope":"SubqueryObject"}],"Tokens":["UserID"],"BaseTableColumnsUsed":["MeetingID","MeetingParticipantID"],"RequiredParentJoins":[],"RewritableViews":[],"RequiredIndexes":[{"SchemaName":"__mj","TableName":"Meeting","Columns":["HostUserID"],"Reason":"Subquery semi-join projected key in RLS predicate"},{"SchemaName":"__mj","TableName":"MeetingParticipant","Columns":["MeetingID","UserID","BannedAt","Role"],"Reason":"Subquery semi-join projected key in RLS predicate"},{"SchemaName":"__mj","TableName":"MeetingWaitingRoomEntry","Columns":["MeetingID","MeetingParticipantID"],"Reason":"Filtered by RLS predicate on ''MJ: Meeting Waiting Room Entries''"}],"RequiresSelfReferenceHelper":false},"postgresql":{"Platform":"postgresql","Layer":"Native","Reasons":[],"ReferencedObjects":[{"Schema":"__mj","Name":"Meeting","Kind":"Table","IsSelfReference":false},{"Schema":"__mj","Name":"MeetingParticipant","Kind":"Table","IsSelfReference":false}],"ReferencedColumns":[{"TableOrAlias":null,"Column":"MeetingID","TargetScope":"EntityBaseTable"},{"TableOrAlias":"m","Column":"ID","TargetScope":"SubqueryObject"},{"TableOrAlias":"m","Column":"HostUserID","TargetScope":"SubqueryObject"},{"TableOrAlias":null,"Column":"MeetingID","TargetScope":"EntityBaseTable"},{"TableOrAlias":"mp","Column":"MeetingID","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp","Column":"UserID","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp","Column":"Role","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp","Column":"BannedAt","TargetScope":"SubqueryObject"},{"TableOrAlias":null,"Column":"MeetingParticipantID","TargetScope":"EntityBaseTable"},{"TableOrAlias":"mp2","Column":"ID","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp2","Column":"UserID","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp2","Column":"BannedAt","TargetScope":"SubqueryObject"}],"Tokens":["UserID"],"BaseTableColumnsUsed":["MeetingID","MeetingParticipantID"],"RequiredParentJoins":[],"RewritableViews":[],"RequiredIndexes":[{"SchemaName":"__mj","TableName":"Meeting","Columns":["HostUserID"],"Reason":"Subquery semi-join projected key in RLS predicate"},{"SchemaName":"__mj","TableName":"MeetingParticipant","Columns":["MeetingID","UserID","BannedAt","Role"],"Reason":"Subquery semi-join projected key in RLS predicate"},{"SchemaName":"__mj","TableName":"MeetingWaitingRoomEntry","Columns":["MeetingID","MeetingParticipantID"],"Reason":"Filtered by RLS predicate on ''MJ: Meeting Waiting Room Entries''"}],"RequiresSelfReferenceHelper":false}},"BoundEntities":["MJ: Meeting Waiting Room Entries"]}',
+  'Native',
+  '2026-12-13T18:51:52.272Z'::timestamptz,
   NOW(),
   NOW()
 ) ON CONFLICT ("ID") DO UPDATE
   SET "Description" = EXCLUDED."Description",
       "FilterText" = EXCLUDED."FilterText",
       "PlatformVariants" = EXCLUDED."PlatformVariants",
+      "EnforcementAnalysis" = EXCLUDED."EnforcementAnalysis",
+      "EnforcementLayer" = EXCLUDED."EnforcementLayer",
+      "EnforcementAnalyzedAt" = EXCLUDED."EnforcementAnalyzedAt",
       "__mj_UpdatedAt" = NOW();
 
 INSERT INTO __mj."RowLevelSecurityFilter" (
-  "ID", "Name", "Description", "FilterText", "PlatformVariants", "__mj_CreatedAt", "__mj_UpdatedAt"
+  "ID", "Name", "Description", "FilterText", "PlatformVariants", "EnforcementAnalysis", "EnforcementLayer", "EnforcementAnalyzedAt", "__mj_CreatedAt", "__mj_UpdatedAt"
 ) VALUES (
   'AFB4D3D0-F50C-49B2-824A-69444B2EEED9',
   'UI: Meeting Waiting Room Entries - Creatable Rows',
   'Allows creating MJ: Meeting Waiting Room Entries only for parent Meeting Host/CoHost or the caller''s linked participant entry.',
   '([MeetingID] IN (SELECT [m].[ID] FROM [__mj].[Meeting] [m] WHERE [m].[HostUserID] = ''{{UserID}}'') OR [MeetingID] IN (SELECT [mp].[MeetingID] FROM [__mj].[MeetingParticipant] [mp] WHERE [mp].[UserID] = ''{{UserID}}'' AND [mp].[Role] IN (N''Host'', N''CoHost'') AND [mp].[BannedAt] IS NULL) OR [MeetingParticipantID] IN (SELECT [mp2].[ID] FROM [__mj].[MeetingParticipant] [mp2] WHERE [mp2].[UserID] = ''{{UserID}}'' AND [mp2].[BannedAt] IS NULL))',
   '{"FilterText":{"postgresql":"(\"MeetingID\" IN (SELECT m.\"ID\" FROM \"__mj\".\"Meeting\" m WHERE m.\"HostUserID\" = ''{{UserID}}'') OR \"MeetingID\" IN (SELECT mp.\"MeetingID\" FROM \"__mj\".\"MeetingParticipant\" mp WHERE mp.\"UserID\" = ''{{UserID}}'' AND mp.\"Role\" IN (''Host'', ''CoHost'') AND mp.\"BannedAt\" IS NULL) OR \"MeetingParticipantID\" IN (SELECT mp2.\"ID\" FROM \"__mj\".\"MeetingParticipant\" mp2 WHERE mp2.\"UserID\" = ''{{UserID}}'' AND mp2.\"BannedAt\" IS NULL))"},"_meta":{"translatedBy":"manual","sourceDialect":"sqlserver","verified":true}}',
+  '{"ClassifierVersion":"1.1.0","AnalyzedAt":"2026-12-13T18:51:52.270Z","Platforms":{"sqlserver":{"Platform":"sqlserver","Layer":"Native","Reasons":[],"ReferencedObjects":[{"Schema":"__mj","Name":"Meeting","Kind":"Table","IsSelfReference":false},{"Schema":"__mj","Name":"MeetingParticipant","Kind":"Table","IsSelfReference":false}],"ReferencedColumns":[{"TableOrAlias":null,"Column":"MeetingID","TargetScope":"EntityBaseTable"},{"TableOrAlias":"m","Column":"ID","TargetScope":"SubqueryObject"},{"TableOrAlias":"m","Column":"HostUserID","TargetScope":"SubqueryObject"},{"TableOrAlias":null,"Column":"MeetingID","TargetScope":"EntityBaseTable"},{"TableOrAlias":"mp","Column":"MeetingID","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp","Column":"UserID","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp","Column":"Role","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp","Column":"BannedAt","TargetScope":"SubqueryObject"},{"TableOrAlias":null,"Column":"MeetingParticipantID","TargetScope":"EntityBaseTable"},{"TableOrAlias":"mp2","Column":"ID","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp2","Column":"UserID","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp2","Column":"BannedAt","TargetScope":"SubqueryObject"}],"Tokens":["UserID"],"BaseTableColumnsUsed":["MeetingID","MeetingParticipantID"],"RequiredParentJoins":[],"RewritableViews":[],"RequiredIndexes":[{"SchemaName":"__mj","TableName":"Meeting","Columns":["HostUserID"],"Reason":"Subquery semi-join projected key in RLS predicate"},{"SchemaName":"__mj","TableName":"MeetingParticipant","Columns":["MeetingID","UserID","BannedAt","Role"],"Reason":"Subquery semi-join projected key in RLS predicate"},{"SchemaName":"__mj","TableName":"MeetingWaitingRoomEntry","Columns":["MeetingID","MeetingParticipantID"],"Reason":"Filtered by RLS predicate on ''MJ: Meeting Waiting Room Entries''"}],"RequiresSelfReferenceHelper":false},"postgresql":{"Platform":"postgresql","Layer":"Native","Reasons":[],"ReferencedObjects":[{"Schema":"__mj","Name":"Meeting","Kind":"Table","IsSelfReference":false},{"Schema":"__mj","Name":"MeetingParticipant","Kind":"Table","IsSelfReference":false}],"ReferencedColumns":[{"TableOrAlias":null,"Column":"MeetingID","TargetScope":"EntityBaseTable"},{"TableOrAlias":"m","Column":"ID","TargetScope":"SubqueryObject"},{"TableOrAlias":"m","Column":"HostUserID","TargetScope":"SubqueryObject"},{"TableOrAlias":null,"Column":"MeetingID","TargetScope":"EntityBaseTable"},{"TableOrAlias":"mp","Column":"MeetingID","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp","Column":"UserID","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp","Column":"Role","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp","Column":"BannedAt","TargetScope":"SubqueryObject"},{"TableOrAlias":null,"Column":"MeetingParticipantID","TargetScope":"EntityBaseTable"},{"TableOrAlias":"mp2","Column":"ID","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp2","Column":"UserID","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp2","Column":"BannedAt","TargetScope":"SubqueryObject"}],"Tokens":["UserID"],"BaseTableColumnsUsed":["MeetingID","MeetingParticipantID"],"RequiredParentJoins":[],"RewritableViews":[],"RequiredIndexes":[{"SchemaName":"__mj","TableName":"Meeting","Columns":["HostUserID"],"Reason":"Subquery semi-join projected key in RLS predicate"},{"SchemaName":"__mj","TableName":"MeetingParticipant","Columns":["MeetingID","UserID","BannedAt","Role"],"Reason":"Subquery semi-join projected key in RLS predicate"},{"SchemaName":"__mj","TableName":"MeetingWaitingRoomEntry","Columns":["MeetingID","MeetingParticipantID"],"Reason":"Filtered by RLS predicate on ''MJ: Meeting Waiting Room Entries''"}],"RequiresSelfReferenceHelper":false}},"BoundEntities":["MJ: Meeting Waiting Room Entries"]}',
+  'Native',
+  '2026-12-13T18:51:52.270Z'::timestamptz,
   NOW(),
   NOW()
 ) ON CONFLICT ("ID") DO UPDATE
   SET "Description" = EXCLUDED."Description",
       "FilterText" = EXCLUDED."FilterText",
       "PlatformVariants" = EXCLUDED."PlatformVariants",
+      "EnforcementAnalysis" = EXCLUDED."EnforcementAnalysis",
+      "EnforcementLayer" = EXCLUDED."EnforcementLayer",
+      "EnforcementAnalyzedAt" = EXCLUDED."EnforcementAnalyzedAt",
       "__mj_UpdatedAt" = NOW();
 
 INSERT INTO __mj."RowLevelSecurityFilter" (
-  "ID", "Name", "Description", "FilterText", "PlatformVariants", "__mj_CreatedAt", "__mj_UpdatedAt"
+  "ID", "Name", "Description", "FilterText", "PlatformVariants", "EnforcementAnalysis", "EnforcementLayer", "EnforcementAnalyzedAt", "__mj_CreatedAt", "__mj_UpdatedAt"
 ) VALUES (
   'B2E6EB65-6C8F-40B8-8440-FBEE99D49691',
   'UI: Meeting Waiting Room Entries - Host Writable Rows',
   'Restricts admitting, denying, or deleting MJ: Meeting Waiting Room Entries to the parent Meeting Host or an unbanned CoHost.',
   '([MeetingID] IN (SELECT [m].[ID] FROM [__mj].[Meeting] [m] WHERE [m].[HostUserID] = ''{{UserID}}'') OR [MeetingID] IN (SELECT [mp].[MeetingID] FROM [__mj].[MeetingParticipant] [mp] WHERE [mp].[UserID] = ''{{UserID}}'' AND [mp].[Role] IN (N''Host'', N''CoHost'') AND [mp].[BannedAt] IS NULL))',
   '{"FilterText":{"postgresql":"(\"MeetingID\" IN (SELECT m.\"ID\" FROM \"__mj\".\"Meeting\" m WHERE m.\"HostUserID\" = ''{{UserID}}'') OR \"MeetingID\" IN (SELECT mp.\"MeetingID\" FROM \"__mj\".\"MeetingParticipant\" mp WHERE mp.\"UserID\" = ''{{UserID}}'' AND mp.\"Role\" IN (''Host'', ''CoHost'') AND mp.\"BannedAt\" IS NULL))"},"_meta":{"translatedBy":"manual","sourceDialect":"sqlserver","verified":true}}',
+  '{"ClassifierVersion":"1.1.0","AnalyzedAt":"2026-12-13T18:51:52.275Z","Platforms":{"sqlserver":{"Platform":"sqlserver","Layer":"Native","Reasons":[],"ReferencedObjects":[{"Schema":"__mj","Name":"Meeting","Kind":"Table","IsSelfReference":false},{"Schema":"__mj","Name":"MeetingParticipant","Kind":"Table","IsSelfReference":false}],"ReferencedColumns":[{"TableOrAlias":null,"Column":"MeetingID","TargetScope":"EntityBaseTable"},{"TableOrAlias":"m","Column":"ID","TargetScope":"SubqueryObject"},{"TableOrAlias":"m","Column":"HostUserID","TargetScope":"SubqueryObject"},{"TableOrAlias":null,"Column":"MeetingID","TargetScope":"EntityBaseTable"},{"TableOrAlias":"mp","Column":"MeetingID","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp","Column":"UserID","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp","Column":"Role","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp","Column":"BannedAt","TargetScope":"SubqueryObject"}],"Tokens":["UserID"],"BaseTableColumnsUsed":["MeetingID"],"RequiredParentJoins":[],"RewritableViews":[],"RequiredIndexes":[{"SchemaName":"__mj","TableName":"Meeting","Columns":["HostUserID"],"Reason":"Subquery semi-join projected key in RLS predicate"},{"SchemaName":"__mj","TableName":"MeetingParticipant","Columns":["MeetingID","UserID","BannedAt","Role"],"Reason":"Subquery semi-join projected key in RLS predicate"},{"SchemaName":"__mj","TableName":"MeetingWaitingRoomEntry","Columns":["MeetingID"],"Reason":"Filtered by RLS predicate on ''MJ: Meeting Waiting Room Entries''"}],"RequiresSelfReferenceHelper":false},"postgresql":{"Platform":"postgresql","Layer":"Native","Reasons":[],"ReferencedObjects":[{"Schema":"__mj","Name":"Meeting","Kind":"Table","IsSelfReference":false},{"Schema":"__mj","Name":"MeetingParticipant","Kind":"Table","IsSelfReference":false}],"ReferencedColumns":[{"TableOrAlias":null,"Column":"MeetingID","TargetScope":"EntityBaseTable"},{"TableOrAlias":"m","Column":"ID","TargetScope":"SubqueryObject"},{"TableOrAlias":"m","Column":"HostUserID","TargetScope":"SubqueryObject"},{"TableOrAlias":null,"Column":"MeetingID","TargetScope":"EntityBaseTable"},{"TableOrAlias":"mp","Column":"MeetingID","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp","Column":"UserID","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp","Column":"Role","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp","Column":"BannedAt","TargetScope":"SubqueryObject"}],"Tokens":["UserID"],"BaseTableColumnsUsed":["MeetingID"],"RequiredParentJoins":[],"RewritableViews":[],"RequiredIndexes":[{"SchemaName":"__mj","TableName":"Meeting","Columns":["HostUserID"],"Reason":"Subquery semi-join projected key in RLS predicate"},{"SchemaName":"__mj","TableName":"MeetingParticipant","Columns":["MeetingID","UserID","BannedAt","Role"],"Reason":"Subquery semi-join projected key in RLS predicate"},{"SchemaName":"__mj","TableName":"MeetingWaitingRoomEntry","Columns":["MeetingID"],"Reason":"Filtered by RLS predicate on ''MJ: Meeting Waiting Room Entries''"}],"RequiresSelfReferenceHelper":false}},"BoundEntities":["MJ: Meeting Waiting Room Entries"]}',
+  'Native',
+  '2026-12-13T18:51:52.275Z'::timestamptz,
   NOW(),
   NOW()
 ) ON CONFLICT ("ID") DO UPDATE
   SET "Description" = EXCLUDED."Description",
       "FilterText" = EXCLUDED."FilterText",
       "PlatformVariants" = EXCLUDED."PlatformVariants",
+      "EnforcementAnalysis" = EXCLUDED."EnforcementAnalysis",
+      "EnforcementLayer" = EXCLUDED."EnforcementLayer",
+      "EnforcementAnalyzedAt" = EXCLUDED."EnforcementAnalyzedAt",
       "__mj_UpdatedAt" = NOW();
 
 UPDATE __mj."EntityPermission"
@@ -4296,3 +4350,1206 @@ BEGIN
         EXECUTE 'GRANT SELECT ("ID") ON TABLE "__mj"."Meeting" TO "cdp_Integration"';
     END IF;
 END $$;
+
+-- Native PostgreSQL Row-Level Security enforcement for MJ: Meetings, Meeting Participants, and Meeting Waiting Room Entries
+
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') THEN
+        BEGIN
+            CREATE ROLE "mj_rls_bypass" NOLOGIN BYPASSRLS;
+        EXCEPTION
+            WHEN insufficient_privilege THEN
+                RAISE NOTICE 'Skipping CREATE ROLE mj_rls_bypass (insufficient_privilege).';
+        END;
+    END IF;
+END $$;
+
+-- Native PostgreSQL RLS enforcement for MJ: Meeting Participants (__mj.MeetingParticipant) [ops: Read, Create, Update, Delete]
+-- @mj-rls-rule-hash: 4b27dfce15f9a91219f00690db9b0c08ef5bbde60a9d405dc34b4ba2f3bd5f9b
+
+ALTER TABLE "__mj"."MeetingParticipant" ENABLE ROW LEVEL SECURITY;
+
+ALTER TABLE "__mj"."MeetingParticipant" FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "pol_rls_meetingparticipant_select" ON "__mj"."MeetingParticipant";
+
+CREATE OR REPLACE FUNCTION "__mj"."fn_rls_meetingparticipant_select_check"(p_bannedat timestamptz, p_meetingid uuid, p_userid uuid)
+RETURNS boolean
+LANGUAGE plpgsql
+STABLE
+COST 1000
+SECURITY DEFINER
+SET search_path = pg_catalog, "__mj", pg_temp
+AS $mj_rls_fn$
+    -- @mj-rls-rule-hash: 4b27dfce15f9a91219f00690db9b0c08ef5bbde60a9d405dc34b4ba2f3bd5f9b
+    -- Entity: MJ: Meeting Participants | Operation: Read | Exempt=[d372ee5d-e56d-472c-b2e7-3d26b81548c1] | Filtered=[deafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Participants - Readable Rows; dfafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Participants - Readable Rows; e0afccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Participants - Readable Rows]
+DECLARE
+    v_role_ids text[];
+BEGIN
+    IF NULLIF(current_setting('mj.user_id', true), '') IS NULL THEN
+        RETURN FALSE;
+    END IF;
+    v_role_ids := string_to_array(LOWER(COALESCE(current_setting('mj.role_ids', true), '')), ',');
+    /* Role: d372ee5d-e56d-472c-b2e7-3d26b81548c1 (exempt — no filter) */
+    IF v_role_ids && ARRAY['d372ee5d-e56d-472c-b2e7-3d26b81548c1']::text[] THEN
+        RETURN TRUE;
+    END IF;
+    /* Roles: deafccec-6a37-ef11-86d4-000d3a4e707e, dfafccec-6a37-ef11-86d4-000d3a4e707e, e0afccec-6a37-ef11-86d4-000d3a4e707e | Filter: UI: Meeting Participants - Readable Rows */
+    IF v_role_ids && ARRAY['deafccec-6a37-ef11-86d4-000d3a4e707e', 'dfafccec-6a37-ef11-86d4-000d3a4e707e', 'e0afccec-6a37-ef11-86d4-000d3a4e707e']::text[] THEN
+        IF COALESCE((
+            ((p_userid = (CASE WHEN NULLIF(current_setting('mj.user_id', true), '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (NULLIF(current_setting('mj.user_id', true), ''))::uuid ELSE NULL END) AND p_bannedat IS NULL))
+        ), FALSE) THEN
+            RETURN TRUE;
+        END IF;
+        IF COALESCE((
+            p_meetingid IN (SELECT m."ID" FROM "__mj"."Meeting" m WHERE m."HostUserID" = (CASE WHEN NULLIF(current_setting('mj.user_id', true), '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (NULLIF(current_setting('mj.user_id', true), ''))::uuid ELSE NULL END))
+        ), FALSE) THEN
+            RETURN TRUE;
+        END IF;
+    END IF;
+    RETURN FALSE;
+END;
+$mj_rls_fn$;
+
+REVOKE ALL ON FUNCTION "__mj"."fn_rls_meetingparticipant_select_check"(timestamptz, uuid, uuid) FROM PUBLIC;
+
+DO $mj_rls_owner$
+DECLARE
+    v_grantee RECORD;
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') THEN
+        EXECUTE 'GRANT USAGE ON SCHEMA "__mj" TO "mj_rls_bypass"';
+        IF to_regclass('"__mj"."Meeting"') IS NOT NULL THEN
+            EXECUTE 'GRANT SELECT ON "__mj"."Meeting" TO "mj_rls_bypass"';
+        END IF;
+        IF to_regclass('"__mj"."MeetingParticipant"') IS NOT NULL THEN
+            EXECUTE 'GRANT SELECT ON "__mj"."MeetingParticipant" TO "mj_rls_bypass"';
+        END IF;
+        EXECUTE 'ALTER FUNCTION "__mj"."fn_rls_meetingparticipant_select_check"(timestamptz, uuid, uuid) OWNER TO "mj_rls_bypass"';
+        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."fn_rls_meetingparticipant_select_check"(timestamptz, uuid, uuid) TO "mj_rls_bypass"';
+    END IF;
+    -- Grant EXECUTE only to roles that already hold DML privilege on the protected table
+    -- (never PUBLIC), so unrelated database logins cannot invoke SECURITY DEFINER RLS helpers.
+    FOR v_grantee IN
+        SELECT r.rolname
+        FROM pg_catalog.pg_roles r
+        WHERE r.rolname NOT LIKE 'pg\_%' ESCAPE '\'
+          AND (
+              has_table_privilege(r.oid, '"__mj"."MeetingParticipant"', 'SELECT')
+              OR has_table_privilege(r.oid, '"__mj"."MeetingParticipant"', 'INSERT')
+              OR has_table_privilege(r.oid, '"__mj"."MeetingParticipant"', 'UPDATE')
+              OR has_table_privilege(r.oid, '"__mj"."MeetingParticipant"', 'DELETE')
+              OR r.rolname IN ('cdp_UI', 'cdp_Developer', 'cdp_Integration')
+          )
+    LOOP
+        EXECUTE format('GRANT EXECUTE ON FUNCTION "__mj"."fn_rls_meetingparticipant_select_check"(timestamptz, uuid, uuid) TO %I', v_grantee.rolname);
+    END LOOP;
+END $mj_rls_owner$;
+
+-- Entity: MJ: Meeting Participants | Operation: Read | Exempt=[d372ee5d-e56d-472c-b2e7-3d26b81548c1] | Filtered=[deafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Participants - Readable Rows; dfafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Participants - Readable Rows; e0afccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Participants - Readable Rows]
+CREATE POLICY "pol_rls_meetingparticipant_select" ON "__mj"."MeetingParticipant"
+FOR SELECT
+USING (
+    (
+        (EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') AND pg_has_role(current_user, 'mj_rls_bypass', 'MEMBER')) /* Bypass role: mj_rls_bypass */
+        OR "__mj"."fn_rls_meetingparticipant_select_check"("MeetingParticipant"."BannedAt", "MeetingParticipant"."MeetingID", "MeetingParticipant"."UserID")
+    )
+);
+
+DO $mj_rls_comment$
+DECLARE
+    v_expr_md5 TEXT;
+BEGIN
+    SELECT md5(
+        COALESCE(pg_catalog.pg_get_expr(p.polqual, p.polrelid), '') || E'\x1f' ||
+        COALESCE(pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid), '') || E'\x1f' ||
+        p.polcmd::text || E'\x1f' ||
+        p.polpermissive::text || E'\x1f' ||
+        COALESCE(
+            (SELECT string_agg(pg_catalog.pg_get_functiondef(fn.oid), E'\x1e' ORDER BY fn.oid)
+             FROM pg_catalog.pg_proc fn
+             WHERE fn.pronamespace = c.relnamespace
+               AND fn.proname = 'fn_rls_' || regexp_replace(lower(c.relname), '[^a-z0-9_]', '_', 'g') || '_' ||
+                   CASE p.polcmd WHEN 'r' THEN 'select' WHEN 'a' THEN 'insert' WHEN 'w' THEN 'update' WHEN 'd' THEN 'delete' ELSE p.polcmd::text END || '_check'),
+            ''
+        )
+    )
+    INTO v_expr_md5
+    FROM pg_catalog.pg_policy p
+    JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = '__mj' AND c.relname = 'MeetingParticipant' AND p.polname = 'pol_rls_meetingparticipant_select';
+    EXECUTE format(
+        'COMMENT ON POLICY %I ON %I.%I IS %L',
+        'pol_rls_meetingparticipant_select', '__mj', 'MeetingParticipant',
+        '@mj-rls-rule-hash: 4b27dfce15f9a91219f00690db9b0c08ef5bbde60a9d405dc34b4ba2f3bd5f9b | @mj-rls-expr-md5: ' || COALESCE(v_expr_md5, '') || ' | Exempt=[d372ee5d-e56d-472c-b2e7-3d26b81548c1] | Filtered=[deafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Participants - Readable Rows; dfafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Participants - Readable Rows; e0afccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Participants - Readable Rows]'
+    );
+END $mj_rls_comment$;
+
+DROP POLICY IF EXISTS "pol_rls_meetingparticipant_insert" ON "__mj"."MeetingParticipant";
+
+CREATE OR REPLACE FUNCTION "__mj"."fn_rls_meetingparticipant_insert_check"(p_bannedat timestamptz, p_meetingid uuid, p_userid uuid)
+RETURNS boolean
+LANGUAGE plpgsql
+STABLE
+COST 1000
+SECURITY DEFINER
+SET search_path = pg_catalog, "__mj", pg_temp
+AS $mj_rls_fn$
+    -- @mj-rls-rule-hash: 4b27dfce15f9a91219f00690db9b0c08ef5bbde60a9d405dc34b4ba2f3bd5f9b
+    -- Entity: MJ: Meeting Participants | Operation: Create | Exempt=[d372ee5d-e56d-472c-b2e7-3d26b81548c1] | Filtered=[deafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Participants - Host Writable Rows; dfafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Participants - Host Writable Rows; e0afccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Participants - Host Writable Rows]
+DECLARE
+    v_role_ids text[];
+BEGIN
+    IF NULLIF(current_setting('mj.user_id', true), '') IS NULL THEN
+        RETURN FALSE;
+    END IF;
+    v_role_ids := string_to_array(LOWER(COALESCE(current_setting('mj.role_ids', true), '')), ',');
+    /* Role: d372ee5d-e56d-472c-b2e7-3d26b81548c1 (exempt — no filter) */
+    IF v_role_ids && ARRAY['d372ee5d-e56d-472c-b2e7-3d26b81548c1']::text[] THEN
+        RETURN TRUE;
+    END IF;
+    /* Roles: deafccec-6a37-ef11-86d4-000d3a4e707e, dfafccec-6a37-ef11-86d4-000d3a4e707e, e0afccec-6a37-ef11-86d4-000d3a4e707e | Filter: UI: Meeting Participants - Host Writable Rows */
+    IF v_role_ids && ARRAY['deafccec-6a37-ef11-86d4-000d3a4e707e', 'dfafccec-6a37-ef11-86d4-000d3a4e707e', 'e0afccec-6a37-ef11-86d4-000d3a4e707e']::text[] THEN
+        IF COALESCE((
+            p_meetingid IN (SELECT m."ID" FROM "__mj"."Meeting" m WHERE m."HostUserID" = (CASE WHEN NULLIF(current_setting('mj.user_id', true), '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (NULLIF(current_setting('mj.user_id', true), ''))::uuid ELSE NULL END))
+        ), FALSE) THEN
+            RETURN TRUE;
+        END IF;
+    END IF;
+    RETURN FALSE;
+END;
+$mj_rls_fn$;
+
+REVOKE ALL ON FUNCTION "__mj"."fn_rls_meetingparticipant_insert_check"(timestamptz, uuid, uuid) FROM PUBLIC;
+
+DO $mj_rls_owner$
+DECLARE
+    v_grantee RECORD;
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') THEN
+        EXECUTE 'GRANT USAGE ON SCHEMA "__mj" TO "mj_rls_bypass"';
+        IF to_regclass('"__mj"."Meeting"') IS NOT NULL THEN
+            EXECUTE 'GRANT SELECT ON "__mj"."Meeting" TO "mj_rls_bypass"';
+        END IF;
+        IF to_regclass('"__mj"."MeetingParticipant"') IS NOT NULL THEN
+            EXECUTE 'GRANT SELECT ON "__mj"."MeetingParticipant" TO "mj_rls_bypass"';
+        END IF;
+        EXECUTE 'ALTER FUNCTION "__mj"."fn_rls_meetingparticipant_insert_check"(timestamptz, uuid, uuid) OWNER TO "mj_rls_bypass"';
+        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."fn_rls_meetingparticipant_insert_check"(timestamptz, uuid, uuid) TO "mj_rls_bypass"';
+    END IF;
+    -- Grant EXECUTE only to roles that already hold DML privilege on the protected table
+    -- (never PUBLIC), so unrelated database logins cannot invoke SECURITY DEFINER RLS helpers.
+    FOR v_grantee IN
+        SELECT r.rolname
+        FROM pg_catalog.pg_roles r
+        WHERE r.rolname NOT LIKE 'pg\_%' ESCAPE '\'
+          AND (
+              has_table_privilege(r.oid, '"__mj"."MeetingParticipant"', 'SELECT')
+              OR has_table_privilege(r.oid, '"__mj"."MeetingParticipant"', 'INSERT')
+              OR has_table_privilege(r.oid, '"__mj"."MeetingParticipant"', 'UPDATE')
+              OR has_table_privilege(r.oid, '"__mj"."MeetingParticipant"', 'DELETE')
+              OR r.rolname IN ('cdp_UI', 'cdp_Developer', 'cdp_Integration')
+          )
+    LOOP
+        EXECUTE format('GRANT EXECUTE ON FUNCTION "__mj"."fn_rls_meetingparticipant_insert_check"(timestamptz, uuid, uuid) TO %I', v_grantee.rolname);
+    END LOOP;
+END $mj_rls_owner$;
+
+-- Entity: MJ: Meeting Participants | Operation: Create | Exempt=[d372ee5d-e56d-472c-b2e7-3d26b81548c1] | Filtered=[deafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Participants - Host Writable Rows; dfafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Participants - Host Writable Rows; e0afccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Participants - Host Writable Rows]
+CREATE POLICY "pol_rls_meetingparticipant_insert" ON "__mj"."MeetingParticipant"
+FOR INSERT
+WITH CHECK (
+    (
+        (EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') AND pg_has_role(current_user, 'mj_rls_bypass', 'MEMBER')) /* Bypass role: mj_rls_bypass */
+        OR "__mj"."fn_rls_meetingparticipant_insert_check"("MeetingParticipant"."BannedAt", "MeetingParticipant"."MeetingID", "MeetingParticipant"."UserID")
+    )
+);
+
+DO $mj_rls_comment$
+DECLARE
+    v_expr_md5 TEXT;
+BEGIN
+    SELECT md5(
+        COALESCE(pg_catalog.pg_get_expr(p.polqual, p.polrelid), '') || E'\x1f' ||
+        COALESCE(pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid), '') || E'\x1f' ||
+        p.polcmd::text || E'\x1f' ||
+        p.polpermissive::text || E'\x1f' ||
+        COALESCE(
+            (SELECT string_agg(pg_catalog.pg_get_functiondef(fn.oid), E'\x1e' ORDER BY fn.oid)
+             FROM pg_catalog.pg_proc fn
+             WHERE fn.pronamespace = c.relnamespace
+               AND fn.proname = 'fn_rls_' || regexp_replace(lower(c.relname), '[^a-z0-9_]', '_', 'g') || '_' ||
+                   CASE p.polcmd WHEN 'r' THEN 'select' WHEN 'a' THEN 'insert' WHEN 'w' THEN 'update' WHEN 'd' THEN 'delete' ELSE p.polcmd::text END || '_check'),
+            ''
+        )
+    )
+    INTO v_expr_md5
+    FROM pg_catalog.pg_policy p
+    JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = '__mj' AND c.relname = 'MeetingParticipant' AND p.polname = 'pol_rls_meetingparticipant_insert';
+    EXECUTE format(
+        'COMMENT ON POLICY %I ON %I.%I IS %L',
+        'pol_rls_meetingparticipant_insert', '__mj', 'MeetingParticipant',
+        '@mj-rls-rule-hash: 4b27dfce15f9a91219f00690db9b0c08ef5bbde60a9d405dc34b4ba2f3bd5f9b | @mj-rls-expr-md5: ' || COALESCE(v_expr_md5, '') || ' | Exempt=[d372ee5d-e56d-472c-b2e7-3d26b81548c1] | Filtered=[deafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Participants - Host Writable Rows; dfafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Participants - Host Writable Rows; e0afccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Participants - Host Writable Rows]'
+    );
+END $mj_rls_comment$;
+
+DROP POLICY IF EXISTS "pol_rls_meetingparticipant_update" ON "__mj"."MeetingParticipant";
+
+CREATE OR REPLACE FUNCTION "__mj"."fn_rls_meetingparticipant_update_check"(p_bannedat timestamptz, p_meetingid uuid, p_userid uuid)
+RETURNS boolean
+LANGUAGE plpgsql
+STABLE
+COST 1000
+SECURITY DEFINER
+SET search_path = pg_catalog, "__mj", pg_temp
+AS $mj_rls_fn$
+    -- @mj-rls-rule-hash: 4b27dfce15f9a91219f00690db9b0c08ef5bbde60a9d405dc34b4ba2f3bd5f9b
+    -- Entity: MJ: Meeting Participants | Operation: Update | Exempt=[d372ee5d-e56d-472c-b2e7-3d26b81548c1] | Filtered=[deafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Participants - Host Writable Rows; dfafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Participants - Host Writable Rows; e0afccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Participants - Host Writable Rows]
+DECLARE
+    v_role_ids text[];
+BEGIN
+    IF NULLIF(current_setting('mj.user_id', true), '') IS NULL THEN
+        RETURN FALSE;
+    END IF;
+    v_role_ids := string_to_array(LOWER(COALESCE(current_setting('mj.role_ids', true), '')), ',');
+    /* Role: d372ee5d-e56d-472c-b2e7-3d26b81548c1 (exempt — no filter) */
+    IF v_role_ids && ARRAY['d372ee5d-e56d-472c-b2e7-3d26b81548c1']::text[] THEN
+        RETURN TRUE;
+    END IF;
+    /* Roles: deafccec-6a37-ef11-86d4-000d3a4e707e, dfafccec-6a37-ef11-86d4-000d3a4e707e, e0afccec-6a37-ef11-86d4-000d3a4e707e | Filter: UI: Meeting Participants - Host Writable Rows */
+    IF v_role_ids && ARRAY['deafccec-6a37-ef11-86d4-000d3a4e707e', 'dfafccec-6a37-ef11-86d4-000d3a4e707e', 'e0afccec-6a37-ef11-86d4-000d3a4e707e']::text[] THEN
+        IF COALESCE((
+            p_meetingid IN (SELECT m."ID" FROM "__mj"."Meeting" m WHERE m."HostUserID" = (CASE WHEN NULLIF(current_setting('mj.user_id', true), '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (NULLIF(current_setting('mj.user_id', true), ''))::uuid ELSE NULL END))
+        ), FALSE) THEN
+            RETURN TRUE;
+        END IF;
+    END IF;
+    RETURN FALSE;
+END;
+$mj_rls_fn$;
+
+REVOKE ALL ON FUNCTION "__mj"."fn_rls_meetingparticipant_update_check"(timestamptz, uuid, uuid) FROM PUBLIC;
+
+DO $mj_rls_owner$
+DECLARE
+    v_grantee RECORD;
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') THEN
+        EXECUTE 'GRANT USAGE ON SCHEMA "__mj" TO "mj_rls_bypass"';
+        IF to_regclass('"__mj"."Meeting"') IS NOT NULL THEN
+            EXECUTE 'GRANT SELECT ON "__mj"."Meeting" TO "mj_rls_bypass"';
+        END IF;
+        IF to_regclass('"__mj"."MeetingParticipant"') IS NOT NULL THEN
+            EXECUTE 'GRANT SELECT ON "__mj"."MeetingParticipant" TO "mj_rls_bypass"';
+        END IF;
+        EXECUTE 'ALTER FUNCTION "__mj"."fn_rls_meetingparticipant_update_check"(timestamptz, uuid, uuid) OWNER TO "mj_rls_bypass"';
+        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."fn_rls_meetingparticipant_update_check"(timestamptz, uuid, uuid) TO "mj_rls_bypass"';
+    END IF;
+    -- Grant EXECUTE only to roles that already hold DML privilege on the protected table
+    -- (never PUBLIC), so unrelated database logins cannot invoke SECURITY DEFINER RLS helpers.
+    FOR v_grantee IN
+        SELECT r.rolname
+        FROM pg_catalog.pg_roles r
+        WHERE r.rolname NOT LIKE 'pg\_%' ESCAPE '\'
+          AND (
+              has_table_privilege(r.oid, '"__mj"."MeetingParticipant"', 'SELECT')
+              OR has_table_privilege(r.oid, '"__mj"."MeetingParticipant"', 'INSERT')
+              OR has_table_privilege(r.oid, '"__mj"."MeetingParticipant"', 'UPDATE')
+              OR has_table_privilege(r.oid, '"__mj"."MeetingParticipant"', 'DELETE')
+              OR r.rolname IN ('cdp_UI', 'cdp_Developer', 'cdp_Integration')
+          )
+    LOOP
+        EXECUTE format('GRANT EXECUTE ON FUNCTION "__mj"."fn_rls_meetingparticipant_update_check"(timestamptz, uuid, uuid) TO %I', v_grantee.rolname);
+    END LOOP;
+END $mj_rls_owner$;
+
+-- Entity: MJ: Meeting Participants | Operation: Update | Exempt=[d372ee5d-e56d-472c-b2e7-3d26b81548c1] | Filtered=[deafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Participants - Host Writable Rows; dfafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Participants - Host Writable Rows; e0afccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Participants - Host Writable Rows]
+CREATE POLICY "pol_rls_meetingparticipant_update" ON "__mj"."MeetingParticipant"
+FOR UPDATE
+USING (
+    (
+        (EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') AND pg_has_role(current_user, 'mj_rls_bypass', 'MEMBER')) /* Bypass role: mj_rls_bypass */
+        OR "__mj"."fn_rls_meetingparticipant_update_check"("MeetingParticipant"."BannedAt", "MeetingParticipant"."MeetingID", "MeetingParticipant"."UserID")
+    )
+)
+WITH CHECK (
+    (
+        (EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') AND pg_has_role(current_user, 'mj_rls_bypass', 'MEMBER')) /* Bypass role: mj_rls_bypass */
+        OR "__mj"."fn_rls_meetingparticipant_update_check"("MeetingParticipant"."BannedAt", "MeetingParticipant"."MeetingID", "MeetingParticipant"."UserID")
+    )
+);
+
+DO $mj_rls_comment$
+DECLARE
+    v_expr_md5 TEXT;
+BEGIN
+    SELECT md5(
+        COALESCE(pg_catalog.pg_get_expr(p.polqual, p.polrelid), '') || E'\x1f' ||
+        COALESCE(pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid), '') || E'\x1f' ||
+        p.polcmd::text || E'\x1f' ||
+        p.polpermissive::text || E'\x1f' ||
+        COALESCE(
+            (SELECT string_agg(pg_catalog.pg_get_functiondef(fn.oid), E'\x1e' ORDER BY fn.oid)
+             FROM pg_catalog.pg_proc fn
+             WHERE fn.pronamespace = c.relnamespace
+               AND fn.proname = 'fn_rls_' || regexp_replace(lower(c.relname), '[^a-z0-9_]', '_', 'g') || '_' ||
+                   CASE p.polcmd WHEN 'r' THEN 'select' WHEN 'a' THEN 'insert' WHEN 'w' THEN 'update' WHEN 'd' THEN 'delete' ELSE p.polcmd::text END || '_check'),
+            ''
+        )
+    )
+    INTO v_expr_md5
+    FROM pg_catalog.pg_policy p
+    JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = '__mj' AND c.relname = 'MeetingParticipant' AND p.polname = 'pol_rls_meetingparticipant_update';
+    EXECUTE format(
+        'COMMENT ON POLICY %I ON %I.%I IS %L',
+        'pol_rls_meetingparticipant_update', '__mj', 'MeetingParticipant',
+        '@mj-rls-rule-hash: 4b27dfce15f9a91219f00690db9b0c08ef5bbde60a9d405dc34b4ba2f3bd5f9b | @mj-rls-expr-md5: ' || COALESCE(v_expr_md5, '') || ' | Exempt=[d372ee5d-e56d-472c-b2e7-3d26b81548c1] | Filtered=[deafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Participants - Host Writable Rows; dfafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Participants - Host Writable Rows; e0afccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Participants - Host Writable Rows]'
+    );
+END $mj_rls_comment$;
+
+DROP POLICY IF EXISTS "pol_rls_meetingparticipant_delete" ON "__mj"."MeetingParticipant";
+
+CREATE OR REPLACE FUNCTION "__mj"."fn_rls_meetingparticipant_delete_check"(p_bannedat timestamptz, p_meetingid uuid, p_userid uuid)
+RETURNS boolean
+LANGUAGE plpgsql
+STABLE
+COST 1000
+SECURITY DEFINER
+SET search_path = pg_catalog, "__mj", pg_temp
+AS $mj_rls_fn$
+    -- @mj-rls-rule-hash: 4b27dfce15f9a91219f00690db9b0c08ef5bbde60a9d405dc34b4ba2f3bd5f9b
+    -- Entity: MJ: Meeting Participants | Operation: Delete | Exempt=[d372ee5d-e56d-472c-b2e7-3d26b81548c1] | Filtered=[deafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Participants - Host Writable Rows; dfafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Participants - Host Writable Rows; e0afccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Participants - Host Writable Rows]
+DECLARE
+    v_role_ids text[];
+BEGIN
+    IF NULLIF(current_setting('mj.user_id', true), '') IS NULL THEN
+        RETURN FALSE;
+    END IF;
+    v_role_ids := string_to_array(LOWER(COALESCE(current_setting('mj.role_ids', true), '')), ',');
+    /* Role: d372ee5d-e56d-472c-b2e7-3d26b81548c1 (exempt — no filter) */
+    IF v_role_ids && ARRAY['d372ee5d-e56d-472c-b2e7-3d26b81548c1']::text[] THEN
+        RETURN TRUE;
+    END IF;
+    /* Roles: deafccec-6a37-ef11-86d4-000d3a4e707e, dfafccec-6a37-ef11-86d4-000d3a4e707e, e0afccec-6a37-ef11-86d4-000d3a4e707e | Filter: UI: Meeting Participants - Host Writable Rows */
+    IF v_role_ids && ARRAY['deafccec-6a37-ef11-86d4-000d3a4e707e', 'dfafccec-6a37-ef11-86d4-000d3a4e707e', 'e0afccec-6a37-ef11-86d4-000d3a4e707e']::text[] THEN
+        IF COALESCE((
+            p_meetingid IN (SELECT m."ID" FROM "__mj"."Meeting" m WHERE m."HostUserID" = (CASE WHEN NULLIF(current_setting('mj.user_id', true), '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (NULLIF(current_setting('mj.user_id', true), ''))::uuid ELSE NULL END))
+        ), FALSE) THEN
+            RETURN TRUE;
+        END IF;
+    END IF;
+    RETURN FALSE;
+END;
+$mj_rls_fn$;
+
+REVOKE ALL ON FUNCTION "__mj"."fn_rls_meetingparticipant_delete_check"(timestamptz, uuid, uuid) FROM PUBLIC;
+
+DO $mj_rls_owner$
+DECLARE
+    v_grantee RECORD;
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') THEN
+        EXECUTE 'GRANT USAGE ON SCHEMA "__mj" TO "mj_rls_bypass"';
+        IF to_regclass('"__mj"."Meeting"') IS NOT NULL THEN
+            EXECUTE 'GRANT SELECT ON "__mj"."Meeting" TO "mj_rls_bypass"';
+        END IF;
+        IF to_regclass('"__mj"."MeetingParticipant"') IS NOT NULL THEN
+            EXECUTE 'GRANT SELECT ON "__mj"."MeetingParticipant" TO "mj_rls_bypass"';
+        END IF;
+        EXECUTE 'ALTER FUNCTION "__mj"."fn_rls_meetingparticipant_delete_check"(timestamptz, uuid, uuid) OWNER TO "mj_rls_bypass"';
+        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."fn_rls_meetingparticipant_delete_check"(timestamptz, uuid, uuid) TO "mj_rls_bypass"';
+    END IF;
+    -- Grant EXECUTE only to roles that already hold DML privilege on the protected table
+    -- (never PUBLIC), so unrelated database logins cannot invoke SECURITY DEFINER RLS helpers.
+    FOR v_grantee IN
+        SELECT r.rolname
+        FROM pg_catalog.pg_roles r
+        WHERE r.rolname NOT LIKE 'pg\_%' ESCAPE '\'
+          AND (
+              has_table_privilege(r.oid, '"__mj"."MeetingParticipant"', 'SELECT')
+              OR has_table_privilege(r.oid, '"__mj"."MeetingParticipant"', 'INSERT')
+              OR has_table_privilege(r.oid, '"__mj"."MeetingParticipant"', 'UPDATE')
+              OR has_table_privilege(r.oid, '"__mj"."MeetingParticipant"', 'DELETE')
+              OR r.rolname IN ('cdp_UI', 'cdp_Developer', 'cdp_Integration')
+          )
+    LOOP
+        EXECUTE format('GRANT EXECUTE ON FUNCTION "__mj"."fn_rls_meetingparticipant_delete_check"(timestamptz, uuid, uuid) TO %I', v_grantee.rolname);
+    END LOOP;
+END $mj_rls_owner$;
+
+-- Entity: MJ: Meeting Participants | Operation: Delete | Exempt=[d372ee5d-e56d-472c-b2e7-3d26b81548c1] | Filtered=[deafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Participants - Host Writable Rows; dfafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Participants - Host Writable Rows; e0afccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Participants - Host Writable Rows]
+CREATE POLICY "pol_rls_meetingparticipant_delete" ON "__mj"."MeetingParticipant"
+FOR DELETE
+USING (
+    (
+        (EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') AND pg_has_role(current_user, 'mj_rls_bypass', 'MEMBER')) /* Bypass role: mj_rls_bypass */
+        OR "__mj"."fn_rls_meetingparticipant_delete_check"("MeetingParticipant"."BannedAt", "MeetingParticipant"."MeetingID", "MeetingParticipant"."UserID")
+    )
+);
+
+DO $mj_rls_comment$
+DECLARE
+    v_expr_md5 TEXT;
+BEGIN
+    SELECT md5(
+        COALESCE(pg_catalog.pg_get_expr(p.polqual, p.polrelid), '') || E'\x1f' ||
+        COALESCE(pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid), '') || E'\x1f' ||
+        p.polcmd::text || E'\x1f' ||
+        p.polpermissive::text || E'\x1f' ||
+        COALESCE(
+            (SELECT string_agg(pg_catalog.pg_get_functiondef(fn.oid), E'\x1e' ORDER BY fn.oid)
+             FROM pg_catalog.pg_proc fn
+             WHERE fn.pronamespace = c.relnamespace
+               AND fn.proname = 'fn_rls_' || regexp_replace(lower(c.relname), '[^a-z0-9_]', '_', 'g') || '_' ||
+                   CASE p.polcmd WHEN 'r' THEN 'select' WHEN 'a' THEN 'insert' WHEN 'w' THEN 'update' WHEN 'd' THEN 'delete' ELSE p.polcmd::text END || '_check'),
+            ''
+        )
+    )
+    INTO v_expr_md5
+    FROM pg_catalog.pg_policy p
+    JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = '__mj' AND c.relname = 'MeetingParticipant' AND p.polname = 'pol_rls_meetingparticipant_delete';
+    EXECUTE format(
+        'COMMENT ON POLICY %I ON %I.%I IS %L',
+        'pol_rls_meetingparticipant_delete', '__mj', 'MeetingParticipant',
+        '@mj-rls-rule-hash: 4b27dfce15f9a91219f00690db9b0c08ef5bbde60a9d405dc34b4ba2f3bd5f9b | @mj-rls-expr-md5: ' || COALESCE(v_expr_md5, '') || ' | Exempt=[d372ee5d-e56d-472c-b2e7-3d26b81548c1] | Filtered=[deafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Participants - Host Writable Rows; dfafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Participants - Host Writable Rows; e0afccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Participants - Host Writable Rows]'
+    );
+END $mj_rls_comment$;
+
+ALTER VIEW IF EXISTS "__mj"."vwMeetingParticipants" SET (security_invoker = true, security_barrier = true);
+
+ALTER VIEW IF EXISTS "__mj"."vwMeetingWaitingRoomEntries" SET (security_invoker = true, security_barrier = true);
+
+DO $mj_rls_depviews$
+DECLARE
+    v_rec RECORD;
+BEGIN
+    FOR v_rec IN
+        WITH RECURSIVE dep_views(view_oid) AS (
+            SELECT DISTINCT rw.ev_class
+            FROM pg_catalog.pg_depend d
+            JOIN pg_catalog.pg_rewrite rw ON rw.oid = d.objid
+            JOIN pg_catalog.pg_class src ON src.oid = d.refobjid
+            JOIN pg_catalog.pg_namespace src_ns ON src_ns.oid = src.relnamespace
+            WHERE src_ns.nspname = '__mj'
+              AND src.relname = 'MeetingParticipant'
+              AND d.classid = 'pg_catalog.pg_rewrite'::regclass
+              AND d.refclassid = 'pg_catalog.pg_class'::regclass
+              AND d.deptype = 'n'
+            UNION
+            SELECT DISTINCT rw.ev_class
+            FROM dep_views dv
+            JOIN pg_catalog.pg_depend d ON d.refobjid = dv.view_oid
+            JOIN pg_catalog.pg_rewrite rw ON rw.oid = d.objid
+            WHERE d.classid = 'pg_catalog.pg_rewrite'::regclass
+              AND d.refclassid = 'pg_catalog.pg_class'::regclass
+              AND d.deptype = 'n'
+        )
+        SELECT n.nspname AS schema_name, c.relname AS view_name
+        FROM dep_views dv
+        JOIN pg_catalog.pg_class c ON c.oid = dv.view_oid AND c.relkind = 'v'
+        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND c.relname NOT ILIKE '%_Unfiltered'
+    LOOP
+        EXECUTE format('ALTER VIEW %I.%I SET (security_invoker = true, security_barrier = true)', v_rec.schema_name, v_rec.view_name);
+    END LOOP;
+END $mj_rls_depviews$;
+
+CREATE INDEX IF NOT EXISTS "idx_rls_meeting_hostuserid" ON "__mj"."Meeting" ("HostUserID");
+CREATE INDEX IF NOT EXISTS "idx_rls_meetingparticipant_userid_meetingid_bannedat" ON "__mj"."MeetingParticipant" ("UserID", "MeetingID", "BannedAt");
+
+-- Native PostgreSQL RLS enforcement for MJ: Meetings (__mj.Meeting) [ops: Read, Create, Update, Delete]
+-- @mj-rls-rule-hash: 7eabbaf43b35b0a35c303514ddcd30f6cbff1dc0e47fa67e84baab74b83c5cf5
+
+ALTER TABLE "__mj"."Meeting" ENABLE ROW LEVEL SECURITY;
+
+ALTER TABLE "__mj"."Meeting" FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "pol_rls_meeting_select" ON "__mj"."Meeting";
+
+CREATE OR REPLACE FUNCTION "__mj"."fn_rls_meeting_select_check"(p_hostuserid uuid, p_id uuid)
+RETURNS boolean
+LANGUAGE plpgsql
+STABLE
+COST 1000
+SECURITY DEFINER
+SET search_path = pg_catalog, "__mj", pg_temp
+AS $mj_rls_fn$
+    -- @mj-rls-rule-hash: 7eabbaf43b35b0a35c303514ddcd30f6cbff1dc0e47fa67e84baab74b83c5cf5
+    -- Entity: MJ: Meetings | Operation: Read | Exempt=[d372ee5d-e56d-472c-b2e7-3d26b81548c1] | Filtered=[deafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meetings - Readable Rows; dfafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meetings - Readable Rows; e0afccec-6a37-ef11-86d4-000d3a4e707e: UI: Meetings - Readable Rows]
+DECLARE
+    v_role_ids text[];
+BEGIN
+    IF NULLIF(current_setting('mj.user_id', true), '') IS NULL THEN
+        RETURN FALSE;
+    END IF;
+    v_role_ids := string_to_array(LOWER(COALESCE(current_setting('mj.role_ids', true), '')), ',');
+    /* Role: d372ee5d-e56d-472c-b2e7-3d26b81548c1 (exempt — no filter) */
+    IF v_role_ids && ARRAY['d372ee5d-e56d-472c-b2e7-3d26b81548c1']::text[] THEN
+        RETURN TRUE;
+    END IF;
+    /* Roles: deafccec-6a37-ef11-86d4-000d3a4e707e, dfafccec-6a37-ef11-86d4-000d3a4e707e, e0afccec-6a37-ef11-86d4-000d3a4e707e | Filter: UI: Meetings - Readable Rows */
+    IF v_role_ids && ARRAY['deafccec-6a37-ef11-86d4-000d3a4e707e', 'dfafccec-6a37-ef11-86d4-000d3a4e707e', 'e0afccec-6a37-ef11-86d4-000d3a4e707e']::text[] THEN
+        IF COALESCE((
+            (p_hostuserid = (CASE WHEN NULLIF(current_setting('mj.user_id', true), '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (NULLIF(current_setting('mj.user_id', true), ''))::uuid ELSE NULL END))
+        ), FALSE) THEN
+            RETURN TRUE;
+        END IF;
+        IF COALESCE((
+            p_id IN (SELECT mp."MeetingID" FROM "__mj"."MeetingParticipant" mp WHERE mp."UserID" = (CASE WHEN NULLIF(current_setting('mj.user_id', true), '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (NULLIF(current_setting('mj.user_id', true), ''))::uuid ELSE NULL END) AND mp."BannedAt" IS NULL)
+        ), FALSE) THEN
+            RETURN TRUE;
+        END IF;
+    END IF;
+    RETURN FALSE;
+END;
+$mj_rls_fn$;
+
+REVOKE ALL ON FUNCTION "__mj"."fn_rls_meeting_select_check"(uuid, uuid) FROM PUBLIC;
+
+DO $mj_rls_owner$
+DECLARE
+    v_grantee RECORD;
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') THEN
+        EXECUTE 'GRANT USAGE ON SCHEMA "__mj" TO "mj_rls_bypass"';
+        IF to_regclass('"__mj"."Meeting"') IS NOT NULL THEN
+            EXECUTE 'GRANT SELECT ON "__mj"."Meeting" TO "mj_rls_bypass"';
+        END IF;
+        IF to_regclass('"__mj"."MeetingParticipant"') IS NOT NULL THEN
+            EXECUTE 'GRANT SELECT ON "__mj"."MeetingParticipant" TO "mj_rls_bypass"';
+        END IF;
+        EXECUTE 'ALTER FUNCTION "__mj"."fn_rls_meeting_select_check"(uuid, uuid) OWNER TO "mj_rls_bypass"';
+        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."fn_rls_meeting_select_check"(uuid, uuid) TO "mj_rls_bypass"';
+    END IF;
+    -- Grant EXECUTE only to roles that already hold DML privilege on the protected table
+    -- (never PUBLIC), so unrelated database logins cannot invoke SECURITY DEFINER RLS helpers.
+    FOR v_grantee IN
+        SELECT r.rolname
+        FROM pg_catalog.pg_roles r
+        WHERE r.rolname NOT LIKE 'pg\_%' ESCAPE '\'
+          AND (
+              has_table_privilege(r.oid, '"__mj"."Meeting"', 'SELECT')
+              OR has_table_privilege(r.oid, '"__mj"."Meeting"', 'INSERT')
+              OR has_table_privilege(r.oid, '"__mj"."Meeting"', 'UPDATE')
+              OR has_table_privilege(r.oid, '"__mj"."Meeting"', 'DELETE')
+              OR r.rolname IN ('cdp_UI', 'cdp_Developer', 'cdp_Integration')
+          )
+    LOOP
+        EXECUTE format('GRANT EXECUTE ON FUNCTION "__mj"."fn_rls_meeting_select_check"(uuid, uuid) TO %I', v_grantee.rolname);
+    END LOOP;
+END $mj_rls_owner$;
+
+-- Entity: MJ: Meetings | Operation: Read | Exempt=[d372ee5d-e56d-472c-b2e7-3d26b81548c1] | Filtered=[deafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meetings - Readable Rows; dfafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meetings - Readable Rows; e0afccec-6a37-ef11-86d4-000d3a4e707e: UI: Meetings - Readable Rows]
+CREATE POLICY "pol_rls_meeting_select" ON "__mj"."Meeting"
+FOR SELECT
+USING (
+    (
+        (EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') AND pg_has_role(current_user, 'mj_rls_bypass', 'MEMBER')) /* Bypass role: mj_rls_bypass */
+        OR "__mj"."fn_rls_meeting_select_check"("Meeting"."HostUserID", "Meeting"."ID")
+    )
+);
+
+DO $mj_rls_comment$
+DECLARE
+    v_expr_md5 TEXT;
+BEGIN
+    SELECT md5(
+        COALESCE(pg_catalog.pg_get_expr(p.polqual, p.polrelid), '') || E'\x1f' ||
+        COALESCE(pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid), '') || E'\x1f' ||
+        p.polcmd::text || E'\x1f' ||
+        p.polpermissive::text || E'\x1f' ||
+        COALESCE(
+            (SELECT string_agg(pg_catalog.pg_get_functiondef(fn.oid), E'\x1e' ORDER BY fn.oid)
+             FROM pg_catalog.pg_proc fn
+             WHERE fn.pronamespace = c.relnamespace
+               AND fn.proname = 'fn_rls_' || regexp_replace(lower(c.relname), '[^a-z0-9_]', '_', 'g') || '_' ||
+                   CASE p.polcmd WHEN 'r' THEN 'select' WHEN 'a' THEN 'insert' WHEN 'w' THEN 'update' WHEN 'd' THEN 'delete' ELSE p.polcmd::text END || '_check'),
+            ''
+        )
+    )
+    INTO v_expr_md5
+    FROM pg_catalog.pg_policy p
+    JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = '__mj' AND c.relname = 'Meeting' AND p.polname = 'pol_rls_meeting_select';
+    EXECUTE format(
+        'COMMENT ON POLICY %I ON %I.%I IS %L',
+        'pol_rls_meeting_select', '__mj', 'Meeting',
+        '@mj-rls-rule-hash: 7eabbaf43b35b0a35c303514ddcd30f6cbff1dc0e47fa67e84baab74b83c5cf5 | @mj-rls-expr-md5: ' || COALESCE(v_expr_md5, '') || ' | Exempt=[d372ee5d-e56d-472c-b2e7-3d26b81548c1] | Filtered=[deafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meetings - Readable Rows; dfafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meetings - Readable Rows; e0afccec-6a37-ef11-86d4-000d3a4e707e: UI: Meetings - Readable Rows]'
+    );
+END $mj_rls_comment$;
+
+DROP POLICY IF EXISTS "pol_rls_meeting_insert" ON "__mj"."Meeting";
+
+-- Entity: MJ: Meetings | Operation: Create | Exempt=[d372ee5d-e56d-472c-b2e7-3d26b81548c1] | Filtered=[deafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meetings - Creatable Rows; dfafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meetings - Creatable Rows; e0afccec-6a37-ef11-86d4-000d3a4e707e: UI: Meetings - Creatable Rows]
+CREATE POLICY "pol_rls_meeting_insert" ON "__mj"."Meeting"
+FOR INSERT
+WITH CHECK (
+    COALESCE((
+        (EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') AND pg_has_role(current_user, 'mj_rls_bypass', 'MEMBER')) /* Bypass role: mj_rls_bypass */
+        OR (
+            NULLIF(current_setting('mj.user_id', true), '') IS NOT NULL
+            AND (
+                (
+                    /* Role: d372ee5d-e56d-472c-b2e7-3d26b81548c1 (exempt — no filter) */
+                    string_to_array(LOWER(COALESCE(current_setting('mj.role_ids', true), '')), ',') && ARRAY['d372ee5d-e56d-472c-b2e7-3d26b81548c1']::text[]
+                )
+                OR (
+                    /* Roles: deafccec-6a37-ef11-86d4-000d3a4e707e, dfafccec-6a37-ef11-86d4-000d3a4e707e, e0afccec-6a37-ef11-86d4-000d3a4e707e | Filter: UI: Meetings - Creatable Rows */
+                    string_to_array(LOWER(COALESCE(current_setting('mj.role_ids', true), '')), ',') && ARRAY['deafccec-6a37-ef11-86d4-000d3a4e707e', 'dfafccec-6a37-ef11-86d4-000d3a4e707e', 'e0afccec-6a37-ef11-86d4-000d3a4e707e']::text[]
+                    AND ("HostUserID" = (CASE WHEN NULLIF(current_setting('mj.user_id', true), '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (NULLIF(current_setting('mj.user_id', true), ''))::uuid ELSE NULL END))
+                )
+            )
+        )
+    ), FALSE)
+);
+
+DO $mj_rls_comment$
+DECLARE
+    v_expr_md5 TEXT;
+BEGIN
+    SELECT md5(
+        COALESCE(pg_catalog.pg_get_expr(p.polqual, p.polrelid), '') || E'\x1f' ||
+        COALESCE(pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid), '') || E'\x1f' ||
+        p.polcmd::text || E'\x1f' ||
+        p.polpermissive::text || E'\x1f' ||
+        COALESCE(
+            (SELECT string_agg(pg_catalog.pg_get_functiondef(fn.oid), E'\x1e' ORDER BY fn.oid)
+             FROM pg_catalog.pg_proc fn
+             WHERE fn.pronamespace = c.relnamespace
+               AND fn.proname = 'fn_rls_' || regexp_replace(lower(c.relname), '[^a-z0-9_]', '_', 'g') || '_' ||
+                   CASE p.polcmd WHEN 'r' THEN 'select' WHEN 'a' THEN 'insert' WHEN 'w' THEN 'update' WHEN 'd' THEN 'delete' ELSE p.polcmd::text END || '_check'),
+            ''
+        )
+    )
+    INTO v_expr_md5
+    FROM pg_catalog.pg_policy p
+    JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = '__mj' AND c.relname = 'Meeting' AND p.polname = 'pol_rls_meeting_insert';
+    EXECUTE format(
+        'COMMENT ON POLICY %I ON %I.%I IS %L',
+        'pol_rls_meeting_insert', '__mj', 'Meeting',
+        '@mj-rls-rule-hash: 7eabbaf43b35b0a35c303514ddcd30f6cbff1dc0e47fa67e84baab74b83c5cf5 | @mj-rls-expr-md5: ' || COALESCE(v_expr_md5, '') || ' | Exempt=[d372ee5d-e56d-472c-b2e7-3d26b81548c1] | Filtered=[deafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meetings - Creatable Rows; dfafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meetings - Creatable Rows; e0afccec-6a37-ef11-86d4-000d3a4e707e: UI: Meetings - Creatable Rows]'
+    );
+END $mj_rls_comment$;
+
+DROP POLICY IF EXISTS "pol_rls_meeting_update" ON "__mj"."Meeting";
+
+CREATE OR REPLACE FUNCTION "__mj"."fn_rls_meeting_update_check"(p_hostuserid uuid, p_id uuid)
+RETURNS boolean
+LANGUAGE plpgsql
+STABLE
+COST 1000
+SECURITY DEFINER
+SET search_path = pg_catalog, "__mj", pg_temp
+AS $mj_rls_fn$
+    -- @mj-rls-rule-hash: 7eabbaf43b35b0a35c303514ddcd30f6cbff1dc0e47fa67e84baab74b83c5cf5
+    -- Entity: MJ: Meetings | Operation: Update | Exempt=[d372ee5d-e56d-472c-b2e7-3d26b81548c1] | Filtered=[deafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meetings - Updatable Rows; dfafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meetings - Updatable Rows; e0afccec-6a37-ef11-86d4-000d3a4e707e: UI: Meetings - Updatable Rows]
+DECLARE
+    v_role_ids text[];
+BEGIN
+    IF NULLIF(current_setting('mj.user_id', true), '') IS NULL THEN
+        RETURN FALSE;
+    END IF;
+    v_role_ids := string_to_array(LOWER(COALESCE(current_setting('mj.role_ids', true), '')), ',');
+    /* Role: d372ee5d-e56d-472c-b2e7-3d26b81548c1 (exempt — no filter) */
+    IF v_role_ids && ARRAY['d372ee5d-e56d-472c-b2e7-3d26b81548c1']::text[] THEN
+        RETURN TRUE;
+    END IF;
+    /* Roles: deafccec-6a37-ef11-86d4-000d3a4e707e, dfafccec-6a37-ef11-86d4-000d3a4e707e, e0afccec-6a37-ef11-86d4-000d3a4e707e | Filter: UI: Meetings - Updatable Rows */
+    IF v_role_ids && ARRAY['deafccec-6a37-ef11-86d4-000d3a4e707e', 'dfafccec-6a37-ef11-86d4-000d3a4e707e', 'e0afccec-6a37-ef11-86d4-000d3a4e707e']::text[] THEN
+        IF COALESCE((
+            (p_hostuserid = (CASE WHEN NULLIF(current_setting('mj.user_id', true), '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (NULLIF(current_setting('mj.user_id', true), ''))::uuid ELSE NULL END))
+        ), FALSE) THEN
+            RETURN TRUE;
+        END IF;
+        IF COALESCE((
+            p_id IN (SELECT mp."MeetingID" FROM "__mj"."MeetingParticipant" mp WHERE mp."UserID" = (CASE WHEN NULLIF(current_setting('mj.user_id', true), '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (NULLIF(current_setting('mj.user_id', true), ''))::uuid ELSE NULL END) AND mp."Role" IN ('Host', 'CoHost') AND mp."BannedAt" IS NULL)
+        ), FALSE) THEN
+            RETURN TRUE;
+        END IF;
+    END IF;
+    RETURN FALSE;
+END;
+$mj_rls_fn$;
+
+REVOKE ALL ON FUNCTION "__mj"."fn_rls_meeting_update_check"(uuid, uuid) FROM PUBLIC;
+
+DO $mj_rls_owner$
+DECLARE
+    v_grantee RECORD;
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') THEN
+        EXECUTE 'GRANT USAGE ON SCHEMA "__mj" TO "mj_rls_bypass"';
+        IF to_regclass('"__mj"."Meeting"') IS NOT NULL THEN
+            EXECUTE 'GRANT SELECT ON "__mj"."Meeting" TO "mj_rls_bypass"';
+        END IF;
+        IF to_regclass('"__mj"."MeetingParticipant"') IS NOT NULL THEN
+            EXECUTE 'GRANT SELECT ON "__mj"."MeetingParticipant" TO "mj_rls_bypass"';
+        END IF;
+        EXECUTE 'ALTER FUNCTION "__mj"."fn_rls_meeting_update_check"(uuid, uuid) OWNER TO "mj_rls_bypass"';
+        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."fn_rls_meeting_update_check"(uuid, uuid) TO "mj_rls_bypass"';
+    END IF;
+    -- Grant EXECUTE only to roles that already hold DML privilege on the protected table
+    -- (never PUBLIC), so unrelated database logins cannot invoke SECURITY DEFINER RLS helpers.
+    FOR v_grantee IN
+        SELECT r.rolname
+        FROM pg_catalog.pg_roles r
+        WHERE r.rolname NOT LIKE 'pg\_%' ESCAPE '\'
+          AND (
+              has_table_privilege(r.oid, '"__mj"."Meeting"', 'SELECT')
+              OR has_table_privilege(r.oid, '"__mj"."Meeting"', 'INSERT')
+              OR has_table_privilege(r.oid, '"__mj"."Meeting"', 'UPDATE')
+              OR has_table_privilege(r.oid, '"__mj"."Meeting"', 'DELETE')
+              OR r.rolname IN ('cdp_UI', 'cdp_Developer', 'cdp_Integration')
+          )
+    LOOP
+        EXECUTE format('GRANT EXECUTE ON FUNCTION "__mj"."fn_rls_meeting_update_check"(uuid, uuid) TO %I', v_grantee.rolname);
+    END LOOP;
+END $mj_rls_owner$;
+
+-- Entity: MJ: Meetings | Operation: Update | Exempt=[d372ee5d-e56d-472c-b2e7-3d26b81548c1] | Filtered=[deafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meetings - Updatable Rows; dfafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meetings - Updatable Rows; e0afccec-6a37-ef11-86d4-000d3a4e707e: UI: Meetings - Updatable Rows]
+CREATE POLICY "pol_rls_meeting_update" ON "__mj"."Meeting"
+FOR UPDATE
+USING (
+    (
+        (EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') AND pg_has_role(current_user, 'mj_rls_bypass', 'MEMBER')) /* Bypass role: mj_rls_bypass */
+        OR "__mj"."fn_rls_meeting_update_check"("Meeting"."HostUserID", "Meeting"."ID")
+    )
+)
+WITH CHECK (
+    (
+        (EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') AND pg_has_role(current_user, 'mj_rls_bypass', 'MEMBER')) /* Bypass role: mj_rls_bypass */
+        OR "__mj"."fn_rls_meeting_update_check"("Meeting"."HostUserID", "Meeting"."ID")
+    )
+);
+
+DO $mj_rls_comment$
+DECLARE
+    v_expr_md5 TEXT;
+BEGIN
+    SELECT md5(
+        COALESCE(pg_catalog.pg_get_expr(p.polqual, p.polrelid), '') || E'\x1f' ||
+        COALESCE(pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid), '') || E'\x1f' ||
+        p.polcmd::text || E'\x1f' ||
+        p.polpermissive::text || E'\x1f' ||
+        COALESCE(
+            (SELECT string_agg(pg_catalog.pg_get_functiondef(fn.oid), E'\x1e' ORDER BY fn.oid)
+             FROM pg_catalog.pg_proc fn
+             WHERE fn.pronamespace = c.relnamespace
+               AND fn.proname = 'fn_rls_' || regexp_replace(lower(c.relname), '[^a-z0-9_]', '_', 'g') || '_' ||
+                   CASE p.polcmd WHEN 'r' THEN 'select' WHEN 'a' THEN 'insert' WHEN 'w' THEN 'update' WHEN 'd' THEN 'delete' ELSE p.polcmd::text END || '_check'),
+            ''
+        )
+    )
+    INTO v_expr_md5
+    FROM pg_catalog.pg_policy p
+    JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = '__mj' AND c.relname = 'Meeting' AND p.polname = 'pol_rls_meeting_update';
+    EXECUTE format(
+        'COMMENT ON POLICY %I ON %I.%I IS %L',
+        'pol_rls_meeting_update', '__mj', 'Meeting',
+        '@mj-rls-rule-hash: 7eabbaf43b35b0a35c303514ddcd30f6cbff1dc0e47fa67e84baab74b83c5cf5 | @mj-rls-expr-md5: ' || COALESCE(v_expr_md5, '') || ' | Exempt=[d372ee5d-e56d-472c-b2e7-3d26b81548c1] | Filtered=[deafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meetings - Updatable Rows; dfafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meetings - Updatable Rows; e0afccec-6a37-ef11-86d4-000d3a4e707e: UI: Meetings - Updatable Rows]'
+    );
+END $mj_rls_comment$;
+
+DROP POLICY IF EXISTS "pol_rls_meeting_delete" ON "__mj"."Meeting";
+
+-- Entity: MJ: Meetings | Operation: Delete | Exempt=[d372ee5d-e56d-472c-b2e7-3d26b81548c1] | Filtered=[deafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meetings - Host Deletable Rows; dfafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meetings - Host Deletable Rows; e0afccec-6a37-ef11-86d4-000d3a4e707e: UI: Meetings - Host Deletable Rows]
+CREATE POLICY "pol_rls_meeting_delete" ON "__mj"."Meeting"
+FOR DELETE
+USING (
+    COALESCE((
+        (EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') AND pg_has_role(current_user, 'mj_rls_bypass', 'MEMBER')) /* Bypass role: mj_rls_bypass */
+        OR (
+            NULLIF(current_setting('mj.user_id', true), '') IS NOT NULL
+            AND (
+                (
+                    /* Role: d372ee5d-e56d-472c-b2e7-3d26b81548c1 (exempt — no filter) */
+                    string_to_array(LOWER(COALESCE(current_setting('mj.role_ids', true), '')), ',') && ARRAY['d372ee5d-e56d-472c-b2e7-3d26b81548c1']::text[]
+                )
+                OR (
+                    /* Roles: deafccec-6a37-ef11-86d4-000d3a4e707e, dfafccec-6a37-ef11-86d4-000d3a4e707e, e0afccec-6a37-ef11-86d4-000d3a4e707e | Filter: UI: Meetings - Host Deletable Rows */
+                    string_to_array(LOWER(COALESCE(current_setting('mj.role_ids', true), '')), ',') && ARRAY['deafccec-6a37-ef11-86d4-000d3a4e707e', 'dfafccec-6a37-ef11-86d4-000d3a4e707e', 'e0afccec-6a37-ef11-86d4-000d3a4e707e']::text[]
+                    AND ("HostUserID" = (CASE WHEN NULLIF(current_setting('mj.user_id', true), '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (NULLIF(current_setting('mj.user_id', true), ''))::uuid ELSE NULL END))
+                )
+            )
+        )
+    ), FALSE)
+);
+
+DO $mj_rls_comment$
+DECLARE
+    v_expr_md5 TEXT;
+BEGIN
+    SELECT md5(
+        COALESCE(pg_catalog.pg_get_expr(p.polqual, p.polrelid), '') || E'\x1f' ||
+        COALESCE(pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid), '') || E'\x1f' ||
+        p.polcmd::text || E'\x1f' ||
+        p.polpermissive::text || E'\x1f' ||
+        COALESCE(
+            (SELECT string_agg(pg_catalog.pg_get_functiondef(fn.oid), E'\x1e' ORDER BY fn.oid)
+             FROM pg_catalog.pg_proc fn
+             WHERE fn.pronamespace = c.relnamespace
+               AND fn.proname = 'fn_rls_' || regexp_replace(lower(c.relname), '[^a-z0-9_]', '_', 'g') || '_' ||
+                   CASE p.polcmd WHEN 'r' THEN 'select' WHEN 'a' THEN 'insert' WHEN 'w' THEN 'update' WHEN 'd' THEN 'delete' ELSE p.polcmd::text END || '_check'),
+            ''
+        )
+    )
+    INTO v_expr_md5
+    FROM pg_catalog.pg_policy p
+    JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = '__mj' AND c.relname = 'Meeting' AND p.polname = 'pol_rls_meeting_delete';
+    EXECUTE format(
+        'COMMENT ON POLICY %I ON %I.%I IS %L',
+        'pol_rls_meeting_delete', '__mj', 'Meeting',
+        '@mj-rls-rule-hash: 7eabbaf43b35b0a35c303514ddcd30f6cbff1dc0e47fa67e84baab74b83c5cf5 | @mj-rls-expr-md5: ' || COALESCE(v_expr_md5, '') || ' | Exempt=[d372ee5d-e56d-472c-b2e7-3d26b81548c1] | Filtered=[deafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meetings - Host Deletable Rows; dfafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meetings - Host Deletable Rows; e0afccec-6a37-ef11-86d4-000d3a4e707e: UI: Meetings - Host Deletable Rows]'
+    );
+END $mj_rls_comment$;
+
+ALTER VIEW IF EXISTS "__mj"."vwMeetingChatMessages" SET (security_invoker = true, security_barrier = true);
+
+ALTER VIEW IF EXISTS "__mj"."vwMeetingParticipants" SET (security_invoker = true, security_barrier = true);
+
+ALTER VIEW IF EXISTS "__mj"."vwMeetings" SET (security_invoker = true, security_barrier = true);
+
+ALTER VIEW IF EXISTS "__mj"."vwMeetingWaitingRoomEntries" SET (security_invoker = true, security_barrier = true);
+
+DO $mj_rls_depviews$
+DECLARE
+    v_rec RECORD;
+BEGIN
+    FOR v_rec IN
+        WITH RECURSIVE dep_views(view_oid) AS (
+            SELECT DISTINCT rw.ev_class
+            FROM pg_catalog.pg_depend d
+            JOIN pg_catalog.pg_rewrite rw ON rw.oid = d.objid
+            JOIN pg_catalog.pg_class src ON src.oid = d.refobjid
+            JOIN pg_catalog.pg_namespace src_ns ON src_ns.oid = src.relnamespace
+            WHERE src_ns.nspname = '__mj'
+              AND src.relname = 'Meeting'
+              AND d.classid = 'pg_catalog.pg_rewrite'::regclass
+              AND d.refclassid = 'pg_catalog.pg_class'::regclass
+              AND d.deptype = 'n'
+            UNION
+            SELECT DISTINCT rw.ev_class
+            FROM dep_views dv
+            JOIN pg_catalog.pg_depend d ON d.refobjid = dv.view_oid
+            JOIN pg_catalog.pg_rewrite rw ON rw.oid = d.objid
+            WHERE d.classid = 'pg_catalog.pg_rewrite'::regclass
+              AND d.refclassid = 'pg_catalog.pg_class'::regclass
+              AND d.deptype = 'n'
+        )
+        SELECT n.nspname AS schema_name, c.relname AS view_name
+        FROM dep_views dv
+        JOIN pg_catalog.pg_class c ON c.oid = dv.view_oid AND c.relkind = 'v'
+        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND c.relname NOT ILIKE '%_Unfiltered'
+    LOOP
+        EXECUTE format('ALTER VIEW %I.%I SET (security_invoker = true, security_barrier = true)', v_rec.schema_name, v_rec.view_name);
+    END LOOP;
+END $mj_rls_depviews$;
+
+CREATE INDEX IF NOT EXISTS "idx_rls_meeting_hostuserid" ON "__mj"."Meeting" ("HostUserID");
+CREATE INDEX IF NOT EXISTS "idx_rls_meetingparticipant_meetingid_userid_bannedat_role" ON "__mj"."MeetingParticipant" ("MeetingID", "UserID", "BannedAt", "Role");
+
+-- Native PostgreSQL RLS enforcement for MJ: Meeting Waiting Room Entries (__mj.MeetingWaitingRoomEntry) [ops: Read, Create, Update, Delete]
+-- @mj-rls-rule-hash: 1403729733c636b0dc9fe199ff27a1eda5e798ed5393b375b7546a62fc0e6130
+
+ALTER TABLE "__mj"."MeetingWaitingRoomEntry" ENABLE ROW LEVEL SECURITY;
+
+ALTER TABLE "__mj"."MeetingWaitingRoomEntry" FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "pol_rls_meetingwaitingroomentry_select" ON "__mj"."MeetingWaitingRoomEntry";
+
+-- Entity: MJ: Meeting Waiting Room Entries | Operation: Read | Exempt=[d372ee5d-e56d-472c-b2e7-3d26b81548c1] | Filtered=[deafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Waiting Room Entries - Readable Rows; dfafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Waiting Room Entries - Readable Rows; e0afccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Waiting Room Entries - Readable Rows]
+CREATE POLICY "pol_rls_meetingwaitingroomentry_select" ON "__mj"."MeetingWaitingRoomEntry"
+FOR SELECT
+USING (
+    COALESCE((
+        (EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') AND pg_has_role(current_user, 'mj_rls_bypass', 'MEMBER')) /* Bypass role: mj_rls_bypass */
+        OR (
+            NULLIF(current_setting('mj.user_id', true), '') IS NOT NULL
+            AND (
+                (
+                    /* Role: d372ee5d-e56d-472c-b2e7-3d26b81548c1 (exempt — no filter) */
+                    string_to_array(LOWER(COALESCE(current_setting('mj.role_ids', true), '')), ',') && ARRAY['d372ee5d-e56d-472c-b2e7-3d26b81548c1']::text[]
+                )
+                OR (
+                    /* Roles: deafccec-6a37-ef11-86d4-000d3a4e707e, dfafccec-6a37-ef11-86d4-000d3a4e707e, e0afccec-6a37-ef11-86d4-000d3a4e707e | Filter: UI: Meeting Waiting Room Entries - Readable Rows */
+                    string_to_array(LOWER(COALESCE(current_setting('mj.role_ids', true), '')), ',') && ARRAY['deafccec-6a37-ef11-86d4-000d3a4e707e', 'dfafccec-6a37-ef11-86d4-000d3a4e707e', 'e0afccec-6a37-ef11-86d4-000d3a4e707e']::text[]
+                    AND (("MeetingID" IN (SELECT m."ID" FROM "__mj"."Meeting" m WHERE m."HostUserID" = (CASE WHEN NULLIF(current_setting('mj.user_id', true), '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (NULLIF(current_setting('mj.user_id', true), ''))::uuid ELSE NULL END)) OR "MeetingID" IN (SELECT mp."MeetingID" FROM "__mj"."MeetingParticipant" mp WHERE mp."UserID" = (CASE WHEN NULLIF(current_setting('mj.user_id', true), '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (NULLIF(current_setting('mj.user_id', true), ''))::uuid ELSE NULL END) AND mp."Role" IN ('Host', 'CoHost') AND mp."BannedAt" IS NULL) OR "MeetingParticipantID" IN (SELECT mp2."ID" FROM "__mj"."MeetingParticipant" mp2 WHERE mp2."UserID" = (CASE WHEN NULLIF(current_setting('mj.user_id', true), '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (NULLIF(current_setting('mj.user_id', true), ''))::uuid ELSE NULL END) AND mp2."BannedAt" IS NULL)))
+                )
+            )
+        )
+    ), FALSE)
+);
+
+DO $mj_rls_comment$
+DECLARE
+    v_expr_md5 TEXT;
+BEGIN
+    SELECT md5(
+        COALESCE(pg_catalog.pg_get_expr(p.polqual, p.polrelid), '') || E'\x1f' ||
+        COALESCE(pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid), '') || E'\x1f' ||
+        p.polcmd::text || E'\x1f' ||
+        p.polpermissive::text || E'\x1f' ||
+        COALESCE(
+            (SELECT string_agg(pg_catalog.pg_get_functiondef(fn.oid), E'\x1e' ORDER BY fn.oid)
+             FROM pg_catalog.pg_proc fn
+             WHERE fn.pronamespace = c.relnamespace
+               AND fn.proname = 'fn_rls_' || regexp_replace(lower(c.relname), '[^a-z0-9_]', '_', 'g') || '_' ||
+                   CASE p.polcmd WHEN 'r' THEN 'select' WHEN 'a' THEN 'insert' WHEN 'w' THEN 'update' WHEN 'd' THEN 'delete' ELSE p.polcmd::text END || '_check'),
+            ''
+        )
+    )
+    INTO v_expr_md5
+    FROM pg_catalog.pg_policy p
+    JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = '__mj' AND c.relname = 'MeetingWaitingRoomEntry' AND p.polname = 'pol_rls_meetingwaitingroomentry_select';
+    EXECUTE format(
+        'COMMENT ON POLICY %I ON %I.%I IS %L',
+        'pol_rls_meetingwaitingroomentry_select', '__mj', 'MeetingWaitingRoomEntry',
+        '@mj-rls-rule-hash: 1403729733c636b0dc9fe199ff27a1eda5e798ed5393b375b7546a62fc0e6130 | @mj-rls-expr-md5: ' || COALESCE(v_expr_md5, '') || ' | Exempt=[d372ee5d-e56d-472c-b2e7-3d26b81548c1] | Filtered=[deafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Waiting Room Entries - Readable Rows; dfafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Waiting Room Entries - Readable Rows; e0afccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Waiting Room Entries - Readable Rows]'
+    );
+END $mj_rls_comment$;
+
+DROP POLICY IF EXISTS "pol_rls_meetingwaitingroomentry_insert" ON "__mj"."MeetingWaitingRoomEntry";
+
+-- Entity: MJ: Meeting Waiting Room Entries | Operation: Create | Exempt=[d372ee5d-e56d-472c-b2e7-3d26b81548c1] | Filtered=[deafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Waiting Room Entries - Creatable Rows; dfafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Waiting Room Entries - Creatable Rows; e0afccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Waiting Room Entries - Creatable Rows]
+CREATE POLICY "pol_rls_meetingwaitingroomentry_insert" ON "__mj"."MeetingWaitingRoomEntry"
+FOR INSERT
+WITH CHECK (
+    COALESCE((
+        (EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') AND pg_has_role(current_user, 'mj_rls_bypass', 'MEMBER')) /* Bypass role: mj_rls_bypass */
+        OR (
+            NULLIF(current_setting('mj.user_id', true), '') IS NOT NULL
+            AND (
+                (
+                    /* Role: d372ee5d-e56d-472c-b2e7-3d26b81548c1 (exempt — no filter) */
+                    string_to_array(LOWER(COALESCE(current_setting('mj.role_ids', true), '')), ',') && ARRAY['d372ee5d-e56d-472c-b2e7-3d26b81548c1']::text[]
+                )
+                OR (
+                    /* Roles: deafccec-6a37-ef11-86d4-000d3a4e707e, dfafccec-6a37-ef11-86d4-000d3a4e707e, e0afccec-6a37-ef11-86d4-000d3a4e707e | Filter: UI: Meeting Waiting Room Entries - Creatable Rows */
+                    string_to_array(LOWER(COALESCE(current_setting('mj.role_ids', true), '')), ',') && ARRAY['deafccec-6a37-ef11-86d4-000d3a4e707e', 'dfafccec-6a37-ef11-86d4-000d3a4e707e', 'e0afccec-6a37-ef11-86d4-000d3a4e707e']::text[]
+                    AND (("MeetingID" IN (SELECT m."ID" FROM "__mj"."Meeting" m WHERE m."HostUserID" = (CASE WHEN NULLIF(current_setting('mj.user_id', true), '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (NULLIF(current_setting('mj.user_id', true), ''))::uuid ELSE NULL END)) OR "MeetingID" IN (SELECT mp."MeetingID" FROM "__mj"."MeetingParticipant" mp WHERE mp."UserID" = (CASE WHEN NULLIF(current_setting('mj.user_id', true), '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (NULLIF(current_setting('mj.user_id', true), ''))::uuid ELSE NULL END) AND mp."Role" IN ('Host', 'CoHost') AND mp."BannedAt" IS NULL) OR "MeetingParticipantID" IN (SELECT mp2."ID" FROM "__mj"."MeetingParticipant" mp2 WHERE mp2."UserID" = (CASE WHEN NULLIF(current_setting('mj.user_id', true), '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (NULLIF(current_setting('mj.user_id', true), ''))::uuid ELSE NULL END) AND mp2."BannedAt" IS NULL)))
+                )
+            )
+        )
+    ), FALSE)
+);
+
+DO $mj_rls_comment$
+DECLARE
+    v_expr_md5 TEXT;
+BEGIN
+    SELECT md5(
+        COALESCE(pg_catalog.pg_get_expr(p.polqual, p.polrelid), '') || E'\x1f' ||
+        COALESCE(pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid), '') || E'\x1f' ||
+        p.polcmd::text || E'\x1f' ||
+        p.polpermissive::text || E'\x1f' ||
+        COALESCE(
+            (SELECT string_agg(pg_catalog.pg_get_functiondef(fn.oid), E'\x1e' ORDER BY fn.oid)
+             FROM pg_catalog.pg_proc fn
+             WHERE fn.pronamespace = c.relnamespace
+               AND fn.proname = 'fn_rls_' || regexp_replace(lower(c.relname), '[^a-z0-9_]', '_', 'g') || '_' ||
+                   CASE p.polcmd WHEN 'r' THEN 'select' WHEN 'a' THEN 'insert' WHEN 'w' THEN 'update' WHEN 'd' THEN 'delete' ELSE p.polcmd::text END || '_check'),
+            ''
+        )
+    )
+    INTO v_expr_md5
+    FROM pg_catalog.pg_policy p
+    JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = '__mj' AND c.relname = 'MeetingWaitingRoomEntry' AND p.polname = 'pol_rls_meetingwaitingroomentry_insert';
+    EXECUTE format(
+        'COMMENT ON POLICY %I ON %I.%I IS %L',
+        'pol_rls_meetingwaitingroomentry_insert', '__mj', 'MeetingWaitingRoomEntry',
+        '@mj-rls-rule-hash: 1403729733c636b0dc9fe199ff27a1eda5e798ed5393b375b7546a62fc0e6130 | @mj-rls-expr-md5: ' || COALESCE(v_expr_md5, '') || ' | Exempt=[d372ee5d-e56d-472c-b2e7-3d26b81548c1] | Filtered=[deafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Waiting Room Entries - Creatable Rows; dfafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Waiting Room Entries - Creatable Rows; e0afccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Waiting Room Entries - Creatable Rows]'
+    );
+END $mj_rls_comment$;
+
+DROP POLICY IF EXISTS "pol_rls_meetingwaitingroomentry_update" ON "__mj"."MeetingWaitingRoomEntry";
+
+-- Entity: MJ: Meeting Waiting Room Entries | Operation: Update | Exempt=[d372ee5d-e56d-472c-b2e7-3d26b81548c1] | Filtered=[deafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Waiting Room Entries - Host Writable Rows; dfafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Waiting Room Entries - Host Writable Rows; e0afccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Waiting Room Entries - Host Writable Rows]
+CREATE POLICY "pol_rls_meetingwaitingroomentry_update" ON "__mj"."MeetingWaitingRoomEntry"
+FOR UPDATE
+USING (
+    COALESCE((
+        (EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') AND pg_has_role(current_user, 'mj_rls_bypass', 'MEMBER')) /* Bypass role: mj_rls_bypass */
+        OR (
+            NULLIF(current_setting('mj.user_id', true), '') IS NOT NULL
+            AND (
+                (
+                    /* Role: d372ee5d-e56d-472c-b2e7-3d26b81548c1 (exempt — no filter) */
+                    string_to_array(LOWER(COALESCE(current_setting('mj.role_ids', true), '')), ',') && ARRAY['d372ee5d-e56d-472c-b2e7-3d26b81548c1']::text[]
+                )
+                OR (
+                    /* Roles: deafccec-6a37-ef11-86d4-000d3a4e707e, dfafccec-6a37-ef11-86d4-000d3a4e707e, e0afccec-6a37-ef11-86d4-000d3a4e707e | Filter: UI: Meeting Waiting Room Entries - Host Writable Rows */
+                    string_to_array(LOWER(COALESCE(current_setting('mj.role_ids', true), '')), ',') && ARRAY['deafccec-6a37-ef11-86d4-000d3a4e707e', 'dfafccec-6a37-ef11-86d4-000d3a4e707e', 'e0afccec-6a37-ef11-86d4-000d3a4e707e']::text[]
+                    AND (("MeetingID" IN (SELECT m."ID" FROM "__mj"."Meeting" m WHERE m."HostUserID" = (CASE WHEN NULLIF(current_setting('mj.user_id', true), '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (NULLIF(current_setting('mj.user_id', true), ''))::uuid ELSE NULL END)) OR "MeetingID" IN (SELECT mp."MeetingID" FROM "__mj"."MeetingParticipant" mp WHERE mp."UserID" = (CASE WHEN NULLIF(current_setting('mj.user_id', true), '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (NULLIF(current_setting('mj.user_id', true), ''))::uuid ELSE NULL END) AND mp."Role" IN ('Host', 'CoHost') AND mp."BannedAt" IS NULL)))
+                )
+            )
+        )
+    ), FALSE)
+)
+WITH CHECK (
+    COALESCE((
+        (EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') AND pg_has_role(current_user, 'mj_rls_bypass', 'MEMBER')) /* Bypass role: mj_rls_bypass */
+        OR (
+            NULLIF(current_setting('mj.user_id', true), '') IS NOT NULL
+            AND (
+                (
+                    /* Role: d372ee5d-e56d-472c-b2e7-3d26b81548c1 (exempt — no filter) */
+                    string_to_array(LOWER(COALESCE(current_setting('mj.role_ids', true), '')), ',') && ARRAY['d372ee5d-e56d-472c-b2e7-3d26b81548c1']::text[]
+                )
+                OR (
+                    /* Roles: deafccec-6a37-ef11-86d4-000d3a4e707e, dfafccec-6a37-ef11-86d4-000d3a4e707e, e0afccec-6a37-ef11-86d4-000d3a4e707e | Filter: UI: Meeting Waiting Room Entries - Host Writable Rows */
+                    string_to_array(LOWER(COALESCE(current_setting('mj.role_ids', true), '')), ',') && ARRAY['deafccec-6a37-ef11-86d4-000d3a4e707e', 'dfafccec-6a37-ef11-86d4-000d3a4e707e', 'e0afccec-6a37-ef11-86d4-000d3a4e707e']::text[]
+                    AND (("MeetingID" IN (SELECT m."ID" FROM "__mj"."Meeting" m WHERE m."HostUserID" = (CASE WHEN NULLIF(current_setting('mj.user_id', true), '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (NULLIF(current_setting('mj.user_id', true), ''))::uuid ELSE NULL END)) OR "MeetingID" IN (SELECT mp."MeetingID" FROM "__mj"."MeetingParticipant" mp WHERE mp."UserID" = (CASE WHEN NULLIF(current_setting('mj.user_id', true), '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (NULLIF(current_setting('mj.user_id', true), ''))::uuid ELSE NULL END) AND mp."Role" IN ('Host', 'CoHost') AND mp."BannedAt" IS NULL)))
+                )
+            )
+        )
+    ), FALSE)
+);
+
+DO $mj_rls_comment$
+DECLARE
+    v_expr_md5 TEXT;
+BEGIN
+    SELECT md5(
+        COALESCE(pg_catalog.pg_get_expr(p.polqual, p.polrelid), '') || E'\x1f' ||
+        COALESCE(pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid), '') || E'\x1f' ||
+        p.polcmd::text || E'\x1f' ||
+        p.polpermissive::text || E'\x1f' ||
+        COALESCE(
+            (SELECT string_agg(pg_catalog.pg_get_functiondef(fn.oid), E'\x1e' ORDER BY fn.oid)
+             FROM pg_catalog.pg_proc fn
+             WHERE fn.pronamespace = c.relnamespace
+               AND fn.proname = 'fn_rls_' || regexp_replace(lower(c.relname), '[^a-z0-9_]', '_', 'g') || '_' ||
+                   CASE p.polcmd WHEN 'r' THEN 'select' WHEN 'a' THEN 'insert' WHEN 'w' THEN 'update' WHEN 'd' THEN 'delete' ELSE p.polcmd::text END || '_check'),
+            ''
+        )
+    )
+    INTO v_expr_md5
+    FROM pg_catalog.pg_policy p
+    JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = '__mj' AND c.relname = 'MeetingWaitingRoomEntry' AND p.polname = 'pol_rls_meetingwaitingroomentry_update';
+    EXECUTE format(
+        'COMMENT ON POLICY %I ON %I.%I IS %L',
+        'pol_rls_meetingwaitingroomentry_update', '__mj', 'MeetingWaitingRoomEntry',
+        '@mj-rls-rule-hash: 1403729733c636b0dc9fe199ff27a1eda5e798ed5393b375b7546a62fc0e6130 | @mj-rls-expr-md5: ' || COALESCE(v_expr_md5, '') || ' | Exempt=[d372ee5d-e56d-472c-b2e7-3d26b81548c1] | Filtered=[deafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Waiting Room Entries - Host Writable Rows; dfafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Waiting Room Entries - Host Writable Rows; e0afccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Waiting Room Entries - Host Writable Rows]'
+    );
+END $mj_rls_comment$;
+
+DROP POLICY IF EXISTS "pol_rls_meetingwaitingroomentry_delete" ON "__mj"."MeetingWaitingRoomEntry";
+
+-- Entity: MJ: Meeting Waiting Room Entries | Operation: Delete | Exempt=[d372ee5d-e56d-472c-b2e7-3d26b81548c1] | Filtered=[deafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Waiting Room Entries - Host Writable Rows; dfafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Waiting Room Entries - Host Writable Rows; e0afccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Waiting Room Entries - Host Writable Rows]
+CREATE POLICY "pol_rls_meetingwaitingroomentry_delete" ON "__mj"."MeetingWaitingRoomEntry"
+FOR DELETE
+USING (
+    COALESCE((
+        (EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') AND pg_has_role(current_user, 'mj_rls_bypass', 'MEMBER')) /* Bypass role: mj_rls_bypass */
+        OR (
+            NULLIF(current_setting('mj.user_id', true), '') IS NOT NULL
+            AND (
+                (
+                    /* Role: d372ee5d-e56d-472c-b2e7-3d26b81548c1 (exempt — no filter) */
+                    string_to_array(LOWER(COALESCE(current_setting('mj.role_ids', true), '')), ',') && ARRAY['d372ee5d-e56d-472c-b2e7-3d26b81548c1']::text[]
+                )
+                OR (
+                    /* Roles: deafccec-6a37-ef11-86d4-000d3a4e707e, dfafccec-6a37-ef11-86d4-000d3a4e707e, e0afccec-6a37-ef11-86d4-000d3a4e707e | Filter: UI: Meeting Waiting Room Entries - Host Writable Rows */
+                    string_to_array(LOWER(COALESCE(current_setting('mj.role_ids', true), '')), ',') && ARRAY['deafccec-6a37-ef11-86d4-000d3a4e707e', 'dfafccec-6a37-ef11-86d4-000d3a4e707e', 'e0afccec-6a37-ef11-86d4-000d3a4e707e']::text[]
+                    AND (("MeetingID" IN (SELECT m."ID" FROM "__mj"."Meeting" m WHERE m."HostUserID" = (CASE WHEN NULLIF(current_setting('mj.user_id', true), '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (NULLIF(current_setting('mj.user_id', true), ''))::uuid ELSE NULL END)) OR "MeetingID" IN (SELECT mp."MeetingID" FROM "__mj"."MeetingParticipant" mp WHERE mp."UserID" = (CASE WHEN NULLIF(current_setting('mj.user_id', true), '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (NULLIF(current_setting('mj.user_id', true), ''))::uuid ELSE NULL END) AND mp."Role" IN ('Host', 'CoHost') AND mp."BannedAt" IS NULL)))
+                )
+            )
+        )
+    ), FALSE)
+);
+
+DO $mj_rls_comment$
+DECLARE
+    v_expr_md5 TEXT;
+BEGIN
+    SELECT md5(
+        COALESCE(pg_catalog.pg_get_expr(p.polqual, p.polrelid), '') || E'\x1f' ||
+        COALESCE(pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid), '') || E'\x1f' ||
+        p.polcmd::text || E'\x1f' ||
+        p.polpermissive::text || E'\x1f' ||
+        COALESCE(
+            (SELECT string_agg(pg_catalog.pg_get_functiondef(fn.oid), E'\x1e' ORDER BY fn.oid)
+             FROM pg_catalog.pg_proc fn
+             WHERE fn.pronamespace = c.relnamespace
+               AND fn.proname = 'fn_rls_' || regexp_replace(lower(c.relname), '[^a-z0-9_]', '_', 'g') || '_' ||
+                   CASE p.polcmd WHEN 'r' THEN 'select' WHEN 'a' THEN 'insert' WHEN 'w' THEN 'update' WHEN 'd' THEN 'delete' ELSE p.polcmd::text END || '_check'),
+            ''
+        )
+    )
+    INTO v_expr_md5
+    FROM pg_catalog.pg_policy p
+    JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = '__mj' AND c.relname = 'MeetingWaitingRoomEntry' AND p.polname = 'pol_rls_meetingwaitingroomentry_delete';
+    EXECUTE format(
+        'COMMENT ON POLICY %I ON %I.%I IS %L',
+        'pol_rls_meetingwaitingroomentry_delete', '__mj', 'MeetingWaitingRoomEntry',
+        '@mj-rls-rule-hash: 1403729733c636b0dc9fe199ff27a1eda5e798ed5393b375b7546a62fc0e6130 | @mj-rls-expr-md5: ' || COALESCE(v_expr_md5, '') || ' | Exempt=[d372ee5d-e56d-472c-b2e7-3d26b81548c1] | Filtered=[deafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Waiting Room Entries - Host Writable Rows; dfafccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Waiting Room Entries - Host Writable Rows; e0afccec-6a37-ef11-86d4-000d3a4e707e: UI: Meeting Waiting Room Entries - Host Writable Rows]'
+    );
+END $mj_rls_comment$;
+
+ALTER VIEW IF EXISTS "__mj"."vwMeetingWaitingRoomEntries" SET (security_invoker = true, security_barrier = true);
+
+DO $mj_rls_depviews$
+DECLARE
+    v_rec RECORD;
+BEGIN
+    FOR v_rec IN
+        WITH RECURSIVE dep_views(view_oid) AS (
+            SELECT DISTINCT rw.ev_class
+            FROM pg_catalog.pg_depend d
+            JOIN pg_catalog.pg_rewrite rw ON rw.oid = d.objid
+            JOIN pg_catalog.pg_class src ON src.oid = d.refobjid
+            JOIN pg_catalog.pg_namespace src_ns ON src_ns.oid = src.relnamespace
+            WHERE src_ns.nspname = '__mj'
+              AND src.relname = 'MeetingWaitingRoomEntry'
+              AND d.classid = 'pg_catalog.pg_rewrite'::regclass
+              AND d.refclassid = 'pg_catalog.pg_class'::regclass
+              AND d.deptype = 'n'
+            UNION
+            SELECT DISTINCT rw.ev_class
+            FROM dep_views dv
+            JOIN pg_catalog.pg_depend d ON d.refobjid = dv.view_oid
+            JOIN pg_catalog.pg_rewrite rw ON rw.oid = d.objid
+            WHERE d.classid = 'pg_catalog.pg_rewrite'::regclass
+              AND d.refclassid = 'pg_catalog.pg_class'::regclass
+              AND d.deptype = 'n'
+        )
+        SELECT n.nspname AS schema_name, c.relname AS view_name
+        FROM dep_views dv
+        JOIN pg_catalog.pg_class c ON c.oid = dv.view_oid AND c.relkind = 'v'
+        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND c.relname NOT ILIKE '%_Unfiltered'
+    LOOP
+        EXECUTE format('ALTER VIEW %I.%I SET (security_invoker = true, security_barrier = true)', v_rec.schema_name, v_rec.view_name);
+    END LOOP;
+END $mj_rls_depviews$;
+
+CREATE INDEX IF NOT EXISTS "idx_rls_meeting_hostuserid" ON "__mj"."Meeting" ("HostUserID");
+CREATE INDEX IF NOT EXISTS "idx_rls_meetingparticipant_meetingid_userid_bannedat_role" ON "__mj"."MeetingParticipant" ("MeetingID", "UserID", "BannedAt", "Role");
+CREATE INDEX IF NOT EXISTS "idx_rls_meetingwaitingroomentry_meetingid_meetingparticipantid" ON "__mj"."MeetingWaitingRoomEntry" ("MeetingID", "MeetingParticipantID");

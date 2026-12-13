@@ -62,9 +62,9 @@
   {
     "fields": {
       "Name": "UI: Meeting Participants - Readable Rows",
-      "Description": "Allows reading MJ: Meeting Participants only when the caller is the parent Meeting host or an unbanned participant in that Meeting.",
-      "FilterText": "([MeetingID] IN (SELECT [m].[ID] FROM [__mj].[Meeting] [m] WHERE [m].[HostUserID] = '{{UserID}}') OR [MeetingID] IN (SELECT [mp].[MeetingID] FROM [__mj].[MeetingParticipant] [mp] WHERE [mp].[UserID] = '{{UserID}}' AND [mp].[BannedAt] IS NULL))",
-      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"MeetingID\\\" IN (SELECT m.\\\"ID\\\" FROM \\\"__mj\\\".\\\"Meeting\\\" m WHERE m.\\\"HostUserID\\\" = '{{UserID}}') OR \\\"MeetingID\\\" IN (SELECT mp.\\\"MeetingID\\\" FROM \\\"__mj\\\".\\\"MeetingParticipant\\\" mp WHERE mp.\\\"UserID\\\" = '{{UserID}}' AND mp.\\\"BannedAt\\\" IS NULL))\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+      "Description": "Allows reading MJ: Meeting Participants only for the caller's own unbanned row or for the parent Meeting HostUserID.",
+      "FilterText": "(([UserID] = '{{UserID}}' AND [BannedAt] IS NULL) OR [MeetingID] IN (SELECT [m].[ID] FROM [__mj].[Meeting] [m] WHERE [m].[HostUserID] = '{{UserID}}'))",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"((\\\"UserID\\\" = '{{UserID}}' AND \\\"BannedAt\\\" IS NULL) OR \\\"MeetingID\\\" IN (SELECT m.\\\"ID\\\" FROM \\\"__mj\\\".\\\"Meeting\\\" m WHERE m.\\\"HostUserID\\\" = '{{UserID}}'))\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
     },
     "primaryKey": {
       "ID": "C6B09C33-CB4E-41A7-AFFF-350319155847"
@@ -77,9 +77,9 @@
   {
     "fields": {
       "Name": "UI: Meeting Participants - Host Writable Rows",
-      "Description": "Restricts creating, updating, and deleting MJ: Meeting Participants to the parent Meeting Host or an unbanned CoHost.",
-      "FilterText": "([MeetingID] IN (SELECT [m].[ID] FROM [__mj].[Meeting] [m] WHERE [m].[HostUserID] = '{{UserID}}') OR [MeetingID] IN (SELECT [mp].[MeetingID] FROM [__mj].[MeetingParticipant] [mp] WHERE [mp].[UserID] = '{{UserID}}' AND [mp].[Role] IN (N'Host', N'CoHost') AND [mp].[BannedAt] IS NULL))",
-      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"MeetingID\\\" IN (SELECT m.\\\"ID\\\" FROM \\\"__mj\\\".\\\"Meeting\\\" m WHERE m.\\\"HostUserID\\\" = '{{UserID}}') OR \\\"MeetingID\\\" IN (SELECT mp.\\\"MeetingID\\\" FROM \\\"__mj\\\".\\\"MeetingParticipant\\\" mp WHERE mp.\\\"UserID\\\" = '{{UserID}}' AND mp.\\\"Role\\\" IN ('Host', 'CoHost') AND mp.\\\"BannedAt\\\" IS NULL))\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+      "Description": "Restricts creating, updating, and deleting MJ: Meeting Participants to the parent Meeting HostUserID (Co-Host moderation mutations enforce membership server-side).",
+      "FilterText": "[MeetingID] IN (SELECT [m].[ID] FROM [__mj].[Meeting] [m] WHERE [m].[HostUserID] = '{{UserID}}')",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"MeetingID\\\" IN (SELECT m.\\\"ID\\\" FROM \\\"__mj\\\".\\\"Meeting\\\" m WHERE m.\\\"HostUserID\\\" = '{{UserID}}')\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
     },
     "primaryKey": {
       "ID": "3771C549-19BE-4DEA-A5B0-FA29137EBEFA"
