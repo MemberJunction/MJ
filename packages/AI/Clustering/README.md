@@ -14,6 +14,7 @@ Framework-agnostic clustering and dimensionality-reduction engine for MemberJunc
 - **Dimensionality Reduction**: 2D and 3D scatter projection using UMAP (`umap-js`) with deterministic PCA fallback.
 - **Vector Source Adapters**: Includes `InMemoryVectorSource` and `EntityDocumentVectorSource` (`IClusterVectorSource`).
 - **Pluggable Algorithm Drivers**: Defines `IClusterAlgorithmDriver`, `@RequiresSubclass()` abstract `BaseClusterAlgorithm`, `ClusterDriverCapabilities`, `ClusterDriverContext`, and `VectorClusterResult`, with the default `InProcessClusterDriver` registered with `MJGlobal.Instance.ClassFactory` under `'InProcess'`.
+- **Config & Corpus-Size Driver Selection**: `ClusteringEngine.ResolveDriver(config, vectorCount)` preserves `ClusterConfig.Algorithm` (`'kmeans' | 'dbscan'`) as the user-facing choice while resolving explicit `DriverKey` overrides, routing corpora above `LargeScaleThreshold` (default `50,000`) to a compatible registered large-scale driver (`LargeScaleDriverKey`, default `'RemoteEMeans'`, or highest-priority compatible registration), or falling back cleanly to `'InProcess'` (with optional `MaxInProcessVectors` safety ceiling). All downstream pipeline stages (UMAP/PCA projection, LLM naming, and `MJ: Cluster Analysis` persistence) remain unified in `ClusteringEngine`.
 
 ## Quick Start
 
@@ -50,30 +51,35 @@ const rerun = await engine.ReloadAndRunAnalysis(analysisId!, source, contextUser
 
 - **`BaseClusterAlgorithm` / `IClusterAlgorithmDriver`**: Declares `DriverKey`, `Capabilities` (`ClusterDriverCapabilities`), and `Cluster(vectors, config, context)` returning a `VectorClusterResult` (including optional `DistancesToCentroid` and `DistanceKeys` for streaming/out-of-core drivers). Decorated with `@RequiresSubclass()` so resolving an unregistered driver key fails loudly.
 - **`InProcessClusterDriver`**: Default driver decorated with `@RegisterClass(BaseClusterAlgorithm, 'InProcess')`. Delegates Lloyd K-Means, X-Means / `SuggestK` auto-K selection, and DBSCAN to `SimpleVectorService` with full `Seed` and bounded sampled silhouette parity.
+- **`ClusteringEngine.ResolveDriver(config, vectorCount)`**: Resolves the clustering driver via `MJGlobal.Instance.ClassFactory`:
+  - **`DriverKey`**: Explicit driver key override; throws loudly if unregistered or incompatible with `config.Algorithm`, `config.DistanceMetric`, or `AutoK`.
+  - **`LargeScaleThreshold`** (default `DEFAULT_LARGE_SCALE_THRESHOLD` = `50_000`) & **`LargeScaleDriverKey`** (default `DEFAULT_LARGE_SCALE_DRIVER_KEY` = `'RemoteEMeans'`): When `DriverKey` is omitted and `vectorCount > LargeScaleThreshold`, routes to the preferred large-scale driver (or highest-priority compatible registered large-scale driver) whose `Capabilities` support the requested algorithm, metric, and `AutoK` mode; otherwise falls back to `'InProcess'`.
+  - **`MaxInProcessVectors`**: Optional hard safety ceiling enforced when executing via an `'in-process'` driver so oversized runs without a compatible large-scale driver fail fast rather than exhausting memory.
 - **`EnsureClusterDriversRegistered()` / `LoadInProcessClusterDriver()`**: Tree-shaking guard helpers invoked at module initialization so bundlers preserve built-in `@RegisterClass` registrations.
 
 ```typescript
-import { MJGlobal } from '@memberjunction/global';
 import {
-    BaseClusterAlgorithm,
+    ClusteringEngine,
     DefaultClusterConfig,
-    EnsureClusterDriversRegistered,
+    InMemoryVectorSource,
 } from '@memberjunction/clustering-engine';
 
-EnsureClusterDriversRegistered();
-
-const driver = MJGlobal.Instance.ClassFactory.CreateInstance<BaseClusterAlgorithm>(
-    BaseClusterAlgorithm,
-    'InProcess',
-)!;
-
-const result = await driver.Cluster(vectors, {
-    ...DefaultClusterConfig(),
-    Algorithm: 'kmeans',
-    K: 3,
-    DistanceMetric: 'euclidean',
-    Seed: 42,
-});
+const engine = new ClusteringEngine();
+const result = await engine.RunPipeline(
+    {
+        ...DefaultClusterConfig(),
+        Algorithm: 'kmeans',
+        K: 4,
+        DistanceMetric: 'cosine',
+        LargeScaleThreshold: 50_000,   // Auto-routes above 50K when a compatible large-scale driver is registered
+        LargeScaleDriverKey: 'RemoteEMeans',
+        MaxInProcessVectors: 100_000,  // Optional safety cap for in-process fallback
+        Seed: 42,
+    },
+    new InMemoryVectorSource(vectors),
+    contextUser,
+);
+console.log('Executed via driver:', result.Metrics.DriverKey);
 ```
 
 ## Benchmark Harness

@@ -112,6 +112,30 @@ export interface ClusterConfig {
     Seed?: number;
     /** Optional sample size cap for silhouette evaluation (clamped to `[2, 10000]`; defaults to `2500`). */
     SilhouetteSampleSize?: number;
+    /**
+     * Explicit {@link BaseClusterAlgorithm} ClassFactory registration key (e.g., `'InProcess'`,
+     * `'RemoteEMeans'`, or a custom registered driver key). When specified, {@link ClusteringEngine}
+     * resolves this exact driver regardless of corpus size and throws if unregistered or incompatible.
+     */
+    DriverKey?: string;
+    /**
+     * Vector count threshold above which {@link ClusteringEngine} automatically routes to a registered
+     * large-scale {@link BaseClusterAlgorithm} driver when {@link DriverKey} is omitted.
+     * Defaults to {@link DEFAULT_LARGE_SCALE_THRESHOLD} (`50_000`).
+     */
+    LargeScaleThreshold?: number;
+    /**
+     * Preferred {@link BaseClusterAlgorithm} ClassFactory key checked first during automatic
+     * large-scale routing when vector count exceeds {@link LargeScaleThreshold} and {@link DriverKey}
+     * is omitted. Defaults to {@link DEFAULT_LARGE_SCALE_DRIVER_KEY} (`'RemoteEMeans'`).
+     */
+    LargeScaleDriverKey?: string;
+    /**
+     * Optional safety ceiling on vector count for `'in-process'` execution. When set and no
+     * compatible large-scale driver is selected, runs exceeding this ceiling fail fast instead of
+     * risking in-process memory exhaustion.
+     */
+    MaxInProcessVectors?: number;
 }
 
 /**
@@ -184,6 +208,8 @@ export interface ClusterMetrics {
     RecordCount: number;
     /** Number of outlier points (DBSCAN only; 0 for K-Means). */
     OutlierCount: number;
+    /** ClassFactory key of the {@link BaseClusterAlgorithm} driver that executed the clustering stage. */
+    DriverKey?: string;
 }
 
 /** Complete result of a clustering pipeline run. */
@@ -212,6 +238,12 @@ export interface IClusterVectorSource {
      */
     FetchVectors(config: ClusterConfig): Promise<ClusterInputVector[]>;
 }
+
+/** Default vector count threshold above which {@link ClusteringEngine} auto-routes to a registered large-scale driver. */
+export const DEFAULT_LARGE_SCALE_THRESHOLD = 50_000; // Matches InProcessClusterDriver.Capabilities.MaxRecommendedVectors advisory limit
+
+/** Default preferred ClassFactory driver key checked first when corpus size exceeds {@link DEFAULT_LARGE_SCALE_THRESHOLD}. */
+export const DEFAULT_LARGE_SCALE_DRIVER_KEY = 'RemoteEMeans';
 
 /** Default cluster color palette — 10 distinct, accessible colors. */
 export const CLUSTER_COLORS: string[] = [

@@ -2,24 +2,22 @@
  * @fileoverview Framework-agnostic clustering engine.
  *
  * Orchestrates the full pipeline: fetch vectors (via an injected
- * {@link IClusterVectorSource}) -> cluster (via {@link SimpleVectorService})
- * -> reduce dimensions (UMAP / PCA via {@link DimensionalityReducer}) ->
- * optionally name clusters with an LLM (via {@link ClusterNamer}) -> return a
- * {@link ClusterResult}. Also persists results to the `MJ: Cluster Analysis`
- * entity and suggests an optimal K via sampled silhouette scoring, BIC-guided
- * X-means, or the elbow method.
+ * {@link IClusterVectorSource}) -> resolve & execute a {@link BaseClusterAlgorithm}
+ * driver via `MJGlobal.Instance.ClassFactory` -> reduce dimensions (UMAP / PCA via
+ * {@link DimensionalityReducer}) -> optionally name clusters with an LLM (via
+ * {@link ClusterNamer}) -> return a {@link ClusterResult}. Also persists results
+ * to the `MJ: Cluster Analysis` entity and suggests an optimal K via sampled
+ * silhouette scoring, BIC-guided X-means, or the elbow method.
  *
  * This engine has NO Angular / DOM coupling and can run on the server or client.
  */
 
 import { Metadata, UserInfo, LogError, IMetadataProvider } from '@memberjunction/core';
-import { SafeJSONParse } from '@memberjunction/global';
+import { ClassRegistration, MJGlobal, SafeJSONParse } from '@memberjunction/global';
 import {
     ClampSilhouetteSampleSize,
-    ClusteringRunOptions,
     SimpleVectorService,
     VectorEntry,
-    ClusterResult as VectorClusterResult,
 } from '@memberjunction/ai-vectors-memory';
 import { MJClusterAnalysisEntity, MJClusterAnalysisClusterEntity } from '@memberjunction/core-entities';
 import {
@@ -31,12 +29,23 @@ import {
     ClusterPoint,
     ClusterResult,
     ClusterStageTimingsMs,
+    DEFAULT_LARGE_SCALE_DRIVER_KEY,
+    DEFAULT_LARGE_SCALE_THRESHOLD,
     DefaultClusterConfig,
     IClusterVectorSource,
     SuggestKOptions,
     ToPersistedAlgorithm,
     ToVectorMetric,
 } from './types';
+import {
+    BaseClusterAlgorithm,
+    ClusterDriverContext,
+    VectorClusterResult,
+} from './drivers/BaseClusterAlgorithm';
+import {
+    IN_PROCESS_CLUSTER_DRIVER_KEY,
+    LoadInProcessClusterDriver,
+} from './drivers/InProcessClusterDriver';
 import { DimensionalityReducer } from './DimensionalityReducer';
 import { ClusterNamer } from './ClusterNamer';
 
@@ -58,17 +67,19 @@ export class ClusteringEngine {
     private readonly namer = new ClusterNamer();
 
     /**
-     * Run the full clustering pipeline.
+     * Run the full clustering pipeline (`vectorSource -> driver.Cluster -> UMAP/PCA project -> LLM name -> result`).
      *
-     * @param config Clustering configuration.
+     * @param config Clustering configuration (`Algorithm` stays the user-facing choice while driver selection uses `DriverKey` / `LargeScaleThreshold`).
      * @param vectorSource Adapter that fetches the vectors to cluster.
-     * @param contextUser User context (required for server-side LLM naming).
+     * @param contextUser User context (required for server-side LLM naming and security-scoped drivers).
+     * @param driverContext Optional driver execution context (cancellation, timeout/budget, progress callback, provider).
      * @returns A complete {@link ClusterResult}.
      */
     public async RunPipeline(
         config: ClusterConfig,
         vectorSource: IClusterVectorSource,
         contextUser?: UserInfo,
+        driverContext?: ClusterDriverContext,
     ): Promise<ClusterResult> {
         const pipelineStart = performance.now();
         const effectiveConfig = this.resolveRunConfig(config);
@@ -89,7 +100,12 @@ export class ClusteringEngine {
             });
         }
 
-        const { VectorResult, ClusterMs, SilhouetteMs } = await this.executeClusterStage(vectors, effectiveConfig);
+        const { VectorResult, ClusterMs, SilhouetteMs, DriverKey } = await this.executeClusterStage(
+            vectors,
+            effectiveConfig,
+            contextUser,
+            driverContext,
+        );
 
         const umapStart = performance.now();
         const projected = effectiveConfig.SkipProjection
@@ -97,7 +113,7 @@ export class ClusteringEngine {
             : this.project(vectors, effectiveConfig);
         const umapMs = effectiveConfig.SkipProjection ? 0 : this.roundMs(performance.now() - umapStart);
 
-        const result = this.buildResult(vectors, VectorResult, projected, effectiveConfig);
+        const result = this.buildResult(vectors, VectorResult, projected, effectiveConfig, DriverKey);
 
         const namingStart = performance.now();
         if (effectiveConfig.NameClusters) {
@@ -117,6 +133,42 @@ export class ClusteringEngine {
         };
 
         return result;
+    }
+
+    /**
+     * Resolve the {@link BaseClusterAlgorithm} driver to execute for the given
+     * configuration and corpus size via `MJGlobal.Instance.ClassFactory`.
+     *
+     * Resolution rules:
+     * 1. Explicit `config.DriverKey` resolves that exact registration and throws if missing or incompatible.
+     * 2. When `vectorCount > (config.LargeScaleThreshold ?? DEFAULT_LARGE_SCALE_THRESHOLD)`, selects the
+     *    preferred large-scale driver (`config.LargeScaleDriverKey ?? DEFAULT_LARGE_SCALE_DRIVER_KEY`) if
+     *    registered and compatible, or the highest-priority compatible registered large-scale driver.
+     * 3. Otherwise falls back to `'InProcess'` ({@link InProcessClusterDriver}), enforcing `MaxInProcessVectors`
+     *    if configured.
+     *
+     * @param config Clustering configuration.
+     * @param vectorCount Number of vectors fetched for clustering.
+     * @returns Resolved {@link BaseClusterAlgorithm} driver instance.
+     */
+    public ResolveDriver(config: ClusterConfig, vectorCount: number): BaseClusterAlgorithm {
+        LoadInProcessClusterDriver();
+        this.validateDriverResolutionInputs(config, vectorCount);
+
+        const explicitKey = config.DriverKey?.trim();
+        if (explicitKey && explicitKey.length > 0) {
+            return this.resolveExplicitDriver(explicitKey, config, vectorCount);
+        }
+
+        const threshold = config.LargeScaleThreshold ?? DEFAULT_LARGE_SCALE_THRESHOLD;
+        if (vectorCount > threshold) {
+            const largeScaleDriver = this.resolveLargeScaleDriver(config, threshold, vectorCount);
+            if (largeScaleDriver) {
+                return largeScaleDriver;
+            }
+        }
+
+        return this.resolveInProcessFallbackDriver(config, vectorCount);
     }
 
     /**
@@ -264,6 +316,34 @@ export class ClusteringEngine {
         } else {
             delete merged.SilhouetteSampleSize;
         }
+        if (typeof parsed.DriverKey === 'string' && parsed.DriverKey.trim().length > 0) {
+            merged.DriverKey = parsed.DriverKey.trim();
+        } else {
+            delete merged.DriverKey;
+        }
+        if (typeof parsed.LargeScaleDriverKey === 'string' && parsed.LargeScaleDriverKey.trim().length > 0) {
+            merged.LargeScaleDriverKey = parsed.LargeScaleDriverKey.trim();
+        } else {
+            delete merged.LargeScaleDriverKey;
+        }
+        if (
+            typeof parsed.LargeScaleThreshold === 'number' &&
+            Number.isFinite(parsed.LargeScaleThreshold) &&
+            parsed.LargeScaleThreshold >= 0
+        ) {
+            merged.LargeScaleThreshold = parsed.LargeScaleThreshold;
+        } else {
+            delete merged.LargeScaleThreshold;
+        }
+        if (
+            typeof parsed.MaxInProcessVectors === 'number' &&
+            Number.isFinite(parsed.MaxInProcessVectors) &&
+            parsed.MaxInProcessVectors > 0
+        ) {
+            merged.MaxInProcessVectors = parsed.MaxInProcessVectors;
+        } else {
+            delete merged.MaxInProcessVectors;
+        }
         return merged;
     }
 
@@ -288,6 +368,9 @@ export class ClusteringEngine {
             ...(stageTimings ? { StageTimingsMs: stageTimings } : {}),
             RecordCount: typeof parsed?.RecordCount === 'number' ? parsed.RecordCount : 0,
             OutlierCount: typeof parsed?.OutlierCount === 'number' ? parsed.OutlierCount : 0,
+            ...(typeof parsed?.DriverKey === 'string' && parsed.DriverKey.trim().length > 0
+                ? { DriverKey: parsed.DriverKey.trim() }
+                : {}),
         };
     }
 
@@ -337,7 +420,7 @@ export class ClusteringEngine {
         if (!config) {
             return null;
         }
-        return this.RunPipeline(config, vectorSource, contextUser);
+        return this.RunPipeline(config, vectorSource, contextUser, provider ? { Provider: provider, ContextUser: contextUser } : undefined);
     }
 
     // ================================================================
@@ -370,71 +453,274 @@ export class ClusteringEngine {
     }
 
     /**
-     * Run KMeans, X-means auto-K, or DBSCAN over the supplied vectors and capture
-     * separate cluster vs silhouette durations.
+     * Resolve the configured or size-selected {@link BaseClusterAlgorithm} driver, execute
+     * `driver.Cluster(...)`, and capture separate cluster vs silhouette durations.
      */
     private async executeClusterStage(
         vectors: ClusterInputVector[],
         config: ClusterConfig,
-    ): Promise<{ VectorResult: VectorClusterResult; ClusterMs: number; SilhouetteMs: number }> {
+        contextUser?: UserInfo,
+        driverContext?: ClusterDriverContext,
+    ): Promise<{ VectorResult: VectorClusterResult; ClusterMs: number; SilhouetteMs: number; DriverKey: string }> {
         const stageStart = performance.now();
-        const svc = this.loadService(vectors);
-        const metric = ToVectorMetric(config.DistanceMetric);
-        const runOptions: ClusteringRunOptions = {
-            ...(config.Seed !== undefined ? { Seed: config.Seed } : {}),
-            ...(config.SilhouetteSampleSize !== undefined ? { SilhouetteSampleSize: config.SilhouetteSampleSize } : {}),
-            CollectTimings: true,
-        };
-
-        let vectorResult: VectorClusterResult;
-        if (config.Algorithm === 'dbscan') {
-            vectorResult = await svc.DBSCANClusterAsync(config.Epsilon, config.MinPoints, metric, undefined, runOptions);
-        } else if (this.shouldUseAutoK(config)) {
-            vectorResult = await this.runAutoKMeans(svc, config, metric, runOptions);
-        } else {
-            const k = Math.min(Math.max(1, config.K ?? 1), vectors.length);
-            vectorResult = await svc.KMeansClusterAsync(k, 100, metric, 0.0001, runOptions);
-        }
+        const driver = this.ResolveDriver(config, vectors.length);
+        const context = this.buildDriverContext(contextUser, driverContext);
+        const vectorResult = await driver.Cluster(vectors, config, context);
 
         const totalStageMs = Math.max(0, performance.now() - stageStart);
-        const silhouetteMs = this.roundMs(vectorResult.metadata?.silhouetteDurationMs ?? 0);
+        const silhouetteMs = this.roundMs(vectorResult.Metadata?.SilhouetteDurationMs ?? 0);
         const clusterMs = this.roundMs(Math.max(0, totalStageMs - silhouetteMs));
-        return { VectorResult: vectorResult, ClusterMs: clusterMs, SilhouetteMs: silhouetteMs };
+        return {
+            VectorResult: vectorResult,
+            ClusterMs: clusterMs,
+            SilhouetteMs: silhouetteMs,
+            DriverKey: driver.DriverKey,
+        };
+    }
+
+    /** Build the execution context passed to {@link BaseClusterAlgorithm.Cluster}. */
+    private buildDriverContext(
+        contextUser?: UserInfo,
+        driverContext?: ClusterDriverContext,
+    ): ClusterDriverContext | undefined {
+        if (!driverContext && !contextUser) {
+            return undefined;
+        }
+        return {
+            ...driverContext,
+            ...(driverContext?.ContextUser ?? contextUser ? { ContextUser: driverContext?.ContextUser ?? contextUser } : {}),
+        };
+    }
+
+    /** Validate numeric inputs used for driver resolution. */
+    private validateDriverResolutionInputs(config: ClusterConfig, vectorCount: number): void {
+        if (!Number.isFinite(vectorCount) || vectorCount < 0) {
+            throw new Error(`ClusteringEngine.ResolveDriver vectorCount must be a non-negative finite number, got ${vectorCount}`);
+        }
+        if (
+            config.LargeScaleThreshold !== undefined &&
+            (!Number.isFinite(config.LargeScaleThreshold) || config.LargeScaleThreshold < 0)
+        ) {
+            throw new Error(
+                `ClusterConfig.LargeScaleThreshold must be a non-negative finite number, got ${config.LargeScaleThreshold}`,
+            );
+        }
+        if (
+            config.MaxInProcessVectors !== undefined &&
+            (!Number.isFinite(config.MaxInProcessVectors) || config.MaxInProcessVectors <= 0)
+        ) {
+            throw new Error(
+                `ClusterConfig.MaxInProcessVectors must be a positive finite number, got ${config.MaxInProcessVectors}`,
+            );
+        }
+    }
+
+    /** Resolve an explicitly requested `DriverKey`, throwing loudly if unregistered or incompatible. */
+    private resolveExplicitDriver(driverKey: string, config: ClusterConfig, vectorCount: number): BaseClusterAlgorithm {
+        const reg = MJGlobal.Instance.ClassFactory.GetRegistration(BaseClusterAlgorithm, driverKey);
+        if (!reg) {
+            const missing = MJGlobal.Instance.ClassFactory.TryCreateInstance<BaseClusterAlgorithm>(
+                BaseClusterAlgorithm,
+                driverKey,
+            );
+            throw new Error(`Explicit clustering driver '${driverKey}' is not registered. ${missing.Reason ?? ''}`.trim());
+        }
+        const driver = this.instantiateRegisteredDriver(reg.Key ?? driverKey);
+        this.assertDriverCompatible(driver, config);
+        this.assertInProcessCapacity(driver, config, vectorCount);
+        return driver;
+    }
+
+    /** Resolve a compatible registered large-scale driver when corpus size exceeds threshold. */
+    private resolveLargeScaleDriver(
+        config: ClusterConfig,
+        threshold: number,
+        vectorCount: number,
+    ): BaseClusterAlgorithm | null {
+        const preferred = this.tryResolvePreferredLargeScaleDriver(config, vectorCount);
+        if (preferred) {
+            return preferred;
+        }
+
+        const candidates = this.collectLargeScaleCandidates(config, threshold, vectorCount);
+        return candidates.length > 0 ? candidates[0].Driver : null;
+    }
+
+    /** Check preferred large-scale driver key (`config.LargeScaleDriverKey` or `'RemoteEMeans'`) first. */
+    private tryResolvePreferredLargeScaleDriver(
+        config: ClusterConfig,
+        vectorCount: number,
+    ): BaseClusterAlgorithm | null {
+        const preferredKey = config.LargeScaleDriverKey?.trim() || DEFAULT_LARGE_SCALE_DRIVER_KEY;
+        if (preferredKey.toLowerCase() === IN_PROCESS_CLUSTER_DRIVER_KEY.toLowerCase()) {
+            return null;
+        }
+
+        const reg = MJGlobal.Instance.ClassFactory.GetRegistration(BaseClusterAlgorithm, preferredKey);
+        if (!reg) {
+            return null;
+        }
+        const driver = this.instantiateRegisteredDriver(reg.Key ?? preferredKey);
+        if (!this.hasVectorCapacity(driver, vectorCount) || !this.isDriverCompatible(driver, config)) {
+            return null;
+        }
+        return driver;
+    }
+
+    /** Gather and deterministically rank all registered non-`'InProcess'` large-scale compatible drivers. */
+    private collectLargeScaleCandidates(
+        config: ClusterConfig,
+        threshold: number,
+        vectorCount: number,
+    ): Array<{ Driver: BaseClusterAlgorithm; Registration: ClassRegistration }> {
+        const allRegs = MJGlobal.Instance.ClassFactory.GetAllRegistrations(BaseClusterAlgorithm);
+        const seenKeys = new Set<string>([IN_PROCESS_CLUSTER_DRIVER_KEY.toLowerCase()]);
+        const candidates: Array<{ Driver: BaseClusterAlgorithm; Registration: ClassRegistration }> = [];
+
+        for (const rawReg of allRegs) {
+            const normalizedKey = rawReg.Key?.trim().toLowerCase();
+            if (!normalizedKey || seenKeys.has(normalizedKey)) {
+                continue;
+            }
+            seenKeys.add(normalizedKey);
+
+            const winningReg = MJGlobal.Instance.ClassFactory.GetRegistration(BaseClusterAlgorithm, rawReg.Key);
+            if (!winningReg) {
+                continue;
+            }
+            const driver = this.instantiateRegisteredDriver(winningReg.Key ?? rawReg.Key!);
+            if (this.isLargeScaleCandidate(driver, threshold, vectorCount) && this.isDriverCompatible(driver, config)) {
+                candidates.push({ Driver: driver, Registration: winningReg });
+            }
+        }
+
+        return candidates.sort((a, b) => this.compareLargeScaleCandidates(a, b));
+    }
+
+    /** Deterministic ordering for multiple registered large-scale drivers. */
+    private compareLargeScaleCandidates(
+        a: { Driver: BaseClusterAlgorithm; Registration: ClassRegistration },
+        b: { Driver: BaseClusterAlgorithm; Registration: ClassRegistration },
+    ): number {
+        if (b.Registration.Priority !== a.Registration.Priority) {
+            return b.Registration.Priority - a.Registration.Priority;
+        }
+        const streamDelta = Number(b.Driver.Capabilities.SupportsStreaming) - Number(a.Driver.Capabilities.SupportsStreaming);
+        if (streamDelta !== 0) {
+            return streamDelta;
+        }
+        const modeDelta = this.executionModeRank(b.Driver) - this.executionModeRank(a.Driver);
+        if (modeDelta !== 0) {
+            return modeDelta;
+        }
+        return a.Driver.DriverKey.localeCompare(b.Driver.DriverKey);
+    }
+
+    /** Rank execution topology for deterministic multi-driver tie-breaking (`remote > worker > in-process`). */
+    private executionModeRank(driver: BaseClusterAlgorithm): number {
+        switch (driver.Capabilities.ExecutionMode) {
+            case 'remote':
+                return 2;
+            case 'worker':
+                return 1;
+            default:
+                return 0;
+        }
+    }
+
+    /** Resolve the default `'InProcess'` fallback driver and enforce `MaxInProcessVectors`. */
+    private resolveInProcessFallbackDriver(config: ClusterConfig, vectorCount: number): BaseClusterAlgorithm {
+        const driver = this.instantiateRegisteredDriver(IN_PROCESS_CLUSTER_DRIVER_KEY);
+        this.assertDriverCompatible(driver, config);
+        this.assertInProcessCapacity(driver, config, vectorCount);
+        return driver;
+    }
+
+    /** Instantiate a registered {@link BaseClusterAlgorithm} driver via ClassFactory. */
+    private instantiateRegisteredDriver(driverKey: string): BaseClusterAlgorithm {
+        const instance = MJGlobal.Instance.ClassFactory.CreateInstance<BaseClusterAlgorithm>(
+            BaseClusterAlgorithm,
+            driverKey,
+        );
+        if (!instance) {
+            throw new Error(`ClassFactory failed to instantiate clustering driver '${driverKey}'.`);
+        }
+        return instance;
+    }
+
+    /** Returns true when a driver advertises capacity and capability for above-threshold corpora. */
+    private isLargeScaleCandidate(driver: BaseClusterAlgorithm, threshold: number, vectorCount: number): boolean {
+        if (!this.hasVectorCapacity(driver, vectorCount)) {
+            return false;
+        }
+        const caps = driver.Capabilities;
+        return (
+            caps.SupportsStreaming ||
+            caps.ExecutionMode === 'remote' ||
+            caps.ExecutionMode === 'worker' ||
+            (caps.MaxRecommendedVectors !== undefined && caps.MaxRecommendedVectors > threshold)
+        );
+    }
+
+    /** Returns true when `vectorCount` does not exceed the driver's advisory ceiling. */
+    private hasVectorCapacity(driver: BaseClusterAlgorithm, vectorCount: number): boolean {
+        const maxRecommended = driver.Capabilities.MaxRecommendedVectors;
+        return maxRecommended === undefined || vectorCount <= maxRecommended;
+    }
+
+    /** Returns true when `driver.Capabilities` supports the caller's algorithm, metric, and AutoK mode. */
+    private isDriverCompatible(driver: BaseClusterAlgorithm, config: ClusterConfig): boolean {
+        return this.getDriverIncompatibilityReason(driver, config) === null;
+    }
+
+    /** Throws a descriptive error if `driver` cannot satisfy `config`. */
+    private assertDriverCompatible(driver: BaseClusterAlgorithm, config: ClusterConfig): void {
+        const reason = this.getDriverIncompatibilityReason(driver, config);
+        if (reason) {
+            throw new Error(reason);
+        }
+    }
+
+    /** Inspect `driver.Capabilities` against `config`, returning a reason string or `null` when compatible. */
+    private getDriverIncompatibilityReason(driver: BaseClusterAlgorithm, config: ClusterConfig): string | null {
+        const caps = driver.Capabilities;
+        if (!caps.SupportedAlgorithms.includes(config.Algorithm)) {
+            return (
+                `Cluster driver '${driver.DriverKey}' does not support algorithm '${config.Algorithm}'. ` +
+                `Supported algorithms: ${caps.SupportedAlgorithms.join(', ')}`
+            );
+        }
+        if (!caps.SupportedMetrics.includes(config.DistanceMetric)) {
+            return (
+                `Cluster driver '${driver.DriverKey}' does not support distance metric '${config.DistanceMetric}'. ` +
+                `Supported metrics: ${caps.SupportedMetrics.join(', ')}`
+            );
+        }
+        if (config.Algorithm === 'kmeans' && this.shouldUseAutoK(config) && !caps.SupportsAutoK) {
+            return (
+                `Cluster driver '${driver.DriverKey}' does not support automatic K selection (SupportsAutoK=false). ` +
+                `Provide an explicit ClusterConfig.K or use a driver with SupportsAutoK=true.`
+            );
+        }
+        return null;
+    }
+
+    /** Enforce optional `MaxInProcessVectors` safety ceiling when executing in-process. */
+    private assertInProcessCapacity(driver: BaseClusterAlgorithm, config: ClusterConfig, vectorCount: number): void {
+        if (
+            driver.Capabilities.ExecutionMode === 'in-process' &&
+            config.MaxInProcessVectors !== undefined &&
+            vectorCount > config.MaxInProcessVectors
+        ) {
+            throw new Error(
+                `Corpus size (${vectorCount}) exceeds MaxInProcessVectors (${config.MaxInProcessVectors}) and no compatible large-scale driver is available for algorithm '${config.Algorithm}' and metric '${config.DistanceMetric}'.`,
+            );
+        }
     }
 
     /** Returns true when K-Means should auto-select K (K omitted, AutoK enabled, or Strategy === 'xmeans'). */
     private shouldUseAutoK(config: ClusterConfig): boolean {
         return config.K === undefined || config.AutoK === true || config.Strategy === 'xmeans';
-    }
-
-    /** Executes automatic K selection (X-means by default, or silhouette/elbow when specified). */
-    private runAutoKMeans(
-        svc: SimpleVectorService,
-        config: ClusterConfig,
-        metric: ReturnType<typeof ToVectorMetric>,
-        runOptions: ClusteringRunOptions,
-    ): Promise<VectorClusterResult> {
-        if (config.Strategy === 'silhouette' || config.Strategy === 'elbow') {
-            const k = svc.SuggestK({
-                Strategy: config.Strategy,
-                MinK: config.MinK,
-                MaxK: config.MaxK,
-                Seed: config.Seed,
-                SampleSize: config.SilhouetteSampleSize,
-                SilhouetteSampleSize: config.SilhouetteSampleSize,
-                Metric: metric,
-            });
-            return svc.KMeansClusterAsync(Math.min(Math.max(1, k), svc.Size), 100, metric, 0.0001, runOptions);
-        }
-        return Promise.resolve(
-            svc.XMeansCluster(metric, {
-                MinK: config.MinK,
-                MaxK: config.MaxK,
-                Seed: config.Seed,
-                SilhouetteSampleSize: config.SilhouetteSampleSize,
-                CollectTimings: true,
-            }),
-        );
     }
 
     /** Project the vectors to 2D/3D coordinates. */
@@ -468,12 +754,13 @@ export class ClusteringEngine {
         vectorResult: VectorClusterResult,
         projected: Map<string, number[]>,
         config: ClusterConfig,
+        driverKey: string,
     ): ClusterResult {
         const keyToCluster = this.buildAssignmentMap(vectorResult);
         const dimensions = config.Dimensions ?? 2;
         const points = vectors.map((v) => this.buildPoint(v, projected, keyToCluster, dimensions));
         const clusters = this.buildClusterInfos(vectorResult);
-        const metrics = this.buildMetrics(vectors, vectorResult, clusters, config);
+        const metrics = this.buildMetrics(vectors, vectorResult, clusters, config, driverKey);
 
         return { Points: points, Clusters: clusters, Metrics: metrics, Config: config };
     }
@@ -481,12 +768,12 @@ export class ClusteringEngine {
     /** Map each vector key to its assigned cluster index (-1 for outliers). */
     private buildAssignmentMap(vectorResult: VectorClusterResult): Map<string, number> {
         const map = new Map<string, number>();
-        vectorResult.clusters.forEach((members, clusterId) => {
+        vectorResult.Clusters.forEach((members, clusterId) => {
             for (const key of members) {
                 map.set(key, clusterId);
             }
         });
-        for (const key of vectorResult.outliers ?? []) {
+        for (const key of vectorResult.Outliers ?? []) {
             map.set(key, -1);
         }
         return map;
@@ -517,7 +804,7 @@ export class ClusteringEngine {
     /** Build cluster summaries (sorted by index). */
     private buildClusterInfos(vectorResult: VectorClusterResult): ClusterInfo[] {
         const clusters: ClusterInfo[] = [];
-        vectorResult.clusters.forEach((members, clusterId) => {
+        vectorResult.Clusters.forEach((members, clusterId) => {
             clusters.push({
                 Index: clusterId,
                 Label: `Cluster ${clusterId + 1}`,
@@ -535,15 +822,17 @@ export class ClusteringEngine {
         vectorResult: VectorClusterResult,
         clusters: ClusterInfo[],
         config: ClusterConfig,
+        driverKey: string,
     ): ClusterMetrics {
         const metrics: ClusterMetrics = {
-            SilhouetteScore: vectorResult.metadata?.silhouetteScore ?? 0,
-            SilhouetteSampled: vectorResult.metadata?.silhouetteSampled ?? false,
-            SilhouetteSampleSize: vectorResult.metadata?.silhouetteSampleSize ?? vectors.length,
+            SilhouetteScore: vectorResult.Metadata?.SilhouetteScore ?? 0,
+            SilhouetteSampled: vectorResult.Metadata?.SilhouetteSampled ?? false,
+            SilhouetteSampleSize: vectorResult.Metadata?.SilhouetteSampleSize ?? vectors.length,
             ClusterCount: clusters.length,
             ComputationTimeMs: 0,
             RecordCount: vectors.length,
-            OutlierCount: vectorResult.outliers?.length ?? 0,
+            OutlierCount: vectorResult.Outliers?.length ?? 0,
+            DriverKey: driverKey,
         };
         if (config.Seed !== undefined) {
             metrics.Seed = config.Seed;

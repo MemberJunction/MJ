@@ -15,6 +15,7 @@ import { runDataExplorerUserViewsCheck } from '../packages/IntegrationTests/chec
 import { runClusterSeedReproducibilityCheck } from '../packages/IntegrationTests/checks/cluster-seed-reproducibility.check.mjs';
 import { runClusterAutoKAndTimingsCheck } from '../packages/IntegrationTests/checks/cluster-auto-k-and-timings.check.mjs';
 import { runClusterDriverContractCheck } from '../packages/IntegrationTests/checks/cluster-driver-contract.check.mjs';
+import { runClusteringDriverSelectionCheck } from '../packages/IntegrationTests/checks/clustering-driver-selection.check.mjs';
 
 const CHECKS = {
     'record-artifact-permissions': runRecordArtifactPermissionsCheck,
@@ -25,6 +26,7 @@ const CHECKS = {
     'cluster-seed-reproducibility': runClusterSeedReproducibilityCheck,
     'cluster-auto-k-and-timings': runClusterAutoKAndTimingsCheck,
     'cluster-driver-contract': runClusterDriverContractCheck,
+    'clustering-driver-selection': runClusteringDriverSelectionCheck,
 };
 
 function parseArgs(argv) {

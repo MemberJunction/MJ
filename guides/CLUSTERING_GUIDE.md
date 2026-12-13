@@ -226,3 +226,13 @@ const driver = MJGlobal.Instance.ClassFactory.CreateInstance<BaseClusterAlgorith
     'InProcess',
 );
 ```
+
+### 8.2 Automatic Driver Selection in `ClusteringEngine`
+
+`ClusteringEngine.RunPipeline` keeps `ClusterConfig.Algorithm` (`'kmeans' | 'dbscan'`) as the user-facing algorithm selection and delegates only the clustering step to `ClusteringEngine.ResolveDriver(config, vectors.length)`, keeping vector fetching, UMAP/PCA dimensionality reduction, optional LLM cluster naming, and `MJ: Cluster Analysis` persistence unified in `ClusteringEngine`:
+
+1. **Explicit `DriverKey`**: Resolves the exact registered `BaseClusterAlgorithm` key and fails loudly if unregistered or incompatible with `config.Algorithm`, `config.DistanceMetric`, or `AutoK`.
+2. **Threshold-Based Large-Scale Routing**: When `DriverKey` is omitted and `vectors.length > (config.LargeScaleThreshold ?? DEFAULT_LARGE_SCALE_THRESHOLD)` (`50,000`), checks `config.LargeScaleDriverKey ?? DEFAULT_LARGE_SCALE_DRIVER_KEY` (`'RemoteEMeans'`) and then any other registered large-scale driver (`SupportsStreaming`, `'remote'`/`'worker'` `ExecutionMode`, or `MaxRecommendedVectors > LargeScaleThreshold`) that satisfies `config.Algorithm`, `config.DistanceMetric`, and `AutoK` compatibility, breaking multi-driver ties deterministically by priority, streaming support, execution mode, and key.
+3. **`'InProcess'` Fallback & Safety Ceiling**: Below `LargeScaleThreshold` or when no compatible large-scale driver is registered, falls back to `'InProcess'` (`InProcessClusterDriver`). When `ClusterConfig.MaxInProcessVectors` is configured and an `'in-process'` driver is selected for a corpus exceeding that ceiling, `ResolveDriver` fails fast with a descriptive capacity error.
+
+The resolved driver key is recorded on `ClusterMetrics.DriverKey` and preserved by `ParsePersistedMetrics()`.
