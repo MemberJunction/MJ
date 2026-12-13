@@ -384,9 +384,13 @@ describe('calibration against MJ core entity field names', () => {
         // `OAuthConfigJSON`, all matching `auth`, and `OrgAppCredentialID`, `OrgAppCredential`, both
         // matching `credential`). Neither holds a secret (org OAuth credentials live in `Credential`,
         // user tokens live in `EncryptedTokenJSON`); they are counted here rather than exempted.
+        //
+        // Raised to 88 for external meeting access and waiting-room security hash columns
+        // (`MJ: Meetings.PasscodeHash` and `MJ: Meeting Waiting Room Entries.SessionNonceHash`,
+        // both matching `hash`), both of which genuinely MUST be refused from vector embeddings.
         const refused = FIELDS.filter((f) => IsSensitiveFieldName(f));
         expect(refused.length).toBeGreaterThanOrEqual(30);
-        expect(refused.length).toBeLessThanOrEqual(86);
+        expect(refused.length).toBeLessThanOrEqual(88);
         // And as a rate, so the bracket keeps its meaning if the fixture doubles in size.
         // 40/2111 is 1.9%; 3% leaves room for real additions and none for a broad one.
         expect(refused.length / FIELDS.length).toBeLessThan(0.03);
@@ -397,7 +401,8 @@ describe('calibration against MJ core entity field names', () => {
         // stay refused. A recalibration that let one of them through would be the failure
         // the whole guard exists to prevent.
         for (const name of ['PasswordHash', 'AccessToken', 'RefreshToken', 'ClientSecret',
-                            'APIKey', 'TokenHash', 'OAuthClientSecretEncrypted']) {
+                            'APIKey', 'TokenHash', 'OAuthClientSecretEncrypted',
+                            'PasscodeHash', 'SessionNonceHash']) {
             expect(FIELDS, `${name} should be in the fixture`).toContain(name);
             expect(IsSensitiveFieldName(name), `must refuse ${name}`).toBe(true);
         }

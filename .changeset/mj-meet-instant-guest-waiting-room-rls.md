@@ -8,6 +8,7 @@
 "@memberjunction/ng-mj-livekit-room": minor
 "@memberjunction/ng-explorer-app": minor
 "@memberjunction/ng-explorer-core": minor
+"@memberjunction/ng-dashboards": minor
 "@memberjunction/ng-core-entity-forms": minor
 "@memberjunction/ng-bootstrap": minor
 "@memberjunction/ng-bootstrap-lite": minor
