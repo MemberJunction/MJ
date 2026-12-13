@@ -12,11 +12,13 @@ import { LoadSynthesizeArtifactFromSourcesOperation } from '../operations/Synthe
 import { LoadArtifactComplianceAuditOperation } from '../operations/ArtifactComplianceAuditHelper.js';
 import { LoadArtifactEvaluateAiFormulaOperation } from '../operations/ArtifactEvaluateAiFormulaServerOperation.js';
 import { LoadArtifactGuestShareOperations } from '../operations/ArtifactGuestShareServerOperations.js';
+import { LoadNotetakerRemoteOperations } from '@memberjunction/ai-agents';
 
 LoadSynthesizeArtifactFromSourcesOperation();
 LoadArtifactComplianceAuditOperation();
 LoadArtifactEvaluateAiFormulaOperation();
 LoadArtifactGuestShareOperations();
+LoadNotetakerRemoteOperations();
 
 /** PubSub topic carrying RemoteOpProgress envelopes for attached over-the-wire callers (RO-3). */
 const REMOTE_OP_PROGRESS_TOPIC = 'RemoteOperationProgress';

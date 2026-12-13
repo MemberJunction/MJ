@@ -43,7 +43,7 @@ import {
     EMBED_FAILED_VECTOR_ID_PREFIX, EnsureCanonConceptsIndexedForGraph, EnsureCanonGroundingTargetsIndexed,
     EntityGraphOverlayStore, FetchStoredVectors, GRAPH_CONCEPT_VECTOR_DELETE_HOOK_KEY, GRAPH_STAGE, GraphStage,
     InvalidateCanonVectorSyncCache, IsCanonEmbeddingConfigResolved, LoadRejectedConceptIDs,
-    ManagedPromptConceptResolutionModel, MatchSectionConcepts, PROPOSED_SYNONYM_ATTRIBUTE_KEY,
+    ManagedPromptConceptResolutionModel, MatchSectionConcepts, NewExtractionRunState, PROPOSED_SYNONYM_ATTRIBUTE_KEY,
     QueryGroundingCandidatesByVector, RegisterCanonGraphConceptVectorSyncHook, ResetCanonAdminNoticeThrottleForTests,
     ResetCanonConceptEmbedFailureCooldownForTests, ResolveCanonConceptsEntityDocument, ResolveCanonGroundingEntityDocuments,
     type ConceptResolutionModelRequest, type IConceptResolutionModel, type MatchSectionConceptsParams,
@@ -572,12 +572,7 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                 const realModel = new W1BV4RealResolutionModel();
                 const uiStageCtx = { ...BuildLiveStageContext(ctx, overlay, { GraphOverlayStore: store }), ContextUser: uiAuthorUser };
                 const isoOverlayCfg = { GraphID: fixture.Graph.ID, IsCanon: true, EnableGraphOverlay: true, ConceptTaxonomyMode: 'propose-only', GroundingMode: 'none', MaxCostPerRunUSD: 5 } as ResolvedGraphOverlayConfig;
-                const isoRunState: MatchSectionConceptsParams['Run'] = {
-                    SynthesizedResults: [], PersistedConceptIDs: new UUIDSet(), CreatedConceptIDs: new UUIDSet(), InRunConceptVectors: new Map(),
-                    PersistedConceptCount: 0, PersistedEdgeCount: 0, CachedSectionCount: 0, FatalSkippedSectionCount: 0, ModelCallCount: 0,
-                    RejectedEntryCount: 0, RejectionReasons: [], FailedSections: [], NewFatalSectionHashes: new Map(), StoppedAtCostCap: false,
-                    CostUnknown: false, SectionsLeft: false, UnavailableReason: null, NextHashes: {}, HashesChanged: false, ReadableByConceptID: new UUIDMap(), ReadabilityMemo: {},
-                };
+                const isoRunState: MatchSectionConceptsParams['Run'] = NewExtractionRunState({});
                 const isoMatchRes = await MatchSectionConcepts({
                     Section: { SectionID: fixture.Chunks[1].ID, ContentItemID: fixture.Item.ID, ContentSourceID: fixture.Source.ID, Sequence: 1, Text: fixture.Chunks[1].Text ?? '', ContentHash: 'w1b-v4-iso', Hints: { Title: fixture.Item.Name ?? '', HeadingPath: null, Tags: [], AuthorityTier: null, URL: null, FileType: null } },
                     Concepts: [ModelConcept(uiIsoSameCand, { Description: 'Triggers real isolated prompt run.' }), ModelConcept(uiIsoInvalidCand, { Description: 'Triggers invalid verdict uniformity.' })],

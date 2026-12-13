@@ -125,6 +125,12 @@ async function runTestQuerySQL(wire: GraphQLDataProvider, sql: string, maxRows: 
     return response.TestQuerySQL;
 }
 
+async function isPostgreSQLBackend(user: UserInfo): Promise<boolean> {
+    const probe = await new RunQuery().RunQuery({ QueryID: queryID('RRC Session Timeouts') }, user);
+    Assert(probe.Success, `platform probe failed: ${probe.ErrorMessage}`);
+    return ProjectRows(probe.Results, ['StatementTimeout'])[0].StatementTimeout !== 'n/a';
+}
+
 export const RunQueryRenderingClientChecks: NamedCheck[] = [
     {
         Id: 'runquery-rendering-client.RRC1',
@@ -189,13 +195,21 @@ export const RunQueryRenderingClientChecks: NamedCheck[] = [
         Name: 'RRC5: TestQuerySQL runs as the configured read-only database login',
         Fn: async (ctx): Promise<void> => {
             const wire = requireWire(ctx);
-            // The same variable MJAPI reads its read-only login from; the runner needs it to know
-            // which user to expect.
-            const expectedUser = process.env.DB_READ_ONLY_USERNAME;
+            const hasDbReadOnlyUser = Boolean(process.env.DB_READ_ONLY_USERNAME);
+            const hasPgReadOnlyUser = Boolean(process.env.PG_READ_ONLY_USERNAME);
+            if (!hasDbReadOnlyUser && !hasPgReadOnlyUser) {
+                SkipCheck('DB_READ_ONLY_USERNAME (or PG_READ_ONLY_USERNAME on PostgreSQL) is not set for the runner, so there is no read-only login to expect');
+            }
+            const isPG = await isPostgreSQLBackend(ctx.User);
+            // Matches MJAPI's ResolvePostgreSQLReadOnlyCredentials fallback: DB_READ_ONLY_USERNAME on both platforms, PG_READ_ONLY_USERNAME on PostgreSQL.
+            const expectedUser = process.env.DB_READ_ONLY_USERNAME || (isPG ? process.env.PG_READ_ONLY_USERNAME : undefined);
             if (!expectedUser) {
                 SkipCheck('DB_READ_ONLY_USERNAME is not set for the runner, so there is no read-only login to expect');
             }
-            const result = await runTestQuerySQL(wire, 'SELECT CURRENT_USER AS UserName, SUSER_SNAME() AS LoginName', 1);
+            const identitySql = isPG
+                ? 'SELECT current_user AS "UserName", session_user AS "LoginName"'
+                : 'SELECT CURRENT_USER AS UserName, SUSER_SNAME() AS LoginName';
+            const result = await runTestQuerySQL(wire, identitySql, 1);
             if (!result.Success && /Read-only data source is not available/i.test(result.ErrorMessage ?? '')) {
                 SkipCheck('the server has no read-only connection configured, which TestQuerySQL requires (set DB_READ_ONLY_USERNAME / DB_READ_ONLY_PASSWORD for MJAPI)');
             }
@@ -214,9 +228,7 @@ export const RunQueryRenderingClientChecks: NamedCheck[] = [
         Name: 'RRC6: on PostgreSQL, a session setting changed by caller-supplied SQL is not seen by later requests',
         Fn: async (ctx): Promise<void> => {
             const wire = requireWire(ctx);
-            const probe = await new RunQuery().RunQuery({ QueryID: queryID('RRC Session Timeouts') }, ctx.User);
-            Assert(probe.Success, `platform probe failed: ${probe.ErrorMessage}`);
-            if (ProjectRows(probe.Results, ['StatementTimeout'])[0].StatementTimeout === 'n/a') {
+            if (!(await isPostgreSQLBackend(ctx.User))) {
                 SkipCheck('PostgreSQL only: SQL Server read queries cannot change session settings');
             }
             const change = await runTestQuerySQL(wire, "SELECT set_config('statement_timeout', '3s', false) AS Changed", 1);

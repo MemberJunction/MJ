@@ -67,6 +67,14 @@ export class SafetyGate {
             readonly ProtectedBaseTables?: ReadonlySet<string>;
             readonly Entities?: readonly EntityInfo[];
             readonly AllowedRelations?: ReadonlySet<string>;
+            /**
+             * When `true` (used strictly for server-authored `Approved` saved queries and
+             * `System`-user internal SQL), keeps `IsReadOnlyQuery`, `FindForbiddenFunctionCalls`,
+             * and `FindForbiddenRLSObjectReferences` active while bypassing the entity-base-view-only
+             * allow-list so reporting views (`vwAIUsageFacts`), `FOR JSON PATH` queries
+             * (`GetConversationComplete`), and non-RLS locking queries remain functional under RLS.
+             */
+            readonly SkipRelationAllowList?: boolean;
         }
     ): void {
         if (!refuseEmpty && SafetyGate.IsEmpty(sql, dialect)) return;
@@ -93,7 +101,7 @@ export class SafetyGate {
         // (`ProtectedBaseTables.size > 0`), fail closed if entity metadata is missing, and parse
         // with the real SQL parser requiring every relation to be an entity BaseView, in-scope CTE,
         // safe argument-only TVF, or explicit allow-list entry — refusing anything unparsed or unknown.
-        if (options?.ProtectedBaseTables && options.ProtectedBaseTables.size > 0) {
+        if (!options?.SkipRelationAllowList && options?.ProtectedBaseTables && options.ProtectedBaseTables.size > 0) {
             if (!options.Entities || options.Entities.length === 0) {
                 throw new QuerySafetyError(
                     'RenderPipeline: entity metadata is required to allow-list caller SQL relations while RLS enforcement is active.',

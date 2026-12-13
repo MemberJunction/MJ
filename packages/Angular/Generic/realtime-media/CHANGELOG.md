@@ -1,5 +1,22 @@
 # @memberjunction/ng-realtime-media
 
+## 6.3.0-edge.4
+
+### Patch Changes
+
+- Updated dependencies [23f0b1d]
+- Updated dependencies [0a2afc0]
+- Updated dependencies [480934f]
+- Updated dependencies [d0fb2e8]
+- Updated dependencies [6c35549]
+- Updated dependencies [a6ae336]
+- Updated dependencies [8c7acb8]
+- Updated dependencies [590017c]
+- Updated dependencies [9745fa2]
+  - @memberjunction/ai@6.3.0-edge.4
+  - @memberjunction/ng-ui-components@6.3.0-edge.4
+  - @memberjunction/ai-realtime-client@6.3.0-edge.4
+
 ## 6.3.0-edge.3
 
 ### Patch Changes

@@ -1,0 +1,52 @@
+{
+  "TestId": "93048B31-221E-416A-85A4-AABE8430D2A0",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "46239f76",
+  "RecordedAt": "2026-12-05T14:54:51.612Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword",
+    "baseUrl",
+    "apiUrl",
+    "authStateFile"
+  ],
+  "Steps": [
+    {
+      "Instruction": "The AI Prompts grid is loaded with 159 records. I will type 'zzqxnomatch99' into the quick-filter box (index 15) and press Enter to filter the grid.",
+      "UrlBefore": "%baseUrl%/app/data-explorer/Data?entity=MJ: AI Prompts",
+      "Action": {
+        "Method": "type",
+        "Text": "zzqxnomatch99",
+        "PressEnter": true,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Filter records... (press / to focus)",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[2]/div[2]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 492,
+            "YMin": 121,
+            "XMax": 1092,
+            "YMax": 159
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "%baseUrl%/app/data-explorer/Data?entity=MJ: AI Prompts"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "%baseUrl%/app/data-explorer/Data?entity=MJ: AI Prompts",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

@@ -475,6 +475,9 @@
   {
     "fields": {
       "Name": "Get Analytics (Buffer)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves post performance analytics from Buffer",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Buffer&Parent=Social Media",
       "DriverClass": "BufferGetAnalyticsAction",
@@ -693,13 +696,16 @@
       "ID": "BF4310D1-7BE8-4F0C-A477-356DE4BDDFF5"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:42.698Z",
-      "checksum": "f37de4aee9e018b25a101e5013db1d9c245f455abf24e2b86ecd1e7c226c734d"
+      "lastModified": "2026-12-10T03:03:37.787Z",
+      "checksum": "0876adbd0bdfef21ab9c0eb90a5e7994701bd1c676ba8996cbb07cc21843fca6"
     }
   },
   {
     "fields": {
       "Name": "Get Pending Posts (Buffer)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves all pending posts in Buffer's queue",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Buffer&Parent=Social Media",
       "DriverClass": "BufferGetPendingPostsAction",
@@ -883,13 +889,16 @@
       "ID": "2C34123A-0BFD-42C2-AEC9-0063B59DB529"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:42.700Z",
-      "checksum": "33497a63c8e87d3ac95077227b6e8e26f1de4ebf3b746c01d693902bdaebd34a"
+      "lastModified": "2026-12-10T03:03:37.804Z",
+      "checksum": "2142bf5405a600cf1e48ac8980bc0f10414ffa4f80e00ca9ab241802b669a871"
     }
   },
   {
     "fields": {
       "Name": "Get Profiles (Buffer)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves all connected social media profiles from Buffer",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Buffer&Parent=Social Media",
       "DriverClass": "BufferGetProfilesAction",
@@ -1036,13 +1045,16 @@
       "ID": "2C098DF8-14B1-45B1-9F54-FC81251685BE"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:42.702Z",
-      "checksum": "2b83cf956a53d63505decd0c3299b4fcf9fd86129c2be58923f5f36a32a72a99"
+      "lastModified": "2026-12-10T03:03:37.821Z",
+      "checksum": "81f6ed1e7d0e50146af036775993b7613265f80066fd0f06b9c617f1f1e929b6"
     }
   },
   {
     "fields": {
       "Name": "Get Sent Posts (Buffer)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves published posts from Buffer's history",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Buffer&Parent=Social Media",
       "DriverClass": "BufferGetSentPostsAction",
@@ -1263,8 +1275,8 @@
       "ID": "6C2B39F9-F7CA-4CA2-8B8C-D85DA837E945"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:42.703Z",
-      "checksum": "1e38176b5f21a2fcf0f9da7b2d53d98465f4d771ab809aba50b70bcd0c660945"
+      "lastModified": "2026-12-10T03:03:37.841Z",
+      "checksum": "541264c637cc92f0094bb05f8c9d821f32bcd2eb685d40a1ebd7cf374e14dbbd"
     }
   },
   {
@@ -1464,6 +1476,9 @@
   {
     "fields": {
       "Name": "Search Posts (Buffer)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Searches through Buffer's post history and queue",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Buffer&Parent=Social Media",
       "DriverClass": "BufferSearchPostsAction",
@@ -1720,8 +1735,8 @@
       "ID": "671598E7-A0C1-4A48-AA16-886AF46A5401"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:42.707Z",
-      "checksum": "ecc997d42784def303e79f70449c7765656a1b78914ae99901b68a2bea1ca3e7"
+      "lastModified": "2026-12-10T03:03:37.862Z",
+      "checksum": "5fa9e1170b384136a85dffdc0b0689a1dce1f9706eaa05b922112231e3e350eb"
     }
   },
   {
@@ -2178,6 +2193,9 @@
   {
     "fields": {
       "Name": "Get Analytics (Hootsuite)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves comprehensive analytics data from Hootsuite",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Hootsuite&Parent=Social Media",
       "DriverClass": "HootsuiteGetAnalyticsAction",
@@ -2429,13 +2447,16 @@
       "ID": "EA6DEEFD-B145-49BB-AAC7-48427440D802"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:42.933Z",
-      "checksum": "13c5a634701ec5257a31bf1a7c1427a614277a30918a12ff1518e3fed6837f3f"
+      "lastModified": "2026-12-10T03:03:37.895Z",
+      "checksum": "4fb9a77ae5f5ef3c754f25885fd88bdf8208c0481d99f4fd5b20d48366927704"
     }
   },
   {
     "fields": {
       "Name": "Get Profiles (Hootsuite)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves all connected social media profiles from Hootsuite",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Hootsuite&Parent=Social Media",
       "DriverClass": "HootsuiteGetProfilesAction",
@@ -2601,13 +2622,16 @@
       "ID": "1EC797A8-9893-41CD-BE7C-77EEB5B70089"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:42.935Z",
-      "checksum": "19011ee6d8d2eaa12e298b310d7da18f583ed0cce73e7eb7f5b6906662ecd146"
+      "lastModified": "2026-12-10T03:03:37.909Z",
+      "checksum": "96a4db7595f0064a663e95aeaad4c454981763dfe2249be74a176521b74b981d"
     }
   },
   {
     "fields": {
       "Name": "Get Scheduled Posts (Hootsuite)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves all scheduled posts from Hootsuite",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Hootsuite&Parent=Social Media",
       "DriverClass": "HootsuiteGetScheduledPostsAction",
@@ -2845,13 +2869,16 @@
       "ID": "1235A3D7-4C9F-464B-8EBA-74353F5097DD"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:42.936Z",
-      "checksum": "799a68a2986718676a72f44e8c7b16703f51cc334755d94b30f0cd38c7db1e56"
+      "lastModified": "2026-12-10T03:03:37.924Z",
+      "checksum": "36fc13d49a1d44d40ee18f61b389a26a0d5891bccbdf6ad78957596ff1660adc"
     }
   },
   {
     "fields": {
       "Name": "Get Teams (Hootsuite)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves team information from Hootsuite organization",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Hootsuite&Parent=Social Media",
       "DriverClass": "HootsuiteGetTeamsAction",
@@ -3035,8 +3062,8 @@
       "ID": "1088D7D3-0879-4460-85A4-04C620E7A59E"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:42.937Z",
-      "checksum": "2374cf6ec006d7d3c9289e49f86e1c6d7a9e2a01bf70743f3ae9c0620d39318d"
+      "lastModified": "2026-12-10T03:03:37.938Z",
+      "checksum": "7d9420d3d343f229d051a56738fb91c2e6413ddea60f2803a0a6d511c6cdb89d"
     }
   },
   {
@@ -3286,6 +3313,9 @@
   {
     "fields": {
       "Name": "Search Content (Hootsuite)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Searches for content across Hootsuite including posts, media, and tags",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Hootsuite&Parent=Social Media",
       "DriverClass": "HootsuiteSearchContentAction",
@@ -3560,8 +3590,8 @@
       "ID": "79F117B4-0849-4893-9B2A-1C1D268559BB"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:42.939Z",
-      "checksum": "519c7f4ab84a526e89b7fff729950ea45d2a73e2bd3cd539a88d4519f52d47aa"
+      "lastModified": "2026-12-10T03:03:37.958Z",
+      "checksum": "9eddcbcda068704b6ef6d5c682cc78a5f4905209699b2d5c8fcaf26b0046af25"
     }
   },
   {
@@ -4070,6 +4100,9 @@
   {
     "fields": {
       "Name": "Get Ad Account Insights (Facebook)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves advertising insights and analytics from Facebook Ad accounts",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Facebook&Parent=Social Media",
       "DriverClass": "FacebookGetAdAccountInsightsAction",
@@ -4340,13 +4373,16 @@
       "ID": "7C4C15A6-1FD7-4D5F-BB4C-86D616BD6CF6"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:42.942Z",
-      "checksum": "34eb3cfe95543a3277dc2d75c0b72a04a6f52846ea11d47c41b540234cff888b"
+      "lastModified": "2026-12-10T03:03:37.994Z",
+      "checksum": "fd19eb40a1c6a4dcd05a4bf35ad5193cd9a8b04d20f7776dab0295c9de33a919"
     }
   },
   {
     "fields": {
       "Name": "Get Page Insights (Facebook)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves analytics and insights for Facebook pages",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Facebook&Parent=Social Media",
       "DriverClass": "FacebookGetPageInsightsAction",
@@ -4599,13 +4635,16 @@
       "ID": "6FD5813C-A70E-4AA5-B24B-F8D7DE2C132B"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:42.943Z",
-      "checksum": "52d3f96df8712f8575abbe77ac9a46750293d3de89eb1891b3270bc486e271e0"
+      "lastModified": "2026-12-10T03:03:38.008Z",
+      "checksum": "3276a13333d33fcc0aad7ab75c49493f8a97ed664d0f1e8b6805c47131dc8e92"
     }
   },
   {
     "fields": {
       "Name": "Get Page Posts (Facebook)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves posts from a Facebook page",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Facebook&Parent=Social Media",
       "DriverClass": "FacebookGetPagePostsAction",
@@ -4877,13 +4916,16 @@
       "ID": "26266526-DC74-4D73-BEC3-28E72E6953CD"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:43.084Z",
-      "checksum": "cf1b8378a2584074ff95aae3799d23259336bc0a9822d3de9f51b1eea41a8f0b"
+      "lastModified": "2026-12-10T03:03:38.024Z",
+      "checksum": "e7216c2be7a8aaa571163607e03527f41da5da9624db3628fea4f9f575880938"
     }
   },
   {
     "fields": {
       "Name": "Get Pages (Facebook)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves all Facebook pages managed by the user",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Facebook&Parent=Social Media",
       "DriverClass": "FacebookGetPagesAction",
@@ -5048,13 +5090,16 @@
       "ID": "7B188135-EB71-402A-9B27-8B9A7DAA16EB"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:43.085Z",
-      "checksum": "47ee1c9571e93ebbe7675505fd4956a79b5d25ed35a2be4ee87ed399cd6b0f59"
+      "lastModified": "2026-12-10T03:03:38.040Z",
+      "checksum": "177d881e5a4b717532b7a0998599b39a169d7ca597d575a69961d71847bad02d"
     }
   },
   {
     "fields": {
       "Name": "Search Content (Facebook)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Searches Facebook for pages, posts, events, and other content",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Facebook&Parent=Social Media",
       "DriverClass": "FacebookSearchContentAction",
@@ -5310,8 +5355,8 @@
       "ID": "A8A492DE-B4E7-4FBD-AA3B-E29C90870E2E"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:43.086Z",
-      "checksum": "144351ce97bbe7c932cc5c3f907728c2424ea24339bd68dab18a81a5c4ff4324"
+      "lastModified": "2026-12-10T03:03:38.054Z",
+      "checksum": "6396ef2a35262462ab5e6c4d27105f504429324f41df683a79c714b03fc16e0c"
     }
   },
   {
@@ -6329,6 +6374,9 @@
   {
     "fields": {
       "Name": "Get Analytics (YouTube)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves YouTube Analytics data for channels and videos",
       "CategoryID": "@lookup:MJ: Action Categories.Name=YouTube&Parent=Social Media",
       "DriverClass": "YouTubeGetAnalyticsAction",
@@ -6616,13 +6664,16 @@
       "ID": "925F22D8-3FB4-44C2-918B-5660A0A96AA8"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:43.091Z",
-      "checksum": "216f9a0a2602d45823d2c271eb656a96af672ab124604fbb68e5054481b9e92e"
+      "lastModified": "2026-12-10T03:03:38.099Z",
+      "checksum": "37f99ff6d4406486517f42c4a9203894cc2ebae13f4ccae815e8752b1b1653d2"
     }
   },
   {
     "fields": {
       "Name": "Get Channel Info (YouTube)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves detailed information about YouTube channels",
       "CategoryID": "@lookup:MJ: Action Categories.Name=YouTube&Parent=Social Media",
       "DriverClass": "YouTubeGetChannelInfoAction",
@@ -6823,13 +6874,16 @@
       "ID": "58D4288C-D590-472A-B742-A6A497CF8D17"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:43.092Z",
-      "checksum": "31d1ad40c8233deed6bc7f786578042d478fd98a1487473ad79b3a45e77232cc"
+      "lastModified": "2026-12-10T03:03:38.114Z",
+      "checksum": "ab914ccfc67830b4f5f17ecf15cd3c8e1a7d6ac1fd8182e6161f6a134f5678a5"
     }
   },
   {
     "fields": {
       "Name": "Get Comments (YouTube)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves comments from YouTube videos",
       "CategoryID": "@lookup:MJ: Action Categories.Name=YouTube&Parent=Social Media",
       "DriverClass": "YouTubeGetCommentsAction",
@@ -7065,13 +7119,16 @@
       "ID": "53D45B85-8B09-4111-90D5-A2DBA66D0F10"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:43.092Z",
-      "checksum": "abbc5226b19f986492dc6a854867d0c17df1d5c7df0b785dc3ecf4a7b68f89be"
+      "lastModified": "2026-12-10T03:03:38.130Z",
+      "checksum": "14892c25600da98a5a8206785afd5e2455867d5b87b4c8b70b7aeb8b4e5992ed"
     }
   },
   {
     "fields": {
       "Name": "Get Playlists (YouTube)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves playlists from YouTube channels",
       "CategoryID": "@lookup:MJ: Action Categories.Name=YouTube&Parent=Social Media",
       "DriverClass": "YouTubeGetPlaylistsAction",
@@ -7274,13 +7331,16 @@
       "ID": "82555683-C055-4986-917F-C9E68947DB1C"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:43.247Z",
-      "checksum": "f26856ee283000ff5df3d1ae90b29fd227326e466bb842e65a720903ec34c0f4"
+      "lastModified": "2026-12-10T03:03:38.147Z",
+      "checksum": "83cf256b99293381459eba857ed916cbc08035fcc55c16a9bc716f8febb8a2a9"
     }
   },
   {
     "fields": {
       "Name": "Get Videos (YouTube)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves videos from YouTube channels or search results",
       "CategoryID": "@lookup:MJ: Action Categories.Name=YouTube&Parent=Social Media",
       "DriverClass": "YouTubeGetVideosAction",
@@ -7536,13 +7596,16 @@
       "ID": "12229982-74D2-49CA-BCA4-839729A1BF67"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:43.248Z",
-      "checksum": "10b53bd22a20d30efca98c9f64e5f4129ccdbf471aa78100c915b6bbe1d20134"
+      "lastModified": "2026-12-10T03:03:38.162Z",
+      "checksum": "5dfb8415d4cea7d8c6d1f8bbf4fa44e15ba279e017faf86aaeb61d3826e01f98"
     }
   },
   {
     "fields": {
       "Name": "Search Videos (YouTube)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Searches for videos on YouTube based on various criteria",
       "CategoryID": "@lookup:MJ: Action Categories.Name=YouTube&Parent=Social Media",
       "DriverClass": "YouTubeSearchVideosAction",
@@ -7891,8 +7954,8 @@
       "ID": "41A25397-D3D7-46BC-9B9F-CFC6366B6DBC"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:43.249Z",
-      "checksum": "c0ab13192ccf77efde4c20553bbfcf1070c1774f32b31ec1794384bf9a715843"
+      "lastModified": "2026-12-10T03:03:38.176Z",
+      "checksum": "96468d7627f5ffa6c5024ffad764e95116ba89b53af165bb7231551fd2b32b2c"
     }
   },
   {
@@ -8632,6 +8695,9 @@
   {
     "fields": {
       "Name": "Get Comments (Instagram)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves comments from Instagram posts",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Instagram&Parent=Social Media",
       "DriverClass": "InstagramGetCommentsAction",
@@ -8815,13 +8881,16 @@
       "ID": "D3F8202F-443C-4CB5-9151-B28DB0EC1EF8"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:43.253Z",
-      "checksum": "19ba3a4d844ff4f6dd3ad053d2eced0f82ae3c1a263381d26b2f9fb26d0b239f"
+      "lastModified": "2026-12-10T03:03:38.213Z",
+      "checksum": "5c3151dd158dc079a9a0c6e519be73eebb5ea9f63c8f904b0d95d9da93683a15"
     }
   },
   {
     "fields": {
       "Name": "Get Insights (Instagram)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves insights and analytics for Instagram Business accounts",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Instagram&Parent=Social Media",
       "DriverClass": "InstagramGetInsightsAction",
@@ -9042,13 +9111,16 @@
       "ID": "430E8F4F-D553-4607-9EE2-3FC3800AFBE2"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:43.254Z",
-      "checksum": "9a9d1354f75fda4684287776c96c0cbba889d1f07a0b299a53ce57f158f1fc77"
+      "lastModified": "2026-12-10T03:03:38.227Z",
+      "checksum": "7413a936ecff38fcb2294cd196c76ad8cc225f4d5610f595980612cfebfc25f0"
     }
   },
   {
     "fields": {
       "Name": "Get Media (Instagram)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves media posts from Instagram accounts",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Instagram&Parent=Social Media",
       "DriverClass": "InstagramGetMediaAction",
@@ -9286,13 +9358,16 @@
       "ID": "5A22DC18-E3B2-4075-9780-357593DDBEF5"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:43.255Z",
-      "checksum": "4d50633d3ad535684e66528fb529c336a2d180d41937cabb3c59329b71c7e2c6"
+      "lastModified": "2026-12-10T03:03:38.242Z",
+      "checksum": "dbf002bc0e9e2303eeb56f7b9a895c82a3acc68e4eb1aa06151b9edb613bfbf1"
     }
   },
   {
     "fields": {
       "Name": "Get Profile (Instagram)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves Instagram profile information",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Instagram&Parent=Social Media",
       "DriverClass": "InstagramGetProfileAction",
@@ -9475,8 +9550,8 @@
       "ID": "9F2D5EBA-C3CC-4881-B1C7-BFC45FC3438A"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:43.256Z",
-      "checksum": "f7ef16b0f55a15c178537f871b24e7acc20970aeacee67e4c643e84a737e199a"
+      "lastModified": "2026-12-10T03:03:38.259Z",
+      "checksum": "3e0f9260467cfddb4339fa084483b3436b9657dfff658ac75ccf55167994185f"
     }
   },
   {
@@ -9672,6 +9747,9 @@
   {
     "fields": {
       "Name": "Search Hashtags (Instagram)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Searches for hashtag information on Instagram",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Instagram&Parent=Social Media",
       "DriverClass": "InstagramSearchHashtagsAction",
@@ -9819,8 +9897,8 @@
       "ID": "216EB466-BDDA-435D-92F8-A26A8A34902E"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:43.439Z",
-      "checksum": "622b0f872c719884071f74debe1930333719cd805bbd71b8dc7dbf8602b5b648"
+      "lastModified": "2026-12-10T03:03:38.283Z",
+      "checksum": "80c7074a9bae8864e5bd8086028dd423eeabda08694a15171b6468c642651321"
     }
   },
   {
@@ -10279,6 +10357,9 @@
   {
     "fields": {
       "Name": "Get Analytics (LinkedIn)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves analytics for LinkedIn pages and posts",
       "CategoryID": "@lookup:MJ: Action Categories.Name=LinkedIn&Parent=Social Media",
       "DriverClass": "LinkedInGetAnalyticsAction",
@@ -10516,13 +10597,16 @@
       "ID": "CFCB5349-8682-4C8B-AB5D-A54D7AFAB4A1"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:43.445Z",
-      "checksum": "09d023e410c1c06b48d7621c9f2ad03f9713a5cad5cfc0a4056eaa75368169ac"
+      "lastModified": "2026-12-10T03:03:38.326Z",
+      "checksum": "a63786341b9988d7aa920ab8c31aaa43ceb7fc9a189a76dc453e59beb2a0d804"
     }
   },
   {
     "fields": {
       "Name": "Get Companies (LinkedIn)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves company pages managed by the user",
       "CategoryID": "@lookup:MJ: Action Categories.Name=LinkedIn&Parent=Social Media",
       "DriverClass": "LinkedInGetCompaniesAction",
@@ -10672,13 +10756,16 @@
       "ID": "18276EC3-B07D-4012-BD6B-673B68E94850"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:43.446Z",
-      "checksum": "7c8edce942477dd4cf6caf6b4dc28e51950a6618c93a8981999cccf18c612235"
+      "lastModified": "2026-12-10T03:03:38.345Z",
+      "checksum": "8673f5186577a909c36ef4656ce27010be20882b8f1ab3e69a734f530e07c478"
     }
   },
   {
     "fields": {
       "Name": "Get Connections (LinkedIn)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves LinkedIn connections for the authenticated user",
       "CategoryID": "@lookup:MJ: Action Categories.Name=LinkedIn&Parent=Social Media",
       "DriverClass": "LinkedInGetConnectionsAction",
@@ -10863,13 +10950,16 @@
       "ID": "BBD92D49-0A9C-42C0-9A6C-A29DCCFB3E79"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:43.448Z",
-      "checksum": "8546f26863e44ce9d26224041243efaf1099ec10906091f830e4b863d2fb9b94"
+      "lastModified": "2026-12-10T03:03:38.371Z",
+      "checksum": "f42c7147b7b68b4d9f46dfd21b44603388f274bbe557c6f176b2d2a27b96c40d"
     }
   },
   {
     "fields": {
       "Name": "Get Posts (LinkedIn)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves posts from LinkedIn profiles or company pages",
       "CategoryID": "@lookup:MJ: Action Categories.Name=LinkedIn&Parent=Social Media",
       "DriverClass": "LinkedInGetPostsAction",
@@ -11072,13 +11162,16 @@
       "ID": "873FD3C5-376D-442D-B8D7-93CDE2E244FB"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:43.450Z",
-      "checksum": "f9d1783d372ef52e34dfa5053e1b26b2bdc764341bfa0ee7582b41227cdfe14c"
+      "lastModified": "2026-12-10T03:03:38.388Z",
+      "checksum": "35eace28ca1a957cd9d8cc02435a2d7871bea541c9499f634fa1ef61c2d330ac"
     }
   },
   {
     "fields": {
       "Name": "Get Profile (LinkedIn)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves LinkedIn profile information",
       "CategoryID": "@lookup:MJ: Action Categories.Name=LinkedIn&Parent=Social Media",
       "DriverClass": "LinkedInGetProfileAction",
@@ -11261,13 +11354,16 @@
       "ID": "665CDCCB-59A0-412D-B040-F0CA8AA076C2"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:43.451Z",
-      "checksum": "035605e93b71c8bbac968c7d38e1372b368847f3a3bcdf78d1c9cca0917bb6fe"
+      "lastModified": "2026-12-10T03:03:38.404Z",
+      "checksum": "04028c59b111d8bdc9e937c50020b0cf164b3f53394d37e2d8a94c6d6db0e253"
     }
   },
   {
     "fields": {
       "Name": "Search People (LinkedIn)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Searches for people on LinkedIn",
       "CategoryID": "@lookup:MJ: Action Categories.Name=LinkedIn&Parent=Social Media",
       "DriverClass": "LinkedInSearchPeopleAction",
@@ -11560,8 +11656,8 @@
       "ID": "C875D25B-E42E-40D8-99AD-22F5C28ED79D"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:43.453Z",
-      "checksum": "4008146d8b877f0dfa6a9e89c0942a8b3f4045a2a2626efa4677dd6a6fc934ff"
+      "lastModified": "2026-12-10T03:03:38.418Z",
+      "checksum": "212a563dfd72b2d339c8a9fc244761d3f799bb7dfa960d06b027b6e5b8d74dd9"
     }
   },
   {
@@ -12055,6 +12151,9 @@
   {
     "fields": {
       "Name": "Get Analytics (TikTok)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves analytics data for TikTok Business accounts",
       "CategoryID": "@lookup:MJ: Action Categories.Name=TikTok&Parent=Social Media",
       "DriverClass": "TikTokGetAnalyticsAction",
@@ -12270,13 +12369,16 @@
       "ID": "DD185290-853D-4C33-8C03-18D35C626B2F"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:43.649Z",
-      "checksum": "988f6065243b5e3d7c37fb461bd98bfadcfa236e48e48a850c9031b1a6557d17"
+      "lastModified": "2026-12-10T03:03:38.452Z",
+      "checksum": "71cad09495c8136eba43bf6f38c10218fe1a63cb73f1dfb0f6166b2cc5e4f8ba"
     }
   },
   {
     "fields": {
       "Name": "Get Comments (TikTok)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves comments from TikTok videos",
       "CategoryID": "@lookup:MJ: Action Categories.Name=TikTok&Parent=Social Media",
       "DriverClass": "TikTokGetCommentsAction",
@@ -12510,13 +12612,16 @@
       "ID": "C2677BB3-0FEC-4640-A210-85C6CB275906"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:43.650Z",
-      "checksum": "1c0657e3e13dcaf7a5e5169934c239ec5071299f1258294c8977c0a35891225e"
+      "lastModified": "2026-12-10T03:03:38.468Z",
+      "checksum": "3104820ab962cfce104a4afa4cb8eb608547df909c9f9998e58f790b71e33df9"
     }
   },
   {
     "fields": {
       "Name": "Get User Info (TikTok)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves TikTok user profile information",
       "CategoryID": "@lookup:MJ: Action Categories.Name=TikTok&Parent=Social Media",
       "DriverClass": "TikTokGetUserInfoAction",
@@ -12681,13 +12786,16 @@
       "ID": "865F0B46-FCC5-4EC8-9A91-41AD794507E4"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:43.653Z",
-      "checksum": "46e7e4307f542adb78c901f7bfd4eed8facbaa629bf6c3276867e360475a9182"
+      "lastModified": "2026-12-10T03:03:38.483Z",
+      "checksum": "1d41c59336862a4a9ecb81730da6edfb534fcf2e07b4463e5b487a16bdd206fa"
     }
   },
   {
     "fields": {
       "Name": "Get Videos (TikTok)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves videos from TikTok accounts",
       "CategoryID": "@lookup:MJ: Action Categories.Name=TikTok&Parent=Social Media",
       "DriverClass": "TikTokGetVideosAction",
@@ -12906,8 +13014,8 @@
       "ID": "1B400CA6-AB57-414E-AAC9-25FDDABDADEE"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:43.655Z",
-      "checksum": "71e6f8a4169450e995508dbaa84f39e1ce0ef707c2a62db1c1998bb05aee77bb"
+      "lastModified": "2026-12-10T03:03:38.498Z",
+      "checksum": "666f33e27d24edb1479447019ddfac89878718793872c41d0777e472e61253e2"
     }
   },
   {
@@ -13621,6 +13729,9 @@
   {
     "fields": {
       "Name": "Get Followers (Twitter)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves followers for a Twitter/X account",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Twitter&Parent=Social Media",
       "DriverClass": "TwitterGetFollowersAction",
@@ -13855,13 +13966,16 @@
       "ID": "13B1AC01-983F-4484-B31A-B0A511AE8C02"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:43.663Z",
-      "checksum": "78579d2cf2aab45bea7cbfbd46ebcd6703b08f4b808df28411022ed6967a0297"
+      "lastModified": "2026-12-10T03:03:38.533Z",
+      "checksum": "ceca0af82add35e90903864d37b3e55acd1ba321237456a4812a4f8a2841715d"
     }
   },
   {
     "fields": {
       "Name": "Get Timeline (Twitter)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves tweets from a user's timeline",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Twitter&Parent=Social Media",
       "DriverClass": "TwitterGetTimelineAction",
@@ -14170,13 +14284,16 @@
       "ID": "5D2B1C7A-BB0C-44CD-9DE5-C2ED4CA9B132"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:43.762Z",
-      "checksum": "0686da6b47d26ce423d71ab0abf46574bf9ababf52340dfa169f5a8f718dc39e"
+      "lastModified": "2026-12-10T03:03:38.546Z",
+      "checksum": "ec1522184cff3d46681a59d441e9ddd5a22b4f00dcbae391f46c4a44be8ea74a"
     }
   },
   {
     "fields": {
       "Name": "Get Trending Topics (Twitter)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves trending topics from Twitter/X",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Twitter&Parent=Social Media",
       "DriverClass": "TwitterGetTrendingTopicsAction",
@@ -14393,13 +14510,16 @@
       "ID": "5A9796EC-F7B4-4CB4-AE2D-EDB1CD2F9100"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:43.763Z",
-      "checksum": "c3fc4a3952b49ccf49a0d587724a04535b2fb4d0ade8393144b5321226527a09"
+      "lastModified": "2026-12-10T03:03:38.564Z",
+      "checksum": "75123239cfd2ae7c4f7f552f8486dbb431853c142f84b111bb419536385227a0"
     }
   },
   {
     "fields": {
       "Name": "Get User Info (Twitter)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves user profile information from Twitter/X",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Twitter&Parent=Social Media",
       "DriverClass": "TwitterGetUserInfoAction",
@@ -14615,13 +14735,16 @@
       "ID": "40CBCB4C-CF1A-4656-B906-148504DC1607"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:43.764Z",
-      "checksum": "ff2edaa032f90e3705d6cec7095cfd1802ee3bcd70ac6b604a69bb95e4f4d4e3"
+      "lastModified": "2026-12-10T03:03:38.577Z",
+      "checksum": "632dbdf00c2517d810679cce56724d2ba77a3adcd62ca879b2ab0244206d670c"
     }
   },
   {
     "fields": {
       "Name": "Search Tweets (Twitter)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Searches for tweets on Twitter/X",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Twitter&Parent=Social Media",
       "DriverClass": "TwitterSearchTweetsAction",
@@ -14876,8 +14999,8 @@
       "ID": "87CE0EF8-D3F0-4681-A430-65C4D79F76B6"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:43.765Z",
-      "checksum": "e3e8a7e6657102a7cac8bb81542b05d93c330cc093c4e30a92838bafcada99ec"
+      "lastModified": "2026-12-10T03:03:38.590Z",
+      "checksum": "5ffa2424446043c4d6dc1b153f294f18418db90793a000fe2ae67c824e7ac754"
     }
   },
   {

@@ -88,10 +88,22 @@ function world(overrides: Partial<ArtifactWorld> = {}): ArtifactWorld {
     };
 }
 
-/** Pulls the value out of a `Field='value'` fragment so the fake can answer by id. */
-function filterValue(filter: string | undefined, field: string): string {
-    const match = new RegExp(`${field}='([^']*)'`).exec(filter ?? '');
-    return match ? match[1] : '';
+/** Pulls the value out of either a literal `Field='value'` or parameterized `Field=@param` fragment so the fake can answer by id. */
+function filterValue(view: RunViewParams, field: string): string {
+    const filter = (view.ExtraFilter as string | undefined) ?? '';
+    const literalMatch = new RegExp(`${field}='([^']*)'`).exec(filter);
+    if (literalMatch) {
+        return literalMatch[1];
+    }
+    const paramMatch = new RegExp(`${field}=@([A-Za-z0-9_]+)`).exec(filter);
+    if (paramMatch && view.Parameters) {
+        const raw = view.Parameters[paramMatch[1]];
+        if (Array.isArray(raw)) {
+            return raw.length > 0 ? String(raw[0]) : '';
+        }
+        return raw != null ? String(raw) : '';
+    }
+    return '';
 }
 
 /**
@@ -110,7 +122,7 @@ function makeProvider(factory: (entityName: string) => FakeEntity, w: ArtifactWo
     const runViewsCalls: RunViewParams[][] = [];
     const answerView = (view: RunViewParams): RunViewResult => {
         if (view.EntityName === 'MJ: Artifacts') {
-            const id = filterValue(view.ExtraFilter as string, 'ID');
+            const id = filterValue(view, 'ID');
             const owner = w.owners.get(id.toLowerCase());
             return {
                 Success: true,
@@ -118,7 +130,7 @@ function makeProvider(factory: (entityName: string) => FakeEntity, w: ArtifactWo
             } as unknown as RunViewResult;
         }
         if (view.EntityName === 'MJ: Artifact Permissions') {
-            const id = filterValue(view.ExtraFilter as string, 'ArtifactID');
+            const id = filterValue(view, 'ArtifactID');
             return {
                 Success: true,
                 Results: w.grants.has(id.toLowerCase())
@@ -396,10 +408,21 @@ describe('AgentRunner.ProcessAgentArtifacts — duplicate content reuses the ver
         }
     }
 
-    /** How the fake provider answers the link-exists read and the link save. */
+    /** How the fake provider answers the link-exists read, detail-path read, and the link save. */
     interface LinkWorld {
         /** Rows the link-exists read returns. */
-        existingLinks?: Array<{ ID: string }>;
+        existingLinks?: Array<{ ID: string; ConversationDetailID?: string }>;
+        /** Rows returned when querying `MJ: Conversation Details` to check conversation/branch path. */
+        detailRows?: Array<{
+            ID: string;
+            ConversationID: string;
+            BranchID?: string | null;
+            Sequence: number;
+            ReplacedAt?: Date | string | null;
+            HiddenToUser?: boolean | null;
+        }>;
+        /** Rows returned when querying `MJ: Conversation Branches` for forked-branch scope checks. */
+        branchRows?: Array<{ ID: string; ConversationID: string; ParentBranchID?: string | null; ForkFromSequence: number }>;
         /** What each `Save` resolves to. */
         saveResult?: boolean;
         /** When set, the link-exists read fails with this message. */
@@ -410,7 +433,7 @@ describe('AgentRunner.ProcessAgentArtifacts — duplicate content reuses the ver
      * Provider whose `RunView` answers the link-exists check from `world` and whose
      * `GetEntityObject` hands out one fake per request, recording every request.
      */
-    function reuseProvider({ existingLinks = [], saveResult = true, readError }: LinkWorld = {}): {
+    function reuseProvider({ existingLinks = [], detailRows = [], branchRows = [], saveResult = true, readError }: LinkWorld = {}): {
         provider: IMetadataProvider;
         requested: string[];
         junctions: FakeEntity[];
@@ -431,11 +454,17 @@ describe('AgentRunner.ProcessAgentArtifacts — duplicate content reuses the ver
             RunView: vi.fn(async (params: RunViewParams): Promise<RunViewResult> => {
                 runViewCalls.push(params);
                 if (params.EntityName === 'MJ: Artifacts') {
-                    const id = filterValue(params.ExtraFilter as string, 'ID');
+                    const id = filterValue(params, 'ID');
                     return {
                         Success: true,
                         Results: [{ ID: id, UserID: '11111111-0001-4000-8000-000000000001' }],
                     } as unknown as RunViewResult;
+                }
+                if (params.EntityName === 'MJ: Conversation Details') {
+                    return { Success: true, Results: detailRows } as unknown as RunViewResult;
+                }
+                if (params.EntityName === 'MJ: Conversation Branches') {
+                    return { Success: true, Results: branchRows } as unknown as RunViewResult;
                 }
                 if (params.EntityName !== 'MJ: Conversation Detail Artifacts') {
                     return { Success: true, Results: [] } as unknown as RunViewResult;
@@ -448,7 +477,7 @@ describe('AgentRunner.ProcessAgentArtifacts — duplicate content reuses the ver
             RunViews: vi.fn(async (params: RunViewParams[]): Promise<RunViewResult[]> => {
                 return params.map((view) => {
                     if (view.EntityName === 'MJ: Artifacts') {
-                        const id = filterValue(view.ExtraFilter as string, 'ID');
+                        const id = filterValue(view, 'ID');
                         return {
                             Success: true,
                             Results: [{ ID: id, UserID: '11111111-0001-4000-8000-000000000001' }],
@@ -485,10 +514,10 @@ describe('AgentRunner.ProcessAgentArtifacts — duplicate content reuses the ver
         expect(junctions[0].ArtifactVersionID).toBe(EXISTING_VERSION_UUID);
         expect(junctions[0].Direction).toBe('Output');
         expect(junctions[0].Save).toHaveBeenCalledTimes(1);
-        // The link-exists check reads this exact pair.
+        // The link-exists check inspects all Output links for this version.
         const linkCheck = runViewCalls.find((p) => p.EntityName === 'MJ: Conversation Detail Artifacts');
         expect(linkCheck?.ExtraFilter).toBe(
-            `ConversationDetailID='${DETAIL_UUID}' AND ArtifactVersionID='${EXISTING_VERSION_UUID}' AND Direction='Output'`
+            `ArtifactVersionID='${EXISTING_VERSION_UUID}' AND Direction='Output'`
         );
         expect(logSpy).toHaveBeenCalledWith(
             `Reusing version 3 of artifact ${PRIOR_UUID} for this reply (identical content)`
@@ -496,14 +525,279 @@ describe('AgentRunner.ProcessAgentArtifacts — duplicate content reuses the ver
     });
 
     it('does not write a second link when the reply already has an Output link to that version', async () => {
-        const { provider, requested, junctions } = reuseProvider({ existingLinks: [{ ID: EXISTING_LINK_UUID }] });
+        const { provider, requested, junctions } = reuseProvider({
+            existingLinks: [{ ID: EXISTING_LINK_UUID, ConversationDetailID: DETAIL_UUID }],
+        });
         const runner = duplicateRunner(provider);
 
         const info = await runner.ProcessAgentArtifacts(makeResult(), DETAIL_UUID, undefined, contextUser, provider);
 
-        expect(info).toEqual({ artifactId: PRIOR_UUID, versionId: EXISTING_VERSION_UUID, versionNumber: 3 });
+        expect(info).toBeUndefined();
         expect(junctions).toHaveLength(0);
         expect(requested).toHaveLength(0);
+    });
+
+    it('Turn 1 -> Turn 2 (unchanged) -> Turn 3 (changed): skips duplicate ConversationDetailArtifact link on Turn 2 and creates v2 on Turn 3', async () => {
+        const CONV_UUID = 'aaaa1111-1111-4111-8111-111111111111';
+        const TURN1_DETAIL = 'bbbb1111-1111-4111-8111-111111111111';
+        const TURN2_DETAIL = 'bbbb2222-2222-4222-8222-222222222222';
+        const TURN3_DETAIL = 'bbbb3333-3333-4333-8333-333333333333';
+        const V1_UUID = 'cccc1111-1111-4111-8111-111111111111';
+
+        // Turn 1: brand-new artifact v1 created and linked to TURN1_DETAIL
+        const turn1World = reuseProvider();
+        const turn1Runner = new ReuseRunner(turn1World.provider);
+        const turn1Info = await turn1Runner.ProcessAgentArtifacts(
+            makeResult({ payload: { summary: 'initial' } }),
+            TURN1_DETAIL,
+            undefined,
+            contextUser,
+            turn1World.provider
+        );
+        expect(turn1Info).toBeDefined();
+        expect(turn1Info?.versionNumber).toBe(1);
+        expect(turn1World.junctions).toHaveLength(1);
+        expect(turn1World.junctions[0].ConversationDetailID).toBe(TURN1_DETAIL);
+
+        // Turn 2: unchanged payload — V1_UUID is already linked to TURN1_DETAIL on the same trunk path
+        const turn2World = reuseProvider({
+            existingLinks: [{ ID: EXISTING_LINK_UUID, ConversationDetailID: TURN1_DETAIL }],
+            detailRows: [
+                { ID: TURN1_DETAIL, ConversationID: CONV_UUID, BranchID: null, Sequence: 2 },
+                { ID: TURN2_DETAIL, ConversationID: CONV_UUID, BranchID: null, Sequence: 4 },
+            ],
+        });
+        const turn2Runner = new ReuseRunner(turn2World.provider);
+        turn2Runner.MaxVersion = 1;
+        turn2Runner.DuplicateVersionId = V1_UUID;
+        const turn2Info = await turn2Runner.ProcessAgentArtifacts(
+            makeResult({ payload: { summary: 'initial' } }),
+            TURN2_DETAIL,
+            SOURCE_UUID,
+            contextUser,
+            turn2World.provider
+        );
+        expect(turn2Info).toBeUndefined();
+        expect(turn2World.junctions).toHaveLength(0);
+        expect(turn2World.requested).not.toContain('MJ: Artifact Versions');
+        expect(turn2World.requested).not.toContain('MJ: Conversation Detail Artifacts');
+
+        // Turn 3: changed payload (CheckForDuplicateVersion returns null) -> creates v2 and links TURN3_DETAIL
+        const turn3World = reuseProvider();
+        const turn3Runner = new ReuseRunner(turn3World.provider);
+        turn3Runner.MaxVersion = 1;
+        turn3Runner.DuplicateVersionId = null;
+        const turn3Info = await turn3Runner.ProcessAgentArtifacts(
+            makeResult({ payload: { summary: 'updated' } }),
+            TURN3_DETAIL,
+            SOURCE_UUID,
+            contextUser,
+            turn3World.provider
+        );
+        expect(turn3Info).toBeDefined();
+        expect(turn3Info?.artifactId).toBe(SOURCE_UUID);
+        expect(turn3Info?.versionNumber).toBe(2);
+        expect(turn3World.junctions).toHaveLength(1);
+        expect(turn3World.junctions[0].ConversationDetailID).toBe(TURN3_DETAIL);
+    });
+
+    it('still links an existing version onto a forked branch when it was only linked on a sibling branch outside scope', async () => {
+        const CONV_UUID = 'aaaa1111-1111-4111-8111-111111111111';
+        const BRANCH_B_UUID = 'f0000000-0000-4000-8000-00000000000b';
+        const TRUNK_AFTER_FORK_DETAIL = 'bbbb1111-1111-4111-8111-111111111111';
+        const BRANCH_B_DETAIL = 'bbbb2222-2222-4222-8222-222222222222';
+
+        const { provider, junctions } = reuseProvider({
+            existingLinks: [{ ID: EXISTING_LINK_UUID, ConversationDetailID: TRUNK_AFTER_FORK_DETAIL }],
+            detailRows: [
+                // Fork happened at sequence 2; trunk row at sequence 4 is NOT on Branch B's path
+                { ID: TRUNK_AFTER_FORK_DETAIL, ConversationID: CONV_UUID, BranchID: null, Sequence: 4 },
+                { ID: BRANCH_B_DETAIL, ConversationID: CONV_UUID, BranchID: BRANCH_B_UUID, Sequence: 5 },
+            ],
+            branchRows: [
+                { ID: BRANCH_B_UUID, ConversationID: CONV_UUID, ParentBranchID: null, ForkFromSequence: 2 },
+            ],
+        });
+        const runner = duplicateRunner(provider);
+
+        const info = await runner.ProcessAgentArtifacts(
+            makeResult(),
+            BRANCH_B_DETAIL,
+            undefined,
+            contextUser,
+            provider
+        );
+
+        expect(info).toEqual({ artifactId: PRIOR_UUID, versionId: EXISTING_VERSION_UUID, versionNumber: 3 });
+        expect(junctions).toHaveLength(1);
+        expect(junctions[0].ConversationDetailID).toBe(BRANCH_B_DETAIL);
+    });
+
+    it('still links an existing version when the only prior link on the same path belongs to a replaced or hidden detail', async () => {
+        const CONV_UUID = 'aaaa1111-1111-4111-8111-111111111111';
+        const REPLACED_DETAIL = 'bbbb1111-1111-4111-8111-111111111111';
+        const HIDDEN_DETAIL = 'bbbb2222-2222-4222-8222-222222222222';
+        const REGEN_LIVE_DETAIL = 'bbbb3333-3333-4333-8333-333333333333';
+
+        const { provider, junctions } = reuseProvider({
+            existingLinks: [
+                { ID: 'link-replaced', ConversationDetailID: REPLACED_DETAIL },
+                { ID: 'link-hidden', ConversationDetailID: HIDDEN_DETAIL },
+            ],
+            detailRows: [
+                {
+                    ID: REPLACED_DETAIL,
+                    ConversationID: CONV_UUID,
+                    BranchID: null,
+                    Sequence: 2,
+                    ReplacedAt: '2026-12-08T10:00:00Z',
+                    HiddenToUser: false,
+                },
+                {
+                    ID: HIDDEN_DETAIL,
+                    ConversationID: CONV_UUID,
+                    BranchID: null,
+                    Sequence: 3,
+                    ReplacedAt: null,
+                    HiddenToUser: true,
+                },
+                {
+                    ID: REGEN_LIVE_DETAIL,
+                    ConversationID: CONV_UUID,
+                    BranchID: null,
+                    Sequence: 4,
+                    ReplacedAt: null,
+                    HiddenToUser: false,
+                },
+            ],
+        });
+        const runner = duplicateRunner(provider);
+
+        const info = await runner.ProcessAgentArtifacts(
+            makeResult(),
+            REGEN_LIVE_DETAIL,
+            undefined,
+            contextUser,
+            provider
+        );
+
+        expect(info).toEqual({ artifactId: PRIOR_UUID, versionId: EXISTING_VERSION_UUID, versionNumber: 3 });
+        expect(junctions).toHaveLength(1);
+        expect(junctions[0].ConversationDetailID).toBe(REGEN_LIVE_DETAIL);
+    });
+
+    it('dedups semantically identical payloads with reordered JSON keys (including pre-existing unsorted Content fallback) and uses GetMaxVersionForArtifact when previousArtifact.versionNumber is stale', async () => {
+        const ART_UUID = '99990000-1111-4222-8333-444455556666';
+        const STALE_VER_UUID = '88880000-1111-4222-8333-444455556666';
+        const CONV_UUID = 'aaaa1111-1111-4111-8111-111111111111';
+        const TURN1_DETAIL = 'bbbb1111-1111-4111-8111-111111111111';
+        const TURN2_DETAIL = 'bbbb2222-2222-4222-8222-222222222222';
+        const TURN3_DETAIL = 'bbbb3333-3333-4333-8333-333333333333';
+
+        // Unsorted legacy JSON stored on v4 — key order { z, a } differs from canonical { a, z }
+        const legacyUnsortedJson = JSON.stringify({ z: [2, 1], a: { d: 4, c: 3 } }, null, 2);
+
+        class RealDupCheckRunner extends AgentRunner {
+            public PreviousArtifact: { artifactId: string; versionNumber: number } | null = null;
+            public MaxVersion = 4;
+
+            public override async FindPreviousArtifactForMessage(): Promise<{ artifactId: string; versionNumber: number } | null> {
+                return this.PreviousArtifact;
+            }
+
+            public override async GetMaxVersionForArtifact(): Promise<number> {
+                return this.MaxVersion;
+            }
+        }
+
+        const runViewCalls: RunViewParams[] = [];
+        const savedVersions: FakeEntity[] = [];
+        const savedLinks: FakeEntity[] = [];
+        const provider = {
+            GetEntityObject: vi.fn(async (entityName: string) => {
+                const entity = makeEntity(`created-${savedVersions.length + savedLinks.length + 1}`);
+                if (entityName === 'MJ: Artifact Versions') savedVersions.push(entity);
+                if (entityName === 'MJ: Conversation Detail Artifacts') savedLinks.push(entity);
+                return entity;
+            }),
+            RunView: vi.fn(async (params: RunViewParams): Promise<RunViewResult> => {
+                runViewCalls.push(params);
+                if (params.EntityName === 'MJ: Artifacts') {
+                    const id = filterValue(params, 'ID');
+                    return {
+                        Success: true,
+                        Results: [{ ID: id, UserID: '11111111-0001-4000-8000-000000000001', TypeID: null }],
+                    } as unknown as RunViewResult;
+                }
+                if (params.EntityName === 'MJ: Artifact Versions') {
+                    return {
+                        Success: true,
+                        Results: [{ ID: STALE_VER_UUID, ContentHash: 'legacy-unsorted-hash', Content: legacyUnsortedJson }],
+                    } as unknown as RunViewResult;
+                }
+                if (params.EntityName === 'MJ: Conversation Detail Artifacts') {
+                    return {
+                        Success: true,
+                        Results: [{ ID: 'link-1', ConversationDetailID: TURN1_DETAIL }],
+                    } as unknown as RunViewResult;
+                }
+                if (params.EntityName === 'MJ: Conversation Details') {
+                    return {
+                        Success: true,
+                        Results: [
+                            { ID: TURN1_DETAIL, ConversationID: CONV_UUID, BranchID: null, Sequence: 2 },
+                            { ID: TURN2_DETAIL, ConversationID: CONV_UUID, BranchID: null, Sequence: 4 },
+                        ],
+                    } as unknown as RunViewResult;
+                }
+                return { Success: true, Results: [] } as unknown as RunViewResult;
+            }),
+            RunViews: vi.fn(async (params: RunViewParams[]): Promise<RunViewResult[]> =>
+                params.map((view) => {
+                    if (view.EntityName === 'MJ: Artifacts') {
+                        const id = filterValue(view, 'ID');
+                        return {
+                            Success: true,
+                            Results: [{ ID: id, UserID: '11111111-0001-4000-8000-000000000001' }],
+                        } as unknown as RunViewResult;
+                    }
+                    return { Success: true, Results: [] } as unknown as RunViewResult;
+                })
+            ),
+        } as unknown as IMetadataProvider;
+
+        const runner = new RealDupCheckRunner(provider);
+        // Stale previousArtifact reports versionNumber=2 even though GetMaxVersionForArtifact is 4
+        runner.PreviousArtifact = { artifactId: ART_UUID, versionNumber: 2 };
+        runner.MaxVersion = 4;
+
+        // 1. Reordered keys { a: { c, d }, z: [2, 1] } match legacyUnsortedJson -> dedups against v4, skips link!
+        const dupInfo = await runner.ProcessAgentArtifacts(
+            makeResult({ payload: { a: { c: 3, d: 4 }, z: [2, 1] } }),
+            TURN2_DETAIL,
+            undefined,
+            contextUser,
+            provider
+        );
+        expect(dupInfo).toBeUndefined();
+        expect(savedVersions).toHaveLength(0);
+        expect(savedLinks).toHaveLength(0);
+        const dupVersionQuery = runViewCalls.find((c) => c.EntityName === 'MJ: Artifact Versions');
+        expect(dupVersionQuery?.ExtraFilter).toContain('VersionNumber=4');
+
+        // 2. Changed array order [1, 2] vs [2, 1] IS a real change -> creates v5 (not v3!)
+        const changedInfo = await runner.ProcessAgentArtifacts(
+            makeResult({ payload: { a: { c: 3, d: 4 }, z: [1, 2] } }),
+            TURN3_DETAIL,
+            undefined,
+            contextUser,
+            provider
+        );
+        expect(changedInfo).toBeDefined();
+        expect(changedInfo?.versionNumber).toBe(5);
+        expect(savedVersions).toHaveLength(1);
+        expect(savedVersions[0].VersionNumber).toBe(5);
+        expect(savedLinks).toHaveLength(1);
     });
 
     it('reuses the version named by sourceArtifactId the same way', async () => {
@@ -770,8 +1064,12 @@ describe('AgentRunner.ProcessAgentArtifacts — artifactDirective (#529)', () =>
                 .find((v) => v.EntityName === 'MJ: Artifact Permissions');
             expect(permQuery).toBeDefined();
             const grantFilter = permQuery?.ExtraFilter as string;
-            expect(grantFilter).toContain(`ArtifactID='${TARGET_UUID}'`);
-            expect(grantFilter).toContain("UserID='11111111-0001-4000-8000-000000000001'");
+            expect(grantFilter).toContain('ArtifactID=@ids');
+            expect(grantFilter).toContain('UserID=@userId');
+            expect(permQuery?.Parameters).toMatchObject({
+                ids: TARGET_UUID,
+                userId: '11111111-0001-4000-8000-000000000001',
+            });
             expect(permQuery?.Fields).toContain('CanEdit');
         });
 
@@ -904,7 +1202,8 @@ describe('AgentRunner.ProcessAgentArtifacts — artifactDirective (#529)', () =>
 
             expect(info).toEqual({ artifactId: TARGET_UUID, versionId: 'ver-24', versionNumber: 1 });
             expect(version.ArtifactID).toBe(TARGET_UUID);
-            expect(runViewsCalls[0][0].ExtraFilter).toBe(`ID='${TARGET_UUID}'`);
+            expect(runViewsCalls[0][0].ExtraFilter).toBe('ID=@ids');
+            expect(runViewsCalls[0][0].Parameters).toEqual({ ids: TARGET_UUID });
             expect(runner.MaxVersionSpy).toHaveBeenCalledWith(TARGET_UUID);
         });
     });

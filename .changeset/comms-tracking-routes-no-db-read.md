@@ -4,7 +4,7 @@
 "@memberjunction/integration-test-suite": patch
 ---
 
-Communications V2 open and click tracking routes no longer read the database on the request.
+Communications open and click tracking routes no longer read the database on the request.
 
 - `GET /comms/click/:token` accepts a hit on its HMAC signature alone; the lookup of the tracking token on `MJ: Communication Logs` is gone from the route.
 - Open pixels are now signed (`/comms/open/<token>.gif?sig=...`, new `ComputeOpenPixelSignature` / `VerifyOpenPixelSignature`), and a signed pixel is accepted the same way. A pixel with no valid signature (mail already sent, or no `MJ_COMMS_HMAC_SECRET`) is still looked up.

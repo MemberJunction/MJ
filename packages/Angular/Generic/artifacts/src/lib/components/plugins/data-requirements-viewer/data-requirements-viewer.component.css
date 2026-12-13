@@ -209,7 +209,7 @@
   font-size: 10px;
   font-weight: 700;
   background: var(--mj-status-success);
-  color: var(--mj-text-inverse);
+  color: var(--mj-status-on-success);
   text-transform: uppercase;
   letter-spacing: 0.5px;
   box-shadow: 0 2px 4px color-mix(in srgb, var(--mj-status-success) 20%, transparent);
@@ -497,7 +497,7 @@
   font-size: 10px;
   font-weight: 600;
   background: var(--mj-status-error);
-  color: var(--mj-text-inverse);
+  color: var(--mj-status-on-error);
   text-transform: uppercase;
 }
 

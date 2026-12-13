@@ -178,42 +178,53 @@ describe('EntityInfo.Indexes & EntityFieldInfo index helpers', () => {
     });
 });
 
-describe('ProviderBase.PostProcessEntityMetadata — EntityIndexes linking', () => {
-    it('links EntityIndexFields to EntityIndexes and EntityIndexes to Entities across UUID cases', () => {
-        const postProcess = (
-            ProviderBase.prototype as unknown as {
-                PostProcessEntityMetadata: (
-                    entities: unknown[],
-                    fields: unknown[],
-                    fieldValues: unknown[],
-                    permissions: unknown[],
-                    relationships: unknown[],
-                    settings: unknown[],
-                    organicKeys?: unknown[],
-                    organicKeyRelatedEntities?: unknown[],
-                    fieldPermissions?: unknown[],
-                    alternateBaseViews?: unknown[],
-                    uniqueKeys?: unknown[],
-                    entityIndexes?: unknown[],
-                    entityIndexFields?: unknown[],
-                ) => EntityInfo[];
-            }
-        ).PostProcessEntityMetadata.bind(ProviderBase.prototype);
+describe('ProviderBase — EntityIndexes lazy linking', () => {
+    it('links EntityIndexFields to EntityIndexes and EntityIndexes to Entities across UUID cases via EnsureEntityIndexesLoaded', async () => {
+        const entity = new EntityInfo({
+            ID: ENTITY_ID.toLowerCase(),
+            Name: 'Orders',
+            SchemaName: 'dbo',
+            BaseTable: 'Order',
+            EntityFields: [
+                { ID: FIELD_ID_TENANT.toLowerCase(), EntityID: ENTITY_ID.toLowerCase(), Name: 'TenantID', Sequence: 1 },
+            ],
+        });
 
-        const entities = postProcess(
-            [{ ID: ENTITY_ID.toLowerCase(), Name: 'Orders', SchemaName: 'dbo', BaseTable: 'Order' }],
-            [{ ID: FIELD_ID_TENANT.toLowerCase(), EntityID: ENTITY_ID.toLowerCase(), Name: 'TenantID', Sequence: 1 }],
-            [], [], [], [],
-            undefined, undefined, undefined, undefined, undefined,
-            [{ ID: 'aaaa1111-1111-1111-1111-111111111111', EntityID: ENTITY_ID.toUpperCase(), Name: 'IX_Order_TenantID', Status: 'Active', Source: 'CodeGen' }],
-            [{ ID: 'bbbb1111-1111-1111-1111-111111111111', EntityIndexID: 'AAAA1111-1111-1111-1111-111111111111', EntityFieldID: FIELD_ID_TENANT.toUpperCase(), Sequence: 1, Role: 'Key', SortDirection: 'ASC' }],
-        );
+        const idxEntity = new EntityInfo({ ID: 'cccc1111-1111-1111-1111-111111111111', Name: 'MJ: Entity Indices', SchemaName: '__mj', BaseTable: 'EntityIndex' });
+        const idxFieldEntity = new EntityInfo({ ID: 'dddd1111-1111-1111-1111-111111111111', Name: 'MJ: Entity Index Fields', SchemaName: '__mj', BaseTable: 'EntityIndexField' });
 
-        expect(entities).toHaveLength(1);
-        expect(entities[0].Indexes).toHaveLength(1);
-        expect(entities[0].Indexes[0].Fields).toHaveLength(1);
-        expect(entities[0].Fields[0].IsIndexed).toBe(true);
-        expect(entities[0].Fields[0].IsLeadingIndexColumn).toBe(true);
+        const fakeProvider = Object.create(ProviderBase.prototype) as ProviderBase & {
+            RunViews: (params: unknown[]) => Promise<Array<{ Success: boolean; Results: unknown[] }>>;
+        };
+        const priv = fakeProvider as unknown as Record<string, unknown>;
+        priv._localMetadata = { AllEntities: [entity, idxEntity, idxFieldEntity] };
+        priv._entityIndexesMetadataGeneration = 1;
+        priv._entityIndexesLoadedGeneration = -1;
+        priv._entityIndexesLastFailedAt = 0;
+        priv._entityIndexesLastFailedGeneration = -1;
+        priv._entityIndexesLoadPromise = null;
+        (fakeProvider as unknown as { RebuildEntityMaps: () => void }).RebuildEntityMaps();
+        fakeProvider.RunViews = async () => [
+            {
+                Success: true,
+                Results: [
+                    { ID: 'aaaa1111-1111-1111-1111-111111111111', EntityID: ENTITY_ID.toUpperCase(), Name: 'IX_Order_TenantID', Status: 'Active', Source: 'CodeGen' },
+                ],
+            },
+            {
+                Success: true,
+                Results: [
+                    { ID: 'bbbb1111-1111-1111-1111-111111111111', EntityIndexID: 'AAAA1111-1111-1111-1111-111111111111', EntityFieldID: FIELD_ID_TENANT.toUpperCase(), Sequence: 1, Role: 'Key', SortDirection: 'ASC' },
+                ],
+            },
+        ];
+
+        const loaded = await fakeProvider.EnsureEntityIndexesLoaded();
+        expect(loaded).toBe(true);
+        expect(entity.Indexes).toHaveLength(1);
+        expect(entity.Indexes[0].Fields).toHaveLength(1);
+        expect(entity.Fields[0].IsIndexed).toBe(true);
+        expect(entity.Fields[0].IsLeadingIndexColumn).toBe(true);
     });
 
     it('keeps EntityIndexes and EntityIndexFields out of eager MJ_Metadata boot (Finding 267)', () => {

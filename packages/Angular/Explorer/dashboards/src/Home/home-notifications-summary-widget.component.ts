@@ -110,7 +110,7 @@ export interface HomeNotificationSummaryItem {
  * with plain-text Markdown stripping, read-state persistence, Explorer-consistent target routing,
  * and an inline detail fallback for informational notifications.
  */
-@RegisterClass(BaseDashboardPart, HOME_NOTIFICATIONS_SUMMARY_WIDGET_CLASS)
+@RegisterClass(BaseDashboardPart, 'HomeNotificationsSummaryWidget')
 @Component({
     standalone: false,
     selector: 'mj-home-notifications-summary-widget',

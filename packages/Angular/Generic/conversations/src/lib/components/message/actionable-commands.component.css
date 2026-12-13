@@ -59,3 +59,11 @@
   white-space: normal;
   overflow-wrap: anywhere;
 }
+
+.command-error {
+  font-size: var(--mj-text-xs);
+  color: var(--mj-status-error);
+  max-width: 360px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

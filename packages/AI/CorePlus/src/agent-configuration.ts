@@ -20,6 +20,7 @@ import {
     type AgentConfigJsonObject,
     type IAgentInstantiationConfig,
 } from './agent-instantiation';
+import { ValidateAgentUserPolicySettingsSchema } from './AgentUserPolicySettingsSchema';
 import type { IAgentConfiguration } from './JSONType-interfaces/IAgentConfiguration';
 
 export * from './JSONType-interfaces/IAgentConfiguration';
@@ -315,6 +316,7 @@ const OBJECT_SECTION_KEYS: ReadonlyArray<keyof IAgentConfiguration> = [
     'recording',
     'instantiation',
     'promptDefaults',
+    'UserPolicySettingsSchema',
 ];
 
 function parseJsonStringArray(raw: string | null | undefined): string[] | null {
@@ -867,6 +869,14 @@ export function ValidateAgentConfigurationJson(
                 }
             }
         }
+    }
+    if (IsPlainObject(obj.UserPolicySettingsSchema)) {
+        errors.push(
+            ...ValidateAgentUserPolicySettingsSchema(
+                obj.UserPolicySettingsSchema,
+                `${fieldLabel}.UserPolicySettingsSchema`
+            )
+        );
     }
     return errors;
 }

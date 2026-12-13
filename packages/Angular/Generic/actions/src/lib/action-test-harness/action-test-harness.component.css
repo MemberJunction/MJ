@@ -220,8 +220,8 @@ textarea.param-input {
 }
 
 .btn-primary:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--mj-brand-primary) 80%, black);
-    border-color: color-mix(in srgb, var(--mj-brand-primary) 80%, black);
+    background: var(--mj-brand-primary-hover);
+    border-color: var(--mj-brand-primary-hover);
 }
 
 .btn-outline {

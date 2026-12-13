@@ -1,5 +1,35 @@
 # @memberjunction/ai-realtime-client
 
+## 6.3.0-edge.4
+
+### Minor Changes
+
+- a6ae336: Add Gemini 4 Live (`gemini-4-live`) to the AI model catalog, and make the Gemini Live driver follow what the model accepts at the session's thinking level. The profile table gets a `gemini-4-live` row whose BLOCKING tools and idle signal depend on its thinking level (BLOCKING is refused above minimal thinking, where only `interactionStatus` IDLE means idle). A model id now takes a row only for its own id or a version of it, so `gemini-4-live-translate` no longer inherits `gemini-4-live`'s facts. A model with no row no longer sends `enableAffectiveDialog`, and `proactiveAudio: false` is never sent, since every current model closes the setup on both. Gemini 4 Live gets the Puck, Charon, Kore, Fenrir and Aoede voice personas (not Ben, which Google refuses on this model). Gemini 4 Live Translate is not added: it ignores tools and text input, so it cannot serve a voice agent. A server-bridged session on a model whose idle signal is `interactionStatus` (Gemini 4 Live above minimal thinking, 3.8 Live Extended Thinking) now holds the turn at `turnComplete` + `IN_PROGRESS` and ends it at `IDLE`, as the browser client does, instead of releasing queued sends while Google is still working.
+- 9745fa2: Notetaker Studio & Live Call Agent UX polish and bug fixes:
+  - Compact chip-first Live Call Agent picker (collapsed by default with `+ Add agent` on-demand drawer, `Done`/`Escape` close, fixed-width `24px × 24px` icon slots with `fa-robot` fallback) and Font Awesome `fa-solid fa-book-open` icon for Betty in core agent metadata.
+  - Persist Note Template, Disclosure Method, and custom Disclosure Notice Text via `UserInfoEngine.Instance`, and tighten Mandatory Participant Disclosure and New Meeting Capture layout.
+  - Embed a `Call Agent` review & interactive debrief tab (`<mj-notetaker-call-agent-tab>`) on completed Notetaker sessions with saved Cards channel review in `<mj-realtime-session-overlay>`.
+  - Harden the Ask Agent input against password-manager overlays, show immediate Ask thinking feedback with live elapsed timer, and activate the Working indicator during internal realtime thinking (`response.created`/`response.done`, `SendText`, and local client tools like `Cards_ShowCard`).
+  - Streamline live recording into a 2-pane split with a collapsible Pinned Timestamps strip and a `Scratchpad` | `Live Transcript` toggle.
+  - Enable on-demand `Whiteboard`, `ArtifactWorkspace`, and `InteractiveComponent` channels in Notetaker Live Call Agent (showing channel tabs only when >1 surface channel is active) and flip `Cards` channel `DefaultAvailability` to `all-sessions` (keeping `DisplayPolicy: 'on-demand'`).
+  - Add a global pulsing `Recording MM:SS · Notetaker` pill in MJ Explorer's header (`NotetakerActiveSessionService` + `<mj-notetaker-recording-pill>`) for 1-click return when navigating away during recording.
+  - Fix `Notetaker.PublishNoteToArtifact` (`resolveNoteArtifactTypeId`) to prefer MJ's built-in `Markdown Document` artifact type via `ArtifactMetadataEngine` cache with `Generic Text` and `text/markdown` MIME fallback.
+
+### Patch Changes
+
+- 590017c: Add Live Call Agent Phase 1 core realtime foundations:
+  - Listen-only output modality (`OutputMode: 'audio-and-text' | 'listen-only'`) across Core, OpenAI/xAI/Gemini providers (with native-audio WS 1007 guard), RealtimeClient drivers (GA & beta text frames, zero audio sink), model auto-ranking, and `ListenOnlyTurnCoordinator`.
+  - 60+ minute rolling call compaction (`SpeakerRole`/`SpeakerLabel` attribution, eviction watermark + `ConsumeOldestBatchForCompaction`, `RealtimeRollingCompactor` with pre-rollover hook and OpenAI `conversation.item.delete` pruning).
+  - Server and tool-broker enforced read-only `ToolPolicy` (`ActionSideEffectLevel` fail-closed classifier, monotonic sub-agent propagation, virtual `'ReadOnly'` `AgentUserPolicy` ceiling, and protected `toolPolicy`/`outputMode`/`hostNarrowing` session config keys).
+  - Authoritative monotonic `RealtimeHostNarrowing` across server mint/refresh and browser runtime.
+  - Shared `INotetakerAudioTap` external audio input seam in `RealtimeSessionRuntime`.
+- Updated dependencies [23f0b1d]
+- Updated dependencies [0a2afc0]
+- Updated dependencies [8c7acb8]
+- Updated dependencies [590017c]
+  - @memberjunction/ai@6.3.0-edge.4
+  - @memberjunction/global@6.3.0-edge.4
+
 ## 6.3.0-edge.3
 
 ### Patch Changes

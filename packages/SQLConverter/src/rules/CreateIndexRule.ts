@@ -61,8 +61,7 @@ export class CreateIndexRule implements IConversionRule {
     // Remove ON [filegroup]
     result = result.replace(/\s+ON\s+"?\w+"?\s*$/gi, '');
 
-    // INCLUDE (cols) → comment (PG supports INCLUDE since v11, but keep it simple)
-    result = result.replace(/\s*INCLUDE\s*\([^)]+\)/gi, '');
+    // Preserve INCLUDE (...) clauses (PG 11+ covering indexes); columns inside INCLUDE are quoted below.
 
     // Remove WHERE ... filter for filtered indexes (PG syntax is different)
     // Actually PG supports WHERE, but the SQL Server syntax may need adjustment
@@ -77,10 +76,10 @@ export class CreateIndexRule implements IConversionRule {
       (_match, head: string, name: string) => `${head}"${name}"`
     );
 
-    // Quote PascalCase column names inside index column lists
-    // Matches: table("Col1", Col2 DESC) or table(Col1) — quote unquoted PascalCase identifiers
+    // Quote PascalCase column names inside index key and INCLUDE column lists
+    // Matches: table("Col1", Col2 DESC) or INCLUDE ("ColC", ColD) — quote unquoted PascalCase identifiers
     result = result.replace(
-      /(ON\s+\S+\s*\()([^)]+)(\))/gi,
+      /((?:\bON\s+\S+|\bINCLUDE)\s*\()([^)]+)(\))/gi,
       (_match, prefix: string, cols: string, suffix: string) =>
         `${prefix}${cols.split(',').map(QuoteIndexColumn).join(',')}${suffix}`
     );

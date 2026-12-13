@@ -2,6 +2,7 @@
   "fields": {
     "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
     "Name": "IT201 - Canon Wave 1b Model-Only Graph Extraction, Prompt-Injection Resistance, Caching, Cost Caps, and Unconfigured Skips",
+    "MaxExecutionTimeMS": 600000,
     "Description": "Real-database deterministic checks for Canon Factory Run Wave 1b (W1B_1-W1B_15, W1B_6b, and Slice 6.1 W1B_V1-W1B_V7; 23 checks total) against SQL Server and PostgreSQL. Covers model-only extraction, prompt-injection & edge-endpoint validation, SHA-256 content-hash caching, MaxCostPerRunUSD cap stops, unconfigured skips, cross-source readability (Proposed & Approved hidden parent protection + multi-role/Deny grounding filter & prompt verification), existing-concept immutability, malformed payload retry, idempotent reruns, Finding 116 isolated GraphOverlay state/delay attributes (SettleItemEmbedding coexistence, preserving other stages' RetryCount/RetryAfter, graph-off zero selection, fatal section skip), ISJSON/JSON_VALUE & rejected-concept SQL parity, and Slice 6.1 vector matching (D64 unconfigured fail-closed + Administrator notification, stored chunk vector reuse + in-run concept visibility, W1B_6 readability at 0.96 vector similarity, matcher verdicts + Rejected suppression + proposedSynonym edge Attributes, zero whole-graph/catalog loads, and D44 CoverageScore zero-leak). Self-cleaning throwaway fixtures.",
     "InputDefinition": {},
     "ExpectedOutcomes": {
@@ -20,5 +21,9 @@
   },
   "primaryKey": {
     "ID": "3D997870-8B95-4B66-B07A-3095BB189653"
+  },
+  "sync": {
+    "lastModified": "2026-12-05T01:35:42.445Z",
+    "checksum": "071bcce0a3eda737c166f9280b3b87ccad40b318606c897fb1f4d1119ec1de83"
   }
 }

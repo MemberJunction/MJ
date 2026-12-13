@@ -23,8 +23,9 @@ export interface MemoryWriteRequest {
  * - deduped          — the request EXACTLY restated a pre-existing note (after trim/lowercase/whitespace-collapse normalization); its AccessCount/LastAccessedAt were bumped instead of inserting. Near-but-textually-different matches are NOT deduped — they write a new note so corrections are never silently dropped
  * - skipped-duplicate — the exact same note text was already written this run (idempotency hash hit)
  * - skipped-cap      — the per-run write cap was reached
- * - rejected-type    — the request failed validation (bad type, empty/oversized note)
- * - error            — persistence failed
+ * - rejected-type       — the request failed validation (bad type, empty/oversized note)
+ * - rejected-untrusted  — refused because the turn originated from an unverified external sender (P1a)
+ * - error               — persistence failed
  */
 export type MemoryWriteDisposition =
   | 'written'
@@ -33,6 +34,7 @@ export type MemoryWriteDisposition =
   | 'skipped-duplicate'
   | 'skipped-cap'
   | 'rejected-type'
+  | 'rejected-untrusted'
   | 'error';
 
 /** A vector-shortlisted near-duplicate candidate, carrying the matched note's text for exact-restatement comparison. */
@@ -92,6 +94,11 @@ export interface MemoryWriteContext {
    * Provenance of untrusted/semi-trusted sources ingested earlier in this run.
    */
   taintedSources?: ReadonlyArray<AgentTaintedSource>;
+  /**
+   * True when the current run originated from an unverified external sender (P1a).
+   * When true, ALL durable memory writes are refused fail-closed without persisting any notes.
+   */
+  untrustedExternalSender?: boolean;
 }
 
 export interface MemoryWriteManagerConfig {
@@ -179,6 +186,16 @@ export class MemoryWriteManager {
       durationMs: Date.now() - startedAt,
       request,
     });
+
+    if (
+      context.untrustedExternalSender === true ||
+      context.taintedSources?.some((s) => s.sourceName === 'untrusted-external-sender')
+    ) {
+      return finish({
+        disposition: 'rejected-untrusted',
+        reason: 'Memory writes are refused during turns originating from an unverified external sender.',
+      });
+    }
 
     const validationError = this.validateRequest(request);
     if (validationError) {

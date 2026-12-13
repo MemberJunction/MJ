@@ -18,6 +18,7 @@ export class MJAIAgentPermissionFormComponent extends BaseFormComponent {
             { sectionKey: 'administrativeMetadata', sectionName: 'Administrative Metadata', isExpanded: false },
             { sectionKey: 'assignmentTargets', sectionName: 'Assignment Targets', isExpanded: true },
             { sectionKey: 'permissionLevels', sectionName: 'Permission Levels', isExpanded: true },
+            { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
             { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false }
         ]);
     }

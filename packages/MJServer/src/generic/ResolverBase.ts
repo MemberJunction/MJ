@@ -2,6 +2,7 @@ import {
   AggregateExpression,
   AssertClientInputWritableForUser,
   BaseEntity,
+  BaseEntityResult,
   BaseEntityEvent,
   CompositeFilterDescriptor,
   CompositeKey,
@@ -26,6 +27,10 @@ import {
   ReadableFieldsTransportKey,
   RecordChangeFieldSecurityProjector,
   RecordChangePayloadFields,
+  RecordPassesReadHooks,
+  RowsPassingReadHooks,
+  LoadRecordPassingReadHooks,
+  IsPostRunViewProtectedEntity,
   RunView,
   RunViewParameters,
   RunViewParams,
@@ -86,6 +91,8 @@ import { PubSubManager } from './PubSubManager.js';
 import { FieldMapper } from '@memberjunction/graphql-dataprovider';
 import { Subscription } from 'rxjs';
 
+const SharedFieldMapper = new FieldMapper();
+
 /**
  * Entities whose update is always hydrated from the stored row, never from the client's `OldValues___`, though they
  * do not track record changes: their server-side write rules compare against the prior state, which a client could
@@ -113,12 +120,29 @@ import { Subscription } from 'rxjs';
  * `mj: ai agent notes` gates canonical authority and material-field approval invalidation on `Dirty`
  * and stored `IsCanonical`/`Status`/material columns in `MJAIAgentNoteEntityServer` (Finding 60), so
  * the baseline must always come from the stored row even when `TrackRecordChanges` is off.
+ *
+ * `mj: comments` and `mj: field suggestions` gate anchor/comment-type constraints, post-create field
+ * immutability, server-only lifecycle columns, and `Outcome` state transitions on `Dirty` and stored
+ * `OldValue` in `MJCommentEntityServer` and `MJFieldSuggestionEntityServer`, so the baseline must
+ * always come from the stored row rather than client-supplied `OldValues___`.
+ *
+ * `mj: resource permissions` is refused a change to its grant fields (status, level, grantee, resource, grantor,
+ * time window) without grant rights, a rule that decides on `Dirty` and reads the stored grantee and grantor, so
+ * the baseline must be the stored row.
+ *
+ * `mj: user routines` is refused a save by anyone but an Owner-type user unless both the stored and the new
+ * `UserID` are the caller, a rule that reads the stored owner, so the baseline must be the stored row.
+ *
+ * `mj: files`: its server entity guards the storage location fields of an existing row with a rule that decides on
+ * `Dirty`, so the baseline must be the stored row.
  */
 const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: record changes',
   'mj: conversation details',
   'mj: data context items',
   'mj: conversations',
+  'mj: comments',
+  'mj: field suggestions',
   'mj: ai agent sessions',
   'mj: ai agent runs',
   'mj: ai agent notes',
@@ -133,10 +157,18 @@ const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: artifact version attributes',
   'mj: collections',
   'mj: collection permissions',
+  'mj: dashboard permissions',
   'mj: collection artifacts',
   'mj: artifact working states',
   'mj: artifact guest share links',
   'mj: api keys',
+  'mj: communication endpoints',
+  'mj: communication logs',
+  'mj: communication endpoint principals',
+  'mj: metadata overrides',
+  'mj: resource permissions',
+  'mj: user routines',
+  'mj: files',
 ]);
 
 interface ActiveEntitySessionListener {
@@ -257,10 +289,9 @@ export class ResolverBase {
         : null
     );
 
-    const mapper = new FieldMapper();
     const fieldsToProcess: Array<{ name: string; mappedFieldName: string; isDenied: boolean }> = [];
     for (const f of entityInfo.Fields) {
-      const mappedFieldName = mapper.MapFieldName(f.CodeName);
+      const mappedFieldName = SharedFieldMapper.MapFieldName(f.CodeName);
       const isDenied = Boolean(denied?.has(f.Name.trim().toLowerCase()));
       if (isDenied || mappedFieldName !== f.Name) {
         fieldsToProcess.push({ name: f.Name, mappedFieldName, isDenied });
@@ -325,6 +356,7 @@ export class ResolverBase {
 
   /**
    * Decrypts or masks encrypted fields on a mapped row when `plan.encryptedFields.length > 0`.
+   * A value not in the encrypted format gets the same rule as {@link FilterEncryptedFieldsForAPI}.
    */
   private async decryptRowEncryptedFields(
     row: Record<string, unknown>,
@@ -360,7 +392,30 @@ export class ResolverBase {
         } else if (!field.SendEncryptedValue) {
           row[fieldName] = ENCRYPTED_SENTINEL;
         }
+      } else {
+        row[fieldName] = await this.apiValueForClearEncryptedField(field, value, fieldName, contextUser);
       }
+    }
+  }
+
+  /**
+   * The value an API caller gets for an encrypted field whose value is not in the encrypted
+   * format: the value itself when the field allows decryption in the API, its ciphertext when the
+   * field sends encrypted values, else the sentinel. Encryption failure gives the sentinel.
+   */
+  private async apiValueForClearEncryptedField(
+    field: EntityFieldInfo,
+    value: unknown,
+    fieldName: string,
+    contextUser?: UserInfo
+  ): Promise<unknown> {
+    if (field.AllowDecryptInAPI) return value;
+    if (!field.SendEncryptedValue || typeof value !== 'string' || !field.EncryptionKeyID) return ENCRYPTED_SENTINEL;
+    try {
+      return await EncryptionEngine.Instance.Encrypt(value, field.EncryptionKeyID, contextUser);
+    } catch (err) {
+      LogError(`Failed to re-encrypt field ${fieldName} for API response: ${err}`);
+      return ENCRYPTED_SENTINEL;
     }
   }
 
@@ -435,7 +490,8 @@ export class ResolverBase {
 
     if (
       entityName === 'MJ: Artifact Working States' ||
-      entityName === 'MJ: Artifact Guest Share Links'
+      entityName === 'MJ: Artifact Guest Share Links' ||
+      entityName === 'MJ: User Connected Account Tokens'
     ) {
       return false;
     }
@@ -666,6 +722,9 @@ export class ResolverBase {
     if (!(await this.canMapEntityRecordForUser(entityName, dataObject, contextUser, provider))) {
       return null;
     }
+    if (!(await RecordPassesReadHooks(entityName, dataObject as Record<string, unknown>, contextUser, provider))) {
+      return null;
+    }
     const plan = this.buildFieldMappingPlan(entityName, contextUser, provider, deniedReadFields, recordChangeProjector);
     const mapped = this.mapRowSynchronously(dataObject as Record<string, unknown>, plan);
     if (mapped && plan.encryptedFields.length > 0) {
@@ -682,14 +741,13 @@ export class ResolverBase {
    * GraphQL input to entity SetMany() or field lookups.
    */
   protected ReverseMapInputFieldNames(input: Record<string, unknown>): Record<string, unknown> {
-    const mapper = new FieldMapper();
     const mapped: Record<string, unknown> = {};
     for (const key of Object.keys(input)) {
       if (key === 'OldValues___') {
         // Reverse-map the Key property inside each OldValues entry
         const oldValues = input[key] as Array<{ Key: string; Value: unknown }>;
         mapped[key] = oldValues.map((item) => ({
-          Key: mapper.ReverseMapFieldName(item.Key),
+          Key: SharedFieldMapper.ReverseMapFieldName(item.Key),
           Value: item.Value,
         }));
       } else if (key === 'RestoreContext___') {
@@ -697,7 +755,7 @@ export class ResolverBase {
         // names (SourceChangeID, Reason) are not entity-field names.
         mapped[key] = input[key];
       } else {
-        mapped[mapper.ReverseMapFieldName(key)] = input[key];
+        mapped[SharedFieldMapper.ReverseMapFieldName(key)] = input[key];
       }
     }
     return mapped;
@@ -731,7 +789,10 @@ export class ResolverBase {
     if (!dataObjectArray || dataObjectArray.length === 0) {
       return dataObjectArray;
     }
-    if (entityName === 'MJ: Artifact Working States') {
+    if (
+      entityName === 'MJ: Artifact Working States' ||
+      entityName === 'MJ: User Connected Account Tokens'
+    ) {
       return [];
     }
     if (GetImpersonationSession(contextUser)) {
@@ -770,30 +831,40 @@ export class ResolverBase {
         if (!aclProvider) {
           return [];
         }
-        const permCache = new Map<string, boolean>();
+        const uniqueArtifactIds: string[] = [];
+        const seenArtifactIds = new Set<string>();
+        for (let i = 0; i < dataObjectArray.length; i++) {
+          const candidate = dataObjectArray[i] as { ArtifactID?: string | null };
+          const artifactId = typeof candidate?.ArtifactID === 'string' ? candidate.ArtifactID.trim() : '';
+          if (IsValidUUID(artifactId)) {
+            const key = artifactId.toLowerCase();
+            if (!seenArtifactIds.has(key)) {
+              seenArtifactIds.add(key);
+              uniqueArtifactIds.push(artifactId);
+            }
+          }
+        }
+        const permByArtifactLower = new Map<string, boolean>();
+        if (uniqueArtifactIds.length > 0) {
+          try {
+            const batchPerms = await ArtifactPermissionEngine.Instance.ResolvePermissionsBatch(
+              aclProvider,
+              uniqueArtifactIds,
+              contextUser
+            );
+            for (const artifactId of uniqueArtifactIds) {
+              const perms = batchPerms.get(artifactId);
+              permByArtifactLower.set(artifactId.toLowerCase(), Boolean(perms?.CanShare || perms?.CanDelete));
+            }
+          } catch {
+            // Fail closed on batch error
+          }
+        }
         const permitted: typeof dataObjectArray = [];
         for (let i = 0; i < dataObjectArray.length; i++) {
           const candidate = dataObjectArray[i] as { ArtifactID?: string | null };
           const artifactId = typeof candidate?.ArtifactID === 'string' ? candidate.ArtifactID.trim() : '';
-          if (!IsValidUUID(artifactId)) {
-            continue;
-          }
-          const cacheKey = artifactId.toLowerCase();
-          let allowed = permCache.get(cacheKey);
-          if (allowed === undefined) {
-            try {
-              const perms = await ArtifactPermissionEngine.Instance.ResolvePermissions(
-                aclProvider,
-                artifactId,
-                contextUser
-              );
-              allowed = Boolean(perms.CanShare || perms.CanDelete);
-            } catch {
-              allowed = false;
-            }
-            permCache.set(cacheKey, allowed);
-          }
-          if (allowed) {
+          if (IsValidUUID(artifactId) && permByArtifactLower.get(artifactId.toLowerCase()) === true) {
             permitted.push(dataObjectArray[i]);
           }
         }
@@ -802,6 +873,10 @@ export class ResolverBase {
         }
         sourceRows = permitted;
       }
+    }
+    sourceRows = await RowsPassingReadHooks(entityName, sourceRows as Record<string, unknown>[], contextUser, provider);
+    if (sourceRows.length === 0) {
+      return [];
     }
     // Precompute the entity lookup, FieldMapper plan, denied-fields set, readable-fields list,
     // and Record Changes projector ONCE for the whole array rather than per row.
@@ -931,20 +1006,9 @@ export class ResolverBase {
       const engine = EncryptionEngine.Instance;
       await engine.Config(false, contextUser);
       const keyMarker = field.EncryptionKeyID ? engine.GetKeyByID(field.EncryptionKeyID)?.Marker : undefined;
-      // Only encrypt if the value is not already encrypted (PreserveRestrictedApiCiphertext keeps DB/cache ciphertext intact)
-      if (typeof value === 'string' && !IsValueEncrypted(value, keyMarker)) {
-        try {
-          const encryptedValue = await engine.Encrypt(
-            value,
-            field.EncryptionKeyID as string,
-            contextUser
-          );
-          dataObject[fieldName] = encryptedValue;
-        } catch (err) {
-          // If re-encryption fails, use sentinel for safety
-          LogError(`Failed to re-encrypt field ${fieldName} for API response: ${err}`);
-          dataObject[fieldName] = ENCRYPTED_SENTINEL;
-        }
+      // Ciphertext passes as it is (PreserveRestrictedApiCiphertext keeps DB/cache ciphertext intact)
+      if (typeof value !== 'string' || !IsValueEncrypted(value, keyMarker)) {
+        dataObject[fieldName] = await this.apiValueForClearEncryptedField(field, value, fieldName, contextUser);
       }
     }
 
@@ -1459,6 +1523,19 @@ export class ResolverBase {
         );
       }
 
+      if (entityInfo.Name === 'MJ: User Connected Account Tokens') {
+        const sysId = UserCache.Instance.GetSystemUser()?.ID;
+        const isStrictSystem = Boolean(
+          (sysId && UUIDsEqual(userInfo.ID, sysId)) ||
+            WellKnownUserSource.Instance.IsSystemUser(userInfo)
+        );
+        if (!isStrictSystem) {
+          throw new AuthorizationError(
+            `Access to '${entityInfo.Name}' is restricted to System.`
+          );
+        }
+      }
+
       const userPermissions = entityInfo.GetUserPermisions(userInfo);
       if (!userPermissions.CanRead) {
         throw new Error(`User ${userPayload.email} does not have read permissions on ${entityInfo.Name}`);
@@ -1941,9 +2018,8 @@ export class ResolverBase {
       // SHALLOW copy, which is sufficient here because the only post-map mutators
       // rename top-level keys and redact scalar fields — and the cache's freeze is
       // deep, so a nested value can no longer be reached through the copy either.
-      const mapper = new FieldMapper();
       if (result?.Success && result.Results?.length) {
-        result.Results = result.Results.map(r => mapper.MapFields({ ...r }));
+        result.Results = result.Results.map(r => SharedFieldMapper.MapFields({ ...r }));
         // Filter encrypted fields before sending to API client
         await this.ArrayFilterEncryptedFieldsForAPI(
           viewInfo.Entity,
@@ -2083,13 +2159,12 @@ export class ResolverBase {
       const runViewResults: RunViewResult[] = await rv.RunViews(runViewParams, contextUser);
 
       // Process results
-      const mapper = new FieldMapper();
       for (let i = 0; i < runViewResults.length; i++) {
         const runViewResult = runViewResults[i];
         if (runViewResult?.Success && runViewResult.Results?.length) {
           // Copy-then-map, same reason as the single-view path above: these rows
           // are cache-held references and MapFields renames keys in place.
-          runViewResult.Results = runViewResult.Results.map(r => mapper.MapFields({ ...r }));
+          runViewResult.Results = runViewResult.Results.map(r => SharedFieldMapper.MapFields({ ...r }));
           // Filter encrypted fields before sending to API client
           // Use the corresponding param's entity name
           const entityName = params[i]?.viewInfo?.Entity;
@@ -2146,7 +2221,43 @@ export class ResolverBase {
       ?? UserCache.Users.find((u) => u.Email.toLowerCase().trim() === userPayload?.email.toLowerCase().trim());
     if (!user) throw new Error(`User ${userPayload?.email} not found in metadata`);
 
-    return entityInfo.GetEffectiveRowFilterWhereClause(user, type, returnPrefix);
+    let baseClause: string;
+    if (typeof provider.RewriteRowFilterForTargetRelation === 'function' && entityInfo.BaseView) {
+      const rawClause = entityInfo.GetEffectiveRowFilterWhereClause(user, type, '');
+      const rewrittenClause = rawClause
+        ? provider.RewriteRowFilterForTargetRelation(rawClause, entityInfo, entityInfo.BaseView, entityInfo.SchemaName, user)
+        : '';
+      baseClause = rewrittenClause
+        ? `${returnPrefix && returnPrefix.length > 0 ? returnPrefix + ' ' : ''}${rewrittenClause}`
+        : '';
+    } else {
+      baseClause = entityInfo.GetEffectiveRowFilterWhereClause(user, type, returnPrefix);
+    }
+    if (
+      entityInfo.Name === 'MJ: User Connected Account Tokens' ||
+      entityInfo.Name === 'MJ: User Connected Accounts' ||
+      entityInfo.Name === 'MJ: User Work Surface Preferences' ||
+      entityInfo.Name === 'MJ: Work Activities'
+    ) {
+      const sysId = UserCache.Instance.GetSystemUser()?.ID;
+      const isStrictSystem = Boolean(
+        (sysId && UUIDsEqual(user.ID, sysId)) ||
+          WellKnownUserSource.Instance.IsSystemUser(user)
+      );
+      if (!isStrictSystem) {
+        const guardClause =
+          entityInfo.Name === 'MJ: User Connected Account Tokens'
+            ? '(1 = 0)'
+            : entityInfo.Name === 'MJ: Work Activities'
+              ? `(${provider.QuoteIdentifier('OwnerUserID')} = '${EscapeSQLString(user.ID)}')`
+              : `(${provider.QuoteIdentifier('UserID')} = '${EscapeSQLString(user.ID)}')`;
+        if (!baseClause || baseClause.trim().length === 0) {
+          return `${returnPrefix} ${guardClause}`;
+        }
+        return `${baseClause} AND ${guardClause}`;
+      }
+    }
+    return baseClause;
   }
 
   protected async createAuditLogRecord(
@@ -2604,7 +2715,7 @@ export class ResolverBase {
           })
         );
 
-        if (await entityObject.InnerLoad(cKey)) {
+        if (await LoadRecordPassingReadHooks(entityObject, cKey, userInfo)) {
           // load worked, now, only IF we have OldValues, we need to check them against the values in the DB we just loaded.
           if (input.OldValues___) {
             // we DO have OldValues, so we need to do a more in depth analysis
@@ -2763,6 +2874,8 @@ export class ResolverBase {
    * moved the row outside the caller's scope without the check ever running. Evaluated last: it
    * builds the filter clause, and only callers with such a filter pay for the load. A missing user
    * (a user-cache miss) also loads: with no user the filter can't be ruled out.
+   *
+   * An entity guarded by read hooks always loads, so the hooks decide whether the caller may see the record.
    */
   protected MustLoadTruthFromDatabase(
     entityInfo: EntityInfo,
@@ -2779,6 +2892,7 @@ export class ResolverBase {
       hasDeniedReadFields ||
       hasNarrowedAuditPayload ||
       entityInfo.FieldLevelSecurityApplies ||
+      IsPostRunViewProtectedEntity(entityInfo.Name) ||
       !user ||
       entityInfo.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Update, '').length > 0
     );
@@ -3063,6 +3177,35 @@ export class ResolverBase {
     }
   }
 
+  /**
+   * Loads `entity` by `key` through the read hooks of its entity for `user`. Returns 'refused'
+   * when the record exists but the hooks remove it for `user`: the entity is then reset to a new
+   * record, so it holds no stored value, and holds a failed result with the not-found message.
+   * Returns 'loaded' when the record loads and passes, and 'missing' when there is no record.
+   */
+  protected async LoadRecordForWrite(
+    entity: BaseEntity,
+    key: CompositeKey,
+    user: UserInfo,
+    operation: 'update' | 'delete'
+  ): Promise<'loaded' | 'missing' | 'refused'> {
+    if (await LoadRecordPassingReadHooks(entity, key, user)) {
+      return 'loaded';
+    }
+    if (!entity.IsSaved) {
+      return 'missing';
+    }
+    entity.NewRecord();
+    const result = new BaseEntityResult();
+    result.Success = false;
+    result.Type = operation;
+    result.Message = 'Record not found or access denied';
+    result.StartedAt = new Date();
+    result.EndedAt = new Date();
+    entity.RegisterResultHistoryEntry(result);
+    return 'refused';
+  }
+
   protected async DeleteRecord(
     entityName: string,
     key: CompositeKey,
@@ -3082,7 +3225,7 @@ export class ResolverBase {
     if (await this.BeforeDelete(provider, key)) {
       // fire event and proceed if it wasn't cancelled
       const entityObject = await provider.GetEntityObject(entityName, this.GetUserFromPayload(userPayload));
-      const loadSuccess = await entityObject.InnerLoad(key);
+      const loadSuccess = await LoadRecordPassingReadHooks(entityObject, key, this.GetUserFromPayload(userPayload));
       if (!loadSuccess) {
         // Use a generic message to avoid leaking whether a record exists — distinguishing
         // "not found" from "access denied" would let an attacker enumerate valid record IDs.

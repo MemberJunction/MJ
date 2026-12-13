@@ -752,7 +752,7 @@ When the next quarter is planned:
 
 ## Appendix: source artifacts
 
-- `plans/phase-2-kendo-removal.md` — April 15 baseline audit (on `component-standardization-buttons` branch)
+- `plans/complete/phase-2-kendo-removal.md` — April 15 baseline audit (on `component-standardization-buttons` branch)
 - `plans/explorer-chrome-conventions.md` — 993 lines + Section 11 detail-surfaces
 - `plans/explorer-ia-progress.md` — per-page chrome migration status
 - `packages/Angular/Generic/ui-components/src/lib/` — existing shared component directory

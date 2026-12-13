@@ -2,6 +2,9 @@
   {
     "fields": {
       "Name": "Query Scheduled Jobs",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Query scheduled jobs based on filter criteria including Status, JobTypeID, IsActive flag, and creation date ranges",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Data&Parent=System",
       "DriverClass": "Query Scheduled Jobs",
@@ -192,8 +195,8 @@
       "ID": "55D321D5-6BF3-4EFB-921F-E33376DFB2AF"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:09:12.250Z",
-      "checksum": "7db92c292db4752bac9afcba3dfaba670513ff25db21ddf92d04fae7acb45586"
+      "lastModified": "2026-12-10T03:03:52.985Z",
+      "checksum": "f76adabf0f61005b01a685c0c76feba84db7b6a771bf46068ab64eeed4b42aab"
     }
   },
   {
@@ -1010,6 +1013,9 @@
   {
     "fields": {
       "Name": "Get Scheduled Job Statistics",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieve execution statistics for scheduled jobs including total runs, success/failure counts, success rate, and average duration",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Data&Parent=System",
       "DriverClass": "Get Scheduled Job Statistics",
@@ -1113,8 +1119,8 @@
       "ID": "7C842E03-7CAF-425A-9934-5DABF6967BF8"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:09:12.255Z",
-      "checksum": "7eeb0c5c11b9838dbdb8d0755de215a117f582d2745af5cf17fa37f00b735997"
+      "lastModified": "2026-12-10T03:03:53.019Z",
+      "checksum": "865a8a5bf3ece1d4855f0a11fab5b763280e9b4952902baf3d615c42329b9950"
     }
   }
 ]

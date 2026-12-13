@@ -2,9 +2,9 @@
   "fields": {
     "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
     "Name": "T013 - Entity Form Delete Record",
-    "Description": "Verifies the full create-then-delete lifecycle: a throwaway record is created and saved, then opened and deleted, confirming the delete action removes it from the entity.",
-    "InputDefinition": "{\n  \"goal\": \"Navigate to Data Explorer and open the 'Forum Categories' entity (or 'Products' if Forum Categories is unavailable). Click the New Record button, fill the Name field with 'Regression Delete Me', fill any required fields, and Save the new record. Then open that record and use the Delete action to delete it, confirming the deletion if prompted. Reach the state where the record has been removed (a delete confirmation appears, or the record no longer appears in the grid). Pages can take 10-30s to load in this resource-constrained environment, so wait for loads, saves, and deletes to finish rather than navigating away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\",\n    \"*.auth0.com\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\",\n          \"*.auth0.com\"\n        ],\n        \"method\": {\n          \"Type\": \"Basic\",\n          \"Username\": \"{{authUsername}}\",\n          \"Password\": \"{{authPassword}}\",\n          \"Strategy\": \"FormLogin\"\n        }\n      }\n    ]\n  }\n}",
-    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 55,\n  \"judgeValidationCriteria\": [\n    \"A record named 'Regression Delete Me' was created and saved successfully\",\n    \"The Delete action was performed on that record and a delete confirmation or removed-from-grid state is visible\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
+    "Description": "Creates a scratch MJ: List Categories record in Data Explorer, saves it, and then deletes it cleanly.",
+    "InputDefinition": "{\n  \"goal\": \"Navigate to Data Explorer and open the 'MJ: List Categories' entity (http://localhost:4200/app/data-explorer/Data?entity=MJ:%20List%20Categories). Click the Create New Record (+ / New) toolbar button. Fill the required 'Name' field with 'Regression Scratch Category' and click 'Save Changes' in the top edit banner. Wait for save confirmation so the record exits edit mode. Then click the Delete (trash) icon in the record toolbar and confirm deletion in the confirmation dialog. Verify the record is deleted cleanly with no errors.\",\n  \"startUrl\": \"http://localhost:4200/app/data-explorer/Data?entity=MJ:%20List%20Categories\",\n  \"allowedDomains\": [\n    \"localhost\",\n    \"*.auth0.com\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\",\n          \"*.auth0.com\"\n        ],\n        \"method\": {\n          \"Type\": \"Basic\",\n          \"Username\": \"{{authUsername}}\",\n          \"Password\": \"{{authPassword}}\",\n          \"Strategy\": \"FormLogin\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 45,\n  \"judgeValidationCriteria\": [\n    \"A new MJ: List Categories record named 'Regression Scratch Category' was created and saved\",\n    \"The Delete action was triggered and confirmed\",\n    \"The record was deleted cleanly with no error messages or crash pages\"\n  ]\n}",
     "Configuration": {
       "headless": true,
       "maxSteps": 55,
@@ -51,7 +51,7 @@
     "ID": "C034F558-3B3D-4325-9D42-2DD76B4CCA7B"
   },
   "sync": {
-    "lastModified": "2026-11-12T19:36:07.753Z",
-    "checksum": "e1aac8d130393e86e56bb8657cbf78677bb84539aa08cd6845d92f8ae9cf4735"
+    "lastModified": "2026-12-05T16:46:14.120Z",
+    "checksum": "9fa3b025cb7be4a8a04579fbf6b8bf6f67a549aedcfa4115462c7b8a16ce788d"
   }
 }

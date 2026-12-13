@@ -285,6 +285,47 @@ export function FormatGraphNodeKey(entityIdOrName: string, recordId: string): st
 }
 
 /**
+ * Normalized endpoints for an undirected edge (lower `<entityID>|<recordID>` node key first).
+ */
+export interface CanonicalGraphEdgeEndpoints {
+    readonly SourceEntityID: string;
+    readonly SourceRecordID: string;
+    readonly TargetEntityID: string;
+    readonly TargetRecordID: string;
+    readonly Swapped: boolean;
+}
+
+/**
+ * Canonicalize endpoints for an undirected edge (`IsDirected === false`) so the lower
+ * `<entityID>|<recordID>` key always occupies the `Source*` columns (Finding 571).
+ */
+export function CanonicalizeUndirectedEdgeEndpoints(
+    sourceEntityID: string,
+    sourceRecordID: string,
+    targetEntityID: string,
+    targetRecordID: string,
+): CanonicalGraphEdgeEndpoints {
+    const sourceKey = FormatGraphNodeKey(sourceEntityID, sourceRecordID);
+    const targetKey = FormatGraphNodeKey(targetEntityID, targetRecordID);
+    if (sourceKey > targetKey) {
+        return {
+            SourceEntityID: targetEntityID,
+            SourceRecordID: targetRecordID,
+            TargetEntityID: sourceEntityID,
+            TargetRecordID: sourceRecordID,
+            Swapped: true,
+        };
+    }
+    return {
+        SourceEntityID: sourceEntityID,
+        SourceRecordID: sourceRecordID,
+        TargetEntityID: targetEntityID,
+        TargetRecordID: targetRecordID,
+        Swapped: false,
+    };
+}
+
+/**
  * Edge type a provider or stored edge falls back to when nothing names one: the seeded
  * `MJ: Graph Edge Types` row `RelatedTo`.
  */

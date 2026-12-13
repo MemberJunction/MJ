@@ -399,12 +399,30 @@ class HarnessAgent extends BaseAgent {
 
 const TEST_USER = { ID: USER_ID, Name: 'Loop Tester', Email: 'loop@test.mj' } as unknown as UserInfo;
 
-function makeAgent(script: Array<(params: AIPromptParams, callIndex: number) => AIPromptRunResult>): {
+/**
+ * A driver that runs every sub-agent child-style by dropping the relationship row the resolver found,
+ * the way a driver takes over dispatch of agents that have rows.
+ */
+class RowDroppingHarnessAgent extends HarnessAgent {
+    protected override resolveSubAgentByName(
+        params: ExecuteAgentParams,
+        name: string,
+        allowAnyActiveAgent: boolean = false
+    ): { subAgentEntity: MJAIAgentEntityExtended } | undefined {
+        const resolved = super.resolveSubAgentByName(params, name, allowAnyActiveAgent);
+        return resolved ? { subAgentEntity: resolved.subAgentEntity } : undefined;
+    }
+}
+
+function makeAgent(
+    script: Array<(params: AIPromptParams, callIndex: number) => AIPromptRunResult>,
+    AgentClass: new () => HarnessAgent = HarnessAgent
+): {
     agent: HarnessAgent;
     runner: ScriptedPromptRunner;
     flushSteps: () => Promise<unknown>;
 } {
-    const agent = new HarnessAgent();
+    const agent = new AgentClass();
     const runner = new ScriptedPromptRunner(script);
     const internals = agent as unknown as {
         _promptRunner: ScriptedPromptRunner;
@@ -860,5 +878,88 @@ describe('ChatHandlingOption in real BaseAgent.Execute() loop', () => {
         expect(result.success).toBe(false);
         expect(result.agentRun.Status).toBe('Failed');
         expect(result.agentRun.ErrorMessage).toContain('10 consecutive unproductive retries');
+    });
+});
+
+// ============================================================================
+// 3. A relationship row's ChatHandlingOption on every dispatch path
+// ============================================================================
+
+describe("A relationship row's ChatHandlingOption applies however the sub-agent was dispatched", () => {
+    function delegateTurn(): AIPromptRunResult {
+        return llmEnvelope({
+            taskComplete: false,
+            message: 'Calling RelatedSubAgent',
+            nextStep: {
+                type: 'Sub-Agent',
+                subAgent: { name: 'RelatedSubAgent', message: 'Select voice', terminateAfter: false },
+            },
+        });
+    }
+
+    function finishTurn(): AIPromptRunResult {
+        return llmEnvelope({ taskComplete: true, message: 'Finished after the sub-agent asked' });
+    }
+
+    function subAgentAsks(): Promise<ExecuteAgentResult> {
+        return Promise.resolve(
+            makeSubAgentChatResult({
+                runId: 'eeeeeeee-0000-4000-8000-000000000001',
+                agentId: RELATED_SUB_AGENT_ID,
+                agentName: 'RelatedSubAgent',
+                message: 'What voice gender is preferred?',
+            })
+        );
+    }
+
+    function messageOfType(runner: ScriptedPromptRunner, callIndex: number, messageType: string): ChatMessage | undefined {
+        return (runner.Calls[callIndex].conversationMessages ?? []).find(
+            m => (m as unknown as { metadata?: { messageType?: string } }).metadata?.messageType === messageType
+        );
+    }
+
+    it("the row's Retry applies when a driver dispatches the sub-agent child-style", async () => {
+        registerRelatedSubAgent({}, { ChatHandlingOption: 'Retry' });
+        harness.executeSubAgentHandler = subAgentAsks;
+
+        const { agent, runner, flushSteps } = makeAgent([delegateTurn, finishTurn], RowDroppingHarnessAgent);
+        const result = await agent.Execute(makeParams());
+        await flushSteps();
+
+        // The parent's own option is null, so without the row the Chat would end the run here.
+        expect(runner.Calls).toHaveLength(2);
+        expect(messageOfType(runner, 1, 'sub-agent-result')).toBeDefined();
+        expect(result.agentRun.Status).toBe('Completed');
+        expect(result.agentRun.FinalStep).toBe('Success');
+    });
+
+    it("the row's Consult is both advertised and applied when a driver dispatches the sub-agent child-style", async () => {
+        registerRelatedSubAgent({}, { ChatHandlingOption: 'Consult' });
+        harness.executeSubAgentHandler = subAgentAsks;
+
+        const { agent, runner, flushSteps } = makeAgent([delegateTurn, finishTurn], RowDroppingHarnessAgent);
+        const result = await agent.Execute(makeParams());
+        await flushSteps();
+
+        expect((runner.Calls[0].data as { subAgentConsultEnabled?: boolean } | undefined)?.subAgentConsultEnabled).toBe(true);
+        expect(runner.Calls).toHaveLength(2);
+        expect(messageOfType(runner, 1, 'sub-agent-consult')).toBeDefined();
+        expect(result.agentRun.Status).toBe('Completed');
+    });
+
+    it('an inactive row neither advertises Consult nor changes what a Chat does', async () => {
+        registerRelatedSubAgent({}, { ChatHandlingOption: 'Consult', Status: 'Revoked' });
+        // With the only row revoked, name resolution reaches the sub-agent through a runtime grant.
+        harness.executeSubAgentHandler = subAgentAsks;
+
+        const { agent, runner, flushSteps } = makeAgent([delegateTurn, finishTurn]);
+        const result = await agent.Execute(
+            makeParams({ subAgentChanges: [{ scope: 'global', mode: 'add', subAgentIds: [RELATED_SUB_AGENT_ID] }] })
+        );
+        await flushSteps();
+
+        expect((runner.Calls[0].data as { subAgentConsultEnabled?: boolean } | undefined)?.subAgentConsultEnabled).toBeUndefined();
+        expect(runner.Calls).toHaveLength(1);
+        expect(result.agentRun.FinalStep).toBe('Chat');
     });
 });

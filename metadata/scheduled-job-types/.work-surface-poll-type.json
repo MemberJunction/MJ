@@ -1,0 +1,19 @@
+[
+  {
+    "fields": {
+      "Name": "Work Surface Poll",
+      "Description": "Polls active opted-in user work surfaces (Mail, Calendar, Slack, Microsoft Teams, Google Chat) whose parent MJ: Work Surface Types is enabled for the org, strictly under each user's own identity with isolated per-user attention passes.",
+      "DriverClass": "ScheduledJobWorkSurfacePoll",
+      "DomainRunEntity": "MJ: Work Activities",
+      "DomainRunEntityFKey": null,
+      "NotificationsAvailable": true
+    },
+    "primaryKey": {
+      "ID": "97F86277-200E-44CB-8413-FBF71922D7B3"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:04:44.341Z",
+      "checksum": "b2eefa0856b7a21a974277fa1467c602c8587a707f61e8621ecb4d1f60f045ed"
+    }
+  }
+]

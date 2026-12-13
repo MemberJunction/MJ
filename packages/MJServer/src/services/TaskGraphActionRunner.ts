@@ -11,8 +11,8 @@
  */
 import { ActionEngineServer } from '@memberjunction/actions';
 import { ActionParam, ActionRunScopeIsBounded, AUDIENCE_UNSUPPORTED_RESULT_CODE, type ActionRunAudience, type ActionRunScope, type MJActionEntityExtended } from '@memberjunction/actions-base';
-import { ApplyTaskSecurityEnvelopeToParams, BuildActionOutputObject, TAINTED_EGRESS_BLOCKED, type TaskRunScope, type TaskSecurityEnvelope } from '@memberjunction/ai-core-plus';
-import { ActionSupportsAudience, MatchAudienceUsers } from '@memberjunction/ai-agents';
+import { ApplyTaskSecurityEnvelopeToParams, BuildActionOutputObject, TAINTED_EGRESS_BLOCKED, UNTRUSTED_SENDER_ACTION_BLOCKED, type TaskRunScope, type TaskSecurityEnvelope } from '@memberjunction/ai-core-plus';
+import { ActionSupportsAudience, IsActionAllowedDuringUntrustedSenderTurn, MatchAudienceUsers } from '@memberjunction/ai-agents';
 import { DatabaseProviderBase, LogError, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { UUIDsEqual } from '@memberjunction/global';
@@ -38,8 +38,8 @@ export class TaskGraphActionRunner implements TaskActionRunner {
             const envelope = params.SecurityEnvelope;
             const taintRefusal = this.taintGateRefusal(action, envelope);
             if (taintRefusal) {
-                LogError(`[TaskGraphActionRunner] Task ${params.TaskID}: ${taintRefusal}`);
-                return { Success: false, ErrorMessage: taintRefusal, ResultCode: TAINTED_EGRESS_BLOCKED, IsOutputTainted: true };
+                LogError(`[TaskGraphActionRunner] Task ${params.TaskID}: ${taintRefusal.Message}`);
+                return { Success: false, ErrorMessage: taintRefusal.Message, ResultCode: taintRefusal.ResultCode, IsOutputTainted: true };
             }
 
             const envelopeAudience = envelope?.Audience;
@@ -182,12 +182,27 @@ export class TaskGraphActionRunner implements TaskActionRunner {
      * and sets `IsRunTainted`); an action that sends data out or cannot be undone says so with
      * `disallowWhenTainted`, and is refused.
      */
-    private taintGateRefusal(action: MJActionEntityExtended, envelope: TaskSecurityEnvelope | undefined): string | null {
+    private taintGateRefusal(
+        action: MJActionEntityExtended,
+        envelope: TaskSecurityEnvelope | undefined
+    ): { ResultCode: string; Message: string } | null {
+        if (envelope?.UntrustedExternalSender === true && !IsActionAllowedDuringUntrustedSenderTurn(action, action.Name)) {
+            return {
+                ResultCode: UNTRUSTED_SENDER_ACTION_BLOCKED,
+                Message:
+                    `Action "${action.Name}" was not run (${UNTRUSTED_SENDER_ACTION_BLOCKED}): turns originating from an ` +
+                    'unverified external sender may only invoke explicitly read-only actions without owner approval.',
+            };
+        }
         if (envelope?.IsRunTainted !== true || action.Config_Object?.disallowWhenTainted !== true) {
             return null;
         }
-        return `Action "${action.Name}" was not run (${TAINTED_EGRESS_BLOCKED}): the step's input came from untrusted content ` +
-            'that no completed Human step has approved, and this action sends data out or cannot be undone.';
+        return {
+            ResultCode: TAINTED_EGRESS_BLOCKED,
+            Message:
+                `Action "${action.Name}" was not run (${TAINTED_EGRESS_BLOCKED}): the step's input came from untrusted content ` +
+                'that no completed Human step has approved, and this action sends data out or cannot be undone.',
+        };
     }
 
     /** True when the action's output is not trusted — the same metadata setting `BaseAgent` reads. */

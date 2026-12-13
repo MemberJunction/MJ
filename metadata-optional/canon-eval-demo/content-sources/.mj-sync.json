@@ -1,0 +1,5 @@
+{
+  "entity": "MJ: Content Sources",
+  "filePattern": "**/.*.json",
+  "defaults": {}
+}

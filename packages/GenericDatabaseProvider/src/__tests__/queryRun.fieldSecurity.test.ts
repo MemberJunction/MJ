@@ -10,8 +10,11 @@ import {
     DeleteSQLResult,
     EntityInfo,
     FieldPermissionAccess,
+    FieldSecuritySQLGate,
+    LocalCacheManager,
     Metadata,
     QueryCacheAuthorization,
+    RLSSessionContext,
     RunQueryParams,
     RunQueryResult,
     RunQueryWithCacheCheckParams,
@@ -19,6 +22,7 @@ import {
     UserInfo,
 } from '@memberjunction/core';
 import { MJQueryEntityExtended, MJQueryPermissionEntity, QueryEngine } from '@memberjunction/core-entities';
+import { GetGlobalObjectStore } from '@memberjunction/global';
 import { SystemUserID } from '../systemUser';
 import { DescribeStatementFailure, DescribeStatementSuccess, type DescribeStatementResult } from '../describeStatement';
 
@@ -725,6 +729,191 @@ describe('a server-side result cache keeps one slot per rendered statement and f
         await provider.Run({ QueryID: 'q-1', StartRow: 0, MaxRows: 10 }, hr);
         await provider.Run({ QueryID: 'q-1', StartRow: 10, MaxRows: 10 }, hr);
         expect(new Set(provider.KeysSeen).size).toBe(3);
+    });
+
+    it('isolates server-side cache slots across distinct users when RLS enforcement covers the query entity', async () => {
+        provider.ConfigureRLSEnforcementRollout({ Mode: 'all' });
+        provider.Rows = [{ ID: 'p-1', Name: 'Staff-A Only', DepartmentID: 'd-1' }];
+        const first = await provider.Run({ QueryID: 'q-1' }, staff);
+        expect(first.CacheHit).toBeFalsy();
+        provider.Rows = [{ ID: 'p-2', Name: 'Staff-B Only', DepartmentID: 'd-2' }];
+        const second = await provider.Run({ QueryID: 'q-1' }, otherStaff);
+        expect(second.CacheHit).toBeFalsy();
+        expect(second.Results).toEqual([{ ID: 'p-2', Name: 'Staff-B Only', DepartmentID: 'd-2' }]);
+        expect(provider.KeysSeen[0]).toContain('|rls:');
+        expect(provider.KeysSeen[1]).toContain('|rls:');
+        expect(provider.KeysSeen[0]).not.toBe(provider.KeysSeen[1]);
+    });
+
+    it('isolates CacheLocal and server-side cache slots across two UI-role callers for an unprotected view joining an RLS-protected table when RLS stamping is active', async () => {
+        const API_KEY_SCOPES_ID = 'E0000000-0000-0000-0000-0000000000A4';
+        const apiKeyScopesEntity = new EntityInfo({
+            ID: API_KEY_SCOPES_ID,
+            Name: 'MJ: API Key Scopes',
+            SchemaName: '__mj',
+            BaseTable: 'APIKeyScope',
+            BaseView: 'vwAPIKeyScopes',
+            // Unprotected view itself has NO RLS filter, while in SQL it joins RLS-protected APIKey
+            Permissions: readPermission(API_KEY_SCOPES_ID, [HR_ROLE, STAFF_ROLE]),
+            Fields: [
+                fieldOpenTo(API_KEY_SCOPES_ID, 'aks-id', 'ID', 1, null),
+                fieldOpenTo(API_KEY_SCOPES_ID, 'aks-label', 'APIKeyLabel', 2, null),
+            ],
+        });
+        provider.SeedEntities([peopleEntity(), payrollEntity(), projectsEntity(), apiKeyScopesEntity]);
+        provider.ConfigureRLSEnforcementRollout({ Mode: 'sensitive' });
+        provider.SeedQueries([makeQuery({ ID: 'q-scopes', Name: 'Scopes', SQL: 'SELECT ID, APIKeyLabel FROM vwAPIKeyScopes' })]);
+        provider.Rows = [{ ID: 's-1', APIKeyLabel: 'Alice Secret Key' }];
+
+        // 1. Server-side queryResultCacheSlot splits by user even though vwAPIKeyScopes has no entity RLS
+        const first = await provider.Run({ QueryID: 'q-scopes' }, staff);
+        expect(first.CacheHit).toBeFalsy();
+        provider.Rows = [{ ID: 's-2', APIKeyLabel: 'Bob Secret Key' }];
+        const second = await provider.Run({ QueryID: 'q-scopes' }, otherStaff);
+        expect(second.CacheHit).toBeFalsy();
+        expect(second.Results).toEqual([{ ID: 's-2', APIKeyLabel: 'Bob Secret Key' }]);
+        expect(provider.KeysSeen[0]).toContain('|rls:');
+        expect(provider.KeysSeen[1]).toContain('|rls:');
+        expect(provider.KeysSeen[0]).not.toBe(provider.KeysSeen[1]);
+
+        // 2. CacheLocal via ProviderBase.RunQuery also splits slots across UI-role callers (external data source queries keep shared slots)
+        delete GetGlobalObjectStore()['___SINGLETON__LocalCacheManager'];
+        const fakeStorage = new Map<string, string>();
+        const cacheProvider = new QueryFlsProvider();
+        cacheProvider.SeedEntities([peopleEntity(), payrollEntity(), projectsEntity(), apiKeyScopesEntity]);
+        cacheProvider.ConfigureRLSEnforcementRollout({ Mode: 'sensitive' });
+        cacheProvider.SeedQueries([makeQuery({ ID: 'q-scopes', Name: 'Scopes', SQL: 'SELECT ID, APIKeyLabel FROM vwAPIKeyScopes' })]);
+        Object.defineProperty(cacheProvider, 'TrustLocalCacheCompletely', { get: () => true, configurable: true });
+        await LocalCacheManager.Instance.Initialize({
+            GetItem: async (k: string) => fakeStorage.get(k) ?? null,
+            SetItem: async (k: string, v: string) => { fakeStorage.set(k, v); },
+            RemoveItem: async (k: string) => { fakeStorage.delete(k); },
+            Clear: async () => { fakeStorage.clear(); },
+        } as unknown as Parameters<typeof LocalCacheManager.Instance.Initialize>[0]);
+        try {
+            cacheProvider.Rows = [{ ID: 's-1', APIKeyLabel: 'Alice Secret Key' }];
+            const cacheAlice = await cacheProvider.RunQuery({ QueryID: 'q-scopes', CacheLocal: true }, staff);
+            await new Promise((r) => setTimeout(r, 0));
+            const cacheAliceHit = await cacheProvider.RunQuery({ QueryID: 'q-scopes', CacheLocal: true }, staff);
+            expect(cacheAliceHit.CacheHit).toBe(true);
+
+            cacheProvider.Rows = [{ ID: 's-2', APIKeyLabel: 'Bob Secret Key' }];
+            const cacheBob = await cacheProvider.RunQuery({ QueryID: 'q-scopes', CacheLocal: true }, otherStaff);
+            await new Promise((r) => setTimeout(r, 0));
+            const cacheBobHit = await cacheProvider.RunQuery({ QueryID: 'q-scopes', CacheLocal: true }, otherStaff);
+            expect(cacheAlice.Results).toEqual([{ ID: 's-1', APIKeyLabel: 'Alice Secret Key' }]);
+            expect(cacheBob.CacheHit).not.toBe(true);
+            expect(cacheBob.Results).toEqual([{ ID: 's-2', APIKeyLabel: 'Bob Secret Key' }]);
+            expect(cacheBobHit.CacheHit).toBe(true);
+            expect(cacheAliceHit.CacheKey).toContain('|rls:');
+            expect(cacheBobHit.CacheKey).toContain('|rls:');
+            expect(cacheAliceHit.CacheKey).not.toBe(cacheBobHit.CacheKey);
+        } finally {
+            delete GetGlobalObjectStore()['___SINGLETON__LocalCacheManager'];
+        }
+    });
+
+    it('matches ResolveStampForExecution caller resolution for queryResultCacheSlot (omitted caller vs privileged CurrentUser, blank ID vs ambient)', async () => {
+        provider.ConfigureRLSEnforcementRollout({ Mode: 'all' });
+        const sysUser = user(SystemUserID, [HR_ROLE]);
+        Object.defineProperty(provider, 'CurrentUser', { get: () => sysUser, configurable: true });
+        provider.SeedQueries([makeQuery({ ID: 'q-sys', SQL: 'SELECT ID, Name FROM vwPeople' })]);
+
+        // Unstamped run (no contextUser, no ambient user) must key to 'unstamped', never CurrentUser
+        await provider.Run({ QueryID: 'q-sys' }, undefined as unknown as UserInfo);
+        await provider.Run({ QueryID: 'q-sys' }, sysUser);
+        expect(provider.KeysSeen[0]).not.toBe(provider.KeysSeen[1]);
+
+        // Blank-ID contextUser while ambient user is staff must key to staff (matching SQL stamp)
+        await RLSSessionContext.Instance.RunWithUser(staff, () =>
+            provider.Run({ QueryID: 'q-sys' }, user('   ', [STAFF_ROLE]))
+        );
+        const thirdKey = provider.KeysSeen[2];
+        await provider.Run({ QueryID: 'q-sys' }, staff);
+        expect(thirdKey).toBe(provider.KeysSeen[3]);
+    });
+
+    it('skips queryResultCacheSlot key derivation completely on stock providers without custom cache hooks', async () => {
+        const stockProvider = new QueryFlsProvider();
+        stockProvider.SeedEntities([peopleEntity(), payrollEntity(), projectsEntity()]);
+        stockProvider.ConfigureRLSEnforcementRollout({ Mode: 'sensitive' });
+        stockProvider.SeedQueries([makeQuery({ ID: 'q-stock', SQL: 'SELECT ID, OwnerID FROM vwProjects' })]);
+
+        const slotSpy = vi.spyOn(
+            stockProvider as unknown as { queryResultCacheSlot: () => unknown },
+            'queryResultCacheSlot'
+        );
+        await stockProvider.Run({ QueryID: 'q-stock' }, hr);
+        expect(slotSpy).not.toHaveBeenCalled();
+
+        const cachingSlotSpy = vi.spyOn(
+            provider as unknown as { queryResultCacheSlot: () => unknown },
+            'queryResultCacheSlot'
+        );
+        provider.SeedQueries([makeQuery({ ID: 'q-slot', SQL: 'SELECT ID, OwnerID FROM vwProjects' })]);
+        await provider.Run({ QueryID: 'q-slot' }, hr);
+        expect(cachingSlotSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('enforces permissions, field security, and Context.User* template rendering from ambient RLSSessionContext when contextUser is omitted (#7564)', async () => {
+        // Reproduce the exact server bug: provider.CurrentUser is System (or undefined on per-request),
+        // while RLSSessionContext.RunWithUser(staff) holds the actual non-privileged ambient caller.
+        const sysUser = user(SystemUserID, [HR_ROLE]);
+        Object.defineProperty(provider, 'CurrentUser', { get: () => sysUser, configurable: true });
+        provider.Rows = [{ ID: 'p-1', Name: 'Ada', Salary: 250000, DepartmentID: 'd-1' }];
+        provider.Description = [['ID', 'vwPeople.ID'], ['Name', 'vwPeople.Name'], ['Salary', 'vwPeople.Salary'], ['DepartmentID', 'vwPeople.DepartmentID']];
+
+        // 1. Role-restricted query (HR only) MUST be rejected under ambient staff (UI role only)
+        provider.SeedQueries([makeQuery({ ID: 'q-hr-role', Name: 'HR Only Query', SQL: 'SELECT ID FROM vwProjects', PermissionRoles: [HR_ROLE] })]);
+        const roleRes = await RLSSessionContext.Instance.RunWithUser(staff, () =>
+            provider.RunQuery({ QueryID: 'q-hr-role' })
+        );
+        expect(roleRes.Success).toBe(false);
+        expect(roleRes.ErrorMessage).toContain("does not exist or you do not have permission to run it");
+        expect(provider.Executed).toEqual([]);
+
+        // 2. Field-denied column (Salary denied to staff) MUST be stripped on SELECT * and refused when referenced explicitly
+        provider.SeedQueries([makeQuery({ ID: 'q-fls-star', SQL: 'SELECT * FROM vwPeople' })]);
+        const starRes = await RLSSessionContext.Instance.RunWithUser(staff, () =>
+            provider.RunQuery({ QueryID: 'q-fls-star' })
+        );
+        expect(starRes.Success).toBe(true);
+        expect(starRes.Results).toEqual([{ ID: 'p-1', Name: 'Ada', DepartmentID: 'd-1' }]);
+
+        provider.SeedQueries([makeQuery({ ID: 'q-fls-explicit', SQL: 'SELECT ID, Salary FROM vwPeople' })]);
+        const explicitRes = await RLSSessionContext.Instance.RunWithUser(staff, () =>
+            provider.RunQuery({ QueryID: 'q-fls-explicit' })
+        );
+        expect(explicitRes.Success).toBe(false);
+        expect(explicitRes.ErrorMessage).toContain("does not exist or you do not have permission to run it");
+
+        // 3. {{ Context.UserID }} / {{ Context.UserEmail }} template MUST render using ambient staff (not System, and not failing with "Template processing failed")
+        Object.defineProperty(provider, 'CurrentUser', { get: () => undefined as unknown as UserInfo, configurable: true });
+        provider.SeedQueries([makeQuery({
+            ID: 'q-ctx-tpl',
+            SQL: "SELECT ID FROM vwProjects WHERE OwnerID = {{ Context.UserID | sqlString }} AND Email = {{ Context.UserEmail | sqlString }}",
+            UsesTemplate: true,
+        })]);
+        const tplRes = await RLSSessionContext.Instance.RunWithUser(staff, () =>
+            provider.RunQuery({ QueryID: 'q-ctx-tpl' })
+        );
+        expect(tplRes.Success).toBe(true);
+        expect(provider.Executed.at(-1)).toBe(
+            `SELECT ID FROM vwProjects WHERE OwnerID = '${staff.ID}' AND Email = '${staff.Email}'`
+        );
+    });
+
+    it('isolates server-side cache slots when a caller carries APIKeyRowFilters or WidgetGuestContext even if stamping is off', async () => {
+        const scopedA = user('A0000000-0000-0000-0000-0000000000B1', [STAFF_ROLE]);
+        scopedA.WidgetGuestContext = { WidgetID: 'W-1' };
+        const scopedB = user('A0000000-0000-0000-0000-0000000000B2', [STAFF_ROLE]);
+        scopedB.WidgetGuestContext = { WidgetID: 'W-2' };
+
+        await provider.Run({ QueryID: 'q-1' }, scopedA);
+        const second = await provider.Run({ QueryID: 'q-1' }, scopedB);
+        expect(second.CacheHit).toBeFalsy();
+        expect(provider.KeysSeen[0]).toContain('|rls:');
+        expect(provider.KeysSeen[0]).not.toBe(provider.KeysSeen[1]);
     });
 });
 

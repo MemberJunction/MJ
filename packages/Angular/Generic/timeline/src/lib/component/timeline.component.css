@@ -679,7 +679,7 @@ mj-timeline {
 .mj-timeline__action--danger {
   background: var(--mj-status-error);
   border-color: var(--mj-status-error);
-  color: var(--mj-text-inverse);
+  color: var(--mj-status-on-error);
 }
 
 .mj-timeline__action--link {

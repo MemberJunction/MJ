@@ -188,7 +188,7 @@ export interface ExecutionStats {
             gap: 6px;
             padding: 4px 8px;
             background: var(--mj-status-error);
-            color: var(--mj-text-inverse);
+            color: var(--mj-status-on-error);
             border-radius: 4px;
             font-size: 11px;
             font-weight: 600;

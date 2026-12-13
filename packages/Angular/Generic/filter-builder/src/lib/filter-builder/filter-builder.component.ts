@@ -3,6 +3,8 @@ import { DomSanitizer, SafeHtml } from '@angular/platform-browser';
 import {
   FilterFieldInfo,
   FilterBuilderConfig,
+  FilterListOption,
+  FilterRelatedOption,
   FilterSource,
   CreateEmptyFilter
 } from '../types/filter.types';
@@ -10,7 +12,9 @@ import {
   CompositeFilter,
   CompositeFilterDescriptor,
   FilterDescriptor,
-  IsCompositeFilter
+  IsCompositeFilter,
+  IsListFilter,
+  IsRelatedFilter
 } from '@memberjunction/core';
 
 /**
@@ -68,6 +72,18 @@ export class FilterBuilderComponent implements OnInit, OnChanges {
   get sources(): FilterSource[] | null {
     return this.Sources;
   }
+
+  /** Optional related-entity relationships available for `RelatedFilterDescriptor` authoring. */
+  @Input() RelatedOptions: FilterRelatedOption[] = [];
+
+  /** Optional entity-scoped `MJ: Lists` records available for `ListFilterDescriptor` authoring. */
+  @Input() ListOptions: FilterListOption[] = [];
+
+  /** When true, exposes the "Add List" control and emits {@link RequestListOptions} on first click when `ListOptions` is empty. */
+  @Input() AllowListFilters: boolean = false;
+
+  /** Emitted when the user opens list-membership authoring and `ListOptions` has not been loaded yet. */
+  @Output() RequestListOptions = new EventEmitter<void>();
 
   /**
    * Current filter state (`CompositeFilterDescriptor` from `@memberjunction/core`)
@@ -214,20 +230,48 @@ export class FilterBuilderComponent implements OnInit, OnChanges {
     this.HasActiveFilters = value;
   }
 
+  private _cachedEffectiveFields: FilterFieldInfo[] | null = null;
+  private _cachedSourcesRef: FilterSource[] | null = null;
+  private _cachedFieldsRef: FilterFieldInfo[] | null = null;
+  private readonly _emptySources: FilterSource[] = [];
+
+  /**
+   * Stable array passed to child `<mj-filter-group>` so `[sources]` does not allocate a fresh
+   * empty array on every change-detection cycle when `Sources` is unset.
+   */
+  public get ResolvedSources(): FilterSource[] {
+    return this.Sources ?? this._emptySources;
+  }
+
   /**
    * Fields the rule UI binds to. When `sources` is set, names are always `key.field`.
+   * Memoized by input array references (`Sources` and `fields`) so Angular change detection
+   * does not receive a fresh array reference every tick (which would reset child
+   * `FilterRuleComponent.ActiveSourceKey`). Callers must pass a new array reference when
+   * updating `Sources` or `fields` rather than mutating the bound array in place.
    */
   public get EffectiveFields(): FilterFieldInfo[] {
+    if (
+      this._cachedEffectiveFields !== null &&
+      this._cachedSourcesRef === this.Sources &&
+      this._cachedFieldsRef === this.fields
+    ) {
+      return this._cachedEffectiveFields;
+    }
+    this._cachedSourcesRef = this.Sources;
+    this._cachedFieldsRef = this.fields;
     if (this.Sources?.length) {
-      return this.Sources.flatMap((s) =>
+      this._cachedEffectiveFields = this.Sources.flatMap((s) =>
         (s.fields ?? []).map((f) => ({
           ...f,
           name: CompositeFilter.FormatFilterField(s.key, f.name),
           displayName: f.displayName,
         })),
       );
+    } else {
+      this._cachedEffectiveFields = this.fields;
     }
-    return this.fields;
+    return this._cachedEffectiveFields;
   }
 
   /** @deprecated Use {@link EffectiveFields}. */
@@ -243,7 +287,10 @@ export class FilterBuilderComponent implements OnInit, OnChanges {
   }
 
   ngOnChanges(changes: SimpleChanges): void {
-    if (changes['filter']) {
+    if (changes['Sources'] || changes['sources'] || changes['fields']) {
+      this._cachedEffectiveFields = null;
+    }
+    if (changes['Filter'] || changes['filter']) {
       this.initializeFilter();
     }
     if (changes['config']) {
@@ -325,8 +372,14 @@ export class FilterBuilderComponent implements OnInit, OnChanges {
     for (const item of filter.filters || []) {
       if (IsCompositeFilter(item)) {
         count += this.countFilters(item);
+      } else if (IsRelatedFilter(item)) {
+        count += Math.max(1, this.countFilters(item.where));
+      } else if (IsListFilter(item)) {
+        if (item.list?.listId) {
+          count++;
+        }
       } else {
-        // Only count if the filter has a valid field and value (or null-check operators)
+        // Only count if the filter has a valid field
         const rule = item as FilterDescriptor;
         if (rule.field) {
           count++;

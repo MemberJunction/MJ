@@ -1,0 +1,11 @@
+[
+  {
+    "fields": {
+      "Name": "Work Surface Admin Opt-In",
+      "Description": "Logged when an organization administrator (Owner) enables a Work Surface for another user during enterprise rollout (R1). Details JSON captures adminUserId, targetUserId, workSurfaceTypeId, preferenceId, and optedInAt."
+    },
+    "primaryKey": {
+      "ID": "C4100003-8A2B-4E91-9D31-000000000001"
+    }
+  }
+]

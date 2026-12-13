@@ -28,6 +28,13 @@ export const TASK_SECURITY_ENVELOPE_VERSION = 1;
 export const TAINTED_EGRESS_BLOCKED = 'TAINTED_EGRESS_BLOCKED';
 
 /**
+ * The result code returned when a run originating from an unverified external sender or observed
+ * third-party content attempts to execute a governed, outbound, or state-mutating action without
+ * explicit owner approval.
+ */
+export const UNTRUSTED_SENDER_ACTION_BLOCKED = 'UNTRUSTED_SENDER_ACTION_BLOCKED';
+
+/**
  * The keys of `MJ: Tasks.Configuration.runtime` the dispatcher's security decisions read: a step's
  * recorded output taint, the parameters its action was given (what its compensation runs with), and
  * who completed a Human step (whether that completion clears taint). The dispatcher records the first
@@ -100,6 +107,11 @@ export interface TaskSecurityEnvelope {
      * node's output is tainted when any of its inputs was, until a completed `Human` step reviews it.
      */
     readonly IsRunTainted: boolean;
+    /**
+     * Whether the originating turn came from an unverified external sender. Monotonic across graph
+     * steps and reinvoke continuations so only explicitly read-only actions can execute.
+     */
+    readonly UntrustedExternalSender?: boolean;
 }
 
 /** What a stored envelope column holds. */
@@ -125,6 +137,7 @@ export interface TaskSecurityEnvelopeSource {
     /** The caller's `UserInfo.TenantContext`. */
     CallerTenantContext?: TenantContext;
     IsRunTainted?: boolean;
+    UntrustedExternalSender?: boolean;
 }
 
 /** Result of applying an envelope's bound parameters to one action's input. */
@@ -135,7 +148,7 @@ export interface TaskSecurityParamEnforcementResult {
 }
 
 const ENVELOPE_KEYS: ReadonlySet<string> = new Set([
-    'Version', 'BoundActionParams', 'Audience', 'RunScope', 'CallerTenantContext', 'IsRunTainted',
+    'Version', 'BoundActionParams', 'Audience', 'RunScope', 'CallerTenantContext', 'IsRunTainted', 'UntrustedExternalSender',
 ]);
 const RUN_SCOPE_KEYS: ReadonlySet<string> = new Set([
     'PrimaryScopeEntityName', 'PrimaryScopeRecordID', 'SecondaryScopes', 'SearchScopeIDs',
@@ -171,6 +184,9 @@ export function ParseTaskSecurityEnvelope(raw: string | null | undefined): TaskS
     if (typeof parsed.IsRunTainted !== 'boolean') {
         return invalid('IsRunTainted is not a boolean');
     }
+    if (parsed.UntrustedExternalSender !== undefined && typeof parsed.UntrustedExternalSender !== 'boolean') {
+        return invalid('UntrustedExternalSender is not a boolean');
+    }
     const problem = boundParamsProblem(parsed.BoundActionParams)
         ?? audienceProblem(parsed.Audience)
         ?? runScopeProblem(parsed.RunScope)
@@ -202,7 +218,8 @@ export function BuildTaskSecurityEnvelope(source: TaskSecurityEnvelopeSource): T
         : undefined;
     const runScope = constrainingRunScope(source.RunScope);
     const tenant = source.CallerTenantContext;
-    const tainted = source.IsRunTainted === true;
+    const untrustedSender = source.UntrustedExternalSender === true;
+    const tainted = source.IsRunTainted === true || untrustedSender;
     if (!bound && !audienceEnvelope && !runScope && !tenant && !tainted) {
         return undefined;
     }
@@ -213,6 +230,7 @@ export function BuildTaskSecurityEnvelope(source: TaskSecurityEnvelopeSource): T
         ...(runScope ? { RunScope: runScope } : {}),
         ...(tenant ? { CallerTenantContext: { ...tenant } } : {}),
         IsRunTainted: tainted,
+        ...(untrustedSender ? { UntrustedExternalSender: true } : {}),
     };
 }
 
@@ -298,6 +316,7 @@ function mergeTwo(a: TaskSecurityEnvelope, b: TaskSecurityEnvelope): TaskSecurit
     const audience = mergeAudienceEnvelopes(a.Audience, b.Audience);
     if (typeof audience === 'string') return { Success: false, Reason: audience };
     const tenant = a.CallerTenantContext ?? b.CallerTenantContext;
+    const untrustedSender = a.UntrustedExternalSender === true || b.UntrustedExternalSender === true;
     return {
         Success: true,
         Envelope: {
@@ -306,7 +325,8 @@ function mergeTwo(a: TaskSecurityEnvelope, b: TaskSecurityEnvelope): TaskSecurit
             ...(audience ? { Audience: audience } : {}),
             ...(runScope ? { RunScope: runScope } : {}),
             ...(tenant ? { CallerTenantContext: tenant } : {}),
-            IsRunTainted: a.IsRunTainted || b.IsRunTainted,
+            IsRunTainted: a.IsRunTainted || b.IsRunTainted || untrustedSender,
+            ...(untrustedSender ? { UntrustedExternalSender: true } : {}),
         },
     };
 }
@@ -459,13 +479,15 @@ function toAudienceEnvelope(raw: object): TaskAudienceEnvelope {
 function toEnvelope(parsed: Record<string, unknown>): TaskSecurityEnvelope {
     const runScope = isPlainObject(parsed.RunScope) ? parsed.RunScope : undefined;
     const audience = isPlainObject(parsed.Audience) ? parsed.Audience : undefined;
+    const untrustedSender = parsed.UntrustedExternalSender === true;
     return {
         Version: TASK_SECURITY_ENVELOPE_VERSION,
         ...(isPlainObject(parsed.BoundActionParams) ? { BoundActionParams: toBoundParams(parsed.BoundActionParams) } : {}),
         ...(audience ? { Audience: toAudienceEnvelope(audience) } : {}),
         ...(runScope ? { RunScope: toRunScope(runScope) } : {}),
         ...(isPlainObject(parsed.CallerTenantContext) ? { CallerTenantContext: toTenantContext(parsed.CallerTenantContext) } : {}),
-        IsRunTainted: parsed.IsRunTainted === true,
+        IsRunTainted: parsed.IsRunTainted === true || untrustedSender,
+        ...(untrustedSender ? { UntrustedExternalSender: true } : {}),
     };
 }
 

@@ -2,9 +2,18 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import {
+    FindDemoMetadataLeaksInDefaultMetadata,
+    ValidateDemoDocumentProvenance,
+    ValidatePublicDemoDocumentText,
+} from '../checks/canon-demo-provenance.validator';
 
 const __dirname = resolve(fileURLToPath(new URL('.', import.meta.url)));
+const REPO_ROOT = resolve(__dirname, '../../../../..');
 const FIXTURE_DIR = resolve(__dirname, '../../fixtures/canon-wave4-eval');
+const DEMO_METADATA_DIR = join(REPO_ROOT, 'metadata-optional', 'canon-eval-demo');
+const DEMO_DOCS_DIR = join(DEMO_METADATA_DIR, 'documents');
+const DEFAULT_METADATA_DIR = join(REPO_ROOT, 'metadata');
 const PKG_JSON_PATH = resolve(__dirname, '../../package.json');
 
 interface EvalModelRecord {
@@ -130,32 +139,39 @@ describe('Canon Wave 4 Slice 4.4 demonstration corpus & evaluation artifacts (D5
         'org-decisions-2026-q1-field-notes.md',
     ];
 
-    it('keeps demonstration fixtures inside a private non-published package with full CC BY-SA 4.0 and fictional provenance headers', () => {
+    it('stores demonstration documents under metadata-optional/canon-eval-demo (D75) with full CC BY-SA 4.0 provenance and zero default metadata leaks', () => {
         const pkg = JSON.parse(readFileSync(PKG_JSON_PATH, 'utf8')) as { private?: boolean };
         expect(pkg.private).toBe(true);
 
-        for (const filename of publicDocs) {
-            const fullPath = join(FIXTURE_DIR, filename);
-            expect(existsSync(fullPath), `Missing public doc ${filename}`).toBe(true);
-            const text = readFileSync(fullPath, 'utf8');
-            expect(text).toContain('Source URL:');
-            expect(text).toContain('Wikipedia contributors');
-            expect(text).toContain('Retrieval Date:');
-            expect(text).toContain('CC BY-SA 4.0');
-            expect(text.toLowerCase()).toContain('abridged');
+        // Optional metadata structure exists and is pushable via mj sync push
+        expect(existsSync(join(DEMO_METADATA_DIR, '.mj-sync.json'))).toBe(true);
+        expect(existsSync(join(DEMO_METADATA_DIR, 'graphs', '.cwrs-demo-graph.json'))).toBe(true);
+        expect(existsSync(join(DEMO_METADATA_DIR, 'content-sources', '.cwrs-demo-content-sources.json'))).toBe(true);
+
+        // Default metadata/ must contain ZERO references to the optional CWRS demo set
+        expect(FindDemoMetadataLeaksInDefaultMetadata(DEFAULT_METADATA_DIR)).toEqual([]);
+
+        // Moved out of integration-test-suite fixtures
+        for (const filename of [...publicDocs, ...orgDocs]) {
+            expect(existsSync(join(FIXTURE_DIR, filename)), `${filename} should have moved to metadata-optional`).toBe(false);
+            expect(existsSync(join(DEMO_DOCS_DIR, filename)), `Missing moved demo doc ${filename}`).toBe(true);
         }
 
-        for (const filename of orgDocs) {
-            const fullPath = join(FIXTURE_DIR, filename);
-            expect(existsSync(fullPath), `Missing fictional org doc ${filename}`).toBe(true);
-            const text = readFileSync(fullPath, 'utf8');
-            expect(text.toLowerCase()).toContain('fictional');
-            expect(text.toLowerCase()).toContain('not seeded or published');
-        }
+        const validation = ValidateDemoDocumentProvenance(DEMO_DOCS_DIR);
+        expect(validation.Valid, JSON.stringify(validation.Issues)).toBe(true);
+        expect(validation.PublicFilesChecked).toBe(4);
+        expect(validation.OrgFilesChecked).toBe(3);
+
+        // Negative provenance check: a public doc missing source, date, or license MUST fail loudly (D75)
+        const badIssues = ValidatePublicDemoDocumentText('public-bad.md', '# Missing headers\nBody text only.');
+        expect(badIssues.length).toBeGreaterThanOrEqual(3);
+        expect(badIssues.some((i) => i.Reason.includes('Source URL'))).toBe(true);
+        expect(badIssues.some((i) => i.Reason.includes('Retrieval Date'))).toBe(true);
+        expect(badIssues.some((i) => i.Reason.includes('License'))).toBe(true);
     });
 
     it('commits at least 30 drafted questions per graph split across both D51 question groups', () => {
-        const draftedPath = join(FIXTURE_DIR, 'drafted-questions-v1.json');
+        const draftedPath = join(DEMO_DOCS_DIR, 'drafted-questions-v1.json');
         expect(existsSync(draftedPath)).toBe(true);
         const drafted = JSON.parse(readFileSync(draftedPath, 'utf8')) as DraftedQuestionsFile;
 

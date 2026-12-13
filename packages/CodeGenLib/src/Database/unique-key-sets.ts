@@ -162,16 +162,26 @@ function stringLiteral(dialect: SQLDialect, value: string | null): string {
 /**
  * The statements that apply `changes`, deletes first. `newID` supplies the ID of each inserted row;
  * IDs are explicit so the statements can be appended to a migration and replayed.
+ * `currentTimestampUTC` overrides the `__mj_UpdatedAt` expression (defaults to `NOW()` on PostgreSQL
+ * `TIMESTAMPTZ` and `dialect.CurrentTimestampUTC()` otherwise).
  */
-export function BuildUniqueKeySetSyncSQL(dialect: SQLDialect, mjCoreSchema: string, changes: UniqueKeySetChanges, newID: () => string): string[] {
+export function BuildUniqueKeySetSyncSQL(
+   dialect: SQLDialect,
+   mjCoreSchema: string,
+   changes: UniqueKeySetChanges,
+   newID: () => string,
+   currentTimestampUTC?: string,
+): string[] {
    const q = (name: string) => dialect.QuoteIdentifier(name);
    const table = dialect.QuoteSchema(mjCoreSchema, 'EntityUniqueKey');
+   // EntityUniqueKey.__mj_UpdatedAt is TIMESTAMPTZ on PostgreSQL; AT TIME ZONE 'UTC' strips tz and shifts non-UTC sessions.
+   const timestampExpr = currentTimestampUTC ?? (dialect.PlatformKey === 'postgresql' ? 'NOW()' : dialect.CurrentTimestampUTC());
    const statements: string[] = [];
    for (const d of changes.Deletes) {
       statements.push(`DELETE FROM ${table} WHERE ${q('ID')} = '${d.ID}'`);
    }
    for (const u of changes.Updates) {
-      statements.push(`UPDATE ${table} SET ${q('Name')} = ${stringLiteral(dialect, u.Name)}, ${q('FieldNames')} = ${stringLiteral(dialect, u.FieldNames)}, ${q('FilterDefinition')} = ${stringLiteral(dialect, u.FilterDefinition)}, ${q('__mj_UpdatedAt')} = ${dialect.CurrentTimestampUTC()} WHERE ${q('ID')} = '${u.ID}'`);
+      statements.push(`UPDATE ${table} SET ${q('Name')} = ${stringLiteral(dialect, u.Name)}, ${q('FieldNames')} = ${stringLiteral(dialect, u.FieldNames)}, ${q('FilterDefinition')} = ${stringLiteral(dialect, u.FilterDefinition)}, ${q('__mj_UpdatedAt')} = ${timestampExpr} WHERE ${q('ID')} = '${u.ID}'`);
    }
    for (const i of changes.Inserts) {
       statements.push(`INSERT INTO ${table} (${q('ID')}, ${q('EntityID')}, ${q('Name')}, ${q('FieldNames')}, ${q('FilterDefinition')}) VALUES ('${newID()}', '${i.EntityID}', ${stringLiteral(dialect, i.Name)}, ${stringLiteral(dialect, i.FieldNames)}, ${stringLiteral(dialect, i.FilterDefinition)})`);

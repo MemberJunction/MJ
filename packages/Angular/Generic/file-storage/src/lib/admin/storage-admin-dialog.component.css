@@ -540,11 +540,11 @@
 
 .mj-admin-btn-danger {
   background: var(--mj-status-error, #ef4444);
-  color: var(--mj-text-inverse, #ffffff);
+  color: var(--mj-status-on-error);
 }
 
 .mj-admin-btn-danger:hover {
-  background: color-mix(in srgb, var(--mj-text-primary, #000000) 15%, var(--mj-status-error, #ef4444));
+  background: var(--mj-status-error-hover);
 }
 
 .mj-admin-btn-link {

@@ -176,6 +176,17 @@ export abstract class BaseBrowserAdapter {
     }
 
     /**
+     * Resolve the meaningful interactive/clickable DOM element under viewport
+     * coordinates `(x, y)` before executing a coordinate click. Returns `null`
+     * when the point hits empty/non-interactive space or when no live DOM is
+     * available. Additive and non-throwing.
+     */
+    public async ExtractElementAtPoint(_x: number, _y: number): Promise<InteractiveElement | null> {
+        // No-op default — adapters with a live page override this.
+        return null;
+    }
+
+    /**
      * Run a self-contained function (no closure state; it is serialized into the page) against the
      * live DOM and return its result. Default returns `null` so adapters without a live DOM don't
      * break; adapters backed by a real page override this. `null` also means the call timed out.

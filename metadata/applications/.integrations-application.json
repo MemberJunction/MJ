@@ -5,7 +5,7 @@
     "Icon": "fa-solid fa-plug-circle-bolt",
     "DefaultForNewUser": false,
     "Color": "#0ea5e9",
-    "DefaultSequence": 1006,
+    "DefaultSequence": 970,
     "DefaultNavItems": [
       {
         "Label": "Overview",
@@ -222,7 +222,7 @@
     "ID": "1AE7EDAE-A057-497A-87CD-5DF72D0877CC"
   },
   "sync": {
-    "lastModified": "2026-03-08T17:44:18.097Z",
-    "checksum": "27efdc5dceb2fa868febc766c6042b5d9414e9ffad0cb7b7420342660c5afee9"
+    "lastModified": "2026-12-10T03:04:57.710Z",
+    "checksum": "2283239b7889238b6c70d7e18945f9a069165b99904a70c8ba40dd006ec1e670"
   }
 }

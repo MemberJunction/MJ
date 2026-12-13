@@ -136,6 +136,11 @@ export class ActionPinConfigDialogComponent extends BaseAngularComponent impleme
         this.cdr.markForCheck();
     }
 
+    /** Formats a FontAwesome class string into a readable label for screen readers. */
+    IconLabel(icon: string): string {
+        return icon.replace(/^fa-\w+\s+fa-/, '').replace(/-/g, ' ');
+    }
+
     SelectFaIcon(icon: string): void {
         this.FaIcon = icon;
         this.cdr.markForCheck();

@@ -1,4 +1,4 @@
-import { BaseLLM, ChatParams, ChatResult, ChatMessageRole, ChatMessage, ChatMessageContentBlock, ErrorAnalyzer, AIErrorInfo, ResolveFileInputStrategy, AIPromptConfiguration, EncodeToolTurnsAsText, AIModelConfiguration, CredentialScopeAllows, ResolveEffectiveModelConfiguration, type AICredentialScope } from '@memberjunction/ai';
+import { BaseLLM, ChatParams, ChatResult, ChatMessageRole, ChatMessage, ChatMessageContentBlock, ErrorAnalyzer, AIErrorInfo, ResolveFileInputStrategy, AIPromptConfiguration, EncodeToolTurnsAsText, AIModelConfiguration, CredentialScopeAllows, ResolveEffectiveModelConfiguration, CHAT_FINISH_REASON_MALFORMED_TOOL_CALL, CHAT_FINISH_REASON_UNEXPECTED_TOOL_CALL, type AICredentialScope } from '@memberjunction/ai';
 import {
   BaseModelRunner,
   type ExecutionBound,
@@ -20,7 +20,7 @@ import { ExecutionPlanner } from './ExecutionPlanner';
 import { AIPromptTimeoutError } from './AIPromptTimeoutError';
 import { BuildNoModelFoundMessage, NOT_EVALUATED_REASON } from './no-model-found-message';
 import { ContainsPlaceholderPhrase, ParseManifestEntryMime, TrimSpacesAndTabs } from './linearTextScan';
-import { ResultSelectionConfig, type IParallelExecutionCoordinator } from './ParallelExecution';
+import { ResultSelectionConfig, type ExecutionTask, type IParallelExecutionCoordinator } from './ParallelExecution';
 import { AIEngine } from '@memberjunction/aiengine';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { SystemPlaceholderManager } from '@memberjunction/ai-core-plus';
@@ -293,6 +293,13 @@ export class AIPromptRunner extends BaseModelRunner {
    * runner with a copy of the params (see {@link ShareNativeRerender}).
    */
   private static readonly _nativeRerenderers = new WeakMap<AIPromptParams, (data: Record<string, unknown>) => Promise<string>>();
+  /** Tracks prompt runs whose input messages and output results must be redacted in `MJ: AI Prompt Runs` (Finding 772). */
+  private static readonly _redactedRunLogs = new WeakSet<MJAIPromptRunEntityExtended>();
+  protected static readonly REDACTED_BLIND_LOG_MARKER = '[redacted: blind calibration sample]';
+
+  protected override isPromptRunRedacted(promptRun: MJAIPromptRunEntityExtended): boolean {
+    return AIPromptRunner._redactedRunLogs.has(promptRun);
+  }
   /** Per result: the prompt run's `Messages`, when the attempt sent a prompt rendered again for its own path. */
   private static readonly _rerenderedMessages = new WeakMap<ChatResult, string>();
   /** Per result: media attachments stripped because the executed driver did not support their MIME type. */
@@ -624,10 +631,11 @@ export class AIPromptRunner extends BaseModelRunner {
 
       // Update prompt run with error if it was created
       if (promptRun) {
+        const isRedactedLog = AIPromptRunner._redactedRunLogs.has(promptRun);
         promptRun.CompletedAt = endTime;
         promptRun.ExecutionTimeMS = executionTimeMS;
         promptRun.Success = false;
-        promptRun.Result = `ERROR: ${error.message}`;
+        promptRun.Result = isRedactedLog ? AIPromptRunner.REDACTED_BLIND_LOG_MARKER : `ERROR: ${error.message}`;
         
         // Set Status and Cancelled based on error type
         if (error.message.includes('cancelled')) {
@@ -636,7 +644,7 @@ export class AIPromptRunner extends BaseModelRunner {
           promptRun.CancellationReason = 'user_requested';
         } else {
           promptRun.Status = 'Failed';
-          promptRun.ErrorDetails = error.message;
+          promptRun.ErrorDetails = isRedactedLog ? AIPromptRunner.REDACTED_BLIND_LOG_MARKER : error.message;
         }
         
         const saveResult = await promptRun.Save({ SaveReturnMode: 'datestamps_only' });
@@ -787,7 +795,9 @@ export class AIPromptRunner extends BaseModelRunner {
       success: chatResult.success,
       ...(cancelled ? { status: 'Cancelled' as const, cancelled: true, cancellationReason: 'user_requested' as const } : {}),
       rawResult: chatResult.data?.choices?.[0]?.message?.content,
-      result: parsedResult?.result ? parsedResult.result as T : parsedResult as T,
+      result: !chatResult.success
+        ? (undefined as T)
+        : (parsedResult?.result ? parsedResult.result as T : parsedResult as T),
       errorMessage, // Include error message for proper error propagation
       chatResult,
       promptRun,
@@ -842,7 +852,8 @@ export class AIPromptRunner extends BaseModelRunner {
     // Load AI Engine to get models and prompt models
     await AIEngine.Instance.Config(false, params.contextUser);
 
-    let executionTasks: any[];
+    // Finding 949: strongly type executionTasks so field-name drift is caught at compile time.
+    let executionTasks: ExecutionTask[];
 
     // If a model is already selected (from hierarchical template composition),
     // create a single task with that model instead of using the planner
@@ -850,11 +861,14 @@ export class AIPromptRunner extends BaseModelRunner {
       // Create a single execution task with the pre-selected model
       executionTasks = [{
         taskId: 'pre-selected',
+        prompt,
         model: existingSelection.model,
+        executionGroup: 0,
+        priority: 1,
         vendorDriverClass: existingSelection.vendorDriverClass,
         vendorApiName: existingSelection.vendorApiName,
-        messages: params.conversationMessages || [],
-        promptText: renderedPromptText,
+        conversationMessages: params.conversationMessages || [],
+        renderedPrompt: renderedPromptText,
         templateMessageRole: params.templateMessageRole || 'system',
         contextUser: params.contextUser
       }];
@@ -1029,6 +1043,9 @@ export class AIPromptRunner extends BaseModelRunner {
     const consolidatedStatus: MJAIPromptRunEntityExtended['Status'] =
       parallelResult.successCount > 0 ? 'Completed' : 'Failed';
 
+    const isConsolidatedRedacted =
+      params.OmitResultAndMessagesInRunLog === true || AIPromptRunner._redactedRunLogs.has(consolidatedPromptRun);
+
     const applyConsolidatedFields = (): void => {
       consolidatedPromptRun.ModelID = selectedModelId;
       if (selectedVendorId) {
@@ -1036,7 +1053,10 @@ export class AIPromptRunner extends BaseModelRunner {
       }
       consolidatedPromptRun.CompletedAt = endTime;
       consolidatedPromptRun.ExecutionTimeMS = parallelResult.totalExecutionTimeMS;
-      consolidatedPromptRun.Result = selectedResult.rawResult || '';
+      // Finding 802: preserve blind-sample redaction on parallel parent consolidated runs.
+      consolidatedPromptRun.Result = isConsolidatedRedacted
+        ? AIPromptRunner.REDACTED_BLIND_LOG_MARKER
+        : (selectedResult.rawResult || '');
       consolidatedPromptRun.TokensUsed = parallelResult.totalTokensUsed;
 
       // Layer 4 instrumentation, same as the single-model path. This path reaches the same
@@ -1061,8 +1081,10 @@ export class AIPromptRunner extends BaseModelRunner {
         }
       }
 
-      // Store the parallel execution summary in the Messages field, with the messages and the allowed template inputs
-      consolidatedPromptRun.Messages = storedMessagesJSON;
+      // Store the parallel execution summary in the Messages field (redacted for blind samples, Finding 802).
+      consolidatedPromptRun.Messages = isConsolidatedRedacted
+        ? JSON.stringify([{ role: 'system', content: AIPromptRunner.REDACTED_BLIND_LOG_MARKER }])
+        : storedMessagesJSON;
 
       // For parallel execution, set rollup fields to match totals
       consolidatedPromptRun.TokensPromptRollup = totalPromptTokens;
@@ -2304,6 +2326,13 @@ export class AIPromptRunner extends BaseModelRunner {
       if (catalogConfiguration?.LLM?.ChatCompletionsToolsRequireNoReasoning === true) {
         chatParams.toolsRequireNoReasoning = true;
       }
+      // Under NativeImplicit control flow, the model answers directly in natural-language prose or
+      // invokes native tools rather than returning a JSON envelope. Clear any JSON responseFormat
+      // (including one inherited from modelSelectionPrompt) so providers do not force JSON output
+      // or reject combining tools with JSON mode.
+      if (decision.controlFlow === 'implicit' && chatParams.responseFormat === 'JSON') {
+        chatParams.responseFormat = undefined;
+      }
     }
 
     // Recorded even on the envelope path, so a run is always attributable to a path. The whole
@@ -2393,6 +2422,15 @@ export class AIPromptRunner extends BaseModelRunner {
     chatParams.tools = undefined;
     chatParams.toolChoice = undefined;
     chatParams.parallelToolCalls = undefined;
+    // Restore the envelope responseFormat if NativeImplicit cleared it when tools were attached.
+    const fallbackResponseFormat = this.resolveEffectiveResponseFormat(
+      prompt.ResponseFormat,
+      params.additionalParameters,
+      params.modelSelectionPrompt?.ResponseFormat,
+    );
+    if (fallbackResponseFormat) {
+      chatParams.responseFormat = fallbackResponseFormat as typeof prompt.ResponseFormat;
+    }
     // A history that already holds native turns — the assistant's call turn, the tool-result turn —
     // is refused once the declarations are gone (Gemini also polices their order), so the retry
     // would fail for a second, different reason and the loop would burn its remaining attempts on
@@ -2590,10 +2628,17 @@ export class AIPromptRunner extends BaseModelRunner {
       }
       // If none are set, effortLevel remains undefined and providers use their defaults
 
-      // Apply response format. A scope-level override (additionalParameters.responseFormat, populated
-      // by ApplyScopedPromptConfig from a ScopedPromptConfig row) takes precedence over the prompt
-      // default; 'Any' from either source stays silent so providers use their own default.
-      const effectiveResponseFormat = this.resolveEffectiveResponseFormat(prompt.ResponseFormat, params.additionalParameters);
+      // Apply response format. Precedence:
+      // 1. Scope-level override (additionalParameters.responseFormat from ScopedPromptConfig)
+      // 2. Executing prompt's ResponseFormat (when set to a concrete value other than 'Any')
+      // 3. modelSelectionPrompt's ResponseFormat (when BaseAgent executes a shared system prompt
+      //    like "Loop Agent Type: System Prompt" with ResponseFormat='Any' and ModelSelectionMode='Agent')
+      // An explicit 'Any' override stays silent so providers use their own default.
+      const effectiveResponseFormat = this.resolveEffectiveResponseFormat(
+        prompt.ResponseFormat,
+        params.additionalParameters,
+        params.modelSelectionPrompt?.ResponseFormat,
+      );
       if (effectiveResponseFormat) {
         chatParams.responseFormat = effectiveResponseFormat as typeof prompt.ResponseFormat;
 
@@ -2602,7 +2647,7 @@ export class AIPromptRunner extends BaseModelRunner {
           chatParams.modelSpecificResponseFormat = effectiveModelSpecificFormat;
         }
       } else {
-        // if response format is not set or set to Any (prompt or override), stay silent
+        // if response format is not set or set to Any across all layers, stay silent
         chatParams.responseFormat = undefined;
       }
 
@@ -2767,6 +2812,17 @@ export class AIPromptRunner extends BaseModelRunner {
 
       if (renderedPrompt !== firstRenderedPrompt) {
         this.recordRerenderedMessages(chatResult, prompt, params, model, vendorId, renderedPrompt);
+      }
+      // An empty completion (zero visible text, zero tool calls, and not a rejected tool call) is a
+      // failed LLM completion rather than a soft schema mismatch. Marking it failed here lets
+      // ExecuteWithFailover immediately try the next candidate before falling back to retries.
+      if (chatResult.success && this.isEmptyModelOutput(chatResult)) {
+        const emptyError = new Error('No output received from model');
+        chatResult.success = false;
+        chatResult.statusText = 'No output received';
+        chatResult.errorMessage = emptyError.message;
+        chatResult.exception = emptyError;
+        chatResult.errorInfo = ErrorAnalyzer.analyzeError(emptyError, driverClass);
       }
       RecordSentPrefixFingerprint(chatResult, sentPrefix);
       return recordStrippedMedia(chatResult);
@@ -3328,18 +3384,28 @@ export class AIPromptRunner extends BaseModelRunner {
    * - `false` means "force disable" (overrides code default, even if the driver says yes)
    */
   /**
-   * Resolves the effective response format for a run. A scope-level override — `additionalParameters.
-   * responseFormat`, set by `ApplyScopedPromptConfig` from a `ScopedPromptConfig` row — takes precedence
-   * over the prompt's own `ResponseFormat`. `'Any'` (or absent) from either source resolves to
-   * `undefined`, i.e. stay silent so the provider uses its own default.
+   * Resolves the effective response format for a run. Precedence:
+   *   1. `additionalParameters.responseFormat` (ScopedPromptConfig override; explicit `'Any'` stays silent)
+   *   2. `promptResponseFormat` (when concrete, i.e. not `'Any'` / absent)
+   *   3. `modelSelectionPromptResponseFormat` (inherits an agent's own prompt format — e.g. `'JSON'` —
+   *      when `BaseAgent` executes a shared agent-type system prompt whose `ResponseFormat` is `'Any'`)
    */
   private resolveEffectiveResponseFormat(
     promptResponseFormat: string | null | undefined,
     additionalParameters: Record<string, unknown> | undefined,
+    modelSelectionPromptResponseFormat?: string | null,
   ): string | undefined {
     const override = additionalParameters?.responseFormat as string | undefined;
-    const effective = override ?? promptResponseFormat ?? undefined;
-    return effective && effective !== 'Any' ? effective : undefined;
+    if (override !== undefined) {
+      return override !== 'Any' ? override : undefined;
+    }
+    if (promptResponseFormat && promptResponseFormat !== 'Any') {
+      return promptResponseFormat;
+    }
+    if (modelSelectionPromptResponseFormat && modelSelectionPromptResponseFormat !== 'Any') {
+      return modelSelectionPromptResponseFormat;
+    }
+    return undefined;
   }
 
   /**
@@ -3619,6 +3685,47 @@ export class AIPromptRunner extends BaseModelRunner {
           cumulativeCost += modelResult.data.usage.cost || 0;
         }
 
+        // Empty model output (zero visible text and zero tool calls) is a failed LLM completion,
+        // not a soft schema warning. Retry across ALL validation modes (including Warn and None)
+        // up to maxRetries instead of returning an empty/invalid payload on attempt 1.
+        if (this.isEmptyOutputFailure(modelResult)) {
+          const emptyMessage = modelResult.errorMessage || 'No output received from model';
+          const emptyValidationError = new ValidationErrorInfo('general', emptyMessage, undefined, ValidationErrorType.Failure);
+          validationAttempts.push({
+            attemptNumber: attempt + 1,
+            success: false,
+            errorMessage: emptyMessage,
+            validationErrors: [emptyValidationError],
+            rawOutput: '',
+            timestamp: new Date(),
+          });
+
+          if (attempt < maxRetries) {
+            lastError = new Error(emptyMessage);
+            LogStatus(`   ⚠️ Empty model output on attempt ${attempt + 1}, will retry (failed completion)`);
+            continue;
+          }
+
+          LogStatus(`   ⚠️ Empty model output on attempt ${attempt + 1}, stopping retries (max retries exceeded)`);
+          modelResult.success = false;
+          if (!modelResult.errorMessage) {
+            modelResult.errorMessage = emptyMessage;
+          }
+          const emptyValidationResult = new ValidationResult();
+          emptyValidationResult.Success = false;
+          emptyValidationResult.Errors = [emptyValidationError];
+          return {
+            modelResult,
+            parsedResult: { result: undefined, validationResult: emptyValidationResult },
+            validationAttempts,
+            cumulativeTokens: {
+              promptTokens: cumulativePromptTokens,
+              completionTokens: cumulativeCompletionTokens,
+              totalCost: cumulativeCost,
+            },
+          };
+        }
+
         // Parse and validate the result
         const { result, validationResult, validationErrors } = await this.parseAndValidateResultEnhanced(
           modelResult,
@@ -3717,6 +3824,38 @@ export class AIPromptRunner extends BaseModelRunner {
 
     // Should not reach here, but just in case
     throw lastError || new Error('Execution failed after all retry attempts');
+  }
+
+  /**
+   * True when a provider returned neither visible text nor native tool calls (and not a
+   * provider-rejected tool call that the tool loop is meant to correct).
+   */
+  private isEmptyModelOutput(modelResult: ChatResult): boolean {
+    const choice = modelResult.data?.choices?.[0];
+    const message = choice?.message;
+    const rawContent = message?.content;
+    const hasVisibleText = typeof rawContent === 'string'
+      ? rawContent.trim().length > 0
+      : Boolean(rawContent);
+    const hasToolCalls = (message?.toolCalls?.length ?? 0) > 0;
+    const isRejectedToolCall =
+      choice?.finish_reason === CHAT_FINISH_REASON_MALFORMED_TOOL_CALL ||
+      choice?.finish_reason === CHAT_FINISH_REASON_UNEXPECTED_TOOL_CALL;
+    return !hasVisibleText && !hasToolCalls && !isRejectedToolCall;
+  }
+
+  /**
+   * True when a model call produced an empty-output failure that should be retried regardless
+   * of whether the prompt's `ValidationBehavior` is `'Strict'`, `'Warn'`, or `'None'`.
+   */
+  private isEmptyOutputFailure(modelResult: ChatResult): boolean {
+    if (modelResult.success) {
+      return this.isEmptyModelOutput(modelResult);
+    }
+    if (modelResult.errorInfo?.severity === 'Fatal' || this.IsCallerCancellation(modelResult.errorInfo)) {
+      return false;
+    }
+    return /no output received from model/i.test(modelResult.errorMessage ?? '');
   }
 
   /**
@@ -4565,9 +4704,14 @@ export class AIPromptRunner extends BaseModelRunner {
     }
     // If neither is set, EffortLevel remains null (provider default was used)
 
-    // Always save the response format from the prompt if it exists
-    if (prompt.ResponseFormat && prompt.ResponseFormat !== 'Any') {
-      promptRun.ResponseFormat = prompt.ResponseFormat;
+    // Save the effective response format using the same precedence as executeModel
+    const effectiveResponseFormat = this.resolveEffectiveResponseFormat(
+      prompt.ResponseFormat,
+      params.additionalParameters,
+      params.modelSelectionPrompt?.ResponseFormat,
+    );
+    if (effectiveResponseFormat) {
+      promptRun.ResponseFormat = effectiveResponseFormat as typeof prompt.ResponseFormat;
     }
 
     // Save the actual values that will be used (prompt defaults overridden by additionalParameters).
@@ -4595,9 +4739,16 @@ export class AIPromptRunner extends BaseModelRunner {
     // (data, templateData) that the run's template-data capture mode allows.
     // Also capture callers that supply conversationMessages directly (e.g. templateMessageRole='none',
     // no rendered system prompt) — otherwise their assembled prompt would never be persisted.
-    const storedMessages = this.storedMessagesJSON(prompt, params, model, systemPromptText, vendorId);
-    if (storedMessages) {
-      promptRun.Messages = storedMessages;
+    // Finding 772: when OmitResultAndMessagesInRunLog is set (e.g., D41 blind-sampled Canon review),
+    // record this promptRun in _redactedRunLogs and store only a fixed redaction marker in Messages.
+    if (params.OmitResultAndMessagesInRunLog === true) {
+      AIPromptRunner._redactedRunLogs.add(promptRun);
+      promptRun.Messages = JSON.stringify([{ role: 'system', content: AIPromptRunner.REDACTED_BLIND_LOG_MARKER }]);
+    } else {
+      const storedMessages = this.storedMessagesJSON(prompt, params, model, systemPromptText, vendorId);
+      if (storedMessages) {
+        promptRun.Messages = storedMessages;
+      }
     }
 
     // Populate new retry tracking columns with initial values
@@ -4766,9 +4917,11 @@ export class AIPromptRunner extends BaseModelRunner {
         // happened, which is the honest value.
         run.ToolCallingMode = GetToolCallingMode(modelResult) ?? null;
         // The prompt this attempt actually sent, when it was rendered again for its own path.
-        const rerenderedMessages = AIPromptRunner._rerenderedMessages.get(modelResult);
-        if (rerenderedMessages) {
-          run.Messages = rerenderedMessages;
+        if (!AIPromptRunner._redactedRunLogs.has(run)) {
+          const rerenderedMessages = AIPromptRunner._rerenderedMessages.get(modelResult);
+          if (rerenderedMessages) {
+            run.Messages = rerenderedMessages;
+          }
         }
         this.applyChatResultFields(run, prompt, modelResult, parsedResult, endTime, executionTimeMS, validationAttempts, cumulativeTokens);
       }
@@ -4828,7 +4981,11 @@ export class AIPromptRunner extends BaseModelRunner {
       resultToSave = JSON.stringify(parsedResult.result);
     }
     
-    promptRun.Result = resultToSave;
+    const isRedactedLog = AIPromptRunner._redactedRunLogs.has(promptRun);
+    promptRun.Result = isRedactedLog ? AIPromptRunner.REDACTED_BLIND_LOG_MARKER : resultToSave;
+    if (isRedactedLog && promptRun.ErrorMessage) {
+      promptRun.ErrorMessage = AIPromptRunner.REDACTED_BLIND_LOG_MARKER;
+    }
 
     // Extract token usage and cost - use cumulative if retries occurred
     if (cumulativeTokens && validationAttempts && validationAttempts.length > 1) {
@@ -4881,20 +5038,46 @@ export class AIPromptRunner extends BaseModelRunner {
       promptRun.TokensCacheWrite = modelResult.data.usage.cacheWriteTokens ?? 0;
     }
 
-    // Save model-specific response details if available
+    // Save model-specific response details if available (redacted for blind samples, Finding 802)
     if (modelResult.modelSpecificResponseDetails) {
-      promptRun.ModelSpecificResponseDetails = JSON.stringify(modelResult.modelSpecificResponseDetails);
+      promptRun.ModelSpecificResponseDetails = isRedactedLog
+        ? JSON.stringify({ redacted: AIPromptRunner.REDACTED_BLIND_LOG_MARKER })
+        : JSON.stringify(modelResult.modelSpecificResponseDetails);
     }
 
-    // Populate retry tracking columns
+    this.applyValidationTrackingFields(
+      promptRun,
+      prompt,
+      modelResult,
+      parsedResult,
+      endTime,
+      executionTimeMS,
+      isRedactedLog,
+      validationAttempts,
+    );
+  }
+
+  /**
+   * Populates validation-retry, cancellation, and error-detail fields on `promptRun`, enforcing
+   * complete blind-sample redaction across every error/validation column (Findings 802 & 832).
+   */
+  private applyValidationTrackingFields(
+    promptRun: MJAIPromptRunEntityExtended,
+    prompt: MJAIPromptEntityExtended,
+    modelResult: ChatResult,
+    parsedResult: { result: unknown; validationResult?: ValidationResult },
+    endTime: Date,
+    executionTimeMS: number,
+    isRedactedLog: boolean,
+    validationAttempts?: ValidationAttempt[],
+  ): void {
+    const marker = AIPromptRunner.REDACTED_BLIND_LOG_MARKER;
     if (validationAttempts && validationAttempts.length > 0) {
-      // Update retry tracking columns
       promptRun.ValidationAttemptCount = validationAttempts.length;
       promptRun.SuccessfulValidationCount = validationAttempts.filter(a => a.success).length;
       promptRun.FinalValidationPassed = parsedResult.validationResult?.Success === true;
       promptRun.LastAttemptAt = endTime;
-      
-      // Calculate total retry duration (excluding first attempt)
+
       if (validationAttempts.length > 1) {
         const firstAttemptTime = validationAttempts[0].timestamp;
         const lastAttemptTime = validationAttempts[validationAttempts.length - 1].timestamp;
@@ -4902,15 +5085,13 @@ export class AIPromptRunner extends BaseModelRunner {
       } else {
         promptRun.TotalRetryDurationMS = 0;
       }
-      
-      // Get final validation error if any
+
       const finalAttempt = validationAttempts[validationAttempts.length - 1];
       if (!finalAttempt.success && finalAttempt.errorMessage) {
-        promptRun.FinalValidationError = finalAttempt.errorMessage.substring(0, 500); // Truncate to fit column
+        promptRun.FinalValidationError = isRedactedLog ? marker : finalAttempt.errorMessage.substring(0, 500);
         promptRun.ValidationErrorCount = finalAttempt.validationErrors?.length || 0;
       }
-      
-      // Find most common validation error
+
       if (validationAttempts.some(a => !a.success)) {
         const errorCounts = new Map<string, number>();
         validationAttempts.forEach(attempt => {
@@ -4919,23 +5100,22 @@ export class AIPromptRunner extends BaseModelRunner {
             errorCounts.set(attempt.errorMessage, count + 1);
           }
         });
-        
+
         if (errorCounts.size > 0) {
           const [commonError] = [...errorCounts.entries()].sort((a, b) => b[1] - a[1])[0];
-          promptRun.CommonValidationError = commonError.substring(0, 255); // Truncate to fit column
+          promptRun.CommonValidationError = isRedactedLog ? marker : commonError.substring(0, 255);
         }
       }
-      
-      // Store detailed attempts in JSON columns
+
       promptRun.ValidationAttempts = JSON.stringify(validationAttempts.map(a => ({
         attemptNumber: a.attemptNumber,
         success: a.success,
-        errorMessage: a.errorMessage,
+        errorMessage: isRedactedLog ? marker : a.errorMessage,
         validationErrorCount: a.validationErrors?.length || 0,
         timestamp: a.timestamp.toISOString(),
         outputLength: a.rawOutput?.length || 0
       })));
-      
+
       promptRun.ValidationSummary = JSON.stringify({
         totalAttempts: validationAttempts.length,
         successfulAttempts: validationAttempts.filter(a => a.success).length,
@@ -4951,44 +5131,41 @@ export class AIPromptRunner extends BaseModelRunner {
         schemaValidationUsed: !!(prompt.OutputExample && prompt.OutputType === 'object'),
         finalValidationErrors: parsedResult.validationResult?.Errors?.map(e => ({
           source: e.Source,
-          message: e.Message,
+          message: isRedactedLog ? marker : e.Message,
           type: e.Type,
-          value: e.Value
+          value: isRedactedLog ? marker : e.Value
         })) || [],
         validationDecision: this.getValidationDecisionDescription(
           parsedResult.validationResult?.Success || false,
           validationAttempts.length,
           promptRun.ValidationBehavior || 'Warn'
         ),
-        jsonRepairInfo: promptRun._jsonRepairInfo || null
+        jsonRepairInfo: isRedactedLog ? (promptRun._jsonRepairInfo ? { redacted: marker } : null) : (promptRun._jsonRepairInfo || null)
       });
     } else {
-      // No validation attempts (possibly skipped validation)
-      promptRun.ValidationAttemptCount = 1; // At least one attempt was made
+      promptRun.ValidationAttemptCount = 1;
       promptRun.SuccessfulValidationCount = parsedResult.validationResult?.Success !== false ? 1 : 0;
       promptRun.FinalValidationPassed = parsedResult.validationResult?.Success !== false;
       promptRun.LastAttemptAt = endTime;
       promptRun.TotalRetryDurationMS = 0;
 
-      // Even without validation, persist JSON repair info if a repair occurred
       if (promptRun._jsonRepairInfo) {
         promptRun.ValidationSummary = JSON.stringify({
-          jsonRepairInfo: promptRun._jsonRepairInfo
+          jsonRepairInfo: isRedactedLog ? { redacted: marker } : promptRun._jsonRepairInfo
         });
       }
     }
 
-    // Success and Status were set by FinalizeRunRecord from the outcome updatePromptRun passed it.
-    // A call the caller cancelled is recorded as cancelled, not as a failed model call.
     if (!modelResult.success && this.IsCallerCancellation(modelResult.errorInfo)) {
       promptRun.Status = 'Cancelled';
       promptRun.Cancelled = true;
       promptRun.CancellationReason = 'user_requested';
     }
 
-    // Set ErrorDetails if failed
     if (!promptRun.Success) {
-      if (!modelResult.success && modelResult.errorMessage) {
+      if (isRedactedLog) {
+        promptRun.ErrorDetails = marker;
+      } else if (!modelResult.success && modelResult.errorMessage) {
         promptRun.ErrorDetails = modelResult.errorMessage;
       } else if (parsedResult.validationResult?.Success === false) {
         promptRun.ErrorDetails = `Validation failed: ${parsedResult.validationResult.Errors?.map(e => e.Message).join(', ')}`;

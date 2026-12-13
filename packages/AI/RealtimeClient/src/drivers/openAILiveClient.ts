@@ -239,12 +239,12 @@ export class OpenAILiveClient extends BaseRealtimeClient {
 
         const nextPc = this.createPeerConnection();
         const nextSenders = this.micStream.getAudioTracks().map((track) => nextPc.addTrack(track, this.micStream!));
-        if (!this.remoteAudioEl) {
+        if (!this.IsListenOnly && !this.remoteAudioEl) {
             this.remoteAudioEl = this.createAudioSink();
         }
         let pendingRemoteStream: MediaStream | null = null;
         nextPc.ontrack = (e: RTCTrackEvent) => {
-            if (context.Abandoned || !e.streams[0]) {
+            if (this.IsListenOnly || context.Abandoned || !e.streams[0]) {
                 return;
             }
             if (this.peerConnection === nextPc && this.remoteAudioEl) {
@@ -631,6 +631,10 @@ export class OpenAILiveClient extends BaseRealtimeClient {
     }
 
     private attachRemoteAudio(pc: IRealtimePeerConnection): void {
+        if (this.IsListenOnly) {
+            this.remoteAudioEl = null;
+            return;
+        }
         this.remoteAudioEl = this.createAudioSink();
         pc.ontrack = (e: RTCTrackEvent) => {
             if (this.remoteAudioEl && e.streams[0]) {
@@ -905,9 +909,11 @@ export class OpenAILiveClient extends BaseRealtimeClient {
                     this.finalizeUserTranscript();
                 }
                 this.responseActive = true;
-                this.audioPlaying = true;
-                if (this.currentState !== 'speaking') {
-                    this.setState('speaking');
+                if (!this.IsListenOnly) {
+                    this.audioPlaying = true;
+                    if (this.currentState !== 'speaking') {
+                        this.setState('speaking');
+                    }
                 }
                 this.pendingAssistantText += delta;
                 this.emitTranscript({

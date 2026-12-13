@@ -31,15 +31,19 @@ import {
     SCRATCHPAD_TASKS_PLACEHOLDER,
 } from '../../constants';
 import type { ConversationToolCall } from '../../ConversationToolManager';
+import { type MemoryToolCall } from '../../MemoryToolManager';
 import type { MemoryWriteRequest } from '../../MemoryWriteManager';
 import { CompactAnsweredToolCallArguments, type NativeToolResult } from '../../native-tools/tool-result-turns';
 import { SafeResolveEffectiveAgentProperties } from '../AgentHelperResolver';
 import type { PayloadChangeResultSummary } from '../../PayloadManager';
-import { BuildPipelineToolDocs, type PipelineStage } from '../../pipeline';
+import { BuildPipelineToolDocs, type PipelineExecutionResult, type PipelineStage } from '../../pipeline';
 import { ApplyScopedPromptConfig, ScopedPromptConfigResolver } from '../../scoped-prompt-config-resolver';
+import { DeliverPipelineResult } from '../actions/NativeStepToolAnswer';
 import type { AgentRunContext } from '../AgentRunContext';
+import { AgentMessagingHelper } from '../messaging/AgentMessagingHelper';
 import { AgentPayloadHelper } from '../payload/AgentPayloadHelper';
 import { AgentNativeToolsAndPrefixCacheHelper } from './AgentNativeToolsAndPrefixCacheHelper';
+import { AppendEnvelopeInlineCallTurn } from './EnvelopeInlineTurnHelper';
 import type { BaseAgentPromptHelper } from './BaseAgentPromptHelper';
 
 /**
@@ -103,27 +107,10 @@ export class AgentPromptExecutionHelper {
         promptParams.conversationMessages = params.conversationMessages;
         promptParams.verbose = params.verbose;
 
-        ctx.Hooks.ApplyNativeTools(promptParams, params);
-
-        const effectiveDefaultEffortLevel =
-            SafeResolveEffectiveAgentProperties(params.agent)?.DefaultPromptEffortLevel ??
-            params.agent.DefaultPromptEffortLevel;
-        if (params.effortLevel !== undefined && params.effortLevel !== null) {
-            promptParams.effortLevel = params.effortLevel;
-            ctx.Hooks.LogStatus(`🎯 Using runtime effort level: ${params.effortLevel}`, true, params);
-        } else if (effectiveDefaultEffortLevel !== undefined && effectiveDefaultEffortLevel !== null) {
-            promptParams.effortLevel = effectiveDefaultEffortLevel;
-            ctx.Hooks.LogStatus(`🎯 Using agent default effort level: ${effectiveDefaultEffortLevel}`, true, params);
-        } else if (childPrompt && childPrompt.EffortLevel !== undefined && childPrompt.EffortLevel !== null) {
-            promptParams.effortLevel = childPrompt.EffortLevel;
-            ctx.Hooks.LogStatus(`🎯 Using child prompt effort level: ${childPrompt.EffortLevel}`, true, params);
-        }
-
-        const atInstance = await BaseAgentType.GetAgentTypeInstance(config.agentType);
-        await atInstance.InjectPayload<P>(payload, ctx.AgentTypeState, promptParams, {
-            agentId: params.agent.ID,
-            agentRunId: ctx.AgentRun?.ID,
-        });
+        const effectiveNativeProps = SafeResolveEffectiveAgentProperties(params.agent);
+        const nativeToolsCapable =
+            Boolean(ctx.AgentTypeInstance?.SupportsNativeToolCalls) &&
+            (effectiveNativeProps?.DeclareActionsAsNativeTools ?? params.agent?.DeclareActionsAsNativeTools) !== false;
 
         if (promptParams.data) {
             const agentTypePromptParams = promptParams.data.__agentTypePromptParams as Record<string, unknown> | undefined;
@@ -138,7 +125,7 @@ export class AgentPromptExecutionHelper {
             promptParams.data['_ARTIFACTS_ENABLED'] = ctx.Hooks.IsArtifactSupportEnabled(params.agent);
             if (artifactToolsEnabled && ctx.ArtifactToolManager.IsWorkspaceEnabled()) {
                 promptParams.data['_ARTIFACT_MANIFEST'] = ctx.ArtifactToolManager.ToManifestString();
-                if (ctx.Hooks.GetNativeControlConfig(params).NativeOnly) {
+                if (nativeToolsCapable) {
                     promptParams.data['_ARTIFACT_MANIFEST_NATIVE'] = ctx.ArtifactToolManager.ToManifestString({ nativeTools: true });
                 }
                 promptParams.data['_ARTIFACT_TOOLS'] = ctx.ArtifactToolManager.GetToolDocumentation();
@@ -159,9 +146,12 @@ export class AgentPromptExecutionHelper {
             const conversationToolsEnabled = agentTypePromptParams?.includeConversationToolsDocs !== false;
             if (conversationToolsEnabled && ctx.ConversationToolManager.IsAvailable) {
                 promptParams.data['_CONVERSATION_TOOLS'] = ctx.ConversationToolManager.GetToolDocumentation();
-                if (ctx.Hooks.GetNativeControlConfig(params).NativeOnly) {
+                if (nativeToolsCapable) {
                     promptParams.data['_CONVERSATION_TOOLS_NATIVE'] = ctx.ConversationToolManager.GetToolDocumentation(true);
                 }
+            }
+            if (ctx.MemoryToolManager?.IsAvailable) {
+                promptParams.data['_MEMORY_TOOLS'] = ctx.MemoryToolManager.GetToolDocumentation();
             }
 
             const memoryWritesDocsEnabled = agentTypePromptParams?.includeMemoryWritesDocs !== false;
@@ -178,6 +168,9 @@ export class AgentPromptExecutionHelper {
                 const pipelineDocs = BuildPipelineToolDocs(sourceNames);
                 if (pipelineDocs) {
                     promptParams.data['_PIPELINE_TOOLS'] = pipelineDocs;
+                    if (nativeToolsCapable) {
+                        promptParams.data['_PIPELINE_TOOLS_NATIVE'] = BuildPipelineToolDocs(sourceNames, { nativeTools: true });
+                    }
                 }
             }
 
@@ -185,6 +178,17 @@ export class AgentPromptExecutionHelper {
                 promptParams.nativeFileInputs = await ctx.ArtifactToolManager.GetNativeFileInputCandidates();
             }
         }
+
+        ctx.Hooks.ApplyNativeTools(promptParams, params);
+
+        const effectiveDefaultEffortLevel = effectiveNativeProps?.DefaultPromptEffortLevel ?? params.agent.DefaultPromptEffortLevel;
+        const runtimeEffort = params.effortLevel ?? effectiveDefaultEffortLevel ?? childPrompt?.EffortLevel;
+        if (runtimeEffort !== undefined && runtimeEffort !== null) {
+            promptParams.effortLevel = runtimeEffort;
+        }
+
+        const atInstance = await BaseAgentType.GetAgentTypeInstance(config.agentType);
+        await atInstance.InjectPayload<P>(payload, ctx.AgentTypeState, promptParams, { agentId: params.agent.ID, agentRunId: ctx.AgentRun?.ID });
 
         if (systemPrompt) {
             const childPromptParams: AIPromptParams = {
@@ -194,24 +198,14 @@ export class AgentPromptExecutionHelper {
                 conversationMessages: params.conversationMessages,
                 templateMessageRole: 'user',
                 verbose: params.verbose,
+                ...(params.effortLevel ?? effectiveDefaultEffortLevel ? { effortLevel: (params.effortLevel ?? effectiveDefaultEffortLevel)! } : {}),
+                ...(params.apiKeys?.length ? { apiKeys: params.apiKeys } : {}),
+                CredentialScope: params.CredentialScope,
+                ...(params.configurationId ? { configurationId: params.configurationId } : {}),
             };
-
-            if (params.effortLevel !== undefined && params.effortLevel !== null) {
-                childPromptParams.effortLevel = params.effortLevel;
-            } else if (effectiveDefaultEffortLevel !== undefined && effectiveDefaultEffortLevel !== null) {
-                childPromptParams.effortLevel = effectiveDefaultEffortLevel;
-            }
-
-            if (params.apiKeys && params.apiKeys.length > 0) {
-                childPromptParams.apiKeys = params.apiKeys;
-            }
-            childPromptParams.CredentialScope = params.CredentialScope;
-
             if (params.configurationId) {
                 promptParams.configurationId = params.configurationId;
-                childPromptParams.configurationId = params.configurationId;
             }
-
             promptParams.childPrompts = [new ChildPromptParam(childPromptParams, agentType.AgentPromptPlaceholder)];
         } else {
             if (params.apiKeys && params.apiKeys.length > 0) {
@@ -680,6 +674,8 @@ export class AgentPromptExecutionHelper {
                 }
             }
 
+            AppendEnvelopeInlineCallTurn(ctx, params, initialNextStep);
+
             const artifactToolCalls = initialNextStep.artifactToolCalls as ArtifactToolCall[] | undefined;
             const artifactToolsExecutedThisTurn = !!artifactToolCalls?.length;
             if (artifactToolsExecutedThisTurn) {
@@ -717,19 +713,78 @@ export class AgentPromptExecutionHelper {
                 }
             }
 
+            const memoryToolCalls = initialNextStep.memoryToolCalls as MemoryToolCall[] | undefined;
+            if (memoryToolCalls?.length) {
+                if (ctx.MemoryToolManager?.IsAvailable) {
+                    const limitCheck = await ctx.MemoryToolManager.SelectCallsForTurn(memoryToolCalls);
+                    const cappedCalls = limitCheck.SelectedCalls;
+                    ctx.Hooks.LogStatus(
+                        limitCheck.LimitHit
+                            ? `[MemoryTools] ${limitCheck.CapReason}`
+                            : `[MemoryTools] LLM requested ${memoryToolCalls.length} tool call(s) (executing ${cappedCalls.length}): ${cappedCalls.map((c) => c.tool).join(', ')}`,
+                        true,
+                        params
+                    );
+                    const memoryToolResults = await Promise.all(
+                        cappedCalls.map(async (call) => {
+                            const toolStep = await ctx.Hooks.CreateStepEntity({
+                                stepType: 'Tool',
+                                stepName: `Memory Tool: ${call.tool}`,
+                                contextUser: params.contextUser,
+                                inputData: { tool: call.tool, input: call.input },
+                            });
+                            const executed = await ctx.MemoryToolManager!.ExecuteSingleToolCall(call);
+                            await ctx.Hooks.FinalizeStepEntity(
+                                toolStep,
+                                executed.result.success,
+                                executed.result.success ? undefined : executed.result.errorMessage,
+                                {
+                                    tool: executed.tool,
+                                    input: executed.input,
+                                    result: executed.result,
+                                    durationMs: executed.durationMs,
+                                    ...(limitCheck.LimitHit
+                                        ? {
+                                              MaxMemoryToolCallsCapHit: true,
+                                              MaxCallsPerTurn: limitCheck.MaxCallsPerTurn,
+                                              RequestedCalls: limitCheck.RequestedCount,
+                                              DroppedCalls: limitCheck.DroppedCount,
+                                          }
+                                        : {}),
+                                }
+                            );
+                            return executed;
+                        })
+                    );
+                    const formatted = ctx.MemoryToolManager.FormatResultsForPrompt(memoryToolResults, limitCheck);
+                    if (formatted && Array.isArray(params.conversationMessages)) {
+                        params.conversationMessages.push({
+                            role: 'user',
+                            content: formatted,
+                        });
+                    }
+                } else {
+                    ctx.Hooks.LogStatus(
+                        `[MemoryTools] LLM requested memory tools but AllowInFlightMemorySearch is disabled — ignored`,
+                        true,
+                        params
+                    );
+                }
+            }
+
             const memoryWrites = initialNextStep.memoryWrites as MemoryWriteRequest[] | undefined;
             if (memoryWrites?.length) {
                 await ctx.Hooks.ProcessMemoryWritesForTurn(memoryWrites, params);
             }
 
+            let pipelineResult: PipelineExecutionResult | undefined;
             if (initialNextStep.pipeline?.steps?.length) {
                 ctx.Hooks.LogStatus(
                     `[Pipeline] LLM requested a ${initialNextStep.pipeline.steps.length}-stage pipeline: ${(initialNextStep.pipeline.steps as PipelineStage[]).map((s) => (s.tool as string) ?? Object.keys(s)[0]).join(' | ')}`,
                     true,
                     params
                 );
-                const pipelineResult = await ctx.Hooks.ExecutePipelineAsStep(initialNextStep.pipeline, params);
-                ctx.Hooks.InjectPipelineResultMessage(params, pipelineResult);
+                pipelineResult = await ctx.Hooks.ExecutePipelineAsStep(initialNextStep.pipeline, params);
             }
 
             const decisions = initialNextStep.decisions;
@@ -758,6 +813,10 @@ export class AgentPromptExecutionHelper {
                 draft ? draft.payload : finalPayload,
                 stepEntity
             );
+
+            if (pipelineResult) {
+                DeliverPipelineResult(ctx, params, updatedNextStep, pipelineResult);
+            }
 
             const resolved = ctx.PayloadHelper.ResolveTurnPayload(ctx, updatedNextStep, finalPayload, draft);
             finalPayload = resolved.payload;

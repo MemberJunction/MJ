@@ -257,6 +257,34 @@ describe('ComputerUseEngine.Replay', () => {
         expect(result.Replay?.Diverged).toBe(0);
     });
 
+    it('substitutes %baseUrl% in step precondition, postcondition, and goal postconditions during replay', async () => {
+        const engine = new ComputerUseEngine();
+        const adapter = new FakeAdapter();
+        adapter.visible.set('#nav', true);
+        adapter.clickNavigates.set('#nav', 'http://localhost:4201/app/data');
+        engine.SetBrowserAdapter(adapter);
+
+        const params = baseParams();
+        params.StartUrl = 'http://localhost:4201/';
+        params.VariableValues = { baseUrl: 'http://localhost:4201' };
+
+        const step = clickStep('#nav', { urlBefore: '%baseUrl%/', postUrl: '%baseUrl%/app/data' });
+        const goalPost = new GoalPostcondition();
+        goalPost.Kind = 'url';
+        goalPost.UrlPattern = '%baseUrl%/app/data';
+        const t = trace([step]);
+        t.GoalPostconditions = [goalPost];
+
+        const result = await engine.Replay(t, params);
+
+        expect(result.Status).toBe('Completed');
+        expect(result.Replay?.AllStepsSucceeded).toBe(true);
+        expect(result.Replay?.Diverged).toBe(0);
+        // Trace stays tokenized (never mutated with concrete runtime URLs).
+        expect(t.Steps[0].Precondition.UrlPattern).toBe('%baseUrl%/');
+        expect(t.GoalPostconditions[0].UrlPattern).toBe('%baseUrl%/app/data');
+    });
+
     it('clicks the element the step recorded, not whatever its stale selector now resolves to', async () => {
         // The recorded selector is an absolute xpath. After a DOM reshuffle it still
         // resolves — to a different element — so the click "succeeds" and silently

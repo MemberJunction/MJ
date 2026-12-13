@@ -12,6 +12,7 @@ import { DatabasePlatform } from "./platformSQL";
 import { ParsePlatformVariants, PlatformVariantsJSON, ResolvePlatformVariant } from "./platformVariants";
 import { UUIDsEqual } from "@memberjunction/global";
 import { GetDialect } from "@memberjunction/sql-dialect";
+import { IsUnscopedAnonymousMagicLinkUser, ResolveRLSScopeResourceID } from "./rlsSessionIdentity";
 
 /**
  * Represents the tenant context for a given request in a multi-tenant deployment.
@@ -86,6 +87,20 @@ export interface APIKeyActingContext {
      * filter to `(1=0)` (match nothing), same as any unresolved token.
      */
     ActingCompanyIDs?: string[];
+}
+
+/**
+ * Per-statement server-stamped scope for explicitly audited `Support & Compliance` reads
+ * (Master Plan §4.3 / W3). Carried strictly on a cloned {@link UserInfo} populated ONLY by
+ * audited server security hooks (`ConversationReadSecurityHook`) — completely separate from
+ * {@link MagicLinkScope} and {@link APIKeyActingContext} so neither a magic-link share nor an
+ * API key acting context can ever satisfy Support & Compliance RLS predicates.
+ */
+export interface SupportAccessScope {
+    /** Target conversation owner user UUID (`mj.support_scope_user_id` / `{{SupportScopeUserID}}`). */
+    readonly UserID?: string;
+    /** Target single conversation UUID (`mj.support_scope_conversation_id` / `{{SupportScopeConversationID}}`). */
+    readonly ConversationID?: string;
 }
 
 /**
@@ -320,6 +335,21 @@ export class UserInfo extends BaseInfo {
     }
     public set APIKeyActingContext(value: APIKeyActingContext | undefined) {
         this._aPIKeyActingContext = value;
+    }
+
+    private _supportAccessScope?: SupportAccessScope = undefined;
+
+    /**
+     * Per-statement audited Support & Compliance read scope. Set ONLY by trusted server
+     * security hooks on a cloned `UserInfo` — never populated from client headers, GraphQL
+     * variables, magic-link claims, or API-key acting contexts (W3). Consumed by Support &
+     * Compliance RLS filters via `{{SupportScopeUserID}}` and `{{SupportScopeConversationID}}`.
+     */
+    public get SupportAccessScope(): SupportAccessScope | undefined {
+        return this._supportAccessScope;
+    }
+    public set SupportAccessScope(value: SupportAccessScope | undefined) {
+        this._supportAccessScope = value;
     }
 
     private _impersonationContext?: ImpersonationSessionContext = undefined;
@@ -626,14 +656,28 @@ export class RowLevelSecurityFilterInfo extends BaseInfo {
         const rawFilterText = options?.platform ? this.GetPlatformFilterText(options.platform) : this.FilterText;
         const allowBracketIdentifiers = RowLevelSecurityFilterInfo.allowsBracketIdentifiers(options?.platform);
         const ret = this.substituteTokens(rawFilterText, user, allowBracketIdentifiers);
-        const unresolvedMatch = ret.match(/\{\{(?:User|Acting)\w+\}\}/);
+        const unresolvedMatch = ret.match(/\{\{(?:User\w+|Acting\w+|ScopeResource\w+|SupportScope\w+|IsAnonymous)\}\}/);
         if (unresolvedMatch) {
-            if (options?.unresolvedBehavior === 'match-nothing') {
-                // API-key row filters fail closed AND diagnosably: '' substitution is only
-                // safe for equality shapes (Col <> '' or LIKE '%%' match everything), so an
-                // unresolved token collapses the ENTIRE filter to a predicate that matches
-                // nothing regardless of the expression's operators.
-                LogError('Row filter has unresolved token after markup — resolving filter to (1=0): ' + unresolvedMatch[0] + ' in filter: ' + rawFilterText);
+            const failClosedUnresolved =
+                user != null &&
+                this.isFailClosedUser(user) &&
+                unresolvedMatch[0].startsWith('{{User');
+            // Session-scoped {{Acting*}}, {{IsAnonymous}}, and fail-closed {{User*}} tokens cannot stay
+            // literal when unresolved (e.g. `'{{IsAnonymous}}' <> '1'` or inline/unquoted
+            // `Email LIKE '%{{UserEmail}}%' OR OwnerID = {{UserID}}`); fail closed to (1=0).
+            if (
+                options?.unresolvedBehavior === 'match-nothing' ||
+                (options?.unresolvedBehavior !== 'legacy' &&
+                    (unresolvedMatch[0].startsWith('{{Acting') ||
+                        unresolvedMatch[0] === '{{IsAnonymous}}' ||
+                        failClosedUnresolved))
+            ) {
+                // Fail closed AND diagnosably: '' substitution is only safe for equality shapes
+                // (Col <> '' or LIKE '%%' match everything), so an unresolved token collapses
+                // the ENTIRE filter to a predicate that matches nothing regardless of operators.
+                if (options?.unresolvedBehavior === 'match-nothing' || failClosedUnresolved) {
+                    LogError('Row filter has unresolved token after markup — resolving filter to (1=0): ' + unresolvedMatch[0] + ' in filter: ' + rawFilterText);
+                }
                 return '(1=0)';
             }
             LogError('RLS filter has unresolved token after markup: ' + unresolvedMatch[0] + ' in filter: ' + rawFilterText);
@@ -656,7 +700,7 @@ export class RowLevelSecurityFilterInfo extends BaseInfo {
      */
     public MarkupFilterParameterized(user: UserInfo, binder: RowFilterParameterBinder, options?: MarkupFilterOptions): string {
         const literal = this.MarkupFilterText(user, options);
-        if (!user || (literal === '(1=0)' && options?.unresolvedBehavior === 'match-nothing')) {
+        if (!user || literal === '(1=0)') {
             return literal;
         }
         const rawFilterText = options?.platform ? this.GetPlatformFilterText(options.platform) : this.FilterText;
@@ -677,6 +721,13 @@ export class RowLevelSecurityFilterInfo extends BaseInfo {
             // `'{{Token}}'` / `N'{{Token}}'` tokens with an empty resolved value become SQL NULL
             // (never breaking out of embedded escaped quotes inside larger string literals).
             ret = this.replaceEmptyWholeLiteralTokensWithNull(ret, user, allowBracketIdentifiers);
+            if (this.isFailClosedUser(user)) {
+                // Fail-closed anonymous / blank-ID users produce EMPTY_RLS_SESSION_STAMP on DB RLS;
+                // never substitute User* (e.g. SHARED_ANONYMOUS_USER_ID), SupportScope*, or Acting*
+                // into any inline/unquoted position, and resolve scalar session tokens to ''.
+                ret = ret.replace(/\{\{(?:ScopeResourceID|ScopeResourceType|SupportScopeUserID|SupportScopeConversationID|IsAnonymous)\}\}/g, () => '');
+                return ret;
+            }
             const keys = Object.keys(user)
             for (let i = 0; i < keys.length; i++) {
                 const key = keys[i];
@@ -703,10 +754,11 @@ export class RowLevelSecurityFilterInfo extends BaseInfo {
                     }
                 }
             }
-            // Per-session magic-link resource scope. Whole-literal empty scopes already became
-            // SQL NULL above; any remaining inline occurrences inside larger literals become ''.
+            // Per-session magic-link resource scope (with AnonymousVisitorID fallback when
+            // IsMagicLinkAnonymous === true, matching BuildRLSSessionStamp). Whole-literal empty
+            // scopes already became SQL NULL above; any remaining inline occurrences become ''.
             const scope = user.MagicLinkScope;
-            const rawScopeID = scope?.ResourceID ?? '';
+            const rawScopeID = ResolveRLSScopeResourceID(user) ?? '';
             const rawScopeType = scope?.ResourceType ?? '';
             if (rawScopeID.length === 0) {
                 ret = ret.replace(/\{\{ScopeResourceID\}\}/g, () => '');
@@ -720,6 +772,27 @@ export class RowLevelSecurityFilterInfo extends BaseInfo {
                 const scopeType = rawScopeType.replace(/'/g, "''");
                 ret = ret.replace(/\{\{ScopeResourceType\}\}/g, () => scopeType);
             }
+
+            // Dedicated audited Support & Compliance scope (W3). Whole-literal empty scopes
+            // already became SQL NULL above; remaining inline occurrences become ''.
+            const supportScope = user.SupportAccessScope;
+            const rawSupportUserID = supportScope?.UserID ?? '';
+            const rawSupportConvID = supportScope?.ConversationID ?? '';
+            if (rawSupportUserID.length === 0) {
+                ret = ret.replace(/\{\{SupportScopeUserID\}\}/g, () => '');
+            } else {
+                const supportUserID = rawSupportUserID.replace(/'/g, "''");
+                ret = ret.replace(/\{\{SupportScopeUserID\}\}/g, () => supportUserID);
+            }
+            if (rawSupportConvID.length === 0) {
+                ret = ret.replace(/\{\{SupportScopeConversationID\}\}/g, () => '');
+            } else {
+                const supportConvID = rawSupportConvID.replace(/'/g, "''");
+                ret = ret.replace(/\{\{SupportScopeConversationID\}\}/g, () => supportConvID);
+            }
+
+            const isAnonymousVal = this.scalarTokenValue('IsAnonymous', user) ?? '';
+            ret = ret.replace(/\{\{IsAnonymous\}\}/g, () => isAnonymousVal);
 
             ret = this.resolveActingTokens(ret, user);
         }
@@ -781,20 +854,55 @@ export class RowLevelSecurityFilterInfo extends BaseInfo {
         return GetDialect(platform).Lexical.IdentifierQuotes.some(q => q.Open === '[');
     }
 
+    private isFailClosedUser(user: UserInfo): boolean {
+        return IsUnscopedAnonymousMagicLinkUser(user);
+    }
+
     /**
      * The value a scalar token resolves to for `user`, unescaped, or undefined when it does not
      * resolve (or is the list token, which stays literal). Same rules as {@link substituteTokens}.
      */
     private scalarTokenValue(token: string, user: UserInfo): string | undefined {
+        if (this.isFailClosedUser(user)) {
+            if (token === 'ActingOrganizationID' || token === 'ActingPersonID' || token === 'ActingScopeID') {
+                return undefined;
+            }
+            if (
+                token === 'ScopeResourceID' ||
+                token === 'ScopeResourceType' ||
+                token === 'SupportScopeUserID' ||
+                token === 'SupportScopeConversationID' ||
+                token === 'IsAnonymous'
+            ) {
+                return '';
+            }
+            if (token.startsWith('User')) {
+                const key = token.slice('User'.length);
+                return Object.keys(user).includes(key) ? '' : undefined;
+            }
+            return undefined;
+        }
         if (token === 'ScopeResourceID') {
-            return user.MagicLinkScope?.ResourceID ?? '';
+            return ResolveRLSScopeResourceID(user) ?? '';
         }
         if (token === 'ScopeResourceType') {
             return user.MagicLinkScope?.ResourceType ?? '';
         }
+        if (token === 'SupportScopeUserID') {
+            return user.SupportAccessScope?.UserID ?? '';
+        }
+        if (token === 'SupportScopeConversationID') {
+            return user.SupportAccessScope?.ConversationID ?? '';
+        }
         if (token === 'ActingOrganizationID' || token === 'ActingPersonID' || token === 'ActingScopeID') {
             const value = user.APIKeyActingContext?.[token];
             return value != null && value.length > 0 ? value : undefined;
+        }
+        if (token === 'IsAnonymous') {
+            if (!user.ID || user.ID.trim().length === 0) {
+                return '';
+            }
+            return user.IsMagicLinkAnonymous || Boolean(user.WidgetGuestContext) ? '1' : '0';
         }
         if (token.startsWith('User')) {
             const key = token.slice('User'.length);

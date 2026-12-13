@@ -18,7 +18,7 @@
  * @module @memberjunction/ai-agents
  */
 
-import { LogWarning, Metadata, type EntityInfo, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { LogWarning, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import {
     CanonGraphEngine, CanUserReadEntity, ComputeTermCoverageScore, FormatGraphNodeKey, GraphEngine,
     IsConceptEffectiveAsOf, IsFieldReadableByAll, IsGraphConceptStatusVisible,
@@ -31,7 +31,7 @@ import {
 import { AIEngine } from '@memberjunction/aiengine';
 import { RerankerService } from '@memberjunction/ai-reranker';
 import type { SearchResultItem } from '@memberjunction/search-engine';
-import { IndexByUUID, MJGlobal, NormalizeUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { IndexByUUID, MJGlobal, NormalizeUUID, UUIDMap, UUIDSet, UUIDsEqual, uuidv4 } from '@memberjunction/global';
 import { AgentContextInjector } from '../agent-context-injector';
 import { AgentPreExecutionRAG, type AgentPreExecutionRAGResult } from '../agent-pre-execution-rag';
 import { SafeResolveEffectiveAgentProperties } from '../helpers/AgentHelperResolver';
@@ -40,13 +40,21 @@ import {
     AssembleCanonContextPrompt, CollectAncestorAgentIds, DetectRuntimeInstanceConstraintConflicts,
     FormatConceptCitationToken, FormatStructuralNodeCitationToken,
     RaiseRuntimeConstraintConflictRequests, ResolveCanonContextBudget, ResolveOwnerIsolatedInstanceContext,
+    type AssembledCanonContextPrompt,
 } from './CanonContextFormatting';
 import {
     BuildAuthorityRankMap, ExtractQuestionTerms, FilterUsableCanonGraphs,
-    ParseConceptSynonyms, ResolveCanonGraphScope,
+    MatchVisibleEntitySeedsFromQuestion, ParseConceptSynonyms, ResolveCanonGraphScope,
 } from './CanonQuestionTerms';
 import { ExpandCanonSubgraphAcrossGraphs, ResolveCanonContextConfig, type CanonContextConfig } from './CanonContextConfig';
-import { EmitCanonGapAlerts, PersistCanonContextItems, RecordCitedCanonConcepts, SanitizeStructuralEdgesForPrincipals } from './CanonContextTelemetry';
+import { ApplyRandomHoldout, type CanonRandomHoldoutArm } from './CanonRandomHoldout';
+import {
+    EmitCanonGapAlerts,
+    PersistCanonContextItems,
+    RecordCitedCanonConcepts,
+    SanitizeStructuralEdgesForPrincipals,
+    type PersistRandomHoldoutTelemetry,
+} from './CanonContextTelemetry';
 import type {
     CanonAmbiguousTerm, CanonAnswerability, CanonCitationRecordResult, CanonConceptOriginRoute,
     CanonContextResolverParams, CanonContextResult, CanonOpenContradiction, CanonResolvedConceptItem,
@@ -58,9 +66,90 @@ const GRAPH_CONCEPTS_ENTITY_LOWER = 'mj: graph concepts';
 const ENTITIES_ENTITY = 'MJ: Entities';
 const ENTITIES_ENTITY_LOWER = 'mj: entities';
 const ENTITY_METADATA_PROVIDER_CLASS_LOWER = 'entitymetadataedgeprovider';
-const MJ_PREFIX_LOWER = 'mj: ';
-const MIN_ENTITY_MATCH_LENGTH = 3; // Avoid matching 1-2 character abbreviations inside unrelated prose
-const MAX_ENTITY_MATCH_QUESTION_LENGTH = 2_000; // Bounds entity-seed scan length against pathological prompts
+const ENTITY_MATCH_TRUNCATED_CAP = 'entity_match_question_truncated';
+
+interface ConceptEntryCandidate { readonly ConceptID: string; readonly Score: number; readonly OriginRoute: CanonConceptOriginRoute; }
+
+interface ConceptGraphScopeContext {
+    readonly params: CanonContextResolverParams;
+    readonly config: CanonContextConfig;
+    readonly provider: IMetadataProvider;
+    readonly usableGraphs: readonly MJGraphEntity[];
+    readonly usableGraphIds: UUIDSet;
+    readonly usableGraphsById: UUIDMap<MJGraphEntity>;
+    readonly effectiveAsOf: Date | string;
+    readonly audienceReaders: readonly UserInfo[] | undefined;
+    readonly includeProposed: boolean;
+}
+
+interface SemanticTermOutcome {
+    readonly ResolvedTerms: CanonResolvedTerm[];
+    readonly AmbiguousTerms: CanonAmbiguousTerm[];
+    readonly UnknownTerms: string[];
+    readonly UnavailableReason?: string;
+    readonly CapsHit: readonly string[];
+}
+
+interface SemanticSeedResolutionResult extends SemanticTermOutcome {
+    readonly Seeds: readonly GraphNodeRef[];
+    readonly ConceptEntries: readonly ConceptEntryCandidate[];
+    readonly WithheldHits: readonly { readonly Hit: SemanticWithheldConceptHit; readonly TermKey: string }[];
+    readonly TermResolutions: ConceptResolution[];
+}
+
+interface ConceptSubgraphPhaseResult extends SemanticTermOutcome {
+    readonly Concepts: CanonResolvedConceptItem[];
+    readonly Withheld: CanonWithheldConceptTrace[];
+    readonly WithheldGraphByTermKey: Map<string, string>;
+    readonly Subgraph: GraphSubgraph;
+    readonly CoverageScore: number;
+    readonly DuplicateConceptsCollapsed: number;
+}
+
+interface ResolutionSideEffectsInput {
+    readonly Params: CanonContextResolverParams;
+    readonly Provider: IMetadataProvider;
+    readonly Telemetry: {
+        readonly RetrievedConcepts: readonly CanonResolvedConceptItem[];
+        readonly WithheldConcepts: readonly CanonWithheldConceptTrace[];
+        readonly RandomHoldout: PersistRandomHoldoutTelemetry | null;
+        readonly Assembled: AssembledCanonContextPrompt;
+    };
+    readonly GapAlerts: {
+        readonly Answerability: CanonAnswerability;
+        readonly WithheldGraphByTermKey: ReadonlyMap<string, string>;
+        readonly TargetGraph: MJGraphEntity | null;
+        readonly ReadableGraphsById: UUIDMap<MJGraphEntity>;
+    };
+    readonly InstanceConflicts: { readonly OwnerUserID: string | null; readonly Conflicts: readonly AgentConstraintConflict[] };
+}
+
+function buildEmptyCanonContextResult(unavailableReason: string): CanonContextResult {
+    return {
+        PromptText: '', Concepts: [], ConstraintNotes: [], CanonicalBehaviorNotes: [],
+        ProvisionalNotes: [], EstablishedNotes: [], Examples: [], EvidenceChunks: [],
+        ScopedPromptParts: [], RAGResult: null, Subgraph: { Nodes: [], Edges: [] },
+        StructuralNodes: [], StructuralEdges: [],
+        Answerability: {
+            ResolvedTerms: [], AmbiguousTerms: [], UnknownTerms: [], OpenContradictions: [],
+            CoverageScore: 0, UnavailableReason: unavailableReason,
+        },
+        ContextItemIDs: [], GapAlertAuditLogIDs: [],
+        BudgetStats: {
+            TotalItems: 0, TotalChars: 0, DroppedConcepts: 0, DroppedNotes: 0, DroppedExamples: 0,
+            DroppedChunks: 0, DroppedStructuralItems: 0, DuplicateConceptsCollapsed: 0,
+            ItemsDroppedForBudget: 0, CharsLimitHit: false, CapsHit: [],
+        },
+        InstanceConstraintConflicts: [], InstanceConflictRequestIDs: [],
+    };
+}
+
+let warnedMissingProvider = false;
+
+/** Resets the one-time missing-provider warning latch (unit tests only, Finding 615). */
+export function ResetCanonContextResolverMissingProviderWarningForTest(): void {
+    warnedMissingProvider = false;
+}
 
 /**
  * Single governed Canon context resolver (Wave 4, Slice 4.3 / U5).
@@ -73,18 +162,23 @@ export class CanonContextResolver {
      * D44 gap alerts.
      */
     public async Resolve(params: CanonContextResolverParams): Promise<CanonContextResult> {
-        const provider = params.Provider ?? Metadata.Provider;
+        const provider = params.Provider ?? GraphEngine.Instance.ProviderToUse;
+        if (!provider) {
+            if (!warnedMissingProvider) {
+                warnedMissingProvider = true;
+                LogWarning('CanonContextResolver: no metadata provider is available; failing closed and returning empty Canon context without throwing.');
+            }
+            return buildEmptyCanonContextResult('No metadata provider is available; Canon context resolution failed closed.');
+        }
+
         const config = await ResolveCanonContextConfig(params.ContextUser, provider);
         const budget = ResolveCanonContextBudget({
-            MaxTotalItems: params.Budget?.MaxTotalItems ?? config.MaxTotalItems,
-            MaxTotalChars: params.Budget?.MaxTotalChars ?? config.MaxTotalChars,
-            MaxConcepts: params.Budget?.MaxConcepts,
-            MaxNotes: params.Budget?.MaxNotes ?? config.MaxNotes,
-            MaxExamples: params.Budget?.MaxExamples ?? config.MaxExamples,
-            MaxSearchResults: params.Budget?.MaxSearchResults,
+            MaxTotalItems: params.Budget?.MaxTotalItems ?? config.MaxTotalItems, MaxTotalChars: params.Budget?.MaxTotalChars ?? config.MaxTotalChars,
+            MaxConcepts: params.Budget?.MaxConcepts, MaxNotes: params.Budget?.MaxNotes ?? config.MaxNotes,
+            MaxExamples: params.Budget?.MaxExamples ?? config.MaxExamples, MaxSearchResults: params.Budget?.MaxSearchResults,
         });
         const capsHit = new Set<string>();
-        const includeSynonymsInPrompt = params.IncludeSynonymsInPrompt !== false;
+        const includeSynonymsInPrompt = params.IncludeSynonymsInPrompt ?? config.IncludeSynonymsInPrompt;
         const effectiveAsOf = ResolveEffectiveAsOfDate(params.AsOfDate);
         const audienceReaders = params.AudienceReaders ? [...params.AudienceReaders] : undefined;
         const sharedOnly = Boolean(audienceReaders && audienceReaders.length > 0);
@@ -106,76 +200,27 @@ export class CanonContextResolver {
         const usableGraphIds = new UUIDSet(usableGraphs.map((g) => g.ID));
         const usableGraphsById = IndexByUUID(usableGraphs);
 
-        // Run independent context routes concurrently:
-        // 1. Canon concept resolution (explicit Seeds OR semantic-by-meaning Question/Terms)
-        // 2. Notes & examples (AgentContextInjector)
-        // 3. Pre-execution RAG + GraphSearchProvider lane (AgentPreExecutionRAG)
-        // 4. Scoped prompt parts & Instance persona/instructions
         const [conceptPhase, memoryPhase, ragResult] = await Promise.all([
             this.resolveCanonConceptsAndSubgraph({
-                params, config, capsHit, provider, usableGraphs, usableGraphIds, usableGraphsById,
+                params, config, provider, usableGraphs, usableGraphIds, usableGraphsById,
                 effectiveAsOf, audienceReaders, includeProposed,
             }),
             this.resolveNotesAndExamples(params, sharedOnly, config, budget, capsHit),
             this.resolvePreExecutionRAG(params, audienceReaders, config, capsHit),
         ]);
+        for (const cap of conceptPhase.CapsHit) capsHit.add(cap);
 
         const scopedPromptParts = this.resolveScopedPromptParts(params);
         const instanceCtx = ResolveOwnerIsolatedInstanceContext(params);
+        const merged = await this.mergeRagAndCanonConcepts({
+            conceptPhase, ragResult, usableGraphsById, includeProposed, effectiveAsOf,
+            contextUser: params.ContextUser, audienceReaders, provider,
+        });
 
-        // Merge & deduplicate concepts arriving from RAG's GraphSearchProvider lane against
-        // concepts resolved directly from CanonGraphEngine / Seeds (strictly 1 entry per ConceptID!).
-        const mergedConcepts = new UUIDMap<CanonResolvedConceptItem>();
-        let duplicateConceptsCollapsed = conceptPhase.DuplicateConceptsCollapsed;
-
-        for (const concept of conceptPhase.Concepts) {
-            const existing = mergedConcepts.Get(concept.ConceptID);
-            if (existing) {
-                duplicateConceptsCollapsed++;
-                if (concept.Score > existing.Score) {
-                    mergedConcepts.Set(concept.ConceptID, concept);
-                }
-            } else {
-                mergedConcepts.Set(concept.ConceptID, concept);
-            }
-        }
-
-        const nonConceptChunks: SearchResultItem[] = [];
-        const ragConceptIds: Array<{ ConceptID: string; Score: number }> = [];
-        if (ragResult) {
-            for (const item of ragResult.combinedResults) {
-                if ((item.EntityName ?? '').trim().toLowerCase() === GRAPH_CONCEPTS_ENTITY_LOWER && item.RecordID) {
-                    ragConceptIds.push({ ConceptID: item.RecordID, Score: item.Score });
-                } else {
-                    nonConceptChunks.push(item);
-                }
-            }
-        }
-
-        const withheldTraces: CanonWithheldConceptTrace[] = [...conceptPhase.Withheld];
-
-        if (ragConceptIds.length > 0) {
-            const hydratedFromRag = await this.hydrateVisibleConceptItems({
-                entries: ragConceptIds.map((r) => ({ ConceptID: r.ConceptID, Score: r.Score, OriginRoute: 'RAGGraphLane' as const })),
-                usableGraphsById, includeProposed, effectiveAsOf,
-                contextUser: params.ContextUser, audienceReaders, provider, withheldSink: withheldTraces,
-            });
-            for (const c of hydratedFromRag) {
-                if (mergedConcepts.Has(c.ConceptID)) {
-                    duplicateConceptsCollapsed++;
-                } else {
-                    mergedConcepts.Set(c.ConceptID, c);
-                }
-            }
-        }
-
-        const allVisibleConcepts = Array.from(mergedConcepts.Values());
-        const openContradictions = this.collectOpenContradictions(allVisibleConcepts, conceptPhase.Subgraph);
+        const openContradictions = this.collectOpenContradictions(merged.AllVisibleConcepts, conceptPhase.Subgraph);
         const answerability: CanonAnswerability = {
-            ResolvedTerms: conceptPhase.ResolvedTerms,
-            AmbiguousTerms: conceptPhase.AmbiguousTerms,
-            UnknownTerms: conceptPhase.UnknownTerms,
-            OpenContradictions: openContradictions,
+            ResolvedTerms: conceptPhase.ResolvedTerms, AmbiguousTerms: conceptPhase.AmbiguousTerms,
+            UnknownTerms: conceptPhase.UnknownTerms, OpenContradictions: openContradictions,
             CoverageScore: conceptPhase.CoverageScore,
             ...(conceptPhase.UnavailableReason ? { UnavailableReason: conceptPhase.UnavailableReason } : {}),
         };
@@ -189,7 +234,7 @@ export class CanonContextResolver {
                           BaseAgentID: instanceCtx.BaseAgentID, OwnerUserID: instanceCtx.OwnerUserID,
                           AdditionalInstructions: instanceCtx.AdditionalInstructions, PersonaText: instanceCtx.PersonaText,
                       },
-                      Concepts: allVisibleConcepts, Notes: memoryPhase.notes,
+                      Concepts: merged.AllVisibleConcepts, Notes: memoryPhase.notes,
                       AncestorAgentIds: CollectAncestorAgentIds(instanceCtx.AgentID, instanceCtx.BaseAgentID),
                   })
                 : { Conflicts: [] as AgentConstraintConflict[], Notices: [] as string[] };
@@ -206,54 +251,41 @@ export class CanonContextResolver {
             conceptPhase.Subgraph.Edges, principals, provider,
         );
 
-        // Assemble unified prompt with strict precedence, single run budget, dedup, citations, D47 toggle
+        const holdoutOutcome = this.evaluateRandomHoldoutForResolve({
+            config,
+            params,
+            allVisibleConcepts: merged.AllVisibleConcepts,
+            anchorGraphId: usableGraphs[0]?.ID ?? readableGraphs[0]?.ID ?? null,
+        });
         const assembled = AssembleCanonContextPrompt({
-            Concepts: allVisibleConcepts, Notes: memoryPhase.notes, Examples: memoryPhase.examples,
-            EvidenceChunks: nonConceptChunks, OpenContradictions: openContradictions,
+            Concepts: holdoutOutcome.KeptConcepts, Notes: memoryPhase.notes, Examples: memoryPhase.examples,
+            EvidenceChunks: merged.NonConceptChunks, OpenContradictions: openContradictions,
             StructuralNodes: visibleStructuralNodes, StructuralEdges: visibleStructuralEdges,
             Budget: budget, IncludeSynonymsInPrompt: includeSynonymsInPrompt,
             InstanceInstructionsBlock: instanceCtx.Block, InstanceConstraintConflictNotices: conflictNotices,
-            DuplicateConceptsCollapsed: duplicateConceptsCollapsed, ContextUser: params.ContextUser,
+            DuplicateConceptsCollapsed: merged.DuplicateConceptsCollapsed, ContextUser: params.ContextUser,
         });
         for (const cap of assembled.BudgetStats.CapsHit) capsHit.add(cap);
-        const mergedBudgetStats = { ...assembled.BudgetStats, CapsHit: Array.from(capsHit) };
+        const mergedBudgetStats = {
+            ...assembled.BudgetStats,
+            CapsHit: Array.from(capsHit),
+            ...(holdoutOutcome.WithheldConceptIDs ? { RandomHoldoutWithheldCount: holdoutOutcome.WithheldConceptIDs.length } : {}),
+        };
 
-        // Persist D13 / Frozen Test #7 telemetry rows, D44 gap alerts (Findings 488 & 495), and D62 conflict requests
-        const targetGapGraph = usableGraphs[0] ?? readableGraphs[0] ?? null;
-        const gapAlertPolicy = params.GapAlertPolicy ?? 'all-unknown';
-        const unknownTermsForAlerts =
-            gapAlertPolicy === 'hidden-only'
-                ? answerability.UnknownTerms.filter((t) => conceptPhase.WithheldGraphByTermKey.has(t.trim().toLowerCase()))
-                : answerability.UnknownTerms;
-        const unknownTermTargets = new Map<string, { readonly GraphID: string; readonly GraphName: string }>();
-        for (const [termKey, withheldGraphId] of conceptPhase.WithheldGraphByTermKey.entries()) {
-            const readableGraph = readableGraphsById.Get(withheldGraphId);
-            unknownTermTargets.set(termKey, { GraphID: withheldGraphId, GraphName: readableGraph?.Name ?? 'Canon' });
-        }
-        const shouldRaiseConflictRequests =
-            params.RaiseConflictRequests !== false && Boolean(instanceCtx.OwnerUserID) &&
-            Boolean(params.ContextUser.ID) && UUIDsEqual(instanceCtx.OwnerUserID!, params.ContextUser.ID) &&
-            detectedConflicts.Conflicts.length > 0;
-        const [contextItemIDs, gapAlertAuditLogIDs, instanceConflictRequestIDs] = await Promise.all([
-            PersistCanonContextItems({
-                AgentRunID: params.AgentRunID, AgentRunStepID: params.AgentRunStepID,
-                AgentSessionID: params.AgentSessionID, ConversationDetailID: params.ConversationDetailID,
-                InjectedConcepts: assembled.Concepts, InjectedStructuralNodes: assembled.StructuralNodes,
-                InjectedStructuralEdges: assembled.StructuralEdges,
-                WithheldConcepts: withheldTraces, RetrievedConcepts: allVisibleConcepts,
-                RecordRetrieved: params.RecordRetrievedTelemetry === true, ContextUser: params.ContextUser, Provider: provider,
-            }),
-            params.EmitGapAlerts === false
-                ? Promise.resolve<string[]>([])
-                : EmitCanonGapAlerts({
-                      UnknownTerms: unknownTermsForAlerts, AmbiguousTerms: answerability.AmbiguousTerms,
-                      TargetGraph: targetGapGraph, UnknownTermTargets: unknownTermTargets,
-                      ContextUser: params.ContextUser, Provider: provider,
-                  }),
-            shouldRaiseConflictRequests
-                ? RaiseRuntimeConstraintConflictRequests(detectedConflicts.Conflicts, params.ContextUser, provider)
-                : Promise.resolve<string[]>([]),
-        ]);
+        const sideEffects = await this.persistResolutionSideEffects({
+            Params: params, Provider: provider,
+            Telemetry: {
+                RetrievedConcepts: merged.AllVisibleConcepts,
+                WithheldConcepts: merged.WithheldTraces,
+                RandomHoldout: holdoutOutcome.Telemetry,
+                Assembled: assembled,
+            },
+            GapAlerts: {
+                Answerability: answerability, WithheldGraphByTermKey: conceptPhase.WithheldGraphByTermKey,
+                TargetGraph: usableGraphs[0] ?? readableGraphs[0] ?? null, ReadableGraphsById: readableGraphsById,
+            },
+            InstanceConflicts: { OwnerUserID: instanceCtx.OwnerUserID, Conflicts: detectedConflicts.Conflicts },
+        });
 
         return {
             PromptText: assembled.PromptText, Concepts: assembled.Concepts,
@@ -262,47 +294,195 @@ export class CanonContextResolver {
             Examples: assembled.Examples, EvidenceChunks: assembled.EvidenceChunks,
             ScopedPromptParts: scopedPromptParts, RAGResult: ragResult, Subgraph: conceptPhase.Subgraph,
             StructuralNodes: assembled.StructuralNodes, StructuralEdges: assembled.StructuralEdges,
-            Answerability: answerability, ContextItemIDs: contextItemIDs, GapAlertAuditLogIDs: gapAlertAuditLogIDs,
-            BudgetStats: mergedBudgetStats, InstanceConstraintConflicts: detectedConflicts.Conflicts,
+            Answerability: answerability, ContextItemIDs: sideEffects.ContextItemIDs,
+            GapAlertAuditLogIDs: sideEffects.GapAlertAuditLogIDs, BudgetStats: mergedBudgetStats,
+            InstanceConstraintConflicts: detectedConflicts.Conflicts,
+            InstanceConflictRequestIDs: sideEffects.InstanceConflictRequestIDs,
+            ...holdoutOutcome.ResultFields,
+        };
+    }
+
+    /** Evaluates D34 per-decision-class random holdout and builds BOTH-arm telemetry & result fields (Findings 597, 1172 & 1176). */
+    private evaluateRandomHoldoutForResolve(input: {
+        readonly config: CanonContextConfig;
+        readonly params: CanonContextResolverParams;
+        readonly allVisibleConcepts: readonly CanonResolvedConceptItem[];
+        readonly anchorGraphId: string | null;
+    }): {
+        readonly KeptConcepts: readonly CanonResolvedConceptItem[];
+        readonly WithheldConceptIDs: readonly string[] | undefined;
+        readonly Telemetry: PersistRandomHoldoutTelemetry | null;
+        readonly ResultFields: {
+            readonly RandomHoldoutWithheldConceptIDs?: readonly string[];
+            readonly RandomHoldoutArm?: CanonRandomHoldoutArm;
+            readonly RandomHoldoutBucket?: number;
+            readonly RandomHoldoutRate?: number;
+            readonly RandomHoldoutDecisionClass?: string;
+            readonly RandomHoldoutSeed?: string;
+        };
+    } {
+        if (!input.config.RandomHoldoutEnabled) {
+            return { KeptConcepts: input.allVisibleConcepts, WithheldConceptIDs: undefined, Telemetry: null, ResultFields: {} };
+        }
+        // Finding 597: never fall back to ContextUser.ID (which pins a user permanently); use a fresh per-call UUID.
+        const seed = input.params.AgentRunID ?? input.params.AgentSessionID ?? uuidv4();
+        const decisionClass = input.params.DecisionClass ?? input.params.Agent?.Name ?? 'default';
+        const holdout = ApplyRandomHoldout(input.allVisibleConcepts, {
+            Enabled: true,
+            HoldoutRate: input.config.RandomHoldoutRate,
+            RunID: seed,
+            DecisionClass: decisionClass,
+        });
+        const arm: CanonRandomHoldoutArm = holdout.HoldoutArm ?? 'Control';
+        const bucket = holdout.HoldoutBucket ?? 0;
+        const withheldIdSet = holdout.WithheldConceptIDs.length > 0 ? new UUIDSet(holdout.WithheldConceptIDs) : null;
+        const withheldConcepts = withheldIdSet
+            ? input.allVisibleConcepts.filter((c) => withheldIdSet.Has(c.ConceptID))
+            : [];
+        const withheldConceptIDs = holdout.WithheldConceptIDs.length > 0 ? holdout.WithheldConceptIDs : undefined;
+        return {
+            KeptConcepts: holdout.KeptConcepts,
+            WithheldConceptIDs: withheldConceptIDs,
+            Telemetry: {
+                Arm: arm,
+                Bucket: bucket,
+                WithheldConcepts: withheldConcepts,
+                DecisionClass: holdout.DecisionClass,
+                HoldoutRate: input.config.RandomHoldoutRate,
+                Seed: seed,
+                AnchorGraphID: input.anchorGraphId,
+            },
+            ResultFields: {
+                ...(withheldConceptIDs ? { RandomHoldoutWithheldConceptIDs: withheldConceptIDs } : {}),
+                RandomHoldoutArm: arm,
+                RandomHoldoutBucket: bucket,
+                RandomHoldoutRate: input.config.RandomHoldoutRate,
+                RandomHoldoutDecisionClass: holdout.DecisionClass,
+                RandomHoldoutSeed: seed,
+            },
+        };
+    }
+
+    /** Parses inline `[[<EntityName>|<ID>|<Name>]]` citations (`ParseDocRecordLinks`) and persists `'Cited'` telemetry rows (D11 / D13). */
+    public async RecordCitedContextItems(params: RecordCitedContextItemsParams): Promise<CanonCitationRecordResult> {
+        return RecordCitedCanonConcepts(params);
+    }
+
+    private async mergeRagAndCanonConcepts(input: {
+        readonly conceptPhase: ConceptSubgraphPhaseResult;
+        readonly ragResult: AgentPreExecutionRAGResult | null;
+        readonly usableGraphsById: UUIDMap<MJGraphEntity>;
+        readonly includeProposed: boolean;
+        readonly effectiveAsOf: Date | string;
+        readonly contextUser: UserInfo;
+        readonly audienceReaders: readonly UserInfo[] | undefined;
+        readonly provider: IMetadataProvider;
+    }): Promise<{
+        readonly AllVisibleConcepts: CanonResolvedConceptItem[];
+        readonly NonConceptChunks: SearchResultItem[];
+        readonly WithheldTraces: CanonWithheldConceptTrace[];
+        readonly DuplicateConceptsCollapsed: number;
+    }> {
+        const mergedConcepts = new UUIDMap<CanonResolvedConceptItem>();
+        let duplicateConceptsCollapsed = input.conceptPhase.DuplicateConceptsCollapsed;
+
+        for (const concept of input.conceptPhase.Concepts) {
+            const existing = mergedConcepts.Get(concept.ConceptID);
+            if (existing) {
+                duplicateConceptsCollapsed++;
+                if (concept.Score > existing.Score) mergedConcepts.Set(concept.ConceptID, concept);
+            } else {
+                mergedConcepts.Set(concept.ConceptID, concept);
+            }
+        }
+
+        const nonConceptChunks: SearchResultItem[] = [];
+        const ragConceptIds: Array<{ ConceptID: string; Score: number }> = [];
+        if (input.ragResult) {
+            for (const item of input.ragResult.combinedResults) {
+                if ((item.EntityName ?? '').trim().toLowerCase() === GRAPH_CONCEPTS_ENTITY_LOWER && item.RecordID) {
+                    ragConceptIds.push({ ConceptID: item.RecordID, Score: item.Score });
+                } else {
+                    nonConceptChunks.push(item);
+                }
+            }
+        }
+
+        const withheldTraces: CanonWithheldConceptTrace[] = [...input.conceptPhase.Withheld];
+        if (ragConceptIds.length > 0) {
+            const hydratedFromRag = await this.hydrateVisibleConceptItems({
+                entries: ragConceptIds.map((r) => ({ ConceptID: r.ConceptID, Score: r.Score, OriginRoute: 'RAGGraphLane' as const })),
+                usableGraphsById: input.usableGraphsById, includeProposed: input.includeProposed,
+                effectiveAsOf: input.effectiveAsOf, contextUser: input.contextUser,
+                audienceReaders: input.audienceReaders, provider: input.provider, withheldSink: withheldTraces,
+            });
+            for (const c of hydratedFromRag) {
+                if (mergedConcepts.Has(c.ConceptID)) {
+                    duplicateConceptsCollapsed++;
+                } else {
+                    mergedConcepts.Set(c.ConceptID, c);
+                }
+            }
+        }
+        return {
+            AllVisibleConcepts: Array.from(mergedConcepts.Values()),
+            NonConceptChunks: nonConceptChunks,
+            WithheldTraces: withheldTraces,
+            DuplicateConceptsCollapsed: duplicateConceptsCollapsed,
+        };
+    }
+
+    private async persistResolutionSideEffects(input: ResolutionSideEffectsInput): Promise<{
+        readonly ContextItemIDs: string[];
+        readonly GapAlertAuditLogIDs: string[];
+        readonly InstanceConflictRequestIDs: string[];
+    }> {
+        const { Params: params, Provider: provider, Telemetry: telemetry, GapAlerts: gapAlerts, InstanceConflicts: instanceConflicts } = input;
+        const gapAlertPolicy = params.GapAlertPolicy ?? 'all-unknown';
+        const unknownTermsForAlerts =
+            gapAlertPolicy === 'hidden-only'
+                ? gapAlerts.Answerability.UnknownTerms.filter((t) => gapAlerts.WithheldGraphByTermKey.has(t.trim().toLowerCase()))
+                : gapAlerts.Answerability.UnknownTerms;
+        const unknownTermTargets = new Map<string, { readonly GraphID: string; readonly GraphName: string }>();
+        for (const [termKey, withheldGraphId] of gapAlerts.WithheldGraphByTermKey.entries()) {
+            const readableGraph = gapAlerts.ReadableGraphsById.Get(withheldGraphId);
+            unknownTermTargets.set(termKey, { GraphID: withheldGraphId, GraphName: readableGraph?.Name ?? 'Canon' });
+        }
+        const shouldRaiseConflictRequests =
+            params.RaiseConflictRequests !== false && Boolean(instanceConflicts.OwnerUserID) &&
+            Boolean(params.ContextUser.ID) && UUIDsEqual(instanceConflicts.OwnerUserID!, params.ContextUser.ID) &&
+            instanceConflicts.Conflicts.length > 0;
+        const [contextItemIDs, gapAlertAuditLogIDs, instanceConflictRequestIDs] = await Promise.all([
+            PersistCanonContextItems({
+                AgentRunID: params.AgentRunID, AgentRunStepID: params.AgentRunStepID,
+                AgentSessionID: params.AgentSessionID, ConversationDetailID: params.ConversationDetailID,
+                InjectedConcepts: telemetry.Assembled.Concepts, InjectedStructuralNodes: telemetry.Assembled.StructuralNodes,
+                InjectedStructuralEdges: telemetry.Assembled.StructuralEdges,
+                WithheldConcepts: telemetry.WithheldConcepts, RandomHoldout: telemetry.RandomHoldout,
+                RetrievedConcepts: telemetry.RetrievedConcepts,
+                RecordRetrieved: params.RecordRetrievedTelemetry === true, ContextUser: params.ContextUser, Provider: provider,
+            }),
+            params.EmitGapAlerts === false
+                ? Promise.resolve<string[]>([])
+                : EmitCanonGapAlerts({
+                      UnknownTerms: unknownTermsForAlerts, AmbiguousTerms: gapAlerts.Answerability.AmbiguousTerms,
+                      TargetGraph: gapAlerts.TargetGraph, UnknownTermTargets: unknownTermTargets,
+                      ContextUser: params.ContextUser, Provider: provider,
+                  }),
+            shouldRaiseConflictRequests
+                ? RaiseRuntimeConstraintConflictRequests(instanceConflicts.Conflicts, params.ContextUser, provider)
+                : Promise.resolve<string[]>([]),
+        ]);
+        return {
+            ContextItemIDs: contextItemIDs,
+            GapAlertAuditLogIDs: gapAlertAuditLogIDs,
             InstanceConflictRequestIDs: instanceConflictRequestIDs,
         };
     }
 
-    /**
-     * Parses `params.ResponseText` with the shipped inline citation parser (`ParseDocRecordLinks`,
-     * MJ #6963) and persists `'Cited'` telemetry rows in `MJ: AI Agent Context Items` for every
-     * cited injected Canon concept (D11 / D13).
-     */
-    public async RecordCitedContextItems(
-        params: RecordCitedContextItemsParams,
-    ): Promise<CanonCitationRecordResult> {
-        return RecordCitedCanonConcepts(params);
-    }
-
-    private async resolveCanonConceptsAndSubgraph(input: {
-        readonly params: CanonContextResolverParams;
-        readonly config: CanonContextConfig;
-        readonly capsHit: Set<string>;
-        readonly provider: IMetadataProvider;
-        readonly usableGraphs: readonly MJGraphEntity[];
-        readonly usableGraphIds: UUIDSet;
-        readonly usableGraphsById: UUIDMap<MJGraphEntity>;
-        readonly effectiveAsOf: Date | string;
-        readonly audienceReaders: readonly UserInfo[] | undefined;
-        readonly includeProposed: boolean;
-    }): Promise<{
-        Concepts: CanonResolvedConceptItem[];
-        Withheld: CanonWithheldConceptTrace[];
-        WithheldGraphByTermKey: Map<string, string>;
-        Subgraph: GraphSubgraph;
-        ResolvedTerms: CanonResolvedTerm[];
-        AmbiguousTerms: CanonAmbiguousTerm[];
-        UnknownTerms: string[];
-        CoverageScore: number;
-        UnavailableReason?: string;
-        DuplicateConceptsCollapsed: number;
-    }> {
-        const { params, config, capsHit, provider, usableGraphs, usableGraphIds, usableGraphsById, effectiveAsOf, audienceReaders, includeProposed } = input;
+    private async resolveCanonConceptsAndSubgraph(input: ConceptGraphScopeContext): Promise<ConceptSubgraphPhaseResult> {
+        const { params, config, provider, usableGraphs, usableGraphIds, usableGraphsById, effectiveAsOf, audienceReaders, includeProposed } = input;
+        const capsHit = new Set<string>();
         const emptySubgraph: GraphSubgraph = { Nodes: [], Edges: [] };
         const withheld: CanonWithheldConceptTrace[] = [];
         const withheldSeen = new UUIDSet();
@@ -313,27 +493,14 @@ export class CanonContextResolver {
             }
             if (!hit.ConceptID || withheldSeen.Has(hit.ConceptID)) return;
             withheldSeen.Add(hit.ConceptID);
-            withheld.push({
-                ConceptID: hit.ConceptID,
-                GraphID: hit.GraphID,
-                Score: hit.Score,
-                VisibilityOutcome: hit.Outcome,
-                OriginRoute: originRoute,
-            });
+            withheld.push({ ConceptID: hit.ConceptID, GraphID: hit.GraphID, Score: hit.Score, VisibilityOutcome: hit.Outcome, OriginRoute: originRoute });
         };
 
         if (usableGraphs.length === 0) {
-            const terms = this.resolveTargetTerms(params, config.MaxTerms, capsHit);
             return {
-                Concepts: [],
-                Withheld: [],
-                WithheldGraphByTermKey: withheldGraphByTermKey,
-                Subgraph: emptySubgraph,
-                ResolvedTerms: [],
-                AmbiguousTerms: [],
-                UnknownTerms: terms,
-                CoverageScore: 0,
-                DuplicateConceptsCollapsed: 0,
+                Concepts: [], Withheld: [], WithheldGraphByTermKey: withheldGraphByTermKey, Subgraph: emptySubgraph,
+                ResolvedTerms: [], AmbiguousTerms: [], UnknownTerms: this.resolveTargetTerms(params, config.MaxTerms, capsHit),
+                CoverageScore: 0, DuplicateConceptsCollapsed: 0, CapsHit: Array.from(capsHit),
             };
         }
 
@@ -341,201 +508,179 @@ export class CanonContextResolver {
         const seedKeys = new Set<string>();
         const pushSeed = (ref: GraphNodeRef): void => {
             const key = `${ref.EntityName.trim().toLowerCase()}:${NormalizeUUID(ref.RecordID)}`;
-            if (!seedKeys.has(key)) {
-                seedKeys.add(key);
-                seedRefs.push(ref);
-            }
+            if (!seedKeys.has(key)) { seedKeys.add(key); seedRefs.push(ref); }
         };
 
-        const rawConceptEntries: Array<{ ConceptID: string; Score: number; OriginRoute: CanonConceptOriginRoute }> = [];
-        let duplicateConceptsCollapsed = 0;
+        const rawConceptEntries: ConceptEntryCandidate[] = [];
+        let resolvedTerms: CanonResolvedTerm[] = [];
+        let ambiguousTerms: CanonAmbiguousTerm[] = [];
+        let unknownTerms: string[] = [];
+        let termResolutions: ConceptResolution[] = [];
+        let unavailableReason: string | undefined;
+
+        if (params.Seeds && params.Seeds.length > 0) {
+            // U5 Rule 4: explicit seeds skip inferring concepts from Question.
+            for (const seed of params.Seeds) {
+                pushSeed(seed);
+                if (seed.EntityName.trim().toLowerCase() === GRAPH_CONCEPTS_ENTITY_LOWER && seed.RecordID) {
+                    rawConceptEntries.push({ ConceptID: seed.RecordID, Score: 1.0, OriginRoute: 'Seed' });
+                }
+            }
+        } else {
+            const sem = await this.resolveSemanticTermsAndEntitySeeds(input);
+            for (const cap of sem.CapsHit) capsHit.add(cap);
+            for (const wh of sem.WithheldHits) pushWithheld(wh.Hit, 'Semantic', wh.TermKey);
+            for (const seed of sem.Seeds) pushSeed(seed);
+            rawConceptEntries.push(...sem.ConceptEntries);
+            resolvedTerms = sem.ResolvedTerms;
+            ambiguousTerms = sem.AmbiguousTerms;
+            unknownTerms = sem.UnknownTerms;
+            termResolutions = sem.TermResolutions;
+            unavailableReason = sem.UnavailableReason;
+        }
+
+        const subgraph = await ExpandCanonSubgraphAcrossGraphs(
+            usableGraphs, seedRefs,
+            {
+                Depth: params.MaxDepth ?? config.MaxDepth, MaxNodes: params.MaxNodes ?? config.MaxNodes,
+                EdgeTypes: params.EdgeTypes ? [...params.EdgeTypes] : undefined,
+                IncludeProposed: includeProposed, AudienceReaders: audienceReaders, AsOfDate: effectiveAsOf,
+            },
+            params.ContextUser, provider, capsHit,
+        );
+
+        for (const node of subgraph.Nodes) {
+            if (node.EntityName.trim().toLowerCase() === GRAPH_CONCEPTS_ENTITY_LOWER && !node.IsRedacted) {
+                rawConceptEntries.push({ ConceptID: node.RecordID, Score: 0.5, OriginRoute: 'Subgraph' });
+            }
+        }
+
+        const { Entries: dedupedEntries, DuplicatesCollapsed: duplicateConceptsCollapsed } =
+            this.deduplicateConceptEntries(rawConceptEntries, usableGraphIds);
+        const hydratedConcepts = await this.hydrateVisibleConceptItems({
+            entries: dedupedEntries, usableGraphsById, includeProposed, effectiveAsOf,
+            contextUser: params.ContextUser, audienceReaders, provider, withheldSink: withheld,
+        });
+        const coverageScore = termResolutions.length > 0
+            ? ComputeTermCoverageScore(termResolutions)
+            : (hydratedConcepts.length > 0 ? 1 : 0);
+
+        return {
+            Concepts: hydratedConcepts, Withheld: withheld, WithheldGraphByTermKey: withheldGraphByTermKey,
+            Subgraph: subgraph, ResolvedTerms: resolvedTerms, AmbiguousTerms: ambiguousTerms,
+            UnknownTerms: unknownTerms, CoverageScore: coverageScore, UnavailableReason: unavailableReason,
+            DuplicateConceptsCollapsed: duplicateConceptsCollapsed, CapsHit: Array.from(capsHit),
+        };
+    }
+
+    private async resolveSemanticTermsAndEntitySeeds(
+        input: ConceptGraphScopeContext,
+    ): Promise<SemanticSeedResolutionResult> {
+        const { params, config, provider, usableGraphs, usableGraphIds, usableGraphsById, effectiveAsOf, audienceReaders, includeProposed } = input;
+        const localCapsHit = new Set<string>();
+        const seeds: GraphNodeRef[] = [];
+        const conceptEntries: ConceptEntryCandidate[] = [];
+        const withheldHits: Array<{ readonly Hit: SemanticWithheldConceptHit; readonly TermKey: string }> = [];
+        const terms = this.resolveTargetTerms(params, config.MaxTerms, localCapsHit);
+        const usableGraphNames = usableGraphs.map((g) => g.Name);
+        await GraphEngine.Instance.EnsureGraphsConceptsLoaded(
+            usableGraphs.map((g) => g.ID),
+            params.ContextUser,
+            provider,
+        );
+        const semanticResults = await Promise.all(
+            terms.map((term) => {
+                const termKey = term.trim().toLowerCase();
+                return CanonGraphEngine.Instance.ResolveConceptsSemantic(term, params.ContextUser, provider, {
+                    GraphNames: usableGraphNames, AudienceReaders: audienceReaders, IncludeProposed: includeProposed,
+                    AsOfDate: effectiveAsOf, OnWithheldHit: (hit) => withheldHits.push({ Hit: hit, TermKey: termKey }),
+                });
+            }),
+        );
+
         const resolvedTerms: CanonResolvedTerm[] = [];
         const ambiguousTerms: CanonAmbiguousTerm[] = [];
         const unknownTerms: string[] = [];
         const termResolutions: ConceptResolution[] = [];
         let unavailableReason: string | undefined;
 
-        const hasExplicitSeeds = Boolean(params.Seeds && params.Seeds.length > 0);
-        if (hasExplicitSeeds) {
-            // U5 Rule 4: explicit seeds skip inferring concepts from Question.
-            for (const seed of params.Seeds ?? []) {
-                pushSeed(seed);
-                if (seed.EntityName.trim().toLowerCase() === GRAPH_CONCEPTS_ENTITY_LOWER && seed.RecordID) {
-                    rawConceptEntries.push({
-                        ConceptID: seed.RecordID,
-                        Score: 1.0,
-                        OriginRoute: 'Seed',
-                    });
-                }
-            }
-        } else {
-            const terms = this.resolveTargetTerms(params, config.MaxTerms, capsHit);
-            const usableGraphNames = usableGraphs.map((g) => g.Name);
-            const semanticResults = await Promise.all(
-                terms.map((term) => {
-                    const termKey = term.trim().toLowerCase();
-                    return CanonGraphEngine.Instance.ResolveConceptsSemantic(term, params.ContextUser, provider, {
-                        GraphNames: usableGraphNames,
-                        AudienceReaders: audienceReaders,
-                        IncludeProposed: includeProposed,
-                        AsOfDate: effectiveAsOf,
-                        OnWithheldHit: (hit) => pushWithheld(hit, 'Semantic', termKey),
-                    });
-                }),
-            );
+        for (let i = 0; i < terms.length; i++) {
+            const term = terms[i];
+            const res = semanticResults[i];
+            termResolutions.push(res);
+            if (res.UnavailableReason && !unavailableReason) unavailableReason = res.UnavailableReason;
 
-            for (let i = 0; i < terms.length; i++) {
-                const term = terms[i];
-                const res = semanticResults[i];
-                termResolutions.push(res);
-
-                if (res.UnavailableReason && !unavailableReason) {
-                    unavailableReason = res.UnavailableReason;
-                }
-
-                if (res.Status === 'Matched' && res.Matches.length > 0) {
-                    const top = res.Matches[0];
-                    const topConcept = GraphEngine.Instance.ConceptsByID.Get(top.Node.RecordID);
-                    const owningGraph = top.GraphID ? usableGraphsById.Get(top.GraphID) : (topConcept ? usableGraphsById.Get(topConcept.GraphID) : undefined);
-                    resolvedTerms.push({
-                        Term: term,
-                        ConceptID: top.Node.RecordID,
-                        ConceptName: top.Node.Label,
-                        GraphID: top.GraphID ?? owningGraph?.ID ?? '',
-                        GraphName: top.GraphName ?? owningGraph?.Name ?? '',
-                        Status: top.Status ?? topConcept?.Status,
-                        Score: top.Score,
-                        MatchKind: top.Kind,
-                        CitationToken: FormatConceptCitationToken(top.Node.RecordID, top.Node.Label),
-                    });
-                    for (const match of res.Matches) {
-                        rawConceptEntries.push({
-                            ConceptID: match.Node.RecordID,
-                            Score: match.Score,
-                            OriginRoute: 'Semantic',
-                        });
-                        pushSeed({
-                            EntityName: match.Node.EntityName,
-                            EntityID: match.Node.EntityID,
-                            RecordID: match.Node.RecordID,
-                        });
-                    }
-                } else if (res.Status === 'Ambiguous' && res.Candidates.length > 0) {
-                    ambiguousTerms.push({
-                        Term: term,
-                        Candidates: res.Candidates.map((cand) => ({
-                            ConceptID: cand.Node.RecordID,
-                            ConceptName: cand.Node.Label,
-                            GraphID: cand.GraphID ?? '',
-                            GraphName: cand.GraphName ?? '',
-                            Status: cand.Status,
-                            Score: cand.Score,
-                            CitationToken: FormatConceptCitationToken(cand.Node.RecordID, cand.Node.Label),
-                        })),
-                    });
-                    for (const cand of res.Candidates) {
-                        rawConceptEntries.push({
-                            ConceptID: cand.Node.RecordID,
-                            Score: cand.Score,
-                            OriginRoute: 'Semantic',
-                        });
-                        pushSeed({
-                            EntityName: cand.Node.EntityName,
-                            EntityID: cand.Node.EntityID,
-                            RecordID: cand.Node.RecordID,
-                        });
-                    }
-                } else {
-                    // D44: term matched nothing visible (including hidden-only hits!) -> report as unknown.
-                    unknownTerms.push(term);
-                }
-            }
-
-            // Finding 546: for metadata-projected graphs (e.g. MJ Canon with EntityMetadataEdgeProvider),
-            // match visible MJ: Entities named in Question (caller + audience) with ZERO oracle seeds.
-            // Concepts remain 100% pure semantic-by-meaning (zero lexical fallback per D63 / D64).
-            if (params.Question?.trim() && this.hasActiveEntityMetadataProvider(usableGraphIds)) {
-                const principals = [params.ContextUser, ...(audienceReaders ?? [])];
-                for (const entitySeed of matchVisibleEntitySeedsFromQuestion(params.Question, provider, principals)) {
-                    pushSeed(entitySeed);
-                }
-            }
-        }
-
-        // Expand visible subgraph from resolved seeds across usable graphs using configured depth/node limits
-        const effectiveMaxDepth = params.MaxDepth ?? config.MaxDepth;
-        const effectiveMaxNodes = params.MaxNodes ?? config.MaxNodes;
-        const subgraph = await ExpandCanonSubgraphAcrossGraphs(
-            usableGraphs,
-            seedRefs,
-            {
-                Depth: effectiveMaxDepth,
-                MaxNodes: effectiveMaxNodes,
-                EdgeTypes: params.EdgeTypes ? [...params.EdgeTypes] : undefined,
-                IncludeProposed: includeProposed,
-                AudienceReaders: audienceReaders,
-                AsOfDate: effectiveAsOf,
-            },
-            params.ContextUser,
-            provider,
-            capsHit,
-        );
-
-        // Add any visible concept nodes discovered in the expanded subgraph
-        const conceptEntityLower = GRAPH_CONCEPTS_ENTITY_LOWER;
-        for (const node of subgraph.Nodes) {
-            if (node.EntityName.trim().toLowerCase() === conceptEntityLower && !node.IsRedacted) {
-                rawConceptEntries.push({
-                    ConceptID: node.RecordID,
-                    Score: 0.5,
-                    OriginRoute: 'Subgraph',
+            if (res.Status === 'Matched' && res.Matches.length > 0) {
+                const top = res.Matches[0];
+                const topConcept = GraphEngine.Instance.ConceptsByID.Get(top.Node.RecordID);
+                const owningGraph = top.GraphID ? usableGraphsById.Get(top.GraphID) : (topConcept ? usableGraphsById.Get(topConcept.GraphID) : undefined);
+                resolvedTerms.push({
+                    Term: term, ConceptID: top.Node.RecordID, ConceptName: top.Node.Label,
+                    GraphID: top.GraphID ?? owningGraph?.ID ?? '', GraphName: top.GraphName ?? owningGraph?.Name ?? '',
+                    Status: top.Status ?? topConcept?.Status, Score: top.Score, MatchKind: top.Kind,
+                    CitationToken: FormatConceptCitationToken(top.Node.RecordID, top.Node.Label),
                 });
+                for (const match of res.Matches) {
+                    conceptEntries.push({ ConceptID: match.Node.RecordID, Score: match.Score, OriginRoute: 'Semantic' });
+                    seeds.push({ EntityName: match.Node.EntityName, EntityID: match.Node.EntityID, RecordID: match.Node.RecordID });
+                }
+            } else if (res.Status === 'Ambiguous' && res.Candidates.length > 0) {
+                ambiguousTerms.push({
+                    Term: term,
+                    Candidates: res.Candidates.map((cand) => ({
+                        ConceptID: cand.Node.RecordID, ConceptName: cand.Node.Label,
+                        GraphID: cand.GraphID ?? '', GraphName: cand.GraphName ?? '',
+                        Status: cand.Status, Score: cand.Score,
+                        CitationToken: FormatConceptCitationToken(cand.Node.RecordID, cand.Node.Label),
+                    })),
+                });
+                for (const cand of res.Candidates) {
+                    conceptEntries.push({ ConceptID: cand.Node.RecordID, Score: cand.Score, OriginRoute: 'Semantic' });
+                    seeds.push({ EntityName: cand.Node.EntityName, EntityID: cand.Node.EntityID, RecordID: cand.Node.RecordID });
+                }
+            } else {
+                // D44: term matched nothing visible (including hidden-only hits!) -> report as unknown.
+                unknownTerms.push(term);
             }
         }
 
-        // Deduplicate raw concept entries by ConceptID before hydrating
-        const bestByConceptId = new UUIDMap<{ ConceptID: string; Score: number; OriginRoute: CanonConceptOriginRoute }>();
-        for (const entry of rawConceptEntries) {
+        // Finding 546: for metadata-projected graphs (EntityMetadataEdgeProvider), match visible MJ: Entities
+        // named in Question (caller + audience) with ZERO oracle seeds. Concepts remain 100% pure semantic (D63/D64).
+        if (params.Question?.trim() && this.hasActiveEntityMetadataProvider(usableGraphIds)) {
+            const principals = [params.ContextUser, ...(audienceReaders ?? [])];
+            const entityMatch = MatchVisibleEntitySeedsFromQuestion(
+                params.Question, provider, principals, config.MaxEntityMatchQuestionLength,
+            );
+            if (entityMatch.Truncated) localCapsHit.add(ENTITY_MATCH_TRUNCATED_CAP);
+            seeds.push(...entityMatch.Seeds);
+        }
+
+        return {
+            Seeds: seeds, ConceptEntries: conceptEntries, WithheldHits: withheldHits,
+            ResolvedTerms: resolvedTerms, AmbiguousTerms: ambiguousTerms, UnknownTerms: unknownTerms,
+            TermResolutions: termResolutions, UnavailableReason: unavailableReason,
+            CapsHit: Array.from(localCapsHit),
+        };
+    }
+
+    private deduplicateConceptEntries(
+        rawEntries: readonly ConceptEntryCandidate[],
+        usableGraphIds: UUIDSet,
+    ): { readonly Entries: ConceptEntryCandidate[]; readonly DuplicatesCollapsed: number } {
+        let duplicatesCollapsed = 0;
+        const bestByConceptId = new UUIDMap<ConceptEntryCandidate>();
+        for (const entry of rawEntries) {
             const conceptRow = GraphEngine.Instance.ConceptsByID.Get(entry.ConceptID);
-            if (conceptRow && !usableGraphIds.Has(conceptRow.GraphID)) {
-                continue;
-            }
+            if (conceptRow && !usableGraphIds.Has(conceptRow.GraphID)) continue;
             const prev = bestByConceptId.Get(entry.ConceptID);
             if (prev) {
-                duplicateConceptsCollapsed++;
-                if (entry.Score > prev.Score) {
-                    bestByConceptId.Set(entry.ConceptID, entry);
-                }
+                duplicatesCollapsed++;
+                if (entry.Score > prev.Score) bestByConceptId.Set(entry.ConceptID, entry);
             } else {
                 bestByConceptId.Set(entry.ConceptID, entry);
             }
         }
-
-        const hydratedConcepts = await this.hydrateVisibleConceptItems({
-            entries: Array.from(bestByConceptId.Values()),
-            usableGraphsById,
-            includeProposed,
-            effectiveAsOf,
-            contextUser: params.ContextUser,
-            audienceReaders,
-            provider,
-            withheldSink: withheld,
-        });
-
-        const coverageScore = termResolutions.length > 0 ? ComputeTermCoverageScore(termResolutions) : (hydratedConcepts.length > 0 ? 1 : 0);
-
-        return {
-            Concepts: hydratedConcepts,
-            Withheld: withheld,
-            WithheldGraphByTermKey: withheldGraphByTermKey,
-            Subgraph: subgraph,
-            ResolvedTerms: resolvedTerms,
-            AmbiguousTerms: ambiguousTerms,
-            UnknownTerms: unknownTerms,
-            CoverageScore: coverageScore,
-            UnavailableReason: unavailableReason,
-            DuplicateConceptsCollapsed: duplicateConceptsCollapsed,
-        };
+        return { Entries: Array.from(bestByConceptId.Values()), DuplicatesCollapsed: duplicatesCollapsed };
     }
 
     private resolveTargetTerms(params: CanonContextResolverParams, maxTerms: number, capsHit: Set<string>): string[] {
@@ -553,7 +698,7 @@ export class CanonContextResolver {
     }
 
     private async hydrateVisibleConceptItems(input: {
-        readonly entries: readonly { ConceptID: string; Score: number; OriginRoute: CanonConceptOriginRoute }[];
+        readonly entries: readonly ConceptEntryCandidate[];
         readonly usableGraphsById: UUIDMap<MJGraphEntity>;
         readonly includeProposed: boolean;
         readonly effectiveAsOf: Date | string;
@@ -562,29 +707,16 @@ export class CanonContextResolver {
         readonly provider: IMetadataProvider;
         readonly withheldSink: CanonWithheldConceptTrace[];
     }): Promise<CanonResolvedConceptItem[]> {
-        if (input.entries.length === 0 || !input.provider || typeof input.provider.EntityByName !== 'function') {
-            return [];
-        }
+        if (input.entries.length === 0 || !input.provider) return [];
         const conceptEntity = input.provider.EntityByName(GRAPH_CONCEPTS_ENTITY);
-        if (!conceptEntity) {
-            return [];
-        }
+        if (!conceptEntity) return [];
 
         const refs: GraphNodeRef[] = input.entries.map((e) => ({
-            EntityName: GRAPH_CONCEPTS_ENTITY,
-            EntityID: conceptEntity.ID,
-            RecordID: e.ConceptID,
+            EntityName: GRAPH_CONCEPTS_ENTITY, EntityID: conceptEntity.ID, RecordID: e.ConceptID,
         }));
-        const visible = await GraphEngine.Instance.FilterNodesForUser(
-            refs,
-            input.contextUser,
-            input.audienceReaders,
-            {
-                IncludeProposed: input.includeProposed,
-                Provider: input.provider,
-                AsOfDate: input.effectiveAsOf,
-            },
-        );
+        const visible = await GraphEngine.Instance.FilterNodesForUser(refs, input.contextUser, input.audienceReaders, {
+            IncludeProposed: input.includeProposed, Provider: input.provider, AsOfDate: input.effectiveAsOf,
+        });
 
         const principals = [input.contextUser, ...(input.audienceReaders ?? [])];
         const canReadName = IsFieldReadableByAll(conceptEntity, 'Name', principals);
@@ -599,69 +731,47 @@ export class CanonContextResolver {
         const items: CanonResolvedConceptItem[] = [];
 
         for (const entry of input.entries) {
-            const key = FormatGraphNodeKey(conceptEntity.ID, entry.ConceptID);
-            const view = visible.get(key);
+            const view = visible.get(FormatGraphNodeKey(conceptEntity.ID, entry.ConceptID));
             const cached = conceptById.Get(entry.ConceptID);
             const owningGraph = cached ? input.usableGraphsById.Get(cached.GraphID) : undefined;
-
             if (!view || view.IsRedacted || !canReadName) {
                 // Frozen Test #7: never put hidden/redacted concept text into prompt; record withheld trace.
                 if (!withheldIds.Has(entry.ConceptID)) {
                     withheldIds.Add(entry.ConceptID);
                     input.withheldSink.push({
-                        ConceptID: entry.ConceptID,
-                        GraphID: cached?.GraphID ?? '',
-                        Score: entry.Score,
-                        VisibilityOutcome: view?.IsRedacted ? 'Redacted' : 'Hidden',
-                        OriginRoute: entry.OriginRoute,
+                        ConceptID: entry.ConceptID, GraphID: cached?.GraphID ?? '', Score: entry.Score,
+                        VisibilityOutcome: view?.IsRedacted ? 'Redacted' : 'Hidden', OriginRoute: entry.OriginRoute,
                     });
                 }
                 continue;
             }
-            if (!cached || !owningGraph) {
-                continue;
-            }
+            if (!cached || !owningGraph) continue;
             if (
                 !IsGraphConceptStatusVisible(cached.Status, input.includeProposed) ||
                 !IsConceptEffectiveAsOf(cached.EffectiveFrom, cached.EffectiveTo, input.effectiveAsOf)
             ) {
                 continue;
             }
-
-            const synonyms = canReadSynonyms ? ParseConceptSynonyms(cached.Synonyms) : [];
             const conceptType = (cached.ConceptType ?? 'Concept').trim();
             const approvalMode = cached.ApprovalMode ?? null;
-            // Findings 492 & 510: single shared rule for person-approved Policy/Constraint authority.
-            const isConstraintPolicy = IsPersonApprovedCanonConstraintConcept({
-                Status: cached.Status,
-                ConceptType: conceptType,
-                ApprovalMode: approvalMode,
-            });
-            const authorityRank = cached.AuthorityTierID ? (authorityRankById.Get(cached.AuthorityTierID) ?? 0) : 0;
-
             items.push({
-                ConceptID: cached.ID,
-                Name: view.Label,
-                ConceptType: conceptType,
+                ConceptID: cached.ID, Name: view.Label, ConceptType: conceptType,
                 Description: canReadDesc ? (cached.Description ?? null) : null,
                 Specification: canReadSpec ? (cached.Specification ?? null) : null,
-                Synonyms: synonyms,
+                Synonyms: canReadSynonyms ? ParseConceptSynonyms(cached.Synonyms) : [],
                 Status: cached.Status,
                 AuthorityTier: canReadAuthority ? (cached.AuthorityTier ?? null) : null,
-                AuthorityRank: authorityRank,
-                GraphID: owningGraph.ID,
-                GraphName: owningGraph.Name,
-                Score: entry.Score,
+                AuthorityRank: cached.AuthorityTierID ? (authorityRankById.Get(cached.AuthorityTierID) ?? 0) : 0,
+                GraphID: owningGraph.ID, GraphName: owningGraph.Name, Score: entry.Score,
                 CitationToken: FormatConceptCitationToken(cached.ID, view.Label),
-                VisibilityOutcome: 'Allowed',
-                OriginRoute: entry.OriginRoute,
+                VisibilityOutcome: 'Allowed', OriginRoute: entry.OriginRoute,
                 EffectiveFrom: cached.EffectiveFrom ? new Date(cached.EffectiveFrom) : null,
                 EffectiveTo: cached.EffectiveTo ? new Date(cached.EffectiveTo) : null,
-                IsConstraintPolicy: isConstraintPolicy,
+                // Findings 492 & 510: single shared rule for person-approved Policy/Constraint authority.
+                IsConstraintPolicy: IsPersonApprovedCanonConstraintConcept({ Status: cached.Status, ConceptType: conceptType, ApprovalMode: approvalMode }),
                 ApprovalMode: approvalMode,
             });
         }
-
         return items;
     }
 
@@ -669,50 +779,30 @@ export class CanonContextResolver {
         visibleConcepts: readonly CanonResolvedConceptItem[],
         subgraph: GraphSubgraph,
     ): CanonOpenContradiction[] {
-        if (visibleConcepts.length === 0) {
-            return [];
-        }
+        if (visibleConcepts.length === 0) return [];
         const visibleById = new UUIDMap<CanonResolvedConceptItem>();
-        for (const c of visibleConcepts) {
-            visibleById.Set(c.ConceptID, c);
-        }
+        for (const c of visibleConcepts) visibleById.Set(c.ConceptID, c);
         const contradictions: CanonOpenContradiction[] = [];
         const seenEdges = new UUIDSet();
 
         for (const edge of subgraph.Edges) {
-            if (edge.TypeName.trim().toLowerCase() !== 'contradicts') {
-                continue;
-            }
-            if (edge.ID && seenEdges.Has(edge.ID)) {
-                continue;
-            }
+            if (edge.TypeName.trim().toLowerCase() !== 'contradicts') continue;
+            if (edge.ID && seenEdges.Has(edge.ID)) continue;
             if (
                 edge.Source.EntityName.trim().toLowerCase() !== GRAPH_CONCEPTS_ENTITY_LOWER ||
                 edge.Target.EntityName.trim().toLowerCase() !== GRAPH_CONCEPTS_ENTITY_LOWER
-            ) {
-                continue;
-            }
+            ) continue;
             // Finding 491: BOTH sides must be verified visible concepts in visibleById (never fall back to subgraph labels!).
-            const srcConcept = visibleById.Get(edge.Source.RecordID);
-            const tgtConcept = visibleById.Get(edge.Target.RecordID);
-            if (!srcConcept || !tgtConcept) {
-                continue;
-            }
-            if (edge.ID) {
-                seenEdges.Add(edge.ID);
-            }
+            const src = visibleById.Get(edge.Source.RecordID);
+            const tgt = visibleById.Get(edge.Target.RecordID);
+            if (!src || !tgt) continue;
+            if (edge.ID) seenEdges.Add(edge.ID);
             contradictions.push({
-                EdgeID: edge.ID,
-                SourceConceptID: srcConcept.ConceptID,
-                SourceConceptName: srcConcept.Name,
-                SourceCitationToken: srcConcept.CitationToken,
-                TargetConceptID: tgtConcept.ConceptID,
-                TargetConceptName: tgtConcept.Name,
-                TargetCitationToken: tgtConcept.CitationToken,
+                EdgeID: edge.ID, SourceConceptID: src.ConceptID, SourceConceptName: src.Name, SourceCitationToken: src.CitationToken,
+                TargetConceptID: tgt.ConceptID, TargetConceptName: tgt.Name, TargetCitationToken: tgt.CitationToken,
                 Description: edge.Description ?? null,
             });
         }
-
         return contradictions;
     }
 
@@ -837,7 +927,7 @@ export class CanonContextResolver {
         readonly provider: IMetadataProvider;
     }): Promise<CanonStructuralNodeItem[]> {
         const candidates = input.nodes.filter((n) => n.EntityName.trim().toLowerCase() !== GRAPH_CONCEPTS_ENTITY_LOWER && !n.IsRedacted);
-        if (candidates.length === 0 || !input.provider || typeof input.provider.EntityByName !== 'function') return [];
+        if (candidates.length === 0 || !input.provider) return [];
         const refs: GraphNodeRef[] = candidates.map((n) => ({
             EntityName: n.EntityName,
             EntityID: n.EntityID ?? input.provider.EntityByName(n.EntityName)?.ID,
@@ -897,86 +987,4 @@ export class CanonContextResolver {
         }
         return items;
     }
-}
-
-function isWordChar(ch: string | undefined): boolean {
-    if (!ch) return false;
-    const c = ch.charCodeAt(0);
-    return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95;
-}
-
-function findWholePhraseSpans(haystackLower: string, needleLower: string): Array<{ start: number; end: number }> {
-    const spans: Array<{ start: number; end: number }> = [];
-    let from = 0;
-    while (from <= haystackLower.length - needleLower.length) {
-        const idx = haystackLower.indexOf(needleLower, from);
-        if (idx === -1) break;
-        const end = idx + needleLower.length;
-        if (!isWordChar(haystackLower[idx - 1]) && !isWordChar(haystackLower[end])) spans.push({ start: idx, end });
-        from = idx + 1;
-    }
-    return spans;
-}
-
-/**
- * Matches visible `MJ: Entities` explicitly named in `question` for metadata-projected graphs
- * (`EntityMetadataEdgeProvider`, Finding 546). Requires whole-phrase boundaries, unambiguous
- * stripped names (multi-word or quoted), and `CanUserReadEntity` for caller and every audience reader.
- */
-function matchVisibleEntitySeedsFromQuestion(
-    question: string,
-    provider: IMetadataProvider | null | undefined,
-    principals: readonly UserInfo[],
-): GraphNodeRef[] {
-    if (!provider || typeof provider.EntityByName !== 'function') return [];
-    const qLower = question.slice(0, MAX_ENTITY_MATCH_QUESTION_LENGTH).toLowerCase();
-    const entities = provider.Entities ?? [];
-    if (qLower.trim().length < MIN_ENTITY_MATCH_LENGTH || entities.length === 0) return [];
-    const entitiesEntity = provider.EntityByName(ENTITIES_ENTITY);
-    if (entitiesEntity && !IsFieldReadableByAll(entitiesEntity, 'Name', principals)) return [];
-
-    const strippedCounts = new Map<string, number>();
-    for (const e of entities) {
-        const n = e.Name?.trim().toLowerCase() ?? '';
-        if (!n) continue;
-        strippedCounts.set(n, (strippedCounts.get(n) ?? 0) + 1);
-        if (n.startsWith(MJ_PREFIX_LOWER)) {
-            const s = n.slice(MJ_PREFIX_LOWER.length).trim();
-            if (s) strippedCounts.set(s, (strippedCounts.get(s) ?? 0) + 1);
-        }
-    }
-
-    const candidates: Array<{ start: number; end: number; entity: EntityInfo }> = [];
-    for (const entity of entities) {
-        const nameLower = entity.Name?.trim().toLowerCase() ?? '';
-        if (nameLower.length < MIN_ENTITY_MATCH_LENGTH) continue;
-        if (!principals.every((p) => CanUserReadEntity(entity, p))) continue;
-        for (const span of findWholePhraseSpans(qLower, nameLower)) {
-            candidates.push({ start: span.start, end: span.end, entity });
-        }
-        if (nameLower.startsWith(MJ_PREFIX_LOWER)) {
-            const stripped = nameLower.slice(MJ_PREFIX_LOWER.length).trim();
-            if (stripped.length >= MIN_ENTITY_MATCH_LENGTH && strippedCounts.get(stripped) === 1) {
-                const isMultiWord = stripped.includes(' ');
-                for (const span of findWholePhraseSpans(qLower, stripped)) {
-                    const prev = qLower[span.start - 1];
-                    const next = qLower[span.end];
-                    const isQuoted = (prev === '\'' && next === '\'') || (prev === '"' && next === '"');
-                    if (isMultiWord || isQuoted) candidates.push({ start: span.start, end: span.end, entity });
-                }
-            }
-        }
-    }
-    candidates.sort((a, b) => (b.end - b.start) - (a.end - a.start) || a.start - b.start || a.entity.Name.localeCompare(b.entity.Name));
-    const acceptedSpans: Array<{ start: number; end: number }> = [];
-    const seenEntityIds = new UUIDSet();
-    const refs: GraphNodeRef[] = [];
-    for (const cand of candidates) {
-        if (acceptedSpans.some((s) => cand.start < s.end && cand.end > s.start)) continue;
-        acceptedSpans.push({ start: cand.start, end: cand.end });
-        if (seenEntityIds.Has(cand.entity.ID)) continue;
-        seenEntityIds.Add(cand.entity.ID);
-        refs.push({ EntityName: ENTITIES_ENTITY, EntityID: entitiesEntity?.ID, RecordID: cand.entity.ID });
-    }
-    return refs;
 }

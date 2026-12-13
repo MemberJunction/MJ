@@ -82,15 +82,19 @@ export class BaseEntitySaveQueue {
     }
 
     /**
-     * Fire-and-forget UPDATE chained after the entity's INSERT. `applyMutation` (if given) runs INSIDE
-     * the post-INSERT task — after `finalizeSave`'s reload — so its values always survive; the save is
-     * force-persisted with `IgnoreDirtyState`. Pass no mutation only when the fields are already set
-     * AND cannot race an in-flight INSERT.
+     * Fire-and-forget UPDATE chained after the entity's INSERT (and optionally after a dependency
+     * entity's pending tasks settle, e.g. an in-flight source step referenced by `PayloadAtEndSourceStepID`).
+     * `applyMutation` (if given) runs INSIDE the post-INSERT task — after `finalizeSave`'s reload and any
+     * dependency — so its values always survive; the save is force-persisted with `IgnoreDirtyState`.
      */
-    public Update(entity: BaseEntity, applyMutation?: (entity: BaseEntity) => void): void {
+    public Update(entity: BaseEntity, applyMutation?: (entity: BaseEntity) => void, after?: BaseEntity): void {
         const label = this.labelFor('Update', entity);
         const options = this.buildSaveOptions(true);
-        void this.queue.enqueue(entity, () => this.runSave(entity, label, options, applyMutation), { isOk: (ok) => ok === true, label });
+        void this.queue.enqueue(
+            entity,
+            () => this.runSave(entity, label, options, applyMutation),
+            { isOk: (ok) => ok === true, label, ...(after ? { after } : {}) }
+        );
     }
 
     private buildSaveOptions(ignoreDirtyState: boolean): EntitySaveOptions | undefined {

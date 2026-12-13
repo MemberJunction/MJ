@@ -66,6 +66,7 @@ import {
   GetInternalRLSSessionStampSkipMode,
   MarkInternalRLSSessionStampSkip,
   RLSSessionStamp,
+  type RowFilterParameterBinder,
   type RLSStampAttachment,
   type RLSStampScope,
   type RLSStampSQLParts,
@@ -77,6 +78,7 @@ import {
   ApplySQLServerSessionStampForSkipMode,
   BindSQLServerSessionStampParameters,
   BuildSQLServerSessionStampPrefix,
+  BuildSQLServerUserAuditStampPrefix,
   IsSQLServerBatchFirstDDL,
   IsSQLServerTransactionControlSQL,
   MAX_SQLSERVER_SESSION_CONTEXT_CHARS,
@@ -101,9 +103,16 @@ import {
   RowFilterParameterCollector,
   type RowFilterBoundParameter,
   RecordChangeSnapshotColumnKindOf,
+  ExtractRLSRuleHashFromSQL,
 } from '@memberjunction/generic-database-provider';
-import type { DatabasePoolStats, DescribeStatementResult } from '@memberjunction/generic-database-provider';
-import { BindTypedParameters } from './typedParameters';
+import type {
+  DatabasePoolStats,
+  DescribeStatementResult,
+  RLSIntrospectionQueryRunner,
+  RLSLiveEnforcementState,
+  RLSLiveIntrospectionOptions,
+} from '@memberjunction/generic-database-provider';
+import { BindTypedParameters, MssqlTypeFor } from './typedParameters';
 import { MapSQLServerDescribeRows, SQLSERVER_DESCRIBE_SQL, type SQLServerDescribeRow } from './statementDescription';
 import { MJQueryEntityExtended } from '@memberjunction/core-entities';
 
@@ -130,8 +139,20 @@ import { DuplicateRecordDetector } from '@memberjunction/ai-vector-dupe';
 import type { IColocatedVectorHost } from '@memberjunction/ai-vectordb';
 import type { DatabasePlatform } from '@memberjunction/sql-dialect';
 
-import { EscapeSQLString, IsByteArray, TryBase64ToBytes, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, GetGlobalObjectStore, IsByteArray, IsValidUUID, TryBase64ToBytes, UUIDsEqual } from '@memberjunction/global';
 import { SQLServerDialect, SQLDialect } from '@memberjunction/sql-dialect';
+import { RewriteEffectivePrincipalsViewToMSTVF, SQLSERVER_MSTVF_NAME, SQLSERVER_SESSION_USER_ID_EXPR } from './rlsEnforcementDriver.js';
+import { ExecuteWithDeadlockRetry } from './deadlockRetry';
+
+interface SQLServerRLSMstvfCapability {
+  readonly canBypassOrOwner: boolean;
+  readonly hasSelect: boolean;
+}
+
+const NO_MSTVF_CAPABILITY: SQLServerRLSMstvfCapability = Object.freeze({
+  canBypassOrOwner: false,
+  hasSelect: false,
+});
 
 /**
  * Escape every regex metacharacter in `literal` so it can be interpolated into a
@@ -297,57 +318,133 @@ export async function QueryWithTimeout<T>(request: CancellableRequest<T>, sqlTex
 }
 
 /**
- * Core SQL execution function - handles the actual database query execution.
- * This is outside the class to allow both static and instance methods to use it
- * without creating circular dependencies or forcing everything to be static.
- *
- * Includes automatic retry logic for stale connection errors: when Azure drops
- * idle TCP connections, the pool may hand out dead connections that fail on first
- * use. For non-transactional queries, we retry once so the pool can evict the
- * dead connection and provide a fresh one.
+ * Executes an explicit `EMPTY_RLS_SESSION_STAMP` wipe against a pinned single-connection pool
+ * proxy after a stamped pooled query fails mid-batch. Ensures the pooled SQL Server connection
+ * never returns to the pool carrying the failed caller's `SESSION_CONTEXT`.
  */
-async function executeSQLCore(
+async function clearPooledConnectionRLSSessionContext(
+  singleConnPool: sql.ConnectionPool,
+  buildRequestFn: (conn: sql.ConnectionPool, sqlText: string) => sql.Request
+): Promise<void> {
+  const clearReq = buildRequestFn(singleConnPool, '');
+  const { PrefixSQL, Parameters } = BuildSQLServerSessionStampPrefix(EMPTY_RLS_SESSION_STAMP);
+  BindSQLServerSessionStampParameters(clearReq, Parameters);
+  await clearReq.query(PrefixSQL);
+}
+
+interface PoolAcquiredConnection {
+  closed?: boolean;
+  hasError?: boolean;
+}
+
+interface PoolWithAcquireRelease {
+  connected?: boolean;
+  config?: unknown;
+  acquire(
+    requester: object,
+    cb: (err: unknown, connection: PoolAcquiredConnection | undefined, config?: unknown) => void
+  ): void;
+  release(connection: PoolAcquiredConnection): void;
+}
+
+function hasPoolAcquireRelease(pool: unknown): pool is sql.ConnectionPool & PoolWithAcquireRelease {
+  return (
+    pool !== null &&
+    typeof pool === 'object' &&
+    typeof (pool as Partial<PoolWithAcquireRelease>).acquire === 'function' &&
+    typeof (pool as Partial<PoolWithAcquireRelease>).release === 'function'
+  );
+}
+
+function acquirePoolConnection(pool: PoolWithAcquireRelease): Promise<PoolAcquiredConnection> {
+  return new Promise<PoolAcquiredConnection>((resolve, reject) => {
+    const requester = {};
+    pool.acquire(requester, (err, connection) => {
+      if (err) {
+        reject(err);
+        return;
+      }
+      if (!connection) {
+        reject(new Error('SQL Server pool.acquire returned no connection.'));
+        return;
+      }
+      resolve(connection);
+    });
+  });
+}
+
+function createSingleConnectionPoolProxy(
+  pool: sql.ConnectionPool & PoolWithAcquireRelease,
+  connection: PoolAcquiredConnection
+): sql.ConnectionPool {
+  const proxy = Object.create(pool) as sql.ConnectionPool & {
+    acquire: PoolWithAcquireRelease['acquire'];
+    release: PoolWithAcquireRelease['release'];
+  };
+  proxy.acquire = (_requester, cb) => {
+    cb(null, connection, pool.config);
+  };
+  // Held until executeSingleSqlAttempt's finally block after any catch-path SESSION_CONTEXT cleanup.
+  proxy.release = () => {
+    /* intentionally deferred to executeSingleSqlAttempt finally */
+  };
+  return proxy;
+}
+
+function safeReleasePoolConnection(pool: PoolWithAcquireRelease, connection: PoolAcquiredConnection): void {
+  try {
+    pool.release(connection);
+  } catch {
+    // Ignore secondary pool release errors when unwinding.
+  }
+}
+
+/**
+ * Runs a single SQL request attempt against `connectionSource` (creating a fresh `sql.Request`,
+ * pinning pooled connections when RLS/audit hygiene requires it, applying RLS session stamping
+ * if enabled, wiping/evicting failed pinned connections, and optionally logging the SQL statement).
+ */
+async function executeSingleSqlAttempt(
+  connectionSource: sql.ConnectionPool | sql.Transaction,
   query: string,
   parameters: any,
   context: SQLExecutionContext,
-  options?: InternalSQLOptions,
-  isRetry = false
+  options: InternalSQLOptions | undefined,
+  isTransaction: boolean,
+  shouldLogStatement: boolean
 ): Promise<sql.IResult<any>> {
-  // Determine which connection source to use
-  let connectionSource: sql.ConnectionPool | sql.Transaction;
-  const isTransaction = !!context.transaction;
-
-  if (isTransaction) {
-    // Use the transaction if provided
-    // Note: We no longer test the transaction validity here because:
-    // 1. It could cause race conditions with concurrent queries
-    // 2. If the transaction is invalid, we'll get a proper error when trying to use it
-    // 3. We should never silently fall back to the pool when a transaction is expected
-    connectionSource = context.transaction!;
-  } else {
-    connectionSource = context.pool;
-  }
-
-  // Check if the pool is connected before attempting to execute
-  if (connectionSource === context.pool && !context.pool.connected) {
+  // Check if the pool is connected before attempting to acquire/execute
+  if (!isTransaction && connectionSource === context.pool && !context.pool.connected) {
     const errorMessage = 'Connection pool is closed. Cannot execute SQL query.';
     const error = new Error(errorMessage);
-    (error as any).code = 'POOL_CLOSED';
+    (error as Error & { code?: string }).code = 'POOL_CLOSED';
     throw error;
   }
 
-  const startTs = Date.now();
-  const startHr = typeof performance !== 'undefined' && performance.now ? performance.now() : startTs;
-  const diagCtx = options?.diagnosticContext ?? GetDiagnosticContext();
+  const poolSupportsAcquire = !isTransaction && hasPoolAcquireRelease(context.pool);
+  const needsConnectionHygienePin =
+    poolSupportsAcquire && (context.EnableRLSSessionStamping || Boolean(context.PrepareSameBatchRLSStamp));
+  let attemptConnectionSource = connectionSource;
+  let heldPoolConn: PoolAcquiredConnection | null = null;
+  let wasStamped = false;
 
   try {
-    const { request, processedQuery } = buildRequest(connectionSource, query, parameters);
+    if (needsConnectionHygienePin && poolSupportsAcquire) {
+      heldPoolConn = await acquirePoolConnection(context.pool as sql.ConnectionPool & PoolWithAcquireRelease);
+      attemptConnectionSource = createSingleConnectionPoolProxy(
+        context.pool as sql.ConnectionPool & PoolWithAcquireRelease,
+        heldPoolConn
+      );
+    }
+
+    const { request, processedQuery } = buildRequest(attemptConnectionSource, query, parameters);
     let finalQuery = processedQuery;
     if (context.PrepareSameBatchRLSStamp) {
-      const prepared = context.PrepareSameBatchRLSStamp(processedQuery, options?.contextUser, options);
+      const prepared = context.PrepareSameBatchRLSStamp(processedQuery, options?.contextUser, options, isTransaction);
       if (prepared.Stamped) {
         BindSQLServerSessionStampParameters(request, prepared.Parameters);
         finalQuery = prepared.SQL;
+        wasStamped = true;
       }
     } else if (context.EnableRLSSessionStamping) {
       const skipMode = GetInternalRLSSessionStampSkipMode(options);
@@ -360,15 +457,15 @@ async function executeSQLCore(
               ? context.ResolveRLSSessionStamp(options?.contextUser, options?.description)
               : EMPTY_RLS_SESSION_STAMP
           );
+      wasStamped = finalQuery !== processedQuery;
     }
     const queryPromise = options?.timeoutMs
       ? QueryWithTimeout<SQLCoreResult>(request, finalQuery, options.timeoutMs)
       : request.query(finalQuery);
 
-    let result: sql.IResult<any>;
-    if (options && !options.ignoreLogging && context.logSqlStatement) {
+    if (shouldLogStatement && options && !options.ignoreLogging && context.logSqlStatement) {
       const literalSQL = options.literalSQL;
-      [result] = await Promise.all([
+      const [result] = await Promise.all([
         queryPromise,
         context.logSqlStatement(
           literalSQL ?? query,
@@ -380,9 +477,124 @@ async function executeSQLCore(
           options.contextUser
         )
       ]);
-    } else {
-      result = await queryPromise;
+      return result;
     }
+
+    return await queryPromise;
+  } catch (error: unknown) {
+    // Evict any pinned non-transactional connection that timed out, was cancelled, hit a stale socket,
+    // or broke so an in-flight cancel (SentClientRequest) or dead socket can never leak to a future
+    // borrower; and when the batch stamped SESSION_CONTEXT before failing, wipe all 11 mj.* keys before release.
+    if (!isTransaction && heldPoolConn) {
+      const errObj = error as { message?: string; code?: string };
+      const timedOutOrCancelled =
+        errObj?.message === 'Query timeout exceeded' || errObj?.code === 'ECANCEL';
+      if (timedOutOrCancelled || isStaleConnectionError(errObj) || heldPoolConn.closed || heldPoolConn.hasError) {
+        heldPoolConn.hasError = true;
+      } else if (wasStamped) {
+        try {
+          await clearPooledConnectionRLSSessionContext(
+            attemptConnectionSource as sql.ConnectionPool,
+            (conn) => new sql.Request(conn)
+          );
+        } catch {
+          // Wipe failed (e.g., severed socket or unrecoverable connection state): evict connection from pool.
+          heldPoolConn.hasError = true;
+        }
+      }
+    }
+    throw error;
+  } finally {
+    if (heldPoolConn && hasPoolAcquireRelease(context.pool)) {
+      safeReleasePoolConnection(context.pool, heldPoolConn);
+    }
+  }
+}
+
+/**
+ * Executes a SQL statement with transient retry policies for auto-commit queries ONLY:
+ * - Stale/dropped pool connections retry once immediately so the pool can hand out a fresh connection.
+ * - SQL Server deadlocks (`Error 1205`) retry with bounded exponential backoff + jitter.
+ *
+ * Explicit transactions (`isTransaction === true`) NEVER retry here: SQL Server rolls back the entire
+ * transaction on deadlock 1205 or drops connection state on stale errors, so retrying a single inner
+ * statement would violate transaction atomicity.
+ */
+async function executeSqlWithTransientRetries(
+  connectionSource: sql.ConnectionPool | sql.Transaction,
+  query: string,
+  parameters: any,
+  context: SQLExecutionContext,
+  options: InternalSQLOptions | undefined,
+  isTransaction: boolean
+): Promise<sql.IResult<any>> {
+  if (isTransaction) {
+    return executeSingleSqlAttempt(connectionSource, query, parameters, context, options, true, true);
+  }
+
+  let hasLoggedStatement = false;
+  return ExecuteWithDeadlockRetry(
+    async () => {
+      let retriedStaleConnection = false;
+      while (true) {
+        const shouldLog = !hasLoggedStatement;
+        hasLoggedStatement = true;
+        try {
+          return await executeSingleSqlAttempt(connectionSource, query, parameters, context, options, false, shouldLog);
+        } catch (error: unknown) {
+          if (!retriedStaleConnection && isStaleConnectionError(error as { message?: string; code?: string })) {
+            retriedStaleConnection = true;
+            const msg = error instanceof Error ? error.message : String(error);
+            console.warn(
+              `[SQLServerDataProvider] Stale connection detected, retrying query once. ` +
+              `Original error: ${msg}`
+            );
+            continue;
+          }
+          throw error;
+        }
+      }
+    },
+    { OperationLabel: options?.description }
+  );
+}
+
+/**
+ * Core SQL execution function - handles the actual database query execution.
+ * This is outside the class to allow both static and instance methods to use it
+ * without creating circular dependencies or forcing everything to be static.
+ *
+ * Includes automatic retry logic for auto-commit (non-transactional) queries:
+ * - Stale connection errors (Azure idle TCP drops): retries once immediately.
+ * - SQL Server deadlocks (Error 1205): bounded exponential backoff with jitter.
+ * Explicit transactions are never retried internally so transaction atomicity is preserved.
+ */
+async function executeSQLCore(
+  query: string,
+  parameters: any,
+  context: SQLExecutionContext,
+  options?: InternalSQLOptions
+): Promise<sql.IResult<any>> {
+  // Determine which connection source to use
+  const isTransaction = !!context.transaction;
+  // Use the transaction if provided (never fall back to pool when a transaction is expected)
+  const connectionSource: sql.ConnectionPool | sql.Transaction = isTransaction
+    ? context.transaction!
+    : context.pool;
+
+  const startTs = Date.now();
+  const startHr = typeof performance !== 'undefined' && performance.now ? performance.now() : startTs;
+  const diagCtx = options?.diagnosticContext ?? GetDiagnosticContext();
+
+  try {
+    const result = await executeSqlWithTransientRetries(
+      connectionSource,
+      query,
+      parameters,
+      context,
+      options,
+      isTransaction
+    );
 
     if (!options?.ignoreLogging && GenericDatabaseProvider.HasSqlObservers()) {
       const endHr = typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
@@ -410,17 +622,6 @@ async function executeSQLCore(
 
     return result;
   } catch (error: any) {
-    // Retry once for stale connection errors on non-transactional queries.
-    // Transactions cannot be retried because the connection state is already
-    // corrupted and the caller must handle rollback/retry at a higher level.
-    if (!isRetry && !isTransaction && isStaleConnectionError(error)) {
-      console.warn(
-        `[SQLServerDataProvider] Stale connection detected, retrying query once. ` +
-        `Original error: ${error.message}`
-      );
-      return executeSQLCore(query, parameters, context, options, true);
-    }
-
     if (!options?.ignoreLogging && GenericDatabaseProvider.HasSqlObservers()) {
       const endHr = typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
       const durationMs = Math.round((endHr - startHr) * 100) / 100;
@@ -571,6 +772,29 @@ export class SQLServerDataProvider
     return SQLServerDataProvider._sqlServerDefaultPattern;
   }
 
+  /** SQL Server error numbers for a duplicate key: 2627 = PRIMARY KEY / UNIQUE constraint, 2601 = unique index. */
+  private static readonly DUPLICATE_KEY_ERROR_NUMBERS: ReadonlySet<number> = new Set([2627, 2601]);
+
+  /**
+   * mssql's RequestError keeps SQL Server's error `number` after executeSQLCore rewrites its
+   * message. The constraint (2627) or index (2601) name is the first quoted name after
+   * "constraint" / "index" in that message.
+   */
+  protected override UniqueKeyViolationConstraint(error: unknown): string | null {
+    const driverError = error as { number?: number; message?: string } | null;
+    if (!driverError || !SQLServerDataProvider.DUPLICATE_KEY_ERROR_NUMBERS.has(driverError.number ?? -1)) {
+      return null;
+    }
+    // Read only the server's own text. executeSQLCore appends "\n    Query: <sql>" to the message,
+    // and that SQL can hold record values; a server message with no English "constraint '...'"
+    // (a localized install) must not make the pattern match inside it.
+    const message = driverError.message ?? '';
+    const queryEcho = message.indexOf('\n    Query:');
+    const serverText = queryEcho >= 0 ? message.slice(0, queryEcho) : message;
+    const match = /(?:constraint|index) '([^']+)'/.exec(serverText);
+    return match?.[1] ?? '';
+  }
+
   private _pool: sql.ConnectionPool;
   
   // Instance transaction properties. Nesting depth and savepoints live on
@@ -648,6 +872,11 @@ export class SQLServerDataProvider
   private static readonly _viewColumnOrderCacheByDbKey = new Map<string, Promise<Map<string, string[]>>>();
   private static _resolvedViewColumnOrderByPool = new WeakMap<sql.ConnectionPool, Map<string, string[]>>();
   private static readonly _resolvedViewColumnOrderByDbKey = new Map<string, Map<string, string[]>>();
+  private _mstvfCapability: SQLServerRLSMstvfCapability = NO_MSTVF_CAPABILITY;
+  private static _mstvfCapabilityCacheByPool = new WeakMap<sql.ConnectionPool, Promise<SQLServerRLSMstvfCapability>>();
+  private static readonly _mstvfCapabilityCacheByDbKey = new Map<string, Promise<SQLServerRLSMstvfCapability>>();
+  private static _resolvedMstvfCapabilityByPool = new WeakMap<sql.ConnectionPool, SQLServerRLSMstvfCapability>();
+  private static readonly _resolvedMstvfCapabilityByDbKey = new Map<string, SQLServerRLSMstvfCapability>();
   private static readonly DEFAULT_SQL_SERVER_PORT = 1433;
 
   private static viewColumnOrderDbKey(pool: sql.ConnectionPool): string | null {
@@ -878,12 +1107,17 @@ export class SQLServerDataProvider
       return false;
     }
     this._viewColumnOrderCache = resolvedCache;
+    const mstvfDbKey = dbKey !== null ? `${dbKey}#${(configData.MJCoreSchemaName || '__mj').trim().toLowerCase()}` : null;
+    const resolvedMstvf = mstvfDbKey !== null
+      ? SQLServerDataProvider._resolvedMstvfCapabilityByDbKey.get(mstvfDbKey)
+      : SQLServerDataProvider._resolvedMstvfCapabilityByPool.get(pool);
     // Inherit native RLS session-stamping configuration from the process-wide global provider so
     // per-request GraphQL providers never silently run unstamped on the same shared pool.
     const globalProvider = Metadata.Provider; // global-provider-ok: ConfigureFromGlobalSync clones global provider configuration without extra I/O
     if (globalProvider instanceof GenericDatabaseProvider) {
       this.CopyRLSSessionStampingConfigFrom(globalProvider);
     }
+    this._mstvfCapability = resolvedMstvf ?? (globalProvider instanceof SQLServerDataProvider ? globalProvider._mstvfCapability : NO_MSTVF_CAPABILITY);
     return true;
   }
 
@@ -909,15 +1143,385 @@ export class SQLServerDataProvider
     return BuildSQLServerSessionStampPrefix(stamp);
   }
 
+  public override BuildUserAuditSessionStampSQL(userId: string | null, scope: RLSStampScope): RLSStampSQLParts {
+    return BuildSQLServerUserAuditStampPrefix(userId, scope === 'statement');
+  }
+
+  /**
+   * Canonical SQL Server live RLS catalog & login-exemption introspection routine shared by
+   * `SQLServerDataProvider.IntrospectLiveRLSEnforcementState`, CodeGen reconciliation, and CLI
+   * preflight guards (single source of truth for SQL Server catalog queries).
+   */
+  public static async IntrospectLiveRLSEnforcementStateWithRunner(
+    queryRunner: RLSIntrospectionQueryRunner,
+    bypassRoleName: string = 'mj_rls_bypass',
+    coreSchemaName: string = '__mj',
+    options?: RLSLiveIntrospectionOptions
+  ): Promise<RLSLiveEnforcementState> {
+    const escapedRole = bypassRoleName.replace(/'/g, "''");
+    const escapedSchema = coreSchemaName.replace(/'/g, "''");
+    const policyHashes = new Map<string, string | null>();
+    const viewHashes = new Map<string, string | null>();
+    const indexSigs = new Set<string>();
+    const integrityViolations = new Map<string, string[]>();
+
+    const addIntegrityViolation = (tableKey: string, message: string): void => {
+      let list = integrityViolations.get(tableKey);
+      if (!list) {
+        list = [];
+        integrityViolations.set(tableKey, list);
+      }
+      if (!list.includes(message)) {
+        list.push(message);
+      }
+    };
+
+    const loginRows = await queryRunner<{
+      current_user_name?: string;
+      is_exempt?: number;
+      is_db_owner?: number;
+      is_sysadmin?: number;
+      has_db_view_def?: number;
+      can_view_def?: number;
+      active_policy_count?: number;
+    }>(
+      `SELECT
+          USER_NAME() AS current_user_name,
+          CASE WHEN IS_MEMBER(N'${escapedRole}') = 1 THEN 1 ELSE 0 END AS is_exempt,
+          CASE WHEN IS_MEMBER(N'db_owner') = 1 THEN 1 ELSE 0 END AS is_db_owner,
+          CASE WHEN ISNULL(IS_SRVROLEMEMBER(N'sysadmin'), 0) = 1 THEN 1 ELSE 0 END AS is_sysadmin,
+          ISNULL(HAS_PERMS_BY_NAME(DB_NAME(), N'DATABASE', N'VIEW DEFINITION'), 0) AS has_db_view_def,
+          CASE
+            WHEN IS_MEMBER(N'db_owner') = 1
+              OR ISNULL(IS_SRVROLEMEMBER(N'sysadmin'), 0) = 1
+              OR ISNULL(HAS_PERMS_BY_NAME(DB_NAME(), N'DATABASE', N'VIEW DEFINITION'), 0) = 1
+              THEN 1
+            ELSE ISNULL(HAS_PERMS_BY_NAME(N'${escapedSchema}', N'SCHEMA', N'VIEW DEFINITION'), 0)
+          END AS can_view_def,
+          (SELECT COUNT(*) FROM sys.security_policies WHERE name LIKE N'sp_rls_%' AND is_enabled = 1) AS active_policy_count`
+    );
+    const loginName = loginRows?.[0]?.current_user_name ?? 'unknown';
+    const loginExempt = Number(loginRows?.[0]?.is_exempt ?? 0) === 1;
+    const isDbOwner = Number(loginRows?.[0]?.is_db_owner ?? 0) === 1 || loginName.toLowerCase() === 'dbo';
+    const isSysadmin = Number(loginRows?.[0]?.is_sysadmin ?? 0) === 1;
+    const hasDatabaseViewDef = Number(loginRows?.[0]?.has_db_view_def ?? 0) === 1;
+    const hasElevatedDDLPrivilege = isDbOwner || isSysadmin;
+    const elevatedDDLPrivilegeReason = hasElevatedDDLPrivilege
+      ? isSysadmin && isDbOwner
+        ? "SQL Server 'sysadmin' server role and 'db_owner'/'dbo' database ownership"
+        : isSysadmin
+          ? "SQL Server 'sysadmin' server role"
+          : "SQL Server 'db_owner'/'dbo' database ownership"
+      : undefined;
+    const canViewDef = hasElevatedDDLPrivilege || hasDatabaseViewDef || Number(loginRows?.[0]?.can_view_def ?? 1) === 1;
+    const activePolicyCount = Number(loginRows?.[0]?.active_policy_count ?? 0);
+    const unreadableSchemas: string[] = [];
+    if (!canViewDef) {
+      unreadableSchemas.push(coreSchemaName);
+    }
+    const extraTargetSchemas = [
+      ...new Set(
+        (options?.TargetSchemas ?? [])
+          .map((s) => s.trim())
+          .filter((s) => s.length > 0 && s.toLowerCase() !== coreSchemaName.toLowerCase())
+      ),
+    ];
+    if (extraTargetSchemas.length > 0 && !hasElevatedDDLPrivilege && !hasDatabaseViewDef) {
+      const valuesClause = extraTargetSchemas.map((s) => `(N'${s.replace(/'/g, "''")}')`).join(', ');
+      const extraVisRows = await queryRunner<{ schema_name?: string; can_view_def?: number }>(
+        `SELECT v.schema_name,
+                ISNULL(HAS_PERMS_BY_NAME(v.schema_name, N'SCHEMA', N'VIEW DEFINITION'), 0) AS can_view_def
+         FROM (VALUES ${valuesClause}) AS v(schema_name)`
+      );
+      for (const row of extraVisRows ?? []) {
+        if (row.schema_name && Number(row.can_view_def ?? 1) !== 1) {
+          unreadableSchemas.push(row.schema_name);
+        }
+      }
+    }
+
+    const polRows = await queryRunner<{
+      schema_name: string;
+      table_name: string;
+      policy_name?: string;
+      is_enabled?: number | boolean;
+      is_schema_bound?: number | boolean;
+      fn_definition: string | null;
+      stored_digest?: string | null;
+      live_digest?: string | null;
+    }>(
+      `DECLARE @rls_funcs TABLE (
+          schema_id INT NOT NULL,
+          name NVARCHAR(128) COLLATE DATABASE_DEFAULT NOT NULL,
+          definition NVARCHAR(MAX) COLLATE DATABASE_DEFAULT NULL
+      );
+      INSERT INTO @rls_funcs (schema_id, name, definition)
+      SELECT o.schema_id, o.name, m.definition
+      FROM sys.objects o
+      INNER JOIN sys.sql_modules m ON m.object_id = o.object_id
+      WHERE o.name LIKE N'fn[_]rls[_]%';
+
+      ;WITH target_policies AS (
+          SELECT DISTINCT
+              sp.object_id,
+              sp.schema_id,
+              sp.name AS policy_name,
+              sp.is_enabled,
+              sp.is_schema_bound,
+              t.object_id AS table_object_id,
+              t.name AS table_name,
+              s.schema_id AS table_schema_id,
+              s.name AS schema_name
+          FROM sys.security_policies sp
+          INNER JOIN sys.security_predicates pred ON pred.object_id = sp.object_id
+          INNER JOIN sys.tables t ON t.object_id = pred.target_object_id
+          INNER JOIN sys.schemas s ON s.schema_id = t.schema_id
+          WHERE sp.name LIKE N'sp[_]rls[_]%'
+      )
+      SELECT
+          tp.schema_name,
+          tp.table_name,
+          tp.policy_name,
+          tp.is_enabled,
+          tp.is_schema_bound,
+          COALESCE(
+              (SELECT TOP 1 f.definition
+               FROM @rls_funcs f
+               WHERE f.schema_id = tp.table_schema_id
+                 AND f.name = N'fn_rls_' + tp.table_name + N'_read'),
+              (SELECT TOP 1 f.definition
+               FROM @rls_funcs f
+               WHERE f.schema_id = tp.table_schema_id
+                 AND f.name IN (
+                     N'fn_rls_' + tp.table_name + N'_read',
+                     N'fn_rls_' + tp.table_name + N'_create',
+                     N'fn_rls_' + tp.table_name + N'_update',
+                     N'fn_rls_' + tp.table_name + N'_delete'
+                 )
+               ORDER BY f.name)
+          ) AS fn_definition,
+          CAST(ep.value AS NVARCHAR(64)) AS stored_digest,
+          LOWER(CONVERT(VARCHAR(64), HASHBYTES('SHA2_256', ISNULL(
+              CAST(tp.is_enabled AS NVARCHAR(10)) + N'|' + CAST(tp.is_schema_bound AS NVARCHAR(10)) + N'|' +
+              ISNULL((
+                  SELECT STRING_AGG(CAST(p2.predicate_type_desc COLLATE DATABASE_DEFAULT + N':' + ISNULL(p2.operation_desc COLLATE DATABASE_DEFAULT, N'') + N':' + p2.predicate_definition COLLATE DATABASE_DEFAULT AS NVARCHAR(MAX)), N'|')
+                         WITHIN GROUP (ORDER BY p2.predicate_type_desc COLLATE DATABASE_DEFAULT, p2.operation_desc COLLATE DATABASE_DEFAULT, p2.predicate_definition COLLATE DATABASE_DEFAULT)
+                  FROM sys.security_predicates p2
+                  WHERE p2.object_id = tp.object_id
+              ), N'') + N'|' +
+              ISNULL((
+                  SELECT STRING_AGG(CAST(f2.name COLLATE DATABASE_DEFAULT + N'=' + ISNULL(f2.definition COLLATE DATABASE_DEFAULT, N'') AS NVARCHAR(MAX)), N'|')
+                         WITHIN GROUP (ORDER BY f2.name COLLATE DATABASE_DEFAULT)
+                  FROM @rls_funcs f2
+                  WHERE f2.schema_id = tp.schema_id
+                    AND (
+                        f2.name IN (
+                            N'fn_rls_' + tp.table_name + N'_read',
+                            N'fn_rls_' + tp.table_name + N'_create',
+                            N'fn_rls_' + tp.table_name + N'_update',
+                            N'fn_rls_' + tp.table_name + N'_delete'
+                        )
+                        OR (
+                            LEFT(f2.name, LEN(N'fn_rls_h_' + tp.table_name + N'_')) = N'fn_rls_h_' + tp.table_name + N'_'
+                            AND (
+                                SUBSTRING(f2.name, LEN(N'fn_rls_h_' + tp.table_name + N'_') + 1, 5) = N'read_'
+                                OR SUBSTRING(f2.name, LEN(N'fn_rls_h_' + tp.table_name + N'_') + 1, 7) IN (N'create_', N'update_', N'delete_')
+                            )
+                        )
+                    )
+              ), N''),
+              N''
+          )), 2)) AS live_digest
+      FROM target_policies tp
+      LEFT JOIN sys.extended_properties ep
+          ON ep.class = 1 AND ep.major_id = tp.table_object_id AND ep.minor_id = 0 AND ep.name = N'MJ_RLS_IntegrityDigest'`
+    );
+    for (const row of polRows ?? []) {
+      const key = `${row.schema_name.toLowerCase()}.${row.table_name.toLowerCase()}`;
+      const hash = ExtractRLSRuleHashFromSQL(row.fn_definition);
+      if (!policyHashes.has(key) || (policyHashes.get(key) === null && hash !== null)) {
+        policyHashes.set(key, hash);
+      }
+      if (row.is_enabled === 0 || row.is_enabled === false) {
+        addIntegrityViolation(key, `Security policy '${row.policy_name ?? 'sp_rls_*'}' on ${key} is disabled (is_enabled = 0)`);
+      }
+      if (row.is_schema_bound === 0 || row.is_schema_bound === false) {
+        addIntegrityViolation(key, `Security policy '${row.policy_name ?? 'sp_rls_*'}' on ${key} does not have SCHEMABINDING enabled`);
+      }
+      if (row.live_digest !== undefined) {
+        const stored = (row.stored_digest ?? '').trim().toLowerCase();
+        const live = (row.live_digest ?? '').trim().toLowerCase();
+        if (!stored) {
+          addIntegrityViolation(key, `Security policy '${row.policy_name ?? 'sp_rls_*'}' on ${key} is missing MJ_RLS_IntegrityDigest`);
+        } else if (live && stored !== live) {
+          addIntegrityViolation(
+            key,
+            `Security policy '${row.policy_name ?? 'sp_rls_*'}' on ${key} predicates or TVF definitions drifted from compiled digest`
+          );
+        }
+      }
+    }
+
+    // Flag any unexpected non-MJ security policy attached to an MJ-protected table.
+    if (policyHashes.size > 0) {
+      const foreignRows = await queryRunner<{
+        schema_name: string;
+        table_name: string;
+        policy_name: string;
+      }>(
+        `SELECT DISTINCT
+            s.name AS schema_name,
+            t.name AS table_name,
+            sp.name AS policy_name
+         FROM sys.security_policies sp
+         INNER JOIN sys.security_predicates pred ON pred.object_id = sp.object_id
+         INNER JOIN sys.tables t ON t.object_id = pred.target_object_id
+         INNER JOIN sys.schemas s ON s.schema_id = t.schema_id
+         WHERE sp.name NOT LIKE N'sp_rls_%'
+           AND EXISTS (
+               SELECT 1
+               FROM sys.security_policies mj_sp
+               INNER JOIN sys.security_predicates mj_pred ON mj_pred.object_id = mj_sp.object_id
+               WHERE mj_sp.name LIKE N'sp_rls_%' AND mj_pred.target_object_id = t.object_id
+           )`
+      );
+      for (const row of foreignRows ?? []) {
+        const key = `${row.schema_name.toLowerCase()}.${row.table_name.toLowerCase()}`;
+        addIntegrityViolation(key, `Unexpected non-MJ security policy '${row.policy_name}' attached to ${key}`);
+      }
+    }
+
+    const viewRows = await queryRunner<{
+      schema_name: string;
+      view_name: string;
+      view_definition: string | null;
+    }>(
+      `SELECT
+          s.name AS schema_name,
+          v.name AS view_name,
+          m.definition AS view_definition
+       FROM sys.views v
+       INNER JOIN sys.schemas s ON s.schema_id = v.schema_id
+       LEFT JOIN sys.sql_modules m ON m.object_id = v.object_id
+       WHERE EXISTS (
+           SELECT 1 FROM sys.views u
+           WHERE u.schema_id = v.schema_id
+             AND u.name = v.name + N'_Unfiltered'
+       )`
+    );
+    for (const row of viewRows ?? []) {
+      const key = `${row.schema_name.toLowerCase()}.${row.view_name.toLowerCase()}`;
+      viewHashes.set(key, ExtractRLSRuleHashFromSQL(row.view_definition));
+    }
+
+    if (options?.IncludeIndexSignatures) {
+      const idxRows = await queryRunner<{
+        schema_name: string;
+        table_name: string;
+        cols: string | null;
+      }>(
+        `SELECT
+            s.name AS schema_name,
+            t.name AS table_name,
+            STRING_AGG(c.name, ',') WITHIN GROUP (ORDER BY ic.key_ordinal) AS cols
+         FROM sys.indexes i
+         INNER JOIN sys.tables t ON t.object_id = i.object_id
+         INNER JOIN sys.schemas s ON s.schema_id = t.schema_id
+         INNER JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id AND ic.is_included_column = 0 AND ic.key_ordinal > 0
+         INNER JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
+         WHERE i.name IS NOT NULL
+         GROUP BY s.name, t.name, i.index_id`
+      );
+      for (const row of idxRows ?? []) {
+        if (row.cols) {
+          indexSigs.add(`${row.schema_name.toLowerCase()}.${row.table_name.toLowerCase()}:${row.cols.toLowerCase()}`);
+        }
+      }
+    }
+
+    const catalogWarning =
+      unreadableSchemas.length > 0
+        ? `SQL Server login '${loginName}' lacks VIEW DEFINITION on schema(s) ${unreadableSchemas.map((s) => `[${s}]`).join(', ')}; grant ${unreadableSchemas.map((s) => `\`GRANT VIEW DEFINITION ON SCHEMA::[${s}] TO [${loginName}]\``).join(' and ')} so RLS parity and rule-hash drift checks can inspect sys.security_policies.`
+        : undefined;
+
+    const grantBypassHint =
+      loginName.toLowerCase() === 'dbo'
+        ? `On SQL Server, 'dbo' (including 'sa' and db_owner logins mapped to dbo) is NOT a member of user-defined roles and cannot be added to [${bypassRoleName}]; create a dedicated non-dbo CodeGen/migration database user, grant it DDL/DML permissions, and run ALTER ROLE [${bypassRoleName}] ADD MEMBER [<user>].`
+        : `Run ALTER ROLE [${bypassRoleName}] ADD MEMBER [${loginName}].`;
+
+    return {
+      LoginName: loginName,
+      LoginExempt: loginExempt,
+      ActivePolicyCount: Math.max(activePolicyCount, policyHashes.size),
+      PolicyHashes: policyHashes,
+      ViewHashes: viewHashes,
+      ExistingIndexSignatures: indexSigs,
+      IntegrityViolationsByTable: integrityViolations,
+      GrantBypassHint: grantBypassHint,
+      HasElevatedDDLPrivilege: hasElevatedDDLPrivilege,
+      ...(elevatedDDLPrivilegeReason ? { ElevatedDDLPrivilegeReason: elevatedDDLPrivilegeReason } : {}),
+      ...(catalogWarning ? { CatalogWarning: catalogWarning } : {}),
+      ...(unreadableSchemas.length > 0 ? { UnreadableSchemas: unreadableSchemas.map((s) => s.toLowerCase()) } : {}),
+    };
+  }
+
+  public override async IntrospectLiveRLSEnforcementState(
+    bypassRoleName: string = 'mj_rls_bypass',
+    options?: RLSLiveIntrospectionOptions
+  ): Promise<RLSLiveEnforcementState> {
+    return SQLServerDataProvider.IntrospectLiveRLSEnforcementStateWithRunner(
+      async <T extends Record<string, unknown>>(sql: string): Promise<T[]> => {
+        const rows = (await this.ExecuteSQL(
+          sql,
+          undefined,
+          MarkInternalRLSSessionStampSkip({ description: 'RLS live catalog introspection', ignoreLogging: true }, 'clear-only'),
+          this.CurrentUser
+        )) as T[] | undefined;
+        return rows ?? [];
+      },
+      bypassRoleName,
+      this.MJCoreSchemaName,
+      options
+    );
+  }
+
   public async Config(configData: SQLServerProviderConfigData, providerToUse?: IMetadataProvider): Promise<boolean> {
     try {
       this._pool = configData.ConnectionPool; // Now expects a ConnectionPool instead of DataSource
 
+      // Register the RLS-aware pool.query() executor during provider setup so hosts that do not
+      // boot via MJServer.serve() still get working ExtendConnectionPoolWithQuery() pools
+      // without requiring a module-load side effect or circular util import.
+      const globalStore = GetGlobalObjectStore();
+      if (globalStore && !globalStore['___MJ_SQLSERVER_EXECUTE_WITH_POOL___']) {
+        globalStore['___MJ_SQLSERVER_EXECUTE_WITH_POOL___'] = (
+          pool: sql.ConnectionPool,
+          query: string,
+          parameters?: unknown[]
+        ): Promise<Array<Record<string, unknown>>> =>
+          SQLServerDataProvider.ExecuteSQLWithPool(pool, query, parameters) as Promise<Array<Record<string, unknown>>>;
+      }
+
       const configured = await super.Config(configData, providerToUse); // now parent class can do it's config
+      if (configured) {
+        if (configData.RLSEnforcementRolloutConfig) {
+          this.ConfigureRLSEnforcementRollout(configData.RLSEnforcementRolloutConfig);
+        } else if (providerToUse instanceof GenericDatabaseProvider) {
+          this.CopyRLSSessionStampingConfigFrom(providerToUse);
+        } else {
+          const globalProvider = Metadata.Provider; // global-provider-ok: secondary provider inherits process-wide RLS session-stamping configuration when configData omits RLSEnforcementRolloutConfig
+          if (globalProvider instanceof GenericDatabaseProvider && globalProvider !== this) {
+            this.CopyRLSSessionStampingConfigFrom(globalProvider);
+          }
+        }
+      }
       // After metadata is loaded, capture each base view's REAL column order so the save-capture
       // @ResultTable is declared to match it (see _viewColumnOrderCache + getAllEntityColumnsSQL).
       if (configured) {
-        await this.loadViewColumnOrderCache();
+        await Promise.all([
+          this.loadViewColumnOrderCache(),
+          this.loadMstvfCapabilityCache(),
+        ]);
       }
       return configured;
     } catch (e) {
@@ -1025,11 +1629,134 @@ export class SQLServerDataProvider
   public static InvalidateViewColumnOrderCache(pool: sql.ConnectionPool): void {
     SQLServerDataProvider._viewColumnOrderCacheByPool.delete(pool);
     SQLServerDataProvider._resolvedViewColumnOrderByPool.delete(pool);
+    SQLServerDataProvider._mstvfCapabilityCacheByPool.delete(pool);
+    SQLServerDataProvider._resolvedMstvfCapabilityByPool.delete(pool);
     const dbKey = SQLServerDataProvider.viewColumnOrderDbKey(pool);
     if (dbKey !== null) {
       SQLServerDataProvider._viewColumnOrderCacheByDbKey.delete(dbKey);
       SQLServerDataProvider._resolvedViewColumnOrderByDbKey.delete(dbKey);
+      const prefix = `${dbKey}#`;
+      for (const k of Array.from(SQLServerDataProvider._mstvfCapabilityCacheByDbKey.keys())) {
+        if (k.startsWith(prefix)) {
+          SQLServerDataProvider._mstvfCapabilityCacheByDbKey.delete(k);
+        }
+      }
+      for (const k of Array.from(SQLServerDataProvider._resolvedMstvfCapabilityByDbKey.keys())) {
+        if (k.startsWith(prefix)) {
+          SQLServerDataProvider._resolvedMstvfCapabilityByDbKey.delete(k);
+        }
+      }
     }
+  }
+
+  /**
+   * Probes once per pool/login/schema whether `fn_mj_rls_user_effective_principals` exists,
+   * whether the current login can `SELECT` from it, and whether it holds `mj_rls_bypass` or
+   * `db_owner` (so app-layer RoleRLS filters can collapse `vwUserEffectivePrincipals` into one
+   * pre-materialized `@out` table seek). Best-effort: fails closed to `NO_MSTVF_CAPABILITY`.
+   */
+  private async loadMstvfCapabilityCache(): Promise<void> {
+    const pool = this._pool;
+    const baseDbKey = SQLServerDataProvider.viewColumnOrderDbKey(pool);
+    const coreSchema = this.ConfigData?.MJCoreSchemaName?.trim() || '__mj';
+    const mstvfDbKey = baseDbKey !== null ? `${baseDbKey}#${coreSchema.toLowerCase()}` : null;
+    let probePromise = mstvfDbKey !== null
+      ? SQLServerDataProvider._mstvfCapabilityCacheByDbKey.get(mstvfDbKey)
+      : SQLServerDataProvider._mstvfCapabilityCacheByPool.get(pool);
+    if (!probePromise) {
+      probePromise = this.probeMstvfCapability(coreSchema);
+      if (mstvfDbKey !== null) {
+        SQLServerDataProvider._mstvfCapabilityCacheByDbKey.set(mstvfDbKey, probePromise);
+      } else {
+        SQLServerDataProvider._mstvfCapabilityCacheByPool.set(pool, probePromise);
+      }
+    }
+    try {
+      const resolved = await probePromise;
+      this._mstvfCapability = resolved;
+      if (mstvfDbKey !== null) {
+        SQLServerDataProvider._resolvedMstvfCapabilityByDbKey.set(mstvfDbKey, resolved);
+      } else {
+        SQLServerDataProvider._resolvedMstvfCapabilityByPool.set(pool, resolved);
+      }
+    } catch {
+      if (mstvfDbKey !== null) {
+        if (SQLServerDataProvider._mstvfCapabilityCacheByDbKey.get(mstvfDbKey) === probePromise) {
+          SQLServerDataProvider._mstvfCapabilityCacheByDbKey.delete(mstvfDbKey);
+        }
+      } else if (SQLServerDataProvider._mstvfCapabilityCacheByPool.get(pool) === probePromise) {
+        SQLServerDataProvider._mstvfCapabilityCacheByPool.delete(pool);
+      }
+      this._mstvfCapability = NO_MSTVF_CAPABILITY;
+    }
+  }
+
+  private async probeMstvfCapability(coreSchema: string): Promise<SQLServerRLSMstvfCapability> {
+    const qualifiedMSTVF = EscapeSQLString(`${this.QuoteIdentifier(coreSchema)}.${this.QuoteIdentifier(SQLSERVER_MSTVF_NAME)}`);
+    const sqlText = `SELECT
+        CASE WHEN OBJECT_ID(N'${qualifiedMSTVF}', N'TF') IS NOT NULL
+                  AND HAS_PERMS_BY_NAME(N'${qualifiedMSTVF}', N'OBJECT', N'SELECT') = 1
+                  AND (IS_MEMBER(N'mj_rls_bypass') = 1 OR IS_MEMBER(N'db_owner') = 1)
+             THEN 1 ELSE 0 END AS [CanBypassOrOwner],
+        CASE WHEN OBJECT_ID(N'${qualifiedMSTVF}', N'TF') IS NOT NULL
+                  AND HAS_PERMS_BY_NAME(N'${qualifiedMSTVF}', N'OBJECT', N'SELECT') = 1
+             THEN 1 ELSE 0 END AS [HasSelect]`;
+    const rows = (await this.ExecuteSQL(
+      sqlText,
+      null,
+      MarkInternalRLSSessionStampSkip(
+        {
+          ignoreLogging: true,
+          description: 'probe compile-barrier effective-principals MSTVF capability',
+        },
+        'clear-only'
+      )
+    )) as Array<{ CanBypassOrOwner?: number | boolean; HasSelect?: number | boolean }> | undefined;
+    const row = rows?.[0];
+    return Object.freeze({
+      canBypassOrOwner: Number(row?.CanBypassOrOwner ?? 0) === 1,
+      hasSelect: Number(row?.HasSelect ?? 0) === 1,
+    });
+  }
+
+  protected override CanBindTypedParameterSQLType(sqlType: string): boolean {
+    return MssqlTypeFor(sqlType) !== null;
+  }
+
+  protected override RewriteRLSClauseForTargetRelation(
+    rlsClause: string,
+    entityInfo: EntityInfo,
+    targetRelationName: string,
+    targetSchemaName?: string,
+    user?: UserInfo,
+    rlsBinder?: RowFilterParameterBinder | null
+  ): string {
+    const rewritten = super.RewriteRLSClauseForTargetRelation(
+      rlsClause,
+      entityInfo,
+      targetRelationName,
+      targetSchemaName,
+      user,
+      rlsBinder
+    );
+    if (!rewritten || !/vwUserEffectivePrincipals/i.test(rewritten) || !user?.ID || !IsValidUUID(user.ID)) {
+      return rewritten;
+    }
+    const defaultSchemaQ = this.QuoteIdentifier(this.ConfigData?.MJCoreSchemaName?.trim() || '__mj');
+    if (this._mstvfCapability.canBypassOrOwner) {
+      const boundUid = rlsBinder?.Bind('UserID', user.ID);
+      const uidArg = boundUid ?? `N'${EscapeSQLString(user.ID)}'`;
+      return RewriteEffectivePrincipalsViewToMSTVF(rewritten, defaultSchemaQ, `TRY_CONVERT(UNIQUEIDENTIFIER, ${uidArg})`);
+    }
+    if (
+      this._mstvfCapability.hasSelect &&
+      this.EnableRLSSessionStamping &&
+      !user.APIKeyActingContext?.ActingPersonID &&
+      !(user.IsMagicLinkAnonymous && !user.MagicLinkScope?.ResourceID && !user.AnonymousVisitorID)
+    ) {
+      return RewriteEffectivePrincipalsViewToMSTVF(rewritten, defaultSchemaQ, SQLSERVER_SESSION_USER_ID_EXPR);
+    }
+    return rewritten;
   }
 
   /**
@@ -1277,7 +2004,7 @@ export class SQLServerDataProvider
    * Uses multiple result sets to return status for each view efficiently.
    */
   protected async getBatchedServerCacheStatus(
-    items: Array<{ index: number; item: RunViewWithCacheCheckParams; entityInfo: EntityInfo; whereSQL: string; queryParameters?: NamedQueryParameter[] }>,
+    items: Array<{ index: number; item: RunViewWithCacheCheckParams; entityInfo: EntityInfo; whereSQL: string; queryParameters?: RowFilterBoundParameter[] }>,
     contextUser?: UserInfo
   ): Promise<Map<number, { success: boolean; maxUpdatedAt?: string; rowCount?: number; errorMessage?: string }>> {
     const results = new Map<number, { success: boolean; maxUpdatedAt?: string; rowCount?: number; errorMessage?: string }>();
@@ -1289,7 +2016,7 @@ export class SQLServerDataProvider
     // Build array of SQL statements for batch execution (recording per-item resolution errors
     // in `results` without aborting valid sibling items in the batch)
     const sqlStatements: string[] = [];
-    const batchParameters: Array<NamedQueryParameter[] | undefined> = [];
+    const batchParameters: Array<RowFilterBoundParameter[] | undefined> = [];
     let hasAnyParameters = false;
     const validItems: Array<{ index: number }> = [];
     for (const { index, entityInfo, whereSQL, item, queryParameters } of items) {
@@ -1372,7 +2099,7 @@ export class SQLServerDataProvider
     orderBySQL: string,
     user: UserInfo,
     schemaNameOverride?: string,
-    queryParameters?: NamedQueryParameter[],
+    queryParameters?: RowFilterBoundParameter[],
   ): Promise<{ executeViewSQL: string; runID: string }> {
     // entityInfo + effectiveBaseView are passed in (no reverse-lookup by base-view name) so the logged
     // read honors DataSource:'Materialized' and AlternateBaseView — effectiveBaseView is the materialized
@@ -1970,8 +2697,9 @@ export class SQLServerDataProvider
       }
     }
 
-    // UPDATE: tail-append PK declarations from the loaded entity's PrimaryKey.
-    if (isUpdate && execParams.length > 0) {
+    // UPDATE: tail-append PK declarations from the loaded entity's PrimaryKey. Every update gets
+    // them, also one with no other parameter, which then changes no column.
+    if (isUpdate) {
       for (const pkv of entity.PrimaryKey.KeyValuePairs) {
         const f = entity.EntityInfo.FieldByName(pkv.FieldName);
         if (!f) continue;
@@ -1980,7 +2708,8 @@ export class SQLServerDataProvider
         setStatements.push(`SET ${varName} = ${params.AddField(f, this.generateSetStatementValue(f, pkv.Value))}`);
         execParams.push(`@${f.CodeName}=${varName}`);
         const pkeyQuotes = f.NeedsQuotes ? "'" : '';
-        simpleParams += `, @${f.CodeName} = ${pkeyQuotes}${pkv.Value}${pkeyQuotes}`;
+        simpleParams += `${bFirst ? '' : ', '}@${f.CodeName} = ${pkeyQuotes}${pkv.Value}${pkeyQuotes}`;
+        bFirst = false;
       }
     }
 
@@ -2166,7 +2895,7 @@ export class SQLServerDataProvider
       .map((pk) => `'${pk.CodeName}','${CompositeKey.DefaultValueDelimiter}',[${pk.Name}]`)
       .join(`,'${CompositeKey.DefaultFieldDelimiter}',`)})`;
 
-    const resolvedReturn = returnContext ?? this.ResolveSaveReturnContext(entity, options);
+    const resolvedReturn = returnContext ?? this.ResolveSaveReturnContext(entity, options, payload.type === 'Create');
 
     // The snapshot is the row the procedure returned, when @ResultTable holds the whole row;
     // otherwise the payload's in-memory snapshot. Build the inline `EXEC spCreateRecordChange_Internal`
@@ -2976,8 +3705,9 @@ export class SQLServerDataProvider
       this._boundPrepareSameBatchRLSStamp = (
         sqlText: string,
         contextUser: UserInfo | null | undefined,
-        options?: object & { description?: string }
-      ) => this.PrepareSameBatchRLSStamp(sqlText, contextUser, options);
+        options?: object & { description?: string; isMutation?: boolean; stampUserAudit?: boolean },
+        inTransaction?: boolean
+      ) => this.PrepareSameBatchRLSStamp(sqlText, contextUser, options, inTransaction);
     }
     return this._boundPrepareSameBatchRLSStamp;
   }
@@ -3011,6 +3741,7 @@ export class SQLServerDataProvider
       description?: string;
       ignoreLogging?: boolean;
       isMutation?: boolean;
+      stampUserAudit?: boolean;
       simpleSQLFallback?: string;
       literalSQL?: string;
       contextUser?: UserInfo;
@@ -3054,7 +3785,9 @@ export class SQLServerDataProvider
       logSqlStatement: shouldLogSql ? this._boundLogSqlStatement : undefined,
       clearTransaction: this._boundClearTransaction,
       EnableRLSSessionStamping: this.EnableRLSSessionStamping,
-      PrepareSameBatchRLSStamp: this.EnableRLSSessionStamping ? this.getBoundPrepareSameBatchRLSStamp() : undefined,
+      PrepareSameBatchRLSStamp: (this.EnableRLSSessionStamping || this.ShouldStampUserAuditOnWrites)
+        ? this.getBoundPrepareSameBatchRLSStamp()
+        : undefined,
     };
     
     // Convert logging options to internal format
@@ -3063,6 +3796,7 @@ export class SQLServerDataProvider
       description: loggingOptions.description,
       ignoreLogging: loggingOptions.ignoreLogging,
       isMutation: loggingOptions.isMutation,
+      stampUserAudit: loggingOptions.stampUserAudit,
       get simpleSQLFallback(): string | undefined {
         return loggingOptions.simpleSQLFallback;
       },
@@ -3104,6 +3838,7 @@ export class SQLServerDataProvider
         description: options?.description,
         ignoreLogging: options?.ignoreLogging,
         isMutation: options?.isMutation,
+        stampUserAudit: options?.stampUserAudit,
         get simpleSQLFallback(): string | undefined {
           return options?.simpleSQLFallback;
         },
@@ -3185,28 +3920,8 @@ export class SQLServerDataProvider
    */
   public static async ExecuteSQLWithPool(pool: sql.ConnectionPool, query: string, parameters?: any, contextUser?: UserInfo): Promise<any[]> {
     try {
-      // Inherit native RLS session stamping from the process-wide SQLServerDataProvider when active
-      // so legacy static ExecuteSQLWithPool callers never bypass stamping or inherit stale SESSION_CONTEXT.
-      const globalProvider = Metadata.Provider; // global-provider-ok: static ExecuteSQLWithPool reads process-wide RLS stamping configuration
-      const activeSqlProvider =
-        globalProvider instanceof SQLServerDataProvider && globalProvider.EnableRLSSessionStamping
-          ? globalProvider
-          : null;
+      const context = SQLServerDataProvider.createStaticPoolExecutionContext(pool, null, 'ExecuteSQLWithPool');
 
-      // Create the execution context for static method
-      const context: SQLExecutionContext = {
-        pool: pool,
-        transaction: null,
-        logSqlStatement: async (q, p, d, i, m, s, u) => {
-          // Use static logging method
-          await GenericDatabaseProvider.LogSQLStatement(q, p, d || 'ExecuteSQLWithPool', m || false, s, u);
-        },
-        EnableRLSSessionStamping: activeSqlProvider !== null,
-        PrepareSameBatchRLSStamp: activeSqlProvider
-          ? (sqlText, user, opts) => activeSqlProvider.PrepareSameBatchRLSStamp(sqlText, user, opts)
-          : undefined,
-      };
-      
       // Create options
       const options: InternalSQLOptions = {
         description: 'ExecuteSQLWithPool',
@@ -3214,7 +3929,7 @@ export class SQLServerDataProvider
         isMutation: false,
         contextUser: contextUser
       };
-      
+
       // Use the static execution method
       const result = await SQLServerDataProvider._internalExecuteSQLStatic(query, parameters, context, options);
 
@@ -3224,6 +3939,36 @@ export class SQLServerDataProvider
       // Error already logged by _internalExecuteSQLStatic
       throw e;
     }
+  }
+
+  /**
+   * Builds a {@link SQLExecutionContext} for static pool/transaction helpers, inheriting native
+   * RLS session stamping configuration from `Metadata.Provider` when active so callers never
+   * bypass stamping or inherit stale `SESSION_CONTEXT`.
+   */
+  private static createStaticPoolExecutionContext(
+    pool: sql.ConnectionPool,
+    transaction: sql.Transaction | null,
+    defaultDescription: string
+  ): SQLExecutionContext {
+    const globalProvider = Metadata.Provider; // global-provider-ok: static pool helpers read process-wide RLS stamping configuration
+    const activeSqlProvider =
+      globalProvider instanceof SQLServerDataProvider &&
+      (globalProvider.EnableRLSSessionStamping || globalProvider.ShouldStampUserAuditOnWrites)
+        ? globalProvider
+        : null;
+
+    return {
+      pool,
+      transaction,
+      logSqlStatement: async (q, p, d, i, m, s, u) => {
+        await GenericDatabaseProvider.LogSQLStatement(q, p, d || defaultDescription, m || false, s, u);
+      },
+      EnableRLSSessionStamping: activeSqlProvider?.EnableRLSSessionStamping === true,
+      PrepareSameBatchRLSStamp: activeSqlProvider
+        ? (sqlText, user, opts, inTx) => activeSqlProvider.PrepareSameBatchRLSStamp(sqlText, user, opts, inTx)
+        : undefined,
+    };
   }
 
   /**
@@ -3239,10 +3984,10 @@ export class SQLServerDataProvider
   private static buildBatchExecutionPayload(
     queries: string[],
     parameters?: unknown[][],
-  ): { batchSQL: string; effectiveBatchParams: Record<string, unknown> | TypedQueryParameter[] } {
+  ): { batchSQL: string; effectiveBatchParams: Record<string, unknown> | RowFilterBoundParameter[] } {
     let batchSQL = '';
     const batchParameters: Record<string, unknown> = {};
-    const typedBatchParameters: TypedQueryParameter[] = [];
+    const boundListParameters: RowFilterBoundParameter[] = [];
     const boundParameterNames = new Set<string>();
     const boundMeta = new Map<string, { value: unknown; sqlType?: string }>();
     let globalParamIndex = 0;
@@ -3252,16 +3997,22 @@ export class SQLServerDataProvider
 
       if (parameters && parameters[queryIndex]) {
         const queryParams = parameters[queryIndex];
-        if (IsTypedQueryParameterList(queryParams)) {
-          const localNames = new Set(queryParams.map(p => p.Name));
-          for (const p of queryParams) {
+        const isBoundList =
+          Array.isArray(queryParams) &&
+          queryParams.length > 0 &&
+          queryParams.every(p => p instanceof TypedQueryParameter || p instanceof NamedQueryParameter);
+        if (isBoundList) {
+          const boundItems = queryParams as RowFilterBoundParameter[];
+          const localNames = new Set(boundItems.map(p => p.Name));
+          for (const p of boundItems) {
+            const sqlType = p instanceof TypedQueryParameter ? p.SQLType : undefined;
             const existing = boundMeta.get(p.Name);
             if (!existing) {
               boundParameterNames.add(p.Name);
-              boundMeta.set(p.Name, { value: p.Value, sqlType: p.SQLType });
-              typedBatchParameters.push(p);
+              boundMeta.set(p.Name, { value: p.Value, sqlType });
+              boundListParameters.push(p);
               batchParameters[p.Name] = p.Value;
-            } else if (Object.is(existing.value, p.Value) && existing.sqlType === p.SQLType) {
+            } else if (Object.is(existing.value, p.Value) && existing.sqlType === sqlType) {
               // Identical name, value, and SQL type across batched statements — share @Name directly
             } else {
               const scopedName = SQLServerDataProvider.allocateScopedBatchParamName(
@@ -3271,36 +4022,12 @@ export class SQLServerDataProvider
                 localNames,
               );
               boundParameterNames.add(scopedName);
-              boundMeta.set(scopedName, { value: p.Value, sqlType: p.SQLType });
-              typedBatchParameters.push(new TypedQueryParameter(scopedName, p.SQLType, p.Value));
-              batchParameters[scopedName] = p.Value;
-              processedQuery = GenericDatabaseProvider.RewriteSqlParameterReferences(
-                processedQuery,
-                p.Name,
-                scopedName,
-                SQLServerDataProvider._dialectInstance,
+              boundMeta.set(scopedName, { value: p.Value, sqlType });
+              boundListParameters.push(
+                sqlType !== undefined
+                  ? new TypedQueryParameter(scopedName, sqlType, p.Value)
+                  : new NamedQueryParameter(scopedName, p.Value),
               );
-            }
-          }
-        } else if (IsNamedQueryParameterList(queryParams)) {
-          const localNames = new Set(queryParams.map(p => p.Name));
-          for (const p of queryParams) {
-            const existing = boundMeta.get(p.Name);
-            if (!existing) {
-              boundParameterNames.add(p.Name);
-              boundMeta.set(p.Name, { value: p.Value });
-              batchParameters[p.Name] = p.Value;
-            } else if (Object.is(existing.value, p.Value) && existing.sqlType === undefined) {
-              // Identical name and value across batched statements — share @Name directly
-            } else {
-              const scopedName = SQLServerDataProvider.allocateScopedBatchParamName(
-                queryIndex,
-                p.Name,
-                boundParameterNames,
-                localNames,
-              );
-              boundParameterNames.add(scopedName);
-              boundMeta.set(scopedName, { value: p.Value });
               batchParameters[scopedName] = p.Value;
               processedQuery = GenericDatabaseProvider.RewriteSqlParameterReferences(
                 processedQuery,
@@ -3350,8 +4077,8 @@ export class SQLServerDataProvider
     });
 
     const effectiveBatchParams =
-      typedBatchParameters.length > 0 && typedBatchParameters.length === boundParameterNames.size && globalParamIndex === 0
-        ? typedBatchParameters
+      boundListParameters.length > 0 && boundListParameters.length === boundParameterNames.size && globalParamIndex === 0
+        ? boundListParameters
         : batchParameters;
 
     return { batchSQL, effectiveBatchParams };
@@ -3416,14 +4143,8 @@ export class SQLServerDataProvider
         throw new Error('Invalid connection source type');
       }
       
-      // Create context for executeSQLCore
-      const context: SQLExecutionContext = {
-        pool: pool,
-        transaction: transaction,
-        logSqlStatement: async (q, p, d, i, m, s, u) => {
-          await GenericDatabaseProvider.LogSQLStatement(q, p, d || 'Batch execution', m || false, s, u);
-        }
-      };
+      // Create context for executeSQLCore inheriting active RLS session stamping configuration
+      const context = SQLServerDataProvider.createStaticPoolExecutionContext(pool, transaction, 'Batch execution');
       
       // Execute using the centralized core function
       const result = await executeSQLCore(batchSQL, effectiveBatchParams, context, {
@@ -3512,7 +4233,7 @@ export class SQLServerDataProvider
    * the `sp_executesql` signature the same for every user (an inferred one is the value's length);
    * a longer value stays literal.
    */
-  protected override CreateRowFilterParameterBinder(): RowFilterParameterCollector | null {
+  protected override CreateRowFilterParameterBinder(_startIndex: number = 0): RowFilterParameterCollector | null {
     return new RowFilterParameterCollector((index, value) => value.length > 4000
       ? null
       : { Placeholder: `@rls_p${index}`, Parameter: new TypedQueryParameter(`rls_p${index}`, 'nvarchar(4000)', value) });
@@ -3535,7 +4256,9 @@ export class SQLServerDataProvider
         this._transaction = null;
       },
       EnableRLSSessionStamping: this.EnableRLSSessionStamping,
-      PrepareSameBatchRLSStamp: this.EnableRLSSessionStamping ? this.getBoundPrepareSameBatchRLSStamp() : undefined,
+      PrepareSameBatchRLSStamp: (this.EnableRLSSessionStamping || this.ShouldStampUserAuditOnWrites)
+        ? this.getBoundPrepareSameBatchRLSStamp()
+        : undefined,
     };
 
     const batchExecOpts: InternalSQLOptions = {
@@ -3699,6 +4422,42 @@ export class SQLServerDataProvider
 
     if (unionParts.length === 0) return '';
     return unionParts.join(' UNION ALL ');
+  }
+
+  protected override BuildChildDiscoveryParameterizedSQL(
+    childEntities: EntityInfo[],
+    recordPKValue: string
+  ): { sql: string; parameters?: unknown[] } {
+    const keyedChildren = childEntities.filter(child => child.PrimaryKeys.length > 0);
+    if (keyedChildren.length === 0) {
+      return { sql: '' };
+    }
+
+    const dialect = this.getDialect();
+    const pkField = keyedChildren[0].FirstPrimaryKey; // first-pk-ok: IS-A child shares its parent's single-column key by design
+    const bound = this.BindTypedOrNamedKeyParameter(
+      dialect,
+      pkField,
+      recordPKValue,
+      pkField?.NeedsQuotes ?? true,
+      pkField?.Name ?? 'ID',
+      keyedChildren[0].Name,
+      0
+    );
+    const aliasName = dialect.QuoteColumnAlias('EntityName');
+
+    const unionParts = keyedChildren.map(child => {
+      const schema = child.SchemaName || this.MJCoreSchemaName || '__mj';
+      const sourceRef = dialect.QuoteSchema(schema, child.BaseView);
+      const pkRef = dialect.QuoteIdentifier(child.FirstPrimaryKey.Name); // first-pk-ok: IS-A child shares its parent's single-column key by design
+      const nameLit = dialect.QuoteStringLiteral(child.Name);
+      return `SELECT ${nameLit} AS ${aliasName} FROM ${sourceRef} WHERE ${pkRef} = ${bound.placeholder}`;
+    });
+
+    return {
+      sql: unionParts.join(' UNION ALL '),
+      parameters: [bound.parameter],
+    };
   }
 
   protected override BuildChildDiscoveryBatchSQL(
@@ -3871,6 +4630,7 @@ IF ${varName} IS NOT NULL
     const transaction = this._transaction;
     await this.enqueueTransactionAction('commit', transaction, async () => {
       await this.waitForActiveRequest();
+      await this.clearRLSSessionContextOnTransaction(transaction);
       try {
         await transaction.commit();
       } finally {
@@ -3897,8 +4657,12 @@ IF ${varName} IS NOT NULL
       try {
         // Through the queue, like commit and rollback: the handle is already nulled above, so any
         // ambient query enqueued behind the failed commit is rejected with the real cause instead of
-        // running on the doomed handle beside this rollback (#4454).
-        await this.enqueueTransactionAction('abandon', stale, () => stale.rollback());
+        // running on the doomed handle beside this rollback (#4454). Clear SESSION_CONTEXT before
+        // rollback releases the connection back to the pool.
+        await this.enqueueTransactionAction('abandon', stale, async () => {
+          await this.clearRLSSessionContextOnTransaction(stale);
+          await stale.rollback();
+        });
       } catch (e) {
         const code = e && typeof e === 'object' && 'code' in e ? String((e as { code: unknown }).code) : '';
         if (code !== 'EABORT') {
@@ -3916,6 +4680,7 @@ IF ${varName} IS NOT NULL
     try {
       await this.enqueueTransactionAction('rollback', transaction, async () => {
         await this.waitForActiveRequest();
+        await this.clearRLSSessionContextOnTransaction(transaction);
         try {
           await transaction.rollback();
         } finally {
@@ -3930,6 +4695,29 @@ IF ${varName} IS NOT NULL
 
   protected override async OnBeginFailedAtDepthZero(): Promise<void> {
     await this.AbandonPhysicalTransaction();
+  }
+
+  /**
+   * Defense-in-depth cleanup: clears all `mj.*` `SESSION_CONTEXT` keys on a transaction's
+   * dedicated connection right before `commit()` / `rollback()` returns the connection to the
+   * pool (SQL Server `SESSION_CONTEXT` is session-scoped and survives `ROLLBACK`). Best-effort:
+   * if the transaction is already doomed/aborted (`XACT_STATE() = -1`), errors are ignored and
+   * every subsequent `ExecuteSQL` call through this provider still overwrites all 11 keys.
+   */
+  private async clearRLSSessionContextOnTransaction(transaction: sql.Transaction): Promise<void> {
+    if (!this.EnableRLSSessionStamping && !this.ShouldStampUserAuditOnWrites) {
+      return;
+    }
+    try {
+      const req = new sql.Request(transaction);
+      const { PrefixSQL, Parameters } = this.EnableRLSSessionStamping
+        ? BuildSQLServerSessionStampPrefix(EMPTY_RLS_SESSION_STAMP)
+        : BuildSQLServerUserAuditStampPrefix(null, false);
+      BindSQLServerSessionStampParameters(req, Parameters);
+      await req.query(PrefixSQL);
+    } catch {
+      // Doomed or already-aborted transaction; subsequent ExecuteSQL calls still overwrite session keys.
+    }
   }
 
   /**

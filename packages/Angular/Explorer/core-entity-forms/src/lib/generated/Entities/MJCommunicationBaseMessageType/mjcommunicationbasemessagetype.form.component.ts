@@ -24,7 +24,10 @@ export class MJCommunicationBaseMessageTypeFormComponent extends BaseFormCompone
             { sectionKey: 'mJCommunicationEndpoints', sectionName: 'Communication Endpoints', isExpanded: false },
             { sectionKey: 'mJCommunicationComplianceRegimeRules', sectionName: 'Communication Compliance Regime Rules', isExpanded: false },
             { sectionKey: 'mJCommunicationPreferences', sectionName: 'Communication Preferences', isExpanded: false },
-            { sectionKey: 'mJCommunicationSuppressions', sectionName: 'Communication Suppressions', isExpanded: false }
+            { sectionKey: 'mJCommunicationSuppressions', sectionName: 'Communication Suppressions', isExpanded: false },
+            { sectionKey: 'mJConversationDetailSourceTypes', sectionName: 'Conversation Detail Source Types', isExpanded: false },
+            { sectionKey: 'mJCommunicationSubscriptions', sectionName: 'Communication Subscriptions', isExpanded: false },
+            { sectionKey: 'mJAIAgentUserPolicyCommunicationChannels', sectionName: 'AI Agent User Policy Communication Channels', isExpanded: false }
         ]);
     }
 }

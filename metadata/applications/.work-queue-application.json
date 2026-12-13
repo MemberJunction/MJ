@@ -5,7 +5,7 @@
     "Icon": "fa-solid fa-layer-group",
     "DefaultForNewUser": false,
     "Color": "#0e7490",
-    "DefaultSequence": 1300,
+    "DefaultSequence": 1080,
     "DefaultNavItems": [
       {
         "Label": "Operations",
@@ -99,7 +99,7 @@
     "ID": "85157260-1D41-4B23-88A3-D2816531388C"
   },
   "sync": {
-    "lastModified": "2026-10-06T20:21:56.218Z",
-    "checksum": "7d4f6bc8b4a5e3b923f7de91867be6c9965f7154524dd643b38abe4bd69d1119"
+    "lastModified": "2026-12-10T03:04:58.336Z",
+    "checksum": "b56e3fd09799ebd680668310ccc402282b0f8776930cc7a0346799f513832b46"
   }
 }

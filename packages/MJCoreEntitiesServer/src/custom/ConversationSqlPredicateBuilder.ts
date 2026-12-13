@@ -43,6 +43,21 @@ import {
 /** `MJ: Resource Types.ID` for `MJ: Projects` (conversation folders). */
 const PROJECTS_RESOURCE_TYPE_ID = '88D0DF27-AF8F-43AC-9EC4-2AC314F49355';
 
+/** `MJ: Roles.ID` for the built-in `Feedback Reviewer` role (Master Plan D4). */
+export const FEEDBACK_REVIEWER_ROLE_ID = '7F1C4E92-5A8B-4D31-9C24-E6A8F1D203B1';
+
+/** Returns true when `user` holds the built-in `Feedback Reviewer` role. */
+export function UserHasFeedbackReviewerRole(user: UserInfo | undefined): boolean {
+    if (!user?.UserRoles || user.UserRoles.length === 0) {
+        return false;
+    }
+    return user.UserRoles.some(
+        (ur) =>
+            (ur.RoleID && UUIDsEqual(ur.RoleID, FEEDBACK_REVIEWER_ROLE_ID)) ||
+            (ur.Role ?? '').trim().toLowerCase() === 'feedback reviewer'
+    );
+}
+
 /**
  * Maximum UUID literals per SQL `IN (...)` chunk. Kept at 200 so generated predicates stay well
  * below SQL Server's 2,100-parameter / expression-tree stack ceiling and avoid deep PostgreSQL
@@ -69,6 +84,8 @@ const MAX_INLINE_ANCHORED_IDS = 10000;
 const ANCHORED_RESOLUTION_CACHE_NAMESPACE = 'conversation-anchored-resolution';
 const ANCHORED_OVERFLOW_LOGGED_KEY = '___MJ_CONVERSATION_ANCHORED_OVERFLOW_LOGGED___';
 const ANCHORED_COUNT_CEILING_LOGGED_KEY = '___MJ_CONVERSATION_ANCHORED_COUNT_CEILING_LOGGED___';
+const AGENT_CHANNEL_PRERESOLVE_ERR_LOGGED_KEY = '___MJ_CONVERSATION_AGENT_CHANNEL_PRERESOLVE_ERR_LOGGED___';
+const PROJECT_PRERESOLVE_ERR_LOGGED_KEY = '___MJ_CONVERSATION_PROJECT_PRERESOLVE_ERR_LOGGED___';
 const ANCHORED_PRECOMPUTE_LIMIT_KEY = '___MJ_CONVERSATION_ANCHORED_PRECOMPUTE_LIMIT___';
 const ANCHORED_MAX_KEYSET_PAGES_KEY = '___MJ_CONVERSATION_ANCHORED_MAX_KEYSET_PAGES___';
 const ANCHORED_STATS_KEY = '___MJ_CONVERSATION_ANCHORED_STATS___';
@@ -221,6 +238,8 @@ export function ResetAnchoredOverflowLogForTest(): void {
     const store = getGlobalStore();
     delete store[ANCHORED_OVERFLOW_LOGGED_KEY];
     delete store[ANCHORED_COUNT_CEILING_LOGGED_KEY];
+    delete store[AGENT_CHANNEL_PRERESOLVE_ERR_LOGGED_KEY];
+    delete store[PROJECT_PRERESOLVE_ERR_LOGGED_KEY];
 }
 
 /**
@@ -980,6 +999,150 @@ export async function CountReadableAnchoredMatchesKeyset(
 }
 
 /**
+ * Upper bound on pre-resolved AgentChannelParticipant / Project IDs inlined into
+ * `ServerSecurityPredicate` before falling back to an inline SQL `IN (SELECT ...)` subquery.
+ * 200 matches `UUID_IN_CHUNK_SIZE` so typical users emit a single flat `IN (...)` list (or omit
+ * empty branches completely), keeping PostgreSQL BitmapOr index scans intact.
+ */
+const MAX_PRERESOLVE_MEMBERSHIP_IDS = 200;
+
+async function resolveUserAgentChannelIds(
+    provider: IMetadataProvider,
+    user: UserInfo
+): Promise<string[] | null> {
+    if (!IsValidUUID(user.ID)) {
+        return [];
+    }
+    const cache = GetServerRequestCache<Map<string, Promise<string[] | null>>>(
+        'conversation-agent-channel-ids',
+        () => new Map()
+    );
+    const cacheKey = NormalizeUUID(user.ID);
+    const cached = cache?.get(cacheKey);
+    if (cached) {
+        return cached;
+    }
+    const promise = (async (): Promise<string[] | null> => {
+        try {
+            const sysUser = (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? UserCache.Instance.GetSystemUser() ?? user;
+            const rv = RunView.FromMetadataProvider(provider);
+            const params: RunViewParams = {
+                EntityName: 'MJ: Agent Channel Participants',
+                ExtraFilter: `UserID = '${EscapeSQLString(user.ID)}'`,
+                Fields: ['AgentChannelID'],
+                MaxRows: MAX_PRERESOLVE_MEMBERSHIP_IDS + 1,
+                SkipTotalRowCount: true,
+                ResultType: 'simple',
+            };
+            MarkInternalConversationSecurityQuery(params);
+            const res = await rv.RunView<{ AgentChannelID?: string | null }>(params, sysUser);
+            if (!res.Success) {
+                const store = getGlobalStore();
+                if (!store[AGENT_CHANNEL_PRERESOLVE_ERR_LOGGED_KEY]) {
+                    store[AGENT_CHANNEL_PRERESOLVE_ERR_LOGGED_KEY] = true;
+                    LogError(
+                        `[ConversationSqlPredicateBuilder] Failed to pre-resolve Agent Channel Participants; ` +
+                        `falling back to inline SQL subquery: ${res.ErrorMessage || 'unknown error'}`
+                    );
+                }
+                return null;
+            }
+            const rows = res.Results ?? [];
+            if (rows.length > MAX_PRERESOLVE_MEMBERSHIP_IDS) {
+                return null;
+            }
+            const ids: string[] = [];
+            for (const row of rows) {
+                if (typeof row.AgentChannelID === 'string' && IsValidUUID(row.AgentChannelID)) {
+                    ids.push(row.AgentChannelID);
+                }
+            }
+            return ids;
+        } catch (err) {
+            const store = getGlobalStore();
+            if (!store[AGENT_CHANNEL_PRERESOLVE_ERR_LOGGED_KEY]) {
+                store[AGENT_CHANNEL_PRERESOLVE_ERR_LOGGED_KEY] = true;
+                LogError(
+                    `[ConversationSqlPredicateBuilder] Error pre-resolving Agent Channel Participants; ` +
+                    `falling back to inline SQL subquery: ${err instanceof Error ? err.message : String(err)}`
+                );
+            }
+            return null;
+        }
+    })();
+    cache?.set(cacheKey, promise);
+    return promise;
+}
+
+async function resolveAccessibleProjectIds(
+    provider: IMetadataProvider,
+    user: UserInfo
+): Promise<string[] | null> {
+    const cache = GetServerRequestCache<Map<string, Promise<string[] | null>>>(
+        'conversation-accessible-project-ids',
+        () => new Map()
+    );
+    const cacheKey = IsValidUUID(user.ID) ? NormalizeUUID(user.ID) : '__public__';
+    const cached = cache?.get(cacheKey);
+    if (cached) {
+        return cached;
+    }
+    const promise = (async (): Promise<string[] | null> => {
+        try {
+            const sysUser = (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? UserCache.Instance.GetSystemUser() ?? user;
+            const rv = RunView.FromMetadataProvider(provider);
+            const filter = IsValidUUID(user.ID)
+                ? `OwnerUserID IS NULL OR OwnerUserID = '${EscapeSQLString(user.ID)}'`
+                : `OwnerUserID IS NULL`;
+            const params: RunViewParams = {
+                EntityName: 'MJ: Projects',
+                ExtraFilter: filter,
+                Fields: ['ID'],
+                MaxRows: MAX_PRERESOLVE_MEMBERSHIP_IDS + 1,
+                SkipTotalRowCount: true,
+                ResultType: 'simple',
+            };
+            MarkInternalConversationSecurityQuery(params);
+            const res = await rv.RunView<{ ID?: string | null }>(params, sysUser);
+            if (!res.Success) {
+                const store = getGlobalStore();
+                if (!store[PROJECT_PRERESOLVE_ERR_LOGGED_KEY]) {
+                    store[PROJECT_PRERESOLVE_ERR_LOGGED_KEY] = true;
+                    LogError(
+                        `[ConversationSqlPredicateBuilder] Failed to pre-resolve accessible Projects; ` +
+                        `falling back to inline SQL subquery: ${res.ErrorMessage || 'unknown error'}`
+                    );
+                }
+                return null;
+            }
+            const rows = res.Results ?? [];
+            if (rows.length > MAX_PRERESOLVE_MEMBERSHIP_IDS) {
+                return null;
+            }
+            const ids: string[] = [];
+            for (const row of rows) {
+                if (typeof row.ID === 'string' && IsValidUUID(row.ID)) {
+                    ids.push(row.ID);
+                }
+            }
+            return ids;
+        } catch (err) {
+            const store = getGlobalStore();
+            if (!store[PROJECT_PRERESOLVE_ERR_LOGGED_KEY]) {
+                store[PROJECT_PRERESOLVE_ERR_LOGGED_KEY] = true;
+                LogError(
+                    `[ConversationSqlPredicateBuilder] Error pre-resolving accessible Projects; ` +
+                    `falling back to inline SQL subquery: ${err instanceof Error ? err.message : String(err)}`
+                );
+            }
+            return null;
+        }
+    })();
+    cache?.set(cacheKey, promise);
+    return promise;
+}
+
+/**
  * Builds the SQL readable-set predicate for `MJ: Conversations` (and its IS-A descendants, direct
  * children, and detail grandchildren) to attach via `AttachServerSecurityPredicate` BEFORE SQL
  * paging and `COUNT(*)`.
@@ -1030,6 +1193,22 @@ export async function BuildConversationReadableSqlPredicate(
     }
 
     // 2. Authenticated user branches
+    const entityLower = targetEntityName.trim().toLowerCase();
+    const isFeedbackReviewer = UserHasFeedbackReviewerRole(user);
+
+    // Feedback Reviewer (D4): granted read access to all ConversationDetailRating rows
+    // (mirrors `Feedback Reviewer: All Ratings` DB RLS filter).
+    if (isFeedbackReviewer && entityLower === 'mj: conversation detail ratings') {
+        return {
+            SQL: '1 = 1',
+            NonAnchoredSQL: '1 = 1',
+            AnchoredCandidateSQL: null,
+            IsExact: true,
+            AnchoredOverflowed: false,
+            SupportScope: null,
+        };
+    }
+
     const nonAnchoredBranches: string[] = [];
     let isExact = true;
 
@@ -1077,43 +1256,69 @@ export async function BuildConversationReadableSqlPredicate(
         nonAnchoredBranches.push(`(${nonAnchoredGuard} AND ${nonChannelGuard} AND ${sharedConvIn})`);
     }
 
-    // 2c. Agent channel participant (non-correlated IN avoids outer/inner ID column shadowing
-    //     when querying vwConversations directly or when count_only rewrites to BaseTable).
+    // 2c. Agent channel participant: pre-resolve the caller's AgentChannelIDs into an indexable
+    //     UUID IN (...) clause (omitted completely when the user belongs to 0 channels) so PostgreSQL
+    //     and SQL Server can use BitmapOr / Index Seek on Conversation instead of a full-table scan
+    //     forced by inline subquery OR-branches. Falls back to inline IN subquery only above cap or error.
     if (IsValidUUID(user.ID)) {
-        const acpView = quoteEntityView(provider, dialect, 'MJ: Agent Channel Participants', 'vwAgentChannelParticipants');
-        nonAnchoredBranches.push(
-            `(${nonAnchoredGuard} AND ${c('TypeID')} = '${BUILT_IN_CONVERSATION_TYPE_IDS.AGENT_CHANNEL}' AND ${c('ID')} IN (` +
-                `SELECT _mj_acp.${dialect.QuoteIdentifier('AgentChannelID')} FROM ${acpView} _mj_acp ` +
-                `WHERE _mj_acp.${dialect.QuoteIdentifier('UserID')} = '${EscapeSQLString(user.ID)}'))`
-        );
+        const preResolvedChannelIds = await resolveUserAgentChannelIds(provider, user);
+        if (preResolvedChannelIds !== null) {
+            const channelIn = buildChunkedUuidInClause(c('ID'), preResolvedChannelIds);
+            if (channelIn) {
+                nonAnchoredBranches.push(
+                    `(${nonAnchoredGuard} AND ${c('TypeID')} = '${BUILT_IN_CONVERSATION_TYPE_IDS.AGENT_CHANNEL}' AND ${channelIn})`
+                );
+            }
+        } else {
+            const acpView = quoteEntityView(provider, dialect, 'MJ: Agent Channel Participants', 'vwAgentChannelParticipants');
+            nonAnchoredBranches.push(
+                `(${nonAnchoredGuard} AND ${c('TypeID')} = '${BUILT_IN_CONVERSATION_TYPE_IDS.AGENT_CHANNEL}' AND ${c('ID')} IN (` +
+                    `SELECT _mj_acp.${dialect.QuoteIdentifier('AgentChannelID')} FROM ${acpView} _mj_acp ` +
+                    `WHERE _mj_acp.${dialect.QuoteIdentifier('UserID')} = '${EscapeSQLString(user.ID)}'))`
+            );
+        }
     }
 
-    // 2d. Inherited folder access (top-level non-channel non-anchored conversations only)
-    const projView = quoteEntityView(provider, dialect, 'MJ: Projects', 'vwProjects');
+    // 2d. Inherited folder access (top-level non-channel non-anchored conversations only):
+    //     pre-resolve public + own + shared ProjectIDs into a pure indexable IN (...) clause
+    //     (omitted completely when the user has 0 accessible projects) so PostgreSQL retains BitmapOr.
     const inheritPatterns = INHERIT_FOLDER_ACCESS_TRUE_SPELLINGS.map(
         (spelling) => `LOWER(${c('AdditionalData')}) LIKE '%${EscapeSQLString(spelling.toLowerCase())}%'`
     ).join(' OR ');
-    const folderAccessParts: string[] = [];
-    if (IsValidUUID(user.ID)) {
-        folderAccessParts.push(
-            `${c('ProjectID')} IN (SELECT _mj_p.${dialect.QuoteIdentifier('ID')} FROM ${projView} _mj_p ` +
-                `WHERE _mj_p.${dialect.QuoteIdentifier('OwnerUserID')} IS NULL ` +
-                `OR _mj_p.${dialect.QuoteIdentifier('OwnerUserID')} = '${EscapeSQLString(user.ID)}')`
-        );
+    const preResolvedProjectIds = await resolveAccessibleProjectIds(provider, user);
+    if (preResolvedProjectIds !== null) {
+        const allAccessibleFolderIds = [...preResolvedProjectIds, ...sharedFolderIds];
+        const allFolderIn = buildChunkedUuidInClause(c('ProjectID'), allAccessibleFolderIds);
+        if (allFolderIn) {
+            nonAnchoredBranches.push(
+                `(${nonAnchoredGuard} AND ${nonChannelGuard} AND ${c('ParentID')} IS NULL AND ${c('ProjectID')} IS NOT NULL ` +
+                    `AND (${inheritPatterns}) AND ${allFolderIn})`
+            );
+        }
     } else {
-        folderAccessParts.push(
-            `${c('ProjectID')} IN (SELECT _mj_p.${dialect.QuoteIdentifier('ID')} FROM ${projView} _mj_p ` +
-                `WHERE _mj_p.${dialect.QuoteIdentifier('OwnerUserID')} IS NULL)`
+        const projView = quoteEntityView(provider, dialect, 'MJ: Projects', 'vwProjects');
+        const folderAccessParts: string[] = [];
+        if (IsValidUUID(user.ID)) {
+            folderAccessParts.push(
+                `${c('ProjectID')} IN (SELECT _mj_p.${dialect.QuoteIdentifier('ID')} FROM ${projView} _mj_p ` +
+                    `WHERE _mj_p.${dialect.QuoteIdentifier('OwnerUserID')} IS NULL ` +
+                    `OR _mj_p.${dialect.QuoteIdentifier('OwnerUserID')} = '${EscapeSQLString(user.ID)}')`
+            );
+        } else {
+            folderAccessParts.push(
+                `${c('ProjectID')} IN (SELECT _mj_p.${dialect.QuoteIdentifier('ID')} FROM ${projView} _mj_p ` +
+                    `WHERE _mj_p.${dialect.QuoteIdentifier('OwnerUserID')} IS NULL)`
+            );
+        }
+        const sharedFolderIn = buildChunkedUuidInClause(c('ProjectID'), sharedFolderIds);
+        if (sharedFolderIn) {
+            folderAccessParts.push(sharedFolderIn);
+        }
+        nonAnchoredBranches.push(
+            `(${nonAnchoredGuard} AND ${nonChannelGuard} AND ${c('ParentID')} IS NULL AND ${c('ProjectID')} IS NOT NULL ` +
+                `AND (${inheritPatterns}) AND (${folderAccessParts.join(' OR ')}))`
         );
     }
-    const sharedFolderIn = buildChunkedUuidInClause(c('ProjectID'), sharedFolderIds);
-    if (sharedFolderIn) {
-        folderAccessParts.push(sharedFolderIn);
-    }
-    nonAnchoredBranches.push(
-        `(${nonAnchoredGuard} AND ${nonChannelGuard} AND ${c('ParentID')} IS NULL AND ${c('ProjectID')} IS NOT NULL ` +
-            `AND (${inheritPatterns}) AND (${folderAccessParts.join(' OR ')}))`
-    );
 
     // 2f. Explicitly scoped Support & Compliance cross-user read (never ambient, never on count_only)
     const supportScope = UserHasSupportComplianceRole(user)
@@ -1130,8 +1335,23 @@ export async function BuildConversationReadableSqlPredicate(
         }
     }
 
+    // 2g. Feedback Reviewer (D4): non-anchored, non-channel rated conversations only (never Comments/Field Suggestions/Agent Channels)
+    if (isFeedbackReviewer && isDirectConversationsEntity) {
+        const detailView = quoteEntityView(provider, dialect, 'MJ: Conversation Details', 'vwConversationDetails');
+        const ratingView = quoteEntityView(provider, dialect, 'MJ: Conversation Detail Ratings', 'vwConversationDetailRatings');
+        const qId = dialect.QuoteIdentifier('ID');
+        const qConvId = dialect.QuoteIdentifier('ConversationID');
+        const qUserRating = dialect.QuoteIdentifier('UserRating');
+        const qConvDetailId = dialect.QuoteIdentifier('ConversationDetailID');
+        nonAnchoredBranches.push(
+            `(${nonAnchoredGuard} AND ${nonChannelGuard} AND ${c('ID')} IN (SELECT _mj_cd.${qConvId} FROM ${detailView} _mj_cd ` +
+                `WHERE _mj_cd.${qUserRating} IS NOT NULL OR _mj_cd.${qId} IN ` +
+                `(SELECT _mj_cdr.${qConvDetailId} FROM ${ratingView} _mj_cdr)))`
+        );
+    }
+
     const nonAnchoredWhere = nonAnchoredBranches.length > 0 ? nonAnchoredBranches.join(' OR ') : '1 = 0';
-    const nonAnchoredSql = wrapForEntityKind(provider, dialect, kind, isDirectConversationsEntity, nonAnchoredWhere);
+    let nonAnchoredSql = wrapForEntityKind(provider, dialect, kind, isDirectConversationsEntity, nonAnchoredWhere);
 
     // 2e. Anchored conversations readable via linked entity/record/field security
     const anchored = await resolveReadableAnchoredConversationIds(provider, dialect, user, kind, params);
@@ -1179,8 +1399,25 @@ export async function BuildConversationReadableSqlPredicate(
     }
 
     const combinedConvWhere = allBranches.length > 0 ? allBranches.join(' OR ') : '1 = 0';
+    let combinedSql = wrapForEntityKind(provider, dialect, kind, isDirectConversationsEntity, combinedConvWhere);
+
+    // 2h. Feedback Reviewer (D4) on MJ: Conversation Details: rated detail rows on non-anchored, non-channel conversations
+    if (isFeedbackReviewer && entityLower === 'mj: conversation details') {
+        const convView = quoteEntityView(provider, dialect, 'MJ: Conversations', 'vwConversations');
+        const ratingView = quoteEntityView(provider, dialect, 'MJ: Conversation Detail Ratings', 'vwConversationDetailRatings');
+        const qId = dialect.QuoteIdentifier('ID');
+        const qConvId = dialect.QuoteIdentifier('ConversationID');
+        const qUserRating = dialect.QuoteIdentifier('UserRating');
+        const qConvDetailId = dialect.QuoteIdentifier('ConversationDetailID');
+        const ratedDetailBranch =
+            `((${qUserRating} IS NOT NULL OR ${qId} IN (SELECT _mj_cdr.${qConvDetailId} FROM ${ratingView} _mj_cdr)) ` +
+            `AND ${qConvId} IN (SELECT _mj_c.${qId} FROM ${convView} _mj_c WHERE ${nonAnchoredGuard} AND ${nonChannelGuard}))`;
+        combinedSql = combinedSql === '1 = 0' ? ratedDetailBranch : `((${combinedSql}) OR ${ratedDetailBranch})`;
+        nonAnchoredSql = nonAnchoredSql === '1 = 0' ? ratedDetailBranch : `((${nonAnchoredSql}) OR ${ratedDetailBranch})`;
+    }
+
     return {
-        SQL: wrapForEntityKind(provider, dialect, kind, isDirectConversationsEntity, combinedConvWhere),
+        SQL: combinedSql,
         NonAnchoredSQL: nonAnchoredSql,
         AnchoredCandidateSQL: anchoredCandidateSql,
         IsExact: isExact,

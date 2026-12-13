@@ -121,6 +121,18 @@ class WidgetSession implements WidgetSessionHandle {
       this.applyOverlayInputs();
       this.overlaySubs.push(
         ref.instance.Ended.subscribe(() => this.controller.NotifyOverlayEnded()),
+        ref.instance.OpenEntityRecord.subscribe((event) =>
+          this.controller.EmitOverlayEvent({ name: 'mj-open-entity-record', detail: event })
+        ),
+        ref.instance.OpenApp.subscribe((event) =>
+          this.controller.EmitOverlayEvent({ name: 'mj-open-app', detail: event })
+        ),
+        ref.instance.OpenUrl.subscribe((event) =>
+          this.controller.EmitOverlayEvent({ name: 'mj-open-url', detail: event })
+        ),
+        ref.instance.RunProposedAction.subscribe((event) =>
+          this.controller.EmitOverlayEvent({ name: 'mj-run-proposed-action', detail: event })
+        ),
         this.controller.SurfaceChannelOpen$.subscribe((open) => {
           this.surfaceOpen = open;
           this.applyOverlayInputs();
@@ -154,8 +166,36 @@ class WidgetSession implements WidgetSessionHandle {
       return;
     }
     this.app.injector.get(NgZone).run(() => {
-      this.overlay?.setInput('AgentName', this.config.agentName);
-      this.overlay?.setInput('Chrome', EffectiveChrome(this.config.chrome, this.surfaceOpen));
+      const ref = this.overlay;
+      if (!ref) {
+        return;
+      }
+      ref.setInput('AgentName', this.config.agentName);
+      ref.setInput('Chrome', EffectiveChrome(this.config.chrome, this.surfaceOpen));
+      ref.setInput('Compact', this.config.compact);
+      ref.setInput('AllowTextReveal', this.config.allowTextReveal);
+      ref.setInput('AllowTyping', this.config.allowTyping);
+      ref.setInput('ShowHeader', this.config.showHeader);
+      ref.setInput('ShowOrb', this.config.showOrb);
+      ref.setInput('ShowTranscript', this.config.showTranscript);
+      ref.setInput('ShowComposer', this.config.showComposer);
+      ref.setInput('ShowChannelTabs', this.config.showChannelTabs);
+      ref.setInput('ShowCaptionsControl', this.config.showCaptionsControl);
+      ref.setInput('ShowDensityPicker', this.config.showDensityPicker);
+      ref.setInput('ShowMinimize', this.config.showMinimize);
+      ref.setInput('ShowEnd', this.config.showEnd);
+      ref.setInput('ShowSurfacePanel', this.config.showSurfacePanel);
+      ref.setInput('ShowChannels', this.config.showChannels);
+      ref.setInput('ShowActivityRail', this.config.showActivityRail);
+      ref.setInput('ShowDevLinks', this.config.showDevLinks);
+      ref.setInput('AllowResize', this.config.allowResize);
+      ref.setInput('OutputMode', this.config.outputMode);
+      ref.setInput('ToolPolicy', this.config.toolPolicy);
+      ref.setInput('AllowedChannels', this.config.allowedChannels);
+      ref.setInput('ExcludedChannels', this.config.excludedChannels);
+      ref.setInput('ExternalAudioTap', this.config.externalAudioTap);
+      ref.setInput('PreferredModelId', this.config.preferredModelId);
+      ref.setInput('AgentIds', this.config.agentIds);
     });
   }
 }

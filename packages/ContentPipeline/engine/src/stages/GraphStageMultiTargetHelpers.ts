@@ -39,7 +39,12 @@ import {
     MANAGED_PROMPT_CONCEPT_SYNTHESIZER,
 } from '../ManagedPromptConceptSynthesizer.js';
 import { EntityGraphOverlayStore } from './EntityGraphOverlayStore.js';
-import type { GraphStageExecutionSummary, IGraphOverlayStore } from './GraphStage.js';
+import type {
+    GraphStageConceptAccounting,
+    GraphStageConceptDropReasons,
+    GraphStageExecutionSummary,
+    IGraphOverlayStore,
+} from './GraphStage.js';
 import {
     type GraphItemState,
     NormalizeFatalSectionKey,
@@ -534,6 +539,23 @@ export function BuildMultiTargetSummary(
     accumulatedCostUSD: number,
 ): GraphStageExecutionSummary {
     const primary = targetSummaries[0];
+    const dropReasons: GraphStageConceptDropReasons = {
+        ExtractorValidationRejected: targetSummaries.reduce((sum, s) => sum + (s.ConceptAccounting?.DropReasons.ExtractorValidationRejected ?? 0), 0),
+        StageValidationRejected: targetSummaries.reduce((sum, s) => sum + (s.ConceptAccounting?.DropReasons.StageValidationRejected ?? 0), 0),
+        PolicyNotWritten: targetSummaries.reduce((sum, s) => sum + (s.ConceptAccounting?.DropReasons.PolicyNotWritten ?? 0), 0),
+        SameNameConflictDedup: targetSummaries.reduce((sum, s) => sum + (s.ConceptAccounting?.DropReasons.SameNameConflictDedup ?? 0), 0),
+        TaxonomyOrBudgetCap: targetSummaries.reduce((sum, s) => sum + (s.ConceptAccounting?.DropReasons.TaxonomyOrBudgetCap ?? 0), 0),
+        SectionOrMatcherFailed: targetSummaries.reduce((sum, s) => sum + (s.ConceptAccounting?.DropReasons.SectionOrMatcherFailed ?? 0), 0),
+    };
+    const conceptAccounting: GraphStageConceptAccounting = {
+        RawExtractedCount: targetSummaries.reduce((sum, s) => sum + (s.ConceptAccounting?.RawExtractedCount ?? 0), 0),
+        SynthesizedCount: targetSummaries.reduce((sum, s) => sum + (s.ConceptAccounting?.SynthesizedCount ?? s.SynthesizedResults.length), 0),
+        PersistedNewCount: targetSummaries.reduce((sum, s) => sum + (s.ConceptAccounting?.PersistedNewCount ?? s.PersistedConceptCount), 0),
+        MatchedExistingCount: targetSummaries.reduce((sum, s) => sum + (s.ConceptAccounting?.MatchedExistingCount ?? 0), 0),
+        DroppedCount: targetSummaries.reduce((sum, s) => sum + (s.ConceptAccounting?.DroppedCount ?? 0), 0),
+        DropReasons: dropReasons,
+    };
+
     return {
         GraphID: primary.GraphID,
         OverlayConfig: {
@@ -543,6 +565,7 @@ export function BuildMultiTargetSummary(
         SynthesizedResults: targetSummaries.flatMap((s) => s.SynthesizedResults),
         PersistedConceptCount: targetSummaries.reduce((sum, s) => sum + s.PersistedConceptCount, 0),
         PersistedEdgeCount: targetSummaries.reduce((sum, s) => sum + s.PersistedEdgeCount, 0),
+        ConceptAccounting: conceptAccounting,
         ProcessedSectionCount: Math.max(...targetSummaries.map((s) => s.ProcessedSectionCount), 0),
         CachedSectionCount: Math.min(...targetSummaries.map((s) => s.CachedSectionCount)),
         ModelCallCount: sharedModelCallCount,

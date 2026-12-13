@@ -379,7 +379,7 @@ describe('PredictiveStudioPipelineBuilder.Build — one pipeline, one training',
     vi.spyOn(TrainingDelegation, 'TrainModelViaEngine').mockResolvedValue({ model: model.Entity, run: completedRun([inner('A', 0.42), inner('B', 0.40)], 'B') });
     const result = await new GatedBuilder(promotions).Build({ spec: plan(['A', 'B']), provider: world.Provider(), user, autoPublish: false });
     expect([result.published, result.readyToPublish, model.Entity.Status, result.heldReason]).toEqual([
-      false, true, 'KeepBaseline', `Evaluated to KeepBaseline through the lifecycle gate — the gate kept the simple baseline. ${KEPT_REASON} It is published only when you ask.`,
+      false, true, 'KeepBaseline', `Evaluated to KeepBaseline through the lifecycle gate — the gate kept the simple baseline. ${KEPT_REASON} Open Models → Model Registry and click Publish to publish it anyway.`,
     ]);
     expect(result.heldReason).not.toContain('clears the bar');
   });

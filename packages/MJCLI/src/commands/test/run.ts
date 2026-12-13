@@ -57,6 +57,10 @@ export default class TestRun extends Command {
         'Each export is registered on the engine before the test runs — used by non-MJ ' +
         'adopters to plug app-specific oracle types without modifying TestingFramework.',
     }),
+    var: Flags.string({
+      description: 'Variable override in name=value format (repeatable, e.g. --var baseUrl=http://localhost:4201)',
+      multiple: true,
+    }),
   };
 
   async run(): Promise<void> {
@@ -83,6 +87,7 @@ export default class TestRun extends Command {
         rubric: flags.rubric,
         oraclesModule: flags['oracles-module'],
         checksModule: flags['checks-module'],
+        var: flags.var,
       });
 
     } catch (error) {

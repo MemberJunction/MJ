@@ -204,7 +204,8 @@ export class AgentLimitsHelper extends BaseAgentLimitsHelper {
     }
 
     public override CalculateTokenStats(ctx: AgentRunContext): AgentRunTokenStats {
-        const stats = ctx.BudgetTracker.CalculateRunTokenStats(ctx.AgentRun);
+        const extraChildRuns = ctx.TreePersistence?.GetChildRunTotals(ctx.AgentRun?.ID);
+        const stats = ctx.BudgetTracker.CalculateRunTokenStats(ctx.AgentRun, extraChildRuns);
         this._checkpoint.DrainPendingFastJudgeUsage(ctx);
         if (
             ctx.PriorNonStepCostUsd > 0 ||

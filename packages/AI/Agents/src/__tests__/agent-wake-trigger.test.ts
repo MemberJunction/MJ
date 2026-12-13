@@ -72,7 +72,7 @@ function createPolicy(overrides: Partial<MJAIAgentUserPolicyEntity>): MJAIAgentU
         Status: 'Active',
         DefaultDataAccessMode: 'Allow',
         AllowInterAgentCoordination: true,
-        EmailChannelMode: 'DraftWithApproval',
+        EmailChannelMode: 'DraftOnly',
         CalendarChannelMode: 'ProposeWithApproval',
         PhoneChannelMode: 'OutboundWithApproval',
         ...overrides,

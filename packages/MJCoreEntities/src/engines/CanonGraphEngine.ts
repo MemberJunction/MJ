@@ -1,4 +1,4 @@
-import { EmitConsolidatedVisibilityAuditEvent, IMetadataProvider, RunView, UserInfo, type VisibilityDecision } from '@memberjunction/core';
+import { EmitConsolidatedVisibilityAuditEvent, HasRegisteredVisibilityRule, IMetadataProvider, RunView, UserInfo, type VisibilityDecision } from '@memberjunction/core';
 import { BaseSingleton, EscapeSQLString, IndexByUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import type { MJGraphConceptEntity, MJGraphEntity } from '../generated/entity_subclasses';
 import type { MJGraphConceptEntityType } from '../generated/entities/__mj';
@@ -12,7 +12,19 @@ import {
     type GraphSubgraph,
     type GraphTraversalOptions,
 } from '../graph/BaseGraphEdgeProvider';
-import { CanUserReadEntity, ClampGraphDepth, ClampGraphMaxNodes, GraphEngine, IsCanonGraph, IsFieldReadableByAll, IsGraphConceptStatusVisible } from '../graph/GraphEngine';
+import {
+    CanPrincipalsReadEntity,
+    CanUserReadEntity,
+    ClampGraphDepth,
+    ClampGraphMaxNodes,
+    EntityReadRLSExemptOrMatchesFilterOnly,
+    GraphEngine,
+    IsCanonGraph,
+    IsFieldReadableByAll,
+    IsGraphConceptStatusVisible,
+    UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID,
+} from '../graph/GraphEngine';
+import { GraphAccessPolicyRegistry } from '../graph/GraphAccessPolicy';
 import { CoerceEffectiveDate, IsConceptEffectiveAsOf, ResolveEffectiveAsOfDate } from '../graph/EffectiveDateFilter';
 import { RenderCanonDocumentMarkdown, type CanonDocumentOptions } from '../graph/CanonDocumentRenderer';
 import {
@@ -406,6 +418,11 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
             return [];
         }
         const graphIDs = new UUIDSet(readableGraphs.map((g) => g.ID));
+        await GraphEngine.Instance.EnsureGraphsConceptsLoaded(
+            readableGraphs.map((g) => g.ID),
+            user,
+            effectiveProvider,
+        );
 
         const includeProposed = options.IncludeProposed === true;
         const effectiveAsOf = ResolveEffectiveAsOfDate(options.AsOfDate);
@@ -477,6 +494,7 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
         if (readable.length === 0) {
             return { Status: 'NotFound', Candidates: [] };
         }
+        await GraphEngine.Instance.EnsureGraphConceptsLoaded(graph.ID, user, effectiveProvider);
         const entityName = endpoint.EntityName?.trim();
         const recordId = endpoint.RecordID?.trim();
         if (entityName && recordId) {
@@ -846,17 +864,33 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
             return [];
         }
         const principals = [user, ...(options.AudienceReaders ?? [])];
-        if (!principals.every((p) => CanUserReadEntity(graphsEntity, p))) {
+        if (!CanPrincipalsReadEntity(graphsEntity, principals)) {
             return [];
         }
-        const refs: GraphNodeRef[] = graphs.map((g) => ({ EntityName: 'MJ: Graphs', RecordID: g.ID }));
-        const visible = await GraphEngine.Instance.FilterNodesForUser(refs, user, options.AudienceReaders, {
-            Provider: provider,
-            AuditCollector: options.AuditCollector,
-        });
-        const visibleGraphIds = new UUIDSet(Array.from(visible.values()).map((v) => v.RecordID));
-        const visibleGraphs = graphs.filter((g) => visibleGraphIds.Has(g.ID));
-        return GraphEngine.Instance.FilterReadableGraphs(visibleGraphs, user, options.AudienceReaders, provider);
+        // Graph-permission equivalence: when every principal is exempt from RLS on MJ: Graphs or governed
+        // solely by `UI: Accessible Graphs` RLS — and no FLS, node policy, visibility rule, API-key filter,
+        // or AuditCollector applies — FilterReadableGraphs below enforces the identical per-graph Read
+        // predicate once instead of running the database RLS filter again; non-qualifying requests fall
+        // back to the full FilterNodesForUser filter path.
+        const rlsCoveredByGraphPermissions =
+            !options.AuditCollector &&
+            !graphsEntity.FieldLevelSecurityApplies &&
+            GraphAccessPolicyRegistry.GetNodePolicy('MJ: Graphs') == null &&
+            !HasRegisteredVisibilityRule(graphsEntity, provider) &&
+            principals.every((p) => EntityReadRLSExemptOrMatchesFilterOnly(graphsEntity, p, UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID));
+        let candidateGraphs: MJGraphEntity[];
+        if (rlsCoveredByGraphPermissions) {
+            candidateGraphs = graphs.filter((g) => g.Status === 'Active');
+        } else {
+            const refs: GraphNodeRef[] = graphs.map((g) => ({ EntityName: 'MJ: Graphs', RecordID: g.ID }));
+            const visible = await GraphEngine.Instance.FilterNodesForUser(refs, user, options.AudienceReaders, {
+                Provider: provider,
+                AuditCollector: options.AuditCollector,
+            });
+            const visibleGraphIds = new UUIDSet(Array.from(visible.values()).map((v) => v.RecordID));
+            candidateGraphs = graphs.filter((g) => visibleGraphIds.Has(g.ID));
+        }
+        return GraphEngine.Instance.FilterReadableGraphs(candidateGraphs, user, options.AudienceReaders, provider);
     }
 
     private resolveSearchGraphs(graphNames: readonly string[] | undefined): MJGraphEntity[] {
@@ -895,6 +929,11 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
     ): Promise<{ Status: 'Resolved' | 'Ambiguous' | 'NotFound'; Node?: GraphNodeRef; GraphIDs: UUIDSet; Candidates: ConceptMatch[] }> {
         const effectiveProvider = options.Provider ?? options.provider;
         const graphIdSet = new UUIDSet(graphs.map((g) => g.ID));
+        await GraphEngine.Instance.EnsureGraphsConceptsLoaded(
+            graphs.map((g) => g.ID),
+            user,
+            effectiveProvider,
+        );
         const entityName = endpoint.EntityName?.trim();
         const recordId = endpoint.RecordID?.trim();
         if (entityName && recordId) {
@@ -1014,7 +1053,9 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
         }
         const md = provider ?? GraphEngine.Instance.ProviderToUse;
         const readable = md.Entities.filter((e) => CanUserReadEntity(e, user));
-        const graphConcepts = GraphEngine.Instance.Concepts.filter((c) => UUIDsEqual(c.GraphID, graph.ID));
+        const conceptProvider = md.EntityByName('MJ: Graph Concepts') ? md : GraphEngine.Instance.ProviderToUse;
+        await GraphEngine.Instance.EnsureGraphConceptsLoaded(graph.ID, user, conceptProvider);
+        const graphConcepts = GraphEngine.Instance.ConceptsForGraph(graph.ID);
         // Review 3 non-blocking: only exclude names of concepts the caller can actually see so a
         // hidden concept's name never suppresses a domain proposal and reveals its existence.
         const existing = new Set<string>();
@@ -1179,6 +1220,11 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
             return noMatch;
         }
         const graphIDs = new UUIDSet(readableGraphs.map((g) => g.ID));
+        await GraphEngine.Instance.EnsureGraphsConceptsLoaded(
+            readableGraphs.map((g) => g.ID),
+            user,
+            parsed.Provider,
+        );
         return this.explainVisibleConcept(trimmed, user, graphIDs, parsed);
     }
 

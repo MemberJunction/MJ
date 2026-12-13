@@ -62,8 +62,11 @@ export * from './lib/toolbar/actions/record-links-toolbar-action';
 export * from './lib/toolbar/actions/record-comments-toolbar-action';
 export * from './lib/comments/form-record-comments-coordinator.service';
 export * from './lib/comments/comment-card-driver-host.component';
+export * from './lib/comments/field-suggestion-coalescing';
 export * from './lib/comments/field-suggestion-card.component';
 export * from './lib/comments/record-comments.component';
+export * from './lib/metadata-overrides/form-record-metadata-overrides-coordinator.service';
+export * from './lib/metadata-overrides/field-override-badge.component';
 export * from './lib/field/form-field.component';
 export * from './lib/field/fk-search-utils';
 export * from './lib/field/fk-lookup-strategy';
@@ -152,3 +155,4 @@ export type {
 } from './lib/panel-manager/form-panel-inventory';
 export * from './lib/panel-manager/form-panel-admin.service';
 export * from './lib/panel-manager/panel-manager.component';
+export * from './lib/record-inspector-drawer/rich-record-inspector-drawer.component';

@@ -53,6 +53,8 @@ export interface RubricEvaluatorSettings {
     Mode?: RubricPromptMode;
     /** LLM only. Runs the rubric this many times and keeps each criterion's median level. */
     Samples?: number;
+    /** LLM only. Character budget for the subject message before truncation. Defaults to `RUBRIC_SUBJECT_BUDGET` (24,000). */
+    SubjectBudget?: number;
     /**
      * DecisionThenLLM only. The decision prompt for its decision pass, by `MJ: AI Prompts` ID
      * (default `Default Decision`). PromptID and PromptName keep naming the LLM judge there.

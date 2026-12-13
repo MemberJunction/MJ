@@ -221,6 +221,11 @@ export async function ExecuteSemanticConceptResolution(
     // effectiveAsOf, widen the vector fetch budget progressively so expired/future concepts cannot
     // crowd out topK in-effect concepts past 200, and log loudly if the safety ceiling is hit.
     const allowedGraphIds = new UUIDSet(input.ReadableGraphs.map((g) => g.ID));
+    await GraphEngine.Instance.EnsureGraphsConceptsLoaded(
+        input.ReadableGraphs.map((g) => g.ID),
+        input.ContextUser,
+        input.Provider,
+    );
     let ineffectiveInScope = 0;
     for (const c of GraphEngine.Instance.Concepts) {
         if (

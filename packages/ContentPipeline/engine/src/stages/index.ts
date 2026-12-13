@@ -17,6 +17,7 @@ export * from './EntityGraphOverlayStore.js';
 export * from './EntityGroundingTargetReader.js';
 export * from './GraphStage.js';
 export * from './GraphStageItemState.js';
+export { NewExtractionRunState, type ExtractionRunState } from './GraphStageRunState.js';
 export * from './GraphStagePromptFingerprint.js';
 export * from './GraphStageMultiTarget.js';
 export * from './GraphStageSectionPersister.js';

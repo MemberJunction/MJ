@@ -3,6 +3,7 @@ import { EntityHasMapCoordinates, EntityInfo, IMetadataProvider } from '@memberj
 import { RegisterClass } from '@memberjunction/global';
 import { BaseViewTypeDescriptor } from '../view-type.contracts';
 import { MapViewRendererComponent } from '../renderers/map-view-renderer.component';
+import { MapViewPropSheetComponent } from '../renderers/map-view-prop-sheet.component';
 
 /**
  * Map view type — renders geocoded records as markers on an interactive map. Available
@@ -19,6 +20,8 @@ export class MapViewType extends BaseViewTypeDescriptor {
   readonly DisplayName = 'Map';
   readonly Icon = 'fa-solid fa-map-location-dot';
   readonly RendererComponent: Type<unknown> = MapViewRendererComponent;
+  override readonly PropSheetComponent: NonNullable<BaseViewTypeDescriptor['PropSheetComponent']> =
+    MapViewPropSheetComponent;
 
   override IsAvailableFor(entity: EntityInfo, _provider?: IMetadataProvider): boolean {
     return !!(entity && EntityHasMapCoordinates(entity));

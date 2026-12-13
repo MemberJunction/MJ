@@ -484,3 +484,58 @@ describe('IntegrationTestDriver: a transaction left open by a check (#5389)', ()
         expect(tx.Reset).not.toHaveBeenCalled();
     });
 });
+
+describe('IntegrationTestDriver: checkCtx.PerfMetrics capture', () => {
+    beforeEach(() => {
+        delete process.env.RUN_MUTATION_TESTS;
+        mockServerClaimed.mockReturnValue(false);
+        const tx = makeTxProvider();
+        mockActiveBootstrap.mockReturnValue({ Provider: tx.Provider, Pool: undefined, Db: { Schema: '__mj' } });
+        const reg = IntegrationCheckRegistry.Instance;
+        reg.Register({
+            Id: 'unitperf.Pass1',
+            Name: 'perfPass1',
+            Fn: async (ctx) => {
+                ctx.PerfMetrics?.push({ Name: 'Load A', MedianMs: 12, SqlStatements: 2, RunViewCalls: 1 });
+            },
+        });
+        reg.Register({
+            Id: 'unitperf.Fail2',
+            Name: 'perfFail2',
+            Fn: async (ctx) => {
+                ctx.PerfMetrics?.push({ Name: 'Load B', MedianMs: 95, SqlStatements: 15, MaxSqlStatements: 5 });
+                throw new Error('SQL budget exceeded');
+            },
+        });
+        reg.Register({
+            Id: 'unitperf.Pass3NoMetrics',
+            Name: 'perfPass3',
+            Fn: async () => {
+                // Emits no PerfMetrics; must NOT inherit metrics from earlier checks
+            },
+        });
+    });
+
+    it('attaches per-check PerfMetrics on passing and failing checks without cross-check leakage', async () => {
+        const result = await new IntegrationTestDriver().Execute(
+            makeContext({ transport: 'server', checks: [{ type: 'unitperf' }] })
+        );
+
+        const pass1 = result.oracleResults.find((o) => o.oracleType === 'unitperf.Pass1');
+        const fail2 = result.oracleResults.find((o) => o.oracleType === 'unitperf.Fail2');
+        const pass3 = result.oracleResults.find((o) => o.oracleType === 'unitperf.Pass3NoMetrics');
+
+        expect(pass1?.passed).toBe(true);
+        expect((pass1?.details as { PerfMetrics?: unknown[] })?.PerfMetrics).toEqual([
+            { Name: 'Load A', MedianMs: 12, SqlStatements: 2, RunViewCalls: 1 },
+        ]);
+
+        expect(fail2?.passed).toBe(false);
+        expect((fail2?.details as { PerfMetrics?: unknown[] })?.PerfMetrics).toEqual([
+            { Name: 'Load B', MedianMs: 95, SqlStatements: 15, MaxSqlStatements: 5 },
+        ]);
+
+        expect(pass3?.passed).toBe(true);
+        expect((pass3?.details as { PerfMetrics?: unknown[] })?.PerfMetrics).toBeUndefined();
+    });
+});

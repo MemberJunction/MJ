@@ -2,7 +2,7 @@ import type { EntityInfo } from '@memberjunction/core';
 import { NormalizeUUID } from '@memberjunction/global';
 
 /**
- * Deterministic domain discovery for the semantic graph (`plans/canon-semantic-graph.md`, Phase G5).
+ * Deterministic domain discovery for the semantic graph (`plans/complete/canon/canon-semantic-graph.md`, Phase G5).
  *
  * Entities that reference each other through foreign keys and IS-A links more than they reference
  * the rest of the schema usually belong to one business domain ("Sales", "AI agents", "Billing").

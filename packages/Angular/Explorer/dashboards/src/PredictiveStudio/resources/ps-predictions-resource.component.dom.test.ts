@@ -575,3 +575,66 @@ describe('PSPredictionsResourceComponent (DOM) — the At-Risk list from its bin
     expect(AtRiskRowScores(fixture)).toEqual([0.9, 0.2, 0.6]);
   });
 });
+
+describe('PSPredictionsResourceComponent (DOM) — Task 4: trained models on landing page & Operate link', () => {
+  it('with one KeepBaseline trained model and none Published, shows a "Built, not yet published" card linking to the registry', async () => {
+    const provider = defaultProvider();
+    const engine = PredictiveStudioEngine.Instance;
+    const keptModel = await TestEntityRows.Of(MJMLModelEntity, 'MJ: ML Models', {
+      ...model,
+      ID: 'M-KEPT-1',
+      Status: 'KeepBaseline',
+      StatusReason: 'Gate kept the simple baseline.',
+      TrainedAt: new Date('2026-10-02T00:00:00Z'),
+    });
+    const runs = await TestEntityRows.Many(MJMLTrainingRunEntity, 'MJ: ML Training Runs', [
+      { ID: 'run-kept', ResultingModelID: 'm-kept-1', ValidationResults: keptGlmResults() },
+    ]);
+    const pipelines = await TestEntityRows.Many(MJMLTrainingPipelineEntity, 'MJ: ML Training Pipelines', [{ ID: 'P1', TargetEntityID: ENTITY_ID }]);
+    vi.spyOn(engine, 'Models', 'get').mockReturnValue([keptModel]);
+    vi.spyOn(engine, 'PublishedModels', 'get').mockReturnValue([]);
+    vi.spyOn(engine, 'Sessions', 'get').mockReturnValue([]);
+    vi.spyOn(engine, 'TrainingRuns', 'get').mockReturnValue(runs);
+    vi.spyOn(engine, 'Pipelines', 'get').mockReturnValue(pipelines);
+    vi.spyOn(engine, 'ModelDisplayName').mockReturnValue('Who will renew?');
+    vi.spyOn(engine, 'Config').mockResolvedValue(undefined);
+    vi.spyOn(PredictiveStudioEngine, 'GetProviderInstance').mockReturnValue(engine);
+
+    const switchToApp = vi.fn(async () => undefined);
+    const nav = { ...fakeNavigation(), SwitchToApp: switchToApp };
+    const compFixture = RenderComponentFixture(PSPredictionsResourceComponent, {
+      imports: [MJButtonDirective, PageHeaderInteriorStub, PageBodyInteriorStub, SplitStub, SplitAreaStub, LoadingStub, GridStub],
+      declarations: [PSPredictionsResourceComponent],
+      providers: [{ provide: NavigationService, useValue: nav }],
+      setup: (instance) => {
+        instance.Provider = provider;
+        instance.Data = new ResourceData({ Configuration: { tabId: 'predictions-tab', resourceType: 'Custom', driverClass: 'PredictiveStudioPredictionsResource' } });
+        instance.LoadCompleteEvent = vi.fn();
+      },
+    });
+    await settle(compFixture);
+
+    const section = Query(compFixture, '[data-testid="ps-trained-not-published"]');
+    expect(section).not.toBeNull();
+    expect(section?.textContent).toContain('Built, not yet published');
+    expect(section?.textContent).toContain('Who will renew?');
+    const link = Query(compFixture, '[data-testid="ps-open-in-registry"]') as HTMLAnchorElement | null;
+    expect(link).not.toBeNull();
+    expect(link?.getAttribute('href')).toBe('/app/predictive-studio/Models?section=registry&modelId=M-KEPT-1');
+    expect(Query(compFixture, '[data-testid="ps-predictions-empty"]')).toBeNull();
+
+    link?.click();
+    expect(switchToApp).toHaveBeenCalledWith('299C9272-8D38-40CA-85D4-0980F2C9FAD1', 'Models', { section: 'registry', modelId: 'M-KEPT-1' });
+  });
+
+  it('replaces "Save scores to records" with a link to Models in Production → Operate', async () => {
+    const provider = defaultProvider();
+    const { fixture: compFixture } = await renderWorkspace(provider);
+    expect(Query(compFixture, '[data-testid="ps-act-save"]')).toBeNull();
+    expect(compFixture.nativeElement.textContent).not.toContain('Save scores to records');
+    const operateLink = Query(compFixture, '[data-testid="ps-act-operate"]') as HTMLAnchorElement | null;
+    expect(operateLink).not.toBeNull();
+    expect(operateLink?.textContent).toContain('Models in Production → Operate');
+    expect(operateLink?.getAttribute('href')).toBe('/app/predictive-studio/Models?section=production');
+  });
+});

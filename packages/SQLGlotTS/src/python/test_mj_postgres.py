@@ -242,6 +242,39 @@ check("sp_addextendedproperty TABLE-level → COMMENT ON TABLE",
       must_contain=['COMMENT ON TABLE ${flyway:defaultSchema}."Widget" IS'],
       must_not_contain=["sp_addextendedproperty"])
 
+check("sp_updateextendedproperty COLUMN → the same COMMENT ON COLUMN (COMMENT ON overwrites)",
+      """EXEC sp_updateextendedproperty
+           @name = N'MS_Description', @value = N'Updated text; with a semicolon',
+           @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',
+           @level1type = N'TABLE',  @level1name = N'AIAgentRelationship',
+           @level2type = N'COLUMN', @level2name = N'MessageMode';
+GO
+EXEC sp_updateextendedproperty
+           @name = N'MS_Description', @value = N'Second',
+           @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',
+           @level1type = N'TABLE',  @level1name = N'AIAgent',
+           @level2type = N'COLUMN', @level2name = N'PayloadUpstreamPaths';""",
+      must_contain=['COMMENT ON COLUMN ${flyway:defaultSchema}."AIAgentRelationship"."MessageMode" IS \'Updated text; with a semicolon\'',
+                    'COMMENT ON COLUMN ${flyway:defaultSchema}."AIAgent"."PayloadUpstreamPaths" IS \'Second\''],
+      must_not_contain=["sp_updateextendedproperty", "@value"])
+
+def check_extprop_no_catastrophic_backtracking():
+    """A run of escaped quotes with no closing quote must not backtrack exponentially."""
+    global _failures
+    import time as _time
+    sql = "EXEC sp_updateextendedproperty N'MS_Description', N'" + "''" * 28 + "x GO x"
+    started = _time.time()
+    mj_transpile(sql)
+    elapsed = _time.time() - started
+    if elapsed < 2:
+        print(f"ok   extended-property envelope: 28 escaped quotes scanned in {elapsed:.2f}s")
+    else:
+        print(f"FAIL extended-property envelope backtracks: 28 escaped quotes took {elapsed:.1f}s")
+        _failures += 1
+
+
+check_extprop_no_catastrophic_backtracking()
+
 # --- Envelope boundary: semicolon INSIDE an sp_addextendedproperty value -----
 # A `;` in the description must NOT terminate the envelope early (else it cuts the
 # statement and corrupts every later gap boundary, dropping real DDL like the table after).
@@ -956,6 +989,22 @@ check("computed column in CREATE TABLE is reported (never emits type-less GENERA
       "CREATE TABLE ${flyway:defaultSchema}.T (ID INT, Total AS (Qty * Price) PERSISTED);",
       must_not_contain=['GENERATED ALWAYS'],
       expect_unhandled=1)
+check("non-PERSISTED UUID computed column stays reported as COMPUTED-COLUMN",
+      "ALTER TABLE ${flyway:defaultSchema}.Conversation ADD LinkedRecordUUID AS (TRY_CONVERT(UNIQUEIDENTIFIER, LinkedRecordID));",
+      must_not_contain=['GENERATED ALWAYS'],
+      expect_unhandled=1)
+check("PERSISTED UUID computed column in ALTER ADD transpiles to UUID GENERATED ALWAYS AS (...) STORED",
+      "ALTER TABLE ${flyway:defaultSchema}.Conversation ADD LinkedRecordUUID AS "
+      "(TRY_CONVERT(UNIQUEIDENTIFIER, CASE WHEN LOWER(LinkedRecordID) LIKE N'id|%' THEN SUBSTRING(LinkedRecordID, 4, 37) ELSE LinkedRecordID END)) PERSISTED;",
+      must_contain=['ADD COLUMN "LinkedRecordUUID" UUID GENERATED ALWAYS AS', '~*', 'STORED'],
+      must_not_contain=['TRY_CONVERT', 'TRY_CAST'],
+      expect_unhandled=0)
+check("PERSISTED UUID computed column in CREATE TABLE transpiles to UUID GENERATED ALWAYS AS (...) STORED",
+      "CREATE TABLE ${flyway:defaultSchema}.T (ID UNIQUEIDENTIFIER NOT NULL, RawID NVARCHAR(700) NULL, "
+      "RecordUUID AS (TRY_CAST(RawID AS UNIQUEIDENTIFIER)) PERSISTED);",
+      must_contain=['"RecordUUID" UUID GENERATED ALWAYS AS', '~*', 'STORED'],
+      must_not_contain=['TRY_CAST', 'TRY_CONVERT'],
+      expect_unhandled=0)
 
 # CREATE CLUSTERED INDEX — PG has no CLUSTERED/NONCLUSTERED qualifier on CREATE INDEX; sqlglot
 # emits the keyword verbatim (invalid). Strip it to a plain CREATE INDEX. (The in-CREATE-TABLE
@@ -1290,6 +1339,14 @@ if _rv["sql"] or _rv["unhandled"] or [d["kind"] for d in _rv["dropped"]] != ["SP
     print(f"FAIL sp_refreshview is accounted as an SP-REFRESHVIEW drop naming the view: {_rv}")
 else:
     print("ok   sp_refreshview is accounted as an SP-REFRESHVIEW drop naming the view")
+
+# --- Findings 795, 812, 867, 940, 966a & 971: INSERT ... SELECT boolean coercion (preserves integer columns, aliases & nested subqueries) ---
+check("INSERT ... SELECT coerces known BIT columns (bare & aliased 1/0) to TRUE/FALSE while keeping INT columns and nested SELECT 1 numeric",
+      "CREATE TABLE ${flyway:defaultSchema}.SampleMeta (IsUnique BIT NOT NULL, IsActive BIT NOT NULL, IsPrimaryKey BIT NOT NULL, IsDeleted BIT NOT NULL, Sequence INT NOT NULL, NestedSeq INT NOT NULL);\nGO\n"
+      "INSERT INTO ${flyway:defaultSchema}.SampleMeta (IsUnique, IsActive, IsPrimaryKey, IsDeleted, Sequence, NestedSeq) "
+      "SELECT 1, 0, 1 AS IsPrimaryKey, 0 AS IsDeleted, 1 AS Sequence, (SELECT 1) WHERE NOT EXISTS (SELECT 1 FROM ${flyway:defaultSchema}.SampleMeta);",
+      must_contain=['SELECT TRUE, FALSE, TRUE AS "IsPrimaryKey", FALSE AS "IsDeleted", 1 AS "Sequence", (SELECT 1)'],
+      must_not_contain=['SELECT 1, 0,', '1 AS "IsPrimaryKey"', '0 AS "IsDeleted"', 'TRUE AS "Sequence"', '(SELECT TRUE)'])
 
 check_exp_attribute_references()
 

@@ -270,7 +270,7 @@
 
 .panel-badge.defined {
     background: var(--mj-status-success);
-    color: var(--mj-text-inverse);
+    color: var(--mj-status-on-success);
 }
 
 .panel-badge.count {
@@ -698,7 +698,7 @@
 }
 
 .add-item-btn:hover {
-    background: color-mix(in srgb, var(--mj-brand-primary) 85%, black);
+    background: var(--mj-brand-primary-hover);
     box-shadow: 0 2px 6px color-mix(in srgb, var(--mj-brand-primary) 30%, transparent);
 }
 

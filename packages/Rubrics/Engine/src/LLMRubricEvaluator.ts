@@ -6,7 +6,7 @@ import type {
     RubricEvaluatorContext, RubricEvaluatorRun, RubricEvaluatorType, RubricJsonValue, RubricPromptMode, RubricPromptRef,
 } from './evaluatorServices.js';
 import {
-    BuildCriteriaPromptData, BuildRubricVersionPromptData, BuildSubjectMessage, LeafNodes,
+    BuildCriteriaPromptData, BuildRubricVersionPromptData, BuildSubjectMessage, LeafNodes, SubjectBody,
     type RubricCriterionPromptData, type RubricPromptData,
 } from './promptData.js';
 
@@ -95,6 +95,7 @@ export class LLMRubricEvaluator extends BaseRubricEvaluator {
     public constructor(
         private readonly runner?: RubricPromptRunner,
         private readonly mode: RubricPromptMode = 'SinglePass',
+        private readonly subjectBudget?: number,
     ) {
         super();
     }
@@ -109,10 +110,11 @@ export class LLMRubricEvaluator extends BaseRubricEvaluator {
         const criterionPrompt = PromptRef(settings.CriterionPromptID, settings.CriterionPromptName, RUBRIC_CRITERION_PROMPT);
         const criteria = await RenderCriteriaText(context.Version, prompts, criterionPrompt);
         const promptRunIds: string[] = [];
-        const runner = PromptServiceRunner(context, promptRunIds);
+        const costAccumulator = { total: 0, hasCost: false };
+        const runner = PromptServiceRunner(context, promptRunIds, costAccumulator);
         const mode = settings.Mode ?? this.mode;
         const samples = SampleCount(settings.Samples);
-        const evaluator = new LLMRubricEvaluator(runner, mode);
+        const evaluator = new LLMRubricEvaluator(runner, mode, settings.SubjectBudget);
         const result = samples > 1
             ? await evaluator.EvaluateSamples(context.Version, context.Content, samples, criteria, context.Subject)
             : await evaluator.EvaluateContent(context.Version, context.Content, criteria, context.Subject);
@@ -126,6 +128,7 @@ export class LLMRubricEvaluator extends BaseRubricEvaluator {
             DroppedUnknownKeys: result.droppedUnknownKeys,
             DroppedQuotes: result.droppedQuotes,
         };
+        if (costAccumulator.hasCost) metadata.CostUSD = costAccumulator.total;
         if (settings.ModelID) metadata.ModelID = settings.ModelID;
         if (settings.ModelSelection) metadata.ModelSelection = settings.ModelSelection;
         return { ...result, aiPromptRunId: promptRunIds.length === 1 ? promptRunIds[0] : null, metadata };
@@ -172,7 +175,8 @@ export class LLMRubricEvaluator extends BaseRubricEvaluator {
     private candidatesFrom(
         version: RubricVersionSnapshot, content: RubricSubjectContent, decisions: LLMDecision[],
     ): { candidates: RubricCandidate[]; droppedUnknownKeys: number; droppedQuotes: number } {
-        const text = content.text ?? '';
+        // Match quotes against the full subject body (text + JSON data) so quotes from structured data are accepted (G-C2).
+        const subjectText = SubjectBody(content);
         let droppedUnknownKeys = 0;
         let droppedQuotes = 0;
         const byKey = new Map(LeafNodes(version).map(node => [node.key, node]));
@@ -189,7 +193,7 @@ export class LLMRubricEvaluator extends BaseRubricEvaluator {
             }
             const evidence: EvidenceRef[] = [];
             for (const item of decision.evidence ?? []) {
-                if (!item.quote || !text.includes(item.quote)) {
+                if (!item.quote || !subjectText.includes(item.quote)) {
                     droppedQuotes += 1;
                     continue;
                 }
@@ -292,7 +296,7 @@ export class LLMRubricEvaluator extends BaseRubricEvaluator {
     private async singlePass(
         version: RubricVersionSnapshot, content: RubricSubjectContent, criteria: RubricCriterionPromptData[], subject: { entityName: string; recordId: string },
     ): Promise<LLMDecision[]> {
-        const raw = await this.promptRunner.run({ Data: PromptData(version, 'SinglePass', criteria, subject), Subject: BuildSubjectMessage(content) });
+        const raw = await this.promptRunner.run({ Data: PromptData(version, 'SinglePass', criteria, subject), Subject: BuildSubjectMessage(content, this.subjectBudget) });
         const parsed = CleanAndParseJSON<{ decisions?: LLMDecision[] } | LLMDecision[]>(raw);
         if (!parsed) return [];
         return Array.isArray(parsed) ? parsed : parsed.decisions ?? [];
@@ -303,7 +307,7 @@ export class LLMRubricEvaluator extends BaseRubricEvaluator {
     ): Promise<LLMDecision[]> {
         const decisions: LLMDecision[] = [];
         for (const criterion of criteria) {
-            const raw = await this.promptRunner.run({ Data: PromptData(version, 'PerCriterion', [criterion], subject), Subject: BuildSubjectMessage(content) });
+            const raw = await this.promptRunner.run({ Data: PromptData(version, 'PerCriterion', [criterion], subject), Subject: BuildSubjectMessage(content, this.subjectBudget) });
             const parsed = CleanAndParseJSON<LLMDecision>(raw);
             decisions.push({ ...(parsed ?? {}), key: criterion.Key });
         }
@@ -315,9 +319,13 @@ export class LLMRubricEvaluator extends BaseRubricEvaluator {
  * A runner that sends each call through the context's prompt service: the evaluator prompt (the
  * settings' SystemPromptID/Name, else `Rubric Evaluator`) with the judge (PromptID/Name, else the
  * default judge) in its slot, on the settings' ModelID and ModelSelection. Each prompt run it writes
- * is appended to `promptRunIds`.
+ * is appended to `promptRunIds` and its cost (when reported) is accumulated for test-run accounting (G-I).
  */
-export function PromptServiceRunner(context: RubricEvaluatorContext, promptRunIds: string[]): RubricPromptRunner {
+export function PromptServiceRunner(
+    context: RubricEvaluatorContext,
+    promptRunIds: string[],
+    costAccumulator?: { total: number; hasCost: boolean },
+): RubricPromptRunner {
     const prompts = context.Services.Prompts;
     if (!prompts) throw new Error('An LLM evaluation requires a prompt service.');
     const settings = context.Settings;
@@ -330,6 +338,10 @@ export function PromptServiceRunner(context: RubricEvaluatorContext, promptRunId
                 ModelID: settings.ModelID, ModelSelection: settings.ModelSelection,
             });
             if (output.PromptRunID) promptRunIds.push(output.PromptRunID);
+            if (costAccumulator && typeof output.Cost === 'number' && Number.isFinite(output.Cost) && output.Cost > 0) {
+                costAccumulator.total += output.Cost;
+                costAccumulator.hasCost = true;
+            }
             return output.Text;
         },
     };

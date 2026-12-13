@@ -1,5 +1,5 @@
-import { Component, Input, Output, EventEmitter, ViewEncapsulation, ViewChild, ChangeDetectorRef, OnDestroy, inject } from '@angular/core';
-import { EntityInfo, RunViewParams, LogError, CompositeKey, RunView, RecordMergeRequest } from '@memberjunction/core';
+import { Component, Input, Output, EventEmitter, ViewEncapsulation, ViewChild, ChangeDetectorRef, OnChanges, OnDestroy, SimpleChanges, HostListener, inject } from '@angular/core';
+import { EntityFieldInfo, EntityFieldTSType, EntityFieldValueListType, EntityInfo, RunViewParams, LogError, CompositeKey, RunView, RecordMergeRequest } from '@memberjunction/core';
 import { ExportColumn } from '@memberjunction/export-engine';
 import {
   RecordComparisonService,
@@ -13,10 +13,28 @@ import { PageChangeEvent } from '@memberjunction/ng-pagination';
 import { ListManagementDialogConfig, ListManagementResult } from '@memberjunction/ng-list-management';
 import { IViewRenderer, ViewDataRequest, ViewRelatedRecordNavigation } from '../view-type.contracts';
 import { ViewGridState } from '../../types';
-import { GridSelectionMode, GridToolbarConfig, ForeignKeyClickEvent } from '../../entity-data-grid/models/grid-types';
+import { GridSelectionMode, GridToolbarConfig, ForeignKeyClickEvent, GridColumnPinChangeEvent } from '../../entity-data-grid/models/grid-types';
 import { AfterRowClickEventArgs, AfterRowDoubleClickEventArgs, AfterSortEventArgs } from '../../entity-data-grid/events/grid-events';
 import { GridStateChangedEvent } from '../../types';
-import { BuildPkString, BuildCompositeKey } from '../../utils/record.util';
+import {
+  BuildPkString,
+  BuildCompositeKey,
+  ComputeFieldsList,
+  GRID_DENSITY_ROW_HEIGHT,
+  GridCellFormatEvaluation,
+  GridColumnFooterSummary,
+  GridColumnSummaryOp,
+  GridConditionalFormatEngine,
+  GridConditionalFormatOp,
+  GridConditionalFormatRule,
+  GridConditionalFormatStyle,
+  GridConditionalFormatTone,
+  ReadDataExplorerLayoutPrefs,
+  ViewingFieldValue,
+  ViewingRecord,
+  WriteDataExplorerLayoutPrefsDebounced,
+  type GridDensityMode,
+} from '@memberjunction/viewing-core';
 import { EntityDataGridComponent } from '../../entity-data-grid/entity-data-grid.component';
 
 /**
@@ -52,6 +70,36 @@ export interface GridViewConfig {
    * dynamic-view params object from {@link entity}. Fed into `[Params]`.
    */
   params?: RunViewParams;
+  /** Row height in pixels bound to `[RowHeight]`. */
+  rowHeight?: number;
+  /** Row density mode (`'compact' | 'comfortable' | 'spacious'`) bound to `[Density]`. */
+  density?: GridDensityMode;
+  /** Whether the grid toolbar renders the Compact/Comfortable/Spacious density selector. */
+  showDensitySelector?: boolean;
+  /** Enables cell focus & keyboard navigation on `[AllowCellFocus]`. */
+  allowCellFocus?: boolean;
+  /** Enables FLS-gated inline cell editing on `[EnableInlineEdit]`. */
+  enableInlineEdit?: boolean;
+  /** Enables floating bulk action bar on `[ShowBulkActionBar]`. */
+  showBulkActionBar?: boolean;
+  /** Whether the "+ New" button is shown in the grid toolbar. Defaults to `true` when absent. */
+  showNewButton?: boolean;
+  /** Whether the "Refresh" button is shown in the grid toolbar. Defaults to `true` when absent. */
+  showRefreshButton?: boolean;
+  /** Whether the Recycle Bin chip is shown in the grid toolbar. Defaults to `true` when absent. */
+  showRecycleBin?: boolean;
+  /** Show inline + Quick-add row at the top of the grid (FLS CanCreate guarded). */
+  enableQuickAddRow?: boolean;
+  /** Show sticky column totals footer bar at the bottom of the grid. */
+  showTotalsFooter?: boolean;
+  /** Per-column summary aggregation operator (`count | sum | avg | min | max`). */
+  columnSummaries?: Record<string, GridColumnSummaryOp>;
+  /** Declarative conditional formatting rules evaluated via GridConditionalFormatEngine. */
+  conditionalFormatRules?: GridConditionalFormatRule[];
+  /** Column field names pinned to the left edge. */
+  pinnedLeftFields?: string[];
+  /** Column field names pinned to the right edge. */
+  pinnedRightFields?: string[];
 }
 
 /**
@@ -116,7 +164,265 @@ export interface GridViewConfig {
   selector: 'mj-grid-view-renderer',
   encapsulation: ViewEncapsulation.None,
   template: `
-    <mj-entity-data-grid
+    <div class="mj-grid-renderer-shell">
+      @if (entity && EffectiveShowToolbar && (ShowRulesPopover || ShowPinPopover)) {
+        <div class="mj-grid-popover-anchor">
+          @if (ShowRulesPopover) {
+            <div class="mj-grid-popover" data-testid="grid-rules-popover">
+              <div class="mj-grid-popover-header">
+                <strong>Conditional Formatting Rules</strong>
+                <button type="button" class="mj-grid-popover-close" (click)="ShowRulesPopover = false" aria-label="Close">
+                  <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                </button>
+              </div>
+              <div class="mj-grid-rule-creator">
+                <select class="mj-grid-select" [(ngModel)]="DraftRuleField" aria-label="Rule field">
+                  @for (f of AvailableGridFields; track f.Name) {
+                    <option [value]="f.Name">{{ f.DisplayNameOrName }}</option>
+                  }
+                </select>
+                <select class="mj-grid-select" [(ngModel)]="DraftRuleStyle" aria-label="Rule style">
+                  <option value="badge">Badge</option>
+                  <option value="heatmap">Heatmap</option>
+                  <option value="progress_bar">Progress Bar</option>
+                  <option value="sparkline">Sparkline</option>
+                </select>
+                <select class="mj-grid-select" [(ngModel)]="DraftRuleOp" aria-label="Rule operator">
+                  <option value="eq">=</option>
+                  <option value="neq">!=</option>
+                  <option value="gt">&gt;</option>
+                  <option value="gte">&gt;=</option>
+                  <option value="lt">&lt;</option>
+                  <option value="lte">&lt;=</option>
+                  <option value="contains">Contains</option>
+                  <option value="is_blank">Is Blank</option>
+                </select>
+                <input
+                  type="text"
+                  class="mj-grid-input"
+                  placeholder="Value"
+                  [(ngModel)]="DraftRuleValue" />
+                <select class="mj-grid-select" [(ngModel)]="DraftRuleTone" aria-label="Rule tone">
+                  <option value="brand">Brand</option>
+                  <option value="success">Success</option>
+                  <option value="warning">Warning</option>
+                  <option value="error">Error</option>
+                  <option value="info">Info</option>
+                </select>
+                <button mjButton type="button" Size="sm" Variant="primary" data-testid="grid-add-rule-btn" (click)="AddConditionalFormatRule()">
+                  Add
+                </button>
+              </div>
+              @if (ConditionalFormatRules.length > 0) {
+                <div class="mj-grid-rules-list">
+                  @for (rule of ConditionalFormatRules; track rule.id) {
+                    <div class="mj-grid-rule-chip" data-testid="grid-rule-item">
+                      <span class="mj-grid-rule-tone" [attr.data-tone]="rule.tone || 'brand'"></span>
+                      <span>{{ rule.field }} · {{ rule.style }} @if (rule.op) { ({{ rule.op }} {{ rule.value ?? '' }}) }</span>
+                      <button type="button" class="mj-grid-rule-remove" (click)="RemoveConditionalFormatRule(rule.id)" aria-label="Remove rule">
+                        <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                      </button>
+                    </div>
+                  }
+                </div>
+              }
+            </div>
+          }
+
+          @if (ShowPinPopover) {
+            <div class="mj-grid-popover" data-testid="grid-pin-popover">
+              <div class="mj-grid-popover-header">
+                <strong>Column Pinning</strong>
+                <button type="button" class="mj-grid-popover-close" (click)="ShowPinPopover = false" aria-label="Close">
+                  <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                </button>
+              </div>
+              <div class="mj-grid-pin-list">
+                @for (f of AvailableGridFields; track f.Name) {
+                  <div class="mj-grid-pin-row">
+                    <span class="mj-grid-pin-field">{{ f.DisplayNameOrName }}</span>
+                    <div class="mj-grid-pin-actions">
+                      <button
+                        mjButton
+                        type="button"
+                        Size="sm"
+                        [Variant]="GetColumnPinSide(f.Name) === 'left' ? 'primary' : 'outline'"
+                        (click)="SetColumnPin(f.Name, 'left')">
+                        Left
+                      </button>
+                      <button
+                        mjButton
+                        type="button"
+                        Size="sm"
+                        [Variant]="GetColumnPinSide(f.Name) === 'none' ? 'primary' : 'outline'"
+                        (click)="SetColumnPin(f.Name, 'none')">
+                        None
+                      </button>
+                      <button
+                        mjButton
+                        type="button"
+                        Size="sm"
+                        [Variant]="GetColumnPinSide(f.Name) === 'right' ? 'primary' : 'outline'"
+                        (click)="SetColumnPin(f.Name, 'right')">
+                        Right
+                      </button>
+                    </div>
+                  </div>
+                }
+              </div>
+            </div>
+          }
+        </div>
+      }
+
+      <!-- Inline + Quick-Add Row at TOP of grid (FLS CanCreate guarded) -->
+      @if (EffectiveEnableQuickAddRow && CanQuickAddRecord) {
+        <div class="mj-grid-quick-add-row" data-testid="grid-quick-add-row">
+          <span class="mj-grid-quick-add-badge">
+            <i class="fa-solid fa-bolt" aria-hidden="true"></i>
+            Quick-Add
+          </span>
+          <div class="mj-grid-quick-add-fields">
+            @for (field of QuickAddFields; track field.Name) {
+              <div class="mj-grid-quick-add-field" [attr.data-field]="field.Name" [attr.data-control-kind]="GetQuickAddControlKind(field)">
+                <label class="mj-grid-quick-add-label">
+                  <span>{{ GetQuickAddFieldLabel(field) }}</span>
+                  @if (!field.AllowsNull) {
+                    <span class="mj-grid-quick-add-required" aria-hidden="true">*</span>
+                  }
+                </label>
+
+                @switch (GetQuickAddControlKind(field)) {
+                  @case ('fk') {
+                    <mj-grid-fk-picker
+                      class="mj-grid-quick-add-control"
+                      [attr.data-field]="field.Name"
+                      [RelatedEntityName]="field.RelatedEntity || ''"
+                      [RelatedEntityID]="field.RelatedEntityID"
+                      [Provider]="Provider"
+                      [ExtraFilter]="field.RelatedEntityFilter"
+                      [OrderBy]="field.RelatedEntityOrderBy"
+                      [Placeholder]="'Search ' + GetQuickAddFieldLabel(field) + '...'"
+                      [AriaLabel]="GetQuickAddFieldLabel(field)"
+                      [Disabled]="IsSavingQuickAdd"
+                      [Value]="StringQuickAddValue(field.Name) || null"
+                      (ValueChange)="UpdateQuickAddField(field.Name, $event)">
+                    </mj-grid-fk-picker>
+                  }
+                  @case ('valuelist-custom') {
+                    <mj-combobox
+                      class="mj-grid-quick-add-control"
+                      [attr.data-field]="field.Name"
+                      [Data]="GetQuickAddValueListOptions(field)"
+                      TextField="label"
+                      ValueField="value"
+                      [ValuePrimitive]="true"
+                      [AllowCustom]="true"
+                      [Filterable]="true"
+                      [Disabled]="IsSavingQuickAdd"
+                      [Placeholder]="'Select ' + GetQuickAddFieldLabel(field) + '...'"
+                      [AriaLabel]="GetQuickAddFieldLabel(field)"
+                      [ngModel]="QuickAddDraft[field.Name] ?? null"
+                      (ngModelChange)="UpdateQuickAddField(field.Name, $event)">
+                    </mj-combobox>
+                  }
+                  @case ('valuelist') {
+                    <mj-dropdown
+                      class="mj-grid-quick-add-control"
+                      [attr.data-field]="field.Name"
+                      [Data]="GetQuickAddValueListOptions(field)"
+                      TextField="label"
+                      ValueField="value"
+                      [ValuePrimitive]="true"
+                      [Disabled]="IsSavingQuickAdd"
+                      [Placeholder]="'Select ' + GetQuickAddFieldLabel(field) + '...'"
+                      [AriaLabel]="GetQuickAddFieldLabel(field)"
+                      [ngModel]="QuickAddDraft[field.Name] ?? null"
+                      (ngModelChange)="UpdateQuickAddField(field.Name, $event)">
+                    </mj-dropdown>
+                  }
+                  @case ('boolean') {
+                    <div class="mj-grid-quick-add-switch-wrap">
+                      <mj-switch
+                        [attr.data-field]="field.Name"
+                        [AriaLabel]="GetQuickAddFieldLabel(field)"
+                        [Disabled]="IsSavingQuickAdd"
+                        OnLabel="Yes"
+                        OffLabel="No"
+                        [ngModel]="BooleanQuickAddValue(field.Name)"
+                        (ngModelChange)="UpdateQuickAddField(field.Name, $event)">
+                      </mj-switch>
+                    </div>
+                  }
+                  @case ('date') {
+                    <mj-datepicker
+                      class="mj-grid-quick-add-control"
+                      [attr.data-field]="field.Name"
+                      [AriaLabel]="GetQuickAddFieldLabel(field)"
+                      [Placeholder]="GetQuickAddFieldLabel(field)"
+                      [Disabled]="IsSavingQuickAdd"
+                      [ngModel]="DateQuickAddValue(field.Name)"
+                      (ngModelChange)="UpdateQuickAddField(field.Name, $event)">
+                    </mj-datepicker>
+                  }
+                  @case ('number') {
+                    <mj-numeric-input
+                      class="mj-grid-quick-add-control"
+                      [attr.data-field]="field.Name"
+                      [AriaLabel]="GetQuickAddFieldLabel(field)"
+                      [Placeholder]="GetQuickAddFieldLabel(field)"
+                      [Disabled]="IsSavingQuickAdd"
+                      [ngModel]="NumberQuickAddValue(field.Name)"
+                      (ngModelChange)="UpdateQuickAddField(field.Name, $event)">
+                    </mj-numeric-input>
+                  }
+                  @default {
+                    <input
+                      type="text"
+                      class="mj-grid-input mj-grid-quick-add-input"
+                      [attr.data-field]="field.Name"
+                      [attr.aria-label]="GetQuickAddFieldLabel(field)"
+                      [placeholder]="GetQuickAddFieldLabel(field) + (!field.AllowsNull ? ' *' : '')"
+                      [disabled]="IsSavingQuickAdd"
+                      [ngModel]="StringQuickAddValue(field.Name)"
+                      (ngModelChange)="UpdateQuickAddField(field.Name, $event)"
+                      (keydown.enter)="SubmitQuickAddRow()" />
+                  }
+                }
+              </div>
+            }
+          </div>
+          <div class="mj-grid-quick-add-actions">
+            <button
+              mjButton
+              type="button"
+              Size="sm"
+              Variant="primary"
+              data-testid="grid-quick-add-submit"
+              [disabled]="IsSavingQuickAdd"
+              (click)="SubmitQuickAddRow()">
+              <i class="fa-solid fa-plus" aria-hidden="true"></i>
+              <span>{{ IsSavingQuickAdd ? 'Saving...' : 'Add Row' }}</span>
+            </button>
+            <button
+              mjButton
+              type="button"
+              Size="sm"
+              Variant="icon"
+              AriaLabel="Close Quick-Add"
+              data-testid="grid-quick-add-close"
+              (click)="ToggleQuickAddRow()">
+              <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+            </button>
+          </div>
+          @if (QuickAddError) {
+            <span class="mj-grid-quick-add-error" role="alert" data-testid="grid-quick-add-error">{{ QuickAddError }}</span>
+          }
+        </div>
+      }
+
+      <div class="mj-grid-main-wrap">
+        <mj-entity-data-grid
       #grid
       [Provider]="Provider"
       [Data]="records"
@@ -130,13 +436,27 @@ export interface GridViewConfig {
       [AutoLoadEntityActions]="AutoLoadEntityActions"
       [ShowToolbar]="effectiveShowToolbar"
       [ShowSearch]="effectiveShowSearch"
-      [ToolbarConfig]="config.toolbarConfig ?? {}"
+      [ShowNewButton]="EffectiveShowNewButton"
+      [ShowRefreshButton]="EffectiveShowRefreshButton"
+      [ShowRecycleBin]="EffectiveShowRecycleBin"
+      [ToolbarConfig]="EffectiveToolbarConfig"
       [SelectionMode]="effectiveSelectionMode"
       [ShowAddToListButton]="effectiveShowAddToListButton"
       [ShowPager]="effectiveShowPager"
       [PageSize]="effectivePageSize"
       [TotalRowCount]="totalRecordCount ?? 0"
       [PagerPageNumber]="page ?? 1"
+      [Density]="EffectiveDensity"
+      [ShowDensitySelector]="EffectiveShowDensitySelector"
+      [RowHeight]="EffectiveRowHeight"
+      [AllowCellFocus]="EffectiveAllowCellFocus"
+      [EnableInlineEdit]="EffectiveEnableInlineEdit"
+      [ShowBulkActionBar]="EffectiveShowBulkActionBar"
+      [PinnedLeftFields]="PinnedLeftFields"
+      [PinnedRightFields]="PinnedRightFields"
+      [ConditionalFormatRules]="ConditionalFormatRules"
+      (DensityChange)="OnDensityChanged($event)"
+      (ColumnPinChange)="OnGridColumnPinChanged($event)"
       (AfterRowClick)="onAfterRowClick($event)"
       (AfterRowDoubleClick)="onAfterRowDoubleClick($event)"
       (AfterSort)="onAfterSort($event)"
@@ -153,6 +473,29 @@ export interface GridViewConfig {
       (MergeRecordsRequested)="onMergeRequested($event)"
     >
     </mj-entity-data-grid>
+      </div>
+
+      <!-- Sticky Totals Footer Bar -->
+      @if (EffectiveShowTotalsFooter && FooterSummaries.length > 0) {
+        <div class="mj-grid-totals-footer" data-testid="grid-totals-footer">
+          <span class="mj-grid-totals-label">Totals ({{ records.length }} rows)</span>
+          <div class="mj-grid-totals-chips">
+            @for (summary of FooterSummaries; track summary.Field) {
+              <button
+                type="button"
+                class="mj-grid-total-chip"
+                [attr.data-field]="summary.Field"
+                data-testid="grid-total-chip"
+                title="Click to cycle Sum / Avg / Count / Min / Max"
+                (click)="CycleColumnSummaryOp(summary.Field)">
+                <span class="mj-grid-total-field">{{ GetFieldDisplayName(summary.Field) }}</span>
+                <span class="mj-grid-total-value">{{ summary.FormattedValue }}</span>
+              </button>
+            }
+          </div>
+        </div>
+      }
+    </div>
 
     <!-- NOTE: Export is NOT handled here — mj-entity-data-grid hosts its OWN export dialog
          (its onExportClick opens it with formats/sampling via ExportService). Adding a second
@@ -284,10 +627,277 @@ export interface GridViewConfig {
       .mj-ev-merge-notice-dismiss:hover {
         color: var(--mj-text-primary);
       }
+
+      .mj-grid-popover-anchor {
+        position: relative;
+        height: 0;
+        z-index: 40;
+      }
+
+      .mj-grid-popover-anchor .mj-grid-popover {
+        top: 44px;
+      }
+
+      .mj-grid-renderer-shell {
+        display: flex;
+        flex-direction: column;
+        height: 100%;
+        min-height: 0;
+        position: relative;
+      }
+      .mj-grid-main-wrap {
+        flex: 1 1 auto;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+      }
+      .mj-grid-power-strip {
+        position: relative;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 6px;
+        padding: 6px 10px;
+        background: var(--mj-bg-surface-card);
+        border-bottom: 1px solid var(--mj-border-default);
+        flex-shrink: 0;
+      }
+      .mj-grid-power-left,
+      .mj-grid-power-right {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+      .mj-grid-popover {
+        position: absolute;
+        top: calc(100% + 4px);
+        left: 10px;
+        z-index: 50;
+        min-width: 340px;
+        max-width: 560px;
+        padding: 12px;
+        border-radius: 10px;
+        background: var(--mj-bg-surface-elevated);
+        border: 1px solid var(--mj-border-default);
+        box-shadow: 0 10px 28px rgba(0, 0, 0, 0.16);
+      }
+      .mj-grid-popover-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 10px;
+        font-size: 13px;
+        color: var(--mj-text-primary);
+      }
+      .mj-grid-popover-close {
+        border: none;
+        background: transparent;
+        color: var(--mj-text-muted);
+        cursor: pointer;
+      }
+      .mj-grid-rule-creator {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        align-items: center;
+        margin-bottom: 10px;
+      }
+      .mj-grid-select,
+      .mj-grid-input {
+        height: 30px;
+        padding: 2px 8px;
+        border-radius: 6px;
+        border: 1px solid var(--mj-border-default);
+        background: var(--mj-bg-surface);
+        color: var(--mj-text-primary);
+        font-size: 12px;
+      }
+      .mj-grid-rules-list {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+      .mj-grid-rule-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 4px 8px;
+        border-radius: 999px;
+        background: var(--mj-bg-surface-card);
+        border: 1px solid var(--mj-border-default);
+        font-size: 12px;
+        color: var(--mj-text-primary);
+      }
+      .mj-grid-rule-tone {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: var(--mj-brand-primary);
+      }
+      .mj-grid-rule-tone[data-tone="success"] { background: var(--mj-status-success); }
+      .mj-grid-rule-tone[data-tone="warning"] { background: var(--mj-status-warning); }
+      .mj-grid-rule-tone[data-tone="error"] { background: var(--mj-status-error); }
+      .mj-grid-rule-tone[data-tone="info"] { background: var(--mj-status-info); }
+      .mj-grid-rule-remove {
+        border: none;
+        background: transparent;
+        color: var(--mj-text-muted);
+        cursor: pointer;
+        padding: 0 2px;
+      }
+      .mj-grid-pin-list {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        max-height: 240px;
+        overflow-y: auto;
+      }
+      .mj-grid-pin-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        font-size: 12px;
+      }
+      .mj-grid-pin-actions {
+        display: inline-flex;
+        gap: 4px;
+      }
+      .mj-grid-quick-add-row {
+        display: flex;
+        align-items: flex-end;
+        flex-wrap: wrap;
+        gap: 10px 12px;
+        padding: 10px 14px;
+        background: color-mix(in srgb, var(--mj-brand-primary) 5%, var(--mj-bg-surface-card));
+        border-bottom: 1px solid var(--mj-border-default);
+        flex-shrink: 0;
+      }
+      .mj-grid-quick-add-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        height: 32px;
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--mj-brand-primary);
+        flex-shrink: 0;
+      }
+      .mj-grid-quick-add-fields {
+        display: flex;
+        align-items: flex-end;
+        flex-wrap: wrap;
+        gap: 8px 12px;
+        flex: 1 1 auto;
+        min-width: 0;
+      }
+      .mj-grid-quick-add-field {
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+        min-width: 140px;
+        flex: 1 1 160px;
+        max-width: 260px;
+      }
+      .mj-grid-quick-add-field[data-control-kind="boolean"] {
+        flex: 0 0 auto;
+        min-width: 96px;
+        max-width: 140px;
+      }
+      .mj-grid-quick-add-label {
+        display: inline-flex;
+        align-items: center;
+        gap: 2px;
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--mj-text-secondary);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .mj-grid-quick-add-required {
+        color: var(--mj-status-error);
+      }
+      .mj-grid-quick-add-control {
+        width: 100%;
+      }
+      .mj-grid-quick-add-switch-wrap {
+        display: flex;
+        align-items: center;
+        height: 32px;
+      }
+      .mj-grid-quick-add-input {
+        width: 100%;
+        height: 32px;
+      }
+      .mj-grid-quick-add-actions {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        height: 32px;
+        flex-shrink: 0;
+      }
+      .mj-grid-quick-add-error {
+        flex: 1 0 100%;
+        font-size: 12px;
+        color: var(--mj-status-error-text);
+      }
+      .mj-grid-totals-footer {
+        position: sticky;
+        bottom: 0;
+        z-index: 5;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex-wrap: wrap;
+        padding: 7px 12px;
+        background: var(--mj-bg-surface-card);
+        border-top: 2px solid var(--mj-border-default);
+        flex-shrink: 0;
+      }
+      .mj-grid-totals-label {
+        font-size: 11px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.4px;
+        color: var(--mj-text-secondary);
+      }
+      .mj-grid-totals-chips {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+      .mj-grid-total-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 3px 10px;
+        border-radius: 6px;
+        border: 1px solid var(--mj-border-default);
+        background: var(--mj-bg-surface);
+        color: var(--mj-text-primary);
+        font-size: 12px;
+        cursor: pointer;
+      }
+      .mj-grid-total-chip:hover {
+        border-color: var(--mj-brand-primary);
+      }
+      .mj-grid-total-field {
+        color: var(--mj-text-secondary);
+        font-weight: 500;
+      }
+      .mj-grid-total-value {
+        font-weight: 700;
+        color: var(--mj-brand-primary);
+        font-variant-numeric: tabular-nums;
+      }
     `,
   ],
 })
-export class GridViewRendererComponent extends BaseAngularComponent implements IViewRenderer<GridViewConfig>, OnDestroy {
+export class GridViewRendererComponent extends BaseAngularComponent implements IViewRenderer<GridViewConfig>, OnChanges, OnDestroy {
   /** Change detection ref used to flush dialog visibility toggles driven by grid events. */
   private cdr = inject(ChangeDetectorRef);
 
@@ -413,6 +1023,38 @@ export class GridViewRendererComponent extends BaseAngularComponent implements I
     return this.grid?.GetExportColumns() ?? [];
   }
 
+  /**
+   * Narrows the grid wire payload (`RunViewParams.Fields`) to the minimum set of fields
+   * computed via `@memberjunction/viewing-core`'s {@link ComputeFieldsList} plus active sort fields.
+   */
+  GetRequiredFields(entity: EntityInfo, config: GridViewConfig): string[] | null {
+    if (!entity) {
+      return null;
+    }
+    const baseFields = ComputeFieldsList(entity, config?.gridState ?? null, null);
+    const fieldSet = new Set<string>(baseFields);
+    for (const pk of entity.PrimaryKeys ?? []) {
+      fieldSet.add(pk.Name);
+    }
+    if (entity.NameField?.Name) {
+      fieldSet.add(entity.NameField.Name);
+    }
+    for (const sort of config?.gridState?.sortSettings ?? []) {
+      const sortName = sort.field?.trim();
+      if (!sortName) {
+        continue;
+      }
+      const exactField = entity.Fields.find(f => f.Name.toLowerCase() === sortName.toLowerCase());
+      if (exactField) {
+        fieldSet.add(exactField.Name);
+      }
+    }
+    if (entity.Fields.some(f => f.Name === '__mj_UpdatedAt')) {
+      fieldSet.add('__mj_UpdatedAt');
+    }
+    return Array.from(fieldSet);
+  }
+
   // ================================================================
   // Self-contained dialog state (never surfaced to the host)
   // ================================================================
@@ -495,6 +1137,54 @@ export class GridViewRendererComponent extends BaseAngularComponent implements I
     return this.config.pageSize ?? this.pageSize ?? 100;
   }
 
+  /** Cached user density preference loaded from `UserInfoEngine.Instance` when config doesn't specify one. */
+  private persistedDensity: GridDensityMode = ReadDataExplorerLayoutPrefs().density;
+
+  /** Effective row density mode — config wins, else user's persisted layout preference. */
+  get EffectiveDensity(): GridDensityMode {
+    return this.config.density ?? this.persistedDensity;
+  }
+
+  /** Effective density selector visibility — defaults to showing whenever the grid toolbar is shown. */
+  get EffectiveShowDensitySelector(): boolean {
+    return this.config.showDensitySelector ?? this.EffectiveShowToolbar;
+  }
+
+  /** Effective row height in pixels — config wins, else derived from {@link EffectiveDensity}. */
+  get EffectiveRowHeight(): number {
+    return this.config.rowHeight ?? GRID_DENSITY_ROW_HEIGHT[this.EffectiveDensity];
+  }
+
+  /** Effective cell focus setting — enables keyboard nav when explicitly enabled by host config. */
+  get EffectiveAllowCellFocus(): boolean {
+    return this.config.allowCellFocus ?? false;
+  }
+
+  /** Effective inline editing flag propagated into `<mj-entity-data-grid>`. */
+  get EffectiveEnableInlineEdit(): boolean {
+    return this.config.enableInlineEdit ?? false;
+  }
+
+  /** Effective floating bulk action bar flag propagated into `<mj-entity-data-grid>`. */
+  get EffectiveShowBulkActionBar(): boolean {
+    return this.config.showBulkActionBar ?? false;
+  }
+
+  /** Effective "+ New" toolbar button visibility — defaults to `true` when not set in config. */
+  get EffectiveShowNewButton(): boolean {
+    return this.config.showNewButton ?? true;
+  }
+
+  /** Effective "Refresh" toolbar button visibility — defaults to `true` when not set in config. */
+  get EffectiveShowRefreshButton(): boolean {
+    return this.config.showRefreshButton ?? true;
+  }
+
+  /** Effective Recycle Bin chip visibility — defaults to `true` when not set in config. */
+  get EffectiveShowRecycleBin(): boolean {
+    return this.config.showRecycleBin ?? true;
+  }
+
   /** @deprecated Use {@link EffectivePageSize}. */
   get effectivePageSize(): number {
     return this.EffectivePageSize;
@@ -518,6 +1208,80 @@ export class GridViewRendererComponent extends BaseAngularComponent implements I
       };
     }
     return null;
+  }
+
+  /**
+   * Unified single-row Grid toolbar config merging subtle power toggles (`Totals`, `Rules`, `Pin`,
+   * `Quick-Add`, `Copy TSV`) into `<mj-entity-data-grid>`'s native toolbar (eliminating a stacked
+   * second toolbar row).
+   */
+  public get EffectiveToolbarConfig(): GridToolbarConfig {
+    const base = this.config.toolbarConfig ?? {};
+    const existing = base.customButtons ?? [];
+    const powerButtons = [
+      {
+        id: 'mj-grid-totals',
+        text: 'Totals',
+        icon: 'fa-solid fa-calculator',
+        tooltip: 'Toggle sticky column totals footer',
+        position: 'left' as const,
+        cssClass: 'toolbar-btn-quiet',
+        testId: 'grid-toggle-totals-btn',
+        active: this.EffectiveShowTotalsFooter,
+        onClick: () => this.ToggleTotalsFooter(),
+      },
+      {
+        id: 'mj-grid-rules',
+        text: this.ConditionalFormatRules.length > 0 ? `Rules (${this.ConditionalFormatRules.length})` : 'Rules',
+        icon: 'fa-solid fa-wand-magic-sparkles',
+        tooltip: 'Configure conditional formatting rules',
+        position: 'left' as const,
+        cssClass: 'toolbar-btn-quiet',
+        testId: 'grid-toggle-rules-btn',
+        active: this.ShowRulesPopover || this.ConditionalFormatRules.length > 0,
+        onClick: () => this.ToggleRulesPopover(),
+      },
+      {
+        id: 'mj-grid-pin',
+        text: this.PinnedFieldCount > 0 ? `Pin (${this.PinnedFieldCount})` : 'Pin',
+        icon: 'fa-solid fa-thumbtack',
+        tooltip: 'Pin columns to left or right edge',
+        position: 'left' as const,
+        cssClass: 'toolbar-btn-quiet',
+        testId: 'grid-toggle-pin-btn',
+        active: this.ShowPinPopover || this.PinnedFieldCount > 0,
+        onClick: () => this.TogglePinPopover(),
+      },
+      ...(this.CanQuickAddRecord
+        ? [
+            {
+              id: 'mj-grid-quick-add',
+              text: 'Quick-Add',
+              icon: 'fa-solid fa-bolt',
+              tooltip: 'Toggle inline quick-add row at top of grid',
+              position: 'left' as const,
+              cssClass: 'toolbar-btn-quiet',
+              testId: 'grid-toggle-quick-add-btn',
+              active: this.EffectiveEnableQuickAddRow,
+              onClick: () => this.ToggleQuickAddRow(),
+            },
+          ]
+        : []),
+      {
+        id: 'mj-grid-copy-tsv',
+        text: this.TsvCopyFeedback || 'Copy',
+        icon: 'fa-solid fa-copy',
+        tooltip: 'Copy selected rows (or visible rows) as TSV (Cmd+C)',
+        position: 'left' as const,
+        cssClass: 'toolbar-btn-quiet',
+        testId: 'grid-copy-tsv-btn',
+        onClick: () => void this.CopySelectionAsTsv(),
+      },
+    ];
+    return {
+      ...base,
+      customButtons: [...existing, ...powerButtons],
+    };
   }
 
   /** @deprecated Use {@link EffectiveParams}. */
@@ -593,11 +1357,632 @@ export class GridViewRendererComponent extends BaseAngularComponent implements I
   }
 
   /**
-   * Selection change → kept INTERNAL. The grid drives its own add-to-list from the selection, so the
-   * wrapper has no need to surface it. We intentionally do not bubble selection anywhere.
+   * Density change from `<mj-entity-data-grid>`'s toolbar segmented control:
+   * updates `config.density` and `config.rowHeight`, persists the user's density preference via
+   * `UserInfoEngine.Instance`, and emits {@link configChanged} so any outer host stays in sync.
    */
-  OnSelectionChange(_selectedKeys: string[]): void {
-    // No-op: selection is internal to the grid + this wrapper's add-to-list. It never bubbles up.
+  public OnDensityChanged(density: GridDensityMode): void {
+    this.persistedDensity = density;
+    const rowHeight = GRID_DENSITY_ROW_HEIGHT[density];
+    this.config = { ...this.config, density, rowHeight };
+    this.persistDensityPreference(density);
+    this.configChanged.emit(this.config);
+    this.cdr.markForCheck();
+  }
+
+  private persistDensityPreference(density: GridDensityMode): void {
+    const current = ReadDataExplorerLayoutPrefs();
+    WriteDataExplorerLayoutPrefsDebounced({
+      ...current,
+      version: 1,
+      density,
+    });
+  }
+
+  /** Selection change → tracked internally for Add-to-List and Cmd+C TSV copy (never bubbles). */
+  private selectedKeys: string[] = [];
+
+  OnSelectionChange(selectedKeys: string[]): void {
+    this.selectedKeys = Array.isArray(selectedKeys) ? [...selectedKeys] : [];
+  }
+
+  // ================================================================
+  // Power-user Grid features: Totals Footer, Conditional Rules, Pinning, Quick-Add, Cmd+C TSV
+  // ================================================================
+
+  public ShowRulesPopover = false;
+  public ShowPinPopover = false;
+  public DraftRuleField = '';
+  public DraftRuleStyle: GridConditionalFormatStyle = 'badge';
+  public DraftRuleOp: GridConditionalFormatOp = 'eq';
+  public DraftRuleValue = '';
+  public DraftRuleTone: GridConditionalFormatTone = 'brand';
+  public QuickAddDraft: Record<string, unknown> = {};
+  public IsSavingQuickAdd = false;
+  public QuickAddError: string | null = null;
+  public TsvCopyFeedback = '';
+  public LastCopiedTsv = '';
+  private quickAddDefaultsEntityId: string | null = null;
+
+  ngOnChanges(changes: SimpleChanges): void {
+    const entityChanged = Boolean(changes['entity']);
+    const configChanged = Boolean(changes['config']);
+    if (entityChanged) {
+      this.quickAddDefaultsEntityId = null;
+      this.QuickAddError = null;
+      if (this.EffectiveEnableQuickAddRow && this.CanQuickAddRecord) {
+        this.hydrateQuickAddDefaults();
+      } else {
+        this.QuickAddDraft = {};
+      }
+    } else if (configChanged && this.EffectiveEnableQuickAddRow && this.CanQuickAddRecord) {
+      const currentEntityId = this.entity?.ID ?? null;
+      if (currentEntityId && this.quickAddDefaultsEntityId !== currentEntityId) {
+        this.hydrateQuickAddDefaults();
+      }
+    }
+  }
+
+  public get EffectiveShowTotalsFooter(): boolean {
+    return this.config.showTotalsFooter ?? false;
+  }
+
+  public get EffectiveEnableQuickAddRow(): boolean {
+    return this.config.enableQuickAddRow ?? false;
+  }
+
+  private static readonly EMPTY_STRING_LIST: string[] = [];
+  private static readonly EMPTY_FORMAT_RULES: GridConditionalFormatRule[] = [];
+
+  public get ConditionalFormatRules(): GridConditionalFormatRule[] {
+    return this.config.conditionalFormatRules ?? GridViewRendererComponent.EMPTY_FORMAT_RULES;
+  }
+
+  public get PinnedLeftFields(): string[] {
+    return this.config.pinnedLeftFields ?? GridViewRendererComponent.EMPTY_STRING_LIST;
+  }
+
+  public get PinnedRightFields(): string[] {
+    return this.config.pinnedRightFields ?? GridViewRendererComponent.EMPTY_STRING_LIST;
+  }
+
+  public get PinnedFieldCount(): number {
+    const pinned = new Set<string>();
+    for (const f of this.PinnedLeftFields) pinned.add(f.trim().toLowerCase());
+    for (const f of this.PinnedRightFields) pinned.add(f.trim().toLowerCase());
+    for (const col of this.config.gridState?.columnSettings ?? []) {
+      if (col.pinned === 'left' || col.pinned === 'right') {
+        pinned.add(col.Name.trim().toLowerCase());
+      }
+    }
+    return pinned.size;
+  }
+
+  public get AvailableGridFields(): EntityFieldInfo[] {
+    return (this.entity?.Fields ?? []).filter(
+      (f) => !f.IsPrimaryKey && !f.Name.toLowerCase().startsWith('__mj_')
+    );
+  }
+
+  public get CanQuickAddRecord(): boolean {
+    const entity = this.entity;
+    const user = this.ProviderToUse?.CurrentUser;
+    if (!entity?.AllowCreateAPI || !user) return false;
+    const perms = entity.GetUserPermisions(user);
+    return Boolean(perms?.CanCreate);
+  }
+
+  /** Minimum number of fields populated in Quick-Add when optional DefaultInView columns exist. */
+  private static readonly QUICK_ADD_MIN_FIELDS = 4; // Form ergonomics: shows primary fields even when few are NOT NULL
+  /** Upper bound on Quick-Add inline fields so the top bar stays scannable on wide entities. */
+  private static readonly QUICK_ADD_MAX_FIELDS = 8; // Visual density: keeps inline Quick-Add strip compact at top of grid
+
+  /** Normalized lowercase union of create-denied and read-denied fields for Quick-Add FLS enforcement. */
+  private getQuickAddDeniedFieldSet(): ReadonlySet<string> {
+    const entity = this.entity;
+    const user = this.ProviderToUse?.CurrentUser;
+    const denied = new Set<string>();
+    if (!entity || !user) {
+      return denied;
+    }
+    if (typeof entity.GetDeniedCreateFields === 'function') {
+      for (const fieldName of entity.GetDeniedCreateFields(user)) {
+        denied.add(fieldName.trim().toLowerCase());
+      }
+    }
+    if (typeof entity.GetDeniedReadFields === 'function') {
+      for (const fieldName of entity.GetDeniedReadFields(user)) {
+        denied.add(fieldName.trim().toLowerCase());
+      }
+    }
+    return denied;
+  }
+
+  public get QuickAddFields(): EntityFieldInfo[] {
+    if (!this.entity) return [];
+    const deniedFields = this.getQuickAddDeniedFieldSet();
+    const writable = this.entity.Fields
+      .filter(
+        (f) =>
+          !f.IsPrimaryKey &&
+          !f.ReadOnly &&
+          !f.AutoIncrement &&
+          f.AllowUpdateAPI !== false &&
+          !f.Name.toLowerCase().startsWith('__mj_') &&
+          !deniedFields.has(f.Name.trim().toLowerCase())
+      )
+      .sort((a, b) => (a.Sequence ?? Number.MAX_SAFE_INTEGER) - (b.Sequence ?? Number.MAX_SAFE_INTEGER));
+
+    const nameField = this.entity.NameField;
+    const picked: EntityFieldInfo[] = [];
+    const seen = new Set<string>();
+    const addField = (f: EntityFieldInfo | null | undefined): void => {
+      if (!f || seen.has(f.Name)) return;
+      if (!writable.some((w) => w.Name === f.Name)) return;
+      seen.add(f.Name);
+      picked.push(f);
+    };
+
+    // 1. Entity NameField (or IsNameField fields) first
+    addField(nameField);
+    for (const f of writable) {
+      if (f.IsNameField) addField(f);
+    }
+    // 2. All required writable fields (preserving Sequence order)
+    for (const f of writable) {
+      if (!f.AllowsNull) addField(f);
+    }
+    // 3. Fill up to QUICK_ADD_MIN_FIELDS with DefaultInView optional fields if sparse
+    if (picked.length < GridViewRendererComponent.QUICK_ADD_MIN_FIELDS) {
+      for (const f of writable) {
+        if (picked.length >= GridViewRendererComponent.QUICK_ADD_MIN_FIELDS) break;
+        if (f.AllowsNull && f.DefaultInView) addField(f);
+      }
+    }
+    return picked.slice(0, GridViewRendererComponent.QUICK_ADD_MAX_FIELDS);
+  }
+
+  public GetQuickAddControlKind(
+    field: EntityFieldInfo
+  ): 'fk' | 'valuelist' | 'valuelist-custom' | 'boolean' | 'date' | 'number' | 'text' {
+    if (field.RelatedEntityID || field.RelatedEntity) {
+      return 'fk';
+    }
+    if (
+      field.ValueListType &&
+      field.ValueListType !== EntityFieldValueListType.None &&
+      (field.EntityFieldValues?.length ?? 0) > 0
+    ) {
+      return field.ValueListType === EntityFieldValueListType.ListOrUserEntry
+        ? 'valuelist-custom'
+        : 'valuelist';
+    }
+    switch (field.TSType) {
+      case EntityFieldTSType.Boolean:
+        return 'boolean';
+      case EntityFieldTSType.Date:
+        return 'date';
+      case EntityFieldTSType.Number:
+        return 'number';
+      default:
+        return 'text';
+    }
+  }
+
+  public GetQuickAddFieldLabel(field: EntityFieldInfo): string {
+    const raw = (field.DisplayNameOrName || field.Name).trim();
+    if (field.RelatedEntityID || field.RelatedEntity) {
+      if (/\s+ID$/i.test(raw)) {
+        return raw.replace(/\s+ID$/i, '');
+      }
+      if (/[a-z]ID$/.test(raw)) {
+        return raw.slice(0, -2);
+      }
+    }
+    return raw;
+  }
+
+  public GetQuickAddValueListOptions(field: EntityFieldInfo): Array<{ value: string; label: string }> {
+    const values = [...(field.EntityFieldValues ?? [])].sort(
+      (a, b) => (a.Sequence ?? 0) - (b.Sequence ?? 0)
+    );
+    return values
+      .map((entry) => {
+        const val = (entry.Value ?? entry.Code ?? '').trim();
+        const label = (entry.Value ?? entry.Code ?? '').trim();
+        return { value: val, label };
+      })
+      .filter((opt) => opt.value.length > 0);
+  }
+
+  public StringQuickAddValue(fieldName: string): string {
+    const val = this.QuickAddDraft[fieldName];
+    return val == null ? '' : String(val);
+  }
+
+  public BooleanQuickAddValue(fieldName: string): boolean {
+    return this.QuickAddDraft[fieldName] === true;
+  }
+
+  public NumberQuickAddValue(fieldName: string): number | null {
+    const val = this.QuickAddDraft[fieldName];
+    if (typeof val === 'number' && Number.isFinite(val)) return val;
+    if (typeof val === 'string' && val.trim() !== '') {
+      const parsed = Number(val);
+      return Number.isFinite(parsed) ? parsed : null;
+    }
+    return null;
+  }
+
+  public DateQuickAddValue(fieldName: string): Date | null {
+    const val = this.QuickAddDraft[fieldName];
+    if (val instanceof Date && !Number.isNaN(val.getTime())) return val;
+    if (typeof val === 'string' && val.trim() !== '') {
+      const parsed = new Date(val);
+      return Number.isNaN(parsed.getTime()) ? null : parsed;
+    }
+    return null;
+  }
+
+  private hydrateQuickAddDefaults(): void {
+    const deniedFields = this.getQuickAddDeniedFieldSet();
+    const nextDraft: Record<string, unknown> = {};
+    for (const field of this.QuickAddFields) {
+      if (deniedFields.has(field.Name.trim().toLowerCase())) {
+        continue;
+      }
+      const parsedDefault = this.parseQuickAddDefaultValue(field);
+      if (parsedDefault !== undefined) {
+        nextDraft[field.Name] = parsedDefault;
+      } else if (field.TSType === EntityFieldTSType.Boolean && !field.AllowsNull) {
+        nextDraft[field.Name] = false;
+      }
+    }
+    this.QuickAddDraft = nextDraft;
+    this.quickAddDefaultsEntityId = this.entity?.ID ?? null;
+  }
+
+  private parseQuickAddDefaultValue(field: EntityFieldInfo): unknown {
+    const raw = field.DefaultValue;
+    if (raw == null) {
+      return undefined;
+    }
+    let cleaned = String(raw).trim();
+    if (!cleaned) {
+      return undefined;
+    }
+    // Strip balanced SQL Server default constraint parens, e.g. ((0)) -> 0, ('Active') -> 'Active'
+    while (cleaned.startsWith('(') && cleaned.endsWith(')')) {
+      const inner = cleaned.slice(1, -1).trim();
+      if (!this.hasBalancedParens(inner)) break;
+      cleaned = inner;
+    }
+    // Skip dynamic SQL server expressions / functions (getdate(), getutcdate(), newid(), etc.)
+    if (/^[a-z_][a-z0-9_]*\s*\(.*\)$/i.test(cleaned) || /^current_timestamp$/i.test(cleaned)) {
+      return undefined;
+    }
+    // Strip SQL N'...' or '...' string literal quotes
+    if ((cleaned.startsWith("N'") || cleaned.startsWith("n'")) && cleaned.endsWith("'") && cleaned.length >= 3) {
+      cleaned = cleaned.slice(2, -1).replace(/''/g, "'");
+    } else if (cleaned.startsWith("'") && cleaned.endsWith("'") && cleaned.length >= 2) {
+      cleaned = cleaned.slice(1, -1).replace(/''/g, "'");
+    }
+    if (!cleaned && field.TSType !== EntityFieldTSType.String) {
+      return undefined;
+    }
+    switch (field.TSType) {
+      case EntityFieldTSType.Boolean: {
+        const lower = cleaned.toLowerCase();
+        if (lower === '1' || lower === 'true') return true;
+        if (lower === '0' || lower === 'false') return false;
+        return undefined;
+      }
+      case EntityFieldTSType.Number: {
+        const num = Number(cleaned);
+        return Number.isFinite(num) ? num : undefined;
+      }
+      case EntityFieldTSType.Date: {
+        const dt = new Date(cleaned);
+        return Number.isNaN(dt.getTime()) ? undefined : dt;
+      }
+      default:
+        return cleaned;
+    }
+  }
+
+  private hasBalancedParens(text: string): boolean {
+    let depth = 0;
+    for (let i = 0; i < text.length; i++) {
+      if (text[i] === '(') depth++;
+      else if (text[i] === ')') {
+        depth--;
+        if (depth < 0) return false;
+      }
+    }
+    return depth === 0;
+  }
+
+  public get EffectiveColumnSummaries(): Record<string, GridColumnSummaryOp> {
+    if (this.config.columnSummaries && Object.keys(this.config.columnSummaries).length > 0) {
+      return this.config.columnSummaries;
+    }
+    const defaults: Record<string, GridColumnSummaryOp> = {};
+    for (const f of this.AvailableGridFields) {
+      if (f.TSType === EntityFieldTSType.Number && (f.DefaultInView || Object.keys(defaults).length < 3)) {
+        defaults[f.Name] = 'sum';
+      }
+      if (Object.keys(defaults).length >= 4) break;
+    }
+    if (Object.keys(defaults).length === 0 && this.AvailableGridFields[0]) {
+      defaults[this.AvailableGridFields[0].Name] = 'count';
+    }
+    return defaults;
+  }
+
+  public get FooterSummaries(): GridColumnFooterSummary[] {
+    return GridConditionalFormatEngine.ComputeFooterSummaries(
+      (this.records ?? []) as ViewingRecord[],
+      this.EffectiveColumnSummaries
+    );
+  }
+
+  public ToggleTotalsFooter(): void {
+    const next = !this.EffectiveShowTotalsFooter;
+    this.config = { ...this.config, showTotalsFooter: next };
+    this.configChanged.emit(this.config);
+    this.cdr.markForCheck();
+  }
+
+  public ToggleRulesPopover(): void {
+    this.ShowRulesPopover = !this.ShowRulesPopover;
+    if (this.ShowRulesPopover) {
+      this.ShowPinPopover = false;
+      if (!this.DraftRuleField && this.AvailableGridFields[0]) {
+        this.DraftRuleField = this.AvailableGridFields[0].Name;
+      }
+    }
+    this.cdr.markForCheck();
+  }
+
+  public TogglePinPopover(): void {
+    this.ShowPinPopover = !this.ShowPinPopover;
+    if (this.ShowPinPopover) {
+      this.ShowRulesPopover = false;
+    }
+    this.cdr.markForCheck();
+  }
+
+  public ToggleQuickAddRow(): void {
+    if (!this.CanQuickAddRecord) return;
+    const next = !this.EffectiveEnableQuickAddRow;
+    this.config = { ...this.config, enableQuickAddRow: next };
+    this.QuickAddError = null;
+    if (next) {
+      this.hydrateQuickAddDefaults();
+    }
+    this.configChanged.emit(this.config);
+    this.cdr.markForCheck();
+  }
+
+  public AddConditionalFormatRule(): void {
+    const field = this.DraftRuleField || this.AvailableGridFields[0]?.Name;
+    if (!field) return;
+    const ruleSuffix = globalThis.crypto?.randomUUID?.().slice(0, 8) ?? String(this.ConditionalFormatRules.length + 1);
+    const rule: GridConditionalFormatRule = {
+      id: `rule_${Date.now()}_${ruleSuffix}`,
+      field,
+      style: this.DraftRuleStyle,
+      op: this.DraftRuleOp,
+      value: this.DraftRuleValue,
+      tone: this.DraftRuleTone,
+    };
+    const nextRules = [...this.ConditionalFormatRules, rule];
+    this.config = { ...this.config, conditionalFormatRules: nextRules };
+    this.DraftRuleValue = '';
+    this.configChanged.emit(this.config);
+    this.cdr.markForCheck();
+  }
+
+  public RemoveConditionalFormatRule(ruleId: string): void {
+    const nextRules = this.ConditionalFormatRules.filter((r) => r.id !== ruleId);
+    this.config = { ...this.config, conditionalFormatRules: nextRules };
+    this.configChanged.emit(this.config);
+    this.cdr.markForCheck();
+  }
+
+  public EvaluateCellConditionalFormat(fieldName: string, rawValue: ViewingFieldValue): GridCellFormatEvaluation {
+    const rules = this.ConditionalFormatRules;
+    if (rules.length === 0) return { Matched: false };
+    const bounds = GridConditionalFormatEngine.ComputeFieldBounds(
+      (this.records ?? []) as ViewingRecord[],
+      rules
+    );
+    return GridConditionalFormatEngine.EvaluateCell(fieldName, rawValue, rules, bounds);
+  }
+
+  public GetColumnPinSide(fieldName: string): 'left' | 'right' | 'none' {
+    const lower = fieldName.toLowerCase();
+    if (this.PinnedLeftFields.some((f) => f.toLowerCase() === lower)) return 'left';
+    if (this.PinnedRightFields.some((f) => f.toLowerCase() === lower)) return 'right';
+    const stateCol = this.config.gridState?.columnSettings?.find((c) => c.Name.toLowerCase() === lower);
+    if (stateCol?.pinned === 'left' || stateCol?.pinned === 'right') return stateCol.pinned;
+    return 'none';
+  }
+
+  public SetColumnPin(fieldName: string, side: 'left' | 'right' | 'none'): void {
+    const lower = fieldName.toLowerCase();
+    const left = this.PinnedLeftFields.filter((f) => f.toLowerCase() !== lower);
+    const right = this.PinnedRightFields.filter((f) => f.toLowerCase() !== lower);
+    if (side === 'left') left.push(fieldName);
+    if (side === 'right') right.push(fieldName);
+    const updatedGridState = this.syncGridStateColumnPin(fieldName, side === 'none' ? null : side);
+    this.config = {
+      ...this.config,
+      pinnedLeftFields: left,
+      pinnedRightFields: right,
+      ...(updatedGridState ? { gridState: updatedGridState } : {}),
+    };
+    this.configChanged.emit(this.config);
+    this.cdr.markForCheck();
+  }
+
+  /** Syncs column pins initiated from the grid's right-click column header menu back into config. */
+  public OnGridColumnPinChanged(event: GridColumnPinChangeEvent): void {
+    const updatedGridState = this.syncGridStateColumnPin(event.FieldName, event.Pinned);
+    this.config = {
+      ...this.config,
+      pinnedLeftFields: [...event.PinnedLeftFields],
+      pinnedRightFields: [...event.PinnedRightFields],
+      ...(updatedGridState ? { gridState: updatedGridState } : {}),
+    };
+    this.configChanged.emit(this.config);
+    this.cdr.markForCheck();
+  }
+
+  private syncGridStateColumnPin(fieldName: string, pinned: 'left' | 'right' | null): ViewGridState | null {
+    const settings = this.config.gridState?.columnSettings;
+    if (!settings || settings.length === 0) {
+      return null;
+    }
+    const lower = fieldName.toLowerCase();
+    let touched = false;
+    const nextSettings = settings.map((col) => {
+      if (col.Name.toLowerCase() !== lower) return col;
+      touched = true;
+      return { ...col, pinned };
+    });
+    return touched ? { ...this.config.gridState, columnSettings: nextSettings } : null;
+  }
+
+  public CycleColumnSummaryOp(fieldName: string): void {
+    const cycle: readonly GridColumnSummaryOp[] = ['sum', 'avg', 'count', 'min', 'max'];
+    const currentSummaries = { ...this.EffectiveColumnSummaries };
+    const curOp = currentSummaries[fieldName] ?? 'sum';
+    const nextOp = cycle[(cycle.indexOf(curOp) + 1) % cycle.length];
+    currentSummaries[fieldName] = nextOp;
+    this.config = { ...this.config, columnSummaries: currentSummaries };
+    this.configChanged.emit(this.config);
+    this.cdr.markForCheck();
+  }
+
+  public GetFieldDisplayName(fieldName: string): string {
+    const field = this.entity?.Fields.find((f) => f.Name.toLowerCase() === fieldName.toLowerCase());
+    return field?.DisplayNameOrName ?? fieldName;
+  }
+
+  public UpdateQuickAddField(fieldName: string, value: unknown): void {
+    if (this.getQuickAddDeniedFieldSet().has(fieldName.trim().toLowerCase())) {
+      return;
+    }
+    this.QuickAddDraft = { ...this.QuickAddDraft, [fieldName]: value };
+    if (this.QuickAddError) {
+      this.QuickAddError = null;
+    }
+    this.cdr.markForCheck();
+  }
+
+  public async SubmitQuickAddRow(): Promise<boolean> {
+    if (!this.entity || !this.CanQuickAddRecord || this.IsSavingQuickAdd) return false;
+
+    const deniedFields = this.getQuickAddDeniedFieldSet();
+    const payload: Record<string, unknown> = {};
+    for (const field of this.QuickAddFields) {
+      if (deniedFields.has(field.Name.trim().toLowerCase())) {
+        continue;
+      }
+      const raw = this.QuickAddDraft[field.Name];
+      const coerced = this.coerceQuickAddValue(field, raw);
+      if (coerced !== undefined) {
+        payload[field.Name] = coerced;
+      } else if (!field.AllowsNull && !field.DefaultValue) {
+        this.QuickAddError = `${this.GetQuickAddFieldLabel(field)} is required.`;
+        this.cdr.markForCheck();
+        return false;
+      }
+    }
+
+    this.IsSavingQuickAdd = true;
+    this.QuickAddError = null;
+    this.cdr.markForCheck();
+    try {
+      const provider = this.ProviderToUse;
+      const newObj = await provider.GetEntityObject(this.entity.Name, provider.CurrentUser);
+      newObj.SetMany(payload, true);
+      const saved = await newObj.Save();
+      if (!saved) {
+        this.QuickAddError = newObj.LatestResult?.CompleteMessage || 'Failed to create record.';
+        return false;
+      }
+      this.hydrateQuickAddDefaults();
+      this.dataRequest.emit(this.currentPageDataRequest());
+      return true;
+    } catch (err) {
+      this.QuickAddError = err instanceof Error ? err.message : String(err);
+      return false;
+    } finally {
+      this.IsSavingQuickAdd = false;
+      this.cdr.markForCheck();
+    }
+  }
+
+  private coerceQuickAddValue(field: EntityFieldInfo, raw: unknown): unknown {
+    if (raw === undefined || raw === null) {
+      return undefined;
+    }
+    switch (field.TSType) {
+      case EntityFieldTSType.Boolean:
+        return typeof raw === 'boolean' ? raw : raw === 'true' || raw === '1';
+      case EntityFieldTSType.Number: {
+        if (typeof raw === 'number') return Number.isFinite(raw) ? raw : undefined;
+        const s = String(raw).trim();
+        if (!s) return undefined;
+        const n = Number(s);
+        return Number.isFinite(n) ? n : undefined;
+      }
+      case EntityFieldTSType.Date: {
+        if (raw instanceof Date) return Number.isNaN(raw.getTime()) ? undefined : raw;
+        const s = String(raw).trim();
+        if (!s) return undefined;
+        const dt = new Date(s);
+        return Number.isNaN(dt.getTime()) ? undefined : dt;
+      }
+      default: {
+        const s = String(raw).trim();
+        return s.length > 0 ? s : undefined;
+      }
+    }
+  }
+
+  @HostListener('keydown', ['$event'])
+  public OnHostKeydown(event: KeyboardEvent): void {
+    if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'c') return;
+    const tag = (event.target as HTMLElement | null)?.tagName?.toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+    if (this.selectedKeys.length === 0) return;
+    event.preventDefault();
+    this.CopySelectionAsTsv();
+  }
+
+  public CopySelectionAsTsv(): string {
+    if (!this.entity) return '';
+    const targetRecords =
+      this.selectedKeys.length > 0
+        ? this.records.filter((r) => this.selectedKeys.includes(BuildPkString(r, this.entity!)))
+        : this.records;
+    const fields = this.AvailableGridFields.filter((f) => f.DefaultInView || f.IsNameField).map((f) => f.Name);
+    const fieldNames = fields.length > 0 ? fields : this.AvailableGridFields.map((f) => f.Name);
+    const tsv = GridConditionalFormatEngine.FormatRangeAsTsv(
+      targetRecords as ViewingRecord[],
+      fieldNames,
+      true
+    );
+    this.LastCopiedTsv = tsv;
+    this.TsvCopyFeedback = `Copied ${targetRecords.length}`;
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(tsv);
+    }
+    this.cdr.markForCheck();
+    return tsv;
   }
 
   /** @deprecated Use {@link OnSelectionChange}. */

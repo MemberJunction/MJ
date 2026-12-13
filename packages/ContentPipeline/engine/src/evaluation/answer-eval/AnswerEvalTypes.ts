@@ -261,7 +261,7 @@ export interface Wave0BaselineQuestionSummary {
     readonly Outcome: QuestionOutcomeComparison;
 }
 
-/** Machine-readable Wave 0 answer evaluation baseline snapshot (`plans/canon-wave0-answer-eval-baseline.json`). */
+/** Machine-readable Wave 0 answer evaluation baseline snapshot (`plans/complete/canon/canon-wave0-answer-eval-baseline.json`). */
 export interface Wave0AnswerEvalBaselineSnapshot {
     readonly SchemaVersion: typeof ANSWER_EVAL_SCHEMA_VERSION;
     readonly ScorerVersion: string;

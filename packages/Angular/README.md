@@ -39,7 +39,7 @@ Components for rendering, editing, and managing entity records through metadata-
 
 | Package | npm | Description |
 |---------|-----|-------------|
-| [base-forms](./Generic/base-forms) | `@memberjunction/ng-base-forms` | Base form components, field rendering, and validation framework |
+| [base-forms](./Generic/base-forms) | `@memberjunction/ng-base-forms` | Base form components, field rendering, validation framework, and tabbed record inspector drawer |
 | [core-entity-forms](./Explorer/core-entity-forms/README.md) | `@memberjunction/ng-core-entity-forms` | Auto-generated and custom entity forms with dynamic form loading and registration |
 | [entity-form-dialog](./Explorer/entity-form-dialog/README.md) | `@memberjunction/ng-entity-form-dialog` | Modal dialog for displaying and editing any entity record |
 
@@ -104,7 +104,7 @@ Components for viewing, editing, and navigating entity data.
 
 | Package | npm | Description |
 |---------|-----|-------------|
-| [entity-viewer](./Generic/entity-viewer/README.md) | `@memberjunction/ng-entity-viewer` | Components for viewing entity data in multiple formats (grid, cards) with filtering, selection, and shared data management |
+| [entity-viewer](./Generic/entity-viewer/README.md) | `@memberjunction/ng-entity-viewer` | Components for viewing entity data across pluggable view types (grid, cards, timeline, map, calendar, kanban, chart, pivot) with visual filter pills, AI filter preview, granular resource sharing, view categories, and columnar/keyset query planning |
 | [entity-communication](./Generic/entity-communication/README.md) | `@memberjunction/ng-entity-communications` | Components to allow a user to select templates, preview messages, and send them |
 | [entity-relationship-diagram](./Generic/entity-relationship-diagram/README.md) | `@memberjunction/ng-entity-relationship-diagram` | Entity Relationship Diagram (ERD) component for visualizing entity relationships using D3.js force-directed graphs |
 | [data-context](./Generic/data-context/README.md) | `@memberjunction/ng-data-context` | Component and pop-up window to display and edit the contents of a data context |

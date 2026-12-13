@@ -7,9 +7,15 @@
  * @module @memberjunction/ai-agents
  */
 
-import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
-import { GraphEngine, type MJGraphEntity } from '@memberjunction/core-entities';
-import { UUIDMap } from '@memberjunction/global';
+import type { EntityInfo, IMetadataProvider, UserInfo } from '@memberjunction/core';
+import {
+    CanUserReadEntity,
+    GraphEngine,
+    IsFieldReadableByAll,
+    type GraphNodeRef,
+    type MJGraphEntity,
+} from '@memberjunction/core-entities';
+import { UUIDMap, UUIDSet } from '@memberjunction/global';
 
 /** Maximum question length processed for term extraction (Finding 516: bounds regex work). */
 const MAX_QUESTION_LENGTH = 2_000;
@@ -189,4 +195,93 @@ export function BuildAuthorityRankMap(): UUIDMap<number> {
         }
     }
     return map;
+}
+
+const ENTITIES_ENTITY = 'MJ: Entities';
+const MJ_PREFIX_LOWER = 'mj: ';
+const MIN_ENTITY_MATCH_LENGTH = 3; // Avoid matching 1-2 character abbreviations inside unrelated prose
+
+function isWordChar(ch: string | undefined): boolean {
+    if (!ch) return false;
+    const c = ch.charCodeAt(0);
+    return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95;
+}
+
+function findWholePhraseSpans(haystackLower: string, needleLower: string): Array<{ start: number; end: number }> {
+    const spans: Array<{ start: number; end: number }> = [];
+    let from = 0;
+    while (from <= haystackLower.length - needleLower.length) {
+        const idx = haystackLower.indexOf(needleLower, from);
+        if (idx === -1) break;
+        const end = idx + needleLower.length;
+        if (!isWordChar(haystackLower[idx - 1]) && !isWordChar(haystackLower[end])) spans.push({ start: idx, end });
+        from = idx + 1;
+    }
+    return spans;
+}
+
+/**
+ * Matches visible `MJ: Entities` explicitly named in `question` for metadata-projected graphs
+ * (`EntityMetadataEdgeProvider`, Finding 546). Requires whole-phrase boundaries, unambiguous
+ * stripped names (multi-word or quoted), and `CanUserReadEntity` for caller and every audience reader.
+ * Expects `maxQuestionLength` to be pre-clamped once by {@link ResolveCanonContextConfig}.
+ */
+export function MatchVisibleEntitySeedsFromQuestion(
+    question: string,
+    provider: IMetadataProvider | null | undefined,
+    principals: readonly UserInfo[],
+    maxQuestionLength: number,
+): { readonly Seeds: GraphNodeRef[]; readonly Truncated: boolean } {
+    if (!provider) return { Seeds: [], Truncated: false };
+    const truncated = question.length > maxQuestionLength;
+    const qLower = question.slice(0, maxQuestionLength).toLowerCase();
+    const entities = provider.Entities ?? [];
+    if (qLower.trim().length < MIN_ENTITY_MATCH_LENGTH || entities.length === 0) return { Seeds: [], Truncated: truncated };
+    const entitiesEntity = provider.EntityByName(ENTITIES_ENTITY);
+    if (entitiesEntity && !IsFieldReadableByAll(entitiesEntity, 'Name', principals)) return { Seeds: [], Truncated: truncated };
+
+    const strippedCounts = new Map<string, number>();
+    for (const e of entities) {
+        const n = e.Name?.trim().toLowerCase() ?? '';
+        if (!n) continue;
+        strippedCounts.set(n, (strippedCounts.get(n) ?? 0) + 1);
+        if (n.startsWith(MJ_PREFIX_LOWER)) {
+            const s = n.slice(MJ_PREFIX_LOWER.length).trim();
+            if (s) strippedCounts.set(s, (strippedCounts.get(s) ?? 0) + 1);
+        }
+    }
+
+    const candidates: Array<{ start: number; end: number; entity: EntityInfo }> = [];
+    for (const entity of entities) {
+        const nameLower = entity.Name?.trim().toLowerCase() ?? '';
+        if (nameLower.length < MIN_ENTITY_MATCH_LENGTH) continue;
+        if (!principals.every((p) => CanUserReadEntity(entity, p))) continue;
+        for (const span of findWholePhraseSpans(qLower, nameLower)) {
+            candidates.push({ start: span.start, end: span.end, entity });
+        }
+        if (nameLower.startsWith(MJ_PREFIX_LOWER)) {
+            const stripped = nameLower.slice(MJ_PREFIX_LOWER.length).trim();
+            if (stripped.length >= MIN_ENTITY_MATCH_LENGTH && strippedCounts.get(stripped) === 1) {
+                const isMultiWord = stripped.includes(' ');
+                for (const span of findWholePhraseSpans(qLower, stripped)) {
+                    const prev = qLower[span.start - 1];
+                    const next = qLower[span.end];
+                    const isQuoted = (prev === '\'' && next === '\'') || (prev === '"' && next === '"');
+                    if (isMultiWord || isQuoted) candidates.push({ start: span.start, end: span.end, entity });
+                }
+            }
+        }
+    }
+    candidates.sort((a, b) => (b.end - b.start) - (a.end - a.start) || a.start - b.start || a.entity.Name.localeCompare(b.entity.Name));
+    const acceptedSpans: Array<{ start: number; end: number }> = [];
+    const seenEntityIds = new UUIDSet();
+    const refs: GraphNodeRef[] = [];
+    for (const cand of candidates) {
+        if (acceptedSpans.some((s) => cand.start < s.end && cand.end > s.start)) continue;
+        acceptedSpans.push({ start: cand.start, end: cand.end });
+        if (seenEntityIds.Has(cand.entity.ID)) continue;
+        seenEntityIds.Add(cand.entity.ID);
+        refs.push({ EntityName: ENTITIES_ENTITY, EntityID: entitiesEntity?.ID, RecordID: cand.entity.ID });
+    }
+    return { Seeds: refs, Truncated: truncated };
 }

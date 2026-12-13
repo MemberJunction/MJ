@@ -4,9 +4,9 @@ import { WellKnownUserSource } from './wellKnownUserSource';
 
 /**
  * Rollout mode for native database Row-Level Security enforcement.
- * - `'off'` (default): no session identity stamping or native enforcement active.
- * - `'sensitive'`: enabled for sensitive entity families (Conversations, Comments, AI Runs, etc.).
+ * - `'sensitive'` (default): enabled for sensitive entity families (Conversations, Comments, AI Runs, Artifacts, etc.).
  * - `'all'`: enabled framework-wide once parity verification passes for every filter.
+ * - `'off'`: explicit opt-out — no session identity stamping or native enforcement active.
  */
 export type RLSEnforcementMode = 'off' | 'sensitive' | 'all';
 
@@ -53,6 +53,8 @@ export interface RLSStampSQLParameter {
 export interface RLSStampSQLParts {
     /** Same-batch prefix prepended before the caller query (e.g. SQL Server `EXEC sp_set_session_context`). */
     readonly PrefixSQL?: string;
+    /** Optional same-batch suffix appended after the caller query (e.g. SQL Server lightweight write-path `mj.user_id` cleanup). */
+    readonly SuffixSQL?: string;
     /** Parameter bindings accompanying `PrefixSQL` (each bound at `MaxRLSSessionValueLength` when set). */
     readonly Parameters?: ReadonlyArray<RLSStampSQLParameter>;
     /** Standalone parameterized SQL to stamp an already-open transaction client (e.g. PostgreSQL `SELECT set_config(...)`). */
@@ -78,6 +80,19 @@ export interface RLSTransactionLocalClient {
 }
 
 /**
+ * Fixed `Entity.ID` of core `MJ: Employees` used by schema-bound / SECURITY INVOKER views
+ * (`vwUserEffectivePrincipals`) without joining `Entity` by name.
+ */
+export const CORE_EMPLOYEES_ENTITY_ID = 'D5238F34-2837-EF11-86D4-6045BDEE16E6';
+
+/**
+ * Shared Anonymous service principal ID seeded by Phase-4 magic-link / guest-widget
+ * infrastructure (`mj.user_id` during anonymous/guest sessions). Never holds persisted
+ * `UserRole`, ownership, or team rows and is excluded across every branch of `vwUserEffectivePrincipals`.
+ */
+export const SHARED_ANONYMOUS_USER_ID = '273910DF-28F1-45C1-A8F8-6E9AD8E5F008';
+
+/**
  * Core bootstrap entities that `UserCache` and `DatabaseWellKnownUserSource` read during cold boot
  * before the System user's assigned roles are loaded. Neither entity may be switched into database
  * RLS enforcement unless the deployment explicitly covers the bootstrap read (dedicated bypass
@@ -92,7 +107,7 @@ export const RLS_PROTECTED_BOOTSTRAP_ENTITIES: ReadonlySet<string> = new Set([
  * Rollout configuration governing which entities receive database-level RLS enforcement.
  */
 export interface RLSEnforcementRolloutConfig {
-    /** Rollout mode (`'off'` by default). */
+    /** Rollout mode (`'sensitive'` by default at server startup; supports `'all'` and explicit `'off'` opt-out). */
     readonly Mode: RLSEnforcementMode;
     /** Optional per-entity overrides (`'on'` or `'off'`) keyed by entity name (e.g. `'MJ: Conversations'`). */
     readonly EntityOverrides?: Readonly<Record<string, 'on' | 'off'>>;
@@ -123,6 +138,14 @@ export function AssertEntityEligibleForRLSEnforcement(
 }
 
 /**
+ * Encodes a tri-state boolean RLS session stamp flag (`true | false | null`) into the
+ * database session-context representation (`'1' | '0' | null`).
+ */
+export function FormatRLSBooleanSessionValue(value: boolean | null): '1' | '0' | null {
+    return value === null ? null : value ? '1' : '0';
+}
+
+/**
  * Validates that every non-null string value in `stamp` fits within `maxChars` (for example,
  * SQL Server's 4,000-character `sql_variant` ceiling, ~108 UUID roles). Fails closed with an
  * error naming the exact user (`userId`, `email`) rather than silently truncating role membership.
@@ -141,6 +164,9 @@ export function ValidateRLSSessionStampLengths(
         [RLS_SESSION_KEYS.ActingOrganizationID, stamp.ActingOrganizationID],
         [RLS_SESSION_KEYS.ActingPersonID, stamp.ActingPersonID],
         [RLS_SESSION_KEYS.ActingScopeID, stamp.ActingScopeID],
+        [RLS_SESSION_KEYS.SupportScopeUserID, stamp.SupportScopeUserID],
+        [RLS_SESSION_KEYS.SupportScopeConversationID, stamp.SupportScopeConversationID],
+        [RLS_SESSION_KEYS.IsAnonymous, FormatRLSBooleanSessionValue(stamp.IsAnonymous)],
     ];
     for (const [key, value] of entries) {
         if (value !== null && value.length > maxChars) {
@@ -176,19 +202,44 @@ export const RLS_SESSION_KEYS = Object.freeze({
     ActingOrganizationID: 'mj.acting_organization_id',
     ActingPersonID: 'mj.acting_person_id',
     ActingScopeID: 'mj.acting_scope_id',
+    SupportScopeUserID: 'mj.support_scope_user_id',
+    SupportScopeConversationID: 'mj.support_scope_conversation_id',
+    IsAnonymous: 'mj.is_anonymous',
 } as const);
 
 export type RLSSessionKeyName = (typeof RLS_SESSION_KEYS)[keyof typeof RLS_SESSION_KEYS];
+
+/**
+ * Computes a deterministic identity key for an {@link RLSSessionStamp} covering every stamped
+ * `mj.*` session field (`UserID`, `RoleIDsCSV`, `UserEmail`, `ScopeResource*`, `Acting*`,
+ * `SupportScope*`, and `IsAnonymous`). Used by batched transaction groups across database
+ * providers so items with distinct session attributes never share a session stamp.
+ */
+export function ComputeRLSSessionStampKey(stamp: RLSSessionStamp): string {
+    return JSON.stringify([
+        stamp.UserID,
+        stamp.RoleIDsCSV,
+        stamp.UserEmail,
+        stamp.ScopeResourceID,
+        stamp.ScopeResourceType,
+        stamp.ActingOrganizationID,
+        stamp.ActingPersonID,
+        stamp.ActingScopeID,
+        stamp.SupportScopeUserID,
+        stamp.SupportScopeConversationID,
+        stamp.IsAnonymous,
+    ]);
+}
 
 /**
  * Internal mode for provider/DDL/transaction-control bypass of normal user RLS stamping.
  * Carried via a private symbol rather than a public property on `ExecuteSQLOptions` so
  * untrusted/external callers cannot pass a JSON skip flag.
  *
- * - `'clear-only'`: wipes all 8 `mj.*` keys to fail-closed empty without firing missed-path telemetry.
+ * - `'clear-only'`: wipes all 11 `mj.*` keys to fail-closed empty without firing missed-path telemetry.
  * - `'ddl-or-non-tx'`: skips stamping strictly for SQL Server batch-first DDL or PostgreSQL
  *   non-transactional DDL (`VACUUM`, `CREATE INDEX CONCURRENTLY`, etc.); on SQL Server any
- *   non-DDL statement marked with this mode STILL wipes all 8 `SESSION_CONTEXT` keys!
+ *   non-DDL statement marked with this mode STILL wipes all 11 `SESSION_CONTEXT` keys!
  * - `'tx-control'`: skips stamping strictly for savepoint/transaction control statements
  *   (`SAVEPOINT`, `RELEASE SAVEPOINT`, `ROLLBACK TO SAVEPOINT`, `SAVE TRANSACTION`, `ROLLBACK TRANSACTION`).
  */
@@ -247,6 +298,12 @@ export interface RLSSessionStamp {
     readonly ActingPersonID: string | null;
     /** API-key acting scope ID (`mj.acting_scope_id`), or `null`. */
     readonly ActingScopeID: string | null;
+    /** Audited Support & Compliance target user UUID (`mj.support_scope_user_id`), or `null` (W3). */
+    readonly SupportScopeUserID: string | null;
+    /** Audited Support & Compliance target conversation UUID (`mj.support_scope_conversation_id`), or `null` (W3). */
+    readonly SupportScopeConversationID: string | null;
+    /** Server-resolved anonymous/widget guest flag (`mj.is_anonymous`: `'1'` / `'0'`), or `null` when unstamped. */
+    readonly IsAnonymous: boolean | null;
     /** True when the stamped user is MJ's built-in system service account. */
     readonly IsSystemUser: boolean;
     /** How this stamp was resolved (for diagnostics and missed-path telemetry). */
@@ -266,6 +323,9 @@ export const EMPTY_RLS_SESSION_STAMP: RLSSessionStamp = Object.freeze({
     ActingOrganizationID: null,
     ActingPersonID: null,
     ActingScopeID: null,
+    SupportScopeUserID: null,
+    SupportScopeConversationID: null,
+    IsAnonymous: null,
     IsSystemUser: false,
     Source: 'unstamped',
 });
@@ -276,6 +336,91 @@ function nonEmptyTrimmed(value: string | null | undefined): string | null {
     }
     const trimmed = value.trim();
     return trimmed.length > 0 ? trimmed : null;
+}
+
+/**
+ * Resolves the canonical `ScopeResourceID` shared by both native database RLS session stamping
+ * (`mj.scope_resource_id`) and application-layer `{{ScopeResourceID}}` row-filter evaluation:
+ * uses `MagicLinkScope.ResourceID` first, and falls back to `AnonymousVisitorID` ONLY when
+ * `IsMagicLinkAnonymous === true` (so regular users' visitor tracking tokens never leak into scopes).
+ */
+export function ResolveRLSScopeResourceID(user: UserInfo | null | undefined): string | null {
+    if (!user) {
+        return null;
+    }
+    return (
+        nonEmptyTrimmed(user.MagicLinkScope?.ResourceID) ??
+        (user.IsMagicLinkAnonymous ? nonEmptyTrimmed(user.AnonymousVisitorID) : null)
+    );
+}
+
+/**
+ * Returns `true` when `user` is an anonymous magic-link principal (`IsMagicLinkAnonymous === true`)
+ * carrying neither a `MagicLinkScope.ResourceID` nor an `AnonymousVisitorID`. Both native RLS
+ * (`EMPTY_RLS_SESSION_STAMP`) and application-layer filters must fail closed for such callers so
+ * they can never access rows owned by the shared anonymous account ID.
+ */
+export function IsUnscopedAnonymousMagicLinkUser(user: UserInfo | null | undefined): boolean {
+    return Boolean(user?.IsMagicLinkAnonymous && !ResolveRLSScopeResourceID(user));
+}
+
+/**
+ * Computes a deterministic caller/RLS-scope key for server/shared `RunQuery` cache partitioning.
+ * Captures every field from {@link BuildRLSSessionStamp} (with role IDs canonically sorted so role
+ * order never splits or merges cache entries), plus widget guest, tenant context, acting company
+ * scope, and API-key row filters. Fails closed to `'unstamped'` when no active caller or an
+ * unscoped anonymous magic-link caller is present without narrowing scopes.
+ */
+export function ComputeRunQueryRLSScopeKey(user: UserInfo | null | undefined): string {
+    const stamp = BuildRLSSessionStamp(user);
+    const widgetGuest = user?.WidgetGuestContext?.WidgetID
+        ? nonEmptyTrimmed(user.WidgetGuestContext.WidgetID)
+        : null;
+    const tenantId = nonEmptyTrimmed(user?.TenantContext?.TenantID);
+    const actingCompanyIds = user?.APIKeyActingContext?.ActingCompanyIDs?.length
+        ? [...user.APIKeyActingContext.ActingCompanyIDs]
+              .map(c => c.trim())
+              .filter(c => c.length > 0)
+              .sort()
+        : null;
+    const apiKeyRowFilters = user?.APIKeyRowFilters?.length
+        ? [...user.APIKeyRowFilters]
+              .map(f => {
+                  const entityId = IsValidUUID(f.EntityID) ? NormalizeUUID(f.EntityID) : f.EntityID.trim().toLowerCase();
+                  const filterId = IsValidUUID(f.FilterID) ? NormalizeUUID(f.FilterID) : f.FilterID.trim().toLowerCase();
+                  return `${entityId}:${f.PermissionType}:${filterId}`;
+              })
+              .sort()
+        : null;
+
+    if (
+        stamp.UserID === null &&
+        !widgetGuest &&
+        !tenantId &&
+        (!actingCompanyIds || actingCompanyIds.length === 0) &&
+        (!apiKeyRowFilters || apiKeyRowFilters.length === 0)
+    ) {
+        return 'unstamped';
+    }
+
+    const sortedRoles = [...stamp.RoleIDs].sort();
+    return JSON.stringify([
+        stamp.UserID,
+        sortedRoles,
+        stamp.UserEmail,
+        stamp.ScopeResourceID,
+        stamp.ScopeResourceType,
+        stamp.ActingOrganizationID,
+        stamp.ActingPersonID,
+        stamp.ActingScopeID,
+        stamp.SupportScopeUserID,
+        stamp.SupportScopeConversationID,
+        stamp.IsAnonymous,
+        widgetGuest,
+        tenantId,
+        actingCompanyIds,
+        apiKeyRowFilters,
+    ]);
 }
 
 /**
@@ -295,9 +440,7 @@ export function BuildRLSSessionStamp(
     const rawId = user.ID.trim();
     const userId = IsValidUUID(rawId) ? NormalizeUUID(rawId) : rawId;
 
-    const scopeResourceId =
-        nonEmptyTrimmed(user.MagicLinkScope?.ResourceID) ??
-        (user.IsMagicLinkAnonymous ? nonEmptyTrimmed(user.AnonymousVisitorID) : null);
+    const scopeResourceId = ResolveRLSScopeResourceID(user);
     const scopeResourceType = nonEmptyTrimmed(user.MagicLinkScope?.ResourceType);
 
     // Fail closed for unscoped anonymous magic-link principals: a shared anonymous user ID with
@@ -328,6 +471,13 @@ export function BuildRLSSessionStamp(
     const actingPersonId = nonEmptyTrimmed(user.APIKeyActingContext?.ActingPersonID);
     const actingScopeId = nonEmptyTrimmed(user.APIKeyActingContext?.ActingScopeID);
 
+    const rawSupportUserId = nonEmptyTrimmed(user.SupportAccessScope?.UserID);
+    const supportScopeUserId = rawSupportUserId && IsValidUUID(rawSupportUserId) ? NormalizeUUID(rawSupportUserId) : null;
+    const rawSupportConvId = nonEmptyTrimmed(user.SupportAccessScope?.ConversationID);
+    const supportScopeConversationId = rawSupportConvId && IsValidUUID(rawSupportConvId) ? NormalizeUUID(rawSupportConvId) : null;
+
+    const isAnonymous = Boolean(user.IsMagicLinkAnonymous || user.WidgetGuestContext);
+
     return Object.freeze({
         UserID: userId,
         RoleIDs: Object.freeze(roleIds),
@@ -338,6 +488,9 @@ export function BuildRLSSessionStamp(
         ActingOrganizationID: actingOrgId,
         ActingPersonID: actingPersonId,
         ActingScopeID: actingScopeId,
+        SupportScopeUserID: supportScopeUserId,
+        SupportScopeConversationID: supportScopeConversationId,
+        IsAnonymous: isAnonymous,
         IsSystemUser: WellKnownUserSource.Instance.IsSystemUser(user),
         Source: source,
     });
@@ -390,6 +543,16 @@ export interface ResolveRLSStampOptions {
 }
 
 /**
+ * Canonical caller identity resolved from explicit `contextUser` and optional ambient request state.
+ * Shared across SQL session stamping (`ResolveStampForExecution`) and `RunQuery` cache keying so both
+ * always agree on whether the execution is attributed to a user or fails closed as `'unstamped'`.
+ */
+export interface ResolvedRLSExecutionUser {
+    readonly User: UserInfo;
+    readonly Source: Extract<RLSSessionStampSource, 'explicit' | 'ambient-request'>;
+}
+
+/**
  * Process-global coordinator for request-scoped RLS identity fallback and per-statement
  * session-stamp resolution.
  *
@@ -437,6 +600,28 @@ export class RLSSessionContext extends BaseSingleton<RLSSessionContext> {
     }
 
     /**
+     * Resolves the effective caller identity using the exact rule enforced at SQL execution time:
+     * 1. `explicitUser` when present with a non-blank `ID` (`Source: 'explicit'`)
+     * 2. Ambient `AsyncLocalStorage` request user when enabled and carrying a non-blank `ID` (`Source: 'ambient-request'`)
+     * 3. `null` (unstamped — never falls back to a provider's privileged `CurrentUser`)
+     */
+    public ResolveExecutionUser(
+        explicitUser: UserInfo | null | undefined,
+        allowAmbientFallback = true
+    ): ResolvedRLSExecutionUser | null {
+        if (explicitUser && nonEmptyTrimmed(explicitUser.ID)) {
+            return { User: explicitUser, Source: 'explicit' };
+        }
+        if (allowAmbientFallback) {
+            const ambient = this._tracker.GetAmbientUser();
+            if (ambient && nonEmptyTrimmed(ambient.ID)) {
+                return { User: ambient, Source: 'ambient-request' };
+            }
+        }
+        return null;
+    }
+
+    /**
      * Resolves the {@link RLSSessionStamp} to apply to a SQL statement.
      * Never silently escalates to a system user — callers running background/system work
      * must bind or pass the system user explicitly.
@@ -445,17 +630,134 @@ export class RLSSessionContext extends BaseSingleton<RLSSessionContext> {
         explicitUser: UserInfo | null | undefined,
         options?: ResolveRLSStampOptions
     ): RLSSessionStamp {
-        if (explicitUser && nonEmptyTrimmed(explicitUser.ID)) {
-            return BuildRLSSessionStamp(explicitUser, 'explicit');
-        }
-        if (options?.allowAmbientFallback !== false) {
-            const ambient = this._tracker.GetAmbientUser();
-            if (ambient && nonEmptyTrimmed(ambient.ID)) {
-                return BuildRLSSessionStamp(ambient, 'ambient-request');
-            }
+        const resolved = this.ResolveExecutionUser(explicitUser, options?.allowAmbientFallback ?? true);
+        if (resolved) {
+            return BuildRLSSessionStamp(resolved.User, resolved.Source);
         }
         const label = options?.callerLabel?.trim() || 'unnamed-sql-statement';
         options?.onUnstamped?.(label);
         return EMPTY_RLS_SESSION_STAMP;
     }
+}
+
+/**
+ * Strips SQL comments (`--` line comments and nested `/* ... *\/` block comments), single-quoted
+ * string literals (`'...'` with `''` escapes), and quoted identifiers (`[...]` / `"..."`) from
+ * the full SQL batch, replacing each with a single space so write-keyword scanning across
+ * multi-statement batches cannot false-positive on literal values or quoted column names.
+ */
+function stripSQLCommentsAndLiterals(sql: string): string {
+    const out: string[] = [];
+    let i = 0;
+    const len = sql.length;
+    while (i < len) {
+        const ch = sql[i];
+        // Line comment: -- ...\n
+        if (ch === '-' && sql[i + 1] === '-') {
+            i += 2;
+            while (i < len && sql[i] !== '\n') {
+                i++;
+            }
+            out.push(' ');
+            continue;
+        }
+        // Block comment (supports nesting): /* ... */
+        if (ch === '/' && sql[i + 1] === '*') {
+            i += 2;
+            let depth = 1;
+            while (i < len && depth > 0) {
+                if (sql[i] === '/' && sql[i + 1] === '*') {
+                    depth++;
+                    i += 2;
+                } else if (sql[i] === '*' && sql[i + 1] === '/') {
+                    depth--;
+                    i += 2;
+                } else {
+                    i++;
+                }
+            }
+            out.push(' ');
+            continue;
+        }
+        // Single-quoted string literal: '...' ('' escapes)
+        if (ch === '\'') {
+            i++;
+            while (i < len) {
+                if (sql[i] === '\'') {
+                    if (sql[i + 1] === '\'') {
+                        i += 2;
+                        continue;
+                    }
+                    i++;
+                    break;
+                }
+                i++;
+            }
+            out.push(' ');
+            continue;
+        }
+        // Bracket-quoted SQL Server identifier: [...] (]] escapes)
+        if (ch === '[') {
+            i++;
+            while (i < len) {
+                if (sql[i] === ']') {
+                    if (sql[i + 1] === ']') {
+                        i += 2;
+                        continue;
+                    }
+                    i++;
+                    break;
+                }
+                i++;
+            }
+            out.push(' ');
+            continue;
+        }
+        // Double-quoted SQL identifier: "..." ("" escapes)
+        if (ch === '"') {
+            i++;
+            while (i < len) {
+                if (sql[i] === '"') {
+                    if (sql[i + 1] === '"') {
+                        i += 2;
+                        continue;
+                    }
+                    i++;
+                    break;
+                }
+                i++;
+            }
+            out.push(' ');
+            continue;
+        }
+        out.push(ch);
+        i++;
+    }
+    return out.join('');
+}
+
+const BATCH_WRITE_KEYWORD_REGEX = /\b(?:INSERT|UPDATE|DELETE|MERGE|EXEC|EXECUTE|CALL|TRUNCATE|CREATE|ALTER|DROP)\b/i;
+const STATEMENT_LEADING_DO_REGEX = /(?:^|;)\s*DO\b/i;
+
+/**
+ * Dialect-agnostic heuristic returning `true` when any statement in `sql` is a write / DML /
+ * DDL / stored-routine statement that may insert, update, or delete rows in an audited table
+ * (and therefore should receive lightweight `mj.user_id` session stamping even when the caller
+ * did not set `options.isMutation = true`).
+ *
+ * Strips SQL comments, single-quoted string literals, and quoted identifiers across the full
+ * batch before scanning, so multi-statement batches such as `SET NOCOUNT ON; UPDATE ...`,
+ * `IF EXISTS (...) UPDATE ...`, and `SELECT ...; INSERT ...` are classified as writes, while
+ * pure reads (`SELECT ...`, `DECLARE @x ...; SELECT ...`, `WITH ... SELECT ...`, `EXPLAIN`,
+ * `SHOW`) return `false` for zero stamping overhead when native RLS is `'off'`.
+ */
+export function IsLikelySQLWriteStatement(sql: string): boolean {
+    if (!sql) {
+        return false;
+    }
+    const cleaned = stripSQLCommentsAndLiterals(sql).trim();
+    if (cleaned.length === 0) {
+        return false;
+    }
+    return BATCH_WRITE_KEYWORD_REGEX.test(cleaned) || STATEMENT_LEADING_DO_REGEX.test(cleaned);
 }

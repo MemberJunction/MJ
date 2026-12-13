@@ -102,6 +102,12 @@ const buildApolloServer = (
     cache: 'bounded',
     plugins: allPlugins,
     introspection: enableIntrospection,
+    // Never send stack traces. Apollo's default turns them on unless NODE_ENV is 'production' or 'test', so a
+    // host that boots with NODE_ENV unset would hand its filesystem layout and dependency versions to any
+    // caller (MJ#4172). A plugin cannot strip them from every response: Apollo answers a request with no
+    // usable body before the plugin pipeline exists. A caller of buildApolloServer can still opt in
+    // explicitly through configOverride, which is spread after this line.
+    includeStacktraceInErrorResponses: false,
     ...configOverride,
   });
 };

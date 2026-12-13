@@ -12,7 +12,7 @@
       "ExecutionOrder": 0,
       "ModelSelectionMode": "Agent",
       "SearchScopeAccess": "All",
-      "ArtifactCreationMode": "Always",
+      "ArtifactCreationMode": "System Only",
       "ExposeAsAction": true,
       "IconClass": "fa-solid fa-user-tie",
       "InjectNotes": true,
@@ -36,6 +36,80 @@
         "retrievalMultiplier": 3,
         "minRelevanceThreshold": 0.02,
         "fallbackOnError": true
+      },
+      "Configuration": {
+        "UserPolicySettingsSchema": {
+          "version": 1,
+          "settings": [
+            {
+              "key": "briefingTone",
+              "label": "Briefing Style",
+              "description": "Preferred format and depth for morning briefings and executive recaps.",
+              "type": "enum",
+              "defaultValue": "ExecutiveBullets",
+              "group": "Briefings & Communication",
+              "order": 1,
+              "options": [
+                {
+                  "value": "Concise",
+                  "label": "Concise",
+                  "description": "Short 2-3 sentence bottom-line takeaways."
+                },
+                {
+                  "value": "ExecutiveBullets",
+                  "label": "Executive Bullets",
+                  "description": "Scannable BLUF bullets with highlighted decisions and action items."
+                },
+                {
+                  "value": "Detailed",
+                  "label": "Detailed",
+                  "description": "Full narrative context with supporting background and trade-offs."
+                }
+              ]
+            },
+            {
+              "key": "dailyBriefingMaxItems",
+              "label": "Max Briefing Highlights",
+              "description": "Maximum number of top items to surface in each proactive briefing.",
+              "type": "number",
+              "defaultValue": 5,
+              "min": 1,
+              "max": 15,
+              "step": 1,
+              "group": "Briefings & Communication",
+              "order": 2
+            },
+            {
+              "key": "quietHoursRespect",
+              "label": "Respect Quiet Hours",
+              "description": "Defer non-urgent proactive nudges and wake notifications outside working hours.",
+              "type": "boolean",
+              "defaultValue": true,
+              "group": "Focus & Escalation",
+              "order": 1
+            },
+            {
+              "key": "vipEscalationOnly",
+              "label": "VIP-Only Urgent Interrupts",
+              "description": "During focus blocks, only interrupt immediately for VIP contacts or critical deadlines.",
+              "type": "boolean",
+              "defaultValue": false,
+              "group": "Focus & Escalation",
+              "order": 2
+            },
+            {
+              "key": "escalationNote",
+              "label": "Escalation Preference Note",
+              "description": "Short cue describing who or what always warrants immediate attention.",
+              "type": "string",
+              "defaultValue": "",
+              "placeholder": "e.g., Board members, active customer outages",
+              "maxLength": 200,
+              "group": "Focus & Escalation",
+              "order": 3
+            }
+          ]
+        }
       },
       "TypeConfiguration": {
         "realtime": {
@@ -66,6 +140,10 @@
               "Manage My Email Inbox and Drafts",
               "Send Inter-Agent Request",
               "Prepare Outbound Call Brief",
+              "Get Meeting Transcript",
+              "Create Platform Meeting",
+              "List My Connected Chat Channels",
+              "Read Connected Chat Messages",
               "Web Search"
             ]
           }
@@ -671,6 +749,62 @@
             "lastModified": "2026-11-24T20:27:43.572Z",
             "checksum": "cd9988ba1fa0bebdf24a218b52375ba8ca540fe7d9eb0e5d4076f1a92f5c4a58"
           }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Get Meeting Transcript",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "946D13B5-370E-4DDB-B38B-FFD375228B33"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:04:40.620Z",
+            "checksum": "c2b6155f478d0f71b405fb6b2dff27c701f1630e5122d22f16c932c19bba5daa"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Create Platform Meeting",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "F77FDB56-207F-4372-B9BF-9719FB06BA3F"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:04:40.641Z",
+            "checksum": "b03508acd3cc843a664a3630c530814b3885d5e7874a4741bf4e54b71f9eb698"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=List My Connected Chat Channels",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "ACEA1DD2-2E10-4C33-B469-1B75A3897D4A"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:04:40.662Z",
+            "checksum": "f0148e45085c95ea6a25e8aadd77850fe8c67c0c95f16addee68e814163e1889"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Read Connected Chat Messages",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "043BF406-8D76-4217-8708-7D3364D93860"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:04:40.682Z",
+            "checksum": "efc00bee3b61f4876950c998f3df7b17e3533be02ecaab2b0d13ad324a135e09"
+          }
         }
       ],
       "MJ: AI Agent Configurations": [
@@ -784,6 +918,28 @@
             "lastModified": "2026-11-21T15:59:22.003Z",
             "checksum": "884a3a4759d0257d5be6ce7572f1a179469b145a19a72f4aae05171544a1f7ed"
           }
+        },
+        {
+          "_comments": [
+            "Read-only multi-source research orchestrator sub-agent. Chief of Staff handles quick factual lookups directly via Web Search or Scoped Search, and delegates comprehensive market sizing, competitive intelligence, workforce/industry statistics, and multi-source synthesis questions to Research Agent (subject to the user's ProactiveDelegationPolicy bounds and active per-user policy ceiling)."
+          ],
+          "fields": {
+            "AgentID": "@parent:ID",
+            "SubAgentID": "@lookup:MJ: AI Agents.Name=Research Agent",
+            "Status": "Active",
+            "SubAgentContextPaths": [
+              "researchRequest",
+              "researchTopic",
+              "researchContext"
+            ]
+          },
+          "primaryKey": {
+            "ID": "51A22581-CACF-4A15-8815-5D7FFB67A11B"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:04:40.813Z",
+            "checksum": "3ccbf7d9ad3601c0b6ea8337d011b1dd83b8c120e89e35ef63e3437d57f91690"
+          }
         }
       ],
       "MJ: AI Agent Skills": [
@@ -835,8 +991,8 @@
       "ID": "C05A8E01-4C11-4E8A-9B01-1A2B3C4D5E00"
     },
     "sync": {
-      "lastModified": "2026-11-24T20:27:43.055Z",
-      "checksum": "c254972296b07f68fa2e95592b5d5256bf7fc95c061b4373cf2546754eb79097"
+      "lastModified": "2026-12-10T03:04:40.226Z",
+      "checksum": "a3e2f8616604951796b375a4095303afd0899a321185ff4495a39215f07790c9"
     }
   }
 ]

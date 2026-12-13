@@ -228,14 +228,19 @@ import { Component, Input, Output, EventEmitter } from '@angular/core';
     .mj-btn:hover { background: var(--mj-bg-surface-hover); }
     .mj-btn--primary {
       background: var(--mj-brand-primary);
-      color: var(--mj-text-inverse);
+      color: var(--mj-brand-on-primary);
       border-color: var(--mj-brand-primary);
     }
     .mj-btn--primary:hover { background: var(--mj-brand-primary-hover); }
     .mj-btn--danger {
       background: var(--mj-status-error);
-      color: var(--mj-text-inverse);
+      color: var(--mj-status-on-error);
       border-color: var(--mj-status-error);
+    }
+    /* Without this, .mj-btn:hover (0,2,0) turns the danger fill neutral gray under its dark label. */
+    .mj-btn--danger:hover {
+      background: var(--mj-status-error-hover);
+      border-color: var(--mj-status-error-hover);
     }
 
     @media (max-width: 767px) {

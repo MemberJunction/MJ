@@ -317,28 +317,10 @@
 }
 
 /* Confirm Reset Modal Dialog */
-.layer-reset-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 1200;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: var(--mj-space-4);
-  background: color-mix(in srgb, var(--mj-bg-page) 72%, transparent);
-  backdrop-filter: blur(4px);
-}
-
-.layer-reset-dialog {
-  width: min(440px, 100%);
+.reset-dialog-body {
   display: flex;
   flex-direction: column;
   gap: var(--mj-space-3);
-  padding: var(--mj-space-5);
-  border-radius: var(--mj-radius-lg);
-  border: 1px solid var(--mj-border-default);
-  background: var(--mj-bg-surface);
-  box-shadow: var(--mj-shadow-lg);
 }
 
 .reset-dialog-header {
@@ -358,20 +340,6 @@
   background: color-mix(in srgb, var(--mj-status-warning) 14%, var(--mj-bg-surface));
   color: var(--mj-status-warning);
   font-size: var(--mj-text-sm);
-}
-
-.reset-dialog-heading {
-  display: flex;
-  flex-direction: column;
-  gap: var(--mj-space-1);
-  min-width: 0;
-}
-
-.reset-dialog-title {
-  margin: 0;
-  font-size: var(--mj-text-base);
-  font-weight: var(--mj-font-bold);
-  color: var(--mj-text-primary);
 }
 
 .reset-dialog-desc {
@@ -421,13 +389,6 @@
   outline: none;
   border-color: var(--mj-border-focus);
   box-shadow: var(--mj-focus-ring);
-}
-
-.reset-dialog-actions {
-  display: flex;
-  align-items: center;
-  gap: var(--mj-space-2);
-  padding-top: var(--mj-space-1);
 }
 
 .layer-bar-controls {
@@ -932,20 +893,12 @@
     padding: var(--mj-space-1) var(--mj-space-2);
   }
 
-  .layer-reset-dialog {
-    padding: var(--mj-space-4);
-  }
-
   .reset-snapshot-option {
     min-height: 44px;
   }
 
   .reset-snapshot-name-input {
     min-height: 44px;
-  }
-
-  .reset-dialog-actions {
-    flex-wrap: wrap;
   }
 
   .layer-target-segments {

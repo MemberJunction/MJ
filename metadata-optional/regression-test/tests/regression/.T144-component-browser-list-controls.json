@@ -34,7 +34,8 @@
       "scoringWeights": {
         "goal-completion": 0.7,
         "url-match": 0.3
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t144-component-browser-list-controls.json"
     },
     "Status": "Active",
     "Tags": "P2,regression,component-studio",
@@ -51,7 +52,7 @@
     "ID": "183EA69E-6D61-45AC-9460-5089DEFDE214"
   },
   "sync": {
-    "lastModified": "2026-11-12T19:36:07.763Z",
-    "checksum": "5df22cc9286086c72c532a00ecc257d0f72e029fc5b63870fdb1a3b61cacf2ef"
+    "lastModified": "2026-12-05T15:55:14.647Z",
+    "checksum": "9e5c22beb64f5a224c7688e1d87a8baab9c5b87f5e8d9b550c01129947a74046"
   }
 }

@@ -103,7 +103,7 @@ After making code changes, **always compile the affected package** and fix all T
 
 **Never stage or commit local host artifacts** — `mj.config.cjs`, `mj.config.json`, or generated host folders (`packages/GeneratedEntities/**`, `packages/MJAPI/src/generated/**`, `packages/MJExplorer/src/app/generated/**`) — they are per-machine.
 
-**Migration layout**: hand-written DDL → at least 50 blank lines → CodeGen comment block → appended CodeGen output. No ad-hoc metadata inserts/updates in migrations — metadata lives in `metadata/*.json` (`mj sync push`). Details: [`migrations/CLAUDE.md`](migrations/CLAUDE.md).
+**Migration layout & declarative metadata**: hand-written DDL → 50+ blank lines → CodeGen block. **Prefer `metadata/*.json`** (`mj sync push`, incl. `@lookup` PKs for updates) so git holds persistent "current state" and the release process emits the metadata migration; only seed rows in SQL migrations when that migration itself needs them (e.g. FKs). See [`migrations/CLAUDE.md`](migrations/CLAUDE.md), [`metadata/CLAUDE.md`](metadata/CLAUDE.md).
 
 ---
 

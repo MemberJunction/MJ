@@ -1,6 +1,15 @@
 import { Component, Input, Output, EventEmitter } from '@angular/core';
 import { ActionableCommand } from '@memberjunction/ai-core-plus';
 
+/** Per-command UI execution status rendered generically by {@link ActionableCommandsComponent}. */
+export interface ActionableCommandExecutionState {
+  Status: 'idle' | 'running' | 'completed' | 'error';
+  CompletedLabel?: string;
+  ErrorMessage?: string;
+}
+
+const IDLE_COMMAND_STATE: Readonly<ActionableCommandExecutionState> = { Status: 'idle' };
+
 /**
  * Component for displaying actionable command buttons
  * These are actions the user can trigger after an agent completes a task
@@ -53,6 +62,9 @@ export class ActionableCommandsComponent {
     return this.IsConversationOwner;
   }
 
+  /** Optional per-command execution state map keyed by {@link TrackByCommand}. */
+  @Input() CommandStates: Readonly<Record<string, ActionableCommandExecutionState>> = {};
+
   @Output() CommandExecuted = new EventEmitter<ActionableCommand>();
 
   /**
@@ -84,15 +96,49 @@ export class ActionableCommandsComponent {
   /**
    * Handle command button click
    */
-  public OnCommandClick(command: ActionableCommand): void {
-    if (!this.Disabled) {
-      this.CommandExecuted.emit(command);
+  public OnCommandClick(command: ActionableCommand, index?: number): void {
+    if (this.Disabled) {
+      return;
     }
+    if (index !== undefined) {
+      const state = this.GetCommandState(index, command);
+      if (state.Status === 'running' || state.Status === 'completed') {
+        return;
+      }
+    }
+    this.CommandExecuted.emit(command);
   }
 
   /** @deprecated Use {@link OnCommandClick}. */
-  public onCommandClick(command: ActionableCommand): void {
-    return this.OnCommandClick(command);
+  public onCommandClick(command: ActionableCommand, index?: number): void {
+    return this.OnCommandClick(command, index);
+  }
+
+  /** Returns the current execution state for the command at `index`. */
+  public GetCommandState(index: number, command: ActionableCommand): Readonly<ActionableCommandExecutionState> {
+    const key = this.TrackByCommand(index, command);
+    return this.CommandStates?.[key] ?? IDLE_COMMAND_STATE;
+  }
+
+  /** Resolves the button label, reflecting completed state when a handler supplied `CompletedLabel`. */
+  public GetCommandLabel(index: number, command: ActionableCommand): string {
+    const state = this.GetCommandState(index, command);
+    if (state.Status === 'completed' && state.CompletedLabel) {
+      return state.CompletedLabel;
+    }
+    return command.label;
+  }
+
+  /** Normalizes short Font Awesome icon names (`fa-key`) as well as full classes (`fa-solid fa-key`). */
+  public GetIconClasses(icon: string | undefined): string | null {
+    const trimmed = icon?.trim();
+    if (!trimmed) {
+      return null;
+    }
+    if (/\bfa-(solid|regular|brands|light|thin|duotone)\b/.test(trimmed) || trimmed.startsWith('fa ')) {
+      return trimmed;
+    }
+    return `fa ${trimmed}`;
   }
 
   /**
@@ -127,6 +173,9 @@ export class ActionableCommandsComponent {
    * Get button variant based on command type
    */
   public GetButtonVariant(command: ActionableCommand): 'primary' | 'secondary' | 'outline' | 'flat' {
+    if (command.type === 'invoke:handler') {
+      return command.variant ?? 'primary';
+    }
     // A drafted email leads the turn the same way an opened resource does.
     if (command.type === 'open:resource' || command.type === 'compose:email') {
       return 'primary';

@@ -340,6 +340,10 @@ export class MJConversationDetailEntityServer extends MJConversationDetailEntity
             return null;
         }
         const isSystemUser = WellKnownUserSource.Instance.IsSystemUser(user);
+        const provenanceRefusal = this.evaluateProvenanceRefusal(operation, isSystemUser);
+        if (provenanceRefusal) {
+            return provenanceRefusal;
+        }
         const variableGated = isSystemUser ? ACCESS_GATED_FIELDS : GATED_FIELDS;
         const touchesReply = isReplyRole(this.Role) || isReplyRole(this.readOriginalFieldText('Role'));
         if (

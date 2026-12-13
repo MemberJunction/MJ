@@ -35,7 +35,7 @@ export const SQL_SERVER_LEXICAL: DialectLexicalRules = Object.freeze({
 const SQL_SERVER_CALLER_SQL_FORBIDDEN_FUNCTIONS: readonly string[] = [
     'openrowset', 'openquery', 'opendatasource', 'openxml',
     'fn_get_audit_file', 'fn_xe_file_target_read_file', 'fn_trace_gettable',
-    'fn_rls_*'
+    'fn_rls_*', 'fn_mj_rls_*'
 ];
 
 /** Keywords that begin a T-SQL statement that writes data, changes the schema or runs code. */

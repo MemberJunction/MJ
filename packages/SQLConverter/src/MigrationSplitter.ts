@@ -100,7 +100,8 @@ const MJSYNC_SESSION_HEADER = /MetadataSync push operation/i;
 /** mj-sync's hashed local-variable signature, e.g. `@Name_da319a9d`. Only mj-sync emits these. */
 const MJSYNC_HASHED_VAR = /@\w+_[0-9a-f]{8}\b/;
 /** Real schema DDL — the genuine transpilation surface. */
-const SCHEMA_DDL = /\b(CREATE\s+TABLE|ALTER\s+TABLE|CREATE\s+(?:UNIQUE\s+)?(?:CLUSTERED\s+|NONCLUSTERED\s+)?INDEX|DROP\s+(?:TABLE|INDEX|CONSTRAINT)|ADD\s+CONSTRAINT)\b/i;
+/** Includes the description procedures: they become COMMENT ON, so a file of only those still has DDL to emit. */
+const SCHEMA_DDL = /\b(CREATE\s+TABLE|ALTER\s+TABLE|CREATE\s+(?:UNIQUE\s+)?(?:CLUSTERED\s+|NONCLUSTERED\s+)?INDEX|DROP\s+(?:TABLE|INDEX|CONSTRAINT)|ADD\s+CONSTRAINT|sp_(?:add|update)extendedproperty)\b/i;
 /** Data DML — transpilable, but in an mj-sync file it is just the metadata seed.
  * No trailing \b: `UPDATE ${flyway:defaultSchema}.T` starts with `$` (non-word),
  * so a trailing word-boundary assertion would silently fail to match. The leading

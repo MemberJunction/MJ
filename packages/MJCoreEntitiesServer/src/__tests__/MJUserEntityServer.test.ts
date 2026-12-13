@@ -41,6 +41,7 @@ vi.mock('@memberjunction/core-entities', () => {
     class StubUserEntity {
         public ID = '';
         public Name = '';
+        public Email = '';
         public Type: 'Owner' | 'User' = 'User';
         public IsSaved = true;
         public ContextCurrentUser: { ID: string; Type: string } | null = null;
@@ -295,6 +296,27 @@ describe('MJUserEntityServer — privilege elevation guard (issue #4260)', () =>
             const e = existingRow(BOB.ID, OWNER);
             e.Name = 'renamed@example.com';
             e.SetFieldState('Name', true, 'bob@example.com');
+
+            expect(e.Validate().Success).toBe(true);
+        });
+    });
+
+    describe('F22: a non-Owner may not change Email on an existing row', () => {
+        it('REJECTS a non-Owner changing Email on their own row', () => {
+            const e = existingRow(ALICE.ID, ALICE);
+            e.Email = 'spoofed@example.com';
+            e.SetFieldState('Email', true, 'alice@example.com');
+
+            const result = e.Validate();
+
+            expect(result.Success).toBe(false);
+            expect(messages(result)).toContain('Email');
+        });
+
+        it('ALLOWS an Owner changing Email on a user row', () => {
+            const e = existingRow(BOB.ID, OWNER);
+            e.Email = 'bob-new@example.com';
+            e.SetFieldState('Email', true, 'bob@example.com');
 
             expect(e.Validate().Success).toBe(true);
         });

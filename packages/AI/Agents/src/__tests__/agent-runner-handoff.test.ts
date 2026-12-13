@@ -1168,7 +1168,7 @@ describe('VS-SAGE-3: Server-side Handoff Execution', () => {
             expect(followCall.sourceConversationDetailId).toBe('detail-resumed-1');
             expect(followCall.createArtifacts).toBe(true);
             expect(followCall.params.conversationMessages).toEqual([
-                { role: 'user', content: 'Approved.\n\nLooks good, go ahead.' },
+                { role: 'user', content: 'Approved (ConfirmedApprovalRequestID: req-1).\n\nLooks good, go ahead.' },
             ]);
         });
     });

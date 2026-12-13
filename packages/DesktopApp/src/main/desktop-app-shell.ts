@@ -398,7 +398,7 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
         this.onRecordOpened?.(request);
     }
 
-    /** Routes a parsed `mj://` deep link (`chat`, `dashboard`, `record`, `approval`) into the shell. */
+    /** Routes a parsed `mj://` deep link (`chat`, `dashboard`, `record`, `approval`, `notetaker`) into the shell. */
     public async HandleDeepLink(link: ParsedMjDeepLink): Promise<void> {
         switch (link.Kind) {
             case 'chat':
@@ -423,6 +423,13 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
                     EntityName: 'MJ: Approvals',
                     RecordKey: link.ApprovalId,
                     ApprovalId: link.ApprovalId,
+                });
+                return;
+            case 'notetaker':
+                await this.NavigateMain({
+                    Route: 'explorer',
+                    EntityName: 'MJ: Notetaker Sessions',
+                    RecordKey: link.SessionId,
                 });
                 return;
         }
