@@ -20,12 +20,19 @@ import type { MagicLinkScopeEntry } from '../../auth/magicLink/types.js';
 import { configInfo } from '../../config.js';
 import { IsUserHostOrCoHost } from './meetingHelpers.js';
 import {
+  BuildMeetingMagicLinkScope,
+  HasMeetingResourceScope,
   HashSessionNonce,
+  MEETING_MAGIC_LINK_RESOURCE_TYPE,
   NormalizeJoinCode,
   PasscodeRateLimiter,
   VerifyMeetingPasscode,
   VerifySessionNonce,
 } from './meetingSecurityHelpers.js';
+import type { MeetingMagicLinkScope } from './meetingSecurityHelpers.js';
+
+export { BuildMeetingMagicLinkScope, HasMeetingResourceScope, MEETING_MAGIC_LINK_RESOURCE_TYPE };
+export type { MeetingMagicLinkScope };
 import type {
   CreateMeetingGuestInviteInput,
   CreateMeetingGuestInviteResult,
@@ -40,9 +47,6 @@ import type {
   WaitingRoomEntryType,
   WaitingRoomLobbyMessageType,
 } from './meetingTypes.js';
-
-/** Canonical MagicLink ResourceType string scoping external meeting sessions (REQ-7.3). */
-export const MEETING_MAGIC_LINK_RESOURCE_TYPE = 'MJ: Meetings';
 
 /** Lifetime in seconds of an external guest meeting session JWT issued by StartGuestMeetingSession. */
 const GUEST_MEETING_SESSION_TTL_SECONDS = 3600; // 1-hour session lifetime limits exposure window
@@ -85,12 +89,6 @@ async function withEntryDecisionLock<T>(entryID: string, task: () => Promise<T>)
   }
 }
 
-/** Structured scope descriptor bound onto guest meeting sessions and Magic Links. */
-export interface MeetingMagicLinkScope {
-  ResourceType: 'MJ: Meetings';
-  ResourceID: string;
-}
-
 /** Parses `LobbyMessagesJSON` safely into typed DTO items without failing on legacy/empty values. */
 export function ParseWaitingRoomLobbyMessages(raw: string | null | undefined): WaitingRoomLobbyMessageType[] {
   if (!raw || !raw.trim()) {
@@ -123,33 +121,6 @@ export function ParseWaitingRoomLobbyMessages(raw: string | null | undefined): W
   }
 }
 
-/**
- * Verifies whether the supplied Magic Link scopes grant access to `{ ResourceType: 'MJ: Meetings', ResourceID: meetingID }`.
- * Fails closed whenever `scopes` is missing or points to any other resource type or meeting ID.
- */
-export function HasMeetingResourceScope(
-  scopes: readonly MagicLinkScopeEntry[] | undefined,
-  meetingID: string,
-): boolean {
-  if (!scopes || scopes.length === 0 || !meetingID) {
-    return false;
-  }
-  return scopes.some(
-    (s) =>
-      s.resourceType?.trim() === MEETING_MAGIC_LINK_RESOURCE_TYPE &&
-      Boolean(s.resourceId) &&
-      UUIDsEqual(s.resourceId!, meetingID),
-  );
-}
-
-/** Resolves a scoped MagicLinkScope descriptor for a meeting ID. */
-export function BuildMeetingMagicLinkScope(meetingID: string): MeetingMagicLinkScope {
-  return {
-    ResourceType: 'MJ: Meetings',
-    ResourceID: meetingID,
-  };
-}
-
 function getPrivilegedUser(fallback?: UserInfo): UserInfo {
   const sys = UserCache.Instance?.GetSystemUser();
   if (sys) {
@@ -179,7 +150,11 @@ async function loadMeetingByJoinCode(
     },
     privilegedUser,
   );
-  return res.Success && res.Results && res.Results.length > 0 ? res.Results[0] : null;
+  if (!res.Success) {
+    LogError(`[GuestMeeting] loadMeetingByJoinCode RunView failed: ${res.ErrorMessage}`);
+    return null;
+  }
+  return res.Results && res.Results.length > 0 ? res.Results[0] : null;
 }
 
 async function loadMeetingByIDPrivileged(
@@ -199,7 +174,11 @@ async function loadMeetingByIDPrivileged(
     },
     privilegedUser,
   );
-  return res.Success && res.Results && res.Results.length > 0 ? res.Results[0] : null;
+  if (!res.Success) {
+    LogError(`[GuestMeeting] loadMeetingByIDPrivileged RunView failed: ${res.ErrorMessage}`);
+    return null;
+  }
+  return res.Results && res.Results.length > 0 ? res.Results[0] : null;
 }
 
 async function isEmailOrUserBannedFromMeeting(

@@ -511,6 +511,7 @@ export class MeetingResolver extends ResolverBase {
     }
   }
 
+  /** Creates an immediate meeting room without requiring an AI agent and assigns a unique 10-character JoinCode. */
   @Mutation(() => StartMeetingResult)
   async CreateInstantMeeting(
     @Ctx() context: AppContext,
@@ -533,6 +534,7 @@ export class MeetingResolver extends ResolverBase {
     }
   }
 
+  /** Promotes or demotes a meeting participant's CoHost moderation role. */
   @Mutation(() => ModerationActionResult)
   async PromoteToCoHost(
     @Arg('input', () => PromoteToCoHostInput) input: PromoteToCoHostInput,
@@ -555,6 +557,7 @@ export class MeetingResolver extends ResolverBase {
     }
   }
 
+  /** Server-enforced audio mute for a single participant by a Host or CoHost. */
   @Mutation(() => ModerationActionResult)
   async HostMuteParticipant(
     @Arg('input', () => HostMuteParticipantInput) input: HostMuteParticipantInput,
@@ -577,6 +580,7 @@ export class MeetingResolver extends ResolverBase {
     }
   }
 
+  /** Mutes audio across all active non-host participants in the meeting room. */
   @Mutation(() => MuteAllResult)
   async HostMuteAll(
     @Arg('meetingID', () => String) meetingID: string,
@@ -599,6 +603,7 @@ export class MeetingResolver extends ResolverBase {
     }
   }
 
+  /** Sends a consent-preserving request asking a muted participant to unmute their microphone. */
   @Mutation(() => ModerationActionResult)
   async RequestParticipantUnmute(
     @Arg('input', () => HostMuteParticipantInput) input: HostMuteParticipantInput,
@@ -621,6 +626,7 @@ export class MeetingResolver extends ResolverBase {
     }
   }
 
+  /** Terminates a participant's camera video track from the LiveKit room and notifies them. */
   @Mutation(() => ModerationActionResult)
   async StopParticipantVideo(
     @Arg('input', () => HostMuteParticipantInput) input: HostMuteParticipantInput,
@@ -643,6 +649,7 @@ export class MeetingResolver extends ResolverBase {
     }
   }
 
+  /** Disconnects a participant, stamps `BannedAt` on their record, and blocks reentry. */
   @Mutation(() => ModerationActionResult)
   async RemoveAndBanParticipant(
     @Arg('input', () => RemoveAndBanParticipantInput) input: RemoveAndBanParticipantInput,
@@ -665,6 +672,7 @@ export class MeetingResolver extends ResolverBase {
     }
   }
 
+  /** Locks or unlocks a meeting room so unauthorized newcomers cannot admit. */
   @Mutation(() => ModerationActionResult)
   async LockMeeting(
     @Arg('input', () => LockMeetingInput) input: LockMeetingInput,
@@ -687,6 +695,7 @@ export class MeetingResolver extends ResolverBase {
     }
   }
 
+  /** Reclaims original host authority for the meeting owner and optionally demotes active CoHosts. */
   @Mutation(() => StartMeetingResult)
   async ReclaimHost(
     @Arg('meetingID', () => String) meetingID: string,
@@ -710,6 +719,7 @@ export class MeetingResolver extends ResolverBase {
     }
   }
 
+  /** Grants or revokes screen-sharing permission for an individual meeting participant. */
   @Mutation(() => ModerationActionResult)
   async SetParticipantScreenSharePermission(
     @Arg('input', () => SetParticipantScreenShareInput) input: SetParticipantScreenShareInput,
@@ -732,6 +742,7 @@ export class MeetingResolver extends ResolverBase {
     }
   }
 
+  /** Updates the meeting-wide screen-sharing policy (`Everyone`, `HostOnly`, or `Disabled`). */
   @Mutation(() => ModerationActionResult)
   async UpdateMeetingScreenSharePolicy(
     @Arg('input', () => UpdateMeetingScreenSharePolicyInput) input: UpdateMeetingScreenSharePolicyInput,

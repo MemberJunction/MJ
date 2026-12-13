@@ -1,8 +1,9 @@
 import { createHash, randomBytes, randomInt, scryptSync, timingSafeEqual } from 'node:crypto';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { RunView } from '@memberjunction/core';
-import { BaseSingleton, EscapeSQLString } from '@memberjunction/global';
+import { BaseSingleton, EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import type { MJMeetingEntity } from '@memberjunction/core-entities';
+import type { MagicLinkScopeEntry } from '../../auth/magicLink/types.js';
 
 /** Unambiguous 32-character alphabet (omits `0/O`, `1/I/L`) for human-readable join codes. */
 const JOIN_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -290,4 +291,40 @@ export class PasscodeRateLimiter extends BaseSingleton<PasscodeRateLimiter> {
     const msPerSec = 1000; // millisecond-to-second conversion factor
     return Math.max(1, Math.ceil((oldestAttemptMs + PASSCODE_RATE_WINDOW_MS - nowMs) / msPerSec));
   }
+}
+
+/** Canonical MagicLink ResourceType string scoping external meeting sessions. */
+export const MEETING_MAGIC_LINK_RESOURCE_TYPE = 'MJ: Meetings';
+
+/** Structured scope descriptor bound onto guest meeting sessions and Magic Links. */
+export interface MeetingMagicLinkScope {
+  ResourceType: 'MJ: Meetings';
+  ResourceID: string;
+}
+
+/**
+ * Verifies whether the supplied Magic Link scopes grant access to `{ ResourceType: 'MJ: Meetings', ResourceID: meetingID }`.
+ * Fails closed whenever `scopes` is missing or points to any other resource type or meeting ID.
+ */
+export function HasMeetingResourceScope(
+  scopes: readonly MagicLinkScopeEntry[] | undefined,
+  meetingID: string,
+): boolean {
+  if (!scopes || scopes.length === 0 || !meetingID) {
+    return false;
+  }
+  return scopes.some(
+    (s) =>
+      s.resourceType?.trim() === MEETING_MAGIC_LINK_RESOURCE_TYPE &&
+      Boolean(s.resourceId) &&
+      UUIDsEqual(s.resourceId!, meetingID),
+  );
+}
+
+/** Resolves a scoped MagicLinkScope descriptor for a meeting ID. */
+export function BuildMeetingMagicLinkScope(meetingID: string): MeetingMagicLinkScope {
+  return {
+    ResourceType: 'MJ: Meetings',
+    ResourceID: meetingID,
+  };
 }
