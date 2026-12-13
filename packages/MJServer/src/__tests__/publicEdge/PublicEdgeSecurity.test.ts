@@ -51,14 +51,14 @@ function makeEndpoint(overrides: Partial<ResolvedPublicEndpoint> = {}): Resolved
 }
 
 function makeFakeUser(id: string, type: UserInfo['Type'], email: string): UserInfo {
-    return {
+    return new UserInfo(null, {
         ID: id,
         Type: type,
         Email: email,
         Name: email,
         IsActive: true,
         UserRoles: [],
-    } as unknown as UserInfo;
+    });
 }
 
 describe('TurnstileVerifier', () => {

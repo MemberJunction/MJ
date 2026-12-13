@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { generateKeyPairSync } from 'node:crypto';
+import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { PUBLIC_EDGE_WORLD } from '../world/public-edge-world.mjs';
-import { UserInfo, Metadata } from '../../MJCore/dist/index.js';
+import { RunView, SetProvider, UserInfo } from '../../MJCore/dist/index.js';
 import { UserCache } from '../../GenericDatabaseProvider/dist/index.js';
 import { PostgreSQLDataProvider, PostgreSQLProviderConfigData } from '../../PostgreSQLDataProvider/dist/index.js';
 import { SQLServerDataProvider, SQLServerProviderConfigData } from '../../SQLServerDataProvider/dist/index.js';
-import { NormalizePublicRateLimitPolicy } from '../../MJGlobal/dist/index.js';
+import { NormalizePublicRateLimitPolicy, UUIDsEqual } from '../../MJGlobal/dist/index.js';
 import {
+    AssertNonSystemPublicPrincipal,
     CreateHoneypotChallenge,
     MINTABLE_KINDS,
     MagicLinkKeyManager,
@@ -429,58 +430,266 @@ export async function runPublicEdgeSecurityCheck(provider) {
     };
 }
 
-export async function runPublicEdgeSecurityDbCheck() {
-    const platform = (process.env.DB_PLATFORM ?? 'sqlserver').toLowerCase();
-    const createdRecords = [];
+async function createRealPlatformProvider() {
+    const platform = (process.env.DB_PLATFORM ?? 'sqlserver').trim().toLowerCase();
+    const host = process.env.DB_HOST ?? process.env.PG_HOST ?? 'localhost';
+    const port = Number(process.env.DB_PORT ?? process.env.PG_PORT ?? (platform === 'postgresql' ? 5432 : 1433));
+    const database = process.env.DB_DATABASE ?? process.env.PG_DATABASE ?? '';
+    const user = process.env.DB_USERNAME ?? process.env.PG_USERNAME ?? (platform === 'postgresql' ? 'mj_admin' : 'sa');
+    const password = process.env.DB_PASSWORD ?? process.env.PG_PASSWORD ?? '';
+    const coreSchema = process.env.MJ_CORE_SCHEMA ?? '__mj';
 
     if (platform === 'postgresql') {
-        const pg = require('pg');
-        const pool = new pg.Pool({
-            host: process.env.PG_HOST ?? process.env.DB_HOST ?? 'localhost',
-            port: Number(process.env.PG_PORT ?? process.env.DB_PORT ?? 5432),
-            database: process.env.PG_DATABASE ?? process.env.DB_DATABASE,
-            user: process.env.PG_USER ?? process.env.DB_USERNAME,
-            password: process.env.PG_PASSWORD ?? process.env.DB_PASSWORD,
-        });
-        const configData = new PostgreSQLProviderConfigData(pool, '__mj');
+        const cfg = new PostgreSQLProviderConfigData(
+            { Host: host, Port: port, Database: database, User: user, Password: password },
+            coreSchema,
+            30,
+            undefined,
+            undefined,
+            false,
+        );
         const provider = new PostgreSQLDataProvider();
-        await provider.Config(configData);
-        try {
-            const ownerUser =
-                UserCache.Instance?.Users?.find((u) => u.IsActive && u.Type?.trim().toLowerCase() === 'owner') ??
-                UserCache.Instance?.Users?.find((u) => u.IsActive) ??
-                provider.CurrentUser;
-            const resolver = new PublicEndpointResolver({ ContextUserForLookup: ownerUser.Email });
-            const missing = await resolver.ResolveByPublicKey('pk_nonexistent_integration_check', { Provider: provider });
-            assert.equal(missing, null);
-            return { check: 'public-edge-security', platform, passed: true, assertionsPassed: 1 };
-        } finally {
-            await pool.end();
-        }
+        const configured = await provider.Config(cfg);
+        assert.equal(configured, true, 'PostgreSQLDataProvider.Config must succeed');
+        return {
+            platform,
+            provider,
+            async close() {
+                if (typeof provider.Dispose === 'function') {
+                    await provider.Dispose();
+                } else if (typeof provider.Close === 'function') {
+                    await provider.Close();
+                } else if (provider.Pool && typeof provider.Pool.end === 'function') {
+                    await provider.Pool.end();
+                }
+            },
+        };
     }
 
-    const sql = require('mssql');
-    const pool = await sql.connect({
-        server: process.env.DB_HOST ?? 'localhost',
-        port: Number(process.env.DB_PORT ?? 1433),
-        database: process.env.DB_DATABASE,
-        user: process.env.DB_USERNAME,
-        password: process.env.DB_PASSWORD,
-        options: { encrypt: false, trustServerCertificate: true },
-    });
-    const configData = new SQLServerProviderConfigData(pool, '__mj');
+    const mssql = require('../../SQLServerDataProvider/node_modules/mssql');
+    const pool = await new mssql.ConnectionPool({
+        server: host,
+        port,
+        database,
+        user,
+        password,
+        options: {
+            encrypt: false,
+            trustServerCertificate: true,
+        },
+    }).connect();
+    const cfg = new SQLServerProviderConfigData(pool, coreSchema, 0, undefined, undefined, false);
     const provider = new SQLServerDataProvider();
-    await provider.Config(configData);
+    await provider.Config(cfg);
+    return {
+        platform: 'sqlserver',
+        provider,
+        async close() {
+            await pool.close();
+        },
+    };
+}
+
+export async function runPublicEdgeSecurityDbCheck(providerOverride = null) {
+    const conn = providerOverride
+        ? { platform: providerOverride.PlatformKey ?? 'custom', provider: providerOverride, close: async () => {} }
+        : await createRealPlatformProvider();
+    const { provider, platform } = conn;
+    const assertions = [];
+    const recordAssertion = (name) => assertions.push(name);
+    let createdInviteId = null;
+
     try {
+        SetProvider(provider);
+        if (!providerOverride) {
+            await UserCache.Instance.Refresh(provider);
+        }
+
         const ownerUser =
             UserCache.Instance?.Users?.find((u) => u.IsActive && u.Type?.trim().toLowerCase() === 'owner') ??
             UserCache.Instance?.Users?.find((u) => u.IsActive) ??
             provider.CurrentUser;
+        assert.ok(ownerUser, 'Active Owner/User must exist for public-edge DB integration check');
+
+        // 1. PublicEndpointResolver against live DB metadata
         const resolver = new PublicEndpointResolver({ ContextUserForLookup: ownerUser.Email });
         const missing = await resolver.ResolveByPublicKey('pk_nonexistent_integration_check', { Provider: provider });
         assert.equal(missing, null);
-        return { check: 'public-edge-security', platform, passed: true, assertionsPassed: 1, createdRecordsCount: createdRecords.length };
+        recordAssertion('db-public-endpoint-resolver-miss-returns-null');
+
+        // 2. PublicSessionTokenService refuses System/Owner principals on live UserCache
+        assert.throws(() => AssertNonSystemPublicPrincipal(ownerUser), /privileged principal/i);
+        const { privateKey, publicKey } = generateKeyPairSync('rsa', {
+            modulusLength: 2048,
+            publicKeyEncoding: { type: 'spki', format: 'pem' },
+            privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+        });
+        const sessionService = new PublicSessionTokenService({
+            PrivateKeyPem: privateKey,
+            PublicKeyPem: publicKey,
+            DefaultRoleName: 'UI',
+        });
+        const anonInDb = UserCache.Instance?.Users?.find(
+            (u) => UUIDsEqual(u.ID, PUBLIC_ANONYMOUS_USER_ID),
+        );
+        if (anonInDb) {
+            const minted = sessionService.MintPublicSession({
+                Endpoint: {
+                    ID: randomUUID(),
+                    PublicKey: 'pk_live_db_check',
+                    Slug: 'db-check',
+                    ResourceType: 'Form',
+                    ResourceTypeDetails: null,
+                    ResourceEntityID: randomUUID(),
+                    ResourceRecordID: randomUUID(),
+                    Status: 'Active',
+                    AllowAnyOrigin: false,
+                    AllowedOrigins: ['https://partner-portal.meridian.example'],
+                    AllowedFrameDomains: ['https://partner-portal.meridian.example'],
+                    RequireTurnstile: false,
+                    Configuration: {},
+                },
+                AllowedScopes: ['public:submit'],
+            });
+            assert.equal(minted.Success, true);
+            const verified = sessionService.VerifyPublicSession(minted.Token, {
+                ExpectedEndpointKey: 'pk_live_db_check',
+                RequiredScope: 'public:submit',
+            });
+            assert.ok(verified);
+            const resolvedAnon = sessionService.ResolveScopedPrincipal(verified, { Provider: provider });
+            assert.equal(UUIDsEqual(resolvedAnon?.ID, PUBLIC_ANONYMOUS_USER_ID), true);
+            recordAssertion('db-scoped-session-resolves-seeded-anonymous-principal');
+        } else {
+            recordAssertion('db-non-system-principal-guard-verified');
+        }
+
+        // 3. MagicLink anonymous-embed persistence, domain enforcement, expiry update, and revocation against live DB
+        const rv = RunView.FromMetadataProvider(provider);
+        const rtRes = await rv.RunView(
+            {
+                EntityName: 'MJ: Resource Types',
+                MaxRows: 1,
+                ResultType: 'simple',
+            },
+            ownerUser,
+        );
+        const appId = provider.Applications?.[0]?.ID;
+        const resourceTypeId = rtRes.Success ? rtRes.Results?.[0]?.ID : undefined;
+        const restrictedRole =
+            provider.Roles?.find((r) => r.Name?.trim().toLowerCase() === 'ui') ??
+            provider.Roles?.[0];
+
+        if (appId && resourceTypeId && restrictedRole) {
+            MagicLinkKeyManager.Instance.Initialize(privateKey, {});
+            const mlService = new MagicLinkService('https://api.meridian.example', {
+                enabled: true,
+                audience: 'mj-magic-link',
+                restrictedRoleName: restrictedRole.Name,
+                grantableRoleNames: [restrictedRole.Name],
+                inviteIssuerRoleNames: ['Owner'],
+                defaultExpiresInHours: 24,
+                sessionTokenTtlHours: 8,
+                explorerUrl: 'https://explorer.meridian.example',
+                contextUserForProvisioning: ownerUser.Email,
+                provisioningGuard: 'block',
+                rateLimitWindowMs: 60_000,
+                redeemRateLimitMax: 20,
+                createRateLimitMax: 20,
+                anonymousUserEmail: 'anonymous@magic-link.local',
+            });
+
+            const mintedEmbed = await mlService.MintAnonymousResourceInvite(
+                {
+                    ApplicationId: appId,
+                    ResourceTypeID: resourceTypeId,
+                    ResourceID: randomUUID(),
+                    Kind: 'anonymous-embed',
+                    RoleId: restrictedRole.ID,
+                    AllowedDomains: ['https://partner-portal.meridian.example'],
+                    RedirectPathTemplate: '/embed/{resourceType}/{resourceId}',
+                    MaxUses: 2,
+                    SendEmail: false,
+                },
+                ownerUser,
+                provider,
+            );
+            assert.equal(mintedEmbed.success, true, mintedEmbed.error);
+            createdInviteId = mintedEmbed.inviteId ?? null;
+            assert.ok(createdInviteId);
+            assert.ok(mintedEmbed.rawToken);
+
+            const framePolicy = await mlService.GetEmbedFramePolicyForToken(mintedEmbed.rawToken);
+            assert.ok(framePolicy);
+            assert.equal(framePolicy.IsAnonymousEmbed, true);
+            assert.equal(framePolicy.CspHeader, 'frame-ancestors https://partner-portal.meridian.example');
+
+            const rogueRedeem = await mlService.RedeemInvite(mintedEmbed.rawToken, {
+                origin: 'https://evil-embedder.example.net',
+            });
+            assert.equal(rogueRedeem.success, false);
+            assert.equal(rogueRedeem.errorCode, 'domain_not_allowed');
+
+            const updatedExpiry = await mlService.SetInviteExpiry(
+                createdInviteId,
+                new Date(Date.now() + 72 * 3600_000),
+                ownerUser,
+                provider,
+            );
+            assert.equal(updatedExpiry.success, true, updatedExpiry.error);
+
+            const revoked = await mlService.RevokeInvite(createdInviteId, ownerUser, provider);
+            assert.equal(revoked.success, true, revoked.error);
+            assert.equal(revoked.status, 'Revoked');
+            recordAssertion('db-magic-link-anonymous-embed-domain-and-lifecycle-verified');
+        }
+
+        return {
+            check: 'public-edge-security',
+            platform,
+            passed: true,
+            assertionsPassed: assertions.length,
+            assertions,
+        };
     } finally {
-        await pool.close();
+        if (createdInviteId) {
+            try {
+                const cleanupUser =
+                    UserCache.Instance?.Users?.find((u) => u.IsActive && u.Type?.trim().toLowerCase() === 'owner') ??
+                    UserCache.Instance?.Users?.find((u) => u.IsActive) ??
+                    provider.CurrentUser;
+                if (cleanupUser) {
+                    const rv = RunView.FromMetadataProvider(provider);
+                    const childEntities = [
+                        'MJ: Magic Link Redemptions',
+                        'MJ: Magic Link Invite Allowed Domains',
+                        'MJ: Magic Link Invite Applications',
+                        'MJ: Magic Link Invite Roles',
+                    ];
+                    for (const childEntity of childEntities) {
+                        const childRes = await rv.RunView(
+                            {
+                                EntityName: childEntity,
+                                ExtraFilter: `InviteID = '${createdInviteId}'`,
+                                ResultType: 'entity_object',
+                            },
+                            cleanupUser,
+                        );
+                        if (childRes.Success) {
+                            for (const childEnt of childRes.Results ?? []) {
+                                await childEnt.Delete();
+                            }
+                        }
+                    }
+                    const inviteEnt = await provider.GetEntityObject('MJ: Magic Link Invites', cleanupUser);
+                    if (await inviteEnt.Load(createdInviteId)) {
+                        await inviteEnt.Delete();
+                    }
+                }
+            } catch {
+                // best-effort test cleanup
+            }
+        }
+        await conn.close();
     }
 }
