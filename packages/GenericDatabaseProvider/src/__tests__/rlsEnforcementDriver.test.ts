@@ -629,6 +629,13 @@ describe('Generic RLS Enforcement Orchestrator', () => {
         expect(logged[0]).toContain("effective enforcement layer is 'Application'");
     });
 
+    it('does not enumerate entities when rollout is off with empty overrides', () => {
+        const entities = [convEntity];
+        const iterate = vi.spyOn(entities, Symbol.iterator);
+        expect(BuildProtectedRLSBaseTableSet(entities, { Mode: 'off', EntityOverrides: {} }).size).toBe(0);
+        expect(iterate).not.toHaveBeenCalled();
+    });
+
     it('reads permissions only when they can add a table, retaining both directions of overrides', () => {
         const entity = makeEntity({
             ID: CONV_ID, Name: convEntity.Name, SchemaName: '__mj', BaseTable: 'Conversation',

@@ -1179,7 +1179,8 @@ export function BuildProtectedRLSBaseTableSet(
     const protectedTables = new Set<string>();
     // With no overrides and no request for filtered entities, an inactive rollout
     // cannot add a table. Never reuse a set across providers or metadata changes.
-    if (!includeAllFiltered && !rolloutConfig?.EntityOverrides && (!rolloutConfig || rolloutConfig.Mode === 'off')) {
+    if (!includeAllFiltered && (!rolloutConfig || rolloutConfig.Mode === 'off') &&
+        (!rolloutConfig?.EntityOverrides || Object.keys(rolloutConfig.EntityOverrides).length === 0)) {
         return protectedTables;
     }
     for (const entity of entities) {
