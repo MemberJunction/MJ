@@ -1,8 +1,8 @@
 import { Injectable } from '@angular/core';
-import { IMetadataProvider, Metadata, RunView, UserInfo } from '@memberjunction/core';
+import { IMetadataProvider, Metadata, RunView, RunViewParams, UserInfo } from '@memberjunction/core';
 import { MJListEntity, MJListCategoryEntity } from '@memberjunction/core-entities';
 import type { ApplyResult } from '@memberjunction/lists-base';
-import { EscapeSQLString, MJLruCache, UUIDMap } from '@memberjunction/global';
+import { EscapeSQLString, IsValidUUID, MJLruCache, NormalizeUUID, UserScopedCacheKey, UUIDMap, UUIDSet } from '@memberjunction/global';
 import { BehaviorSubject, Observable } from 'rxjs';
 import {
   ListItemViewModel,
@@ -20,6 +20,37 @@ interface CacheEntry<T> {
 interface MembershipRow {
   ListID: string;
   RecordID: string;
+}
+
+// Keep each IN clause in line with the 500-key batches used by list operations.
+const MEMBERSHIP_KEYS_PER_QUERY = 500;
+// Eight 500-UUID filters are about 160 KiB. Bound the wire request as well as each SQL clause.
+const MEMBERSHIP_QUERIES_PER_BATCH = 8;
+
+function membershipKey(recordID: string): string {
+  return IsValidUUID(recordID) ? NormalizeUUID(recordID) : recordID;
+}
+
+function* membershipQueries(lists: MJListEntity[], recordIds: string[], counts?: ReadonlyMap<string, number>): Generator<RunViewParams> {
+  for (let i = 0; i < lists.length; i += MEMBERSHIP_KEYS_PER_QUERY) {
+    const slice = lists.slice(i, i + MEMBERSHIP_KEYS_PER_QUERY);
+    const listFilter = `ListID IN ('${slice.map(l => EscapeSQLString(l.ID)).join("','")}')`;
+    // Only choose the list-side scan for large selections. Small selections already fit one filter.
+    const scanLists = counts && recordIds.length > MEMBERSHIP_KEYS_PER_QUERY &&
+      slice.reduce((total, list) => total + (counts.get(list.ID) ?? Infinity), 0) < recordIds.length;
+    const query: RunViewParams = {
+      EntityName: 'MJ: List Details', Fields: ['ListID', 'RecordID'], ResultType: 'simple',
+      IgnoreMaxRows: true, SkipTotalRowCount: true, BypassCache: true, ExtraFilter: listFilter
+    };
+    if (scanLists) {
+      yield query;
+      continue;
+    }
+    for (let j = 0; j < recordIds.length; j += MEMBERSHIP_KEYS_PER_QUERY) {
+      const keys = recordIds.slice(j, j + MEMBERSHIP_KEYS_PER_QUERY).map(EscapeSQLString);
+      yield { ...query, ExtraFilter: `${listFilter} AND RecordID IN ('${keys.join("','")}')` };
+    }
+  }
 }
 
 /** List IDs are UUIDs. Record IDs may be composite or case-sensitive keys. */
@@ -61,7 +92,7 @@ export class ListManagementService {
 
   // Cache storage
   private listCache = new Map<string, CacheEntry<MJListEntity[]>>();
-  private categoryCache: CacheEntry<MJListCategoryEntity[]> | null = null;
+  private categoryCache: (CacheEntry<MJListCategoryEntity[]> & { userKey: string }) | null = null;
   /** Bounded: keyed by entity + record-ID set, so unbounded browsing would otherwise grow it all session. */
   private membershipCache = new MJLruCache<string, CacheEntry<Map<string, string[]>>>({ maxSize: 50, ttlMs: this.CACHE_TTL_MS });
 
@@ -84,10 +115,15 @@ export class ListManagementService {
     return this._provider ?? Metadata.Provider;
   }
   public set Provider(value: IMetadataProvider | null) {
+    if (this._provider !== value) this.InvalidateCache();
     this._provider = value;
   }
 
-  constructor() {}
+  private checkScope(provider: IMetadataProvider, userID: string | undefined): void {
+    if (provider !== this.Provider || UserScopedCacheKey(userID) !== UserScopedCacheKey(provider.CurrentUser?.ID)) {
+      throw new Error('The list provider or user changed while reading membership.');
+    }
+  }
 
   /**
    * Get lists for a specific entity, with optional caching
@@ -97,10 +133,12 @@ export class ListManagementService {
     userId?: string,
     forceRefresh: boolean = false
   ): Promise<MJListEntity[]> {
-    const cacheKey = `${entityId}_${userId || 'all'}`;
+    const provider = this.Provider;
+    const currentID = provider.CurrentUser?.ID;
+    const cacheKey = UserScopedCacheKey(currentID, entityId, userId || 'all');
 
     // Check cache first
-    if (!forceRefresh) {
+    if (!forceRefresh && cacheKey) {
       const cached = this.listCache.get(cacheKey);
       if (cached && this.isCacheValid(cached)) {
         return cached.data;
@@ -111,29 +149,29 @@ export class ListManagementService {
 
     try {
       const rv = RunView.FromMetadataProvider(this.Provider);
-      let filter = `EntityID = '${entityId}'`;
+      let filter = `EntityID = '${EscapeSQLString(entityId)}'`;
 
       if (userId) {
-        filter += ` AND UserID = '${userId}'`;
+        filter += ` AND UserID = '${EscapeSQLString(userId)}'`;
       }
 
       const result = await rv.RunView<MJListEntity>({
         EntityName: 'MJ: Lists',
         ExtraFilter: filter,
-        OrderBy: 'Name',
+        OrderBy: 'Name', IgnoreMaxRows: true, SkipTotalRowCount: true,
         ResultType: 'entity_object'
       });
 
-      if (result.Success) {
-        const lists = result.Results || [];
-        this.listCache.set(cacheKey, {
+      this.checkScope(provider, currentID);
+      if (result.Success && result.Results && !result.TotalRowCountIsLowerBound) {
+        const lists = result.Results;
+        if (cacheKey) this.listCache.set(cacheKey, {
           data: lists,
           timestamp: new Date()
         });
         return lists;
       } else {
-        console.error('Failed to load lists:', result.ErrorMessage);
-        return [];
+        throw new Error(result.ErrorMessage || 'Unable to load the lists for this entity.');
       }
     } finally {
       this.loadingSubject.next(false);
@@ -153,26 +191,25 @@ export class ListManagementService {
    * Get all list categories
    */
   async GetListCategories(forceRefresh: boolean = false): Promise<MJListCategoryEntity[]> {
-    if (!forceRefresh && this.categoryCache && this.isCacheValid(this.categoryCache)) {
+    const provider = this.Provider;
+    const userID = provider.CurrentUser?.ID;
+    const userKey = UserScopedCacheKey(userID);
+    if (!forceRefresh && this.categoryCache && this.categoryCache.userKey === userKey && this.isCacheValid(this.categoryCache)) {
       return this.categoryCache.data;
     }
 
-    const rv = RunView.FromMetadataProvider(this.Provider);
+    const rv = RunView.FromMetadataProvider(provider);
     const result = await rv.RunView<MJListCategoryEntity>({
       EntityName: 'MJ: List Categories',
       OrderBy: 'Name',
       ResultType: 'entity_object'
     });
 
-    if (result.Success) {
-      this.categoryCache = {
-        data: result.Results || [],
-        timestamp: new Date()
-      };
-      return this.categoryCache.data;
-    }
-
-    return [];
+    this.checkScope(provider, userID);
+    if (!result.Success) return [];
+    const data = result.Results ?? [];
+    if (userKey) this.categoryCache = { userKey, data, timestamp: new Date() };
+    return data;
   }
 
   /** @deprecated Use {@link GetListCategories}. */
@@ -188,45 +225,72 @@ export class ListManagementService {
     entityId: string,
     recordIds: string[]
   ): Promise<Map<string, string[]>> {
-    if (recordIds.length === 0) {
-      return new Map();
-    }
+    if (recordIds.length === 0) return new Map();
+    const provider = this.Provider;
+    const userID = provider.CurrentUser?.ID;
+    if (!userID) throw new Error('List membership requires a current user.');
+    const lists = await this.GetListsForEntity(entityId, userID);
+    this.checkScope(provider, userID);
+    if (!lists.length) return new Map();
 
-    // A key can contain commas. Preserve record boundaries and caller selection order.
-    const sortedIds = [...recordIds].sort();
-    const cacheKey = JSON.stringify([entityId, sortedIds]);
-
-    // Check cache
-    const cached = this.membershipCache.Get(cacheKey);
-    if (cached && this.isCacheValid(cached)) {
-      return cached.data;
-    }
+    // Bulk selections are one-off. Do not sort, stringify and retain a multi-MiB key for each one.
+    const cacheKey = recordIds.length <= MEMBERSHIP_KEYS_PER_QUERY
+      ? UserScopedCacheKey(userID, JSON.stringify([entityId, lists.map(list => list.ID), [...recordIds].sort()]))
+      : null;
+    const cached = cacheKey && this.membershipCache.Get(cacheKey);
+    if (cached && this.isCacheValid(cached)) return cached.data;
 
     this.loadingSubject.next(true);
-
     try {
-      const rv = RunView.FromMetadataProvider(this.Provider);
-
-      // Get all list details for these records — read-only lookup, so
-      // 'simple' with narrow Fields (no BaseEntity instantiation overhead)
-      const recordIdFilter = sortedIds.map(EscapeSQLString).join("','");
-      const result = await rv.RunView<MembershipRow>({
-        EntityName: 'MJ: List Details',
-        ExtraFilter: `RecordID IN ('${recordIdFilter}')`,
-        Fields: ['ListID', 'RecordID'],
-        ResultType: 'simple'
-      });
-
-      const membership = groupMembership(result.Success ? result.Results ?? [] : []);
-
-      this.membershipCache.Set(cacheKey, {
-        data: membership,
-        timestamp: new Date()
-      });
-
+      const membership = await this.readMembership(lists, recordIds);
+      this.checkScope(provider, userID);
+      if (cacheKey) this.membershipCache.Set(cacheKey, { data: membership, timestamp: new Date() });
       return membership;
     } finally {
       this.loadingSubject.next(false);
+    }
+  }
+
+  /** Read the smaller side when the dialog already knows each list's size. */
+  private async readMembership(
+    lists: MJListEntity[], recordIds: string[], counts?: ReadonlyMap<string, number>
+  ): Promise<Map<string, string[]>> {
+    const active = lists.filter(list => counts?.get(list.ID) !== 0);
+    if (!active.length || !recordIds.length) return new Map();
+    const provider = this.Provider;
+    const userID = provider.CurrentUser?.ID;
+    const rv = RunView.FromMetadataProvider(provider);
+    const selected = new Set<string>();
+    for (const recordID of recordIds) selected.add(membershipKey(recordID));
+    const allowed = new UUIDSet(active.map(list => list.ID));
+    const rows: MembershipRow[] = [];
+    const requests: RunViewParams[] = [];
+    for (const query of membershipQueries(active, recordIds, counts)) {
+      requests.push(query);
+      if (requests.length === MEMBERSHIP_QUERIES_PER_BATCH) {
+        await this.readMembershipBatch(rv, requests.splice(0), allowed, selected, rows);
+        this.checkScope(provider, userID);
+      }
+    }
+    if (requests.length) {
+      await this.readMembershipBatch(rv, requests, allowed, selected, rows);
+      this.checkScope(provider, userID);
+    }
+    return groupMembership(rows);
+  }
+
+  private async readMembershipBatch(
+    rv: RunView, queries: RunViewParams[], allowed: UUIDSet, selected: Set<string>, rows: MembershipRow[]
+  ): Promise<void> {
+    const results = await rv.RunViews<MembershipRow>(queries);
+    if (results.length !== queries.length) throw new Error('Incomplete list membership batch.');
+    for (const result of results) {
+      if (!result.Success || result.TotalRowCountIsLowerBound || !result.Results) {
+        throw new Error(result.ErrorMessage || 'Incomplete list membership results.');
+      }
+      for (const row of result.Results) {
+        if (allowed.Has(row.ListID) && selected.has(membershipKey(row.RecordID))) rows.push(row);
+      }
     }
   }
 
@@ -305,27 +369,33 @@ export class ListManagementService {
   async BuildListViewModels(
     lists: MJListEntity[],
     recordIds: string[],
-    membership: Map<string, string[]>
+    membership?: Map<string, string[]>
   ): Promise<ListItemViewModel[]> {
+    const provider = this.Provider;
+    const userID = provider.CurrentUser?.ID;
     const viewModels: ListItemViewModel[] = [];
     const rv = RunView.FromMetadataProvider(this.Provider);
 
-    // Get item counts for all lists in one batched round trip of count_only
-    // queries — each an index-seek COUNT server-side. Never download the
-    // membership rows just to count them.
+    // Reuse these counts for the membership plan. A failed count is not an empty list.
     const countMap = new Map<string, number>();
-    if (lists.length > 0) {
+    if (lists.length) {
       const countResults = await rv.RunViews(lists.map(list => ({
         EntityName: 'MJ: List Details',
-        ExtraFilter: `ListID = '${list.ID}'`,
-        ResultType: 'count_only' as const
+        ExtraFilter: `ListID = '${EscapeSQLString(list.ID)}'`,
+        ResultType: 'count_only' as const,
+        BypassCache: true
       })));
-      countResults.forEach((res, idx) => {
-        countMap.set(lists[idx].ID, res.Success ? res.TotalRowCount ?? 0 : 0);
-      });
+      this.checkScope(provider, userID);
+      for (const [i, list] of lists.entries()) {
+        const count = countResults[i];
+        if (!count?.Success || count.TotalRowCount == null || count.TotalRowCountIsLowerBound) {
+          throw new Error(count?.ErrorMessage || 'Incomplete list counts.');
+        }
+        countMap.set(list.ID, count.TotalRowCount);
+      }
     }
 
-    const membersByList = new UUIDMap(membership);
+    const membersByList = new UUIDMap(membership ?? await this.readMembership(lists, recordIds, countMap));
     for (const list of lists) {
       const membershipCount = membersByList.Get(list.ID)?.length ?? 0;
       const totalSelected = recordIds.length;
@@ -498,6 +568,7 @@ export class ListManagementService {
   InvalidateCache(entityId?: string): void {
     if (entityId) {
       this.invalidateListCache(entityId);
+      this.membershipCache.Clear();
     } else {
       this.listCache.clear();
       this.categoryCache = null;
