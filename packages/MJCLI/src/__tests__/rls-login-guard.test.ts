@@ -293,7 +293,7 @@ describe('rls-login-guard (#7509)', () => {
     expect(mockSuperExecute).not.toHaveBeenCalled();
   });
 
-  it('SyncPush logs a warning when MetadataSync config omits dbUsername', async () => {
+  it('SyncPush refuses, without connecting or pushing, when MetadataSync config omits dbUsername', async () => {
     mockLoadMJConfig.mockReturnValue({
       dbPlatform: 'sqlserver',
       dbHost: 'localhost',
@@ -305,12 +305,52 @@ describe('rls-login-guard (#7509)', () => {
     });
 
     const cmd = new TestableSyncPush([], new Config({ root: process.cwd() }));
+    const run = cmd.RunExecute();
+    await expect(run).rejects.toBeInstanceOf(RLSLoginExemptionError);
+    await expect(run).rejects.toThrow(/RLS login check cannot run because the MetadataSync configuration is missing dbUsername \(DB_USERNAME\)/);
+    expect(mockOpenConnection).not.toHaveBeenCalled();
+    expect(mockSuperExecute).not.toHaveBeenCalled();
+  });
+
+  it('SyncPush names every missing connection field', async () => {
+    mockLoadMJConfig.mockReturnValue({ dbPlatform: 'sqlserver', dbUsername: 'MJ_CodeGen', dbPassword: 'pw' });
+
+    const cmd = new TestableSyncPush([], new Config({ root: process.cwd() }));
+    await expect(cmd.RunExecute()).rejects.toThrow(/missing dbHost \(DB_HOST\), dbDatabase \(DB_DATABASE\)\./);
+    expect(mockSuperExecute).not.toHaveBeenCalled();
+  });
+
+  it('SyncPush refuses when the MetadataSync configuration cannot be loaded', async () => {
+    mockLoadMJConfig.mockImplementation(() => {
+      throw new Error('mj.config.cjs: Unexpected token');
+    });
+
+    const cmd = new TestableSyncPush([], new Config({ root: process.cwd() }));
+    await expect(cmd.RunExecute()).rejects.toThrow(/could not load the MetadataSync configuration \(mj\.config\.cjs: Unexpected token\)/);
+    expect(mockSuperExecute).not.toHaveBeenCalled();
+  });
+
+  it('SyncPush refuses when no MetadataSync configuration is found', async () => {
+    mockLoadMJConfig.mockReturnValue(null);
+
+    const cmd = new TestableSyncPush([], new Config({ root: process.cwd() }));
+    await expect(cmd.RunExecute()).rejects.toThrow(/no MetadataSync configuration \(mj\.config\.cjs\) was found/);
+    expect(mockSuperExecute).not.toHaveBeenCalled();
+  });
+
+  it('SyncPush --dry-run skips the RLS login check because it writes nothing', async () => {
+    mockLoadMJConfig.mockReturnValue(null);
+
+    class DryRunSyncPush extends TestableSyncPush {
+      protected override GetFlags<T>(): T {
+        return { 'dry-run': true } as T;
+      }
+    }
+    const cmd = new DryRunSyncPush([], new Config({ root: process.cwd() }));
     const res = await cmd.RunExecute();
     expect(res.success).toBe(true);
-    expect(mockHostLog).toHaveBeenCalledWith(
-      expect.stringMatching(/RLS login preflight skipped.*dbUsername/i),
-      'warn'
-    );
+    expect(mockLoadMJConfig).not.toHaveBeenCalled();
+    expect(mockSuperExecute).toHaveBeenCalledTimes(1);
   });
 
   it('IsAzureSqlHostName uses exact hostname suffix matching instead of substring search', () => {

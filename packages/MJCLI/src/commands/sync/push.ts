@@ -42,49 +42,8 @@ export default class SyncPush extends SyncPushPlugin {
   };
 
   protected override async Execute(): Promise<MJCLIResult> {
-    // W2 (#7509): Refuse pushing metadata against a database with active MJ RLS policies unless
-    // the login `mj sync push` actually connects with (`LoadMJConfig().dbUsername`) is exempt.
-    const preFlags = this.GetFlags<SyncPushCacheFlags>();
-    if (!preFlags['dry-run']) {
-      let syncConfig: ReturnType<typeof LoadMJConfig> = null;
-      let configLoadFailed = false;
-      try {
-        syncConfig = LoadMJConfig();
-      } catch (configError: unknown) {
-        configLoadFailed = true;
-        this.Host.Log(
-          `Warning: RLS login preflight could not load MetadataSync configuration (${configError instanceof Error ? configError.message : String(configError)}).`,
-          'warn'
-        );
-      }
-      if (syncConfig?.dbHost && syncConfig?.dbDatabase && syncConfig?.dbUsername) {
-        let rlsExemption: Awaited<ReturnType<typeof CheckSyncPushLoginRLSExemption>>;
-        try {
-          rlsExemption = await CheckSyncPushLoginRLSExemption(syncConfig);
-        } catch (connError: unknown) {
-          throw new Error(
-            `RLS login preflight failed to verify login '${syncConfig.dbUsername}' on ${syncConfig.dbHost}/${syncConfig.dbDatabase}: ${connError instanceof Error ? connError.message : String(connError)}`,
-            { cause: connError }
-          );
-        }
-        if (rlsExemption.CouldNotVerify || (rlsExemption.HasActivePolicies && !rlsExemption.IsLoginExempt) || rlsExemption.ErrorMessage) {
-          throw new RLSLoginExemptionError(
-            rlsExemption.ErrorMessage ??
-              `Metadata sync login '${syncConfig.dbUsername}' cannot safely push against active Row-Level Security policies. Override DB_USERNAME/DB_PASSWORD with your CodeGen bypass login.`
-          );
-        }
-      } else if (!configLoadFailed) {
-        const missingFields = [
-          !syncConfig?.dbHost ? 'dbHost' : null,
-          !syncConfig?.dbDatabase ? 'dbDatabase' : null,
-          !syncConfig?.dbUsername ? 'dbUsername' : null,
-        ].filter((field): field is string => field !== null);
-        this.Host.Log(
-          `Warning: RLS login preflight skipped because MetadataSync configuration is missing ${missingFields.join(', ')}. ` +
-            `Set DB_USERNAME/DB_PASSWORD to your CodeGen (mj_rls_bypass) login before pushing to an RLS-enabled database.`,
-          'warn'
-        );
-      }
+    if (!this.GetFlags<SyncPushCacheFlags>()['dry-run']) {
+      await this.assertPushLoginExemptFromRLS();
     }
     let result: MJCLIResult;
     try {
@@ -109,6 +68,61 @@ export default class SyncPush extends SyncPushPlugin {
     const mutatedEntities = await this.reconcileMetadataOverridesAfterPush();
     const report = await this.clearSharedCache(result.success ? 'mj sync push' : 'mj sync push (failed)', mutatedEntities);
     return AppendSharedCacheClear(result, report, this.Host);
+  }
+
+  /**
+   * Refuses to push against a database with active MJ RLS policies unless the login
+   * `mj sync push` connects with (`LoadMJConfig().dbUsername`) is exempt. Fails closed: when the
+   * configuration cannot be loaded or lacks the fields the push connects with, the check cannot
+   * run, so the push is refused rather than attempted unverified.
+   */
+  private async assertPushLoginExemptFromRLS(): Promise<void> {
+    const syncConfig = this.loadSyncConfigForRLSPreflight();
+    const missingFields = [
+      !syncConfig.dbHost ? 'dbHost (DB_HOST)' : null,
+      !syncConfig.dbDatabase ? 'dbDatabase (DB_DATABASE)' : null,
+      !syncConfig.dbUsername ? 'dbUsername (DB_USERNAME)' : null,
+    ].filter((field): field is string => field !== null);
+    if (missingFields.length > 0) {
+      throw new RLSLoginExemptionError(
+        `Refusing \`mj sync push\`: the RLS login check cannot run because the MetadataSync configuration is missing ${missingFields.join(', ')}. ` +
+          `Set DB_HOST, DB_DATABASE, DB_USERNAME and DB_PASSWORD to your CodeGen (mj_rls_bypass) login, or use --dry-run.`
+      );
+    }
+    let rlsExemption: Awaited<ReturnType<typeof CheckSyncPushLoginRLSExemption>>;
+    try {
+      rlsExemption = await CheckSyncPushLoginRLSExemption(syncConfig);
+    } catch (connError: unknown) {
+      throw new Error(
+        `RLS login preflight failed to verify login '${syncConfig.dbUsername}' on ${syncConfig.dbHost}/${syncConfig.dbDatabase}: ${connError instanceof Error ? connError.message : String(connError)}`,
+        { cause: connError }
+      );
+    }
+    if (rlsExemption.CouldNotVerify || (rlsExemption.HasActivePolicies && !rlsExemption.IsLoginExempt) || rlsExemption.ErrorMessage) {
+      throw new RLSLoginExemptionError(
+        rlsExemption.ErrorMessage ??
+          `Metadata sync login '${syncConfig.dbUsername}' cannot safely push against active Row-Level Security policies. Override DB_USERNAME/DB_PASSWORD with your CodeGen bypass login.`
+      );
+    }
+  }
+
+  /** Loads the MetadataSync configuration for the RLS preflight, refusing the push when it cannot. */
+  private loadSyncConfigForRLSPreflight(): NonNullable<ReturnType<typeof LoadMJConfig>> {
+    let syncConfig: ReturnType<typeof LoadMJConfig>;
+    try {
+      syncConfig = LoadMJConfig();
+    } catch (configError: unknown) {
+      throw new RLSLoginExemptionError(
+        `Refusing \`mj sync push\`: the RLS login check could not load the MetadataSync configuration ` +
+          `(${configError instanceof Error ? configError.message : String(configError)}).`
+      );
+    }
+    if (!syncConfig) {
+      throw new RLSLoginExemptionError(
+        'Refusing `mj sync push`: no MetadataSync configuration (mj.config.cjs) was found, so the RLS login check cannot run.'
+      );
+    }
+    return syncConfig;
   }
 
   /**
