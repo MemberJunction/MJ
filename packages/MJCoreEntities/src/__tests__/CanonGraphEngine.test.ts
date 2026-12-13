@@ -117,6 +117,34 @@ function buildRows(): Record<string, FakeRow[]> {
                 UserID: null,
                 PermissionLevel: 'Read',
             },
+            {
+                ID: 'perm-org-analyst',
+                GraphID: GRAPH_ORG_WIDE_ID,
+                RoleID: 'role-Analyst',
+                UserID: null,
+                PermissionLevel: 'Read',
+            },
+            {
+                ID: 'perm-parent-analyst',
+                GraphID: GRAPH_PARENT_BRAND_ID,
+                RoleID: 'role-Analyst',
+                UserID: null,
+                PermissionLevel: 'Read',
+            },
+            {
+                ID: 'perm-product-analyst',
+                GraphID: GRAPH_PRODUCT_ID,
+                RoleID: 'role-Analyst',
+                UserID: null,
+                PermissionLevel: 'Read',
+            },
+            {
+                ID: 'perm-disabled-analyst',
+                GraphID: GRAPH_CHILD_DISABLED_ID,
+                RoleID: 'role-Analyst',
+                UserID: null,
+                PermissionLevel: 'Read',
+            },
         ],
     };
 }
@@ -135,7 +163,7 @@ describe('CanonGraphEngine polymorphic scope helpers', () => {
     });
 
     it('GetGraphsForScope resolves graphs matching ScopeEntityID and ScopeRecordID case-insensitively and excludes disabled/other-scope graphs', async () => {
-        const productGraphs = await CanonGraphEngine.Instance.GetGraphsForScope('products', PRODUCT_ID.toLowerCase(), {
+        const productGraphs = await CanonGraphEngine.Instance.GetGraphsForScope('products', PRODUCT_ID.toLowerCase(), analyst, {
             Provider: provider,
         });
 
@@ -155,6 +183,7 @@ describe('CanonGraphEngine polymorphic scope helpers', () => {
                 { EntityName: 'MJ: Brands', RecordID: BRAND_PARENT_ID },
                 { EntityName: 'Products', RecordID: PRODUCT_ID },
             ],
+            analyst,
             { Provider: provider, IncludeOrgWide: true },
         );
 
@@ -177,12 +206,12 @@ describe('CanonGraphEngine polymorphic scope helpers', () => {
             return null;
         });
 
-        const directOnly = await CanonGraphEngine.Instance.GetGraphsForBrand(BRAND_CHILD_ID, {
+        const directOnly = await CanonGraphEngine.Instance.GetGraphsForBrand(BRAND_CHILD_ID, analyst, {
             Provider: provider,
         });
         expect(directOnly.map((g) => g.ID)).toEqual([GRAPH_CHILD_BRAND_ID, GRAPH_RESTRICTED_BRAND_ID]);
 
-        const withAncestors = await CanonGraphEngine.Instance.GetGraphsForBrand(BRAND_CHILD_ID, {
+        const withAncestors = await CanonGraphEngine.Instance.GetGraphsForBrand(BRAND_CHILD_ID, analyst, {
             Provider: provider,
             IncludeParentBrands: true,
             IncludeOrgWide: true,
@@ -212,10 +241,10 @@ describe('CanonGraphEngine polymorphic scope helpers', () => {
     });
 
     it('GetGraphsForScope returns empty array for unknown entityName or blank recordId and includes disabled when IncludeDisabled is true', async () => {
-        expect(await CanonGraphEngine.Instance.GetGraphsForScope('MJ: NonExistent', BRAND_CHILD_ID, { Provider: provider })).toEqual([]);
-        expect(await CanonGraphEngine.Instance.GetGraphsForScope('MJ: Brands', '', { Provider: provider })).toEqual([]);
+        expect(await CanonGraphEngine.Instance.GetGraphsForScope('MJ: NonExistent', BRAND_CHILD_ID, analyst, { Provider: provider })).toEqual([]);
+        expect(await CanonGraphEngine.Instance.GetGraphsForScope('MJ: Brands', '', analyst, { Provider: provider })).toEqual([]);
 
-        const withDisabled = await CanonGraphEngine.Instance.GetGraphsForBrand(BRAND_CHILD_ID, {
+        const withDisabled = await CanonGraphEngine.Instance.GetGraphsForBrand(BRAND_CHILD_ID, analyst, {
             Provider: provider,
             IncludeDisabled: true,
         });
@@ -406,5 +435,19 @@ describe('CanonGraphEngine polymorphic scope helpers', () => {
         const textRead = caseProvider.ReadsOf('MJ: Graphs').find((r) => r.Filter.includes(PRODUCTS_ENTITY_ID));
         expect(textRead?.Filter).toContain(`[ScopeRecordID] IN ('acct-ABC')`);
         expect(textRead?.Filter).not.toContain('LOWER([ScopeRecordID])');
+    });
+
+    it('returns no scoped graphs without an established principal', async () => {
+        const graphs = await CanonGraphEngine.Instance.GetGraphsForBrand(BRAND_CHILD_ID, { Provider: provider });
+        expect(graphs).toEqual([]);
+        expect(await CanonGraphEngine.Instance.GetGraphsForScope('MJ: Brands', BRAND_CHILD_ID, { Provider: provider })).toEqual([]);
+        expect(
+            await CanonGraphEngine.Instance.GetGraphsForScopes(
+                [{ EntityName: 'MJ: Brands', RecordID: BRAND_CHILD_ID }],
+                { Provider: provider, IncludeOrgWide: true },
+            ),
+        ).toEqual([]);
+        expect(await CanonGraphEngine.Instance.GetGraphsForBrand(BRAND_CHILD_ID)).toEqual([]);
+        expect(provider.ReadsOf('MJ: Graphs')).toEqual([]);
     });
 });

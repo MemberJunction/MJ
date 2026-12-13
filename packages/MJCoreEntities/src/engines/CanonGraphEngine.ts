@@ -381,8 +381,9 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
      * Returns `MJ: Graphs` scoped to the polymorphic target `(entityName, recordId)` via
      * `Graph.ScopeEntityID` and `Graph.ScopeRecordID` using a batched `RunViews` lookup.
      *
-     * When `User` is supplied in options (or as the third argument), enforces entity read
-     * access, row-level security, and per-graph `Read` permissions.
+     * Requires an authenticated caller (`UserInfo` positional argument or `options.User` /
+     * `options.AudienceReaders`), enforcing entity read access, row-level security, and per-graph
+     * `Read` permissions. Fails closed (`[]`) before querying when no active principal is supplied.
      */
     public async GetGraphsForScope(
         entityName: string,
@@ -408,6 +409,7 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
     /**
      * Batched polymorphic scope lookup: resolves `MJ: Graphs` matching any `(EntityName, RecordID)`
      * pair in `scopes` (plus org-wide graphs when `IncludeOrgWide` is true) in a single `RunViews` batch.
+     * Fails closed (`[]`) before querying when no active caller or `AudienceReaders` principal can be established.
      */
     public async GetGraphsForScopes(
         scopes: readonly GraphScopeRef[],
@@ -419,14 +421,18 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
             return [];
         }
         const options = parsed.Options;
+        const principals = resolveScopeLookupPrincipals(options);
+        if (principals.length === 0) {
+            LogError('CanonGraphEngine: refusing scope graph lookup without an established principal.');
+            return [];
+        }
         const provider = options.Provider ?? GraphEngine.Instance.ProviderToUse;
         if (!IsGraphDataProvider(provider)) {
             return [];
         }
 
-        const principals = resolveScopeLookupPrincipals(options);
         const graphsEntity = provider.EntityByName(GRAPHS_ENTITY);
-        if (principals.length > 0 && (!graphsEntity || !CanPrincipalsReadEntity(graphsEntity, principals))) {
+        if (!graphsEntity || !CanPrincipalsReadEntity(graphsEntity, principals)) {
             return [];
         }
 
@@ -527,7 +533,7 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
 
         const matched = Array.from(candidatesById.values()).sort((a, b) => compareText(a.Name ?? '', b.Name ?? ''));
         if (principals.length === 0 || matched.length === 0) {
-            return matched;
+            return [];
         }
         return this.filterReadableGraphsAllowingStatus(matched, principals[0], {
             ...options,
@@ -2492,10 +2498,15 @@ function parseScopeLookupArgs<TOptions extends GetGraphsForScopeOptions>(
         if (hasInvalidAudienceReaders(opts)) {
             return { Options: empty, PrincipalRejected: true };
         }
+        if (resolveScopeLookupPrincipals(opts).length === 0) {
+            LogError('CanonGraphEngine: caller User or AudienceReaders principal is required for scope graph lookup.');
+            return { Options: empty, PrincipalRejected: true };
+        }
         return { Options: opts, PrincipalRejected: false };
     }
 
-    return { Options: empty, PrincipalRejected: false };
+    LogError('CanonGraphEngine: caller User or AudienceReaders principal is required for scope graph lookup.');
+    return { Options: empty, PrincipalRejected: true };
 }
 
 function hasInvalidAudienceReaders(options: GetGraphsForScopeOptions): boolean {
