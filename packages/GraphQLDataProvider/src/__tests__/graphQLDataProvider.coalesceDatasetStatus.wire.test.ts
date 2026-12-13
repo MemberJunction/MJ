@@ -175,6 +175,25 @@ describe('GraphQLDataProvider dataset-status coalescing', () => {
         expect(GraphQLWire.Requests).toHaveLength(0);
     });
 
+    it('separates diagnostic windows without rejecting queued or in-flight work', async () => {
+        vi.useFakeTimers();
+        const late = deferred<{ GetDatasetStatusByName: ReturnType<typeof statusRow> }>();
+        GraphQLWire.EnqueueResponder(() => late.promise);
+        GraphQLWire.EnqueueResponse({ GetDatasetStatusByName: { ...statusRow('Example'), DatasetID: 'recorded' } });
+        GraphQLWire.EnqueueResponse({ GetDatasetStatusByName: { ...statusRow('Example'), DatasetID: 'after' } });
+        const before = provider.GetDatasetStatusByName('Example');
+        provider.SetDynamicHeader('x-mj-diagnostic-session', 'capture');
+        const during = provider.GetDatasetStatusByName('Example');
+        await vi.runOnlyPendingTimersAsync();
+        provider.RemoveDynamicHeader('x-mj-diagnostic-session');
+        const after = provider.GetDatasetStatusByName('Example');
+        late.resolve({ GetDatasetStatusByName: statusRow('Example') });
+        await vi.runOnlyPendingTimersAsync();
+        expect((await Promise.all([before, during, after])).map(r => r.DatasetID))
+            .toEqual(['id-Example', 'recorded', 'after']);
+        expect(GraphQLWire.Requests).toHaveLength(3);
+    });
+
     it('rejects pending checks on logout and ignores a late success while the new queue is running', async () => {
         vi.useFakeTimers();
         const late = deferred<{ GetDatasetStatusByName: ReturnType<typeof statusRow> }>();

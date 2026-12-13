@@ -855,7 +855,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
      */
     public SetDynamicHeader(key: string, value: string): void {
         if (this._dynamicHeaders.get(key) !== value) {
-            this.cancelDatasetStatusChecks();
+            this.beforeDatasetHeaderChange(key);
         }
         this._dynamicHeaders.set(key, value);
         if (this._client) {
@@ -866,7 +866,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
             GraphQLDataProvider.Instance !== this &&
             GraphQLDataProvider.Instance._configData === this._configData) {
             if (GraphQLDataProvider.Instance._dynamicHeaders.get(key) !== value) {
-                GraphQLDataProvider.Instance.cancelDatasetStatusChecks();
+                GraphQLDataProvider.Instance.beforeDatasetHeaderChange(key);
             }
             GraphQLDataProvider.Instance._dynamicHeaders.set(key, value);
             if (GraphQLDataProvider.Instance._client) {
@@ -882,8 +882,9 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
      * @param key The header name to remove
      */
     public RemoveDynamicHeader(key: string): void {
-        if (this._dynamicHeaders.delete(key)) {
-            this.cancelDatasetStatusChecks();
+        if (this._dynamicHeaders.has(key)) {
+            this.beforeDatasetHeaderChange(key);
+            this._dynamicHeaders.delete(key);
         }
         if (this._client) {
             // graphql-request's setHeader with empty string effectively removes it;
@@ -893,8 +894,9 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
         if (GraphQLDataProvider.Instance &&
             GraphQLDataProvider.Instance !== this &&
             GraphQLDataProvider.Instance._configData === this._configData) {
-            if (GraphQLDataProvider.Instance._dynamicHeaders.delete(key)) {
-                GraphQLDataProvider.Instance.cancelDatasetStatusChecks();
+            if (GraphQLDataProvider.Instance._dynamicHeaders.has(key)) {
+                GraphQLDataProvider.Instance.beforeDatasetHeaderChange(key);
+                GraphQLDataProvider.Instance._dynamicHeaders.delete(key);
             }
             if (GraphQLDataProvider.Instance._client) {
                 GraphQLDataProvider.Instance._client.setHeader(key, '');
@@ -4078,6 +4080,23 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
         if (scope !== this._datasetStatusScope || scope.userId !== NormalizeUUID(this.CurrentUser?.ID ?? '') ||
             (this._client && this._configData && this.isBuiltWithOtherCredentials(this._client, this._configData))) {
             throw new Error('Dataset status check cancelled because the provider context changed');
+        }
+    }
+
+    private beforeDatasetHeaderChange(key: string): void {
+        const scope = this._datasetStatusScope;
+        if (!scope) return;
+        // Only this observability header is known to leave the data scope intact.
+        // Arbitrary headers can select another tenant, so keep cancelling those.
+        if (key.toLowerCase() !== 'x-mj-diagnostic-session') {
+            this.cancelDatasetStatusChecks();
+            return;
+        }
+        // Drain the old window before mutating the client. Already-dispatched
+        // callers remain in pending so logout or a credential change can cancel them.
+        if (scope.queue.size) {
+            clearTimeout(scope.timer);
+            void this.flushDatasetStatusQueue(scope);
         }
     }
 
