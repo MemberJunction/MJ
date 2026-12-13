@@ -26,7 +26,7 @@ const DENSITY_CONTROL_HEIGHTS: Readonly<Record<'compact' | 'comfortable' | 'spac
   spacious: '48px',
 };
 
-const VALID_HEX_REGEX = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
+const VALID_HEX_REGEX = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 const VALID_FONT_REGEX = /^[A-Za-z0-9 ,'"._-]{1,200}$/;
 const SAFE_LOGO_URL_REGEX = /^(https?:\/\/|\/|data:image\/(png|jpeg|webp|svg\+xml);)/i;
 
@@ -166,17 +166,36 @@ function sanitizeLogoUrl(value: unknown): string | undefined {
   return SAFE_LOGO_URL_REGEX.test(trimmed) ? trimmed : undefined;
 }
 
+function sanitizeThemeSeedsObject(candidate: Partial<ThemeSeeds>): ThemeSeeds | null {
+  const primary = sanitizeHex(candidate.primary);
+  if (!primary) {
+    return null;
+  }
+  const accent = sanitizeHex(candidate.accent);
+  const tertiary = sanitizeHex(candidate.tertiary);
+  const { accent: _rawAccent, tertiary: _rawTertiary, ...rest } = candidate;
+  return {
+    ...rest,
+    primary,
+    ...(accent ? { accent } : {}),
+    ...(tertiary ? { tertiary } : {}),
+  };
+}
+
 function parseThemeSeeds(raw: ThemeSeeds | string | null | undefined): ThemeSeeds {
-  if (raw && typeof raw === 'object' && !Array.isArray(raw) && sanitizeHex(raw.primary)) {
-    return raw;
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const sanitized = sanitizeThemeSeedsObject(raw);
+    if (sanitized) {
+      return sanitized;
+    }
   }
   if (typeof raw === 'string' && raw.trim().length > 0) {
     try {
       const parsed: unknown = JSON.parse(raw);
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        const candidate = parsed as Partial<ThemeSeeds>;
-        if (sanitizeHex(candidate.primary)) {
-          return candidate as ThemeSeeds;
+        const sanitized = sanitizeThemeSeedsObject(parsed as Partial<ThemeSeeds>);
+        if (sanitized) {
+          return sanitized;
         }
       }
     } catch {
@@ -266,18 +285,27 @@ export class ThemeEngine {
    * into `ThemeSeeds` updates, semantic `--mj-*` CSS custom property overrides, and `ThemeLogos`.
    */
   public static DeriveBrandKitTokenOverrides(snapshot: BrandKitResolvedSnapshot): BrandKitThemeOverrides {
-    const style = snapshot.Style ?? snapshot.Configuration?.Style ?? null;
-    const webTokens = snapshot.WebTokens ?? snapshot.Configuration?.WebTokens ?? null;
-    const assets = snapshot.AssetSnapshot ?? [];
+    const rawStyle = snapshot.Style ?? snapshot.Configuration?.Style ?? null;
+    const style = rawStyle && typeof rawStyle === 'object' && !Array.isArray(rawStyle) ? rawStyle : null;
+    const rawWebTokens = snapshot.WebTokens ?? snapshot.Configuration?.WebTokens ?? null;
+    const webTokens = rawWebTokens && typeof rawWebTokens === 'object' && !Array.isArray(rawWebTokens) ? rawWebTokens : null;
+    const assets = Array.isArray(snapshot.AssetSnapshot)
+      ? snapshot.AssetSnapshot.filter(
+          (item): item is BrandKitAssetSnapshotEntry => Boolean(item) && typeof item === 'object' && !Array.isArray(item),
+        )
+      : [];
 
     const seedsPatch: Partial<ThemeSeeds> = {};
     const overrides: Record<string, string> = {};
 
-    if (style?.Palette) {
+    if (style && Array.isArray(style.Palette)) {
       const paletteByRole = new Map<string, string>();
       for (const entry of style.Palette) {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+          continue;
+        }
         const hex = sanitizeHex(entry.Value);
-        const role = entry.Name?.trim().toLowerCase();
+        const role = typeof entry.Name === 'string' ? entry.Name.trim().toLowerCase() : '';
         if (hex && role && !paletteByRole.has(role)) {
           paletteByRole.set(role, hex);
         }
@@ -305,9 +333,12 @@ export class ThemeEngine {
       }
     }
 
-    if (style?.Typography) {
+    if (style && Array.isArray(style.Typography)) {
       for (const typeface of style.Typography) {
-        const role = typeface.Role?.trim().toLowerCase();
+        if (!typeface || typeof typeface !== 'object' || Array.isArray(typeface)) {
+          continue;
+        }
+        const role = typeof typeface.Role === 'string' ? typeface.Role.trim().toLowerCase() : '';
         const font = sanitizeFont(typeface.FontFamily);
         if (!role || !font) {
           continue;

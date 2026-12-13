@@ -4,6 +4,7 @@ import {
   ThemeEngine,
   type BrandKitResolvedSnapshot,
   type BrandKitResolver,
+  type BrandKitStyleSnapshot,
   type ThemeBrandKitInput,
 } from '../index.js';
 
@@ -220,5 +221,43 @@ describe('ThemeEngine BrandKit sync', () => {
     expect(derived.semanticOverrides['--mj-radius-control']).toBe('0px');
     expect(derived.semanticOverrides['--mj-control-height-md']).toBe('32px');
     expect(derived.logos).toEqual({});
+  });
+
+  it('rejects 8-digit hex colors and handles malformed Palette/Typography shapes without crashing ResolveThemeWithBrandKit', async () => {
+    const parseStyle = (json: string): BrandKitStyleSnapshot => JSON.parse(json) as BrandKitStyleSnapshot;
+    const malformedSnapshots: Array<Partial<BrandKitResolvedSnapshot>> = [
+      {
+        Style: {
+          Palette: [
+            { Name: 'Primary', Value: '#abcdef88' },
+            { Name: 'Accent', Value: '#123456' },
+          ],
+          Typography: [],
+        },
+      },
+      {
+        Style: parseStyle('{"Palette":[null],"Typography":[null]}'),
+      },
+      {
+        Style: parseStyle('{"Palette":{},"Typography":{}}'),
+      },
+    ];
+
+    for (const partial of malformedSnapshots) {
+      const snapshot = makeBrandKitSnapshot(partial);
+      const result = await ThemeEngine.ResolveThemeWithBrandKit(
+        {
+          ID: 'theme-malformed-bk',
+          Seeds: JSON.stringify({ primary: '#abcdef88', accent: '#abcdef88' }),
+          BrandKitID: 'bk-1',
+        },
+        {
+          brandKitResolver: { ResolveBrandKit: vi.fn().mockResolvedValue(snapshot) },
+        },
+      );
+      expect(result.overlayCss).toContain('[data-theme-overlay="theme-malformed-bk"]');
+      expect(result.brandKitOverrides['--mj-brand-primary']).toBeUndefined();
+      expect(result.seeds.primary).toBe(MJ_DEFAULT_SEEDS.primary);
+    }
   });
 });
