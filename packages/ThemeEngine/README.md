@@ -50,3 +50,28 @@ radius). Every semantic token and the entire `[data-theme="dark"]` block in
 `_tokens.scss` are `var(--mj-color-*)` references, so overriding primitives cascades
 into both modes automatically — the dark re-point and hover families come for free,
 with no parallel token mapping that could drift from the base stylesheet.
+
+## BrandKit synchronization (`ThemeEngine`)
+
+Themes linked to a `BrandKit` via `BrandKitID` inherit semantic `--mj-*` token
+overrides (primary/accent colors, control radii, control heights, and typography)
+from the resolved `BrandKit` or pinned `BrandKitVersion` when processed through
+`ThemeEngine`:
+
+```ts
+import { LoadBrandKitThemeSync } from '@memberjunction/core-entities';
+import { ThemeEngine, deriveThemeCss } from '@memberjunction/theme-engine';
+
+// Register BrandKitEngine-backed resolution (automatically called by @memberjunction/core-entities)
+LoadBrandKitThemeSync();
+
+// Resolve a theme entity or plain spec; explicit Theme.Overrides take precedence
+const resolved = await ThemeEngine.ResolveThemeWithBrandKit(themeEntity);
+const css = deriveThemeCss(resolved.seeds, resolved.overrides);
+```
+
+| API | Description |
+|-----|-------------|
+| `ThemeEngine.ResolveThemeWithBrandKit(theme, options?)` | Resolves `BrandKitID` (honoring optional `brandKitVersionId` pin), derives sanitized `--mj-*` token overrides, and merges explicit theme `Overrides` on top |
+| `ThemeEngine.DeriveBrandKitTokenOverrides(brandKit)` | Maps a resolved `BrandKit` snapshot (`Style`, `WebTokens`, `AssetSnapshot`, logos) to CSS custom property overrides |
+| `ThemeEngine.RegisterBrandKitResolver(resolver)` | Registers the structural `BrandKitResolver` used by `ThemeEngine` without creating a circular package dependency |
