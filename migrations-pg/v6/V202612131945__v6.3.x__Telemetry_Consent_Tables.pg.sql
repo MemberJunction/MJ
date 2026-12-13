@@ -1,5 +1,5 @@
 -- ============================================================================
--- MemberJunction PostgreSQL Migration — V202612111952__v6.3.x__Telemetry_Consent_Tables.sql
+-- MemberJunction PostgreSQL Migration — V202612131945__v6.3.x__Telemetry_Consent_Tables.sql
 -- Split-and-regenerate with INLINE NATIVE CodeGen baking: hand-written DDL transpiled
 -- (AST dialect), metadata DML inline, and CodeGen objects (views/sprocs/triggers/grants)
 -- baked natively from `mj codegen`. Applies standalone via `mj migrate` — no deploy codegen.

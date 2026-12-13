@@ -65,6 +65,8 @@ import { IArtifactViewerPluginPreviewStatics } from './interfaces/artifact-viewe
 
 // Import artifact type plugin viewer component
 import { ArtifactTypePluginViewerComponent } from './components/artifact-type-plugin-viewer.component';
+import { ArtifactEmbedFrameComponent } from './components/artifact-embed-frame/artifact-embed-frame.component';
+import { UniversalEmbedPickerComponent } from './components/universal-embed-picker/universal-embed-picker.component';
 import { ArtifactVersionHistoryComponent } from './components/artifact-version-history.component';
 import { ArtifactViewerPanelComponent } from './components/artifact-viewer-panel.component';
 import { MJArtifactSlideoverComponent } from './components/mj-artifact-slideover/mj-artifact-slideover.component';
@@ -97,6 +99,8 @@ import { QueryVersionDiffComponent } from './components/version-diff/query-versi
   declarations: [
     // Artifact type plugin viewer (loads appropriate plugin based on DriverClass)
     ArtifactTypePluginViewerComponent,
+    ArtifactEmbedFrameComponent,
+    UniversalEmbedPickerComponent,
 
     // Artifact viewer UI components
     ArtifactViewerPanelComponent,
@@ -186,6 +190,8 @@ import { QueryVersionDiffComponent } from './components/version-diff/query-versi
     ArtifactRelatedPanelComponent,
     // Export artifact type plugin viewer
     ArtifactTypePluginViewerComponent,
+    ArtifactEmbedFrameComponent,
+    UniversalEmbedPickerComponent,
 
     // Export artifact viewer UI components
     ArtifactViewerPanelComponent,

@@ -183,5 +183,21 @@ describe('NavigationPanelComponent (DOM)', () => {
     fixture.detectChanges();
     expect(fixture.componentInstance.FilteredRailEntities.map((e) => e.Name)).toEqual(['Contacts']);
     expect(fixture.componentInstance.FilteredRailAppGroups[0].entities.map((e) => e.Name)).toEqual(['Contacts']);
+
+    // ActiveOverviewScope highlights the active workspace shortcut in the rail
+    fixture.componentRef.setInput('ActiveOverviewScope', 'shared');
+    fixture.detectChanges();
+    expect(query(fixture, '[data-testid="rail-shared-views-btn"]')?.classList.contains('active')).toBe(true);
+    expect(query(fixture, '[data-testid="rail-overview-btn"]')?.classList.contains('active')).toBe(false);
+    expect(query(fixture, '[data-testid="rail-favorites-views-btn"]')?.classList.contains('active')).toBe(false);
+
+    fixture.componentRef.setInput('ActiveOverviewScope', 'favorites');
+    fixture.detectChanges();
+    expect(query(fixture, '[data-testid="rail-favorites-views-btn"]')?.classList.contains('active')).toBe(true);
+    expect(query(fixture, '[data-testid="rail-shared-views-btn"]')?.classList.contains('active')).toBe(false);
+
+    fixture.componentRef.setInput('ActiveOverviewScope', 'all');
+    fixture.detectChanges();
+    expect(query(fixture, '[data-testid="rail-overview-btn"]')?.classList.contains('active')).toBe(true);
   });
 });

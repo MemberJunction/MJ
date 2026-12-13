@@ -20,7 +20,7 @@ import { BaseEntity, BaseEntityEvent, IEntityDataProvider, IMetadataProvider, IR
          SearchEntityParams, EntitySearchResult, ScoredCandidate, RemoteOpInvokeOptions, RemoteOpResult, RemoteOpProgress,
          GetLocalTimeZone, TIME_ZONE_HEADER, ViewPropertyValues, ResolveMJAPIURL,
          GetEffectiveAlternateBaseViewName, TelemetryManager, GetDiagnosticContext, IsDiagnosticCaptureSuppressed,
-         CompositeFilter, CoalescedCaller, SettleCoalescedBatch } from "@memberjunction/core";
+         CompositeFilter, ReadConstraintViolation, CoalescedCaller, SettleCoalescedBatch } from "@memberjunction/core";
 import { MJGlobal, MJEventType, UUIDsEqual, NormalizeUUID, GetGlobalObjectStore, DeserializeValidationErrors } from "@memberjunction/global";
 import { MJQueryEntityExtended, MJUserViewEntityExtended, QueryEngine, ViewInfo } from '@memberjunction/core-entities'
 
@@ -216,6 +216,7 @@ export interface SmartFilterPreviewResult {
     RemoveColumns?: string[];
     ViewTypeName?: string;
     GroupByField?: string;
+    ViewTypeConfigJson?: string;
 }
 
 /**
@@ -2609,6 +2610,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                 RemoveColumns
                 ViewTypeName
                 GroupByField
+                ViewTypeConfigJson
             }
         }`;
 
@@ -2651,6 +2653,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                 ...(Array.isArray(result.RemoveColumns) && result.RemoveColumns.length > 0 ? { RemoveColumns: result.RemoveColumns } : {}),
                 ...(result.ViewTypeName ? { ViewTypeName: result.ViewTypeName } : {}),
                 ...(result.GroupByField ? { GroupByField: result.GroupByField } : {}),
+                ...(result.ViewTypeConfigJson ? { ViewTypeConfigJson: result.ViewTypeConfigJson } : {}),
             };
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
@@ -3578,6 +3581,9 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                     ConflictingFields: Array.isArray(fields) ? fields.filter((f): f is string => typeof f === 'string') : [],
                 };
             }
+            // A unique-key or foreign-key refusal names its kind on the wire, so browser code reads
+            // `LatestResult.ConstraintViolation` exactly as server code does, not the message text.
+            result.ConstraintViolation = ReadConstraintViolation(extensions?.constraintViolation);
             LogError(e);
             return null;
         }
@@ -3881,6 +3887,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
             const extensions = e.response?.errors?.[0]?.extensions;
             result.Errors = DeserializeValidationErrors(extensions?.validationErrors);
             result.MessageIncludesErrors = result.Errors.length > 0 && extensions?.messageIncludesValidationErrors === true;
+            result.ConstraintViolation = ReadConstraintViolation(extensions?.constraintViolation);
             LogError(e);
 
             return false;

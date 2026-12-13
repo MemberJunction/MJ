@@ -379,4 +379,19 @@ describe('MJBarChartComponent — clamp warnings (PR #5368 review)', () => {
         await Settle(f);
         expect(logs('Height=')).toHaveLength(2);
     });
+
+    it('renders data labels when ShowDataLabels is enabled and toggles series via interactive legend', async () => {
+        const f = await render({ Stacked: true, ShowDataLabels: true, InteractiveLegend: true });
+        const labels = Array.from(f.nativeElement.querySelectorAll('text.mj-chart-data-label')).map((el) =>
+            (el as SVGTextElement).textContent?.trim()
+        );
+        expect(labels).toEqual(['4', '6']);
+
+        const toggles: Array<{ SeriesName: string; Visible: boolean }> = [];
+        f.componentInstance.SeriesToggle.subscribe((e) => toggles.push({ SeriesName: e.SeriesName, Visible: e.Visible }));
+        const btns = Array.from(f.nativeElement.querySelectorAll('button.mj-chart-legend-btn')) as HTMLButtonElement[];
+        expect(btns).toHaveLength(2);
+        btns[0].click();
+        expect(toggles).toEqual([{ SeriesName: 'Healthy', Visible: false }]);
+    });
 });

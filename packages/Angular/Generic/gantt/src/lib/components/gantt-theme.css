@@ -102,3 +102,15 @@
     text-overflow: ellipsis;
     white-space: nowrap;
 }
+
+:host ::ng-deep .gantt_task_line,
+:host ::ng-deep .gantt_task_content,
+:host ::ng-deep .gantt_row,
+:host ::ng-deep .gantt_row_task,
+:host ::ng-deep .gantt_row_project {
+    cursor: pointer;
+}
+
+:host ::ng-deep .gantt_task_line .gantt_task_drag {
+    cursor: ew-resize;
+}
