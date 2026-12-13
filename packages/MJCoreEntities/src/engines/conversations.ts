@@ -1223,11 +1223,36 @@ const DEFAULT_WINDOW_PAGE_SIZE = 10;
  */
 const DETAIL_WINDOW_OVERREAD_FACTOR = 3;
 
-/**
- * Ceiling on the session-completion read. A pathological realtime session must not be
- * able to drag the whole conversation into a single window.
- */
+/** Ceiling on the session-completion read. A pathological realtime session must not be able to drag the whole conversation into a single window. */
 const MAX_SESSION_EXPANSION_ROWS = 200;
+
+/** Physical + needed columns for `MJ: AI Agent Runs` window reads, avoiding heavy view joins and JSON blobs. */
+const AI_AGENT_RUN_WINDOW_FIELDS = [
+    'ID', 'AgentID', 'Agent', 'ParentRunID', 'ContinuationDepth', 'Status', 'Success',
+    'StartedAt', 'CompletedAt', 'FinalStep', 'ErrorMessage',
+    'TotalPromptTokensUsed', 'TotalCompletionTokensUsed', 'TotalTokensUsed', 'TotalCost',
+    'ConversationID', 'ConversationDetailID', 'UserID', 'AgentSessionID',
+    '__mj_CreatedAt', '__mj_UpdatedAt'
+] as const;
+
+const DETAIL_RATING_WINDOW_FIELDS = [
+    'ID', 'ConversationDetailID', 'UserID', 'Rating', 'Comments', '__mj_CreatedAt'
+] as const;
+
+/** Excludes `ConversationDetail` and `ArtifactVersion` virtual FK joins so SQL Server skips extra RLS cascades. */
+const DETAIL_ARTIFACT_WINDOW_FIELDS = [
+    'ID', 'ConversationDetailID', 'ArtifactVersionID', 'Direction',
+    '__mj_CreatedAt', '__mj_UpdatedAt'
+] as const;
+
+/** Excludes heavy `Content` LOB column when building artifact summary cards. */
+const ARTIFACT_VERSION_WINDOW_FIELDS = [
+    'ID', 'ArtifactID', 'VersionNumber', 'Name', 'Description', '__mj_CreatedAt'
+] as const;
+
+const ARTIFACT_WINDOW_FIELDS = [
+    'ID', 'Name', 'Type', 'Description', 'Visibility'
+] as const;
 
 /**
  * Inputs to {@link ConversationEngine.LoadDetailWindow}.
@@ -4573,17 +4598,22 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
             )
             : true;
 
-        const views: Array<{
-            EntityName: string;
-            ExtraFilter: string;
-            OrderBy?: string;
-            ResultType: 'entity_object' | 'simple';
-        }> = [
-            { EntityName: 'MJ: AI Agent Runs', ExtraFilter: byDetail, ResultType: 'entity_object' },
+        const views: RunViewParams[] = [
+            {
+                EntityName: 'MJ: AI Agent Runs',
+                ExtraFilter: byDetail,
+                Fields: [...AI_AGENT_RUN_WINDOW_FIELDS],
+                ResultType: 'simple'
+            },
         ];
         const ratingsIndex = canReadRatings ? views.length : -1;
         if (canReadRatings) {
-            views.push({ EntityName: 'MJ: Conversation Detail Ratings', ExtraFilter: byDetail, ResultType: 'simple' });
+            views.push({
+                EntityName: 'MJ: Conversation Detail Ratings',
+                ExtraFilter: byDetail,
+                Fields: [...DETAIL_RATING_WINDOW_FIELDS],
+                ResultType: 'simple'
+            });
         }
         const junctionsIndex = views.length;
         // Direction='Output' mirrors GetConversationComplete — input artifacts aren't shown.
@@ -4591,28 +4621,35 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
             EntityName: 'MJ: Conversation Detail Artifacts',
             ExtraFilter: `${byDetail} AND Direction='Output'`,
             OrderBy: '__mj_CreatedAt ASC',
+            Fields: [...DETAIL_ARTIFACT_WINDOW_FIELDS],
             ResultType: 'simple'
         });
 
         const results = await rv.RunViews<
-            MJAIAgentRunEntity | MJConversationDetailRatingEntityType | MJConversationDetailArtifactEntityType
+            MJAIAgentRunEntityType | MJConversationDetailRatingEntityType | MJConversationDetailArtifactEntityType
         >(views, contextUser);
 
         const runsResult = results[0];
         const ratingsResult = ratingsIndex >= 0 ? results[ratingsIndex] : undefined;
         const junctionsResult = results[junctionsIndex];
 
-        const runs = (runsResult?.Success ? runsResult.Results : []) as MJAIAgentRunEntity[];
+        const rawRuns = (runsResult?.Success ? runsResult.Results : []) as MJAIAgentRunEntityType[];
         const ratings = (ratingsResult?.Success ? ratingsResult.Results : []) as MJConversationDetailRatingEntityType[];
         const junctions = (junctionsResult?.Success ? junctionsResult.Results : []) as MJConversationDetailArtifactEntityType[];
 
-        const usersById = await this.loadWindowUsers(collectWindowUserIds(details, ratings), contextUser);
+        const [runs, usersById, artifactsByDetailId] = await Promise.all([
+            rawRuns.length > 0
+                ? TransformSimpleObjectToEntityObject<MJAIAgentRunEntity>(md, 'MJ: AI Agent Runs', rawRuns, contextUser)
+                : Promise.resolve([] as MJAIAgentRunEntity[]),
+            this.loadWindowUsers(collectWindowUserIds(details, ratings), contextUser),
+            this.buildWindowArtifactMap(junctions, contextUser)
+        ]);
 
         return {
             AgentRunsByDetailId: groupAgentRunsByDetailId(runs),
             UserAvatars: buildUserAvatarMap(details, usersById),
             RatingsByDetailId: groupRatingsByDetailId(ratings, usersById),
-            ArtifactsByDetailId: await this.buildWindowArtifactMap(junctions, contextUser)
+            ArtifactsByDetailId: artifactsByDetailId
         };
     }
 
@@ -4665,6 +4702,7 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
         const versionResult = await rv.RunView<MJArtifactVersionEntityType>({
             EntityName: 'MJ: Artifact Versions',
             ExtraFilter: idInFilter([...new Set(junctions.map(j => j.ArtifactVersionID))]),
+            Fields: [...ARTIFACT_VERSION_WINDOW_FIELDS],
             ResultType: 'simple'
         }, contextUser);
         const versions = versionResult.Success ? (versionResult.Results || []) : [];
@@ -4704,6 +4742,7 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
         const result = await rv.RunView<MJArtifactEntityType>({
             EntityName: 'MJ: Artifacts',
             ExtraFilter: idInFilter(artifactIds),
+            Fields: [...ARTIFACT_WINDOW_FIELDS],
             ResultType: 'simple'
         }, contextUser);
         return result.Success ? (result.Results || []) : [];

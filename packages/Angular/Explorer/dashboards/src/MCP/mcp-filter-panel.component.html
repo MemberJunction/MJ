@@ -9,7 +9,7 @@
       <span class="summary-value">{{ filteredCount }}</span>
       <span class="summary-label">of {{ totalCount }}</span>
     </div>
-    <button class="close-btn" (click)="toggleFilterPanel()">
+    <button type="button" mjButton variant="icon" size="sm" class="close-btn" (click)="toggleFilterPanel()" title="Close" aria-label="Close">
       <span class="fa-solid fa-times"></span>
     </button>
   </div>
@@ -112,6 +112,10 @@
     <!-- Reset Button -->
     <div class="filter-actions">
       <button
+        type="button"
+        mjButton
+        variant="outline"
+        size="sm"
         class="reset-btn"
         (click)="resetAllFilters()"
         title="Reset all filters"

@@ -7,23 +7,15 @@
       "Color": "#634e79",
       "DefaultForNewUser": false,
       "DefaultSequence": 930,
-      "Status": "Active",
-      "DefaultNavItems": [
-        {
-          "Label": "All Feedback",
-          "Icon": "fa-solid fa-comment-dots",
-          "ResourceType": "Custom",
-          "DriverClass": "ConversationFeedbackResource",
-          "isDefault": true
-        }
-      ]
+      "Status": "Deprecated",
+      "DefaultNavItems": null
     },
     "primaryKey": {
       "ID": "4E621C4B-D29E-4EF9-A438-6930EC139A97"
     },
     "sync": {
-      "lastModified": "2026-05-24T13:07:45.690Z",
-      "checksum": "df07ed42a6a8b42d06da25c6e4f9b42efafe22b2cf52c537fa999e4ac64236ff"
+      "lastModified": "2026-12-10T03:04:57.665Z",
+      "checksum": "be1f9af9ae5a6512dde700484f6491c40cc334c842f89b8e04f83918972015bf"
     }
   }
 ]

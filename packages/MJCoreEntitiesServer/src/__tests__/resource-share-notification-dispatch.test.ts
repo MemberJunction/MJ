@@ -19,6 +19,7 @@ import {
     MJDashboardPermissionEntityExtended,
     MJListEntity,
     MJResourceTypeEntity,
+    MJUserViewEntity,
     RegisterShareNotificationHandler,
     ResourcePermissionEngine,
     ShareNotificationInput,
@@ -40,7 +41,9 @@ const SIDE_CONV_ID = 'bbbbbbbb-0000-4000-8000-000000000002';
 const COLLECTION_ID = 'cccccccc-0000-4000-8000-000000000001';
 const DASHBOARD_ID = 'dddddddd-0000-4000-8000-000000000001';
 const LIST_ID = 'eeeeeeee-0000-4000-8000-000000000001';
+const VIEW_ID = 'ffffffff-0000-4000-8000-000000000001';
 const RT_LISTS_ID = 'E64D433E-F36B-1410-8560-0041FA62858A';
+const RT_USER_VIEWS_ID = 'DDAFCCEC-6A37-EF11-86D4-000D3A4E707E';
 
 function makeUser(id: string, name: string): UserInfo {
     return new UserInfo(undefined, {
@@ -89,6 +92,7 @@ describe('MJCoreEntitiesServer Share Notification Dispatch Across Resource Types
         ['MJ: Dashboards', buildEntityInfo('MJ: Dashboards', ['ID', 'Name', 'UserID'])],
         ['MJ: Dashboard Permissions', buildEntityInfo('MJ: Dashboard Permissions', ['ID', 'DashboardID', 'UserID', 'CanRead', 'CanEdit', 'CanDelete', 'CanShare', 'SharedByUserID', 'Dashboard'])],
         ['MJ: Lists', buildEntityInfo('MJ: Lists', ['ID', 'Name', 'UserID'])],
+        ['MJ: User Views', buildEntityInfo('MJ: User Views', ['ID', 'Name', 'UserID'])],
         ['MJ: Resource Permissions', buildEntityInfo('MJ: Resource Permissions', ['ID', 'ResourceTypeID', 'ResourceRecordID', 'ResourceType', 'Type', 'UserID', 'RoleID', 'PermissionLevel', 'Status', 'SharedByUserID'])],
         ['MJ: Resource Types', buildEntityInfo('MJ: Resource Types', ['ID', 'Name', 'DisplayName', 'EntityID', 'Entity'])],
     ]);
@@ -116,10 +120,15 @@ describe('MJCoreEntitiesServer Share Notification Dispatch Across Resource Types
         rtLists.Name = 'Lists';
         Object.defineProperty(rtLists, 'Entity', { get: () => 'MJ: Lists', configurable: true });
 
+        const rtUserViews = new MJResourceTypeEntity(entityInfos.get('MJ: Resource Types')!);
+        rtUserViews.ID = RT_USER_VIEWS_ID;
+        rtUserViews.Name = 'User Views';
+        Object.defineProperty(rtUserViews, 'Entity', { get: () => 'MJ: User Views', configurable: true });
+
         const fakeEngine = Object.create(ResourcePermissionEngine.prototype) as ResourcePermissionEngine;
         Object.defineProperties(fakeEngine, {
             Config: { value: vi.fn().mockResolvedValue(undefined), configurable: true },
-            ResourceTypes: { get: () => [rtConversations, rtLists], configurable: true },
+            ResourceTypes: { get: () => [rtConversations, rtLists, rtUserViews], configurable: true },
             Permissions: { get: () => [], configurable: true },
             GetUserAvailableResources: { value: () => [], configurable: true },
             GetResourceTypeInfoFields: {
@@ -182,6 +191,17 @@ describe('MJCoreEntitiesServer Share Notification Dispatch Across Resource Types
                     return true;
                 });
                 return l as T;
+            }
+            if (entityName === 'MJ: User Views') {
+                const v = new MJUserViewEntity(info, provider);
+                if (contextUser) await v.Config(contextUser);
+                vi.spyOn(v, 'InnerLoad').mockImplementation(async () => {
+                    v.ID = VIEW_ID;
+                    v.Name = 'Shared Pipeline View';
+                    v.UserID = OWNER_ID;
+                    return true;
+                });
+                return v as T;
             }
             const g = new BaseEntity(info, provider);
             if (contextUser) await g.Config(contextUser);
@@ -280,7 +300,22 @@ describe('MJCoreEntitiesServer Share Notification Dispatch Across Resource Types
         expect(await list.Save()).toBe(true);
         expect(ConsumeEntityShareNotificationDispatched(list)).toBe(true);
 
-        await vi.waitFor(() => expect(dispatched).toHaveLength(5));
+        // 6. User View
+        const userViewPerm = new MJResourcePermissionEntityServer(entityInfos.get('MJ: Resource Permissions')!, provider);
+        await userViewPerm.Config(owner);
+        userViewPerm.NewRecord();
+        userViewPerm.ID = 'p-view';
+        userViewPerm.ResourceTypeID = RT_USER_VIEWS_ID;
+        userViewPerm.ResourceRecordID = VIEW_ID;
+        userViewPerm.Type = 'User';
+        userViewPerm.UserID = RECIPIENT_ID;
+        userViewPerm.PermissionLevel = 'View';
+        userViewPerm.Status = 'Approved';
+        userViewPerm.SharedByUserID = OWNER_ID;
+        expect(await userViewPerm.Save()).toBe(true);
+        expect(ConsumeEntityShareNotificationDispatched(userViewPerm)).toBe(true);
+
+        await vi.waitFor(() => expect(dispatched).toHaveLength(6));
 
         expect(dispatched.map((d) => [d.ResourceTypeLabel, d.ResourceName, d.PermissionLevel])).toEqual([
             ['Artifact', 'Artifact One', 'View'],
@@ -288,7 +323,13 @@ describe('MJCoreEntitiesServer Share Notification Dispatch Across Resource Types
             ['Collection', 'Shared Collection', 'Edit'],
             ['Dashboard', 'Shared Dashboard', 'Edit'],
             ['List', 'Shared List', 'Edit'],
+            ['View', 'Shared Pipeline View', 'View'],
         ]);
+
+        // Ensure User View share notification carries type='user-view' and viewId for deep linking
+        expect(dispatched[5].ResourceTypeName).toBe('User Views');
+        expect(dispatched[5].ExtraConfiguration?.['type']).toBe('user-view');
+        expect(dispatched[5].ExtraConfiguration?.['viewId']).toBe(VIEW_ID);
 
         // Ensure side-conversation notification never leaks parent thread metadata
         expect(JSON.stringify(dispatched[1].ExtraConfiguration)).not.toContain(CONV_ID);

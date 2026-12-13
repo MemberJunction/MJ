@@ -16,6 +16,8 @@ The widget exposes three layers of extension:
 
 Slot interfaces + cloneable default components + the `ChatSlotDirective` are exported — see the public API.
 
+- **Zero browser storage**: Cross-tab notification sync uses the Web `BroadcastChannel('mj-conversation-notifications')` API (guarded for SSR) backed by `UserInfoEngine.Instance` (`MJ: User Settings`) rather than `localStorage` or `sessionStorage`. All component stylesheets use semantic `--mj-*` design tokens.
+
 ## Overview
 
 The `@memberjunction/ng-conversations` package is a large, feature-rich module that powers MemberJunction's conversation UI. It provides 40+ components covering the entire conversation lifecycle: message composition and rendering (with markdown, mentions, code blocks, and artifacts), conversation navigation and history, threaded discussions, artifact collections and libraries, project/task management, agent execution panels, sharing/permission modals, search, notifications, and export.

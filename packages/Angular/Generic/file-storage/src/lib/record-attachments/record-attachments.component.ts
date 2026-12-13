@@ -13,7 +13,7 @@ import {
   HostListener,
 } from '@angular/core';
 import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser';
-import { BaseAngularComponent } from '@memberjunction/ng-base-types';
+import { BaseAngularComponent, RecordNavigationAdapter } from '@memberjunction/ng-base-types';
 import { BaseEntity, RunView, CompositeKey } from '@memberjunction/core';
 import {
   MJFileEntity,
@@ -26,7 +26,6 @@ import {
 } from '@memberjunction/core-entities';
 import { GraphQLDataProvider, gql } from '@memberjunction/graphql-dataprovider';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
-import { NavigationService, SharedService } from '@memberjunction/ng-shared';
 import { UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
 import { z } from 'zod';
 import {
@@ -351,7 +350,6 @@ export class RecordAttachmentsComponent extends BaseAngularComponent implements 
 
   /** Replace Target */
   private pendingReplaceItem: RecordAttachmentItem | null = null;
-  private navigationService = inject(NavigationService, { optional: true });
   private mediaLoadedTimer?: ReturnType<typeof setTimeout>;
 
   /** Edit Metadata Dialog */
@@ -466,17 +464,14 @@ export class RecordAttachmentsComponent extends BaseAngularComponent implements 
     return this.EntityID ?? null;
   }
 
+  /**
+   * The record's key as stored in `MJ: File Entity Record Links.RecordID`: the compact key form
+   * (the bare value for a one-column key, every key field for a composite key).
+   */
   public get EffectiveRecordID(): string | null {
-    if (this.Record) {
-      if (this.Record.PrimaryKey?.KeyValuePairs?.length > 0) {
-        const val = this.Record.PrimaryKey.KeyValuePairs[0].Value;
-        if (val !== null && val !== undefined && String(val).length > 0) return String(val);
-      }
-      const pkVal = this.Record.PrimaryKey?.GetValueByIndex(0);
-      if (pkVal !== null && pkVal !== undefined && String(pkVal).length > 0) return String(pkVal);
-      if ('ID' in this.Record && (this.Record as unknown as { ID: string }).ID) {
-        return String((this.Record as unknown as { ID: string }).ID);
-      }
+    const key = this.Record?.PrimaryKey;
+    if (key && key.KeyValuePairs?.length > 0 && key.KeyValuePairs.every((kv) => kv.Value !== null && kv.Value !== undefined && String(kv.Value).length > 0)) {
+      return key.ToCompactURLSegment();
     }
     return this.RecordID ?? null;
   }
@@ -1193,11 +1188,7 @@ export class RecordAttachmentsComponent extends BaseAngularComponent implements 
   public OpenAttachmentRecord(attachment: RecordAttachmentItem): void {
     if (attachment.FileID) {
       const pkey = CompositeKey.FromID(attachment.FileID); // first-pk-ok: FileID is the FK to MJ: Files (opened two lines below) — core entity keyed by ID
-      if (this.navigationService) {
-        this.navigationService.OpenEntityRecord('MJ: Files', pkey);
-      } else {
-        SharedService.Instance.OpenEntityRecord('MJ: Files', pkey);
-      }
+      RecordNavigationAdapter.OpenEntityRecord('MJ: Files', pkey);
       this.ClosePanel();
       this.ClosePreviewModal();
     } else {

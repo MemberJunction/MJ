@@ -363,9 +363,46 @@ export class PSPredictionsResourceComponent extends PSResourceBase {
 
   public CopilotSizePct = 32;
 
+  private pendingPredictionParam: string | null = null;
+
   override ngOnInit(): void {
     super.ngOnInit();
     this.loadLayoutPrefs();
+    this.applyQueryParams(this.GetQueryParams());
+  }
+
+  protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+    this.applyQueryParams(params);
+  }
+
+  protected override async loadSection(): Promise<void> {
+    await super.loadSection();
+    if (this.pendingPredictionParam) {
+      this.openPredictionByParam(this.pendingPredictionParam);
+      this.pendingPredictionParam = null;
+    }
+  }
+
+  private applyQueryParams(params: Record<string, string>): void {
+    const predictionId = params['prediction']?.trim();
+    if (predictionId) {
+      if (this.Cards.length > 0) {
+        this.openPredictionByParam(predictionId);
+      } else {
+        this.pendingPredictionParam = predictionId;
+      }
+    } else if ('prediction' in params && !params['prediction'] && this.View === 'workspace') {
+      this.BackToCatalog();
+    }
+  }
+
+  private openPredictionByParam(idOrName: string): void {
+    const card =
+      this.Cards.find((c) => UUIDsEqual(c.modelId, idOrName)) ??
+      this.Cards.find((c) => c.title.toLowerCase() === idOrName.toLowerCase());
+    if (card?.canOpen && (!this.Selected || !UUIDsEqual(this.Selected.modelId, card.modelId))) {
+      this.Open(card);
+    }
   }
 
   public OnCopilotSplitDragEnd(sizes: readonly (number | '*')[]): void {
@@ -643,6 +680,7 @@ export class PSPredictionsResourceComponent extends PSResourceBase {
     // atRiskRows still [], fabricating "0 at risk" to the agent for a list that hasn't been fetched yet.
     this.AtRiskLoading = true;
     this.loadDrivers(c);
+    this.UpdateQueryParams({ prediction: c.modelId });
     this.publishAgentContext();
     this.cdrLocal.detectChanges();
   }
@@ -762,6 +800,7 @@ export class PSPredictionsResourceComponent extends PSResourceBase {
     this.View = 'catalog';
     this.Selected = null;
     this.resetAtRiskState();
+    this.UpdateQueryParams({ prediction: null });
     this.publishAgentContext();
     this.cdrLocal.detectChanges();
   }

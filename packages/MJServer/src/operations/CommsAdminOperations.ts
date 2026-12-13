@@ -1,5 +1,5 @@
 /**
- * @fileoverview Server implementations of Communications V2 admin Remote Operations.
+ * @fileoverview Server implementations of Communications admin Remote Operations.
  *
  * Replaces `CommsAdminResolver` GraphQL queries/mutations with `BaseRemotableOperation`
  * subclasses invoked from the browser via `RouteOperation` / generated operation classes:
@@ -63,9 +63,9 @@ import type {
 } from '@memberjunction/communication-types';
 import { CredentialEngine } from '@memberjunction/credentials';
 import { EscapeSQLString, IndexByUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
-import { IsOwner } from '../auth/actionAuthorization.js';
+import { IsOwner } from '@memberjunction/actions-base';
 
-/** Operation key for simulating the Communications V2 compliance gate. */
+/** Operation key for simulating the Communications compliance gate. */
 export const COMMS_SIMULATE_GATE_KEY = 'Communications.SimulateComplianceGate';
 /** Operation key for registering a sending domain with its provider. */
 export const COMMS_CREATE_SENDING_DOMAIN_KEY = 'Communications.CreateSendingDomain';

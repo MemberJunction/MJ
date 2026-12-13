@@ -360,7 +360,7 @@ describe('calibration against MJ core entity field names', () => {
         // a reference to a permission row), and `MJ: ML Models.SnapshotHash` (matches `hash`: the
         // content hash of the model's training snapshot). None holds a credential.
         //
-        // Raised again for the Comms V2 entities (endpoint ValueHash, tracking and unsubscribe
+        // Raised again for the Communications entities (endpoint ValueHash, tracking and unsubscribe
         // tokens, sender and domain credential references): none holds a credential either.
         //
         // Raised to 73 when Predictive Studio met the Canon full-run schema (`MJ: AI Agent

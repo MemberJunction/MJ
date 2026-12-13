@@ -1,5 +1,16 @@
 # @memberjunction/ai-blackforestlabs
 
+## 6.3.0-edge.4
+
+### Patch Changes
+
+- Updated dependencies [23f0b1d]
+- Updated dependencies [0a2afc0]
+- Updated dependencies [8c7acb8]
+- Updated dependencies [590017c]
+  - @memberjunction/ai@6.3.0-edge.4
+  - @memberjunction/global@6.3.0-edge.4
+
 ## 6.3.0-edge.3
 
 ### Patch Changes

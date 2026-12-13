@@ -216,22 +216,8 @@ export interface LoadedGovernedArtifactState {
   liveRoomHydrated: boolean;
 }
 
-export interface CreateGovernedArtifactParams {
-  provider: IMetadataProvider;
-  contextUser: UserInfo;
-  title: string;
-  artifactType: string;
-  description?: string;
-  content?: string | ArtifactToolArgs;
-  sheetNames?: string[];
-  initialOperations?: ArtifactMutationOperation[];
-  collectionId?: string;
-  environmentId?: string;
-  agentRunId?: string;
-  agentName?: string;
-  additionalConfig?: ArtifactToolArgs;
-  comments?: string;
-}
+import { LinkCreatedArtifactToDelegateRecord, ResolveCreateArtifactDelegation, type CreateGovernedArtifactOutcome, type CreateGovernedArtifactParams } from './governed-artifact-delegation';
+export type { CreateGovernedArtifactOutcome, CreateGovernedArtifactParams };
 
 export interface RefreshAndSnapshotArtifactParams {
   provider: IMetadataProvider;
@@ -263,23 +249,6 @@ export interface RefreshAndSnapshotArtifactOutcome {
   diffSummary?: string;
   signedFrozenBlocksCount?: number;
   highlightLines?: string[];
-  errorMessage?: string;
-}
-
-export interface CreateGovernedArtifactOutcome {
-  success: boolean;
-  artifactId?: string;
-  versionId?: string;
-  versionNumber?: number;
-  name?: string;
-  typeName?: string;
-  driverClass?: string;
-  toolLibraryClass?: string;
-  mimeType?: string;
-  contentMode?: 'File' | 'Text';
-  content?: string;
-  configuration?: string;
-  results?: Array<{ tool: string; data: ArtifactToolResult['data'] }>;
   errorMessage?: string;
 }
 
@@ -1032,6 +1001,10 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
     const normalizedTypeName = this.NormalizeArtifactTypeName(params.artifactType);
     const title = (params.title ?? '').trim() || `Untitled ${normalizedTypeName}`;
     const collectionId = (params.collectionId ?? '').trim();
+    const delegation = await ResolveCreateArtifactDelegation(params);
+    if (delegation.Allowed === false) {
+      return { success: false, errorMessage: delegation.ErrorMessage };
+    }
 
     let collectionEnvId: string | null = null;
     if (collectionId) {
@@ -1104,6 +1077,10 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
     artifactEntity.TypeID = artifactType.ID;
     artifactEntity.EnvironmentID = targetEnvId;
     artifactEntity.UserID = params.contextUser.ID;
+    if (delegation.DelegateEntityID && delegation.DelegateRecordID) {
+      artifactEntity.DelegateEntityID = delegation.DelegateEntityID;
+      artifactEntity.DelegateRecordID = delegation.DelegateRecordID;
+    }
 
     if (!(await artifactEntity.Save())) {
       return {
@@ -1159,6 +1136,7 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
       };
     }
 
+    let collectionLink: MJCollectionArtifactEntity | null = null;
     if (collectionId) {
       const link = await params.provider.GetEntityObject<MJCollectionArtifactEntity>(
         'MJ: Collection Artifacts',
@@ -1175,6 +1153,14 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
           errorMessage: link.LatestResult?.CompleteMessage || 'Failed to link artifact to collection.',
         };
       }
+      collectionLink = link;
+    }
+
+    let recordArtifactId: string | undefined;
+    if (delegation.LinkToRecord && delegation.DelegateEntityID && delegation.DelegateRecordID) {
+      const linkOutcome = await LinkCreatedArtifactToDelegateRecord(params.provider, params.contextUser, { DelegateEntityID: delegation.DelegateEntityID, DelegateRecordID: delegation.DelegateRecordID, LinkRole: params.linkRole }, artifactEntity, versionEntity, collectionLink);
+      if (linkOutcome.Success === false) return { success: false, errorMessage: linkOutcome.ErrorMessage };
+      recordArtifactId = linkOutcome.RecordArtifactID;
     }
 
     const driverClass = artifactType.DriverClass ?? undefined;
@@ -1205,6 +1191,7 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
         artifactId: artifactEntity.ID,
         versionId: versionEntity.ID,
         versionNumber: 1,
+        ...(recordArtifactId ? { recordArtifactId } : {}),
         name: title,
         typeName: artifactType.Name,
         driverClass,

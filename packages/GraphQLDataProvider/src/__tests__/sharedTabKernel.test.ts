@@ -455,6 +455,12 @@ async function flushMicrotasksAndTimers(ms: number = 15): Promise<void> {
     await new Promise<void>((resolve) => setTimeout(resolve, ms));
 }
 
+/** Builds an unsigned test JWT whose `exp` claim is `expSeconds` (epoch seconds). */
+function makeTestJwt(expSeconds: number, subject: string): string {
+    const encode = (value: object): string => Buffer.from(JSON.stringify(value)).toString('base64url');
+    return `${encode({ alg: 'none', typ: 'JWT' })}.${encode({ sub: subject, exp: expSeconds })}.sig`;
+}
+
 function createKernelWorkerEnv(
     host: SharedTabKernelHost,
     overrides?: Partial<SharedTabKernelEnvironment>
@@ -921,6 +927,74 @@ describe('SharedTabKernel — Cross-Tab SharedWorker WS, Cache & IDB Multiplexin
         sub.unsubscribe();
         void slowOwnerStarted;
         void releaseSlowRefresh;
+    });
+
+    it('keeps the newer token of a tab that joins a kernel holding an older token, and shares it with the other tabs', async () => {
+        const host = new SharedTabKernelHost({
+            CreateWsClient: new FakeWsServerRegistry().CreateFactory(),
+            CreateStorageProvider: () => new InstrumentedStorageProvider(),
+        });
+        hostsToDispose.push(host);
+
+        const nowSeconds = Math.floor(Date.now() / 1000);
+        const expiredToken = makeTestJwt(nowSeconds - 3600, 'old-tab');
+        const freshToken = makeTestJwt(nowSeconds + 3600, 'new-tab');
+
+        const oldTab = createTestTabProvider({
+            sessionId: 'stale-token-old-tab',
+            token: expiredToken,
+            kernelEnv: createKernelWorkerEnv(host),
+        });
+        providersToDispose.push(oldTab);
+        oldTab.SubscribeToCacheInvalidation();
+        await oldTab.SharedTabKernel!.WaitUntilReady();
+
+        const newTab = createTestTabProvider({
+            sessionId: 'stale-token-new-tab',
+            token: freshToken,
+            kernelEnv: createKernelWorkerEnv(host),
+        });
+        providersToDispose.push(newTab);
+        newTab.SubscribeToCacheInvalidation();
+        await newTab.SharedTabKernel!.WaitUntilReady();
+        await flushMicrotasksAndTimers(20);
+
+        expect(newTab.ConfigData.Token).toBe(freshToken);
+        expect(oldTab.ConfigData.Token).toBe(freshToken);
+    });
+
+    it('keeps the newer token already held by the kernel when a tab with an older token joins, and updates the joining tab', async () => {
+        const host = new SharedTabKernelHost({
+            CreateWsClient: new FakeWsServerRegistry().CreateFactory(),
+            CreateStorageProvider: () => new InstrumentedStorageProvider(),
+        });
+        hostsToDispose.push(host);
+
+        const nowSeconds = Math.floor(Date.now() / 1000);
+        const freshToken = makeTestJwt(nowSeconds + 3600, 'fresh-tab');
+        const expiredToken = makeTestJwt(nowSeconds - 3600, 'stale-tab');
+
+        const freshTab = createTestTabProvider({
+            sessionId: 'fresh-first-tab',
+            token: freshToken,
+            kernelEnv: createKernelWorkerEnv(host),
+        });
+        providersToDispose.push(freshTab);
+        freshTab.SubscribeToCacheInvalidation();
+        await freshTab.SharedTabKernel!.WaitUntilReady();
+
+        const staleTab = createTestTabProvider({
+            sessionId: 'stale-joining-tab',
+            token: expiredToken,
+            kernelEnv: createKernelWorkerEnv(host),
+        });
+        providersToDispose.push(staleTab);
+        staleTab.SubscribeToCacheInvalidation();
+        await staleTab.SharedTabKernel!.WaitUntilReady();
+        await flushMicrotasksAndTimers(20);
+
+        expect(freshTab.ConfigData.Token).toBe(freshToken);
+        expect(staleTab.ConfigData.Token).toBe(freshToken);
     });
 
     // ── 4. Cross-Tab RunView L1, In-Flight Coalescing, Batch Splitting & Failover ─

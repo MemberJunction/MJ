@@ -179,28 +179,28 @@ sequenceDiagram
 | `SendSingleMessage(provider, type, message, run?, preview?, credentials?)` | Send one message |
 | `SendMessages(provider, type, message, recipients, preview?, credentials?)` | Send to multiple recipients |
 | `CreateDraft(message, providerName, contextUser?, credentials?)` | Create a draft message |
-| `Send(params, contextUser?)` | V2: compliance-gated send to principals and endpoints |
-| `EvaluateEligibility(params, contextUser?)` | V2: run the compliance gate without sending |
-| `ResolveEndpoints(records, channelID, contextUser?)` | V2: resolve (and register) the endpoints of principal records |
-| `ConfigureV2Dispatch(config)` | V2: set chunking, tracking URL, HMAC secret, enforcement default and work-queue publisher |
-| `StartScheduledDeferralSweep(intervalMs?)` / `StopScheduledDeferralSweep()` | V2: periodically send due deferred and scheduled messages |
-| `ProcessDueScheduledLogs(contextUser?, batchSize?)` | V2: run one sweep pass |
-| `CheckV1ComplianceGate(channelID, address, messageClass?, contextUser?)` / `CheckV1ComplianceGateBatch(...)` | Endpoint-status and suppression check used by the V1 send path |
+| `Send(params, contextUser?)` | Compliance-gated send to principals and endpoints |
+| `EvaluateEligibility(params, contextUser?)` | Run the compliance gate without sending |
+| `ResolveEndpoints(records, channelID, contextUser?)` | Resolve (and register) the endpoints of principal records |
+| `ConfigureDispatch(config)` | Set chunking, tracking URL, HMAC secret, enforcement default and work-queue publisher |
+| `StartScheduledDeferralSweep(intervalMs?)` / `StopScheduledDeferralSweep()` | Periodically send due deferred and scheduled messages |
+| `ProcessDueScheduledLogs(contextUser?, batchSize?)` | Run one sweep pass |
+| `CheckComplianceGate(channelID, address, messageClass?, contextUser?)` / `CheckComplianceGateBatch(...)` | Endpoint-status and suppression check used by direct sends (`SendSingleMessage` / `SendMessages`) |
 
-## Communications V2
+## Compliance Send Pipeline
 
-V2 sends are addressed to principals (records) and endpoints (addresses) under a sender, a channel and a message
+Compliance-gated sends (`Send()`) are addressed to principals (records) and endpoints (addresses) under a sender, a channel and a message
 class. Every recipient passes through a compliance gate before anything reaches the provider, and delivery
 events flow back into suppressions and consent. Read the
-[Communications V2 Guide](../../../guides/COMMUNICATIONS_V2_GUIDE.md) for the data flow, the entities, the
+[Communications Guide](../../../guides/COMMUNICATIONS_GUIDE.md) for the data flow, the entities, the
 deployment requirements and the extension points; this section is the package's API.
 
 ### What this package adds
 
 | Export | Purpose |
 |--------|---------|
-| `CommunicationEngine.Send()`, `EvaluateEligibility()`, `ResolveEndpoints()` | The V2 entry points (table above) |
-| `V2SendService`, `V2DispatchConfig` | The pipeline behind those methods and its settings. Use it through the engine. |
+| `CommunicationEngine.Send()`, `EvaluateEligibility()`, `ResolveEndpoints()` | The compliance-pipeline entry points (table above) |
+| `CommunicationSendService`, `CommunicationDispatchConfig` | The pipeline behind those methods and its settings. Use it through the engine. |
 | `ComplianceGate`, `ComplianceGateEvalOptions` | The gate. Synchronous, no I/O; usable directly in tests and simulators. |
 | `JurisdictionResolver`, `ComplianceMetadataSource` | Jurisdiction expansion and regime/rule selection over the cached metadata |
 | `ConsentModelRuleDriver`, `RequireDoubleOptInRuleDriver`, `ConsentEvidenceRuleDriver`, `ConsentExpiryRuleDriver`, `UnsubscribeMechanismRuleDriver`, `UnsubscribeHonorWindowRuleDriver`, `SenderIdentificationRuleDriver`, `QuietHoursRuleDriver`, `TrackingConsentRuleDriver` | The nine built-in rule drivers |
@@ -215,7 +215,7 @@ deployment requirements and the extension points; this section is the package's 
 
 A new installation cannot send until a sender, a provider, a provider message type and an address mapping for
 the recipient's entity are configured. See
-[Minimum setup to send one email](../../../guides/COMMUNICATIONS_V2_GUIDE.md#minimum-setup-to-send-one-email)
+[Minimum setup to send one email](../../../guides/COMMUNICATIONS_GUIDE.md#minimum-setup-to-send-one-email)
 in the guide.
 
 ```typescript
@@ -343,7 +343,7 @@ ingest events another way.
 ### Configuration
 
 ```typescript
-CommunicationEngine.Instance.ConfigureV2Dispatch({
+CommunicationEngine.Instance.ConfigureDispatch({
     ChunkSize: 50,                     // recipients per comms.dispatch item
     AsyncThreshold: 100,               // above this, publish to the work queue
     BaseTrackingURL: 'https://api.example.org/comms',
@@ -368,15 +368,15 @@ Each call merges into the existing configuration and clears the 60-second caches
 |----------------------|----------|---------|
 | `MJ_COMMS_HMAC_SECRET` | For click tracking | Fallback for `TrackingHMACSecret`. A secret: long, random, the same on every instance. Unset, click links are left as written and open pixels are unsigned. |
 
-MJAPI configures all of this at startup (`ConfigureCommsV2WorkQueue` in `@memberjunction/server`); a standalone
-host must call `ConfigureV2Dispatch()` and, if it wants deferred sends, `StartScheduledDeferralSweep()` itself.
+MJAPI configures all of this at startup (`ConfigureCommsWorkQueue` in `@memberjunction/server`); a standalone
+host must call `ConfigureDispatch()` and, if it wants deferred sends, `StartScheduledDeferralSweep()` itself.
 
-### V1 sends can opt in to the suppression check
+### Direct sends can opt in to the suppression check
 
-V1 `SendSingleMessage()` and `SendMessages()` are unchanged by default. Set `Message.CheckComplianceGate = true`
-on a message, or `MJ_COMMS_V1_COMPLIANCE_GATE=true` for the whole instance, to check the To, CC and BCC
+Direct `SendSingleMessage()` and `SendMessages()` calls are unchanged by default. Set `Message.CheckComplianceGate = true`
+on a message, or `MJ_COMMS_COMPLIANCE_GATE=true` for the whole instance, to check the To, CC and BCC
 addresses against endpoint status and active suppressions before the provider is called. The class is
-`Message.MessageClass` (`Transactional` when absent), so a checked V1 send is blocked by hard bounces, invalid
+`Message.MessageClass` (`Transactional` when absent), so a checked direct send is blocked by hard bounces, invalid
 addresses and erased endpoints, and additionally by complaints, unsubscribes, admin blocks and policy
 suppressions when the caller marks it `Operational` or `Marketing`. Suppressions on a principal that has used
 the address (through `MJ: Communication Endpoint Principals`) count as well as suppressions on the address

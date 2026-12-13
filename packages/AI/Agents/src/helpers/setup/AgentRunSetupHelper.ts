@@ -61,6 +61,10 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
      */
     private resetPerRunState(ctx: AgentRunContext, params: ExecuteAgentParams): void {
         ctx.TreeBudget = undefined;
+        ctx.TreePersistence = null;
+        ctx.OwnsTreePersistence = false;
+        ctx.RunInsertQueued = false;
+        ctx.RunFinalized = false;
         ctx.AgentRun = null;
         ctx.PausedRunOutcome = null;
         if (!params.resumeCheckpointRunId) {
@@ -397,9 +401,7 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
             if (bindingError) {
                 ctx.Hooks.LogStatus(`🚫 ${bindingError}`, false, params);
                 if (ctx.AgentRun) {
-                    ctx.AgentRun.Status = 'Failed';
-                    ctx.AgentRun.ErrorMessage = bindingError;
-                    this.ReleaseFinishedRun(ctx, await ctx.AgentRun.Save());
+                    this.ReleaseFinishedRun(ctx, await this._finalization.PersistEarlyRunFailure(ctx, bindingError));
                 }
                 throw new Error(bindingError);
             }
@@ -732,6 +734,7 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
             });
         }
         await ctx.Hooks.FinalizeRun(this.DeriveRunOutcome(ctx));
+        await this._finalization.ReleaseTreePersistence(ctx);
         this.ClearRunBoundState(ctx);
     }
 
@@ -741,11 +744,7 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
         params: ExecuteAgentParams
     ): Promise<never> {
         ctx.Hooks.LogStatus(`🚫 ${errorMessage}`, false, params);
-        if (ctx.AgentRun) {
-            ctx.AgentRun.Status = 'Failed';
-            ctx.AgentRun.ErrorMessage = errorMessage;
-            await ctx.AgentRun.Save({ SaveReturnMode: 'datestamps_only' });
-        }
+        await this._finalization.PersistEarlyRunFailure(ctx, errorMessage, true);
         throw new Error(errorMessage);
     }
 

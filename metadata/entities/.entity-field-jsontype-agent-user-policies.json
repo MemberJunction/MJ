@@ -56,6 +56,10 @@
           ],
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent User Policies&Name=Settings"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:58.914Z",
+            "checksum": "4793a3afe74ed0159e56573187fb9edb8f1c97b2c94c5f6f12d53dfdf19fef3f"
           }
         }
       ]

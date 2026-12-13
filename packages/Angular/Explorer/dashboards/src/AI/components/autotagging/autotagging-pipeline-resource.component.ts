@@ -332,6 +332,7 @@ export class AutotaggingPipelineResourceComponent extends BaseResourceComponent 
         ]);
         this.loadClassifyPreferences();
         this.applyIncomingConfiguration();
+        this.applyQueryParams(this.GetQueryParams());
         await Promise.all([this.LoadPipelineData(), this.loadInboxPendingCount(), this.loadHealthPendingCount()]);
         await this.loadEntityRecordDocCache();
         this.tabDataLoaded.add('pipeline');
@@ -735,10 +736,25 @@ export class AutotaggingPipelineResourceComponent extends BaseResourceComponent 
         return this.OnNavItemClicked(item);
     }
 
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        const tab = params['tab'] as TabName | undefined;
+        if (tab && IsValidAutotagTab(tab) && tab !== this.ActiveTab) {
+            void this.SwitchTab(tab);
+        }
+    }
+
+    private applyQueryParams(params: Record<string, string>): void {
+        const tab = params['tab'] as TabName | undefined;
+        if (tab && IsValidAutotagTab(tab)) {
+            this.ActiveTab = tab;
+        }
+    }
+
     public async SwitchTab(tab: TabName): Promise<void> {
         if (tab === this.ActiveTab) return;
         this.ActiveTab = tab;
         this.persistClassifyPreferences();
+        this.UpdateQueryParams({ tab: tab !== 'pipeline' ? tab : null });
         this.emitAgentContext();
         this.cdr.detectChanges();
 

@@ -89,7 +89,14 @@
                 <span>My Views</span>
                 <span class="vs-section-count">{{ FilteredMyViews.length }}</span>
               </div>
-              @for (view of FilteredMyViews; track view.id) {
+              @for (group of GroupedMyViews; track group.categoryId ?? '__uncategorized__') {
+                @if (HasCategorizedViews) {
+                  <div class="vs-category-header" data-testid="vs-category-header">
+                    <i class="fa-solid fa-folder-open"></i>
+                    <span>{{ group.categoryName }}</span>
+                  </div>
+                }
+                @for (view of group.views; track view.id) {
                 <div
                   class="vs-card"
                   [class.active]="SelectedViewID === view.id"
@@ -109,6 +116,9 @@
                       }
                       @if (view.isShared) {
                         <span class="vs-shared-badge">Shared</span>
+                      }
+                      @if (view.categoryName) {
+                        <span class="vs-category-badge">{{ view.categoryName }}</span>
                       }
                     </div>
                     @if (view.entity.Description) {
@@ -161,6 +171,7 @@
                     }
                   </div>
                 </div>
+                }
               }
             </div>
           }
@@ -173,7 +184,14 @@
                 <span>Shared With Me</span>
                 <span class="vs-section-count">{{ FilteredSharedViews.length }}</span>
               </div>
-              @for (view of FilteredSharedViews; track view.id) {
+              @for (group of GroupedSharedViews; track group.categoryId ?? '__uncategorized__') {
+                @if (HasCategorizedViews) {
+                  <div class="vs-category-header" data-testid="vs-category-header">
+                    <i class="fa-solid fa-folder-open"></i>
+                    <span>{{ group.categoryName }}</span>
+                  </div>
+                }
+                @for (view of group.views; track view.id) {
                 <div
                   class="vs-card"
                   [class.active]="SelectedViewID === view.id"
@@ -188,6 +206,9 @@
                         <span class="vs-shared-badge">View Only</span>
                       } @else {
                         <span class="vs-shared-badge editable">Can Edit</span>
+                      }
+                      @if (view.categoryName) {
+                        <span class="vs-category-badge">{{ view.categoryName }}</span>
                       }
                     </div>
                     @if (view.entity.Description) {
@@ -239,6 +260,7 @@
                     }
                   </div>
                 </div>
+                }
               }
             </div>
           }
