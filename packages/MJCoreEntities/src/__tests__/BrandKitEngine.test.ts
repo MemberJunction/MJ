@@ -1,18 +1,24 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 let backing: Record<string, unknown[]> = {};
 let loadedConfigs: Array<Record<string, unknown>> = [];
 const logErrorSpy = vi.fn();
 
+const mockRunViewResults = new Map<string, { Success: boolean; Results: unknown[] }>();
+
 vi.mock('@memberjunction/core', () => ({
     BaseEngine: class MockBaseEngine {
+        protected ProviderToUse: unknown;
+        protected ContextUser: unknown;
         static getInstance<T>(): T {
             const ctor = this as unknown as { _testInstance?: T; new (): T };
             if (!ctor._testInstance) ctor._testInstance = new ctor();
             return ctor._testInstance;
         }
-        async Load(configs: Array<Record<string, unknown>>): Promise<void> {
+        async Load(configs: Array<Record<string, unknown>>, provider?: unknown, _force?: boolean, contextUser?: unknown): Promise<void> {
             loadedConfigs = configs;
+            if (provider !== undefined) this.ProviderToUse = provider;
+            if (contextUser !== undefined) this.ContextUser = contextUser;
         }
         GetConfigData<T>(prop: string): T[] {
             return (backing[prop] ?? []) as T[];
@@ -21,13 +27,34 @@ vi.mock('@memberjunction/core', () => ({
             return { prop };
         }
     },
+    RunView: {
+        FromMetadataProvider: () => ({
+            RunView: async (params: { EntityName: string }) =>
+                mockRunViewResults.get(params.EntityName) ?? { Success: true, Results: [] },
+        }),
+    },
+    TransactionVariable: class MockTransactionVariable {
+        constructor(
+            public readonly Name: string,
+            public readonly EntityObject: unknown,
+            public readonly FieldName: string,
+            public readonly Type: 'Define' | 'Use',
+        ) {}
+    },
     LogError: (...args: unknown[]) => logErrorSpy(...args),
     BaseEnginePropertyConfig: class {},
     IMetadataProvider: class {},
     UserInfo: class {},
 }));
 
-import { BrandKitEngine, DEFAULT_BRAND_GENERATION_POLICY } from '../engines/BrandKitEngine';
+import { ThemeEngine } from '@memberjunction/theme-engine';
+import {
+    BrandKitEngine,
+    DEFAULT_BRAND_GENERATION_POLICY,
+    LoadBrandKitThemeSync,
+    type IBrandKitConfiguration,
+    type IBrandKitAssetSnapshotItem,
+} from '../engines/BrandKitEngine';
 import type { MJBrandKitEntity } from '../generated/entity_subclasses';
 
 const ORG_KIT_ID = '11111111-1111-4111-8111-111111111111';
@@ -36,16 +63,42 @@ const COMPANY_B_ID = 'BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB';
 const COMPANY_A_KIT_ID = '22222222-2222-4222-8222-222222222222';
 const COMPANY_B_KIT_ID = '33333333-3333-4333-8333-333333333333';
 const INACTIVE_KIT_ID = '44444444-4444-4444-8444-444444444444';
+const BRAND_PARENT_ID = '66666666-6666-4666-8666-666666666666';
+const BRAND_CHILD_ID = '77777777-7777-4777-8777-777777777777';
+const VERSION_1_ID = '88888888-8888-4888-8888-888888888881';
+const VERSION_2_ID = '88888888-8888-4888-8888-888888888882';
+const VERSION_NEW_ID = '88888888-8888-4888-8888-888888888899';
+
+function makeBrand(overrides: Record<string, unknown> = {}) {
+    return {
+        ID: BRAND_PARENT_ID,
+        Name: 'Acme Corp',
+        Slug: 'acme-corp',
+        ParentBrandID: null,
+        Status: 'Active',
+        ...overrides,
+    };
+}
 
 function makeKit(overrides: Record<string, unknown>) {
     return {
         ID: ORG_KIT_ID,
         Name: 'MemberJunction',
         CompanyID: null,
+        BrandID: null,
+        CurrentPublishedVersionID: null,
         IsDefault: false,
         Status: 'Active',
+        Style: null,
+        StyleObject: null,
+        Voice: null,
+        VoiceObject: null,
+        Configuration: null,
+        ConfigurationObject: null,
         GenerationPolicy: null,
         GenerationPolicyObject: null,
+        NeverInvent: null,
+        NeverInventObject: null,
         ...overrides,
     };
 }
@@ -54,21 +107,149 @@ function makeAsset(overrides: Record<string, unknown>) {
     return {
         ID: '55555555-5555-4555-8555-555555555555',
         BrandKitID: ORG_KIT_ID,
+        FileID: 'f-logo-1',
         Name: 'Primary Logo',
+        AssetType: 'Logo',
+        IsPrimary: true,
         Sequence: 1,
         IsGenerationReference: false,
+        Configuration: null,
+        ConfigurationObject: null,
         ...overrides,
     };
+}
+
+function makeVersion(overrides: Record<string, unknown>) {
+    return {
+        ID: VERSION_1_ID,
+        BrandKitID: ORG_KIT_ID,
+        VersionNumber: 1,
+        Status: 'Published',
+        Configuration: null,
+        ConfigurationObject: null,
+        AssetSnapshot: null,
+        AssetSnapshotObject: null,
+        ChangeSummary: 'Initial release',
+        PublishedAt: new Date('2026-01-01T00:00:00Z'),
+        PublishedByUserID: null,
+        ...overrides,
+    };
+}
+
+interface MockEntityStore {
+    kits: Map<string, Record<string, unknown>>;
+    versions: Map<string, Record<string, unknown>>;
+    assets: Record<string, unknown>[];
+    failKitSave?: boolean;
+    failSupersedeSave?: boolean;
+    failNewVersionSave?: boolean;
+    useTransactionGroup?: boolean;
+    tgSubmitSucceeds?: boolean;
+    tgSubmittedCount: number;
+    tgVariables: unknown[];
+}
+
+function createMockPublishProvider(store: MockEntityStore) {
+    const attachEntityMethods = (entityName: string, row: Record<string, unknown>, isNew: boolean) => {
+        const entity: Record<string, unknown> = {
+            ...row,
+            TransactionGroup: null as unknown,
+            LatestResult: { CompleteMessage: '' },
+            NewRecord() {
+                entity.ID = VERSION_NEW_ID;
+            },
+            async Load(id: string) {
+                const map = entityName === 'MJ: Brand Kits' ? store.kits : store.versions;
+                const found = map.get(id.toLowerCase());
+                if (!found) return false;
+                Object.assign(entity, found);
+                return true;
+            },
+            async Save() {
+                if (entity.TransactionGroup) {
+                    return true;
+                }
+                if (entityName === 'MJ: Brand Kit Versions') {
+                    if (isNew && store.failNewVersionSave) {
+                        entity.LatestResult = { CompleteMessage: 'Version save failed' };
+                        return false;
+                    }
+                    if (!isNew && entity.Status === 'Superseded' && store.failSupersedeSave) {
+                        entity.LatestResult = { CompleteMessage: 'Supersede save failed' };
+                        return false;
+                    }
+                    const id = String(entity.ID || VERSION_NEW_ID);
+                    entity.ID = id;
+                    store.versions.set(id.toLowerCase(), { ...entity });
+                    return true;
+                }
+                if (entityName === 'MJ: Brand Kits') {
+                    if (store.failKitSave) {
+                        entity.LatestResult = { CompleteMessage: 'Kit CurrentPublishedVersionID save failed' };
+                        return false;
+                    }
+                    const id = String(entity.ID);
+                    store.kits.set(id.toLowerCase(), { ...entity });
+                    return true;
+                }
+                return true;
+            },
+            async Delete() {
+                if (entityName === 'MJ: Brand Kit Versions' && entity.ID) {
+                    store.versions.delete(String(entity.ID).toLowerCase());
+                }
+                return true;
+            },
+        };
+        return entity;
+    };
+
+    const provider: Record<string, unknown> = {
+        async GetEntityObject(entityName: string) {
+            return attachEntityMethods(entityName, {}, true);
+        },
+        async RunView(params: { EntityName: string }) {
+            if (params.EntityName === 'MJ: Brand Kit Versions') {
+                return {
+                    Success: true,
+                    Results: Array.from(store.versions.values()).map(v => attachEntityMethods(params.EntityName, v, false)),
+                };
+            }
+            if (params.EntityName === 'MJ: Brand Kit Assets') {
+                return { Success: true, Results: store.assets };
+            }
+            return { Success: true, Results: [] };
+        },
+    };
+
+    if (store.useTransactionGroup) {
+        provider.CreateTransactionGroup = async () => ({
+            AddVariable: (v: unknown) => {
+                store.tgVariables.push(v);
+            },
+            Submit: async () => {
+                store.tgSubmittedCount++;
+                return store.tgSubmitSucceeds !== false;
+            },
+        });
+    }
+
+    return provider;
 }
 
 describe('BrandKitEngine', () => {
     beforeEach(() => {
         backing = {};
         loadedConfigs = [];
+        mockRunViewResults.clear();
         logErrorSpy.mockClear();
     });
 
-    it('Config passes the two expected entity configs with CacheLocal: true', async () => {
+    afterEach(() => {
+        ThemeEngine.ClearBrandKitResolver();
+    });
+
+    it('Config passes the four expected entity configs with CacheLocal: true and exposes Brands/BrandKitVersions observables', async () => {
         await BrandKitEngine.Instance.Config(false);
         expect(loadedConfigs).toEqual([
             {
@@ -83,7 +264,21 @@ describe('BrandKitEngine', () => {
                 PropertyName: '_brandKitAssets',
                 CacheLocal: true,
             },
+            {
+                Type: 'entity',
+                EntityName: 'MJ: Brands',
+                PropertyName: '_brands',
+                CacheLocal: true,
+            },
+            {
+                Type: 'entity',
+                EntityName: 'MJ: Brand Kit Versions',
+                PropertyName: '_brandKitVersions',
+                CacheLocal: true,
+            },
         ]);
+        expect(BrandKitEngine.Instance.Brands$).toEqual({ prop: '_brands' });
+        expect(BrandKitEngine.Instance.BrandKitVersions$).toEqual({ prop: '_brandKitVersions' });
     });
 
     it('GetKitsForCompany returns company kits first (by Name) then org-wide kits, excluding other companies and Inactive kits, comparing companyId case-insensitively', () => {
@@ -228,6 +423,351 @@ describe('BrandKitEngine', () => {
                 AvoidSubjects: [],
             });
             expect(logErrorSpy).toHaveBeenCalledTimes(1);
+        });
+    });
+
+    describe('ResolveBrandKit', () => {
+        const v1Config: IBrandKitConfiguration = {
+            Style: {
+                Palette: [{ Name: 'Primary', Value: '#0076B6' }],
+                Typography: [{ Role: 'Body', FontFamily: 'Inter, sans-serif' }],
+            },
+            TTSVoice: { Provider: 'ElevenLabs', VoiceID: 'tts-voice-v1' },
+            EditorialVoice: {
+                ToneTraits: ['Practical', 'Authoritative'],
+                BannedPhrases: ['synergy'],
+                PreferredTerms: { customers: 'members' },
+            },
+            NeverInvent: ['Exact customer logos'],
+            WebTokens: { BorderRadiusPx: 6, ButtonStyle: 'rounded', Density: 'comfortable' },
+        };
+
+        const v2Config: IBrandKitConfiguration = {
+            Style: {
+                Palette: [{ Name: 'Primary', Value: '#7C3AED' }],
+                Typography: [{ Role: 'Body', FontFamily: 'Plus Jakarta Sans, sans-serif' }],
+            },
+            TTSVoice: { Provider: 'ElevenLabs', VoiceID: 'tts-voice-v2' },
+            EditorialVoice: {
+                ToneTraits: ['Bold', 'Modern'],
+                BannedPhrases: ['legacy'],
+            },
+            NeverInvent: ['Unverified ARR numbers'],
+            WebTokens: { BorderRadiusPx: 14, ButtonStyle: 'pill', Density: 'spacious' },
+        };
+
+        const v1Assets: IBrandKitAssetSnapshotItem[] = [
+            {
+                AssetID: 'a-1',
+                FileID: 'f-1',
+                Name: 'V1 Logo',
+                AssetType: 'LogoMark',
+                IsPrimary: true,
+                PublicURL: 'https://cdn.example.com/v1-logo.svg',
+                AltText: 'V1 Mark',
+            },
+        ];
+
+        const v2Assets: IBrandKitAssetSnapshotItem[] = [
+            {
+                AssetID: 'a-2',
+                FileID: 'f-2',
+                Name: 'V2 Logo',
+                AssetType: 'LogoMark',
+                IsPrimary: true,
+                PublicURL: 'https://cdn.example.com/v2-logo.svg',
+                AltText: 'V2 Mark',
+            },
+        ];
+
+        beforeEach(() => {
+            backing._brands = [
+                makeBrand({ ID: BRAND_PARENT_ID, Name: 'Parent Brand', ParentBrandID: null }),
+                makeBrand({ ID: BRAND_CHILD_ID, Name: 'Child Event Brand', ParentBrandID: BRAND_PARENT_ID }),
+            ];
+            backing._brandKits = [
+                makeKit({
+                    ID: ORG_KIT_ID,
+                    Name: 'Parent Brand Kit',
+                    BrandID: BRAND_PARENT_ID,
+                    CurrentPublishedVersionID: VERSION_2_ID,
+                    IsDefault: true,
+                    Status: 'Active',
+                }),
+            ];
+            backing._brandKitVersions = [
+                makeVersion({
+                    ID: VERSION_1_ID,
+                    BrandKitID: ORG_KIT_ID,
+                    VersionNumber: 1,
+                    Status: 'Superseded',
+                    ConfigurationObject: v1Config,
+                    AssetSnapshotObject: v1Assets,
+                }),
+                makeVersion({
+                    ID: VERSION_2_ID,
+                    BrandKitID: ORG_KIT_ID,
+                    VersionNumber: 2,
+                    Status: 'Published',
+                    ConfigurationObject: v2Config,
+                    AssetSnapshotObject: v2Assets,
+                }),
+            ];
+        });
+
+        it('follows CurrentPublishedVersionID in follow-latest mode and preserves distinct EditorialVoice vs Video Studio TTS Voice', async () => {
+            const resolved = await BrandKitEngine.Instance.ResolveBrandKit({
+                brandKitId: ORG_KIT_ID.toLowerCase(),
+            });
+
+            expect(resolved).not.toBeNull();
+            expect(resolved!.IsPinnedVersion).toBe(false);
+            expect(resolved!.VersionNumber).toBe(2);
+            expect(resolved!.Brand?.ID).toBe(BRAND_PARENT_ID);
+            expect(resolved!.BrandKitVersion?.ID).toBe(VERSION_2_ID);
+            expect(resolved!.Voice?.VoiceID).toBe('tts-voice-v2');
+            expect(resolved!.EditorialVoice).toEqual(v2Config.EditorialVoice);
+            expect(resolved!.NeverInvent).toEqual(['Unverified ARR numbers']);
+            expect(resolved!.WebTokens).toEqual(v2Config.WebTokens);
+            expect(resolved!.AssetSnapshot).toEqual(v2Assets);
+        });
+
+        it('pins to exact immutable version when brandKitVersionId is supplied, unaffected by CurrentPublishedVersionID advancing', async () => {
+            const pinned = await BrandKitEngine.Instance.ResolveBrandKit({
+                brandKitId: ORG_KIT_ID,
+                brandKitVersionId: VERSION_1_ID,
+            });
+
+            expect(pinned).not.toBeNull();
+            expect(pinned!.IsPinnedVersion).toBe(true);
+            expect(pinned!.VersionNumber).toBe(1);
+            expect(pinned!.BrandKitVersion?.ID).toBe(VERSION_1_ID);
+            expect(pinned!.Voice?.VoiceID).toBe('tts-voice-v1');
+            expect(pinned!.EditorialVoice).toEqual(v1Config.EditorialVoice);
+            expect(pinned!.NeverInvent).toEqual(['Exact customer logos']);
+            expect(pinned!.WebTokens).toEqual(v1Config.WebTokens);
+            expect(pinned!.AssetSnapshot).toEqual(v1Assets);
+        });
+
+        it('resolves by brandId including ParentBrandID fallback when sub-brand has no direct kit', async () => {
+            const resolved = await BrandKitEngine.Instance.ResolveBrandKit({ brandId: BRAND_CHILD_ID });
+            expect(resolved).not.toBeNull();
+            expect(resolved!.BrandKit.ID).toBe(ORG_KIT_ID);
+            expect(resolved!.VersionNumber).toBe(2);
+        });
+
+        it('synthesizes resolved kit from live BrandKit and BrandKitAssets when CurrentPublishedVersionID is null (Video Studio back-compat)', async () => {
+            backing._brandKits = [
+                makeKit({
+                    ID: COMPANY_A_KIT_ID,
+                    Name: 'Legacy Video Kit',
+                    Status: 'Active',
+                    CurrentPublishedVersionID: null,
+                    VoiceObject: { Provider: 'ElevenLabs', VoiceID: 'legacy-tts-voice', PronunciationNotes: 'Say M-J' },
+                    StyleObject: { Palette: [{ Name: 'Primary', Value: '#0076B6' }], Typography: [] },
+                    ConfigurationObject: {
+                        EditorialVoice: { ToneTraits: ['Warm'] },
+                        WebTokens: { BorderRadiusPx: 8 },
+                    },
+                    NeverInventObject: ['Do not fabricate testimonials'],
+                }),
+            ];
+            backing._brandKitAssets = [
+                makeAsset({
+                    ID: 'asset-legacy',
+                    BrandKitID: COMPANY_A_KIT_ID,
+                    FileID: 'file-legacy',
+                    Name: 'Legacy Logo',
+                    AssetType: 'Logo',
+                    IsPrimary: true,
+                    ConfigurationObject: { PublicURL: 'https://cdn.example.com/legacy.png', AltText: 'Legacy' },
+                }),
+            ];
+
+            const resolved = await BrandKitEngine.Instance.ResolveBrandKit({ brandKitId: COMPANY_A_KIT_ID });
+            expect(resolved).not.toBeNull();
+            expect(resolved!.BrandKitVersion).toBeNull();
+            expect(resolved!.IsPinnedVersion).toBe(false);
+            expect(resolved!.Voice).toEqual({
+                Provider: 'ElevenLabs',
+                VoiceID: 'legacy-tts-voice',
+                PronunciationNotes: 'Say M-J',
+            });
+            expect(resolved!.EditorialVoice).toEqual({ ToneTraits: ['Warm'] });
+            expect(resolved!.NeverInvent).toEqual(['Do not fabricate testimonials']);
+            expect(resolved!.WebTokens).toEqual({ BorderRadiusPx: 8 });
+            expect(resolved!.AssetSnapshot).toEqual([
+                {
+                    AssetID: 'asset-legacy',
+                    FileID: 'file-legacy',
+                    Name: 'Legacy Logo',
+                    AssetType: 'Logo',
+                    IsPrimary: true,
+                    PublicURL: 'https://cdn.example.com/legacy.png',
+                    AltText: 'Legacy',
+                },
+            ]);
+        });
+
+        it('returns null for unknown brandKitVersionId, mismatched brandKitId+versionId, or unknown brandId', async () => {
+            expect(await BrandKitEngine.Instance.ResolveBrandKit({ brandKitVersionId: 'missing-ver' })).toBeNull();
+            expect(
+                await BrandKitEngine.Instance.ResolveBrandKit({
+                    brandKitId: COMPANY_A_KIT_ID,
+                    brandKitVersionId: VERSION_1_ID,
+                }),
+            ).toBeNull();
+            expect(await BrandKitEngine.Instance.ResolveBrandKit({ brandId: 'missing-brand' })).toBeNull();
+        });
+
+        it('wires ThemeEngine via LoadBrandKitThemeSync without circular imports', async () => {
+            LoadBrandKitThemeSync();
+            const themeResult = await ThemeEngine.ResolveThemeWithBrandKit({
+                ID: 'theme-1',
+                Seeds: JSON.stringify({ primary: '#000000' }),
+                BrandKitID: ORG_KIT_ID,
+            });
+            expect(themeResult.brandKitOverrides['--mj-brand-primary']).toBe('#7c3aed');
+            expect(themeResult.brandKitOverrides['--mj-radius-md']).toBe('14px');
+            expect(themeResult.logos.lightMarkURL).toBe('https://cdn.example.com/v2-logo.svg');
+        });
+    });
+
+    describe('PublishBrandKitVersion', () => {
+        it('persists a new immutable snapshot, transitions prior Published version to Superseded, and updates CurrentPublishedVersionID', async () => {
+            const kitRow = makeKit({
+                ID: ORG_KIT_ID,
+                Name: 'Acme Kit',
+                CurrentPublishedVersionID: VERSION_1_ID,
+                StyleObject: {
+                    Palette: [{ Name: 'Primary', Value: '#0EA5E9' }],
+                    Typography: [{ Role: 'Body', FontFamily: 'Montserrat, sans-serif' }],
+                },
+                VoiceObject: { Provider: 'OpenAI', VoiceID: 'alloy' },
+                ConfigurationObject: {
+                    EditorialVoice: { ToneTraits: ['Clear', 'Concise'] },
+                    WebTokens: { BorderRadiusPx: 10, ButtonStyle: 'rounded', Density: 'comfortable' },
+                },
+                NeverInventObject: ['Do not invent pricing'],
+            });
+            const priorPublishedRow = makeVersion({
+                ID: VERSION_1_ID,
+                BrandKitID: ORG_KIT_ID,
+                VersionNumber: 1,
+                Status: 'Published',
+            });
+
+            const primaryAssetRow: Record<string, unknown> = {
+                ID: 'asset-1',
+                BrandKitID: ORG_KIT_ID,
+                FileID: 'file-1',
+                Name: 'Primary Mark',
+                AssetType: 'LogoMark',
+                IsPrimary: true,
+                Sequence: 1,
+                IsGenerationReference: false,
+                ConfigurationObject: { PublicURL: 'https://cdn.example.com/mark.svg', AltText: 'Mark' },
+            };
+            backing._brandKits = [kitRow];
+            backing._brandKitVersions = [priorPublishedRow];
+            backing._brandKitAssets = [makeAsset(primaryAssetRow)];
+
+            const store: MockEntityStore = {
+                kits: new Map([[ORG_KIT_ID.toLowerCase(), { ...kitRow }]]),
+                versions: new Map([[VERSION_1_ID.toLowerCase(), { ...priorPublishedRow }]]),
+                assets: [primaryAssetRow],
+                tgSubmittedCount: 0,
+                tgVariables: [],
+            };
+            const provider = createMockPublishProvider(store);
+
+            const res = await BrandKitEngine.Instance.PublishBrandKitVersion({
+                brandKitId: ORG_KIT_ID,
+                changeSummary: 'Updated primary color and editorial tone',
+                publishedByUser: { ID: 'user-publisher' } as never,
+                provider: provider as never,
+            });
+
+            expect(res.Success).toBe(true);
+            expect(res.Version).toBeDefined();
+            expect(res.Version!.ID).toBe(VERSION_NEW_ID);
+            expect(res.Version!.VersionNumber).toBe(2);
+            expect(res.Version!.Status).toBe('Published');
+            expect(res.Version!.PublishedByUserID).toBe('user-publisher');
+            expect(res.SupersededVersionIDs).toEqual([VERSION_1_ID]);
+
+            expect(store.versions.get(VERSION_1_ID.toLowerCase())?.Status).toBe('Superseded');
+            expect(store.kits.get(ORG_KIT_ID.toLowerCase())?.CurrentPublishedVersionID).toBe(VERSION_NEW_ID);
+
+            const parsedConfig = JSON.parse(String(res.Version!.Configuration)) as IBrandKitConfiguration;
+            expect(parsedConfig.TTSVoice?.VoiceID).toBe('alloy');
+            expect(parsedConfig.EditorialVoice?.ToneTraits).toEqual(['Clear', 'Concise']);
+            expect(parsedConfig.NeverInvent).toEqual(['Do not invent pricing']);
+            expect(parsedConfig.WebTokens?.BorderRadiusPx).toBe(10);
+
+            const parsedAssets = JSON.parse(String(res.Version!.AssetSnapshot)) as IBrandKitAssetSnapshotItem[];
+            expect(parsedAssets).toHaveLength(1);
+            expect(parsedAssets[0].PublicURL).toBe('https://cdn.example.com/mark.svg');
+
+            // Local cache is immediately updated so follow-latest ResolveBrandKit sees v2
+            const latestResolved = await BrandKitEngine.Instance.ResolveBrandKit({ brandKitId: ORG_KIT_ID });
+            expect(latestResolved?.VersionNumber).toBe(2);
+            expect(latestResolved?.BrandKitVersion?.ID).toBe(VERSION_NEW_ID);
+        });
+
+        it('commits via TransactionGroup when provider supports CreateTransactionGroup', async () => {
+            const kitRow = makeKit({ ID: ORG_KIT_ID, CurrentPublishedVersionID: VERSION_1_ID });
+            const priorRow = makeVersion({ ID: VERSION_1_ID, BrandKitID: ORG_KIT_ID, VersionNumber: 1, Status: 'Published' });
+            backing._brandKits = [kitRow];
+            backing._brandKitVersions = [priorRow];
+
+            const store: MockEntityStore = {
+                kits: new Map([[ORG_KIT_ID.toLowerCase(), { ...kitRow }]]),
+                versions: new Map([[VERSION_1_ID.toLowerCase(), { ...priorRow }]]),
+                assets: [],
+                useTransactionGroup: true,
+                tgSubmitSucceeds: true,
+                tgSubmittedCount: 0,
+                tgVariables: [],
+            };
+            const provider = createMockPublishProvider(store);
+
+            const res = await BrandKitEngine.Instance.PublishBrandKitVersion({
+                brandKitId: ORG_KIT_ID,
+                provider: provider as never,
+            });
+
+            expect(res.Success).toBe(true);
+            expect(store.tgSubmittedCount).toBe(1);
+            expect(res.SupersededVersionIDs).toEqual([VERSION_1_ID]);
+        });
+
+        it('rolls back superseded prior version and deletes new version if BrandKit.Save fails mid-publish', async () => {
+            const kitRow = makeKit({ ID: ORG_KIT_ID, CurrentPublishedVersionID: VERSION_1_ID });
+            const priorRow = makeVersion({ ID: VERSION_1_ID, BrandKitID: ORG_KIT_ID, VersionNumber: 1, Status: 'Published' });
+            backing._brandKits = [kitRow];
+            backing._brandKitVersions = [priorRow];
+
+            const store: MockEntityStore = {
+                kits: new Map([[ORG_KIT_ID.toLowerCase(), { ...kitRow }]]),
+                versions: new Map([[VERSION_1_ID.toLowerCase(), { ...priorRow }]]),
+                assets: [],
+                failKitSave: true,
+                tgSubmittedCount: 0,
+                tgVariables: [],
+            };
+            const provider = createMockPublishProvider(store);
+
+            const res = await BrandKitEngine.Instance.PublishBrandKitVersion({
+                brandKitId: ORG_KIT_ID,
+                provider: provider as never,
+            });
+
+            expect(res.Success).toBe(false);
+            expect(res.ErrorMessage).toContain('Kit CurrentPublishedVersionID save failed');
+            expect(store.versions.get(VERSION_1_ID.toLowerCase())?.Status).toBe('Published');
+            expect(store.versions.has(VERSION_NEW_ID.toLowerCase())).toBe(false);
+            expect(store.kits.get(ORG_KIT_ID.toLowerCase())?.CurrentPublishedVersionID).toBe(VERSION_1_ID);
         });
     });
 
