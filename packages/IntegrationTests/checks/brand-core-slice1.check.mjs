@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { randomUUID } from 'node:crypto';
 import { BRAND_CORE_WORLD, countSeededBrandCoreWorldRecords } from '../world/brand-core-world.mjs';
-import { EntityInfo, UserInfo } from '../../MJCore/dist/index.js';
+import { EntityInfo, RunView, SetProvider, UserInfo } from '../../MJCore/dist/index.js';
+import { UserCache } from '../../GenericDatabaseProvider/dist/index.js';
+import { PostgreSQLDataProvider, PostgreSQLProviderConfigData } from '../../PostgreSQLDataProvider/dist/index.js';
+import { SQLServerDataProvider, SQLServerProviderConfigData } from '../../SQLServerDataProvider/dist/index.js';
 import {
     BrandKitEngine,
     CanonGraphEngine,
@@ -10,6 +15,8 @@ import {
 import { ThemeEngine } from '../../ThemeEngine/dist/index.js';
 import { CommunicationEngineBase } from '../../Communication/base-types/dist/index.js';
 import { CommunicationSendService } from '../../Communication/engine/dist/index.js';
+
+const require = createRequire(import.meta.url);
 
 export function buildWorldEntityInfos() {
     const { entities, roles } = BRAND_CORE_WORLD;
@@ -248,4 +255,401 @@ export async function runBrandCoreSlice1Check(provider) {
         assertionsPassed: assertions.length,
         assertions,
     };
+}
+
+async function createRealPlatformProvider() {
+    const platform = (process.env.DB_PLATFORM ?? 'sqlserver').trim().toLowerCase();
+    const host = process.env.DB_HOST ?? process.env.PG_HOST ?? 'localhost';
+    const port = Number(process.env.DB_PORT ?? process.env.PG_PORT ?? (platform === 'postgresql' ? 5432 : 1433));
+    const database = process.env.DB_DATABASE ?? process.env.PG_DATABASE ?? '';
+    const user = process.env.DB_USERNAME ?? process.env.PG_USERNAME ?? (platform === 'postgresql' ? 'mj_admin' : 'sa');
+    const password = process.env.DB_PASSWORD ?? process.env.PG_PASSWORD ?? '';
+    const coreSchema = process.env.MJ_CORE_SCHEMA ?? '__mj';
+
+    if (platform === 'postgresql') {
+        const cfg = new PostgreSQLProviderConfigData(
+            { Host: host, Port: port, Database: database, User: user, Password: password },
+            coreSchema,
+            0,
+            undefined,
+            undefined,
+            false,
+        );
+        const provider = new PostgreSQLDataProvider();
+        await provider.Config(cfg);
+        return {
+            platform,
+            provider,
+            async close() {
+                if (typeof provider.Close === 'function') {
+                    await provider.Close();
+                } else if (provider.Pool && typeof provider.Pool.end === 'function') {
+                    await provider.Pool.end();
+                }
+            },
+        };
+    }
+
+    const mssql = require('../../SQLServerDataProvider/node_modules/mssql');
+    const pool = await new mssql.ConnectionPool({
+        server: host,
+        port,
+        database,
+        user,
+        password,
+        options: {
+            encrypt: false,
+            trustServerCertificate: true,
+        },
+    }).connect();
+    const cfg = new SQLServerProviderConfigData(pool, coreSchema, 0, undefined, undefined, false);
+    const provider = new SQLServerDataProvider();
+    await provider.Config(cfg);
+    return {
+        platform: 'sqlserver',
+        provider,
+        async close() {
+            await pool.close();
+        },
+    };
+}
+
+/**
+ * Real SQL Server / PostgreSQL dual-database integration check covering BrandKit publication,
+ * failed-write transaction rollback & version-pointer consistency, scoped graph queries
+ * (mixed-case UUIDs + case-distinct text keys + caller/audience permissions), and
+ * caller-specific sender template context reads.
+ */
+export async function runBrandCoreSlice1DbCheck(providerOverride = null) {
+    const conn = providerOverride
+        ? { platform: providerOverride.PlatformKey ?? 'custom', provider: providerOverride, close: async () => {} }
+        : await createRealPlatformProvider();
+    const { provider, platform } = conn;
+    const assertions = [];
+    const recordAssertion = (name) => assertions.push(name);
+    const createdRecords = [];
+
+    try {
+        SetProvider(provider);
+        if (!providerOverride) {
+            await UserCache.Instance.Refresh(provider);
+        }
+
+        const systemUser =
+            UserCache.Instance?.Users?.find((u) => u.IsActive && u.Type?.trim().toLowerCase() === 'owner') ??
+            UserCache.Instance?.Users?.find((u) => u.IsActive) ??
+            provider.CurrentUser;
+        assert.ok(systemUser, 'Active Owner/System User must exist for DB integration test');
+
+        const restrictedUser = new UserInfo(null, {
+            ID: randomUUID(),
+            Name: 'Brand Core Restricted Checker',
+            Email: `restricted-${randomUUID().slice(0, 8)}@example.org`,
+            Type: 'User',
+            IsActive: true,
+            UserRoles: [],
+        });
+
+        const tag = randomUUID().slice(0, 8);
+        const trackCleanup = (entityName, id) => {
+            if (id) createdRecords.push({ entityName, id });
+        };
+
+        // 1. Seed Brand and BrandKit in real DB via BaseEntity
+        const brand = await provider.GetEntityObject('MJ: Brands', systemUser);
+        brand.NewRecord();
+        brand.Name = `Integration Brand ${tag}`;
+        brand.Slug = `integration-brand-${tag}`;
+        brand.Status = 'Active';
+        assert.equal(await brand.Save(), true, `Failed saving Brand: ${brand.LatestResult?.CompleteMessage}`);
+        trackCleanup('MJ: Brands', brand.ID);
+
+        const kit = await provider.GetEntityObject('MJ: Brand Kits', systemUser);
+        kit.NewRecord();
+        kit.Name = `Integration Kit ${tag}`;
+        kit.BrandID = brand.ID;
+        kit.IsDefault = false;
+        kit.Status = 'Active';
+        kit.Configuration = JSON.stringify({
+            Style: { Palette: [{ Name: 'Primary', Value: '#0F172A' }], Typography: [] },
+            EditorialVoice: { ToneTraits: ['Precise'], VoiceDescription: 'Integration voice' },
+            WebTokens: { BorderRadiusPx: 8, ButtonStyle: 'rounded', Density: 'comfortable' },
+            GenerationPolicy: { AllowGeneratedImages: true, AllowGeneratedVideo: false, AllowSyntheticPeople: false, AvoidSubjects: [] },
+            NeverInvent: ['Never fabricate citations'],
+        });
+        assert.equal(await kit.Save(), true, `Failed saving BrandKit: ${kit.LatestResult?.CompleteMessage}`);
+        trackCleanup('MJ: Brand Kits', kit.ID);
+
+        await BrandKitEngine.Instance.Config(true, systemUser, provider);
+
+        // 2. Publish v1 & v2 atomically through real DB provider TransactionGroup
+        const pub1 = await BrandKitEngine.Instance.PublishBrandKitVersion({
+            brandKitId: kit.ID,
+            versionLabel: 'v1.0.0',
+            publishedByUser: systemUser,
+            provider,
+        });
+        assert.equal(pub1.Success, true, pub1.ErrorMessage);
+        trackCleanup('MJ: Brand Kit Versions', pub1.Version.ID);
+
+        const kitForUpdate = await provider.GetEntityObject('MJ: Brand Kits', systemUser);
+        assert.equal(await kitForUpdate.Load(kit.ID), true);
+        kitForUpdate.Configuration = JSON.stringify({
+            Style: { Palette: [{ Name: 'Primary', Value: '#1D4ED8' }], Typography: [] },
+            EditorialVoice: { ToneTraits: ['Executive'], VoiceDescription: 'Updated voice' },
+            WebTokens: { BorderRadiusPx: 12, ButtonStyle: 'pill', Density: 'spacious' },
+            GenerationPolicy: { AllowGeneratedImages: true, AllowGeneratedVideo: true, AllowSyntheticPeople: false, AvoidSubjects: [] },
+            NeverInvent: ['Never fabricate citations'],
+        });
+        assert.equal(await kitForUpdate.Save(), true);
+
+        const pub2 = await BrandKitEngine.Instance.PublishBrandKitVersion({
+            brandKitId: kit.ID,
+            versionLabel: 'v2.0.0',
+            publishedByUser: systemUser,
+            provider,
+        });
+        assert.equal(pub2.Success, true, pub2.ErrorMessage);
+        trackCleanup('MJ: Brand Kit Versions', pub2.Version.ID);
+
+        const rv = RunView.FromMetadataProvider(provider);
+        const versionsCheck = await rv.RunView(
+            {
+                EntityName: 'MJ: Brand Kit Versions',
+                ExtraFilter: `BrandKitID='${kit.ID}'`,
+                OrderBy: 'VersionNumber ASC',
+                ResultType: 'simple',
+            },
+            systemUser,
+        );
+        assert.equal(versionsCheck.Success, true);
+        assert.equal(versionsCheck.Results.length, 2);
+        assert.equal(versionsCheck.Results[0].Status, 'Superseded');
+        assert.equal(versionsCheck.Results[1].Status, 'Published');
+
+        const kitCheck = await rv.RunView(
+            {
+                EntityName: 'MJ: Brand Kits',
+                ExtraFilter: `ID='${kit.ID}'`,
+                ResultType: 'simple',
+            },
+            systemUser,
+        );
+        assert.equal(kitCheck.Success, true);
+        assert.equal(kitCheck.Results[0].CurrentPublishedVersionID.toLowerCase(), pub2.Version.ID.toLowerCase());
+        recordAssertion('db-publish-v1-v2-atomic-and-pointer-consistent');
+
+        // 3. Failed write keeps DB version pointer intact on pub2 and persists no partial v3
+        const deniedMissingPrincipal = await BrandKitEngine.Instance.PublishBrandKitVersion({
+            brandKitId: kit.ID,
+            provider,
+        });
+        assert.equal(deniedMissingPrincipal.Success, false);
+
+        if (typeof provider.CreateTransactionGroup === 'function') {
+            const tg = await provider.CreateTransactionGroup();
+            const updatedKit = await provider.GetEntityObject('MJ: Brand Kits', systemUser);
+            assert.equal(await updatedKit.Load(kit.ID), true);
+            const originalKitName = updatedKit.Name;
+            updatedKit.Name = `${originalKitName} Should Rollback`;
+            updatedKit.TransactionGroup = tg;
+            await updatedKit.Save();
+
+            const invalidVer = await provider.GetEntityObject('MJ: Brand Kit Versions', systemUser);
+            invalidVer.NewRecord();
+            invalidVer.BrandKitID = '00000000-0000-0000-0000-000000000000';
+            invalidVer.VersionNumber = 99;
+            invalidVer.Status = 'Published';
+            invalidVer.Configuration = '{}';
+            invalidVer.TransactionGroup = tg;
+            await invalidVer.Save();
+
+            let tgCommitted = false;
+            try {
+                tgCommitted = await tg.Submit();
+            } catch {
+                tgCommitted = false;
+            }
+            assert.equal(tgCommitted, false, 'TransactionGroup with invalid FK write must abort');
+
+            const verifyKit = await provider.GetEntityObject('MJ: Brand Kits', systemUser);
+            assert.equal(await verifyKit.Load(kit.ID), true);
+            assert.equal(verifyKit.Name, originalKitName, 'Rolled back BrandKit Name must match original');
+        }
+
+        const afterFailedVersions = await rv.RunView(
+            {
+                EntityName: 'MJ: Brand Kit Versions',
+                ExtraFilter: `BrandKitID='${kit.ID}'`,
+                ResultType: 'simple',
+            },
+            systemUser,
+        );
+        assert.equal(afterFailedVersions.Results.length, 2);
+        const afterFailedKit = await rv.RunView(
+            {
+                EntityName: 'MJ: Brand Kits',
+                ExtraFilter: `ID='${kit.ID}'`,
+                ResultType: 'simple',
+            },
+            systemUser,
+        );
+        assert.equal(afterFailedKit.Results[0].CurrentPublishedVersionID.toLowerCase(), pub2.Version.ID.toLowerCase());
+        recordAssertion('db-failed-publish-preserves-version-pointer');
+
+        // 4. Draft rejection & pin-vs-follow-latest against DB-loaded cache
+        const draftVersion = await provider.GetEntityObject('MJ: Brand Kit Versions', systemUser);
+        draftVersion.NewRecord();
+        draftVersion.BrandKitID = kit.ID;
+        draftVersion.VersionNumber = 3;
+        draftVersion.Status = 'Draft';
+        draftVersion.Configuration = kitForUpdate.Configuration;
+        assert.equal(await draftVersion.Save(), true);
+        trackCleanup('MJ: Brand Kit Versions', draftVersion.ID);
+
+        await BrandKitEngine.Instance.Config(true, systemUser, provider);
+        assert.equal(await BrandKitEngine.Instance.ResolveBrandKit({ brandKitVersionId: draftVersion.ID }), null);
+        const pinned = await BrandKitEngine.Instance.ResolveBrandKit({ brandKitVersionId: pub1.Version.ID });
+        const latest = await BrandKitEngine.Instance.ResolveBrandKit({ brandKitId: kit.ID });
+        assert.equal(pinned?.VersionNumber, 1);
+        assert.equal(latest?.VersionNumber, 2);
+        recordAssertion('db-draft-pin-rejected-and-pin-vs-follow-latest-consistent');
+
+        // 5. Scoped graph queries: mixed-case stored UUID + case-distinct text keys + permission checks
+        const graphTypeRes = await rv.RunView(
+            {
+                EntityName: 'MJ: Graph Types',
+                ExtraFilter: 'IsCanon=1',
+                MaxRows: 1,
+                ResultType: 'simple',
+            },
+            systemUser,
+        );
+        if (graphTypeRes.Success && graphTypeRes.Results.length > 0) {
+            const canonTypeId = graphTypeRes.Results[0].ID;
+            const mixedScopeUuid = `AaBbCcDd-1111-4222-8333-${tag}0001`.slice(0, 36);
+            const brandGraph = await provider.GetEntityObject('MJ: Graphs', systemUser);
+            brandGraph.NewRecord();
+            brandGraph.Name = `DB Brand Scope Graph ${tag}`;
+            brandGraph.GraphTypeID = canonTypeId;
+            brandGraph.LoadMode = 'Preload';
+            brandGraph.Status = 'Active';
+            brandGraph.ScopeEntityID = provider.EntityByName('MJ: Brands').ID;
+            brandGraph.ScopeRecordID = mixedScopeUuid;
+            assert.equal(await brandGraph.Save(), true, brandGraph.LatestResult?.CompleteMessage);
+            trackCleanup('MJ: Graphs', brandGraph.ID);
+
+            const textKeyGraph = await provider.GetEntityObject('MJ: Graphs', systemUser);
+            textKeyGraph.NewRecord();
+            textKeyGraph.Name = `DB Text Scope Graph Upper ${tag}`;
+            textKeyGraph.GraphTypeID = canonTypeId;
+            textKeyGraph.LoadMode = 'Preload';
+            textKeyGraph.Status = 'Active';
+            textKeyGraph.ScopeEntityID = provider.EntityByName('MJ: Brands').ID;
+            textKeyGraph.ScopeRecordID = `acct-ABC-${tag}`;
+            assert.equal(await textKeyGraph.Save(), true, textKeyGraph.LatestResult?.CompleteMessage);
+            trackCleanup('MJ: Graphs', textKeyGraph.ID);
+
+            await GraphEngine.Instance.Config(true, systemUser, provider);
+            const matchedMixed = await CanonGraphEngine.Instance.GetGraphsForScope(
+                'MJ: Brands',
+                mixedScopeUuid.toLowerCase(),
+                systemUser,
+                { Provider: provider },
+            );
+            assert.ok(matchedMixed.some((g) => g.ID.toLowerCase() === brandGraph.ID.toLowerCase()));
+
+            const matchedTextUpper = await CanonGraphEngine.Instance.GetGraphsForScope(
+                'MJ: Brands',
+                `acct-ABC-${tag}`,
+                systemUser,
+                { Provider: provider },
+            );
+            assert.ok(matchedTextUpper.some((g) => g.ID.toLowerCase() === textKeyGraph.ID.toLowerCase()));
+
+            const missedTextWrongCase = await CanonGraphEngine.Instance.GetGraphsForScope(
+                'MJ: Brands',
+                `acct-abc-${tag}`,
+                systemUser,
+                { Provider: provider },
+            );
+            assert.equal(missedTextWrongCase.some((g) => g.ID.toLowerCase() === textKeyGraph.ID.toLowerCase()), false);
+            assert.deepEqual(
+                await CanonGraphEngine.Instance.GetGraphsForBrand(brand.ID, restrictedUser, {
+                    Provider: provider,
+                    User: systemUser,
+                }),
+                [],
+            );
+            recordAssertion('db-scoped-graph-mixed-uuid-text-key-and-principal-guards');
+        }
+
+        // 6. Caller-specific sender context reads on real provider
+        const senderTypeRes = await rv.RunView(
+            {
+                EntityName: 'MJ: Communication Sender Types',
+                ExtraFilter: "Status='Active'",
+                MaxRows: 1,
+                ResultType: 'simple',
+            },
+            systemUser,
+        );
+        if (senderTypeRes.Success && senderTypeRes.Results.length > 0) {
+            await CommunicationEngineBase.Instance.Config(true, systemUser, provider);
+            const sender = await provider.GetEntityObject('MJ: Communication Senders', systemUser);
+            sender.NewRecord();
+            sender.CommunicationSenderTypeID = senderTypeRes.Results[0].ID;
+            sender.Name = `DB Brand Sender ${tag}`;
+            sender.BrandKitID = kit.ID;
+            sender.Status = 'Active';
+            sender.IsDefault = false;
+            sender.TemplateContext = JSON.stringify({ EnvTag: tag });
+            assert.equal(await sender.Save(), true, sender.LatestResult?.CompleteMessage);
+            trackCleanup('MJ: Communication Senders', sender.ID);
+
+            const sendService = new CommunicationSendService();
+            const sysCtx = await sendService.ResolveSenderTemplateContext(sender.ID, systemUser);
+            assert.equal(sysCtx['EnvTag'], tag);
+            assert.equal(sysCtx['PrimaryColor'], '#1D4ED8');
+
+            const restrictedCtx = await sendService.ResolveSenderTemplateContext(sender.ID, restrictedUser);
+            assert.equal(restrictedCtx['PrimaryColor'], undefined);
+            recordAssertion('db-caller-specific-sender-context-verified');
+        }
+
+        return {
+            check: 'brand-core-slice1',
+            platform,
+            passed: true,
+            assertionsPassed: assertions.length,
+            assertions,
+        };
+    } finally {
+        try {
+            const cleanupUser =
+                UserCache.Instance?.Users?.find((u) => u.IsActive && u.Type?.trim().toLowerCase() === 'owner') ??
+                UserCache.Instance?.Users?.find((u) => u.IsActive) ??
+                provider.CurrentUser;
+            // Clear BrandKit.CurrentPublishedVersionID before deleting versions
+            for (const rec of createdRecords) {
+                if (rec.entityName === 'MJ: Brand Kits') {
+                    const kit = await provider.GetEntityObject('MJ: Brand Kits', cleanupUser);
+                    if (await kit.Load(rec.id)) {
+                        kit.CurrentPublishedVersionID = null;
+                        await kit.Save();
+                    }
+                }
+            }
+            for (let i = createdRecords.length - 1; i >= 0; i--) {
+                const rec = createdRecords[i];
+                const ent = await provider.GetEntityObject(rec.entityName, cleanupUser);
+                if (await ent.Load(rec.id)) {
+                    await ent.Delete();
+                }
+            }
+        } catch {
+            // best-effort test cleanup
+        }
+        await conn.close();
+    }
 }

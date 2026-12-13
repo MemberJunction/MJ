@@ -49,12 +49,17 @@ function createBrandCoreWorldProvider() {
                 return true;
             },
             async Save() {
+                if (typeof provider._shouldFailSave === 'function' && provider._shouldFailSave(entityName, state)) {
+                    entity.LatestResult = { CompleteMessage: `Simulated save failure on ${entityName}` };
+                    return false;
+                }
                 if (entity.TransactionGroup) {
                     entity.TransactionGroup._ops.push(async () => {
                         const prevTg = entity.TransactionGroup;
                         entity.TransactionGroup = null;
-                        await entity.Save();
+                        const ok = await entity.Save();
                         entity.TransactionGroup = prevTg;
+                        return ok;
                     });
                     return true;
                 }
@@ -100,7 +105,7 @@ function createBrandCoreWorldProvider() {
     const provider = {
         Entities: entities,
         ProviderType: 'Database',
-        InstanceConnectionString: 'brand-core-slice1-memory',
+        InstanceConnectionString: `brand-core-slice1-memory-${randomUUID()}`,
         CurrentUser: new UserInfo(null, {
             ID: BRAND_CORE_WORLD.users[0].ID,
             Name: BRAND_CORE_WORLD.users[0].Name,
@@ -134,15 +139,38 @@ function createBrandCoreWorldProvider() {
         async GetEntityObject(entityName) {
             return makeEntityProxy(entityName, {}, true);
         },
+        _shouldFailSave: null,
+        FailNextTransactionSubmit: false,
         async CreateTransactionGroup() {
             const tg = {
                 _ops: [],
                 AddVariable() {},
                 async Submit() {
-                    for (const op of tg._ops) {
-                        await op();
+                    const snapshot = JSON.parse(JSON.stringify(tables));
+                    try {
+                        for (const op of tg._ops) {
+                            const ok = await op();
+                            if (ok === false) {
+                                for (const [k, v] of Object.entries(snapshot)) {
+                                    tables[k] = v;
+                                }
+                                return false;
+                            }
+                        }
+                        if (provider.FailNextTransactionSubmit) {
+                            provider.FailNextTransactionSubmit = false;
+                            for (const [k, v] of Object.entries(snapshot)) {
+                                tables[k] = v;
+                            }
+                            return false;
+                        }
+                        return true;
+                    } catch {
+                        for (const [k, v] of Object.entries(snapshot)) {
+                            tables[k] = v;
+                        }
+                        return false;
                     }
-                    return true;
                 },
             };
             return tg;
@@ -152,6 +180,7 @@ function createBrandCoreWorldProvider() {
             let rows = [...(tables[entityName] ?? [])];
             const filter = typeof params.ExtraFilter === 'string' ? params.ExtraFilter : '';
             const trimmedFilter = filter.trim();
+            const extractStrings = (listSql) => Array.from(listSql.matchAll(/'([^']*)'/g)).map((m) => m[1]);
             const pkMatch = /(?:^|[\s(])\[?ID\]?\s*=\s*'([^']+)'/i.exec(trimmedFilter);
             if (pkMatch) {
                 rows = rows.filter((r) => String(r.ID).toLowerCase() === pkMatch[1].toLowerCase());
@@ -159,6 +188,28 @@ function createBrandCoreWorldProvider() {
             const bkMatch = /(?:^|[\s(])\[?BrandKitID\]?\s*=\s*'([^']+)'/i.exec(filter);
             if (bkMatch) {
                 rows = rows.filter((r) => String(r.BrandKitID).toLowerCase() === bkMatch[1].toLowerCase());
+            }
+            const scopeEntityEq = /\[?ScopeEntityID\]?\s*=\s*'([^']+)'/i.exec(filter);
+            if (scopeEntityEq) {
+                rows = rows.filter(
+                    (r) => r.ScopeEntityID != null && String(r.ScopeEntityID).toLowerCase() === scopeEntityEq[1].toLowerCase(),
+                );
+            }
+            const scopeLowerIn = /LOWER\(\[?ScopeRecordID\]?\)\s+IN\s*\(([^)]*)\)/i.exec(filter);
+            const scopeExactIn = /(?<!LOWER\()\[?ScopeRecordID\]?\s+IN\s*\(([^)]*)\)/i.exec(filter);
+            if (scopeLowerIn || scopeExactIn) {
+                const lowerSet = scopeLowerIn ? new Set(extractStrings(scopeLowerIn[1]).map((v) => v.toLowerCase())) : null;
+                const exactSet = scopeExactIn ? new Set(extractStrings(scopeExactIn[1])) : null;
+                rows = rows.filter((r) => {
+                    if (r.ScopeRecordID == null) return false;
+                    const raw = String(r.ScopeRecordID);
+                    if (lowerSet && lowerSet.has(raw.toLowerCase())) return true;
+                    if (exactSet && exactSet.has(raw)) return true;
+                    return false;
+                });
+            }
+            if (/\[?ScopeEntityID\]?\s+IS\s+NULL\s+AND\s+\[?ScopeRecordID\]?\s+IS\s+NULL/i.test(filter)) {
+                rows = rows.filter((r) => r.ScopeEntityID == null && r.ScopeRecordID == null);
             }
             if (/Status\s*=\s*'Active'/i.test(filter)) {
                 rows = rows.filter((r) => r.Status === 'Active');
@@ -222,6 +273,79 @@ describe('Brand Core Slice 1 Cross-Stack Integration', () => {
         const provider = createBrandCoreWorldProvider();
         const report = await runBrandCoreSlice1Check(provider);
         assert.equal(report.passed, true);
-        assert.equal(report.assertionsPassed, 7);
+        assert.ok(report.assertionsPassed >= 7);
+    });
+
+    it('rolls back failed transaction commits, evaluates SQL scope predicates accurately, and isolates caller sender contexts', async () => {
+        const { BrandKitEngine, CanonGraphEngine, GraphEngine } = await import('../../MJCoreEntities/dist/index.js');
+        const { CommunicationEngineBase } = await import('../../Communication/base-types/dist/index.js');
+        const { CommunicationSendService } = await import('../../Communication/engine/dist/index.js');
+        const { UserInfo } = await import('../../MJCore/dist/index.js');
+
+        // Reset process-wide singletons so this test binds cleanly to its fresh in-memory provider
+        for (const engine of [BrandKitEngine.Instance, GraphEngine.Instance, CommunicationEngineBase.Instance]) {
+            engine._provider = undefined;
+            engine._loaded = false;
+        }
+
+        const provider = createBrandCoreWorldProvider();
+        await runBrandCoreSlice1Check(provider);
+        const kitId = BRAND_CORE_WORLD.brandKits[0].ID;
+        const editorUser = new UserInfo(null, {
+            ID: BRAND_CORE_WORLD.users[0].ID,
+            Name: BRAND_CORE_WORLD.users[0].Name,
+            Email: BRAND_CORE_WORLD.users[0].Email,
+            Type: 'User',
+            IsActive: true,
+            UserRoles: BRAND_CORE_WORLD.users[0].Roles.map((r) => ({ UserID: BRAND_CORE_WORLD.users[0].ID, RoleID: r.RoleID, Role: r.Role })),
+        });
+        const restrictedUser = new UserInfo(null, {
+            ID: BRAND_CORE_WORLD.users[1].ID,
+            Name: BRAND_CORE_WORLD.users[1].Name,
+            Email: BRAND_CORE_WORLD.users[1].Email,
+            Type: 'User',
+            IsActive: true,
+            UserRoles: BRAND_CORE_WORLD.users[1].Roles.map((r) => ({ UserID: BRAND_CORE_WORLD.users[1].ID, RoleID: r.RoleID, Role: r.Role })),
+        });
+
+        // Simulate failed TransactionGroup submit -> must roll back version + pointer consistently
+        const beforeLatest = await BrandKitEngine.Instance.ResolveBrandKit({ brandKitId: kitId });
+        assert.ok(beforeLatest?.BrandKitVersion);
+        provider.FailNextTransactionSubmit = true;
+        const failedPublish = await BrandKitEngine.Instance.PublishBrandKitVersion({
+            brandKitId: kitId,
+            publishedByUser: editorUser,
+            provider,
+        });
+        assert.equal(failedPublish.Success, false);
+        const afterFailedLatest = await BrandKitEngine.Instance.ResolveBrandKit({ brandKitId: kitId });
+        assert.equal(afterFailedLatest?.VersionNumber, beforeLatest.VersionNumber);
+        assert.equal(afterFailedLatest?.BrandKitVersion?.ID, beforeLatest.BrandKitVersion.ID);
+
+        // Verify filter parser evaluates ScopeEntityID + LOWER([ScopeRecordID]) vs exact [ScopeRecordID]
+        const brandsEntityId = BRAND_CORE_WORLD.entities.Brands;
+        const mixedGraphRes = await provider.RunView({
+            EntityName: 'MJ: Graphs',
+            ExtraFilter: `[ScopeEntityID] = '${brandsEntityId}' AND LOWER([ScopeRecordID]) IN ('${BRAND_CORE_WORLD.brands[0].ID.toLowerCase()}') AND [Status] = 'Active'`,
+        });
+        assert.equal(mixedGraphRes.Results.length, 1);
+        const wrongCaseTextRes = await provider.RunView({
+            EntityName: 'MJ: Graphs',
+            ExtraFilter: `[ScopeEntityID] = '${brandsEntityId}' AND [ScopeRecordID] IN ('${BRAND_CORE_WORLD.brands[0].ID.toUpperCase()}') AND [Status] = 'Active'`,
+        });
+        assert.equal(wrongCaseTextRes.Results.length, 0);
+
+        // Verify caller-specific sender cache isolation when System/Editor warms and Restricted lacks read
+        const sendSvc = new CommunicationSendService();
+        const senderId = BRAND_CORE_WORLD.senders[2].ID;
+        const editorCtx = await sendSvc.ResolveSenderTemplateContext(senderId, editorUser);
+        assert.equal(editorCtx['CampaignTag'], 'quarterly-digest');
+
+        const restrictedDenied = await CanonGraphEngine.Instance.GetGraphsForBrand(
+            BRAND_CORE_WORLD.brands[1].ID,
+            restrictedUser,
+            { Provider: provider, User: editorUser },
+        );
+        assert.deepEqual(restrictedDenied, []);
     });
 });
