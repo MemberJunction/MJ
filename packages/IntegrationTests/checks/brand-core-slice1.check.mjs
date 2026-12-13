@@ -370,12 +370,23 @@ export async function runBrandCoreSlice1DbCheck(providerOverride = null) {
         kit.BrandID = brand.ID;
         kit.IsDefault = false;
         kit.Status = 'Active';
+        kit.Style = JSON.stringify({
+            Palette: [
+                { Name: 'Primary', Value: '#0F172A' },
+                { Name: 'Accent', Value: '#06B6D4' },
+            ],
+            Typography: [],
+        });
+        kit.GenerationPolicy = JSON.stringify({
+            AllowGeneratedImages: true,
+            AllowGeneratedVideo: false,
+            AllowSyntheticPeople: false,
+            AvoidSubjects: [],
+        });
+        kit.NeverInvent = JSON.stringify(['Never fabricate citations']);
         kit.Configuration = JSON.stringify({
-            Style: { Palette: [{ Name: 'Primary', Value: '#0F172A' }], Typography: [] },
             EditorialVoice: { ToneTraits: ['Precise'], VoiceDescription: 'Integration voice' },
             WebTokens: { BorderRadiusPx: 8, ButtonStyle: 'rounded', Density: 'comfortable' },
-            GenerationPolicy: { AllowGeneratedImages: true, AllowGeneratedVideo: false, AllowSyntheticPeople: false, AvoidSubjects: [] },
-            NeverInvent: ['Never fabricate citations'],
         });
         assert.equal(await kit.Save(), true, `Failed saving BrandKit: ${kit.LatestResult?.CompleteMessage}`);
         trackCleanup('MJ: Brand Kits', kit.ID);
@@ -385,7 +396,7 @@ export async function runBrandCoreSlice1DbCheck(providerOverride = null) {
         // 2. Publish v1 & v2 atomically through real DB provider TransactionGroup
         const pub1 = await BrandKitEngine.Instance.PublishBrandKitVersion({
             brandKitId: kit.ID,
-            versionLabel: 'v1.0.0',
+            changeSummary: 'v1.0.0',
             publishedByUser: systemUser,
             provider,
         });
@@ -394,23 +405,42 @@ export async function runBrandCoreSlice1DbCheck(providerOverride = null) {
 
         const kitForUpdate = await provider.GetEntityObject('MJ: Brand Kits', systemUser);
         assert.equal(await kitForUpdate.Load(kit.ID), true);
+        kitForUpdate.Style = JSON.stringify({
+            Palette: [
+                { Name: 'Primary', Value: '#1D4ED8' },
+                { Name: 'Accent', Value: '#10B981' },
+            ],
+            Typography: [],
+        });
+        kitForUpdate.GenerationPolicy = JSON.stringify({
+            AllowGeneratedImages: true,
+            AllowGeneratedVideo: true,
+            AllowSyntheticPeople: false,
+            AvoidSubjects: [],
+        });
+        kitForUpdate.NeverInvent = JSON.stringify(['Never fabricate citations']);
         kitForUpdate.Configuration = JSON.stringify({
-            Style: { Palette: [{ Name: 'Primary', Value: '#1D4ED8' }], Typography: [] },
             EditorialVoice: { ToneTraits: ['Executive'], VoiceDescription: 'Updated voice' },
             WebTokens: { BorderRadiusPx: 12, ButtonStyle: 'pill', Density: 'spacious' },
-            GenerationPolicy: { AllowGeneratedImages: true, AllowGeneratedVideo: true, AllowSyntheticPeople: false, AvoidSubjects: [] },
-            NeverInvent: ['Never fabricate citations'],
         });
         assert.equal(await kitForUpdate.Save(), true);
 
         const pub2 = await BrandKitEngine.Instance.PublishBrandKitVersion({
             brandKitId: kit.ID,
-            versionLabel: 'v2.0.0',
+            changeSummary: 'v2.0.0',
             publishedByUser: systemUser,
             provider,
         });
         assert.equal(pub2.Success, true, pub2.ErrorMessage);
         trackCleanup('MJ: Brand Kit Versions', pub2.Version.ID);
+
+        const resolvedV2 = await BrandKitEngine.Instance.ResolveBrandKit({ brandKitId: kit.ID });
+        assert.ok(resolvedV2);
+        assert.equal(resolvedV2.Style?.Palette?.[0]?.Value, '#1D4ED8');
+        assert.equal(resolvedV2.GenerationPolicy.AllowGeneratedVideo, true);
+        assert.deepEqual(resolvedV2.NeverInvent, ['Never fabricate citations']);
+        assert.deepEqual(resolvedV2.EditorialVoice?.ToneTraits, ['Executive']);
+        assert.equal(resolvedV2.WebTokens?.BorderRadiusPx, 12);
 
         const rv = RunView.FromMetadataProvider(provider);
         const versionsCheck = await rv.RunView(
@@ -439,53 +469,42 @@ export async function runBrandCoreSlice1DbCheck(providerOverride = null) {
         assert.equal(kitCheck.Results[0].CurrentPublishedVersionID.toLowerCase(), pub2.Version.ID.toLowerCase());
         recordAssertion('db-publish-v1-v2-atomic-and-pointer-consistent');
 
-        // 3. Failed write keeps DB version pointer intact on pub2 and persists no partial v3
+        // 3. Failed PublishBrandKitVersion writes keep DB version pointer intact on pub2 and persist no partial v3
         const deniedMissingPrincipal = await BrandKitEngine.Instance.PublishBrandKitVersion({
             brandKitId: kit.ID,
             provider,
         });
         assert.equal(deniedMissingPrincipal.Success, false);
 
-        if (typeof provider.CreateTransactionGroup === 'function') {
-            const tg = await provider.CreateTransactionGroup();
-            const updatedKit = await provider.GetEntityObject('MJ: Brand Kits', systemUser);
-            assert.equal(await updatedKit.Load(kit.ID), true);
-            const originalKitName = updatedKit.Name;
-            updatedKit.Name = `${originalKitName} Should Rollback`;
-            updatedKit.TransactionGroup = tg;
-            await updatedKit.Save();
-
-            const invalidVer = await provider.GetEntityObject('MJ: Brand Kit Versions', systemUser);
-            invalidVer.NewRecord();
-            invalidVer.BrandKitID = '00000000-0000-0000-0000-000000000000';
-            invalidVer.VersionNumber = 99;
-            invalidVer.Status = 'Published';
-            invalidVer.Configuration = '{}';
-            invalidVer.TransactionGroup = tg;
-            await invalidVer.Save();
-
-            let tgCommitted = false;
-            try {
-                tgCommitted = await tg.Submit();
-            } catch {
-                tgCommitted = false;
-            }
-            assert.equal(tgCommitted, false, 'TransactionGroup with invalid FK write must abort');
-
-            const verifyKit = await provider.GetEntityObject('MJ: Brand Kits', systemUser);
-            assert.equal(await verifyKit.Load(kit.ID), true);
-            assert.equal(verifyKit.Name, originalKitName, 'Rolled back BrandKit Name must match original');
-        }
+        const nonexistentPublisher = new UserInfo(null, {
+            ID: randomUUID(),
+            Name: 'Missing DB Publisher',
+            Email: `missing-publisher-${tag}@example.org`,
+            Type: systemUser.Type,
+            IsActive: true,
+            UserRoles: systemUser.UserRoles,
+        });
+        const failedRealPublish = await BrandKitEngine.Instance.PublishBrandKitVersion({
+            brandKitId: kit.ID,
+            changeSummary: 'Should roll back on FK violation',
+            publishedByUser: nonexistentPublisher,
+            provider,
+        });
+        assert.equal(failedRealPublish.Success, false, 'PublishBrandKitVersion with invalid PublishedByUserID FK must fail and roll back');
 
         const afterFailedVersions = await rv.RunView(
             {
                 EntityName: 'MJ: Brand Kit Versions',
                 ExtraFilter: `BrandKitID='${kit.ID}'`,
+                OrderBy: 'VersionNumber ASC',
                 ResultType: 'simple',
             },
             systemUser,
         );
+        assert.equal(afterFailedVersions.Success, true);
         assert.equal(afterFailedVersions.Results.length, 2);
+        assert.equal(afterFailedVersions.Results[0].Status, 'Superseded');
+        assert.equal(afterFailedVersions.Results[1].Status, 'Published');
         const afterFailedKit = await rv.RunView(
             {
                 EntityName: 'MJ: Brand Kits',
@@ -494,7 +513,11 @@ export async function runBrandCoreSlice1DbCheck(providerOverride = null) {
             },
             systemUser,
         );
+        assert.equal(afterFailedKit.Success, true);
         assert.equal(afterFailedKit.Results[0].CurrentPublishedVersionID.toLowerCase(), pub2.Version.ID.toLowerCase());
+        const resolvedAfterFailedPublish = await BrandKitEngine.Instance.ResolveBrandKit({ brandKitId: kit.ID });
+        assert.equal(resolvedAfterFailedPublish?.VersionNumber, 2);
+        assert.equal(resolvedAfterFailedPublish?.BrandKitVersion?.ID.toLowerCase(), pub2.Version.ID.toLowerCase());
         recordAssertion('db-failed-publish-preserves-version-pointer');
 
         // 4. Draft rejection & pin-vs-follow-latest against DB-loaded cache
@@ -503,7 +526,11 @@ export async function runBrandCoreSlice1DbCheck(providerOverride = null) {
         draftVersion.BrandKitID = kit.ID;
         draftVersion.VersionNumber = 3;
         draftVersion.Status = 'Draft';
-        draftVersion.Configuration = kitForUpdate.Configuration;
+        draftVersion.Configuration = JSON.stringify({
+            Style: JSON.parse(kitForUpdate.Style),
+            EditorialVoice: { ToneTraits: ['Draft'] },
+            WebTokens: { BorderRadiusPx: 4, ButtonStyle: 'square', Density: 'compact' },
+        });
         assert.equal(await draftVersion.Save(), true);
         trackCleanup('MJ: Brand Kit Versions', draftVersion.ID);
 
@@ -525,64 +552,82 @@ export async function runBrandCoreSlice1DbCheck(providerOverride = null) {
             },
             systemUser,
         );
-        if (graphTypeRes.Success && graphTypeRes.Results.length > 0) {
-            const canonTypeId = graphTypeRes.Results[0].ID;
-            const mixedScopeUuid = `AaBbCcDd-1111-4222-8333-${tag}0001`.slice(0, 36);
-            const brandGraph = await provider.GetEntityObject('MJ: Graphs', systemUser);
-            brandGraph.NewRecord();
-            brandGraph.Name = `DB Brand Scope Graph ${tag}`;
-            brandGraph.GraphTypeID = canonTypeId;
-            brandGraph.LoadMode = 'Preload';
-            brandGraph.Status = 'Active';
-            brandGraph.ScopeEntityID = provider.EntityByName('MJ: Brands').ID;
-            brandGraph.ScopeRecordID = mixedScopeUuid;
-            assert.equal(await brandGraph.Save(), true, brandGraph.LatestResult?.CompleteMessage);
-            trackCleanup('MJ: Graphs', brandGraph.ID);
-
-            const textKeyGraph = await provider.GetEntityObject('MJ: Graphs', systemUser);
-            textKeyGraph.NewRecord();
-            textKeyGraph.Name = `DB Text Scope Graph Upper ${tag}`;
-            textKeyGraph.GraphTypeID = canonTypeId;
-            textKeyGraph.LoadMode = 'Preload';
-            textKeyGraph.Status = 'Active';
-            textKeyGraph.ScopeEntityID = provider.EntityByName('MJ: Brands').ID;
-            textKeyGraph.ScopeRecordID = `acct-ABC-${tag}`;
-            assert.equal(await textKeyGraph.Save(), true, textKeyGraph.LatestResult?.CompleteMessage);
-            trackCleanup('MJ: Graphs', textKeyGraph.ID);
-
-            await GraphEngine.Instance.Config(true, systemUser, provider);
-            const matchedMixed = await CanonGraphEngine.Instance.GetGraphsForScope(
-                'MJ: Brands',
-                mixedScopeUuid.toLowerCase(),
-                systemUser,
-                { Provider: provider },
-            );
-            assert.ok(matchedMixed.some((g) => g.ID.toLowerCase() === brandGraph.ID.toLowerCase()));
-
-            const matchedTextUpper = await CanonGraphEngine.Instance.GetGraphsForScope(
-                'MJ: Brands',
-                `acct-ABC-${tag}`,
-                systemUser,
-                { Provider: provider },
-            );
-            assert.ok(matchedTextUpper.some((g) => g.ID.toLowerCase() === textKeyGraph.ID.toLowerCase()));
-
-            const missedTextWrongCase = await CanonGraphEngine.Instance.GetGraphsForScope(
-                'MJ: Brands',
-                `acct-abc-${tag}`,
-                systemUser,
-                { Provider: provider },
-            );
-            assert.equal(missedTextWrongCase.some((g) => g.ID.toLowerCase() === textKeyGraph.ID.toLowerCase()), false);
-            assert.deepEqual(
-                await CanonGraphEngine.Instance.GetGraphsForBrand(brand.ID, restrictedUser, {
-                    Provider: provider,
-                    User: systemUser,
-                }),
-                [],
-            );
-            recordAssertion('db-scoped-graph-mixed-uuid-text-key-and-principal-guards');
+        assert.equal(graphTypeRes.Success, true, graphTypeRes.ErrorMessage);
+        let canonTypeId = graphTypeRes.Results[0]?.ID;
+        if (!canonTypeId) {
+            const seededGraphType = await provider.GetEntityObject('MJ: Graph Types', systemUser);
+            seededGraphType.NewRecord();
+            seededGraphType.Name = `Integration Canon Type ${tag}`;
+            seededGraphType.IsCanon = true;
+            seededGraphType.Rank = 100;
+            seededGraphType.Status = 'Active';
+            assert.equal(await seededGraphType.Save(), true, seededGraphType.LatestResult?.CompleteMessage);
+            trackCleanup('MJ: Graph Types', seededGraphType.ID);
+            canonTypeId = seededGraphType.ID;
         }
+        assert.ok(canonTypeId, 'Canon Graph Type must exist or be seeded');
+
+        const brandsEntityInfo = provider.EntityByName('MJ: Brands');
+        assert.ok(brandsEntityInfo, 'MJ: Brands entity metadata must be loaded');
+        const mixedScopeUuid = `AaBbCcDd-1111-4222-8333-${tag}0001`.slice(0, 36);
+        const brandGraph = await provider.GetEntityObject('MJ: Graphs', systemUser);
+        brandGraph.NewRecord();
+        brandGraph.Name = `DB Brand Scope Graph ${tag}`;
+        brandGraph.GraphTypeID = canonTypeId;
+        brandGraph.LoadMode = 'Preload';
+        brandGraph.Status = 'Active';
+        brandGraph.ScopeEntityID = brandsEntityInfo.ID;
+        brandGraph.ScopeRecordID = mixedScopeUuid;
+        assert.equal(await brandGraph.Save(), true, brandGraph.LatestResult?.CompleteMessage);
+        trackCleanup('MJ: Graphs', brandGraph.ID);
+
+        const textKeyGraph = await provider.GetEntityObject('MJ: Graphs', systemUser);
+        textKeyGraph.NewRecord();
+        textKeyGraph.Name = `DB Text Scope Graph Upper ${tag}`;
+        textKeyGraph.GraphTypeID = canonTypeId;
+        textKeyGraph.LoadMode = 'Preload';
+        textKeyGraph.Status = 'Active';
+        textKeyGraph.ScopeEntityID = brandsEntityInfo.ID;
+        textKeyGraph.ScopeRecordID = `acct-ABC-${tag}`;
+        assert.equal(await textKeyGraph.Save(), true, textKeyGraph.LatestResult?.CompleteMessage);
+        trackCleanup('MJ: Graphs', textKeyGraph.ID);
+
+        await GraphEngine.Instance.Config(true, systemUser, provider);
+        const matchedMixed = await CanonGraphEngine.Instance.GetGraphsForScope(
+            'MJ: Brands',
+            mixedScopeUuid.toLowerCase(),
+            systemUser,
+            { Provider: provider },
+        );
+        assert.ok(matchedMixed.some((g) => g.ID.toLowerCase() === brandGraph.ID.toLowerCase()));
+
+        const matchedTextUpper = await CanonGraphEngine.Instance.GetGraphsForScope(
+            'MJ: Brands',
+            `acct-ABC-${tag}`,
+            systemUser,
+            { Provider: provider },
+        );
+        assert.ok(matchedTextUpper.some((g) => g.ID.toLowerCase() === textKeyGraph.ID.toLowerCase()));
+
+        const missedTextWrongCase = await CanonGraphEngine.Instance.GetGraphsForScope(
+            'MJ: Brands',
+            `acct-abc-${tag}`,
+            systemUser,
+            { Provider: provider },
+        );
+        assert.equal(missedTextWrongCase.some((g) => g.ID.toLowerCase() === textKeyGraph.ID.toLowerCase()), false);
+        assert.deepEqual(
+            await CanonGraphEngine.Instance.GetGraphsForBrand(brand.ID, { Provider: provider }),
+            [],
+        );
+        assert.deepEqual(
+            await CanonGraphEngine.Instance.GetGraphsForBrand(brand.ID, restrictedUser, {
+                Provider: provider,
+                User: systemUser,
+            }),
+            [],
+        );
+        recordAssertion('db-scoped-graph-mixed-uuid-text-key-and-principal-guards');
 
         // 6. Caller-specific sender context reads on real provider
         const senderTypeRes = await rv.RunView(
@@ -594,28 +639,43 @@ export async function runBrandCoreSlice1DbCheck(providerOverride = null) {
             },
             systemUser,
         );
-        if (senderTypeRes.Success && senderTypeRes.Results.length > 0) {
-            await CommunicationEngineBase.Instance.Config(true, systemUser, provider);
-            const sender = await provider.GetEntityObject('MJ: Communication Senders', systemUser);
-            sender.NewRecord();
-            sender.CommunicationSenderTypeID = senderTypeRes.Results[0].ID;
-            sender.Name = `DB Brand Sender ${tag}`;
-            sender.BrandKitID = kit.ID;
-            sender.Status = 'Active';
-            sender.IsDefault = false;
-            sender.TemplateContext = JSON.stringify({ EnvTag: tag });
-            assert.equal(await sender.Save(), true, sender.LatestResult?.CompleteMessage);
-            trackCleanup('MJ: Communication Senders', sender.ID);
-
-            const sendService = new CommunicationSendService();
-            const sysCtx = await sendService.ResolveSenderTemplateContext(sender.ID, systemUser);
-            assert.equal(sysCtx['EnvTag'], tag);
-            assert.equal(sysCtx['PrimaryColor'], '#1D4ED8');
-
-            const restrictedCtx = await sendService.ResolveSenderTemplateContext(sender.ID, restrictedUser);
-            assert.equal(restrictedCtx['PrimaryColor'], undefined);
-            recordAssertion('db-caller-specific-sender-context-verified');
+        assert.equal(senderTypeRes.Success, true, senderTypeRes.ErrorMessage);
+        let senderTypeId = senderTypeRes.Results[0]?.ID;
+        if (!senderTypeId) {
+            const seededSenderType = await provider.GetEntityObject('MJ: Communication Sender Types', systemUser);
+            seededSenderType.NewRecord();
+            seededSenderType.Name = `Integration Sender Type ${tag}`;
+            seededSenderType.Status = 'Active';
+            assert.equal(await seededSenderType.Save(), true, seededSenderType.LatestResult?.CompleteMessage);
+            trackCleanup('MJ: Communication Sender Types', seededSenderType.ID);
+            senderTypeId = seededSenderType.ID;
         }
+        assert.ok(senderTypeId, 'Active Communication Sender Type must exist or be seeded');
+
+        await CommunicationEngineBase.Instance.Config(true, systemUser, provider);
+        const sender = await provider.GetEntityObject('MJ: Communication Senders', systemUser);
+        sender.NewRecord();
+        sender.CommunicationSenderTypeID = senderTypeId;
+        sender.Name = `DB Brand Sender ${tag}`;
+        sender.BrandKitID = kit.ID;
+        sender.Status = 'Active';
+        sender.IsDefault = false;
+        sender.TemplateContext = JSON.stringify({ EnvTag: tag });
+        assert.equal(await sender.Save(), true, sender.LatestResult?.CompleteMessage);
+        trackCleanup('MJ: Communication Senders', sender.ID);
+
+        const sendService = new CommunicationSendService();
+        const sysCtx = await sendService.ResolveSenderTemplateContext(sender.ID, systemUser);
+        assert.equal(sysCtx['EnvTag'], tag);
+        assert.equal(sysCtx['PrimaryColor'], '#1D4ED8');
+        assert.equal(sysCtx['AccentColor'], '#10B981');
+        assert.deepEqual(sysCtx['EditorialVoice'], { ToneTraits: ['Executive'], VoiceDescription: 'Updated voice' });
+        assert.equal(sysCtx['WebTokens']?.BorderRadiusPx, 12);
+
+        const restrictedCtx = await sendService.ResolveSenderTemplateContext(sender.ID, restrictedUser);
+        assert.equal(restrictedCtx['PrimaryColor'], undefined);
+        assert.equal(restrictedCtx['WebTokens'], undefined);
+        recordAssertion('db-caller-specific-sender-context-verified');
 
         return {
             check: 'brand-core-slice1',

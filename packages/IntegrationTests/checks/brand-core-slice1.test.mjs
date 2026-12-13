@@ -2,10 +2,10 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { BRAND_CORE_WORLD, countSeededBrandCoreWorldRecords } from '../world/brand-core-world.mjs';
-import { buildWorldEntityInfos, runBrandCoreSlice1Check } from './brand-core-slice1.check.mjs';
+import { buildWorldEntityInfos, runBrandCoreSlice1Check, runBrandCoreSlice1DbCheck } from './brand-core-slice1.check.mjs';
 import { UserInfo } from '../../MJCore/dist/index.js';
 
-function createBrandCoreWorldProvider() {
+function createBrandCoreWorldProvider(options = {}) {
     const entities = buildWorldEntityInfos();
     const tables = {
         'MJ: Brands': BRAND_CORE_WORLD.brands.map((r) => ({ ...r })),
@@ -104,13 +104,14 @@ function createBrandCoreWorldProvider() {
 
     const provider = {
         Entities: entities,
+        PlatformKey: options.platformKey ?? 'sqlserver',
         ProviderType: 'Database',
         InstanceConnectionString: `brand-core-slice1-memory-${randomUUID()}`,
         CurrentUser: new UserInfo(null, {
             ID: BRAND_CORE_WORLD.users[0].ID,
             Name: BRAND_CORE_WORLD.users[0].Name,
             Email: BRAND_CORE_WORLD.users[0].Email,
-            Type: 'User',
+            Type: 'Owner',
             IsActive: true,
         }),
         Authorizations: [],
@@ -213,6 +214,9 @@ function createBrandCoreWorldProvider() {
             }
             if (/Status\s*=\s*'Active'/i.test(filter)) {
                 rows = rows.filter((r) => r.Status === 'Active');
+            }
+            if (/IsCanon\s*=\s*1\b/i.test(filter)) {
+                rows = rows.filter((r) => r.IsCanon === true || r.IsCanon === 1);
             }
             if (/IsDefault\s*=\s*1\b/i.test(filter)) {
                 rows = rows.filter((r) => r.IsDefault === true || r.IsDefault === 1);
@@ -347,5 +351,36 @@ describe('Brand Core Slice 1 Cross-Stack Integration', () => {
             { Provider: provider, User: editorUser },
         );
         assert.deepEqual(restrictedDenied, []);
+    });
+
+    it('exercises runBrandCoreSlice1DbCheck end-to-end with ORM BrandKit columns, deterministic seeding, and real failed-publish rollback on PostgreSQL platform', async () => {
+        const { BrandKitEngine, GraphEngine } = await import('../../MJCoreEntities/dist/index.js');
+        const { CommunicationEngineBase } = await import('../../Communication/base-types/dist/index.js');
+        for (const engine of [BrandKitEngine.Instance, GraphEngine.Instance, CommunicationEngineBase.Instance]) {
+            engine._provider = undefined;
+            engine._loaded = false;
+        }
+
+        const pgProvider = createBrandCoreWorldProvider({ platformKey: 'postgresql' });
+        const ownerId = BRAND_CORE_WORLD.users[0].ID;
+        pgProvider.CurrentUser = new UserInfo(null, {
+            ID: ownerId,
+            Name: BRAND_CORE_WORLD.users[0].Name,
+            Email: BRAND_CORE_WORLD.users[0].Email,
+            Type: 'Owner',
+            IsActive: true,
+            UserRoles: BRAND_CORE_WORLD.users[0].Roles.map((r) => ({ UserID: ownerId, RoleID: r.RoleID, Role: r.Role })),
+        });
+        pgProvider._shouldFailSave = (entityName, state) => {
+            if (entityName === 'MJ: Brand Kit Versions' && state.PublishedByUserID && String(state.PublishedByUserID).toLowerCase() !== ownerId.toLowerCase()) {
+                return true;
+            }
+            return false;
+        };
+
+        const report = await runBrandCoreSlice1DbCheck(pgProvider);
+        assert.equal(report.passed, true);
+        assert.equal(report.platform, 'postgresql');
+        assert.equal(report.assertionsPassed, 5);
     });
 });
